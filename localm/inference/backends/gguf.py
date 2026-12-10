@@ -834,7 +834,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             ) from first_error
         except (ScaleRepairImpossible, OSError) as repair_exc:
             self._scale_repair_note = f"localm tried to repair it, but {repair_exc}"
-            raise first_error
+            raise first_error from repair_exc
         self._load_path = str(copy.path)
         if not copy.in_place:
             self._say_repaired_copy_in_use(copy)

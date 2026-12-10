@@ -15,6 +15,7 @@ which is never modified."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -150,28 +151,34 @@ def write_scale_repaired_gguf(src: Path, dst: Path,
         head += b"\x00" * (-len(head) % align)
         f.seek(data_start)
         copied = 0
+        digest = hashlib.sha256()
         with open(dst, "wb") as out:
             out.write(head)
             while chunk := f.read(_GGUF_COPY_CHUNK_BYTES):
                 if should_cancel is not None and should_cancel():
                     raise ScaleRepairCancelled()
+                digest.update(chunk)
                 out.write(chunk)
                 copied += len(chunk)
             if copied != data_len:
                 raise ScaleRepairImpossible(f"{src.name} changed while it was being copied")
             out.write(b"\x00" * (first_new - data_len))
             out.write((struct.pack("<f", 1.0) + b"\x00" * (slot - 4)) * len(missing))
-    _verify_repaired(dst, entries, missing, first_new, slot, infos)
+            out.flush()
+            os.fsync(out.fileno())
+    _verify_repaired(dst, entries, missing, first_new, slot, infos, data_len, digest.hexdigest())
     return len(missing)
 
 
 def _verify_repaired(dst: Path, entries: list, missing: list, first_new: int, slot: int,
-                     infos: bytes) -> None:
+                     infos: bytes, data_len: int, data_sha256: str) -> None:
     """Re-read the written *dst* and raise ScaleRepairImpossible unless it holds
-    every original tensor info byte for byte, one F32 scale per repaired weight,
-    tensor data offsets that are aligned and strictly increasing and that all lie
-    inside the file, a file that ends exactly where the last scale's data does,
-    and a value of 1.0 in each scale."""
+    every original tensor info byte for byte, one F32 scale per repaired weight
+    at the offsets the scales were given, aligned tensor data offsets that all
+    lie inside the file, a file that ends exactly where the last scale's data
+    does, a value of 1.0 in each scale, and the original tensor data (*data_len*
+    bytes, whose SHA-256 was *data_sha256* when read from the source) byte for
+    byte."""
     with open(dst, "rb") as f:
         layout = _open_layout(dst, f)
         expected = [n for n, _ in entries] + [scale_tensor_name(w) for w in missing]
@@ -194,10 +201,24 @@ def _verify_repaired(dst: Path, entries: list, missing: list, first_new: int, sl
         end = data_start + first_new + slot * len(missing)
         if size != end:
             raise ScaleRepairImpossible(f"the repaired copy of {dst.name} has the wrong size")
+        original = offsets[:len(entries)]
+        added = offsets[len(entries):]
         if (any(o % layout.alignment for o in offsets)
-                or any(b <= a for a, b in zip(offsets, offsets[1:]))
-                or offsets[-1] + data_start >= size):
+                or any(o >= first_new for o in original)
+                or added != [first_new + i * slot for i in range(len(missing))]):
             raise ScaleRepairImpossible(f"the repaired copy of {dst.name} has misplaced tensor data")
+        digest = hashlib.sha256()
+        f.seek(data_start)
+        remaining = data_len
+        while remaining > 0:
+            chunk = f.read(min(_GGUF_COPY_CHUNK_BYTES, remaining))
+            if not chunk:
+                break
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if remaining or digest.hexdigest() != data_sha256:
+            raise ScaleRepairImpossible(
+                f"the tensor data of the repaired copy of {dst.name} differs from the original")
         f.seek(data_start + first_new)
         for _ in missing:
             if f.read(4) != struct.pack("<f", 1.0):
@@ -219,6 +240,47 @@ def _source_meta(src: Path) -> dict:
     st = src.stat()
     return {"version": _META_VERSION, "source": os.path.normcase(str(src.resolve())),
             "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+@contextlib.contextmanager
+def _repair_lock(src: Path, cancel=None):
+    """Hold the cross-process lock for repairing *src* (an OS file lock under the
+    repair folder, released by the OS if the holder dies). Waits while another
+    process or thread repairs the same file; raises ScaleRepairCancelled when
+    *cancel* is set while waiting, and OSError when the lock file cannot be
+    created."""
+    from filelock import FileLock, Timeout
+
+    out_dir = _repair_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lock = FileLock(str(out_dir / f"{_source_key(src)}.lock"))
+    while True:
+        if cancel is not None and cancel.is_set():
+            raise ScaleRepairCancelled()
+        try:
+            lock.acquire(timeout=1)
+            break
+        except Timeout:
+            continue
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _fsync_directory(directory: Path) -> None:
+    """Flush the directory entries of *directory* to disk. Best effort: a
+    platform that cannot open a directory (Windows) is skipped."""
+    try:
+        fd = os.open(str(directory), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        logger.debug("gguf scale repair: could not sync %s (%s)", directory, exc)
+    finally:
+        os.close(fd)
 
 
 def existing_repaired_copy(src: Path) -> Optional[RepairedCopy]:
@@ -273,6 +335,7 @@ def remove_repaired_copy(src: Path) -> None:
         key = _source_key(src)
         (out_dir / f"{key}.gguf").unlink(missing_ok=True)
         (out_dir / f"{key}.json").unlink(missing_ok=True)
+        (out_dir / f"{key}.lock").unlink(missing_ok=True)
     except OSError as exc:
         logger.warning("gguf scale repair: could not remove the repaired copy of %s (%s)",
                        src.name, exc)
@@ -300,36 +363,41 @@ def ensure_repaired_copy(src: Path, cancel=None,
     meta = _source_meta(src)
     key = _source_key(src)
     out_dir = _repair_dir()
-    out_dir.mkdir(parents=True, exist_ok=True)
     size = meta["size"]
-    free = shutil.disk_usage(out_dir).free
-    if free < size + _FREE_MARGIN_BYTES:
-        raise ScaleRepairImpossible(
-            f"a repaired copy of {src.name} needs {size >> 20} MiB in {out_dir} but only "
-            f"{free >> 20} MiB is free")
-    if announce is not None:
-        announce(f"{src.name} has {count} weights stored without the scale tensor current "
-                 f"llama.cpp requires; writing a repaired copy once in {out_dir} "
-                 f"({size >> 20} MiB of disk; your file is unchanged)")
-    dst = out_dir / f"{key}.gguf"
-    tmp = out_dir / f"{key}.{os.getpid()}.{threading.get_ident()}.tmp"
-    try:
-        scales = write_scale_repaired_gguf(
-            src, tmp, (lambda: cancel.is_set()) if cancel is not None else None)
-        os.replace(tmp, dst)
-        record_tmp = out_dir / f"{key}.{os.getpid()}.{threading.get_ident()}.json.tmp"
-        record_tmp.write_text(json.dumps({**meta, "scales": scales}), encoding="utf-8")
-        os.replace(record_tmp, out_dir / f"{key}.json")
-    finally:
+    with _repair_lock(src, cancel):
+        found = existing_repaired_copy(src)
+        if found is not None:
+            return found
+        free = shutil.disk_usage(out_dir).free
+        if free < size + _FREE_MARGIN_BYTES:
+            raise ScaleRepairImpossible(
+                f"a repaired copy of {src.name} needs {size >> 20} MiB in {out_dir} but only "
+                f"{free >> 20} MiB is free")
+        if announce is not None:
+            announce(f"{src.name} has {count} weights stored without the scale tensor current "
+                     f"llama.cpp requires; writing a repaired copy once in {out_dir} "
+                     f"({size >> 20} MiB of disk; your file is unchanged)")
+        dst = out_dir / f"{key}.gguf"
+        tmp = out_dir / f"{key}.{os.getpid()}.{threading.get_ident()}.tmp"
         try:
-            tmp.unlink(missing_ok=True)
-        except OSError as exc:
-            logger.debug("gguf scale repair: could not remove %s (%s)", tmp, exc)
-    logger.info("gguf scale repair: %s had %d %s weights without a weight scale; wrote a "
-                "repaired copy with a scalar F32 scale of 1.0 for each (no requantisation): %s",
-                src.name, scales, "/".join(sorted(_TYPES_NEEDING_SCALE.values())), dst)
-    _prune_stale(out_dir)
-    return RepairedCopy(dst, scales, True)
+            scales = write_scale_repaired_gguf(
+                src, tmp, (lambda: cancel.is_set()) if cancel is not None else None)
+            _fsync_directory(out_dir)
+            os.replace(tmp, dst)
+            record_tmp = out_dir / f"{key}.{os.getpid()}.{threading.get_ident()}.json.tmp"
+            record_tmp.write_text(json.dumps({**meta, "scales": scales}), encoding="utf-8")
+            os.replace(record_tmp, out_dir / f"{key}.json")
+            _fsync_directory(out_dir)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.debug("gguf scale repair: could not remove %s (%s)", tmp, exc)
+        logger.info("gguf scale repair: %s had %d %s weights without a weight scale; wrote a "
+                    "repaired copy with a scalar F32 scale of 1.0 for each (no requantisation): %s",
+                    src.name, scales, "/".join(sorted(_TYPES_NEEDING_SCALE.values())), dst)
+        _prune_stale(out_dir)
+        return RepairedCopy(dst, scales, True)
 
 
 _IN_PLACE_TMP_SUFFIX = ".repair.tmp"
@@ -373,29 +441,34 @@ def repair_in_place(src: Path, cancel=None,
     if count == 0:
         raise ScaleRepairImpossible(f"{src.name} has no weight that lacks a scale tensor")
     size = src.stat().st_size
-    free = shutil.disk_usage(src.parent).free
-    if free < size + _FREE_MARGIN_BYTES:
-        raise ScaleRepairImpossible(
-            f"rewriting {src.name} needs {size >> 20} MiB free in {src.parent} while it is "
-            f"written but only {free >> 20} MiB is free")
-    _prune_stale_in_place_tmp(src.parent)
-    if announce is not None:
-        announce(f"{src.name} has {count} weights stored without the scale tensor current "
-                 f"llama.cpp requires; rewriting the file once with those scales added "
-                 f"({size >> 20} MiB, needs that much free space while it is written)")
-    tmp = src.with_name(f"{src.name}.{os.getpid()}.{threading.get_ident()}{_IN_PLACE_TMP_SUFFIX}")
-    try:
-        scales = write_scale_repaired_gguf(
-            src, tmp, (lambda: cancel.is_set()) if cancel is not None else None)
+    with _repair_lock(src, cancel):
+        if not weights_missing_scale(src):
+            return RepairedCopy(src, 0, False, True, src.stat().st_size)
+        free = shutil.disk_usage(src.parent).free
+        if free < size + _FREE_MARGIN_BYTES:
+            raise ScaleRepairImpossible(
+                f"rewriting {src.name} needs {size >> 20} MiB free in {src.parent} while it is "
+                f"written but only {free >> 20} MiB is free")
+        _prune_stale_in_place_tmp(src.parent)
+        if announce is not None:
+            announce(f"{src.name} has {count} weights stored without the scale tensor current "
+                     f"llama.cpp requires; rewriting the file once with those scales added "
+                     f"({size >> 20} MiB, needs that much free space while it is written)")
+        tmp = src.with_name(f"{src.name}.{os.getpid()}.{threading.get_ident()}{_IN_PLACE_TMP_SUFFIX}")
         try:
-            os.replace(tmp, src)
-        except OSError as exc:
-            raise ScaleRepairImpossible(f"{src.name} could not be replaced ({exc})") from exc
-    finally:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError as exc:
-            logger.debug("gguf scale repair: could not remove %s (%s)", tmp, exc)
+            scales = write_scale_repaired_gguf(
+                src, tmp, (lambda: cancel.is_set()) if cancel is not None else None)
+            _fsync_directory(src.parent)
+            try:
+                os.replace(tmp, src)
+            except OSError as exc:
+                raise ScaleRepairImpossible(f"{src.name} could not be replaced ({exc})") from exc
+            _fsync_directory(src.parent)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.debug("gguf scale repair: could not remove %s (%s)", tmp, exc)
     from . import registry
     registry.forget_stored_digest(src)
     logger.info("gguf scale repair: %s had %d %s weights without a weight scale; rewrote the "
@@ -417,7 +490,7 @@ def repair_model_file(src: Path, cancel=None,
     if registry.is_owned_model_path(src):
         try:
             return repair_in_place(src, cancel, announce)
-        except ScaleRepairImpossible as exc:
+        except (ScaleRepairImpossible, OSError) as exc:
             logger.warning("gguf scale repair: %s; writing a repaired copy in the cache "
                            "folder instead", exc)
     copy = ensure_repaired_copy(src, cancel, announce)

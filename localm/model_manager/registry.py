@@ -5024,10 +5024,10 @@ def remove_model(name: str) -> bool:
                 if part_path.exists():
                     part_path.unlink()
                     console.print(f"[dim]Deleted {escape(str(part_path))}[/dim]")
-            from .gguf_scale_repair import remove_repaired_copy
-            remove_repaired_copy(target)
     elif path.exists():
         console.print("[dim]Unregistered (file not deleted - lives outside <data dir>/models)[/dim]")
+    from .gguf_scale_repair import remove_repaired_copy
+    remove_repaired_copy(path)
     _mm.update_registry(lambda r: _pop_model_entry(r, name))       # atomic RMW
     console.print(f"[green]✓[/green] Removed [bold]{escape(name)}[/bold]")
     return True

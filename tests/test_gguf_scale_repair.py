@@ -30,7 +30,8 @@ def _s(text: str) -> bytes:
     return struct.pack("<Q", len(raw)) + raw
 
 
-def _build(path, tensors, align=32, extra_alignment_key=False, pad_last=True):
+def _build(path, tensors, align=32, extra_alignment_key=False, pad_last=True,
+           reverse_infos=False):
     """Write a GGUF v3 file; *tensors* is a list of (name, type, nbytes). Returns
     {name: data bytes}."""
     kvs = _s("general.architecture") + struct.pack("<I", 8) + _s("llama")
@@ -38,18 +39,18 @@ def _build(path, tensors, align=32, extra_alignment_key=False, pad_last=True):
     if extra_alignment_key:
         kvs += _s("general.alignment") + struct.pack("<I", 4) + struct.pack("<I", align)
         count += 1
-    infos, data, blobs, off = b"", b"", {}, 0
+    infos, data, blobs, off = [], b"", {}, 0
     for i, (name, ttype, nbytes) in enumerate(tensors):
         blob = bytes((i * 7 + j) % 251 for j in range(nbytes))
         blobs[name] = blob
-        infos += (_s(name) + struct.pack("<I", 1) + struct.pack("<Q", nbytes)
-                  + struct.pack("<I", ttype) + struct.pack("<Q", off))
+        infos.append(_s(name) + struct.pack("<I", 1) + struct.pack("<Q", nbytes)
+                     + struct.pack("<I", ttype) + struct.pack("<Q", off))
         padded = _pad(nbytes, align)
         last = i == len(tensors) - 1
         data += blob + (b"" if last and not pad_last else b"\x00" * (padded - nbytes))
         off += padded
     head = (b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", len(tensors), count)
-            + kvs + infos)
+            + kvs + b"".join(reversed(infos) if reverse_infos else infos))
     head += b"\x00" * (-len(head) % align)
     path.write_bytes(head + data)
     return blobs
@@ -401,7 +402,7 @@ def test_a_file_in_the_model_store_is_rewritten_in_place(store):
         assert raw[data_start + off:data_start + off + len(blob)] == blob
     assert src.stat().st_size > before and result.size == src.stat().st_size
     assert sorted(p.name for p in models.iterdir()) == ["m.gguf", "other.gguf"]
-    assert not (src.parent.parent / "home" / "cache" / repair.REPAIR_DIR_NAME).exists()
+    assert not list((src.parent.parent / "home" / "cache" / repair.REPAIR_DIR_NAME).glob("*.gguf"))
     assert "sha256" not in reg["m"] and "sha256" not in reg["alias"]
     assert reg["other"]["sha256"] == "cd" * 32
     assert len(lines) == 1 and "rewriting the file once" in lines[0]
@@ -443,12 +444,12 @@ def test_a_repair_that_fails_verification_never_replaces_the_file(store, monkeyp
     before = _sha(src)
     real = repair._verify_repaired
 
-    def _tamper(dst, entries, missing, first_new, slot, infos):
+    def _tamper(dst, entries, missing, first_new, slot, infos, *rest):
         with open(dst, "r+b") as f:
             layout = _gguf_header_layout(f)
             f.seek(layout.kv_end + 8 + len(entries[0][0]) + 4 + 8 + 4 + 7)
             f.write(b"\x7f")
-        real(dst, entries, missing, first_new, slot, infos)
+        real(dst, entries, missing, first_new, slot, infos, *rest)
     monkeypatch.setattr(repair, "_verify_repaired", _tamper)
 
     with pytest.raises(repair.ScaleRepairImpossible, match="changed a tensor description"):
@@ -500,7 +501,7 @@ def test_a_refused_file_in_the_model_store_loads_after_one_rewrite(store, monkey
     backend = _loading_backend(src, monkeypatch, loads)
     backend.load()
     assert loads == [backend.model_path, backend.model_path]
-    assert not (models.parent / "home" / "cache" / repair.REPAIR_DIR_NAME).exists()
+    assert not list((models.parent / "home" / "cache" / repair.REPAIR_DIR_NAME).glob("*.gguf"))
     loads.clear()
     _loading_backend(src, monkeypatch, loads).load()
     assert loads == [backend.model_path]
@@ -523,3 +524,140 @@ def test_a_refused_file_outside_the_store_prints_the_disk_a_copy_uses(
     assert _sha(src) == before
     assert out.count("loading the repaired copy of this file") == 2 + 0 or "your file is unchanged" in out
     assert "GB on disk in" in out and "your file is unchanged" in out
+
+
+def test_a_valid_file_whose_tensor_infos_are_not_in_offset_order_is_repaired(tmp_path):
+    src = tmp_path / "m.gguf"
+    blobs = _build(src, _TENSORS, reverse_infos=True)
+    dst = tmp_path / "fixed.gguf"
+    assert repair.write_scale_repaired_gguf(src, dst) == 2
+    infos, data_start, _ = _read_infos(dst)
+    raw = dst.read_bytes()
+    for name, blob in blobs.items():
+        _, off = infos[name]
+        assert raw[data_start + off:data_start + off + len(blob)] == blob
+
+
+def test_a_data_byte_that_differs_from_the_original_never_replaces_the_file(store, monkeypatch):
+    models, reg = store
+    src = models / "m.gguf"
+    _build(src, _TENSORS)
+    reg["m"] = {"path": str(src), "sha256": "ab" * 32}
+    before = _sha(src)
+    real = repair._verify_repaired
+
+    def _flip_data(dst, entries, missing, first_new, slot, infos, *rest):
+        with open(dst, "r+b") as f:
+            layout = _gguf_header_layout(f)
+            data_start = layout.info_end + (-layout.info_end % layout.alignment)
+            f.seek(data_start + 5)
+            byte = f.read(1)
+            f.seek(data_start + 5)
+            f.write(bytes([byte[0] ^ 0xFF]))
+        real(dst, entries, missing, first_new, slot, infos, *rest)
+    monkeypatch.setattr(repair, "_verify_repaired", _flip_data)
+
+    with pytest.raises(repair.ScaleRepairImpossible, match="differs from the original"):
+        repair.repair_in_place(src)
+
+    assert _sha(src) == before and not list(models.glob("*.tmp"))
+    assert reg["m"]["sha256"] == "ab" * 32
+
+
+@pytest.mark.parametrize("in_store", [True, False])
+def test_the_repaired_file_is_flushed_to_disk_before_it_is_moved_into_place(
+        store, tmp_path, monkeypatch, in_store):
+    models, _ = store
+    src = (models if in_store else tmp_path) / "m.gguf"
+    _build(src, _TENSORS)
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(repair.os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(repair.os, "replace",
+                        lambda a, b: (events.append("replace"), real_replace(a, b))[1])
+    repair.repair_model_file(src)
+    assert "fsync" in events and "replace" in events
+    assert events.index("fsync") < events.index("replace")
+
+
+def test_two_threads_repairing_one_file_write_it_once(store):
+    models, _ = store
+    src = models / "m.gguf"
+    _build(src, _TENSORS)
+    results, errors = [], []
+
+    def _go():
+        try:
+            results.append(repair.repair_in_place(src))
+        except Exception as exc:
+            errors.append(exc)
+    threads = [threading.Thread(target=_go) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert not errors
+    assert sorted(r.created for r in results) == [False, True]
+    assert repair.weights_missing_scale(src) == []
+    assert len(_read_infos(src)[0]) == len(_TENSORS) + 2
+    assert not list(models.glob("*.tmp"))
+
+
+_HOLDER = (
+    "import sys\n"
+    "from filelock import FileLock\n"
+    "lock = FileLock(sys.argv[1]); lock.acquire()\n"
+    "print('held', flush=True); sys.stdin.read()\n")
+
+
+def test_another_process_repairing_the_same_file_holds_this_one_back(tmp_path, home):
+    import subprocess
+    import sys
+    src = tmp_path / "m.gguf"
+    _build(src, _TENSORS)
+    out_dir = home / "cache" / repair.REPAIR_DIR_NAME
+    out_dir.mkdir(parents=True)
+    holder = subprocess.Popen(
+        [sys.executable, "-I", "-c", _HOLDER, str(out_dir / f"{repair._source_key(src)}.lock")],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        creationflags=0x08000000 if os.name == "nt" else 0)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        event = threading.Event()
+        threading.Timer(2.5, event.set).start()
+        with pytest.raises(repair.ScaleRepairCancelled):
+            repair.ensure_repaired_copy(src, cancel=event)
+        assert repair.existing_repaired_copy(src) is None
+    finally:
+        holder.stdin.close()
+        holder.wait(30)
+    assert repair.ensure_repaired_copy(src).created
+
+
+def _registry_with(monkeypatch, entries):
+    from localm.model_manager import registry
+    reg = dict(entries)
+    monkeypatch.setattr(registry._mm, "load_registry", lambda: reg)
+    monkeypatch.setattr(registry._mm, "update_registry", lambda fn: fn(reg))
+    return registry, reg
+
+
+def test_removing_a_model_added_in_place_removes_its_cache_copy(store, tmp_path, monkeypatch):
+    src = tmp_path / "kept-elsewhere.gguf"
+    _build(src, _TENSORS)
+    copy = repair.ensure_repaired_copy(src)
+    registry, reg = _registry_with(monkeypatch, {"m": {"path": str(src)}})
+    assert registry.remove_model("m") is True
+    assert src.exists() and not copy.path.exists()
+    assert not list(copy.path.parent.glob("*.json")) and "m" not in reg
+
+
+def test_a_cache_copy_stays_while_another_name_uses_the_file(store, tmp_path, monkeypatch):
+    src = tmp_path / "kept-elsewhere.gguf"
+    _build(src, _TENSORS)
+    copy = repair.ensure_repaired_copy(src)
+    registry, reg = _registry_with(monkeypatch, {"a": {"path": str(src)}, "b": {"path": str(src)}})
+    assert registry.remove_model("a") is True
+    assert copy.path.exists()
+    assert registry.remove_model("b") is True
+    assert not copy.path.exists()
