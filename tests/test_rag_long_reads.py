@@ -209,29 +209,32 @@ def test_audio_with_no_speech_is_not_transcribed_again_until_it_changes(
     assert len(calls) == 3
 
 
-def test_a_failed_transcription_is_reported_again_without_transcribing(
-        tmp_path, whole_files):
+def test_a_failed_transcription_is_tried_again_on_the_next_add(tmp_path, whole_files):
     d = _docs(tmp_path)
     (d / "memo.mp3").write_bytes(os.urandom(2048))
     calls = []
 
     def broken(data, name):
         calls.append(name)
-        raise RuntimeError("the decoder crashed")
+        raise TimeoutError("the speech worker timed out")
 
     first = _coll(tmp_path).add_paths([d], transcribe_audio_fn=broken)
     again = _coll(tmp_path).add_paths([d], transcribe_audio_fn=broken)
-    assert len(calls) == 1
-    assert "the decoder crashed" in first["failed"][0]["error"]
-    assert "the decoder crashed" in again["failed"][0]["error"]
-    assert "a repair reads it again" in again["failed"][0]["error"]
+    assert len(calls) == 2
+    for res in (first, again):
+        assert "the speech worker timed out" in res["failed"][0]["error"]
+        assert "a repair reads it again" not in res["failed"][0]["error"]
+    res = _coll(tmp_path).add_paths([d], transcribe_audio_fn=lambda data, name: "turbine notes")
+    assert res["added"] == 1 and res["failed"] == []
 
 
-def test_a_file_indexed_after_a_failure_forgets_it(tmp_path, whole_files):
+def test_a_file_indexed_after_a_remembered_outcome_forgets_it(tmp_path, whole_files):
     d = _docs(tmp_path)
     (d / "memo.mp3").write_bytes(os.urandom(2048))
-    _coll(tmp_path).add_paths(
-        [d], transcribe_audio_fn=lambda data, name: (_ for _ in ()).throw(RuntimeError("x")))
+    _coll(tmp_path).add_paths([d], transcribe_audio_fn=lambda data, name: "")
+    before = _coll(tmp_path)
+    before._load()
+    assert before._meta.get("tried")
     res = _coll(tmp_path).add_paths([d], force=True,
                                     transcribe_audio_fn=lambda data, name: "turbine notes")
     assert res["added"] + res["updated"] == 1
@@ -474,6 +477,17 @@ def test_a_description_cut_short_is_continued(chat):
     assert follow[2]["role"] == "user" and "Continue" in follow[2]["content"]
 
 
+@pytest.mark.parametrize("first,second,joined", [
+    ("drain the o", "oil every 500 hours.", "drain the oil every 500 hours."),
+    ("drain the oil", "oil every 500 hours.", "drain the oil every 500 hours."),
+    ("drain the oil", "every 500 hours.", "drain the oil every 500 hours."),
+    ("drain the oil.", " Then wait.", "drain the oil. Then wait."),
+])
+def test_a_continuation_is_joined_without_splitting_or_repeating_a_word(first, second, joined):
+    from localm.plugins.builtin.rag import plug as ragplug
+    assert ragplug._joined([first, second]) == joined
+
+
 def test_a_description_still_cut_short_is_returned_as_partial(chat):
     from localm.plugins.builtin.rag import plug as ragplug
     chat.replies.extend([_Reply(f"part{i}", "length")
@@ -501,7 +515,8 @@ def test_a_page_cut_short_is_marked_and_listed_as_cut_short(tmp_path):
     coll = _coll(tmp_path)
     coll._load()
     text = "\n".join(c["text"] for c in coll._chunks)
-    assert extract.DESCRIPTION_CUT_NOTE in text and "page two text" in text
+    assert "page one text\n" + extract.DESCRIPTION_CUT_NOTE in text
+    assert "page two text" in text and "\\n" not in text
 
 
 def test_the_job_summary_lists_documents_cut_short():
@@ -530,3 +545,104 @@ def test_a_transcript_reply_that_is_not_an_object_is_named_as_such(monkeypatch):
     monkeypatch.setattr("localm.jsonreply.response_json", lambda r: r.json())
     with pytest.raises(RuntimeError, match="answered with list, not a JSON object"):
         ragplug._make_self_transcribe_audio("http://127.0.0.1:9/v1")(b"abc", "memo.mp3")
+
+
+# ---- round 2 review: joins, decoder, re-sync ----------------------------------
+
+def _two_pieces(monkeypatch):
+    monkeypatch.setattr(audio_split, "can_split", lambda: True)
+    monkeypatch.setattr(audio_split, "decoder_error", lambda: None)
+    monkeypatch.setattr(audio_split, "wav_pieces",
+                        lambda source, seconds=audio_split.PIECE_SECONDS: iter(
+                            [(b"one", 0.0, 400.0), (b"two", 300.0, 400.0)]))
+
+
+def test_a_transcript_of_several_pieces_is_joined_by_lines(monkeypatch):
+    _two_pieces(monkeypatch)
+    heard = iter(["the gearbox hums", "the bearings are worn"])
+    text = extract.extract_bytes(b"audio", "memo.mp3",
+                                 transcribe_audio_fn=lambda data, name: next(heard))
+    assert text == "the gearbox hums\nthe bearings are worn"
+
+
+def test_an_image_cut_short_ends_with_the_note_on_its_own_line():
+    from tests import media_bytes
+    text = extract.extract_bytes(
+        media_bytes.png_bytes(), "plan.png",
+        describe_image_fn=lambda data, mime: extract.PartialDescription("a floor plan"))
+    assert text == "a floor plan\n" + extract.DESCRIPTION_CUT_NOTE
+    assert text.cut_short == ("the image",)
+
+
+def _unloadable_pyav(monkeypatch):
+    import sys
+    monkeypatch.setattr(audio_split, "can_split", lambda: True)
+    monkeypatch.setattr(audio_split, "_load_tried", False)
+    monkeypatch.setattr(audio_split, "_load_error", None)
+    for name in [m for m in sys.modules if m == "av" or m.startswith("av.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "av", None)
+
+
+def test_a_pyav_that_cannot_load_skips_the_audio_with_one_warning(
+        tmp_path, monkeypatch, caplog):
+    _unloadable_pyav(monkeypatch)
+    d = _docs(tmp_path)
+    (d / "one.mp3").write_bytes(os.urandom(2048))
+    (d / "two.wav").write_bytes(os.urandom(2048))
+    (d / "notes.md").write_text("# Notes\n\nturbine gearbox", encoding="utf-8")
+    with caplog.at_level("WARNING", logger="localm"):
+        res = _coll(tmp_path).add_paths(
+            [d], transcribe_audio_fn=lambda data, name: pytest.fail("transcribed"))
+    assert res["added"] == 1 and res["failed"] == []
+    assert sorted((Path(f["path"]).name, f["reason"]) for f in res["not_indexed"]) == [
+        ("one.mp3", extract.AUDIO_DECODER_BROKEN_REASON),
+        ("two.wav", extract.AUDIO_DECODER_BROKEN_REASON)]
+    warnings = [r for r in caplog.records
+                if "PyAV is installed but cannot load" in r.getMessage()]
+    assert len(warnings) == 1
+
+
+def test_a_pyav_that_cannot_load_does_not_end_an_upload(monkeypatch):
+    _unloadable_pyav(monkeypatch)
+    with pytest.raises(extract.NoTextToIndex) as exc:
+        extract.extract_bytes(b"audio", "memo.mp3",
+                              transcribe_audio_fn=lambda data, name: pytest.fail("sent"))
+    assert exc.value.reason == extract.AUDIO_DECODER_BROKEN_REASON
+    assert not exc.value.remember
+
+
+def test_a_resync_without_a_transcriber_keeps_indexed_audio_as_unchanged(
+        tmp_path, whole_files):
+    d = _docs(tmp_path)
+    memo = d / "memo.mp3"
+    memo.write_bytes(os.urandom(2048))
+    first = _coll(tmp_path).add_paths([d], transcribe_audio_fn=lambda data, name: "turbine")
+    assert first["added"] == 1
+    res = _coll(tmp_path).resync()
+    assert res["skipped"] == 1 and res["not_indexed"] == [] and res["failed"] == []
+    memo.write_bytes(os.urandom(2048))
+    res = _coll(tmp_path).resync()
+    assert [f["reason"] for f in res["not_indexed"]] == [extract.AUDIO_NO_TRANSCRIBER_REASON]
+
+
+def test_a_resync_probes_its_roots_once(tmp_path, monkeypatch, whole_files):
+    from localm.rag._store import resync
+    d = _docs(tmp_path)
+    (d / "memo.mp3").write_bytes(os.urandom(2048))
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    (gone / "a.md").write_text("alpha", encoding="utf-8")
+    _coll(tmp_path).add_paths([d, gone], transcribe_audio_fn=lambda data, name: "turbine")
+    (gone / "a.md").unlink()
+    gone.rmdir()
+    probes = []
+    real = resync._CollectionResync._partition_roots
+    monkeypatch.setattr(resync._CollectionResync, "_partition_roots",
+                        lambda self, *a, **k: probes.append(1) or real(self, *a, **k))
+    lines = []
+    _coll(tmp_path).resync(transcribe_audio_fn=lambda data, name: "turbine",
+                           on_progress=lambda t, **_: lines.append(t), force=True)
+    assert len(probes) == 1
+    assert sum(1 for t in lines if t.startswith(f"skipping {gone}")) == 1
+

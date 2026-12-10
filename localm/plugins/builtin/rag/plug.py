@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import time
 from pathlib import Path
 
@@ -270,8 +271,9 @@ def _make_self_classify(self_url: str, active_model):
 _DESCRIBE_TIMEOUT_S = 180
 _DESCRIBE_MAX_TOKENS = 1000
 _DESCRIBE_CONTINUATIONS = 4
-_CONTINUE_PROMPT = ("Continue exactly where your answer stopped, without repeating "
-                    "anything you already wrote.")
+_CONTINUE_PROMPT = ("Your answer stopped early. Continue it: begin by writing the last "
+                    "word of your answer so far again, in full, then go on without "
+                    "repeating anything else.")
 
 # Longest previous-message context a Knowledge query uses, in characters.
 _QUERY_CONTEXT_CHARS = 600
@@ -455,12 +457,21 @@ def _describer_with_notes(describe, say):
 
 
 def _joined(parts: list) -> str:
-    """The pieces of one answer given over several requests, as one text: a
-    space between two pieces that would otherwise run two words together."""
+    """The pieces of one answer given over several requests, as one text. A
+    piece whose first word starts with the last word of the text before it
+    (``_CONTINUE_PROMPT`` asks for that word again, also when it was cut in the
+    middle) replaces that word; otherwise a space goes between two pieces that
+    would run two words together."""
     out = ""
     for piece in parts:
-        if out and piece and not out[-1].isspace() and not piece[0].isspace():
-            out += " "
+        if out and piece:
+            tail = re.search(r"\S+$", out)
+            head = re.match(r"\s*(\S+)", piece)
+            if tail and head and head.group(1).startswith(tail.group(0)):
+                out = out[:tail.start()] + piece.lstrip()
+                continue
+            if not out[-1].isspace() and not piece[0].isspace():
+                out += " "
         out += piece
     return out.strip()
 

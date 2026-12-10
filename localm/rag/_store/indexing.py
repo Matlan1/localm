@@ -18,7 +18,8 @@ from localm.rag import store as _st
 
 from .. import audio_split
 from ..chunk import chunk_text
-from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_NO_TRANSCRIBER_REASON,
+from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_REASON,
+                       AUDIO_NO_TRANSCRIBER_REASON,
                        AUDIO_SUFFIXES, AUDIO_TOO_LARGE_REASON, BLACKLISTED_SUFFIXES,
                        MAX_TRANSCRIBE_BYTES, UNINDEXABLE_SUFFIXES,
                        ExtractError, NoTextToIndex, binary_skip_reason,
@@ -86,13 +87,16 @@ def _model_suffixes(describe_image_fn, transcribe_audio_fn) -> frozenset:
 
 def _audio_not_read(path: Path, size: int, transcribe_audio_fn) -> Optional[str]:
     """The skip reason of an audio *path* of *size* bytes that is not read at
-    all: no transcriber, or over ``MAX_TRANSCRIBE_BYTES`` when the audio cannot
-    be transcribed in pieces. None for any other file."""
+    all: no transcriber, PyAV installed but unable to load, or over
+    ``MAX_TRANSCRIBE_BYTES`` when the audio cannot be transcribed in pieces.
+    None for any other file."""
     if path.suffix.lower() not in AUDIO_SUFFIXES:
         return None
     if transcribe_audio_fn is None:
         return AUDIO_NO_TRANSCRIBER_REASON
-    if size > MAX_TRANSCRIBE_BYTES and not audio_split.can_split():
+    if audio_split.can_split():
+        return AUDIO_DECODER_BROKEN_REASON if audio_split.decoder_error() else None
+    if size > MAX_TRANSCRIBE_BYTES:
         return AUDIO_TOO_LARGE_REASON
     return None
 
@@ -391,12 +395,12 @@ class _CollectionIndexing:
                 failed.append({"path": key, "error": str(e)})
                 _finished(index, f"failed {f.name}: {e}")
                 continue
+            known = self._meta["docs"].get(key)
             unread = _audio_not_read(f, stat.st_size, transcribe_audio_fn)
-            if unread is not None:
+            if unread is not None and known is None:
                 not_indexed.append({"path": key, "reason": unread})
                 _finished(index, f"skip {f.name}: {unread}")
                 continue
-            known = self._meta["docs"].get(key)
             ready = prepared.get(key)
             if ready is not None and (ready.size, ready.mtime_ns) != (stat.st_size,
                                                                       stat.st_mtime_ns):
@@ -419,6 +423,10 @@ class _CollectionIndexing:
                     meta_dirty = True
                 skipped += 1
                 _finished(index)
+                continue
+            if unread is not None:
+                not_indexed.append({"path": key, "reason": unread})
+                _finished(index, f"skip {f.name}: {unread}")
                 continue
             tried = None if force else self._tried_before(key, stat.st_size, digest)
             if tried is not None:

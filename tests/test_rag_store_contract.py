@@ -1336,7 +1336,7 @@ COLLECTION_METHODS = {
     '_record_roots': ('function', "(self, paths: 'list') -> 'bool'"),
     '_rejected_vector_files': ('function', "(self) -> 'list'"),
     '_relevant': ('function', "(self, text: 'str', order: 'list[int]', index: 'BM25', cosines: 'Optional[list[float]]', conversational: 'bool') -> 'list[int]'"),
-    '_resync_locked': ('function', "(self, *, embed_fn, classify_fn, describe_image_fn, on_progress, policy, force, prune_missing, allow_vector_loss=False, model_name=None, transcribe_audio_fn=None, prepared=None) -> 'dict'"),
+    '_resync_locked': ('function', "(self, *, embed_fn, classify_fn, describe_image_fn, on_progress, policy, force, prune_missing, allow_vector_loss=False, model_name=None, transcribe_audio_fn=None, prepared=None, scan=None) -> 'dict'"),
     '_resyncable_files': ('function', "(self, skipped_roots: 'list', policy: 'Optional[dict]', say: 'ProgressFn') -> 'list'"),
     '_roots_from_meta': ('staticmethod', "(meta: 'dict') -> 'list'"),
     '_save': ('function', "(self, on_progress: 'Optional[ProgressFn]' = None) -> 'None'"),

@@ -156,6 +156,13 @@ def _transcribe_audio(data: bytes, filename: str) -> str:
         raise
 
 
+def _audio_transcriber():
+    """``_transcribe_audio`` when faster-whisper is installed, else None, so audio
+    files are skipped by name without being read."""
+    import importlib.util
+    return _transcribe_audio if importlib.util.find_spec("faster_whisper") is not None else None
+
+
 def _report_named_not_added(console, paths, result) -> bool:
     """Print each file named in *paths* that *result* left out as having no text
     to index, with its reason. Returns whether there was one."""
@@ -319,7 +326,7 @@ def rag_add(collection, paths, force, embed, url, yes):
         try:
             result = coll.add_paths(
                 list(paths), force=force, embed_fn=embed_fn,
-                allow_vector_loss=allow_loss, transcribe_audio_fn=_transcribe_audio,
+                allow_vector_loss=allow_loss, transcribe_audio_fn=_audio_transcriber(),
                 on_progress=_progress_printer(console))
         except ValueError:
             if created_here:
@@ -435,7 +442,7 @@ def rag_repair(collection, embed, url, yes):
     with _refuse_if_locked(console), _refuse_bad_path(console):
         result = coll.add_paths(
             paths, force=True, embed_fn=embed_fn,
-            allow_vector_loss=allow_loss, transcribe_audio_fn=_transcribe_audio,
+            allow_vector_loss=allow_loss, transcribe_audio_fn=_audio_transcriber(),
             on_progress=_progress_printer(console))
     console.print(f"[green]repaired: {result['updated']} re-indexed, "
                   f"{result['added']} added[/green] - "
@@ -505,7 +512,7 @@ def rag_resync(collection, embed, url, prune_missing):
     with _refuse_if_locked(console), _refuse_bad_path(console):
         result = coll.resync(
             embed_fn=embed_fn, policy=None, prune_missing=prune_missing,
-            transcribe_audio_fn=_transcribe_audio,
+            transcribe_audio_fn=_audio_transcriber(),
             on_progress=_progress_printer(console))
     console.print(f"[green]{result['added']} added, {result['updated']} updated, "
                   f"{result['skipped']} unchanged[/green] - "

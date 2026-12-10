@@ -193,25 +193,50 @@ def test_cli_add_exits_one_when_one_of_several_named_files_is_not_added(tmp_path
     assert f"not added: {empty}: empty file" in r.output
 
 
-def test_cli_add_of_named_audio_with_no_speech_model_says_so_and_exits_one(
+def _faster_whisper_installed(monkeypatch, installed: bool) -> None:
+    import importlib.machinery
+    import importlib.util
+    real = importlib.util.find_spec
+
+    def find_spec(name, *args, **kwargs):
+        if name == "faster_whisper":
+            return importlib.machinery.ModuleSpec(name, None) if installed else None
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib.util, "find_spec", find_spec)
+
+
+def test_cli_add_of_named_audio_without_faster_whisper_skips_it_unread_and_exits_one(
         tmp_path, monkeypatch):
     ragcli = _cli_home(tmp_path, monkeypatch)
     import localm.voice as voice
-
-    def no_whisper(data, *a, **kw):
-        raise voice.VoiceError("faster-whisper is not installed", code="needs-faster-whisper")
-
-    monkeypatch.setattr(voice, "transcribe_detailed", no_whisper)
+    from localm.rag._store import indexing
+    _faster_whisper_installed(monkeypatch, False)
+    calls = []
+    monkeypatch.setattr(voice, "transcribe_detailed", lambda *a, **k: calls.append("transcribe"))
+    real_hash = indexing._sha256_file
+    monkeypatch.setattr(indexing, "_sha256_file",
+                        lambda f: calls.append(f"hash {f.name}") or real_hash(f))
     song = tmp_path / "voice.opus"
     song.write_bytes(os.urandom(512))
     r = CliRunner().invoke(ragcli.rag_group, ["add", "kb", str(song)])
     assert r.exit_code == 1, r.output
-    assert f"not added: {song}: {extract.AUDIO_NO_SPEECH_MODEL_REASON}" in r.output
+    assert f"not added: {song}: {extract.AUDIO_NO_TRANSCRIBER_REASON}" in r.output
+    assert calls == []
+
+
+def test_the_cli_transcribes_only_with_faster_whisper_installed(monkeypatch):
+    import localm.cli.rag as ragcli
+    _faster_whisper_installed(monkeypatch, False)
+    assert ragcli._audio_transcriber() is None
+    _faster_whisper_installed(monkeypatch, True)
+    assert ragcli._audio_transcriber() is ragcli._transcribe_audio
 
 
 def test_cli_add_indexes_audio_by_its_transcript(tmp_path, monkeypatch):
     ragcli = _cli_home(tmp_path, monkeypatch)
     import localm.voice as voice
+    _faster_whisper_installed(monkeypatch, True)
     heard = []
 
     def whisper(data, *a, **kw):

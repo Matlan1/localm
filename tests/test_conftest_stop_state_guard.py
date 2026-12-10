@@ -32,7 +32,8 @@ def test_1_leaves_a_session_open():
 
 
 def test_2_sets_the_closing_flag():
-    _MANAGER.remove("left-open")
+    assert _MANAGER.snapshot() == []
+    assert "left-open" in _closed
     vram.MEDIA_CLOSING.set()
 
 

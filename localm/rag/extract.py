@@ -74,6 +74,8 @@ AUDIO_TOO_LARGE_REASON = ("audio over 25 MB (transcribing it in parts needs PyAV
                           "pip install \"localm[voice]\")")
 AUDIO_NO_SPEECH_REASON = "audio with no speech"
 AUDIO_NO_SPEECH_MODEL_REASON = "audio (no speech model installed)"
+AUDIO_DECODER_BROKEN_REASON = ("audio (PyAV is installed but cannot load: reinstall it "
+                               "with pip install \"localm[voice]\")")
 AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON = (
     "audio (the speech model is not downloaded: download it once with the mic "
     "button in the chat, or set net_mode=allow)")
@@ -667,10 +669,12 @@ def _transcribe(source: Union[Path, bytes], filename: str,
     before each piece: with a line naming the piece when the recording is
     longer than one piece, else with "".
 
-    Raises ``NoTextToIndex`` with no transcriber, with what the transcriber
-    raises itself, and (remembered) for an empty transcript; ``ExtractError``
-    (remembered) when the audio cannot be decoded or transcribing a piece
-    fails; ``Cancelled`` as raised."""
+    Raises ``NoTextToIndex`` with no transcriber, with
+    ``AUDIO_DECODER_BROKEN_REASON`` when PyAV is installed but cannot load, with
+    what the transcriber raises itself, and (remembered) for an empty
+    transcript; ``ExtractError``, remembered when the audio cannot be decoded
+    and not remembered when the transcriber fails, so a later add tries the file
+    again; ``Cancelled`` as raised."""
     from . import audio_split
     name = Path(filename).name
     if transcribe_audio_fn is None:
@@ -678,6 +682,10 @@ def _transcribe(source: Union[Path, bytes], filename: str,
                             "when a speech model can transcribe it.",
                             AUDIO_NO_TRANSCRIBER_REASON)
     if audio_split.can_split():
+        broken = audio_split.decoder_error()
+        if broken is not None:
+            raise NoTextToIndex(f"{name} was not transcribed: PyAV cannot load ({broken}).",
+                                AUDIO_DECODER_BROKEN_REASON)
         pieces = audio_split.wav_pieces(source)
         piece_name = f"{Path(name).stem}.wav"
     else:
@@ -704,11 +712,10 @@ def _transcribe(source: Union[Path, bytes], filename: str,
             except (NoTextToIndex, Cancelled):
                 raise
             except Exception as e:
-                raise ExtractError(f"Transcription of {name} failed: {e}",
-                                   remember=True) from e
+                raise ExtractError(f"Transcription of {name} failed: {e}") from e
     except audio_split.AudioUndecodable as e:
         raise ExtractError(f"Transcription of {name} failed: {e}", remember=True) from e
-    text = "\\n".join(t for t in texts if t)
+    text = "\n".join(t for t in texts if t)
     if not text:
         raise NoTextToIndex(f"No speech was heard in {name}", AUDIO_NO_SPEECH_REASON,
                             remember=True)
@@ -785,7 +792,7 @@ def extract_bytes(data: bytes, filename: str,
             raise ExtractError(f"Active model returned empty description for {filename}")
         text = desc
         if isinstance(desc, PartialDescription):
-            text = f"{desc.strip()}\\n{DESCRIPTION_CUT_NOTE}"
+            text = f"{desc.strip()}\n{DESCRIPTION_CUT_NOTE}"
             cut = ("the image",)
     elif suffix in AUDIO_SUFFIXES:
         text = _transcribe(data, filename, transcribe_audio_fn, on_progress)
@@ -1367,7 +1374,7 @@ def _extract_pdf(data: bytes, filename: str,
                     unread_scans.append(i + 1)
                     continue
                 if partial:
-                    txt = f"{txt}\\n{DESCRIPTION_CUT_NOTE}"
+                    txt = f"{txt}\n{DESCRIPTION_CUT_NOTE}"
                     cut.append(f"page {i + 1}")
             entry = f"[page {i + 1}]\n{txt}"
             pages.append(entry)

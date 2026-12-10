@@ -450,7 +450,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         ``vector_degrade_reason`` (why semantic search is degraded after this run,
         None when it is fine).
         """
-        prepared = self._prepare_resync_reads(
+        prepared, scan = self._prepare_resync_reads(
             describe_image_fn=describe_image_fn,
             transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
             policy=policy, force=force)
@@ -463,7 +463,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
                     policy=policy, force=force, prune_missing=prune_missing,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
-                    prepared=prepared)
+                    prepared=prepared, scan=scan)
 
     def add_uploads(self, uploads: list, *, embed_fn: Optional[EmbedFn] = None,
                     classify_fn: Optional[ClassifyFn] = None,

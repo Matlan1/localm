@@ -815,16 +815,18 @@ def _no_stop_state_left_behind(request):
     """Fail the test, by name, that ends with a coder session still live in this
     process, or with ``localm.vram.MEDIA_CLOSING`` set, when it was not so before
     the test. Either one makes a later test's stop wait for lessons or skip a
-    chat-model reload. A closing flag left set is cleared after the failure is
-    recorded, so the tests after it run as they would alone. See
+    chat-model reload. The sessions are closed and the flag is cleared after the
+    failure is recorded, so the tests after it run as they would alone. See
     tests/_stop_state_guard.py."""
-    from tests._stop_state_guard import (clear_media_closing, live_coder_sessions,
-                                         media_closing)
+    from tests._stop_state_guard import (clear_media_closing, close_coder_sessions_except,
+                                         live_coder_sessions, media_closing)
     sessions_before = set(live_coder_sessions())
     closing_before = media_closing()
     yield
     problems = [desc for key, desc in live_coder_sessions().items()
                 if key not in sessions_before]
+    if problems:
+        close_coder_sessions_except(sessions_before)
     if media_closing() and not closing_before:
         clear_media_closing()
         problems.append("localm.vram.MEDIA_CLOSING is set (a stop that never ended)")

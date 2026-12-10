@@ -38,12 +38,14 @@ class _CollectionResync:
             """Provided by ``_CollectionIndexing`` (indexing.py)."""
             ...
 
-    def _resync_targets(self, policy, say):
+    def _resync_targets(self, policy, say, partition=None):
         """``(targets, unavailable, blocked, skipped_roots)`` of a re-sync: the
         available roots and the re-indexable document files, the roots that are
         unavailable or refused, and the roots nothing under which is touched.
-        Reads the loaded collection only."""
-        available, unavailable, blocked = self._partition_roots(policy, say)
+        *partition*: a ``_partition_roots`` answer to use instead of probing
+        the roots again. Reads the loaded collection only."""
+        available, unavailable, blocked = (partition if partition is not None
+                                           else self._partition_roots(policy, say))
         # Roots we could not judge: nothing under them is indexed or flagged
         # this run, and only credential-folder documents are pruned.
         skipped_roots = [Path(r["root"]) for r in (unavailable + blocked)]
@@ -52,28 +54,42 @@ class _CollectionResync:
         return targets, unavailable, blocked, skipped_roots
 
     def _prepare_resync_reads(self, *, describe_image_fn=None, transcribe_audio_fn=None,
-                              on_progress=None, policy=None, force=False) -> dict:
-        """``_prepare_model_reads`` for what a re-sync would index, without the
-        collection locks: the answer for ``_resync_locked(prepared=)``."""
+                              on_progress=None, policy=None, force=False) -> tuple:
+        """``(prepared, scan)``: ``_prepare_model_reads`` for what a re-sync
+        would index, without the collection locks, and the root probe it made
+        (None when nothing was probed). Both are for ``_resync_locked``'s
+        *prepared* and *scan*."""
         if not (describe_image_fn or transcribe_audio_fn):
-            return {}
+            return {}, None
         self._load()
-        targets = self._resync_targets(policy, lambda _t, **_: None)[0]
+        lines: list = []
+        roots = tuple(self.roots())
+        partition = self._partition_roots(policy, lambda *a, **k: lines.append((a, k)))
+        scan = (roots, partition, lines)
+        targets = self._resync_targets(policy, lambda *_a, **_k: None, partition)[0]
         if not targets:
-            return {}
+            return {}, scan
         return self._prepare_model_reads(
             targets, describe_image_fn=describe_image_fn,
             transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
-            policy=policy, force=force)
+            policy=policy, force=force), scan
 
     def _resync_locked(self, *, embed_fn, classify_fn, describe_image_fn,
                        on_progress, policy, force, prune_missing,
                        allow_vector_loss=False, model_name=None,
-                       transcribe_audio_fn=None, prepared=None) -> dict:
+                       transcribe_audio_fn=None, prepared=None, scan=None) -> dict:
         """The resync body. MUST run under _collection_lock after _load().
-        *prepared*: see ``_add_paths_locked``."""
+        *prepared*: see ``_add_paths_locked``. *scan*: the root probe of
+        ``_prepare_resync_reads``, used (and its progress lines repeated) when
+        the collection's roots are still the ones it probed."""
         say = on_progress or (lambda _t: None)
-        targets, unavailable, blocked, skipped_roots = self._resync_targets(policy, say)
+        partition = None
+        if scan is not None and scan[0] == tuple(self.roots()):
+            partition = scan[1]
+            for args, kwargs in scan[2]:
+                say(*args, **kwargs)
+        targets, unavailable, blocked, skipped_roots = self._resync_targets(
+            policy, say, partition)
 
         # Snapshot the flagged-missing set BEFORE indexing: re-indexing a document
         # REPLACES its docs entry wholesale (_add_paths_locked), dropping the

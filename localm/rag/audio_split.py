@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import struct
+import threading
 from pathlib import Path
 from typing import Iterator, Optional, Union
 
@@ -19,9 +20,34 @@ class AudioUndecodable(ValueError):
     """The audio could not be decoded. The message says why."""
 
 
+_load_lock = threading.Lock()
+_load_error: Optional[str] = None
+_load_tried = False
+
+
 def can_split() -> bool:
     """Whether PyAV, the decoder ``wav_pieces`` uses, is installed."""
     return importlib.util.find_spec("av") is not None
+
+
+def decoder_error() -> Optional[str]:
+    """None when PyAV imports, else why it does not (for example a missing
+    FFmpeg library). The import is tried once per process; a failure is logged
+    once at WARNING. Call only when ``can_split`` is True."""
+    global _load_error, _load_tried
+    with _load_lock:
+        if _load_tried:
+            return _load_error
+        _load_tried = True
+        try:
+            import av  # noqa: F401
+            import av.error  # noqa: F401
+        except (ImportError, OSError) as e:
+            from localm.debuglog import logger
+            _load_error = f"{type(e).__name__}: {e}"
+            logger.warning("PyAV is installed but cannot load (%s); audio files "
+                           "are not transcribed", _load_error)
+        return _load_error
 
 
 def _wav(pcm: bytes) -> bytes:

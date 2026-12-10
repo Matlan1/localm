@@ -208,13 +208,17 @@ machine's terminal; the owner's own reach, and open mode
   and `resync` use Whisper only. A recording is decoded and transcribed in
   five-minute parts, so its length does not matter; decoding needs PyAV (part of
   the `voice` extra), and without it a file over 25 MB is skipped without being
-  read. Without a speech model the file is skipped as "audio (no speech model
-  installed)", and when the network mode keeps the Whisper model from being
-  downloaded it is skipped with how to download it. A recording with no speech
-  is skipped as "audio with no speech". A recording with no speech, or one whose
-  transcription failed, is remembered by its content and not transcribed again
-  until the file changes or you repair the collection. A scheduled re-sync does
-  not transcribe, and audio inside an archive is not transcribed.
+  read; a PyAV that is installed but cannot load skips audio files with one
+  warning in the log. Without a speech model the file is skipped without being
+  read (from the command line: when faster-whisper is not installed), and when
+  the network mode keeps the Whisper model from being downloaded it is skipped
+  with how to download it. A recording with no speech is skipped as "audio with
+  no speech". A recording with no speech, or one that cannot be decoded, is
+  remembered by its content and not transcribed again until the file changes or
+  you repair the collection; a transcription that failed (a timeout, the speech
+  model not loading) is tried again on the next add or re-sync. A scheduled
+  re-sync does not transcribe: audio it indexed before stays indexed and counts
+  as unchanged, and audio inside an archive is not transcribed.
   Video files are not indexed.
 - A file with an unfamiliar extension is content-sniffed: if its bytes decode as
   text it is indexed as text, otherwise a genuinely binary file is refused rather
