@@ -154,17 +154,12 @@ class TestThePlan:
         backend.budget = 20000 * MIB
         assert hs.expert_move_plan(engine, 24000) is None
 
-    def test_a_move_whose_experts_do_not_fit_ram_is_not_planned(self):
+    def test_a_move_is_planned_whatever_ram_is_available(self):
         backend = _MoeBackend()
         engine = _engine(backend)
-        floor = _plan_floor(backend, window=24576)
-        assert floor < _plan_floor(backend)
-        held = 1024 * MIB + 29 * LAYER
-        needed = 1024 * MIB + floor * LAYER
-        backend.ram_available = needed + 2048 * MIB - held - 1
-        assert hs.expert_move_plan(engine, 24000) is None
-        backend.ram_available += 1
-        assert hs.expert_move_plan(engine, 24000).floor == floor
+        backend.ram_available = 1 * MIB
+        plan = hs.expert_move_plan(engine, 24000)
+        assert plan is not None and plan.floor == _plan_floor(backend)
 
     def test_a_learned_margin_larger_than_the_default_is_planned_against(self):
         backend = _MoeBackend()
@@ -247,15 +242,15 @@ class TestTheMove:
         assert _move(engine, 16000, said) is engine
         assert backend.loads == 0 and said == []
 
-    def test_a_push_out_reload_that_would_not_fit_ram_is_not_made(self):
+    def test_a_push_out_reload_is_made_whatever_ram_is_available(self):
         backend = _MoeBackend(budget=20000 * MIB)
         backend.evicted = 1600 * MIB
-        backend.ram_available = 2048 * MIB - 1
+        backend.ram_available = 1 * MIB
         engine = _engine(backend, busy=1)
         said = []
-        assert _move(engine, 16000, said) is engine
-        assert backend.loads == 0 and engine.eviction_reload_failed is True
-        assert not [s for s in said if "evicted" in str(getattr(s, "code", ""))]
+        _move(engine, 16000, said)
+        assert backend.loads == 1 and not getattr(engine, "eviction_reload_failed", False)
+        assert [s for s in said if "evicted" in str(getattr(s, "code", ""))]
 
     def test_push_out_reloads_stop_at_the_cap_and_say_so(self, caplog):
         import logging
@@ -566,10 +561,9 @@ class TestTheMoveLooksOneStepAhead:
         plan = hs.expert_move_plan(_engine(backend), 24000)
         assert plan.floor == self._floor(backend, 24576)
 
-    def test_when_ram_does_not_hold_the_step_ahead_the_move_covers_the_target(self):
+    def test_low_ram_still_plans_the_step_ahead(self):
         backend = _MoeBackend()
-        ahead, target = self._floor(backend, 28672), self._floor(backend, 24576)
-        backend.ram_available = (target - 29) * LAYER + 2 * 1024 * MIB + LAYER // 2
-        assert (ahead - 29) * LAYER + 2 * 1024 * MIB > backend.ram_available
+        ahead = self._floor(backend, 28672)
+        backend.ram_available = 1 * MIB
         plan = hs.expert_move_plan(_engine(backend), 24000)
-        assert plan is not None and plan.floor == target
+        assert plan is not None and plan.floor == ahead
