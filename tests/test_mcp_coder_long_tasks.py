@@ -659,8 +659,25 @@ def test_a_run_that_ended_before_its_cancel_was_seen_keeps_its_result():
     assert _wait_for_worker(worker, None, cancel, None, 60.0) is None
 
 
-@pytest.mark.parametrize("mid", [[1], {"a": 1}, True, None, 1.5], ids=repr)
-def test_a_call_whose_id_is_not_a_string_or_integer_is_still_answered(mid):
+@pytest.mark.parametrize("mid", [None, [1], {"a": 1}, True, 1.5], ids=repr)
+def test_a_request_whose_id_is_not_a_string_or_integer_is_an_invalid_request(mid):
+    from unittest.mock import MagicMock
+
+    from localm.plugins.mcpserver.server import MCPStdioServer, _text_result
+    handler = MagicMock(return_value=_text_result("ran"))
+    server = MCPStdioServer({"t": {"description": "t", "inputSchema": {"type": "object"},
+                                   "handler": handler}})
+    server._out = object()
+    reply = server.handle({"jsonrpc": "2.0", "id": mid, "method": "tools/call",
+                           "params": {"name": "t", "arguments": {}}})
+    assert reply is not None and reply["id"] is None
+    assert reply["error"]["code"] == -32600
+    handler.assert_not_called()
+    assert server._inflight == {}
+
+
+@pytest.mark.parametrize("mid", ["a", 7, 0], ids=repr)
+def test_a_request_with_a_string_or_integer_id_is_answered_with_it(mid):
     from localm.plugins.mcpserver.server import MCPStdioServer, _text_result
     server = MCPStdioServer({"t": {"description": "t", "inputSchema": {"type": "object"},
                                    "handler": lambda args: _text_result("ran")}})
@@ -669,4 +686,9 @@ def test_a_call_whose_id_is_not_a_string_or_integer_is_still_answered(mid):
                            "params": {"name": "t", "arguments": {}}})
     assert reply["id"] == mid
     assert reply["result"]["content"][0]["text"] == "ran"
-    assert server._inflight == {}
+
+
+def test_a_message_without_an_id_is_a_notification_and_gets_no_reply():
+    from localm.plugins.mcpserver.server import MCPStdioServer
+    server = MCPStdioServer({})
+    assert server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None

@@ -1398,8 +1398,7 @@ class MCPStdioServer:
         # the ids of requests cancelled before they were handled; whether the
         # client closed stdin. All guarded by _inflight_lock.
         self._inflight_lock = threading.Lock()
-        # Calls being handled, by request id; a call whose id is not a string
-        # or an integer is kept under a key of its own that no cancel names.
+        # Calls being handled, by request id (a string or an integer).
         self._inflight: dict[Any, threading.Event] = {}
         # The thread run_stdio reads and dispatches on; None outside run_stdio.
         self._dispatch_thread: Optional[threading.Thread] = None
@@ -1433,7 +1432,9 @@ class MCPStdioServer:
 
     def handle(self, msg: dict) -> Optional[dict]:
         """Process one message. Returns the response dict, or None for
-        notifications (which get no reply)."""
+        notifications (a message without an ``id`` member, which gets no
+        reply). A request whose id is not a string or an integer (null
+        included) is answered Invalid Request (-32600) with a null id."""
         if not isinstance(msg, dict):
             # A JSON-RPC batch array, a bare scalar, or null all parse fine but
             # are not a request object - reply Invalid Request instead of
@@ -1448,8 +1449,11 @@ class MCPStdioServer:
             return self._error(mid if isinstance(mid, (str, int)) else None, -32600,
                                "Invalid Request: a request object needs a 'method' string")
 
-        if mid is None:
+        if "id" not in msg:
             return None   # notification (e.g. notifications/initialized)
+        if isinstance(mid, bool) or not isinstance(mid, (str, int)):
+            return self._error(None, -32600, "Invalid Request: a request id must be a "
+                                             "string or an integer")
 
         if method == "initialize":
             return self._result(mid, {
@@ -1504,7 +1508,7 @@ class MCPStdioServer:
             _call_local.sink, _call_local.cancel = sink, call_cancel
             if on_dispatch:
                 _progress_sink, _call_cancel = sink, call_cancel
-            key = mid if isinstance(mid, (str, int)) and not isinstance(mid, bool) else object()
+            key = mid
             with self._inflight_lock:
                 self._inflight[key] = cancel
                 if self._client_gone or key in self._cancelled_ahead:
