@@ -617,6 +617,51 @@ def process_gpu_memory(pid: Optional[int] = None) -> Optional[tuple[int, int]]:
     its pinned host memory (:func:`process_paged_vram` leaves that out).
 
     The query is opened once per *pid* and kept open. Never raises."""
+    arrays = _pdh_process_arrays(pid)
+    if arrays is None:
+        return None
+    dedicated = shared = 0
+    found = False
+    shared_by_inst = arrays.get("Shared Usage") or {}
+    for inst, ded in (arrays.get("Dedicated Usage") or {}).items():
+        if int(ded) < _PROC_ADAPTER_MIN_DEDICATED:
+            continue
+        found = True
+        dedicated += int(ded)
+        shared += int(shared_by_inst.get(inst, 0))
+    return (dedicated, shared) if found else None
+
+
+def process_gpu_memory_by_adapter(pid: Optional[int] = None
+                                  ) -> Optional[dict[str, tuple[int, int]]]:
+    """``{luid: (dedicated, shared)}`` bytes of GPU memory that process *pid*
+    (default: this process) holds on each adapter, from the same WDDM
+    ``GPU Process Memory`` counters as :func:`process_gpu_memory`, for every
+    adapter it has a counter instance on, whatever the amount. *luid* is the
+    adapter LUID as :func:`_luid_key` writes it. An empty dict when the
+    process has no instance; None when the counters cannot be read (every
+    platform but Windows, no win32pdh, a failed query). Never raises."""
+    arrays = _pdh_process_arrays(pid)
+    if arrays is None:
+        return None
+    out: dict[str, tuple[int, int]] = {}
+    shared_by_inst = arrays.get("Shared Usage") or {}
+    for inst, ded in (arrays.get("Dedicated Usage") or {}).items():
+        luid = _luid_of(inst)
+        if luid is None:
+            continue
+        luid = luid.lower()
+        before = out.get(luid, (0, 0))
+        out[luid] = (before[0] + int(ded), before[1] + int(shared_by_inst.get(inst, 0)))
+    return out
+
+
+def _pdh_process_arrays(pid: Optional[int]) -> Optional[dict]:
+    """``{"Dedicated Usage": {instance: bytes}, "Shared Usage": {...}}`` for
+    process *pid* (default: this process) from the WDDM ``GPU Process Memory``
+    counters, or None on every platform but Windows, without win32pdh, or when
+    the query fails (logged at DEBUG). The query is opened once per *pid* and
+    kept open. Never raises."""
     global _pdh_proc_state
     if sys.platform != "win32":
         return None
@@ -660,16 +705,7 @@ def process_gpu_memory(pid: Optional[int] = None) -> Optional[tuple[int, int]]:
                     pass   # the query is reopened next call
             _pdh_proc_state = None
             return None
-    dedicated = shared = 0
-    found = False
-    shared_by_inst = arrays.get("Shared Usage") or {}
-    for inst, ded in (arrays.get("Dedicated Usage") or {}).items():
-        if int(ded) < _PROC_ADAPTER_MIN_DEDICATED:
-            continue
-        found = True
-        dedicated += int(ded)
-        shared += int(shared_by_inst.get(inst, 0))
-    return (dedicated, shared) if found else None
+    return arrays
 
 
 def _luid_of(instance: str) -> Optional[str]:
@@ -1030,9 +1066,24 @@ def _dxgi_memory(group: int) -> list[tuple[int, int]]:
     return [(r[0], r[1]) for r in _dxgi_adapters(group)]
 
 
-def _dxgi_adapters(group: int) -> list[tuple[int, int, int, str]]:
+def _luid_key(high: int, low: int) -> str:
+    """An adapter LUID written as the WDDM counter instance names carry it,
+    lower case: ``0x<high>_0x<low>``, each part 8 hex digits."""
+    return f"0x{high & 0xFFFFFFFF:08x}_0x{low & 0xFFFFFFFF:08x}"
+
+
+def _dxgi_local_by_adapter() -> dict[str, tuple[int, int]]:
+    """``{luid: (budget, current_usage)}`` bytes of the LOCAL segment group for
+    THIS process on each hardware DXGI adapter (:func:`_dxgi_adapters`),
+    keyed by :func:`_luid_key`. Raises as :func:`_dxgi_adapters` does."""
+    return {r[4]: (r[0], r[1])
+            for r in _dxgi_adapters(_DXGI_MEMORY_SEGMENT_GROUP_LOCAL, with_luid=True)}
+
+
+def _dxgi_adapters(group: int, with_luid: bool = False) -> list[tuple]:
     """``(budget, current_usage, dedicated, name)`` for THIS process, one
-    entry per hardware DXGI adapter: the budget and usage in bytes of segment
+    entry per hardware DXGI adapter, with the adapter's :func:`_luid_key` as a
+    fifth item when *with_luid*: the budget and usage in bytes of segment
     group *group* from
     ``IDXGIAdapter3::QueryVideoMemoryInfo``, and the adapter's dedicated video
     memory in bytes and its description (``DXGI_ADAPTER_DESC1``).
@@ -1083,8 +1134,12 @@ def _dxgi_adapters(group: int) -> list[tuple[int, int, int, str]]:
                     if hr != 0:
                         raise OSError("IDXGIAdapter3::QueryVideoMemoryInfo failed "
                                       f"(0x{hr & 0xFFFFFFFF:08x})")
-                    out.append((int(info.Budget), int(info.CurrentUsage),
-                                int(desc.DedicatedVideoMemory), str(desc.Description)))
+                    entry = (int(info.Budget), int(info.CurrentUsage),
+                             int(desc.DedicatedVideoMemory), str(desc.Description))
+                    if with_luid:
+                        entry += (_luid_key(desc.AdapterLuid.HighPart,
+                                            desc.AdapterLuid.LowPart),)
+                    out.append(entry)
                 finally:
                     _com_method(adapter3, _VT_RELEASE)(adapter3)
             finally:
@@ -1184,32 +1239,35 @@ class PagedVram(NamedTuple):
 
 def process_paged_vram() -> PagedVram:
     """How much of THIS process's video memory Windows holds in shared system
-    memory instead of VRAM: the DXGI usage summed over every adapter on which
-    the process uses at least ``_BUDGET_ADAPTER_MIN_USAGE``, less the WDDM
-    dedicated usage summed over the adapters :func:`process_gpu_memory`
-    counts, at least 0. *usage* and *budget* are those DXGI sums,
-    *dedicated* is the WDDM sum.
+    memory instead of VRAM, summed over every adapter on which DXGI shows the
+    process any LOCAL usage: on each, the DXGI usage less the WDDM dedicated
+    usage of the same adapter (matched by LUID, :func:`_luid_key`), at least
+    0. *usage* and *budget* are the DXGI sums and *dedicated* the WDDM sum
+    over those adapters.
 
     Unlike the WDDM ``Shared Usage`` counter it leaves out pinned host
-    memory (host buffers a GPU runtime allocates for transfers), which is
-    never VRAM. *paged* is None, with the reason in *why*, on every platform
-    but Windows, when the DXGI query fails, when no adapter qualifies, and
-    when the WDDM counters are unavailable. Never raises."""
+    memory. 0 for a process with no DXGI usage. *paged* is None, with what
+    was missing in *why*, on every platform but Windows, when the DXGI query
+    fails, when the WDDM counters cannot be read, and when an adapter with
+    DXGI usage has no WDDM counter instance. Never raises."""
     if sys.platform != "win32":
         return PagedVram(None, 0, 0, 0, "Windows video memory counters exist on Windows only")
     try:
-        readings = _dxgi_local_memory()
+        readings = _dxgi_local_by_adapter()
     except Exception as e:
         logger.debug("gpu_usage: DXGI video memory usage unavailable: %s", e)
         return PagedVram(None, 0, 0, 0,
                          f"the DXGI video memory query failed ({type(e).__name__})")
-    held = [r for r in readings if r[1] >= _BUDGET_ADAPTER_MIN_USAGE]
-    if not held:
+    held = {luid: r for luid, r in readings.items() if r[1] > 0}
+    wddm = process_gpu_memory_by_adapter()
+    if wddm is None:
         return PagedVram(None, 0, 0, 0,
-                         "DXGI shows no adapter on which this process uses video memory")
-    reading = process_gpu_memory()
-    if reading is None:
-        return PagedVram(None, 0, 0, 0, "the WDDM GPU Process Memory counters are unavailable")
-    usage = sum(r[1] for r in held)
-    return PagedVram(max(0, usage - reading[0]), reading[0], usage,
-                     sum(r[0] for r in held), "")
+                         "the WDDM GPU Process Memory counters could not be read")
+    missing = sorted(luid for luid in held if luid not in wddm)
+    if missing:
+        return PagedVram(None, 0, 0, 0,
+                         "no WDDM GPU Process Memory counter for adapter "
+                         + ", ".join(missing))
+    paged = sum(max(0, r[1] - wddm[luid][0]) for luid, r in held.items())
+    return PagedVram(paged, sum(wddm[luid][0] for luid in held),
+                     sum(r[1] for r in held.values()), sum(r[0] for r in held.values()), "")

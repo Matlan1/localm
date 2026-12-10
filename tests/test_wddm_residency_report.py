@@ -17,7 +17,9 @@ from tests._fake_batch import fake_batch_init
 
 API = "localm.inference.backends.llamacpp.llama.api"
 READ = "localm.gpu_usage.process_gpu_memory"
-DXGI = "localm.gpu_usage._dxgi_local_memory"
+DXGI = "localm.gpu_usage._dxgi_local_by_adapter"
+BY = "localm.gpu_usage.process_gpu_memory_by_adapter"
+MIB = 1024 ** 2
 GB = 1024 ** 3
 SAID = "of this model's GPU memory in shared system memory"
 BACK = "moved this model's GPU memory back to VRAM"
@@ -45,19 +47,32 @@ def _api():
     return api, cp
 
 
+def _by(reading):
+    """WDDM counters by adapter: a ``(dedicated, shared)`` pair is adapter a0."""
+    return {"a0": reading} if isinstance(reading, tuple) else reading
+
+
 def _dxgi_for(reading):
-    """One adapter whose DXGI usage is all of *reading* (nothing pinned)."""
+    """DXGI by adapter for *reading*: one adapter a0 whose DXGI usage is all of
+    it (nothing pinned), a list of ``(budget, usage)`` as adapters a0, a1, ...,
+    or an exception to raise."""
+    if isinstance(reading, list):
+        return {f"a{i}": r for i, r in enumerate(reading)}
     if reading is None:
-        return [(int(20 * GB), int(10 * GB))]
-    return [(int(20 * GB), reading[0] + reading[1])]
+        return {"a0": (int(20 * GB), int(10 * GB))}
+    return {"a0": (int(20 * GB), reading[0] + reading[1])}
+
+
+def _dxgi_mock(reading, dxgi):
+    if isinstance(dxgi, BaseException):
+        return MagicMock(side_effect=dxgi)
+    return MagicMock(return_value=_dxgi_for(reading if dxgi is None else dxgi))
 
 
 def _generate(llm, api, reading, prompt=(1, 2, 3), n=4, platform="win32", dxgi=None):
-    read = MagicMock(return_value=reading)
-    dxgi_read = (MagicMock(side_effect=dxgi) if isinstance(dxgi, BaseException)
-                 else MagicMock(return_value=_dxgi_for(reading) if dxgi is None else dxgi))
-    with patch(API, api), patch(READ, read), patch.object(sys, "platform", platform), \
-         patch(DXGI, dxgi_read), \
+    read = MagicMock(return_value=_by(reading))
+    with patch(API, api), patch(BY, read), patch.object(sys, "platform", platform), \
+         patch(DXGI, _dxgi_mock(reading, dxgi)), \
          patch("localm.inference.backends.llamacpp.llama._build_sampler", return_value=999):
         out = list(llm._generate(prompt_tokens=list(prompt), max_new_tokens=n,
                                  temperature=0.0, top_k=1, top_p=1.0, repeat_penalty=1.0))
@@ -133,11 +148,21 @@ class TestReport:
         llm = _llm()
         api, _cp = _api()
         with caplog.at_level(logging.INFO, logger="localm"):
-            _generate(llm, api, (int(18 * GB), int(5 * GB)),
+            _generate(llm, api, {"a0": (9 * GB, 2 * GB), "a1": (9 * GB, 3 * GB)},
                       dxgi=[(int(14 * GB), int(10 * GB)), (int(14 * GB), int(11 * GB))])
         text = _lines(caplog, SAID)[0].getMessage()
         assert "Windows holds 3.00 GB of this model's GPU memory in shared system memory" in text
         assert "(18.00 GB in VRAM)" in text
+
+    def test_a_model_almost_fully_moved_out_of_vram_is_reported(self, caplog):
+        llm = _llm()
+        api, _cp = _api()
+        with caplog.at_level(logging.INFO, logger="localm"):
+            _generate(llm, api, (100 * MIB, 6 * GB + 300 * MIB),
+                      dxgi=[(int(14 * GB), 6 * GB + 100 * MIB)])
+        text = _lines(caplog, SAID)[0].getMessage()
+        assert "Windows holds 6.00 GB of this model's GPU memory in shared system memory" in text
+        assert "(0.10 GB in VRAM)" in text
 
     def test_the_context_is_never_recreated_for_it(self):
         llm = _llm()
@@ -197,11 +222,11 @@ class TestReport:
         assert not _lines(caplog, SAID)
 
     @pytest.mark.parametrize("reading, dxgi, why", [
-        (None, None, "the WDDM GPU Process Memory counters are unavailable"),
+        (None, None, "the WDDM GPU Process Memory counters could not be read"),
         (DEMOTED, OSError("no dxgi"), "the DXGI video memory query failed (OSError)"),
-        (DEMOTED, [(int(14 * GB), 100 * 1024 ** 2)],
-         "DXGI shows no adapter on which this process uses video memory"),
-    ], ids=["no-wddm", "dxgi-fails", "no-dxgi-adapter"])
+        ({"zz": DEMOTED}, [(int(14 * GB), int(12.94 * GB))],
+         "no WDDM GPU Process Memory counter for adapter a0"),
+    ], ids=["no-wddm", "dxgi-fails", "no-wddm-instance-for-the-adapter"])
     def test_an_unmeasurable_process_is_said_once_with_the_reason(self, caplog, reading,
                                                                   dxgi, why):
         llm = _llm()
@@ -282,39 +307,80 @@ class TestSlotSeam:
     def test_the_slot_seam_checks_and_plans_nothing_for_it(self):
         from localm.inference.backends.llamacpp._slots import LlamaSlotOps
         llm = _llm(capacity=8192)
-        read = MagicMock(return_value=DEMOTED)
-        with patch(READ, read), patch(DXGI, return_value=_dxgi_for(DEMOTED)), \
+        read = MagicMock(return_value=_by(DEMOTED))
+        with patch(BY, read), patch(DXGI, return_value=_dxgi_for(DEMOTED)), \
                 patch.object(sys, "platform", "win32"):
             assert LlamaSlotOps(llm).rightsize(100, 5000) is None
         assert read.call_count == 1 and llm._residency_reported is True
 
 
 class TestProcessPagedVram:
-    @pytest.mark.parametrize("dxgi, reading, want", [
-        ([(14 * GB, 13 * GB)], (10 * GB, 4 * GB), (3 * GB, 10 * GB, 13 * GB, 14 * GB, "")),
-        ([(14 * GB, 9 * GB)], (10 * GB, 4 * GB), (0, 10 * GB, 9 * GB, 14 * GB, "")),
-        ([(14 * GB, 10 * GB), (12 * GB, 9 * GB), (8 * GB, 1024)], (17 * GB, 4 * GB),
+    @pytest.mark.parametrize("dxgi, wddm, want", [
+        ({"a0": (14 * GB, 13 * GB)}, {"a0": (10 * GB, 4 * GB)},
+         (3 * GB, 10 * GB, 13 * GB, 14 * GB, "")),
+        ({"a0": (14 * GB, 9 * GB)}, {"a0": (10 * GB, 4 * GB)},
+         (0, 10 * GB, 9 * GB, 14 * GB, "")),
+        ({"a0": (14 * GB, 10 * GB), "a1": (12 * GB, 9 * GB), "igpu": (8 * GB, 0)},
+         {"a0": (9 * GB, 2 * GB), "a1": (8 * GB, 1 * GB), "igpu": (5 * MIB, 0)},
          (2 * GB, 17 * GB, 19 * GB, 26 * GB, "")),
-    ], ids=["usage-past-dedicated", "usage-under-dedicated", "two-adapters-summed"])
-    def test_dxgi_usage_less_dedicated(self, dxgi, reading, want):
-        with patch(DXGI, return_value=dxgi), patch(READ, return_value=reading), \
+        ({"a0": (14 * GB, 6 * GB + 100 * MIB)}, {"a0": (100 * MIB, 6 * GB + 300 * MIB)},
+         (6 * GB, 100 * MIB, 6 * GB + 100 * MIB, 14 * GB, "")),
+        ({"a0": (14 * GB, 10 * GB), "a1": (4 * GB, 300 * MIB)},
+         {"a0": (10 * GB, 1 * GB), "a1": (200 * MIB, 100 * MIB)},
+         (100 * MIB, 10 * GB + 200 * MIB, 10 * GB + 300 * MIB, 18 * GB, "")),
+        ({"a0": (14 * GB, 11 * GB), "a1": (4 * GB, 230 * MIB)},
+         {"a0": (10 * GB, 2 * GB), "a1": (300 * MIB, 0)},
+         (1 * GB, 10 * GB + 300 * MIB, 11 * GB + 230 * MIB, 18 * GB, "")),
+    ], ids=["usage-past-dedicated", "usage-under-dedicated", "two-adapters-summed",
+            "almost-all-moved-out", "borderline-second-adapter-small-dedicated",
+            "borderline-second-adapter-small-usage"])
+    def test_dxgi_usage_less_dedicated_per_adapter(self, dxgi, wddm, want):
+        with patch(DXGI, return_value=dxgi), patch(BY, return_value=wddm), \
                 patch.object(sys, "platform", "win32"):
             assert tuple(gpu_usage.process_paged_vram()) == want
 
-    @pytest.mark.parametrize("platform, dxgi, reading, why", [
-        ("linux", [(14 * GB, 13 * GB)], (10 * GB, 4 * GB), "on Windows only"),
-        ("win32", OSError("x"), (10 * GB, 4 * GB), "the DXGI video memory query failed (OSError)"),
-        ("win32", [(14 * GB, 1024)], (10 * GB, 4 * GB), "no adapter on which this process"),
-        ("win32", [(14 * GB, 13 * GB)], None, "GPU Process Memory counters are unavailable"),
-    ], ids=["not-windows", "dxgi-fails", "no-adapter", "no-wddm"])
-    def test_an_unmeasurable_reading_is_none_with_the_reason(self, platform, dxgi, reading,
-                                                             why):
+    def test_a_process_without_video_memory_has_nothing_moved_out(self):
+        with patch(DXGI, return_value={"a0": (14 * GB, 0)}), patch(BY, return_value={}), \
+                patch.object(sys, "platform", "win32"):
+            assert tuple(gpu_usage.process_paged_vram()) == (0, 0, 0, 0, "")
+
+    @pytest.mark.parametrize("platform, dxgi, wddm, why", [
+        ("linux", {"a0": (14 * GB, 13 * GB)}, {"a0": (10 * GB, 4 * GB)},
+         "Windows video memory counters exist on Windows only"),
+        ("win32", OSError("x"), {"a0": (10 * GB, 4 * GB)},
+         "the DXGI video memory query failed (OSError)"),
+        ("win32", {"a0": (14 * GB, 13 * GB)}, None,
+         "the WDDM GPU Process Memory counters could not be read"),
+        ("win32", {"a0": (14 * GB, 13 * GB), "a1": (8 * GB, 2 * GB)}, {"a0": (10 * GB, 4 * GB)},
+         "no WDDM GPU Process Memory counter for adapter a1"),
+    ], ids=["not-windows", "dxgi-fails", "no-wddm", "adapter-without-wddm-instance"])
+    def test_an_unmeasurable_reading_is_none_with_what_was_missing(self, platform, dxgi, wddm,
+                                                                   why):
         dxgi_read = (MagicMock(side_effect=dxgi) if isinstance(dxgi, BaseException)
                      else MagicMock(return_value=dxgi))
-        with patch(DXGI, dxgi_read), patch(READ, return_value=reading), \
+        with patch(DXGI, dxgi_read), patch(BY, return_value=wddm), \
                 patch.object(sys, "platform", platform):
             got = gpu_usage.process_paged_vram()
-        assert got.paged is None and why in got.why
+        assert got.paged is None and got.why == why
+
+    @pytest.mark.usefixtures("fresh_proc_state")
+    def test_the_wddm_counters_are_keyed_by_the_adapter_luid(self):
+        pdh = _fake_pdh({
+            "Dedicated Usage": {"pid_7_luid_0x00000000_0x0000FD90_phys_0": 9 * GB,
+                                "pid_7_luid_0x00000000_0x0000FD90_phys_1": GB,
+                                "pid_7_luid_0x00000000_0x00001234_phys_0": 5 * MIB},
+            "Shared Usage": {"pid_7_luid_0x00000000_0x0000FD90_phys_0": 2 * GB,
+                             "pid_7_luid_0x00000000_0x0000FD90_phys_1": 0,
+                             "pid_7_luid_0x00000000_0x00001234_phys_0": MIB},
+        })
+        with patch.dict(sys.modules, {"win32pdh": pdh}), patch.object(sys, "platform", "win32"):
+            assert gpu_usage.process_gpu_memory_by_adapter(7) == {
+                "0x00000000_0x0000fd90": (10 * GB, 2 * GB),
+                "0x00000000_0x00001234": (5 * MIB, MIB)}
+
+    def test_the_luid_key_is_the_one_the_wddm_instance_names_carry(self):
+        assert gpu_usage._luid_key(0, 0xFD90) == "0x00000000_0x0000fd90"
+        assert gpu_usage._luid_key(-1, 0x1) == "0xffffffff_0x00000001"
 
 
 def _fake_pdh(arrays, fail=None):
