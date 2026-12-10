@@ -91,8 +91,9 @@ def test_the_isolated_run_adds_the_scan_only_when_asked(monkeypatch):
 
 
 def test_run_checks_runs_the_scan_as_a_sixth_check_only_when_asked(monkeypatch):
-    ok = lambda key: diagnostics.CheckResult(key=key, label=key, status=diagnostics.OK,
-                                             summary="", findings=())
+    def ok(key):
+        return diagnostics.CheckResult(key=key, label=key, status=diagnostics.OK,
+                                       summary="", findings=())
     monkeypatch.setattr(diagnostics, "check_llama_lib", lambda: ok("llama_lib"))
     monkeypatch.setattr(diagnostics, "check_native_abi", lambda: ok("native_abi"))
     monkeypatch.setattr(diagnostics, "check_worker_spawn", lambda: ok("worker_spawn"))

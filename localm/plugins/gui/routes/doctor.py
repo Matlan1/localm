@@ -130,7 +130,7 @@ def register(app: FastAPI, ctx) -> None:
             try:
                 body = json.loads(raw)
             except (ValueError, RecursionError):
-                raise HTTPException(400, "The request body must be JSON.")
+                raise HTTPException(400, "The request body must be JSON.") from None
             if not isinstance(body, dict):
                 raise HTTPException(400, "The request body must be a JSON object.")
             scan_models = body.get("scan_models", False)
