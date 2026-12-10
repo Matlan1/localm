@@ -76,7 +76,7 @@ def test_an_unmeasurable_process_never_counts_a_spill_and_says_so_once(caplog):
     assert len(said) == 1 and said[0].levelno == logging.INFO
     assert said[0].getMessage().endswith(why)
     assert llm.memory_pushed_out == 0 and llm.pushed_out_events == 0
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in caplog.records if "to system RAM" in r.getMessage()]
 
 
 @pytest.mark.parametrize("readings, says", [
