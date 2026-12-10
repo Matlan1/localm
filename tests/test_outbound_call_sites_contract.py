@@ -30,16 +30,11 @@ _REQUESTS_VERBS = {"get", "post", "put", "delete", "head", "patch", "request",
 _CLASSES = {"self", "peer", "operator-cli", "comfy", "fixed-host"}
 
 _CLASSIFIED = {
-    ("cli/_core.py", "server_call"): "operator-cli",
-    ("cli/models.py", "_rename_on_running_server"): "operator-cli",
-    ("cli/models.py", "unload_cmd"): "operator-cli",
     ("cli/models.py", "stop_cmd"): "operator-cli",
-    ("cli/plugins.py", "_runtime_fields"): "operator-cli",
-    ("cli/plugins.py", "_runtime_plugin_config"): "operator-cli",
-    ("cli/rag.py", "_cli_rag_embed_fn._embed"): "operator-cli",
     ("gpu_registry.py", "_get_status"): "peer",
     ("gpu_registry.py", "_post_json"): "peer",
     ("http_ssl.py", "_open"): "fixed-host",
+    ("http_ssl.py", "send"): "operator-cli",
     ("inference/_hang_alarm.py", "_probe_once"): "self",
     # The applier cannot import localm (``-I -S``); it asks the server it let through.
     ("update_mechanism/applier.py", "whoami"): "self",
@@ -53,7 +48,7 @@ _CLASSIFIED = {
     ("inference/server_switch.py", "switch_server_model"): "operator-cli",
     ("instances.py", "fetch_any_whoami"): "peer",
     ("media/comfy_client.py", "comfy_port_holder"): "comfy",
-    ("media/koboldcpp/server.py", "_Server.__init__"): "fixed-host",
+    ("media/koboldcpp/server.py", "_credential_opener"): "fixed-host",
     ("netpin.py", "pinned_session"): "fixed-host",
     ("plugins/coder/backends/http.py", "_post_with_retry"): "operator-cli",
     ("plugins/coder/backends/http.py", "HTTPBackend._get"): "operator-cli",

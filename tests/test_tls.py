@@ -11,6 +11,7 @@ import ipaddress
 import json
 import socket
 import sys
+from pathlib import Path
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -233,14 +234,240 @@ def test_wrong_san_leaf_regenerates(tmp_path):
     assert "172.16.0.9" in ips
 
 
-def test_corrupt_ca_is_replaced(tmp_path):
+def _ca_files(home):
+    return {p.name: p.read_bytes() for p in (tls.ca_cert_path(home), tls._ca_key_path(home))
+            if p.exists()}
+
+
+def _break_leaf(home):
+    tls._leaf_cert_path(home).unlink()
+
+
+@pytest.mark.parametrize("damage, words", [
+    ("cert", "ca.crt is not a readable certificate"),
+    ("key", "ca.key is not a readable private key"),
+    ("no-key", "ca.key is missing"),
+    ("no-cert", "ca.crt is missing"),
+    ("other-key", "ca.key does not belong to ca.crt"),
+])
+def test_a_damaged_ca_is_refused_and_left_in_place(tmp_path, damage, words):
+    """A damaged CA is never replaced on its own: ensure_cert raises with a
+    message that names the damage and both ways to recover, and the files on
+    disk stay exactly as they were."""
     tls.ensure_cert(tmp_path)
-    tls.ca_cert_path(tmp_path).write_text("not a certificate")
-    # A corrupt CA must not wedge startup: a fresh CA + leaf are minted.
+    _break_leaf(tmp_path)
+    if damage == "cert":
+        tls.ca_cert_path(tmp_path).write_text("not a certificate")
+    elif damage == "key":
+        tls._ca_key_path(tmp_path).write_text("not a key")
+    elif damage == "no-key":
+        tls._ca_key_path(tmp_path).unlink()
+    elif damage == "no-cert":
+        tls.ca_cert_path(tmp_path).unlink()
+    else:
+        other = tmp_path / "other"
+        tls.ensure_cert(other)
+        tls._ca_key_path(tmp_path).write_bytes(tls._ca_key_path(other).read_bytes())
+    before = _ca_files(tmp_path)
+
+    with pytest.raises(tls.CAUnusable) as info:
+        tls.ensure_cert(tmp_path)
+
+    msg = str(info.value)
+    assert words in msg
+    assert "did not replace it" in msg
+    assert "Restore ca.crt and ca.key from a backup" in msg
+    assert "localm tls regenerate-ca" in msg
+    assert "localm-ca.crt" in msg
+    assert _ca_files(tmp_path) == before
+    assert not tls._leaf_cert_path(tmp_path).exists()
+
+
+def test_an_unreadable_ca_is_refused_with_the_fix(tmp_path, monkeypatch):
+    tls.ensure_cert(tmp_path)
+    _break_leaf(tmp_path)
+    before = _ca_files(tmp_path)
+    key_path = tls._ca_key_path(tmp_path)
+    real_read = Path.read_bytes
+
+    def read_bytes(self):
+        if self == key_path:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    with pytest.raises(tls.CAUnusable) as info:
+        tls.ensure_cert(tmp_path)
+    monkeypatch.undo()
+
+    msg = str(info.value)
+    assert "cannot read its local CA" in msg and "Permission denied" in msg
+    assert str(key_path) in msg
+    assert "Give this user account access to" in msg
+    assert _ca_files(tmp_path) == before
+
+
+def test_a_failed_ca_write_leaves_no_half_ca(tmp_path, monkeypatch):
+    """A CA whose key cannot be written leaves nothing behind, so the next
+    start makes a whole CA instead of refusing a half one."""
+    real = tls._write_private
+
+    def full_disk(path, data):
+        if path.name.startswith("ca.key"):
+            raise OSError(28, "No space left on device", str(path))
+        return real(path, data)
+
+    monkeypatch.setattr(tls, "_write_private", full_disk)
+    with pytest.raises(OSError) as info:
+        tls.ensure_cert(tmp_path)
+    assert info.value.errno == 28
+    monkeypatch.undo()
+    assert sorted(p.name for p in tls.tls_dir(tmp_path).glob("ca.*")) == []
+
     cert_path, _ = tls.ensure_cert(tmp_path)
-    leaf = _load(cert_path)
-    ca = _load(tls.ca_cert_path(tmp_path))
-    assert leaf.issuer == ca.subject
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(tmp_path)))
+
+
+def test_a_ca_change_stopped_before_its_moves_keeps_the_old_ca(tmp_path):
+    tls.ensure_cert(tmp_path)
+    _break_leaf(tmp_path)
+    before = _ca_files(tmp_path)
+    other = tmp_path / "other"
+    tls.ensure_cert(other)
+    new_cert, new_key = tls._new_ca_paths(tmp_path)
+    new_cert.write_bytes(tls.ca_cert_path(other).read_bytes())
+    new_key.write_bytes(tls._ca_key_path(other).read_bytes())
+
+    cert_path, _ = tls.ensure_cert(tmp_path)
+
+    assert _ca_files(tmp_path) == before
+    assert not new_cert.exists() and not new_key.exists()
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(tmp_path)))
+
+
+def test_a_ca_change_stopped_between_its_moves_is_finished(tmp_path):
+    """ca.key already holds the new key and ca.crt.new the new certificate:
+    the next start moves the certificate in rather than refusing a mismatch."""
+    tls.ensure_cert(tmp_path)
+    _break_leaf(tmp_path)
+    other = tmp_path / "other"
+    tls.ensure_cert(other)
+    new_cert, _ = tls._new_ca_paths(tmp_path)
+    new_cert.write_bytes(tls.ca_cert_path(other).read_bytes())
+    tls._ca_key_path(tmp_path).write_bytes(tls._ca_key_path(other).read_bytes())
+
+    cert_path, _ = tls.ensure_cert(tmp_path)
+
+    assert tls.ca_cert_path(tmp_path).read_bytes() == tls.ca_cert_path(other).read_bytes()
+    assert not new_cert.exists()
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(other)))
+
+
+@pytest.mark.parametrize("stale", ["half written", "other key"])
+def test_a_stale_new_ca_certificate_is_removed_on_the_next_start(tmp_path, stale):
+    """A ca.crt.new that is no whole certificate of ca.key is left over from a
+    change that never moved anything: it goes, and the CA on disk stays."""
+    tls.ensure_cert(tmp_path)
+    _break_leaf(tmp_path)
+    before = _ca_files(tmp_path)
+    new_cert, _ = tls._new_ca_paths(tmp_path)
+    if stale == "half written":
+        new_cert.write_text("-----BEGIN CERTIFICATE-----\nMIIB")
+    else:
+        other = tmp_path / "other"
+        tls.ensure_cert(other)
+        new_cert.write_bytes(tls.ca_cert_path(other).read_bytes())
+
+    cert_path, _ = tls.ensure_cert(tmp_path)
+
+    assert not new_cert.exists()
+    assert _ca_files(tmp_path) == before
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(tmp_path)))
+
+
+def test_a_missing_ca_is_still_made(tmp_path):
+    cert_path, _ = tls.ensure_cert(tmp_path)
+    assert set(_ca_files(tmp_path)) == {"ca.crt", "ca.key"}
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(tmp_path)))
+
+
+def test_a_ca_copied_into_a_new_home_is_used(tmp_path):
+    """A CA copied or restored into a home's tls folder (the copies take the
+    destination's inherited permissions) is readable after the lock-down and
+    signs the new leaf, so devices that trust it keep working."""
+    import shutil
+    src = tmp_path / "old"
+    tls.ensure_cert(src)
+    new = tmp_path / "new"
+    tls.tls_dir(new).mkdir(parents=True)
+    for p in (tls.ca_cert_path(src), tls._ca_key_path(src)):
+        shutil.copyfile(p, tls.tls_dir(new) / p.name)
+
+    cert_path, _ = tls.ensure_cert(new)
+
+    assert tls.ca_cert_path(new).read_bytes() == tls.ca_cert_path(src).read_bytes()
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(src)))
+    if sys.platform == "win32":
+        from tests._win_acl import aces, owner_only
+        for p in (tls.ca_cert_path(new), tls._ca_key_path(new), tls.tls_dir(new)):
+            assert owner_only(p), (p.name, aces(p))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs")
+def test_a_home_left_with_empty_acls_is_repaired_on_the_next_start(tmp_path):
+    """A tls folder locked without an inheritable grant leaves a CA copied into
+    it with an empty ACL. The TLS step of the next start (ensure_cert, what a
+    network bind runs) gives the owner access back and uses that same CA."""
+    import shutil
+    import subprocess
+    from localm.storekit import current_user_sid
+    from tests._win_acl import OTHERS_ALLOWED, aces, owner_only
+    src = tmp_path / "old"
+    tls.ensure_cert(src)
+    home = tmp_path / "home"
+    d = tls.tls_dir(home)
+    d.mkdir(parents=True)
+    for p in (tls.ca_cert_path(src), tls._ca_key_path(src)):
+        shutil.copyfile(p, d / p.name)
+    subprocess.run(["icacls", str(d), "/inheritance:r", "/grant:r", f"*{current_user_sid()}:F"],
+                   check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    for p in (d, d / "ca.crt", d / "ca.key"):
+        subprocess.run(["icacls", str(p), "/remove:g", *(f"*{s}" for s in OTHERS_ALLOWED)],
+                       check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    with pytest.raises(PermissionError):
+        (d / "ca.key").read_bytes()
+    assert aces(d / "ca.key") == []
+
+    cert_path, _ = tls.ensure_cert(home)
+
+    assert tls.ca_cert_path(home).read_bytes() == tls.ca_cert_path(src).read_bytes()
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(src)))
+    for p in (tls.ca_cert_path(home), tls._ca_key_path(home)):
+        assert owner_only(p), (p.name, aces(p))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs")
+def test_dir_lock_down_keeps_contents_readable_by_the_owner(tmp_path):
+    """restrict_file_perms on a folder leaves the user's own entry inherited by
+    what is inside: files already there and files copied in later."""
+    import shutil
+    from localm.storekit import restrict_file_perms
+    from tests._win_acl import aces, owner_only
+    d = tmp_path / "locked"
+    d.mkdir()
+    (d / "sub").mkdir()
+    (d / "before.txt").write_text("a", encoding="utf-8")
+    (d / "sub" / "deep.txt").write_text("b", encoding="utf-8")
+    (tmp_path / "outside.txt").write_text("c", encoding="utf-8")
+
+    assert restrict_file_perms(d, mode=0o700) is True
+    shutil.copyfile(tmp_path / "outside.txt", d / "after.txt")
+
+    assert (d / "before.txt").read_text(encoding="utf-8") == "a"
+    assert (d / "sub" / "deep.txt").read_text(encoding="utf-8") == "b"
+    assert (d / "after.txt").read_text(encoding="utf-8") == "c"
+    for p in (d, d / "sub", d / "before.txt", d / "sub" / "deep.txt", d / "after.txt"):
+        assert owner_only(p), (p.name, aces(p))
 
 
 # ------------------------------------------------------------------ #
@@ -688,3 +915,24 @@ def test_leaf_valid_past_the_ca_is_not_reused_once_the_ca_enters_its_renewal_win
     monkeypatch.setattr(
         tls, "_now", lambda: ca_end - timedelta(days=tls._RENEW_MARGIN_DAYS - 1))
     assert tls._leaf_is_reusable(tmp_path, ["localhost"], ["127.0.0.1"]) is False
+
+
+def test_regenerate_ca_replaces_a_damaged_ca_and_keeps_the_old_files(tmp_path):
+    tls.ensure_cert(tmp_path)
+    tls.ca_cert_path(tmp_path).write_text("not a certificate")
+    old_key = tls._ca_key_path(tmp_path).read_bytes()
+
+    kept = tls.regenerate_ca(tmp_path)
+
+    assert kept is not None and kept.parent == tls.tls_dir(tmp_path)
+    assert (kept / "ca.crt").read_text() == "not a certificate"
+    assert (kept / "ca.key").read_bytes() == old_key
+    assert not tls._leaf_cert_path(tmp_path).exists()
+    cert_path, _ = tls.ensure_cert(tmp_path)
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(tmp_path)))
+    assert tls._ca_key_path(tmp_path).read_bytes() != old_key
+
+
+def test_regenerate_ca_in_an_empty_home_makes_one(tmp_path):
+    assert tls.regenerate_ca(tmp_path) is None
+    assert set(_ca_files(tmp_path)) == {"ca.crt", "ca.key"}
