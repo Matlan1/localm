@@ -76,6 +76,10 @@ def build() -> dict[str, dict]:
                 f"Plugin '{plugin}' installed and enabled, but its dependencies "
                 f"failed to install ({failed}): {dep_result.error}{note_line}",
                 is_error=True)
+        if mgr.install_unfinished(plugin):
+            return _text_result(
+                f"Plugin '{plugin}' installed and enabled, but its install step did not "
+                f"finish; installing it again retries it.{note_line}", is_error=True)
         return _text_result(
             f"Plugin '{plugin}' successfully installed and enabled.{note_line}")
 

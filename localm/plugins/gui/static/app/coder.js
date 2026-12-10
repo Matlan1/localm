@@ -1809,11 +1809,15 @@ export async function refreshResumable() {
   } catch { btn.style.display = "none"; }
 }
 
-export async function reattachSessions() {
+/** Register the coder sessions /api/coder/sessions lists and open the newest
+ *  when none is active. *isCurrent* is checked after each read; once it returns
+ *  false nothing is registered. */
+export async function reattachSessions(isCurrent = () => true) {
   try {
     const r = await fetch("/api/coder/sessions", { headers: authHeaders() });
-    if (!r.ok) return;
+    if (!r.ok || !isCurrent()) return;
     const data = await r.json();
+    if (!isCurrent()) return;
     _deferRebalance = true;
     try {
       for (const info of data.sessions) {
