@@ -71,6 +71,8 @@ TOOLS = {
     "localm/updater_handoff.py:_run_check:Popen": "the check the update mechanism of a build runs",
     "localm/update_mechanism/window.py:Window.start:Popen": "the small update window",
     "localm/vc_runtime.py:run_installer:ShellExecuteExW": "Microsoft's runtime installer",
+    "localm/procs.py:start_at_normal_memory_priority:Popen":
+        "the opener open_for_user starts at normal memory priority and waits for",
 }
 #: A program of the user: each of these goes through procs.open_for_user.
 USERS = {
@@ -83,6 +85,10 @@ USERS = {
     "localm/plugins/gui/cli.py:_open_attached:open": "web browser",
     "localm/plugins/gui/cli.py:_open_when_ready:open": "web browser",
     "localm/plugins/gui/cli.py:_serve_beside_native_window:open": "web browser",
+    "localm/procs.py:_opener_kind:open": "web browser, opened by open_for_user's opener",
+    "localm/procs.py:_opener_kind:open_new": "web browser, opened by open_for_user's opener",
+    "localm/procs.py:_opener_kind:open_new_tab": "web browser, opened by open_for_user's opener",
+    "localm/procs.py:_opener_kind:startfile": "file viewer, opened by open_for_user's opener",
 }
 #: The default of a parameter that is called through procs.open_for_user.
 USERS_DEFAULT = {
