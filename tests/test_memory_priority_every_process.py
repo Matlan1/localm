@@ -306,3 +306,19 @@ def test_a_failed_startfile_trampoline_raises(monkeypatch):
     monkeypatch.setattr(procs, "_own_children", lambda: set())
     with pytest.raises(OSError, match="could not open"):
         procs.open_for_user(os.startfile, "C:/missing.txt")  # type: ignore[attr-defined]
+
+
+def test_a_browser_trampoline_that_cannot_start_returns_false(monkeypatch, caplog):
+    import webbrowser
+    from localm import procs
+    monkeypatch.setattr(procs.sys, "platform", "win32")
+
+    def _fail(argv):
+        raise OSError("no interpreter")
+
+    monkeypatch.setattr(procs, "start_at_normal_memory_priority", _fail)
+    monkeypatch.setattr(procs, "_own_children", lambda: set())
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        assert procs.open_for_user(webbrowser.open, "http://127.0.0.1:1/") is False
+    assert any("opening the browser failed: no interpreter" in r.getMessage()
+               for r in caplog.records)

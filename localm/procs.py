@@ -771,7 +771,8 @@ def _open_at_normal_priority(call, args, kwargs):
     the program it opens does not inherit localm's very low priority. Returns
     what *call* would (True/False for the browser, None for startfile), or
     ``_NOT_OPENED`` for any other call, platform or arguments. A trampoline
-    that fails is logged at WARNING."""
+    that fails or cannot start is logged at WARNING; the browser then returns
+    False, as ``webbrowser.open`` does, and startfile raises OSError."""
     import sys
     kind = _opener_kind(call)
     if (sys.platform != "win32" or kind is None or kwargs or len(args) != 1
@@ -779,8 +780,14 @@ def _open_at_normal_priority(call, args, kwargs):
         return _NOT_OPENED
     import logging
     import subprocess
-    proc = start_at_normal_memory_priority(
-        [sys.executable, "-I", "-c", _TRAMPOLINE_CODE[kind], args[0]])
+    try:
+        proc = start_at_normal_memory_priority(
+            [sys.executable, "-I", "-c", _TRAMPOLINE_CODE[kind], args[0]])
+    except OSError as e:
+        if kind == "startfile":
+            raise
+        logging.getLogger("localm").warning("opening the browser failed: %s", e)
+        return False
     try:
         code = proc.wait(timeout=30)
     except subprocess.TimeoutExpired:
@@ -809,6 +816,9 @@ def start_at_normal_memory_priority(argv: list):
 
     create_suspended = 0x00000004
     create_no_window = 0x08000000
+    ntdll = ctypes.WinDLL("ntdll")  # type: ignore[attr-defined]
+    ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+    ntdll.NtResumeProcess.restype = ctypes.c_long
     proc = subprocess.Popen(argv, creationflags=create_suspended | create_no_window)
     handle = wintypes.HANDLE(int(proc._handle))  # type: ignore[attr-defined]
     try:
@@ -817,41 +827,12 @@ def start_at_normal_memory_priority(argv: list):
                 "%s: memory priority not set to normal (error %s); it runs at localm's "
                 "very low priority", argv[0], getattr(ctypes, "get_last_error", lambda: 0)())
     finally:
-        ntdll = ctypes.WinDLL("ntdll")  # type: ignore[attr-defined]
-        ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
-        ntdll.NtResumeProcess.restype = ctypes.c_long
         status = ntdll.NtResumeProcess(handle) & 0xFFFFFFFF
         if status != 0:
             logging.getLogger("localm").warning(
                 "%s: could not be resumed (status %#x); ending it", argv[0], status)
             proc.kill()
     return proc
-
-
-def process_memory_priority(handle) -> "int | None":
-    """The memory priority of the process behind *handle*
-    (``GetProcessInformation`` with ``ProcessMemoryPriority``); None when it
-    cannot be read or off Windows. Never raises."""
-    import sys
-    if sys.platform != "win32":
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        class _MemoryPriorityInformation(ctypes.Structure):
-            _fields_ = [("MemoryPriority", wintypes.ULONG)]
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-        kernel32.GetProcessInformation.argtypes = [
-            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-        kernel32.GetProcessInformation.restype = wintypes.BOOL
-        info = _MemoryPriorityInformation(0)
-        if not kernel32.GetProcessInformation(handle, 0, ctypes.byref(info), ctypes.sizeof(info)):
-            return None
-        return int(info.MemoryPriority)
-    except Exception:
-        return None
 
 
 def _set_memory_priority(handle, priority: int) -> bool:
