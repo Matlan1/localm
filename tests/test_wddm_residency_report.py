@@ -17,7 +17,7 @@ from tests._fake_batch import fake_batch_init
 
 API = "localm.inference.backends.llamacpp.llama.api"
 READ = "localm.gpu_usage.process_gpu_memory"
-BUDGET = "localm.gpu_usage.process_vram_budget"
+DXGI = "localm.gpu_usage._dxgi_local_memory"
 GB = 1024 ** 3
 SAID = "of this model's GPU memory in shared system memory"
 BACK = "moved this model's GPU memory back to VRAM"
@@ -45,10 +45,19 @@ def _api():
     return api, cp
 
 
-def _generate(llm, api, reading, prompt=(1, 2, 3), n=4, platform="win32", budget=None):
+def _dxgi_for(reading):
+    """One adapter whose DXGI usage is all of *reading* (nothing pinned)."""
+    if reading is None:
+        return [(int(20 * GB), int(10 * GB))]
+    return [(int(20 * GB), reading[0] + reading[1])]
+
+
+def _generate(llm, api, reading, prompt=(1, 2, 3), n=4, platform="win32", dxgi=None):
     read = MagicMock(return_value=reading)
+    dxgi_read = (MagicMock(side_effect=dxgi) if isinstance(dxgi, BaseException)
+                 else MagicMock(return_value=_dxgi_for(reading) if dxgi is None else dxgi))
     with patch(API, api), patch(READ, read), patch.object(sys, "platform", platform), \
-         patch(BUDGET, return_value=budget), \
+         patch(DXGI, dxgi_read), \
          patch("localm.inference.backends.llamacpp.llama._build_sampler", return_value=999):
         out = list(llm._generate(prompt_tokens=list(prompt), max_new_tokens=n,
                                  temperature=0.0, top_k=1, top_p=1.0, repeat_penalty=1.0))
@@ -88,21 +97,17 @@ class TestReport:
     def test_a_process_over_its_own_budget_is_named_as_the_cause(self, caplog):
         llm = _llm()
         api, _cp = _api()
-        budget = (int(12.5 * GB), int(12.94 * GB))
         with caplog.at_level(logging.INFO, logger="localm"):
-            _generate(llm, api, DEMOTED, budget=budget)
+            _generate(llm, api, DEMOTED, dxgi=[(int(12.5 * GB), int(12.94 * GB))])
         text = _lines(caplog, SAID)[0].getMessage()
         assert "needs more than the 12.50 GB of VRAM Windows lets this process keep" in text
         assert "other programs" not in text
 
-    @pytest.mark.parametrize("budget", [(int(14 * GB), int(12.94 * GB)), None],
-                             ids=["within-budget", "no-budget-reading"])
-    def test_other_programs_are_named_when_this_process_fits_its_budget(self, caplog,
-                                                                         budget):
+    def test_other_programs_are_named_when_this_process_fits_its_budget(self, caplog):
         llm = _llm()
         api, _cp = _api()
         with caplog.at_level(logging.INFO, logger="localm"):
-            _generate(llm, api, DEMOTED, budget=budget)
+            _generate(llm, api, DEMOTED, dxgi=[(int(14 * GB), int(12.94 * GB))])
         text = _lines(caplog, SAID)[0].getMessage()
         assert "until other programs release VRAM and Windows moves it back" in text
         assert "needs more than" not in text
@@ -110,19 +115,29 @@ class TestReport:
     def test_pinned_host_memory_in_the_shared_counter_is_not_reported(self, caplog):
         llm = _llm()
         api, _cp = _api()
-        budget = (int(14 * GB), int(9.64 * GB) + 400 * 1024 ** 2)
         with caplog.at_level(logging.INFO, logger="localm"):
-            _generate(llm, api, DEMOTED, budget=budget)
+            _generate(llm, api, DEMOTED,
+                      dxgi=[(int(14 * GB), int(9.64 * GB) + 400 * 1024 ** 2)])
         assert not _lines(caplog, SAID)
 
     def test_the_amount_is_the_dxgi_usage_outside_vram(self, caplog):
         llm = _llm()
         api, _cp = _api()
-        budget = (int(14 * GB), int(12.94 * GB))
         with caplog.at_level(logging.INFO, logger="localm"):
-            _generate(llm, api, (int(9.64 * GB), int(3.70 * GB)), budget=budget)
+            _generate(llm, api, (int(9.64 * GB), int(3.70 * GB)),
+                      dxgi=[(int(14 * GB), int(12.94 * GB))])
         text = _lines(caplog, SAID)[0].getMessage()
         assert "Windows holds 3.30 GB of this model's GPU memory in shared system memory" in text
+
+    def test_a_model_on_two_gpus_sums_every_adapter(self, caplog):
+        llm = _llm()
+        api, _cp = _api()
+        with caplog.at_level(logging.INFO, logger="localm"):
+            _generate(llm, api, (int(18 * GB), int(5 * GB)),
+                      dxgi=[(int(14 * GB), int(10 * GB)), (int(14 * GB), int(11 * GB))])
+        text = _lines(caplog, SAID)[0].getMessage()
+        assert "Windows holds 3.00 GB of this model's GPU memory in shared system memory" in text
+        assert "(18.00 GB in VRAM)" in text
 
     def test_the_context_is_never_recreated_for_it(self):
         llm = _llm()
@@ -181,15 +196,24 @@ class TestReport:
             _generate(llm, api, (dedicated, shared))
         assert not _lines(caplog, SAID)
 
-    def test_unavailable_counters_are_said_once_at_debug(self, caplog):
+    @pytest.mark.parametrize("reading, dxgi, why", [
+        (None, None, "the WDDM GPU Process Memory counters are unavailable"),
+        (DEMOTED, OSError("no dxgi"), "the DXGI video memory query failed (OSError)"),
+        (DEMOTED, [(int(14 * GB), 100 * 1024 ** 2)],
+         "DXGI shows no adapter on which this process uses video memory"),
+    ], ids=["no-wddm", "dxgi-fails", "no-dxgi-adapter"])
+    def test_an_unmeasurable_process_is_said_once_with_the_reason(self, caplog, reading,
+                                                                  dxgi, why):
         llm = _llm()
         api, _cp = _api()
         with caplog.at_level(logging.DEBUG, logger="localm"):
-            _generate(llm, api, None)
+            _generate(llm, api, reading, dxgi=dxgi)
             _due(llm)
-            _generate(llm, api, None)
-        lines = _lines(caplog, "counters are unavailable")
-        assert len(lines) == 1 and lines[0].levelno == logging.DEBUG
+            _generate(llm, api, reading, dxgi=dxgi)
+        lines = _lines(caplog, "is not checked")
+        assert len(lines) == 1 and lines[0].levelno == logging.INFO
+        assert lines[0].getMessage().endswith(why)
+        assert not _lines(caplog, SAID)
 
 
 class TestGating:
@@ -259,22 +283,38 @@ class TestSlotSeam:
         from localm.inference.backends.llamacpp._slots import LlamaSlotOps
         llm = _llm(capacity=8192)
         read = MagicMock(return_value=DEMOTED)
-        with patch(READ, read), patch(BUDGET, return_value=None), \
+        with patch(READ, read), patch(DXGI, return_value=_dxgi_for(DEMOTED)), \
                 patch.object(sys, "platform", "win32"):
             assert LlamaSlotOps(llm).rightsize(100, 5000) is None
         assert read.call_count == 1 and llm._residency_reported is True
 
 
 class TestProcessPagedVram:
-    @pytest.mark.parametrize("budget, reading, paged", [
-        ((14 * GB, 13 * GB), (10 * GB, 4 * GB), 3 * GB),
-        ((14 * GB, 9 * GB), (10 * GB, 4 * GB), 0),
-        (None, (10 * GB, 4 * GB), None),
-        ((14 * GB, 13 * GB), None, None),
-    ], ids=["usage-past-dedicated", "usage-under-dedicated", "no-dxgi", "no-pdh"])
-    def test_dxgi_usage_less_dedicated(self, budget, reading, paged):
-        with patch(BUDGET, return_value=budget), patch(READ, return_value=reading):
-            assert gpu_usage.process_paged_vram() == paged
+    @pytest.mark.parametrize("dxgi, reading, want", [
+        ([(14 * GB, 13 * GB)], (10 * GB, 4 * GB), (3 * GB, 10 * GB, 13 * GB, 14 * GB, "")),
+        ([(14 * GB, 9 * GB)], (10 * GB, 4 * GB), (0, 10 * GB, 9 * GB, 14 * GB, "")),
+        ([(14 * GB, 10 * GB), (12 * GB, 9 * GB), (8 * GB, 1024)], (17 * GB, 4 * GB),
+         (2 * GB, 17 * GB, 19 * GB, 26 * GB, "")),
+    ], ids=["usage-past-dedicated", "usage-under-dedicated", "two-adapters-summed"])
+    def test_dxgi_usage_less_dedicated(self, dxgi, reading, want):
+        with patch(DXGI, return_value=dxgi), patch(READ, return_value=reading), \
+                patch.object(sys, "platform", "win32"):
+            assert tuple(gpu_usage.process_paged_vram()) == want
+
+    @pytest.mark.parametrize("platform, dxgi, reading, why", [
+        ("linux", [(14 * GB, 13 * GB)], (10 * GB, 4 * GB), "on Windows only"),
+        ("win32", OSError("x"), (10 * GB, 4 * GB), "the DXGI video memory query failed (OSError)"),
+        ("win32", [(14 * GB, 1024)], (10 * GB, 4 * GB), "no adapter on which this process"),
+        ("win32", [(14 * GB, 13 * GB)], None, "GPU Process Memory counters are unavailable"),
+    ], ids=["not-windows", "dxgi-fails", "no-adapter", "no-wddm"])
+    def test_an_unmeasurable_reading_is_none_with_the_reason(self, platform, dxgi, reading,
+                                                             why):
+        dxgi_read = (MagicMock(side_effect=dxgi) if isinstance(dxgi, BaseException)
+                     else MagicMock(return_value=dxgi))
+        with patch(DXGI, dxgi_read), patch(READ, return_value=reading), \
+                patch.object(sys, "platform", platform):
+            got = gpu_usage.process_paged_vram()
+        assert got.paged is None and why in got.why
 
 
 def _fake_pdh(arrays, fail=None):

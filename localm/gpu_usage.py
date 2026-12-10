@@ -35,7 +35,7 @@ from __future__ import annotations
 import ctypes
 import sys
 import threading
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from localm.debuglog import logger
 
@@ -1171,19 +1171,45 @@ def process_vram_budget() -> Optional[tuple[int, int]]:
     return held[0]
 
 
-def process_paged_vram() -> Optional[int]:
-    """Bytes of THIS process's video memory that Windows holds in shared
-    system memory instead of VRAM: the DXGI usage (:func:`process_vram_budget`)
-    less the WDDM dedicated usage (:func:`process_gpu_memory`), at least 0.
+class PagedVram(NamedTuple):
+    """One reading of :func:`process_paged_vram`. *paged* is None when the
+    reading could not be taken, and *why* then says why ("" otherwise); the
+    other fields are 0 then."""
+    paged: Optional[int]
+    dedicated: int
+    usage: int
+    budget: int
+    why: str
+
+
+def process_paged_vram() -> PagedVram:
+    """How much of THIS process's video memory Windows holds in shared system
+    memory instead of VRAM: the DXGI usage summed over every adapter on which
+    the process uses at least ``_BUDGET_ADAPTER_MIN_USAGE``, less the WDDM
+    dedicated usage summed over the adapters :func:`process_gpu_memory`
+    counts, at least 0. *usage* and *budget* are those DXGI sums,
+    *dedicated* is the WDDM sum.
 
     Unlike the WDDM ``Shared Usage`` counter it leaves out pinned host
     memory (host buffers a GPU runtime allocates for transfers), which is
-    never VRAM. None when either reading is unavailable (every platform but
-    Windows, or a process holding VRAM on several adapters). Never raises."""
-    budget = process_vram_budget()
-    if budget is None:
-        return None
+    never VRAM. *paged* is None, with the reason in *why*, on every platform
+    but Windows, when the DXGI query fails, when no adapter qualifies, and
+    when the WDDM counters are unavailable. Never raises."""
+    if sys.platform != "win32":
+        return PagedVram(None, 0, 0, 0, "Windows video memory counters exist on Windows only")
+    try:
+        readings = _dxgi_local_memory()
+    except Exception as e:
+        logger.debug("gpu_usage: DXGI video memory usage unavailable: %s", e)
+        return PagedVram(None, 0, 0, 0,
+                         f"the DXGI video memory query failed ({type(e).__name__})")
+    held = [r for r in readings if r[1] >= _BUDGET_ADAPTER_MIN_USAGE]
+    if not held:
+        return PagedVram(None, 0, 0, 0,
+                         "DXGI shows no adapter on which this process uses video memory")
     reading = process_gpu_memory()
     if reading is None:
-        return None
-    return max(0, budget[1] - reading[0])
+        return PagedVram(None, 0, 0, 0, "the WDDM GPU Process Memory counters are unavailable")
+    usage = sum(r[1] for r in held)
+    return PagedVram(max(0, usage - reading[0]), reading[0], usage,
+                     sum(r[0] for r in held), "")

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from localm.gpu_usage import PagedVram
 from localm.inference.backends.llamacpp import llama as llama_mod
 from tests._bare_llama import make_bare_llama
 from tests.test_kv_cache_type_setting import API, _recording_api
@@ -16,10 +17,14 @@ from tests.test_kv_cache_type_setting import API, _recording_api
 MIB = 1024 ** 2
 
 
-def _rebuild(readings, offload_kqv=True):
-    llm = make_bare_llama(_model_ptr=111, _ctx_ptr=None, n_parallel=2)
+def _paged(value, why=""):
+    return None if value is None and not why else PagedVram(value, 0, 0, 0, why)
+
+
+def _rebuild(readings, offload_kqv=True, llm=None):
+    llm = llm or make_bare_llama(_model_ptr=111, _ctx_ptr=None, n_parallel=2)
     api, seen = _recording_api()
-    shared = iter(r if r is None or isinstance(r, tuple) else (r, "dxgi") for r in readings)
+    shared = iter(r if r is None or isinstance(r, PagedVram) else _paged(r) for r in readings)
     with patch(API, api), \
             patch.object(llama_mod, "_paged_gpu_bytes", side_effect=lambda: next(shared)):
         llm._recreate_slots_context(24576, offload_kqv)
@@ -52,31 +57,39 @@ def test_the_threshold_sits_between_a_compute_buffer_step_and_a_spill():
     assert 220 * MIB < llama_mod.LlamaCpp._KV_SPILL_BYTES < 1500 * MIB
 
 
-@pytest.mark.parametrize("paged, reading, platform, want", [
-    (900 * MIB, (9000 * MIB, 1300 * MIB), "win32", (900 * MIB, "dxgi")),
-    (None, (9000 * MIB, 1300 * MIB), "win32", (1300 * MIB, "shared")),
-    (None, None, "win32", None),
-    (900 * MIB, (9000 * MIB, 1300 * MIB), "linux", None),
-], ids=["dxgi-paged", "no-dxgi-shared-counter", "no-reading", "not-windows"])
-def test_the_reading_leaves_pinned_host_memory_out_when_dxgi_answers(paged, reading,
-                                                                      platform, want):
+@pytest.mark.parametrize("platform, want", [("win32", True), ("linux", False)])
+def test_the_reading_is_the_paged_vram_on_windows_only(platform, want):
     import sys
-    with patch("localm.gpu_usage.process_paged_vram", return_value=paged), \
-            patch("localm.gpu_usage.process_gpu_memory", return_value=reading), \
+    reading = PagedVram(900 * MIB, 9000 * MIB, 9900 * MIB, 14000 * MIB, "")
+    with patch("localm.gpu_usage.process_paged_vram", return_value=reading), \
             patch.object(sys, "platform", platform):
-        assert llama_mod._paged_gpu_bytes() == want
+        assert llama_mod._paged_gpu_bytes() == (reading if want else None)
 
 
-def test_readings_from_two_sources_are_not_compared(caplog):
-    with caplog.at_level(logging.WARNING, logger="localm"):
-        llm, created = _rebuild([(0, "dxgi"), (1600 * MIB, "shared")])
+def test_an_unmeasurable_process_never_counts_a_spill_and_says_so_once(caplog):
+    why = "the DXGI video memory query failed (OSError)"
+    with caplog.at_level(logging.INFO, logger="localm"):
+        llm, created = _rebuild([_paged(None, why), _paged(None, why)])
+        _rebuild([_paged(None, why), _paged(None, why)], llm=llm)
     assert created == 1
-    assert not [r for r in caplog.records if "system RAM" in r.getMessage()]
+    said = [r for r in caplog.records if "is not checked" in r.getMessage()]
+    assert len(said) == 1 and said[0].levelno == logging.INFO
+    assert said[0].getMessage().endswith(why)
     assert llm.memory_pushed_out == 0 and llm.pushed_out_events == 0
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-def test_two_shared_counter_readings_still_compare(caplog):
-    with caplog.at_level(logging.WARNING, logger="localm"):
-        llm, _created = _rebuild([(300 * MIB, "shared"), (1900 * MIB, "shared")])
-    assert [r for r in caplog.records if "moved 1600 MiB" in r.getMessage()]
-    assert llm.pushed_out_events == 1
+@pytest.mark.parametrize("readings, says", [
+    ([_paged(0), _paged(None, "the WDDM GPU Process Memory counters are unavailable")],
+     "the reading before it was measured and the one after was not (the WDDM GPU"),
+    ([_paged(None, "DXGI shows no adapter on which this process uses video memory"),
+      _paged(1600 * MIB)],
+     "the reading before it was not measured (DXGI shows no adapter"),
+], ids=["measured-then-not", "not-then-measured"])
+def test_a_switch_between_measured_and_unmeasured_is_said_and_not_compared(caplog, readings,
+                                                                           says):
+    with caplog.at_level(logging.INFO, logger="localm"):
+        llm, _created = _rebuild(readings)
+    said = [r for r in caplog.records if "24576-token context is not checked" in r.getMessage()]
+    assert len(said) == 1 and says in said[0].getMessage()
+    assert llm.memory_pushed_out == 0 and llm.pushed_out_events == 0
