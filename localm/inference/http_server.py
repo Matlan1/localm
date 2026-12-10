@@ -9269,8 +9269,11 @@ async def move_experts_for_context(engine, tokens: int, *,
     set here when the reloaded placement's report still asks for a move, or
     when the reload raises); the worker then keeps that context's KV cache in
     system RAM. A reload that raises loads *engine* again with its earlier
-    placement, as :func:`grow_context_window` does. Logs the move and its
-    reload time at INFO.
+    placement, as :func:`grow_context_window` does. One refused with
+    ``LoadBusyError`` sets no ``expert_move_failed`` and puts the floor back:
+    when *engine* is still loaded it is returned, else it is registered again
+    and loaded as before, and the error is raised only when that fails. Logs
+    the move and its reload time at INFO.
 
     The expert floor a move set (``Engine.reserve_experts``) is lowered back,
     for later loads only, when the move did not bring the window within the
@@ -9319,7 +9322,19 @@ async def move_experts_for_context(engine, tokens: int, *,
         engine.reserve_experts(previous)
         if _engines.get(name) is engine and engine.loaded:
             return engine
-        raise
+        if _engines.get(name) is None:
+            engine.unloading = False
+            _engines[name] = engine
+        await switch_engine(name, None, preempt=False,
+                            activate=was_active and _active_model_name in (None, name),
+                            on_status=on_status)
+        answering = _engines.get(name)
+        if answering is None or not answering.loaded:
+            raise
+        if answering is not engine:
+            _unpin(engine)
+            _pin(answering)
+        return answering
     except Exception as exc:
         _dbg.warning("context: reloading '%s' with the routed experts of %s layers in "
                      "system RAM failed (%s: %s); loading it again as before", name,
@@ -9384,10 +9399,12 @@ async def reload_after_eviction(engine, *,
     is reloaded when another request holds *engine*, nor once its model file
     was reloaded for an eviction ``_EVICTION_RELOADS_MAX`` times without a
     clean reply since (:func:`_eviction_reloads_left`, logged at WARNING;
-    ``eviction_reload_failed`` is then set by :func:`_eviction_reload_refused`). A reload that ran is counted
-    (:func:`_count_eviction_reload`), one refused with ``LoadBusyError`` is
-    not, and the engine keeps its backend's ``replies_done`` as
-    ``eviction_reload_replies``. Sends *on_status*
+    ``eviction_reload_failed`` is then set by :func:`_eviction_reload_refused`).
+    A reload that ran is counted (:func:`_count_eviction_reload`), and the
+    engine keeps its backend's ``replies_done`` as ``eviction_reload_replies``.
+    One refused with ``LoadBusyError`` is not counted and sets nothing: when
+    *engine* is still loaded it is returned, else it is registered again and
+    loaded as before, and the error is raised only when that fails. Sends *on_status*
     ``protocol.evicted_reload_status``, with the time the model's last load
     took, before the reload, and not the reload's ``GROWING_CONTEXT_STATUS``.
     A reload that raises sets ``eviction_reload_failed`` on *engine* (it is
@@ -9423,7 +9440,19 @@ async def reload_after_eviction(engine, *,
     except LoadBusyError:
         if _engines.get(name) is engine and engine.loaded:
             return engine
-        raise
+        if _engines.get(name) is None:
+            engine.unloading = False
+            _engines[name] = engine
+        await switch_engine(name, None, preempt=False,
+                            activate=was_active and _active_model_name in (None, name),
+                            on_status=on_status)
+        answering = _engines.get(name)
+        if answering is None or not answering.loaded:
+            raise
+        if answering is not engine:
+            _unpin(engine)
+            _pin(answering)
+        return answering
     except Exception as exc:
         _count_eviction_reload(engine)
         _dbg.warning("context: reloading '%s' after memory was pushed out of VRAM failed "

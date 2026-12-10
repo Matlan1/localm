@@ -172,6 +172,27 @@ def vram_report_after_return():
         _vram_report_deferral.on = previous
 
 
+
+_no_adapter_said = False
+
+
+def _say_no_adapter_name(total) -> None:
+    """Log at INFO, once per process, that no single Windows graphics adapter
+    matches the GPU a load runs on (*total* bytes of VRAM, None when
+    unreadable), so a margin learned below its video memory budget is neither
+    kept in vram_margins.json nor recalled at a later load."""
+    global _no_adapter_said
+    if _no_adapter_said:
+        return
+    _no_adapter_said = True
+    from localm.debuglog import logger as _dbg
+    reason = ("its total video memory could not be read" if total is None else
+              f"no single Windows graphics adapter matches its {total / 1024 ** 3:.1f} GB "
+              "of video memory")
+    _dbg.info("gguf: the GPU this model runs on could not be named (%s), so a margin "
+              "learned below its Windows video memory budget is not kept across restarts "
+              "and none is recalled", reason)
+
 class GgufBackend(VramSizingMixin, BaseBackend):
     """
     Inference backend for GGUF model files.
@@ -986,7 +1007,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # Whether the worker memory-maps the model file (VramSizingMixin.
         # _resolve_use_mmap): forced on, forced off, or the build's default.
         mmap_decision = self._resolve_use_mmap(gpu_layers, vram_before)
-        pinning = self._resolve_host_pinning(gpu_layers, mmap_decision)
         self.mmap_ram_short_note = self._warn_unmapped_weights_exceed_ram(mmap_decision)
         self.mmap_disk_note = self._warn_cpu_reads_from_disk(mmap_decision)
 
@@ -1043,7 +1063,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             n_cpu_moe=self._load_n_cpu_moe(),
             mtp_enabled=self.mtp_enabled,
             use_mmap=mmap_decision.use_mmap,
-            no_host=not pinning.pinned,
             vram_margin=self.vram_margin,
             vram_margin_cap=self._vram_margin_cap,
         )
@@ -1428,7 +1447,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         most the cap; a larger margin a reload carried in is kept), or to None
         when the file holds none and no margin was carried in, so a deleted
         file resets the margin from the next load. Logs a recalled margin at INFO
-        and a cap that applies at WARNING. Nothing is read for a load with no
+        and a cap that applies at WARNING; when the GPU cannot be named, says
+        once per process at INFO that margins are neither kept nor recalled
+        (:func:`_say_no_adapter_name`). Nothing is read for a load with no
         GPU layers or off Windows. Never raises."""
         import sys
         if sys.platform != "win32" or int(getattr(self, "n_gpu_layers", 0) or 0) == 0:
@@ -1447,6 +1468,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self._vram_gpu_name = gpu_usage.adapter_name(total)
         self._vram_margin_cap = vram_margin_cap(total)
         if self._vram_gpu_name is None:
+            _say_no_adapter_name(total)
             return
         found = vram_margins.recall_entry(self.model_path, self._vram_gpu_name)
         if found is None:

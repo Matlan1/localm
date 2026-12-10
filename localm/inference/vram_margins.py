@@ -111,9 +111,12 @@ def recall(model_path: str, gpu: Optional[str]) -> Optional[int]:
 def remember(model_path: str, gpu: Optional[str], margin: int,
              source: str = PUSH_OUT) -> bool:
     """Keep *margin* bytes for *model_path* on the GPU named *gpu*, learned
-    from *source*, when it is larger than the one kept. True when it was written; False when it was not
-    larger, *gpu* is None, or the file could not be read or written (logged
-    at WARNING). Logs a write at INFO. Never raises."""
+    from *source*, when it is larger than the one kept. The read, the
+    comparison and the write run under ``storekit.store_lock`` on the file,
+    so processes sharing the data folder never lose each other's entries.
+    True when it was written; False when it was not larger, *gpu* is None,
+    or the file could not be locked, read or written (logged at WARNING).
+    Logs a write at INFO. Never raises."""
     from localm.debuglog import logger
     if not gpu or not isinstance(margin, int) or margin <= 0:
         return False
@@ -121,24 +124,25 @@ def remember(model_path: str, gpu: Optional[str], margin: int,
     if key is None:
         return False
     path = margins_path()
-    with _lock:
-        data = _read(path)
-        if data is None:
-            return False
-        old = data.get(key)
-        if isinstance(old, dict) and isinstance(old.get("margin"), int) and old["margin"] >= margin:
-            return False
-        data[key] = {"margin": int(margin), "learned": time.strftime("%Y-%m-%d %H:%M:%S"),
-                     "source": source}
-        try:
-            from localm.storekit import atomic_write
-            path.parent.mkdir(parents=True, exist_ok=True)
+    from localm.storekit import atomic_write, store_lock
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _lock, store_lock(path):
+            data = _read(path)
+            if data is None:
+                return False
+            old = data.get(key)
+            if (isinstance(old, dict) and isinstance(old.get("margin"), int)
+                    and old["margin"] >= margin):
+                return False
+            data[key] = {"margin": int(margin),
+                         "learned": time.strftime("%Y-%m-%d %H:%M:%S"), "source": source}
             atomic_write(path, json.dumps(data, indent=1, sort_keys=True) + "\n")
-        except OSError as exc:
-            logger.warning("vram margins: the margin learned for %s could not be kept in %s "
-                           "(%s); it applies until the model is unloaded",
-                           os.path.basename(model_path), path, exc)
-            return False
+    except (OSError, RuntimeError) as exc:
+        logger.warning("vram margins: the margin learned for %s could not be kept in %s "
+                       "(%s: %s); it applies until the model is unloaded",
+                       os.path.basename(model_path), path, type(exc).__name__, exc)
+        return False
     logger.info("vram margins: keeping %.2f GB free below the Windows video memory budget "
                 "for %s on %s from now on, learned from a %s, also after a restart (delete %s "
                 "to reset; that applies from the next load)", margin / 1024 ** 3,

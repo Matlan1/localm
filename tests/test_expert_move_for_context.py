@@ -281,6 +281,46 @@ class TestTheMove:
         assert hs._eviction_reloads_left(engine) is True
         assert getattr(engine, "eviction_reload_failed", False) is False
 
+    @staticmethod
+    def _busy_after_unload(monkeypatch, engine):
+        """switch_engine that unloads and unregisters *engine*, then refuses
+        the reload as busy, once; later calls run the real switch_engine."""
+        from localm.inference.load_lease import LoadBusyError
+        real, calls = hs.switch_engine, []
+
+        async def _switch(*a, **k):
+            calls.append(k)
+            if len(calls) == 1:
+                hs._engines.pop("m", None)
+                engine.unload()
+                raise LoadBusyError("another model is loading")
+            return await real(*a, **k)
+        monkeypatch.setattr(hs, "switch_engine", _switch)
+        return calls
+
+    def test_an_expert_move_refused_as_busy_after_the_unload_loads_the_model_again(
+            self, monkeypatch):
+        backend = _MoeBackend()
+        engine = _engine(backend, busy=1)
+        calls = self._busy_after_unload(monkeypatch, engine)
+        answering = _move(engine, 24000, [])
+        assert len(calls) == 2 and "reserve_ctx" not in calls[1]
+        assert hs._engines.get("m") is answering and answering.loaded
+        assert getattr(answering, "expert_move_failed", None) is None
+        assert backend.moe_cpu_floor == 0
+
+    def test_a_push_out_reload_refused_as_busy_after_the_unload_loads_the_model_again(
+            self, monkeypatch):
+        backend = _MoeBackend(budget=20000 * MIB)
+        backend.evicted = 1600 * MIB
+        engine = _engine(backend, busy=1)
+        calls = self._busy_after_unload(monkeypatch, engine)
+        answering = _move(engine, 16000, [])
+        assert len(calls) == 2
+        assert hs._engines.get("m") is answering and answering.loaded
+        assert getattr(answering, "eviction_reload_failed", False) is False
+        assert hs._eviction_reloads_left(answering) is True
+
     def test_a_clean_reply_after_a_push_out_reload_resets_the_cap(self):
         backend = _MoeBackend(budget=20000 * MIB)
         backend.replies_done = 0

@@ -506,3 +506,16 @@ def test_no_gpu_name_keeps_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(vram_margins, "margins_path", lambda: path)
     assert vram_margins.remember(str(tmp_path / "m.gguf"), None, GIB) is False
     assert not path.exists()
+
+
+def test_an_unnamed_gpu_is_said_once_at_info(tmp_path, monkeypatch, caplog):
+    from localm.inference.backends import gguf
+    _gpu(monkeypatch, tmp_path, name=None)
+    monkeypatch.setattr(gguf, "_no_adapter_said", False)
+    with caplog.at_level(logging.INFO, logger="localm"):
+        _backend(tmp_path)._recall_vram_margin()
+        _backend(tmp_path)._recall_vram_margin()
+    said = [r for r in caplog.records if r.levelno == logging.INFO
+            and "could not be named" in r.getMessage()]
+    assert len(said) == 1
+    assert "16.0 GB" in said[0].getMessage() and "not kept across restarts" in said[0].getMessage()

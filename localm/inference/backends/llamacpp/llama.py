@@ -1504,7 +1504,6 @@ class LlamaCpp:
         spec_draft_model: Optional[str] = None,
         spec_draft_gpu: bool = True,
         use_mmap: Optional[bool] = None,
-        no_host: bool = False,
         adapters: Optional[list[tuple[str, float]]] = None,
         diffusion_steps: Optional[int] = None,
         diffusion_max_tokens: Optional[int] = None,
@@ -1621,10 +1620,6 @@ class LlamaCpp:
             # whichever this build has. Assigning mp.use_mmap directly would
             # land in check_tensors on those builds - same size, no error.
             set_use_mmap(mp, bool(use_mmap))
-        # no_host True keeps the weights held in system RAM out of the GPU
-        # backend's pinned host buffer.
-        if no_host:
-            mp.no_host = True
         # Multi-GPU: honour the configured main_gpu_index (validated against
         # the devices actually visible right now), or the parent's main_gpu in
         # llama.cpp's device numbering when given; leaves the native default

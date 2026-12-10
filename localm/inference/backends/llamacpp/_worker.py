@@ -73,7 +73,6 @@ class GgufWorker(VramSizingMixin):
         spec_draft_model: Optional[str] = None,
         spec_draft_gpu: bool = True,
         use_mmap: Optional[bool] = None,
-        no_host: bool = False,
         vram_margin: Optional[int] = None,
         vram_margin_cap: Optional[int] = None,
         adapters: Optional[list] = None,
@@ -122,7 +121,6 @@ class GgufWorker(VramSizingMixin):
         # The parent's mmap decision: True or False forces it, None keeps the
         # build's default.
         self.use_mmap = use_mmap
-        self.no_host = bool(no_host)
         self.vram_margin = vram_margin
         self.vram_margin_cap = vram_margin_cap if isinstance(vram_margin_cap, int) else None
         # Diffusion language models only: steps and reply canvas length, None
@@ -416,7 +414,6 @@ class GgufWorker(VramSizingMixin):
             n_cpu_moe=self.n_cpu_moe,
             mtp_enabled=self.mtp_enabled,
             use_mmap=self.use_mmap,
-            no_host=self.no_host,
             verbose=False,
             adapters=self.adapters or None,
             spec_draft_gpu=self._draft_gpu,
