@@ -1084,7 +1084,9 @@ class _ContextMixin:
             except Exception as e:
                 logger.debug("coder context: counting the prompt failed: %r", e)
         if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+            self._count_source = "exact"
             return n
+        self._count_source = "estimate"
         if not getattr(self, "_count_fallback_logged", False):
             self._count_fallback_logged = True
             logger.info("coder context: this backend cannot count the prompt's tokens; "
@@ -1959,9 +1961,15 @@ ws     ::= [ \t\n\r]*
         if getattr(self, "_server_compacted", False):
             self._server_compacted = False
             self._compact_futile = False
-        elif self._prompt_tokens_now() <= high:
-            self._compact_futile = False
-            return
+        else:
+            prompt = self._prompt_tokens_now()
+            from localm.debuglog import logger
+            logger.debug("coder context: window %d, high bound %d, prompt %d (%s count): %s",
+                         window, high, prompt, getattr(self, "_count_source", "estimate"),
+                         "compacting" if prompt > high else "no compaction")
+            if prompt <= high:
+                self._compact_futile = False
+                return
         self._compact_to(low, window,
                          summarise=not getattr(self, "_compact_futile", False))
         expected = self._prompt_tokens_now()

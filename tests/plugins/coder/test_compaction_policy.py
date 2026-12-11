@@ -945,3 +945,28 @@ def test_a_server_whose_count_is_only_an_estimate_gets_the_logged_fallback(proj,
     assert compact_to.called, "the estimate decided"
     infos = [c for c in log.info.call_args_list if "cannot count" in str(c)]
     assert len(infos) == 1
+
+
+def test_the_decision_to_compact_is_logged_with_the_window_the_bound_and_the_count(
+        proj, home, caplog):
+    import logging
+    backend = _CountingBackend(exact=15000, window=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    high, _low = agent._compaction_bounds(16384)
+    with caplog.at_level(logging.DEBUG, logger="localm"), \
+            patch.object(type(agent), "_compact_to", return_value=True):
+        agent._maybe_compact(interactive=False)
+    line = [r.getMessage() for r in caplog.records
+            if "coder context: window" in r.getMessage()]
+    assert line == [f"coder context: window 16384, high bound {high}, prompt 15000 "
+                    "(exact count): compacting"]
+
+
+def test_a_decision_made_on_the_estimate_says_so(proj, home, caplog):
+    import logging
+    agent = _agent(proj, _Backend(window=16384))
+    agent._messages = [{"role": "user", "content": "go"}]
+    with caplog.at_level(logging.DEBUG, logger="localm"):
+        agent._maybe_compact(interactive=False)
+    assert any("(estimate count): no compaction" in r.getMessage() for r in caplog.records)
