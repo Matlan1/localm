@@ -317,9 +317,8 @@ RULES
 1. Always read_file before edit_file or patch_file.
 2. Use relative paths.
 3. Run tests after changes (pytest / cargo test / npm test).
-4. Summarise what you changed when done.
-5. Delete the scratch files you made (debug scripts, temporary tests) before you finish.
-6. If a tool errors, diagnose and retry."""
+4. Delete your scratch files (debug scripts), then summarise what you changed when done.
+5. If a tool errors, diagnose and retry."""
 
     # Never advertise a capability this session does not have: a narrowed role can
     # remove the shell, write and test tools. The applicable rules are collected
@@ -362,10 +361,7 @@ RULES
             "Run tests after code changes (run_tests, or run_shell for custom commands)."
         )
     if can_edit:
-        rules.append(
-            "Keep the project clean: a scratch file you make to try something (a debug "
-            "script, a throwaway test, a notes file) is deleted before you finish, so "
-            "that only files that belong to the change remain.")
+        rules.append("Delete scratch files you create (debug scripts, throwaway tests) before you finish.")
     if not delegate_off:
         rules.append("For complex tasks, use spawn_agent to delegate focused sub-tasks.")
     rules.append(
