@@ -1011,11 +1011,15 @@ class HTTPBackend(BaseLLMBackend):
         if system is not None:
             body["system"] = system
         try:
+            started = time.monotonic()
             resp = _post_with_retry(
                 f"{self._base_url}/messages/count_tokens", headers=self._headers(),
                 json_body=body, timeout=30, verify=self._verify, retry_503=False,
                 pinned=self._pinned)
             n = resp.json().get("input_tokens") if resp.ok else None
+            from localm.debuglog import logger
+            logger.debug("coder context: the server counted %s prompt tokens in %.0f ms",
+                         n, (time.monotonic() - started) * 1000)
         except Exception as e:
             from localm.debuglog import logger
             logger.debug("coder context: the server's token count failed (%s: %s)",
