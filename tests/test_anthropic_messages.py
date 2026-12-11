@@ -654,3 +654,11 @@ def test_a_hostile_chat_error_body_is_passed_on_as_text(home, monkeypatch, doc):
     r = Served().post()
     assert r.status_code == 500
     assert r.json()["error"]["message"] == doc[:500]
+
+
+def test_count_tokens_does_not_fail_for_an_engine_without_an_exact_count(home):
+    served = Served()
+    del served.engine.count_messages_tokens_exact
+    r = served.post("/v1/messages/count_tokens")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"input_tokens": 11, "localm_exact": False}

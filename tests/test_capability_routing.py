@@ -293,6 +293,11 @@ class FakeEngine:
     def count_messages_tokens(self, messages):
         return 5
 
+    exact_tokens = 5
+
+    def count_messages_tokens_exact(self, messages):
+        return self.exact_tokens
+
     def context_capacity(self):
         return 8192
 

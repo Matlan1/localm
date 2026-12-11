@@ -166,8 +166,9 @@ def register(app: FastAPI, ctx) -> None:
         _hs._pin(engine)
         loop = asyncio.get_running_loop()
         try:
-            tokens = await loop.run_in_executor(
-                None, engine.count_messages_tokens_exact, messages)
+            exact_count = getattr(engine, "count_messages_tokens_exact", None)
+            tokens: Any = (await loop.run_in_executor(None, exact_count, messages)
+                           if callable(exact_count) else None)
             exact = tokens is not None
             if not exact:
                 tokens = await loop.run_in_executor(
