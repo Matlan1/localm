@@ -1209,14 +1209,6 @@
                 "code": "reportOptionalMemberAccess",
                 "range": {
                     "startColumn": 41,
-                    "endColumn": 62,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalMemberAccess",
-                "range": {
-                    "startColumn": 41,
                     "endColumn": 46,
                     "lineCount": 1
                 }

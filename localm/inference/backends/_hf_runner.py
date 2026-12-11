@@ -504,16 +504,9 @@ def _runner_main(req_q, resp_q, ctrl_q, worker_target=None) -> None:
                 resp_q.put(("error", str(e)))
             continue
 
-        if name == "count_messages_tokens":
+        if name in ("count_messages_tokens", "count_messages_tokens_exact"):
             try:
-                resp_q.put(("ok", worker.count_messages_tokens(payload)))
-            except Exception as e:
-                resp_q.put(("error", str(e)))
-            continue
-
-        if name == "count_messages_tokens_exact":
-            try:
-                resp_q.put(("ok", worker.count_messages_tokens_exact(payload)))
+                resp_q.put(("ok", getattr(worker, name)(payload)))
             except Exception as e:
                 resp_q.put(("error", str(e)))
             continue
