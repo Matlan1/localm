@@ -885,6 +885,19 @@ _GPU_VISIBILITY_VARS = ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VIS
 
 
 @pytest.fixture(autouse=True)
+def _restore_hip_resource_cache_env():
+    """Put ``GPU_RESOURCE_CACHE_SIZE`` back after every test, as it was before
+    it, including removing it when the test (or a real ``GgufWorker.load``)
+    set it where there was none."""
+    saved = os.environ.get("GPU_RESOURCE_CACHE_SIZE")
+    yield
+    if saved is None:
+        os.environ.pop("GPU_RESOURCE_CACHE_SIZE", None)
+    else:
+        os.environ["GPU_RESOURCE_CACHE_SIZE"] = saved
+
+
+@pytest.fixture(autouse=True)
 def _restore_gpu_visibility_env():
     """Put the GPU-visibility variables back after every test, as they were
     before it, including removing one the test set where there was none. See

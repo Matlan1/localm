@@ -469,8 +469,8 @@ class GgufWorker(VramSizingMixin):
         # "no ggml compute backends registered") go through Python's logging
         # module, not fd 1/2, and the debug-mode console mirror is immune to an
         # fd redirect (see suppress_console_mirror's docstring).
-        set_hip_runtime_env()
         with suppress_console_mirror(), _capture_stdio() as captured:
+            set_hip_runtime_env()
             try:
                 load_lib()   # ensure DLLs are loaded before importing the class
             except Exception as e:

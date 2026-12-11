@@ -19,9 +19,10 @@ class _Dir:
     def __init__(self, names):
         self._names = names
 
-    def glob(self, _pattern):
+    def glob(self, pattern):
+        from fnmatch import fnmatch
         from pathlib import PurePath
-        return [PurePath(n) for n in self._names]
+        return [PurePath(n) for n in self._names if fnmatch(n, pattern)]
 
 
 @pytest.fixture
@@ -90,3 +91,26 @@ def test_the_worker_load_sets_it_before_the_runtime_loads(hip_windows, tmp_path)
          pytest.raises(RuntimeError, match="stop after load_lib"):
         w.load()
     assert seen == ["0"]
+
+
+def test_an_empty_value_the_user_set_is_kept(hip_windows):
+    import os
+    hip_windows.setenv(HIP_RESOURCE_CACHE_ENV, "")
+    assert set_hip_runtime_env() is False
+    assert os.environ[HIP_RESOURCE_CACHE_ENV] == ""
+
+
+def test_no_resolved_runtime_folder_sets_nothing(hip_windows):
+    import os
+    hip_windows.setattr(_loader, "runtime_binary_dir", lambda: None)
+    assert set_hip_runtime_env() is False
+    assert HIP_RESOURCE_CACHE_ENV not in os.environ
+
+
+def test_a_real_runtime_folder_with_the_hip_library_is_recognised(hip_windows, tmp_path):
+    import os
+    for name in ("ggml-base.dll", "ggml-hip.dll", "llama.dll"):
+        (tmp_path / name).write_bytes(b"")
+    hip_windows.setattr(_loader, "runtime_binary_dir", lambda: tmp_path)
+    assert set_hip_runtime_env() is True
+    assert os.environ[HIP_RESOURCE_CACHE_ENV] == "0"
