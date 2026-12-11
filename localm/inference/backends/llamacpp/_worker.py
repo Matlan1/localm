@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 
 from localm.inference.backends.base import PerThread
 
+from . import _loader
 from ._budget_drop import BudgetDropTracker
 from ._sizing import VramSizingMixin
 
@@ -28,6 +29,37 @@ def _diffusion_default_reply_tokens() -> int:
     """The reply length a diffusion model uses when none is configured."""
     from ._diffusion import DEFAULT_MAX_TOKENS
     return DEFAULT_MAX_TOKENS
+
+
+HIP_RESOURCE_CACHE_ENV = "GPU_RESOURCE_CACHE_SIZE"
+
+
+def set_hip_runtime_env() -> bool:
+    """On Windows, when the resolved llama.cpp runtime ships the HIP backend and
+    no llama.cpp runtime is loaded in this process yet, set
+    ``GPU_RESOURCE_CACHE_SIZE`` to "0" in this process's environment: the HIP
+    runtime then returns freed device memory to Windows at once instead of
+    keeping freed blocks for later allocations. A value already in the
+    environment is kept. Returns True when it set the variable. Must run before
+    the runtime loads; never raises."""
+    import os
+    import sys
+    if sys.platform != "win32" or HIP_RESOURCE_CACHE_ENV in os.environ:
+        return False
+    try:
+        if _loader._loaded_lib is not None:
+            return False
+        d = _loader.runtime_binary_dir()
+        if d is None or not any("hip" in p.name.lower() for p in d.glob(_loader._ggml_glob())):
+            return False
+    except Exception as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("gguf worker: HIP runtime check failed (%s)", type(exc).__name__)
+        return False
+    os.environ[HIP_RESOURCE_CACHE_ENV] = "0"
+    from localm.debuglog import logger as _dbg
+    _dbg.debug("gguf worker: %s=0 set for the HIP runtime", HIP_RESOURCE_CACHE_ENV)
+    return True
 
 
 class GgufWorker(VramSizingMixin):
@@ -438,6 +470,7 @@ class GgufWorker(VramSizingMixin):
         # module, not fd 1/2, and the debug-mode console mirror is immune to an
         # fd redirect (see suppress_console_mirror's docstring).
         with suppress_console_mirror(), _capture_stdio() as captured:
+            set_hip_runtime_env()
             try:
                 load_lib()   # ensure DLLs are loaded before importing the class
             except Exception as e:

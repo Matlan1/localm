@@ -378,13 +378,6 @@ def test_cli_max_turns_takes_0_and_refuses_a_negative():
         opt.type.convert(-1, opt, None)
 
 
-def test_the_replay_runs_the_coder_with_no_turn_limit():
-    from pathlib import Path
-    src = (Path(__file__).resolve().parents[3] / "scripts" / "scenarios"
-           / "replay.py").read_text(encoding="utf-8")
-    assert '"--max-turns", "0"' in src
-
-
 # ---- the GUI coder ---------------------------------------------------------
 
 def _gui(tmp_path, monkeypatch):

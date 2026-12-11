@@ -1030,6 +1030,8 @@ class _LoopMixin:
 
         def _add_assistant(self, content) -> None: ...
 
+        def _add_gate_feedback(self, response: str, text: str) -> None: ...
+
         def _without_lone_reasoning(self, text: str) -> str: ...
 
         def _emit(self, event_type: str, **data) -> None: ...
@@ -2320,14 +2322,15 @@ class _LoopMixin:
             gated = self._refuse_weakened_tests(response, interactive, st)
             if gated is None:
                 gated = self._run_scratch_gate(response, interactive, st)
+            tests_asked = False
             if gated is None:
                 gated = self._run_verify_gate(response, interactive, st)
+                tests_asked = gated == (False, "")
             if gated is None:
                 gated = self._run_session_tests_gate(response, interactive, st)
-            if gated is None and self._last_run_ok is not False:
-                gated = self._run_lint_gate(response, interactive, st)
-            if gated is None and self._last_run_ok is not False:
-                gated = self._run_requirements_gate(response, interactive, st)
+                tests_asked = gated == (False, "")
+            if gated is None or tests_asked:
+                gated = self._run_late_gates(response, interactive, st, gated)
             if gated is not None:
                 return gated
 
@@ -3526,6 +3529,26 @@ class _LoopMixin:
         notes.append(text)
         self._emit("info", text=text.strip())
 
+    def _run_late_gates(self, response, interactive, st, gated):
+        """The lint and requirements gates after the test gates. With *gated*
+        None the first of them to ask for a fix ends the round. With *gated* the
+        ``(False, "")`` of a test gate that asked for a fix, both run and their
+        findings join that feedback, so one round carries the failing tests and
+        every other finding. Returns the pair ``_handle_no_tool_calls`` returns,
+        or None."""
+        joined = gated is not None
+        self._feedback_joined = joined
+        try:
+            for gate in (self._run_lint_gate, self._run_requirements_gate):
+                if self._last_run_ok is False:
+                    break
+                result = gate(response, interactive, st)
+                if result is not None and not joined:
+                    return result
+        finally:
+            self._feedback_joined = False
+        return gated
+
     def _run_scratch_gate(self, response, interactive, st):
         """Once per task, before the tests run: asks about the new untracked files
         this run wrote that nothing it changed refers to (a debug script, a
@@ -3586,8 +3609,7 @@ class _LoopMixin:
             return None
         rounds = self._fix_rounds(st, "lint_rounds")
         if rounds.ask_again(run.findings):
-            self._add_assistant(response)
-            self._add_user(lint_feedback(run))
+            self._add_gate_feedback(response, lint_feedback(run))
             msg = (f"the project's linter ({', '.join(run.tools)}) reports "
                    f"{len(run.findings)} problem(s); asking for a fix (round {rounds.asked})")
             self._emit("info", text=msg)
@@ -3664,8 +3686,7 @@ class _LoopMixin:
         if checked:
             rounds = self._fix_rounds(st, "requirement_rounds", cap=4)
             if rounds.ask_again(frozenset(f.requirement for f in checked)):
-                self._add_assistant(response)
-                self._add_user(requirements_feedback(checked + advice))
+                self._add_gate_feedback(response, requirements_feedback(checked + advice))
                 told.update((f.requirement, f.evidence) for f in advice)
                 msg = (f"{len(checked)} requirement(s) of the task are not met; "
                        f"asking for a fix (round {rounds.asked})")
@@ -3677,8 +3698,7 @@ class _LoopMixin:
             return None
         if advice:
             told.update((f.requirement, f.evidence) for f in advice)
-            self._add_assistant(response)
-            self._add_user(requirements_feedback(advice))
+            self._add_gate_feedback(response, requirements_feedback(advice))
             msg = (f"{len(advice)} requirement(s) of the task may not be met; "
                    "the model was told once")
             self._emit("info", text=msg)
@@ -3833,8 +3853,9 @@ class _LoopMixin:
                        "will fail again. Change the method: read "
                        f"{path}{self._lines_around(path, anchor)} again with read_file "
                        "and copy its exact current text into `old`, make a smaller "
-                       "edit, or write the whole file again with write_file. One more "
-                       "failure like these stops the task."),
+                       "edit, or write the whole file again with write_file. Another "
+                       "failure like these, of the same tool, stops the task; a "
+                       "different tool or a different failure gets a few more tries."),
                 stop=(f"[circuit breaker: {count} of the last {size} write calls on "
                       f"{path}{near} failed and the file stayed as it was, also after "
                       "a note that asked for a different method - stopping so you can "
