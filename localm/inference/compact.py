@@ -41,6 +41,12 @@ COMPACT_TARGET = 0.50
 REPLY_RESERVE_MIN = 2048
 REPLY_RESERVE_SHARE = 0.10
 
+# Seconds an exact token count waits for a busy model's worker queue before the
+# server answers with its estimate, and the seconds a client waits for that
+# answer beyond it.
+COUNT_WAIT_S = 30.0
+COUNT_CLIENT_MARGIN_S = 5.0
+
 # Summaries a CompactionCache keeps.
 CACHE_ENTRIES = 64
 

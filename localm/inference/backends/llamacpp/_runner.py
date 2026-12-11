@@ -130,6 +130,8 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from localm.inference.compact import COUNT_WAIT_S
+
 from localm.inference.backends.base import (
     AdapterLoadError, AudioDecodeUnavailable, AudioInputError, ContextCapacityExceededError,
     GrammarUnsupportedError, ImageDecodeUnavailable, ImageLimitError, InvalidGrammarError,
@@ -726,8 +728,6 @@ _MUX_SIMPLE_WAIT = 2.0
 # These never touch a slow native path, so it is short.
 _SIMPLE_CMD_TIMEOUT = 30.0
 
-# Seconds an exact token count waits for the worker's queue before it gives up.
-COUNT_WAIT_S = 30.0
 
 # Coarse decode-progress heartbeat on the PARENT side, mirroring llama.py's
 # _DECODE_PROGRESS_INTERVAL (an independent constant - different process, no

@@ -969,6 +969,7 @@ class HTTPBackend(BaseLLMBackend):
         fails (logged at DEBUG)."""
         if not self._is_local_server:
             return None
+        from localm.inference.compact import COUNT_CLIENT_MARGIN_S, COUNT_WAIT_S
         system = None
         rest = list(messages)
         if rest and rest[0].get("role") == "system":
@@ -980,8 +981,8 @@ class HTTPBackend(BaseLLMBackend):
             started = time.monotonic()
             resp = _post_with_retry(
                 f"{self._base_url}/messages/count_tokens", headers=self._headers(),
-                json_body=body, timeout=30, verify=self._verify, retry_503=False,
-                pinned=self._pinned)
+                json_body=body, timeout=COUNT_WAIT_S + COUNT_CLIENT_MARGIN_S,
+                verify=self._verify, retry_503=False, pinned=self._pinned)
             from localm.debuglog import logger
             if not resp.ok:
                 logger.debug("coder context: the server's token count answered HTTP %s",

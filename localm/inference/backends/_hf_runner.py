@@ -131,6 +131,8 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from localm.inference.compact import COUNT_WAIT_S
+
 
 class RunnerBusy(Exception):
     """A best-effort, non-blocking command (a token count) declined to run
@@ -596,8 +598,6 @@ _FAULT_EXIT_GRACE = 5.0
 # on a broken processor load.
 _SIMPLE_CMD_TIMEOUT = 30.0
 
-# Seconds an exact token count waits for the worker's queue before it gives up.
-COUNT_WAIT_S = 30.0
 
 # Bounded wait for one embed() RPC. NOT the simple-command bound above, and
 # not the dedicated GGUF-based embedder's own 300s: HFWorker.embed() loops

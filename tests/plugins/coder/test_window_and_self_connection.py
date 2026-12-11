@@ -517,3 +517,25 @@ def test_a_refused_count_logs_the_status_it_got(stub_factory):
         assert _url_backend(stub).count_prompt_tokens(
             [{"role": "user", "content": "hello"}]) is None
     assert any("HTTP 503" in str(c.args[0]) % c.args[1:] for c in log.debug.call_args_list)
+
+
+def test_the_client_waits_longer_than_the_server_does_for_an_exact_count(stub_factory):
+    from unittest.mock import patch
+
+    import localm.inference.backends._hf_runner as hf_runner
+    import localm.inference.backends.llamacpp._runner as gguf_runner
+    from localm.inference.compact import COUNT_CLIENT_MARGIN_S, COUNT_WAIT_S
+    stub = stub_factory()
+    seen = {}
+    real = __import__("localm.plugins.coder.backends.http", fromlist=["x"])._post_with_retry
+
+    def _capture(url, **kw):
+        seen["timeout"] = kw["timeout"]
+        return real(url, **kw)
+
+    with patch("localm.plugins.coder.backends.http._post_with_retry", _capture):
+        assert _url_backend(stub).count_prompt_tokens(
+            [{"role": "user", "content": "hello"}]) == 4321
+    assert COUNT_CLIENT_MARGIN_S > 0
+    assert seen["timeout"] == COUNT_WAIT_S + COUNT_CLIENT_MARGIN_S > COUNT_WAIT_S
+    assert gguf_runner.COUNT_WAIT_S == hf_runner.COUNT_WAIT_S == COUNT_WAIT_S
