@@ -3327,12 +3327,14 @@ class _LoopMixin:
             _agent.print_warning(msg)
             return None
 
-        if st.verify_retries < self.verify_max_retries and self._task_turns_left():
+        from ..test_failures import failing_ids
+        if self._task_turns_left() and self._fix_rounds(st, "verify_rounds").ask_again(
+                failing_ids(output)):
             st.verify_retries += 1
             self._add_assistant(response)
             self._add_user(_verify.verify_feedback(cmd, code, output))
             msg = (f"verification failed (exit {code}); asking for a fix "
-                   f"({st.verify_retries}/{self.verify_max_retries})")
+                   f"(round {st.verify_retries})")
             self._emit("info", text=msg)
             if interactive:
                 _agent.print_warning(f"({msg})")
@@ -3345,11 +3347,11 @@ class _LoopMixin:
         self._last_verify_state = "failed"
         notice = (
             f"\n\n[verification FAILED] `{label}` still exits {code} after "
-            f"{self.verify_max_retries} fix attempt(s). This task is NOT verified."
+            f"{st.verify_retries} fix attempt(s). This task is NOT verified."
         )
         self._emit("info", text=(
             f"verification FAILED: `{label}` still exits {code} after "
-            f"{self.verify_max_retries} fix attempt(s) - reporting failure, "
+            f"{st.verify_retries} fix attempt(s) - reporting failure, "
             "not a false success"))
         _agent.print_warning(notice.strip())
         self._add_assistant(_with_notices(response, notice))
@@ -3357,6 +3359,16 @@ class _LoopMixin:
         # "failed" here, so the same call includes it.
         return (True, response + notice + self._grounding_footer()
                 + self._sensitive_changes_notice())
+
+    def _fix_rounds(self, st, name: str):
+        """The ``FixRounds`` kept on *st* under *name*, made on first use with
+        ``verify_max_retries`` as its stall limit."""
+        rounds = getattr(st, name, None)
+        if rounds is None:
+            from ..test_failures import FixRounds
+            rounds = FixRounds(stall_limit=self.verify_max_retries)
+            setattr(st, name, rounds)
+        return rounds
 
     def _refuse_weakened_tests(self, response, interactive, st):
         """The refusal of a test that was weakened after it failed (assertions
@@ -3390,8 +3402,8 @@ class _LoopMixin:
         """The pre-done check of a run that has no project check (``verify_cmd``):
         the test files this run wrote, those that cover the files it changed and
         those whose last run failed run again with the language's own runner. A
-        red result is fed back, up to ``verify_max_retries`` times, then ends the
-        answer as not verified.
+        red result is fed back while the failing tests change or fall in number
+        (``FixRounds``), then ends the answer as not verified.
 
         Returns None to go on, or the ``(should_break, final_response)`` pair
         ``_handle_no_tool_calls`` returns. Not run in plan mode, dry-run or patch
@@ -3449,13 +3461,19 @@ class _LoopMixin:
                     "the tests of this run could not be run or collected nothing: "
                     + (outcome.output or ", ".join(outcome.unrun or files)))
             return None
-        retries = getattr(st, "session_tests_retries", 0)
-        if retries < self.verify_max_retries and self._task_turns_left():
-            st.session_tests_retries = retries + 1
+        from ..test_failures import failing_ids
+        failing = frozenset()
+        for _, _, text in outcome.failed_runs:
+            failing |= failing_ids(text)
+        if not outcome.failed_runs:
+            failing = failing_ids(outcome.output)
+        rounds = self._fix_rounds(st, "session_tests_rounds")
+        if self._task_turns_left() and rounds.ask_again(failing):
+            st.session_tests_retries = rounds.asked
             self._add_assistant(response)
             self._add_user(tests_feedback(outcome))
             msg = (f"the tests of this run failed; asking for a fix "
-                   f"({st.session_tests_retries}/{self.verify_max_retries})")
+                   f"(round {rounds.asked}, {len(failing)} failing)")
             self._emit("info", text=msg)
             if interactive:
                 _agent.print_warning(f"({msg})")
@@ -3463,7 +3481,7 @@ class _LoopMixin:
         st.session_tests_settled = True
         self._last_run_ok = False
         notice = (f"\n\n[session tests FAILED] {', '.join(outcome.files)} still fail "
-                  f"after {self.verify_max_retries} fix attempt(s). This task is NOT "
+                  f"after {rounds.asked} fix attempt(s). This task is NOT "
                   "verified.")
         self._emit("info", text=f"the tests of this run still fail: {', '.join(outcome.files)}")
         _agent.print_warning(notice.strip())

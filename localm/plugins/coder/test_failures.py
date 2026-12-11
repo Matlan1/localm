@@ -220,8 +220,7 @@ def _parse(text: str) -> _Parsed:
         parsed = parser(lines)
         if parsed.sections:
             return parsed
-    return _Parsed(summary=_PYTEST_SUMMARY.search(text).group(1).strip()
-                   if _PYTEST_SUMMARY.search(text) else "")
+    return _parse_pytest(lines)
 
 
 def _error_lines(body: str) -> tuple:
@@ -268,3 +267,44 @@ def failure_report(text: str, total: int = TOTAL_BUDGET) -> str:
         out.append(f"... and {len(left)} more failing: " + ", ".join(left[:40])
                    + (" ..." if len(left) > 40 else ""))
     return "\n\n".join(out)
+
+
+def failing_ids(text: str) -> frozenset:
+    """The names of the failing tests in the run output *text*: the ids pytest
+    lists in its short summary, else the names of the failure sections. Empty
+    when the output holds no recognisable failing test."""
+    parsed = _parse((text or "").strip())
+    names = [n for n in parsed.names if n]
+    return frozenset(names or (n for n, _ in parsed.sections))
+
+
+MAX_FIX_ROUNDS = 8
+
+
+class FixRounds:
+    """How many fix rounds the pre-done check asks for.
+
+    Another round is asked for while the failing tests change (fewer, or a
+    different set) up to ``MAX_FIX_ROUNDS``; a result equal to the one before
+    it, with no fewer failing tests, is a stall, and *stall_limit* repeats of
+    one result end the asking."""
+
+    def __init__(self, stall_limit: int = 2, cap: int = MAX_FIX_ROUNDS):
+        self.stall_limit = stall_limit
+        self.cap = max(cap, stall_limit)
+        self.asked = 0
+        self.stalled = 0
+        self.last: frozenset | None = None
+
+    def ask_again(self, failing: frozenset) -> bool:
+        """Take in the failing set of the latest red result; True when another
+        fix round is to be asked for."""
+        if self.last is not None:
+            progressed = failing != self.last or len(failing) < len(self.last)
+            self.stalled = 0 if progressed else self.stalled + 1
+        self.last = failing
+        if (self.stall_limit <= 0 or self.asked >= self.cap
+                or self.stalled >= self.stall_limit):
+            return False
+        self.asked += 1
+        return True
