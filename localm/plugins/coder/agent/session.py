@@ -186,6 +186,7 @@ class _SessionMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
         _session_tests: Any
+        _failure_signature: dict
 
         def _init_tool_hooks(self, cwd: Path) -> None: ...
 
@@ -207,6 +208,7 @@ class _SessionMixin:
         self._last_turn_tokens = 0
         self._compact_warned = False
         self._consecutive_errors.clear()
+        self._failure_signature.clear()
         self._global_error_streak = 0
         self._reject_run = 0
         self._abort_no_progress = False
@@ -241,6 +243,7 @@ class _SessionMixin:
         self._compact_futile = False
         self._server_compacted = False
         self._review_task = ""
+        self._request_text = ""
         self._error_trace.clear()
         self._shell_baseline_captured = False
         # The docs search_tools returned lived in the dropped conversation.

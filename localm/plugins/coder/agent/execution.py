@@ -74,6 +74,18 @@ _REJECTED_ABORT = 4
 # The most characters of an unknown tool's name its refusal repeats.
 _MAX_SHOWN_NAME = 80
 
+_SYNTAX_REFUSAL = re.compile(
+    r"NOT applied - .{0,300}?would have a (?:[^:]{0,60}: )?([^.(]{3,80})")
+
+
+def _refusal_signature(output: str) -> str | None:
+    """The kind of syntax error a refused edit, edits, patch or write names
+    (``unterminated string literal``), with line numbers left out, or None when
+    *output* is not such a refusal. A refusal of another kind than the one
+    before it is a different problem reached, not the same failure repeated."""
+    match = _SYNTAX_REFUSAL.search(output or "")
+    return re.sub(r"\d+", "", match.group(1)).strip().lower() if match else None
+
 
 # The most characters of a tool's output a tool_result event carries.
 _EVENT_OUTPUT_MAX = 4000
@@ -362,6 +374,7 @@ class _ExecutionMixin:
         _files_read: set
         _denied_unconfirmed: list
         _consecutive_errors: dict[str, int]
+        _failure_signature: dict[str, str]
         verbose: bool
         report_progress: bool
         on_event: Any
@@ -2226,6 +2239,15 @@ class _ExecutionMixin:
             # the bounded session error trace that feeds the close-time episode
             # reflection's what_failed.
             self._record_error(call.name, result.output)
+            signature = _refusal_signature(result.output)
+            signatures = self.__dict__.setdefault("_failure_signature", {})
+            previous = signatures.get(call.name)
+            if signature is None:
+                signatures.pop(call.name, None)
+            else:
+                signatures[call.name] = signature
+                if previous is not None and previous != signature:
+                    self._consecutive_errors.pop(call.name, None)
             streak = self._consecutive_errors.get(call.name, 0) + 1
             self._consecutive_errors[call.name] = streak
             from localm.textguard import compose
@@ -2252,6 +2274,7 @@ class _ExecutionMixin:
                 self._abort_no_progress = True
         else:
             self._consecutive_errors.pop(call.name, None)
+            self.__dict__.setdefault("_failure_signature", {}).pop(call.name, None)
             self._global_error_streak = 0
         return result
 

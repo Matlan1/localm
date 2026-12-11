@@ -546,7 +546,9 @@ class TestSummaryFitsTheWindow:
         assert len(calls) > 1
         for prompt, kw in calls:
             assert len(prompt) // 3 + kw["max_tokens"] <= window - template_margin(window)
-        assert str(agent._messages[0]["content"]).startswith("[Session summary]\nPass ")
+        from localm.plugins.coder.compaction_claims import CLAIM_NOTE
+        assert str(agent._messages[0]["content"]).startswith(
+            "[Session summary]\n" + CLAIM_NOTE + "\nPass ")
 
     def test_a_large_window_summarises_in_one_pass(self):
         agent, calls = self._agent(65536, False)

@@ -1,0 +1,327 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The failing tests of one test run, each with its own failure section.
+
+:func:`failure_report` reads the output of a pytest, node:test (spec and TAP),
+jest, vitest or mocha run and returns the runner's summary line followed by every
+failing test with its assertion and traceback, within one character budget that
+is shared out fairly between the failing tests. Output it cannot split into
+tests is cut in the middle, so both its start and its end stay.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+
+TOTAL_BUDGET = 14000
+MIN_PER_TEST = 500
+MAX_PER_TEST = 3000
+
+_PYTEST_GROUP = re.compile(r"^=+ (?:FAILURES|ERRORS) =+$")
+_PYTEST_ANY_GROUP = re.compile(r"^={3,} .+ ={3,}$")
+_PYTEST_ITEM = re.compile(r"^_{2,} (.+?) _{2,}$")
+_PYTEST_SUMMARY = re.compile(
+    r"^\s*=*\s*(\d+ (?:failed|passed|errors?|skipped|xfailed|xpassed|deselected|warnings?)"
+    r"[^\n]*? in [\d.]+s[^=\n]*?)\s*=*\s*$")
+_PYTEST_KEY = re.compile(r"^(?:>|E\s|\S+\.\w+:\d+)")
+_PYTEST_SHORT = re.compile(r"^(?:FAILED|ERROR) (\S+)")
+
+_TAP_FAIL = re.compile(r"^(\s*)not ok \d+ - (.+)$")
+_TAP_ANY = re.compile(r"^\s*(?:not )?ok \d+ - |^# |^1\.\.\d+")
+_SPEC_GROUP = re.compile(r"^✖ failing tests:")
+_SPEC_ITEM = re.compile(r"^test at ")
+_SPEC_NAME = re.compile(r"^\s*✖ (.+?)(?: \([\d.]+ms\))?$")
+_NODE_COUNT = re.compile(r"^\s*(?:ℹ|#)\s*(tests|suites|pass|fail|cancelled|skipped|todo)\s+(\d+)\s*$")
+_JEST_ITEM = re.compile(r"^\s*● (?!Console)(.+)$")
+_JEST_END = re.compile(r"^(?:Test Suites:|Tests:|Snapshots:)")
+_JEST_SUMMARY = re.compile(r"^\s*(Tests:.*|Test Files\s+.*|Tests\s+\d+.*)$")
+_VITEST_ITEM = re.compile(r"^\s*FAIL\s+(\S.*>.*|\S+\.\w+.*)$")
+_MOCHA_GROUP = re.compile(r"^\s*\d+ failing\s*$")
+_MOCHA_ITEM = re.compile(r"^\s{2,}\d+\) (.+)$")
+_JS_KEY = re.compile(
+    r"Error|expected|actual|!==|===|^\s+at .+:\d+|error:|message:|\+\s|-\s", re.IGNORECASE)
+
+
+def _cut_middle(text: str, limit: int) -> str:
+    """*text* cut to *limit* characters by dropping lines from its middle: a
+    third of the room goes to its start and the rest to its end."""
+    if len(text) <= limit:
+        return text
+    mark = "\n   [... lines left out ...]\n"
+    room = max(limit - len(mark), 40)
+    head_room, tail_room = room // 3, room - room // 3
+    lines = text.split("\n")
+    head: list[str] = []
+    used = 0
+    for line in lines:
+        if used + len(line) + 1 > head_room:
+            break
+        head.append(line)
+        used += len(line) + 1
+    tail: list[str] = []
+    used = 0
+    for line in reversed(lines[len(head):]):
+        if used + len(line) + 1 > tail_room:
+            break
+        tail.append(line)
+        used += len(line) + 1
+    if not head and not tail:
+        return text[:head_room] + mark + text[-tail_room:]
+    return "\n".join(head) + mark + "\n".join(reversed(tail))
+
+
+_JS_NOISE = re.compile(r"node:internal/|node_modules[/\\]")
+
+
+def _drop_runner_frames(body: str) -> str:
+    """*body* without the stack lines inside node's own test runner or a
+    dependency, which say nothing about the test."""
+    return "\n".join(ln for ln in body.split("\n") if not _JS_NOISE.search(ln))
+
+
+def _compress(body: str, limit: int, key: re.Pattern) -> str:
+    """*body*, a failure section, in at most *limit* characters: whole when it
+    fits, else its first line and the lines that carry the failure (*key*)
+    cut in the middle when they are still too long."""
+    if len(body) <= limit:
+        return body
+    lines = body.split("\n")
+    kept = [lines[0]] + [ln for ln in lines[1:] if key.search(ln)]
+    return _cut_middle("\n".join(kept), limit)
+
+
+class _Parsed:
+    def __init__(self, summary: str = "", sections=None, names=None, key=None):
+        self.summary = summary
+        self.sections: list[tuple[str, str]] = sections or []
+        self.names: list[str] = names or []
+        self.key = key or _PYTEST_KEY
+
+
+def _parse_pytest(lines: list[str]) -> _Parsed:
+    summary = ""
+    names = []
+    for ln in lines:
+        found = _PYTEST_SUMMARY.match(ln)
+        if found:
+            summary = found.group(1).strip()
+        short = _PYTEST_SHORT.match(ln)
+        if short:
+            names.append(short.group(1))
+    sections: list[tuple[str, list[str]]] = []
+    inside = False
+    for ln in lines:
+        if _PYTEST_GROUP.match(ln):
+            inside = True
+            continue
+        if inside and _PYTEST_ANY_GROUP.match(ln):
+            inside = False
+            continue
+        if not inside:
+            continue
+        item = _PYTEST_ITEM.match(ln)
+        if item:
+            sections.append((item.group(1), [ln]))
+        elif sections:
+            sections[-1][1].append(ln)
+    return _Parsed(summary, [(n, "\n".join(b).rstrip()) for n, b in sections], names)
+
+
+def _item_name(pattern: re.Pattern, line: str) -> str:
+    found = pattern.match(line)
+    return found.group(1).strip() if found else ""
+
+
+def _blocks(lines: list[str], starts: list[int], ends: list[int]) -> list[list[str]]:
+    return [lines[a:b] for a, b in zip(starts, ends, strict=True)]
+
+
+def _parse_tap(lines: list[str]) -> _Parsed:
+    starts = [i for i, ln in enumerate(lines) if _TAP_FAIL.match(ln)]
+    sections = []
+    for first in starts:
+        end = len(lines)
+        for j in range(first + 1, len(lines)):
+            if _TAP_ANY.match(lines[j]):
+                end = j
+                break
+        body = lines[first:end]
+        if any(_TAP_FAIL.match(ln) for ln in body[1:]):
+            continue
+        head = _TAP_FAIL.match(lines[first])
+        name = head.group(2) if head else ""
+        sections.append((name, "\n".join(body).rstrip()))
+    return _Parsed(_node_summary(lines), sections, [n for n, _ in sections], _JS_KEY)
+
+
+def _node_summary(lines: list[str]) -> str:
+    counts = {}
+    for ln in lines:
+        found = _NODE_COUNT.match(ln)
+        if found:
+            counts[found.group(1)] = found.group(2)
+    return ", ".join(f"{k} {v}" for k, v in counts.items())
+
+
+def _parse_spec(lines: list[str]) -> _Parsed:
+    try:
+        group = next(i for i, ln in enumerate(lines) if _SPEC_GROUP.match(ln))
+    except StopIteration:
+        return _Parsed()
+    starts = [i for i in range(group + 1, len(lines)) if _SPEC_ITEM.match(lines[i])]
+    ends = starts[1:] + [len(lines)]
+    sections = []
+    for body in _blocks(lines, starts, ends):
+        name = next((m.group(1) for m in map(_SPEC_NAME.match, body[1:]) if m), body[0])
+        sections.append((name, "\n".join(body).rstrip()))
+    return _Parsed(_node_summary(lines), sections, [n for n, _ in sections], _JS_KEY)
+
+
+def _parse_jest(lines: list[str]) -> _Parsed:
+    starts = [i for i, ln in enumerate(lines) if _JEST_ITEM.match(ln)]
+    if not starts:
+        return _Parsed()
+    stops = [i for i, ln in enumerate(lines) if _JEST_END.match(ln)]
+    final = stops[0] if stops else len(lines)
+    ends = starts[1:] + [final]
+    sections = []
+    for first, last in zip(starts, ends, strict=True):
+        body = lines[first:max(last, first + 1)]
+        item = _JEST_ITEM.match(lines[first])
+        sections.append((item.group(1).strip() if item else "",
+                         "\n".join(body).rstrip()))
+    summary = next((m.group(1) for m in map(_JEST_SUMMARY.match, lines) if m), "")
+    return _Parsed(summary, sections, [n for n, _ in sections], _JS_KEY)
+
+
+def _parse_vitest(lines: list[str]) -> _Parsed:
+    starts = [i for i, ln in enumerate(lines) if _VITEST_ITEM.match(ln)]
+    if not starts:
+        return _Parsed()
+    stops = [i for i, ln in enumerate(lines) if _JEST_SUMMARY.match(ln) and i > starts[0]]
+    final = stops[0] if stops else len(lines)
+    ends = starts[1:] + [final]
+    sections = [(_item_name(_VITEST_ITEM, lines[a]),
+                 "\n".join(lines[a:max(b, a + 1)]).rstrip())
+                for a, b in zip(starts, ends, strict=True)]
+    summary = next((m.group(1) for m in map(_JEST_SUMMARY.match, lines) if m), "")
+    return _Parsed(summary, sections, [n for n, _ in sections], _JS_KEY)
+
+
+def _parse_mocha(lines: list[str]) -> _Parsed:
+    try:
+        group = next(i for i, ln in enumerate(lines) if _MOCHA_GROUP.match(ln))
+    except StopIteration:
+        return _Parsed()
+    starts = [i for i in range(group + 1, len(lines)) if _MOCHA_ITEM.match(lines[i])]
+    ends = starts[1:] + [len(lines)]
+    sections = [(_item_name(_MOCHA_ITEM, lines[a]),
+                 "\n".join(lines[a:b]).rstrip())
+                for a, b in zip(starts, ends, strict=True)]
+    summary = lines[group].strip()
+    return _Parsed(summary, sections, [n for n, _ in sections], _JS_KEY)
+
+
+def _parse(text: str) -> _Parsed:
+    lines = text.splitlines()
+    for parser in (_parse_pytest, _parse_spec, _parse_tap, _parse_jest,
+                   _parse_vitest, _parse_mocha):
+        parsed = parser(lines)
+        if parsed.sections:
+            return parsed
+    return _parse_pytest(lines)
+
+
+def _error_lines(body: str) -> tuple:
+    return tuple(ln.strip() for ln in body.split("\n") if ln.startswith("E "))
+
+
+def failure_report(text: str, total: int = TOTAL_BUDGET) -> str:
+    """The runner's summary line, then each failing test of the run output
+    *text* with its own failure section, in at most about *total* characters.
+
+    Each failing test gets the same share (at least ``MIN_PER_TEST`` and at
+    most ``MAX_PER_TEST`` characters); when there are more failing tests than
+    shares, the rest are named, not shown. A test that fails with the same
+    error lines as an earlier one shown says so instead of repeating them.
+    Output with no recognisable failing test is cut in the middle to *total*."""
+    text = (text or "").strip()
+    if not text:
+        return "(no output)"
+    parsed = _parse(text)
+    if not parsed.sections:
+        head = f"{parsed.summary}\n" if parsed.summary else ""
+        return head + _cut_middle(text, total)
+    count = len(parsed.sections)
+    each = min(MAX_PER_TEST, max(MIN_PER_TEST, total // count))
+    room = max(total // each, 1)
+    out = [parsed.summary] if parsed.summary else []
+    seen: dict[tuple, str] = {}
+    shown = 0
+    for name, body in parsed.sections:
+        if shown >= room:
+            break
+        if parsed.key is _JS_KEY:
+            body = _drop_runner_frames(body)
+        errors = _error_lines(body)
+        if errors and errors in seen:
+            out.append(f"--- {name}\n    same error as {seen[errors]}")
+        else:
+            if errors:
+                seen[errors] = name
+            out.append(_compress(body, each, parsed.key))
+        shown += 1
+    if shown < count:
+        left = [n for n, _ in parsed.sections[shown:]]
+        out.append(f"... and {len(left)} more failing: " + ", ".join(left[:40])
+                   + (" ..." if len(left) > 40 else ""))
+    return "\n\n".join(out)
+
+
+def failing_ids(text: str) -> frozenset:
+    """The names of the failing tests in the run output *text*: the ids pytest
+    lists in its short summary, else the names of the failure sections. Empty
+    when the output holds no recognisable failing test."""
+    parsed = _parse((text or "").strip())
+    names = [n for n in parsed.names if n]
+    return frozenset(names or (n for n, _ in parsed.sections))
+
+
+MAX_FIX_ROUNDS = 8
+MAX_FIX_SECONDS = 1200.0
+
+
+class FixRounds:
+    """How many fix rounds the pre-done check asks for.
+
+    Another round is asked for while the failing tests change (fewer, or a
+    different set) up to ``MAX_FIX_ROUNDS``; a result equal to the one before
+    it, with no fewer failing tests, is a stall, and *stall_limit* repeats of
+    one result end the asking. Asking also ends *max_seconds* after *started*
+    (the monotonic time the first round of the task began; now when None)."""
+
+    def __init__(self, stall_limit: int = 2, cap: int = MAX_FIX_ROUNDS,
+                 max_seconds: float = MAX_FIX_SECONDS, started: float | None = None,
+                 clock=time.monotonic):
+        self.stall_limit = stall_limit
+        self.cap = max(cap, stall_limit)
+        self.max_seconds = max_seconds
+        self._clock = clock
+        self.started = clock() if started is None else started
+        self.asked = 0
+        self.stalled = 0
+        self.last: frozenset | None = None
+
+    def ask_again(self, failing: frozenset) -> bool:
+        """Take in the failing set of the latest red result; True when another
+        fix round is to be asked for."""
+        if self.last is not None:
+            progressed = failing != self.last or len(failing) < len(self.last)
+            self.stalled = 0 if progressed else self.stalled + 1
+        self.last = failing
+        if (self.stall_limit <= 0 or self.asked >= self.cap
+                or self.stalled >= self.stall_limit
+                or self._clock() - self.started > self.max_seconds):
+            return False
+        self.asked += 1
+        return True
