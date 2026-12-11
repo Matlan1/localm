@@ -231,115 +231,17 @@ def test_run_tests_reports_each_node_and_each_whole_file(tmp_path, monkeypatch):
     (tmp_path / "tests" / "test_y.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
     (tmp_path / "tests" / "test_z.py").write_text(
         "class TestOuter:\n    class TestInner:\n        def test_deep(self):\n            pass\n", encoding="utf-8")
-    calls = []
-    monkeypatch.setattr(replay, "_hook", lambda cmd, what, log=None, tests="", cwd=None: calls.append((cmd, tests, cwd)))
     import io
     import os
     log = io.StringIO()
     got = replay.run_tests(tmp_path, ["tests/test_x.py::test_ok", "tests/test_x.py::test_bad",
                                       "tests/test_x.py::TestK::test_in", "tests/test_x.py::test_gone",
                                       "tests/test_y.py", "tests/test_z.py::TestOuter::TestInner::test_deep"],
-                           dict(os.environ), "before", "after", log)
+                           dict(os.environ), log)
     assert got == {"tests/test_x.py::test_ok": "passed", "tests/test_x.py::test_bad": "failed",
                    "tests/test_x.py::TestK::test_in": "passed", "tests/test_x.py::test_gone": "missing",
                    "tests/test_y.py": "passed", "tests/test_z.py::TestOuter::TestInner::test_deep": "passed"}, \
         log.getvalue()[-2000:]
-    assert [c[0] for c in calls] == ["before", "after"]
-    assert all(c[2] == tmp_path and " -m pytest tests/test_x.py::test_ok " in c[1] for c in calls), calls
-
-
-def _gate_script(tmp_path):
-    """A --before-tests/--after-tests stand-in: `<it> before|after|refuse <log>` appends its word and
-    REPLAY_TEST_COMMAND to <log>; refuse prints a reason and exits 3."""
-    script = tmp_path / "gate_stub.py"
-    script.write_text("import os, sys\n"
-                      "word, log = sys.argv[1], sys.argv[2]\n"
-                      "open(log, 'a').write(word + ' ' + os.environ.get('REPLAY_TEST_COMMAND', '') + ' pid='\n"
-                      "                      + os.environ.get('REPLAY_GATE_PID', '') + '\\n')\n"
-                      "if word == 'afterfail':\n"
-                      "    sys.exit(4)\n"
-                      "if word == 'refuse':\n"
-                      "    print('no turn for you')\n"
-                      "    sys.exit(3)\n", encoding="utf-8")
-    return lambda word, log: f'"{sys.executable}" "{script}" {word} "{log}"'
-
-
-def test_hook_gives_the_test_command_and_folder_to_the_before_command(tmp_path):
-    replay = _replay()
-    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
-    replay._hook(gate("before", log), "--before-tests", None, "python -m pytest tests/test_a.py", tmp_path)
-    assert log.read_text().splitlines() == ["before python -m pytest tests/test_a.py pid="]
-
-
-def _gated_project(tmp_path, gate, log, before="before", after="after"):
-    replay = _replay()
-    import os
-    (tmp_path / "proj" / "tests").mkdir(parents=True)
-    (tmp_path / "proj" / "tests" / "test_a.py").write_text(
-        f"def test_a():\n    open(r'{log}', 'a').write('test\\n')\n", encoding="utf-8")
-    base = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "REPLAY_"))}
-    return replay.gate_env(base, tmp_path / "test-gate", gate(before, log), gate(after, log))
-
-
-def test_gate_env_wraps_an_agents_pytest_run_in_before_and_after(tmp_path):
-    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
-    env = _gated_project(tmp_path, gate, log)
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_a.py"],
-                       cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
-                       timeout=300)
-    assert r.returncode == 0, r.stdout + r.stderr
-    lines = log.read_text().splitlines()
-    assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
-    assert "-m pytest" in lines[0] and "tests/test_a.py" in lines[0], lines
-    assert lines[0].rsplit(" pid=", 1)[1].isdigit(), lines
-
-
-def test_gate_env_stops_an_agents_pytest_run_the_before_command_refuses(tmp_path):
-    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
-    env = _gated_project(tmp_path, gate, log, before="refuse")
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_a.py"],
-                       cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
-                       timeout=300)
-    assert r.returncode == 4, r.stdout + r.stderr
-    assert "this test run was not started: no turn for you" in r.stdout + r.stderr
-    assert [ln.split(" ")[0] for ln in log.read_text().splitlines()] == ["refuse"]
-
-
-def test_gate_env_waits_once_for_an_xdist_run_not_per_worker(tmp_path):
-    pytest.importorskip("xdist")
-    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
-    env = _gated_project(tmp_path, gate, log)
-    for name in ("a", "b"):
-        (tmp_path / "proj" / "tests" / f"test_{name}.py").write_text(
-            f"def test_{name}():\n"
-            f"    seen = [ln.split(' ')[0] for ln in open(r'{log}').read().splitlines()]\n"
-            f"    open(r'{tmp_path / ('ran-' + name)}', 'w').write(','.join(seen))\n", encoding="utf-8")
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "2", "tests"],
-                       cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
-                       timeout=300)
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert [ln.split(" ")[0] for ln in log.read_text().splitlines()] == ["before", "after"]
-    assert (tmp_path / "ran-a").read_text() == "before", "test_a ran outside the before/after gate"
-    assert (tmp_path / "ran-b").read_text() == "before", "test_b ran outside the before/after gate"
-
-
-def test_gate_env_keeps_the_turn_through_a_nested_in_process_pytest_run(tmp_path):
-    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
-    env = _gated_project(tmp_path, gate, log)
-    (tmp_path / "proj" / "tests" / "test_a.py").write_text(
-        "import os\n\nimport pytest\n\n\n"
-        "def test_a(tmp_path):\n"
-        "    (tmp_path / 'test_inner.py').write_text('def test_i():\\n    pass\\n')\n"
-        "    assert pytest.main(['-q', '-p', 'no:cacheprovider', str(tmp_path / 'test_inner.py')]) == 0\n"
-        f"    open(r'{log}', 'a').write('outer-after-inner ' + os.environ.get('REPLAY_GATE_HELD', '-') + '\\n')\n",
-        encoding="utf-8")
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_a.py"],
-                       cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
-                       timeout=300)
-    assert r.returncode == 0, r.stdout + r.stderr
-    lines = log.read_text().splitlines()
-    assert [ln.split(" ")[0] for ln in lines] == ["before", "outer-after-inner", "after"], lines
-    assert lines[1] == "outer-after-inner 1", lines
 
 
 def test_run_timeout_names_a_process_it_was_refused_to_end(tmp_path, monkeypatch):
@@ -350,126 +252,6 @@ def test_run_timeout_names_a_process_it_was_refused_to_end(tmp_path, monkeypatch
     r = replay._run([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path, None, 2)
     assert r.returncode == 124
     assert "its process tree was killed, except stuck.exe(123) (access denied)" in r.stdout, r.stdout
-
-
-def _unittest_project(tmp_path, log, main=False):
-    (tmp_path / "proj" / "tests" / "__init__.py").write_text("", encoding="utf-8")
-    (tmp_path / "proj" / "tests" / "test_u.py").write_text(
-        "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_u(self):\n"
-        f"        open(r'{log}', 'a').write('test\\n')\n"
-        + ("\n\nif __name__ == '__main__':\n    unittest.main()\n" if main else ""), encoding="utf-8")
-
-
-@pytest.mark.parametrize("how", ["-m unittest", "unittest.main()"])
-def test_gate_env_wraps_a_unittest_run_in_before_and_after(tmp_path, how):
-    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
-    env = _gated_project(tmp_path, gate, log)
-    _unittest_project(tmp_path, log, main=how == "unittest.main()")
-    argv = ["-m", "unittest", "tests.test_u"] if how == "-m unittest" else ["tests/test_u.py"]
-    r = subprocess.run([sys.executable, *argv], cwd=tmp_path / "proj", env=env, capture_output=True, text=True,
-                       creationflags=NO_WINDOW, timeout=300)
-    assert r.returncode == 0, r.stdout + r.stderr
-    lines = log.read_text().splitlines()
-    assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
-    assert lines[0].rsplit(" pid=", 1)[1].isdigit(), lines
-
-
-def test_gate_env_stops_a_unittest_run_the_before_command_refuses(tmp_path):
-    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
-    env = _gated_project(tmp_path, gate, log, before="refuse")
-    _unittest_project(tmp_path, log)
-    r = subprocess.run([sys.executable, "-m", "unittest", "tests.test_u"], cwd=tmp_path / "proj", env=env,
-                       capture_output=True, text=True, creationflags=NO_WINDOW, timeout=300)
-    assert r.returncode == 5 and "this test run was not started: no turn for you" in r.stderr, r.stderr
-    assert [ln.split(" ")[0] for ln in log.read_text().splitlines()] == ["refuse"]
-
-
-def test_gate_env_wraps_a_js_test_runner_once_and_not_its_workers(tmp_path):
-    import shutil
-    if not shutil.which("node"):
-        pytest.skip("node is not on PATH")
-    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
-    env = _gated_project(tmp_path, gate, log)
-    runner = tmp_path / "proj" / "node_modules" / "jest" / "bin" / "jest.js"
-    runner.parent.mkdir(parents=True)
-    worker = tmp_path / "proj" / "node_modules" / "jest-worker" / "worker.js"
-    worker.parent.mkdir(parents=True)
-    worker.write_text(f"require('fs').appendFileSync({json.dumps(str(log))}, 'test\\n');\n", encoding="utf-8")
-    runner.write_text(f"require('child_process').spawnSync(process.execPath, [{json.dumps(str(worker))}], "
-                      "{stdio: 'inherit'});\n", encoding="utf-8")
-    r = subprocess.run(["node", str(runner)], cwd=tmp_path / "proj", env=env, capture_output=True, text=True,
-                       creationflags=NO_WINDOW, timeout=300)
-    assert r.returncode == 0, r.stdout + r.stderr
-    lines = log.read_text().splitlines()
-    assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
-    assert "jest.js" in lines[0], lines
-
-
-@pytest.mark.parametrize("kind", ["pytest", "unittest", "node"])
-def test_gate_env_logs_each_run_and_warns_when_the_after_command_fails(tmp_path, kind):
-    import shutil
-    if kind == "node" and not shutil.which("node"):
-        pytest.skip("node is not on PATH")
-    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
-    env = _gated_project(tmp_path, gate, log, after="afterfail")
-    if kind == "unittest":
-        _unittest_project(tmp_path, log)
-        cmd = [sys.executable, "-m", "unittest", "tests.test_u"]
-    elif kind == "node":
-        (tmp_path / "proj" / "a.test.mjs").write_text("import test from 'node:test';\ntest('a', () => {});\n",
-                                                      encoding="utf-8")
-        cmd = ["node", "--test", str(tmp_path / "proj" / "a.test.mjs")]
-    else:
-        cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_a.py"]
-    r = subprocess.run(cmd, cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
-                       timeout=300)
-    assert r.returncode == 0, r.stdout + r.stderr
-    lines = (tmp_path / "test-gate" / "gate.log").read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 2 and lines[0].startswith("before exit 0: "), lines
-    assert lines[1] == f"WARNING: --after-tests exited 4 after a {'node test' if kind == 'node' else kind} run", lines
-
-
-def test_one_attempt_reports_gated_runs_and_gate_warnings(tmp_path, monkeypatch):
-    replay = _replay()
-    monkeypatch.setattr(replay, "_hook", lambda *a, **k: None)
-
-    class Proc:
-        pid = 0
-
-        def wait(self, timeout=None):
-            return 0
-
-        def poll(self):
-            return 0
-
-    def start(cmd, **kw):
-        with open(kw["env"]["REPLAY_GATE_LOG"], "a", encoding="utf-8") as f:
-            f.write("before exit 0: python -m pytest tests/test_a.py\n"
-                    "WARNING: --after-tests exited 4 after a pytest run\n")
-        return Proc(), replay._TreeWatch(0)
-    monkeypatch.setattr(replay, "checkout", lambda repo, sha, dest, log=None: dest.mkdir(parents=True))
-    monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
-    monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
-    monkeypatch.setattr(replay, "_start", start)
-    monkeypatch.setattr(replay, "judge_attempt", lambda task, cal, run_dir, work, args, base_env, log, record: record)
-    task = replay.Task(7, "m", "p", "the task", ["a::x"], ["a"], [])
-    args = SimpleNamespace(repo=tmp_path, tasks=tmp_path, uv="uv", agent="claude", mode="full", limit=10,
-                           claude_cmd="claude.exe", model_file=None, before_tests="take", after_tests="give")
-    import io
-    log = io.StringIO()
-    r = replay.one_attempt(task, {"judged": ["a::x"]}, 1, tmp_path / "w", args, {}, log)
-    assert r["gated_runs"] == 1 and r["gate_warnings"] == ["WARNING: --after-tests exited 4 after a pytest run"], r
-    assert "WARNING: --after-tests exited 4 after a pytest run (pr 7 run 1" in log.getvalue()
-
-
-def test_test_runs_counts_each_run_once_and_nothing_else():
-    replay = _replay()
-    commands = {1: (0, "cmd /c x"), 2: (1, "D:/c/.venv/Scripts/python.exe -m pytest tests/a.py"),
-                3: (2, "C:/py/python.exe -m pytest tests/a.py"), 4: (1, "python -m unittest tests.t"),
-                5: (1, "node C:/p/node_modules/jest/bin/jest.js"), 6: (5, "node C:/p/node_modules/jest-worker/w.js"),
-                7: (1, "node --test a.test.mjs"), 8: (1, "python -m localm serve"), 9: (1, "git status"),
-                10: (1, "C:/p/.venv/Scripts/pytest.exe -q tests")}
-    assert replay.test_runs(commands) == [commands[n][1] for n in (2, 4, 5, 7, 10)]
 
 
 def test_lost_dots_finds_a_dropped_dot_the_parent_had():
@@ -512,38 +294,6 @@ def test_runner_commit_names_the_runners_commit():
     assert len(got.split(" ")[0]) == 40 and all(c in "0123456789abcdef" for c in got.split(" ")[0]), got
 
 
-def test_one_attempt_counts_a_test_run_that_missed_the_gate(tmp_path, monkeypatch):
-    replay = _replay()
-    monkeypatch.setattr(replay, "_hook", lambda *a, **k: None)
-    monkeypatch.setattr(replay._TreeWatch, "commands",
-                        lambda self: {5: (1, "python -m pytest tests/a.py"), 6: (1, "python -m pytest tests/b.py")})
-
-    def one_gated_run(env):
-        Path(env["REPLAY_GATE_LOG"]).write_text("before exit 0: python -m pytest tests/a.py\nafter exit 0\n",
-                                                encoding="utf-8")
-    _, r = _attempt(replay, tmp_path, monkeypatch, "claude", whole=True, during=one_gated_run, before_tests="take",
-                    after_tests="give")
-    assert r["gated_runs"] == 1 and r["ungated_test_runs"] == 1, r
-    assert len(r["runner_commit"].split(" ")[0]) == 40, r
-
-
-def test_gate_env_wraps_a_node_test_run_once(tmp_path):
-    import shutil
-    if not shutil.which("node"):
-        pytest.skip("node is not on PATH")
-    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
-    env = _gated_project(tmp_path, gate, log)
-    t = tmp_path / "proj" / "a.test.mjs"
-    t.write_text("import fs from 'node:fs';\nimport test from 'node:test';\n"
-                 f"test('a', () => {{ fs.appendFileSync({json.dumps(str(log))}, 'test\\n'); }});\n", encoding="utf-8")
-    r = subprocess.run(["node", "--test", str(t)], cwd=tmp_path / "proj", env=env, capture_output=True, text=True,
-                       creationflags=NO_WINDOW, timeout=300)
-    assert r.returncode == 0, r.stdout + r.stderr
-    lines = log.read_text().splitlines()
-    assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
-    assert "--test" in lines[0] and lines[0].rsplit(" pid=", 1)[1].isdigit(), lines
-
-
 def test_calibrate_drops_a_test_green_at_the_parent_or_not_green_at_the_merge(tmp_path, monkeypatch):
     replay = _replay()
     task = replay.Task(7, "m", "p", "t", ["a::x", "a::y", "a::z", "a::w"], ["a"], ["w"])
@@ -559,7 +309,7 @@ def test_calibrate_drops_a_test_green_at_the_parent_or_not_green_at_the_merge(tm
     outcome = {"parent": {"a::x": "failed", "a::y": "passed", "a::z": "failed"},
                "merge": {"a::x": "passed", "a::y": "passed", "a::z": "missing"}}
     monkeypatch.setattr(replay, "run_tests", lambda folder, nodes, *a, **k: dict(outcome[folder.name]))
-    cal = replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+    cal = replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None)
     assert cal["judged"] == ["a::x"]
     assert cal["dropped"] == {"a::y": "passes at the parent commit",
                               "a::z": "missing at the merge commit with the parent's other test files"}
@@ -570,7 +320,7 @@ def test_calibrate_drops_a_test_green_at_the_parent_or_not_green_at_the_merge(tm
 
 
 def _args(**kw):
-    return SimpleNamespace(**{"before_tests": None, "after_tests": None, "review_cmd": None, "uv": "uv", **kw})
+    return SimpleNamespace(**{"review_cmd": None, "uv": "uv", **kw})
 
 
 def _judged(replay, tmp_path, monkeypatch, fix: bool, test: bool, review_cmd=None, parent_lint=None,
@@ -763,6 +513,39 @@ def test_agent_env_has_no_github_token_and_an_empty_gh_config(tmp_path):
     env = replay.agent_env({"GH_TOKEN": "a", "GITHUB_TOKEN": "b", "PATH": "p"}, tmp_path / "gh")
     assert "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env and env["PATH"] == "p"
     assert Path(env["GH_CONFIG_DIR"]).is_dir() and not any(Path(env["GH_CONFIG_DIR"]).iterdir())
+
+
+def test_attempt_env_adds_no_test_runner_variable_to_the_callers_environment(tmp_path):
+    replay = _replay()
+    guarded = ("PYTEST_PLUGINS", "NODE_OPTIONS", "PYTHONPATH")
+    folder = tmp_path / "w" / "checkout"
+    bare = replay.attempt_env({"PATH": "p"}, tmp_path / "a", folder)
+    assert not [k for k in guarded if k in bare], bare
+    own = replay.attempt_env({"PATH": "p", "PYTHONPATH": "X"}, tmp_path / "b", folder)
+    assert own["PYTHONPATH"] == "X" and "PYTEST_PLUGINS" not in own and "NODE_OPTIONS" not in own, own
+    assert not [k for k in own if k.startswith("REPLAY_")], own
+    full = replay.attempt_env({"PATH": "p", "PYTEST_PLUGINS": "a", "NODE_OPTIONS": "--x"}, tmp_path / "c", folder)
+    assert full["PYTEST_PLUGINS"] == "a" and full["NODE_OPTIONS"] == "--x" and "PYTHONPATH" not in full, full
+
+
+@pytest.mark.parametrize("option", ["--before-tests", "--after-tests"])
+def test_the_runner_takes_no_command_to_run_around_test_runs(tmp_path, option, capsys):
+    replay = _replay()
+    with pytest.raises(SystemExit) as stop:
+        replay.main(["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "w"),
+                     "--uv", "uv", "--agent", "coder", option, "python gate.py"])
+    assert stop.value.code == 2 and "unrecognized arguments" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("agent", ["coder", "claude"])
+def test_one_attempt_gives_the_agent_the_callers_test_runner_variables_unchanged(tmp_path, monkeypatch, agent):
+    replay = _replay()
+    guarded = ("PYTEST_PLUGINS", "NODE_OPTIONS", "PYTHONPATH")
+    seen, _ = _attempt(replay, tmp_path / "bare", monkeypatch, agent, base_env={"PATH": "p"})
+    assert not [k for k in guarded if k in seen["env"]], seen["env"]
+    seen, _ = _attempt(replay, tmp_path / "own", monkeypatch, agent, base_env={"PATH": "p", "PYTHONPATH": "X"})
+    env = seen["env"]
+    assert env["PYTHONPATH"] == "X" and "PYTEST_PLUGINS" not in env and "NODE_OPTIONS" not in env, env
 
 
 @pytest.mark.parametrize("extra,needle", [
@@ -992,22 +775,6 @@ def test_leak_scan_flags_a_path_into_the_repository_or_another_attempt(tmp_path)
             assert scan(f"cat {spelling}/pkg/calc.py"), spelling
 
 
-def test_hooks_before_fails_the_run_after_is_only_logged(tmp_path):
-    import io
-    replay = _replay()
-    if sys.platform == "win32":
-        bad = f'"{sys.executable}" -c "raise SystemExit(3)"'
-    else:
-        bad = f"{sys.executable} -c 'raise SystemExit(3)'"
-    with pytest.raises(RuntimeError, match="exited 3"):
-        replay._hook(bad, "--before-tests")
-    log = io.StringIO()
-    replay._hook(bad, "--after-tests", log)
-    assert "WARNING: --after-tests exited 3" in log.getvalue()
-    with pytest.raises(RuntimeError, match="could not start"):
-        replay._hook(str(tmp_path / "no-such-program"), "--before-tests")
-
-
 def test_run_kills_the_whole_tree_on_a_timeout(tmp_path):
     import time
     replay = _replay()
@@ -1039,7 +806,7 @@ def test_calibrate_rebuilds_a_half_made_tree_and_deletes_both_after(tmp_path, mo
     monkeypatch.setattr(replay, "_merge_test_config", lambda *a: None)
     monkeypatch.setattr(replay, "run_tests",
                         lambda folder, nodes, *a, **k: {"a::x": "failed" if folder.name == "parent" else "passed"})
-    cal = replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+    cal = replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None)
     assert made == ["p", "m"] and cal["judged"] == ["a::x"]
     assert not half.exists() and not (half.parent / "merge").exists()
 
@@ -1146,17 +913,7 @@ def test_run_tests_drops_many_missing_ids_and_keeps_the_good_one(tmp_path, monke
     assert got["tests/test_a.py::test_ok"] == "passed" and all(got[g] == "missing" for g in gone)
 
 
-def test_hook_that_cannot_be_parsed_cannot_start(monkeypatch):
-    replay = _replay()
-
-    def bad(cmd):
-        raise ValueError("No closing quotation")
-    monkeypatch.setattr(replay, "_argv", bad)
-    with pytest.raises(RuntimeError, match="could not start"):
-        replay._hook("x", "--before-tests")
-
-
-def _attempt(replay, tmp_path, monkeypatch, agent, whole=False, during=None, log=None, **extra):
+def _attempt(replay, tmp_path, monkeypatch, agent, whole=False, during=None, log=None, base_env=None, **extra):
     seen = {}
 
     class Proc:
@@ -1183,9 +940,10 @@ def _attempt(replay, tmp_path, monkeypatch, agent, whole=False, during=None, log
     task = replay.Task(7, "m", "p", "the task", ["a::x"], ["a"], [])
     args = SimpleNamespace(repo=tmp_path, tasks=tmp_path, uv="uv", agent=agent, mode="full", limit=10,
                            claude_cmd="claude.exe", model_file=tmp_path / "m.gguf",
-                           **{"before_tests": None, "after_tests": None, **extra})
+                           **extra)
     import io
-    r = replay.one_attempt(task, {"judged": ["a::x"]}, 1, tmp_path / "w", args, {}, log if log is not None else io.StringIO())
+    r = replay.one_attempt(task, {"judged": ["a::x"]}, 1, tmp_path / "w", args, base_env or {},
+                          log if log is not None else io.StringIO())
     return (seen, r) if whole else (seen, r["run_dir"])
 
 
@@ -1195,22 +953,6 @@ def test_one_attempt_that_left_a_process_it_could_not_end_is_errored_and_names_i
     _, r = _attempt(replay, tmp_path, monkeypatch, "claude", whole=True)
     assert r["errored"] and r["left_running"] == ["node.exe(5) NOT ENDED: access denied"], r
     assert "run_dir" not in r and r["pass"] is False
-
-
-@pytest.mark.parametrize("agent", ["coder", "claude"])
-def test_one_attempt_gates_the_agents_test_runs_and_gives_back_the_turn_after_it(tmp_path, monkeypatch, agent):
-    import os
-    replay = _replay()
-    hooks = []
-    monkeypatch.setattr(replay, "_hook", lambda cmd, what, log=None, tests="", cwd=None: hooks.append((cmd, what)))
-    seen, run_dir = _attempt(replay, tmp_path, monkeypatch, agent, before_tests="take", after_tests="give")
-    env = seen["env"]
-    assert env["REPLAY_GATE_BEFORE"] == "take" and env["REPLAY_GATE_AFTER"] == "give"
-    assert "replay_test_gate" in env["PYTEST_PLUGINS"].split(",")
-    assert env["PYTHONPATH"].split(os.pathsep)[0] == str(run_dir / "test-gate")
-    assert (run_dir / "test-gate" / "replay_test_gate.py").is_file()
-    assert (run_dir / "test-gate" / "replay_test_gate.cjs").as_posix() in env["NODE_OPTIONS"]
-    assert hooks == [("give", "--after-tests")]
 
 
 def test_one_attempt_starts_the_coder_outside_the_checkout(tmp_path, monkeypatch):
@@ -1344,11 +1086,11 @@ def test_calibrate_makes_a_record_again_for_other_inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(replay, "run_tests",
                         lambda folder, nodes, *a, **k: {n: "failed" if folder.name == "parent" else "passed" for n in nodes})
     task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
-    replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
-    replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+    replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None)
+    replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None)
     assert made == ["p", "m"]
     task.excluded.append("x")
-    cal = replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+    cal = replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None)
     assert made == ["p", "m", "p", "m"] and cal["judged"] == [] and cal["inputs"]["excluded"] == ["x"]
 
 
@@ -1721,7 +1463,7 @@ def test_one_attempt_ends_the_agent_when_the_runner_is_interrupted(tmp_path, mon
     monkeypatch.setattr(replay, "kill_tree", killed.append)
     task = replay.Task(7, "m", "p", "the task", ["a::x"], ["a"], [])
     args = SimpleNamespace(repo=tmp_path, tasks=tmp_path, uv="uv", agent="coder", mode="full", limit=10,
-                           claude_cmd=None, model_file=tmp_path / "m.gguf", before_tests=None, after_tests=None)
+                           claude_cmd=None, model_file=tmp_path / "m.gguf")
     import io
     with pytest.raises(KeyboardInterrupt):
         replay.one_attempt(task, {"judged": ["a::x"]}, 1, tmp_path / "w", args, {}, io.StringIO())
@@ -1754,7 +1496,7 @@ def test_calibrate_refuses_a_lint_gate_that_cannot_run_at_the_parent(tmp_path, m
     monkeypatch.setattr(replay, "lint_tools", lambda *a, **k: {"ruff": "0.1.0"})
     monkeypatch.setattr(replay, "lint", lambda *a, **k: {"ruff": 0, "basedpyright": 124})
     with pytest.raises(RuntimeError, match="could not run"):
-        replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+        replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None)
     assert not (tmp_path / "w" / "replay-state" / "calibration" / "7" / "calibration.json").exists()
 
 
@@ -2002,9 +1744,9 @@ def test_calibrate_refuses_a_run_that_reports_no_test_and_records_missing_ones(t
     outcomes = {"parent": {"a::x": "missing", "a::y": "missing"}, "merge": {"a::x": "passed", "a::y": "passed"}}
     monkeypatch.setattr(replay, "run_tests", lambda folder, nodes, *a, **k: dict(outcomes[folder.name]))
     with pytest.raises(RuntimeError, match="reported no test"):
-        replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+        replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None)
     outcomes["parent"] = {"a::x": "missing", "a::y": "failed"}
-    cal = replay.calibrate(task, tmp_path, tmp_path / "w2", "uv", {}, None, None, None)
+    cal = replay.calibrate(task, tmp_path, tmp_path / "w2", "uv", {}, None)
     assert cal["parent_missing"] == ["a::x"] and cal["lint_tools"] == {"ruff": "0.1.0", "basedpyright": "1.2.3"}
 
 
@@ -2186,11 +1928,11 @@ def test_calibrate_deletes_both_trees_when_it_fails(tmp_path, monkeypatch):
 
     def run_tests(folder, nodes, *a, **k):
         if folder.name == "merge":
-            raise RuntimeError("--before-tests failed")
+            raise RuntimeError("the merge run failed")
         return {"a::x": "failed"}
     monkeypatch.setattr(replay, "run_tests", run_tests)
-    with pytest.raises(RuntimeError, match="before-tests"):
-        replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+    with pytest.raises(RuntimeError, match="merge run failed"):
+        replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None)
     base = tmp_path / "w" / "replay-state" / "calibration" / "7"
     assert not (base / "parent").exists() and not (base / "merge").exists()
 
@@ -2466,7 +2208,7 @@ def test_calibrate_remakes_a_finished_tree_made_for_other_inputs(tmp_path, monke
     for label in ("parent", "merge"):
         (base / label).mkdir(parents=True)
         (base / label / ".replay-ready").write_text("", encoding="utf-8")
-    replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+    replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None)
     assert made == ["parent", "merge"]
 
 
