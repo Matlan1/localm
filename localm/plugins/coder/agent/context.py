@@ -1074,8 +1074,9 @@ class _ContextMixin:
         messages that request sends. When the backend cannot count (a server
         that is not localm's, or a count that fails), the estimate of
         ``_prompt_tokens_estimate`` stands in: that fallback is announced once
-        per session as an ``info`` event (and logged at INFO) and each failed
-        count is logged at DEBUG."""
+        per agent (``_announce``: an ``info`` event, else the progress sink or
+        the console; also logged at INFO) and each failed count is logged at
+        DEBUG."""
         from localm.debuglog import logger
         count = getattr(self.backend, "count_prompt_tokens", None)
         n = None
@@ -1093,7 +1094,7 @@ class _ContextMixin:
             text = ("This server cannot count the prompt's tokens exactly, so the "
                     "agent estimates its size and may compact a little early or late.")
             logger.info("coder context: %s", text)
-            self._emit("info", text=text)
+            self._announce(text)
         return self._prompt_tokens_estimate()
 
     def _fill_ratio(self) -> float:
@@ -1348,6 +1349,16 @@ ws     ::= [ \t\n\r]*
         ``compaction`` notice with the same text."""
         self._emit("info", text=text)
         self._audit.notice("compaction", text)
+        if getattr(self, "on_event", None) is None:
+            if getattr(self, "progress_sink", None) is not None:
+                self._say_progress(text)
+            else:
+                print_info(text)
+
+    def _announce(self, text: str) -> None:
+        """Tell the user *text*: an ``info`` event, plus the progress sink or the
+        console when no event sink is set."""
+        self._emit("info", text=text)
         if getattr(self, "on_event", None) is None:
             if getattr(self, "progress_sink", None) is not None:
                 self._say_progress(text)

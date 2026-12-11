@@ -1008,3 +1008,24 @@ def test_the_fallback_to_the_estimate_is_announced_once_as_an_info_event(proj, h
     agent._prompt_tokens_now()
     said = [t for t in _info(agent) if "cannot count the prompt's tokens exactly" in t]
     assert len(said) == 1
+
+
+def test_the_fallback_notice_reaches_a_terminal_user_with_no_event_sink(proj, home):
+    agent = _agent(proj, _Backend(window=16384), on_event=None)
+    agent._messages = [{"role": "user", "content": "go"}]
+    with patch("localm.plugins.coder.agent.context.print_info") as shown:
+        agent._prompt_tokens_now()
+        agent._prompt_tokens_now()
+    shown.assert_called_once()
+    assert "cannot count the prompt's tokens exactly" in shown.call_args.args[0]
+
+
+def test_the_fallback_notice_goes_to_the_progress_sink_when_there_is_one(proj, home):
+    agent = _agent(proj, _Backend(window=16384), on_event=None)
+    agent.progress_sink = lambda text: None
+    agent._messages = [{"role": "user", "content": "go"}]
+    with patch.object(type(agent), "_say_progress") as said, \
+            patch("localm.plugins.coder.agent.context.print_info") as shown:
+        agent._prompt_tokens_now()
+    said.assert_called_once()
+    shown.assert_not_called()
