@@ -109,3 +109,51 @@ def test_no_failure_stays_silent(capsys):
     assert count == 42
     out = capsys.readouterr().out
     assert "falling back to an estimate" not in out, out
+
+
+class _FakeRunnerBusyUnlessWaited:
+    """Declines a count while a stream is live, answers it when told to wait."""
+
+    def __init__(self):
+        self.waited = []
+
+    def count_messages_tokens(self, messages, *, wait=False):
+        self.waited.append(wait)
+        if not wait:
+            raise RunnerBusy("worker busy with a live stream")
+        return 4242
+
+    def count_tokens(self, text):
+        raise RunnerBusy("worker busy with a live stream")
+
+
+def test_an_exact_count_waits_for_a_busy_worker_where_the_estimate_does_not():
+    backend = _backend()
+    backend._runner = _FakeRunnerBusyUnlessWaited()
+    messages = [{"role": "user", "content": "hi" * 100}]
+
+    assert backend.count_messages_tokens_exact(messages) == 4242
+    assert backend._runner.waited == [True]
+    assert backend.count_messages_tokens(messages) != 4242
+
+
+def test_no_exact_count_is_claimed_when_the_worker_fails_or_nothing_is_loaded():
+    messages = [{"role": "user", "content": "hi"}]
+    backend = _backend()
+    backend._runner = _FakeRunnerRaises(RuntimeError("boom"))
+    assert backend.count_messages_tokens_exact(messages) is None
+    unloaded = GgufBackend("does-not-exist.gguf", n_ctx=512)
+    assert unloaded.count_messages_tokens_exact(messages) is None
+
+
+def test_a_refused_text_is_not_turned_into_no_count():
+    from localm.inference.backends.base import PretokenizerUnsafeInputError
+
+    class _Refusing:
+        def count_messages_tokens(self, messages, *, wait=False):
+            raise PretokenizerUnsafeInputError("refused")
+
+    backend = _backend()
+    backend._runner = _Refusing()
+    with pytest.raises(PretokenizerUnsafeInputError):
+        backend.count_messages_tokens_exact([{"role": "user", "content": "x"}])

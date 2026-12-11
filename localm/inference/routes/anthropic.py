@@ -164,11 +164,16 @@ def register(app: FastAPI, ctx) -> None:
         if engine is None:
             engine = await _hs.get_engine(req.model)
         _hs._pin(engine)
+        loop = asyncio.get_running_loop()
         try:
-            tokens = await asyncio.get_running_loop().run_in_executor(
-                None, engine.count_messages_tokens, messages)
+            tokens = await loop.run_in_executor(
+                None, engine.count_messages_tokens_exact, messages)
+            exact = tokens is not None
+            if not exact:
+                tokens = await loop.run_in_executor(
+                    None, engine.count_messages_tokens, messages)
         except PretokenizerUnsafeInputError as exc:
             raise A.AnthropicError(400, str(exc)) from None
         finally:
             _hs._unpin(engine)
-        return {"input_tokens": int(tokens)}
+        return {"input_tokens": int(tokens), "localm_exact": exact}

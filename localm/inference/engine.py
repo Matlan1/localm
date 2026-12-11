@@ -485,6 +485,10 @@ class Engine:
     # (http_server.grow_context_window); growth to it or more is not tried again.
     context_grow_failed: Optional[int] = None
 
+    # Requests waiting for the other requests on this engine to end so they can
+    # grow its window (http_server.grow_context_window).
+    grow_waiting: int = 0
+
     def __init__(
         self,
         model_path: str,
@@ -1103,6 +1107,13 @@ class Engine:
         including chat template formatting.
         """
         return self._backend.count_messages_tokens(messages)
+
+    def count_messages_tokens_exact(self, messages: list[dict]) -> Optional[int]:
+        """The count of ``count_messages_tokens`` when it is the model's own
+        tokenizer and chat template (waiting behind a live generation for it);
+        None when only an estimate is possible. Never an estimate."""
+        exact = getattr(self._backend, "count_messages_tokens_exact", None)
+        return exact(messages) if callable(exact) else None
 
     def context_capacity(self) -> Optional[int]:
         """Maximum token capacity of the loaded model's context window.

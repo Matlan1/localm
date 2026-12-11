@@ -149,10 +149,10 @@ class LocalEngineBackend(BaseLLMBackend):
 
     def count_prompt_tokens(self, messages: list[dict]) -> Optional[int]:
         """The tokens *messages* take as a prompt of the engine's model, counted
-        by its own tokenizer; None when the engine cannot count them (an unloaded
-        model, or a text its pre-tokenizer refuses; logged at DEBUG)."""
+        by its own tokenizer; None when the engine can only estimate them (an
+        unloaded model, a failed count) or refuses the text (logged at DEBUG)."""
         try:
-            n = self._engine.count_messages_tokens(messages)
+            n = self._engine.count_messages_tokens_exact(messages)
         except Exception as e:
             from localm.debuglog import logger
             logger.debug("coder: the engine could not count the prompt: %r", e)

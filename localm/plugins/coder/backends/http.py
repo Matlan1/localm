@@ -1002,7 +1002,9 @@ class HTTPBackend(BaseLLMBackend):
         """The tokens *messages* (the system prompt first) take as a prompt of
         the server's model, counted by that model's own tokenizer through the
         server's ``/v1/messages/count_tokens``. None for a server that is not
-        a localm, or when the count fails (logged at DEBUG)."""
+        a localm, when the server says its count is an estimate (``localm_exact``
+        not true, also an older server that does not say), or when the count
+        fails (logged at DEBUG)."""
         if not self._is_local_server:
             return None
         system = None
@@ -1018,8 +1020,13 @@ class HTTPBackend(BaseLLMBackend):
                 f"{self._base_url}/messages/count_tokens", headers=self._headers(),
                 json_body=body, timeout=30, verify=self._verify, retry_503=False,
                 pinned=self._pinned)
-            n = resp.json().get("input_tokens") if resp.ok else None
+            answer = resp.json() if resp.ok else {}
+            n = answer.get("input_tokens")
             from localm.debuglog import logger
+            if n is not None and answer.get("localm_exact") is not True:
+                logger.debug("coder context: the server's count of %s prompt tokens is "
+                             "an estimate, not used", n)
+                return None
             logger.debug("coder context: the server counted %s prompt tokens in %.0f ms",
                          n, (time.monotonic() - started) * 1000)
         except Exception as e:

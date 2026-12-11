@@ -60,6 +60,7 @@ class Served:
         engine.model_path = ""
         engine.count_tokens.return_value = 2
         engine.count_messages_tokens.return_value = 11
+        engine.count_messages_tokens_exact.return_value = None
         engine.gpu_placement = None
         engine.last_finish_reason = finish
         engine.context_capacity.return_value = 4096
@@ -369,9 +370,26 @@ def test_count_tokens_measures_the_prompt_with_the_tools(home):
     served = Served()
     r = served.post("/v1/messages/count_tokens", tools=[WEATHER])
     assert r.status_code == 200, r.text
-    assert r.json() == {"input_tokens": 11}
+    assert r.json() == {"input_tokens": 11, "localm_exact": False}
     counted = served.engine.count_messages_tokens.call_args.args[0]
     assert "get_weather" in json.dumps(counted)
+
+
+def test_count_tokens_says_when_the_count_is_the_models_own(home):
+    served = Served()
+    served.engine.count_messages_tokens_exact.return_value = 57
+    r = served.post("/v1/messages/count_tokens")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"input_tokens": 57, "localm_exact": True}
+    served.engine.count_messages_tokens.assert_not_called()
+
+
+def test_count_tokens_says_when_only_an_estimate_is_possible(home):
+    served = Served()
+    served.engine.count_messages_tokens_exact.return_value = None
+    r = served.post("/v1/messages/count_tokens")
+    assert r.json()["localm_exact"] is False
+    assert r.json()["input_tokens"] == 11
 
 
 @pytest.mark.parametrize("path", ["/v1/messages", "/v1/messages/count_tokens"])

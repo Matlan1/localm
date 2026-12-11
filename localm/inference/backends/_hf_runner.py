@@ -1107,8 +1107,12 @@ class HFRunner:
         # caller (HFBackend) has a chars/4 fallback for RunnerBusy.
         return self._simple_request("count_tokens", text, try_lock=True)
 
-    def count_messages_tokens(self, messages: list) -> int:
-        return self._simple_request("count_messages_tokens", messages, try_lock=True)
+    def count_messages_tokens(self, messages: list, *, wait: bool = False) -> int:
+        """The templated token count of *messages* on the worker. With *wait*
+        False raises :class:`RunnerBusy` instead of queueing behind a live
+        generation; with *wait* True it queues behind it and returns the
+        count."""
+        return self._simple_request("count_messages_tokens", messages, try_lock=not wait)
 
     def embed(self, texts: list[str], timeout: float = EMBED_TIMEOUT_DEFAULT) -> list[list[float]]:
         # NOT try_lock: unlike a token count, embedding has no honest

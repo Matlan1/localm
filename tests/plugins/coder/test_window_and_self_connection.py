@@ -36,6 +36,7 @@ class _Stub:
         self.localm, self.token, self.loaded = localm, token, loaded
         self.ctx_limit, self.ctx_model = ctx_limit, ctx_model
         self.counted_tokens = 4321
+        self.count_exact = True
         self.whoami_pad = whoami_pad
         self.whoami_delay, self.whoami_drip = whoami_delay, whoami_drip
         self.seen: list[tuple[str, str, str | None, dict | None]] = []
@@ -94,7 +95,8 @@ class _Stub:
                 stub.seen.append(("POST", self.path,
                                   self.headers.get("Authorization"), body))
                 if self.path == "/v1/messages/count_tokens":
-                    return self._send(200, {"input_tokens": stub.counted_tokens})
+                    return self._send(200, {"input_tokens": stub.counted_tokens,
+                                            "localm_exact": stub.count_exact})
                 usage = {"prompt_tokens": 10, "completion_tokens": 2,
                          "total_tokens": 12}
                 if stub.localm:
@@ -540,5 +542,19 @@ def test_a_server_that_is_not_a_localm_cannot_count(stub_factory):
 def test_a_refused_count_is_none(stub_factory):
     stub = stub_factory()
     stub.counted_tokens = None
+    assert _url_backend(stub).count_prompt_tokens(
+        [{"role": "user", "content": "hello"}]) is None
+
+
+def test_a_count_the_server_says_is_an_estimate_is_not_used(stub_factory):
+    stub = stub_factory()
+    stub.count_exact = False
+    assert _url_backend(stub).count_prompt_tokens(
+        [{"role": "user", "content": "hello"}]) is None
+
+
+def test_a_count_from_a_server_that_does_not_say_is_not_used(stub_factory):
+    stub = stub_factory()
+    stub.count_exact = None
     assert _url_backend(stub).count_prompt_tokens(
         [{"role": "user", "content": "hello"}]) is None

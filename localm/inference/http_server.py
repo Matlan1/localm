@@ -9114,6 +9114,53 @@ def context_grow_limit(engine) -> Optional[int]:
 # Growth targets round up to whole multiples of this many tokens.
 _CONTEXT_GROW_STEP = 4096
 
+# One request at a time per model waits for its turn to grow the model's window.
+_grow_turns: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
+
+
+def _grow_turn(name: str) -> asyncio.Lock:
+    """The lock of the model *name*'s growth turn on the running event loop (a
+    lock belongs to one loop, so another loop gets its own)."""
+    loop = asyncio.get_running_loop()
+    held = _grow_turns.get(name)
+    if held is None or held[0] is not loop:
+        held = _grow_turns[name] = (loop, asyncio.Lock())
+    return held[1]
+
+
+async def _wait_to_grow(engine, name: str, target: int, on_status):
+    """Wait until every request pinning *engine* but the callers waiting to grow
+    it (``Engine.grow_waiting``, this one included) has ended, or until the
+    model registered under *name* has a window of *target* tokens (another
+    waiter grew it), one waiter at a time (``_grow_turns``), then return the
+    engine registered under *name*,
+    which holds this request's pin: *engine*, or the engine a reload by an
+    earlier waiter put in its place (the pin moves to it). Calls *on_status*
+    with ``WAITING_FOR_MODEL_STATUS`` once when it has to wait. Waits for as
+    long as the others run: the request's own generation would queue behind
+    them as long. Cancelled with the request."""
+    engine.grow_waiting += 1
+    try:
+        async with _grow_turn(name):
+            announced = False
+            while getattr(engine, "active_requests", 0) > engine.grow_waiting:
+                registered = _engines.get(name) or engine
+                reached = registered.context_capacity()
+                if isinstance(reached, int) and reached >= target:
+                    break
+                if not announced and on_status is not None:
+                    announced = True
+                    on_status(WAITING_FOR_MODEL_STATUS)
+                await asyncio.sleep(0.2)
+    finally:
+        engine.grow_waiting -= 1
+    current = _engines.get(name)
+    if current is not None and current is not engine and current.loaded:
+        _unpin(engine)
+        _pin(current)
+        return current
+    return engine
+
 
 async def grow_context_window(engine, tokens: int, *,
                               on_status: Optional[Callable[[str], None]] = None):
@@ -9126,11 +9173,11 @@ async def grow_context_window(engine, tokens: int, *,
     itself, reloaded or not, or the engine registered under its name after a
     reload that replaced it (the pin moves to it). Nothing is reloaded when
     *engine* cannot reserve a window, its limit is already reached, it is not
-    a resident model, another request holds it (``active_requests`` over the
-    caller's own pin, which leaves ``context_grow_failed`` unset so a later
-    request grows it), or an earlier reload for at least that window did not
-    grow it (the engine's
-    ``context_grow_failed``, set here). When the reload raises, *engine* is
+    a resident model, or an earlier reload for at least that window did not
+    grow it (the engine's ``context_grow_failed``, set here). When another
+    request is using *engine*, this one waits until it has ended (``_wait_to_grow``)
+    and grows the window then, so it does not go on with a window it knows is
+    too small. When the reload raises, *engine* is
     registered again and loaded with its earlier window, and returned, the
     active model again when it was before the reload and no other model became
     active meanwhile; the error is raised only when that fails too. A reload
@@ -9158,18 +9205,27 @@ async def grow_context_window(engine, tokens: int, *,
         return engine
     if name is None:
         return engine
+    own_pins = 1
     if getattr(engine, "active_requests", 0) > 1:
         _dbg.info("context: '%s' has a %s-token window and a request needs %s, but "
-                  "another request is using it; it is not reloaded now", name,
+                  "another request is using it; waiting for it to end", name,
                   capacity, tokens)
-        return engine
+        engine = await _wait_to_grow(engine, name, target, on_status)
+        capacity = engine.context_capacity()
+        if not (isinstance(capacity, int) and capacity < target):
+            return engine
+        failed = getattr(engine, "context_grow_failed", None)
+        if isinstance(failed, int) and target >= failed:
+            _announce_window_short(name, capacity, target, on_status)
+            return engine
+        own_pins = max(1, getattr(engine, "active_requests", 1))
     _dbg.info("context: '%s' has a %s-token window and a request needs %s; "
               "reloading it with a %s-token window", name, capacity, tokens, target)
     previous = getattr(engine, "ctx_reserve", 0)
     was_active = _active_model_name == name
     try:
         await switch_engine(name, None, preempt=False, activate=False,
-                            reserve_ctx=target, on_status=on_status, own_pins=1)
+                            reserve_ctx=target, on_status=on_status, own_pins=own_pins)
     except LoadBusyError:
         if _engines.get(name) is engine and engine.loaded:
             raise

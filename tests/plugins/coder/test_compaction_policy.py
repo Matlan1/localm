@@ -993,3 +993,21 @@ def test_a_failing_count_falls_back_to_the_estimate(proj, home):
     agent = _agent(proj, _Broken(window=16384))
     agent._messages = [{"role": "user", "content": "go"}]
     assert agent._prompt_tokens_now() == agent._prompt_tokens_estimate()
+
+
+def test_a_server_whose_count_is_only_an_estimate_gets_the_logged_fallback(proj, home):
+    """The coder never takes an estimate for the server's count: a backend that
+    answers None (the server said its count is an estimate) is the named
+    fallback, logged once, and the coder's own estimate decides."""
+    backend = _CountingBackend(exact=None, window=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    for i in range(12):
+        _read_turn(agent, i)
+    with patch("localm.debuglog.logger") as log, \
+            patch.object(type(agent), "_compact_to", return_value=True) as compact_to:
+        agent._maybe_compact(interactive=False)
+        agent._maybe_compact(interactive=False)
+    assert compact_to.called, "the estimate decided"
+    infos = [c for c in log.info.call_args_list if "cannot count" in str(c)]
+    assert len(infos) == 1

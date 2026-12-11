@@ -649,15 +649,62 @@ class TestGrowLimitReported:
         assert resp.headers.get("X-Localm-Context-Compacted") is None
 
 
-def test_a_model_another_request_is_using_is_not_marked_as_unable_to_grow():
+def _grow_with(engine, tokens, others_end_after=None, callers=1):
+    """Run *callers* concurrent ``grow_context_window`` calls on *engine*
+    (each holding its own pin); the requests already on it end after
+    *others_end_after* seconds. Returns the list of answers and the seconds
+    the first answer took."""
+    import time
+    from unittest.mock import patch
+
+    async def _go():
+        started = time.monotonic()
+        tasks = [asyncio.ensure_future(hs.grow_context_window(engine, tokens))
+                 for _ in range(callers)]
+        if others_end_after is not None:
+            await asyncio.sleep(others_end_after)
+            engine.active_requests -= 1
+        answers = await asyncio.wait_for(asyncio.gather(*tasks), timeout=30)
+        return answers, time.monotonic() - started
+
+    with patch("localm.config.load_registry", return_value={}), \
+            patch("localm.model_manager.get_model_info", return_value=None):
+        return asyncio.run(_go())
+
+
+def test_a_request_waits_for_the_model_to_be_free_and_grows_it_then():
     backend = _GrowableBackend(capacity=16384, limit=(65536, "auto_cap"))
     engine = _EngineWithBackend(backend)
     hs._engines["test-cap-model"] = engine
+    hs._engines_lru.append("test-cap-model")
     engine.active_requests = 2
 
-    answering = asyncio.run(hs.grow_context_window(engine, 40000))
+    answers, seconds = _grow_with(engine, 40000, others_end_after=0.6)
 
-    assert answering is engine
-    assert backend.loads == 0
+    assert answers == [engine]
+    assert seconds >= 0.6, "it waited for the other request"
+    assert backend.loads == 1 and backend.effective_ctx_max >= 40000
     assert getattr(engine, "context_grow_failed", None) is None
-    assert hs.context_grow_limit(engine) == 65536
+    assert engine.grow_waiting == 0
+
+
+def test_two_requests_waiting_to_grow_do_not_wait_for_each_other():
+    backend = _GrowableBackend(capacity=16384, limit=(65536, "auto_cap"))
+    engine = _EngineWithBackend(backend)
+    hs._engines["test-cap-model"] = engine
+    hs._engines_lru.append("test-cap-model")
+    engine.active_requests = 2
+
+    answers, _seconds = _grow_with(engine, 40000, callers=2)
+
+    assert answers == [engine, engine]
+    assert backend.loads == 1, "one reload serves both"
+    assert engine.grow_waiting == 0
+
+
+def test_a_request_a_waiting_one_did_not_need_to_wait_for_still_grows_nothing_twice():
+    backend = _GrowableBackend(capacity=65536, limit=(65536, "auto_cap"))
+    engine = _EngineWithBackend(backend)
+    hs._engines["test-cap-model"] = engine
+    answers, _seconds = _grow_with(engine, 40000)
+    assert answers == [engine] and backend.loads == 0

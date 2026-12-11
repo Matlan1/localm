@@ -1833,8 +1833,12 @@ class ModelRunner:
         # caller (GgufBackend) has a chars/4 fallback for RunnerBusy.
         return self._simple_request("count_tokens", text, try_lock=True)
 
-    def count_messages_tokens(self, messages: list) -> int:
-        return self._simple_request("count_messages_tokens", messages, try_lock=True)
+    def count_messages_tokens(self, messages: list, *, wait: bool = False) -> int:
+        """The templated token count of *messages* on the worker. With *wait*
+        False raises :class:`RunnerBusy` instead of queueing behind a live
+        generation; with *wait* True it queues behind it and returns the
+        count."""
+        return self._simple_request("count_messages_tokens", messages, try_lock=not wait)
 
     def compute_buffers(self, windows: list) -> dict:
         # try_lock: the plan that asks never queues behind a live generation.

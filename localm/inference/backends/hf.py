@@ -596,6 +596,20 @@ class HFBackend(BaseBackend):
                              "stream; using the chars/4 estimate")
         return max(1, len(text) // 4)
 
+    def count_messages_tokens_exact(self, messages: list[dict]) -> Optional[int]:
+        """The token count of *messages* formatted with the tokenizer's chat
+        template by the worker, queued behind a live generation when the worker
+        is busy. None when the model is not loaded or the request fails
+        (logged at DEBUG)."""
+        if not (self.loaded and self._runner is not None):
+            return None
+        try:
+            return self._runner.count_messages_tokens(messages, wait=True)
+        except Exception as e:
+            logger.debug("hf count_messages_tokens_exact failed (%s: %s)",
+                         type(e).__name__, e)
+            return None
+
     def count_messages_tokens(self, messages: list[dict]) -> int:
         """Return exact token count of the structured messages formatted
         with the HF tokenizer/processor's chat template (an RPC), or the
