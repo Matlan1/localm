@@ -16,7 +16,6 @@ from localm.plugins.coder.agent import (
     Agent,
     _DEFAULT_CTX_TOKENS,
     _COMPACT_TARGET_RATIO,
-    _COMPACT_AUTO_RATIO,
 )
 
 
@@ -237,10 +236,11 @@ class TestMaybeCompact:
             agent._maybe_compact(interactive=interactive)
         mock_compact.assert_called_once_with(low, 16384, summarise=True)
 
-    def test_high_bound_ratio(self):
+    def test_high_bound_is_the_largest_prompt_that_fits_with_its_reply(self):
+        from localm.inference.compact import reply_reserve
         agent = _make_agent()
         high, low = agent._compaction_bounds(131072)
-        assert high == int(131072 * _COMPACT_AUTO_RATIO)
+        assert high == 131072 - reply_reserve(131072) - 256
         assert low == int(131072 * _COMPACT_TARGET_RATIO)
 
 

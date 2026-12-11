@@ -485,7 +485,7 @@ def test_joining_result_blocks_into_one_user_message_keeps_every_range():
 
 
 def test_compressing_an_oversized_block_keeps_the_range_over_what_survives():
-    """context.py truncates large blocks when the window fills up."""
+    """context.py truncates large blocks that cannot fit the window."""
     from localm.plugins.coder.agent.context import _ContextMixin
     from localm.textguard import untrusted_spans_of
 
@@ -493,7 +493,7 @@ def test_compressing_an_oversized_block_keeps_the_range_over_what_survives():
     block = build_result_block("fetch_url", ToolResult(True, body), untrusted=True)
 
     agent = _ContextMixin.__new__(_ContextMixin)
-    agent._fill_ratio = lambda: 0.99
+    agent._result_room = lambda needed: 0
     out = _ContextMixin._compress_results(agent, [block])[0]
 
     assert len(out) < len(block)

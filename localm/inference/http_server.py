@@ -9086,6 +9086,31 @@ def engine_context_limit(engine) -> tuple[Optional[int], Optional[str]]:
     return answer if isinstance(answer, tuple) and len(answer) == 2 else (None, None)
 
 
+def context_grow_limit(engine) -> Optional[int]:
+    """The largest context window *engine* reaches when a request needs more
+    than its current one (``Engine.context_capacity``): the window it may
+    keep usable (``engine_context_limit``) when it can reserve a window,
+    below the smallest window an earlier reload failed to reach
+    (``context_grow_failed``, see ``grow_context_window``), and never below
+    the current window. The current window when *engine* cannot reserve one.
+    None when the current window is unknown, or when *engine* can reserve a
+    window and no limit is known. Reads the model file's header; never
+    raises."""
+    capacity = engine.context_capacity()
+    if not (isinstance(capacity, int) and capacity > 0):
+        return None
+    can = getattr(engine, "can_reserve_context", None)
+    if not callable(can) or can() is not True:
+        return capacity
+    limit, _reason = engine_context_limit(engine)
+    if not (isinstance(limit, int) and limit > 0):
+        return None
+    failed = getattr(engine, "context_grow_failed", None)
+    if isinstance(failed, int) and failed > 0:
+        limit = min(limit, (failed - 1) // _CONTEXT_GROW_STEP * _CONTEXT_GROW_STEP)
+    return max(capacity, limit)
+
+
 # Growth targets round up to whole multiples of this many tokens.
 _CONTEXT_GROW_STEP = 4096
 

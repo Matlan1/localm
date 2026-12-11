@@ -2034,8 +2034,10 @@ class _LoopMixin:
     def _raise_reply_limit(self) -> tuple[int, str, bool]:
         """Double this run's reply limit after a reply the limit cut in the
         middle of a call, up to the room the context window leaves for a
-        reply. When the window leaves too little room, the history is first
-        compacted to make it (``_compact_to``). The window is the backend's
+        reply. When the window leaves too little room, the backend is asked for
+        a larger one when the model can grow (``_grow_window_for``), and only
+        when it cannot grow far enough is the history compacted to make room
+        (``_compact_to``). The window is the backend's
         reported one (``_known_ctx_window``), else the one a reply that
         stopped short of its limit met (its prompt plus its length).
 
@@ -2060,6 +2062,8 @@ class _LoopMixin:
         if window is not None and not prompt:
             prompt = self._prompt_tokens_estimate()
         if window is not None and prompt:
+            if prompt + want > window and self._known_ctx_window() is not None:
+                window = self._grow_window_for(prompt + want, window)
             if prompt + want > window:
                 if self._compact_to(max(1, window - want), window):
                     prompt = min(prompt, self._prompt_tokens_estimate())

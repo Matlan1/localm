@@ -32,8 +32,9 @@ class _Stub:
     *loaded* says whether a model is resident (its window is reported)."""
 
     def __init__(self, *, localm=True, token=None, loaded=True, whoami_pad=0,
-                 whoami_delay=0.0, whoami_drip=0.0):
+                 whoami_delay=0.0, whoami_drip=0.0, ctx_limit=None, ctx_model="m"):
         self.localm, self.token, self.loaded = localm, token, loaded
+        self.ctx_limit, self.ctx_model = ctx_limit, ctx_model
         self.whoami_pad = whoami_pad
         self.whoami_delay, self.whoami_drip = whoami_delay, whoami_drip
         self.seen: list[tuple[str, str, str | None, dict | None]] = []
@@ -81,8 +82,9 @@ class _Stub:
                                                           "without the shell token"})
                     return self._send(200, {
                         "effective_ctx_max": WINDOW if stub.loaded else None,
-                        "effective_ctx_model": "m" if stub.loaded else None,
-                        "effective_ctx_model_key": "m" if stub.loaded else None})
+                        "effective_ctx_limit": stub.ctx_limit if stub.loaded else None,
+                        "effective_ctx_model": stub.ctx_model if stub.loaded else None,
+                        "effective_ctx_model_key": stub.ctx_model if stub.loaded else None})
                 return self._send(404, {"detail": "not found"})
 
             def do_POST(self):
@@ -452,3 +454,57 @@ def test_coder_doctor_and_the_repl_doctor_run_the_same_checks():
     from localm.plugins.coder.cli import _main, repl
     assert "run_doctor(work_dir, backend" in inspect.getsource(_main._run_doctor)
     assert "run_doctor(" in inspect.getsource(repl)
+
+
+# --------------------------------------------------------------------------- #
+#  The window the model grows to, and asking for it                            #
+# --------------------------------------------------------------------------- #
+
+def test_the_backend_reads_the_window_its_model_grows_to(stub_factory):
+    stub = stub_factory(ctx_limit=65536)
+    backend = _url_backend(stub)
+    assert backend.context_limit() == 65536
+    stub.ctx_limit = 32768
+    assert backend.context_limit() == 32768, "read afresh: a failed grow lowers it"
+
+
+def test_a_limit_reported_for_another_model_is_not_this_ones(stub_factory):
+    stub = stub_factory(ctx_limit=65536, ctx_model="other")
+    assert _url_backend(stub).context_limit() is None
+
+
+def test_a_server_that_is_not_a_localm_reports_no_limit(stub_factory):
+    stub = stub_factory(localm=False, ctx_limit=65536)
+    assert _url_backend(stub).context_limit() is None
+
+
+def test_an_asked_window_rides_every_later_request_and_never_shrinks(stub_factory):
+    stub = stub_factory(ctx_limit=65536)
+    backend = _url_backend(stub)
+    backend.reserve_context(40000)
+    backend.reserve_context(36000)
+    backend.chat([{"role": "user", "content": "hi"}])
+    backend.chat([{"role": "user", "content": "again"}])
+    assert [b["context_reserve"] for _m, _p, _a, b in stub.posts()] == [40000, 40000]
+    backend.set_model("m")
+    backend.chat([{"role": "user", "content": "new model"}])
+    assert stub.posts()[-1][3]["context_reserve"] == HTTPBackend.AGENT_CONTEXT_RESERVE
+
+
+def test_an_attached_backend_sends_a_window_only_once_it_asked_for_one(stub_factory):
+    stub = stub_factory(ctx_limit=65536)
+    backend = _url_backend(stub)
+    backend.AGENT_CONTEXT_RESERVE = None
+    backend.chat([{"role": "user", "content": "hi"}])
+    assert "context_reserve" not in stub.posts()[-1][3]
+    backend.reserve_context(40000)
+    backend.chat([{"role": "user", "content": "more"}])
+    assert stub.posts()[-1][3]["context_reserve"] == 40000
+
+
+def test_another_server_never_gets_the_asked_window(stub_factory):
+    stub = stub_factory(localm=False)
+    backend = _url_backend(stub)
+    backend.reserve_context(40000)
+    backend.chat([{"role": "user", "content": "hi"}])
+    assert "context_reserve" not in stub.posts()[-1][3]

@@ -670,3 +670,229 @@ def test_resume_clears_the_futile_latch(proj, home):
     agent.resume_checkpoint({"version": 1, "messages": [], "pinned_requests_dropped": 10**9})
     assert agent._compact_futile is False and agent._server_compacted is False
     assert agent._pinned_requests_dropped == 10**6
+
+
+# --------------------------------------------------------------------------- #
+#  The window grows before anything is compacted                               #
+# --------------------------------------------------------------------------- #
+
+class _GrowBackend(_Backend):
+    """A localm server whose model's window grows from *window* to *limit*
+    (``context_limit``); the windows the agent asks for are recorded."""
+
+    def __init__(self, window=16384, limit=65536, **kw):
+        super().__init__(window=window, **kw)
+        self.limit = limit
+        self.reserved: list[int] = []
+
+    def context_limit(self):
+        return self.limit
+
+    def reserve_context(self, tokens):
+        self.reserved.append(tokens)
+
+
+def _fill_past(agent, tokens: int) -> None:
+    i = 0
+    while agent._prompt_tokens_estimate() <= tokens:
+        _read_turn(agent, i)
+        i += 1
+
+
+def test_a_window_that_can_grow_is_not_compacted_and_the_server_is_asked_for_more(proj, home):
+    backend = _GrowBackend(window=16384, limit=65536)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "Read every module and explain it."}]
+    _fill_past(agent, agent._compaction_bounds(16384)[0] + 3000)
+    snapshot = [dict(m) for m in agent._messages]
+
+    agent._maybe_compact(interactive=False)
+
+    assert agent._messages == snapshot
+    assert backend.calls == []
+    expected = agent._prompt_tokens_estimate()
+    assert backend.reserved == [expected + reply_reserve(65536) + 256]
+    assert 16384 < backend.reserved[0] <= 65536
+
+
+def test_at_the_largest_window_it_compacts_to_that_windows_low_bound(proj, home):
+    backend = _GrowBackend(window=16384, limit=32768)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    _fill_past(agent, agent._compaction_bounds(32768)[0])
+    with patch.object(type(agent), "_compact_to", return_value=True) as compact_to:
+        agent._maybe_compact(interactive=False)
+    compact_to.assert_called_once()
+    assert compact_to.call_args[0] == (agent._compaction_bounds(32768)[1], 32768)
+    assert backend.reserved == []
+
+
+def test_a_server_compaction_while_the_window_can_grow_asks_for_the_window(proj, home):
+    backend = _GrowBackend(window=16384, limit=65536)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    _fill_past(agent, agent._compaction_bounds(16384)[0])
+    agent._server_compacted = True
+    with patch.object(type(agent), "_compact_to") as compact_to:
+        agent._maybe_compact(interactive=False)
+    compact_to.assert_not_called()
+    assert backend.reserved and agent._server_compacted is False
+
+
+def test_a_longer_reply_grows_the_window_instead_of_compacting(proj, home):
+    backend = _GrowBackend(window=16384, limit=65536)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    agent._reply_limit = 8192
+    agent._reply_usage = {"prompt_tokens": 12000, "completion_tokens": 8192}
+    with patch.object(type(agent), "_compact_to") as compact_to:
+        limit, ceiling, measured = agent._raise_reply_limit()
+    compact_to.assert_not_called()
+    assert (limit, ceiling, measured) == (16384, "", True)
+    assert backend.reserved == [12000 + 16384]
+
+
+def test_the_high_bound_is_the_largest_prompt_that_fits_with_its_reply(proj, home):
+    agent = _agent(proj)
+    for window in (8192, 16384, 65536, 262144):
+        assert agent._compaction_bounds(window)[0] == window - reply_reserve(window) - 256
+
+
+# --------------------------------------------------------------------------- #
+#  Fresh tool output is not cut while the window holds it                      #
+# --------------------------------------------------------------------------- #
+
+def _result(name: str, body: str, status: str = "ok") -> str:
+    return f'<tool_result name="{name}" status="{status}">\n{body}\n</tool_result>'
+
+
+def test_a_fresh_result_the_window_holds_is_kept_whole_past_half_the_window(proj, home):
+    agent = _agent(proj, _Backend(window=65536))
+    agent._messages = [{"role": "user", "content": "go"}]
+    _fill_past(agent, 65536 // 2)
+    assert agent._fill_ratio() > 0.5
+    block = _result("read_file", "line of code\n" * 2500)
+    assert agent._compress_results([block]) == [block]
+
+
+def test_a_fresh_result_larger_than_the_loaded_window_is_kept_when_it_can_grow(proj, home):
+    block = _result("run_tests", "E   assert 1 == 2\n" * 3500, "error")
+    agent = _agent(proj, _GrowBackend(window=16384, limit=131072))
+    assert agent._compress_results([block]) == [block]
+    agent = _agent(proj, _Backend(window=16384))
+    assert agent._compress_results([block]) != [block]
+
+
+def test_a_result_no_window_holds_is_cut_to_the_room_left_keeping_head_and_tail(proj, home):
+    from localm.inference.compact import token_meter
+    agent = _agent(proj, _Backend(window=16384))
+    body = "HEAD\n" + "middle line\n" * 20000 + "TAIL"
+    out = str(agent._compress_results([_result("run_shell", body)])[0])
+    assert "HEAD" in out and "TAIL" in out and "elided to save context" in out
+    room = agent._result_room(10**9)
+    assert token_meter()(out) <= room + 100
+    assert len(out) > agent._COMPRESS_HEAD_CHARS + agent._COMPRESS_TAIL_CHARS + 2000
+
+
+# --------------------------------------------------------------------------- #
+#  The newest failing tests survive compaction                                 #
+# --------------------------------------------------------------------------- #
+
+_PYTEST_FAILURE = """\
+============================= test session starts =============================
+collected 2 items
+
+tests/test_calc.py .F                                                    [100%]
+
+================================== FAILURES ===================================
+_________________________________ test_divide _________________________________
+
+    def test_divide():
+>       assert divide(6, 3) == 3
+E       assert 2.5 == 3
+
+tests/test_calc.py:9: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/test_calc.py::test_divide - assert 2.5 == 3
+========================= 1 failed, 1 passed in 0.31s =========================
+"""
+
+
+def _failing_run(agent, output: str = _PYTEST_FAILURE) -> None:
+    """A run_tests call that failed, as the loop records it."""
+    agent._messages.append({"role": "assistant", "content":
+                            '<tool_call>\n{"name": "run_tests", "args": {}}\n</tool_call>'})
+    agent._messages.append({"role": "user", "content": _result("run_tests", output, "error")})
+    agent._session_tests.record("run_tests", {}, {"state": "failed", "detail": "1 failed"},
+                                output)
+
+
+def test_the_newest_failing_test_output_survives_dropping_old_output(proj, home):
+    agent = _agent(proj)
+    agent._messages = [{"role": "user", "content": "Fix divide."}]
+    _read_turn(agent, 0)
+    _failing_run(agent, "tests/test_calc.py::test_ok PASSED\n" * 120 + _PYTEST_FAILURE)
+    _read_turn(agent, 1)
+    _read_turn(agent, 2)
+
+    agent._drop_old_tool_output(0)
+
+    results = [m["content"] for m in agent._messages if agent._is_tool_result(m)]
+    assert "Output dropped" in results[0]
+    assert "E       assert 2.5 == 3" in results[1]
+    assert "Output dropped" in results[2]
+    assert "# module 2" in results[3]
+
+
+def test_a_passing_newest_run_leaves_the_old_failure_droppable(proj, home):
+    agent = _agent(proj)
+    agent._messages = [{"role": "user", "content": "Fix divide."}]
+    _failing_run(agent, "tests/test_calc.py::test_ok PASSED\n" * 120 + _PYTEST_FAILURE)
+    agent._session_tests.record("run_tests", {}, {"state": "passed", "detail": ""}, "2 passed")
+    _read_turn(agent, 1)
+    agent._drop_old_tool_output(0)
+    results = [m["content"] for m in agent._messages if agent._is_tool_result(m)]
+    assert "Output dropped" in results[0]
+
+
+def test_a_summary_carries_the_task_and_the_newest_failing_tests(proj, home):
+    backend = _Backend(window=16384)
+    agent = _agent(proj, backend)
+    _say(agent, "Fix divide() in calc.py so tests/test_calc.py passes.")
+    _failing_run(agent)
+    for i in range(12):
+        _read_turn(agent, i)
+
+    assert agent._compact_history(target_tokens=4000) is True
+
+    summary = str(agent._messages[0]["content"])
+    assert "Fix divide() in calc.py so tests/test_calc.py passes." in summary
+    assert "The newest test run failed" in summary
+    assert "test_divide" in summary and "assert 2.5 == 3" in summary
+
+
+def test_a_failing_pre_done_check_is_carried_into_the_summary(proj, home):
+    from localm.plugins.coder.session_tests import SessionRun
+    agent = _agent(proj, _Backend(window=16384))
+    _say(agent, "Fix divide().")
+    for i in range(12):
+        _read_turn(agent, i)
+    agent._session_tests.settle(SessionRun(
+        "failed", ["tests/test_calc.py"],
+        failed_runs=[(["tests/test_calc.py"], 1, _PYTEST_FAILURE)]))
+
+    assert agent._compact_history(target_tokens=4000) is True
+
+    summary = str(agent._messages[0]["content"])
+    assert "The newest test run failed" in summary and "assert 2.5 == 3" in summary
+
+
+def test_no_failing_section_once_the_newest_run_passed(proj, home):
+    agent = _agent(proj, _Backend(window=16384))
+    _say(agent, "Fix divide().")
+    _failing_run(agent)
+    agent._session_tests.record("run_tests", {}, {"state": "passed", "detail": ""}, "2 passed")
+    for i in range(12):
+        _read_turn(agent, i)
+    assert agent._compact_history(target_tokens=4000) is True
+    assert "The newest test run failed" not in str(agent._messages[0]["content"])
