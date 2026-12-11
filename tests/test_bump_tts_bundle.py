@@ -12,7 +12,7 @@ voices list, with small stand-in bundle and runtime files. The tests cover:
   * a write that fails part way restores the files already written;
   * --verify is identical on a consistent tree and not identical once any file differs;
   * the eSpeak NG export line is located by content, on the real shipped bundle too;
-  * the build is wired into pin_weekly as review-only and the docs agree with the code.
+  * the docs agree with the code.
 """
 
 from __future__ import annotations
@@ -644,18 +644,6 @@ def test_verify_refuses_a_tree_whose_recorded_runtime_version_is_not_what_transf
 # --------------------------------------------------------------------------- #
 #  Wiring                                                                     #
 # --------------------------------------------------------------------------- #
-
-def test_the_weekly_run_advances_the_two_bundle_libraries_through_this_script_and_never_merges_them(bump):
-    mod = _load_registered("pin_weekly", _ROOT / "scripts" / "pin_weekly.py")
-    advs = {a.key: a for a in mod.build_advancers() if a.bump_script == "scripts/bump_tts_bundle.py"}
-    assert sorted(advs) == ["vendored-kokoro-js", "vendored-transformersjs"]
-    for adv in advs.values():
-        assert adv.confirm_script is None
-        assert adv.post_bump_cmds == (("npm", "ci"), ("npm", "test"))
-        assert adv.auto_merge("1.2.3", "1.2.4") is False
-        assert adv.bump_args[0] == "--lib" and adv.bump_args[1] in bump.LIBS
-    assert {a.bump_args[1] for a in advs.values()} == set(bump.LIBS)
-
 
 def test_the_pin_report_names_the_advancer_of_each_bundle_row():
     cp = _load_registered("check_pins", _ROOT / "scripts" / "check_pins.py")

@@ -329,8 +329,6 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_bugreport_network_off.py": (_LOCALM_PY,
                                             "scans the string literals of every localm module for a "
                                             "net-off refusal not taken from config"),
-    "tests/test_pin_weekly.py": (("scripts/*.py", "tests/*.py"),
-                                 "reads the pin, bump and confirm scripts for gitignored paths"),
     "tests/test_doctor_exit_and_findings.py": (_LOCALM_PY,
                                                "reads every localm module for test-only "
                                                "environment switches"),
@@ -354,7 +352,6 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_bump_gguf_node_pin.py": "runs the pin scan on a copy in tmp_path",
     "tests/test_dependabot_groups.py": "uses the selector's requirement parsing only",
     "tests/test_run_affected_tests.py": "runs the selector with a stand-in or for one named file",
-    "tests/test_scenario_replay.py": "runs the replay judge and its lint gates on repositories in tmp_path",
     "tests/test_rollback_standalone.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_update_watchdog.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_update_all_or_nothing.py": "lists the update backup folder of an install in tmp_path",

@@ -195,8 +195,8 @@ def test_a_walk_of_something_else_is_not_reported(source):
 
 
 def test_a_script_named_by_path_is_reported_as_loaded():
-    assert script_names('P = ROOT / "scripts" / "check_hygiene.py"\nQ = "scripts/pin_weekly.py"\n') == {
-        "check_hygiene.py", "pin_weekly.py"}
+    assert script_names('P = ROOT / "scripts" / "check_hygiene.py"\nQ = "scripts/check_pins.py"\n') == {
+        "check_hygiene.py", "check_pins.py"}
 
 
 def test_unparsable_source_has_no_walks():

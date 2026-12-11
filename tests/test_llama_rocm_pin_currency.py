@@ -475,7 +475,7 @@ def test_gate_reports_unknown_when_pairing_cannot_be_read(currency, monkeypatch,
     assert "COULD NOT CHECK" in out and "STALE" not in out
 
 
-def test_pairs_with_upstream_follows_the_pin_pipelines_own_refusal(currency, monkeypatch):
+def test_pairs_with_upstream_follows_the_bump_scripts_own_refusal(currency, monkeypatch):
     import bump_rocm_pin
 
     def fetch(tag):

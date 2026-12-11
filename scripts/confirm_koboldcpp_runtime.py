@@ -452,15 +452,10 @@ def sha256_of(path: Path) -> str:
 
 
 def default_cache_dir() -> Path:
-    """$LOCALM_PIN_CACHE/koboldcpp; else <ancestor of this checkout>/.claude/pin-cache/
-    koboldcpp for the nearest ancestor that has a .claude/pin-cache directory;
-    else ~/.cache/localm-pin-cache/koboldcpp."""
+    """$LOCALM_PIN_CACHE/koboldcpp, else ~/.cache/localm-pin-cache/koboldcpp."""
     env = os.environ.get("LOCALM_PIN_CACHE")
     if env:
         return Path(env) / COMPONENT
-    for parent in REPO.parents:
-        if (parent / ".claude" / "pin-cache").is_dir():
-            return parent / ".claude" / "pin-cache" / COMPONENT
     return Path.home() / ".cache" / "localm-pin-cache" / COMPONENT
 
 

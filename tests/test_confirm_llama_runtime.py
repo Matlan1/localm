@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Offline tests for scripts/confirm_llama_runtime.py: the known-answer check, the
 verdict a probe result earns (GPU use is decided by llama.cpp's own load report),
-the exit code, the receipt pin_weekly.py reads, the archive bookkeeping and the PE
+the exit code, the receipt, the archive bookkeeping and the PE
 import reader. The probe itself needs a real runtime and runs on hardware."""
 
 from __future__ import annotations
@@ -166,7 +166,7 @@ def test_no_model_is_inconclusive_for_cpu():
 
 
 # --------------------------------------------------------------------------- #
-#  Exit code, plan, checks and the receipt pin_weekly.py reads                 #
+#  Exit code, plan, checks and the receipt                                     #
 # --------------------------------------------------------------------------- #
 
 def _summary(results, also=None):
@@ -190,8 +190,7 @@ def test_also_measure_expands_cuda_to_both_lines_and_skips_required_backends():
                     ("hip", "hip", None)]
 
 
-def test_the_receipt_carries_the_verdict_pin_weekly_requires(tmp_path):
-    pw = _load("pin_weekly")
+def test_the_receipt_carries_the_verdict_and_the_checks(tmp_path):
     results = {"cpu": _generated(devices=[{"name": "CPU", "gpu": False}], placement=CPU_ONLY,
                                  verdict="PASS", fetched=[{"asset": "a.zip", "sha256": "1" * 64}]),
                "vulkan": _generated(verdict="PASS", fetched=[{"asset": "b.zip", "sha256": "2" * 64}])}
@@ -203,7 +202,6 @@ def test_the_receipt_carries_the_verdict_pin_weekly_requires(tmp_path):
         confirm._write_receipt(p, _summary(results, also), ["cpu", "vulkan"], rc)
         data = json.loads(p.read_text(encoding="utf-8"))
         assert data["verdict"] == verdict and data["schema"] == 1
-        assert pw.receipt_problem(p, verdict) == ""
         assert all({"status", "required", "detail"} <= set(c) for c in data["checks"].values())
     names = list(data["checks"])
     assert names[:3] == ["cpu:generation", "vulkan:generation", "sycl:generation"]

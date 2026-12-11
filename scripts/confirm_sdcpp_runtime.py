@@ -48,8 +48,7 @@ the abi check reports INCONCLUSIVE if the worker reports binding a different com
 ISOLATION. LOCALM_HOME, TEMP, TMP, TMPDIR and HF_HOME point inside ``--workdir``
 before localm is imported anywhere. Each backend runs in its own child process whose
 PID is recorded; the process tree is killed with ``taskkill /PID <pid> /T /F`` (POSIX:
-the recorded tree) in a ``finally``. Nothing outside ``--workdir`` is deleted. The
-GPU lease is the caller's: wrap this command in ``gpu_lease.py run``.
+the recorded tree) in a ``finally``. Nothing outside ``--workdir`` is deleted.
 
 MODEL. SD-Turbo (localm's recommended native image model, 2 GB) is downloaded once
 into the persistent pin cache, its sha256 is compared with the one in
@@ -623,16 +622,11 @@ def _sha256(path: Path) -> str:
 
 
 def default_cache_dir() -> Path:
-    """The persistent model cache: ``LOCALM_PIN_CACHE``, else ``.claude/pin-cache/sdcpp``
-    beside the main checkout's parent when that ``.claude`` exists, else a directory in
-    the system temp dir."""
+    """The persistent model cache: ``LOCALM_PIN_CACHE``, else a directory in the system
+    temp dir."""
     env = os.environ.get("LOCALM_PIN_CACHE")
     if env:
         return Path(env) / "sdcpp"
-    main = REPO.parents[2] if REPO.parent.name == "worktrees" else REPO
-    shared = main.parent / ".claude"
-    if shared.is_dir():
-        return shared / "pin-cache" / "sdcpp"
     return Path(tempfile.gettempdir()) / "localm-pin-cache" / "sdcpp"
 
 
