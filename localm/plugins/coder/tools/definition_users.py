@@ -97,7 +97,7 @@ class UserSearch:
         return text + "."
 
 
-def _binds(function: ast.AST, name: str) -> bool:
+def _binds(function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, name: str) -> bool:
     """True when the function or lambda *function* binds *name* itself: as a
     parameter, an assignment target, an import, or a nested definition."""
     args = function.args
