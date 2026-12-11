@@ -1576,7 +1576,8 @@ _GEMMA4_TOOL_BLOCK = f"""\
 
 <|tool_call>call:TOOL_NAME{{key:<|"|>text value<|"|>,count:3,flag:true}}<tool_call|>
 
-Keys are bare names. A text value stands between <|"|> and <|"|> and is written
+Keys are bare names; a key with other characters (a header such as Content-Type, a
+path) is written like a text value. A text value stands between <|"|> and <|"|> and is written
 exactly as it is: no escaping, no backslashes before quotes or newlines, so code
 and multi-line text are copied in as they are. Numbers, true and false are bare.
 A list is [a,b]. Only a call written this way runs.
@@ -1600,7 +1601,7 @@ _MAX_GEMMA4_GRAMMARS = 16
 
 # The grammar of one Gemma string: between two <|"|> tokens, any text that holds
 # no <|"|>. Each g-sN rule is the state after the characters of the token read so far.
-_GEMMA4_RULES = r"""g-ws ::= [ \t\r\n]{0,3}
+_GEMMA4_RULES = r"""g-ws ::= [ \t\r\n]{0,64}
 g-str ::= "<|\"|>" g-s0 "<|\"|>"
 g-s0 ::= [^<] g-s0 | "<" g-s1 | ""
 g-s1 ::= [^<|] g-s0 | "<" g-s1 | "|" g-s2 | ""
@@ -1610,7 +1611,7 @@ g-s4 ::= [^<>] g-s0 | "<" g-s1 | ""
 g-int ::= "-"? [0-9]{1,18}
 g-num ::= "-"? [0-9]{1,18} ("." [0-9]{1,18})? ([eE] [+-]? [0-9]{1,4})?
 g-bool ::= "true" | "false"
-g-key ::= [A-Za-z_] [A-Za-z0-9_.-]{0,63}
+g-key ::= [A-Za-z_] [A-Za-z0-9_.-]{0,63} | g-str
 g-name ::= [A-Za-z0-9_.-]{1,64}
 g-val ::= g-str | g-num | g-bool | "null" | g-arr | g-obj
 g-arr ::= "[" g-ws (g-val g-ws ("," g-ws g-val g-ws)*)? "]"
@@ -1622,6 +1623,12 @@ _GEMMA4_TYPE_RULES = {
     "string": "g-str", "integer": "g-int", "number": "g-num", "boolean": "g-bool",
     "array": "g-arr", "object": "g-obj",
 }
+
+
+def _gemma4_key_literal(key: str) -> str:
+    """The grammar literal of a declared parameter name: bare when it is
+    identifier-shaped, else between two ``<|"|>`` tokens."""
+    return literal(key if _GEMMA4_KEY_RE.match(key) else gemma_call.QUOTE + key + gemma_call.QUOTE)
 
 
 def _gemma4_value_rule(schema: Any) -> str:
@@ -1643,8 +1650,8 @@ def _gemma4_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
     rules: list[str] = []
     for i, tool in enumerate(tools):
         props, _required = _param_schemas(tool.parameters)
-        pairs = [f'{literal(k)} ":" g-ws {_gemma4_value_rule(v)}'
-                 for k, v in props.items() if _GEMMA4_KEY_RE.match(k)]
+        pairs = [f'{_gemma4_key_literal(k)} ":" g-ws {_gemma4_value_rule(v)}'
+                 for k, v in props.items() if gemma_call.QUOTE not in k]
         pair = f"g-pair-{i}" if pairs else "g-pair"
         if pairs:
             rules.append(f"g-pair-{i} ::= " + " | ".join(pairs))

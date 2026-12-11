@@ -242,6 +242,7 @@ class _SessionMixin:
         self._compact_futile = False
         self._server_compacted = False
         self._review_task = ""
+        self._request_text = ""
         self._error_trace.clear()
         self._shell_baseline_captured = False
         # The docs search_tools returned lived in the dropped conversation.

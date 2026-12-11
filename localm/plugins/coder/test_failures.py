@@ -11,6 +11,7 @@ tests is cut in the middle, so both its start and its end stay.
 from __future__ import annotations
 
 import re
+import time
 
 TOTAL_BUDGET = 14000
 MIN_PER_TEST = 500
@@ -287,6 +288,7 @@ def failing_ids(text: str) -> frozenset:
 
 
 MAX_FIX_ROUNDS = 8
+MAX_FIX_SECONDS = 1200.0
 
 
 class FixRounds:
@@ -295,11 +297,17 @@ class FixRounds:
     Another round is asked for while the failing tests change (fewer, or a
     different set) up to ``MAX_FIX_ROUNDS``; a result equal to the one before
     it, with no fewer failing tests, is a stall, and *stall_limit* repeats of
-    one result end the asking."""
+    one result end the asking. Asking also ends *max_seconds* after *started*
+    (the monotonic time the first round of the task began; now when None)."""
 
-    def __init__(self, stall_limit: int = 2, cap: int = MAX_FIX_ROUNDS):
+    def __init__(self, stall_limit: int = 2, cap: int = MAX_FIX_ROUNDS,
+                 max_seconds: float = MAX_FIX_SECONDS, started: float | None = None,
+                 clock=time.monotonic):
         self.stall_limit = stall_limit
         self.cap = max(cap, stall_limit)
+        self.max_seconds = max_seconds
+        self._clock = clock
+        self.started = clock() if started is None else started
         self.asked = 0
         self.stalled = 0
         self.last: frozenset | None = None
@@ -312,7 +320,8 @@ class FixRounds:
             self.stalled = 0 if progressed else self.stalled + 1
         self.last = failing
         if (self.stall_limit <= 0 or self.asked >= self.cap
-                or self.stalled >= self.stall_limit):
+                or self.stalled >= self.stall_limit
+                or self._clock() - self.started > self.max_seconds):
             return False
         self.asked += 1
         return True

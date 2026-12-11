@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from unittest.mock import patch
 
 from localm.plugins.coder import predone_checks
 from localm.plugins.coder.predone_checks import (
@@ -210,7 +211,7 @@ def test_the_exported_name_must_hold_the_listed_values_as_a_tuple(tmp_path):
 def test_a_task_that_bans_dashes_finds_them_in_the_written_files(tmp_path):
     _pkg(tmp_path, 'PRIVATE_PROJECT_PATHS = (".localcoder/sessions", ".localcoder/repl_history")\n'
                    "# a note \u2014 with a dash\n")
-    found = explicit_findings(tmp_path, _TASK, ["pkg/tools/git.py"])
+    found = explicit_findings(tmp_path, _TASK, ["pkg/tools/git.py"], start_text=lambda rel: "")
     assert len(found) == 1 and "pkg/tools/git.py:2" in found[0].evidence
 
 
@@ -223,28 +224,29 @@ def _chat(reply: str):
 
 
 def test_a_met_claim_needs_a_hunk_that_is_in_the_diff():
-    diff = "+++ b/a.py\n+PATHS = ('a',)\n"
+    diffs = {"a.py": "+++ b/a.py\n+PATHS = ('a',)\n"}
     reqs = ["PATHS exists", "the file is signed"]
     reply = ('{"results": [{"id": 1, "status": "met", "hunk": "PATHS = (\'a\',)"},'
              '{"id": 2, "status": "met", "hunk": "# signed by me"}]}')
-    found = model_findings(_chat(reply), reqs, diff)
+    found = model_findings(_chat(reply), reqs, diffs)
     assert [f.requirement for f in found] == ["the file is signed"]
-    assert "named no line of the diff" in found[0].evidence
+    assert "quoted no line of the changed files" in found[0].evidence
 
 
 def test_an_unmet_requirement_is_reported_with_the_models_reason():
     reply = '{"results": [{"id": 1, "status": "unmet", "hunk": "", "why": "the code writes .git/info/exclude"}]}'
-    found = model_findings(_chat(reply), ["it lives in one file inside .localcoder"], "+x\n")
+    found = model_findings(_chat(reply), ["it lives in one file inside .localcoder"],
+                           {"a.py": "+x\n"})
     assert found == [Finding("it lives in one file inside .localcoder",
                              "the code writes .git/info/exclude")]
 
 
 def test_a_model_that_cannot_answer_is_none_not_a_pass():
-    assert model_findings(_chat("no idea"), ["r"], "+x\n") is None
+    assert model_findings(_chat("no idea"), ["r"], {"a.py": "+x\n"}) is None
 
     def broken(messages, **kw):
         raise RuntimeError("down")
-    assert model_findings(broken, ["r"], "+x\n") is None
+    assert model_findings(broken, ["r"], {"a.py": "+x\n"}) is None
 
 
 def test_the_unmet_requirements_message_quotes_each_and_what_was_found():
@@ -313,17 +315,6 @@ def test_a_missing_name_is_still_found_in_a_module_without_star_imports(tmp_path
     assert [f.by for f in explicit_findings(tmp_path, task, ["pkg/__init__.py"])] == ["checked"]
 
 
-def test_a_dash_the_run_did_not_write_is_not_held_against_it(tmp_path):
-    _git_repo(tmp_path, {"notes.py": "# old \u2013 line\nX = 1\n"})
-    (tmp_path / "notes.py").write_text("# old \u2013 line\nX = 2\n", encoding="utf-8")
-    task = "Never use em dashes or en dashes in files you write."
-    assert explicit_findings(tmp_path, task, ["notes.py"]) == []
-    (tmp_path / "notes.py").write_text("# old \u2013 line\nX = 2  # new \u2014 note\n",
-                                       encoding="utf-8")
-    found = explicit_findings(tmp_path, task, ["notes.py"])
-    assert found and "notes.py:2" in found[0].evidence and "notes.py:1" not in found[0].evidence
-
-
 def test_a_scratch_file_is_found_from_a_subdirectory_of_the_repository(tmp_path):
     _git_repo(tmp_path, {"app/main.py": "V = 1\n", "app/tests/test_main.py": "def test_a():\n    pass\n"})
     app = tmp_path / "app"
@@ -338,3 +329,234 @@ def test_a_file_the_task_names_is_not_scratch(tmp_path):
     (tmp_path / "fizzbuzz.py").write_text("print(1)\n", encoding="utf-8")
     assert scratch_candidates(tmp_path, ["fizzbuzz.py"]) == ["fizzbuzz.py"]
     assert scratch_candidates(tmp_path, ["fizzbuzz.py"], task="create fizzbuzz.py") == []
+
+
+# ---- wording of the export check ---------------------------------------------
+
+@pytest.mark.parametrize("sentence", [
+    "Remove `legacy_helper` from `pkg.mod`.",
+    "Move `main` from `app.py` into `pkg.mod`.",
+    "Rename `old_name` from `pkg.mod` to `new_name`.",
+    "Stop importing `helper` from `pkg.mod`.",
+    "Delete `helper` from `pkg.mod` and drop its tests.",
+    "`helper` from `pkg.mod` is no longer needed.",
+])
+def test_a_sentence_that_removes_or_moves_a_name_is_not_an_export_requirement(tmp_path, sentence):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "mod.py").write_text("OTHER = 1\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("OTHER = 1\n", encoding="utf-8")
+    assert explicit_findings(tmp_path, sentence, ["pkg/mod.py"]) == []
+
+
+@pytest.mark.parametrize("sentence", [
+    "Add `helper` from `pkg.mod` to the exports.",
+    "`helper` from `pkg.mod` must exist.",
+    "Create `helper` from `pkg.mod`.",
+])
+def test_a_sentence_that_creates_or_requires_a_name_is_checked(tmp_path, sentence):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "mod.py").write_text("OTHER = 1\n", encoding="utf-8")
+    found = explicit_findings(tmp_path, sentence, ["pkg/mod.py"])
+    assert [f.by for f in found] == ["checked"]
+    (pkg / "mod.py").write_text("def helper():\n    pass\n", encoding="utf-8")
+    assert explicit_findings(tmp_path, sentence, ["pkg/mod.py"]) == []
+
+
+def test_a_file_name_is_not_a_module(tmp_path):
+    (tmp_path / "app.py").write_text("def main():\n    pass\n", encoding="utf-8")
+    task = "The tests import `main` from `app.py` and `run` from `app.py`."
+    assert explicit_findings(tmp_path, task, ["app.py"]) == []
+
+
+def test_each_bullet_is_read_on_its_own(tmp_path):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "mod.py").write_text("OTHER = 1\n", encoding="utf-8")
+    task = ("## Notes\n- Never touch the network.\n- The tests import `helper` from "
+            "`pkg.mod`.\n")
+    assert len(explicit_findings(tmp_path, task, ["pkg/mod.py"])) == 1
+
+
+# ---- dashes the run wrote ------------------------------------------------------
+
+def test_a_dash_already_in_a_file_is_not_the_runs_outside_git(tmp_path):
+    (tmp_path / "README.md").write_text("A line \u2014 with a dash\nB\n", encoding="utf-8")
+    task = "Never use em dashes in the files you write."
+    old = (tmp_path / "README.md").read_text(encoding="utf-8")
+    (tmp_path / "README.md").write_text(old + "C\n", encoding="utf-8")
+    assert explicit_findings(tmp_path, task, ["README.md"],
+                             start_text=lambda rel: old) == []
+    (tmp_path / "README.md").write_text(old + "D \u2013 new\n", encoding="utf-8")
+    found = explicit_findings(tmp_path, task, ["README.md"], start_text=lambda rel: old)
+    assert len(found) == 1 and "README.md:3" in found[0].evidence
+
+
+def test_a_file_whose_start_is_not_known_is_not_judged_for_dashes(tmp_path):
+    (tmp_path / "a.py").write_text("# x \u2014 y\n", encoding="utf-8")
+    task = "Never use em dashes in the files you write."
+    assert explicit_findings(tmp_path, task, ["a.py"], start_text=lambda rel: None) == []
+    assert explicit_findings(tmp_path, task, ["a.py"]) == []
+
+
+# ---- the model check -------------------------------------------------------------
+
+def test_a_stray_character_is_not_a_hunk_that_meets_a_requirement():
+    diffs = {"a.py": "+++ b/a.py\n+def helper():\n+    return {}\n"}
+    reply = '{"results": [{"id": 1, "status": "met", "hunk": "}"}]}'
+    found = model_findings(_chat(reply), ["`helper` returns a dict"], diffs)
+    assert len(found) == 1 and "quoted no line" in found[0].evidence
+
+
+def test_a_hunk_that_does_not_concern_the_requirement_is_not_proof():
+    diffs = {"a.py": "+++ b/a.py\n+import os\n+def helper():\n    pass\n"}
+    reply = '{"results": [{"id": 1, "status": "met", "hunk": "import os"}]}'
+    assert len(model_findings(_chat(reply), ["`helper` returns a dict"], diffs)) == 1
+    reply = '{"results": [{"id": 1, "status": "met", "hunk": "def helper():"}]}'
+    assert model_findings(_chat(reply), ["`helper` returns a dict"], diffs) == []
+
+
+def test_the_model_reads_the_files_a_requirement_names_whole_and_no_others():
+    big = "+x = 1\n" * 1500
+    diffs = {"a.py": "+++ b/a.py\n" + big, "b.py": "+++ b/b.py\n+def target():\n+    pass\n"}
+    prompts = []
+
+    def chat(messages, **kw):
+        prompts.append(messages[0]["content"])
+        return '{"results": [{"id": 1, "status": "met", "hunk": "def target():"}]}'
+    assert model_findings(chat, ["`target` is defined in b.py"], diffs) == []
+    assert len(prompts) == 1
+    assert "def target():" in prompts[0] and "x = 1" not in prompts[0]
+    assert "left out" not in prompts[0]
+
+
+def test_a_diff_too_large_to_send_whole_is_not_cut_in_the_middle():
+    diffs = {"a.py": "+++ b/a.py\n" + "+x = 1\n" * 4000}
+    asked = []
+
+    def chat(messages, **kw):
+        asked.append(1)
+        return "{}"
+    assert model_findings(chat, ["the module is fast"], diffs) == []
+    assert asked == []
+
+
+def test_requirements_about_different_files_are_asked_separately():
+    diffs = {"a.py": "+++ b/a.py\n+def one():\n+    pass\n",
+             "b.py": "+++ b/b.py\n+def two():\n+    pass\n"}
+    seen = []
+
+    def chat(messages, **kw):
+        seen.append(messages[0]["content"])
+        return '{"results": []}'
+    model_findings(chat, ["`one` is defined in a.py", "`two` is defined in b.py"], diffs)
+    assert len(seen) == 2
+
+
+# ---- the gate -----------------------------------------------------------------------
+
+_REQ_TASK = ("Add helper().\n\n## Requirements\n\n- `helper` must return a dict in mod.py.\n")
+
+
+def _advice_agent(tmp_path, reply):
+    agent = _make_agent(tmp_path)
+    agent.backend.chat.return_value = reply
+    return agent
+
+
+def test_a_model_finding_goes_back_once_and_never_fails_the_run(tmp_path):
+    reply = ('{"results": [{"id": 1, "status": "unmet", "hunk": "", '
+             '"why": "helper returns a list"}]}')
+    agent = _advice_agent(tmp_path, reply)
+    result, _ = _run(agent, _REQ_TASK, [
+        _call("write_file", path="mod.py", content="def helper():\n    return []\n"),
+        "Done.",
+        _call("write_file", path="mod.py", content="def helper():\n    return {}\n"),
+    ])
+    sent = [str(m.get("content", "")) for m in agent._messages
+            if "[requirements]" in str(m.get("content", ""))]
+    assert len(sent) == 1 and "advice" in sent[0]
+    assert agent.backend.chat.call_count == 1
+    assert "[requirements not met]" not in result
+    assert agent._last_run_ok is not False
+
+
+def test_a_model_finding_left_unfixed_is_not_named_in_the_answer(tmp_path):
+    reply = ('{"results": [{"id": 1, "status": "unmet", "hunk": "", '
+             '"why": "helper returns a list"}]}')
+    agent = _advice_agent(tmp_path, reply)
+    result, _ = _run(agent, _REQ_TASK, [
+        _call("write_file", path="mod.py", content="def helper():\n    return []\n"),
+    ])
+    assert "[requirements not met]" not in result
+    assert agent._last_run_ok is not False
+
+
+def test_a_removal_task_that_is_done_is_not_failed_by_the_export_check(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "mod.py").write_text("def legacy_helper():\n    pass\n\nKEEP = 1\n",
+                                             encoding="utf-8")
+    agent = _make_agent(tmp_path)
+    agent.backend.chat.return_value = ""
+    task = "Remove `legacy_helper` from `pkg.mod`. It must not be imported anywhere."
+    result, _ = _run(agent, task, [
+        _call("write_file", path="pkg/mod.py", content="KEEP = 1\n"),
+    ])
+    assert "[requirements not met]" not in result
+    assert agent._last_run_ok is not False
+
+
+def test_the_gates_read_the_current_request_of_a_session(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "git.py").write_text("X = 1\n", encoding="utf-8")
+    agent = _make_agent(tmp_path)
+    agent.backend.chat.return_value = ""
+    first = "The tests import `FIRST_NAME` from `pkg.git`: a tuple of one string."
+    second = "Say hello in notes.txt."
+    with patch.object(agent, "_call_llm", side_effect=iter([
+            _call("write_file", path="pkg/git.py", content="FIRST_NAME = ('a',)\n"),
+            "Done."])):
+        agent.chat(first)
+    with patch.object(agent, "_call_llm", side_effect=iter([
+            _call("write_file", path="pkg/git.py", content="OTHER = 1\n"),
+            _call("write_file", path="notes.txt", content="hello\n"),
+            "Done."])):
+        agent.chat(second)
+    assert not any("[requirements]" in str(m.get("content", "")) for m in agent._messages)
+    assert agent._last_run_ok is not False
+
+
+def test_the_scratch_check_looks_at_this_requests_files_only(tmp_path):
+    _git_repo(tmp_path, {"app.py": "V = 1\n"})
+    agent = _make_agent(tmp_path)
+    with patch.object(agent, "_call_llm", side_effect=iter([
+            _call("write_file", path="debug_one.py", content="print(1)\n"),
+            "Done.", "Done."])):
+        agent.chat("first request")
+    first_asks = [m for m in agent._messages if "[scratch files]" in str(m.get("content", ""))]
+    with patch.object(agent, "_call_llm", side_effect=iter([
+            _call("write_file", path="app.py", content="V = 2\n"), "Done."])):
+        agent.chat("second request")
+    second_asks = [m for m in agent._messages if "[scratch files]" in str(m.get("content", ""))]
+    assert len(first_asks) == 1 and len(second_asks) == 1
+
+
+def test_advice_given_with_a_checked_finding_is_not_given_again(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "mod.py").write_text("X = 1\n", encoding="utf-8")
+    reply = ('{"results": [{"id": 1, "status": "unmet", "hunk": "", '
+             '"why": "NAMES is not a tuple"}]}')
+    agent = _advice_agent(tmp_path, reply)
+    task = ("The tests import `NAMES` from `pkg.mod`.\n\n## Requirements\n\n"
+            "- `NAMES` must be a tuple in pkg/mod.py.\n")
+    result, _ = _run(agent, task, [
+        _call("write_file", path="pkg/mod.py", content="def f():\n    NAMES = ('a',)\n"),
+        "Done.",
+        _call("write_file", path="pkg/mod.py", content="NAMES = ('a',)\n"),
+    ])
+    sent = [str(m.get("content", "")) for m in agent._messages
+            if "[requirements]" in str(m.get("content", ""))]
+    assert len(sent) == 1
+    assert "not defined at the top level" in sent[0] and "advice" in sent[0]
+    assert agent._last_run_ok is not False

@@ -165,6 +165,32 @@ class TestReviewFindings:
         assert inner in calls[0].args["content"]
 
 
+class TestFreeFormKeys:
+    def test_a_quoted_key_is_read_and_written_back_quoted(self):
+        call = f'{gemma_call.OPEN}call:http{{headers:{{{Q}a/b c{Q}:{Q}text/plain{Q}}}}}{gemma_call.CLOSE}'
+        calls = parse_tool_calls(scrub_text(call), {"http"})
+        assert calls[0].args == {"headers": {"a/b c": "text/plain"}}
+        again = gemma_call.render_call("http", calls[0].args)
+        assert f"{Q}a/b c{Q}:" in again
+        assert parse_tool_calls(scrub_text(again), {"http"})[0].args == calls[0].args
+
+    def test_the_grammar_takes_free_form_keys_and_any_whitespace(self):
+        tool = Tool(name="http", description="d", parameters={
+            "type": "object", "properties": {"headers": {"type": "object"}}})
+        text = G._grammar([tool], forced=False)
+        assert "g-key ::= [A-Za-z_] [A-Za-z0-9_.-]{0,63} | g-str" in text
+        assert "g-ws ::= [ \\t\\r\\n]{0,64}" in text
+        gbnf.check_grammar_structure(text)
+
+    def test_a_declared_parameter_that_is_not_a_bare_name_is_a_quoted_key(self):
+        tool = Tool(name="put", description="d", parameters={
+            "type": "object", "properties": {"a/b": {"type": "string"},
+                                              "x y": {"type": "string"}}})
+        text = G._grammar([tool], forced=False)
+        assert "a/b" in text and "x y" in text
+        gbnf.check_grammar_structure(text)
+
+
 class TestDetection:
     def test_the_template_is_read_as_gemma4(self):
         assert caps.chat_template_tool_format(GEMMA4_TEMPLATE) == caps.TOOL_FORMAT_GEMMA4

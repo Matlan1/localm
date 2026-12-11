@@ -4,10 +4,13 @@
 :func:`extract_requirements` lists the requirements a task states. :func:`explicit_findings`
 checks, without a model, the ones a file can answer: a name the task says a module
 exports must be defined at that module's top level (with the values the task lists),
-and a task that bans dashes must find none in the written files. :func:`model_findings`
-asks a model about the rest, one requirement at a time, and accepts a "met" only
-when the hunk it quotes is in the diff. :func:`requirements_feedback` is the message
-that hands the unmet ones back.
+and a task that bans dashes must find none in the lines the run wrote. A sentence
+counts only where its wording is certain: it must say the name is created, added,
+defined, exported, imported or exists, and say nothing of removing or moving it.
+:func:`model_findings` asks a model about the rest, one group of requirements at a
+time with the changed hunks of the files they concern, and its findings are advice,
+never a failure. :func:`requirements_feedback` is the message that hands the unmet
+ones back.
 """
 
 from __future__ import annotations
@@ -21,7 +24,8 @@ from typing import Callable, Optional
 
 MAX_REQUIREMENTS = 20
 _MAX_REQUIREMENT_CHARS = 600
-_MAX_DIFF_CHARS = 14_000
+_MAX_GROUP_CHARS = 16_000
+_MIN_HUNK_CHARS = 6
 _MAX_FINDINGS_SHOWN = 8
 
 _HEADING = re.compile(r"^#{1,6}\s*(.+?)\s*$")
@@ -88,6 +92,18 @@ def extract_requirements(task: str) -> list[str]:
 
 _EXPORT = re.compile(
     r"`(?P<name>[A-Za-z_]\w*)`\s+from\s+`(?P<module>[A-Za-z_][\w.]*)`")
+_EXPORT_VERB = re.compile(
+    r"\b(?:import|imports|imported|importing|importable|export|exports|exported|define|"
+    r"defines|defined|create|creates|created|add|adds|added|exist|exists|expose|exposes|"
+    r"exposed|provide|provides|provided)\b", re.IGNORECASE)
+_NOT_EXPORT = re.compile(
+    r"\b(?:remove|removes|removed|removing|delete|deletes|deleted|deleting|drop|drops|"
+    r"dropped|move|moves|moved|moving|rename|renames|renamed|replace|replaces|replaced|"
+    r"deprecate|deprecated|retire|inline|extract|split|migrate|stop|stops|no longer|"
+    r"instead of|not|never|avoid|without|don't|do not)\b", re.IGNORECASE)
+_FILE_SUFFIXES = frozenset((
+    "py", "pyi", "js", "mjs", "cjs", "jsx", "ts", "tsx", "json", "md", "txt", "toml",
+    "cfg", "ini", "yaml", "yml", "sh", "rs", "go", "java", "c", "h", "cpp", "css", "html"))
 _QUOTED = re.compile(r"`(['\"])(?P<text>[^`'\"]+)\1`")
 _DASH_BAN = re.compile(r"\b(?:em|en)\b[^.]{0,20}\bdash|U\+201[34]", re.IGNORECASE)
 _DASHES = (chr(0x2014), chr(0x2013))
@@ -181,7 +197,11 @@ def _assigned_inside(tree: ast.Module, name: str) -> Optional[tuple]:
 
 def _export_finding(cwd: Path, sentence: str, match: re.Match) -> Optional[Finding]:
     name, module = match.group("name"), match.group("module")
-    root = module.split(".")[0]
+    parts = module.split(".")
+    if (len(parts) > 1 and parts[-1].lower() in _FILE_SUFFIXES) or (
+            not _EXPORT_VERB.search(sentence) or _NOT_EXPORT.search(sentence)):
+        return None
+    root = parts[0]
     if not (cwd / root).exists() and not (cwd / f"{root}.py").exists():
         return None
     path = _module_file(cwd, module)
@@ -220,34 +240,45 @@ def _export_finding(cwd: Path, sentence: str, match: re.Match) -> Optional[Findi
     return None
 
 
-def _added_lines(cwd: Path, rel: str) -> Optional[set]:
-    """The line numbers of *rel* that differ from the last commit, or None when
-    the whole file counts as the run's (untracked, or git cannot say)."""
-    from .predone_checks import _git
-    if _git(cwd, "ls-files", "--error-unmatch", "--", rel) is None:
-        return None
-    diff = _git(cwd, "diff", "-U0", "HEAD", "--", rel)
-    if diff is None:
-        return None
-    added: set[int] = set()
-    for m in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff, re.MULTILINE):
-        start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
-        added.update(range(start, start + count))
-    return added
+def _sentences(task: str) -> list[str]:
+    """The sentences of *task*, each inside one paragraph, bullet or heading, with
+    its wrapped lines joined."""
+    units: list[list[str]] = []
+    for raw in (task or "").splitlines():
+        if not raw.strip() or _HEADING.match(raw):
+            units.append([])
+        elif _BULLET.match(raw) or not units:
+            units.append([raw.strip()])
+        else:
+            units[-1].append(raw.strip())
+    out: list[str] = []
+    for unit in units:
+        out += [s for s in _SENTENCE_END.split(re.sub(r"\s+", " ", " ".join(unit))) if s]
+    return out
 
 
-def _dash_finding(cwd: Path, written: list[str], requirement: str) -> Optional[Finding]:
+def _dash_finding(cwd: Path, written: list[str], requirement: str,
+                  start_text: Optional[Callable[[str], Optional[str]]]) -> Optional[Finding]:
+    """The dashes in the lines of the *written* files that the run added, against
+    each file's text at the start of the run from *start_text* (``""`` for a file
+    the run created, None when unknown: that file is not judged)."""
+    from .run_baseline import added_line_numbers
+    if start_text is None:
+        return None
     hits = []
     for rel in written:
+        old = start_text(rel)
+        if old is None:
+            continue
         try:
-            lines = (cwd / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+            new = (cwd / rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        added = _added_lines(cwd, rel)
-        for number, line in enumerate(lines, 1):
-            if added is not None and number not in added:
-                continue
-            if any(d in line for d in _DASHES):
+        added = added_line_numbers(old, new)
+        if added is None:
+            continue
+        for number, line in enumerate(new.splitlines(), 1):
+            if number in added and any(d in line for d in _DASHES):
                 hits.append(f"{rel}:{number}")
     if not hits:
         return None
@@ -255,23 +286,28 @@ def _dash_finding(cwd: Path, written: list[str], requirement: str) -> Optional[F
                    + (" ..." if len(hits) > 6 else ""), "checked")
 
 
-def explicit_findings(cwd: Path, task: str, written: list[str]) -> list[Finding]:
+def explicit_findings(cwd: Path, task: str, written: list[str],
+                      start_text: Optional[Callable[[str], Optional[str]]] = None
+                      ) -> list[Finding]:
     """The requirements of *task* that a file settles and that the project at
     *cwd* does not meet. A sentence that names an identifier and a module in
-    backticks with the word ``from`` between them (the name the module exports)
-    needs that name defined at the module's top level, holding the quoted values
-    the sentence lists and a tuple when it says tuple. A sentence that bans em
-    and en dashes needs none in the *written* files (relative paths)."""
+    backticks with the word ``from`` between them, says the name is created,
+    added, defined, exported or imported and says nothing of removing or moving
+    it, needs that name defined at the module's top level, holding the quoted
+    values the sentence lists and a tuple when it says tuple. A sentence that
+    bans em and en dashes needs none in the lines the run added to the *written*
+    files (relative paths); *start_text* gives a file's text when the run began,
+    and without it no file is judged."""
     cwd = Path(cwd)
     found: list[Finding] = []
-    for sentence in _SENTENCE_END.split(re.sub(r"\s+", " ", task or "")):
+    for sentence in _sentences(task):
         for match in _EXPORT.finditer(sentence):
             finding = _export_finding(cwd, sentence, match)
             if finding:
                 found.append(finding)
         if _DASH_BAN.search(sentence) and re.search(
                 r"\b(?:no|not|never|without)\b", sentence, re.IGNORECASE):
-            finding = _dash_finding(cwd, written, sentence.strip())
+            finding = _dash_finding(cwd, written, sentence.strip(), start_text)
             if finding:
                 found.append(finding)
     return found
@@ -310,21 +346,42 @@ def _parse_results(raw: str) -> list[dict]:
     return [r for r in results if isinstance(r, dict)] if isinstance(results, list) else []
 
 
-def model_findings(chat: Callable[..., str], requirements: list[str], diff: str,
-                   skip: frozenset = frozenset()) -> Optional[list[Finding]]:
-    """The requirements in *requirements* (except those whose text is in *skip*)
-    that a model, asked through *chat* with the *diff*, says the diff does not
-    meet. A "met" whose quoted hunk is not in the diff is reported as unproven,
-    and so is an "unmet" that names nothing. None when the model could not be
-    asked or its answer holds no result."""
-    asked = [r for r in requirements if r not in skip]
-    if not asked:
-        return []
-    numbered = "\n".join(f"{i}. {r}" for i, r in enumerate(asked, 1))
-    shown = diff if len(diff) <= _MAX_DIFF_CHARS else (
-        diff[:_MAX_DIFF_CHARS // 2] + "\n... [middle of the diff left out] ...\n"
-        + diff[-_MAX_DIFF_CHARS // 2:])
+_IDENT = re.compile(
+    r"[A-Za-z_]\w*(?:[._/-]\w+)+|[A-Za-z_]\w*_\w+|[a-z]+[A-Z]\w*|[A-Z][a-z0-9]+[A-Z]\w*|"
+    r"[A-Z][A-Z0-9_]{2,}")
+
+
+def _key_tokens(requirement: str) -> list[str]:
+    """The names a requirement is about, lower-cased: its backticked spans and
+    its identifier-shaped or path-shaped words; its words of six letters or more
+    when it has none."""
+    tokens = [t.strip().strip("'\"").lower() for t in re.findall(r"`([^`]{1,120})`", requirement)]
+    tokens += [t.lower() for t in _IDENT.findall(requirement)]
+    if not tokens:
+        tokens = [w.lower() for w in re.findall(r"[A-Za-z]{6,}", requirement)]
+    return [t for t in dict.fromkeys(tokens) if t]
+
+
+def _files_for(requirement: str, diffs: dict[str, str]) -> frozenset:
+    """The paths of *diffs* a requirement concerns: files it names, or whose
+    changed text holds a name it is about; every path when it points at none."""
+    low = requirement.lower()
+    tokens = _key_tokens(requirement)
+    found = set()
+    for path, text in diffs.items():
+        name = path.lower().rsplit("/", 1)[-1]
+        stem = name.rsplit(".", 1)[0]
+        if (path.lower() in low or name in low or (len(stem) > 3 and stem in low)
+                or any(t in text.lower() for t in tokens)):
+            found.add(path)
+    return frozenset(found or diffs)
+
+
+def _group_findings(chat: Callable[..., str], asked: list[str], diffs: dict[str, str],
+                    paths: frozenset) -> Optional[list[Finding]]:
     from localm.textguard import compose, untrusted_span
+    shown = "\n".join(diffs[p] for p in sorted(paths))
+    numbered = "\n".join(f"{i}. {r}" for i, r in enumerate(asked, 1))
     prompt = compose(_PROMPT, "REQUIREMENTS:\n", untrusted_span(numbered),
                      "\n\nDIFF:\n", untrusted_span(shown or "(empty diff)"))
     try:
@@ -334,7 +391,7 @@ def model_findings(chat: Callable[..., str], requirements: list[str], diff: str,
     results = _parse_results(raw)
     if not results:
         return None
-    haystack = _squash(diff)
+    haystack = _squash(shown)
     found = []
     for item in results:
         try:
@@ -347,22 +404,56 @@ def model_findings(chat: Callable[..., str], requirements: list[str], diff: str,
         hunk = _squash(str(item.get("hunk", "")))
         why = _squash(str(item.get("why", "")))
         if status == "met":
-            if hunk and hunk in haystack:
+            tokens = _key_tokens(asked[index])
+            about = any(t in hunk.lower() for t in tokens) or any(
+                t in p.lower() for p in paths for t in tokens)
+            if len(hunk) >= _MIN_HUNK_CHARS and hunk in haystack and about:
                 continue
-            found.append(Finding(asked[index], "the model named no line of the diff that does "
-                                 "this (it quoted: " + (f'"{hunk[:160]}"' if hunk else "nothing")
-                                 + ")"))
+            found.append(Finding(asked[index], "the review quoted no line of the changed "
+                                 "files that does this (it quoted: "
+                                 + (f'"{hunk[:160]}"' if hunk else "nothing") + ")"))
         elif status == "unmet":
             found.append(Finding(asked[index], why or "no hunk of the diff addresses it"
                                  + (f" (nearest: \"{hunk[:160]}\")" if hunk else "")))
     return found
 
 
+def model_findings(chat: Callable[..., str], requirements: list[str], diffs: dict[str, str],
+                   skip: frozenset = frozenset()) -> Optional[list[Finding]]:
+    """Advice on the requirements in *requirements* (except those whose text is in
+    *skip*): the ones a model, asked through *chat*, says the changed files do not
+    meet. *diffs* maps each changed path to its diff, whole. The requirements are
+    asked in groups that concern the same files, each with the diffs of those
+    files and nothing cut out; a group whose diffs exceed ``_MAX_GROUP_CHARS`` is
+    not asked. A "met" counts only when the hunk it quotes is in those diffs, has
+    a name of the requirement in it or in its file's path, and is not a stray few
+    characters; otherwise it is reported as unproven. None when groups were asked
+    and no answer held a result; an empty list when none was small enough to ask."""
+    asked = [r for r in requirements if r not in skip]
+    if not asked or not diffs:
+        return []
+    groups: dict[frozenset, list[str]] = {}
+    for requirement in asked:
+        groups.setdefault(_files_for(requirement, diffs), []).append(requirement)
+    found: list[Finding] = []
+    asked_any = answered = False
+    for paths, members in groups.items():
+        if sum(len(diffs[p]) + 1 for p in paths) > _MAX_GROUP_CHARS:
+            continue
+        asked_any = True
+        got = _group_findings(chat, members, diffs, paths)
+        if got is not None:
+            answered = True
+            found += got
+    return found if answered or not asked_any else None
+
+
 def requirements_feedback(findings: list[Finding]) -> str:
     """The message that hands the model the requirements its change does not meet."""
     lines = []
     for finding in findings[:_MAX_FINDINGS_SHOWN]:
-        how = "checked in the files" if finding.by == "checked" else "from a review of the diff"
+        how = ("checked in the files" if finding.by == "checked"
+               else "advice from a review of the diff, which may be wrong")
         lines.append(f"- Requirement: \"{finding.requirement}\"\n"
                      f"  Found ({how}): {finding.evidence}")
     more = len(findings) - _MAX_FINDINGS_SHOWN
@@ -371,5 +462,5 @@ def requirements_feedback(findings: list[Finding]) -> str:
         "requirements, and these are not met:\n" + "\n".join(lines)
         + (f"\n... and {more} more" if more > 0 else "") + "\n\n"
         "Meet each one in the code, then give your final answer. A requirement that was "
-        "checked in the files is a fact about the files. If you are sure a review finding "
-        "is wrong, say which line of the change meets the requirement.")
+        "checked in the files is a fact about the files. A review finding is advice: if the "
+        "change already meets it, say which line does, and finish.")

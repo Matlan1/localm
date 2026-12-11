@@ -201,6 +201,11 @@ def is_faithful(value: Any) -> bool:
     return True
 
 
+def _render_key(key: Any) -> str:
+    text = str(key)
+    return text if _KEY_RE.fullmatch(text) else QUOTE + text + QUOTE
+
+
 def render_value(value: Any) -> str:
     """*value* as the Gemma 4 chat template writes an argument: strings between
     ``<|"|>`` tokens, mappings with their keys sorted, bare numbers."""
@@ -211,7 +216,8 @@ def render_value(value: Any) -> str:
     if isinstance(value, str):
         return QUOTE + value + QUOTE
     if isinstance(value, dict):
-        return "{" + ",".join(f"{k}:{render_value(v)}" for k, v in sorted(value.items())) + "}"
+        return "{" + ",".join(f"{_render_key(k)}:{render_value(v)}"
+                              for k, v in sorted(value.items())) + "}"
     if isinstance(value, (list, tuple)):
         return "[" + ",".join(render_value(v) for v in value) + "]"
     return str(value)

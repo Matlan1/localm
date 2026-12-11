@@ -77,3 +77,23 @@ def test_failing_ids_come_from_the_short_summary_or_the_sections():
         "======== 2 failed in 0.1s ========\n")
     assert failing_ids(summary) == {"tests/test_x.py::test_one", "tests/test_x.py::test_two"}
     assert failing_ids("all good") == frozenset()
+
+
+def test_asking_stops_when_the_time_bound_passes():
+    from localm.plugins.coder.test_failures import FixRounds
+    now = [100.0]
+    rounds = FixRounds(stall_limit=2, cap=8, max_seconds=60.0, clock=lambda: now[0])
+    assert rounds.ask_again(frozenset({"a", "b"}))
+    now[0] = 150.0
+    assert rounds.ask_again(frozenset({"a"}))
+    now[0] = 161.0
+    assert not rounds.ask_again(frozenset({"c"}))
+
+
+def test_rounds_of_one_task_share_one_clock():
+    from localm.plugins.coder.test_failures import FixRounds
+    now = [500.0]
+    first = FixRounds(max_seconds=60.0, started=400.0, clock=lambda: now[0])
+    assert not first.ask_again(frozenset({"a"}))
+    second = FixRounds(max_seconds=60.0, started=470.0, clock=lambda: now[0])
+    assert second.ask_again(frozenset({"a"}))

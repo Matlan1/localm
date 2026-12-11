@@ -837,6 +837,7 @@ class Agent(
         # agent declares done and feeds blocking issues back. Off by default; a
         # network reviewer is gated off privacy/restricted (see reviewer_for_agent).
         self._review_task: str = ""
+        self._request_text: str = ""
         try:
             from ..reviewer import reviewer_for_agent
             self._reviewer = reviewer_for_agent(

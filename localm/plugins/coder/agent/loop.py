@@ -28,6 +28,7 @@ from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
 from ..audit import SessionMode
 from .persistence import drop_created_and_deleted
+from .. import run_baseline as _run_baseline
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
@@ -1046,6 +1047,7 @@ class _LoopMixin:
         """
         if self._episodic and not self._episode_task:
             self._episode_task = task
+        self._request_text = task          # what the pre-done requirement checks read
         if not self._review_task:
             self._review_task = task   # remembered for the pre-done diff review
         if not self._session_title:
@@ -1128,6 +1130,7 @@ class _LoopMixin:
         if self._episodic and not self._episode_task:
             self._episode_task = user_input
             user_input = self._with_episodes(user_input)
+        self._request_text = user_input
         if not self._review_task:
             self._review_task = user_input
         self._typed_now = typed
@@ -1252,6 +1255,8 @@ class _LoopMixin:
                              writes_at_start=self._write_total(),
                              files_at_start={f["path"]: f["writes"]
                                              for f in self._written_files(keep_gone=True)},
+                             files_text_at_start=_run_baseline.snapshot(
+                                 self.cwd, dict(self._changed_files)),
                              start_turns=start_turns,
                              budget_reminded=0, invented_count=0,
                              question_answered=False, example_replies=0,
@@ -3375,8 +3380,10 @@ class _LoopMixin:
         rounds = getattr(st, name, None)
         if rounds is None:
             from ..test_failures import MAX_FIX_ROUNDS, FixRounds
+            if getattr(st, "fix_started", None) is None:
+                st.fix_started = time.monotonic()
             rounds = FixRounds(stall_limit=self.verify_max_retries,
-                               cap=cap or MAX_FIX_ROUNDS)
+                               cap=cap or MAX_FIX_ROUNDS, started=st.fix_started)
             setattr(st, name, rounds)
         return rounds
 
@@ -3525,12 +3532,12 @@ class _LoopMixin:
         if (not self._predone_checks_apply() or getattr(st, "scratch_asked", False)
                 or not self._task_turns_left()):
             return None
-        written = [f["path"] for f in self._written_files()]
+        written = [f["path"] for f in self._files_changed_this_task(st)]
         if not written:
             return None
         st.scratch_asked = True
         from ..predone_checks import scratch_candidates, scratch_feedback
-        files = scratch_candidates(self.cwd, written, task=(self._review_task or ""))
+        files = scratch_candidates(self.cwd, written, task=self._request_task())
         if not files:
             return None
         self._add_assistant(response)
@@ -3552,7 +3559,7 @@ class _LoopMixin:
         if (not self._predone_checks_apply() or getattr(st, "lint_settled", False)
                 or not self._task_turns_left()):
             return None
-        written = [f["path"] for f in self._written_files()]
+        written = [f["path"] for f in self._files_changed_this_task(st)]
         from ..predone_checks import configured_linters, lint_feedback, run_lint
         if not written or not configured_linters(self.cwd):
             return None
@@ -3589,72 +3596,100 @@ class _LoopMixin:
             f"after {rounds.asked} fix attempt(s): " + "; ".join(sorted(run.findings)[:5])))
         return None
 
+    def _request_task(self) -> str:
+        """The text of the request the current run answers: the latest request of a
+        session, else the task it started with."""
+        return (self._request_text or self._review_task or "").strip()
+
+    def _start_text_of(self, st, rel: str) -> Optional[str]:
+        """The text of *rel* when this run began (``""`` when the run created it,
+        None when not known)."""
+        return _run_baseline.start_text(
+            getattr(st, "files_text_at_start", None) or {}, self._changed_files, rel)
+
     def _run_requirements_gate(self, response, interactive, st):
-        """The pre-done requirements check: each explicit requirement of the task is
-        held against the files (deterministic checks) and against the diff (a model
-        that must quote the hunk), and the unmet ones go back. Runs again only after
-        the diff changed, and at most four times a task; what is still unmet at the
-        end is named in the answer, and a requirement settled by a file check also
-        fails the run.
+        """The pre-done requirements check against the current request. Each
+        explicit requirement a file settles is checked in the files the run wrote
+        (a deterministic check, held to its lines the run added), and the unmet ones
+        go back for up to four rounds while they change; one still unmet at the end
+        is named in the answer and fails the run. A model reads the changed hunks
+        once per request, and what it finds goes back once as advice: it is never
+        named in the answer as unmet and never fails the run.
 
         Returns None to go on, or the ``(should_break, final_response)`` pair
         ``_handle_no_tool_calls`` returns."""
         if (not self._predone_checks_apply() or not self._task_turns_left()
                 or getattr(st, "requirements_settled", False)):
             return None
-        task = (self._review_task or "").strip()
-        written = [f["path"] for f in self._written_files()]
+        task = self._request_task()
+        written = [f["path"] for f in self._files_changed_this_task(st)]
         if not task or not written:
             return None
-        diff = self.session_diff()
-        digest = hash(diff)
+        diffs = _run_baseline.run_diff(
+            self.cwd, getattr(st, "files_text_at_start", None) or {}, self._changed_files, written)
+        digest = hash(tuple(sorted(diffs.items())))
         if getattr(st, "requirements_digest", None) == digest:
             self._settle_requirements(st, getattr(st, "requirements_last", []))
             return None
         st.requirements_digest = digest
         from ..requirements import (explicit_findings, extract_requirements,
                                     model_findings, requirements_feedback)
-        findings = explicit_findings(self.cwd, task, written)
+        checked = explicit_findings(
+            self.cwd, task, written, start_text=lambda rel: self._start_text_of(st, rel))
         listed = extract_requirements(task)
-        if listed and diff.strip():
+        if listed and diffs and not getattr(st, "requirements_model_done", False):
+            st.requirements_model_done = True
+
             def chat(messages, **kw):
                 reply = self.backend.chat(messages, thinking=False, **kw)
                 self._accumulate_usage()
                 return reply
-            asked = model_findings(chat, listed, diff)
+            asked = model_findings(chat, listed, diffs)
             if asked is None:
-                msg = ("the task's requirements could not be checked against the "
+                msg = ("the task's requirements could not be reviewed against the "
                        "diff: the model gave no usable answer")
                 self._emit("info", text=msg)
                 _agent.print_warning(msg)
             else:
-                findings += asked
-        st.requirements_last = findings
-        if not findings:
+                st.requirements_advice = asked
+        st.requirements_last = checked
+        advice = list(getattr(st, "requirements_advice", None) or [])
+        if checked:
+            rounds = self._fix_rounds(st, "requirement_rounds", cap=4)
+            if rounds.ask_again(frozenset(f.requirement for f in checked)):
+                self._add_assistant(response)
+                self._add_user(requirements_feedback(checked + advice))
+                st.requirements_advice = []
+                msg = (f"{len(checked)} requirement(s) of the task are not met; "
+                       f"asking for a fix (round {rounds.asked})")
+                self._emit("info", text=msg)
+                if interactive:
+                    _agent.print_warning(f"({msg})")
+                return (False, "")
+            self._settle_requirements(st, checked)
             return None
-        rounds = self._fix_rounds(st, "requirement_rounds", cap=4)
-        if rounds.ask_again(frozenset(f.requirement for f in findings)):
+        if advice:
+            st.requirements_advice = []
             self._add_assistant(response)
-            self._add_user(requirements_feedback(findings))
-            msg = (f"{len(findings)} requirement(s) of the task are not met; "
-                   f"asking for a fix (round {rounds.asked})")
+            self._add_user(requirements_feedback(advice))
+            msg = (f"a review of the diff doubts {len(advice)} requirement(s); "
+                   "the model was told once")
             self._emit("info", text=msg)
             if interactive:
                 _agent.print_warning(f"({msg})")
             return (False, "")
-        self._settle_requirements(st, findings)
         return None
 
     def _settle_requirements(self, st, findings) -> None:
-        """End the requirements check of this task with *findings* still unmet: they
-        are named in the final answer, and one settled by a file check fails the run."""
-        if getattr(st, "requirements_settled", False) or not findings:
+        """End the requirements check of this request with *findings* still unmet:
+        they are named in the final answer and fail the run."""
+        checked = [f for f in findings if f.by == "checked"]
+        if getattr(st, "requirements_settled", False) or not checked:
             return
         st.requirements_settled = True
-        if any(f.by == "checked" for f in findings):
-            self._last_run_ok = False
+        self._last_run_ok = False
         self._closing_notice(st, "\n\n[requirements not met] " + " | ".join(
-            f"{f.requirement[:160]} -> {f.evidence[:200]}" for f in findings[:5]))
+            f"{f.requirement[:160]} -> {f.evidence[:200]}" for f in checked[:5]))
 
     def _breaker_trip(self, kind: str, nudge: str, stop: str) -> tuple[bool, str]:
         """``(stops, text)`` for the circuit breaker *kind* that just tripped.
