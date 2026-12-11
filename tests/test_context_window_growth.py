@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from localm.inference import compact, http_server as hs
 from localm.inference.http_server import create_app
+from localm.inference.inference_gate import InferenceGate
 from localm.inference.protocol import GROWING_CONTEXT_STATUS
 from tests.test_context_capacity_guard import (_SKIP_ROLE_NUDGE_SYSTEM, _EngineWithBackend,
                                                _MockBackend)
@@ -139,8 +140,8 @@ class TestGrowDue:
     def test_due_when_idle_and_smaller(self):
         assert hs._context_grow_due(self._engine(), 200) is True
 
-    def test_not_due_while_another_request_holds_it(self):
-        assert hs._context_grow_due(self._engine(busy=1), 200) is False
+    def test_due_while_another_request_holds_it_because_the_gate_orders_the_reload(self):
+        assert hs._context_grow_due(self._engine(busy=1), 200) is True
 
     def test_not_due_when_the_window_already_holds_it(self):
         assert hs._context_grow_due(self._engine(), 100) is False
@@ -649,62 +650,129 @@ class TestGrowLimitReported:
         assert resp.headers.get("X-Localm-Context-Compacted") is None
 
 
-def _grow_with(engine, tokens, others_end_after=None, callers=1):
-    """Run *callers* concurrent ``grow_context_window`` calls on *engine*
-    (each holding its own pin); the requests already on it end after
-    *others_end_after* seconds. Returns the list of answers and the seconds
-    the first answer took."""
-    import time
+def _registered(capacity=16384):
+    backend = _GrowableBackend(capacity=capacity, limit=(65536, "auto_cap"))
+    engine = _EngineWithBackend(backend)
+    hs._engines["test-cap-model"] = engine
+    hs._engines_lru.append("test-cap-model")
+    gate = hs._inference_sems.setdefault("test-cap-model", InferenceGate())
+    return backend, engine, gate
+
+
+def _run(coro_factory):
     from unittest.mock import patch
-
-    async def _go():
-        started = time.monotonic()
-        tasks = [asyncio.ensure_future(hs.grow_context_window(engine, tokens))
-                 for _ in range(callers)]
-        if others_end_after is not None:
-            await asyncio.sleep(others_end_after)
-            engine.active_requests -= 1
-        answers = await asyncio.wait_for(asyncio.gather(*tasks), timeout=30)
-        return answers, time.monotonic() - started
-
     with patch("localm.config.load_registry", return_value={}), \
             patch("localm.model_manager.get_model_info", return_value=None):
-        return asyncio.run(_go())
+        return asyncio.run(asyncio.wait_for(coro_factory(), timeout=30))
 
 
-def test_a_request_waits_for_the_model_to_be_free_and_grows_it_then():
-    backend = _GrowableBackend(capacity=16384, limit=(65536, "auto_cap"))
-    engine = _EngineWithBackend(backend)
-    hs._engines["test-cap-model"] = engine
-    hs._engines_lru.append("test-cap-model")
-    engine.active_requests = 2
+def test_a_grow_reload_waits_on_the_gate_for_a_running_generation():
+    backend, engine, gate = _registered()
+    events = []
+    real_load = backend.load
 
-    answers, seconds = _grow_with(engine, 40000, others_end_after=0.6)
+    def _load():
+        events.append("reload")
+        real_load()
 
-    assert answers == [engine]
-    assert seconds >= 0.6, "it waited for the other request"
+    backend.load = _load
+
+    async def _go():
+        await gate.acquire()
+        engine.active_requests = 2
+        grower = asyncio.ensure_future(hs.grow_context_window(engine, 40000))
+        await asyncio.sleep(0.5)
+        events.append("generation ends")
+        assert backend.loads == 0, "the reload waited for the running generation"
+        engine.active_requests = 1
+        gate.release()
+        return await grower
+
+    answered = _run(_go)
+
+    assert answered is engine
+    assert events == ["generation ends", "reload"]
     assert backend.loads == 1 and backend.effective_ctx_max >= 40000
     assert getattr(engine, "context_grow_failed", None) is None
-    assert engine.grow_waiting == 0
 
 
-def test_two_requests_waiting_to_grow_do_not_wait_for_each_other():
-    backend = _GrowableBackend(capacity=16384, limit=(65536, "auto_cap"))
-    engine = _EngineWithBackend(backend)
-    hs._engines["test-cap-model"] = engine
-    hs._engines_lru.append("test-cap-model")
-    engine.active_requests = 2
+def test_a_request_arriving_during_the_wait_queues_behind_the_reload():
+    backend, engine, gate = _registered()
+    order = []
+    real_load = backend.load
 
-    answers, _seconds = _grow_with(engine, 40000, callers=2)
+    def _load():
+        order.append("reload")
+        real_load()
+
+    backend.load = _load
+
+    async def _late_generation():
+        async with gate:
+            order.append("late generation")
+
+    async def _go():
+        await gate.acquire()
+        grower = asyncio.ensure_future(hs.grow_context_window(engine, 40000))
+        await asyncio.sleep(0.3)
+        late = asyncio.ensure_future(_late_generation())
+        await asyncio.sleep(0.3)
+        assert order == [], "neither ran while the first generation held the gate"
+        gate.release()
+        await asyncio.gather(grower, late)
+
+    _run(_go)
+
+    assert order == ["reload", "late generation"]
+
+
+def test_a_cancelled_grow_leaves_the_gate_and_the_model_alone():
+    backend, engine, gate = _registered()
+
+    async def _go():
+        await gate.acquire()
+        grower = asyncio.ensure_future(hs.grow_context_window(engine, 40000))
+        await asyncio.sleep(0.3)
+        grower.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await grower
+        gate.release()
+        assert not gate.locked() and gate.active == 0
+
+    _run(_go)
+
+    assert backend.loads == 0
+    assert getattr(engine, "context_grow_failed", None) is None
+
+
+def test_two_requests_that_need_a_larger_window_share_one_reload_on_the_same_engine():
+    backend, engine, gate = _registered()
+
+    async def _go():
+        return await asyncio.gather(hs.grow_context_window(engine, 40000),
+                                    hs.grow_context_window(engine, 40000))
+
+    answers = _run(_go)
 
     assert answers == [engine, engine]
-    assert backend.loads == 1, "one reload serves both"
-    assert engine.grow_waiting == 0
+    assert hs._engines["test-cap-model"] is engine
+    assert backend.loads == 1
+    assert getattr(engine, "context_grow_failed", None) is None
 
 
-def test_a_request_a_waiting_one_did_not_need_to_wait_for_still_grows_nothing_twice():
-    backend = _GrowableBackend(capacity=65536, limit=(65536, "auto_cap"))
-    engine = _EngineWithBackend(backend)
-    hs._engines["test-cap-model"] = engine
-    answers, _seconds = _grow_with(engine, 40000)
-    assert answers == [engine] and backend.loads == 0
+def test_a_window_that_already_holds_the_request_grows_nothing():
+    backend, engine, _gate = _registered(capacity=65536)
+    assert _run(lambda: hs.grow_context_window(engine, 40000)) is engine
+    assert backend.loads == 0
+
+
+def test_a_window_growth_does_not_look_at_the_pins_but_an_expert_move_does():
+    backend, engine, _gate = _registered()
+    engine.active_requests = 3
+    assert hs._context_grow_due(engine, 40000, 1) is True
+    from unittest.mock import patch
+    backend.effective_ctx_max = 65536
+    with patch.object(hs, "_experts_move_due", return_value=True):
+        assert hs._context_grow_due(engine, 40000, 1) is False
+        engine.active_requests = 1
+        assert hs._context_grow_due(engine, 40000, 1) is True

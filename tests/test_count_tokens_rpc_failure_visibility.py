@@ -157,3 +157,42 @@ def test_a_refused_text_is_not_turned_into_no_count():
     backend._runner = _Refusing()
     with pytest.raises(PretokenizerUnsafeInputError):
         backend.count_messages_tokens_exact([{"role": "user", "content": "x"}])
+
+
+def test_an_exact_count_gives_up_waiting_for_the_worker_queue(monkeypatch):
+    import threading
+
+    import localm.inference.backends.llamacpp._runner as runner_mod
+    from localm.inference.backends.llamacpp._runner import ModelRunner
+    monkeypatch.setattr(runner_mod, "COUNT_WAIT_S", 0.2)
+    r = ModelRunner()
+    held = threading.Event()
+    release = threading.Event()
+
+    def _hold():
+        with r._q_lock:
+            held.set()
+            release.wait(10)
+
+    t = threading.Thread(target=_hold)
+    t.start()
+    held.wait(5)
+    try:
+        import time
+        started = time.monotonic()
+        with pytest.raises(RunnerBusy):
+            r.count_messages_tokens([{"role": "user", "content": "hi"}], wait=True)
+        assert 0.15 <= time.monotonic() - started < 5
+    finally:
+        release.set()
+        t.join()
+
+
+def test_an_exact_count_that_timed_out_on_the_queue_claims_no_count():
+    class _TimedOut:
+        def count_messages_tokens(self, messages, *, wait=False):
+            raise RunnerBusy("waited for the worker queue")
+
+    backend = _backend()
+    backend._runner = _TimedOut()
+    assert backend.count_messages_tokens_exact([{"role": "user", "content": "hi"}]) is None

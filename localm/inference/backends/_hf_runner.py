@@ -595,6 +595,9 @@ _FAULT_EXIT_GRACE = 5.0
 # on a broken processor load.
 _SIMPLE_CMD_TIMEOUT = 30.0
 
+# Seconds an exact token count waits for the worker's queue before it gives up.
+COUNT_WAIT_S = 30.0
+
 # Bounded wait for one embed() RPC. NOT the simple-command bound above, and
 # not the dedicated GGUF-based embedder's own 300s: HFWorker.embed() loops
 # over texts one at a time with no batching, and HFWorker.load() never sets
@@ -1059,7 +1062,7 @@ class HFRunner:
         self.shutdown(grace=0)
 
     def _simple_request(self, name: str, payload, timeout: float = _SIMPLE_CMD_TIMEOUT,
-                        *, try_lock: bool = False):
+                        *, try_lock: bool = False, lock_wait: Optional[float] = None):
         """Send one request/response command and return its value.
 
         ``try_lock=True`` acquires ``_q_lock`` NON-blocking and raises
@@ -1070,6 +1073,9 @@ class HFRunner:
         commands with no honest fallback value (``embed``)."""
         if try_lock:
             if not self._q_lock.acquire(blocking=False):
+                raise RunnerBusy(name)
+        elif lock_wait is not None:
+            if not self._q_lock.acquire(timeout=lock_wait):
                 raise RunnerBusy(name)
         else:
             self._q_lock.acquire()
@@ -1110,9 +1116,11 @@ class HFRunner:
     def count_messages_tokens(self, messages: list, *, wait: bool = False) -> int:
         """The templated token count of *messages* on the worker. With *wait*
         False raises :class:`RunnerBusy` instead of queueing behind a live
-        generation; with *wait* True it queues behind it and returns the
-        count."""
-        return self._simple_request("count_messages_tokens", messages, try_lock=not wait)
+        generation; with *wait* True it queues behind it for at most
+        ``COUNT_WAIT_S`` seconds (then raises :class:`RunnerBusy`) and returns
+        the count."""
+        return self._simple_request("count_messages_tokens", messages, try_lock=not wait,
+                                    lock_wait=COUNT_WAIT_S if wait else None)
 
     def embed(self, texts: list[str], timeout: float = EMBED_TIMEOUT_DEFAULT) -> list[list[float]]:
         # NOT try_lock: unlike a token count, embedding has no honest

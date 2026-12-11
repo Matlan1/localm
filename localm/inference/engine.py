@@ -485,10 +485,6 @@ class Engine:
     # (http_server.grow_context_window); growth to it or more is not tried again.
     context_grow_failed: Optional[int] = None
 
-    # Requests waiting for the other requests on this engine to end so they can
-    # grow its window (http_server.grow_context_window).
-    grow_waiting: int = 0
-
     def __init__(
         self,
         model_path: str,
