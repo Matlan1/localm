@@ -49,7 +49,8 @@ from .constants import (
     _SHELL_UNSCOPED_TOOLS,
     _TEST_COMMAND_MARKERS, _TODO_TOOLS, _UNCHANGED_READ_RESEND_TOKENS,
     _UNDOABLE_TOOLS, _call_target_paths,
-    _WRITE_LOOP_FIRE, _WRITE_LOOP_TOOLS, _WRITE_LOOP_WINDOW,
+    _WRITE_LOOP_FIRE, _WRITE_LOOP_HARD, _WRITE_LOOP_NEW_METHOD_FIRE, _WRITE_LOOP_TOOLS,
+    _WRITE_LOOP_WINDOW,
     HOOK_RUN_TOOL, confirm_forced,
 )
 from .planmode import INTERACTION_TOOLS, plan_mode_refusal
@@ -237,6 +238,36 @@ def _first_text_line(text: object, skip_diff_heads: bool = False) -> str:
         context = [ln[1:] for ln in lines if ln.startswith(" ")]
         lines = removed or context
     return next((ln.strip() for ln in lines if ln.strip()), "")[:200]
+
+
+class _WriteLoopState:
+    """The write-loop breaker's bookkeeping for one run: the window of the last
+    ``_WRITE_LOOP_WINDOW`` write calls (None for a success, ``(path, file digest,
+    (tool, failure kind))`` for a failure), the ``(tool, failure kind)`` pairs the
+    breaker counted on each path when it first fired, and the failures of each
+    ``(path, file digest)`` so far."""
+
+    def __init__(self) -> None:
+        import collections
+        self.window: collections.deque = collections.deque(maxlen=_WRITE_LOOP_WINDOW)
+        self.counted: dict[str, frozenset] = {}
+        self.totals: dict[tuple[str, str], int] = {}
+
+
+_KIND_QUOTED_RE = re.compile(r"`[^`]*`|\"[^\"]*\"|'[^']*'")
+_KIND_PATH_RE = re.compile(r"\S*[/\\]\S*|\S+\.\w+\b")
+
+
+def _write_failure_kind(output: str) -> str:
+    """The kind of failure a write tool's *output* reports: the syntax error a
+    refusal names, else the first line of the message with quoted text, paths
+    and numbers left out."""
+    signature = _refusal_signature(output)
+    if signature:
+        return "syntax: " + signature
+    first = next((ln for ln in (output or "").splitlines() if ln.strip()), "")
+    first = _KIND_PATH_RE.sub("", _KIND_QUOTED_RE.sub("", first))
+    return re.sub(r"\s+", " ", re.sub(r"\d+", "", first)).strip().lower()[:80]
 
 
 def _write_target(call) -> tuple[str, str]:
@@ -2286,11 +2317,11 @@ class _ExecutionMixin:
         that keeps failing, however its wording varies from try to try. The
         first line of the text the latest call replaces goes with it, for the
         nudge to point at."""
-        import collections
         import hashlib
-        window = self.__dict__.get("_write_window")
-        if window is None:
-            window = self._write_window = collections.deque(maxlen=_WRITE_LOOP_WINDOW)
+        state = self.__dict__.get("_write_window")
+        if state is None:
+            state = self._write_window = _WriteLoopState()
+        window = state.window
         if result.ok:
             window.append(None)
             return
@@ -2303,10 +2334,23 @@ class _ExecutionMixin:
         except OSError:
             data = b""
         digest = hashlib.sha1(data).hexdigest()
-        window.append((path, digest))
-        same = sum(1 for e in window if e == (path, digest))
-        if path and same >= _WRITE_LOOP_FIRE:
-            self._abort_write_loop = (path, anchor, same, len(window))
+        method = (call.name, _write_failure_kind(result.output))
+        window.append((path, digest, method))
+        total = state.totals[(path, digest)] = state.totals.get((path, digest), 0) + 1
+        if not path:
+            return
+        same = [e for e in window if e is not None and e[:2] == (path, digest)]
+        counted = state.counted.get(path)
+        if counted is None:
+            fire = len(same) >= _WRITE_LOOP_FIRE
+            if fire:
+                state.counted[path] = frozenset(e[2] for e in same)
+        elif method in counted:
+            fire = len(same) >= _WRITE_LOOP_FIRE
+        else:
+            fire = sum(1 for e in same if e[2] == method) >= _WRITE_LOOP_NEW_METHOD_FIRE
+        if fire or total >= _WRITE_LOOP_HARD:
+            self._abort_write_loop = (path, anchor, len(same), len(window))
 
     def _post_tool_success(self, call: ToolCall, result: ToolResult,
                            snapshots: dict[str, bytes | None]) -> None:

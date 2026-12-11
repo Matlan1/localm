@@ -91,7 +91,8 @@ class MCPServer:
         run the MCP handshake, and fetch its tool list."""
         import os
         from localm.config import user_command_env
-        full_env = user_command_env({**os.environ, **self.env} if self.env else None)
+        full_env = user_command_env({**os.environ, **self.env} if self.env else None,
+                                    keep_localm=True)
         try:
             self._proc = procs.start(
                 [self.command, *self.args],

@@ -105,13 +105,14 @@ def _file_body(i: int, chars: int = 9000) -> str:
     return "".join(out)
 
 
-def _read_turn(agent, i: int) -> None:
-    """One agent turn that read mod{i}.py: the call, then its result."""
+def _read_turn(agent, i: int, chars: int = 9000) -> None:
+    """One agent turn that read mod{i}.py (*chars* characters long): the call,
+    then its result."""
     agent._messages.append({"role": "assistant", "content":
                             '<tool_call>\n{"name": "read_file", "args": '
                             f'{{"path": "mod{i}.py"}}}}\n</tool_call>'})
     agent._messages.append({"role": "user", "content":
-                            f'<tool_result name="read_file" status="ok">\n{_file_body(i)}'
+                            f'<tool_result name="read_file" status="ok">\n{_file_body(i, chars)}'
                             "\n</tool_result>"})
 
 
@@ -351,7 +352,7 @@ def test_dropping_output_is_enough_so_nothing_is_summarised(proj, home):
     agent = _agent(proj, backend)
     agent._messages = [{"role": "user", "content": "go"}]
     for i in range(12):
-        _read_turn(agent, i)
+        _read_turn(agent, i, chars=5000)
     assert agent._compact_to(agent._compaction_bounds(16384)[1], 16384) is True
     assert backend.calls == []
     assert any("Dropped the output of" in t for t in _info(agent))
