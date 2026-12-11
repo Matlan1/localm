@@ -545,23 +545,8 @@ def test_the_default_cache_dir_follows_the_environment(cf, tmp_path, monkeypatch
     assert cf.default_cache_dir() == tmp_path / "koboldcpp"
 
 
-def test_the_default_cache_dir_finds_the_nearest_ancestor_cache(cf, tmp_path, monkeypatch):
-    monkeypatch.delenv("LOCALM_PIN_CACHE", raising=False)
-    repo = tmp_path / "a" / "b" / "repo"
-    repo.mkdir(parents=True)
-    (tmp_path / ".claude" / "pin-cache").mkdir(parents=True)
-    (tmp_path / "a" / ".claude" / "pin-cache").mkdir(parents=True)
-    monkeypatch.setattr(cf, "REPO", repo)
-    assert cf.default_cache_dir() == tmp_path / "a" / ".claude" / "pin-cache" / "koboldcpp"
-
-
 def test_the_default_cache_dir_falls_back_to_the_home_cache(cf, tmp_path, monkeypatch):
     monkeypatch.delenv("LOCALM_PIN_CACHE", raising=False)
-    monkeypatch.setattr(cf, "REPO", tmp_path / "nowhere" / "repo")
-    real_is_dir = cf.Path.is_dir
-    monkeypatch.setattr(cf.Path, "is_dir",
-                        lambda self, *a, **k: False if self.name == "pin-cache"
-                        else real_is_dir(self, *a, **k))
     monkeypatch.setattr(cf.Path, "home", classmethod(lambda cls: tmp_path / "home"))
     assert cf.default_cache_dir() == tmp_path / "home" / ".cache" / "localm-pin-cache" / "koboldcpp"
 

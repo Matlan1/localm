@@ -356,7 +356,7 @@ def _check_github_tag_pin(name, group, advancer, repo, pin_file, pin_pattern, ke
 
 
 def _check_gguf_node(now):
-    name, group, advancer = "ComfyUI-GGUF node", "comfyui", "pin_weekly.py (review PR)"
+    name, group, advancer = "ComfyUI-GGUF node", "comfyui", "its bump script (review PR)"
     pinned = ""
     try:
         pinned = _read_const("localm/media/managed_comfy_fresh.py",
@@ -389,7 +389,7 @@ _UV_SITES = (
 
 
 def _check_uv(now):
-    name, group, advancer = "uv (installers + Docker)", "tooling", "pin_weekly.py"
+    name, group, advancer = "uv (installers + Docker)", "tooling", "its bump script"
     try:
         found = {rel: _read_const(rel, pat) for rel, pat in _UV_SITES}
         releases = _github_releases("astral-sh/uv")
@@ -514,7 +514,7 @@ def _docker_tag_pushed(repo: str, tag: str) -> _dt.datetime | None:
 
 
 def _check_docker_base(now):
-    name, group, advancer = "Docker base image", "tooling", "pin_weekly.py (review PR)"
+    name, group, advancer = "Docker base image", "tooling", "its bump script (review PR)"
     pinned = ""
     try:
         ref = _read_const("docker/Dockerfile",
@@ -568,7 +568,7 @@ def _check_llama_asset_checksums(now):
     """Every sha256 pinned for a llama.cpp, Linux CUDA or ROCm build against the digest
     GitHub now publishes for that asset, so a re-uploaded asset, a removed one or a
     mistyped checksum is seen."""
-    name, group, advancer = "llama.cpp asset checksums", "llama", "pin_weekly.py (llama, rocm)"
+    name, group, advancer = "llama.cpp asset checksums", "llama", "its bump script (llama, rocm)"
     pins = "localm/setup_llama/pins.py"
     try:
         tag = _read_const(pins, r'^_PINNED_TAG = "([^"]+)"')
@@ -655,7 +655,7 @@ def _check_torch_lock(now):
 
 def _check_cuda_runtime_wheels(now):
     name, group = "Linux CUDA runtime wheels", "cuda"
-    advancer = "pin_weekly.py (review PR)"
+    advancer = "its bump script (review PR)"
     try:
         text = _read_text("localm/setup_llama/cuda.py")
     except OSError as e:
@@ -720,9 +720,9 @@ _TTS_BUNDLE = ("kokoro-js", "transformers.js")
 
 def _vendored_advancer(name: str) -> str:
     if name in _AUTO_VENDORED:
-        return "pin_weekly.py (GUI tests; review for a major)"
+        return "its bump script (GUI tests; review for a major)"
     if name in _TTS_BUNDLE:
-        return "pin_weekly.py (review PR; rebuilds the TTS bundle)"
+        return "review PR; rebuilds the TTS bundle"
     if name == "onnxruntime-web":
         return "rides the transformers.js pin"
     return "none"
@@ -766,13 +766,13 @@ def _unversioned(name, rel, why):
 # --------------------------------------------------------------------------- #
 
 _LEGACY = (
-    ("llama.cpp", "llama", "scripts/check_llama_pin.py", "pin_weekly.py (llama)",
+    ("llama.cpp", "llama", "scripts/check_llama_pin.py", "its bump script (llama)",
      r"localm pins llama\.cpp (\S+)", r"upstream newest with assets: (\S+)"),
-    ("ROCm llama (lemonade)", "rocm", "scripts/check_llama_rocm_pin.py", "pin_weekly.py (rocm)",
+    ("ROCm llama (lemonade)", "rocm", "scripts/check_llama_rocm_pin.py", "its bump script (rocm)",
      r"localm pins the lemonade-sdk ROCm build at (\S+)", r"upstream newest with assets: (\S+)"),
-    ("ComfyUI", "comfyui", "scripts/check_comfyui_pin.py", "pin_weekly.py (comfyui)",
+    ("ComfyUI", "comfyui", "scripts/check_comfyui_pin.py", "its bump script (comfyui)",
      r"ComfyUI bundled pin: (\S+)", r"upstream latest: (\S+)"),
-    ("AMD ROCm wheels", "rocm", "scripts/check_amd_rocm_wheels_pin.py", "pin_weekly.py (review PR)",
+    ("AMD ROCm wheels", "rocm", "scripts/check_amd_rocm_wheels_pin.py", "its bump script (review PR)",
      None, None),
 )
 
@@ -1161,21 +1161,21 @@ def build_registry() -> list[PinSpec]:
                              _legacy_check(name, group, script, advancer, pinned_re, latest_re),
                              legacy=True))
     specs += [
-        PinSpec("koboldcpp", "media", "pin_weekly.py", _check_github_tag_pin(
-            "koboldcpp", "media", "pin_weekly.py", "LostRuins/koboldcpp",
+        PinSpec("koboldcpp", "media", "its bump script", _check_github_tag_pin(
+            "koboldcpp", "media", "its bump script", "LostRuins/koboldcpp",
             "localm/media/koboldcpp/pins.py", r'^TAG = "([^"]+)"', _semver_key)),
-        PinSpec("stable-diffusion.cpp", "media", "pin_weekly.py", _check_github_tag_pin(
-            "stable-diffusion.cpp", "media", "pin_weekly.py", "leejet/stable-diffusion.cpp",
+        PinSpec("stable-diffusion.cpp", "media", "its bump script", _check_github_tag_pin(
+            "stable-diffusion.cpp", "media", "its bump script", "leejet/stable-diffusion.cpp",
             "localm/media/sdcpp/pins.py", r'^TAG = "([^"]+)"', _sdcpp_key,
             keep=_sdcpp_runs_on_the_docker_ubuntu,
             dropped_why="Linux archives built on a newer Ubuntu than the Docker image")),
-        PinSpec("ComfyUI-GGUF node", "comfyui", "pin_weekly.py (review PR)", _check_gguf_node),
-        PinSpec("uv (installers + Docker)", "tooling", "pin_weekly.py", _check_uv),
-        PinSpec("Docker base image", "tooling", "pin_weekly.py (review PR)", _check_docker_base),
-        PinSpec("llama.cpp asset checksums", "llama", "pin_weekly.py (llama, rocm)", _check_llama_asset_checksums),
+        PinSpec("ComfyUI-GGUF node", "comfyui", "its bump script (review PR)", _check_gguf_node),
+        PinSpec("uv (installers + Docker)", "tooling", "its bump script", _check_uv),
+        PinSpec("Docker base image", "tooling", "its bump script (review PR)", _check_docker_base),
+        PinSpec("llama.cpp asset checksums", "llama", "its bump script (llama, rocm)", _check_llama_asset_checksums),
         PinSpec("Linux CUDA build source", "cuda", "rides the llama.cpp pin", _check_cuda_linux_source),
         PinSpec("ROCm CPU archive", "rocm", "rides the ROCm pin", _check_rocm_cpu_asset),
-        PinSpec("Linux CUDA runtime wheels", "cuda", "pin_weekly.py (review PR)", _check_cuda_runtime_wheels),
+        PinSpec("Linux CUDA runtime wheels", "cuda", "its bump script (review PR)", _check_cuda_runtime_wheels),
         PinSpec("torch (uv.lock)", "tooling", "by hand (dependabot ignores torch)", _check_torch_lock),
         PinSpec(_HF_PINS_NAME, "models", "by hand: re-read the digest on the hub and update the table",
                 _check_hf_file_digests),
@@ -1189,7 +1189,7 @@ def build_registry() -> list[PinSpec]:
         specs.append(PinSpec(f"vendored {spec[0]}", "vendored", _vendored_advancer(spec[0]),
                              _check_vendored(spec)))
     for name, rel, why in _UNVERSIONED_VENDORED:
-        specs.append(PinSpec(f"vendored {name}", "vendored", "pin_weekly.py (GUI tests; review for a major)",
+        specs.append(PinSpec(f"vendored {name}", "vendored", "its bump script (GUI tests; review for a major)",
                              _unversioned(name, rel, why)))
     for name, rel, why in _NOT_CHECKABLE:
         specs.append(PinSpec(name, "unchecked", "none", _not_checkable(name, rel, why)))

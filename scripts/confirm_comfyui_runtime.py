@@ -899,8 +899,7 @@ def main(argv=None) -> int:
     except Exception as e:
         # An uncaught crash is a statement about THIS RUN, never about the
         # candidate - it must read as INCONCLUSIVE (cooldown-retried), not as
-        # a permanent FAIL, matching pin_pipeline.py's own unexpected-
-        # exception handling for the llama.cpp pin.
+        # a permanent FAIL.
         import traceback
         traceback.print_exc()
         print(f"INCONCLUSIVE: unexpected exception: {type(e).__name__}: {e}")

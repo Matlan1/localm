@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Owner-only credential store for optional third-party model-source tokens
-(Hugging Face, CivitAI). See dev-notes/ADR-0015-civitai-model-source.md,
-Decision 4.
+(Hugging Face, CivitAI).
 
 Values never live in config.json: PATCH /v1/config and `localm config` both
 intercept these keys before they reach validate_update/update_config and route
