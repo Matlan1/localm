@@ -355,6 +355,12 @@ _WRITE_LOOP_TOOLS: frozenset[str] = frozenset({"edit_file", "edit_files", "patch
                                                "write_file"})
 _WRITE_LOOP_WINDOW = 12
 _WRITE_LOOP_FIRE = 6
+# After the breaker nudged, a failure of another tool or of another kind than
+# the failures it counted starts its own count: the breaker stops the run when
+# that count reaches _WRITE_LOOP_NEW_METHOD_FIRE, or when _WRITE_LOOP_HARD
+# failures of one unchanged file add up across every tool and kind.
+_WRITE_LOOP_NEW_METHOD_FIRE = 4
+_WRITE_LOOP_HARD = 16
 
 # --- zero-tool-call escalation ---------------------------------------------
 #

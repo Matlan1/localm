@@ -469,6 +469,109 @@ def _with_test_shrink(result: ToolResult, changes: list) -> ToolResult:
                               changes=result.changes)
 
 
+def _module_definitions(text: str) -> Optional[dict[str, str]]:
+    """The names a Python module defines at its top level (functions, classes,
+    assigned names) mapped to what each is, or None when *text* does not parse."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    found: dict[str, str] = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            found[node.name] = "function"
+        elif isinstance(node, ast.ClassDef):
+            found[node.name] = "class"
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                for name in ast.walk(target):
+                    if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store):
+                        found[name.id] = "module-level assignment"
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            found[node.target.id] = "module-level assignment"
+    return found
+
+
+# Most files the search for users of a removed definition reads, the largest
+# file it reads, and the most users it names.
+_USER_SEARCH_FILES = 4000
+_USER_SEARCH_BYTES = 1_000_000
+_USERS_NAMED = 8
+
+
+def _definition_users(cwd: Path, changed: Path, after: str, name: str) -> list[str]:
+    """Where *name* is still used in the project after *changed* became *after*:
+    ``path:line (this file)``, ``path:line (imports it)`` or ``path:line``, the
+    first line of each file, at most ``_USERS_NAMED`` files (a last entry says
+    how many more)."""
+    word = re.compile(rf"\b{re.escape(name)}\b")
+    found: list[str] = []
+
+    def scan(rel: str, text: str, tag: str) -> None:
+        for number, line in enumerate(text.split("\n"), 1):
+            if word.search(line):
+                imports = line.lstrip().startswith(("from ", "import "))
+                found.append(f"{rel}:{number}" + (tag or (" (imports it)" if imports else "")))
+                return
+
+    try:
+        changed_rel = changed.relative_to(cwd).as_posix()
+    except ValueError:
+        changed_rel = changed.name
+    scan(changed_rel, after, " (this file)")
+    seen_files = 0
+    stack = [cwd]
+    while stack and seen_files < _USER_SEARCH_FILES:
+        folder = stack.pop()
+        try:
+            entries = sorted(os.scandir(folder), key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name not in _SKIP_DIRS and not entry.name.startswith("."):
+                        stack.append(Path(entry.path))
+                elif entry.name.endswith(".py") and Path(entry.path) != changed:
+                    seen_files += 1
+                    if entry.stat().st_size > _USER_SEARCH_BYTES:
+                        continue
+                    text = Path(entry.path).read_text(encoding="utf-8", errors="replace")
+                    if name in text:
+                        scan(Path(entry.path).relative_to(cwd).as_posix(), text, "")
+            except (OSError, ValueError):
+                continue
+    if len(found) > _USERS_NAMED:
+        found = found[:_USERS_NAMED] + [f"{len(found) - _USERS_NAMED} more file(s)"]
+    return found
+
+
+def _with_removed_definitions(result: ToolResult, cwd: Path, changes: list) -> ToolResult:
+    """*result* with a note for each top-level definition of a Python file that
+    a change in *changes* (``(path, before, after)``) removed: its name, what it
+    was, and where the project still uses it."""
+    lines = []
+    for path, before, after in changes:
+        if Path(path).suffix.lower() != ".py" or not before or not before.strip():
+            continue
+        had = _module_definitions(before)
+        now = _module_definitions(after)
+        if not had or now is None:
+            continue
+        for name in sorted(set(had) - set(now)):
+            users = _definition_users(cwd, Path(path), after, name)
+            where = ("It is still used at: " + ", ".join(users)
+                     + ". Restore the definition, or change those uses to match."
+                     if users else "No file of the project mentions it.")
+            lines.append(f"[removed definition] This change removed `{name}` "
+                         f"({had[name]}) from {Path(path).name}. {where}")
+    if not lines:
+        return result
+    return ToolResult.success(result.output + "\n\n" + "\n".join(lines),
+                              summary=result.summary + " ⚠ removed a definition",
+                              changes=result.changes)
+
+
 def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
                       restricted: bool) -> ToolResult:
     """*result* with the syntax notes for *paths* (:func:`_syntax_notes`) and
@@ -705,7 +808,8 @@ def tool_write_file(cwd: Path, path: str, content: str,
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
     changes = [(p, before, content)]
-    return _with_test_shrink(_with_cut_notes(result, changes), changes)
+    return _with_removed_definitions(
+        _with_test_shrink(_with_cut_notes(result, changes), changes), cwd, changes)
 
 
 # Bounds for the whitespace-tolerant edit fallback below.
@@ -976,6 +1080,30 @@ def _syntax_cut_off(p: Path, text: str) -> Optional[str]:
     return None
 
 
+_WRAPPER_CLOSE_RE = re.compile(r"^[ \t]*</content>?[ \t]*$", re.MULTILINE)
+_WRAPPER_OPEN_RE = re.compile(r"^[ \t]*<content>[ \t]*$", re.MULTILINE)
+_WRAPPER_HEAD_RE = re.compile(
+    r"^[ \t]*<path>[^<\n]*</path>[ \t]*\n[ \t]*<(?:lines|cells)>", re.MULTILINE)
+
+
+def _wrapper_tag_leak(before: str, after: str) -> Optional[str]:
+    """The reason a change from *before* to *after* is refused when it adds
+    read_file's wrapper tags to a file: a ``</content>`` line (or the cut
+    ``</content``) with no ``<content>`` line to close, or a ``<path>`` line
+    followed by a ``<lines>`` or ``<cells>`` line. None otherwise."""
+    closes = len(_WRAPPER_CLOSE_RE.findall(after))
+    opens = len(_WRAPPER_OPEN_RE.findall(after))
+    if closes > opens and closes > len(_WRAPPER_CLOSE_RE.findall(before)):
+        match = list(_WRAPPER_CLOSE_RE.finditer(after))[-1]
+        line = after.count("\n", 0, match.start()) + 1
+        return f"stray read_file wrapper tag `{match.group(0).strip()}` on line {line}"
+    head = _WRAPPER_HEAD_RE.search(after)
+    if head and len(_WRAPPER_HEAD_RE.findall(after)) > len(_WRAPPER_HEAD_RE.findall(before)):
+        line = after.count("\n", 0, head.start()) + 1
+        return f"stray read_file wrapper tag `<path>` header on line {line}"
+    return None
+
+
 def _refusal_reason(p: Path, before: Optional[str], after: str,
                     syntax: bool = True, whole: bool = False) -> Optional[str]:
     """Why a change of *p* from *before* (None for a new file) to *after* is
@@ -985,6 +1113,9 @@ def _refusal_reason(p: Path, before: Optional[str], after: str,
     not before. A file that was already broken or cut off is not judged."""
     if before is not None and not before.strip():
         before = None
+    leaked = _wrapper_tag_leak(before or "", after)
+    if leaked:
+        return leaked
     if syntax and p.suffix.lower() in (".py", ".toml"):
         if whole:
             warn = _syntax_cut_off(p, after)
@@ -1080,6 +1211,70 @@ def _call_markup_tail(text: str) -> str:
     return ""
 
 
+_ONE_CALL_ADVICE = (
+    "A change that spans two places (a block opened in one and closed in another) "
+    "goes in ONE edit_files call (one entry per place) or ONE patch_file call "
+    "(one hunk per place): each call is checked on its own, so the first place "
+    "alone always leaves the file unparsable.")
+
+_CLAUSE_RE = re.compile(r"(finally|except|else|elif)\b")
+_CLAUSE_OPENERS = {"finally": ("try",), "except": ("try",), "elif": ("if", "elif"),
+                   "else": ("if", "elif", "for", "while", "try")}
+_BRACKET_PAIRS = {")": "(", "]": "[", "}": "{"}
+
+
+def _indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _nearest_opener(lines: list[str], number: int, words: tuple[str, ...]) -> int:
+    """The 1-based number of the nearest line above line *number* that opens a
+    block with one of *words* (``try:``, ``if x:``), or 0."""
+    for index in range(number - 2, -1, -1):
+        head = re.match(r"\s*(\w+)\b", lines[index])
+        if head and head.group(1) in words and lines[index].rstrip().endswith(":"):
+            return index + 1
+    return 0
+
+
+def _unpaired_advice(low: str, number: int, lines: list[str]) -> str:
+    """What names the missing half of an unpaired clause or bracket at line
+    *number* (1-based) of *lines*, for the parser message *low*, or ""."""
+    line = lines[number - 1]
+    text = line.strip()
+    clause = _CLAUSE_RE.match(text)
+    if clause and "invalid syntax" in low:
+        word = clause.group(1)
+        openers = _CLAUSE_OPENERS[word]
+        opener = " or ".join(f"`{w}`" for w in openers)
+        near = _nearest_opener(lines, number, openers)
+        if near and _indent_of(lines[near - 1]) != _indent_of(line):
+            return (f"`{word}` has no {opener} block open at its indentation "
+                    f"({_indent_of(line)}): the nearest one above is `{lines[near - 1].strip()}` "
+                    f"on line {near}, at indentation {_indent_of(lines[near - 1])}. "
+                    f"A `{word}` must start at the same indentation as that opener.")
+        return (f"`{word}` closes a block that is not open here: no {opener} line "
+                "before it opens one. The opener is missing, probably because it lies "
+                "outside the text you replaced or your change removed it.")
+    if "expected 'except' or 'finally' block" in low:
+        near = _nearest_opener(lines, number, ("try",))
+        where = (f"The `try:` on line {near} (`{lines[near - 1].strip()}`)" if near
+                 else "The `try:` above")
+        return (f"{where} has no `except` or `finally` after its body: the closing "
+                "clause is missing, probably because it lies outside the text you replaced.")
+    bracket = re.search(r"unmatched '(.)'", low)
+    if bracket:
+        close = bracket.group(1)
+        return (f"The closing `{close}` has no opening `{_BRACKET_PAIRS.get(close, '?')}` "
+                "before it: the opener is missing, probably because it lies outside the "
+                "text you replaced or your change removed it.")
+    mismatch = re.search(r"closing \w+ '(.)' does not match opening \w+ '(.)'", low)
+    if mismatch:
+        return (f"The closing `{mismatch.group(1)}` closes a `{mismatch.group(2)}`: the "
+                f"opener that matches `{mismatch.group(1)}` is missing or misplaced.")
+    return ""
+
+
 def _refusal_advice(reason: str, text: str, site: str) -> str:
     """What to tell the model to fix after a change was refused, chosen by the
     error in *reason* (a :func:`_refusal_reason` text) and not by a fixed
@@ -1092,6 +1287,10 @@ def _refusal_advice(reason: str, text: str, site: str) -> str:
     is certain, the cure. Nothing is said about indentation or brackets for an
     error that is about neither."""
     low = reason.lower()
+    if "read_file wrapper tag" in low:
+        return ("read_file shows a file inside `<path>`, `<lines>` and `<content>` tags; "
+                "they belong to its answer and are not part of the file. Send only "
+                "the file's own lines, without those tags.")
     subject = _ADVICE_SUBJECTS[site]
     tip = (" Make a change that spans several lines (a new block and its body) "
            "in one edit." if site == "edit" else "")
@@ -1127,6 +1326,12 @@ def _refusal_advice(reason: str, text: str, site: str) -> str:
         lines = text.split("\n")
         if 1 <= number <= len(lines):
             parts.append(f"The error is on line {number}: `{lines[number - 1].strip()}`.")
+            unpaired = _unpaired_advice(low, number, lines)
+            if unpaired:
+                parts.append(unpaired)
+                if site != "write":
+                    parts.append(_ONE_CALL_ADVICE)
+                return " ".join(parts) + resend
     for marker, fix in _KNOWN_FIXES:
         if marker in low:
             parts.append(fix)
@@ -1487,7 +1692,8 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
     changes = [(p, text, new_text)]
-    return _with_test_shrink(_with_cut_notes(result, changes), changes)
+    return _with_removed_definitions(
+        _with_test_shrink(_with_cut_notes(result, changes), changes), cwd, changes)
 
 
 def edit_call_refusal(cwd: Path, tool_name: str, args: dict) -> Optional[str]:
@@ -1761,7 +1967,8 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
                                cwd, syntax_ok, _restricted)
     changes = [(p, snapshots[p].decode("utf-8", "replace"), current[p])
                for p in targets]
-    return _with_test_shrink(_with_cut_notes(result, changes), changes)
+    return _with_removed_definitions(
+        _with_test_shrink(_with_cut_notes(result, changes), changes), cwd, changes)
 
 
 def _plan_patch(cwd: Path, path: str, diff: str):
@@ -1860,7 +2067,8 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
     changes = [(p, original, patched)]
-    return _with_test_shrink(_with_cut_notes(result, changes), changes)
+    return _with_removed_definitions(
+        _with_test_shrink(_with_cut_notes(result, changes), changes), cwd, changes)
 
 
 def tool_list_dir(cwd: Path, path: str = ".") -> ToolResult:
@@ -2683,4 +2891,5 @@ def tool_search_replace(
     result = _with_diagnostics(
         ToolResult.success(output, summary=summary, changes=applied),
         cwd, syntax_ok, _restricted)
-    return _with_test_shrink(_with_cut_notes(result, edits), edits)
+    return _with_removed_definitions(
+        _with_test_shrink(_with_cut_notes(result, edits), edits), cwd, edits)

@@ -3436,6 +3436,25 @@ ws     ::= [ \t\n\r]*
         content = self._without_lone_reasoning(content)
         self._messages.append({"role": "assistant", "content": content})
 
+    # True while a pre-done gate adds its findings to the feedback an earlier
+    # gate of the same round already sent (``_add_gate_feedback``).
+    _feedback_joined: bool = False
+
+    def _add_gate_feedback(self, response: str, text: str) -> None:
+        """Send *text* as the reply to *response*: the assistant's answer and
+        then *text* as a user message. While ``_feedback_joined`` is set and the
+        last message is a text user message, *text* is appended to it instead, so
+        the findings of several gates reach the model in one message."""
+        last = self._messages[-1] if self._messages else None
+        if (self._feedback_joined and last is not None and last.get("role") == "user"
+                and isinstance(last.get("content"), str)):
+            last["content"] = f"{last['content']}\n\n{text}"
+            self._note_foreign_text(str(text))
+            self._audit.user(text)
+            return
+        self._add_assistant(response)
+        self._add_user(text)
+
     def context_chars(self) -> int:
         """Rough estimate of total characters in the current context."""
         total = len(self._system_prompt)

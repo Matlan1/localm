@@ -494,9 +494,17 @@ def contain_gpu_caches() -> None:
                 os.environ[key] = env[key]
 
 
+# Every variable localm sets or reads for itself starts with this; a command of
+# the user's project never gets one (``user_command_env``).
+LOCALM_ENV_PREFIX = "LOCALM_"
+
+
 def user_command_env(base: Optional[dict] = None) -> dict:
     """*base* (default: a copy of the process environment) without the cache
-    locations localm pinned for itself, for a command the USER asked to run.
+    locations localm pinned for itself and without any ``LOCALM_*`` variable
+    (``LOCALM_MODE``, ``LOCALM_HOME``, ``LOCALM_API_KEY`` ...), for a command the
+    USER asked to run: the project's tests and commands see the environment
+    they would see outside localm, not localm's own settings.
 
     Drops ``HF_HOME`` and ``HF_TOKEN_PATH`` when localm set them (``HF_HOME``
     equal to the pin marker, ``HF_TOKEN_PATH`` equal to the default login
@@ -513,7 +521,9 @@ def user_command_env(base: Optional[dict] = None) -> dict:
         pin = env.pop(_gpu_pin_marker(var), None)
         if pin is not None and env.get(var) == pin:
             del env[var]
-    return hiprtc_std.without(env)
+    env = hiprtc_std.without(env)
+    return {name: value for name, value in env.items()
+            if not name.upper().startswith(LOCALM_ENV_PREFIX)}
 
 
 TEMP_DIR_ENV = "LOCALM_TMPDIR"

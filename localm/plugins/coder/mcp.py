@@ -90,8 +90,10 @@ class MCPServer:
         path in its args resolves there; None = this process's working folder),
         run the MCP handshake, and fetch its tool list."""
         import os
-        from localm.config import user_command_env
+        from localm.config import LOCALM_ENV_PREFIX, user_command_env
         full_env = user_command_env({**os.environ, **self.env} if self.env else None)
+        full_env.update({k: v for k, v in (self.env or {}).items()
+                         if k.upper().startswith(LOCALM_ENV_PREFIX)})
         try:
             self._proc = procs.start(
                 [self.command, *self.args],
