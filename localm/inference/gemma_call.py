@@ -95,7 +95,7 @@ def _string(text: str, i: int) -> tuple[str, int]:
         raise GemmaSyntaxError(f'a string opened at {i} is never closed')
     try:
         return json.loads(text[i:j + 1], strict=False), j + 1
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         raise GemmaSyntaxError(f"the string at {i} is not valid: {e}") from None
 
 

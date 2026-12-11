@@ -152,9 +152,10 @@ def _eslint_configured(cwd: Path) -> bool:
     if any((cwd / n).is_file() for n in names):
         return True
     try:
-        return "eslintConfig" in json.loads(_read(cwd / "package.json") or "{}")
-    except ValueError:
+        data = json.loads(_read(cwd / "package.json") or "{}")
+    except (ValueError, RecursionError):
         return False
+    return isinstance(data, dict) and "eslintConfig" in data
 
 
 _FINDING_PATTERNS = (
