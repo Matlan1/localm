@@ -88,9 +88,8 @@ _MAX_OUTPUT = 8_000   # chars - truncate large outputs to spare context
 
 def _read_budget() -> int:
     """Characters read_file shows before it cuts a file to head and tail: a
-    quarter of the largest context window the running agent's model reaches
-    (a token is about four characters, so the window's token count), never
-    below _MAX_OUTPUT. The
+    quarter of the running agent's context window (a token is about four
+    characters, so the window's token count), never below _MAX_OUTPUT. The
     default when the window is not known."""
     from ..spill import active_ctx_window
     window = active_ctx_window()

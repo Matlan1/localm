@@ -156,10 +156,6 @@ def register(app: FastAPI, ctx) -> None:
         # bases its compaction threshold on this, not the static config.
         eff_ctx = getattr(_hs._engine, "effective_ctx_max", None) if _hs._engine else None
         cfg["effective_ctx_max"] = eff_ctx if isinstance(eff_ctx, int) else None
-        # The window that model's context grows to when a request needs more.
-        cfg["effective_ctx_limit"] = (
-            await run_in_threadpool(_hs.context_grow_limit, _hs._engine)
-            if _hs._engine else None)
         # The model that ceiling belongs to.
         ctx_model = getattr(_hs._engine, "display_name", None) if _hs._engine else None
         cfg["effective_ctx_model"] = ctx_model if isinstance(ctx_model, str) else None
@@ -216,7 +212,7 @@ def register(app: FastAPI, ctx) -> None:
                                             engine_managed_keys)
         readonly = {"effective_mode", "effective_chat_mode", "effective_coder_mode",
                     "effective_net_mode", "net_mode_from_env", "warnings",
-                    "effective_ctx_max", "effective_ctx_limit", "effective_ctx_model",
+                    "effective_ctx_max", "effective_ctx_model",
                     "effective_ctx_model_key", "instance_id",
                     "instance_port", "tool_format", "chat_template_reasoning",
                     "tool_call_markers"}

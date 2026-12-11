@@ -768,8 +768,6 @@ class HTTPBackend(BaseLLMBackend):
         self._grammar = bool(localm_server) and not anthropic
         self._ctx_capacity_cached = False
         self._ctx_capacity: Optional[int] = None
-        self._context_reserve_wanted = 0
-        self._ctx_limit_kept: Optional[tuple[int, Optional[int]]] = None
         self.model_pinned = bool(model_pinned)
         self.required_capabilities = tuple(required_capabilities or ())
         # The model the server reported answering the most recent request, or
@@ -962,42 +960,6 @@ class HTTPBackend(BaseLLMBackend):
         self._ctx_capacity_cached = latch
         return self._ctx_capacity
 
-    def context_limit(self) -> Optional[int]:
-        """The context window a localm server grows this backend's model to
-        when a request needs more than ``context_capacity()``: the server's
-        ``effective_ctx_limit`` from ``/v1/config`` when the model it reports
-        is this backend's (as ``context_capacity`` decides). A read answer is
-        kept until the next reply or ``set_model``. None for any other server,
-        for a backend attached to another folder's server
-        (``AGENT_CONTEXT_RESERVE`` None: it never asks for a larger window),
-        when the server reports none, or when the read fails (logged at DEBUG,
-        not kept)."""
-        if not self._is_local_server or self.AGENT_CONTEXT_RESERVE is None:
-            return None
-        kept = self._ctx_limit_kept
-        if kept is not None and kept[0] == self._replies:
-            return kept[1]
-        try:
-            resp = self._get(f"{self._base_url}/config")
-            body = resp.json() if resp.ok else {}
-        except Exception as e:
-            from localm.debuglog import logger
-            logger.debug("coder context limit: GET /v1/config failed (%s: %s)",
-                         type(e).__name__, e)
-            return None
-        if not isinstance(body, dict):
-            return None
-        reported = body.get("effective_ctx_model")
-        key = body.get("effective_ctx_model_key")
-        v = body.get("effective_ctx_limit")
-        limit = (v if isinstance(v, int) and not isinstance(v, bool) and v > 0
-                 and reported is not None
-                 and (reported == self._model or key == self._model
-                      or self._model in ("", "localm"))
-                 else None)
-        self._ctx_limit_kept = (self._replies, limit)
-        return limit
-
     def count_prompt_tokens(self, messages: list[dict]) -> Optional[int]:
         """The tokens *messages* (the system prompt first) take as a prompt of
         the server's model, counted by that model's own tokenizer through the
@@ -1035,19 +997,6 @@ class HTTPBackend(BaseLLMBackend):
                          type(e).__name__, e)
             return None
         return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
-
-    def reserve_context(self, tokens: int) -> None:
-        """Ask a localm server for a context window of at least *tokens* on
-        every later request (``context_reserve``, never below
-        ``AGENT_CONTEXT_RESERVE``), so the server grows the window instead of
-        compacting the conversation. A smaller value than one asked for before
-        changes nothing; ``set_model`` forgets it. Other servers, and a backend
-        attached to another folder's server (``AGENT_CONTEXT_RESERVE`` None),
-        get nothing."""
-        if self.AGENT_CONTEXT_RESERVE is None:
-            return
-        self._context_reserve_wanted = max(int(getattr(self, "_context_reserve_wanted", 0) or 0),
-                                           int(tokens))
 
     def tool_format_signals(self) -> tuple:
         """``(tool format, template reasoning, model name)`` of this backend's
@@ -1289,8 +1238,6 @@ class HTTPBackend(BaseLLMBackend):
             self.model_pinned = bool(pinned)
         self._ctx_capacity_cached = False
         self._ctx_capacity = None
-        self._context_reserve_wanted = 0
-        self._ctx_limit_kept = None
         self._replies = 0
         self.ctx_unknown_reason = None
 
@@ -1493,9 +1440,7 @@ class HTTPBackend(BaseLLMBackend):
                 body["pin_model"] = False
             if self.required_capabilities:
                 body["required_capabilities"] = list(self.required_capabilities)
-            reserve = max(self.AGENT_CONTEXT_RESERVE or 0,
-                          int(getattr(self, "_context_reserve_wanted", 0) or 0))
-            body.setdefault("context_reserve", reserve or None)
+            body.setdefault("context_reserve", self.AGENT_CONTEXT_RESERVE)
         return {k: v for k, v in body.items() if v is not None}
 
     def _anthropic_body(self, messages: list[dict], stream: bool,

@@ -1113,54 +1113,6 @@ class _ContextMixin:
         low = min(int(window * _COMPACT_TARGET_RATIO), int(high * 0.6))
         return high, low
 
-    def _ctx_ceiling(self, window: int) -> int:
-        """The context window the model reaches when a request needs more than
-        *window*, its current one: the backend's ``context_limit()`` (the
-        window a localm server grows it to, by reloading it with a larger
-        window whose KV cache goes to system RAM when video memory cannot hold
-        it) when that is larger and the backend can ask for it
-        (``reserve_context``); else *window*. A failed read is logged at DEBUG
-        and answers *window*."""
-        get_limit = getattr(self.backend, "context_limit", None)
-        if not (callable(get_limit) and callable(getattr(self.backend, "reserve_context", None))):
-            return window
-        try:
-            limit = get_limit()
-        except Exception as e:
-            from localm.debuglog import logger
-            logger.debug("coder context: the context limit is unavailable: %r", e)
-            return window
-        if isinstance(limit, int) and not isinstance(limit, bool) and limit > window:
-            return limit
-        return window
-
-    def _reachable_ctx_window(self) -> Optional[int]:
-        """The largest context window the model reaches: ``_ctx_ceiling`` of
-        the backend's reported window, or None when it reports none."""
-        window = self._known_ctx_window()
-        return None if window is None else self._ctx_ceiling(window)
-
-    def _grow_window_for(self, needed: int, window: int,
-                         ceiling: Optional[int] = None) -> int:
-        """The window a request needing *needed* tokens (prompt and reply) gets,
-        given the current *window*: when *needed* is over *window* and the
-        model can grow (to *ceiling* when given, else ``_ctx_ceiling``), asks
-        the backend for ``min(needed, ceiling)`` tokens (``reserve_context``)
-        and answers that; else *window*."""
-        if needed <= window:
-            return window
-        if ceiling is None:
-            ceiling = self._ctx_ceiling(window)
-        if ceiling <= window:
-            return window
-        grown = min(needed, ceiling)
-        self.backend.reserve_context(grown)
-        from localm.debuglog import logger
-        logger.info("coder context: the conversation needs %s tokens of a %s-token "
-                    "window; asking the server for %s (it grows to %s)",
-                    needed, window, grown, ceiling)
-        return grown
-
     def _newest_test_run(self) -> Optional[tuple]:
         """``(state, output, tool)`` of the newest test run of this run
         (``SessionTests.last_run``), or None before any."""
@@ -1924,14 +1876,12 @@ ws     ::= [ \t\n\r]*
     _SUMMARY_ALLOWANCE_TOKENS = 1500
 
     def _result_room(self, needed: int) -> Optional[int]:
-        """Tokens new tool results may take, given they need *needed*: the
-        high bound (``_compaction_bounds``) of the largest window the model
-        reaches less the system prompt and a summary message, which is what a
-        history compacted to its least leaves them. The current window is used
-        while it holds *needed*; the grown one (``_ctx_ceiling``) is read only
-        when it does not. None while no window is known (a localm server that
-        has not reported one, or a backend that reports none and has no
-        ``assume_ctx_window``)."""
+        """Tokens new tool results may take: the high bound
+        (``_compaction_bounds``) of the context window less the system prompt
+        and a summary message, which is what a history compacted to its least
+        leaves them. None while no window is known (a localm server that has
+        not reported one, or a backend that reports none and has no
+        ``assume_ctx_window``). *needed* is the size of the results."""
         window = self._known_ctx_window()
         if window is None:
             if (self._ctx_window_pending()
@@ -1940,10 +1890,7 @@ ws     ::= [ \t\n\r]*
             window = self._ctx_window_tokens()
         from localm.inference.compact import token_meter
         fixed = token_meter()(self._system_prompt) + self._SUMMARY_ALLOWANCE_TOKENS
-        room = self._compaction_bounds(window)[0] - fixed
-        if needed > room and self._known_ctx_window() is not None:
-            room = self._compaction_bounds(self._ctx_ceiling(window))[0] - fixed
-        return max(0, room)
+        return max(0, self._compaction_bounds(window)[0] - fixed)
 
     def _compress_results(self, blocks: list[str]) -> list[str]:
         """
@@ -1989,23 +1936,19 @@ ws     ::= [ \t\n\r]*
         return compressed
 
     def _maybe_compact(self, interactive: bool) -> None:
-        """Compact only when the next request cannot fit the largest window the
-        model reaches: the expected prompt is over the high bound (see
-        ``_compaction_bounds``) of the backend's reported window and of the
-        window it grows to (``_ctx_ceiling``). While the grown window holds it,
-        nothing is compacted and the backend is asked for that window
-        (``_grow_window_for``). Compaction goes down to the low bound of the
-        largest window (see ``_compact_to``). When the backend reports no
-        window, the window is the configured ``n_ctx`` (``_ctx_window_tokens``)
-        and the warning says it is assumed, for a backend with
-        ``assume_ctx_window``; any other backend (a localm server included,
-        which compacts for itself until its first reply reports its window) is
-        not compacted ahead of the server. A reply the server compacted
-        compacts the history at once. When the history is still over the high
-        bound afterwards, warns once per session that the window is too small
-        (on the console in an interactive session, else as an ``info``
-        event)."""
-        from localm.inference.compact import reply_reserve
+        """Compact when the next request's prompt, counted by the model's own
+        tokenizer (``_prompt_tokens_now``), is over the high bound of the
+        backend's reported window (see ``_compaction_bounds``: the window less
+        the reply reserve), down to its low bound (see ``_compact_to``). When
+        the backend reports no window, the window is the configured ``n_ctx``
+        (``_ctx_window_tokens``) and the warning says it is assumed, for a
+        backend with ``assume_ctx_window``; any other backend (a localm server
+        included, which compacts for itself until its first reply reports its
+        window) is not compacted ahead of the server. A reply the server
+        compacted compacts the history at once. When the history is still over
+        the high bound afterwards, warns once per session that the window is
+        too small (on the console in an interactive session, else as an
+        ``info`` event)."""
         window = self._known_ctx_window()
         assumed = window is None
         if window is None:
@@ -2013,32 +1956,15 @@ ws     ::= [ \t\n\r]*
                 return
             window = self._ctx_window_tokens()
         high, low = self._compaction_bounds(window)
-        server_compacted = getattr(self, "_server_compacted", False)
-        if not server_compacted and self._prompt_tokens_now() <= high:
-            self._compact_futile = False
-            return
-        current = ceiling = window
-        if not assumed:
-            ceiling = self._ctx_ceiling(current)
-            if ceiling > current:
-                window = ceiling
-                high, low = self._compaction_bounds(window)
-                expected = self._prompt_tokens_now()
-                if expected <= high:
-                    self._grow_window_for(expected + reply_reserve(window) + 256, current,
-                                          ceiling)
-                    self._server_compacted = False
-                    self._compact_futile = False
-                    return
-        if server_compacted:
+        if getattr(self, "_server_compacted", False):
             self._server_compacted = False
             self._compact_futile = False
+        elif self._prompt_tokens_now() <= high:
+            self._compact_futile = False
+            return
         self._compact_to(low, window,
                          summarise=not getattr(self, "_compact_futile", False))
         expected = self._prompt_tokens_now()
-        if ceiling > current:
-            self._grow_window_for(min(expected, high) + reply_reserve(window) + 256,
-                                  current, ceiling)
         self._compact_futile = expected > high
         if expected > high and not getattr(self, "_compact_warned", False):
             self._compact_warned = True

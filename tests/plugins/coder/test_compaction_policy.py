@@ -673,24 +673,8 @@ def test_resume_clears_the_futile_latch(proj, home):
 
 
 # --------------------------------------------------------------------------- #
-#  The window grows before anything is compacted                               #
+#  When it compacts                                                            #
 # --------------------------------------------------------------------------- #
-
-class _GrowBackend(_Backend):
-    """A localm server whose model's window grows from *window* to *limit*
-    (``context_limit``); the windows the agent asks for are recorded."""
-
-    def __init__(self, window=16384, limit=65536, **kw):
-        super().__init__(window=window, **kw)
-        self.limit = limit
-        self.reserved: list[int] = []
-
-    def context_limit(self):
-        return self.limit
-
-    def reserve_context(self, tokens):
-        self.reserved.append(tokens)
-
 
 def _fill_past(agent, tokens: int) -> None:
     i = 0
@@ -699,64 +683,16 @@ def _fill_past(agent, tokens: int) -> None:
         i += 1
 
 
-def test_a_window_that_can_grow_is_not_compacted_and_the_server_is_asked_for_more(proj, home):
-    backend = _GrowBackend(window=16384, limit=65536)
+def test_nothing_is_compacted_while_the_prompt_is_under_the_high_bound_of_the_window(proj, home):
+    backend = _Backend(window=65536)
     agent = _agent(proj, backend)
-    agent._messages = [{"role": "user", "content": "Read every module and explain it."}]
-    _fill_past(agent, agent._compaction_bounds(16384)[0] + 3000)
+    agent._messages = [{"role": "user", "content": "go"}]
+    _fill_past(agent, 65536 // 2)
+    assert agent._fill_ratio() > 0.5
+    assert agent._fill_ratio() < 0.85 + 0.05
     snapshot = [dict(m) for m in agent._messages]
-
     agent._maybe_compact(interactive=False)
-
-    assert agent._messages == snapshot
-    assert backend.calls == []
-    expected = agent._prompt_tokens_estimate()
-    assert backend.reserved == [expected + reply_reserve(65536) + 256]
-    assert 16384 < backend.reserved[0] <= 65536
-
-
-def test_at_the_largest_window_it_compacts_to_that_windows_low_bound(proj, home):
-    backend = _GrowBackend(window=16384, limit=32768)
-    agent = _agent(proj, backend)
-    agent._messages = [{"role": "user", "content": "go"}]
-    _fill_past(agent, agent._compaction_bounds(32768)[0])
-    with patch.object(type(agent), "_compact_to", return_value=True) as compact_to:
-        agent._maybe_compact(interactive=False)
-    compact_to.assert_called_once()
-    assert compact_to.call_args[0] == (agent._compaction_bounds(32768)[1], 32768)
-    assert backend.reserved == [32768], "the compacted history is sent in the largest window"
-
-
-def test_tools_size_their_output_to_the_largest_window(proj, home):
-    agent = _agent(proj, _GrowBackend(window=16384, limit=65536))
-    assert agent._spill_store.ctx_window() == 65536
-    agent = _agent(proj, _Backend(window=16384))
-    assert agent._spill_store.ctx_window() == 16384
-
-
-def test_a_server_compaction_while_the_window_can_grow_asks_for_the_window(proj, home):
-    backend = _GrowBackend(window=16384, limit=65536)
-    agent = _agent(proj, backend)
-    agent._messages = [{"role": "user", "content": "go"}]
-    _fill_past(agent, agent._compaction_bounds(16384)[0])
-    agent._server_compacted = True
-    with patch.object(type(agent), "_compact_to") as compact_to:
-        agent._maybe_compact(interactive=False)
-    compact_to.assert_not_called()
-    assert backend.reserved and agent._server_compacted is False
-
-
-def test_a_longer_reply_grows_the_window_instead_of_compacting(proj, home):
-    backend = _GrowBackend(window=16384, limit=65536)
-    agent = _agent(proj, backend)
-    agent._messages = [{"role": "user", "content": "go"}]
-    agent._reply_limit = 8192
-    agent._reply_usage = {"prompt_tokens": 12000, "completion_tokens": 8192}
-    with patch.object(type(agent), "_compact_to") as compact_to:
-        limit, ceiling, measured = agent._raise_reply_limit()
-    compact_to.assert_not_called()
-    assert (limit, ceiling, measured) == (16384, "", True)
-    assert backend.reserved == [12000 + 16384]
+    assert agent._messages == snapshot and backend.summary_calls() == []
 
 
 def test_the_high_bound_is_the_largest_prompt_that_fits_with_its_reply(proj, home):
@@ -782,10 +718,8 @@ def test_a_fresh_result_the_window_holds_is_kept_whole_past_half_the_window(proj
     assert agent._compress_results([block]) == [block]
 
 
-def test_a_fresh_result_larger_than_the_loaded_window_is_kept_when_it_can_grow(proj, home):
+def test_a_fresh_result_the_window_cannot_hold_is_cut(proj, home):
     block = _result("run_tests", "E   assert 1 == 2\n" * 3500, "error")
-    agent = _agent(proj, _GrowBackend(window=16384, limit=131072))
-    assert agent._compress_results([block]) == [block]
     agent = _agent(proj, _Backend(window=16384))
     assert agent._compress_results([block]) != [block]
 

@@ -196,3 +196,31 @@ def test_an_exact_count_that_timed_out_on_the_queue_claims_no_count():
     backend = _backend()
     backend._runner = _TimedOut()
     assert backend.count_messages_tokens_exact([{"role": "user", "content": "hi"}]) is None
+
+
+def test_the_hf_runner_exact_count_gives_up_waiting_for_its_queue(monkeypatch):
+    import threading
+    import time
+
+    import localm.inference.backends._hf_runner as hf_runner
+    monkeypatch.setattr(hf_runner, "COUNT_WAIT_S", 0.2)
+    r = hf_runner.HFRunner.__new__(hf_runner.HFRunner)
+    r._q_lock = threading.Lock()
+    held, release = threading.Event(), threading.Event()
+
+    def _hold():
+        with r._q_lock:
+            held.set()
+            release.wait(10)
+
+    t = threading.Thread(target=_hold)
+    t.start()
+    held.wait(5)
+    try:
+        started = time.monotonic()
+        with pytest.raises(hf_runner.RunnerBusy):
+            r.count_messages_tokens([{"role": "user", "content": "hi"}], wait=True)
+        assert 0.15 <= time.monotonic() - started < 5
+    finally:
+        release.set()
+        t.join()

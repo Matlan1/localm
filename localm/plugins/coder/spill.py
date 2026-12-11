@@ -47,9 +47,8 @@ class SpillStore:
         self._seq = 0
         self._max_entries = max_entries
         self._max_total = max_total_chars
-        # Returns the largest context window the agent tree's model reaches, in
-        # tokens, or None when it is not known; given by the agent that owns
-        # the store.
+        # Returns the agent tree's context window in tokens, or None when it is
+        # not known; given by the agent that owns the store.
         self.ctx_window = ctx_window
 
     def add(self, text: str, tool: str, untrusted: bool) -> str:
@@ -117,9 +116,8 @@ def spill(text: str) -> str | None:
 
 
 def active_ctx_window() -> int | None:
-    """The largest context window, in tokens, the model of the agent running
-    the current tool call reaches, or None when no tool call is running or
-    the window is not known."""
+    """The context window, in tokens, of the agent running the current tool
+    call, or None when no tool call is running or the window is not known."""
     target = _active.get()
     source = target[0].ctx_window if target else None
     if source is None:

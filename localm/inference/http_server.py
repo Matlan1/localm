@@ -787,6 +787,7 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
     fresh VRAM reading is conclusive; an explicit switch reuses it as it is.
     During that reload an unnamed request still resolves to it. With
     *reserve_ctx*, a resident model whose context window is smaller and that
+    no request other than the caller's own *own_pins* holds
     (``_context_grow_due``) is reloaded the same way with that window reserved
     (``Engine.reserve_context``), and *on_status* gets
     ``GROWING_CONTEXT_STATUS``; when its files cannot be resolved it is used
@@ -1683,20 +1684,17 @@ _UNMEASURED_PROBE = switch_admission.VramProbe(
 
 def _context_grow_due(engine, tokens: int, own_pins: int = 0) -> bool:
     """Whether resident *engine* should be reloaded so its context window holds
-    *tokens*: its backend reserves context windows (``Engine.can_reserve_context``)
-    and its window (``Engine.context_capacity``) is smaller. Requests using the
-    model do not matter for that: the caller holds the model's admission gate
-    alone. A reload for an expert move or an eviction needs, besides, that no
-    request other than the caller's own *own_pins* holds *engine*. Reads state
-    only."""
+    *tokens*: its backend reserves context windows (``Engine.can_reserve_context``),
+    its window (``Engine.context_capacity``) is smaller, and no request other
+    than the caller's own *own_pins* holds it. Reads state only."""
+    if getattr(engine, "active_requests", 0) > own_pins:
+        return False
     can = getattr(engine, "can_reserve_context", None)
     if not callable(can) or can() is not True:
         return False
     capacity = engine.context_capacity()
     if isinstance(capacity, int) and 0 < capacity < tokens:
         return True
-    if getattr(engine, "active_requests", 0) > own_pins:
-        return False
     return _experts_move_due(engine) or _eviction_reload_due(engine)
 
 
@@ -9088,31 +9086,6 @@ def engine_context_limit(engine) -> tuple[Optional[int], Optional[str]]:
     return answer if isinstance(answer, tuple) and len(answer) == 2 else (None, None)
 
 
-def context_grow_limit(engine) -> Optional[int]:
-    """The largest context window *engine* reaches when a request needs more
-    than its current one (``Engine.context_capacity``): the window it may
-    keep usable (``engine_context_limit``) when it can reserve a window,
-    below the smallest window an earlier reload failed to reach
-    (``context_grow_failed``, see ``grow_context_window``), and never below
-    the current window. The current window when *engine* cannot reserve one.
-    None when the current window is unknown, or when *engine* can reserve a
-    window and no limit is known. Reads the model file's header; never
-    raises."""
-    capacity = engine.context_capacity()
-    if not (isinstance(capacity, int) and capacity > 0):
-        return None
-    can = getattr(engine, "can_reserve_context", None)
-    if not callable(can) or can() is not True:
-        return capacity
-    limit, _reason = engine_context_limit(engine)
-    if not (isinstance(limit, int) and limit > 0):
-        return None
-    failed = getattr(engine, "context_grow_failed", None)
-    if isinstance(failed, int) and failed > 0:
-        limit = min(limit, (failed - 1) // _CONTEXT_GROW_STEP * _CONTEXT_GROW_STEP)
-    return max(capacity, limit)
-
-
 # Growth targets round up to whole multiples of this many tokens.
 _CONTEXT_GROW_STEP = 4096
 
@@ -9128,11 +9101,9 @@ async def grow_context_window(engine, tokens: int, *,
     itself, reloaded or not, or the engine registered under its name after a
     reload that replaced it (the pin moves to it). Nothing is reloaded when
     *engine* cannot reserve a window, its limit is already reached, it is not
-    a resident model, or an earlier reload for at least that window did not
-    grow it (the engine's ``context_grow_failed``, set here). The reload takes
-    its turn on the model's admission gate (``_inference_sems``, held by
-    ``switch_engine``): alone, after the generations running on the model, ahead
-    of the requests that arrive later. When the reload raises, *engine* is
+    a resident model, another request holds it (``_context_grow_due``), or an
+    earlier reload for at least that window did not grow it (the engine's
+    ``context_grow_failed``, set here). When the reload raises, *engine* is
     registered again and loaded with its earlier window, and returned, the
     active model again when it was before the reload and no other model became
     active meanwhile; the error is raised only when that fails too. A reload

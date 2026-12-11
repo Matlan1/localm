@@ -16,7 +16,6 @@ from fastapi.testclient import TestClient
 
 from localm.inference import compact, http_server as hs
 from localm.inference.http_server import create_app
-from localm.inference.inference_gate import InferenceGate
 from localm.inference.protocol import GROWING_CONTEXT_STATUS
 from tests.test_context_capacity_guard import (_SKIP_ROLE_NUDGE_SYSTEM, _EngineWithBackend,
                                                _MockBackend)
@@ -140,8 +139,8 @@ class TestGrowDue:
     def test_due_when_idle_and_smaller(self):
         assert hs._context_grow_due(self._engine(), 200) is True
 
-    def test_due_while_another_request_holds_it_because_the_gate_orders_the_reload(self):
-        assert hs._context_grow_due(self._engine(busy=1), 200) is True
+    def test_not_due_while_another_request_holds_it(self):
+        assert hs._context_grow_due(self._engine(busy=1), 200) is False
 
     def test_not_due_when_the_window_already_holds_it(self):
         assert hs._context_grow_due(self._engine(), 100) is False
@@ -602,177 +601,3 @@ class TestRequestedWindowSizesTheLoad:
 
         assert seen == [8192]
         assert engine.context_capacity() == 8192
-
-
-class TestGrowLimitReported:
-    """``/v1/config`` reports the window the loaded model grows to
-    (``effective_ctx_limit``), which the coder compacts against."""
-
-    def test_the_limit_is_the_reserve_limit_above_the_loaded_window(self):
-        backend = _GrowableBackend(capacity=16384, limit=(65536, "auto_cap"))
-        app = create_app(_EngineWithBackend(backend))
-        client = TestClient(app)
-        client.headers["Authorization"] = f"Bearer {app.state.shell_token}"
-
-        resp = client.get("/v1/config")
-
-        assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert body["effective_ctx_max"] == 16384
-        assert body["effective_ctx_limit"] == 65536
-
-    def test_a_failed_reload_lowers_the_limit_below_the_window_it_failed_to_reach(self):
-        engine = _EngineWithBackend(_GrowableBackend(capacity=16384, limit=(65536, "auto_cap")))
-        engine.context_grow_failed = 40960
-        assert hs.context_grow_limit(engine) == 36864
-
-    def test_the_limit_never_falls_below_the_loaded_window(self):
-        engine = _EngineWithBackend(_GrowableBackend(capacity=16384, limit=(65536, "auto_cap")))
-        engine.context_grow_failed = 16384
-        assert hs.context_grow_limit(engine) == 16384
-
-    def test_a_backend_that_cannot_reserve_reports_its_loaded_window(self):
-        engine = _EngineWithBackend(_MockBackend(capacity=8192))
-        assert hs.context_grow_limit(engine) == 8192
-
-    def test_an_unknown_limit_or_window_is_none(self):
-        assert hs.context_grow_limit(_EngineWithBackend(_GrowableBackend(capacity=16384))) is None
-        assert hs.context_grow_limit(_EngineWithBackend(_MockBackend(capacity=None))) is None
-
-    def test_a_reserve_the_coder_raised_grows_the_window_to_it(self):
-        backend = _GrowableBackend(capacity=16384, limit=(65536, "auto_cap"))
-        client = TestClient(create_app(_EngineWithBackend(backend)))
-
-        resp = _post_chat(client, "hi", context_reserve=40000)
-
-        assert resp.status_code == 200, resp.text
-        assert backend.effective_ctx_max >= 40000
-        assert resp.headers.get("X-Localm-Context-Compacted") is None
-
-
-def _registered(capacity=16384):
-    backend = _GrowableBackend(capacity=capacity, limit=(65536, "auto_cap"))
-    engine = _EngineWithBackend(backend)
-    hs._engines["test-cap-model"] = engine
-    hs._engines_lru.append("test-cap-model")
-    gate = hs._inference_sems.setdefault("test-cap-model", InferenceGate())
-    return backend, engine, gate
-
-
-def _run(coro_factory):
-    from unittest.mock import patch
-    with patch("localm.config.load_registry", return_value={}), \
-            patch("localm.model_manager.get_model_info", return_value=None):
-        return asyncio.run(asyncio.wait_for(coro_factory(), timeout=30))
-
-
-def test_a_grow_reload_waits_on_the_gate_for_a_running_generation():
-    backend, engine, gate = _registered()
-    events = []
-    real_load = backend.load
-
-    def _load():
-        events.append("reload")
-        real_load()
-
-    backend.load = _load
-
-    async def _go():
-        await gate.acquire()
-        engine.active_requests = 2
-        grower = asyncio.ensure_future(hs.grow_context_window(engine, 40000))
-        await asyncio.sleep(0.5)
-        events.append("generation ends")
-        assert backend.loads == 0, "the reload waited for the running generation"
-        engine.active_requests = 1
-        gate.release()
-        return await grower
-
-    answered = _run(_go)
-
-    assert answered is engine
-    assert events == ["generation ends", "reload"]
-    assert backend.loads == 1 and backend.effective_ctx_max >= 40000
-    assert getattr(engine, "context_grow_failed", None) is None
-
-
-def test_a_request_arriving_during_the_wait_queues_behind_the_reload():
-    backend, engine, gate = _registered()
-    order = []
-    real_load = backend.load
-
-    def _load():
-        order.append("reload")
-        real_load()
-
-    backend.load = _load
-
-    async def _late_generation():
-        async with gate:
-            order.append("late generation")
-
-    async def _go():
-        await gate.acquire()
-        grower = asyncio.ensure_future(hs.grow_context_window(engine, 40000))
-        await asyncio.sleep(0.3)
-        late = asyncio.ensure_future(_late_generation())
-        await asyncio.sleep(0.3)
-        assert order == [], "neither ran while the first generation held the gate"
-        gate.release()
-        await asyncio.gather(grower, late)
-
-    _run(_go)
-
-    assert order == ["reload", "late generation"]
-
-
-def test_a_cancelled_grow_leaves_the_gate_and_the_model_alone():
-    backend, engine, gate = _registered()
-
-    async def _go():
-        await gate.acquire()
-        grower = asyncio.ensure_future(hs.grow_context_window(engine, 40000))
-        await asyncio.sleep(0.3)
-        grower.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await grower
-        gate.release()
-        assert not gate.locked() and gate.active == 0
-
-    _run(_go)
-
-    assert backend.loads == 0
-    assert getattr(engine, "context_grow_failed", None) is None
-
-
-def test_two_requests_that_need_a_larger_window_share_one_reload_on_the_same_engine():
-    backend, engine, gate = _registered()
-
-    async def _go():
-        return await asyncio.gather(hs.grow_context_window(engine, 40000),
-                                    hs.grow_context_window(engine, 40000))
-
-    answers = _run(_go)
-
-    assert answers == [engine, engine]
-    assert hs._engines["test-cap-model"] is engine
-    assert backend.loads == 1
-    assert getattr(engine, "context_grow_failed", None) is None
-
-
-def test_a_window_that_already_holds_the_request_grows_nothing():
-    backend, engine, _gate = _registered(capacity=65536)
-    assert _run(lambda: hs.grow_context_window(engine, 40000)) is engine
-    assert backend.loads == 0
-
-
-def test_a_window_growth_does_not_look_at_the_pins_but_an_expert_move_does():
-    backend, engine, _gate = _registered()
-    engine.active_requests = 3
-    assert hs._context_grow_due(engine, 40000, 1) is True
-    from unittest.mock import patch
-    backend.effective_ctx_max = 65536
-    with patch.object(hs, "_experts_move_due", return_value=True):
-        assert hs._context_grow_due(engine, 40000, 1) is False
-        engine.active_requests = 1
-        assert hs._context_grow_due(engine, 40000, 1) is True
