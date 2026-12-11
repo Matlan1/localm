@@ -353,6 +353,12 @@ class _ScrubState:
         other._split = self._split.copy()
         return other
 
+    def assign(self, other: _ScrubState) -> None:
+        """Take *other*'s state, as if the text it read had been read here."""
+        for slot in self.__slots__:
+            setattr(self, slot, getattr(other, slot))
+        self._split = other._split.copy()
+
     def see(self, out: str) -> None:
         """Note *out*, the next text written."""
         if not out:
@@ -650,17 +656,39 @@ def _scrub_once(text: str) -> str:
     return _SCRUB_NO_CALL_RE.sub(_inert_replacement, text)
 
 
+_QUOTE_TOKEN = '<|"|>'
+
+
+def _settled(out: str, start: _ScrubState, state: _ScrubState) -> str:
+    """*out* once more from *start*, the state the scrub began in. A later pass
+    keeps a Gemma quote token as it is, and one that removing a nested marker
+    exposed was never read by a pass that knows whether a Gemma call is open;
+    reading the result again does, so scrubbing twice equals scrubbing once.
+    *state* ends as that last reading leaves it."""
+    for _ in range(_MAX_SCRUB_PASSES):
+        if _QUOTE_TOKEN not in out:
+            return out
+        again = start.copy()
+        text = _scrub_part(out, again)
+        if text == out:
+            return out
+        out = text
+        state.assign(again)
+    return out
+
+
 def _scrub_all(text: str, state: _ScrubState) -> str:
     """*text* scrubbed to a fixed point: the first pass continues from *state*
     (which is advanced), the later passes are :func:`_scrub_once`."""
+    start = state.copy()
     out = _scrub_part(text, state)
     for _ in range(_MAX_SCRUB_PASSES - 1):
         if out is text or out == text:
-            return out
+            return _settled(out, start, state)
         text = out
         out = _scrub_once(text)
     if out is text or out == text:
-        return out
+        return _settled(out, start, state)
     from localm.debuglog import logger
     logger.warning(
         "scrub_text still changed the text after %d passes; markers nested that "
@@ -1372,7 +1400,7 @@ def _scrub_released(chunk: str, state: _ScrubState) -> Optional[tuple[str, _Scru
     text, out = chunk, _scrub_part(chunk, after)
     for _ in range(_MAX_SCRUB_PASSES - 1):
         if out is text or out == text:
-            return out, after
+            return _settled(out, state, after), after
         text = out
         if _commit_point(text) < len(text):
             return None
