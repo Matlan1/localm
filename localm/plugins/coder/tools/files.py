@@ -1172,20 +1172,90 @@ def _write_refusal(rel, existed: bool, reason: str, content: str = "") -> str:
                                              if existed else "does not exist."))
 
 
-def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
-    """The error for an edit refused because it would break the file's syntax,
-    with the region as the edit would have left it."""
+_HEADER_LINE_RE = re.compile(r"^(\s*)(?:async\s+def|def|class)\s+\w+.*:\s*(?:#.*)?$")
+_ERROR_CONTEXT_BEFORE = 3
+_ERROR_CONTEXT_AFTER = 2
+_TRIPLE_QUOTES = ('"' * 3, "'" * 3)
+
+
+def _quote_causes(new: str) -> list[str]:
+    """Notes on quotes in the text *new* that open a string and never close
+    it: an odd number of triple quotes, and the first line outside a
+    triple-quoted string with an odd number of double quotes (a line that holds
+    a single quote is not judged)."""
+    notes = []
+    for quote in _TRIPLE_QUOTES:
+        count = new.count(quote)
+        if count % 2:
+            notes.append(
+                f"your text has {count} `{quote}` (an odd number): a triple-quoted "
+                "string is opened and not closed. An empty string is two quotes, "
+                "not three.")
+    in_triple = False
+    for text in new.split("\n"):
+        triples = sum(text.count(q) for q in _TRIPLE_QUOTES)
+        if triples:
+            in_triple = in_triple != bool(triples % 2)
+            continue
+        if in_triple or "'" in text:
+            continue
+        if text.replace('\\"', "").count('"') % 2:
+            notes.append("this line has an odd number of double quotes: "
+                         f"`{_shorten_tail(text.strip())}`.")
+            break
+    return notes
+
+
+def _header_body_cause(old: str, after: str, start: int, new: str) -> str:
+    """A note when *old* was only a ``def`` or ``class`` header line, *new* is
+    longer, and the line right after *new* in *after* is indented deeper than
+    that header: the header's old body was not in *old* and still follows
+    *new*. Else ``""``."""
+    old_lines = old.strip("\n").split("\n")
+    header = _HEADER_LINE_RE.match(old_lines[0]) if old_lines else None
+    if len(old_lines) != 1 or not header or "\n" not in new.strip("\n"):
+        return ""
+    following = after[start + len(new):].lstrip("\n").split("\n", 1)[0]
+    if not following.strip() or len(following) - len(following.lstrip()) <= len(header.group(1)):
+        return ""
+    return (f"`old` was only the header line `{old_lines[0].strip()}`; the lines under "
+            f"it (the old body, reading `{_shorten_tail(following.strip())}` right "
+            "after your text) were not part of `old`, so they stay below your `new`. "
+            "Put the whole old function or block, header and body, in `old`.")
+
+
+def _syntax_refusal(rel, warn: str, after: str, start: int, new: str,
+                    old: str = "") -> str:
+    """The error for an edit refused because it would break the file's syntax:
+    the parser's message, the line it reports with its neighbours (also when
+    that line lies outside the edited region), the edited region as the edit
+    would have left it, and the likely causes visible in *old* and *new* (an
+    unclosed quote, a replaced header whose old body remains)."""
     line = after.count("\n", 0, start) + 1
     span = new.count("\n")
-    return (
-        f"Edit NOT applied - {rel} is unchanged: the result would have a {warn}. "
-        + _refusal_advice(warn, after, "edit")
-        + " The edited region would have read as below; this text is NOT in the "
-          "file:\n"
-        + _numbered_region(after, line - 2, line + span + 2)
-        + f"\n{rel} still has its old text there. A next edit must match the old "
-          "text, not the text above."
-    )
+    first, last = line - 2, line + span + 2
+    lines = after.split("\n")
+    text = (f"Edit NOT applied - {rel} is unchanged: the result would have a {warn}. "
+            + _refusal_advice(warn, after, "edit"))
+    match = _ERROR_LINE_RE.search(warn)
+    reported = int(match.group(1)) if match else 0
+    if 1 <= reported <= len(lines):
+        where = "inside" if first <= reported <= last else "outside"
+        text += (f"\nThe parser reports line {reported}, {where} the edited region; "
+                 "with the edit applied it would read:\n"
+                 + _numbered_region(after, reported - _ERROR_CONTEXT_BEFORE,
+                                    reported + _ERROR_CONTEXT_AFTER))
+    causes = [] if _quote_causes(old) else _quote_causes(new)
+    header = _header_body_cause(old, after, start, new)
+    if header:
+        causes.append(header)
+    if causes:
+        text += "\nLikely cause in your edit: " + " ".join(causes)
+    return (text
+            + "\nThe edited region would have read as below; this text is NOT in the "
+              "file:\n" + _numbered_region(after, first, last)
+            + f"\n{rel} still has its old text there. A next edit must match the old "
+              "text, not the text above.")
 
 
 # Most lines of an edited region shown after an edit.
@@ -1394,7 +1464,7 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
     new_text, start, count, tolerant, reindented, broken = plan
     rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
     if broken:
-        return ToolResult.error(_syntax_refusal(rel, broken, new_text, start, new))
+        return ToolResult.error(_syntax_refusal(rel, broken, new_text, start, new, old))
     inote = " (`new` re-indented to match the line it replaces)" if reindented else ""
     try:
         _write_keeping_eol(p, raw, new_text)

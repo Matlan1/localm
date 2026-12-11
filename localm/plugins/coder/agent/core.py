@@ -405,6 +405,7 @@ class Agent(
         self._total_tokens: int = 0
         self._last_turn_tokens: int = 0   # tokens used in the most recently completed turn
         self._consecutive_errors: dict[str, int] = {}  # tool_name -> failure streak
+        self._failure_signature: dict[str, str] = {}  # tool_name -> kind of its last syntax refusal
         self._abort_streak_tool: Optional[str] = None  # set when the circuit breaker trips
         self._global_error_streak: int = 0     # consecutive failed tool calls (ANY tool)
         self._abort_no_progress: bool = False  # set when the no-progress breaker trips
