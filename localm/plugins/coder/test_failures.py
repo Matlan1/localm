@@ -126,14 +126,19 @@ def _parse_pytest(lines: list[str]) -> _Parsed:
     return _Parsed(summary, [(n, "\n".join(b).rstrip()) for n, b in sections], names)
 
 
+def _item_name(pattern: re.Pattern, line: str) -> str:
+    found = pattern.match(line)
+    return found.group(1).strip() if found else ""
+
+
 def _blocks(lines: list[str], starts: list[int], ends: list[int]) -> list[list[str]]:
-    return [lines[a:b] for a, b in zip(starts, ends)]
+    return [lines[a:b] for a, b in zip(starts, ends, strict=True)]
 
 
 def _parse_tap(lines: list[str]) -> _Parsed:
     starts = [i for i, ln in enumerate(lines) if _TAP_FAIL.match(ln)]
     sections = []
-    for pos, first in enumerate(starts):
+    for first in starts:
         end = len(lines)
         for j in range(first + 1, len(lines)):
             if _TAP_ANY.match(lines[j]):
@@ -142,7 +147,8 @@ def _parse_tap(lines: list[str]) -> _Parsed:
         body = lines[first:end]
         if any(_TAP_FAIL.match(ln) for ln in body[1:]):
             continue
-        name = _TAP_FAIL.match(lines[first]).group(2)
+        head = _TAP_FAIL.match(lines[first])
+        name = head.group(2) if head else ""
         sections.append((name, "\n".join(body).rstrip()))
     return _Parsed(_node_summary(lines), sections, [n for n, _ in sections], _JS_KEY)
 
@@ -178,9 +184,10 @@ def _parse_jest(lines: list[str]) -> _Parsed:
     final = stops[0] if stops else len(lines)
     ends = starts[1:] + [final]
     sections = []
-    for first, last in zip(starts, ends):
+    for first, last in zip(starts, ends, strict=True):
         body = lines[first:max(last, first + 1)]
-        sections.append((_JEST_ITEM.match(lines[first]).group(1).strip(),
+        item = _JEST_ITEM.match(lines[first])
+        sections.append((item.group(1).strip() if item else "",
                          "\n".join(body).rstrip()))
     summary = next((m.group(1) for m in map(_JEST_SUMMARY.match, lines) if m), "")
     return _Parsed(summary, sections, [n for n, _ in sections], _JS_KEY)
@@ -193,9 +200,9 @@ def _parse_vitest(lines: list[str]) -> _Parsed:
     stops = [i for i, ln in enumerate(lines) if _JEST_SUMMARY.match(ln) and i > starts[0]]
     final = stops[0] if stops else len(lines)
     ends = starts[1:] + [final]
-    sections = [(_VITEST_ITEM.match(lines[a]).group(1).strip(),
+    sections = [(_item_name(_VITEST_ITEM, lines[a]),
                  "\n".join(lines[a:max(b, a + 1)]).rstrip())
-                for a, b in zip(starts, ends)]
+                for a, b in zip(starts, ends, strict=True)]
     summary = next((m.group(1) for m in map(_JEST_SUMMARY.match, lines) if m), "")
     return _Parsed(summary, sections, [n for n, _ in sections], _JS_KEY)
 
@@ -207,8 +214,9 @@ def _parse_mocha(lines: list[str]) -> _Parsed:
         return _Parsed()
     starts = [i for i in range(group + 1, len(lines)) if _MOCHA_ITEM.match(lines[i])]
     ends = starts[1:] + [len(lines)]
-    sections = [(_MOCHA_ITEM.match(lines[a]).group(1).strip(),
-                 "\n".join(lines[a:b]).rstrip()) for a, b in zip(starts, ends)]
+    sections = [(_item_name(_MOCHA_ITEM, lines[a]),
+                 "\n".join(lines[a:b]).rstrip())
+                for a, b in zip(starts, ends, strict=True)]
     summary = lines[group].strip()
     return _Parsed(summary, sections, [n for n, _ in sections], _JS_KEY)
 

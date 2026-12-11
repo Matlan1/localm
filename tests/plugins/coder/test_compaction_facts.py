@@ -45,7 +45,7 @@ def test_a_claim_that_tests_pass_stands_when_the_last_run_passed():
     assert "never read" in mark_claims("- All tests pass", [], None)
 
 
-def test_the_summary_carries_the_claim_note_marks_and_no_changed_files_of_the_models(proj, home):
+def test_the_summary_carries_the_claim_note_marks_and_no_changed_files_of_the_models(proj, home):  # noqa: F811
     (proj / "app.py").write_text("a = 1\n", encoding="utf-8")
     reply = ('{"summary": "- Updated other.py to fix it\\n- The tests pass", '
              '"changed_files": ["other.py", "ghost.py"], "open_tasks": []}')
@@ -62,7 +62,7 @@ def test_the_summary_carries_the_claim_note_marks_and_no_changed_files_of_the_mo
     assert "- app.py" in _block(agent)
 
 
-def test_the_summary_and_the_flush_are_asked_for_at_temperature_zero(proj, home):
+def test_the_summary_and_the_flush_are_asked_for_at_temperature_zero(proj, home):  # noqa: F811
     backend = _Backend(summary="- fact")
     agent = _agent(proj, backend)
     _history(agent)
@@ -71,7 +71,7 @@ def test_the_summary_and_the_flush_are_asked_for_at_temperature_zero(proj, home)
     assert all(kw.get("temperature") == 0.0 for _prompt, kw in backend.calls)
 
 
-def test_the_structured_summary_asks_for_no_changed_files_list(proj, home):
+def test_the_structured_summary_asks_for_no_changed_files_list(proj, home):  # noqa: F811
     backend = _Backend(summary='{"summary": "- fact", "open_tasks": []}', grammar=True)
     agent = _agent(proj, backend)
     _history(agent)

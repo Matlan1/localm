@@ -128,7 +128,7 @@ def _assigned_inside(tree: ast.Module, name: str) -> Optional[tuple]:
                 targets = node.targets if isinstance(node, ast.Assign) else (
                     [node.target] if isinstance(node, ast.AnnAssign) else [])
                 if any(isinstance(t, ast.Name) and t.id == name for t in targets):
-                    return func.name, node.lineno
+                    return func.name, getattr(node, "lineno", 0)
     return None
 
 
@@ -270,7 +270,7 @@ def model_findings(chat: Callable[..., str], requirements: list[str], diff: str,
     found = []
     for item in results:
         try:
-            index = int(item.get("id")) - 1
+            index = int(str(item.get("id"))) - 1
         except (TypeError, ValueError):
             continue
         if not 0 <= index < len(asked):
