@@ -381,6 +381,7 @@ class SessionRun:
     unrun: list = field(default_factory=list)
     output: str = ""
     detail: str = ""
+    failed_runs: list = field(default_factory=list)
 
 
 def _group(files: list[str]) -> tuple[dict[str, list[str]], list[str]]:
@@ -465,6 +466,7 @@ def run_session_tests(cwd: Path, files: list[str],
         else:
             states.append("failed")
             outputs.append(f"{members} (exit {result.returncode}):\n{text}")
+            outcome.failed_runs.append((list(members), result.returncode, text))
     outcome.output = "\n\n".join(outputs)
     if "failed" in states:
         outcome.state = "failed"
@@ -504,10 +506,20 @@ def unfinished_feedback(outcome: SessionRun) -> str:
 
 
 def tests_feedback(outcome: SessionRun) -> str:
-    """The message that hands the model the red result of the pre-done run."""
-    tail = (outcome.output or "").strip()[-4000:] or "(no output)"
+    """The message that hands the model the red result of the pre-done run: for
+    each failing run its summary line and every failing test with its own
+    assertion and traceback (``test_failures.failure_report``)."""
+    from .test_failures import TOTAL_BUDGET, failure_report
+    runs = outcome.failed_runs
+    if runs:
+        share = TOTAL_BUDGET // len(runs)
+        report = "\n\n".join(
+            f"{', '.join(members)} (exit {code}):\n{failure_report(text, share)}"
+            for members, code, text in runs)
+    else:
+        report = failure_report(outcome.output, TOTAL_BUDGET)
     return (
         f"[tests] Before finishing, the tests of this task ({', '.join(outcome.files)}) "
-        f"were run and they fail:\n{tail}\n\n"
+        f"were run and they fail:\n{report}\n\n"
         "Diagnose the real cause and fix the code. Do not remove or loosen an "
         "assertion to make a test pass.")
