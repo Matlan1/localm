@@ -494,7 +494,7 @@ class Agent(
         from ..spill import SpillStore
         inherited = getattr(parent, "_spill_store", None) if parent is not None else None
         self._spill_store = (inherited if inherited is not None
-                             else SpillStore(ctx_window=self._known_ctx_window))
+                             else SpillStore(ctx_window=self._reachable_ctx_window))
         self._undo_stack: list[dict] = []
         self._unverified_writes: set[str] = set()  # code files changed since last test run
         # Changed-files tracker: rel path -> {original: bytes|None, writes: int,

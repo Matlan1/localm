@@ -465,7 +465,11 @@ def test_the_backend_reads_the_window_its_model_grows_to(stub_factory):
     backend = _url_backend(stub)
     assert backend.context_limit() == 65536
     stub.ctx_limit = 32768
-    assert backend.context_limit() == 32768, "read afresh: a failed grow lowers it"
+    assert backend.context_limit() == 65536, "kept until the next reply"
+    backend.chat([{"role": "user", "content": "hi"}])
+    assert backend.context_limit() == 32768, "read again after a reply: a failed grow lowers it"
+    reads = [s for s in stub.seen if s[1] == "/v1/config"]
+    assert len(reads) <= 3
 
 
 def test_a_limit_reported_for_another_model_is_not_this_ones(stub_factory):

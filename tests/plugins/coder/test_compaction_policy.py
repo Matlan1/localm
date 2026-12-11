@@ -724,7 +724,14 @@ def test_at_the_largest_window_it_compacts_to_that_windows_low_bound(proj, home)
         agent._maybe_compact(interactive=False)
     compact_to.assert_called_once()
     assert compact_to.call_args[0] == (agent._compaction_bounds(32768)[1], 32768)
-    assert backend.reserved == []
+    assert backend.reserved == [32768], "the compacted history is sent in the largest window"
+
+
+def test_tools_size_their_output_to_the_largest_window(proj, home):
+    agent = _agent(proj, _GrowBackend(window=16384, limit=65536))
+    assert agent._spill_store.ctx_window() == 65536
+    agent = _agent(proj, _Backend(window=16384))
+    assert agent._spill_store.ctx_window() == 16384
 
 
 def test_a_server_compaction_while_the_window_can_grow_asks_for_the_window(proj, home):

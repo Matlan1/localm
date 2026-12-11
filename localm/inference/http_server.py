@@ -9126,8 +9126,10 @@ async def grow_context_window(engine, tokens: int, *,
     itself, reloaded or not, or the engine registered under its name after a
     reload that replaced it (the pin moves to it). Nothing is reloaded when
     *engine* cannot reserve a window, its limit is already reached, it is not
-    a resident model, another request holds it (``_context_grow_due``), or an
-    earlier reload for at least that window did not grow it (the engine's
+    a resident model, another request holds it (``active_requests`` over the
+    caller's own pin, which leaves ``context_grow_failed`` unset so a later
+    request grows it), or an earlier reload for at least that window did not
+    grow it (the engine's
     ``context_grow_failed``, set here). When the reload raises, *engine* is
     registered again and loaded with its earlier window, and returned, the
     active model again when it was before the reload and no other model became
@@ -9155,6 +9157,11 @@ async def grow_context_window(engine, tokens: int, *,
             _announce_window_short(name, capacity, target, on_status)
         return engine
     if name is None:
+        return engine
+    if getattr(engine, "active_requests", 0) > 1:
+        _dbg.info("context: '%s' has a %s-token window and a request needs %s, but "
+                  "another request is using it; it is not reloaded now", name,
+                  capacity, tokens)
         return engine
     _dbg.info("context: '%s' has a %s-token window and a request needs %s; "
               "reloading it with a %s-token window", name, capacity, tokens, target)

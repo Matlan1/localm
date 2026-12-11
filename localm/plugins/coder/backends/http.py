@@ -769,6 +769,7 @@ class HTTPBackend(BaseLLMBackend):
         self._ctx_capacity_cached = False
         self._ctx_capacity: Optional[int] = None
         self._context_reserve_wanted = 0
+        self._ctx_limit_kept: Optional[tuple[int, Optional[int]]] = None
         self.model_pinned = bool(model_pinned)
         self.required_capabilities = tuple(required_capabilities or ())
         # The model the server reported answering the most recent request, or
@@ -964,12 +965,16 @@ class HTTPBackend(BaseLLMBackend):
     def context_limit(self) -> Optional[int]:
         """The context window a localm server grows this backend's model to
         when a request needs more than ``context_capacity()``: the server's
-        ``effective_ctx_limit`` from ``/v1/config``, read on every call, when
-        the model it reports is this backend's (as ``context_capacity``
-        decides). None for any other server, when the server reports none, or
-        when the read fails (logged at DEBUG)."""
+        ``effective_ctx_limit`` from ``/v1/config`` when the model it reports
+        is this backend's (as ``context_capacity`` decides). A read answer is
+        kept until the next reply or ``set_model``. None for any other server,
+        when the server reports none, or when the read fails (logged at DEBUG,
+        not kept)."""
         if not self._is_local_server:
             return None
+        kept = self._ctx_limit_kept
+        if kept is not None and kept[0] == self._replies:
+            return kept[1]
         try:
             resp = self._get(f"{self._base_url}/config")
             body = resp.json() if resp.ok else {}
@@ -982,11 +987,14 @@ class HTTPBackend(BaseLLMBackend):
             return None
         reported = body.get("effective_ctx_model")
         key = body.get("effective_ctx_model_key")
-        if reported is None or not (reported == self._model or key == self._model
-                                    or self._model in ("", "localm")):
-            return None
         v = body.get("effective_ctx_limit")
-        return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+        limit = (v if isinstance(v, int) and not isinstance(v, bool) and v > 0
+                 and reported is not None
+                 and (reported == self._model or key == self._model
+                      or self._model in ("", "localm"))
+                 else None)
+        self._ctx_limit_kept = (self._replies, limit)
+        return limit
 
     def reserve_context(self, tokens: int) -> None:
         """Ask a localm server for a context window of at least *tokens* on
@@ -1238,6 +1246,7 @@ class HTTPBackend(BaseLLMBackend):
         self._ctx_capacity_cached = False
         self._ctx_capacity = None
         self._context_reserve_wanted = 0
+        self._ctx_limit_kept = None
         self._replies = 0
         self.ctx_unknown_reason = None
 

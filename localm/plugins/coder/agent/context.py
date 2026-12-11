@@ -1095,6 +1095,12 @@ class _ContextMixin:
             return limit
         return window
 
+    def _reachable_ctx_window(self) -> Optional[int]:
+        """The largest context window the model reaches: ``_ctx_ceiling`` of
+        the backend's reported window, or None when it reports none."""
+        window = self._known_ctx_window()
+        return None if window is None else self._ctx_ceiling(window)
+
     def _grow_window_for(self, needed: int, window: int,
                          ceiling: Optional[int] = None) -> int:
         """The window a request needing *needed* tokens (prompt and reply) gets,
@@ -1972,8 +1978,8 @@ ws     ::= [ \t\n\r]*
         if not server_compacted and self._prompt_tokens_estimate() <= high:
             self._compact_futile = False
             return
+        current = ceiling = window
         if not assumed:
-            current = window
             ceiling = self._ctx_ceiling(current)
             if ceiling > current:
                 window = ceiling
@@ -1991,6 +1997,9 @@ ws     ::= [ \t\n\r]*
         self._compact_to(low, window,
                          summarise=not getattr(self, "_compact_futile", False))
         expected = self._prompt_tokens_estimate()
+        if ceiling > current:
+            self._grow_window_for(min(expected, high) + reply_reserve(window) + 256,
+                                  current, ceiling)
         self._compact_futile = expected > high
         if expected > high and not getattr(self, "_compact_warned", False):
             self._compact_warned = True

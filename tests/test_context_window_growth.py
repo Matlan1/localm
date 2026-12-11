@@ -647,3 +647,17 @@ class TestGrowLimitReported:
         assert resp.status_code == 200, resp.text
         assert backend.effective_ctx_max >= 40000
         assert resp.headers.get("X-Localm-Context-Compacted") is None
+
+
+def test_a_model_another_request_is_using_is_not_marked_as_unable_to_grow():
+    backend = _GrowableBackend(capacity=16384, limit=(65536, "auto_cap"))
+    engine = _EngineWithBackend(backend)
+    hs._engines["test-cap-model"] = engine
+    engine.active_requests = 2
+
+    answering = asyncio.run(hs.grow_context_window(engine, 40000))
+
+    assert answering is engine
+    assert backend.loads == 0
+    assert getattr(engine, "context_grow_failed", None) is None
+    assert hs.context_grow_limit(engine) == 65536
