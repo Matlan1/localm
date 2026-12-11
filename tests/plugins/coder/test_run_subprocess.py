@@ -159,11 +159,18 @@ class TestLaunchFailures:
 
 class TestEnvForwarding:
     def test_env_kwarg_reaches_the_child(self, tmp_path):
-        env = dict(os.environ, LOCALM_RUN_SUBPROCESS_PROBE="bar")
+        env = dict(os.environ, RUN_SUBPROCESS_PROBE="bar")
         r = run_subprocess(
-            [_PY, "-c", "import os; print(os.environ['LOCALM_RUN_SUBPROCESS_PROBE'])"],
+            [_PY, "-c", "import os; print(os.environ['RUN_SUBPROCESS_PROBE'])"],
             tmp_path, timeout=30, env=env)
         assert r.stdout.strip() == "bar"
+
+    def test_a_localm_variable_in_the_env_kwarg_does_not_reach_the_child(self, tmp_path):
+        env = dict(os.environ, LOCALM_RUN_SUBPROCESS_PROBE="bar")
+        r = run_subprocess(
+            [_PY, "-c", "import os; print(os.environ.get('LOCALM_RUN_SUBPROCESS_PROBE', 'absent'))"],
+            tmp_path, timeout=30, env=env)
+        assert r.stdout.strip() == "absent"
 
 
 class TestCancellable:
