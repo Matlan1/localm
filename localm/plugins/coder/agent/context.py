@@ -1073,8 +1073,9 @@ class _ContextMixin:
         tokenizer through the backend (``count_prompt_tokens``) on the
         messages that request sends. When the backend cannot count (a server
         that is not localm's, or a count that fails), the estimate of
-        ``_prompt_tokens_estimate`` stands in: that fallback is logged once
-        per session at INFO and each failed count at DEBUG."""
+        ``_prompt_tokens_estimate`` stands in: that fallback is announced once
+        per session as an ``info`` event (and logged at INFO) and each failed
+        count is logged at DEBUG."""
         from localm.debuglog import logger
         count = getattr(self.backend, "count_prompt_tokens", None)
         n = None
@@ -1089,8 +1090,10 @@ class _ContextMixin:
         self._count_source = "estimate"
         if not getattr(self, "_count_fallback_logged", False):
             self._count_fallback_logged = True
-            logger.info("coder context: this backend cannot count the prompt's tokens; "
-                        "the prompt size is an estimate")
+            text = ("This server cannot count the prompt's tokens exactly, so the "
+                    "agent estimates its size and may compact a little early or late.")
+            logger.info("coder context: %s", text)
+            self._emit("info", text=text)
         return self._prompt_tokens_estimate()
 
     def _fill_ratio(self) -> float:

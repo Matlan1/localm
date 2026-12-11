@@ -2062,7 +2062,7 @@ class _LoopMixin:
         if window is not None and prompt:
             if prompt + want > window:
                 if self._compact_to(max(1, window - want), window):
-                    prompt = min(prompt, self._prompt_tokens_estimate())
+                    prompt = min(prompt, self._prompt_tokens_now())
             want = min(want, window - prompt)
             if want <= before:
                 return 0, (f"this model's {window}-token context window holds "

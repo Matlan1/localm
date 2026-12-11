@@ -625,8 +625,11 @@ status.
 
 ### `POST /v1/messages/count_tokens`
 
-Same request fields as `/v1/messages` (without `max_tokens`); returns `{"input_tokens": N}`,
-counted with the model's own tokenizer and chat template, tool descriptions included. A named
+Same request fields as `/v1/messages` (without `max_tokens`); returns `{"input_tokens": N, "localm_exact": true}`,
+counted with the model's own tokenizer and chat template, tool descriptions included.
+`localm_exact` is `false` when only an estimate was possible (the model is not loaded, or its
+tokenizer could not count), in which case `input_tokens` is that estimate. An exact count
+waits for a busy model for at most 30 seconds before it answers with the estimate. A named
 `model` counts its own tokens and is loaded if it is not already. Without a `model` (or with
 `localm`), capability routing picks among the models already loaded only: a loaded model that has
 what the request needs counts it, otherwise the server's model does; counting never loads a

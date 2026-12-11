@@ -37,6 +37,7 @@ class _Stub:
         self.ctx_model = ctx_model
         self.counted_tokens = 4321
         self.count_exact = True
+        self.count_status = 200
         self.whoami_pad = whoami_pad
         self.whoami_delay, self.whoami_drip = whoami_delay, whoami_drip
         self.seen: list[tuple[str, str, str | None, dict | None]] = []
@@ -93,6 +94,8 @@ class _Stub:
                 body = json.loads(self.rfile.read(n) or b"{}")
                 stub.seen.append(("POST", self.path,
                                   self.headers.get("Authorization"), body))
+                if self.path == "/v1/messages/count_tokens" and stub.count_status != 200:
+                    return self._send(stub.count_status, {"detail": "refused"})
                 if self.path == "/v1/messages/count_tokens":
                     return self._send(200, {"input_tokens": stub.counted_tokens,
                                             "localm_exact": stub.count_exact})
@@ -504,3 +507,13 @@ def test_a_count_from_a_server_that_does_not_say_is_not_used(stub_factory):
     stub.count_exact = None
     assert _url_backend(stub).count_prompt_tokens(
         [{"role": "user", "content": "hello"}]) is None
+
+
+def test_a_refused_count_logs_the_status_it_got(stub_factory):
+    from unittest.mock import patch
+    stub = stub_factory()
+    stub.count_status = 503
+    with patch("localm.debuglog.logger") as log:
+        assert _url_backend(stub).count_prompt_tokens(
+            [{"role": "user", "content": "hello"}]) is None
+    assert any("HTTP 503" in str(c.args[0]) % c.args[1:] for c in log.debug.call_args_list)

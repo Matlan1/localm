@@ -970,3 +970,41 @@ def test_a_decision_made_on_the_estimate_says_so(proj, home, caplog):
     with caplog.at_level(logging.DEBUG, logger="localm"):
         agent._maybe_compact(interactive=False)
     assert any("(estimate count): no compaction" in r.getMessage() for r in caplog.records)
+
+
+def test_a_prompt_between_the_old_85_percent_rule_and_the_window_bound_is_not_compacted(
+        proj, home):
+    window = 65536
+    old_high = int(window * 0.85)
+    backend = _CountingBackend(exact=old_high + 1500, window=window)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    high, _low = agent._compaction_bounds(window)
+    assert old_high < backend.exact < high
+    with patch.object(type(agent), "_compact_to") as compact_to:
+        agent._maybe_compact(interactive=False)
+    compact_to.assert_not_called()
+    backend.exact = high + 1
+    with patch.object(type(agent), "_compact_to", return_value=True) as compact_to:
+        agent._maybe_compact(interactive=False)
+    compact_to.assert_called_once()
+
+
+def test_a_longer_reply_makes_room_by_the_exact_count_after_compacting(proj, home):
+    backend = _CountingBackend(exact=9000, window=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    agent._reply_limit = 4096
+    agent._reply_usage = {"prompt_tokens": 12000, "completion_tokens": 4096}
+    with patch.object(type(agent), "_compact_to", return_value=True):
+        limit, _ceiling, _measured = agent._raise_reply_limit()
+    assert limit == 16384 - 9000
+
+
+def test_the_fallback_to_the_estimate_is_announced_once_as_an_info_event(proj, home):
+    agent = _agent(proj, _Backend(window=16384))
+    agent._messages = [{"role": "user", "content": "go"}]
+    agent._prompt_tokens_now()
+    agent._prompt_tokens_now()
+    said = [t for t in _info(agent) if "cannot count the prompt's tokens exactly" in t]
+    assert len(said) == 1

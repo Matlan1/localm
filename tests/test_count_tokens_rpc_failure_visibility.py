@@ -224,3 +224,40 @@ def test_the_hf_runner_exact_count_gives_up_waiting_for_its_queue(monkeypatch):
     finally:
         release.set()
         t.join()
+
+
+def test_the_hf_worker_exact_count_raises_where_the_plain_count_estimates():
+    from localm.inference.backends._hf_worker import HFWorker
+
+    class _BrokenTemplate:
+        def apply_chat_template(self, *a, **k):
+            raise ValueError("template error")
+
+        def encode(self, text, add_special_tokens=False):
+            return list(range(len(text)))
+
+    w = HFWorker.__new__(HFWorker)
+    w._tokenizer = _BrokenTemplate()
+    w._processor = None
+    w._is_multimodal = False
+    messages = [{"role": "user", "content": "x" * 400}]
+    with pytest.raises(ValueError):
+        w.count_messages_tokens_exact(messages)
+    assert w.count_messages_tokens(messages) == 400, "the plain count falls back to the untemplated text"
+    w._tokenizer = None
+    with pytest.raises(RuntimeError):
+        w.count_messages_tokens_exact(messages)
+    assert w.count_messages_tokens(messages) == 100, "no tokenizer: the chars/4 estimate"
+
+
+def test_an_hf_exact_count_that_failed_on_the_worker_claims_no_count():
+    from localm.inference.backends.hf import HFBackend
+
+    class _Failing:
+        def count_messages_tokens(self, messages, *, wait=False):
+            raise RuntimeError("template error")
+
+    b = HFBackend.__new__(HFBackend)
+    b._runner = _Failing()
+    b._loaded = True
+    assert b.count_messages_tokens_exact([{"role": "user", "content": "hi"}]) is None

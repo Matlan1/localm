@@ -61,6 +61,7 @@ dispatch thread is blocked on ``req_q.get()`` or forwarding chunks):
                       presence_penalty?, frequency_penalty?}, seq)
     ("count_tokens", text)
     ("count_messages_tokens", messages)
+    ("count_messages_tokens_exact", messages)
     ("embed", texts)
     ("rerank", pairs)
     ("shutdown", None)
@@ -506,6 +507,13 @@ def _runner_main(req_q, resp_q, ctrl_q, worker_target=None) -> None:
         if name == "count_messages_tokens":
             try:
                 resp_q.put(("ok", worker.count_messages_tokens(payload)))
+            except Exception as e:
+                resp_q.put(("error", str(e)))
+            continue
+
+        if name == "count_messages_tokens_exact":
+            try:
+                resp_q.put(("ok", worker.count_messages_tokens_exact(payload)))
             except Exception as e:
                 resp_q.put(("error", str(e)))
             continue
@@ -1119,8 +1127,9 @@ class HFRunner:
         generation; with *wait* True it queues behind it for at most
         ``COUNT_WAIT_S`` seconds (then raises :class:`RunnerBusy`) and returns
         the count."""
-        return self._simple_request("count_messages_tokens", messages, try_lock=not wait,
-                                    lock_wait=COUNT_WAIT_S if wait else None)
+        return self._simple_request(
+            "count_messages_tokens_exact" if wait else "count_messages_tokens", messages,
+            try_lock=not wait, lock_wait=COUNT_WAIT_S if wait else None)
 
     def embed(self, texts: list[str], timeout: float = EMBED_TIMEOUT_DEFAULT) -> list[list[float]]:
         # NOT try_lock: unlike a token count, embedding has no honest

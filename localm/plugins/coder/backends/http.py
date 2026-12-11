@@ -982,9 +982,13 @@ class HTTPBackend(BaseLLMBackend):
                 f"{self._base_url}/messages/count_tokens", headers=self._headers(),
                 json_body=body, timeout=30, verify=self._verify, retry_503=False,
                 pinned=self._pinned)
-            answer = resp.json() if resp.ok else {}
-            n = answer.get("input_tokens")
             from localm.debuglog import logger
+            if not resp.ok:
+                logger.debug("coder context: the server's token count answered HTTP %s",
+                             resp.status_code)
+                return None
+            answer = resp.json()
+            n = answer.get("input_tokens")
             if n is not None and answer.get("localm_exact") is not True:
                 logger.debug("coder context: the server's count of %s prompt tokens is "
                              "an estimate, not used", n)
