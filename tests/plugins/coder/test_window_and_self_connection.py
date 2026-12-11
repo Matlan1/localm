@@ -498,15 +498,14 @@ def test_an_asked_window_rides_every_later_request_and_never_shrinks(stub_factor
     assert stub.posts()[-1][3]["context_reserve"] == HTTPBackend.AGENT_CONTEXT_RESERVE
 
 
-def test_an_attached_backend_sends_a_window_only_once_it_asked_for_one(stub_factory):
+def test_an_attached_backend_never_asks_the_peer_for_a_window(stub_factory):
     stub = stub_factory(ctx_limit=65536)
     backend = _url_backend(stub)
     backend.AGENT_CONTEXT_RESERVE = None
+    assert backend.context_limit() is None
+    backend.reserve_context(40000)
     backend.chat([{"role": "user", "content": "hi"}])
     assert "context_reserve" not in stub.posts()[-1][3]
-    backend.reserve_context(40000)
-    backend.chat([{"role": "user", "content": "more"}])
-    assert stub.posts()[-1][3]["context_reserve"] == 40000
 
 
 def test_another_server_never_gets_the_asked_window(stub_factory):

@@ -968,9 +968,11 @@ class HTTPBackend(BaseLLMBackend):
         ``effective_ctx_limit`` from ``/v1/config`` when the model it reports
         is this backend's (as ``context_capacity`` decides). A read answer is
         kept until the next reply or ``set_model``. None for any other server,
+        for a backend attached to another folder's server
+        (``AGENT_CONTEXT_RESERVE`` None: it never asks for a larger window),
         when the server reports none, or when the read fails (logged at DEBUG,
         not kept)."""
-        if not self._is_local_server:
+        if not self._is_local_server or self.AGENT_CONTEXT_RESERVE is None:
             return None
         kept = self._ctx_limit_kept
         if kept is not None and kept[0] == self._replies:
@@ -1032,7 +1034,11 @@ class HTTPBackend(BaseLLMBackend):
         every later request (``context_reserve``, never below
         ``AGENT_CONTEXT_RESERVE``), so the server grows the window instead of
         compacting the conversation. A smaller value than one asked for before
-        changes nothing; ``set_model`` forgets it. Other servers get nothing."""
+        changes nothing; ``set_model`` forgets it. Other servers, and a backend
+        attached to another folder's server (``AGENT_CONTEXT_RESERVE`` None),
+        get nothing."""
+        if self.AGENT_CONTEXT_RESERVE is None:
+            return
         self._context_reserve_wanted = max(int(getattr(self, "_context_reserve_wanted", 0) or 0),
                                            int(tokens))
 
