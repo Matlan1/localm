@@ -143,7 +143,7 @@ def verify_feedback(until_cmd: VerifyCommand, code: int, output: str) -> str:
 
     Carries the anti-gaming instruction: every feedback message tells the model
     not to weaken the check."""
-    from .test_failures import failure_report
+    from .failure_report import failure_report
     report = failure_report(output)
     return (
         f"The verification command `{command_text(until_cmd)}` failed with exit "

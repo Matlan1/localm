@@ -11,14 +11,13 @@ text against it.
 
 from __future__ import annotations
 
-import difflib
+from collections import Counter
 from pathlib import Path
 from typing import Optional
 
 from .diffutil import unified_diff_lines
 
 MAX_BYTES = 2_000_000
-MAX_DIFF_LINES = 20_000
 
 
 def snapshot(cwd: Path, changed: dict) -> dict[str, Optional[str]]:
@@ -57,17 +56,17 @@ def start_text(snap: dict, changed: dict, key: str) -> Optional[str]:
     return original.decode("utf-8", errors="replace")
 
 
-def added_line_numbers(old: str, new: str) -> Optional[set]:
-    """The 1-based numbers of the lines of *new* that *old* does not hold (added
-    or rewritten), or None when the files are too long to compare."""
-    old_lines, new_lines = old.splitlines(), new.splitlines()
-    if len(old_lines) > MAX_DIFF_LINES or len(new_lines) > MAX_DIFF_LINES:
-        return None
-    matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+def added_line_numbers(old: str, new: str) -> set:
+    """The 1-based numbers of the lines of *new* that *old* does not hold: a line
+    of *new* is added when *old* holds fewer copies of it than *new* has up to
+    and including it. Linear in the lengths of the two texts."""
+    held = Counter(old.splitlines())
     added: set[int] = set()
-    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
-        if tag in ("insert", "replace"):
-            added.update(range(j1 + 1, j2 + 1))
+    for number, line in enumerate(new.splitlines(), 1):
+        if held[line] > 0:
+            held[line] -= 1
+        else:
+            added.add(number)
     return added
 
 

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from localm.plugins.coder import session_tests
 from localm.plugins.coder.session_tests import SessionRun
-from localm.plugins.coder.test_failures import TOTAL_BUDGET, failure_report
+from localm.plugins.coder.failure_report import TOTAL_BUDGET, failure_report
 
 
 def _pytest(tmp_path: Path, files: dict[str, str]) -> str:

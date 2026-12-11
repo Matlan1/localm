@@ -2,14 +2,14 @@
 """The explicit requirements of a coder task, held against what the run changed.
 
 :func:`extract_requirements` lists the requirements a task states. :func:`explicit_findings`
-checks, without a model, the ones a file can answer: a name the task says a module
-exports must be defined at that module's top level (with the values the task lists),
-and a task that bans dashes must find none in the lines the run wrote. A sentence
-counts only where its wording is certain: it must say the name is created, added,
-defined, exported, imported or exists, and say nothing of removing or moving it.
-:func:`model_findings` asks a model about the rest, one group of requirements at a
-time with the changed hunks of the files they concern, and its findings are advice,
-never a failure. :func:`requirements_feedback` is the message that hands the unmet
+checks, without a model, the ones a file can answer. Two checks are facts and may
+fail a run: a file the task says to create must exist, and a task that bans dashes
+must find none in the lines the run added. A name the task says a module exports
+(with the values it lists) is read from the sentence's wording, which no word list
+covers fully, so that finding is advice. :func:`model_findings` asks a model about
+the rest, one group of requirements at a time with the changed hunks of the files
+they concern; its findings are advice too, and advice goes back once and never
+fails a run. :func:`requirements_feedback` is the message that hands the unmet
 ones back.
 """
 
@@ -43,7 +43,9 @@ _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z`])")
 class Finding:
     """One requirement the change does not meet: *requirement* quotes the task,
     *evidence* says what was found (a file and line, or what is missing), and
-    *by* is ``checked`` (a deterministic check) or ``model``."""
+    *by* is ``checked`` (a fact about a file, the only kind that fails a run),
+    ``heuristic`` (a reading of a sentence's wording) or ``model`` (a model's
+    review); the last two are advice."""
     requirement: str
     evidence: str
     by: str = "model"
@@ -207,11 +209,11 @@ def _export_finding(cwd: Path, sentence: str, match: re.Match) -> Optional[Findi
     path = _module_file(cwd, module)
     quoted = sentence.strip()
     if path is None:
-        return Finding(quoted, f"the module `{module}` does not exist in the project", "checked")
+        return Finding(quoted, f"the module `{module}` does not exist in the project", "heuristic")
     try:
         tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
     except (SyntaxError, ValueError, OSError):
-        return Finding(quoted, f"{path.relative_to(cwd).as_posix()} does not parse", "checked")
+        return Finding(quoted, f"{path.relative_to(cwd).as_posix()} does not parse", "heuristic")
     rel = path.relative_to(cwd).as_posix()
     top, open_ended = _top_level_names(tree)
     if name not in top:
@@ -221,7 +223,7 @@ def _export_finding(cwd: Path, sentence: str, match: re.Match) -> Optional[Findi
         where = (f"it is assigned only inside `{inside[0]}` (line {inside[1]}), so it "
                  "cannot be imported" if inside else "no definition of it exists")
         return Finding(quoted, f"`{name}` is not defined at the top level of {rel}: {where}",
-                       "checked")
+                       "heuristic")
     wanted = [m.group("text") for m in _QUOTED.finditer(sentence)]
     node = top[name]
     if wanted and isinstance(node, ast.Assign) and len(node.targets) == 1:
@@ -233,11 +235,34 @@ def _export_finding(cwd: Path, sentence: str, match: re.Match) -> Optional[Findi
             missing = [w for w in wanted if w not in value]
             if missing:
                 return Finding(quoted, f"`{name}` in {rel} (line {node.lineno}) lacks "
-                               + ", ".join(f'"{m}"' for m in missing), "checked")
+                               + ", ".join(f'"{m}"' for m in missing), "heuristic")
             if re.search(r"\btuple\b", sentence) and not isinstance(value, tuple):
                 return Finding(quoted, f"`{name}` in {rel} (line {node.lineno}) is a "
-                               f"{type(value).__name__}, not a tuple", "checked")
+                               f"{type(value).__name__}, not a tuple", "heuristic")
     return None
+
+
+_CREATE = re.compile(
+    r"^[\W\d]*(?:please\s+)?(?:create|add|write|make)\s+(?:(?:a|an|the|new)\s+)*"
+    r"(?:file\s+)?`(?P<path>[^`\s]+)`", re.IGNORECASE)
+
+
+def _path_finding(cwd: Path, sentence: str) -> Optional[Finding]:
+    """A sentence that opens with an order to create a file, naming it in backticks
+    with a file suffix, needs that file to exist; a sentence with a negation or a
+    condition is not read."""
+    match = _CREATE.match(sentence)
+    if match is None or _NOT_EXPORT.search(sentence) or re.search(
+            r"\b(?:if|unless|when|otherwise|or)\b", sentence, re.IGNORECASE):
+        return None
+    rel = match.group("path").replace("\\", "/")
+    suffix = rel.rsplit(".", 1)[-1].lower() if "." in rel.rsplit("/", 1)[-1] else ""
+    if suffix not in _FILE_SUFFIXES or rel.startswith("/") or ".." in rel.split("/"):
+        return None
+    if (cwd / rel).is_file():
+        return None
+    return Finding(sentence.strip(), f"the file {rel} that the task says to create does not exist",
+                   "checked")
 
 
 def _sentences(task: str) -> list[str]:
@@ -275,8 +300,6 @@ def _dash_finding(cwd: Path, written: list[str], requirement: str,
         except OSError:
             continue
         added = added_line_numbers(old, new)
-        if added is None:
-            continue
         for number, line in enumerate(new.splitlines(), 1):
             if number in added and any(d in line for d in _DASHES):
                 hits.append(f"{rel}:{number}")
@@ -305,6 +328,9 @@ def explicit_findings(cwd: Path, task: str, written: list[str],
             finding = _export_finding(cwd, sentence, match)
             if finding:
                 found.append(finding)
+        finding = _path_finding(cwd, sentence)
+        if finding:
+            found.append(finding)
         if _DASH_BAN.search(sentence) and re.search(
                 r"\b(?:no|not|never|without)\b", sentence, re.IGNORECASE):
             finding = _dash_finding(cwd, written, sentence.strip(), start_text)
@@ -452,8 +478,9 @@ def requirements_feedback(findings: list[Finding]) -> str:
     """The message that hands the model the requirements its change does not meet."""
     lines = []
     for finding in findings[:_MAX_FINDINGS_SHOWN]:
-        how = ("checked in the files" if finding.by == "checked"
-               else "advice from a review of the diff, which may be wrong")
+        how = {"checked": "checked in the files",
+               "heuristic": "advice from reading the task's wording, which may be wrong"
+               }.get(finding.by, "advice from a review of the diff, which may be wrong")
         lines.append(f"- Requirement: \"{finding.requirement}\"\n"
                      f"  Found ({how}): {finding.evidence}")
     more = len(findings) - _MAX_FINDINGS_SHOWN

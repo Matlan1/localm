@@ -3340,7 +3340,7 @@ class _LoopMixin:
             _agent.print_warning(msg)
             return None
 
-        from ..test_failures import failing_ids
+        from ..failure_report import failing_ids
         if self._task_turns_left() and self._fix_rounds(st, "verify_rounds").ask_again(
                 failing_ids(output)):
             st.verify_retries += 1
@@ -3379,7 +3379,7 @@ class _LoopMixin:
         (the default cap when None)."""
         rounds = getattr(st, name, None)
         if rounds is None:
-            from ..test_failures import MAX_FIX_ROUNDS, FixRounds
+            from ..failure_report import MAX_FIX_ROUNDS, FixRounds
             if getattr(st, "fix_started", None) is None:
                 st.fix_started = time.monotonic()
             rounds = FixRounds(stall_limit=self.verify_max_retries,
@@ -3478,7 +3478,7 @@ class _LoopMixin:
                     "the tests of this run could not be run or collected nothing: "
                     + (outcome.output or ", ".join(outcome.unrun or files)))
             return None
-        from ..test_failures import failing_ids
+        from ..failure_report import failing_ids
         failing = frozenset()
         for _, _, text in outcome.failed_runs:
             failing |= failing_ids(text)
@@ -3608,13 +3608,13 @@ class _LoopMixin:
             getattr(st, "files_text_at_start", None) or {}, self._changed_files, rel)
 
     def _run_requirements_gate(self, response, interactive, st):
-        """The pre-done requirements check against the current request. Each
-        explicit requirement a file settles is checked in the files the run wrote
-        (a deterministic check, held to its lines the run added), and the unmet ones
-        go back for up to four rounds while they change; one still unmet at the end
-        is named in the answer and fails the run. A model reads the changed hunks
-        once per request, and what it finds goes back once as advice: it is never
-        named in the answer as unmet and never fails the run.
+        """The pre-done requirements check against the current request. A fact about
+        a file (a file the task says to create, a dash in a line the run added) goes
+        back for up to four rounds while it changes; one still unmet at the end is
+        named in the answer and fails the run. Everything else is advice: a reading
+        of a sentence's wording, and a model's review of the changed hunks (asked once
+        per request). Advice goes back once, with the next feedback, and is never
+        named in the answer or held against the run.
 
         Returns None to go on, or the ``(should_break, final_response)`` pair
         ``_handle_no_tool_calls`` returns."""
@@ -3634,8 +3634,9 @@ class _LoopMixin:
         st.requirements_digest = digest
         from ..requirements import (explicit_findings, extract_requirements,
                                     model_findings, requirements_feedback)
-        checked = explicit_findings(
+        explicit = explicit_findings(
             self.cwd, task, written, start_text=lambda rel: self._start_text_of(st, rel))
+        checked = [f for f in explicit if f.by == "checked"]
         listed = extract_requirements(task)
         if listed and diffs and not getattr(st, "requirements_model_done", False):
             st.requirements_model_done = True
@@ -3651,15 +3652,17 @@ class _LoopMixin:
                 self._emit("info", text=msg)
                 _agent.print_warning(msg)
             else:
-                st.requirements_advice = asked
+                st.requirements_model_advice = asked
         st.requirements_last = checked
-        advice = list(getattr(st, "requirements_advice", None) or [])
+        told = st.__dict__.setdefault("requirements_told", set())
+        advice = [f for f in (explicit + list(getattr(st, "requirements_model_advice", None) or []))
+                  if f.by != "checked" and (f.requirement, f.evidence) not in told]
         if checked:
             rounds = self._fix_rounds(st, "requirement_rounds", cap=4)
             if rounds.ask_again(frozenset(f.requirement for f in checked)):
                 self._add_assistant(response)
                 self._add_user(requirements_feedback(checked + advice))
-                st.requirements_advice = []
+                told.update((f.requirement, f.evidence) for f in advice)
                 msg = (f"{len(checked)} requirement(s) of the task are not met; "
                        f"asking for a fix (round {rounds.asked})")
                 self._emit("info", text=msg)
@@ -3669,10 +3672,10 @@ class _LoopMixin:
             self._settle_requirements(st, checked)
             return None
         if advice:
-            st.requirements_advice = []
+            told.update((f.requirement, f.evidence) for f in advice)
             self._add_assistant(response)
             self._add_user(requirements_feedback(advice))
-            msg = (f"a review of the diff doubts {len(advice)} requirement(s); "
+            msg = (f"{len(advice)} requirement(s) of the task may not be met; "
                    "the model was told once")
             self._emit("info", text=msg)
             if interactive:

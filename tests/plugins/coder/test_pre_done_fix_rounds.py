@@ -4,7 +4,7 @@ number or change, and stops when a result repeats."""
 
 from __future__ import annotations
 
-from localm.plugins.coder.test_failures import FixRounds, failing_ids
+from localm.plugins.coder.failure_report import FixRounds, failing_ids
 
 from tests.plugins.coder.test_session_test_gate import _call, _env, _make_agent, _run  # noqa: F401
 
@@ -80,7 +80,7 @@ def test_failing_ids_come_from_the_short_summary_or_the_sections():
 
 
 def test_asking_stops_when_the_time_bound_passes():
-    from localm.plugins.coder.test_failures import FixRounds
+    from localm.plugins.coder.failure_report import FixRounds
     now = [100.0]
     rounds = FixRounds(stall_limit=2, cap=8, max_seconds=60.0, clock=lambda: now[0])
     assert rounds.ask_again(frozenset({"a", "b"}))
@@ -91,7 +91,7 @@ def test_asking_stops_when_the_time_bound_passes():
 
 
 def test_rounds_of_one_task_share_one_clock():
-    from localm.plugins.coder.test_failures import FixRounds
+    from localm.plugins.coder.failure_report import FixRounds
     now = [500.0]
     first = FixRounds(max_seconds=60.0, started=400.0, clock=lambda: now[0])
     assert not first.ask_again(frozenset({"a"}))

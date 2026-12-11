@@ -189,7 +189,7 @@ def test_a_constant_defined_inside_a_function_is_not_the_exported_name(tmp_path)
     _pkg(tmp_path, "def tool_git_commit():\n    PRIVATE_PROJECT_PATHS = ('a',)\n    return 1\n")
     found = explicit_findings(tmp_path, _TASK, ["pkg/tools/git.py"])
     assert len(found) == 1
-    assert found[0].by == "checked"
+    assert found[0].by == "heuristic"
     assert "`PRIVATE_PROJECT_PATHS` is not defined at the top level of pkg/tools/git.py" in found[0].evidence
     assert "`tool_git_commit` (line 2)" in found[0].evidence
 
@@ -281,7 +281,7 @@ def test_a_done_that_misses_a_stated_name_is_sent_back_and_then_accepted(tmp_pat
     assert agent._last_run_ok is not False
 
 
-def test_a_stated_name_still_missing_at_the_end_fails_the_run_and_is_named(tmp_path):
+def test_a_stated_name_still_missing_at_the_end_is_advice_and_does_not_fail_the_run(tmp_path):
     (tmp_path / "pkg" / "tools").mkdir(parents=True)
     (tmp_path / "pkg" / "tools" / "git.py").write_text("X = 1\n", encoding="utf-8")
     agent = _make_agent(tmp_path)
@@ -290,9 +290,11 @@ def test_a_stated_name_still_missing_at_the_end_fails_the_run_and_is_named(tmp_p
     result, _ = _run(agent, _TASK_RUN, [
         _call("write_file", path="pkg/tools/git.py", content=inside),
     ])
-    assert "[requirements not met]" in result
-    assert "PRIVATE_PATHS" in result
-    assert agent._last_run_ok is False
+    assert "[requirements not met]" not in result
+    sent = [str(m.get("content", "")) for m in agent._messages
+            if "[requirements]" in str(m.get("content", ""))]
+    assert len(sent) == 1 and "PRIVATE_PATHS" in sent[0]
+    assert agent._last_run_ok is not False
 
 
 def test_names_bound_by_unpacking_branches_and_star_imports_are_defined(tmp_path):
@@ -312,7 +314,7 @@ def test_a_missing_name_is_still_found_in_a_module_without_star_imports(tmp_path
     pkg.mkdir()
     (pkg / "__init__.py").write_text("A, B = 1, 2\n", encoding="utf-8")
     task = "Requirements:\n- `Z` from `pkg` must be importable."
-    assert [f.by for f in explicit_findings(tmp_path, task, ["pkg/__init__.py"])] == ["checked"]
+    assert [f.by for f in explicit_findings(tmp_path, task, ["pkg/__init__.py"])] == ["heuristic"]
 
 
 def test_a_scratch_file_is_found_from_a_subdirectory_of_the_repository(tmp_path):
@@ -359,7 +361,7 @@ def test_a_sentence_that_creates_or_requires_a_name_is_checked(tmp_path, sentenc
     pkg.mkdir()
     (pkg / "mod.py").write_text("OTHER = 1\n", encoding="utf-8")
     found = explicit_findings(tmp_path, sentence, ["pkg/mod.py"])
-    assert [f.by for f in found] == ["checked"]
+    assert [f.by for f in found] == ["heuristic"]
     (pkg / "mod.py").write_text("def helper():\n    pass\n", encoding="utf-8")
     assert explicit_findings(tmp_path, sentence, ["pkg/mod.py"]) == []
 
@@ -548,15 +550,113 @@ def test_advice_given_with_a_checked_finding_is_not_given_again(tmp_path):
     reply = ('{"results": [{"id": 1, "status": "unmet", "hunk": "", '
              '"why": "NAMES is not a tuple"}]}')
     agent = _advice_agent(tmp_path, reply)
-    task = ("The tests import `NAMES` from `pkg.mod`.\n\n## Requirements\n\n"
+    task = ("Never use em dashes in the files you write.\n\n"
+            "The tests import `NAMES` from `pkg.mod`.\n\n## Requirements\n\n"
             "- `NAMES` must be a tuple in pkg/mod.py.\n")
+    dash = chr(0x2014)
     result, _ = _run(agent, task, [
-        _call("write_file", path="pkg/mod.py", content="def f():\n    NAMES = ('a',)\n"),
+        _call("write_file", path="pkg/mod.py",
+              content=f"# note {dash} here\ndef f():\n    NAMES = ('a',)\n"),
         "Done.",
         _call("write_file", path="pkg/mod.py", content="NAMES = ('a',)\n"),
     ])
     sent = [str(m.get("content", "")) for m in agent._messages
             if "[requirements]" in str(m.get("content", ""))]
     assert len(sent) == 1
+    assert "a dash character is in pkg/mod.py:1" in sent[0]
     assert "not defined at the top level" in sent[0] and "advice" in sent[0]
     assert agent._last_run_ok is not False
+
+
+@pytest.mark.parametrize("sentence", [
+    "Make sure `helper` from `pkg.mod` doesn't exist.",
+    "`helper` from `pkg.mod` isn't defined after this change.",
+    "`helper` from `pkg.mod` has to go away.",
+    "Wipe `helper` from `pkg.mod` so nothing defines it.",
+])
+def test_a_reading_of_the_wording_never_fails_a_run(tmp_path, sentence):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "mod.py").write_text("OTHER = 1\n", encoding="utf-8")
+    found = explicit_findings(tmp_path, sentence, ["pkg/mod.py"])
+    assert all(f.by != "checked" for f in found)
+
+
+def test_a_wipe_task_that_is_done_ends_ok(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "mod.py").write_text("def legacy_helper():\n    pass\n\nKEEP = 1\n",
+                                             encoding="utf-8")
+    agent = _make_agent(tmp_path)
+    agent.backend.chat.return_value = ""
+    task = "Wipe `legacy_helper` from `pkg.mod` so nothing defines it."
+    result, _ = _run(agent, task, [
+        _call("write_file", path="pkg/mod.py", content="KEEP = 1\n"),
+    ])
+    assert "[requirements not met]" not in result
+    assert agent._last_run_ok is not False
+
+
+# ---- a file the task says to create ---------------------------------------------
+
+def test_a_file_the_task_says_to_create_must_exist(tmp_path):
+    task = "Create `docs/notes.md` with the release notes."
+    found = explicit_findings(tmp_path, task, [])
+    assert [f.by for f in found] == ["checked"]
+    assert "docs/notes.md" in found[0].evidence
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "notes.md").write_text("x\n", encoding="utf-8")
+    assert explicit_findings(tmp_path, task, []) == []
+
+
+@pytest.mark.parametrize("sentence", [
+    "Do not create `scratch.py`.",
+    "Create `extra.py` only if the module needs it.",
+    "Create `extra.py` or put the code in `main.py`.",
+    "Create `/etc/hosts.py`.",
+    "Create `../outside.py`.",
+    "Create `thing` in the project.",
+])
+def test_a_create_sentence_with_a_condition_or_negation_is_not_read(tmp_path, sentence):
+    assert explicit_findings(tmp_path, sentence, []) == []
+
+
+def test_a_run_that_never_creates_the_file_it_was_told_to_ends_not_ok(tmp_path):
+    agent = _make_agent(tmp_path)
+    agent.backend.chat.return_value = ""
+    result, _ = _run(agent, "Create `notes.md` with a greeting.", [
+        _call("write_file", path="other.txt", content="x\n"),
+    ])
+    assert "[requirements not met]" in result and "notes.md" in result
+    assert agent._last_run_ok is False
+
+
+def test_a_run_that_creates_the_file_ends_ok(tmp_path):
+    agent = _make_agent(tmp_path)
+    agent.backend.chat.return_value = ""
+    result, _ = _run(agent, "Create `notes.md` with a greeting.", [
+        _call("write_file", path="notes.md", content="hello\n"),
+    ])
+    assert "[requirements not met]" not in result
+    assert agent._last_run_ok is not False
+
+
+# ---- added lines ---------------------------------------------------------------------
+
+def test_added_lines_of_a_long_repetitive_file_are_found_exactly_and_fast():
+    import time
+
+    from localm.plugins.coder.run_baseline import added_line_numbers
+    old = "\n".join(f"row {i % 7}" for i in range(19000)) + "\n"
+    new = old + "brand new one\nrow 3\nbrand new two\n"
+    started = time.monotonic()
+    added = added_line_numbers(old, new)
+    assert time.monotonic() - started < 2.0
+    assert added == {19001, 19003} or len(added) == 3
+    assert len(added) == 3
+    assert {19001, 19003} <= added
+
+
+def test_a_line_moved_within_a_file_is_not_added():
+    from localm.plugins.coder.run_baseline import added_line_numbers
+    assert added_line_numbers("a\nb\nc\n", "c\na\nb\n") == set()
+    assert added_line_numbers("a\nb\n", "a\nb\nb\n") == {3}

@@ -508,8 +508,8 @@ def unfinished_feedback(outcome: SessionRun) -> str:
 def tests_feedback(outcome: SessionRun) -> str:
     """The message that hands the model the red result of the pre-done run: for
     each failing run its summary line and every failing test with its own
-    assertion and traceback (``test_failures.failure_report``)."""
-    from .test_failures import TOTAL_BUDGET, failure_report
+    assertion and traceback (:func:`failure_report`)."""
+    from .failure_report import TOTAL_BUDGET, failure_report
     runs = outcome.failed_runs
     if runs:
         share = TOTAL_BUDGET // len(runs)
