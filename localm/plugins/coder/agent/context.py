@@ -1008,12 +1008,22 @@ class _ContextMixin:
         except Exception:
             return _DEFAULT_CTX_TOKENS
 
+    @staticmethod
+    def _message_text(message: dict) -> str:
+        """The text of *message*: its content, the text parts joined when it
+        is a list."""
+        content = message.get("content", "")
+        if isinstance(content, list):
+            content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+        return str(content)
+
     def _record_prompt_usage(self, messages: list[dict]) -> None:
         """Remember the prompt token count the backend reported for the request
         just made with *messages* (the system prompt followed by
         ``self._messages`` at that time), as the base of
-        ``_prompt_tokens_estimate``. Forgets the base when no count was
-        reported."""
+        ``_prompt_tokens_estimate``, and the reply's token count
+        (``completion_tokens``, which sizes the assistant message that
+        follows). Forgets the base when no count was reported."""
         if getattr(self.backend, "last_reply_compacted", False) is True:
             self._usage_base = None
             self._server_compacted = True
@@ -1026,31 +1036,60 @@ class _ContextMixin:
                 and messages[0].get("content") == self._system_prompt):
             self._usage_base = (tokens, count, self._messages[count - 1],
                                 len(self._system_prompt))
+            done = usage.get("completion_tokens")
+            self._usage_completion = (done if isinstance(done, int)
+                                      and not isinstance(done, bool) and done > 0 else 0)
         else:
             self._usage_base = None
 
     def _prompt_tokens_estimate(self) -> int:
         """Tokens the next request's prompt is expected to take: the count the
         backend reported for the last request plus an estimate of the messages
-        added since (``localm.inference.compact.token_meter`` and 4 tokens per
-        message), or that estimate of the system prompt and every message when
-        no reported count still describes the current history."""
+        added since (``localm.inference.compact.token_meter`` and 4 tokens per message; the first of
+        them, when it is the assistant reply to that request, at least its
+        reported ``completion_tokens``), or that estimate of the system prompt
+        and every message when no reported count still describes the current
+        history."""
         from localm.inference.compact import token_meter
         measure = token_meter()
 
         def _size(m: dict) -> int:
-            content = m.get("content", "")
-            if isinstance(content, list):
-                content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
-            return measure(str(content)) + 4
+            return measure(self._message_text(m)) + 4
 
         base = getattr(self, "_usage_base", None)
         if base is not None:
             tokens, count, last, sys_len = base
             if (count <= len(self._messages) and self._messages[count - 1] is last
                     and sys_len == len(self._system_prompt)):
-                return tokens + sum(_size(m) for m in self._messages[count:])
+                added = [_size(m) for m in self._messages[count:]]
+                done = getattr(self, "_usage_completion", 0)
+                if added and done and self._messages[count].get("role") == "assistant":
+                    added[0] = max(added[0], done + 4)
+                return tokens + sum(added)
         return measure(self._system_prompt) + sum(_size(m) for m in self._messages)
+
+    def _prompt_tokens_now(self) -> int:
+        """Tokens the next request's prompt takes, counted by the model's own
+        tokenizer through the backend (``count_prompt_tokens``) on the
+        messages that request sends. When the backend cannot count (a server
+        that is not localm's, or a count that fails), the estimate of
+        ``_prompt_tokens_estimate`` stands in: that fallback is logged once
+        per session at INFO and each failed count at DEBUG."""
+        from localm.debuglog import logger
+        count = getattr(self.backend, "count_prompt_tokens", None)
+        n = None
+        if callable(count):
+            try:
+                n = count(self._build_messages())
+            except Exception as e:
+                logger.debug("coder context: counting the prompt failed: %r", e)
+        if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+            return n
+        if not getattr(self, "_count_fallback_logged", False):
+            self._count_fallback_logged = True
+            logger.info("coder context: this backend cannot count the prompt's tokens; "
+                        "the prompt size is an estimate")
+        return self._prompt_tokens_estimate()
 
     def _fill_ratio(self) -> float:
         """Fraction of the context window the next prompt is expected to take
@@ -1239,13 +1278,13 @@ class _ContextMixin:
     def _compact_to_inner(self, target_tokens: int, window: int, *, summarise: bool) -> bool:
         before = list(self._messages)
         dropped = self._drop_old_tool_output(int(window * _COMPACT_KEEP_OUTPUT_RATIO))
-        if self._prompt_tokens_estimate() > target_tokens:
+        if self._prompt_tokens_now() > target_tokens:
             dropped += self._drop_old_tool_output(0)
         # True when _drop_old_tool_output replaced any message (a dropped result
         # or shortened call arguments).
         changed = (len(before) != len(self._messages)
                    or any(a is not b for a, b in zip(before, self._messages, strict=True)))
-        if self._prompt_tokens_estimate() <= target_tokens:
+        if self._prompt_tokens_now() <= target_tokens:
             if dropped:
                 self._compaction_say(
                     f"Dropped the output of {dropped} earlier tool call(s) from the "
@@ -1893,13 +1932,13 @@ ws     ::= [ \t\n\r]*
         when it does not. None while no window is known (a localm server that
         has not reported one, or a backend that reports none and has no
         ``assume_ctx_window``)."""
-        from localm.inference.compact import token_meter
         window = self._known_ctx_window()
         if window is None:
             if (self._ctx_window_pending()
                     or getattr(self.backend, "assume_ctx_window", False) is not True):
                 return None
             window = self._ctx_window_tokens()
+        from localm.inference.compact import token_meter
         fixed = token_meter()(self._system_prompt) + self._SUMMARY_ALLOWANCE_TOKENS
         room = self._compaction_bounds(window)[0] - fixed
         if needed > room and self._known_ctx_window() is not None:
@@ -1975,7 +2014,7 @@ ws     ::= [ \t\n\r]*
             window = self._ctx_window_tokens()
         high, low = self._compaction_bounds(window)
         server_compacted = getattr(self, "_server_compacted", False)
-        if not server_compacted and self._prompt_tokens_estimate() <= high:
+        if not server_compacted and self._prompt_tokens_now() <= high:
             self._compact_futile = False
             return
         current = ceiling = window
@@ -1984,7 +2023,7 @@ ws     ::= [ \t\n\r]*
             if ceiling > current:
                 window = ceiling
                 high, low = self._compaction_bounds(window)
-                expected = self._prompt_tokens_estimate()
+                expected = self._prompt_tokens_now()
                 if expected <= high:
                     self._grow_window_for(expected + reply_reserve(window) + 256, current,
                                           ceiling)
@@ -1996,7 +2035,7 @@ ws     ::= [ \t\n\r]*
             self._compact_futile = False
         self._compact_to(low, window,
                          summarise=not getattr(self, "_compact_futile", False))
-        expected = self._prompt_tokens_estimate()
+        expected = self._prompt_tokens_now()
         if ceiling > current:
             self._grow_window_for(min(expected, high) + reply_reserve(window) + 256,
                                   current, ceiling)

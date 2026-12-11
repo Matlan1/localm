@@ -903,3 +903,93 @@ def test_no_failing_section_once_the_newest_run_passed(proj, home):
         _read_turn(agent, i)
     assert agent._compact_history(target_tokens=4000) is True
     assert "The newest test run failed" not in str(agent._messages[0]["content"])
+
+
+# --------------------------------------------------------------------------- #
+#  The estimate follows the tokens the server counted                          #
+# --------------------------------------------------------------------------- #
+
+def test_the_reply_is_counted_at_the_tokens_the_server_generated(proj, home):
+    backend = _Backend(window=65536)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "write the report"}]
+    backend.last_usage = {"prompt_tokens": 10_000, "completion_tokens": 9_000}
+    agent._record_prompt_usage(agent._build_messages())
+    agent._messages.append({"role": "assistant", "content": "x" * 400})
+
+    assert agent._prompt_tokens_estimate() >= 10_000 + 9_000
+
+
+def test_the_agent_compacts_before_the_server_would_for_a_long_dense_reply(proj, home):
+    backend = _Backend(window=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "write the report"}]
+    backend.last_usage = {"prompt_tokens": 9_000, "completion_tokens": 5_500}
+    agent._record_prompt_usage(agent._build_messages())
+    agent._messages.append({"role": "assistant", "content": "r" * 600})
+    high, _low = agent._compaction_bounds(16384)
+    assert agent._prompt_tokens_estimate() > high
+
+    with patch.object(type(agent), "_compact_to", return_value=True) as compact_to:
+        agent._maybe_compact(interactive=False)
+    compact_to.assert_called_once()
+
+
+class _CountingBackend(_Backend):
+    """A backend that counts the prompt with the model's tokenizer: ``exact``
+    is what it answers."""
+
+    def __init__(self, exact, **kw):
+        super().__init__(**kw)
+        self.exact = exact
+        self.counted: list[int] = []
+
+    def count_prompt_tokens(self, messages):
+        self.counted.append(len(messages))
+        return self.exact
+
+
+def test_the_agent_compacts_on_the_tokens_the_server_counts_not_on_a_guess(proj, home):
+    backend = _CountingBackend(exact=15000, window=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    _read_turn(agent, 0)
+    assert agent._prompt_tokens_estimate() < agent._compaction_bounds(16384)[0]
+    with patch.object(type(agent), "_compact_to", return_value=True) as compact_to:
+        agent._maybe_compact(interactive=False)
+    compact_to.assert_called_once()
+    assert backend.counted, "the prompt was counted by the backend"
+
+
+def test_a_prompt_the_server_counts_as_fitting_is_not_compacted_whatever_the_estimate(
+        proj, home):
+    backend = _CountingBackend(exact=3000, window=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    for i in range(12):
+        _read_turn(agent, i)
+    assert agent._prompt_tokens_estimate() > agent._compaction_bounds(16384)[0]
+    with patch.object(type(agent), "_compact_to") as compact_to:
+        agent._maybe_compact(interactive=False)
+    compact_to.assert_not_called()
+
+
+def test_a_backend_that_cannot_count_falls_back_to_the_estimate_and_says_so_once(
+        proj, home):
+    agent = _agent(proj, _Backend(window=16384))
+    agent._messages = [{"role": "user", "content": "go"}]
+    with patch("localm.debuglog.logger") as log:
+        first = agent._prompt_tokens_now()
+        agent._prompt_tokens_now()
+    assert first == agent._prompt_tokens_estimate()
+    infos = [c for c in log.info.call_args_list if "cannot count" in str(c)]
+    assert len(infos) == 1
+
+
+def test_a_failing_count_falls_back_to_the_estimate(proj, home):
+    class _Broken(_Backend):
+        def count_prompt_tokens(self, messages):
+            raise OSError("server gone")
+    agent = _agent(proj, _Broken(window=16384))
+    agent._messages = [{"role": "user", "content": "go"}]
+    assert agent._prompt_tokens_now() == agent._prompt_tokens_estimate()

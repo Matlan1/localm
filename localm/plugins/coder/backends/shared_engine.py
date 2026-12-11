@@ -274,6 +274,18 @@ class SharedEngineBackend(BaseLLMBackend):
             "total_tokens": prompt + completion,
         }
 
+    def count_prompt_tokens(self, messages: list[dict]) -> Optional[int]:
+        """The tokens *messages* take as a prompt of the engine's model, counted
+        by its own tokenizer; None when the engine cannot count them (an unloaded
+        model, or a text its pre-tokenizer refuses; logged at DEBUG)."""
+        try:
+            n = self._engine.count_messages_tokens(messages)
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder: the engine could not count the prompt: %r", e)
+            return None
+        return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+
     def chat(self, messages: list[dict], **kwargs) -> str:
         self._local.usage = {}
         self._local.reasoning = ""

@@ -996,6 +996,33 @@ class HTTPBackend(BaseLLMBackend):
         self._ctx_limit_kept = (self._replies, limit)
         return limit
 
+    def count_prompt_tokens(self, messages: list[dict]) -> Optional[int]:
+        """The tokens *messages* (the system prompt first) take as a prompt of
+        the server's model, counted by that model's own tokenizer through the
+        server's ``/v1/messages/count_tokens``. None for a server that is not
+        a localm, or when the count fails (logged at DEBUG)."""
+        if not self._is_local_server:
+            return None
+        system = None
+        rest = list(messages)
+        if rest and rest[0].get("role") == "system":
+            system = str(rest.pop(0).get("content", ""))
+        body = {"model": self._model, "messages": rest}
+        if system is not None:
+            body["system"] = system
+        try:
+            resp = _post_with_retry(
+                f"{self._base_url}/messages/count_tokens", headers=self._headers(),
+                json_body=body, timeout=30, verify=self._verify, retry_503=False,
+                pinned=self._pinned)
+            n = resp.json().get("input_tokens") if resp.ok else None
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder context: the server's token count failed (%s: %s)",
+                         type(e).__name__, e)
+            return None
+        return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+
     def reserve_context(self, tokens: int) -> None:
         """Ask a localm server for a context window of at least *tokens* on
         every later request (``context_reserve``, never below

@@ -35,6 +35,7 @@ class _Stub:
                  whoami_delay=0.0, whoami_drip=0.0, ctx_limit=None, ctx_model="m"):
         self.localm, self.token, self.loaded = localm, token, loaded
         self.ctx_limit, self.ctx_model = ctx_limit, ctx_model
+        self.counted_tokens = 4321
         self.whoami_pad = whoami_pad
         self.whoami_delay, self.whoami_drip = whoami_delay, whoami_drip
         self.seen: list[tuple[str, str, str | None, dict | None]] = []
@@ -92,6 +93,8 @@ class _Stub:
                 body = json.loads(self.rfile.read(n) or b"{}")
                 stub.seen.append(("POST", self.path,
                                   self.headers.get("Authorization"), body))
+                if self.path == "/v1/messages/count_tokens":
+                    return self._send(200, {"input_tokens": stub.counted_tokens})
                 usage = {"prompt_tokens": 10, "completion_tokens": 2,
                          "total_tokens": 12}
                 if stub.localm:
@@ -512,3 +515,31 @@ def test_another_server_never_gets_the_asked_window(stub_factory):
     backend.reserve_context(40000)
     backend.chat([{"role": "user", "content": "hi"}])
     assert "context_reserve" not in stub.posts()[-1][3]
+
+
+def test_the_backend_counts_the_prompt_with_the_servers_tokenizer(stub_factory):
+    stub = stub_factory()
+    backend = _url_backend(stub)
+    n = backend.count_prompt_tokens([
+        {"role": "system", "content": "be brief"},
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "hi"}])
+    assert n == 4321
+    (_m, path, _auth, body), = [s for s in stub.posts() if "count_tokens" in s[1]]
+    assert path == "/v1/messages/count_tokens"
+    assert body["system"] == "be brief"
+    assert [m["role"] for m in body["messages"]] == ["user", "assistant"]
+
+
+def test_a_server_that_is_not_a_localm_cannot_count(stub_factory):
+    stub = stub_factory(localm=False)
+    assert _url_backend(stub).count_prompt_tokens(
+        [{"role": "user", "content": "hello"}]) is None
+    assert not [s for s in stub.posts() if "count_tokens" in s[1]]
+
+
+def test_a_refused_count_is_none(stub_factory):
+    stub = stub_factory()
+    stub.counted_tokens = None
+    assert _url_backend(stub).count_prompt_tokens(
+        [{"role": "user", "content": "hello"}]) is None
