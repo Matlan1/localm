@@ -115,6 +115,9 @@ class SessionTests:
     """What one run did with its tests; see the module docstring."""
 
     def __init__(self, cwd: Path, written: Optional[Callable[[], list]] = None):
+        """``last_run`` is ``(state, output, tool)`` of the newest test run
+        this record took in: *tool* names the tool that ran it (``record``),
+        or is None for the pre-done run (``settle``). None before any."""
         self.cwd = Path(cwd)
         self.written = written or (lambda: [])
         self.state: dict[str, str] = {}
@@ -122,6 +125,7 @@ class SessionTests:
         self.baseline: dict[str, str] = {}
         self.result: Optional[dict] = None
         self.uncovered: list[str] = []
+        self.last_run: Optional[tuple[str, str, Optional[str]]] = None
 
     def reset(self) -> None:
         self.state.clear()
@@ -129,6 +133,7 @@ class SessionTests:
         self.baseline.clear()
         self.result = None
         self.uncovered = []
+        self.last_run = None
 
     def _stamp(self, rel: str) -> str:
         """A digest of the test file *rel* and of every file this run has written:
@@ -217,7 +222,9 @@ class SessionTests:
 
         A passing run clears the earlier failure of a test file only when it ran
         the whole file: a run narrowed to some tests clears nothing, and a run
-        that names no file clears the files of its own language."""
+        that names no file clears the files of its own language. The run's
+        state and *output* become ``last_run``."""
+        self.last_run = (run["state"], output or "", tool)
         files, folders, mentioned = self._named(tool, args, output)
         if run["state"] == "passed":
             if self._filtered(tool, args):
@@ -273,9 +280,14 @@ class SessionTests:
         return out
 
     def settle(self, outcome: SessionRun) -> None:
-        """Remember the outcome of the pre-done run of *outcome.files*."""
+        """Remember the outcome of the pre-done run of *outcome.files*. A run
+        that passed, failed or did not finish becomes ``last_run``, with the
+        output of its failing runs when it failed."""
         self.result = {"state": outcome.state, "files": list(outcome.files),
                        "unrun": list(outcome.unrun)}
+        if outcome.state in ("passed", "failed", "unfinished"):
+            failed = "\n\n".join(text for _members, _code, text in outcome.failed_runs)
+            self.last_run = (outcome.state, failed or outcome.output or "", None)
         for rel in outcome.files:
             if outcome.state == "passed":
                 self.state[rel] = "passed"

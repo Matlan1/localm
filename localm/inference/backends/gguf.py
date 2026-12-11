@@ -1963,6 +1963,24 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 _dbg.debug("gguf compute_buffers: worker busy with a live stream")
         return None
 
+    def count_messages_tokens_exact(self, messages: list[dict]) -> Optional[int]:
+        """The token count of *messages* formatted with the model's chat template
+        by the isolated worker, queued behind a live generation when the worker
+        is busy. None when the model is not loaded or the worker request fails
+        (logged at DEBUG); a text the pre-tokenizer refuses raises
+        ``PretokenizerUnsafeInputError``."""
+        if not (self.loaded and self._runner is not None):
+            return None
+        try:
+            return self._runner.count_messages_tokens(messages, wait=True)
+        except PretokenizerUnsafeInputError:
+            raise
+        except Exception as e:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("gguf count_messages_tokens_exact failed (%s: %s)",
+                       type(e).__name__, e)
+            return None
+
     def count_messages_tokens(self, messages: list[dict]) -> int:
         """Return exact token count of the structured messages formatted with
         the model's embedded chat template (an RPC to the isolated worker,

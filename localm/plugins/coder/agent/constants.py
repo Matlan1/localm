@@ -323,11 +323,8 @@ _BROWSER_TOOLS: frozenset[str] = frozenset({
     "browser_close",
 })
 
-# Fraction of the context window over which the expected prompt makes the
-# agent compact (also bounded by the server's reply reserve, see
-# _ContextMixin._compaction_bounds), and the fraction compaction aims for.
-_COMPACT_AUTO_RATIO  = 0.85
-
+# Fraction of the context window compaction aims for (see
+# _ContextMixin._compaction_bounds).
 _COMPACT_TARGET_RATIO = 0.50
 
 # Share of the context window the newest tool output may keep when older tool

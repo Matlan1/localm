@@ -2427,53 +2427,57 @@ class HFWorker:
                 )
         return max(1, len(text) // 4)
 
+    def count_messages_tokens_exact(self, messages: list[dict]) -> int:
+        """Return the token count of the structured messages formatted with the
+        HF tokenizer/processor's chat template. Raises when no tokenizer is
+        loaded or the template or tokenizer fails: it never estimates."""
+        if self._tokenizer is None:
+            raise RuntimeError("no tokenizer is loaded")
+        template_messages = []
+        for msg in messages:
+            content = msg.get("content")
+            if isinstance(content, list):
+                parts = []
+                for part in content:
+                    ptype = part.get("type", "text")
+                    if ptype == "text":
+                        parts.append({"type": "text", "text": part.get("text", "")})
+                    elif ptype == "image_url" and self._supports_image:
+                        parts.append({"type": "image"})
+                    elif ptype == "input_audio" and self._supports_audio:
+                        parts.append({"type": "audio"})
+                template_messages.append({"role": msg.get("role", "user"), "content": parts})
+            else:
+                template_messages.append(msg)
+
+        if self._processor and self._is_multimodal:
+            text = _render_processor_prompt(
+                self._processor, template_messages,
+                chat_template=_processor_fallback_template(
+                    self._processor, self._tokenizer))
+        else:
+            text = self._tokenizer.apply_chat_template(
+                template_messages, tokenize=False, add_generation_prompt=True
+            )
+        ranges = _untrusted_prompt_ranges(
+            self._tokenizer, template_messages, text)
+        if ranges:
+            return len(_segment_token_ids(self._tokenizer, text, ranges))
+        return len(self._tokenizer.encode(text, add_special_tokens=False))
+
     def count_messages_tokens(self, messages: list[dict]) -> int:
-        """Return exact token count of the structured messages formatted with the
-        HF tokenizer/processor's chat template."""
+        """Return the token count of the structured messages formatted with the
+        HF tokenizer/processor's chat template, or the chars/4 estimate of
+        their text when no tokenizer is loaded or the template or tokenizer
+        fails (logged at DEBUG)."""
         if self._tokenizer is not None:
             try:
-                template_messages = []
-                for msg in messages:
-                    content = msg.get("content")
-                    if isinstance(content, list):
-                        parts = []
-                        for part in content:
-                            ptype = part.get("type", "text")
-                            if ptype == "text":
-                                parts.append({"type": "text", "text": part.get("text", "")})
-                            elif ptype == "image_url" and self._supports_image:
-                                parts.append({"type": "image"})
-                            elif ptype == "input_audio" and self._supports_audio:
-                                parts.append({"type": "audio"})
-                        template_messages.append({"role": msg.get("role", "user"), "content": parts})
-                    else:
-                        template_messages.append(msg)
-
-                if self._processor and self._is_multimodal:
-                    text = _render_processor_prompt(
-                        self._processor, template_messages,
-                        chat_template=_processor_fallback_template(
-                            self._processor, self._tokenizer))
-                else:
-                    text = self._tokenizer.apply_chat_template(
-                        template_messages, tokenize=False, add_generation_prompt=True
-                    )
-                ranges = _untrusted_prompt_ranges(
-                    self._tokenizer, template_messages, text)
-                if ranges:
-                    return len(_segment_token_ids(self._tokenizer, text, ranges))
-                return len(self._tokenizer.encode(text, add_special_tokens=False))
+                return self.count_messages_tokens_exact(messages)
             except Exception as e:
-                # Surface under --debug (mirroring count_tokens above): the
-                # super() return below is then a heuristic ESTIMATE, not an
-                # exact count, so context-budgeting downstream is trusting an
-                # approximation. Never a silent pass.
                 logger.debug(
                     "chat-template token count failed (%s); using heuristic estimate",
                     type(e).__name__,
                 )
-        # No BaseBackend to super() into here (see module docstring) - inline
-        # the identical fallback BaseBackend.count_messages_tokens used.
         text = " ".join(
             m.get("content") if isinstance(m.get("content"), str)
             else " ".join(p.get("text", "") for p in (m.get("content") or [])

@@ -147,6 +147,18 @@ class LocalEngineBackend(BaseLLMBackend):
         empty when the model produced none."""
         return self._last_reasoning
 
+    def count_prompt_tokens(self, messages: list[dict]) -> Optional[int]:
+        """The tokens *messages* take as a prompt of the engine's model, counted
+        by its own tokenizer; None when the engine can only estimate them (an
+        unloaded model, a failed count) or refuses the text (logged at DEBUG)."""
+        try:
+            n = self._engine.count_messages_tokens_exact(messages)
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder: the engine could not count the prompt: %r", e)
+            return None
+        return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+
     def chat(self, messages: list[dict], **kwargs) -> str:
         """The answer alone: a thinking model's ``<think>`` scratchpad is
         split off and latched as ``last_reasoning``."""

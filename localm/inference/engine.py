@@ -1104,6 +1104,14 @@ class Engine:
         """
         return self._backend.count_messages_tokens(messages)
 
+    def count_messages_tokens_exact(self, messages: list[dict]) -> Optional[int]:
+        """The count of ``count_messages_tokens`` when it is the model's own
+        tokenizer and chat template (waiting behind a live generation for it);
+        None when only an estimate is possible. Never an estimate."""
+        exact = getattr(self._backend, "count_messages_tokens_exact", None)
+        n = exact(messages) if callable(exact) else None
+        return n if isinstance(n, int) and not isinstance(n, bool) else None
+
     def context_capacity(self) -> Optional[int]:
         """Maximum token capacity of the loaded model's context window.
 

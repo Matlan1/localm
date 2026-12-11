@@ -109,3 +109,155 @@ def test_no_failure_stays_silent(capsys):
     assert count == 42
     out = capsys.readouterr().out
     assert "falling back to an estimate" not in out, out
+
+
+class _FakeRunnerBusyUnlessWaited:
+    """Declines a count while a stream is live, answers it when told to wait."""
+
+    def __init__(self):
+        self.waited = []
+
+    def count_messages_tokens(self, messages, *, wait=False):
+        self.waited.append(wait)
+        if not wait:
+            raise RunnerBusy("worker busy with a live stream")
+        return 4242
+
+    def count_tokens(self, text):
+        raise RunnerBusy("worker busy with a live stream")
+
+
+def test_an_exact_count_waits_for_a_busy_worker_where_the_estimate_does_not():
+    backend = _backend()
+    backend._runner = _FakeRunnerBusyUnlessWaited()
+    messages = [{"role": "user", "content": "hi" * 100}]
+
+    assert backend.count_messages_tokens_exact(messages) == 4242
+    assert backend._runner.waited == [True]
+    assert backend.count_messages_tokens(messages) != 4242
+
+
+def test_no_exact_count_is_claimed_when_the_worker_fails_or_nothing_is_loaded():
+    messages = [{"role": "user", "content": "hi"}]
+    backend = _backend()
+    backend._runner = _FakeRunnerRaises(RuntimeError("boom"))
+    assert backend.count_messages_tokens_exact(messages) is None
+    unloaded = GgufBackend("does-not-exist.gguf", n_ctx=512)
+    assert unloaded.count_messages_tokens_exact(messages) is None
+
+
+def test_a_refused_text_is_not_turned_into_no_count():
+    from localm.inference.backends.base import PretokenizerUnsafeInputError
+
+    class _Refusing:
+        def count_messages_tokens(self, messages, *, wait=False):
+            raise PretokenizerUnsafeInputError("refused")
+
+    backend = _backend()
+    backend._runner = _Refusing()
+    with pytest.raises(PretokenizerUnsafeInputError):
+        backend.count_messages_tokens_exact([{"role": "user", "content": "x"}])
+
+
+def test_an_exact_count_gives_up_waiting_for_the_worker_queue(monkeypatch):
+    import threading
+
+    import localm.inference.backends.llamacpp._runner as runner_mod
+    from localm.inference.backends.llamacpp._runner import ModelRunner
+    monkeypatch.setattr(runner_mod, "COUNT_WAIT_S", 0.2)
+    r = ModelRunner()
+    held = threading.Event()
+    release = threading.Event()
+
+    def _hold():
+        with r._q_lock:
+            held.set()
+            release.wait(10)
+
+    t = threading.Thread(target=_hold)
+    t.start()
+    held.wait(5)
+    try:
+        import time
+        started = time.monotonic()
+        with pytest.raises(RunnerBusy):
+            r.count_messages_tokens([{"role": "user", "content": "hi"}], wait=True)
+        assert 0.15 <= time.monotonic() - started < 5
+    finally:
+        release.set()
+        t.join()
+
+
+def test_an_exact_count_that_timed_out_on_the_queue_claims_no_count():
+    class _TimedOut:
+        def count_messages_tokens(self, messages, *, wait=False):
+            raise RunnerBusy("waited for the worker queue")
+
+    backend = _backend()
+    backend._runner = _TimedOut()
+    assert backend.count_messages_tokens_exact([{"role": "user", "content": "hi"}]) is None
+
+
+def test_the_hf_runner_exact_count_gives_up_waiting_for_its_queue(monkeypatch):
+    import threading
+    import time
+
+    import localm.inference.backends._hf_runner as hf_runner
+    monkeypatch.setattr(hf_runner, "COUNT_WAIT_S", 0.2)
+    r = hf_runner.HFRunner.__new__(hf_runner.HFRunner)
+    r._q_lock = threading.Lock()
+    held, release = threading.Event(), threading.Event()
+
+    def _hold():
+        with r._q_lock:
+            held.set()
+            release.wait(10)
+
+    t = threading.Thread(target=_hold)
+    t.start()
+    held.wait(5)
+    try:
+        started = time.monotonic()
+        with pytest.raises(hf_runner.RunnerBusy):
+            r.count_messages_tokens([{"role": "user", "content": "hi"}], wait=True)
+        assert 0.15 <= time.monotonic() - started < 5
+    finally:
+        release.set()
+        t.join()
+
+
+def test_the_hf_worker_exact_count_raises_where_the_plain_count_estimates():
+    from localm.inference.backends._hf_worker import HFWorker
+
+    class _BrokenTemplate:
+        def apply_chat_template(self, *a, **k):
+            raise ValueError("template error")
+
+        def encode(self, text, add_special_tokens=False):
+            return list(range(len(text)))
+
+    w = HFWorker.__new__(HFWorker)
+    w._tokenizer = _BrokenTemplate()
+    w._processor = None
+    w._is_multimodal = False
+    messages = [{"role": "user", "content": "x" * 400}]
+    with pytest.raises(ValueError):
+        w.count_messages_tokens_exact(messages)
+    assert w.count_messages_tokens(messages) == 400, "the plain count falls back to the untemplated text"
+    w._tokenizer = None
+    with pytest.raises(RuntimeError):
+        w.count_messages_tokens_exact(messages)
+    assert w.count_messages_tokens(messages) == 100, "no tokenizer: the chars/4 estimate"
+
+
+def test_an_hf_exact_count_that_failed_on_the_worker_claims_no_count():
+    from localm.inference.backends.hf import HFBackend
+
+    class _Failing:
+        def count_messages_tokens(self, messages, *, wait=False):
+            raise RuntimeError("template error")
+
+    b = HFBackend.__new__(HFBackend)
+    b._runner = _Failing()
+    b._loaded = True
+    assert b.count_messages_tokens_exact([{"role": "user", "content": "hi"}]) is None

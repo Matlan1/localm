@@ -58,19 +58,19 @@ class TestGgufEmbedUnsupported:
 
 
 class TestResultCompression:
-    def _agent(self, fill):
+    def _agent(self, room):
         from localm.plugins.coder.agent import Agent
         agent = Agent.__new__(Agent)
-        agent._fill_ratio = lambda: fill
+        agent._result_room = lambda needed: room
         return agent
 
-    def test_untouched_below_threshold(self):
-        agent = self._agent(0.3)
+    def test_untouched_when_the_batch_fits(self):
+        agent = self._agent(1_000_000)
         blocks = ["x" * 20_000]
         assert agent._compress_results(blocks) == blocks
 
-    def test_compressed_above_threshold(self):
-        agent = self._agent(0.7)
+    def test_compressed_when_the_batch_cannot_fit(self):
+        agent = self._agent(1000)
         big = "a" * 20_000
         out = agent._compress_results([big])[0]
         assert len(out) < len(big)
@@ -79,7 +79,7 @@ class TestResultCompression:
         assert out.endswith("a" * 100)
 
     def test_small_blocks_never_touched(self):
-        agent = self._agent(0.9)
+        agent = self._agent(0)
         blocks = ["short result", "y" * 5000]
         assert agent._compress_results(blocks) == blocks
 

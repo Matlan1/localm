@@ -51,6 +51,12 @@ class BaseLLMBackend(ABC):
     # not told.
     last_grammar_dropped: bool = False
 
+    def count_prompt_tokens(self, messages: list[dict]) -> Optional[int]:
+        """The number of tokens *messages* (the system prompt first) take as a
+        prompt of this backend's model, counted by that model's own tokenizer,
+        or None when this backend cannot count them."""
+        return None
+
     @abstractmethod
     def chat(self, messages: list[dict], **kwargs) -> str:
         """Send messages, return the complete response string."""

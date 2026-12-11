@@ -426,7 +426,7 @@ def _guarded_lines(resp, url: str) -> Iterator:
 def _post_with_retry(url: str, *, headers: dict, json_body: dict,
                      timeout: float | tuple[float, Optional[float]],
                      stream: bool = False,
-                     verify=True, retry_503: bool = True,
+                     verify: bool | str = True, retry_503: bool = True,
                      pinned: bool = False) -> requests.Response:
     """POST with retry on 429/5xx. Returns the first non-retryable response.
 
@@ -959,6 +959,49 @@ class HTTPBackend(BaseLLMBackend):
                 f"({type(exc).__name__})")
         self._ctx_capacity_cached = latch
         return self._ctx_capacity
+
+    def count_prompt_tokens(self, messages: list[dict]) -> Optional[int]:
+        """The tokens *messages* (the system prompt first) take as a prompt of
+        the server's model, counted by that model's own tokenizer through the
+        server's ``/v1/messages/count_tokens``. None for a server that is not
+        a localm, when the server says its count is an estimate (``localm_exact``
+        not true, also an older server that does not say), or when the count
+        fails (logged at DEBUG)."""
+        if not self._is_local_server:
+            return None
+        from localm.inference.compact import COUNT_CLIENT_MARGIN_S, COUNT_WAIT_S
+        system = None
+        rest = list(messages)
+        if rest and rest[0].get("role") == "system":
+            system = str(rest.pop(0).get("content", ""))
+        body = {"model": self._model, "messages": rest}
+        if system is not None:
+            body["system"] = system
+        try:
+            started = time.monotonic()
+            resp = _post_with_retry(
+                f"{self._base_url}/messages/count_tokens", headers=self._headers(),
+                json_body=body, timeout=COUNT_WAIT_S + COUNT_CLIENT_MARGIN_S,
+                verify=self._verify, retry_503=False, pinned=self._pinned)
+            from localm.debuglog import logger
+            if not resp.ok:
+                logger.debug("coder context: the server's token count answered HTTP %s",
+                             resp.status_code)
+                return None
+            answer = resp.json()
+            n = answer.get("input_tokens")
+            if n is not None and answer.get("localm_exact") is not True:
+                logger.debug("coder context: the server's count of %s prompt tokens is "
+                             "an estimate, not used", n)
+                return None
+            logger.debug("coder context: the server counted %s prompt tokens in %.0f ms",
+                         n, (time.monotonic() - started) * 1000)
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder context: the server's token count failed (%s: %s)",
+                         type(e).__name__, e)
+            return None
+        return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
 
     def tool_format_signals(self) -> tuple:
         """``(tool format, template reasoning, model name)`` of this backend's

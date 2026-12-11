@@ -130,6 +130,8 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from localm.inference.compact import COUNT_WAIT_S
+
 from localm.inference.backends.base import (
     AdapterLoadError, AudioDecodeUnavailable, AudioInputError, ContextCapacityExceededError,
     GrammarUnsupportedError, ImageDecodeUnavailable, ImageLimitError, InvalidGrammarError,
@@ -725,6 +727,7 @@ _MUX_SIMPLE_WAIT = 2.0
 # Bounded wait for a simple request/response command (count_tokens, etc.).
 # These never touch a slow native path, so it is short.
 _SIMPLE_CMD_TIMEOUT = 30.0
+
 
 # Coarse decode-progress heartbeat on the PARENT side, mirroring llama.py's
 # _DECODE_PROGRESS_INTERVAL (an independent constant - different process, no
@@ -1744,7 +1747,7 @@ class ModelRunner:
         self.shutdown(grace=0)
 
     def _simple_request(self, name: str, payload, timeout: float = _SIMPLE_CMD_TIMEOUT,
-                        *, try_lock: bool = False):
+                        *, try_lock: bool = False, lock_wait: Optional[float] = None):
         """Send one request/response command and return its value.
 
         Holds ``_q_lock`` for the whole exchange so its reply can never be
@@ -1766,6 +1769,9 @@ class ModelRunner:
             acquired = (lock.acquire(timeout=_MUX_SIMPLE_WAIT) if mux
                         else lock.acquire(blocking=False))
             if not acquired:
+                raise RunnerBusy(name)
+        elif lock_wait is not None:
+            if not lock.acquire(timeout=lock_wait):
                 raise RunnerBusy(name)
         else:
             lock.acquire()
@@ -1833,8 +1839,14 @@ class ModelRunner:
         # caller (GgufBackend) has a chars/4 fallback for RunnerBusy.
         return self._simple_request("count_tokens", text, try_lock=True)
 
-    def count_messages_tokens(self, messages: list) -> int:
-        return self._simple_request("count_messages_tokens", messages, try_lock=True)
+    def count_messages_tokens(self, messages: list, *, wait: bool = False) -> int:
+        """The templated token count of *messages* on the worker. With *wait*
+        False raises :class:`RunnerBusy` instead of queueing behind a live
+        generation; with *wait* True it queues behind it for at most
+        ``COUNT_WAIT_S`` seconds (then raises :class:`RunnerBusy`) and returns
+        the count."""
+        return self._simple_request("count_messages_tokens", messages, try_lock=not wait,
+                                    lock_wait=COUNT_WAIT_S if wait else None)
 
     def compute_buffers(self, windows: list) -> dict:
         # try_lock: the plan that asks never queues behind a live generation.

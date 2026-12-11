@@ -699,7 +699,7 @@ def _counted_by(engines, monkeypatch):
     counted = []
     for name in ("plain", "seer"):
         eng = hs._engine_factory(name)
-        monkeypatch.setattr(eng, "count_messages_tokens",
+        monkeypatch.setattr(eng, "count_messages_tokens_exact",
                             lambda messages, _n=name: counted.append(_n) or 5)
     return counted
 
@@ -751,6 +751,27 @@ def test_count_tokens_loads_nothing_when_the_routed_model_left(vision_server, mo
     assert r.status_code == 200, r.text
     assert counted == ["plain"]
     assert not engines["seer"].loaded
+
+
+def test_count_tokens_reports_the_engines_exact_count_as_exact(vision_server, monkeypatch):
+    client, engines, _ = vision_server
+    _fix_classes(monkeypatch, cr.FIT_GPU)
+    for name in ("plain", "seer"):
+        hs._engine_factory(name).exact_tokens = 7
+    r = client.post("/v1/messages/count_tokens", json=_COUNT_IMAGE)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"input_tokens": 7, "localm_exact": True}
+
+
+def test_count_tokens_falls_back_to_the_estimate_when_the_engine_has_no_exact_count(
+        vision_server, monkeypatch):
+    client, engines, _ = vision_server
+    _fix_classes(monkeypatch, cr.FIT_GPU)
+    for name in ("plain", "seer"):
+        hs._engine_factory(name).exact_tokens = None
+    r = client.post("/v1/messages/count_tokens", json=_COUNT_IMAGE)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"input_tokens": 5, "localm_exact": False}
 
 
 def test_a_headless_job_names_the_model_it_did_not_load_and_why(job_world, monkeypatch):

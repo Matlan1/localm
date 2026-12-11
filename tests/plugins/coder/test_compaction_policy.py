@@ -671,3 +671,362 @@ def test_resume_clears_the_futile_latch(proj, home):
     agent.resume_checkpoint({"version": 1, "messages": [], "pinned_requests_dropped": 10**9})
     assert agent._compact_futile is False and agent._server_compacted is False
     assert agent._pinned_requests_dropped == 10**6
+
+
+# --------------------------------------------------------------------------- #
+#  When it compacts                                                            #
+# --------------------------------------------------------------------------- #
+
+def _fill_past(agent, tokens: int) -> None:
+    i = 0
+    while agent._prompt_tokens_estimate() <= tokens:
+        _read_turn(agent, i)
+        i += 1
+
+
+def test_nothing_is_compacted_while_the_prompt_is_under_the_high_bound_of_the_window(proj, home):
+    backend = _Backend(window=65536)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    _fill_past(agent, 65536 // 2)
+    assert agent._fill_ratio() > 0.5
+    assert agent._fill_ratio() < 0.85 + 0.05
+    snapshot = [dict(m) for m in agent._messages]
+    agent._maybe_compact(interactive=False)
+    assert agent._messages == snapshot and backend.summary_calls() == []
+
+
+def test_the_high_bound_is_the_largest_prompt_that_fits_with_its_reply(proj, home):
+    agent = _agent(proj)
+    for window in (8192, 16384, 65536, 262144):
+        assert agent._compaction_bounds(window)[0] == window - reply_reserve(window) - 256
+
+
+# --------------------------------------------------------------------------- #
+#  Fresh tool output is not cut while the window holds it                      #
+# --------------------------------------------------------------------------- #
+
+def _result(name: str, body: str, status: str = "ok") -> str:
+    return f'<tool_result name="{name}" status="{status}">\n{body}\n</tool_result>'
+
+
+def test_a_fresh_result_the_window_holds_is_kept_whole_past_half_the_window(proj, home):
+    agent = _agent(proj, _Backend(window=65536))
+    agent._messages = [{"role": "user", "content": "go"}]
+    _fill_past(agent, 65536 // 2)
+    assert agent._fill_ratio() > 0.5
+    block = _result("read_file", "line of code\n" * 2500)
+    assert agent._compress_results([block]) == [block]
+
+
+def test_a_fresh_result_the_window_cannot_hold_is_cut(proj, home):
+    block = _result("run_tests", "E   assert 1 == 2\n" * 3500, "error")
+    agent = _agent(proj, _Backend(window=16384))
+    assert agent._compress_results([block]) != [block]
+
+
+def test_a_result_no_window_holds_is_cut_to_the_room_left_keeping_head_and_tail(proj, home):
+    from localm.inference.compact import token_meter
+    agent = _agent(proj, _Backend(window=16384))
+    body = "HEAD\n" + "middle line\n" * 20000 + "TAIL"
+    out = str(agent._compress_results([_result("run_shell", body)])[0])
+    assert "HEAD" in out and "TAIL" in out and "elided to save context" in out
+    room = agent._result_room(10**9)
+    assert token_meter()(out) <= room + 100
+    assert len(out) > agent._COMPRESS_HEAD_CHARS + agent._COMPRESS_TAIL_CHARS + 2000
+
+
+# --------------------------------------------------------------------------- #
+#  The newest failing tests survive compaction                                 #
+# --------------------------------------------------------------------------- #
+
+_PYTEST_FAILURE = """\
+============================= test session starts =============================
+collected 2 items
+
+tests/test_calc.py .F                                                    [100%]
+
+================================== FAILURES ===================================
+_________________________________ test_divide _________________________________
+
+    def test_divide():
+>       assert divide(6, 3) == 3
+E       assert 2.5 == 3
+
+tests/test_calc.py:9: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/test_calc.py::test_divide - assert 2.5 == 3
+========================= 1 failed, 1 passed in 0.31s =========================
+"""
+
+
+def _failing_run(agent, output: str = _PYTEST_FAILURE) -> None:
+    """A run_tests call that failed, as the loop records it."""
+    agent._messages.append({"role": "assistant", "content":
+                            '<tool_call>\n{"name": "run_tests", "args": {}}\n</tool_call>'})
+    agent._messages.append({"role": "user", "content": _result("run_tests", output, "error")})
+    agent._session_tests.record("run_tests", {}, {"state": "failed", "detail": "1 failed"},
+                                output)
+
+
+def test_the_newest_failing_test_output_survives_dropping_old_output(proj, home):
+    agent = _agent(proj)
+    agent._messages = [{"role": "user", "content": "Fix divide."}]
+    _read_turn(agent, 0)
+    _failing_run(agent, "tests/test_calc.py::test_ok PASSED\n" * 120 + _PYTEST_FAILURE)
+    _read_turn(agent, 1)
+    _read_turn(agent, 2)
+
+    agent._drop_old_tool_output(0)
+
+    results = [m["content"] for m in agent._messages if agent._is_tool_result(m)]
+    assert "Output dropped" in results[0]
+    assert "E       assert 2.5 == 3" in results[1]
+    assert "Output dropped" in results[2]
+    assert "# module 2" in results[3]
+
+
+def test_a_passing_newest_run_leaves_the_old_failure_droppable(proj, home):
+    agent = _agent(proj)
+    agent._messages = [{"role": "user", "content": "Fix divide."}]
+    _failing_run(agent, "tests/test_calc.py::test_ok PASSED\n" * 120 + _PYTEST_FAILURE)
+    agent._session_tests.record("run_tests", {}, {"state": "passed", "detail": ""}, "2 passed")
+    _read_turn(agent, 1)
+    agent._drop_old_tool_output(0)
+    results = [m["content"] for m in agent._messages if agent._is_tool_result(m)]
+    assert "Output dropped" in results[0]
+
+
+def test_a_summary_carries_the_task_and_the_newest_failing_tests(proj, home):
+    backend = _Backend(window=16384)
+    agent = _agent(proj, backend)
+    _say(agent, "Fix divide() in calc.py so tests/test_calc.py passes.")
+    _failing_run(agent)
+    for i in range(12):
+        _read_turn(agent, i)
+
+    assert agent._compact_history(target_tokens=4000) is True
+
+    summary = str(agent._messages[0]["content"])
+    assert "Fix divide() in calc.py so tests/test_calc.py passes." in summary
+    assert "The newest test run failed" in summary
+    assert "test_divide" in summary and "assert 2.5 == 3" in summary
+
+
+def test_a_failing_pre_done_check_is_carried_into_the_summary(proj, home):
+    from localm.plugins.coder.session_tests import SessionRun
+    agent = _agent(proj, _Backend(window=16384))
+    _say(agent, "Fix divide().")
+    for i in range(12):
+        _read_turn(agent, i)
+    agent._session_tests.settle(SessionRun(
+        "failed", ["tests/test_calc.py"],
+        failed_runs=[(["tests/test_calc.py"], 1, _PYTEST_FAILURE)]))
+
+    assert agent._compact_history(target_tokens=4000) is True
+
+    summary = str(agent._messages[0]["content"])
+    assert "The newest test run failed" in summary and "assert 2.5 == 3" in summary
+
+
+def test_no_failing_section_once_the_newest_run_passed(proj, home):
+    agent = _agent(proj, _Backend(window=16384))
+    _say(agent, "Fix divide().")
+    _failing_run(agent)
+    agent._session_tests.record("run_tests", {}, {"state": "passed", "detail": ""}, "2 passed")
+    for i in range(12):
+        _read_turn(agent, i)
+    assert agent._compact_history(target_tokens=4000) is True
+    assert "The newest test run failed" not in str(agent._messages[0]["content"])
+
+
+# --------------------------------------------------------------------------- #
+#  The estimate follows the tokens the server counted                          #
+# --------------------------------------------------------------------------- #
+
+def test_the_reply_is_counted_at_the_tokens_the_server_generated(proj, home):
+    backend = _Backend(window=65536)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "write the report"}]
+    backend.last_usage = {"prompt_tokens": 10_000, "completion_tokens": 9_000}
+    agent._record_prompt_usage(agent._build_messages())
+    agent._messages.append({"role": "assistant", "content": "x" * 400})
+
+    assert agent._prompt_tokens_estimate() >= 10_000 + 9_000
+
+
+def test_the_agent_compacts_before_the_server_would_for_a_long_dense_reply(proj, home):
+    backend = _Backend(window=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "write the report"}]
+    backend.last_usage = {"prompt_tokens": 9_000, "completion_tokens": 5_500}
+    agent._record_prompt_usage(agent._build_messages())
+    agent._messages.append({"role": "assistant", "content": "r" * 600})
+    high, _low = agent._compaction_bounds(16384)
+    assert agent._prompt_tokens_estimate() > high
+
+    with patch.object(type(agent), "_compact_to", return_value=True) as compact_to:
+        agent._maybe_compact(interactive=False)
+    compact_to.assert_called_once()
+
+
+class _CountingBackend(_Backend):
+    """A backend that counts the prompt with the model's tokenizer: ``exact``
+    is what it answers."""
+
+    def __init__(self, exact, **kw):
+        super().__init__(**kw)
+        self.exact = exact
+        self.counted: list[int] = []
+
+    def count_prompt_tokens(self, messages):
+        self.counted.append(len(messages))
+        return self.exact
+
+
+def test_the_agent_compacts_on_the_tokens_the_server_counts_not_on_a_guess(proj, home):
+    backend = _CountingBackend(exact=15000, window=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    _read_turn(agent, 0)
+    assert agent._prompt_tokens_estimate() < agent._compaction_bounds(16384)[0]
+    with patch.object(type(agent), "_compact_to", return_value=True) as compact_to:
+        agent._maybe_compact(interactive=False)
+    compact_to.assert_called_once()
+    assert backend.counted, "the prompt was counted by the backend"
+
+
+def test_a_prompt_the_server_counts_as_fitting_is_not_compacted_whatever_the_estimate(
+        proj, home):
+    backend = _CountingBackend(exact=3000, window=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    for i in range(12):
+        _read_turn(agent, i)
+    assert agent._prompt_tokens_estimate() > agent._compaction_bounds(16384)[0]
+    with patch.object(type(agent), "_compact_to") as compact_to:
+        agent._maybe_compact(interactive=False)
+    compact_to.assert_not_called()
+
+
+def test_a_backend_that_cannot_count_falls_back_to_the_estimate_and_says_so_once(
+        proj, home):
+    agent = _agent(proj, _Backend(window=16384))
+    agent._messages = [{"role": "user", "content": "go"}]
+    with patch("localm.debuglog.logger") as log:
+        first = agent._prompt_tokens_now()
+        agent._prompt_tokens_now()
+    assert first == agent._prompt_tokens_estimate()
+    infos = [c for c in log.info.call_args_list if "cannot count" in str(c)]
+    assert len(infos) == 1
+
+
+def test_a_failing_count_falls_back_to_the_estimate(proj, home):
+    class _Broken(_Backend):
+        def count_prompt_tokens(self, messages):
+            raise OSError("server gone")
+    agent = _agent(proj, _Broken(window=16384))
+    agent._messages = [{"role": "user", "content": "go"}]
+    assert agent._prompt_tokens_now() == agent._prompt_tokens_estimate()
+
+
+def test_a_server_whose_count_is_only_an_estimate_gets_the_logged_fallback(proj, home):
+    """The coder never takes an estimate for the server's count: a backend that
+    answers None (the server said its count is an estimate) is the named
+    fallback, logged once, and the coder's own estimate decides."""
+    backend = _CountingBackend(exact=None, window=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    for i in range(12):
+        _read_turn(agent, i)
+    with patch("localm.debuglog.logger") as log, \
+            patch.object(type(agent), "_compact_to", return_value=True) as compact_to:
+        agent._maybe_compact(interactive=False)
+        agent._maybe_compact(interactive=False)
+    assert compact_to.called, "the estimate decided"
+    infos = [c for c in log.info.call_args_list if "cannot count" in str(c)]
+    assert len(infos) == 1
+
+
+def test_the_decision_to_compact_is_logged_with_the_window_the_bound_and_the_count(
+        proj, home, caplog):
+    import logging
+    backend = _CountingBackend(exact=15000, window=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    high, _low = agent._compaction_bounds(16384)
+    with caplog.at_level(logging.DEBUG, logger="localm"), \
+            patch.object(type(agent), "_compact_to", return_value=True):
+        agent._maybe_compact(interactive=False)
+    line = [r.getMessage() for r in caplog.records
+            if "coder context: window" in r.getMessage()]
+    assert line == [f"coder context: window 16384, high bound {high}, prompt 15000 "
+                    "(exact count): compacting"]
+
+
+def test_a_decision_made_on_the_estimate_says_so(proj, home, caplog):
+    import logging
+    agent = _agent(proj, _Backend(window=16384))
+    agent._messages = [{"role": "user", "content": "go"}]
+    with caplog.at_level(logging.DEBUG, logger="localm"):
+        agent._maybe_compact(interactive=False)
+    assert any("(estimate count): no compaction" in r.getMessage() for r in caplog.records)
+
+
+def test_a_prompt_between_the_old_85_percent_rule_and_the_window_bound_is_not_compacted(
+        proj, home):
+    window = 65536
+    old_high = int(window * 0.85)
+    backend = _CountingBackend(exact=old_high + 1500, window=window)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    high, _low = agent._compaction_bounds(window)
+    assert old_high < backend.exact < high
+    with patch.object(type(agent), "_compact_to") as compact_to:
+        agent._maybe_compact(interactive=False)
+    compact_to.assert_not_called()
+    backend.exact = high + 1
+    with patch.object(type(agent), "_compact_to", return_value=True) as compact_to:
+        agent._maybe_compact(interactive=False)
+    compact_to.assert_called_once()
+
+
+def test_a_longer_reply_makes_room_by_the_exact_count_after_compacting(proj, home):
+    backend = _CountingBackend(exact=9000, window=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    agent._reply_limit = 4096
+    agent._reply_usage = {"prompt_tokens": 12000, "completion_tokens": 4096}
+    with patch.object(type(agent), "_compact_to", return_value=True):
+        limit, _ceiling, _measured = agent._raise_reply_limit()
+    assert limit == 16384 - 9000
+
+
+def test_the_fallback_to_the_estimate_is_announced_once_as_an_info_event(proj, home):
+    agent = _agent(proj, _Backend(window=16384))
+    agent._messages = [{"role": "user", "content": "go"}]
+    agent._prompt_tokens_now()
+    agent._prompt_tokens_now()
+    said = [t for t in _info(agent) if "cannot count the prompt's tokens exactly" in t]
+    assert len(said) == 1
+
+
+def test_the_fallback_notice_reaches_a_terminal_user_with_no_event_sink(proj, home):
+    agent = _agent(proj, _Backend(window=16384), on_event=None)
+    agent._messages = [{"role": "user", "content": "go"}]
+    with patch("localm.plugins.coder.agent.context.print_info") as shown:
+        agent._prompt_tokens_now()
+        agent._prompt_tokens_now()
+    shown.assert_called_once()
+    assert "cannot count the prompt's tokens exactly" in shown.call_args.args[0]
+
+
+def test_the_fallback_notice_goes_to_the_progress_sink_when_there_is_one(proj, home):
+    agent = _agent(proj, _Backend(window=16384), on_event=None)
+    agent.progress_sink = lambda text: None
+    agent._messages = [{"role": "user", "content": "go"}]
+    with patch.object(type(agent), "_say_progress") as said, \
+            patch("localm.plugins.coder.agent.context.print_info") as shown:
+        agent._prompt_tokens_now()
+    said.assert_called_once()
+    shown.assert_not_called()

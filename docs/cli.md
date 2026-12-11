@@ -1329,10 +1329,11 @@ measured, a GGUF reply can also depend on the requests the model answered before
 `--anthropic` ignores the flag because the Anthropic API has no seed parameter.
 
 **When the session compacts.** The agent compacts on its own, in the terminal as well
-as in unattended runs, when the next request would take more than 85% of the model's
-context window (or would leave less than the server's reply reserve free), and brings it
-down to about half the window (less on a small one: about a quarter at 4096 tokens). It counts from the prompt size the server reported for
-the last request. First it drops the output of older tool calls from the context (a file
+as in unattended runs, when the next request would take more than the model's context
+window less the server's reply reserve and 256 tokens, and brings it down to about half
+the window (less on a small one: about a quarter at 4096 tokens). It counts the prompt
+with the model's own tokenizer through the server (`/v1/messages/count_tokens`); when the
+server cannot count exactly, the agent says so once and estimates the size instead. First it drops the output of older tool calls from the context (a file
 read, a command's output), keeping a short note of which tool ran on what; the model runs
 the tool again when it needs that output. Only when that is not enough does it summarise
 older turns. Your current request is kept word for word in the summary; earlier messages you wrote

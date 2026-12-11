@@ -23,7 +23,7 @@ from ..parser import (
     _EXPLICIT_FENCE_LANGS, _try_parse_body, call_head_fragment, call_remnant_end,
     invented_result_at, unfinished_call)
 from .constants import (
-    _COMPACT_AUTO_RATIO, _COMPACT_KEEP_OUTPUT_RATIO, _COMPACT_TARGET_RATIO,
+    _COMPACT_KEEP_OUTPUT_RATIO, _COMPACT_TARGET_RATIO,
     _DEFAULT_CTX_TOKENS,
 )
 from localm.textguard import compose, slice_guarded
@@ -1008,12 +1008,22 @@ class _ContextMixin:
         except Exception:
             return _DEFAULT_CTX_TOKENS
 
+    @staticmethod
+    def _message_text(message: dict) -> str:
+        """The text of *message*: its content, the text parts joined when it
+        is a list."""
+        content = message.get("content", "")
+        if isinstance(content, list):
+            content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+        return str(content)
+
     def _record_prompt_usage(self, messages: list[dict]) -> None:
         """Remember the prompt token count the backend reported for the request
         just made with *messages* (the system prompt followed by
         ``self._messages`` at that time), as the base of
-        ``_prompt_tokens_estimate``. Forgets the base when no count was
-        reported."""
+        ``_prompt_tokens_estimate``, and the reply's token count
+        (``completion_tokens``, which sizes the assistant message that
+        follows). Forgets the base when no count was reported."""
         if getattr(self.backend, "last_reply_compacted", False) is True:
             self._usage_base = None
             self._server_compacted = True
@@ -1026,31 +1036,66 @@ class _ContextMixin:
                 and messages[0].get("content") == self._system_prompt):
             self._usage_base = (tokens, count, self._messages[count - 1],
                                 len(self._system_prompt))
+            done = usage.get("completion_tokens") if isinstance(usage, dict) else None
+            self._usage_completion = (done if isinstance(done, int)
+                                      and not isinstance(done, bool) and done > 0 else 0)
         else:
             self._usage_base = None
 
     def _prompt_tokens_estimate(self) -> int:
         """Tokens the next request's prompt is expected to take: the count the
         backend reported for the last request plus an estimate of the messages
-        added since (``localm.inference.compact.token_meter`` and 4 tokens per
-        message), or that estimate of the system prompt and every message when
-        no reported count still describes the current history."""
+        added since (``localm.inference.compact.token_meter`` and 4 tokens per message; the first of
+        them, when it is the assistant reply to that request, at least its
+        reported ``completion_tokens``), or that estimate of the system prompt
+        and every message when no reported count still describes the current
+        history."""
         from localm.inference.compact import token_meter
         measure = token_meter()
 
         def _size(m: dict) -> int:
-            content = m.get("content", "")
-            if isinstance(content, list):
-                content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
-            return measure(str(content)) + 4
+            return measure(self._message_text(m)) + 4
 
         base = getattr(self, "_usage_base", None)
         if base is not None:
             tokens, count, last, sys_len = base
             if (count <= len(self._messages) and self._messages[count - 1] is last
                     and sys_len == len(self._system_prompt)):
-                return tokens + sum(_size(m) for m in self._messages[count:])
+                added = [_size(m) for m in self._messages[count:]]
+                done = getattr(self, "_usage_completion", 0)
+                if added and done and self._messages[count].get("role") == "assistant":
+                    added[0] = max(added[0], done + 4)
+                return tokens + sum(added)
         return measure(self._system_prompt) + sum(_size(m) for m in self._messages)
+
+    def _prompt_tokens_now(self) -> int:
+        """Tokens the next request's prompt takes, counted by the model's own
+        tokenizer through the backend (``count_prompt_tokens``) on the
+        messages that request sends. When the backend cannot count (a server
+        that is not localm's, or a count that fails), the estimate of
+        ``_prompt_tokens_estimate`` stands in: that fallback is announced once
+        per agent (``_announce``: an ``info`` event, else the progress sink or
+        the console; also logged at INFO) and each failed count is logged at
+        DEBUG."""
+        from localm.debuglog import logger
+        count = getattr(self.backend, "count_prompt_tokens", None)
+        n = None
+        if callable(count):
+            try:
+                n = count(self._build_messages())
+            except Exception as e:
+                logger.debug("coder context: counting the prompt failed: %r", e)
+        if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+            self._count_source = "exact"
+            return n
+        self._count_source = "estimate"
+        if not getattr(self, "_count_fallback_logged", False):
+            self._count_fallback_logged = True
+            text = ("This server cannot count the prompt's tokens exactly, so the "
+                    "agent estimates its size and may compact a little early or late.")
+            logger.info("coder context: %s", text)
+            self._announce(text)
+        return self._prompt_tokens_estimate()
 
     def _fill_ratio(self) -> float:
         """Fraction of the context window the next prompt is expected to take
@@ -1064,20 +1109,50 @@ class _ContextMixin:
         """``(high, low)`` for a *window*-token context: compaction starts when
         the expected prompt is over *high* and aims for at most *low*.
 
-        *high* is the smaller of ``_COMPACT_AUTO_RATIO`` of the window and the
-        window less the server's reply reserve
-        (``localm.inference.compact.reply_reserve``) and 256 tokens, so the
-        agent compacts before a localm server would. *low* is
+        *high* is the window less the server's reply reserve
+        (``localm.inference.compact.reply_reserve``) and 256 tokens: the
+        largest prompt that still fits the window with its reply, so the agent
+        compacts before a localm server would and not earlier. *low* is
         ``_COMPACT_TARGET_RATIO`` of the window, at most 60% of *high*."""
         from localm.inference.compact import reply_reserve
-        high = min(int(window * _COMPACT_AUTO_RATIO), window - reply_reserve(window) - 256)
-        high = max(1, high)
+        high = max(1, window - reply_reserve(window) - 256)
         low = min(int(window * _COMPACT_TARGET_RATIO), int(high * 0.6))
         return high, low
 
+    def _newest_test_run(self) -> Optional[tuple]:
+        """``(state, output, tool)`` of the newest test run of this run
+        (``SessionTests.last_run``), or None before any."""
+        tests = getattr(self, "_session_tests", None)
+        last = getattr(tests, "last_run", None)
+        return last if isinstance(last, tuple) and len(last) == 3 else None
+
+    def _failing_test_message(self) -> Optional[int]:
+        """Index in ``_messages`` of the tool-result message that holds the
+        output of the newest test run when that run failed and a tool ran it:
+        the newest tool-result message naming that tool that contains the end
+        of the run's output. None when the newest run passed, came from the
+        pre-done check, or its message is not found."""
+        last = self._newest_test_run()
+        if last is None or last[0] != "failed" or not last[2]:
+            return None
+        _state, output, tool = last
+        end = str(output).strip()[-120:]
+        if not end:
+            return None
+        head = f'<tool_result name="{tool}"'
+        for i in range(len(self._messages) - 1, -1, -1):
+            m = self._messages[i]
+            if not self._is_tool_result(m):
+                continue
+            content = str(m.get("content", ""))
+            if head in content and end in content:
+                return i
+        return None
+
     def _drop_old_tool_output(self, keep_tokens: int) -> int:
         """Replace the body of every tool-result message older than the newest
-        ones that fit *keep_tokens* (the newest one always stays) with a short
+        ones that fit *keep_tokens* (the newest one always stays, and so does
+        the output of a failing newest test run, ``_failing_test_message``) with a short
         note naming the tool, its targets and the size dropped, and shorten
         long argument values in the assistant messages before them. A message
         already dropped, or one no longer than its note would be, is left as it
@@ -1090,9 +1165,10 @@ class _ContextMixin:
         kept = used = 0
         dropped = 0
         cutoff = None
+        failing = self._failing_test_message()
         for i in range(len(msgs) - 1, -1, -1):
             m = msgs[i]
-            if not self._is_tool_result(m):
+            if not self._is_tool_result(m) or i == failing:
                 continue
             content = str(m.get("content", ""))
             if len(content) < 4000 and _DROPPED_OUTPUT_MARK in content[:400]:
@@ -1160,13 +1236,13 @@ class _ContextMixin:
     def _compact_to_inner(self, target_tokens: int, window: int, *, summarise: bool) -> bool:
         before = list(self._messages)
         dropped = self._drop_old_tool_output(int(window * _COMPACT_KEEP_OUTPUT_RATIO))
-        if self._prompt_tokens_estimate() > target_tokens:
+        if self._prompt_tokens_now() > target_tokens:
             dropped += self._drop_old_tool_output(0)
         # True when _drop_old_tool_output replaced any message (a dropped result
         # or shortened call arguments).
         changed = (len(before) != len(self._messages)
                    or any(a is not b for a, b in zip(before, self._messages, strict=True)))
-        if self._prompt_tokens_estimate() <= target_tokens:
+        if self._prompt_tokens_now() <= target_tokens:
             if dropped:
                 self._compaction_say(
                     f"Dropped the output of {dropped} earlier tool call(s) from the "
@@ -1273,6 +1349,16 @@ ws     ::= [ \t\n\r]*
         ``compaction`` notice with the same text."""
         self._emit("info", text=text)
         self._audit.notice("compaction", text)
+        if getattr(self, "on_event", None) is None:
+            if getattr(self, "progress_sink", None) is not None:
+                self._say_progress(text)
+            else:
+                print_info(text)
+
+    def _announce(self, text: str) -> None:
+        """Tell the user *text*: an ``info`` event, plus the progress sink or the
+        console when no event sink is set."""
+        self._emit("info", text=text)
         if getattr(self, "on_event", None) is None:
             if getattr(self, "progress_sink", None) is not None:
                 self._say_progress(text)
@@ -1434,7 +1520,9 @@ ws     ::= [ \t\n\r]*
         """The working-state block ``_compact_history`` appends after the prose
         summary: changed files with line counts, the verify command's last
         state and code files written since the last test run (all from the
-        session's own records), then the durable notes the model extracted
+        session's own records), the failing tests of the newest test run when
+        it failed (``failure_report`` of its output, within half the block's
+        cap, range-marked untrusted), then the durable notes the model extracted
         (range-marked untrusted). Fits ``_working_state_chars()``: the oldest
         notes are left out first down to the newest three, then fewer files
         are listed down to five, then the rest of the notes and files; each
@@ -1456,7 +1544,12 @@ ws     ::= [ \t\n\r]*
             verify_line = f"Verification `{_verify.command_text(verify_cmd)}`: {state}"
         unverified = sorted(getattr(self, "_unverified_writes", None) or ())
         notes = list(getattr(self, "_durable_notes", None) or [])
-        if not stats and not verify_line and not unverified and not notes:
+        failing = ""
+        last = self._newest_test_run()
+        if last is not None and last[0] == "failed":
+            from ..failure_report import failure_report
+            failing = failure_report(last[1], max(400, self._working_state_chars() // 2))
+        if not stats and not verify_line and not unverified and not notes and not failing:
             return ""
 
         def _render(n_files: int, n_notes: int):
@@ -1475,6 +1568,9 @@ ws     ::= [ \t\n\r]*
                         if shown else f"{rest} file(s)")
                 lines.append(f"Code files written since the last test run: {text}")
             parts: list = [_WORKING_STATE_HEADER, *(f"\n{ln}" for ln in lines)]
+            if failing:
+                parts.extend(["\nThe newest test run failed; its failing tests:\n",
+                              untrusted_span(failing)])
             if notes:
                 parts.append("\nDurable notes (extracted by the model from earlier turns):")
                 if n_notes < len(notes):
@@ -1785,49 +1881,90 @@ ws     ::= [ \t\n\r]*
         return True
 
     # Tool-result compression thresholds
-    _COMPRESS_FILL_RATIO = 0.50   # only compress when context is half full
-
     _COMPRESS_MIN_CHARS  = 6000   # blocks smaller than this are never touched
 
-    _COMPRESS_HEAD_CHARS = 3000   # kept from the start of a compressed block
+    _COMPRESS_HEAD_CHARS = 3000   # least kept from the start of a compressed block
 
-    _COMPRESS_TAIL_CHARS = 1000   # kept from the end (errors usually live here)
+    _COMPRESS_TAIL_CHARS = 1000   # least kept from the end (errors usually live here)
+
+    # Tokens of a compacted history kept for the summary message beside the
+    # system prompt (as in _keep_count).
+    _SUMMARY_ALLOWANCE_TOKENS = 1500
+
+    def _result_room(self, needed: int) -> Optional[int]:
+        """Tokens new tool results may take: the high bound
+        (``_compaction_bounds``) of the context window less the system prompt
+        and a summary message, which is what a history compacted to its least
+        leaves them. None while no window is known (a localm server that has
+        not reported one, or a backend that reports none and has no
+        ``assume_ctx_window``). *needed* is the size of the results."""
+        window = self._known_ctx_window()
+        if window is None:
+            if (self._ctx_window_pending()
+                    or getattr(self.backend, "assume_ctx_window", False) is not True):
+                return None
+            window = self._ctx_window_tokens()
+        from localm.inference.compact import token_meter
+        fixed = token_meter()(self._system_prompt) + self._SUMMARY_ALLOWANCE_TOKENS
+        return max(0, self._compaction_bounds(window)[0] - fixed)
 
     def _compress_results(self, blocks: list[str]) -> list[str]:
         """
-        Shrink oversized tool-result blocks once the context window is more
-        than half full. Keeps the head (context) and tail (errors, summaries)
-        of each block and marks the elision, so the agent knows output was
-        dropped and can re-read specific files if it needs the middle.
+        Shrink oversized tool-result blocks only when the batch could not fit
+        the largest window the model reaches even beside a history compacted
+        to its least (``_result_room``). Each block over
+        ``_COMPRESS_MIN_CHARS`` keeps the same share of its length, at least
+        ``_COMPRESS_HEAD_CHARS`` of its head and ``_COMPRESS_TAIL_CHARS`` of
+        its tail (errors, summaries) with the head taking three quarters, so
+        the batch fits; the elision is marked, so the agent knows output was
+        dropped and can re-run the tool on a narrower target. Any batch that
+        fits is returned unchanged: the older history is compacted before the
+        next request instead (``_maybe_compact``).
         """
-        if self._fill_ratio() < self._COMPRESS_FILL_RATIO:
+        from localm.inference.compact import token_meter
+        measure = token_meter()
+        sizes = [measure(b) for b in blocks]
+        room = self._result_room(sum(sizes))
+        if room is None or sum(sizes) <= room:
             return blocks
-        compressed = []
-        for block in blocks:
-            if len(block) <= self._COMPRESS_MIN_CHARS:
-                compressed.append(block)
+        big = [i for i, b in enumerate(blocks) if len(b) > self._COMPRESS_MIN_CHARS]
+        if not big:
+            return blocks
+        small = sum(s for i, s in enumerate(sizes) if i not in big)
+        big_total = sum(sizes[i] for i in big)
+        share = max(0, room - small) / max(1, big_total)
+        least = self._COMPRESS_HEAD_CHARS + self._COMPRESS_TAIL_CHARS
+        compressed = list(blocks)
+        for i in big:
+            block = blocks[i]
+            keep = max(least, int(len(block) * share))
+            if keep >= len(block):
                 continue
-            dropped = len(block) - self._COMPRESS_HEAD_CHARS - self._COMPRESS_TAIL_CHARS
-            compressed.append(compose(
-                slice_guarded(block, 0, self._COMPRESS_HEAD_CHARS),
+            tail = max(self._COMPRESS_TAIL_CHARS, keep // 4)
+            head = keep - tail
+            dropped = len(block) - head - tail
+            compressed[i] = compose(
+                slice_guarded(block, 0, head),
                 f"\n[... {dropped} chars of tool output elided to save context - "
                 "re-run the tool on a narrower target if you need the middle ...]\n",
-                slice_guarded(block, len(block) - self._COMPRESS_TAIL_CHARS, len(block)),
-            ))
+                slice_guarded(block, len(block) - tail, len(block)),
+            )
         return compressed
 
     def _maybe_compact(self, interactive: bool) -> None:
-        """Compact when the expected prompt is over the high bound of the
-        backend's reported window (see ``_compaction_bounds``), down to its low
-        bound (see ``_compact_to``). When the backend reports no window, the
-        window is the configured ``n_ctx`` (``_ctx_window_tokens``) and the
-        warning says it is assumed, for a backend with ``assume_ctx_window``;
-        any other backend (a localm server included, which compacts for itself
-        until its first reply reports its window) is not compacted ahead of the
-        server. When the history is still over the high
-        bound afterwards, warns once per session that the window is too small
-        (on the console in an interactive session, else as an ``info``
-        event)."""
+        """Compact when the next request's prompt, counted by the model's own
+        tokenizer (``_prompt_tokens_now``), is over the high bound of the
+        backend's reported window (see ``_compaction_bounds``: the window less
+        the reply reserve), down to its low bound (see ``_compact_to``). When
+        the backend reports no window, the window is the configured ``n_ctx``
+        (``_ctx_window_tokens``) and the warning says it is assumed, for a
+        backend with ``assume_ctx_window``; any other backend (a localm server
+        included, which compacts for itself until its first reply reports its
+        window) is not compacted ahead of the server. A reply the server
+        compacted compacts the history at once. When the history is still over
+        the high bound afterwards, warns once per session that the window is
+        too small (on the console in an interactive session, else as an
+        ``info`` event)."""
         window = self._known_ctx_window()
         assumed = window is None
         if window is None:
@@ -1838,12 +1975,18 @@ ws     ::= [ \t\n\r]*
         if getattr(self, "_server_compacted", False):
             self._server_compacted = False
             self._compact_futile = False
-        elif self._prompt_tokens_estimate() <= high:
-            self._compact_futile = False
-            return
+        else:
+            prompt = self._prompt_tokens_now()
+            from localm.debuglog import logger
+            logger.debug("coder context: window %d, high bound %d, prompt %d (%s count): %s",
+                         window, high, prompt, getattr(self, "_count_source", "estimate"),
+                         "compacting" if prompt > high else "no compaction")
+            if prompt <= high:
+                self._compact_futile = False
+                return
         self._compact_to(low, window,
                          summarise=not getattr(self, "_compact_futile", False))
-        expected = self._prompt_tokens_estimate()
+        expected = self._prompt_tokens_now()
         self._compact_futile = expected > high
         if expected > high and not getattr(self, "_compact_warned", False):
             self._compact_warned = True

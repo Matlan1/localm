@@ -32,8 +32,12 @@ class _Stub:
     *loaded* says whether a model is resident (its window is reported)."""
 
     def __init__(self, *, localm=True, token=None, loaded=True, whoami_pad=0,
-                 whoami_delay=0.0, whoami_drip=0.0):
+                 whoami_delay=0.0, whoami_drip=0.0, ctx_model="m"):
         self.localm, self.token, self.loaded = localm, token, loaded
+        self.ctx_model = ctx_model
+        self.counted_tokens = 4321
+        self.count_exact = True
+        self.count_status = 200
         self.whoami_pad = whoami_pad
         self.whoami_delay, self.whoami_drip = whoami_delay, whoami_drip
         self.seen: list[tuple[str, str, str | None, dict | None]] = []
@@ -81,8 +85,8 @@ class _Stub:
                                                           "without the shell token"})
                     return self._send(200, {
                         "effective_ctx_max": WINDOW if stub.loaded else None,
-                        "effective_ctx_model": "m" if stub.loaded else None,
-                        "effective_ctx_model_key": "m" if stub.loaded else None})
+                        "effective_ctx_model": stub.ctx_model if stub.loaded else None,
+                        "effective_ctx_model_key": stub.ctx_model if stub.loaded else None})
                 return self._send(404, {"detail": "not found"})
 
             def do_POST(self):
@@ -90,6 +94,11 @@ class _Stub:
                 body = json.loads(self.rfile.read(n) or b"{}")
                 stub.seen.append(("POST", self.path,
                                   self.headers.get("Authorization"), body))
+                if self.path == "/v1/messages/count_tokens" and stub.count_status != 200:
+                    return self._send(stub.count_status, {"detail": "refused"})
+                if self.path == "/v1/messages/count_tokens":
+                    return self._send(200, {"input_tokens": stub.counted_tokens,
+                                            "localm_exact": stub.count_exact})
                 usage = {"prompt_tokens": 10, "completion_tokens": 2,
                          "total_tokens": 12}
                 if stub.localm:
@@ -452,3 +461,81 @@ def test_coder_doctor_and_the_repl_doctor_run_the_same_checks():
     from localm.plugins.coder.cli import _main, repl
     assert "run_doctor(work_dir, backend" in inspect.getsource(_main._run_doctor)
     assert "run_doctor(" in inspect.getsource(repl)
+
+
+# --------------------------------------------------------------------------- #
+#  The window the model grows to, and asking for it                            #
+# --------------------------------------------------------------------------- #
+
+def test_the_backend_counts_the_prompt_with_the_servers_tokenizer(stub_factory):
+    stub = stub_factory()
+    backend = _url_backend(stub)
+    n = backend.count_prompt_tokens([
+        {"role": "system", "content": "be brief"},
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "hi"}])
+    assert n == 4321
+    (_m, path, _auth, body), = [s for s in stub.posts() if "count_tokens" in s[1]]
+    assert path == "/v1/messages/count_tokens"
+    assert body["system"] == "be brief"
+    assert [m["role"] for m in body["messages"]] == ["user", "assistant"]
+
+
+def test_a_server_that_is_not_a_localm_cannot_count(stub_factory):
+    stub = stub_factory(localm=False)
+    assert _url_backend(stub).count_prompt_tokens(
+        [{"role": "user", "content": "hello"}]) is None
+    assert not [s for s in stub.posts() if "count_tokens" in s[1]]
+
+
+def test_a_refused_count_is_none(stub_factory):
+    stub = stub_factory()
+    stub.counted_tokens = None
+    assert _url_backend(stub).count_prompt_tokens(
+        [{"role": "user", "content": "hello"}]) is None
+
+
+def test_a_count_the_server_says_is_an_estimate_is_not_used(stub_factory):
+    stub = stub_factory()
+    stub.count_exact = False
+    assert _url_backend(stub).count_prompt_tokens(
+        [{"role": "user", "content": "hello"}]) is None
+
+
+def test_a_count_from_a_server_that_does_not_say_is_not_used(stub_factory):
+    stub = stub_factory()
+    stub.count_exact = None
+    assert _url_backend(stub).count_prompt_tokens(
+        [{"role": "user", "content": "hello"}]) is None
+
+
+def test_a_refused_count_logs_the_status_it_got(stub_factory):
+    from unittest.mock import patch
+    stub = stub_factory()
+    stub.count_status = 503
+    with patch("localm.debuglog.logger") as log:
+        assert _url_backend(stub).count_prompt_tokens(
+            [{"role": "user", "content": "hello"}]) is None
+    assert any("HTTP 503" in str(c.args[0]) % c.args[1:] for c in log.debug.call_args_list)
+
+
+def test_the_client_waits_longer_than_the_server_does_for_an_exact_count(stub_factory):
+    from unittest.mock import patch
+
+    import localm.inference.backends._hf_runner as hf_runner
+    import localm.inference.backends.llamacpp._runner as gguf_runner
+    from localm.inference.compact import COUNT_CLIENT_MARGIN_S, COUNT_WAIT_S
+    stub = stub_factory()
+    seen = {}
+    real = __import__("localm.plugins.coder.backends.http", fromlist=["x"])._post_with_retry
+
+    def _capture(url, **kw):
+        seen["timeout"] = kw["timeout"]
+        return real(url, **kw)
+
+    with patch("localm.plugins.coder.backends.http._post_with_retry", _capture):
+        assert _url_backend(stub).count_prompt_tokens(
+            [{"role": "user", "content": "hello"}]) == 4321
+    assert COUNT_CLIENT_MARGIN_S > 0
+    assert seen["timeout"] == COUNT_WAIT_S + COUNT_CLIENT_MARGIN_S > COUNT_WAIT_S
+    assert gguf_runner.COUNT_WAIT_S == hf_runner.COUNT_WAIT_S == COUNT_WAIT_S

@@ -1010,6 +1010,13 @@ class BaseBackend(ABC):
         """
         return max(1, len(text) // 4)
 
+    def count_messages_tokens_exact(self, messages: list[dict]) -> Optional[int]:
+        """The token count of *messages* with the model's own tokenizer and chat
+        template, waiting behind a live generation for it when need be; None
+        when only an estimate is possible (the base: no exact tokenizer, a model
+        not loaded, or a count that failed). Never an estimate."""
+        return None
+
     def count_messages_tokens(self, messages: list[dict]) -> int:
         """
         Return the estimated number of tokens in a list of structured messages,
