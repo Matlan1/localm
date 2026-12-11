@@ -186,6 +186,7 @@ class _SessionMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
         _session_tests: Any
+        _failure_signature: dict
 
         def _init_tool_hooks(self, cwd: Path) -> None: ...
 

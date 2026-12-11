@@ -909,6 +909,9 @@ class _LoopMixin:
         _breakers_nudged: set
         _reads_seen: dict
         _write_window: Any
+        _changed_files: dict
+
+        def _accumulate_usage(self) -> None: ...
 
         def changed_files(self) -> list[dict]: ...
         def created_and_deleted_files(self) -> list[str]: ...
