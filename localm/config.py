@@ -499,7 +499,7 @@ def contain_gpu_caches() -> None:
 LOCALM_ENV_PREFIX = "LOCALM_"
 
 
-def user_command_env(base: Optional[dict] = None) -> dict:
+def user_command_env(base: Optional[dict] = None, keep_localm: bool = False) -> dict:
     """*base* (default: a copy of the process environment) without the cache
     locations localm pinned for itself and without any ``LOCALM_*`` variable
     (``LOCALM_MODE``, ``LOCALM_HOME``, ``LOCALM_API_KEY`` ...), for a command the
@@ -510,7 +510,11 @@ def user_command_env(base: Optional[dict] = None) -> dict:
     equal to the pin marker, ``HF_TOKEN_PATH`` equal to the default login
     location localm pinned it to), each GPU cache variable equal to its pin
     marker, and the markers. A value the user set is left exactly as set, so a
-    command sees the caches and login it would see outside localm."""
+    command sees the caches and login it would see outside localm.
+
+    *keep_localm* True leaves the other ``LOCALM_*`` variables in place, for a
+    process localm itself launches (an MCP server such as ``localm mcp``) that
+    needs the install's ``LOCALM_HOME``, ``LOCALM_API_KEY`` and ``LOCALM_URL``."""
     env = dict(os.environ if base is None else base)
     hf_pin = env.pop(_HF_PIN_MARKER, None)
     if hf_pin is not None and env.get("HF_HOME") == hf_pin:
@@ -522,6 +526,8 @@ def user_command_env(base: Optional[dict] = None) -> dict:
         if pin is not None and env.get(var) == pin:
             del env[var]
     env = hiprtc_std.without(env)
+    if keep_localm:
+        return env
     return {name: value for name, value in env.items()
             if not name.upper().startswith(LOCALM_ENV_PREFIX)}
 

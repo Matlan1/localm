@@ -35,8 +35,9 @@ server mode, the chat or coder mode when the request's ``X-Client-Id`` is
 ``chat`` or ``coder``, and the mode in its ``X-Localm-Session-Mode`` header
 (see :class:`CallerRecorder`).
 
-CLI ``--mode`` flags set the ``LOCALM_MODE`` env var so child processes
-inherit the override.  A chat REPL or coder session keeps the mode it started
+CLI ``--mode`` flags set the ``LOCALM_MODE`` env var so the processes localm
+launches itself (a model server, an MCP server) inherit the override; the
+coder's project commands (tests, shell, hooks) run without it.  A chat REPL or coder session keeps the mode it started
 with (its JSONL file is opened at startup).  The server follows a change to
 the config at once through :class:`SessionRecorder`: the next recorded
 exchange goes to files opened for the new mode, or to none in privacy mode.

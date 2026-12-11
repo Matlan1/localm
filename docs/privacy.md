@@ -30,8 +30,9 @@ Set globally (`mode`), per surface (`chat_mode`, `coder_mode`, which inherit the
 global when unset), by the `--mode` flag on `localm gui` / `serve` / `run`, by the
 `LOCALM_MODE` environment variable, in the desktop launcher's Privacy card, or in
 the app under Settings > Privacy & data. The `--mode` flag works by setting the
-`LOCALM_MODE` environment variable for the process (and its children), so the two
-are one precedence level, not two. Precedence: `LOCALM_MODE` env (direct, or via
+`LOCALM_MODE` environment variable for the process (and the processes localm
+launches itself, such as an MCP server; the coder's project commands run without
+any `LOCALM_*` variable), so the two are one precedence level, not two. Precedence: `LOCALM_MODE` env (direct, or via
 `--mode`) > a project's `.localcoder/config.toml` `mode` (coder surface only) >
 per-surface config (`chat_mode` / `coder_mode`) > global config (`mode`) > the
 surface's default. See `localm/audit.py`.

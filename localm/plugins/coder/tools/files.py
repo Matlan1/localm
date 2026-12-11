@@ -32,6 +32,7 @@ from ..indexer import _SKIP_DIRS, _SYMBOL_LANGS, _TEXT_EXTS
 from .._patch import closest_snippet as _closest_snippet
 from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
+from . import definition_users as _definitions
 from ..pycheck import CheckUnavailable
 from ..syntaxcheck import (CHECKED_SUFFIXES, MAX_TREE_SITTER_BYTES, compile_python,
                            current_python_judge, other_syntax_note, python_fallback_error,
@@ -469,106 +470,36 @@ def _with_test_shrink(result: ToolResult, changes: list) -> ToolResult:
                               changes=result.changes)
 
 
-def _module_definitions(text: str) -> Optional[dict[str, str]]:
-    """The names a Python module defines at its top level (functions, classes,
-    assigned names) mapped to what each is, or None when *text* does not parse."""
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError):
-        return None
-    found: dict[str, str] = {}
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            found[node.name] = "function"
-        elif isinstance(node, ast.ClassDef):
-            found[node.name] = "class"
-        elif isinstance(node, ast.Assign):
-            for target in node.targets:
-                for name in ast.walk(target):
-                    if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store):
-                        found[name.id] = "module-level assignment"
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            found[node.target.id] = "module-level assignment"
-    return found
-
-
-# Most files the search for users of a removed definition reads, the largest
-# file it reads, and the most users it names.
-_USER_SEARCH_FILES = 4000
-_USER_SEARCH_BYTES = 1_000_000
-_USERS_NAMED = 8
-
-
-def _definition_users(cwd: Path, changed: Path, after: str, name: str) -> list[str]:
-    """Where *name* is still used in the project after *changed* became *after*:
-    ``path:line (this file)``, ``path:line (imports it)`` or ``path:line``, the
-    first line of each file, at most ``_USERS_NAMED`` files (a last entry says
-    how many more)."""
-    word = re.compile(rf"\b{re.escape(name)}\b")
-    found: list[str] = []
-
-    def scan(rel: str, text: str, tag: str) -> None:
-        for number, line in enumerate(text.split("\n"), 1):
-            if word.search(line):
-                imports = line.lstrip().startswith(("from ", "import "))
-                found.append(f"{rel}:{number}" + (tag or (" (imports it)" if imports else "")))
-                return
-
-    try:
-        changed_rel = changed.relative_to(cwd).as_posix()
-    except ValueError:
-        changed_rel = changed.name
-    scan(changed_rel, after, " (this file)")
-    seen_files = 0
-    stack = [cwd]
-    while stack and seen_files < _USER_SEARCH_FILES:
-        folder = stack.pop()
-        try:
-            entries = sorted(os.scandir(folder), key=lambda e: e.name)
-        except OSError:
-            continue
-        for entry in entries:
-            try:
-                if entry.is_dir(follow_symlinks=False):
-                    if entry.name not in _SKIP_DIRS and not entry.name.startswith("."):
-                        stack.append(Path(entry.path))
-                elif entry.name.endswith(".py") and Path(entry.path) != changed:
-                    seen_files += 1
-                    if entry.stat().st_size > _USER_SEARCH_BYTES:
-                        continue
-                    text = Path(entry.path).read_text(encoding="utf-8", errors="replace")
-                    if name in text:
-                        scan(Path(entry.path).relative_to(cwd).as_posix(), text, "")
-            except (OSError, ValueError):
-                continue
-    if len(found) > _USERS_NAMED:
-        found = found[:_USERS_NAMED] + [f"{len(found) - _USERS_NAMED} more file(s)"]
-    return found
-
-
 def _with_removed_definitions(result: ToolResult, cwd: Path, changes: list) -> ToolResult:
     """*result* with a note for each top-level definition of a Python file that
     a change in *changes* (``(path, before, after)``) removed: its name, what it
-    was, and where the project still uses it."""
+    was, where the project still imports or uses it, or what was searched when
+    nothing was found."""
     lines = []
     for path, before, after in changes:
         if Path(path).suffix.lower() != ".py" or not before or not before.strip():
             continue
-        had = _module_definitions(before)
-        now = _module_definitions(after)
+        had = _definitions.module_definitions(before)
+        now = _definitions.module_definitions(after)
         if not had or now is None:
             continue
+        is_test_file = bool(_TEST_FILE_RE.match(Path(path).name))
         for name in sorted(set(had) - set(now)):
-            users = _definition_users(cwd, Path(path), after, name)
-            where = ("It is still used at: " + ", ".join(users)
-                     + ". Restore the definition, or change those uses to match."
-                     if users else "No file of the project mentions it.")
+            if is_test_file and name.startswith("test"):
+                continue
+            found = _definitions.find_users(cwd, Path(path), after, name)
+            if found.users:
+                where = ("It is still used at: " + ", ".join(found.users)
+                         + ". Restore the definition, or change those uses to match. "
+                         + found.coverage())
+            else:
+                where = "No import or use of it was found: " + found.coverage()
             lines.append(f"[removed definition] This change removed `{name}` "
                          f"({had[name]}) from {Path(path).name}. {where}")
     if not lines:
         return result
     return ToolResult.success(result.output + "\n\n" + "\n".join(lines),
-                              summary=result.summary + " ⚠ removed a definition",
+                              summary=result.summary + " ⚠ a definition is gone",
                               changes=result.changes)
 
 
@@ -1081,20 +1012,23 @@ def _syntax_cut_off(p: Path, text: str) -> Optional[str]:
 
 
 _WRAPPER_CLOSE_RE = re.compile(r"^[ \t]*</content>?[ \t]*$", re.MULTILINE)
-_WRAPPER_OPEN_RE = re.compile(r"^[ \t]*<content>[ \t]*$", re.MULTILINE)
+_WRAPPER_OPEN_RE = re.compile(r"^[ \t]*<content\b[^>]*>", re.MULTILINE)
 _WRAPPER_HEAD_RE = re.compile(
     r"^[ \t]*<path>[^<\n]*</path>[ \t]*\n[ \t]*<(?:lines|cells)>", re.MULTILINE)
 
 
 def _wrapper_tag_leak(before: str, after: str) -> Optional[str]:
     """The reason a change from *before* to *after* is refused when it adds
-    read_file's wrapper tags to a file: a ``</content>`` line (or the cut
-    ``</content``) with no ``<content>`` line to close, or a ``<path>`` line
-    followed by a ``<lines>`` or ``<cells>`` line. None otherwise."""
+    read_file's own wrapper to a file: a ``</content>`` line (or the cut
+    ``</content``) that ends the text and closes no ``<content ...>`` opener, or
+    a ``<path>`` line followed by a ``<lines>`` or ``<cells>`` line. Markup that
+    merely uses the same element name is not refused. None otherwise."""
     closes = len(_WRAPPER_CLOSE_RE.findall(after))
     opens = len(_WRAPPER_OPEN_RE.findall(after))
-    if closes > opens and closes > len(_WRAPPER_CLOSE_RE.findall(before)):
-        match = list(_WRAPPER_CLOSE_RE.finditer(after))[-1]
+    ending = list(_WRAPPER_CLOSE_RE.finditer(after))[-1:] if closes else []
+    if (ending and closes > opens and closes > len(_WRAPPER_CLOSE_RE.findall(before))
+            and not after[ending[0].end():].strip()):
+        match = ending[0]
         line = after.count("\n", 0, match.start()) + 1
         return f"stray read_file wrapper tag `{match.group(0).strip()}` on line {line}"
     head = _WRAPPER_HEAD_RE.search(after)
@@ -1215,7 +1149,11 @@ _ONE_CALL_ADVICE = (
     "A change that spans two places (a block opened in one and closed in another) "
     "goes in ONE edit_files call (one entry per place) or ONE patch_file call "
     "(one hunk per place): each call is checked on its own, so the first place "
-    "alone always leaves the file unparsable.")
+    "alone always leaves the file unparsable. For example: "
+    '{"name": "edit_files", "args": {"edits": ['
+    '{"path": "app.py", "old": "    data = load()\\n", "new": "    try:\\n        data = load()\\n"}, '
+    '{"path": "app.py", "old": "    return data\\n", '
+    '"new": "    finally:\\n        close()\\n    return data\\n"}]}}')
 
 _CLAUSE_RE = re.compile(r"(finally|except|else|elif)\b")
 _CLAUSE_OPENERS = {"finally": ("try",), "except": ("try",), "elif": ("if", "elif"),

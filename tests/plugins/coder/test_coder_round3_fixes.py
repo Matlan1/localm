@@ -51,7 +51,7 @@ def test_a_project_command_does_not_inherit_the_coders_mode(tmp_path, monkeypatc
     assert result.stdout.strip() == "[] yes", result
 
 
-def test_an_mcp_server_still_gets_the_localm_variables_its_config_names(tmp_path, monkeypatch):
+def _mcp_env(tmp_path, monkeypatch, config_env):
     from localm.plugins.coder import mcp
     seen = {}
 
@@ -59,13 +59,32 @@ def test_an_mcp_server_still_gets_the_localm_variables_its_config_names(tmp_path
         seen.update(kwargs["env"])
         raise FileNotFoundError("stop here")
 
-    monkeypatch.setenv("LOCALM_MODE", "full")
     monkeypatch.setattr(mcp.procs, "start", start)
-    server = mcp.MCPServer("x", "tool", [], env={"LOCALM_URL": "http://h/v1"}, cwd=tmp_path)
+    server = mcp.MCPServer("x", "tool", [], env=config_env, cwd=tmp_path)
     with pytest.raises(mcp.MCPError):
         server.start()
-    assert seen.get("LOCALM_URL") == "http://h/v1"
-    assert "LOCALM_MODE" not in seen
+    return seen
+
+
+def test_an_mcp_server_without_an_env_block_keeps_the_installs_localm_variables(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALM_HOME", "/the/install")
+    monkeypatch.setenv("LOCALM_API_KEY", "k")
+    monkeypatch.setenv("LOCALM_URL", "http://h/v1")
+    seen = _mcp_env(tmp_path, monkeypatch, {})
+    assert (seen.get("LOCALM_HOME"), seen.get("LOCALM_API_KEY"), seen.get("LOCALM_URL")) == (
+        "/the/install", "k", "http://h/v1")
+
+
+def test_an_mcp_server_gets_the_localm_variables_its_config_names(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALM_HOME", "/the/install")
+    seen = _mcp_env(tmp_path, monkeypatch, {"LOCALM_URL": "http://other/v1"})
+    assert seen.get("LOCALM_URL") == "http://other/v1"
+    assert seen.get("LOCALM_HOME") == "/the/install"
+
+
+def test_keep_localm_drops_only_the_pin_markers():
+    env = user_command_env({"LOCALM_HOME": "h", "PATH": "p"}, keep_localm=True)
+    assert env == {"LOCALM_HOME": "h", "PATH": "p"}
 
 
 # ---- (2) lint and requirements run in the round of a red test run ----------
@@ -143,6 +162,23 @@ def test_an_orphan_finally_names_the_missing_try_and_the_one_call_rule(tmp_path)
     assert "`finally` closes a block that is not open here" in result.output
     assert "no `try` line before it" in result.output
     assert "ONE edit_files call" in result.output and "ONE patch_file call" in result.output
+
+
+def test_an_orphan_refusal_carries_a_concrete_edit_files_call(tmp_path):
+    (tmp_path / "g.py").write_text("def f():\n    y = 2\n", encoding="utf-8")
+    result = tool_edit_file(tmp_path, "g.py", "    y = 2\n", "    y = 2\n    finally:\n        pass\n")
+    assert not result.ok
+    assert '{"name": "edit_files", "args": {"edits": [{"path": "app.py", "old": ' in result.output
+
+
+def test_the_same_refused_edit_repeated_stops_the_run_by_its_fifth_failure(tmp_path):
+    (tmp_path / "g.py").write_text("def f():\n    y = 2\n", encoding="utf-8")
+    agent = _agent(tmp_path, *JSON, max_turns=40)
+    bad = _tc("edit_file", path="g.py", old="    y = 2\n", new="    y = 2\n    finally:\n        pass\n")
+    result = _run(agent, TASK, [bad] * 9)
+    assert "circuit breaker" in result
+    refusals = [u for u in _users(agent) if "<tool_result" in u and "Edit NOT applied" in u]
+    assert 4 <= len(refusals) <= 5, len(refusals)
 
 
 def test_an_orphan_finally_at_the_wrong_indentation_names_the_try_above():
@@ -280,12 +316,72 @@ def test_removing_an_unused_function_says_nothing_else_mentions_it(tmp_path):
     (tmp_path / "m.py").write_text("def gone():\n    return 1\n\n\ndef kept():\n    return 2\n",
                                    encoding="utf-8")
     result = tool_edit_file(tmp_path, "m.py", "def gone():\n    return 1\n\n\n", "")
-    assert "removed `gone` (function) from m.py. No file of the project mentions it." in result.output
+    assert "removed `gone` (function) from m.py. No import or use of it was found: " in result.output
+    assert "Python file(s) of the project were searched" in result.output
+    assert "mentions it" not in result.output
 
 
 def test_moving_a_definition_inside_its_file_is_not_a_removal(tmp_path):
     (tmp_path / "m.py").write_text("A = 1\nB = 2\n", encoding="utf-8")
     result = tool_edit_file(tmp_path, "m.py", "A = 1\nB = 2\n", "B = 2\nA = 1\n")
+    assert result.ok and "[removed definition]" not in result.output
+
+
+def test_a_definition_wrapped_in_an_if_is_not_removed(tmp_path):
+    (tmp_path / "m.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    result = tool_edit_file(tmp_path, "m.py", "def f():\n    return 1\n",
+                            "if True:\n    def f():\n        return 1\n")
+    assert result.ok and "[removed definition]" not in result.output
+
+
+def test_a_word_in_a_comment_string_or_attribute_is_not_a_use(tmp_path):
+    (tmp_path / "m.py").write_text("def path():\n    return 1\n\n\nX = 2\n", encoding="utf-8")
+    (tmp_path / "q.py").write_text(
+        "import os\n# path is gone\nS = 'from m import path'\nos.path.join('a')\n", encoding="utf-8")
+    result = tool_edit_file(tmp_path, "m.py", "def path():\n    return 1\n\n\n", "")
+    assert "removed `path` (function)" in result.output
+    assert "q.py" not in result.output
+
+
+def test_every_way_to_reach_the_module_counts_as_a_use(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "pkg" / "m.py").write_text("def gone():\n    return 1\n\n\nK = 1\n", encoding="utf-8")
+    (tmp_path / "a.py").write_text("import pkg.m\npkg.m.gone()\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("import pkg.m as mod\nmod.gone()\n", encoding="utf-8")
+    (tmp_path / "c.py").write_text("from pkg import m\nm.gone()\n", encoding="utf-8")
+    (tmp_path / "d.py").write_text("from pkg.m import *\ngone()\n", encoding="utf-8")
+    (tmp_path / "pkg" / "e.py").write_text("from .m import gone\n", encoding="utf-8")
+    (tmp_path / "f.py").write_text("import pkg.m\nprint(pkg.m.K)\n", encoding="utf-8")
+    result = tool_edit_file(tmp_path, "pkg/m.py", "def gone():\n    return 1\n\n\n", "")
+    for user in ("a.py:2 (uses it)", "b.py:2 (uses it)", "c.py:2 (uses it)",
+                 "d.py:2 (uses it through a star import)", "pkg/e.py:1 (imports it)"):
+        assert user in result.output, result.output
+    assert "f.py" not in result.output
+
+
+def test_a_truncated_search_says_so_instead_of_claiming_nothing_uses_it(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import definition_users
+    monkeypatch.setattr(definition_users, "SEARCH_FILE_LIMIT", 2)
+    (tmp_path / "m.py").write_text("def gone():\n    return 1\n\n\nK = 1\n", encoding="utf-8")
+    for i in range(5):
+        (tmp_path / f"u{i}.py").write_text("X = 1\n", encoding="utf-8")
+    result = tool_edit_file(tmp_path, "m.py", "def gone():\n    return 1\n\n\n", "")
+    assert "the search stopped after 2 files, so more were not read" in result.output
+    assert "mentions it" not in result.output
+
+
+def test_dropping_tests_from_a_test_file_gets_no_definition_note(tmp_path):
+    body = "".join(f"def test_{i}():\n    assert True\n\n\n" for i in range(4)) + "def helper():\n    return 1\n"
+    (tmp_path / "test_x.py").write_text(body, encoding="utf-8")
+    result = tool_write_file(tmp_path, "test_x.py", "def helper():\n    return 1\n")
+    assert "[removed definition]" not in result.output
+    assert "[test count]" in result.output
+
+
+def test_a_non_python_file_gets_no_claim_about_its_users(tmp_path):
+    (tmp_path / "m.js").write_text("function gone() {}\nlet k = 1;\n", encoding="utf-8")
+    result = tool_edit_file(tmp_path, "m.js", "function gone() {}\n", "")
     assert result.ok and "[removed definition]" not in result.output
 
 
@@ -310,6 +406,17 @@ def test_a_write_that_copies_the_read_header_is_refused(tmp_path):
     result = tool_write_file(
         tmp_path, "w.py", "<path>w.py</path>\n<lines>2</lines>\n<content>\na = 1\n")
     assert not result.ok and "wrapper tag" in result.output
+
+
+def test_an_atom_feed_with_a_content_element_is_not_refused(tmp_path):
+    feed = ('<feed>\n<entry>\n<content type="html">\n&lt;p&gt;hi&lt;/p&gt;\n</content>\n</entry>\n</feed>\n')
+    assert tool_write_file(tmp_path, "feed.xml", feed).ok
+    (tmp_path / "e.xml").write_text("<feed>\n</feed>\n", encoding="utf-8")
+    result = tool_edit_file(tmp_path, "e.xml", "<feed>\n",
+                            '<feed>\n<content type="html">\nx\n</content>\n')
+    assert result.ok, result.output
+    assert _wrapper_tag_leak("", feed) is None
+    assert _wrapper_tag_leak("", '<content src="a">\nx\n</content>\n') is None
 
 
 def test_a_file_that_legitimately_holds_content_tags_is_not_refused(tmp_path):
