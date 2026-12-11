@@ -25,9 +25,17 @@ class _Dir:
         return [PurePath(n) for n in self._names if fnmatch(n, pattern)]
 
 
+def _clear_with_restore(monkeypatch):
+    """Removes the variable for the test; ``monkeypatch.undo`` then puts back
+    its state from before, also removing it when it was absent and the test
+    set it."""
+    monkeypatch.setenv(HIP_RESOURCE_CACHE_ENV, "x")
+    monkeypatch.delenv(HIP_RESOURCE_CACHE_ENV)
+
+
 @pytest.fixture
 def hip_windows(monkeypatch):
-    monkeypatch.delenv(HIP_RESOURCE_CACHE_ENV, raising=False)
+    _clear_with_restore(monkeypatch)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(_loader, "_loaded_lib", None)
     monkeypatch.setattr(_loader, "runtime_binary_dir", lambda: _Dir(["ggml-base.dll", "ggml-hip.dll"]))
@@ -114,3 +122,17 @@ def test_a_real_runtime_folder_with_the_hip_library_is_recognised(hip_windows, t
     hip_windows.setattr(_loader, "runtime_binary_dir", lambda: tmp_path)
     assert set_hip_runtime_env() is True
     assert os.environ[HIP_RESOURCE_CACHE_ENV] == "0"
+
+
+def test_the_fixture_removes_a_value_the_code_under_test_set():
+    import os
+    saved = os.environ.pop(HIP_RESOURCE_CACHE_ENV, None)
+    try:
+        mp = pytest.MonkeyPatch()
+        _clear_with_restore(mp)
+        os.environ[HIP_RESOURCE_CACHE_ENV] = "0"
+        mp.undo()
+        assert HIP_RESOURCE_CACHE_ENV not in os.environ
+    finally:
+        if saved is not None:
+            os.environ[HIP_RESOURCE_CACHE_ENV] = saved
