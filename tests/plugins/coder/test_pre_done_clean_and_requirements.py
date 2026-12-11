@@ -291,3 +291,50 @@ def test_a_stated_name_still_missing_at_the_end_fails_the_run_and_is_named(tmp_p
     assert "[requirements not met]" in result
     assert "PRIVATE_PATHS" in result
     assert agent._last_run_ok is False
+
+
+def test_names_bound_by_unpacking_branches_and_star_imports_are_defined(tmp_path):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "x.py").write_text("ok = 1\n", encoding="utf-8")
+    (pkg / "__init__.py").write_text(
+        "try:\n    import tomllib\nexcept ImportError:\n    tomllib = None\n"
+        "A, B = 1, 2\nif True:\n    C = 3\nfrom .x import *\n", encoding="utf-8")
+    for name in ("A", "B", "C", "tomllib", "ok"):
+        task = f"Requirements:\n- `{name}` from `pkg` must be importable."
+        assert explicit_findings(tmp_path, task, ["pkg/__init__.py"]) == []
+
+
+def test_a_missing_name_is_still_found_in_a_module_without_star_imports(tmp_path):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("A, B = 1, 2\n", encoding="utf-8")
+    task = "Requirements:\n- `Z` from `pkg` must be importable."
+    assert [f.by for f in explicit_findings(tmp_path, task, ["pkg/__init__.py"])] == ["checked"]
+
+
+def test_a_dash_the_run_did_not_write_is_not_held_against_it(tmp_path):
+    _git_repo(tmp_path, {"notes.py": "# old \u2013 line\nX = 1\n"})
+    (tmp_path / "notes.py").write_text("# old \u2013 line\nX = 2\n", encoding="utf-8")
+    task = "Never use em dashes or en dashes in files you write."
+    assert explicit_findings(tmp_path, task, ["notes.py"]) == []
+    (tmp_path / "notes.py").write_text("# old \u2013 line\nX = 2  # new \u2014 note\n",
+                                       encoding="utf-8")
+    found = explicit_findings(tmp_path, task, ["notes.py"])
+    assert found and "notes.py:2" in found[0].evidence and "notes.py:1" not in found[0].evidence
+
+
+def test_a_scratch_file_is_found_from_a_subdirectory_of_the_repository(tmp_path):
+    _git_repo(tmp_path, {"app/main.py": "V = 1\n", "app/tests/test_main.py": "def test_a():\n    pass\n"})
+    app = tmp_path / "app"
+    (app / "debug_it.py").write_text("print(1)\n", encoding="utf-8")
+    (app / "tests" / "test_new.py").write_text("def test_new():\n    pass\n", encoding="utf-8")
+    written = ["debug_it.py", "tests/test_new.py"]
+    assert scratch_candidates(app, written) == ["debug_it.py"]
+
+
+def test_a_file_the_task_names_is_not_scratch(tmp_path):
+    _git_repo(tmp_path, {"app.py": "V = 1\n"})
+    (tmp_path / "fizzbuzz.py").write_text("print(1)\n", encoding="utf-8")
+    assert scratch_candidates(tmp_path, ["fizzbuzz.py"]) == ["fizzbuzz.py"]
+    assert scratch_candidates(tmp_path, ["fizzbuzz.py"], task="create fizzbuzz.py") == []

@@ -221,6 +221,7 @@ _SCRUB_NO_CALL_RE = re.compile("|".join(
     f"(?P<s{i}>{'(?i:' + rx.pattern + ')' if rx.flags & re.IGNORECASE else rx.pattern})"
     for i, (rx, _replacement) in enumerate(_SCRUB_SUBS) if rx is not _HARMONY_CALL_RE))
 _G_QUOTE = "s0"
+_ESCAPED_QUOTE = chr(92) + chr(34)
 _G_CALL, _G_KIMI_CALL, _G_KIMI_MARK, _G_THINK_OPEN, _G_THINK_CLOSE = (
     f"s{i}" for i, (rx, _r) in enumerate(_SCRUB_SUBS)
     if rx in (_HARMONY_CALL_RE, _KIMI_CALL_RE, _KIMI_MARK_RE, _THINK_OPEN_RE, _THINK_CLOSE_RE))
@@ -315,7 +316,7 @@ class _ScrubState:
     __slots__ = ("think", "call", "_tail", "_scan", "_depth", "_quote", "_escape",
                  "_call_ended_think", "_msg_start", "_ended", "_tainted",
                  "_stopped", "_xml", "_otail", "dead", "_section", "_sect_start",
-                 "_sect_dead", "_sect_ok", "_kimi", "_bare", "_split", "_gstr")
+                 "_sect_dead", "_sect_ok", "_kimi", "_bare", "_split", "_gstr", "_gemma")
 
     def __init__(self) -> None:
         self.think = False
@@ -340,6 +341,7 @@ class _ScrubState:
         self._kimi = False       # the open call is a Kimi call
         self._bare = False       # the open Kimi call was written without its section
         self._gstr = False       # inside a <|"|> string of a Gemma call's arguments
+        self._gemma = False      # the open call the model writes is a Gemma call:NAME{...}
         # The text written outside calls, split into reasoning and answer, for
         # the code spans of the answer (ThinkSplitter._code).
         self._split = ThinkSplitter()
@@ -415,6 +417,7 @@ class _ScrubState:
             if end < 0:
                 return -1
             self._scan = True
+            self._gemma = kind == "gemma"
             self._depth = 0 if kind == "wrap" else 1
             self._quote = self._escape = False
             self._otail = ""
@@ -495,11 +498,16 @@ class _ScrubState:
         if self.dead:
             return ""
         group = str(m.lastgroup)
-        if group == _G_QUOTE and self._scan and not self.call:
+        if (group == _G_QUOTE and self._scan and not self.call and self._gemma
+                and not self._quote):
             self._gstr = not self._gstr
             self.see(m.group())
             self._msg_start = self._ended = self._sect_start = False
             return m.group()
+        if group == _G_QUOTE and self._scan and not self.call and self._quote:
+            self.see(_ESCAPED_QUOTE)
+            self._msg_start = self._ended = self._sect_start = False
+            return _ESCAPED_QUOTE
         turn = _TURN_RE.match(m.group()) is not None
         kimi = group in (_G_KIMI_CALL, _G_KIMI_MARK)
         ends_call = (group in (_G_CALL, _G_THINK_OPEN, _G_THINK_CLOSE) or kimi

@@ -1195,6 +1195,29 @@ def _parse_passes(text: str, tool_names: Optional[set],
                                beside=_beside_args(body) if body else {}))
         seen_spans.append((start, end))
 
+    # 0. Gemma 4 calls: their strings hold any text, call syntax included.
+    gemma_budget = _MAX_UNFINISHED_SCANS
+    for head in _RE_GEMMA_HEAD.finditer(text):
+        if _overlaps(head.start(), head.end()):
+            continue
+        if gemma_budget <= 0:
+            break
+        gemma_budget -= 1
+        open_at = head.end() - 1
+        body_end = gemma_call.object_end(text, open_at)
+        if body_end < 0 or _GEMMA_QUOTE not in text[open_at:body_end]:
+            continue
+        j = body_end
+        while j < len(text) and text[j].isspace():
+            j += 1
+        closer = _RE_TOOL_MARKER.match(text, j)
+        if closer is None:
+            continue
+        args = _parse_gemma_args(text[open_at:body_end])
+        if args is not None:
+            _accept(head.group(1), args, text[head.start():closer.end()],
+                    head.start(), closer.end())
+
     # 1. Canonical XML wrapper
     for start, end, name_attr, body in _iter_xml_tool_calls(text):
         if _overlaps(start, end):

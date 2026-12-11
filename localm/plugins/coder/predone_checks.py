@@ -50,11 +50,12 @@ def _read(path: Path) -> str:
         return ""
 
 
-def scratch_candidates(cwd: Path, written: list[str]) -> list[str]:
+def scratch_candidates(cwd: Path, written: list[str], task: str = "") -> list[str]:
     """The files in *written* (paths relative to *cwd*) that the run created and
     git does not track, that no other file of *written* refers to by its module
     name, and that are not tests placed next to tests the project already
-    tracks. Empty outside a git work tree."""
+    tracks, and whose path or file name the *task* text does not name. Empty
+    outside a git work tree."""
     cwd = Path(cwd)
     existing = sorted({Path(p).as_posix() for p in written
                        if (cwd / p).is_file() and Path(p).suffix in _SCRATCH_SUFFIXES})
@@ -63,8 +64,17 @@ def scratch_candidates(cwd: Path, written: list[str]) -> list[str]:
     status = _git(cwd, "status", "--porcelain=v1", "-uall", "--", *existing)
     if status is None:
         return []
-    untracked = [line[3:].strip().strip('"') for line in status.splitlines()
-                 if line.startswith("??")]
+    prefix = (_git(cwd, "rev-parse", "--show-prefix") or "").strip()
+    untracked = []
+    for line in status.splitlines():
+        if not line.startswith("??"):
+            continue
+        rel = line[3:].strip().strip('"')
+        if prefix:
+            if not rel.startswith(prefix):
+                continue
+            rel = rel[len(prefix):]
+        untracked.append(rel)
     if not untracked:
         return []
     tracked = _git(cwd, "ls-files") or ""
@@ -74,6 +84,8 @@ def scratch_candidates(cwd: Path, written: list[str]) -> list[str]:
     found = []
     for rel in untracked:
         if test_file_kind(rel) and Path(rel).parent.as_posix() in tracked_tests_by_dir:
+            continue
+        if task and (rel in task or Path(rel).name in task):
             continue
         stem = re.escape(Path(rel).stem)
         pattern = re.compile(rf"(?<![\w]){stem}(?![\w])")

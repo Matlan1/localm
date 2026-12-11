@@ -102,21 +102,68 @@ def _module_file(cwd: Path, dotted: str) -> Optional[Path]:
     return None
 
 
-def _top_level_names(tree: ast.Module) -> dict:
-    names: dict[str, ast.AST] = {}
-    for node in tree.body:
+def _target_names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [n for t in target.elts for n in _target_names(t)]
+    if isinstance(target, ast.Starred):
+        return _target_names(target.value)
+    return []
+
+
+def _bind(names: dict, name: str, node: Optional[ast.AST]) -> None:
+    names[name] = None if name in names else node
+
+
+def _collect(body: list, names: dict, direct: bool, flags: dict) -> None:
+    for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names[node.name] = node
+            _bind(names, node.name, None)
+            if node.name == "__getattr__":
+                flags["open"] = True
         elif isinstance(node, ast.Assign):
             for target in node.targets:
-                if isinstance(target, ast.Name):
-                    names[target.id] = node
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            names[node.target.id] = node
+                plain = isinstance(target, ast.Name) and direct
+                for name in _target_names(target):
+                    _bind(names, name, node if plain else None)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            for name in _target_names(node.target):
+                _bind(names, name, None)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
-                names[(alias.asname or alias.name).split(".")[0]] = node
-    return names
+                if alias.name == "*":
+                    flags["open"] = True
+                else:
+                    _bind(names, (alias.asname or alias.name).split(".")[0], None)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            for name in _target_names(node.target):
+                _bind(names, name, None)
+            _collect(node.body + node.orelse, names, False, flags)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    for name in _target_names(item.optional_vars):
+                        _bind(names, name, None)
+            _collect(node.body, names, False, flags)
+        elif isinstance(node, (ast.If, ast.While)):
+            _collect(node.body + node.orelse, names, False, flags)
+        elif isinstance(node, ast.Try) or node.__class__.__name__ == "TryStar":
+            _collect(node.body + node.orelse + node.finalbody, names, False, flags)
+            for handler in node.handlers:
+                _collect(handler.body, names, False, flags)
+
+
+def _top_level_names(tree: ast.Module) -> tuple[dict, bool]:
+    """``(names, open_ended)``: every name the module binds outside functions and
+    classes, each mapped to its one plain top-level ``Assign`` or None when it
+    is bound elsewhere or more than once; *open_ended* when the module has a
+    star import or a ``__getattr__``, so a name missing from *names* is not
+    proven missing."""
+    names: dict[str, Optional[ast.AST]] = {}
+    flags = {"open": False}
+    _collect(tree.body, names, True, flags)
+    return names, flags["open"]
 
 
 def _assigned_inside(tree: ast.Module, name: str) -> Optional[tuple]:
@@ -146,8 +193,10 @@ def _export_finding(cwd: Path, sentence: str, match: re.Match) -> Optional[Findi
     except (SyntaxError, ValueError, OSError):
         return Finding(quoted, f"{path.relative_to(cwd).as_posix()} does not parse", "checked")
     rel = path.relative_to(cwd).as_posix()
-    top = _top_level_names(tree)
+    top, open_ended = _top_level_names(tree)
     if name not in top:
+        if open_ended:
+            return None
         inside = _assigned_inside(tree, name)
         where = (f"it is assigned only inside `{inside[0]}` (line {inside[1]}), so it "
                  "cannot be imported" if inside else "no definition of it exists")
@@ -155,7 +204,7 @@ def _export_finding(cwd: Path, sentence: str, match: re.Match) -> Optional[Findi
                        "checked")
     wanted = [m.group("text") for m in _QUOTED.finditer(sentence)]
     node = top[name]
-    if wanted and isinstance(node, ast.Assign):
+    if wanted and isinstance(node, ast.Assign) and len(node.targets) == 1:
         try:
             value = ast.literal_eval(node.value)
         except (ValueError, SyntaxError):
@@ -171,6 +220,22 @@ def _export_finding(cwd: Path, sentence: str, match: re.Match) -> Optional[Findi
     return None
 
 
+def _added_lines(cwd: Path, rel: str) -> Optional[set]:
+    """The line numbers of *rel* that differ from the last commit, or None when
+    the whole file counts as the run's (untracked, or git cannot say)."""
+    from .predone_checks import _git
+    if _git(cwd, "ls-files", "--error-unmatch", "--", rel) is None:
+        return None
+    diff = _git(cwd, "diff", "-U0", "HEAD", "--", rel)
+    if diff is None:
+        return None
+    added: set[int] = set()
+    for m in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff, re.MULTILINE):
+        start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+        added.update(range(start, start + count))
+    return added
+
+
 def _dash_finding(cwd: Path, written: list[str], requirement: str) -> Optional[Finding]:
     hits = []
     for rel in written:
@@ -178,7 +243,10 @@ def _dash_finding(cwd: Path, written: list[str], requirement: str) -> Optional[F
             lines = (cwd / rel).read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
+        added = _added_lines(cwd, rel)
         for number, line in enumerate(lines, 1):
+            if added is not None and number not in added:
+                continue
             if any(d in line for d in _DASHES):
                 hits.append(f"{rel}:{number}")
     if not hits:

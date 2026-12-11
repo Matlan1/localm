@@ -3530,7 +3530,7 @@ class _LoopMixin:
             return None
         st.scratch_asked = True
         from ..predone_checks import scratch_candidates, scratch_feedback
-        files = scratch_candidates(self.cwd, written)
+        files = scratch_candidates(self.cwd, written, task=(self._review_task or ""))
         if not files:
             return None
         self._add_assistant(response)
