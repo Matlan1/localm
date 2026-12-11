@@ -1036,7 +1036,7 @@ class _ContextMixin:
                 and messages[0].get("content") == self._system_prompt):
             self._usage_base = (tokens, count, self._messages[count - 1],
                                 len(self._system_prompt))
-            done = usage.get("completion_tokens")
+            done = usage.get("completion_tokens") if isinstance(usage, dict) else None
             self._usage_completion = (done if isinstance(done, int)
                                       and not isinstance(done, bool) and done > 0 else 0)
         else:

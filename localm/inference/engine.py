@@ -1109,7 +1109,8 @@ class Engine:
         tokenizer and chat template (waiting behind a live generation for it);
         None when only an estimate is possible. Never an estimate."""
         exact = getattr(self._backend, "count_messages_tokens_exact", None)
-        return exact(messages) if callable(exact) else None
+        n = exact(messages) if callable(exact) else None
+        return n if isinstance(n, int) and not isinstance(n, bool) else None
 
     def context_capacity(self) -> Optional[int]:
         """Maximum token capacity of the loaded model's context window.

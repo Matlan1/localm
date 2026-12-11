@@ -426,7 +426,7 @@ def _guarded_lines(resp, url: str) -> Iterator:
 def _post_with_retry(url: str, *, headers: dict, json_body: dict,
                      timeout: float | tuple[float, Optional[float]],
                      stream: bool = False,
-                     verify=True, retry_503: bool = True,
+                     verify: bool | str = True, retry_503: bool = True,
                      pinned: bool = False) -> requests.Response:
     """POST with retry on 429/5xx. Returns the first non-retryable response.
 
