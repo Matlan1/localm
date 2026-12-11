@@ -96,8 +96,11 @@ TOOL_FORMAT_LLAMA3_JSON = "llama3_json"
 # <|tool_calls_section_begin|><|tool_call_begin|>functions.NAME:0
 # <|tool_call_argument_begin|>{...}<|tool_call_end|>...<|tool_calls_section_end|>.
 TOOL_FORMAT_KIMI_K2 = "kimi_k2"
+# Calls as <|tool_call>call:NAME{key:<|"|>text<|"|>,...}<tool_call|> (Gemma 4):
+# bare keys, a string between two <|"|> tokens with no escaping.
+TOOL_FORMAT_GEMMA4 = "gemma4"
 TOOL_FORMATS = (TOOL_FORMAT_JSON, TOOL_FORMAT_QWEN3_CODER_XML, TOOL_FORMAT_HARMONY,
-                TOOL_FORMAT_LLAMA3_JSON, TOOL_FORMAT_KIMI_K2)
+                TOOL_FORMAT_LLAMA3_JSON, TOOL_FORMAT_KIMI_K2, TOOL_FORMAT_GEMMA4)
 
 # A template carrying all three teaches the Qwen3-Coder XML calls, unless it also
 # carries the no-newline spelling below. The same rule as llama.cpp's chat
@@ -115,6 +118,10 @@ _LLAMA3_JSON_MARKERS = ("<|start_header_id|>ipython<|end_header_id|>", '"paramet
 # tool-call section.
 _KIMI_K2_MARKERS = ("<|tool_calls_section_begin|>", "<|tool_call_begin|>",
                     "<|tool_call_argument_begin|>")
+
+# A template carrying all three renders a call as call:NAME{...} between the
+# model's own call tokens, with its strings between <|"|> tokens (Gemma 4).
+_GEMMA4_MARKERS = ("<|tool_call>call:", "<tool_call|>", '<|"|>')
 
 # Registry-entry keys holding a capability read once at registration.
 _ENTRY_TOOL_USE_KEY = TOOL_USE
@@ -304,6 +311,9 @@ def chat_template_tool_format(template: Optional[str]) -> Optional[str]:
     ``TOOL_FORMAT_KIMI_K2``  the template renders a call in a Kimi tool-call
               section (``<|tool_calls_section_begin|>``,
               ``<|tool_call_begin|>`` and ``<|tool_call_argument_begin|>``).
+    ``TOOL_FORMAT_GEMMA4``  the template renders a call as
+              ``<|tool_call>call:NAME{...}<tool_call|>`` with its strings
+              between ``<|"|>`` tokens.
     ``TOOL_FORMAT_JSON``  any other template that renders structured tool calls
               (``chat_template_tool_signal`` is True).
     ``None``  no template was read, or the template renders no tool calls."""
@@ -316,6 +326,8 @@ def chat_template_tool_format(template: Optional[str]) -> Optional[str]:
         return TOOL_FORMAT_QWEN3_CODER_XML
     if all(m in template for m in _KIMI_K2_MARKERS):
         return TOOL_FORMAT_KIMI_K2
+    if all(m in template for m in _GEMMA4_MARKERS):
+        return TOOL_FORMAT_GEMMA4
     if chat_template_tool_signal(template):
         if all(m in template for m in _LLAMA3_JSON_MARKERS):
             return TOOL_FORMAT_LLAMA3_JSON

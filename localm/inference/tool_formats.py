@@ -16,6 +16,9 @@
 ``llama3_json``      ``{"name": ..., "parameters": {...}}`` as the whole reply,
                      optionally after ``<|python_tag|>``, the format Llama 3.1,
                      3.2 and 3.3 templates teach.
+``gemma4``           ``<|tool_call>call:NAME{key:<|"|>text<|"|>,...}<tool_call|>``,
+                     the format Gemma 4 templates teach: bare keys, and a string
+                     between two ``<|"|>`` tokens with no escaping.
 ``kimi_k2``          a tool-call section ``<|tool_calls_section_begin|>
                      <|tool_call_begin|>functions.NAME:0<|tool_call_argument_begin|>
                      {...}<|tool_call_end|>...<|tool_calls_section_end|>`` ending
@@ -45,7 +48,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator, Optional, Sequence
 
-from localm.inference import gbnf
+from localm.inference import gbnf, gemma_call
 from localm.inference.json_schema_grammar import _PRIMITIVES as _JSON_PRIMITIVES
 from localm.inference.json_schema_grammar import (
     SchemaGrammarError, _Compiler, literal, loosen_schema,
@@ -53,16 +56,17 @@ from localm.inference.json_schema_grammar import (
 from localm.inference.tool_calling import Tool
 from localm.textnorm import HARMONY_RESERVED_MARKERS, KIMI_RESERVED_MARKERS
 from localm.model_manager.capabilities import (
-    TOOL_FORMAT_HARMONY, TOOL_FORMAT_JSON, TOOL_FORMAT_KIMI_K2, TOOL_FORMAT_LLAMA3_JSON,
-    TOOL_FORMAT_QWEN3_CODER_XML, TOOL_FORMATS,
+    TOOL_FORMAT_GEMMA4, TOOL_FORMAT_HARMONY, TOOL_FORMAT_JSON, TOOL_FORMAT_KIMI_K2,
+    TOOL_FORMAT_LLAMA3_JSON, TOOL_FORMAT_QWEN3_CODER_XML, TOOL_FORMATS,
 )
 
 __all__ = [
     "TOOL_FORMAT_JSON", "TOOL_FORMAT_QWEN3_CODER_XML", "TOOL_FORMAT_HARMONY",
-    "TOOL_FORMAT_LLAMA3_JSON", "TOOL_FORMAT_KIMI_K2", "TOOL_FORMATS",
+    "TOOL_FORMAT_LLAMA3_JSON", "TOOL_FORMAT_KIMI_K2", "TOOL_FORMAT_GEMMA4", "TOOL_FORMATS",
     "SETTING_AUTO", "SETTING_VALUES", "ResolvedFormat", "resolve_tool_format",
     "ToolFormat", "JsonFormat", "QwenXmlFormat", "HarmonyFormat", "Llama3JsonFormat", "KimiFormat",
-    "JSON", "QWEN3_CODER_XML", "HARMONY", "LLAMA3_JSON", "KIMI_K2", "Llama3Reading", "read_llama3_call",
+    "Gemma4Format", "JSON", "QWEN3_CODER_XML", "HARMONY", "LLAMA3_JSON", "KIMI_K2", "GEMMA4",
+    "Llama3Reading", "read_llama3_call",
     "get_format", "NativeParam", "NativeReading", "NativeCall", "NativeParse",
     "parse_native_calls", "native_attempt", "needs_choice", "covered_by", "choice_message",
     "read_choice", "apply_choice", "ambiguity_note", "loose_end_note", "overrun_at", "typed_json_open",
@@ -1565,13 +1569,218 @@ def _kimi_grammar(tools: Sequence[Tool], *, forced: bool, tokens: bool = False) 
             + (gbnf.OPT_THINK_RULES if forced else "") + rest)
 
 
+#  The gemma4 format
+
+_GEMMA4_TOOL_BLOCK = f"""\
+{_HEAD}To call a tool, write exactly this and nothing else after it:
+
+<|tool_call>call:TOOL_NAME{{key:<|"|>text value<|"|>,count:3,flag:true}}<tool_call|>
+
+Keys are bare names. A text value stands between <|"|> and <|"|> and is written
+exactly as it is: no escaping, no backslashes before quotes or newlines, so code
+and multi-line text are copied in as they are. Numbers, true and false are bare.
+A list is [a,b]. Only a call written this way runs.
+
+{_RESULT_LINES}"""
+
+_GEMMA4_TOOL_BLOCK_SMALL = f"""\
+{_HEAD}Call a tool by writing exactly:
+
+<|tool_call>call:TOOL_NAME{{key:<|"|>text<|"|>,count:3}}<tool_call|>
+
+Text goes between <|"|> and <|"|> as it is, with no escaping. Result arrives in
+<tool_result>, then continue."""
+
+_GEMMA4_NAME_PROGRESS_RE = re.compile(r"call:([A-Za-z0-9_.-]{1,64})\{")
+_GEMMA4_TARGET_PROGRESS_RE = re.compile(
+    r'(?:path|command|pattern|url|task):(?:<\|"\|>)?([^<>{}\[\],"\\]{1,48})')
+_GEMMA4_STRING_RE = re.compile(r'<\|"\|>(.*?)<\|"\|>', re.DOTALL)
+_GEMMA4_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
+_MAX_GEMMA4_GRAMMARS = 16
+
+# The grammar of one Gemma string: between two <|"|> tokens, any text that holds
+# no <|"|>. Each g-sN rule is the state after the characters of the token read so far.
+_GEMMA4_RULES = r"""g-ws ::= [ \t\r\n]{0,3}
+g-str ::= "<|\"|>" g-s0 "<|\"|>"
+g-s0 ::= [^<] g-s0 | "<" g-s1 | ""
+g-s1 ::= [^<|] g-s0 | "<" g-s1 | "|" g-s2 | ""
+g-s2 ::= [^<"] g-s0 | "<" g-s1 | "\"" g-s3 | ""
+g-s3 ::= [^<|] g-s0 | "<" g-s1 | "|" g-s4 | ""
+g-s4 ::= [^<>] g-s0 | "<" g-s1 | ""
+g-int ::= "-"? [0-9]{1,18}
+g-num ::= "-"? [0-9]{1,18} ("." [0-9]{1,18})? ([eE] [+-]? [0-9]{1,4})?
+g-bool ::= "true" | "false"
+g-key ::= [A-Za-z_] [A-Za-z0-9_.-]{0,63}
+g-name ::= [A-Za-z0-9_.-]{1,64}
+g-val ::= g-str | g-num | g-bool | "null" | g-arr | g-obj
+g-arr ::= "[" g-ws (g-val g-ws ("," g-ws g-val g-ws)*)? "]"
+g-pair ::= g-key ":" g-ws g-val
+g-obj ::= "{" g-ws (g-pair g-ws ("," g-ws g-pair g-ws)*)? "}"
+"""
+
+_GEMMA4_TYPE_RULES = {
+    "string": "g-str", "integer": "g-int", "number": "g-num", "boolean": "g-bool",
+    "array": "g-arr", "object": "g-obj",
+}
+
+
+def _gemma4_value_rule(schema: Any) -> str:
+    types = _schema_types(schema)
+    if len(types) == 1 and types[0] in _GEMMA4_TYPE_RULES:
+        return _GEMMA4_TYPE_RULES[types[0]]
+    return "g-val"
+
+
+def _gemma4_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
+    """The Gemma 4 call grammar for *tools* (each name an identifier): calls
+    ``<|tool_call>call:NAME{...}<tool_call|>`` whose keys are the parameters
+    the tool declares, each value of its declared type (any value when the
+    schema names none), then the end of the reply. A tool that declares no
+    parameters takes any bare key. With no *tools* any tool name is accepted.
+    Lazy (*forced* False): from the call opening on; forced: an optional
+    reasoning block first."""
+    alts: list[str] = []
+    rules: list[str] = []
+    for i, tool in enumerate(tools):
+        props, _required = _param_schemas(tool.parameters)
+        pairs = [f'{literal(k)} ":" g-ws {_gemma4_value_rule(v)}'
+                 for k, v in props.items() if _GEMMA4_KEY_RE.match(k)]
+        pair = f"g-pair-{i}" if pairs else "g-pair"
+        if pairs:
+            rules.append(f"g-pair-{i} ::= " + " | ".join(pairs))
+        alts.append(f'{literal(tool.name)} "{{" g-ws ({pair} g-ws ("," g-ws {pair} g-ws)*)? "}}"')
+    if not alts:
+        alts.append('g-name "{" g-ws (g-pair g-ws ("," g-ws g-pair g-ws)*)? "}"')
+    call = ('g-call ::= "<|tool_call>" g-ws "call:" (' + " | ".join(alts)
+            + ') g-ws "<tool_call|>"')
+    head = "opt-think g-ws g-call (g-ws g-call)* g-ws" if forced else "g-call (g-ws g-call)* g-ws"
+    return (f"root ::= {head}\n{call}\n" + "".join(r + "\n" for r in rules)
+            + _GEMMA4_RULES + (gbnf.OPT_THINK_RULES if forced else ""))
+
+
+class Gemma4Format(ToolFormat):
+    """Gemma 4: ``<|tool_call>call:NAME{key:value,...}<tool_call|>``. A key is
+    bare and a string stands between two ``<|"|>`` tokens, written as it is,
+    so code needs no escaping. Read by ``localm.inference.gemma_call``."""
+
+    name = TOOL_FORMAT_GEMMA4
+    openers = (gemma_call.OPEN,)
+    closers = (gemma_call.CLOSE,)
+    think_marker = gemma_call.OPEN
+    lazy_reads_tools = True
+
+    def __init__(self) -> None:
+        self._grammars: dict[tuple, str] = {}
+
+    def prompt_block(self, family: str) -> str:
+        if family == "small":
+            return _GEMMA4_TOOL_BLOCK_SMALL
+        return _GEMMA4_TOOL_BLOCK
+
+    def catalogue_example(self, name: str, args: dict) -> str:
+        return gemma_call.render_call(name, args)
+
+    def placeholder(self, name: str = "TOOL_NAME", *, filled: bool = False) -> str:
+        args = '{PARAM:<|"|>VALUE<|"|>}' if filled else "{...}"
+        return f"{gemma_call.OPEN}call:{name}{args}{gemma_call.CLOSE}"
+
+    def args_place(self) -> str:
+        return "inside the braces of the call"
+
+    def inline_example(self) -> str:
+        return self.placeholder()
+
+    def likely_fault(self) -> str:
+        return ('a text value was likely not closed with <|"|>, or a key was not '
+                "followed by a colon")
+
+    def args_phrase(self) -> str:
+        return "its arguments as key:value pairs in braces"
+
+    def call_rule(self) -> str:
+        return ("Write every call as " + self.placeholder(filled=True)
+                + ": a call written as JSON is only run after an extra check, and "
+                "its arguments are not held to the tool's schema.")
+
+    def value_rule(self) -> str:
+        return ('Write each text value between <|"|> and <|"|> exactly as it is, '
+                "with no escaping: a multi-line content is copied in as it stands.")
+
+    def render_call(self, name: str, args: dict) -> str:
+        return gemma_call.render_call(name, args)
+
+    def renders_faithfully(self, name: str, args: dict) -> bool:
+        return gemma_call.is_faithful(args)
+
+    def owns(self, raw: str) -> bool:
+        return raw.lstrip().startswith(gemma_call.OPEN + "call:")
+
+    def lazy_grammar(self, tools: Sequence[Tool] = ()) -> str:
+        """The grammar from a call opening on (:meth:`triggers`): calls of
+        *tools*, each argument held to its declared type, then the end of the
+        reply. Any tool name and any arguments when *tools* is empty or the
+        grammar does not pass the structure check (logged)."""
+        return self._grammar(tools, forced=False)
+
+    def triggers(self, tool_names: Sequence[str] = (), *,
+                 reasoning: Optional[bool] = None) -> list[str]:
+        return [r"(<\|tool_call>[\s\S]*)"]
+
+    def forced_grammar(self, tools: Sequence[Tool]) -> str:
+        return self._grammar(tools, forced=True)
+
+    def _grammar(self, tools: Sequence[Tool], *, forced: bool) -> str:
+        from localm.inference.backends.base import InvalidGrammarError
+        usable = [t for t in tools if _IDENT_RE.match(t.name)]
+        try:
+            key = (forced, tuple((t.name, json.dumps(t.parameters, sort_keys=True,
+                                                     default=str)) for t in usable))
+        except (TypeError, ValueError, RecursionError):
+            key = None
+        kept = self._grammars.get(key) if key is not None else None
+        if kept is not None:
+            return kept
+        try:
+            grammar = _gemma4_grammar(usable, forced=forced)
+            gbnf.check_grammar_structure(grammar)
+        except (SchemaGrammarError, InvalidGrammarError) as e:
+            _log_info("coder: the tools' schemas gave no usable Gemma 4 grammar (%s); "
+                      "a call's arguments are not held to them", e)
+            grammar = _gemma4_grammar([], forced=forced)
+        if key is not None:
+            if len(self._grammars) >= _MAX_GEMMA4_GRAMMARS:
+                self._grammars.clear()
+            self._grammars[key] = grammar
+        return grammar
+
+    def progress_name(self, pending: str) -> str:
+        found = _GEMMA4_NAME_PROGRESS_RE.findall(pending)
+        return found[-1] if found else ""
+
+    def progress_target(self, pending: str) -> str:
+        m = _GEMMA4_TARGET_PROGRESS_RE.search(pending)
+        return m.group(1) if m else ""
+
+    def targets(self, text: str) -> list[str]:
+        return _GEMMA4_TARGET_PROGRESS_RE.findall(text)
+
+    def shorten_args(self, text: str, limit: int = 400, keep: int = 120, *,
+                     schemas: Optional[dict] = None) -> str:
+        return _GEMMA4_STRING_RE.sub(
+            lambda mo: (mo.group(0) if len(mo.group(1)) <= limit else
+                        f'{gemma_call.QUOTE}{mo.group(1)[:keep]}'
+                        f'{_drop_note(len(mo.group(1)))}{gemma_call.QUOTE}'),
+            text)
+
+
 JSON = JsonFormat()
 QWEN3_CODER_XML = QwenXmlFormat()
 HARMONY = HarmonyFormat()
 LLAMA3_JSON = Llama3JsonFormat()
 KIMI_K2 = KimiFormat()
+GEMMA4 = Gemma4Format()
 _FORMATS: dict[str, ToolFormat] = {f.name: f for f in (JSON, QWEN3_CODER_XML, HARMONY,
-                                                        LLAMA3_JSON, KIMI_K2)}
+                                                        LLAMA3_JSON, KIMI_K2, GEMMA4)}
 
 
 _NATIVE_BY_BATCH = {b: (QWEN3_CODER_XML if b == BATCH_BOTH else QwenXmlFormat(b))

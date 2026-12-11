@@ -49,6 +49,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from localm.inference import gemma_call
+
+_GEMMA_QUOTE = gemma_call.QUOTE
+
 
 @dataclass
 class ToolCall:
@@ -140,6 +144,8 @@ _CALL_ENVELOPE_KEYS = frozenset({"name", "args", "arguments", "parameters", "id"
 _RE_TOOL_MARKER = re.compile(r"<\|?/?tool_call\|?>|\[/?tool_call\]", re.IGNORECASE)
 # The optional "call:NAME" prefix some finetunes put before the JSON body.
 _RE_CALL_PREFIX = re.compile(r"call:(\w+)")
+# The head of a Gemma 4 call, up to and including the "{" that opens its object.
+_RE_GEMMA_HEAD = re.compile(r"<\|tool_call>\s*call:([A-Za-z0-9_.-]{1,64})\s*\{")
 _RE_TOOL_FENCE = re.compile(r"```[ \t]*(?:tool_call|tool_code)\b", re.IGNORECASE)
 _RE_NAME_KEY = re.compile(r"""["']name["']\s*:""")
 _RE_ARGS_KEY = re.compile(r"""["'](?:args|arguments|parameters)["']\s*:""")
@@ -439,9 +445,16 @@ def _parse_gemma_args(body: str) -> Optional[dict]:
     or its special quote-token form  {key:<|"|>val<|"|>}.
     Both forms are handled here.
     """
-    # Normalise <|"|> quote tokens → regular double-quotes
-    body = body.replace('<|"|>', '"')
     body = body.strip()
+    if body.startswith("{"):
+        try:
+            args, end = gemma_call.read_object(body)
+        except gemma_call.GemmaSyntaxError:
+            pass
+        else:
+            if not body[end:].strip():
+                return args
+    body = body.replace(_GEMMA_QUOTE, '"')
     obj = _lenient_json(body)
     if obj is not None:
         return obj
@@ -667,7 +680,8 @@ def _object_end_from(text: str, i: int, last_close: int) -> int:
     depth = 0
     in_str = False
     esc = False
-    for j in range(i, last_close + 1):
+    j = i
+    while j <= last_close:
         c = text[j]
         if in_str:
             if esc:
@@ -680,6 +694,13 @@ def _object_end_from(text: str, i: int, last_close: int) -> int:
                 # JSON forbids a raw newline inside a string, so this was never a
                 # string: recover instead of consuming the rest of the text.
                 in_str = False
+        elif c == "<" and text.startswith(_GEMMA_QUOTE, j):
+            # A Gemma string stands between two <|"|> tokens and holds any text.
+            close = text.find(_GEMMA_QUOTE, j + len(_GEMMA_QUOTE))
+            if close < 0:
+                return -1
+            j = close + len(_GEMMA_QUOTE)
+            continue
         elif c == '"':
             in_str = True
         elif c == "{":
@@ -688,6 +709,7 @@ def _object_end_from(text: str, i: int, last_close: int) -> int:
             depth -= 1
             if depth == 0:
                 return j + 1
+        j += 1
     return -1
 
 
@@ -1215,8 +1237,15 @@ def _parse_passes(text: str, tool_names: Optional[set],
         # "call:tool_call" is wrapper noise, not a tool name
         if prefix_name and prefix_name.lower() == "tool_call":
             prefix_name = None
-        body = raw_body.replace('<|"|>', '"')          # Gemma quote tokens
-        parsed = _try_parse_body(body, prefix_name)
+        body = raw_body
+        parsed = None
+        if _GEMMA_QUOTE in raw_body and prefix_name:
+            args = _parse_gemma_args(raw_body)
+            parsed = (prefix_name, args) if args is not None else None
+            body = raw_body.replace(_GEMMA_QUOTE, '"')
+        if parsed is None:
+            body = raw_body.replace(_GEMMA_QUOTE, '"')
+            parsed = _try_parse_body(body, prefix_name)
         if parsed is None and prefix_name:
             # Bare-key args form: {path: "x"} with the name in the prefix
             args = _parse_gemma_args(body)
@@ -1559,6 +1588,14 @@ def unfinished_call(text: str, tool_names: Optional[set] = None, *,
     native = _unfinished_native(text, tool_names, cut, schemas)
     if native and (tool_names is None or native in tool_names):
         return native
+    for m in _RE_GEMMA_HEAD.finditer(text):
+        if tool_names is not None and m.group(1) not in tool_names:
+            continue
+        if scans >= _MAX_UNFINISHED_SCANS:
+            return ""
+        scans += 1
+        if gemma_call.object_end(text, m.end() - 1) < 0:
+            return m.group(1)
     for m in _RE_ANY_OPENER.finditer(text):
         start = m.end()
         while start < len(text) and text[start].isspace():
