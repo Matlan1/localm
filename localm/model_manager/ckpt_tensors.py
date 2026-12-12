@@ -85,16 +85,26 @@ def _reduce(func, args):
     return _OPAQUE
 
 
-def _replay(data: bytes):
+def pickle_globals(data: bytes, max_ops: int) -> set:
+    """``{(module, name)}`` of every global the pickle *data* refers to, found
+    by replaying it the way :func:`read_checkpoint_tensors` does, so nothing in
+    it runs. Raises for a pickle this reader cannot replay to its end."""
+    seen: set = set()
+    _replay(data, seen=seen, max_ops=max_ops)
+    return seen
+
+
+def _replay(data: bytes, *, seen: Optional[set] = None, max_ops: int = _MAX_OPS):
     """The object *data* pickles, with tensors as :class:`_Tensor`, dicts, lists
-    and tuples as their Python types and everything else opaque."""
+    and tuples as their Python types and everything else opaque. Every global
+    the pickle names is added to *seen* when that is given."""
     stack: list = []
     marks: list = []
     memo: dict = {}
     ops = 0
     for opcode, arg, _pos in pickletools.genops(data):
         ops += 1
-        if ops > _MAX_OPS:
+        if ops > max_ops:
             raise _Unsupported("too many opcodes")
         name = opcode.name
         if name in ("PROTO", "FRAME", "NOP"):
@@ -165,12 +175,16 @@ def _replay(data: bytes):
         elif name == "GLOBAL":
             module, _, attr = str(arg).partition(" ")
             stack.append(_Global(module, attr))
+            if seen is not None:
+                seen.add((module, attr))
         elif name == "STACK_GLOBAL":
             attr = stack.pop()
             module = stack.pop()
             if not (isinstance(module, str) and isinstance(attr, str)):
                 raise _Unsupported("STACK_GLOBAL operands")
             stack.append(_Global(module, attr))
+            if seen is not None:
+                seen.add((module, attr))
         elif name == "REDUCE":
             args = stack.pop()
             func = stack.pop()
@@ -179,6 +193,9 @@ def _replay(data: bytes):
             del stack[-(2 if name == "NEWOBJ" else 3):]
             stack.append(_OPAQUE)
         elif name in ("OBJ", "INST"):
+            if seen is not None and name == "INST":
+                module, _, attr = str(arg).partition(" ")
+                seen.add((module, attr))
             stack = marks.pop()
             stack.append(_OPAQUE)
         elif name == "BUILD":

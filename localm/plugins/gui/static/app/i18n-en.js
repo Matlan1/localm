@@ -1674,8 +1674,6 @@ export const I18N_EN = {
   "models.integrity.pendingHint": "An integrity scan of this model started and did not finish, so it is not checked. Run localm scan {name}.",
   "models.integrity.unreadable": "scan record unreadable",
   "models.integrity.unreadableHint": "The stored integrity scan result of this model cannot be read. Run localm scan {name} to scan it again.",
-  "models.integrity.sampled": "partly checked",
-  "models.integrity.sampledHint": "Nothing was found in what the integrity scan read, but part of this model's data was only sampled. localm scan {name} --deep reads it all.",
   "models.integrity.clean": "checked, nothing found",
   "models.integrity.cleanHint": "The integrity scan checked this model fully and found nothing.",
   "models.ownCodeOffHint": "This model ships its own code, which does not run: it uses transformers' own support. If it fails, the failure message says what to try.",

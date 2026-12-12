@@ -1504,8 +1504,6 @@ def add(path, name, no_hash, fast, on_duplicate, type, store, mmproj, keep_anywa
 
 @main.command("scan")
 @click.argument("target", required=False, shell_complete=_complete_model_name)
-@click.option("--deep", is_flag=True,
-              help="Read every Q8_0 block and all alignment padding instead of a sample.")
 @click.option("--sanitize", is_flag=True,
               help="Write a cleaned copy of the GGUF beside it: nothing after the last tensor, "
                    "zeroed padding, hidden Q8_0 data cleared (the weights stay the same).")
@@ -1520,13 +1518,15 @@ def add(path, name, no_hash, fast, on_duplicate, type, store, mmproj, keep_anywa
                    "and no longer flagged until the file changes.")
 @click.option("--json", "as_json", is_flag=True, help="Print the results as JSON.")
 @click.option("-v", "--verbose", is_flag=True, help="List every check that ran.")
-def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, keep_anyway,
+def scan_cmd(target, sanitize, chat_template_file, drop_chat_template, keep_anyway,
              as_json, verbose):
     """Scan models for hidden data and a poisoned chat template.
 
     TARGET is a registered model name or a path; without it every registered
-    model is scanned. Checks a GGUF for data after the last tensor, non-zero
-    alignment padding and data hidden behind zero-scale Q8_0 blocks, and lints
+    model is scanned, and every byte that can hide data is read. Checks a GGUF
+    for data after the last tensor, non-zero alignment padding and data hidden
+    behind zero-scale Q8_0 blocks, a safetensors file for bytes no tensor owns,
+    a PyTorch checkpoint for pickled code and stray data, and lints
     every chat template (GGUF metadata, or a Hugging Face folder's
     tokenizer_config.json and chat_template.jinja) for commands, downloads, file
     access, decompression and injected directives. Nothing is changed unless
@@ -1541,7 +1541,7 @@ def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, kee
     \b
     Examples:
       localm scan
-      localm scan qwen3-8b --deep
+      localm scan qwen3-8b
       localm scan qwen3-8b --sanitize --chat-template-file reviewed.jinja
     """
     import json as _json
@@ -1587,15 +1587,19 @@ def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, kee
 
     if path_only is not None:
         if not model_scan.scannable(path_only):
-            console.print(f"[red]{escape(str(path_only))} is not a GGUF file or a model folder "
-                          "with a chat template.[/red]")
+            console.print(f"[red]{escape(str(path_only))} is not a model file or folder the "
+                          "scan can check.[/red]")
             sys.exit(2)
-        report = model_scan.scan_model_path(path_only, deep=deep)
+        with model_scan.console_progress() as progress:
+            report = model_scan.scan_model_path(
+                path_only,
+                progress=lambda done, total: progress(path_only.name, 1, 1, done, total))
         _shown(str(path_only), path_only,
-               report, model_scan.result_record(report, model_scan.file_stamp(path_only), deep))
+               report, model_scan.result_record(report, model_scan.file_stamp(path_only)))
     else:
-        rows = model_scan.scan_registered(names, deep=deep, use_stored=False,
-                                          on_result=None if keep_anyway else _shown)
+        with model_scan.console_progress() as progress:
+            rows = model_scan.scan_registered(names, use_stored=False, on_progress=progress,
+                                              on_result=None if keep_anyway else _shown)
         if keep_anyway:
             for entry_names, path, rec in rows:
                 if rec.get("verdict") == "findings" and not rec.get("acknowledged"):
@@ -1606,8 +1610,7 @@ def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, kee
                     model_scan.print_report(entry_names[0], rec, verbose=verbose,
                                             is_gguf=not Path(path).is_dir())
         if names and not results:
-            console.print(f"[red]{escape(target)} is not a GGUF file or a model folder with a "
-                          "chat template; there is nothing to scan.[/red]")
+            console.print(f"[red]{escape(target)} holds nothing the scan can check.[/red]")
             sys.exit(2)
     if as_json:
         click.echo(_json.dumps([{"name": n, "path": str(p), **rec}
@@ -1676,8 +1679,8 @@ def _sanitize_copy(name: str, src: Path, report, chat_template_file: Optional[st
     except (OSError, ValueError) as exc:
         console.print(f"[red]The sanitized copy was not written:[/red] {escape(str(exc))}")
         return False
-    check = model_scan.scan_model_path(dst, deep=True)
-    record = model_scan.result_record(check, model_scan.file_stamp(dst), True)
+    check = model_scan.scan_model_path(dst)
+    record = model_scan.result_record(check, model_scan.file_stamp(dst))
     model_scan.print_report(dst.name, record, report=check)
     if record["verdict"] != "clean":
         console.print("[red]The copy did not scan clean; it was kept for inspection at "

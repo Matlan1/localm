@@ -2,7 +2,7 @@
 // integrityBadgeFor(m) in pages/models.js: the integrity-scan mark of a model
 // row. A finding is loud (red "unsafe file", amber "check file"). Every other
 // state is a small icon whose tooltip carries the text: dim for not scanned,
-// changed since, not finished, unreadable record, partly checked, kept as is and
+// changed since, not finished, unreadable record, kept as is and
 // checked with nothing found; amber for an incomplete scan (unknown, never
 // clean). The "Show model scan marks" setting hides ONLY those icons.
 
@@ -18,7 +18,7 @@ function load() {
 }
 
 const fresh = (extra) => ({ state: "fresh", verdict: "clean", severity: null, findings: [],
-  incomplete: [], sampled: [], acknowledged: null, ...extra });
+  incomplete: [], acknowledged: null, ...extra });
 
 function classes(b) {
   return b.className.split(/\s+/);
@@ -31,7 +31,6 @@ const SUBTLE = {
   stale: { state: "stale" },
   pending: { state: "pending" },
   unreadable: { state: "unreadable" },
-  sampled: fresh({ verdict: "sampled", sampled: ["32 MiB read"] }),
   kept: fresh({ verdict: "findings", severity: "high", findings: ["x"], acknowledged: "2026-12-10T00:00:00Z" }),
   clean: fresh(),
   incomplete: fresh({ verdict: "incomplete", incomplete: ["tensor type 142"] }),
@@ -39,7 +38,7 @@ const SUBTLE = {
 
 const TEXT = {
   missing: /not scanned/i, stale: /not scanned/i, pending: /not finished/i,
-  unreadable: /unreadable/i, sampled: /partly checked/i, kept: /kept/i, clean: /nothing found/i,
+  unreadable: /unreadable/i, kept: /kept/i, clean: /nothing found/i,
   incomplete: /scan incomplete/i,
 };
 
@@ -60,8 +59,6 @@ test("integrityBadgeFor: every state that is not a finding is a small dim icon w
     assert.match(b.getAttribute("aria-label"), TEXT[name], name);
     assert.ok(b.querySelector("svg"), `${name} has an icon`);
   }
-  const sampled = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.sampled });
-  assert.match(sampled.title, /32 MiB read/);
   const kept = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.kept });
   assert.match(kept.title, /x/);
 });

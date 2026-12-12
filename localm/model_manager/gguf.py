@@ -3532,8 +3532,9 @@ def gguf_capability_metadata(path: Path) -> dict:
 #  Integrity scan: hidden data and the chat template                  #
 # ------------------------------------------------------------------ #
 
-# ggml tensor types: id -> (name, elements per block, bytes per block). The ids
-# missing from the table are types ggml removed.
+# ggml tensor types: id -> (name, elements per block, bytes per block), for
+# every type a runtime localm loads can hold. Ids 142 to 145 are PrismML's
+# llama.cpp build's; the others missing from the table are types ggml removed.
 GGML_TYPE_BLOCKS = {
     0: ("F32", 1, 4), 1: ("F16", 1, 2), 2: ("Q4_0", 32, 18), 3: ("Q4_1", 32, 20),
     6: ("Q5_0", 32, 22), 7: ("Q5_1", 32, 24), 8: ("Q8_0", 32, 34), 9: ("Q8_1", 32, 36),
@@ -3546,6 +3547,8 @@ GGML_TYPE_BLOCKS = {
     30: ("BF16", 1, 2), 34: ("TQ1_0", 256, 54), 35: ("TQ2_0", 256, 66),
     39: ("MXFP4", 32, 17), 40: ("NVFP4", 64, 36), 41: ("Q1_0", 128, 18),
     42: ("Q2_0", 64, 18), 43: ("F8_E4M3", 1, 1),
+    142: ("PQ2_0", 128, 34), 143: ("PTQ1_0", 128, 28), 144: ("PQ1_0", 64, 10),
+    145: ("PQ2_0M", 128, 36),
 }
 GGML_TYPE_Q8_0 = 8
 _Q8_0_BLOCK = 34
@@ -3553,14 +3556,7 @@ _Q8_0_BLOCK = 34
 # ggml's GGML_MAX_DIMS.
 _GGML_MAX_DIMS = 4
 
-# Fast-scan read budgets. Padding up to this many bytes is read in full; past
-# it, this many bytes are read and the check is reported as sampled.
-_SCAN_PADDING_BUDGET = 256 * 1024 * 1024
-# Q8_0 tensor data up to this many bytes is read in full by the fast scan; past
-# it, _SCAN_Q8_SAMPLE_BYTES spread over _SCAN_Q8_WINDOW-byte windows are read.
-_SCAN_Q8_FULL_BELOW = 256 * 1024 * 1024
-_SCAN_Q8_SAMPLE_BYTES = 32 * 1024 * 1024
-_SCAN_Q8_WINDOW = _Q8_0_BLOCK * 1928
+# Bytes read at a time.
 _SCAN_READ_CHUNK = _Q8_0_BLOCK * 64 * 1024
 # Bytes of trailing data read to name what it is.
 _SCAN_TAIL_SNIFF = 64 * 1024
@@ -3714,20 +3710,20 @@ def _align_up(value: int, alignment: int) -> int:
     return value + (-value % alignment)
 
 
-def _read_nonzero(f, start: int, end: int, budget: int) -> "tuple[int, int]":
-    """``(nonzero, read)``: the count of non-zero bytes among the first *budget*
-    bytes of ``[start, end)`` in *f*, and how many bytes were read."""
-    nonzero = read = 0
+def _read_nonzero(f, start: int, end: int, advance) -> int:
+    """The count of non-zero bytes in ``[start, end)`` of *f*. *advance* is
+    called with the number of bytes of each chunk read."""
+    nonzero = 0
     f.seek(start)
-    remaining = min(end - start, budget)
+    remaining = end - start
     while remaining > 0:
         chunk = f.read(min(remaining, _SCAN_READ_CHUNK))
         if not chunk:
-            break
+            raise OSError("the file ended early")
         nonzero += len(chunk) - chunk.count(0)
-        read += len(chunk)
         remaining -= len(chunk)
-    return nonzero, read
+        advance(len(chunk))
+    return nonzero
 
 
 def _q8_0_hidden_offsets(chunk: bytes) -> "list[int]":
@@ -3798,37 +3794,7 @@ def _fmt_bytes(n: int) -> str:
     return f"{n} bytes"
 
 
-def _q8_0_windows(regions: "list[tuple[int, int]]", total: int, deep: bool) -> "tuple[list, bool]":
-    """The ``(start, end)`` file ranges of Q8_0 data to read, and whether they
-    cover all of *regions* (each a block-aligned ``(start, end)`` tensor span)."""
-    if deep or total <= _SCAN_Q8_FULL_BELOW:
-        return list(regions), True
-    n = max(1, _SCAN_Q8_SAMPLE_BYTES // _SCAN_Q8_WINDOW)
-    step = total / n
-    windows = []
-    pos = 0
-    ri = 0
-    base = 0
-    for k in range(n):
-        target = int(k * step)
-        while ri < len(regions) and base + (regions[ri][1] - regions[ri][0]) <= target:
-            base += regions[ri][1] - regions[ri][0]
-            ri += 1
-        if ri >= len(regions):
-            break
-        rs, re_ = regions[ri]
-        off = target - base
-        off -= off % _Q8_0_BLOCK
-        start = rs + off
-        if start < pos:
-            continue
-        end = min(re_, start + _SCAN_Q8_WINDOW)
-        windows.append((start, end))
-        pos = end
-    return windows, False
-
-
-def scan_gguf(path: Path, deep: bool = False):
+def scan_gguf(path: Path, progress=None):
     """Scan the GGUF file *path* (one file; a split model's parts are scanned
     one by one by the caller) for hidden data and a poisoned chat template.
 
@@ -3836,12 +3802,15 @@ def scan_gguf(path: Path, deep: bool = False):
     padding (before the data section, between tensors, after the last one),
     non-zero data in an unreferenced region between tensors, Q8_0 blocks with a
     zero scale and non-zero quants, and a static lint of every
-    ``tokenizer.chat_template*`` string. Reads the header, the padding and the
-    first bytes of any trailing data; never hashes the file. *deep* reads every
-    Q8_0 block and all padding instead of a bounded sample.
+    ``tokenizer.chat_template*`` string. Reads the header, all padding and
+    unreferenced regions, every Q8_0 block and the first bytes of any trailing
+    data; never hashes the file.
 
-    Returns a ``template_lint.ScanReport``. Never raises: a file that cannot be
-    read or parsed gives a report whose ``incomplete`` says why."""
+    *progress*, if given, is called as ``(bytes_read, bytes_to_read)`` while the
+    data is read.
+
+    Returns a ``template_lint.ScanReport``. Never raises for the file: one that
+    cannot be read or parsed gives a report whose ``incomplete`` says why."""
     from .template_lint import SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport, lint_all_into
 
     report = ScanReport(path=str(path))
@@ -3860,14 +3829,14 @@ def scan_gguf(path: Path, deep: bool = False):
                     "gguf-metadata-payload", SEVERITY_HIGH,
                     f"the metadata value {key!r} {why}; no loader needs it"))
             report.checked.append(f"metadata values checked: {len(layout.kv_values)}")
-            _scan_gguf_data(f, layout, file_size, deep, report,
+            _scan_gguf_data(f, layout, file_size, progress, report,
                             Finding, SEVERITY_HIGH, SEVERITY_MEDIUM)
     except OSError as exc:
         report.incomplete.append(f"the file could not be read ({exc})")
     return report
 
 
-def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, deep: bool, report,
+def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, progress, report,
                     Finding, HIGH: str, MEDIUM: str) -> None:
     """The data-section half of ``scan_gguf``: fills *report*."""
     align = layout.alignment
@@ -3944,18 +3913,25 @@ def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, deep: bool, repor
                 f"{_fmt_bytes(extra)} of data follow the last tensor, where no loader reads; "
                 + _sniff_trailing(f, pad_end, file_size),
                 f"bytes {pad_end}-{file_size}"))
-    # Padding and unreferenced regions.
-    budget = None if deep else _SCAN_PADDING_BUDGET
-    pad_total = sum(max(0, e - s) for s, e in padding)
-    pad_nonzero = pad_read = 0
-    pad_gaps_bad = 0
-    left = pad_total + sum(e - s for s, e in holes) if budget is None else budget
+    # Padding, unreferenced regions and Q8_0 data.
+    padding = [(s, e) for s, e in padding if e > s]
+    regions = [(data_start + t.offset, data_start + t.offset + n)
+               for t, n in ordered if t.ggml_type == GGML_TYPE_Q8_0]
+    pad_total = sum(e - s for s, e in padding)
+    hole_total = sum(e - s for s, e in holes)
+    q8_total = sum(e - s for s, e in regions)
+    total = pad_total + hole_total + q8_total
+    done = 0
+
+    def _advance(n: int) -> None:
+        nonlocal done
+        done += n
+        if progress is not None:
+            progress(done, total)
+
+    pad_nonzero = pad_gaps_bad = 0
     for s, e in padding:
-        if e <= s or left <= 0:
-            continue
-        nz, rd = _read_nonzero(f, s, e, left)
-        left -= rd
-        pad_read += rd
+        nz = _read_nonzero(f, s, e, _advance)
         if nz:
             pad_nonzero += nz
             pad_gaps_bad += 1
@@ -3964,59 +3940,34 @@ def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, deep: bool, repor
             "gguf-nonzero-padding", HIGH,
             f"{_fmt_bytes(pad_nonzero)} of non-zero data hide in the alignment padding "
             f"({pad_gaps_bad} gap(s); alignment {align})"))
-    if pad_read < pad_total:
-        report.sampled.append(
-            f"alignment padding: read {_fmt_bytes(pad_read)} of {_fmt_bytes(pad_total)}")
-    else:
-        report.checked.append(f"alignment padding read in full ({_fmt_bytes(pad_total)})")
-    hole_nonzero = hole_read = 0
-    hole_total = sum(e - s for s, e in holes)
-    for s, e in holes:
-        if left <= 0:
-            break
-        nz, rd = _read_nonzero(f, s, e, left)
-        left -= rd
-        hole_read += rd
-        hole_nonzero += nz
-    if hole_read < hole_total:
-        report.sampled.append(
-            f"unreferenced regions between tensors: read {_fmt_bytes(hole_read)} of "
-            f"{_fmt_bytes(hole_total)}")
+    report.checked.append(f"alignment padding read in full ({_fmt_bytes(pad_total)})")
+    hole_nonzero = sum(_read_nonzero(f, s, e, _advance) for s, e in holes)
     if hole_nonzero:
         report.findings.append(Finding(
             "gguf-unreferenced-data", HIGH,
             f"{_fmt_bytes(hole_nonzero)} of non-zero data sit between tensors where no "
             "tensor points"))
     # Q8_0 blocks with a zero scale.
-    regions = [(data_start + t.offset, data_start + t.offset + n)
-               for t, n in ordered if t.ggml_type == GGML_TYPE_Q8_0]
-    total = sum(e - s for s, e in regions)
     if not regions:
         report.checked.append("Q8_0 blocks: none in this file")
         return
-    windows, full = _q8_0_windows(regions, total, deep)
-    hidden = read = 0
-    for s, e in windows:
+    hidden = 0
+    for s, e in regions:
         f.seek(s)
         remaining = e - s
         while remaining > 0:
             chunk = f.read(min(remaining, _SCAN_READ_CHUNK))
             if not chunk:
-                break
+                raise OSError("the file ended early")
             hidden += q8_0_hidden_blocks(chunk)
-            read += len(chunk)
             remaining -= len(chunk)
+            _advance(len(chunk))
     if hidden:
         report.findings.append(Finding(
             "gguf-q8-zero-scale-data", HIGH,
             f"{hidden} Q8_0 block(s) carry data behind a zero scale "
             f"({_fmt_bytes(hidden * 32)} that dequantize to zero)"))
-    if full:
-        report.checked.append(f"Q8_0 blocks read in full ({_fmt_bytes(total)})")
-    else:
-        report.sampled.append(
-            f"Q8_0 blocks: read {_fmt_bytes(read)} of {_fmt_bytes(total)} "
-            "(run the scan with --deep to read all)")
+    report.checked.append(f"Q8_0 blocks read in full ({_fmt_bytes(q8_total)})")
 
 
 def write_gguf_sanitized(src: Path, dst: Path, *, chat_template: "Optional[str]",

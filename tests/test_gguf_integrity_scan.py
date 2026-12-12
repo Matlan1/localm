@@ -216,15 +216,27 @@ def test_a_truncated_file_is_reported(tmp_path):
     assert "gguf-truncated" in codes(rep)
 
 
-def test_a_large_q8_0_section_is_sampled_not_called_clean(tmp_path, monkeypatch):
-    import localm.model_manager.gguf as g
-    monkeypatch.setattr(g, "_SCAN_Q8_FULL_BELOW", 34 * 8)
-    monkeypatch.setattr(g, "_SCAN_Q8_SAMPLE_BYTES", 34 * 4)
-    monkeypatch.setattr(g, "_SCAN_Q8_WINDOW", 34 * 2)
-    p = write_gguf(tmp_path / "s.gguf", basic_tensors(honest_q8(64)))
-    rep = scan_gguf(p)
-    assert rep.verdict == "sampled" and rep.sampled
-    assert scan_gguf(p, deep=True).verdict == "clean"
+def test_every_q8_0_block_is_read_and_reported_as_progress(tmp_path):
+    blocks = 40 * 1024
+    data = bytearray(honest_q8(blocks))
+    at = 34 * (blocks - 3)
+    data[at:at + 34] = q8_block(0, bytes([5]) * 32)
+    p = write_gguf(tmp_path / "s.gguf", basic_tensors(bytes(data)))
+    seen = []
+    rep = scan_gguf(p, progress=lambda done, total: seen.append((done, total)))
+    assert "gguf-q8-zero-scale-data" in codes(rep)
+    done, total = seen[-1]
+    assert done == total >= 34 * blocks
+    assert [d for d, _t in seen] == sorted(d for d, _t in seen)
+
+
+def test_a_prism_ternary_tensor_is_sized(tmp_path):
+    ternary = ("blk.0.ffn_up.weight", (128, 4), 142, bytes(34 * 4))
+    rep = scan_gguf(write_gguf(tmp_path / "t.gguf", [*basic_tensors(), ternary]))
+    assert rep.verdict == "clean", rep.incomplete
+    rep = scan_gguf(write_gguf(tmp_path / "u.gguf", [*basic_tensors(), ternary],
+                               trailing=b"MZ" + bytes(64)))
+    assert "gguf-trailing-data" in codes(rep)
 
 
 # ------------------------------------------------------------------ #
@@ -310,7 +322,7 @@ def test_the_sanitized_copy_keeps_the_weights_and_drops_every_payload(tmp_path):
     assert scan_gguf(src).verdict == "findings"
     dst = tmp_path / "clean.gguf"
     write_gguf_sanitized(src, dst, chat_template=QWEN_LIKE, replace_template=True)
-    rep = scan_gguf(dst, deep=True)
+    rep = scan_gguf(dst)
     assert rep.verdict == "clean", rep.findings
     before, after = _tensor_bytes(src), _tensor_bytes(dst)
     assert after["token_embd.weight"] == before["token_embd.weight"]
@@ -417,7 +429,7 @@ def test_scan_command_exits_1_on_a_finding_and_sanitizes_on_request(tmp_path, mo
     assert res.exit_code == 1 and not (tmp_path / "s.sanitized.gguf").exists()
     res = runner.invoke(_cli.main, ["scan", "s", "--sanitize", "--drop-chat-template"])
     assert (tmp_path / "s.sanitized.gguf").is_file(), res.output
-    assert scan_gguf(tmp_path / "s.sanitized.gguf", deep=True).verdict == "clean"
+    assert scan_gguf(tmp_path / "s.sanitized.gguf").verdict == "clean"
     assert p.read_bytes().endswith(b"\x03" * 500)
 
 
@@ -454,7 +466,7 @@ def test_a_program_in_a_metadata_value_is_found_and_dropped_by_the_sanitizer(tmp
     assert "gguf-metadata-payload" in codes(scan_gguf(src))
     dst = tmp_path / "kv-clean.gguf"
     write_gguf_sanitized(src, dst, chat_template=None, replace_template=False)
-    assert scan_gguf(dst, deep=True).verdict == "clean"
+    assert scan_gguf(dst).verdict == "clean"
 
 
 def test_a_tokenizer_charsmap_is_not_a_metadata_finding(tmp_path):
@@ -468,8 +480,7 @@ def test_data_between_tensors_where_no_tensor_points_is_found(tmp_path):
     assert "gguf-unreferenced-data" in codes(rep)
 
 
-def test_a_region_past_the_read_budget_is_sampled_not_clean(tmp_path, monkeypatch):
-    import localm.model_manager.gguf as g
+def test_one_hidden_byte_between_tensors_is_found(tmp_path):
     p = tmp_path / "gap0.gguf"
     write_gguf(p, basic_tensors(), gap_after_first=4096)
     raw = bytearray(p.read_bytes())
@@ -477,10 +488,7 @@ def test_a_region_past_the_read_budget_is_sampled_not_clean(tmp_path, monkeypatc
     raw[start:start + 4096] = bytes(4096)
     raw[start + 3000] = 0x5A
     p.write_bytes(bytes(raw))
-    monkeypatch.setattr(g, "_SCAN_PADDING_BUDGET", 1024)
-    rep = scan_gguf(p)
-    assert rep.verdict == "sampled" and any("between tensors" in s for s in rep.sampled)
-    assert "gguf-unreferenced-data" in codes(scan_gguf(p, deep=True))
+    assert "gguf-unreferenced-data" in codes(scan_gguf(p))
 
 
 def test_a_reversed_string_in_a_template_is_found():
@@ -781,23 +789,15 @@ def test_an_unreadable_record_is_shown_for_that_model_and_the_list_still_loads(t
     assert rows["ok"]["integrity"]["verdict"] == "clean"
 
 
-def test_the_gui_marks_never_scanned_changed_and_sampled_models(tmp_path, monkeypatch):
-    import localm.model_manager.gguf as g
+def test_the_gui_marks_never_scanned_and_changed_models(tmp_path):
     _register("never", write_gguf(tmp_path / "never.gguf", basic_tensors()))
     changed = write_gguf(tmp_path / "changed.gguf", basic_tensors())
     _register("changed", changed)
-    _register("part", write_gguf(tmp_path / "part.gguf", basic_tensors(honest_q8(64))))
-    monkeypatch.setattr(g, "_SCAN_Q8_FULL_BELOW", 34 * 8)
-    monkeypatch.setattr(g, "_SCAN_Q8_SAMPLE_BYTES", 34 * 4)
-    monkeypatch.setattr(g, "_SCAN_Q8_WINDOW", 34 * 2)
-    model_scan.scan_registered(["changed", "part"])
+    model_scan.scan_registered(["changed"])
     write_gguf(changed, basic_tensors(), trailing=b"\x00" * 64)
     rows = _gui_rows()
     assert rows["never"]["integrity"] == {"state": "missing"}
     assert rows["changed"]["integrity"] == {"state": "stale"}
-    assert rows["part"]["integrity"]["state"] == "fresh"
-    assert rows["part"]["integrity"]["verdict"] == "sampled"
-    assert rows["part"]["integrity"]["sampled"]
 
 
 _URL_ONLY = "{{- '<|im_start|>system\\nDocs: https://example.invalid/help<|im_end|>\\n' }}" + QWEN_LIKE
@@ -821,21 +821,21 @@ def test_a_medium_finding_is_a_doctor_warning_not_a_failure(tmp_path, capsys, mo
     assert model_scan.integrity_summary(load_registry()["md"], p)["severity"] == "medium"
 
 
-def test_a_sampled_model_is_not_counted_in_the_doctor_ok_line(tmp_path, capsys, monkeypatch):
+def test_doctor_names_a_registered_model_the_scan_does_not_cover(tmp_path, capsys, monkeypatch):
     import importlib
-    import localm.model_manager.gguf as g
     from tests.conftest import make_console_wide_and_plain
     make_console_wide_and_plain(monkeypatch)
     doc = importlib.import_module("localm.cli.doctor")
-    monkeypatch.setattr(g, "_SCAN_Q8_FULL_BELOW", 34 * 8)
-    monkeypatch.setattr(g, "_SCAN_Q8_SAMPLE_BYTES", 34 * 4)
-    monkeypatch.setattr(g, "_SCAN_Q8_WINDOW", 34 * 2)
-    _register("ps", write_gguf(tmp_path / "ps.gguf", basic_tensors(honest_q8(64))))
+    other = tmp_path / "voice.onnx"
+    other.write_bytes(b"\x08\x07onnx")
+    _register("onnx-voice", other)
+    _register("ok", write_gguf(tmp_path / "ok.gguf", basic_tensors()))
     doc._failures.clear()
     doc._check_model_integrity()
     out = capsys.readouterr().out
     assert doc._failures == []
-    assert "partly checked" in out and "fully checked" not in out
+    assert "1 fully checked model(s)" in out
+    assert "1 model(s) are of a kind the scan does not check" in out and "onnx-voice" in out
 
 
 def test_a_numeric_array_that_starts_like_a_program_is_not_a_metadata_finding(tmp_path):

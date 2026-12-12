@@ -11,6 +11,15 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Changed
+
+- **The model integrity scan reads everything.** `localm scan`, `localm doctor --scan-models` and Run model scan no longer read a sample of large Q8_0 models and call them partly checked: every byte that can hide data is read, with progress shown for large models. Results from an older scan are redone once. `localm scan --deep` is gone, since there is nothing left for it to add.
+- **The integrity scan also checks safetensors files and PyTorch checkpoints**, including every weight file of a model folder: bytes no tensor owns, data after the end, and, in a `.pth` or `.pt` file, code that unpickling would run. They were skipped before. A registered model of a kind the scan does not check is now named in the doctor output.
+
+### Fixed
+
+- **The integrity scan can size PrismML's ternary tensor types** (PQ2_0, PTQ1_0, PQ1_0), so those models are no longer reported as only partly checkable.
+
 ## [0.3.6b1] - 2026-12-11
 
 ### Added

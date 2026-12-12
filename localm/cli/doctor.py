@@ -951,10 +951,13 @@ def _check_installed_parts() -> None:
 
 def _check_model_integrity() -> None:
     """Print the model integrity scan (``diagnostics.check_model_integrity``):
-    every registered GGUF model and Hugging Face model folder, scanned for hidden
-    data and a poisoned chat template. Run only by ``localm doctor
-    --scan-models``."""
-    _render(diagnostics.check_model_integrity())
+    every registered model file and folder, scanned for hidden data and a
+    poisoned chat template, with progress for the large ones. Run only by
+    ``localm doctor --scan-models``."""
+    from localm.model_manager import model_scan
+    with model_scan.console_progress() as progress:
+        result = diagnostics.check_model_integrity(on_progress=progress)
+    _render(result)
 
 
 @main.command()
