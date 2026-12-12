@@ -197,10 +197,9 @@ def test_the_models_page_converts_a_model_ahead_of_use(tmp_path):
         assert client.post("/api/models/convert", json={"model": "plain"}).status_code == 409
         r = client.post("/api/models/convert", json={"model": "pq"})
         assert r.status_code == 200, r.text
-        with client.stream("GET", f"/api/jobs/{r.json()['job_id']}/stream") as stream:
-            for line in stream.iter_lines():
-                if '"end"' in line or '"status"' in line:
-                    break
+        with client.stream("GET", f"/api/jobs/{r.json()['job_id']}/events") as stream:
+            events = [line for line in stream.iter_lines() if line.startswith("data:")]
+        assert '"done"' in events[-1], events
         assert rows()["pq"]["conversion"] == "done"
         assert client.post("/api/models/convert", json={"model": "pq"}).status_code == 409
 
