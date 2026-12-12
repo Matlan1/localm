@@ -231,13 +231,19 @@ UNBOUNDED_HEADROOM_S = 120.0
 MODEL_SCAN_ALLOWANCE_S = 600.0
 
 
-def worst_case_run_seconds(scan_models: bool = False) -> float:
-    """Every bounded step's ceiling, plus headroom for the unbounded ones, plus
-    the model scan's allowance when *scan_models* is true."""
-    return ((MODEL_SCAN_ALLOWANCE_S if scan_models else 0.0) + PROBE_TIMEOUT_S + VENV_TIMEOUT_S + VENV_PIP_TIMEOUT_S
-            + SPAWN_REPLY_TIMEOUT_S + 2 * SPAWN_JOIN_TIMEOUT_S
-            + HF_PROBE_TIMEOUT_S + 3 * SPAWN_JOIN_TIMEOUT_S
-            + UNBOUNDED_HEADROOM_S)
+def worst_case_run_seconds(scan_models: bool = False, *,
+                           self_checks: bool = True) -> float:
+    """Every bounded step's ceiling of the self-checks (when *self_checks* is
+    true), plus headroom for the unbounded ones, plus the model scan's allowance
+    when *scan_models* is true."""
+    total = UNBOUNDED_HEADROOM_S
+    if scan_models:
+        total += MODEL_SCAN_ALLOWANCE_S
+    if self_checks:
+        total += (PROBE_TIMEOUT_S + VENV_TIMEOUT_S + VENV_PIP_TIMEOUT_S
+                  + SPAWN_REPLY_TIMEOUT_S + 2 * SPAWN_JOIN_TIMEOUT_S
+                  + HF_PROBE_TIMEOUT_S + 3 * SPAWN_JOIN_TIMEOUT_S)
+    return total
 
 
 def run_probe_subprocess(code: str, prefix: str, *,
@@ -1005,7 +1011,7 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
 
     NOT part of ``CHECK_KEYS``: it reads every registered model, so it runs only
     when a caller asks for it (``localm doctor --scan-models``, the GUI's
-    "Run with model scan")."""
+    "Run model scan")."""
     try:
         from localm.model_manager import model_scan
         rows = model_scan.scan_registered(use_stored=True, on_progress=on_progress)
@@ -1090,9 +1096,11 @@ def skipped_native_abi() -> CheckResult:
 
 
 def run_checks(on_check_start: Optional[Callable] = None, *,
-               scan_models: bool = False) -> list:
+               scan_models: bool = False, self_checks: bool = True) -> list:
     """Run all five active checks in THIS process and return their results,
     plus the model integrity scan as a sixth when *scan_models* is true.
+    With *self_checks* false the five are not run and the scan is the only
+    result. Raises ValueError when both are off.
 
     ``check_native_abi`` is skipped, not run, when the library is not healthy:
     load-testing a runtime already known to be truncated tells nobody anything
@@ -1110,8 +1118,11 @@ def run_checks(on_check_start: Optional[Callable] = None, *,
     See the module docstring before calling this from a long-lived process: it
     spawns processes and can take minutes.
     """
+    if not self_checks and not scan_models:
+        raise ValueError("nothing to run: self_checks and scan_models are both off")
     results: list = []
-    keys = CHECK_KEYS + ((MODEL_SCAN_KEY,) if scan_models else ())
+    keys = ((CHECK_KEYS if self_checks else ())
+            + ((MODEL_SCAN_KEY,) if scan_models else ()))
     labels = {**CHECK_LABELS, MODEL_SCAN_KEY: MODEL_SCAN_LABEL}
     total = len(keys)
 
@@ -1129,19 +1140,20 @@ def run_checks(on_check_start: Optional[Callable] = None, *,
             except Exception:
                 pass
 
-    _starting(0)
-    lib = check_llama_lib()
-    results.append(lib)
-    _starting(1)
-    results.append(check_native_abi() if lib.healthy else skipped_native_abi())
-    _starting(2)
-    results.append(check_worker_spawn())
-    _starting(3)
-    results.append(check_venv_creation())
-    _starting(4)
-    results.append(check_hf_backend())
+    if self_checks:
+        _starting(0)
+        lib = check_llama_lib()
+        results.append(lib)
+        _starting(1)
+        results.append(check_native_abi() if lib.healthy else skipped_native_abi())
+        _starting(2)
+        results.append(check_worker_spawn())
+        _starting(3)
+        results.append(check_venv_creation())
+        _starting(4)
+        results.append(check_hf_backend())
     if scan_models:
-        _starting(5)
+        _starting(len(results))
         said: list = [None]
 
         def _scanning(name, index, count, done, total_bytes) -> None:
@@ -1173,9 +1185,11 @@ def build_report(checks) -> DiagnosticsReport:
 
 
 def run_report(on_check_start: Optional[Callable] = None, *,
-               scan_models: bool = False) -> DiagnosticsReport:
-    """Run every check in THIS process and aggregate."""
-    return build_report(run_checks(on_check_start, scan_models=scan_models))
+               scan_models: bool = False,
+               self_checks: bool = True) -> DiagnosticsReport:
+    """Run the checks ``run_checks`` selects in THIS process and aggregate."""
+    return build_report(run_checks(on_check_start, scan_models=scan_models,
+                                   self_checks=self_checks))
 
 
 # The child command. ``-c`` rather than ``-m localm.diagnostics``: multiprocessing's
@@ -1187,7 +1201,8 @@ _CHILD_CODE = "import localm.diagnostics as d; d.main_json()"
 
 def run_report_isolated(*, timeout: Optional[float] = None,
                         on_progress: Optional[Callable] = None,
-                        scan_models: bool = False) -> DiagnosticsReport:
+                        scan_models: bool = False,
+                        self_checks: bool = True) -> DiagnosticsReport:
     """Run the checks in a FRESH child interpreter and parse its one JSON line.
 
     This is what a server surface must use, for two reasons:
@@ -1199,7 +1214,8 @@ def run_report_isolated(*, timeout: Optional[float] = None,
         only way the two surfaces can be expected to agree.
 
     *scan_models* adds the model integrity scan as a sixth check (the child is
-    started with ``--scan-models``).
+    started with ``--scan-models``). *self_checks* false leaves out the five
+    active checks (``--no-self-checks``).
 
     *on_progress* is called as ``(key, label, done, total)`` each time the child
     starts a check, so a caller can report which one is in flight rather than
@@ -1221,13 +1237,14 @@ def run_report_isolated(*, timeout: Optional[float] = None,
     import threading
 
     if timeout is None:
-        timeout = worst_case_run_seconds(scan_models)
+        timeout = worst_case_run_seconds(scan_models, self_checks=self_checks)
     try:
         # stderr is merged into stdout rather than given its own pipe: reading one
         # pipe to EOF while the other fills its buffer deadlocks. The result is
         # picked out by prefix, and non-prefixed lines are kept as the tail.
         proc = subprocess.Popen(
             [sys.executable, "-c", _CHILD_CODE]
+            + ([] if self_checks else ["--no-self-checks"])
             + (["--scan-models"] if scan_models else []),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     except Exception as e:
@@ -1318,14 +1335,16 @@ def main_json() -> None:
     Any exception becomes an ERROR report rather than a traceback and a silent
     parent, so the caller always gets a verdict it can render.
 
-    ``--scan-models`` among the arguments adds the model integrity scan."""
+    ``--scan-models`` among the arguments adds the model integrity scan,
+    ``--no-self-checks`` leaves out the five active checks."""
     def _emit(key, label, done, total):
         sys.stdout.write(PROGRESS_PREFIX + json.dumps(
             {"key": key, "label": label, "done": done, "total": total}) + "\n")
         sys.stdout.flush()
 
     try:
-        report = run_report(_emit, scan_models="--scan-models" in sys.argv[1:])
+        report = run_report(_emit, scan_models="--scan-models" in sys.argv[1:],
+                            self_checks="--no-self-checks" not in sys.argv[1:])
     except Exception as e:  # noqa: BLE001 - the parent must get a verdict, not a crash
         report = DiagnosticsReport(
             checks=(), verdict=ERROR,

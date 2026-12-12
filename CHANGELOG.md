@@ -15,6 +15,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 - **The model integrity scan reads everything.** `localm scan`, `localm doctor --scan-models` and Run model scan no longer read a sample of large Q8_0 models and call them partly checked: every byte that can hide data is read, with progress shown for large models. Results from an older scan are redone once. `localm scan --deep` is gone, since there is nothing left for it to add.
 - **The integrity scan also checks safetensors files and PyTorch checkpoints**, including every weight file of a model folder: bytes no tensor owns, data after the end, and, in a `.pth` or `.pt` file, code that unpickling would run. They were skipped before. A registered model of a kind the scan does not check is now named in the doctor output.
+- **Diagnostics and the model scan are separate in Settings.** In Settings > System > Diagnostics, Run diagnostics runs only the self-checks, and the button formerly named Run with model scan is now Run model scan and scans only the models. Each has its own status line and results, so running one keeps the other's. `POST /api/doctor/run` takes `"self_checks": false` with `"scan_models": true` for a scan on its own, and `GET /api/doctor` reports it under `model_scan`; `localm doctor --scan-models` is unchanged, and `localm scan` is the terminal command that only scans.
 
 ### Fixed
 

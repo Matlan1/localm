@@ -4107,52 +4107,91 @@ function renderDoctorCheck(check) {
   return box;
 }
 
-/** Paint the card from one GET /api/doctor body. */
-export function renderDoctorReport(body) {
-  const status = $("doctor-status"), list = $("doctor-checks");
+// The card's two halves: the self-checks and the model scan. Each has its own
+// button, status line, rows and wording.
+const _DOCTOR_PARTS = {
+  checks: {
+    button: "doctor-run", status: "doctor-status", list: "doctor-checks",
+    request: { scan_models: false },
+    keys: {
+      notRun: "settings.diagnostics.notRunYet",
+      starting: "settings.diagnostics.startingChecks",
+      couldNotRun: "settings.diagnostics.couldNotRun",
+      couldNotStart: "settings.diagnostics.couldNotStart",
+      lostContact: "settings.diagnostics.lostContact",
+    },
+    running(body) {
+      const p = body.progress || {};
+      // "3 of 5" counts what has FINISHED and names what is running now, which
+      // is what the server sends - never a percentage invented here.
+      return p.phase
+        ? t("settings.diagnostics.runningPhase",
+            { phase: p.phase, done: p.done || 0, total: p.total || (body.covers || []).length })
+        : t("settings.diagnostics.runningGeneric");
+    },
+    finished(checks) {
+      const bad = checks.filter((c) => c.status === "fail" || c.status === "warn");
+      const ran = checks.filter((c) => c.status !== "skipped").length;
+      return bad.length
+        ? t("settings.diagnostics.needAttention", { bad: bad.length, ran })
+        : t("settings.diagnostics.allPassed", { ran });
+    },
+  },
+  scan: {
+    button: "doctor-run-scan", status: "model-scan-status", list: "model-scan-checks",
+    request: { scan_models: true, self_checks: false },
+    keys: {
+      notRun: "settings.diagnostics.scanNotRunYet",
+      starting: "settings.diagnostics.scanStarting",
+      couldNotRun: "settings.diagnostics.scanCouldNotRun",
+      couldNotStart: "settings.diagnostics.scanCouldNotStart",
+      lostContact: "settings.diagnostics.scanLostContact",
+    },
+    running(body) {
+      // A scan reading a model sends "<check>: <model> (i/n), p%" as its phase.
+      const phase = (body.progress || {}).phase || "";
+      const at = phase.indexOf(": ");
+      return at < 0
+        ? t("settings.diagnostics.scanRunning")
+        : t("settings.diagnostics.scanProgress", { detail: phase.slice(at + 2) });
+    },
+    finished: (checks) => (checks.some((c) => c.status === "fail" || c.status === "warn")
+      ? t("settings.diagnostics.scanNeedsAttention")
+      : t("settings.diagnostics.scanNothingFound")),
+  },
+};
+
+function _doctorButtons() {
+  return Object.values(_DOCTOR_PARTS).map((p) => $(p.button)).filter(Boolean);
+}
+
+/** Paint one half of the card from its own part of the GET body. */
+function renderDoctorPart(part, body) {
+  const status = $(part.status), list = $(part.list);
   if (!list) return;
   list.textContent = "";
   const report = body.report;
   const covers = body.covers || [];
 
-  for (const id of ["doctor-run", "doctor-run-scan"]) {
-    if ($(id)) $(id).disabled = !!body.running;
-  }
   if (status) {
     status.hidden = false;
     if (body.running) {
-      const p = body.progress || {};
-      // "3 of 5" counts what has FINISHED and names what is running now, which
-      // is what the server sends - never a percentage invented here.
-      status.textContent = p.phase
-        ? t("settings.diagnostics.runningPhase",
-            { phase: p.phase, done: p.done || 0, total: p.total || covers.length })
-        : t("settings.diagnostics.runningGeneric");
+      status.textContent = part.running(body);
     } else if (!report) {
-      status.textContent = t("settings.diagnostics.notRunYet");
+      status.textContent = t(part.keys.notRun);
     } else if (report.verdict === "error") {
       // The run did not happen. This must never render as a clean result.
-      showInlineError(status, t("settings.diagnostics.couldNotRun",
+      showInlineError(status, t(part.keys.couldNotRun,
         { error: report.error || t("settings.diagnostics.noReasonReported") }));
     } else {
-      const checks = report.checks || [];
-      const bad = checks.filter((c) => c.status === "fail" || c.status === "warn");
-      const ran = checks.filter((c) => c.status !== "skipped").length;
-      status.textContent = bad.length
-        ? t("settings.diagnostics.needAttention", { bad: bad.length, ran })
-        : t("settings.diagnostics.allPassed", { ran });
+      status.textContent = part.finished(report.checks || []);
     }
   }
 
   // Before the first run, still show the rows - so the card names what it is
   // about to check rather than presenting an unexplained button.
   //
-  // MID-RUN, each row says where IT is, from the server's `done` count. Saying
-  // "waiting" on all five while the line above reads "4 of 5 done" contradicts
-  // itself, and the fix is not to guess a verdict for the four that finished:
-  // the browser genuinely does not have their results until the run ends (they
-  // arrive as one report). So a finished row says it was checked and that the
-  // result is coming, which is exactly what is true.
+  // Mid-run, each row says where it is, from the server's `done` count.
   const done = (body.progress || {}).done || 0;
   const placeholder = (i) => {
     if (!body.running) return t("settings.diagnostics.placeholderNotRunYet");
@@ -4166,6 +4205,25 @@ export function renderDoctorReport(body) {
   for (const c of rows) list.appendChild(renderDoctorCheck(c));
 }
 
+// The half whose run was last seen in flight.
+let _doctorRunningPart = _DOCTOR_PARTS.checks;
+
+function _doctorIsRunning(body) {
+  return !!(body.running || (body.model_scan && body.model_scan.running));
+}
+
+/** Paint the card from one GET /api/doctor body: the self-check fields at the
+ *  top level, the model scan's under `model_scan`. */
+export function renderDoctorReport(body) {
+  const scan = body.model_scan || {};
+  if (scan.running) _doctorRunningPart = _DOCTOR_PARTS.scan;
+  else if (body.running) _doctorRunningPart = _DOCTOR_PARTS.checks;
+  // A run of either kind disables both buttons.
+  for (const b of _doctorButtons()) b.disabled = _doctorIsRunning(body);
+  renderDoctorPart(_DOCTOR_PARTS.checks, body);
+  renderDoctorPart(_DOCTOR_PARTS.scan, scan);
+}
+
 /** Fetch and paint. Also resumes polling when a run started elsewhere (another
  *  tab, or this one before a reload) is still in flight - ADR-0008. */
 export async function refreshDiagnosticsCard() {
@@ -4175,7 +4233,7 @@ export async function refreshDiagnosticsCard() {
     if (!r.ok) return;
     const body = await r.json();
     renderDoctorReport(body);
-    if (body.running) pollDiagnostics();
+    if (_doctorIsRunning(body)) pollDiagnostics();
   } catch { /* a card that cannot reach the server just stays as it was */ }
 }
 
@@ -4190,39 +4248,46 @@ export async function pollDiagnostics() {
       if (!r.ok) return;
       const body = await r.json();
       renderDoctorReport(body);
-      if (!body.running) return;
+      if (!_doctorIsRunning(body)) return;
     }
   } catch {
     // Say so rather than leaving the card frozen mid-run: a stalled poll and a
     // still-running check look identical from the outside.
-    const status = $("doctor-status");
-    if (status) { status.hidden = false; status.textContent = t("settings.diagnostics.lostContact"); }
-    for (const id of ["doctor-run", "doctor-run-scan"]) {
-      if ($(id)) $(id).disabled = false;
-    }
+    const status = $(_doctorRunningPart.status);
+    if (status) { status.hidden = false; status.textContent = t(_doctorRunningPart.keys.lostContact); }
+    for (const b of _doctorButtons()) b.disabled = false;
   } finally { _doctorPolling = false; }
 }
 
-/** Start a diagnostics run. `scanModels` adds the model integrity scan (the
- *  "Run with model scan" button); the plain button leaves the models unscanned. */
-export async function runDiagnostics(scanModels = false) {
-  const status = $("doctor-status");
-  const buttons = ["doctor-run", "doctor-run-scan"].map((id) => $(id)).filter(Boolean);
+async function _startDoctorRun(part) {
+  const status = $(part.status);
+  const buttons = _doctorButtons();
   for (const b of buttons) b.disabled = true;
-  if (status) { status.hidden = false; status.textContent = t("settings.diagnostics.startingChecks"); }
+  _doctorRunningPart = part;
+  if (status) { status.hidden = false; status.textContent = t(part.keys.starting); }
   try {
     const r = await fetch("/api/doctor/run", {
       method: "POST", headers: authHeaders(),
-      body: JSON.stringify({ scan_models: scanModels === true }),
+      body: JSON.stringify(part.request),
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || r.statusText);
   } catch (e) {
-    showInlineError(status, t("settings.diagnostics.couldNotStart", { message: e.message }));
+    showInlineError(status, t(part.keys.couldNotStart, { message: e.message }));
     for (const b of buttons) b.disabled = false;
     return;
   }
   pollDiagnostics();
 }
-if ($("doctor-run")) $("doctor-run").onclick = () => runDiagnostics(false);
-if ($("doctor-run-scan")) $("doctor-run-scan").onclick = () => runDiagnostics(true);
+
+/** Start the self-checks; the models are not scanned. */
+export async function runDiagnostics() {
+  await _startDoctorRun(_DOCTOR_PARTS.checks);
+}
+
+/** Start the model scan; no self-check runs. */
+export async function runModelScan() {
+  await _startDoctorRun(_DOCTOR_PARTS.scan);
+}
+if ($("doctor-run")) $("doctor-run").onclick = () => runDiagnostics();
+if ($("doctor-run-scan")) $("doctor-run-scan").onclick = () => runModelScan();

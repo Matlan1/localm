@@ -7,6 +7,8 @@ add` keep scanning what they register (tests/test_gguf_integrity_scan.py)."""
 
 import importlib
 
+import pytest
+
 import localm.cli as cli
 from localm import diagnostics
 from localm.model_manager import model_scan
@@ -80,14 +82,15 @@ def test_the_help_names_the_switch(cli_runner):
 def test_the_isolated_run_adds_the_scan_only_when_asked(monkeypatch):
     seen = []
 
-    def _fake_run_checks(on_check_start=None, *, scan_models=False):
-        seen.append(scan_models)
+    def _fake_run_checks(on_check_start=None, *, scan_models=False, self_checks=True):
+        seen.append((scan_models, self_checks))
         return []
 
     monkeypatch.setattr(diagnostics, "run_checks", _fake_run_checks)
     diagnostics.run_report()
     diagnostics.run_report(scan_models=True)
-    assert seen == [False, True]
+    diagnostics.run_report(scan_models=True, self_checks=False)
+    assert seen == [(False, True), (True, True), (True, False)]
 
 
 def test_run_checks_runs_the_scan_as_a_sixth_check_only_when_asked(monkeypatch):
@@ -128,12 +131,55 @@ def test_the_child_process_gets_the_switch_only_when_asked(monkeypatch):
         raise _Done
 
     monkeypatch.setattr(diagnostics.subprocess, "Popen", _popen)
-    for scan in (False, True):
+    for scan, checks in ((False, True), (True, True), (True, False)):
         try:
-            diagnostics.run_report_isolated(scan_models=scan)
+            diagnostics.run_report_isolated(scan_models=scan, self_checks=checks)
         except _Done:
             pass
     # run_report_isolated turns a start failure into an ERROR report rather than
     # raising, so the commands are what is compared.
     assert "--scan-models" not in commands[0]
     assert commands[1][-1] == "--scan-models"
+    assert "--no-self-checks" not in commands[1]
+    assert commands[2][-2:] == ["--no-self-checks", "--scan-models"]
+
+
+def test_a_scan_without_self_checks_runs_only_the_scan(monkeypatch):
+    for name in ("check_llama_lib", "check_native_abi", "check_worker_spawn",
+                 "check_venv_creation", "check_hf_backend"):
+        monkeypatch.setattr(diagnostics, name,
+                            lambda name=name: pytest.fail(f"{name} ran"))
+    scan = diagnostics.CheckResult(key=diagnostics.MODEL_SCAN_KEY, label="scan",
+                                   status=diagnostics.OK, summary="", findings=())
+    monkeypatch.setattr(diagnostics, "check_model_integrity", lambda: scan)
+    progress = []
+
+    results = diagnostics.run_checks(lambda *ev: progress.append(ev),
+                                     scan_models=True, self_checks=False)
+
+    assert results == [scan]
+    assert progress == [(diagnostics.MODEL_SCAN_KEY, diagnostics.MODEL_SCAN_LABEL, 0, 1)]
+
+
+def test_nothing_selected_is_refused_rather_than_reported_clean():
+    with pytest.raises(ValueError):
+        diagnostics.run_checks(self_checks=False)
+
+
+def test_a_child_told_to_skip_the_self_checks_passes_that_on(monkeypatch, capsys):
+    seen = []
+
+    def _fake(on_check_start=None, *, scan_models=False, self_checks=True):
+        seen.append((scan_models, self_checks))
+        return diagnostics.build_report([])
+
+    monkeypatch.setattr(diagnostics, "run_report", _fake)
+    monkeypatch.setattr(diagnostics.sys, "argv",
+                        ["-c", "--no-self-checks", "--scan-models"])
+    diagnostics.main_json()
+    assert seen == [(True, False)]
+
+
+def test_the_scan_only_deadline_is_the_scan_allowance_plus_headroom():
+    assert diagnostics.worst_case_run_seconds(True, self_checks=False) == (
+        diagnostics.MODEL_SCAN_ALLOWANCE_S + diagnostics.UNBOUNDED_HEADROOM_S)

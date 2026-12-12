@@ -1780,6 +1780,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
    underneath. Reuses .job-head / .job-name so a status row reads the same here
    as on the Jobs page. */
 .doctor-checks { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.doctor-scan-help { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
 .doctor-check { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
 .doctor-check .sub { margin-top: 4px; }
 .doctor-check-hint { margin-top: 2px; font-size: 12px; color: var(--text-dim); }

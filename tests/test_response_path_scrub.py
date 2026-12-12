@@ -365,3 +365,22 @@ def test_gallery_move_conflict_message_has_no_host_path_for_a_scoped_key(
     assert full.status_code == 409, full.text
     assert full.json()["detail"] == f"Already exists: {dest / fname}"
     assert (gallery / fname).is_file()
+
+
+def test_doctor_model_scan_report_strings(home, tmp_path):
+    from localm import diagnostics as d
+    leaked = str(tmp_path / "models" / "tiny.gguf")
+    check = d.CheckResult(key=d.MODEL_SCAN_KEY, label=d.MODEL_SCAN_LABEL,
+                          status=d.WARN, summary="could not check",
+                          findings=(d.Finding(d.WARN, f"unreadable: {leaked}"),))
+    app = _gui_app(tmp_path)
+    app.state.model_scan_run = {"job_id": None, "started_at": 1.0,
+                                "finished_at": 2.0, "progress": None,
+                                "report": d.build_report([check]).as_dict()}
+    reader, admin = _key(["config:read"]), _key(["admin"])
+    with TestClient(app) as c:
+        mine = c.get("/api/doctor", headers=_h(reader)).json()["model_scan"]["report"]
+        full = c.get("/api/doctor", headers=_h(admin)).json()["model_scan"]["report"]
+    assert str(tmp_path) not in mine["checks"][0]["findings"][0]["text"]
+    assert "unreadable:" in mine["checks"][0]["findings"][0]["text"]
+    assert full["checks"][0]["findings"][0]["text"] == f"unreadable: {leaked}"
