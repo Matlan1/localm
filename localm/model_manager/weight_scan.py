@@ -68,6 +68,14 @@ _PICKLE_EXEC_MODULES = frozenset({
     "__builtin__", "importlib", "runpy", "code", "ctypes", "multiprocessing",
     "webbrowser", "pty", "pickle", "marshal", "operator", "functools", "torch.hub", "urllib",
     "requests", "http", "asyncio", "pip"})
+# Globals that unpickle or run what they are given.
+_PICKLE_LOADERS = frozenset({
+    ("torch", "load"), ("torch.storage", "_load_from_bytes"), ("torch.serialization", "load"),
+    ("torch.jit", "load"), ("torch.package", "PackageImporter"), ("numpy", "load"),
+    ("pandas", "read_pickle"), ("pandas.io.pickle", "read_pickle"), ("joblib", "load")})
+# Modules whose every function unpickles or compiles.
+_PICKLE_LOADER_MODULES = frozenset({"dill", "cloudpickle", "torch.utils.cpp_extension",
+                                    "numpy.f2py"})
 _STORAGE_ITEM_BYTES = {
     "DoubleStorage": 8, "FloatStorage": 4, "HalfStorage": 2, "BFloat16Storage": 2,
     "LongStorage": 8, "IntStorage": 4, "ShortStorage": 2, "CharStorage": 1,
@@ -287,7 +295,8 @@ def _runs_code(module: str) -> bool:
 
 def _report_globals(report: ScanReport, path: Path, names: set) -> None:
     unsafe = sorted((m, n) for m, n in names if not _safe_global(m, n))
-    runs = [f"{m}.{n}" for m, n in unsafe if _runs_code(m)]
+    runs = [f"{m}.{n}" for m, n in unsafe
+            if _runs_code(m) or (m, n) in _PICKLE_LOADERS or m in _PICKLE_LOADER_MODULES]
     if runs:
         report.findings.append(Finding(
             "pickle-runs-code", SEVERITY_HIGH,

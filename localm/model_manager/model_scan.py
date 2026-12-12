@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import time
 from datetime import datetime, UTC
 from pathlib import Path
 from typing import Callable, Iterable, Optional
@@ -61,15 +62,27 @@ def _weight_kind(path: Path) -> Optional[str]:
     """``gguf``, ``safetensors`` or ``checkpoint`` for a weight file the scan
     checks, else None. A ``.bin`` is a ``checkpoint`` when its name is one the
     model libraries give pickled weights, or its first bytes are a zip archive's
-    or a pickle's."""
+    or a pickle's. A file of another name is ``gguf`` when its first bytes say
+    so."""
+    kind = _named_kind(path)
+    if kind is None and path.is_file() and _starts_with_gguf_magic(path):
+        return "gguf"
+    return kind
+
+
+def _named_kind(path: Path) -> Optional[str]:
+    """:func:`_weight_kind` from the file's name alone, except a ``.bin`` of
+    another name, whose first bytes are read."""
     suffix = path.suffix.lower()
     if suffix in SAFETENSORS_SUFFIXES:
         return "safetensors"
     if suffix in PICKLE_SUFFIXES or (suffix == ".bin" and _pickled_bin(path)):
         return "checkpoint"
-    if suffix == ".gguf" or (path.is_file() and _starts_with_gguf_magic(path)):
-        return "gguf"
-    return None
+    return "gguf" if suffix == ".gguf" else None
+
+
+# The suffixes a weight file in a model folder has.
+_STAMP_SUFFIXES = frozenset((*SAFETENSORS_SUFFIXES, *PICKLE_SUFFIXES, ".bin", ".gguf"))
 
 
 _PICKLED_BIN_NAMES = ("pytorch_model", "adapter_model", "diffusion_pytorch_model")
@@ -89,7 +102,7 @@ def _pickled_bin(path: Path) -> bool:
 
 def _folder_weights(folder: Path) -> list[Path]:
     """Every weight file the scan checks under *folder*, in a stable order."""
-    return sorted(p for p in folder.rglob("*") if p.is_file() and _weight_kind(p))
+    return sorted(p for p in folder.rglob("*") if p.is_file() and _named_kind(p))
 
 
 def scannable(path: Path) -> bool:
@@ -232,7 +245,8 @@ def file_stamp(path: Path) -> Optional[list]:
         if path.is_dir():
             files = [path / n for n in _HF_TEMPLATE_FILES if (path / n).is_file()]
             files += sorted(path.glob("additional_chat_templates/*.jinja"))
-            files += _folder_weights(path)
+            files += sorted(p for p in path.rglob("*")
+                            if p.suffix.lower() in _STAMP_SUFFIXES and p.is_file())
         elif _weight_kind(path) == "gguf":
             files = _gguf_parts(path)
         else:
@@ -614,8 +628,10 @@ def unchecked_load_warning(path, name: Optional[str] = None) -> Optional[str]:
         return f"could not read the integrity record of {name or path} ({e})"
 
 
-# A scan that reads less than this many bytes shows no progress.
+# A scan that reads less than this many bytes shows no progress of its own.
 _PROGRESS_MIN_BYTES = 1024 * 1024 * 1024
+# Without a terminal, a scan says where it is at least this often.
+_PROGRESS_EVERY_S = 30.0
 
 
 @contextlib.contextmanager
@@ -646,14 +662,17 @@ def console_progress():
         return
 
     said: dict = {}
+    last = [time.monotonic()]
 
     def _line(name, index, count, done, total) -> None:
-        if total < _PROGRESS_MIN_BYTES:
-            return
-        tenth = done * 10 // total
-        if tenth > said.get(name, 0):
+        tenth = done * 10 // total if total else 10
+        due = time.monotonic() - last[0] >= _PROGRESS_EVERY_S
+        big = total >= _PROGRESS_MIN_BYTES and tenth > said.get(name, 0)
+        if due or big:
             said[name] = tenth
-            console.print(f"Scanning {name} ({index}/{count}): {tenth * 10}%",
+            last[0] = time.monotonic()
+            percent = done * 100 // total if total else 100
+            console.print(f"Scanning {name} ({index}/{count}): {percent}%",
                           markup=False, highlight=False)
 
     yield _line

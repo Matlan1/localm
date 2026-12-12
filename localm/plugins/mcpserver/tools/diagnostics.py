@@ -43,6 +43,21 @@ def _child_identity_env() -> dict:
 _SCAN_QUIET_S = 900.0
 
 
+def _stop_tree(proc: subprocess.Popen) -> None:
+    """Kill *proc* and every process it started. Never raises."""
+    try:
+        import psutil
+        children = psutil.Process(proc.pid).children(recursive=True)
+    except Exception:  # noqa: BLE001 - the process itself is still killed below.
+        children = []
+    for child in children:
+        try:
+            child.kill()
+        except Exception:  # noqa: BLE001 - it may have ended already.
+            pass
+    proc.kill()
+
+
 def _run_until_quiet(cmd: list, quiet_s: float, **popen) -> subprocess.CompletedProcess:
     """Run *cmd* and collect its output (stderr merged in), ending it only when
     it prints no line for *quiet_s* seconds, which raises
@@ -54,7 +69,7 @@ def _run_until_quiet(cmd: list, quiet_s: float, **popen) -> subprocess.Completed
 
     def _expire() -> None:
         quiet.set()
-        proc.kill()
+        _stop_tree(proc)
 
     lines: list = []
     timer = threading.Timer(quiet_s, _expire)
@@ -66,7 +81,7 @@ def _run_until_quiet(cmd: list, quiet_s: float, **popen) -> subprocess.Completed
             timer.start()
             lines.append(line)
     except BaseException:
-        proc.kill()
+        _stop_tree(proc)
         raise
     finally:
         timer.cancel()

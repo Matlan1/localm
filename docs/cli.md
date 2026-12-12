@@ -417,7 +417,7 @@ localm unload [MODEL] [--force] # free VRAM on the running server: all models, o
 
 ```bash
 localm scan                     # every registered model
-localm scan MODEL|PATH [-v] [--json]
+localm scan MODEL|PATH [-v] [--json]   # --deep is accepted; a scan always reads everything
 localm scan MODEL --sanitize [--chat-template-file FILE | --drop-chat-template]
 localm scan MODEL --keep-anyway # keep a flagged model as it is
 ```

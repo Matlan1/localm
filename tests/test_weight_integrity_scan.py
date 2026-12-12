@@ -371,3 +371,65 @@ def test_a_command_printing_other_scripts_is_collected_not_hung():
             "    sys.stdout.buffer.write('\\u0441\\u201d model\\n'.encode('utf-8'))\n")
     done = _run_until_quiet([sys.executable, "-c", code], 30.0)
     assert done.stdout.count("model") == 500
+
+
+def test_stamping_and_listing_a_model_folder_opens_no_weight_file(tmp_path, monkeypatch):
+    folder = tmp_path / "hf"
+    write_st(folder / "model.safetensors", TENSORS)
+    (folder / "pytorch_model.bin").write_bytes(b"x")
+    (folder / "data.bin").write_bytes(b"x")
+    (folder / "notes.txt").write_text("x")
+
+    def _opened(path):
+        raise AssertionError(f"opened {path}")
+
+    monkeypatch.setattr(model_scan, "_starts_with_gguf_magic", _opened)
+    monkeypatch.setattr(model_scan, "_pickled_bin", _opened)
+    assert [name for name, _size, _time in model_scan.file_stamp(folder)] == [
+        "data.bin", "model.safetensors", "pytorch_model.bin"]
+
+
+def test_a_stopped_command_takes_its_children_with_it(tmp_path):
+    import psutil
+    from localm.plugins.mcpserver.tools.diagnostics import _run_until_quiet
+    pid_file = tmp_path / "child.pid"
+    code = ("import subprocess, sys, time\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+            " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+            "time.sleep(60)\n")
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run_until_quiet([sys.executable, "-c", code], 5.0)
+    child = int(pid_file.read_text())
+    gone, _alive = psutil.wait_procs(
+        [psutil.Process(child)] if psutil.pid_exists(child) else [], timeout=10)
+    assert not psutil.pid_exists(child) or gone
+
+
+def test_a_scan_without_a_terminal_says_where_it_is_on_time(monkeypatch, capsys):
+    from tests.conftest import make_console_wide_and_plain
+    make_console_wide_and_plain(monkeypatch)
+    monkeypatch.setattr(model_scan, "_PROGRESS_EVERY_S", 0.0)
+    with model_scan.console_progress() as progress:
+        progress("small", 1, 3, 10, 100)
+        progress("small", 1, 3, 11, 100)
+    out = capsys.readouterr().out
+    assert "Scanning small (1/3): 10%" in out and "Scanning small (1/3): 11%" in out
+
+
+def test_deep_is_still_accepted_and_said_to_be_unneeded(tmp_path, cli_runner):
+    from localm import cli
+    p = write_st(tmp_path / "d.safetensors", TENSORS)
+    result = cli_runner.invoke(cli.main, ["scan", str(p), "--deep"])
+    assert result.exit_code == 0, result.output
+    assert "reads everything" in result.output
+
+
+@pytest.mark.parametrize("payload", [
+    b"\x80\x02ctorch\nload\nX\x01\x00\x00\x00f\x85R.",
+    b"\x80\x02ctorch.storage\n_load_from_bytes\nX\x01\x00\x00\x00f\x85R.",
+    b"\x80\x02cdill\nloads\nX\x01\x00\x00\x00f\x85R.",
+])
+def test_a_global_that_unpickles_is_high_severity(tmp_path, payload):
+    rep = scan_checkpoint(write_ckpt(tmp_path / "l.pth", payload, members=()))
+    assert "pickle-runs-code" in codes(rep) and rep.severity == "high"

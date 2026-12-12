@@ -360,11 +360,31 @@ def remove_converted(src: Path) -> None:
                        Path(src).name, exc)
 
 
+def _registered_sources() -> set:
+    """The resolved paths of every registered model's file."""
+    from localm.config import load_registry
+    from . import _entry_path
+
+    out = set()
+    for entry in load_registry().values():
+        path = _entry_path(entry)
+        if path:
+            out.add(os.path.normcase(str(Path(path).resolve())))
+    return out
+
+
 def _prune_orphans() -> None:
-    """Delete each converted copy whose source file no longer exists, and each
-    unfinished one whose writing process has ended."""
+    """Delete each converted copy whose source file is gone and no longer
+    registered (a registered model on a drive that is not there keeps its copy),
+    and each unfinished one whose writing process has ended."""
     from ..procid import pid_alive
 
+    try:
+        registered = _registered_sources()
+    except Exception as exc:  # noqa: BLE001 - without the registry, no copy is deleted.
+        logger.warning("gguf conversion: could not read the registry (%s); no copy was "
+                       "deleted", exc)
+        registered = None
     for folder in _root().iterdir():
         if not folder.is_dir():
             continue
@@ -379,7 +399,8 @@ def _prune_orphans() -> None:
             continue
         try:
             source = json.loads((folder / _RECORD).read_text(encoding="utf-8"))["source"]
-            if not os.path.exists(source):
+            if (registered is not None and source not in registered
+                    and not os.path.exists(source)):
                 shutil.rmtree(folder)
                 logger.info("gguf conversion: removed the copy of %s, which no longer exists",
                             source)

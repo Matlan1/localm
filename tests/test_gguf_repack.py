@@ -5,9 +5,11 @@ reference C, the converted file, its cache, and the load, sizing, status and
 GUI surfaces."""
 from __future__ import annotations
 
+import json
 import random
 import struct
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -280,3 +282,46 @@ def test_the_scale_repair_path_loads_the_converted_copy(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "_load_native", lambda: loaded.append(backend._load_path))
     backend._load_native_repairing_scales()
     assert loaded == [backend._weights_path]
+
+
+@pytest.mark.parametrize("kind", [142, 143, 144])
+def test_the_conversion_matches_blocks_made_by_the_reference_quantizer(kind):
+    fixture = json.loads((Path(__file__).parent / "data" / "prism_reference_blocks.json")
+                         .read_text(encoding="utf-8"))[str(kind)]
+    blocks, weights = bytes.fromhex(fixture["blocks"]), bytes.fromhex(fixture["weights"])
+    converted = gguf_repack.convert_blocks(kind, blocks)
+    got = [struct.unpack("<e", scale)[0] * value for scale, value in _weights(converted, 18, _q2)]
+    want = list(struct.unpack(f"<{len(weights) // 4}f", weights))
+    assert got == want and len(want) >= 192
+
+
+def test_a_copy_is_kept_while_its_model_is_registered_but_missing(tmp_path):
+    away, _ = _model(tmp_path / "away.gguf", seed=3)
+    gone, _ = _model(tmp_path / "gone.gguf", seed=4)
+    _register("away", away)
+    kept = gguf_repack.ensure_converted(away)
+    dropped = gguf_repack.ensure_converted(gone)
+    away.unlink()
+    gone.unlink()
+    other, _ = _model(tmp_path / "other.gguf", seed=5)
+    gguf_repack.ensure_converted(other)
+    assert kept.path.is_file()
+    assert not dropped.path.exists()
+
+
+def test_cancelling_after_the_first_chunk_leaves_nothing_behind(tmp_path, monkeypatch):
+    src, _ = _model(tmp_path / "m.gguf")
+    monkeypatch.setattr(gguf_repack, "_BLOCKS_PER_CHUNK", 1)
+    stop = threading.Event()
+    seen = []
+
+    def _progress(done, total):
+        seen.append(len(gguf_repack._staging_folders(gguf_repack._folder(src))))
+        stop.set()
+
+    with pytest.raises(gguf_repack.ConversionCancelled):
+        gguf_repack.ensure_converted(src, cancel=stop, progress=_progress)
+    assert seen == [1]
+    assert not gguf_repack._staging_folders(gguf_repack._folder(src))
+    assert not gguf_repack._folder(src).exists()
+    assert gguf_repack.current_conversion() is None
