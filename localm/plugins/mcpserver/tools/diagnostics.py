@@ -49,6 +49,7 @@ def _run_until_quiet(cmd: list, quiet_s: float, **popen) -> subprocess.Completed
     :class:`subprocess.TimeoutExpired`."""
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             encoding="utf-8", errors="replace", **popen)
+    assert proc.stdout is not None  # a piped Popen always has one
     quiet = threading.Event()
 
     def _expire() -> None:

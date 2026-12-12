@@ -129,14 +129,18 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         from localm.model_manager import _entry_path, gguf_repack
         registry = _require_registered(req.model)
         ep = _entry_path(registry[req.model])
+        refusal = "This model does not need converting."
+        if ep is None:
+            raise HTTPException(409, refusal)
+        source = Path(ep)
 
         def _needed():
-            return (ep is not None and gguf_repack.needs_conversion(Path(ep))
-                    and gguf_repack.existing_converted(Path(ep)) is None)
+            return (gguf_repack.needs_conversion(source)
+                    and gguf_repack.existing_converted(source) is None)
 
         loop = asyncio.get_running_loop()
         if not await loop.run_in_executor(get_plugin_executor(), _needed):
-            raise HTTPException(409, "This model does not need converting.")
+            raise HTTPException(409, refusal)
         if jobs.has_running("model-convert"):
             raise HTTPException(409, "A model is being converted already.")
 
@@ -152,7 +156,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
 
             try:
                 gguf_repack.ensure_converted(
-                    Path(ep), cancel=job.cancel_event, progress=_progress,
+                    source, cancel=job.cancel_event, progress=_progress,
                     announce=lambda line: job.push({"type": "line", "text": line}))
             except gguf_repack.ConversionCancelled:
                 job.raise_if_cancelled()

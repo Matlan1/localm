@@ -157,7 +157,7 @@ def _replay(data: bytes, *, facts: Optional[PickleFacts] = None, max_ops: int = 
             continue
         if name == "STOP":
             if facts is not None:
-                facts.end = pos + 1
+                facts.end = None if pos is None else pos + 1
             return stack[-1]
         if name == "MARK":
             marks.append(stack)
