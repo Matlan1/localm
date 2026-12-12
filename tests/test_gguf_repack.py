@@ -203,3 +203,81 @@ def test_the_models_page_converts_a_model_ahead_of_use(tmp_path):
                     break
         assert rows()["pq"]["conversion"] == "done"
         assert client.post("/api/models/convert", json={"model": "pq"}).status_code == 409
+
+
+def test_sizing_counts_the_size_of_the_copy_before_it_exists(tmp_path):
+    from localm.inference import residency
+    from localm.inference.backends.gguf import GgufBackend
+    src, _ = _model(tmp_path / "m.gguf")
+    expected = gguf_repack.loaded_bytes(src)
+    assert expected > src.stat().st_size
+    assert residency.model_footprint_bytes(src) == expected
+    assert GgufBackend(str(src))._model_bytes() == expected
+    copy = gguf_repack.ensure_converted(src)
+    assert abs(copy.size - expected) <= 32 * 16
+    assert gguf_repack.loaded_bytes(copy.path) == copy.size
+
+
+def test_header_results_are_remembered_across_processes(tmp_path, monkeypatch):
+    src, _ = _model(tmp_path / "m.gguf")
+    grown = gguf_repack.conversion_growth(src)
+    gguf_repack._growth.clear()
+    monkeypatch.setattr(gguf_repack, "_growth_loaded", None)
+    monkeypatch.setattr(gguf_repack, "_layout", lambda path: pytest.fail("header read again"))
+    assert gguf_repack.conversion_growth(src) == grown > 0
+
+
+def test_a_failed_read_is_not_remembered(tmp_path, monkeypatch):
+    src, _ = _model(tmp_path / "m.gguf")
+    real = gguf_repack._layout
+
+    def _locked(path):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(gguf_repack, "_layout", _locked)
+    assert not gguf_repack.needs_conversion(src)
+    monkeypatch.setattr(gguf_repack, "_layout", real)
+    assert gguf_repack.needs_conversion(src)
+
+
+@pytest.mark.parametrize("cleanup", ["convert", "remove"])
+def test_an_unfinished_copy_from_a_killed_process_is_deleted(tmp_path, cleanup):
+    src, _ = _model(tmp_path / "m.gguf")
+    folder = gguf_repack._folder(src)
+    left = folder.with_name(folder.name + ".999999999.1.tmp")
+    left.mkdir(parents=True)
+    (left / "m.gguf").write_bytes(bytes(1024))
+    if cleanup == "convert":
+        gguf_repack.ensure_converted(src)
+    else:
+        gguf_repack.remove_converted(src)
+    assert not left.exists()
+
+
+def test_the_space_check_counts_the_growth(tmp_path, monkeypatch):
+    src, _ = _model(tmp_path / "m.gguf")
+    import shutil
+    free = src.stat().st_size + gguf_repack._FREE_MARGIN_BYTES + 1
+    monkeypatch.setattr(shutil, "disk_usage",
+                        lambda path: shutil._ntuple_diskusage(free * 2, free, free))
+    with pytest.raises(gguf_repack.ConversionImpossible, match="MiB is free"):
+        gguf_repack.ensure_converted(src)
+
+
+def test_a_copy_that_lost_bytes_is_written_again(tmp_path):
+    src, _ = _model(tmp_path / "m.gguf")
+    copy = gguf_repack.ensure_converted(src)
+    copy.path.write_bytes(copy.path.read_bytes()[:-64])
+    assert gguf_repack.existing_converted(src) is None
+    assert gguf_repack.ensure_converted(src).created
+
+
+def test_the_scale_repair_path_loads_the_converted_copy(tmp_path, monkeypatch):
+    from localm.inference.backends.gguf import GgufBackend
+    src, _ = _model(tmp_path / "m.gguf")
+    backend = GgufBackend(str(src))
+    backend._weights_path = backend._converted_weights(str(src))
+    loaded = []
+    monkeypatch.setattr(backend, "_load_native", lambda: loaded.append(backend._load_path))
+    backend._load_native_repairing_scales()
+    assert loaded == [backend._weights_path]

@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
 from ..debuglog import logger
-from .gguf import (GGML_TYPE_BLOCKS, _align_up, _gguf_scan_layout, split_gguf_parts)
+from .gguf import (GGML_TYPE_BLOCKS, _align_up, _gguf_scan_layout, gguf_file_bytes,
+                   split_gguf_parts)
 
 _Q2_0 = 42
 _Q2_0_BLOCK = 18            # f16 scale, then 64 2-bit codes
@@ -147,27 +148,91 @@ def _layout(path: Path):
         raise ConversionImpossible(f"{path.name} is not a readable GGUF file ({exc})") from exc
 
 
-_needs: dict = {}
+def _q2_0_bytes(ggml_type: int, size: int) -> int:
+    """The bytes *size* bytes of the convertible type *ggml_type* take as Q2_0."""
+    _name, weights, block = GGML_TYPE_BLOCKS[ggml_type]
+    return size // block * _Q2_0_BLOCK * (weights // 64)
+
+
+def _file_growth(path: Path) -> int:
+    """How many bytes larger the converted copy of the one GGUF file *path* is,
+    alignment aside; 0 when it holds no convertible tensor."""
+    grown = 0
+    for t in _layout(path).tensors:
+        if t.ggml_type not in CONVERTIBLE_TYPES:
+            continue
+        _name, weights, block = GGML_TYPE_BLOCKS[t.ggml_type]
+        count = 1
+        for d in t.dims:
+            count *= d
+        size = count // weights * block
+        grown += _q2_0_bytes(t.ggml_type, size) - size
+    return grown
+
+
+# {key of a model's files: bytes the conversion adds}, kept in the cache folder
+# so each header is parsed once for a file's size and time.
+_GROWTH_FILE = "growth.json"
+_growth: dict = {}
+_growth_loaded = None
+_growth_lock = threading.Lock()
+
+
+def conversion_growth(path: Path) -> int:
+    """How many bytes larger the converted copy of the GGUF model at *path* (any
+    part of a split one) is than the model: 0 when nothing needs converting, and
+    for a file that cannot be read. Never raises."""
+    global _growth_loaded
+    try:
+        parts = _parts(Path(path))
+        key = "|".join(f"{os.path.normcase(str(p))}:{p.stat().st_size}:{p.stat().st_mtime_ns}"
+                       for p in parts)
+        store = _root() / _GROWTH_FILE
+    except OSError:
+        return 0
+    with _growth_lock:
+        if _growth_loaded != store:
+            _growth.clear()
+            try:
+                _growth.update(json.loads(store.read_text(encoding="utf-8")))
+            except (OSError, ValueError, TypeError, RecursionError):
+                pass
+            _growth_loaded = store
+        known = _growth.get(key)
+    if isinstance(known, int):
+        return known
+    try:
+        known = sum(_file_growth(p) for p in parts)
+    except ConversionImpossible:
+        known = 0
+    except OSError:
+        return 0
+    with _growth_lock:
+        _growth[key] = known
+        try:
+            store.parent.mkdir(parents=True, exist_ok=True)
+            tmp = store.with_name(f"{store.name}.{os.getpid()}.{threading.get_ident()}.part")
+            tmp.write_text(json.dumps(_growth), encoding="utf-8")
+            os.replace(tmp, store)
+        except OSError as exc:
+            logger.debug("gguf conversion: could not remember header results (%s)", exc)
+    return known
 
 
 def needs_conversion(path: Path) -> bool:
     """Whether the GGUF model at *path* (any part of a split one) holds a tensor
     of a type in ``CONVERTIBLE_TYPES``. False for a file that cannot be read.
-    Answers from memory while the files keep their size and time. Never raises."""
-    try:
-        parts = _parts(Path(path))
-        stamp = tuple((str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in parts)
-    except OSError:
-        return False
-    known = _needs.get(stamp)
-    if known is None:
-        try:
-            known = any(t.ggml_type in CONVERTIBLE_TYPES
-                        for p in parts for t in _layout(p).tensors)
-        except (ConversionImpossible, OSError):
-            known = False
-        _needs[stamp] = known
-    return known
+    Never raises."""
+    return conversion_growth(path) > 0
+
+
+def loaded_bytes(path: Path) -> int:
+    """The bytes of the files llama.cpp opens for the GGUF model at *path*, every
+    part of a split one: the model's own, or its converted copy's when it needs
+    one, whether or not that is written yet. 0 when no part exists. Never
+    raises."""
+    size = gguf_file_bytes(Path(path))
+    return size + conversion_growth(path) if size else 0
 
 
 def _convert_file(src: Path, dst: Path, step: Callable[[int], None],
@@ -207,8 +272,7 @@ def _convert_file(src: Path, dst: Path, step: Callable[[int], None],
             kind = t.ggml_type
             if kind in CONVERTIBLE_TYPES:
                 kind = _Q2_0
-                size = size // GGML_TYPE_BLOCKS[t.ggml_type][2] * _Q2_0_BLOCK * (
-                    GGML_TYPE_BLOCKS[t.ggml_type][1] // 64)
+                size = _q2_0_bytes(t.ggml_type, size)
             name = t.name.encode("utf-8")
             infos += struct.pack("<Q", len(name)) + name + struct.pack("<I", len(t.dims))
             infos += struct.pack(f"<{len(t.dims)}Q", *t.dims)
@@ -266,12 +330,20 @@ def existing_converted(src: Path) -> Optional[ConvertedCopy]:
         src = Path(src)
         folder = _folder(src)
         record = json.loads((folder / _RECORD).read_text(encoding="utf-8"))
+        written = record.pop("written")
         if record != _record_of(src):
             return None
-        files = [folder / name for name, _s, _m in record["parts"]]
-        return ConvertedCopy(folder / src.name, sum(f.stat().st_size for f in files), False)
+        sizes = [(folder / name).stat().st_size for name, _s, _m in record["parts"]]
+        if sizes != written:
+            return None
+        return ConvertedCopy(folder / src.name, sum(sizes), False)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
+
+
+def _staging_folders(folder: Path) -> list:
+    """The unfinished copies written for the source whose copy is *folder*."""
+    return list(folder.parent.glob(f"{folder.name}.*.tmp"))
 
 
 def remove_converted(src: Path) -> None:
@@ -279,8 +351,9 @@ def remove_converted(src: Path) -> None:
     logged."""
     try:
         folder = _folder(Path(src))
-        if folder.is_dir():
-            shutil.rmtree(folder)
+        for old in [folder, *_staging_folders(folder)]:
+            if old.is_dir():
+                shutil.rmtree(old)
         folder.with_suffix(".lock").unlink(missing_ok=True)
     except OSError as exc:
         logger.warning("gguf conversion: could not remove the converted copy of %s (%s)",
@@ -288,9 +361,21 @@ def remove_converted(src: Path) -> None:
 
 
 def _prune_orphans() -> None:
-    """Delete each converted copy whose source file no longer exists."""
+    """Delete each converted copy whose source file no longer exists, and each
+    unfinished one whose writing process has ended."""
+    from ..procid import pid_alive
+
     for folder in _root().iterdir():
         if not folder.is_dir():
+            continue
+        if folder.name.endswith(".tmp"):
+            try:
+                pid = int(folder.name.split(".")[1])
+                if pid != os.getpid() and not pid_alive(pid):
+                    shutil.rmtree(folder)
+                    logger.info("gguf conversion: removed the unfinished copy %s", folder.name)
+            except (OSError, ValueError, IndexError) as exc:
+                logger.debug("gguf conversion: left %s alone (%s)", folder, exc)
             continue
         try:
             source = json.loads((folder / _RECORD).read_text(encoding="utf-8"))["source"]
@@ -352,22 +437,22 @@ def ensure_converted(src: Path, cancel=None,
         found = existing_converted(src)
         if found is not None:
             return found
-        # Q2_0 takes at most 36 bytes where PTQ1_0 takes 28 and PQ1_0 two
-        # groups of 10.
-        need = total * 9 // 5
+        # The lock is held, so no other writer of this source's copy is alive.
+        for old in _staging_folders(folder):
+            shutil.rmtree(old, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
+        _prune_orphans()
+        need = total + conversion_growth(src)
         free = shutil.disk_usage(_root()).free
-        if free < total + _FREE_MARGIN_BYTES:
+        if free < need + _FREE_MARGIN_BYTES:
             raise ConversionImpossible(
-                f"converting {src.name} needs about {total >> 20} MiB in {_root()} but only "
+                f"converting {src.name} needs about {need >> 20} MiB in {_root()} but only "
                 f"{free >> 20} MiB is free")
-        logger.debug("gguf conversion of %s writes at most %d MiB", src.name, need >> 20)
         if announce is not None:
             announce(f"Converting {src.name} once, because llama.cpp cannot read its weight "
-                     f"format: writing about {total >> 20} MiB to {_root()}. The weights keep "
+                     f"format: writing about {need >> 20} MiB to {_root()}. The weights keep "
                      "their exact values and your file is not changed.")
-        shutil.rmtree(folder, ignore_errors=True)
         staging = folder.with_name(f"{folder.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir()
         done = 0
 
@@ -385,12 +470,13 @@ def ensure_converted(src: Path, cancel=None,
                               cancel.is_set if cancel is not None else None)
             if record != _record_of(src):
                 raise ConversionImpossible(f"{src.name} changed while it was being converted")
-            (staging / _RECORD).write_text(json.dumps(record), encoding="utf-8")
+            written = [(staging / part.name).stat().st_size for part in parts]
+            (staging / _RECORD).write_text(json.dumps({**record, "written": written}),
+                                           encoding="utf-8")
             os.rename(staging, folder)
         finally:
             _running.pop(src.name, None)
             shutil.rmtree(staging, ignore_errors=True)
-        _prune_orphans()
     finally:
         lock.release()
     copy = existing_converted(src)

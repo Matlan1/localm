@@ -1447,7 +1447,8 @@ class VramSizingMixin:
             from localm.inference.backends.llamacpp._split_fit import logits_buffer_bytes
             from localm.model_manager.gguf import (
                 _GGUF_ENCODER_DECODER_ARCHITECTURES, _gguf_split_layout_meta, gguf_architecture,
-                gguf_file_bytes, gguf_kv_bytes_per_token)
+                gguf_kv_bytes_per_token)
+            from localm.model_manager.gguf_repack import loaded_bytes
             raw = getattr(self, "spec_draft_model", None)
             path = Path(raw) if raw else None
             encoder_decoder = (gguf_architecture(self._weights_file())
@@ -1459,7 +1460,7 @@ class VramSizingMixin:
                 meta = _gguf_split_layout_meta(path)
                 n_vocab = meta[1] if meta else 0
                 self._draft_kv_per_token_cached = kv_per_token
-                charge = (gguf_file_bytes(path) + self.n_ctx * kv_per_token
+                charge = (loaded_bytes(path) + self.n_ctx * kv_per_token
                           + logits_buffer_bytes(n_vocab, self.n_ctx,
                                                 max_batch=DRAFT_CONTEXT_BATCH)
                           + DRAFT_COMPUTE_MARGIN_BYTES)
@@ -1610,8 +1611,8 @@ class VramSizingMixin:
 
     def _model_bytes(self) -> int:
         """Total size of the model on disk (all parts of a split GGUF)."""
-        from localm.model_manager.gguf import gguf_file_bytes
-        return gguf_file_bytes(self._weights_file())
+        from localm.model_manager.gguf_repack import loaded_bytes
+        return loaded_bytes(self._weights_file())
 
     def _gguf_parsed_tensor_entries(self):
         """This load's own ``_gguf_tensor_offset_entries(model_path)`` result
@@ -1717,7 +1718,7 @@ class VramSizingMixin:
 
     def _projector_file_bytes(self) -> int:
         """Bytes on disk of the vision or audio projector (``mmproj_path``)
-        this load opens (``gguf_file_bytes``, as :meth:`_model_bytes` reads the
+        this load opens (``loaded_bytes``, as :meth:`_model_bytes` reads the
         model's). 0 with no projector, for a model llama.py opens no projector
         for (an encoder-decoder or a diffusion model), and when the file cannot
         be read (logged at debug). Memoised per instance."""
@@ -1728,8 +1729,9 @@ class VramSizingMixin:
         raw = getattr(self, "mmproj_path", None)
         if raw:
             from localm.model_manager.gguf import (
-                _GGUF_ENCODER_DECODER_ARCHITECTURES, gguf_architecture, gguf_file_bytes)
-            size = gguf_file_bytes(Path(raw))
+                _GGUF_ENCODER_DECODER_ARCHITECTURES, gguf_architecture)
+            from localm.model_manager.gguf_repack import loaded_bytes
+            size = loaded_bytes(Path(raw))
             if size <= 0:
                 from localm.debuglog import logger as _dbg
                 _dbg.debug("projector %s could not be read; sizing charges "
@@ -3029,8 +3031,8 @@ class VramSizingMixin:
         if not raw:
             return 0
         try:
-            from localm.model_manager.gguf import gguf_file_bytes
-            return max(0, int(gguf_file_bytes(Path(raw))))
+            from localm.model_manager.gguf_repack import loaded_bytes
+            return max(0, int(loaded_bytes(Path(raw))))
         except Exception as exc:
             from localm.debuglog import logger as _dbg
             _dbg.debug("mmap: draft model byte count failed (%s)", type(exc).__name__)

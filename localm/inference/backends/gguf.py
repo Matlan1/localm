@@ -894,8 +894,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             ScaleRepairCancelled, ScaleRepairImpossible, existing_repaired_copy,
             repair_model_file)
 
-        original = Path(self.model_path)
-        self._load_path = self._weights_path or self.model_path
+        original = Path(self._weights_path or self.model_path)
+        self._load_path = str(original)
         self._scale_repair_note = None
         repaired = False
         known = existing_repaired_copy(original)

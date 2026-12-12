@@ -580,8 +580,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         from localm.discover import vram_capacity
         from localm.model_meta import cached_n_layers
         from localm.model_manager import _entry_path
+        from localm.model_manager.gguf_repack import loaded_bytes
         from localm.model_manager.gguf import (
-            gguf_architecture, gguf_file_bytes, gguf_input_layer_bytes,
+            gguf_architecture, gguf_input_layer_bytes,
             gguf_is_diffusion_architecture, gguf_kv_bytes_per_token,
             gguf_moe_pinned_expert_bytes)
         from localm.sysstats import estimate_vram
@@ -682,7 +683,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                                         "%s; the running load's estimate charges "
                                         "the whole file", type(exc).__name__, ep)
                         kv = not gguf_is_diffusion_architecture(gguf_architecture(p))
-                        return (gguf_file_bytes(p) or p.stat().st_size,
+                        return (loaded_bytes(p) or p.stat().st_size,
                                 cached_n_layers(str(p)), kv_bpt,
                                 moe_pinned, input_bytes, kv, held_pinned)
                 except (OSError, ValueError):
