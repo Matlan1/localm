@@ -271,10 +271,11 @@ def package_indexes() -> list:
 def _reinstall(root: Path, say):
     """For ``update_mechanism.steps.change``: installs packages of the managed venv
     again that a way back names."""
-    from localm import uv_tool
+    from localm import updater, uv_tool
     from localm.update_mechanism import steps_packages
+    install = uv_tool.install_root()
     return steps_packages.reinstaller(
-        root, uv_tool.own_uv(uv_tool.install_root()), env=dict(os.environ), say=say,
+        root, uv_tool.own_uv(install), env=updater._deps_env(install), say=say,
         options=lambda _id, _part: {"indexes": package_indexes()})
 
 

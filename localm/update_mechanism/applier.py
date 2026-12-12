@@ -305,7 +305,8 @@ class Applier:
             mover.write_plan(self.root, self.id, plan)
             mover.forward(self.root, self.id, plan, ask=ask)
             job.advance(lock, job.STEPS)
-            carried = steps_update.run(lock, self.id, uv=uv, home=self.home, env=self.env,
+            carried = steps_update.run(lock, self.id, uv=uv, home=self.home,
+                                       env=restoring.environment(self.root, self.env),
                                        say=self.say, ask=ask)
             for part in range(len(mover.GATE_PLANS)) if self.older else ():
                 gate = mover.plan_gate(self.root, self.id, part, *files,
@@ -345,7 +346,8 @@ class Applier:
         if self.let_through:
             self._end_new()
         try:
-            back = steps_update.put_back(lock, uv=uv, env=self.env, say=self.say,
+            back = steps_update.put_back(lock, uv=uv, say=self.say,
+                                         env=restoring.environment(self.root, self.env),
                                          network=restoring.network(self.root),
                                          ask=self._held_back if self.ask is not None else None)
         except steps.STEP_ERRORS as e:

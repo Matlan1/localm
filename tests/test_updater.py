@@ -446,10 +446,10 @@ def test_deps_env_points_a_contained_install_at_its_own_cache(tmp_path, monkeypa
         "schema": 3, "runtime_contained": True,
         "cache_dir": str(inst / ".cache"), "python_dir": str(inst / ".python")}), encoding="utf-8")
     monkeypatch.delenv("UV_CACHE_DIR", raising=False)
-    monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", "kept-as-set")
+    monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", "named-outside")
     env = updater._deps_env(inst)
     assert env["UV_CACHE_DIR"] == str(inst / ".cache")
-    assert env["UV_PYTHON_INSTALL_DIR"] == "kept-as-set"
+    assert env["UV_PYTHON_INSTALL_DIR"] == str(inst / ".python")
     (inst / ".localm-install.json").write_text(json.dumps({"schema": 3}), encoding="utf-8")
     assert "UV_CACHE_DIR" not in updater._deps_env(inst)
 

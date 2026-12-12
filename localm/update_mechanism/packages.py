@@ -67,10 +67,13 @@ def command(argv: Iterable, *, project: bool = False, network: bool = False) -> 
 
 
 def _environment(env: Mapping) -> dict:
+    """*env* as uv runs with it during an update: without colour, with the cache kept
+    between its commands, and installing copies of the cache's files, never links."""
     out = {k: v for k, v in env.items()
            if k not in ("UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV", "UV_COMPILE_BYTECODE",
-                        "FORCE_COLOR", "CLICOLOR_FORCE")}
+                        "FORCE_COLOR", "CLICOLOR_FORCE", "UV_NO_CACHE")}
     out["NO_COLOR"] = "1"
+    out["UV_LINK_MODE"] = "copy"
     return out
 
 

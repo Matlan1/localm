@@ -366,12 +366,16 @@ def find_uv(root) -> Optional[str]:
     return None
 
 
-def environment(root) -> dict:
-    """The environment for uv: this one, with the folders of a self-contained install."""
-    env = dict(os.environ)
+def environment(root, base=None) -> dict:
+    """The environment for uv at the install at *root*: a copy of *base* (this process's
+    environment when None). For a self-contained install ``UV_CACHE_DIR`` and
+    ``UV_PYTHON_INSTALL_DIR`` are the folders inside it, whatever *base* names, and
+    ``UV_NO_CACHE`` is removed."""
+    env = dict(os.environ if base is None else base)
     if _installed(root).get("runtime_contained"):
-        env.setdefault("UV_CACHE_DIR", str(Path(root) / ".cache"))
-        env.setdefault("UV_PYTHON_INSTALL_DIR", str(Path(root) / ".python"))
+        env["UV_CACHE_DIR"] = str(Path(root) / ".cache")
+        env["UV_PYTHON_INSTALL_DIR"] = str(Path(root) / ".python")
+        env.pop("UV_NO_CACHE", None)
     return env
 
 
