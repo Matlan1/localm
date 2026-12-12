@@ -49,17 +49,18 @@ def _install_and_release(world, tmp_path: Path, **recorded) -> Path:
     return root
 
 
-def _holds_the_new_library(world, tmp_path: Path):
-    """Another program's Python environment with alpha 2.0 from the same cache, whose
-    library this process has loaded. Returns the loaded library."""
-    other = world.install(tmp_path / "other", ["alpha==2.0"])
+def _holds_a_library(world, tmp_path: Path, version: str):
+    """Another program's Python environment with alpha *version* from the same cache,
+    whose library this process has loaded. Returns the loaded library."""
+    other = world.install(tmp_path / "other", [f"alpha=={version}"])
     return ctypes.WinDLL(str(site(other) / LIBRARY))
 
 
 @windows_only
-@pytest.mark.parametrize("kind", ["portable", "shared", "shared-no-record"])
+@pytest.mark.parametrize("kind, held", [("portable", "2.0"), ("shared", "2.0"),
+                                        ("shared-no-record", "2.0"), ("shared", "1.0")])
 def test_an_update_uses_the_installs_cache_while_another_program_has_a_library_loaded(
-        world, tmp_path, monkeypatch, kind):
+        world, tmp_path, monkeypatch, kind, held):
     """The other program's library comes from the shared cache ``world.env`` names. The
     environment of the update names that cache for a portable install and one for an
     older shared install, and another folder for a shared install that recorded it."""
@@ -88,7 +89,9 @@ def test_an_update_uses_the_installs_cache_while_another_program_has_a_library_l
                           env.get("UV_LINK_MODE")))
         return real(argv, *args, **kw)
 
-    holder = _holds_the_new_library(world, tmp_path)
+    holder = _holds_a_library(world, tmp_path, held)
+    if held == "1.0":
+        assert os.path.samefile(holder._name, site(root) / LIBRARY), "the install links the cache"
     try:
         monkeypatch.setattr(packages.subprocess, "run", run)
         assert applier.check(root, ID, lambda _t: None) == restoring.OK, (
@@ -192,7 +195,8 @@ def test_every_setup_records_the_cache_it_used():
 
 def test_the_uv_of_an_update_gets_its_files_as_copies(monkeypatch):
     env = packages._environment({"UV_LINK_MODE": "symlink", "UV_NO_CACHE": "1", "KEPT": "x"})
-    assert env["UV_LINK_MODE"] == "copy" and env["KEPT"] == "x" and "UV_NO_CACHE" not in env
+    assert env["UV_LINK_MODE"] == ("copy" if os.name == "nt" else "symlink")
+    assert env["KEPT"] == "x" and "UV_NO_CACHE" not in env
 
 
 def test_the_packages_of_the_managed_comfyui_come_back_with_the_installs_folders(
