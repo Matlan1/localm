@@ -606,3 +606,17 @@ class TestThinkExitMarker:
             parts = [sp.feed(ch) for ch in text] + [sp.flush()]
             got = ("".join(p[0] for p in parts), "".join(p[1] for p in parts))
             assert got == split_think(text, exit_marker=self.MARK), text
+
+
+class TestScrubTextIsAFixedPoint:
+    """A marker that sat inside another one leaves a Gemma quote token behind;
+    scrubbing the result again must not change it."""
+
+    def test_a_quote_token_exposed_by_removing_a_nested_marker_is_settled(self):
+        text = '<<|message|>|"|>'
+        once = scrub_text(text)
+        assert once == '"'
+        assert scrub_text(once) == once
+
+    def test_a_quote_token_in_plain_text_is_a_quote(self):
+        assert scrub_text('a<|"|>b') == 'a"b'
