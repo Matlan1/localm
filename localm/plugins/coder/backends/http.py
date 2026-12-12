@@ -12,7 +12,9 @@ Covers:
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
@@ -470,6 +472,27 @@ def _post_with_retry(url: str, *, headers: dict, json_body: dict,
     return last  # unreachable, keeps type checkers happy
 
 
+# The "path" argument of a call whose argument JSON was cut off.
+_CUT_PATH_RE = re.compile(r'"path"\s*:\s*("(?:[^"\\\n]|\\.){0,1000}")\s*[,}]')
+
+
+def _unfinished_native_call(name: str, raw: str) -> str:
+    """A call to *name* that reads as left unfinished, holding the ``path`` of
+    the cut argument text *raw* when that path arrived whole, and nothing else
+    of it."""
+    path = _CUT_PATH_RE.search(raw)
+    args = f'{{"path": {path.group(1)}, ' if path else "{"
+    return f'<tool_call>\n{{"name": {json.dumps(name)}, "args": {args}'
+
+
+def _incomplete_reply(url: str) -> CoderServerError:
+    """The error for a reply stream that ended with neither a finish reason nor
+    an end-of-stream marker."""
+    return CoderServerError(
+        f"The reply from {url} ended before it was finished, so nothing in it "
+        "was run. Send the task again.")
+
+
 def _anthropic_finish(stop_reason: Any) -> str:
     """An Anthropic ``stop_reason`` as an OpenAI ``finish_reason``: "length"
     for ``max_tokens``, the reason as it is otherwise, "" for none."""
@@ -664,6 +687,12 @@ class HTTPBackend(BaseLLMBackend):
             trusted_peer=True, **self._extra)
         child.session_mode = self.session_mode
         return child
+
+    @property
+    def clamps_reply_limit(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
+        """True for a localm server, which fits a reply limit to the room its
+        context window leaves."""
+        return self._local_server
 
     @property
     def supports_grammar(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
@@ -1347,25 +1376,38 @@ class HTTPBackend(BaseLLMBackend):
         xml = self._tool_calls_to_xml([
             {"function": {"name": t["name"], "arguments": t["arguments"]}}
             for t in ordered
-        ])
+        ], cut=self.last_finish_reason == "length")
         return "\n" + xml
 
     @staticmethod
-    def _tool_calls_to_xml(tool_calls: list) -> str:
+    def _tool_calls_to_xml(tool_calls: list, cut: bool = False) -> str:
         """Convert an OpenAI tool_calls list to our internal json call format
-        (``tool_formats.JSON.render_call``)."""
+        (``tool_formats.JSON.render_call``).
+
+        A call whose arguments are not a JSON object is never rendered as a call
+        that can run. With *cut* (the reply limit ended the reply) the last call,
+        when its arguments are missing or incomplete, is rendered as a call left
+        unfinished; any other such call is rendered as a call that does not
+        parse."""
         import json as _json
 
         from localm.inference.tool_formats import JSON
         parts = []
-        for tc in tool_calls:
+        for i, tc in enumerate(tool_calls):
             fn   = tc.get("function", {})
             name = fn.get("name", "")
+            raw = fn.get("arguments") or ""
             try:
-                args = _json.loads(fn.get("arguments", "{}") or "{}")
-            except Exception:
-                args = {}
-            parts.append(JSON.render_call(name, args))
+                args = _json.loads(raw or "{}")
+            except ValueError:
+                args = None
+            if cut and i == len(tool_calls) - 1 and (not raw or not isinstance(args, dict)):
+                parts.append(_unfinished_native_call(name, raw))
+            elif not isinstance(args, dict):
+                parts.append(f'<tool_call>\n{{"name": {_json.dumps(name)}, "args": '
+                             "<the arguments were not a JSON object>}\n</tool_call>")
+            else:
+                parts.append(JSON.render_call(name, args))
         return "\n".join(parts)
 
     # ------------------------------------------------------------------ #
@@ -1531,7 +1573,8 @@ class HTTPBackend(BaseLLMBackend):
                 })
         text = "".join(text_parts)
         if tool_calls:
-            xml = self._tool_calls_to_xml(tool_calls)
+            xml = self._tool_calls_to_xml(
+                tool_calls, cut=self.last_finish_reason == "length")
             text = (text + "\n" + xml).strip() if text else xml
         return text
 
@@ -1579,7 +1622,8 @@ class HTTPBackend(BaseLLMBackend):
         # Native tool calls: convert to our XML format and append
         tool_calls = message.get("tool_calls") or []
         if tool_calls:
-            xml = self._tool_calls_to_xml(tool_calls)
+            xml = self._tool_calls_to_xml(
+                tool_calls, cut=self.last_finish_reason == "length")
             text = (text + "\n" + xml).strip() if text else xml
         return text
 
@@ -1626,6 +1670,7 @@ class HTTPBackend(BaseLLMBackend):
             routing_noted = bool(_header(headers, "X-Localm-Model-Routing"))
             if routing_noted:
                 self._note_routing(headers)
+            done = False
             for line in _guarded_lines(resp, self._chat_url()):
                 if not line:
                     continue
@@ -1633,6 +1678,7 @@ class HTTPBackend(BaseLLMBackend):
                 if text.startswith("data: "):
                     text = text[6:]
                 if text in ("[DONE]", ""):
+                    done = text == "[DONE]"
                     break
                 try:
                     chunk = _json.loads(text)
@@ -1705,6 +1751,8 @@ class HTTPBackend(BaseLLMBackend):
         self._last_reasoning = "".join(_reasoning_parts)
         if not routing_noted:
             self._note_routing(headers)
+        if not done and not self.last_finish_reason:
+            raise _incomplete_reply(self._chat_url())
 
         # Emit accumulated tool calls as XML after the stream ends
         flushed = self._flush_tool_calls_as_xml(_tc_buf)
@@ -1739,6 +1787,7 @@ class HTTPBackend(BaseLLMBackend):
             pinned=self._pinned,
         ) as resp:
             _raise_for_status(resp, self._auth_advice())
+            done = False
             for line in _guarded_lines(resp, self._chat_url()):
                 if not line:
                     continue
@@ -1784,8 +1833,11 @@ class HTTPBackend(BaseLLMBackend):
                         "total_tokens":      in_tok + out_tok,
                     }
                 elif etype == "message_stop":
+                    done = True
                     break
 
+        if not done and not self.last_finish_reason:
+            raise _incomplete_reply(self._chat_url())
         flushed = self._flush_tool_calls_as_xml(_tc_buf)
         if flushed is not None:
             yield flushed

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import localm.plugins.coder.agent as _agent
 from localm.debuglog import logger
-from localm.storekit import atomic_write
+from localm.storekit import atomic_write, replace_file
 from ..indexer import ProjectMap
 from ..audit import SessionMode
 from ..diffutil import unified_diff_lines
@@ -891,7 +891,7 @@ class _PersistenceMixin:
                     path.unlink()
                 return f"deleted {path} (file was new)", True
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(old)
+            replace_file(path, old)
             lines = len(old.decode("utf-8", errors="replace").splitlines())
             return f"restored {path} ({lines} lines)", True
         except Exception as e:

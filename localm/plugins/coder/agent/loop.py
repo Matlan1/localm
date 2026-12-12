@@ -38,6 +38,11 @@ from .constants import (
 from .planmode import INTERACTION_TOOLS
 from localm.textguard import compose, compose_join, strip_provenance_tags
 
+# How to write a long file in parts, in the notes to the model.
+_SPLIT_ADVICE = ("To change an existing file, use edit_file on the parts that change. "
+                 "For a new long file, write the first part with write_file, then add "
+                 "each next part with edit_file.")
+
 _RE_CLAUSE_SPLIT = re.compile(r"[,!?:;\n]+|\.+(?=\s|$)")
 _RE_WORD = re.compile(r"[a-z']+")
 _RE_POLITE_VERB = re.compile(
@@ -824,8 +829,9 @@ def _other_method(tool: str) -> str:
                 "limit) and copy their exact text into `old`, make one smaller edit, "
                 "or write the whole file again with write_file")
     if tool == "write_file":
-        return ("write the file in smaller parts: the first part with write_file, then "
-                "each next part with edit_file")
+        return ("change an existing file with edit_file, one part at a time; write a "
+                "new file in smaller parts: the first part with write_file, then each "
+                "next part with edit_file")
     if tool in ("run_tests", "run_shell", "run_shell_background"):
         return ("change the code the failure points at before you run it again, or run "
                 "a different command that shows why it fails")
@@ -957,10 +963,10 @@ class _LoopMixin:
 
         def _settle_native_calls(self, calls: list, reply: str) -> tuple[list, list[str]]: ...
 
-        _max_tokens_explicit: bool | None
         _reply_limit: int | None
         _cut_raised_limit: bool
         _reply_limit_before: int | None
+        _reply_limit_hit: int
         _reply_ceiling: str
         _reply_usage: dict
         backend: Any
@@ -1568,7 +1574,7 @@ class _LoopMixin:
                 as_command = (demands_action(request)
                               and names_a_tool_as_command(leftover, tool_names))
                 if cut_off and st.partial_notice_count < _MAX_TOOL_REPAIRS:
-                    result_blocks.append(self._cut_off_note(cut_off, interactive))
+                    result_blocks.append(self._cut_off_note(cut_off, interactive, leftover))
                     # A cut that grew the limit within a known window does not count toward the cap.
                     if not self._cut_raised_limit:
                         st.partial_notice_count += 1
@@ -1992,7 +1998,7 @@ class _LoopMixin:
         return the note that tells the model to split the work."""
         refused = self._reply_limit
         self._reply_limit = self._reply_limit_before
-        before = self._reply_limit_in_force()
+        before = self._reply_limit_hit
         self._reply_ceiling = (f"the model server refused a reply limit of {refused} "
                                "tokens")
         self._audit.notice("reply_limit_refused",
@@ -2007,8 +2013,7 @@ class _LoopMixin:
         return ("[tool-call format] The model server refused a reply as long as "
                 f"{refused} tokens, so the reply limit is back where it was.{limit} "
                 "Do not send the same long call again: do it in smaller steps, each "
-                "one a complete call. For a long file, write the first part with "
-                "write_file, then add each next part with edit_file.")
+                "one a complete call. " + _SPLIT_ADVICE)
 
     def _reply_limit_in_force(self) -> int:
         """The reply limit the reply just read was made under: this run's
@@ -2035,22 +2040,24 @@ class _LoopMixin:
         return 0
 
     def _raise_reply_limit(self) -> tuple[int, str, bool]:
-        """Double this run's reply limit after a reply the limit cut in the
-        middle of a call, up to the room the context window leaves for a
-        reply. When the window leaves too little room, the history is first
+        """Raise this run's reply limit after a reply the limit cut in the
+        middle of a call: to all the room the context window leaves for a
+        reply on a server that fits a reply limit to it
+        (``clamps_reply_limit``), else to double the limit, up to that room.
+        When the window leaves too little room for double, the history is first
         compacted to make it (``_compact_to``). The window is the backend's
         reported one (``_known_ctx_window``), else the one a reply that
         stopped short of its limit met (its prompt plus its length).
 
         Returns ``(limit, ceiling, measured)``. *limit* is the new limit, 0
         when it did not grow; *ceiling* then names the window that leaves no
-        more room, "" when the limit is one the caller set (a max_tokens given
-        with ``max_tokens_explicit`` not False) or no limit is known.
+        more room, "" when the limit is one the caller set (a max_tokens in
+        ``gen_kwargs``) or no limit is known.
         *measured* is True when the new limit was checked against a known
         window and prompt length, False when the backend reported neither."""
         before = self._reply_limit_in_force()
         current = self.gen_kwargs.get("max_tokens")
-        if not before or (current is not None and self._max_tokens_explicit is not False):
+        if not before or current is not None:
             return 0, "", False
         if self._reply_ceiling:
             return 0, self._reply_ceiling, True
@@ -2066,12 +2073,15 @@ class _LoopMixin:
             if prompt + want > window:
                 if self._compact_to(max(1, window - want), window):
                     prompt = min(prompt, self._prompt_tokens_now())
-            want = min(want, window - prompt)
+            room = window - prompt
+            fits = getattr(self.backend, "clamps_reply_limit", False) is True
+            want = room if fits else min(want, room)
             if want <= before:
                 return 0, (f"this model's {window}-token context window holds "
                            f"{prompt} tokens of conversation, which leaves no "
                            "room for a longer reply"), True
         self._reply_limit_before = self._reply_limit
+        self._reply_limit_hit = before
         self._reply_limit = want
         return want, "", window is not None and bool(prompt)
 
@@ -2113,11 +2123,32 @@ class _LoopMixin:
         limit = f" One reply can be at most {before} tokens long{why}." if before else ""
         self._add_user(
             f"{head}{limit} Give a shorter answer. Code or other long text goes "
-            "into a file with write_file, in parts: write the first part, then add "
-            "each next part with edit_file.")
+            "into a file, not into the reply. " + _SPLIT_ADVICE)
         return (False, "")
 
-    def _cut_off_note(self, name: str, interactive: bool) -> str:
+    def _file_over_limit(self, text: str, limit: int) -> str:
+        """For the unfinished ``write_file`` call at the end of *text*: what to
+        do instead of sending it again when the file it would replace already
+        takes *limit* tokens or more; else ""."""
+        try:
+            path = self.tool_format.progress_target(text)
+            target = self.cwd / path if path else None
+            if target is None or not target.is_file():
+                return ""
+            body = target.read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError) as e:
+            from localm.debuglog import logger
+            logger.debug("coder: the size of a cut call's file was not read: %r", e)
+            return ""
+        from localm.inference.compact import token_meter
+        size = token_meter()(body)
+        if size < limit:
+            return ""
+        return (f"{path} already takes about {size} tokens, more than one reply "
+                "can hold, so do not send the whole file again: change it with "
+                "edit_file, one part at a time.")
+
+    def _cut_off_note(self, name: str, interactive: bool, text: str = "") -> str:
         """Tell the model, and the person, that the reply ended in the middle of
         a call to *name*. A reply stopped because the call kept repeating
         (the guard's recorded reason) gets its own note and keeps the limit:
@@ -2127,7 +2158,9 @@ class _LoopMixin:
         A reply the length limit cut raises the limit (``_raise_reply_limit``)
         and asks for the same call again; only when it cannot grow is the
         model told to split the work. Sets ``_cut_raised_limit`` to whether
-        the limit grew within a known window."""
+        the limit grew within a known window. *text* is the cut reply; for a
+        ``write_file`` of a file larger than the new limit the note asks for
+        edits, not for the same call again."""
         self._cut_raised_limit = False
         ran_away = getattr(self, "_runaway_reason", "")
         if ran_away:
@@ -2143,9 +2176,7 @@ class _LoopMixin:
                     f"itself ({ran_away}), so it was stopped and was NOT run. "
                     "The reply limit is unchanged. Do not send that call "
                     "again: write a shorter call that ends, with only the text "
-                    "that is really needed. For a long file, write the first "
-                    "part with write_file, then add each next part with "
-                    "edit_file.")
+                    "that is really needed. " + _SPLIT_ADVICE)
         if getattr(self, "_reply_finish", "") not in ("", "length"):
             self._audit.notice("call_ended_early",
                                f"the reply stopped by itself in the middle of a {name} call")
@@ -2180,9 +2211,15 @@ class _LoopMixin:
                     f"  The reply ended in the middle of a {name} call, so it was "
                     f"not run. The reply limit is now {now} tokens and the model "
                     "was told to send it again.")
-            return (f"{head} One reply could be at most {before} tokens long; the "
-                    f"limit is {now} tokens from here on. Send the same {name} call "
-                    "again, whole, as one complete call.")
+            grew = (f"{head} One reply could be at most {before} tokens long; the "
+                    f"limit is {now} tokens from here on.")
+            instead = (self._file_over_limit(text, now)
+                       if name == "write_file" else "")
+            if instead:
+                return f"{grew} {instead}"
+            return (f"{grew} Send the same {name} call again, whole, as one complete "
+                    "call, with all of its content: do not shorten, summarise or "
+                    "leave anything out to make it fit.")
         self._emit("info", text=(
             f"the reply ended in the middle of a {name} call, so it was not run"))
         if interactive:
@@ -2192,10 +2229,9 @@ class _LoopMixin:
         why = (f": {ceiling}" if ceiling else
                " (the limit this run was given)" if before else "")
         limit = f" One reply can be at most {before} tokens long{why}." if before else ""
-        return (f"{head}{limit} Do not send the same long call again: do it in "
-                "smaller steps, each one a complete call. For a long file, write "
-                "the first part with write_file, then add each next part with "
-                "edit_file.")
+        return (f"{head}{limit} Do not send the same long call again, and do not "
+                "shorten what you meant to write to make it fit: do it in smaller "
+                "steps, each one a complete call. " + _SPLIT_ADVICE)
 
     def _task_turns_left(self) -> bool:
         """True while the running task has used fewer turns than its turn
@@ -2385,7 +2421,7 @@ class _LoopMixin:
         cut_off = self._unfinished_call(response, tool_names) if attempt else ""
         if cut_off and st.cut_off_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
             self._add_assistant(response)
-            self._add_user(self._cut_off_note(cut_off, interactive))
+            self._add_user(self._cut_off_note(cut_off, interactive, response))
             # A cut that grew the limit within a known window does not count toward the cap.
             if not self._cut_raised_limit:
                 st.cut_off_count += 1
@@ -2442,12 +2478,18 @@ class _LoopMixin:
                 "tool_call_unusable",
                 f"the run ended on a tool call that could not be used after "
                 f"{tries} attempts")
+            by_limit = ""
+            if cut_off and getattr(self, "_reply_finish", "") == "length":
+                in_force = self._reply_limit_in_force()
+                by_limit = (f": each reply reached the reply length limit of {in_force} "
+                            "tokens" if in_force else
+                            ": each reply reached the reply length limit")
             notice = (
                 f"[Stopped: my {cut_off} call kept repeating itself and was "
                 "stopped, so it was not run."
                 if cut_off and getattr(self, "_runaway_reason", "") else
                 f"[Stopped: my {cut_off} call kept ending before the call was "
-                "complete, so it was not run."
+                f"complete{by_limit}, so it was not run."
                 if cut_off else
                 "[Stopped: my last tool call could not be parsed after "
                 f"{tries} attempts, so it was not run."

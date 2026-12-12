@@ -68,6 +68,8 @@ class LocalEngineBackend(BaseLLMBackend):
     on CPU). Construction validates the model path but does NOT load weights; the
     first chat() loads them."""
 
+    clamps_reply_limit = True
+
     def __init__(self, model_path: str, *, device: str = "cpu",
                  n_gpu_layers: int = 0, display_name=None) -> None:
         from localm.inference.engine import Engine, model_display_name

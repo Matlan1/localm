@@ -11,6 +11,16 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Changed
+
+- **Coder: the reply limit is no longer 2048 tokens.** `localm coder` and the MCP coder now use the server's `max_tokens` setting like the app does, and when a reply is cut off a localm model gets all the room its context window leaves for the next one. A limit you set yourself is kept.
+
+### Fixed
+
+- **Coder: a whole-file write no longer loses parts of the file.** `write_file` over an existing file is not run when it leaves out lines the model does not have in its context, or when the new content is much shorter than the file and the model did not say it means to remove that much. The file stays as it was and the model is told why. A reply cut off by the reply limit no longer asks the model to send again a file that cannot fit, and tells it not to shorten what it writes.
+- **Coder: a write that fails leaves the file as it was.** The coder's file writes, undo and patch file now replace a file in one step. Before, a failure in the middle (a full disk, a character that cannot be written as UTF-8) could leave the file empty or cut short.
+- **Coder: a reply that ends before it is finished runs nothing.** A model server's reply stream that stopped with no end marker was read as complete, and a tool call whose arguments were cut off ran with none.
+
 ## [0.3.6b1] - 2026-12-11
 
 ### Added

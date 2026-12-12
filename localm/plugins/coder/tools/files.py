@@ -20,6 +20,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from localm.storekit import replace_file
+from localm.textguard import neutralise
+
 from .base import (
     RESTRICTED_UNWRITABLE_MESSAGE, ToolResult, _confine, _read_budget, _truncate,
     has_other_hard_link, inside_unwritable_dir, unwritable_component,
@@ -678,6 +681,82 @@ def _bytes_or_none(p: Path) -> Optional[bytes]:
         return None
 
 
+# A rewrite is "much shorter" when the non-blank characters it takes away are at
+# least this many and at least this share of the file's.
+_SHRINK_MIN_CHARS = 600
+_SHRINK_MIN_SHARE = 0.25
+# Unseen lines counted before the search stops.
+_UNSEEN_COUNT_LIMIT = 200
+_UNSEEN_EXAMPLES = 3
+
+
+def _solid_chars(text: str) -> int:
+    return len("".join(text.split()))
+
+
+def _unseen_lost_lines(before: str, content: str, context: list) -> list:
+    """``(line number, text)`` for each line of *before* that *content* no longer
+    holds and that no text of *context* holds, at most ``_UNSEEN_COUNT_LIMIT``.
+    A line counts as held as it is, JSON-escaped or with its frame markers
+    neutralised; leading and trailing blanks are ignored."""
+    kept = {line.strip() for line in content.split("\n")}
+    lines = {line.strip() for text in context for line in text.split("\n")}
+    joined = None
+    found = []
+    for number, raw in enumerate(before.split("\n"), 1):
+        line = raw.strip().lstrip("﻿")
+        if not line or line in kept or line in lines:
+            continue
+        if joined is None:
+            joined = "\n".join(context)
+        if (line in joined or json.dumps(line, ensure_ascii=False)[1:-1] in joined
+                or json.dumps(line)[1:-1] in joined or neutralise(line) in joined):
+            continue
+        found.append((number, line))
+        if len(found) >= _UNSEEN_COUNT_LIMIT:
+            break
+    return found
+
+
+def flag_is_set(value) -> bool:
+    """True for a tool argument that says yes: True, or the text true, yes or 1."""
+    return value is True or str(value).strip().lower() in ("true", "yes", "1")
+
+
+def overwrite_loss_refusal(rel, before: str, content: str, context: list,
+                           allow_shrink: bool) -> Optional[str]:
+    """Why a ``write_file`` that replaces *before* with *content* is refused, or
+    None when it may run. *context* holds the texts the model's context has.
+
+    Refused when the write takes away a line no text of *context* holds, and,
+    unless *allow_shrink* is set, when it takes away at least
+    ``_SHRINK_MIN_CHARS`` non-blank characters and ``_SHRINK_MIN_SHARE`` of the
+    file's."""
+    unseen = _unseen_lost_lines(before, content, context)
+    if unseen:
+        count = (f"at least {len(unseen)}" if len(unseen) >= _UNSEEN_COUNT_LIMIT
+                 else str(len(unseen)))
+        examples = "; ".join(f"line {n}: `{_shorten_tail(line)}`"
+                             for n, line in unseen[:_UNSEEN_EXAMPLES])
+        return (f"write_file was NOT run and {rel} is unchanged. Your content leaves "
+                f"out {count} line(s) of the file that are not in your context "
+                f"({examples}), so they would be lost without you having seen them. "
+                "To change part of the file, use edit_file. To replace all of it, "
+                "first read every line of it (read_file with offset and limit), then "
+                "send the write again.")
+    had, now = _solid_chars(before), _solid_chars(content)
+    removed = had - now
+    if (not allow_shrink and removed >= _SHRINK_MIN_CHARS
+            and removed >= had * _SHRINK_MIN_SHARE):
+        return (f"write_file was NOT run and {rel} is unchanged. Your content is much "
+                f"shorter than the file: {_line_count(content)} lines for a file of "
+                f"{_line_count(before)} lines. If you left parts out to make it fit a "
+                "reply, do not: change the file with edit_file instead. Only if you "
+                "mean to remove that much, send the same write_file call with "
+                "allow_shrink set to true.")
+    return None
+
+
 def _plan_write(cwd: Path, path: str, content: str):
     """``(p, existed, before, rel)`` for a ``write_file`` call, or the error it
     answers with. Writes nothing."""
@@ -713,16 +792,19 @@ def write_call_refusal(cwd: Path, args: dict) -> Optional[str]:
 
 
 def tool_write_file(cwd: Path, path: str, content: str,
+                    allow_shrink: bool = False,
                     _restricted: bool = True) -> ToolResult:
+    """Write *content* as the whole of *path*. *allow_shrink* is read by the
+    session before the call runs (``overwrite_loss_refusal``)."""
     plan = _plan_write(cwd, path, content)
     if isinstance(plan, str):
         return ToolResult.error(plan)
     p, existed, before, rel = plan
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
+        replace_file(p, _written_bytes(content))
     except Exception as e:
-        return ToolResult.error(str(e))
+        return ToolResult.error(f"{rel} was not written: {e}")
     verb = "updated" if existed else "created"
     lines = _line_count(content)
     result = ToolResult.success(
@@ -962,7 +1044,7 @@ def _write_keeping_eol(p: Path, before_raw: str, new_text: str) -> None:
             parts.extend(line + end for line, end in old[i1:i2])
         else:
             parts.extend(line + (dominant if end else "") for line, end in new[j1:j2])
-    p.write_text("".join(parts), encoding="utf-8", newline="")
+    replace_file(p, "".join(parts).encode("utf-8"))
 
 
 def _reindented(text: str, start: int, new: str) -> Optional[str]:
@@ -1726,7 +1808,7 @@ def _restore_snapshots(snapshots: dict, written: list) -> list[str]:
         if original is None:
             continue
         try:
-            p.write_bytes(original)
+            replace_file(p, original)
         except Exception as e:
             failures.append(f"{p} ({e})")
     return failures
@@ -1857,9 +1939,8 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
             _write_keeping_eol(p, snapshots[p].decode("utf-8", "replace"), current[p])
             written.append(p)
         except Exception as e:
-            # The failing file is restored too: write_text truncates before writing, so
-            # a failure partway through leaves it empty or half-written. Restoring is a
-            # no-op when the write never started.
+            # The failing file is restored too: a file with hard links is written
+            # in place and can be left incomplete when its own restore fails.
             rollback_errors = _restore_snapshots(snapshots, written + [p])
             failed_rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
             msg = (f"Failed to write {failed_rel}: {e}\n"
@@ -2179,7 +2260,7 @@ def tool_edit_notebook_cell(
             cell.setdefault("execution_count", None)
 
     try:
-        p.write_text(json.dumps(nb, indent=1, ensure_ascii=False), encoding="utf-8")
+        replace_file(p, _written_bytes(json.dumps(nb, indent=1, ensure_ascii=False)))
     except Exception as e:
         return ToolResult.error(f"Failed to write notebook: {e}")
 

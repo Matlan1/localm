@@ -11,6 +11,8 @@ Three properties:
 
 from unittest.mock import patch
 
+from localm.storekit import replace_file
+from localm.plugins.coder.tools import files as files_module
 from localm.plugins.coder.tools import (
     tool_edit_file,
     tool_read_file,
@@ -38,16 +40,15 @@ class TestSearchReplacePartialWriteHonesty:
 
     def test_write_failure_reports_partial_apply(self, tmp_path):
         cwd = self._project(tmp_path)
-        real_write = type(cwd).write_text
         calls = {"n": 0}
 
-        def failing_write(self, *args, **kwargs):
+        def failing_write(path, data):
             calls["n"] += 1
             if calls["n"] == 2:                       # second file's write fails
                 raise OSError("disk full")
-            return real_write(self, *args, **kwargs)
+            return replace_file(path, data)
 
-        with patch.object(type(cwd), "write_text", failing_write):
+        with patch.object(files_module, "replace_file", failing_write):
             r = tool_search_replace(cwd, pattern="old", replacement="new",
                                     glob="*.txt")
         assert r.ok is False
@@ -69,10 +70,10 @@ class TestSearchReplacePartialWriteHonesty:
     def test_first_write_failure_reports_zero_modified(self, tmp_path):
         cwd = self._project(tmp_path, n=2)
 
-        def always_fail(self, *args, **kwargs):
+        def always_fail(path, data):
             raise OSError("read-only filesystem")
 
-        with patch.object(type(cwd), "write_text", always_fail):
+        with patch.object(files_module, "replace_file", always_fail):
             r = tool_search_replace(cwd, pattern="old", replacement="new",
                                     glob="*.txt")
         assert r.ok is False

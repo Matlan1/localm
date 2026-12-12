@@ -20,6 +20,7 @@ no-op, so a backend that also scrubs internally is safe.
 
 from __future__ import annotations
 
+import bisect
 import functools
 import re
 from re import _constants as _sre_constants
@@ -311,12 +312,21 @@ class _ScrubState:
     call the model writes itself, Kimi markers stay as they are: they are text
     of that call's values. A section marker inside an open call's arguments
     leaves that call unfinished, and every later header of that section is
-    removed: none of them is a call."""
+    removed: none of them is a call.
+
+    Every other marker inside an open call's arguments (:meth:`keeps`: not
+    a call the model writes in a think block, which is reasoning and runs
+    nothing) is text of that call and stays as it is, so the arguments arrive
+    byte for byte as the model wrote them. The one exception is the Gemma ``<|"|>``
+    quote token outside a native ``<function=NAME>`` call: it delimits a
+    string of a Gemma call, and inside a JSON string it is written as an
+    escaped quote."""
 
     __slots__ = ("think", "call", "_tail", "_scan", "_depth", "_quote", "_escape",
                  "_call_ended_think", "_msg_start", "_ended", "_tainted",
                  "_stopped", "_xml", "_otail", "dead", "_section", "_sect_start",
-                 "_sect_dead", "_sect_ok", "_kimi", "_bare", "_split", "_gstr", "_gemma")
+                 "_sect_dead", "_sect_ok", "_kimi", "_bare", "_split", "_gstr", "_gemma",
+                 "_in_think")
 
     def __init__(self) -> None:
         self.think = False
@@ -342,9 +352,10 @@ class _ScrubState:
         self._bare = False       # the open Kimi call was written without its section
         self._gstr = False       # inside a <|"|> string of a Gemma call's arguments
         self._gemma = False      # the open call the model writes is a Gemma call:NAME{...}
+        self._in_think = False   # the open call the model writes opened in a think block
         # The text written outside calls, split into reasoning and answer, for
         # the code spans of the answer (ThinkSplitter._code).
-        self._split = ThinkSplitter()
+        self._split = ThinkSplitter(calls=False)
 
     def copy(self) -> _ScrubState:
         other = _ScrubState()
@@ -422,6 +433,9 @@ class _ScrubState:
             end, kind = self._ending(seg, pos, _OPENER_RE, _OPENER_END_RE, _OPENER_HOLD)
             if end < 0:
                 return -1
+            window = self._tail + seg[:end]
+            opened, closed = window.rfind(_THINK_OPEN), window.rfind(_THINK_CLOSE)
+            self._in_think = self.think if opened == closed else opened > closed
             self._scan = True
             self._gemma = kind == "gemma"
             self._depth = 0 if kind == "wrap" else 1
@@ -482,6 +496,33 @@ class _ScrubState:
                     return i + 1
         return -1
 
+    def in_args(self) -> bool:
+        """True when the next character stands inside the arguments of an open
+        call: in a string or a nested value of a harmony or Kimi call's JSON
+        arguments, or, for a call the model writes itself, in its arguments'
+        object, in a ``<|"|>`` string of a Gemma call, or anywhere after the
+        opening of a native ``<function=NAME>`` call. False once :attr:`dead`."""
+        if self.dead:
+            return False
+        if self.call:
+            return self._scan and (self._quote or self._depth > 0)
+        return self._xml or (self._scan and (self._depth > 0 or self._quote or self._gstr))
+
+    def keeps(self) -> bool:
+        """True when a marker that comes next is kept as it is: it stands
+        inside an open call's arguments (:meth:`in_args`), of a call that did
+        not open in a think block."""
+        return self.in_args() and (self.call or not self._in_think)
+
+    def _kept(self, source: str) -> str:
+        """*source*, a marker inside an open call's arguments, kept as it is
+        and noted as written."""
+        if self._scan:
+            self._args_end(source)
+        self.see(source)
+        self._msg_start = self._ended = self._sect_start = False
+        return source
+
     def close(self) -> str:
         """The close of the open call, noted as written; nothing for a call
         whose arguments held a marker, and after :attr:`dead`."""
@@ -525,9 +566,13 @@ class _ScrubState:
                 if self._kimi:
                     self._sect_dead = True
                 return ""
+            if group != _G_QUOTE and self.keeps():
+                return self._kept(m.group())
         elif turn and (self._scan or self._xml):
             self.dead = True
             return ""
+        elif (group != _G_QUOTE or self._xml) and self.keeps():
+            return self._kept(m.group())
         quoted = not self.call and (self._scan or self._xml)
         out = ""
         if self.call and ends_call:
@@ -618,28 +663,90 @@ class _ScrubState:
         return ""
 
 
-def _scrub_part(text: str, state: _ScrubState, rx: re.Pattern[str] = _SCRUB_RE) -> str:
+def _scrub_part(text: str, state: _ScrubState, rx: re.Pattern[str] = _SCRUB_RE,
+                seams: Optional[list[int]] = None) -> str:
     """*text* scrubbed in one marker pass, continuing from *state* (which is
-    advanced)."""
+    advanced). With *seams*, the output offsets where a marker outside every
+    call's arguments was removed or rewritten (both ends of its replacement)
+    are appended to it, in order."""
     out: list[str] = []
+    size = 0
+
+    def emit(s: str) -> None:
+        nonlocal size
+        if s:
+            out.append(s)
+            size += len(s)
 
     def copied(seg: str) -> None:
         while seg and not state.dead:
             k = state.text(seg)
             if k < 0:
-                out.append(seg)
+                emit(seg)
                 return
-            out.append(seg[:k])
-            out.append(state.close())
+            emit(seg[:k])
+            emit(state.close())
             seg = seg[k:]
 
     pos = 0
     for m in rx.finditer(text):
         copied(text[pos:m.start()])
-        out.append(state.marker(m))
+        inside = state.keeps()
+        replacement = state.marker(m)
+        if seams is not None and not inside and replacement != m.group():
+            seams.append(size)
+            if replacement:
+                seams.append(size + len(replacement))
+        emit(replacement)
         pos = m.end()
     copied(text[pos:])
     return "".join(out)
+
+
+def _scrub_seams(text: str, seams: list[int]) -> tuple[str, list[int]]:
+    """``(text, seams)`` after one marker pass after the first: every match of
+    ``_SCRUB_NO_CALL_RE`` that a seam (an offset where an earlier pass removed
+    or rewrote a marker, *seams* in order) stands in, after its first
+    character and up to its end, is rewritten as :func:`_inert_replacement`
+    gives it; every other match is left as it is. The seams returned are those
+    of the text returned: the ones kept, moved with the text, and both ends of
+    each rewrite."""
+    out: list[str] = []
+    new: list[int] = []
+    size = 0
+    pos = 0
+    at = 0
+    k = 0
+    n = len(seams)
+    while True:
+        m = _SCRUB_NO_CALL_RE.search(text, at)
+        if m is None:
+            break
+        i = bisect.bisect_right(seams, m.start())
+        if i >= n or seams[i] > m.end():
+            at = m.start() + 1
+            continue
+        while k < n and seams[k] <= m.start():
+            new.append(size + seams[k] - pos)
+            k += 1
+        size += m.start() - pos
+        out.append(text[pos:m.start()])
+        while k < n and seams[k] <= m.end():
+            k += 1
+        replacement = _inert_replacement(m)
+        new.append(size)
+        if replacement:
+            out.append(replacement)
+            size += len(replacement)
+            new.append(size)
+        pos = at = m.end()
+    if not out:
+        return text, seams
+    while k < n:
+        new.append(size + seams[k] - pos)
+        k += 1
+    out.append(text[pos:])
+    return "".join(out), sorted(set(new))
 
 # The same alternation with every turn-open marker matched bare, as one marker
 # pass matched it before a turn-open marker waited out the inert markers after
@@ -651,8 +758,10 @@ _MAX_SCRUB_PASSES = 32
 
 
 def _scrub_once(text: str) -> str:
-    """One marker pass after the first. A harmony call header is scrubbed like
-    one addressed to a built-in tool, and Kimi markers stay as they are."""
+    """*text* with every match rewritten as a pass after the first rewrites a
+    marker an earlier pass exposed (:func:`_scrub_seams`): a harmony call
+    header is scrubbed like one addressed to a built-in tool, and Kimi markers
+    stay as they are."""
     return _SCRUB_NO_CALL_RE.sub(_inert_replacement, text)
 
 
@@ -679,14 +788,17 @@ def _settled(out: str, start: _ScrubState, state: _ScrubState) -> str:
 
 def _scrub_all(text: str, state: _ScrubState) -> str:
     """*text* scrubbed to a fixed point: the first pass continues from *state*
-    (which is advanced), the later passes are :func:`_scrub_once`."""
+    (which is advanced), the later passes are :func:`_scrub_seams`, so they
+    rewrite only a marker that an earlier pass exposed, never one the first
+    pass kept inside a call's arguments."""
     start = state.copy()
-    out = _scrub_part(text, state)
+    seams: list[int] = []
+    out = _scrub_part(text, state, seams=seams)
     for _ in range(_MAX_SCRUB_PASSES - 1):
         if out is text or out == text:
             return _settled(out, start, state)
         text = out
-        out = _scrub_once(text)
+        out, seams = _scrub_seams(text, seams)
     if out is text or out == text:
         return _settled(out, start, state)
     from localm.debuglog import logger
@@ -996,6 +1108,54 @@ def _find_exit(text: str, markers: tuple[str, ...], start: int = 0) -> int:
     return min(found) if found else -1
 
 
+class _CallFollower:
+    """Follows the calls the model writes itself (``_ScrubState``) through
+    scrubbed answer text fed piece by piece, to tell whether the next
+    character stands inside a call's arguments (:meth:`_ScrubState.in_args`).
+    A ``<|"|>`` quote token, which opens and closes a string of a Gemma call,
+    is read whole however the pieces cut it."""
+
+    __slots__ = ("_state", "_held")
+
+    def __init__(self) -> None:
+        self._state = _ScrubState()
+        self._held = ""
+
+    def copy(self) -> _CallFollower:
+        other = _CallFollower()
+        other._state = self._state.copy()
+        other._held = self._held
+        return other
+
+    def feed(self, text: str) -> None:
+        """Note *text*, the next answer text."""
+        text = self._held + text
+        hold = _held_tag_suffix(text, _QUOTE_TOKEN)
+        self._held = text[len(text) - hold:] if hold else ""
+        self._read(text[:len(text) - hold])
+
+    def _read(self, text: str) -> None:
+        state = self._state
+        for i, part in enumerate(text.split(_QUOTE_TOKEN)):
+            if state.dead:
+                return
+            if i:
+                if state._scan and state._gemma and not state._quote:
+                    state._gstr = not state._gstr
+                else:
+                    state._written(_QUOTE_TOKEN)
+            if part and not state.dead:
+                state._written(part)
+
+    def in_args(self) -> bool:
+        """True when the next character, which starts a ``<think>`` tag, stands
+        inside the arguments of a call fed so far."""
+        if self._held:
+            self._read(self._held)
+            self._held = ""
+        return self._state.in_args()
+
+
 def split_think(text: str, exit_marker=None) -> tuple[str, str]:
     """Split *text* (already scrubbed to canonical ``<think>...</think>``) into
     ``(content, reasoning)``: the visible answer with the think block(s) removed,
@@ -1006,7 +1166,9 @@ def split_think(text: str, exit_marker=None) -> tuple[str, str]:
     concatenated. A ``<think>`` in a code span, or in a fence that a later
     run of backticks closes (``_fence_close``), is text of that code;
     in a fence nothing closes it opens a block: a model that left its fence
-    open writes its reasoning there.
+    open writes its reasoning there. A ``<think>`` inside the arguments of a
+    call the model writes itself (:class:`_CallFollower`) is text of that
+    call.
 
     Linear single pass: scans with ``str.find`` and slices each segment exactly
     once, and looks for the close of an open fence once per fence, so it stays
@@ -1020,6 +1182,7 @@ def split_think(text: str, exit_marker=None) -> tuple[str, str]:
     markers = _exit_markers(exit_marker)
     close_at = -1         # where the run that closes the open fence starts
     never = False         # nothing after it closes the open fence
+    calls = _CallFollower()
     while i < n:
         if in_think:
             j = text.find(_THINK_CLOSE, i)
@@ -1040,6 +1203,13 @@ def split_think(text: str, exit_marker=None) -> tuple[str, str]:
                 content.append(text[i:])
                 break
             code.advance(text[i:j])
+            calls.feed(text[i:j])
+            if calls.in_args():
+                content.append(text[i:j + len(_THINK_OPEN)])
+                code.advance(_THINK_OPEN)
+                calls.feed(_THINK_OPEN)
+                i = j + len(_THINK_OPEN)
+                continue
             opens = not code.in_code()
             if code.fence and not never and close_at < j + len(_THINK_OPEN):
                 found = _fence_close(text, j + len(_THINK_OPEN), code.fence)
@@ -1050,6 +1220,7 @@ def split_think(text: str, exit_marker=None) -> tuple[str, str]:
             if not opens:
                 content.append(text[i:j + len(_THINK_OPEN)])
                 code.advance(_THINK_OPEN)
+                calls.feed(_THINK_OPEN)
                 i = j + len(_THINK_OPEN)
                 continue
             content.append(text[i:j])
@@ -1187,14 +1358,18 @@ class ThinkSplitter:
     equals ``split_think(text, exit_marker)`` over the whole stream: a
     ``<think>`` in an open fence is held, with all that follows it, until the
     fence closes (it was text of the code) or the stream ends (it opened a
-    block).
+    block). With *calls* (the default), a ``<think>`` inside the arguments of
+    a call the model writes itself is text of that call, as in
+    :func:`split_think`; without it, every ``<think>`` outside code opens a
+    block.
 
     After each :meth:`feed` or :meth:`flush`, ``spans`` holds the
     ``(start, end)`` offsets, in the whole stream fed so far, of the slices that
     call's content was cut from, in order.
     """
 
-    def __init__(self, exit_marker=None) -> None:
+    def __init__(self, exit_marker=None, *, calls: bool = True) -> None:
+        self._calls: Optional[_CallFollower] = _CallFollower() if calls else None
         self._buf = ""
         self._pos = 0            # stream offset of _buf[0]
         self._in_think = False
@@ -1210,7 +1385,8 @@ class ThinkSplitter:
         self.spans: list[tuple[int, int]] = []
 
     def copy(self) -> ThinkSplitter:
-        other = ThinkSplitter(self._exit_marker)
+        other = ThinkSplitter(self._exit_marker, calls=False)
+        other._calls = self._calls.copy() if self._calls is not None else None
         other._buf, other._pos, other._in_think = self._buf, self._pos, self._in_think
         other._marked, other._scan = self._marked, self._scan
         other._fence_scan, other._final = self._fence_scan, self._final
@@ -1258,6 +1434,8 @@ class ThinkSplitter:
             if content:
                 self.spans.append((self._pos, self._pos + n))
                 self._code.advance(self._buf[:n])
+                if self._calls is not None:
+                    self._calls.feed(self._buf[:n])
         self._skip(n)
 
     def feed(self, piece: str) -> tuple[str, str]:
@@ -1299,6 +1477,9 @@ class ThinkSplitter:
                     self._take(len(self._buf) - hold, out_c, True)
                     break
                 self._take(i, out_c, True)
+                if self._calls is not None and self._calls.in_args():
+                    self._take(len(_THINK_OPEN), out_c, True)
+                    continue
                 opens: Optional[bool] = not self._code.in_code()
                 if self._code.fence:
                     opens = self._fence_opens()
@@ -1397,14 +1578,15 @@ def _scrub_released(chunk: str, state: _ScrubState) -> Optional[tuple[str, _Scru
     if _commit_point(chunk) < len(chunk):
         return None
     after = state.copy()
-    text, out = chunk, _scrub_part(chunk, after)
+    seams: list[int] = []
+    text, out = chunk, _scrub_part(chunk, after, seams=seams)
     for _ in range(_MAX_SCRUB_PASSES - 1):
         if out is text or out == text:
             return _settled(out, state, after), after
         text = out
         if _commit_point(text) < len(text):
             return None
-        out = _scrub_once(text)
+        out, seams = _scrub_seams(text, seams)
     after = state.copy()
     return _scrub_all(chunk, after), after
 
