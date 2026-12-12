@@ -371,17 +371,19 @@ def environment(root, base=None) -> dict:
     """The environment for uv at the install at *root*: a copy of *base* (this process's
     environment when None). ``UV_CACHE_DIR`` is the cache the install's record names
     (``uv_cache_dir``, else ``cache_dir``), else ``<root>/.cache`` when that is a uv
-    cache, else the cache :func:`_holding_cache` finds, else ``<root>/.cache``;
-    ``UV_NO_CACHE`` is removed. ``UV_PYTHON_INSTALL_DIR`` is the recorded
+    cache or the install is self-contained, else the cache :func:`_holding_cache` finds,
+    else ``<root>/.cache``; ``UV_NO_CACHE`` is removed. ``UV_PYTHON_INSTALL_DIR`` is the recorded
     ``python_dir``, else ``<root>/.python`` when that folder is there or the install is
     self-contained; otherwise it is left as *base* has it."""
     env = dict(os.environ if base is None else base)
     record = _installed(root)
     inside = Path(os.path.abspath(root))
     own = str(inside / ".cache")
-    env["UV_CACHE_DIR"] = (_recorded(root, record, "uv_cache_dir")
-                           or _recorded(root, record, "cache_dir")
-                           or (own if _is_uv_cache(own) else _holding_cache(inside, env) or own))
+    cache = (_recorded(root, record, "uv_cache_dir")
+             or _recorded(root, record, "cache_dir"))
+    if not cache and not (record.get("runtime_contained") or _is_uv_cache(own)):
+        cache = _holding_cache(inside, env)
+    env["UV_CACHE_DIR"] = cache or own
     env.pop("UV_NO_CACHE", None)
     python = _recorded(root, record, "python_dir")
     if not python and (record.get("runtime_contained") or (inside / ".python").is_dir()):
@@ -464,21 +466,27 @@ def _named_by_uv(root: Path, env: dict) -> str:
 
 def _held(folder: str, wanted: set) -> set:
     """The names of *wanted* that are folders of an unpacked package in the uv cache at
-    *folder*. What cannot be read there is said and left out."""
+    *folder*. A part of it that cannot be read is left out, which is said once."""
     found: set = set()
     if not os.path.isdir(folder):
         return found
+    unread = None
     try:
         for archive in os.scandir(folder):
             if not (archive.name.startswith("archive-v") and archive.is_dir()):
                 continue
             for entry in os.scandir(archive.path):
-                if entry.is_dir():
-                    found.update(wanted.intersection(os.listdir(entry.path)))
+                try:
+                    if entry.is_dir():
+                        found.update(wanted.intersection(os.listdir(entry.path)))
+                except OSError as e:
+                    unread = e
                 if found == wanted:
                     return found
     except OSError as e:
-        say(f"The uv cache {folder} could not be read: {e}")
+        unread = e
+    if unread is not None:
+        say(f"Not all of the uv cache {folder} could be read: {unread}")
     return found
 
 

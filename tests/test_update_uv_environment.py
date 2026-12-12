@@ -189,12 +189,38 @@ def test_an_unrecorded_install_uses_the_cache_that_holds_its_packages(places):
     _packages(default / "archive-v0" / "b", "one")
     assert _chosen(root) == str(default)
     _packages(named / "archive-v0" / "c", "one")
-    _packages(named / "archive-v0" / "d", "two")
-    assert _chosen(root) == str(named), "the one that holds more"
+    assert _chosen(root) == str(named), "of equals the one the environment names"
+    _packages(default / "archive-v0" / "d", "two")
+    assert _chosen(root) == str(default), "the one that holds more"
+    _packages(named / "archive-v0" / "e", "two")
+    assert _chosen(root) == str(named)
     (root / ".cache" / "tmp").mkdir(parents=True)
     assert _chosen(root) == str(named), "a folder uv has not used is not a cache"
     (root / ".cache" / "archive-v0").mkdir()
     assert _chosen(root) == str(root / ".cache")
+
+
+def test_a_self_contained_install_never_looks_outside_its_folder(places):
+    root, named, _default = places
+    _packages(named / "archive-v0" / "a", "one", "two")
+    _record(root, runtime_contained=True)
+    assert _chosen(root) == str(root / ".cache")
+
+
+def test_an_entry_that_cannot_be_read_does_not_hide_the_rest(places, monkeypatch, capsys):
+    root, named, _default = places
+    for folder, name in (("broken", "other"), ("b", "one"), ("c", "two")):
+        _packages(named / "archive-v0" / folder, name)
+    listdir = os.listdir
+
+    def refuses(path=".", *args):
+        if os.path.basename(str(path)) == "broken":
+            raise PermissionError("denied")
+        return listdir(path, *args)
+
+    monkeypatch.setattr(restoring.os, "listdir", refuses)
+    assert _chosen(root) == str(named)
+    assert "could be read: denied" in capsys.readouterr().err
 
 
 def test_a_recorded_cache_wins_over_one_that_holds_the_packages(places, tmp_path):
