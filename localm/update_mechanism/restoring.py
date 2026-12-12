@@ -393,6 +393,17 @@ def environment(root, base=None) -> dict:
     return env
 
 
+def note_cache(root, cache: str) -> None:
+    """Name *cache* as ``uv_cache_dir`` in the record of the install at *root*, when that
+    record names no cache and uv has used *cache*. Without a record nothing is written.
+    Raises OSError, ValueError or :class:`.disk.Held`."""
+    path = Path(root) / ".localm-install.json"
+    record = _json(path)
+    if (record and not record.get("uv_cache_dir") and not record.get("cache_dir")
+            and _is_uv_cache(cache)):
+        disk.write_json(path, {**record, "uv_cache_dir": cache})
+
+
 def _is_uv_cache(folder) -> bool:
     """Whether uv has used *folder* as its cache."""
     try:

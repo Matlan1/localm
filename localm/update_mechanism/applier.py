@@ -305,9 +305,9 @@ class Applier:
             mover.write_plan(self.root, self.id, plan)
             mover.forward(self.root, self.id, plan, ask=ask)
             job.advance(lock, job.STEPS)
+            packages_env = restoring.environment(self.root, self.env)
             carried = steps_update.run(lock, self.id, uv=uv, home=self.home,
-                                       env=restoring.environment(self.root, self.env),
-                                       say=self.say, ask=ask)
+                                       env=packages_env, say=self.say, ask=ask)
             for part in range(len(mover.GATE_PLANS)) if self.older else ():
                 gate = mover.plan_gate(self.root, self.id, part, *files,
                                        protect=_protect(self.root))
@@ -335,8 +335,12 @@ class Applier:
                                       say=self.say, older=self.older)
         except (*steps.STEP_ERRORS, ValueError) as e:
             why = f"The record of what this update installed could not be written: {e}"
-        return self._result("new", self._installed(),
-                            notes=[*carried.notes, *done.notes, *([why] if why else [])])
+        notes = [*carried.notes, *done.notes, *([why] if why else [])]
+        try:
+            restoring.note_cache(self.root, packages_env["UV_CACHE_DIR"])
+        except (OSError, ValueError, disk.Held) as e:
+            notes.append(f"The package cache this update used could not be recorded: {e}")
+        return self._result("new", self._installed(), notes=notes)
 
     def _back(self, lock: job.Lock, uv, reason: str) -> dict:
         """Put the old version back after *reason*, and start it again when the server

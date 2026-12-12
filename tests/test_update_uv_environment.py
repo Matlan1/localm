@@ -116,6 +116,8 @@ def test_an_update_uses_the_installs_cache_while_another_program_has_a_library_l
     assert versions(root)["alpha"] == "2.0" and imported(root, "import alpha; print(alpha.V)") == "2"
     assert 0 < checked < len(calls), calls
     assert {c[1:] for c in calls} == {(*expected, "copy")}, calls
+    noted = json.loads((root / ".localm-install.json").read_text(encoding="utf-8"))
+    assert noted["uv_cache_dir"] == expected[0]
     assert run_it.env["UV_CACHE_DIR"] == named, "what starts localm again keeps the user's folders"
 
 
@@ -198,6 +200,28 @@ def test_an_unrecorded_install_uses_the_cache_that_holds_its_packages(places):
     assert _chosen(root) == str(named), "a folder uv has not used is not a cache"
     (root / ".cache" / "archive-v0").mkdir()
     assert _chosen(root) == str(root / ".cache")
+
+
+def test_the_cache_an_update_used_is_recorded_when_none_is(tmp_path):
+    cache = tmp_path / "cache"
+    record = tmp_path / ".localm-install.json"
+
+    def noted() -> dict:
+        return json.loads(record.read_text(encoding="utf-8"))
+
+    _record(tmp_path, venv="kept")
+    restoring.note_cache(tmp_path, str(cache))
+    assert "uv_cache_dir" not in noted(), "uv has not used that folder"
+    (cache / "archive-v0").mkdir(parents=True)
+    restoring.note_cache(tmp_path, str(cache))
+    assert noted() == {"schema": 3, "venv": "kept", "uv_cache_dir": str(cache)}
+    for named in ({"uv_cache_dir": "other"}, {"cache_dir": "other"}):
+        _record(tmp_path, **named)
+        restoring.note_cache(tmp_path, str(cache))
+        assert noted() == {"schema": 3, **named}
+    record.unlink()
+    restoring.note_cache(tmp_path, str(cache))
+    assert not record.exists()
 
 
 def test_a_self_contained_install_never_looks_outside_its_folder(places):
