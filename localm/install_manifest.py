@@ -405,8 +405,13 @@ def uv_cache_of(root, uv="", env: Optional[dict] = None) -> str:
     """The cache folder uv uses for the install at *root* in the environment *env*
     (this process's when None), as ``uv cache dir`` of *uv* names it. Without *uv*: of
     ``<root>/.uv``, else of the recorded ``uv_exe``, else of the uv on PATH (never one
-    in the current folder). "" when there is no uv or it names none, which is said on
-    stderr."""
+    in the current folder). "" when there is no uv, when it names none, or when
+    ``UV_NO_CACHE`` is on, each of which is said on stderr."""
+    no_cache = (os.environ if env is None else env).get("UV_NO_CACHE", "")
+    if no_cache.strip().lower() not in ("", "0", "false", "no", "off", "n", "f"):
+        print("[install] could not record uv's cache folder: UV_NO_CACHE is set",
+              file=sys.stderr)
+        return ""
     if not uv:
         from localm import sysprog
         name = "uv.exe" if os.name == "nt" else "uv"
@@ -419,7 +424,8 @@ def uv_cache_of(root, uv="", env: Optional[dict] = None) -> str:
     if uv:
         flags = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {})
         try:
-            done = subprocess.run([str(uv), "cache", "dir"], cwd=str(root), env=env,
+            done = subprocess.run([str(uv), "--color", "never", "cache", "dir"],
+                                  cwd=str(root), env=env,
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                   encoding="utf-8", errors="replace", timeout=60, **flags)
         except (OSError, subprocess.SubprocessError) as e:
@@ -444,7 +450,8 @@ def record(root, *, venv="", lib_dir="", home_cfg="", data_dir="",
 
     Empty values leave the recorded ones alone, flags only ever turn on, and
     ``files`` accumulate, so a later step (or a later setup run) never erases
-    what an earlier one created. Passing *lib_dir* re-snapshots its contents.
+    what an earlier one created. Recorded paths inside the folder the record was
+    written in are moved under *root*. Passing *lib_dir* re-snapshots its contents.
     Passing *data_dir* sets the data-folder fields; for the folder already
     recorded, the parent folders setup created are kept, and a different
     folder moves the recorded one to ``previous_data_dirs``. *command_shim* is
@@ -456,7 +463,7 @@ def record(root, *, venv="", lib_dir="", home_cfg="", data_dir="",
     if (old.get("schema") or 0) > SCHEMA_VERSION:
         raise ValueError(f"install record schema {old.get('schema')!r} is newer "
                          "than this setup understands")
-    data = _upgrade(old, root) if old else {}
+    data = _rebase(_upgrade(old, root), root)[0] if old else {}
     data.pop("binaries", None)
     data["schema"] = SCHEMA_VERSION
     data["root"] = str(root)

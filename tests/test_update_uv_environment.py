@@ -171,6 +171,7 @@ def test_setup_records_the_cache_its_uv_uses_and_uninstall_leaves_it(tmp_path, m
     root.mkdir()
     cache.mkdir()
     monkeypatch.setenv("UV_CACHE_DIR", str(cache))
+    monkeypatch.setenv("FORCE_COLOR", "1")
     monkeypatch.setenv("PATH", str(Path(uv.find_uv_bin()).parent) + os.pathsep
                        + os.environ.get("PATH", ""))
     assert install_manifest.main(["record", "--root", str(root), "--venv", str(root / ".venv"),
@@ -178,8 +179,29 @@ def test_setup_records_the_cache_its_uv_uses_and_uninstall_leaves_it(tmp_path, m
     assert install_manifest.load(root)["uv_cache_dir"] == str(cache)
     monkeypatch.setenv("UV_CACHE_DIR", "named-cache")
     assert restoring.environment(root)["UV_CACHE_DIR"] == str(cache)
-    report = install_manifest.uninstall(root, dry_run=True)
-    assert str(cache) not in json.dumps(report, default=str)
+    said = json.dumps(install_manifest.uninstall(root, dry_run=True), default=str)
+    assert json.dumps(str(root))[1:-1] in said
+    assert json.dumps(str(cache))[1:-1] not in said
+
+
+def test_no_cache_is_recorded_while_uv_keeps_none(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("UV_NO_CACHE", "1")
+    assert install_manifest.uv_cache_of(tmp_path, uv.find_uv_bin()) == ""
+    assert "UV_NO_CACHE" in capsys.readouterr().err
+    assert install_manifest.uv_cache_of(tmp_path, uv.find_uv_bin(),
+                                        {**os.environ, "UV_NO_CACHE": "0",
+                                         "UV_CACHE_DIR": str(tmp_path / "c")}) == str(tmp_path / "c")
+
+
+def test_setup_run_again_after_a_move_records_the_folders_where_they_are_now(tmp_path):
+    before, now = tmp_path / "before", tmp_path / "now"
+    now.mkdir()
+    _record(now, root=str(before), runtime_contained=True,
+            python_dir=str(before / ".python"), uv_cache_dir=str(before / ".cache"))
+    install_manifest.record(now, venv=str(now / ".venv"))
+    env = restoring.environment(now)
+    assert env["UV_PYTHON_INSTALL_DIR"] == str(now / ".python")
+    assert env["UV_CACHE_DIR"] == str(now / ".cache")
 
 
 def test_every_setup_records_the_cache_it_used():

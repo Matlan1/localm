@@ -1277,7 +1277,7 @@ step_begin record
   $RCFLAG --python-dir "$PYDIR" --cache-dir "$CACHEDIR" --uv-dir "${UVDIR:-}" --uv-exe "${UVEXE:-}" $UVSHARED \
   --path-dir "${PATH_DIR:-}" --command-shim "${CMD_SHIM:-}" ${PATH_MOD:-} --note-uv-cache \
   --stamp "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")" \
-  >/dev/null 2>&1 || say "  [!] Could not record the install manifest (uninstall will be conservative)."
+  >/dev/null || say "  [!] Could not record the install manifest (uninstall will be conservative)."
 step_done record
 jr complete
 
