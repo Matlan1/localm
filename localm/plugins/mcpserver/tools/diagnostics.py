@@ -48,7 +48,7 @@ def _run_until_quiet(cmd: list, quiet_s: float, **popen) -> subprocess.Completed
     it prints no line for *quiet_s* seconds, which raises
     :class:`subprocess.TimeoutExpired`."""
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            **popen)
+                            encoding="utf-8", errors="replace", **popen)
     quiet = threading.Event()
 
     def _expire() -> None:
@@ -64,6 +64,9 @@ def _run_until_quiet(cmd: list, quiet_s: float, **popen) -> subprocess.Completed
             timer = threading.Timer(quiet_s, _expire)
             timer.start()
             lines.append(line)
+    except BaseException:
+        proc.kill()
+        raise
     finally:
         timer.cancel()
         proc.wait()

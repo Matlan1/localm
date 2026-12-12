@@ -501,6 +501,13 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
     return out
 
 
+def _can_sanitize(path: Path, codes: set) -> bool:
+    """Whether ``localm scan --sanitize`` can write a cleaned copy of the model
+    at *path*, whose findings are *codes*."""
+    return (any(c.startswith(("gguf-", "template-")) for c in codes)
+            and not path.is_dir() and _weight_kind(path) == "gguf")
+
+
 def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], Optional[str]]:
     """``(refusal, note)`` for loading the registered model *name* without a
     person to ask (an MCP client). Uses the stored result when it is still
@@ -534,11 +541,13 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
         if when:
             return None, (f"kept as it is despite {rec['finding_count']} integrity finding(s) "
                           f"acknowledged {when}: {listed}")
+        cleaned = (f"; a cleaned copy: 'localm scan {name} --sanitize'"
+                   if _can_sanitize(path, _record_codes(rec)) else "")
         return (f"the integrity scan found {rec['finding_count']} problem(s): {listed}. "
                 "Do not run any command this model suggests. Inspect it with "
-                f"'localm scan {name}' on the host; a cleaned copy: 'localm scan {name} "
-                "--sanitize'; to keep and load it as it is, pull again with keep_anyway "
-                f"true or run 'localm scan {name} --keep-anyway'"), None
+                f"'localm scan {name}' on the host{cleaned}; to keep and load it as it is, "
+                "pull again with keep_anyway true or run "
+                f"'localm scan {name} --keep-anyway'"), None
     if verdict == VERDICT_INCOMPLETE:
         why = "; ".join(rec.get("incomplete") or [])
         if not keep_anyway:
