@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import contextlib
 import os
 import re
 import sys
@@ -1502,10 +1503,121 @@ def add(path, name, no_hash, fast, on_duplicate, type, store, mmproj, keep_anywa
             sys.exit(1)
 
 
+def _convert_with_progress(name: str, path: Path, mode: str) -> tuple[str, Path]:
+    """Convert the model *name* at *path* (a registered name, or a path on disk)
+    in *mode*, showing how far it is; ``(name, path)`` of the model to load.
+    Exits 1 when it cannot be converted."""
+    from rich.markup import escape
+    from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn
+
+    from ..model_manager import gguf_repack
+    from ..model_manager.convert import convert_registered
+    from localm.config import load_registry
+    from ..model_manager.registry import get_model_path
+
+    try:
+        with Progress(TextColumn("[dim]{task.description}[/dim]"), BarColumn(),
+                      TaskProgressColumn(), transient=True, console=console) as bar:
+            task = bar.add_task(f"Converting {escape(path.name)}", total=None)
+
+            def _progress(done: int, total: int) -> None:
+                bar.update(task, completed=done, total=total)
+
+            def _say(line: str) -> None:
+                console.print(line, markup=False, highlight=False)
+
+            if name in load_registry():
+                result = convert_registered(name, mode, announce=_say, progress=_progress)
+                converted = get_model_path(result) or path
+            else:
+                convert = (gguf_repack.convert_in_place if mode == "in_place"
+                           else gguf_repack.convert_to_copy)
+                converted = convert(path, announce=_say, progress=_progress)
+                result = str(converted)
+    except (gguf_repack.ConversionImpossible, OSError) as exc:
+        console.print(f"[red]{escape(path.name)} was not converted:[/red] {escape(str(exc))}")
+        sys.exit(1)
+    console.print(f"[green]✓[/green] Converted. The model to load is "
+                  f"[cyan]{escape(result)}[/cyan].")
+    return result, converted
+
+
+def _ask_how_to_convert() -> Optional[str]:
+    """``copy``, ``in_place`` or None (leave it), asked at the terminal."""
+    answer = click.prompt(
+        "Convert it? 'copy' keeps your file and writes a converted one beside it, "
+        "'in-place' replaces your file, 'no' leaves it",
+        type=click.Choice(["copy", "in-place", "no"]), default="no")
+    return None if answer == "no" else answer.replace("-", "_")
+
+
+def offer_conversion(name: str, path: Path) -> tuple[str, Path]:
+    """``(name, path)`` of the model to load for *name* at *path*. A model whose
+    weight types llama.cpp cannot read is converted the way the user picks at
+    the terminal; without a terminal, or when they say no, this exits 1 with how
+    to convert it."""
+    from rich.markup import escape
+
+    import localm.model_manager as _mm
+
+    from ..model_manager import gguf_repack
+
+    if path.suffix.lower() != ".gguf" or not gguf_repack.needs_conversion(path):
+        return name, path
+    console.print(f"[yellow]{escape(gguf_repack.needs_conversion_message(path, name))}[/yellow]")
+    mode = _ask_how_to_convert() if _mm.can_prompt() else None
+    if mode is None:
+        sys.exit(1)
+    return _convert_with_progress(name, path, mode)
+
+
+@main.command("convert")
+@click.argument("model", shell_complete=_complete_model_name)
+@click.option("--in-place", "mode", flag_value="in_place",
+              help="Replace the model's file with the converted one.")
+@click.option("--copy", "mode", flag_value="copy",
+              help="Write a converted copy beside the model's file and register it.")
+def convert_cmd(model, mode):
+    """Convert a model whose weight format llama.cpp cannot read (PrismML's
+    ternary GGUF types) into Q2_0, weight for weight.
+
+    Without --in-place or --copy you are asked which.
+
+    \b
+    Examples:
+      localm convert ternary-bonsai --copy
+      localm convert ternary-bonsai --in-place
+    """
+    from rich.markup import escape
+
+    import localm.model_manager as _mm
+
+    from ..model_manager import gguf_repack
+    from ..model_manager.registry import get_model_path
+
+    path = get_model_path(model)
+    if path is None and Path(model).expanduser().is_file():
+        path = Path(model).expanduser()
+    if path is None:
+        console.print(f"[red]No registered model or file named {escape(model)}.[/red]")
+        sys.exit(2)
+    if not gguf_repack.needs_conversion(path):
+        console.print(f"{escape(model)} does not need converting: llama.cpp reads it as it is.")
+        return
+    if mode is None:
+        if not _mm.can_prompt():
+            console.print("[red]Say how: --copy or --in-place.[/red]")
+            sys.exit(2)
+        mode = _ask_how_to_convert()
+        if mode is None:
+            return
+    _convert_with_progress(model, path, mode)
+
+
 @main.command("scan")
 @click.argument("target", required=False, shell_complete=_complete_model_name)
 @click.option("--deep", is_flag=True,
-              help="Read every Q8_0 block and all alignment padding instead of a sample.")
+              help="Accepted for older scripts: the scan always reads everything.")
 @click.option("--sanitize", is_flag=True,
               help="Write a cleaned copy of the GGUF beside it: nothing after the last tensor, "
                    "zeroed padding, hidden Q8_0 data cleared (the weights stay the same).")
@@ -1525,8 +1637,10 @@ def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, kee
     """Scan models for hidden data and a poisoned chat template.
 
     TARGET is a registered model name or a path; without it every registered
-    model is scanned. Checks a GGUF for data after the last tensor, non-zero
-    alignment padding and data hidden behind zero-scale Q8_0 blocks, and lints
+    model is scanned, and every byte that can hide data is read. Checks a GGUF
+    for data after the last tensor, non-zero alignment padding and data hidden
+    behind zero-scale Q8_0 blocks, a safetensors file for bytes no tensor owns,
+    a PyTorch checkpoint for pickled code and stray data, and lints
     every chat template (GGUF metadata, or a Hugging Face folder's
     tokenizer_config.json and chat_template.jinja) for commands, downloads, file
     access, decompression and injected directives. Nothing is changed unless
@@ -1541,7 +1655,7 @@ def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, kee
     \b
     Examples:
       localm scan
-      localm scan qwen3-8b --deep
+      localm scan qwen3-8b
       localm scan qwen3-8b --sanitize --chat-template-file reviewed.jinja
     """
     import json as _json
@@ -1551,6 +1665,8 @@ def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, kee
     from ..model_manager import model_scan
     from ..model_manager.registry import get_model_path
 
+    if deep:
+        click.echo("--deep is not needed: the scan always reads everything.", err=True)
     if (chat_template_file or drop_chat_template) and not sanitize:
         console.print("[red]--chat-template-file and --drop-chat-template go with --sanitize.[/red]")
         sys.exit(2)
@@ -1587,15 +1703,19 @@ def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, kee
 
     if path_only is not None:
         if not model_scan.scannable(path_only):
-            console.print(f"[red]{escape(str(path_only))} is not a GGUF file or a model folder "
-                          "with a chat template.[/red]")
+            console.print(f"[red]{escape(str(path_only))} is not a model file or folder the "
+                          "scan can check.[/red]")
             sys.exit(2)
-        report = model_scan.scan_model_path(path_only, deep=deep)
+        with _scan_progress(as_json) as progress:
+            report = model_scan.scan_model_path(
+                path_only, progress=None if progress is None else
+                lambda done, total: progress(path_only.name, 1, 1, done, total))
         _shown(str(path_only), path_only,
-               report, model_scan.result_record(report, model_scan.file_stamp(path_only), deep))
+               report, model_scan.result_record(report, model_scan.file_stamp(path_only)))
     else:
-        rows = model_scan.scan_registered(names, deep=deep, use_stored=False,
-                                          on_result=None if keep_anyway else _shown)
+        with _scan_progress(as_json) as progress:
+            rows = model_scan.scan_registered(names, use_stored=False, on_progress=progress,
+                                              on_result=None if keep_anyway else _shown)
         if keep_anyway:
             for entry_names, path, rec in rows:
                 if rec.get("verdict") == "findings" and not rec.get("acknowledged"):
@@ -1606,8 +1726,7 @@ def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, kee
                     model_scan.print_report(entry_names[0], rec, verbose=verbose,
                                             is_gguf=not Path(path).is_dir())
         if names and not results:
-            console.print(f"[red]{escape(target)} is not a GGUF file or a model folder with a "
-                          "chat template; there is nothing to scan.[/red]")
+            console.print(f"[red]{escape(target)} holds nothing the scan can check.[/red]")
             sys.exit(2)
     if as_json:
         click.echo(_json.dumps([{"name": n, "path": str(p), **rec}
@@ -1627,6 +1746,14 @@ def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, kee
         sys.exit(1)
 
 
+def _scan_progress(as_json: bool):
+    """The scan's progress display, or a context yielding None for ``--json``,
+    whose output holds nothing but the JSON."""
+    from ..model_manager import model_scan
+
+    return contextlib.nullcontext(None) if as_json else model_scan.console_progress()
+
+
 def _needs_attention(rec: dict) -> bool:
     """True for a scan result with unacknowledged findings or an incomplete scan."""
     verdict = rec.get("verdict")
@@ -1643,11 +1770,12 @@ def _sanitize_copy(name: str, src: Path, report, chat_template_file: Optional[st
     from rich.markup import escape
 
     from ..model_manager import model_scan
-    from ..model_manager.gguf import split_gguf_parts, write_gguf_sanitized
+    from ..model_manager.gguf import (_starts_with_gguf_magic, split_gguf_parts,
+                                      write_gguf_sanitized)
 
-    if src.is_dir() or split_gguf_parts(src.name):
+    if src.is_dir() or split_gguf_parts(src.name) or not _starts_with_gguf_magic(src):
         console.print("[red]--sanitize writes single-file GGUF models only; this model is a "
-                      "folder or a split GGUF.[/red]")
+                      "folder, a split GGUF or another kind of file.[/red]")
         return False
     template_hit = any(f.code.startswith("template-") for f in report.findings)
     if template_hit and not (chat_template_file or drop_chat_template):
@@ -1676,8 +1804,8 @@ def _sanitize_copy(name: str, src: Path, report, chat_template_file: Optional[st
     except (OSError, ValueError) as exc:
         console.print(f"[red]The sanitized copy was not written:[/red] {escape(str(exc))}")
         return False
-    check = model_scan.scan_model_path(dst, deep=True)
-    record = model_scan.result_record(check, model_scan.file_stamp(dst), True)
+    check = model_scan.scan_model_path(dst)
+    record = model_scan.result_record(check, model_scan.file_stamp(dst))
     model_scan.print_report(dst.name, record, report=check)
     if record["verdict"] != "clean":
         console.print("[red]The copy did not scan clean; it was kept for inspection at "

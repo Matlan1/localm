@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
-import { $, GIB, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { emptyState, iconEl } from "../app/icons.js";
@@ -605,6 +605,8 @@ export async function refreshModelsPage() {
     }
     const integrityBadge = integrityBadgeFor(m);
     if (integrityBadge) nameLine.appendChild(integrityBadge);
+    const convertBadge = conversionBadge(m);
+    if (convertBadge) nameLine.appendChild(convertBadge);
     const visBadge = visionBadge(m.vision);
     if (visBadge) nameLine.appendChild(visBadge);
     for (const b of adapterBadgeSpecs(m)) {
@@ -1110,8 +1112,8 @@ function integrityPill(cls, labelKey, lines, hintKey, vars) {
 // a high-severity one and an amber "check file" button for a medium one (a click
 // offers Keep anyway). Every other state is a small icon (integrityMark) with
 // the text in its tooltip: dim for not scanned (never scanned, or changed
-// since), scan not finished, scan record unreadable, partly checked (part of
-// the data only sampled), kept as is, and fully checked with nothing found; amber
+// since), scan not finished, scan record unreadable, kept as is, and fully
+// checked with nothing found; amber
 // for scan incomplete (the scan could not check everything, which says nothing
 // about the model being unsafe, and never reads as clean).
 function integrityBadgeFor(m) {
@@ -1122,7 +1124,6 @@ function integrityBadgeFor(m) {
   if (res.state === "stale") return integrityMark("stale", "models.integrity.notScanned", [], "models.integrity.staleHint", vars);
   if (res.state === "pending") return integrityMark("pending", "models.integrity.pending", [], "models.integrity.pendingHint", vars);
   if (res.state !== "fresh") return integrityMark("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint", vars);
-  if (res.verdict === "sampled") return integrityMark("sampled", "models.integrity.sampled", res.sampled || [], "models.integrity.sampledHint", vars);
   if (res.verdict === "incomplete") return integrityMark("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint", vars, true);
   if (res.verdict !== "findings") return integrityMark("clean", "models.integrity.clean", [], "models.integrity.cleanHint", vars);
   const lines = res.findings || [];
@@ -1146,6 +1147,24 @@ function integrityBadgeFor(m) {
     refreshModelsPage();
   };
   return badge;
+}
+
+/** A Convert button for a model llama.cpp cannot read until it is converted,
+ *  or null for every other model. */
+function conversionBadge(m) {
+  if (m.conversion !== "needed") return null;
+  const button = el("button", "btn-secondary", t("models.convert.button"));
+  button.type = "button";
+  button.title = t("models.convert.hint");
+  button.onclick = async () => {
+    button.disabled = true;
+    const ready = await askAndConvert(m.name, t("models.convert.hint"), (pct) => {
+      button.textContent = t("models.convert.progress", { pct });
+    });
+    if (ready) toast(t("models.convert.done", { model: ready }));
+    refreshModelsPage();
+  };
+  return button;
 }
 
 /** The vision pill for a `vision` field, or null when there must be no pill.

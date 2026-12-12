@@ -1363,6 +1363,10 @@ The events route replays the whole log and then follows it as server-sent events
 "installed", "failed", "error"}`, with `: keepalive` comments between; it is a 404
 when no install was ever started for that plugin.
 
+### `POST /api/models/convert`
+
+Scope `models:write`. Body `{"model": "<name>", "mode": "copy" | "in_place"}`. Converts a model whose weight types llama.cpp cannot read (see [models.md](models.md#weight-formats-llamacpp-cannot-read)) as a job and returns `{"job_id": "..."}`; follow it at `GET /api/jobs/{job_id}/events`. `copy` writes a converted copy beside the model file and registers it; `in_place` replaces the file once the new one is written and checked. The last progress event has phase `done` and the `name` of the model to load. `409` when the model needs no conversion or a conversion is running. In `GET /api/models`, such a model carries `conversion: "needed"`, and `POST /api/models/load` answers `{"status": "confirm_required", "reason": "needs_conversion"}` instead of loading it.
+
 ### `POST /api/models/packages/plan` / `POST /api/models/packages/install` / `GET /api/models/packages/install/events`
 
 GUI routes: unlike the plugin routes above, they exist only under `localm gui`

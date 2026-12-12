@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Integrity scan of registered models: hidden data in a GGUF file and a
-poisoned chat template in a GGUF or a Hugging Face model folder.
+"""Integrity scan of registered models: hidden data in a GGUF, safetensors or
+PyTorch checkpoint file, and a poisoned chat template in a GGUF or a Hugging
+Face model folder.
 
 ``scan_model_path`` scans one model; ``scan_registered`` scans registry entries
 and stores each result on the entry (``integrity``) together with the file
@@ -12,8 +13,10 @@ returns it only while the files and the findings are the ones acknowledged.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import time
 from datetime import datetime, UTC
 from pathlib import Path
 from typing import Callable, Iterable, Optional
@@ -21,8 +24,10 @@ from typing import Callable, Iterable, Optional
 from ..debuglog import logger
 from .gguf import _starts_with_gguf_magic, scan_gguf, split_gguf_parts
 from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
-                            VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE, VERDICT_SAMPLED,
+                            VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
                             Finding, ScanReport, lint_all_into)
+from .weight_scan import (PICKLE_SUFFIXES, SAFETENSORS_SUFFIXES, scan_checkpoint,
+                          scan_safetensors)
 
 INTEGRITY_KEY = "integrity"
 ACK_KEY = "integrity_ack"
@@ -30,7 +35,7 @@ ACK_KEY = "integrity_ack"
 # The verdict of a record written before a scan starts; it stays when the scan
 # is interrupted.
 VERDICT_PENDING = "pending"
-_VERDICTS = frozenset({VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE, VERDICT_SAMPLED,
+_VERDICTS = frozenset({VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
                        VERDICT_PENDING})
 
 # States of a stored record (``integrity_state``).
@@ -53,13 +58,58 @@ def _gguf_parts(path: Path) -> list[Path]:
     return [path.parent / p for p in parts] if parts else [path]
 
 
+def _weight_kind(path: Path) -> Optional[str]:
+    """``gguf``, ``safetensors`` or ``checkpoint`` for a weight file the scan
+    checks, else None. A ``.bin`` is a ``checkpoint`` when its name is one the
+    model libraries give pickled weights, or its first bytes are a zip archive's
+    or a pickle's. A file of another name is ``gguf`` when its first bytes say
+    so."""
+    kind = _named_kind(path)
+    if kind is None and path.is_file() and _starts_with_gguf_magic(path):
+        return "gguf"
+    return kind
+
+
+def _named_kind(path: Path) -> Optional[str]:
+    """:func:`_weight_kind` from the file's name alone, except a ``.bin`` of
+    another name, whose first bytes are read."""
+    suffix = path.suffix.lower()
+    if suffix in SAFETENSORS_SUFFIXES:
+        return "safetensors"
+    if suffix in PICKLE_SUFFIXES or (suffix == ".bin" and _pickled_bin(path)):
+        return "checkpoint"
+    return "gguf" if suffix == ".gguf" else None
+
+
+_PICKLED_BIN_NAMES = ("pytorch_model", "adapter_model", "diffusion_pytorch_model")
+
+
+def _pickled_bin(path: Path) -> bool:
+    if path.name.lower().startswith(_PICKLED_BIN_NAMES):
+        return True
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4)
+    except OSError:
+        return False
+    return head == b"PK\x03\x04" or (head[:1] == b"\x80" and head[1:2] in (b"\x02", b"\x03",
+                                                                          b"\x04", b"\x05"))
+
+
+def _folder_weights(folder: Path) -> list[Path]:
+    """Every weight file the scan checks under *folder*, in a stable order."""
+    return sorted(p for p in folder.rglob("*") if p.is_file() and _named_kind(p))
+
+
 def scannable(path: Path) -> bool:
-    """True when *path* is a model the scan covers: a GGUF file or a folder that
-    holds a Hugging Face template file."""
+    """True when *path* is a model the scan covers: a GGUF, safetensors or
+    checkpoint file, or a folder that holds one or a Hugging Face template
+    file."""
     try:
         if path.is_dir():
-            return any((path / n).is_file() for n in _HF_TEMPLATE_FILES)
-        return path.is_file() and _starts_with_gguf_magic(path)
+            return (any((path / n).is_file() for n in _HF_TEMPLATE_FILES)
+                    or bool(_folder_weights(path)))
+        return path.is_file() and _weight_kind(path) is not None
     except OSError:
         return False
 
@@ -115,10 +165,40 @@ def _hf_templates(folder: Path, report: ScanReport) -> list[tuple[str, str]]:
     return out
 
 
-def scan_model_path(path: Path, deep: bool = False) -> ScanReport:
+def _missing_shards(folder: Path, report: ScanReport) -> None:
+    """Add to *report* each weight file a ``*.index.json`` under *folder* names
+    that is not there."""
+    for index in sorted(folder.rglob("*.index.json")):
+        try:
+            weight_map = json.loads(index.read_text(encoding="utf-8"))["weight_map"]
+            names = sorted(set(weight_map.values()))
+            missing = [n for n in names if not (index.parent / n).is_file()]
+        except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError,
+                RecursionError) as exc:
+            report.incomplete.append(f"{index.name} could not be read ({type(exc).__name__})")
+            continue
+        for name in missing:
+            report.incomplete.append(f"the weight file {name} named by {index.name} is missing")
+
+
+def _scan_file(path: Path, progress) -> ScanReport:
+    kind = _weight_kind(path)
+    if kind == "safetensors":
+        return scan_safetensors(path)
+    if kind == "checkpoint":
+        return scan_checkpoint(path)
+    return scan_gguf(path, progress=progress)
+
+
+def scan_model_path(path: Path, progress=None) -> ScanReport:
     """Scan the model at *path*: every part of a GGUF model (a split model's
-    other parts are found beside it), or the chat templates of a Hugging Face
-    folder. Never raises; a model the scan does not cover gives a report whose
+    other parts are found beside it), a safetensors or checkpoint file, or a
+    folder's weight files and chat templates.
+
+    *progress*, if given, is called as ``(bytes_done, bytes_total)`` over the
+    sizes of the files scanned.
+
+    Never raises for the model: one the scan does not cover gives a report whose
     ``incomplete`` says so."""
     path = Path(path)
     report = ScanReport(path=str(path))
@@ -126,44 +206,84 @@ def scan_model_path(path: Path, deep: bool = False) -> ScanReport:
         if path.is_dir():
             linted = lint_all_into(report, _hf_templates(path, report))
             report.checked.append(f"chat templates linted: {linted}")
-            return report
-        parts = _gguf_parts(path)
-        for part in parts:
+            _missing_shards(path, report)
+            parts = _folder_weights(path)
+        elif _weight_kind(path) == "gguf":
+            parts = _gguf_parts(path)
+        else:
+            parts = [path]
+        sizes = [p.stat().st_size if p.is_file() else 0 for p in parts]
+        total = sum(sizes)
+        before = 0
+        for part, size in zip(parts, sizes, strict=True):
             if not part.is_file():
                 report.incomplete.append(f"split part {part.name} is missing")
                 continue
-            report.merge(scan_gguf(part, deep=deep))
+
+            def _step(done: int, of: int, before=before, size=size) -> None:
+                if progress is not None:
+                    progress(before + (size * done // of if of else size), total)
+
+            report.merge(_scan_file(part, _step))
+            before += size
+            if progress is not None:
+                progress(before, total)
     except OSError as exc:
         report.incomplete.append(f"the model could not be read ({exc})")
     return report
 
 
 def file_stamp(path: Path) -> Optional[list]:
-    """``[[name, size, mtime_ns], ...]`` of the files the scan of *path* reads,
-    or None when one cannot be stat'ed."""
+    """What a scan of *path* records to tell later whether what it read has
+    changed: ``[[name, size, mtime_ns], ...]`` of the files it reads and, for a
+    folder model, ``[folder + "/", 0, mtime_ns]`` of the folder and each folder
+    in it, whose time moves when a file is added or removed. None when one
+    cannot be stat'ed. It lists a folder, so it is taken by a scan only;
+    :func:`stamp_current` checks a stamp without listing anything."""
     path = Path(path)
     try:
-        if path.is_dir():
-            files = [path / n for n in _HF_TEMPLATE_FILES if (path / n).is_file()]
-            files += sorted(path.glob("additional_chat_templates/*.jinja"))
-        else:
+        if not path.is_dir():
             files = _gguf_parts(path)
+            return [[p.name, p.stat().st_size, p.stat().st_mtime_ns] for p in files]
+        files = [path / n for n in _HF_TEMPLATE_FILES if (path / n).is_file()]
+        files += sorted(path.glob("additional_chat_templates/*.jinja"))
+        files += _folder_weights(path)
         out = []
         for p in files:
             st = p.stat()
-            out.append([p.name, st.st_size, st.st_mtime_ns])
+            out.append([p.relative_to(path).as_posix(), st.st_size, st.st_mtime_ns])
+        folders = [path, *sorted(p for p in path.rglob("*") if p.is_dir())]
+        for d in folders:
+            name = "" if d == path else d.relative_to(path).as_posix()
+            out.append([name + "/", 0, d.stat().st_mtime_ns])
         return out
     except OSError:
         return None
 
 
-def result_record(report: ScanReport, stamp: Optional[list], deep: bool) -> dict:
+def stamp_current(path: Path, stamp) -> bool:
+    """Whether what :func:`file_stamp` recorded in *stamp* for the model at
+    *path* is still so. Stats the recorded names only; lists and opens nothing."""
+    path = Path(path)
+    if not isinstance(stamp, list) or not stamp:
+        return False
+    try:
+        root = path if path.is_dir() else path.parent
+        for name, size, mtime in stamp:
+            st = (root / name).stat()
+            if st.st_mtime_ns != mtime or (not name.endswith("/") and st.st_size != size):
+                return False
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
+
+
+def result_record(report: ScanReport, stamp: Optional[list]) -> dict:
     """The dict stored on a registry entry for *report*."""
     return {
         "scanner": SCANNER_VERSION,
         "verdict": report.verdict,
         "severity": report.severity,
-        "deep": bool(deep),
         "stamp": stamp,
         "scanned_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "findings": [{"code": f.code, "severity": f.severity, "message": f.message}
@@ -171,16 +291,15 @@ def result_record(report: ScanReport, stamp: Optional[list], deep: bool) -> dict
         "finding_count": len(report.findings),
         "codes": sorted({f.code for f in report.findings}),
         "incomplete": list(report.incomplete),
-        "sampled": list(report.sampled),
     }
 
 
 def pending_record(stamp: Optional[list]) -> dict:
     """The record stored on an entry while its scan runs."""
     return {"scanner": SCANNER_VERSION, "verdict": VERDICT_PENDING, "severity": None,
-            "deep": False, "stamp": stamp,
+            "stamp": stamp,
             "scanned_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "findings": [], "finding_count": 0, "codes": [], "incomplete": [], "sampled": []}
+            "findings": [], "finding_count": 0, "codes": [], "incomplete": []}
 
 
 def _str_list(value) -> bool:
@@ -197,7 +316,7 @@ def _record_valid(rec) -> bool:
             and isinstance(f.get("code"), str) for f in findings):
         return False
     stamp = rec.get("stamp")
-    return (_str_list(rec.get("incomplete")) and _str_list(rec.get("sampled"))
+    return (_str_list(rec.get("incomplete"))
             and _str_list(rec.get("codes")) and isinstance(rec.get("finding_count"), int)
             and rec.get("severity") in (None, SEVERITY_HIGH, SEVERITY_MEDIUM)
             and (stamp is None or isinstance(stamp, list)))
@@ -219,7 +338,7 @@ def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple
         return STATE_STALE, rec
     if not _record_valid(rec):
         return STATE_UNREADABLE, None
-    if path is not None and (rec.get("stamp") is None or rec.get("stamp") != file_stamp(path)):
+    if path is not None and not stamp_current(path, rec.get("stamp")):
         return STATE_STALE, rec
     if rec.get("verdict") == VERDICT_PENDING:
         return STATE_PENDING, rec
@@ -229,12 +348,12 @@ def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple
 def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
     """What the model list shows for the registry *entry* of the model at
     *path*: ``{"state": ...}`` from ``integrity_state``, plus for a fresh record
-    its ``verdict``, ``severity``, finding messages, ``incomplete`` and
-    ``sampled`` notes, ``scanned_at`` and ``acknowledged`` (when the user kept
-    it, else None). None for a model the scan does not cover that has no
+    its ``verdict``, ``severity``, finding messages, ``incomplete`` notes,
+    ``scanned_at`` and ``acknowledged`` (when the user kept it, else None). None for a model the scan does not cover that has no
     record."""
     state, rec = integrity_state(entry, path)
-    if state in (STATE_MISSING, STATE_STALE) and not scannable(path):
+    # A folder is not listed here: it is shown as not scanned until a scan reads it.
+    if state in (STATE_MISSING, STATE_STALE) and not path.is_dir() and not scannable(path):
         return None
     out: dict = {"state": state}
     if state == STATE_FRESH and rec is not None:
@@ -244,7 +363,6 @@ def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
             "severity": rec.get("severity"),
             "findings": [f["message"] for f in rec["findings"]],
             "incomplete": list(rec["incomplete"]),
-            "sampled": list(rec["sampled"]),
             "scanned_at": rec.get("scanned_at"),
             "acknowledged": ack.get("at") if ack else None,
         })
@@ -277,8 +395,8 @@ def acknowledgement(entry: Optional[dict], path: Path, record: Optional[dict]) -
         return None
     if not _str_list(ack.get("codes")) or not isinstance(ack.get("stamp"), list):
         return None
-    stamp = file_stamp(path)
-    if stamp is None or ack.get("stamp") != stamp:
+    stamp = record.get("stamp")
+    if ack.get("stamp") != stamp or not stamp_current(path, stamp):
         return None
     codes = _record_codes(record)
     if not codes or not codes <= set(ack["codes"]):
@@ -295,9 +413,9 @@ def acknowledge(names: Iterable[str], path: Path, record: dict) -> dict:
     from localm.config import update_registry
     if record.get("verdict") != VERDICT_FINDINGS:
         raise ValueError("there is no finding to acknowledge")
-    stamp = file_stamp(path)
-    if stamp is None:
-        raise OSError(f"{path} cannot be read")
+    stamp = record.get("stamp")
+    if not stamp_current(path, stamp):
+        raise OSError(f"{path} cannot be read, or changed since its scan")
     ack = {"stamp": stamp, "codes": sorted(_record_codes(record)),
            "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
     wanted = set(names)
@@ -324,15 +442,31 @@ def _store(names: Iterable[str], record: dict) -> None:
     update_registry(_apply)
 
 
-def scan_registered(names: Optional[Iterable[str]] = None, *, deep: bool = False,
+def not_covered() -> list[str]:
+    """The registered models whose files exist and hold nothing the scan
+    checks."""
+    from . import _entry_path
+    from localm.config import load_registry
+    out = []
+    for name, entry in sorted(load_registry().items()):
+        ep = _entry_path(entry)
+        if ep is not None and Path(ep).exists() and not scannable(Path(ep)):
+            out.append(name)
+    return out
+
+
+def scan_registered(names: Optional[Iterable[str]] = None, *,
                     use_stored: bool = True,
                     on_result: Optional[Callable[[str, Path, ScanReport | None, dict], None]] = None,
+                    on_progress: Optional[Callable[[str, int, int, int, int], None]] = None,
                     ) -> list[tuple[list, Path, dict]]:
     """Scan the registered models *names* (all when None), each distinct path
     once, and store each result on every entry of that path.
 
     With *use_stored*, a path whose stored result is still fresh (same scanner,
-    same file stamps, and deep when *deep* is asked) is not read again.
+    same file stamps) is not read again. *on_progress* is called while a path is
+    read, as ``(first_name, index, count, bytes_done, bytes_total)`` with
+    *index* counting from 1 over the *count* paths.
     *on_result* is called per path with ``(first_name, path, report_or_None,
     record)``; the report is None for a stored result. Returns ``[(names,
     path, record), ...]``. A record with findings that the user acknowledged
@@ -360,15 +494,14 @@ def scan_registered(names: Optional[Iterable[str]] = None, *, deep: bool = False
             key = str(p)
         by_path.setdefault(key, (p, []))[1].append(name)
     out = []
-    for _key, (p, entry_names) in by_path.items():
+    for index, (p, entry_names) in enumerate(by_path.values(), 1):
         rec = None
         report = None
         if use_stored:
             for n in entry_names:
                 rec = stored_result(reg.get(n), p)
-                if rec is not None and (rec.get("deep") or not deep):
+                if rec is not None:
                     break
-                rec = None
         if rec is None:
             before = file_stamp(p)
             try:
@@ -376,10 +509,14 @@ def scan_registered(names: Optional[Iterable[str]] = None, *, deep: bool = False
             except Exception:  # noqa: BLE001 - the scan still runs; the store failure is logged.
                 logger.warning("could not mark the integrity scan of %s as started",
                                entry_names[0], exc_info=True)
-            report = scan_model_path(p, deep=deep)
-            if file_stamp(p) != before:
+            def _step(done: int, total: int, name=entry_names[0], at=index) -> None:
+                if on_progress is not None:
+                    on_progress(name, at, len(by_path), done, total)
+
+            report = scan_model_path(p, progress=_step)
+            if not stamp_current(p, before):
                 report.incomplete.append("the file changed while it was scanned; scan it again")
-            rec = result_record(report, before, deep)
+            rec = result_record(report, before)
             try:
                 _store(entry_names, rec)
             except Exception:  # noqa: BLE001 - the result is still shown; the store failure is logged.
@@ -396,14 +533,21 @@ def scan_registered(names: Optional[Iterable[str]] = None, *, deep: bool = False
     return out
 
 
+def _can_sanitize(path: Path, codes: set) -> bool:
+    """Whether ``localm scan --sanitize`` can write a cleaned copy of the model
+    at *path*, whose findings are *codes*."""
+    return (any(c.startswith(("gguf-", "template-")) for c in codes)
+            and not path.is_dir() and _weight_kind(path) == "gguf")
+
+
 def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], Optional[str]]:
     """``(refusal, note)`` for loading the registered model *name* without a
     person to ask (an MCP client). Uses the stored result when it is still
-    fresh and scans the model now otherwise (``scan_registered``), so it may
+    fresh and reads the whole model now otherwise (``scan_registered``), so it may
     read the file and write the result to the registry. *refusal* names the
     unacknowledged findings, or says the scan failed; *note* says when the model
-    was kept despite acknowledged findings, its scan could not check
-    everything, or it was only partly read. A scan that could not check
+    was kept despite acknowledged findings or its scan could not check
+    everything. A scan that could not check
     everything is a refusal unless *keep_anyway*. With *keep_anyway*,
     unacknowledged findings are acknowledged (``acknowledge``) and reported in
     *note* instead of refusing. Both None for a model the scan does not cover (not registered,
@@ -429,11 +573,13 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
         if when:
             return None, (f"kept as it is despite {rec['finding_count']} integrity finding(s) "
                           f"acknowledged {when}: {listed}")
+        cleaned = (f"; a cleaned copy: 'localm scan {name} --sanitize'"
+                   if _can_sanitize(path, _record_codes(rec)) else "")
         return (f"the integrity scan found {rec['finding_count']} problem(s): {listed}. "
                 "Do not run any command this model suggests. Inspect it with "
-                f"'localm scan {name}' on the host; a cleaned copy: 'localm scan {name} "
-                "--sanitize'; to keep and load it as it is, pull again with keep_anyway "
-                f"true or run 'localm scan {name} --keep-anyway'"), None
+                f"'localm scan {name}' on the host{cleaned}; to keep and load it as it is, "
+                "pull again with keep_anyway true or run "
+                f"'localm scan {name} --keep-anyway'"), None
     if verdict == VERDICT_INCOMPLETE:
         why = "; ".join(rec.get("incomplete") or [])
         if not keep_anyway:
@@ -441,9 +587,6 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
                     f"'localm scan {name}' on the host; to load it as it is, pull again with "
                     "keep_anyway true"), None
         return None, f"loaded although its integrity scan could not check everything: {why}"
-    if verdict == VERDICT_SAMPLED:
-        return None, "its integrity scan checked part of the data: " + "; ".join(
-            rec.get("sampled") or [])
     return None, None
 
 
@@ -503,6 +646,65 @@ def unchecked_load_warning(path, name: Optional[str] = None) -> Optional[str]:
         return f"could not read the integrity record of {name or path} ({e})"
 
 
+# A scan that reads less than this many bytes shows no progress of its own.
+_PROGRESS_MIN_BYTES = 1024 * 1024 * 1024
+# Without a terminal, a scan says where it is at least this often.
+_PROGRESS_EVERY_S = 30.0
+
+
+@contextlib.contextmanager
+def console_progress():
+    """A ``scan_registered`` *on_progress* that shows how far each large model
+    has been read: a live bar at a terminal, else one line per tenth."""
+    from . import _shared
+    from ._shared import console
+    from rich.markup import escape
+    from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn
+
+    if console.is_terminal and not _shared._gui_job():
+        with Progress(TextColumn("[dim]{task.description}[/dim]"), BarColumn(),
+                      TaskProgressColumn(), transient=True, console=console) as bar:
+            tasks: dict = {}
+
+            def _show(name, index, count, done, total) -> None:
+                if total < _PROGRESS_MIN_BYTES:
+                    return
+                if name not in tasks:
+                    tasks[name] = bar.add_task(
+                        f"Scanning {escape(name)} ({index}/{count})", total=total)
+                bar.update(tasks[name], completed=done)
+                if done >= total:
+                    bar.remove_task(tasks.pop(name))
+
+            yield _show
+        return
+
+    said: dict = {}
+    last = [time.monotonic()]
+
+    def _line(name, index, count, done, total) -> None:
+        tenth = done * 10 // total if total else 10
+        due = time.monotonic() - last[0] >= _PROGRESS_EVERY_S
+        big = total >= _PROGRESS_MIN_BYTES and tenth > said.get(name, 0)
+        if due or big:
+            said[name] = tenth
+            last[0] = time.monotonic()
+            percent = done * 100 // total if total else 100
+            console.print(f"Scanning {name} ({index}/{count}): {percent}%",
+                          markup=False, highlight=False)
+
+    yield _line
+
+
+def _path_stamp(path: Path) -> Optional[tuple]:
+    """Size and time of the file or folder *path* itself, or None."""
+    try:
+        st = path.stat()
+    except (OSError, ValueError):
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
 def registry_snapshot() -> dict:
     """``{name: (path, stamp)}`` of every registry entry, to find later which
     entries a pull or an add created or changed."""
@@ -512,7 +714,7 @@ def registry_snapshot() -> dict:
     for name, entry in load_registry().items():
         ep = _entry_path(entry)
         if ep is not None:
-            snap[name] = (ep, file_stamp(Path(ep)))
+            snap[name] = (ep, _path_stamp(Path(ep)))
     return snap
 
 
@@ -527,7 +729,7 @@ def changed_since(snapshot: dict) -> list[str]:
         if ep is None:
             continue
         before = snapshot.get(name)
-        if before is None or before[0] != ep or before[1] != file_stamp(Path(ep)):
+        if before is None or before[0] != ep or before[1] != _path_stamp(Path(ep)):
             out.append(name)
     return out
 
@@ -545,7 +747,9 @@ def scan_after_change(snapshot: dict, keep_anyway: bool = False) -> None:
         names = changed_since(snapshot)
         if not names:
             return
-        rows = scan_registered(names, on_result=lambda n, p, r, rec: print_report(n, rec, report=r))
+        with console_progress() as progress:
+            rows = scan_registered(names, on_progress=progress,
+                                   on_result=lambda n, p, r, rec: print_report(n, rec, report=r))
         flagged = 0
         for entry_names, path, rec in rows:
             if rec.get("verdict") == VERDICT_FINDINGS and not rec.get("acknowledged"):
@@ -629,10 +833,6 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
     elif verdict == VERDICT_CLEAN:
         console.print(f"[green]✓[/green] Integrity scan of [bold]{label}[/bold]: no hidden data, "
                       "no suspicious chat template")
-    elif verdict == VERDICT_SAMPLED:
-        console.print(f"[cyan]i[/cyan] Integrity scan of [bold]{label}[/bold] is partly checked: "
-                      "nothing found in what was read, but part of the data was only sampled "
-                      "[dim](localm scan --deep reads it all)[/dim]")
     elif verdict == VERDICT_INCOMPLETE:
         console.print(f"[yellow]![/yellow] Integrity scan of [bold]{label}[/bold] is incomplete: "
                       "it does not vouch for this model")
@@ -654,19 +854,21 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
             console.print(f"       [dim]{escape(f.evidence)}[/dim]")
     for line in record.get("incomplete") or []:
         console.print(f"    [yellow]![/yellow] not checked: {escape(line)}")
-    if verbose or verdict == VERDICT_SAMPLED:
-        for line in record.get("sampled") or []:
-            console.print(f"    [dim]sampled: {escape(line)}[/dim]")
     if verbose and report is not None:
         for line in report.checked:
             console.print(f"    [dim]checked: {escape(line)}[/dim]")
     if verdict == VERDICT_FINDINGS and not record.get("acknowledged"):
         console.print("    [bold]What you can do:[/bold] do not run any command this model "
                       "suggests.")
-        if is_gguf is not False:
+        codes = _record_codes(record)
+        if any(c.startswith(("safetensors-", "pickle-", "checkpoint-")) for c in codes):
+            console.print("      replace the file:      do not load it; get it again from a "
+                          "publisher you trust", soft_wrap=True)
+        if any(c.startswith("gguf-") for c in codes) or (
+                is_gguf is not False and any(c.startswith("template-") for c in codes)):
             console.print(f"      write a cleaned copy:  localm scan {label} --sanitize "
                           "[--chat-template-file FILE]")
-        else:
+        elif any(c.startswith("template-") for c in codes):
             console.print("      replace the chat template in the files named above with a "
                           "reviewed one")
         if can_keep and gui:

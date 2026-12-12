@@ -1,0 +1,488 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Conversion of PrismML's GGUF weight types into llama.cpp's Q2_0.
+
+llama.cpp does not read tensor types 142 (PQ2_0), 143 (PTQ1_0) and 144
+(PQ1_0). Each holds, per group of 128 or 64 weights, one f16 scale and a value
+of at most four levels per weight, all of which a Q2_0 group of 64 holds
+exactly. A converted file stores those tensors as Q2_0: every weight
+dequantizes to the same number. Nothing is converted without the user
+choosing how: :func:`convert_to_copy` writes a new file beside the model,
+:func:`convert_in_place` replaces the model's own file."""
+
+from __future__ import annotations
+
+import contextlib
+import glob
+import hashlib
+import os
+import re
+import shutil
+import struct
+import threading
+from pathlib import Path
+from typing import Callable, Optional
+
+from ..debuglog import logger
+from .gguf import GGML_TYPE_BLOCKS, _align_up, _gguf_scan_layout, split_gguf_parts
+
+_Q2_0 = 42
+_Q2_0_BLOCK = 18            # f16 scale, then 64 2-bit codes
+_FTYPE_Q2_0 = 41            # llama_ftype of a mostly Q2_0 file
+CONVERTIBLE_TYPES = {142: "PQ2_0", 143: "PTQ1_0", 144: "PQ1_0"}
+
+# The words a converted copy's name carries, and the suffix of a file being
+# written.
+_COPY_MARK = "-converted-Q2_0"
+_TMP_SUFFIX = ".converting"
+# The two ways to convert.
+MODES = ("copy", "in_place")
+# Room left on the drive after writing a converted file.
+_FREE_MARGIN_BYTES = 1024 * 1024 * 1024
+# Source blocks converted at a time.
+_BLOCKS_PER_CHUNK = 64 * 1024
+
+
+class ConversionImpossible(Exception):
+    """A file cannot be converted; ``str()`` is the reason, ready to show a user."""
+
+
+class ConversionCancelled(Exception):
+    """The cancel event was set while a converted copy was being written."""
+
+
+# ------------------------------------------------------------------ #
+#  Block conversion                                                   #
+# ------------------------------------------------------------------ #
+
+# A sign byte (8 weights, bit set for +1) as two bytes of Q2_0 codes, 00 for -1
+# and 10 for +1: the low four weights and the high four.
+_SIGN_LOW = bytes(sum(((b >> i) & 1) << (2 * i + 1) for i in range(4)) for b in range(256))
+_SIGN_HIGH = bytes(sum(((b >> (i + 4)) & 1) << (2 * i + 1) for i in range(4)) for b in range(256))
+
+# The five base-3 digits packed in one PTQ1_0 byte, each already the Q2_0 code
+# of its value, one table per digit and per 2-bit position in the output byte.
+_TRIT = [[(((b * power) & 0xFF) * 3) >> 8 for b in range(256)]
+         for power in (1, 3, 9, 27, 81)]
+_TRIT_AT = [[bytes(code << (2 * slot) for code in digits) for slot in range(4)]
+            for digits in _TRIT]
+
+
+def _ptq1_0_order() -> list:
+    """``(source byte, digit)`` of each of the 128 weights of a PTQ1_0 block, in
+    weight order. The 24 ``qs`` bytes are read in runs of 16 and 8 bytes, every
+    digit of a run before the next digit; the two ``qh`` bytes (at 24, 25) hold
+    four digits each."""
+    order = []
+    start = 0
+    for run in (16, 8):
+        for digit in range(5):
+            order.extend((start + m, digit) for m in range(run))
+        start += run
+    for digit in range(4):
+        order.extend((24 + h, digit) for h in range(2))
+    return order
+
+
+_PTQ_ORDER = _ptq1_0_order()
+
+
+def _or_bytes(parts: list) -> bytes:
+    """The bytewise OR of the equally long byte strings *parts*."""
+    total = 0
+    for part in parts:
+        total |= int.from_bytes(part, "little")
+    return total.to_bytes(len(parts[0]), "little")
+
+
+def convert_blocks(ggml_type: int, data: bytes) -> bytes:
+    """*data*, whole blocks of the type *ggml_type* (in ``CONVERTIBLE_TYPES``),
+    as Q2_0 blocks holding the same weights."""
+    _name, weights, size = GGML_TYPE_BLOCKS[ggml_type]
+    n = len(data) // size
+    if n * size != len(data):
+        raise ValueError("not a whole number of blocks")
+    stride = _Q2_0_BLOCK * (weights // 64)
+    out = bytearray(n * stride)
+    if ggml_type == 142:            # scale, 32 code bytes: two groups share the scale
+        for at, source in enumerate((0, 1, *range(2, 18), 0, 1, *range(18, 34))):
+            out[at::stride] = data[source::size]
+    elif ggml_type == 144:          # scale, 8 sign bytes
+        out[0::stride] = data[0::size]
+        out[1::stride] = data[1::size]
+        for i in range(8):
+            signs = data[2 + i::size]
+            out[2 + 2 * i::stride] = signs.translate(_SIGN_LOW)
+            out[3 + 2 * i::stride] = signs.translate(_SIGN_HIGH)
+    else:                           # 24 + 2 digit bytes, then the scale
+        columns = [data[i::size] for i in range(26)]
+        for group in (0, 1):
+            base = group * _Q2_0_BLOCK
+            out[base::stride] = data[26::size]
+            out[base + 1::stride] = data[27::size]
+            for byte in range(16):
+                first = group * 64 + byte * 4
+                parts = [columns[_PTQ_ORDER[first + slot][0]].translate(
+                             _TRIT_AT[_PTQ_ORDER[first + slot][1]][slot])
+                         for slot in range(4)]
+                out[base + 2 + byte::stride] = _or_bytes(parts)
+    return bytes(out)
+
+
+# ------------------------------------------------------------------ #
+#  Files                                                              #
+# ------------------------------------------------------------------ #
+
+def _parts(path: Path) -> list[Path]:
+    names = split_gguf_parts(path.name)
+    return [path.parent / n for n in names] if names else [path]
+
+
+def _layout(path: Path):
+    try:
+        with open(path, "rb", buffering=1 << 20) as f:
+            return _gguf_scan_layout(f)
+    except (struct.error, UnicodeDecodeError, ValueError, OverflowError) as exc:
+        raise ConversionImpossible(f"{path.name} is not a readable GGUF file ({exc})") from exc
+
+
+def _q2_0_bytes(ggml_type: int, size: int) -> int:
+    """The bytes *size* bytes of the convertible type *ggml_type* take as Q2_0."""
+    _name, weights, block = GGML_TYPE_BLOCKS[ggml_type]
+    return size // block * _Q2_0_BLOCK * (weights // 64)
+
+
+def _file_growth(path: Path) -> int:
+    """How many bytes larger the converted form of the one GGUF file *path* is,
+    alignment aside; 0 when it holds no convertible tensor."""
+    grown = 0
+    for t in _layout(path).tensors:
+        if t.ggml_type not in CONVERTIBLE_TYPES:
+            continue
+        _name, weights, block = GGML_TYPE_BLOCKS[t.ggml_type]
+        count = 1
+        for d in t.dims:
+            count *= d
+        size = count // weights * block
+        grown += _q2_0_bytes(t.ggml_type, size) - size
+    return grown
+
+
+# {(path, size, time of each part): bytes the conversion adds}
+_growth: dict = {}
+
+
+def conversion_growth(path: Path) -> int:
+    """How many bytes larger the converted form of the GGUF model at *path* (any
+    part of a split one) is than the model: 0 when nothing needs converting, and
+    for a file that cannot be read. Answers from memory while the files keep
+    their size and time. Never raises."""
+    try:
+        parts = _parts(Path(path))
+        key = tuple((str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in parts)
+    except (OSError, ValueError):
+        return 0
+    known = _growth.get(key)
+    if known is None:
+        try:
+            known = sum(_file_growth(p) for p in parts)
+        except ConversionImpossible:
+            known = 0
+        except OSError:
+            return 0
+        _growth[key] = known
+    return known
+
+
+def needs_conversion(path: Path) -> bool:
+    """Whether the GGUF model at *path* (any part of a split one) holds a tensor
+    of a type in ``CONVERTIBLE_TYPES``. False for a file that cannot be read.
+    Never raises."""
+    return conversion_growth(path) > 0
+
+
+def needs_conversion_message(path: str | Path, name: Optional[str] = None) -> str:
+    """Why the model at *path*, registered as *name*, cannot be loaded as it is,
+    and how to convert it."""
+    return (f"{Path(path).name} stores its weights in a format llama.cpp cannot read. "
+            "Convert it first, either in place or as a copy beside it: click Convert on "
+            f"the model's card on the Models page, or run: localm convert {name or '<model>'}")
+
+
+def _convert_file(src: Path, dst: Path, step: Callable[[int], None],
+                  should_cancel: Optional[Callable[[], bool]]) -> str:
+    """Write *src* to *dst* with every convertible tensor stored as Q2_0 and
+    everything else unchanged, and return the sha256 of the tensor data written.
+    *step* gets the bytes of tensor data read."""
+    layout = _layout(src)
+    if not layout.alignment_ok:
+        raise ConversionImpossible(f"{src.name} has an unusable general.alignment")
+    align = layout.alignment
+    data_start = _align_up(layout.info_end, align)
+    kept_size = os.stat(src).st_size
+    sizes = []
+    for t in layout.tensors:
+        spec = GGML_TYPE_BLOCKS.get(t.ggml_type)
+        count = 1
+        for d in t.dims:
+            count *= d
+        if spec is None or not t.dims or t.dims[0] % spec[1]:
+            raise ConversionImpossible(f"{src.name}: tensor {t.name!r} cannot be sized")
+        sizes.append(count // spec[1] * spec[2])
+        if data_start + t.offset + sizes[-1] > kept_size:
+            raise ConversionImpossible(f"{src.name} is shorter than its tensors "
+                                       "(an incomplete download or a damaged file)")
+    digest = hashlib.sha256()
+    with open(src, "rb") as f, open(dst, "wb") as out:
+        kvs = bytearray()
+        for key, start, end in layout.kv_spans:
+            f.seek(start)
+            raw = f.read(end - start)
+            if key == "general.file_type" and len(raw) >= 8:
+                raw = raw[:-4] + struct.pack("<I", _FTYPE_Q2_0)
+            kvs += raw
+        infos = bytearray()
+        offsets = []
+        offset = 0
+        for t, size in zip(layout.tensors, sizes, strict=True):
+            kind = t.ggml_type
+            if kind in CONVERTIBLE_TYPES:
+                kind = _Q2_0
+                size = _q2_0_bytes(t.ggml_type, size)
+            name = t.name.encode("utf-8")
+            infos += struct.pack("<Q", len(name)) + name + struct.pack("<I", len(t.dims))
+            infos += struct.pack(f"<{len(t.dims)}Q", *t.dims)
+            infos += struct.pack("<IQ", kind, offset)
+            offsets.append(offset)
+            offset += _align_up(size, align)
+        head = (b"GGUF" + struct.pack("<I", layout.version)
+                + struct.pack("<QQ", len(layout.tensors), len(layout.kv_spans))
+                + bytes(kvs) + bytes(infos))
+        out_start = _align_up(len(head), align)
+        out.write(head + bytes(out_start - len(head)))
+        for t, size, new_offset in zip(layout.tensors, sizes, offsets, strict=True):
+            out.write(bytes(out_start + new_offset - out.tell()))
+            f.seek(data_start + t.offset)
+            block = GGML_TYPE_BLOCKS[t.ggml_type][2]
+            remaining = size
+            while remaining > 0:
+                if should_cancel is not None and should_cancel():
+                    raise ConversionCancelled()
+                chunk = f.read(min(remaining, block * _BLOCKS_PER_CHUNK))
+                if not chunk:
+                    raise ConversionImpossible(f"{src.name} changed while it was being read")
+                remaining -= len(chunk)
+                data = (convert_blocks(t.ggml_type, chunk)
+                        if t.ggml_type in CONVERTIBLE_TYPES else chunk)
+                digest.update(data)
+                out.write(data)
+                step(len(chunk))
+        out.write(bytes(_align_up(out.tell(), align) - out.tell()))
+        out.flush()
+        os.fsync(out.fileno())
+    return digest.hexdigest()
+
+
+# ------------------------------------------------------------------ #
+#  Writing                                                            #
+# ------------------------------------------------------------------ #
+
+def copy_path(src: Path) -> Path:
+    """Where the converted copy of the GGUF model *src* goes: beside it, under
+    its name with ``-converted-Q2_0`` (ahead of a split model's part number)."""
+    src = Path(src)
+    part = re.search(r"-\d{5}-of-\d{5}$", src.stem)
+    cut = part.start() if part else len(src.stem)
+    return src.with_name(src.stem[:cut] + _COPY_MARK + src.stem[cut:] + src.suffix)
+
+
+def _data_digest(path: Path) -> str:
+    """The sha256 of the tensor data of the GGUF file *path*, tensor by tensor."""
+    layout = _layout(path)
+    start = _align_up(layout.info_end, layout.alignment)
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for t in layout.tensors:
+            _name, weights, block = GGML_TYPE_BLOCKS[t.ggml_type]
+            count = 1
+            for d in t.dims:
+                count *= d
+            remaining = count // weights * block
+            f.seek(start + t.offset)
+            while remaining > 0:
+                chunk = f.read(min(remaining, 1 << 22))
+                if not chunk:
+                    raise ConversionImpossible(f"{path.name} ends inside tensor {t.name!r}")
+                digest.update(chunk)
+                remaining -= len(chunk)
+    return digest.hexdigest()
+
+
+def _check(written: Path, source: Path, digest: str) -> None:
+    """Re-read the converted file *written* and raise ConversionImpossible unless
+    it lists *source*'s tensors, none of them of a convertible type, and holds
+    the data whose sha256 was *digest* when it was written."""
+    new, old = _layout(written), _layout(source)
+    if ([(t.name, t.dims) for t in new.tensors] != [(t.name, t.dims) for t in old.tensors]
+            or any(t.ggml_type in CONVERTIBLE_TYPES for t in new.tensors)):
+        raise ConversionImpossible(f"the converted form of {source.name} does not list the "
+                                   "expected tensors")
+    if _data_digest(written) != digest:
+        raise ConversionImpossible(f"the converted form of {source.name} did not read back "
+                                   "as it was written")
+
+
+def _remove_unfinished(folder: Path, names: list) -> None:
+    """Delete each unfinished converted file of *names* in *folder* whose writing
+    process has ended."""
+    from ..procid import pid_alive
+
+    for name in names:
+        for tmp in folder.glob(f"{glob.escape(name)}.*{_TMP_SUFFIX}"):
+            try:
+                pid = int(tmp.name[len(name) + 1:].split(".")[0])
+                if pid != os.getpid() and not pid_alive(pid):
+                    tmp.unlink(missing_ok=True)
+                    logger.info("gguf conversion: removed the unfinished file %s", tmp.name)
+            except (OSError, ValueError) as exc:
+                logger.debug("gguf conversion: left %s alone (%s)", tmp, exc)
+
+
+# The conversions running in this process: {model file name: percent done}.
+_running: dict = {}
+
+
+def current_conversion() -> Optional[dict]:
+    """``{"model": file name, "pct": 0-100}`` of a conversion running in this
+    process, or None."""
+    for name, pct in list(_running.items()):
+        return {"model": name, "pct": pct}
+    return None
+
+
+@contextlib.contextmanager
+def _locked(src: Path, cancel):
+    """Hold the cross-process lock for converting *src*. Raises
+    ConversionCancelled when *cancel* is set while waiting."""
+    from filelock import FileLock, Timeout
+
+    from ..config import cache_dir
+
+    folder = cache_dir() / "gguf-convert-locks"
+    folder.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(os.path.normcase(str(src.resolve())).encode("utf-8")).hexdigest()[:16]
+    lock = FileLock(str(folder / f"{key}.lock"))
+    while True:
+        if cancel is not None and cancel.is_set():
+            raise ConversionCancelled()
+        try:
+            lock.acquire(timeout=1)
+            break
+        except Timeout:
+            continue
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _write_converted(src: Path, targets: dict, cancel, announce, progress, how: str) -> None:
+    """Write the converted form of each part of *src* to a file beside it, check
+    every one, then move each to ``targets[part]``. Nothing is moved, and every
+    written file is deleted, unless all parts wrote and checked. *how* ends the
+    announced line."""
+    parts = list(targets)
+    sizes = [p.stat().st_size for p in parts]
+    total = sum(sizes)
+    need = total + conversion_growth(src)
+    free = shutil.disk_usage(src.parent).free
+    if free < need + _FREE_MARGIN_BYTES:
+        raise ConversionImpossible(
+            f"converting {src.name} needs about {need >> 20} MiB free in {src.parent} but only "
+            f"{free >> 20} MiB is free")
+    _remove_unfinished(src.parent, [targets[p].name for p in parts])
+    if announce is not None:
+        announce(f"Converting {src.name}, because llama.cpp cannot read its weight format: "
+                 f"writing about {need >> 20} MiB in {src.parent}. The weights keep their exact "
+                 f"values. {how}")
+    written = {p: targets[p].with_name(f"{targets[p].name}.{os.getpid()}.{threading.get_ident()}"
+                                       f"{_TMP_SUFFIX}") for p in parts}
+    done = 0
+
+    def _step(n: int) -> None:
+        nonlocal done
+        done = min(total, done + n)
+        _running[src.name] = done * 100 // total if total else 100
+        if progress is not None:
+            progress(done, total)
+
+    _running[src.name] = 0
+    try:
+        for part in parts:
+            digest = _convert_file(part, written[part], _step,
+                                   cancel.is_set if cancel is not None else None)
+            _check(written[part], part, digest)
+        for part in parts:
+            try:
+                os.replace(written[part], targets[part])
+            except OSError as exc:
+                raise ConversionImpossible(
+                    f"{targets[part].name} could not be put in place ({exc}). Close any "
+                    "program that has it open and convert again.") from exc
+    finally:
+        _running.pop(src.name, None)
+        for tmp in written.values():
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("gguf conversion: could not delete %s (%s)", tmp, exc)
+
+
+def _existing_parts(src: Path) -> list[Path]:
+    parts = _parts(src)
+    missing = [p.name for p in parts if not p.is_file()]
+    if missing:
+        raise ConversionImpossible(f"{src.name} is missing part(s): {', '.join(missing)}")
+    return parts
+
+
+def convert_to_copy(src: Path, cancel=None, announce: Optional[Callable[[str], None]] = None,
+                    progress: Optional[Callable[[int, int], None]] = None) -> Path:
+    """Write the converted copy of the GGUF model *src* beside it (every part of
+    a split one) and return its path (:func:`copy_path`). The model's own files
+    are not touched. A copy already there that needs no conversion is returned
+    as it is.
+
+    *cancel* is an object with ``is_set()``; *announce* receives one line before
+    writing starts; *progress* is called as ``(bytes_done, bytes_total)``.
+    Raises ConversionImpossible (message ready to show a user),
+    ConversionCancelled, or OSError on another I/O failure."""
+    src = Path(src)
+    parts = _existing_parts(src)
+    with _locked(src, cancel):
+        targets = {p: copy_path(p) for p in parts}
+        there = [t for t in targets.values() if t.exists()]
+        if there:
+            if len(there) == len(parts) and not needs_conversion(copy_path(src)):
+                return copy_path(src)
+            raise ConversionImpossible(f"{there[0].name} already exists in {src.parent}; "
+                                       "move or delete it, then convert again")
+        _write_converted(src, targets, cancel, announce, progress,
+                         "Your file is not changed.")
+    return copy_path(src)
+
+
+def convert_in_place(src: Path, cancel=None, announce: Optional[Callable[[str], None]] = None,
+                     progress: Optional[Callable[[int, int], None]] = None) -> Path:
+    """Replace the GGUF model *src* (every part of a split one) with its
+    converted form, and return *src*. Each part is written beside itself and
+    checked first, so a failure or a cancel leaves every file as it was.
+
+    The arguments and what it raises are :func:`convert_to_copy`'s."""
+    src = Path(src)
+    parts = _existing_parts(src)
+    with _locked(src, cancel):
+        if not needs_conversion(src):
+            return src
+        _write_converted(src, {p: p for p in parts}, cancel, announce, progress,
+                         "The file is replaced only once the new one is written and checked.")
+    return src

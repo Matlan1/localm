@@ -67,6 +67,18 @@ def _adapter_maps(registry: dict, row_names: list) -> tuple:
     return adapter_info, attached_to, resident
 
 
+def _conversion_question(name: str, entry):
+    """The load answer asking how to convert the model *name*, or None when its
+    weights load as they are."""
+    from localm.model_manager import _entry_path, gguf_repack
+
+    path = _entry_path(entry) if isinstance(entry, dict) else None
+    if path is None or not gguf_repack.needs_conversion(Path(path)):
+        return None
+    return {"status": "confirm_required", "reason": "needs_conversion", "model": name,
+            "detail": gguf_repack.needs_conversion_message(Path(path), name)}
+
+
 def register(app: FastAPI, context: ModelRouteContext) -> None:
     active_model = context.active_model
     switch_model = context.switch_model
@@ -86,6 +98,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         from localm.model_manager import model_packages as _mpk
         from localm.model_manager.registry import entry_is_reranker as _entry_is_reranker
         from localm.model_manager import model_scan as _model_scan
+        from localm.model_manager import gguf_repack as _repack
         registry = load_registry()
         _hs.prune_removed_models(registry)
         current = active_model()
@@ -152,6 +165,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             # The integrity-scan state per NAME (model_scan.integrity_summary),
             # absent for a model the scan does not cover.
             integrity: dict = {}
+            conversion: dict = {}
             # The per-row resolve() has exactly one consumer, the resident-model
             # identity comparison below, so it is skipped entirely when neither an
             # embedder nor a reranker is loaded.
@@ -183,6 +197,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                     summary = {"state": _model_scan.STATE_UNREADABLE}
                 if summary is not None:
                     integrity[_n] = summary
+                if p.suffix.lower() == ".gguf" and _repack.needs_conversion(p):
+                    conversion[_n] = "needed"
                 if p.is_dir():
                     if _uses_transformers_classes(str(p)):
                         own_code_off.add(_n)
@@ -211,11 +227,11 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 except (OSError, ValueError):
                     resolved[ep] = None
             return (sizes, mtimes, missing, resolved, resident_resolved, vision,
-                    context_len, tool_use, audio, packages, rerankers, integrity)
+                    context_len, tool_use, audio, packages, rerankers, integrity, conversion)
 
         (sizes, mtimes, missing_flags, resolved_paths, resident_resolved, vision_caps,
          context_lens, tool_caps, audio_caps, package_needs,
-         reranker_names, integrity_results) = await loop.run_in_executor(
+         reranker_names, integrity_results, conversions) = await loop.run_in_executor(
             get_plugin_executor(), _probe_rows)
 
         adapter_info, attached_to, resident = await loop.run_in_executor(
@@ -285,6 +301,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             # Present for every model the integrity scan covers.
             if name in integrity_results:
                 row_out["integrity"] = integrity_results[name]
+            # "needed" for a model llama.cpp cannot read until it is converted.
+            if name in conversions:
+                row_out["conversion"] = conversions[name]
             if context_lens.get(name) is not None:
                 row_out["context_length"] = context_lens[name]
             if tool_caps.get(name) is not None:
@@ -468,6 +487,10 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             refusal = await chat_load_refusal_off_loop(req.model, registry)
             if refusal is not None:
                 raise HTTPException(422, refusal)
+            asked = await asyncio.get_running_loop().run_in_executor(
+                None, _conversion_question, req.model, registry.get(req.model))
+            if asked is not None:
+                return asked
         # Route every switch through the coordinator so a new selection preempts an
         # in-flight load instead of queuing behind it. The coordinator returns the
         # authoritative status: loaded, already_active, superseded (a newer

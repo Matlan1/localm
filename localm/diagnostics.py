@@ -225,8 +225,9 @@ HF_PROBE_TIMEOUT_S = 120.0     # the HF probe's worker, start to verdict: its
 UNBOUNDED_HEADROOM_S = 120.0
 
 
-# What the opt-in model scan may add to a run: it reads the header, padding and a
-# sample of every registered model, so the time grows with the model count.
+# What the opt-in model scan may add to a run without reporting progress. It
+# reads every registered model, so the whole scan has no fixed bound: each
+# progress report it sends starts this allowance again.
 MODEL_SCAN_ALLOWANCE_S = 600.0
 
 
@@ -997,29 +998,30 @@ MODEL_SCAN_KEY = "model_integrity"
 MODEL_SCAN_LABEL = "Model integrity scan"
 
 
-def check_model_integrity() -> CheckResult:
-    """Scan every registered GGUF model and Hugging Face model folder for hidden
+def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult:
+    """Scan every registered model file and folder for hidden
     data and a poisoned chat template (``model_scan.scan_registered``; a stored
     result whose files are unchanged is reused). A model with a high-severity
     finding is a failure; one with only medium findings is a warning; a model
     whose findings the user acknowledged is an information line; a scan that
-    could not check everything is a warning; models whose data was partly
-    sampled are summed up in one information line, and only fully checked
-    models with nothing found in the OK line.
+    could not check everything is a warning; registered models of a kind the
+    scan does not cover are named in an information line; models with nothing
+    found are counted in the OK line. *on_progress* is
+    ``scan_registered``'s.
 
     NOT part of ``CHECK_KEYS``: it reads every registered model, so it runs only
     when a caller asks for it (``localm doctor --scan-models``, the GUI's
     "Run model scan")."""
     try:
         from localm.model_manager import model_scan
-        rows = model_scan.scan_registered(use_stored=True)
+        rows = model_scan.scan_registered(use_stored=True, on_progress=on_progress)
+        uncovered = model_scan.not_covered()
     except Exception as e:  # noqa: BLE001 - a check must not fail the run; surface why.
         return _result(MODEL_SCAN_KEY, MODEL_SCAN_LABEL, [Finding(
             WARN, "could not scan the registered models for hidden data",
             note=f"{type(e).__name__}: {e}")])
     findings: list = []
     ok = 0
-    sampled: list = []
     for names, _path, rec in rows:
         label = ", ".join(names)
         verdict = rec.get("verdict")
@@ -1046,23 +1048,20 @@ def check_model_integrity() -> CheckResult:
             findings.append(Finding(
                 WARN, f"model {label}: the integrity scan could not check everything",
                 note=why))
-        elif verdict == "sampled":
-            sampled.append(names[0])
         else:
             ok += 1
     if ok:
         findings.append(Finding(
             OK, f"model integrity: no hidden data or suspicious chat template in "
                 f"{ok} fully checked model(s)"))
-    if sampled:
+    if uncovered:
         findings.append(Finding(
-            OK, f"model integrity: {len(sampled)} model(s) partly checked, nothing "
-                "found in what was read; part of their data was only sampled",
-            note=f"{', '.join(sampled)}; localm scan --deep reads it all", info=True))
-    if not rows:
+            OK, f"model integrity: {len(uncovered)} model(s) are of a kind the scan does "
+                "not check",
+            note=", ".join(uncovered), info=True))
+    if not rows and not uncovered:
         findings.append(Finding(
-            OK, "model integrity: no GGUF model or model folder is registered",
-            info=True))
+            OK, "model integrity: no registered model has files to scan", info=True))
     return _result(MODEL_SCAN_KEY, MODEL_SCAN_LABEL, findings)
 
 
@@ -1155,7 +1154,19 @@ def run_checks(on_check_start: Optional[Callable] = None, *,
         results.append(check_hf_backend())
     if scan_models:
         _starting(len(results))
-        results.append(check_model_integrity())
+        said: list = [None]
+
+        def _scanning(name, index, count, done, total_bytes) -> None:
+            percent = done * 100 // total_bytes if total_bytes else 100
+            label = f"{MODEL_SCAN_LABEL}: {name} ({index}/{count}), {percent // 5 * 5}%"
+            if label != said[0] and on_check_start is not None:
+                said[0] = label
+                try:
+                    on_check_start(MODEL_SCAN_KEY, label, len(results), total)
+                except Exception:  # noqa: BLE001 - a progress line never costs the scan.
+                    pass
+
+        results.append(check_model_integrity(on_progress=_scanning))
     return results
 
 
@@ -1242,6 +1253,7 @@ def run_report_isolated(*, timeout: Optional[float] = None,
             error=f"the diagnostics run could not be started: {e}")
 
     timed_out = threading.Event()
+    rearmed = False
 
     def _expire() -> None:
         timed_out.set()
@@ -1250,9 +1262,13 @@ def run_report_isolated(*, timeout: Optional[float] = None,
         except Exception:
             pass
 
-    watchdog = threading.Timer(timeout, _expire)
-    watchdog.daemon = True
-    watchdog.start()
+    def _arm(seconds: float) -> threading.Timer:
+        timer = threading.Timer(seconds, _expire)
+        timer.daemon = True
+        timer.start()
+        return timer
+
+    watchdog = _arm(timeout)
 
     result_line = ""
     # A bounded tail of whatever else the child said, so a run that produced no
@@ -1264,10 +1280,15 @@ def run_report_isolated(*, timeout: Optional[float] = None,
             if line.startswith(JSON_PREFIX):
                 result_line = line
             elif line.startswith(PROGRESS_PREFIX):
-                if on_progress is None:
-                    continue
                 try:
                     ev = json.loads(line[len(PROGRESS_PREFIX):])
+                    if scan_models and ev.get("key") == MODEL_SCAN_KEY:
+                        # The scan is still reading: it gets its allowance again.
+                        watchdog.cancel()
+                        watchdog = _arm(MODEL_SCAN_ALLOWANCE_S)
+                        rearmed = True
+                    if on_progress is None:
+                        continue
                     on_progress(ev.get("key", ""), ev.get("label", ""),
                                 int(ev.get("done", 0)), int(ev.get("total", 0)))
                 except Exception:
@@ -1288,7 +1309,9 @@ def run_report_isolated(*, timeout: Optional[float] = None,
     if timed_out.is_set():
         return DiagnosticsReport(
             checks=(), verdict=ERROR,
-            error=f"the diagnostics run did not finish within {int(timeout)}s")
+            error=(f"the model scan made no progress for {int(MODEL_SCAN_ALLOWANCE_S)}s"
+                   if rearmed else
+                   f"the diagnostics run did not finish within {int(timeout)}s"))
     if not result_line:
         # Surface what the child actually said, so a run that produced no result
         # is still diagnosable.

@@ -959,15 +959,17 @@ class TestInventoryAndDiagnosticTools:
 
     def test_run_doctor_scans_the_models_only_when_asked(self, all_tools):
         proc = MagicMock(stdout="all good", stderr="")
-        with patch("subprocess.run", return_value=proc) as run:
+        quiet = "localm.plugins.mcpserver.tools.diagnostics._run_until_quiet"
+        with patch("subprocess.run", return_value=proc) as run, \
+                patch(quiet, return_value=proc) as until_quiet:
             _call(all_tools, "run_doctor", {"scan_models": False})
             plain = run.call_args
             _call(all_tools, "run_doctor", {"scan_models": True})
-            scanned = run.call_args
+            scanned = until_quiet.call_args
         assert plain.args[0] == [sys.executable, "-P", "-m", "localm", "doctor"]
         assert plain.kwargs["timeout"] == 60
         assert scanned.args[0] == [sys.executable, "-P", "-m", "localm", "doctor", "--scan-models"]
-        assert scanned.kwargs["timeout"] > 60
+        assert scanned.args[1] > 60
 
     def test_run_doctor_refuses_a_scan_models_that_is_not_a_boolean(self, all_tools):
         with patch("subprocess.run") as run:

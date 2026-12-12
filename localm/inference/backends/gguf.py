@@ -774,6 +774,15 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             gguf_pretokenizer(Path(self.model_path)))
         if refusal is not None:
             raise PretokenizerUnusableModelError(refusal)
+        # Weight types llama.cpp cannot read are refused; converting is the
+        # user's choice.
+        from localm.model_manager import gguf_repack
+        read = [self.model_path]
+        if getattr(self, "spec_source", None) == "draft" and self.spec_draft_model:
+            read.append(str(self.spec_draft_model))
+        for path in read:
+            if gguf_repack.needs_conversion(Path(path)):
+                raise UnsupportedModelRoleError(gguf_repack.needs_conversion_message(path))
         # Place the draft model before the target's GPU layers are sized.
         if (getattr(self, "spec_source", None) == "draft"
                 and not self._decide_draft_placement()):
