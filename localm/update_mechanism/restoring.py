@@ -7,6 +7,7 @@ time and then says what is in the way."""
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -366,13 +367,158 @@ def find_uv(root) -> Optional[str]:
     return None
 
 
-def environment(root) -> dict:
-    """The environment for uv: this one, with the folders of a self-contained install."""
-    env = dict(os.environ)
-    if _installed(root).get("runtime_contained"):
-        env.setdefault("UV_CACHE_DIR", str(Path(root) / ".cache"))
-        env.setdefault("UV_PYTHON_INSTALL_DIR", str(Path(root) / ".python"))
+def environment(root, base=None) -> dict:
+    """The environment for uv at the install at *root*: a copy of *base* (this process's
+    environment when None). ``UV_CACHE_DIR`` is the cache the install's record names
+    (``uv_cache_dir``, else ``cache_dir``), else ``<root>/.cache`` when that is a uv
+    cache or the install is self-contained, else the cache :func:`_holding_cache` finds,
+    else ``<root>/.cache``; ``UV_NO_CACHE`` is removed. ``UV_PYTHON_INSTALL_DIR`` is the recorded
+    ``python_dir``, else ``<root>/.python`` when that folder is there or the install is
+    self-contained; otherwise it is left as *base* has it."""
+    env = dict(os.environ if base is None else base)
+    record = _installed(root)
+    inside = Path(os.path.abspath(root))
+    own = str(inside / ".cache")
+    cache = (_recorded(root, record, "uv_cache_dir")
+             or _recorded(root, record, "cache_dir"))
+    if not cache and not (record.get("runtime_contained") or _is_uv_cache(own)):
+        cache = _holding_cache(inside, env)
+    env["UV_CACHE_DIR"] = cache or own
+    env.pop("UV_NO_CACHE", None)
+    python = _recorded(root, record, "python_dir")
+    if not python and (record.get("runtime_contained") or (inside / ".python").is_dir()):
+        python = str(inside / ".python")
+    if python:
+        env["UV_PYTHON_INSTALL_DIR"] = python
     return env
+
+
+def note_cache(root, cache: str) -> None:
+    """Name *cache* as ``uv_cache_dir`` in the record of the install at *root*, when that
+    record names no cache and uv has used *cache*. Without a record nothing is written.
+    Raises OSError, ValueError or :class:`.disk.Held`."""
+    path = Path(root) / ".localm-install.json"
+    record = _json(path)
+    if (record and not record.get("uv_cache_dir") and not record.get("cache_dir")
+            and _is_uv_cache(cache)):
+        disk.write_json(path, {**record, "uv_cache_dir": cache})
+
+
+def _is_uv_cache(folder) -> bool:
+    """Whether uv has used *folder* as its cache."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return False
+    return "CACHEDIR.TAG" in names or any(n.startswith("archive-v") for n in names)
+
+
+def _holding_cache(root: Path, env: dict) -> str:
+    """The uv cache that holds most of the packages in the Python environment of the
+    install at *root*, the first of equals in the order of :func:`_cache_folders`.
+    "" when none holds one, or the install has no Python environment."""
+    components = shared.updater_components
+    site = components.site_packages(root / ".venv")
+    wanted = {info[2] for info in components.dist_infos(site)} if site else set()
+    best, most = "", 0
+    for folder in _cache_folders(root, env) if wanted else ():
+        held = len(_held(folder, wanted))
+        if held > most:
+            best, most = folder, held
+        if most == len(wanted):
+            break
+    return best
+
+
+def _cache_folders(root: Path, env: dict):
+    """The folders a uv cache of the install at *root* can be in, each once: the one its
+    uv names without ``UV_CACHE_DIR`` (uv's configuration or default), the one
+    ``UV_CACHE_DIR`` of *env* names, and uv's default folders."""
+    def places():
+        yield _named_by_uv(root, env)
+        yield env.get("UV_CACHE_DIR", "")
+        home = os.path.expanduser("~")
+        if os.name == "nt":
+            yield os.path.join(env.get("LOCALAPPDATA", ""), "uv", "cache")
+        yield os.path.join(env.get("XDG_CACHE_HOME", ""), "uv")
+        yield os.path.join(home, ".cache", "uv")
+        yield os.path.join(home, "Library", "Caches", "uv")
+
+    seen = set()
+    for folder in places():
+        key = os.path.normcase(folder)
+        if os.path.isabs(folder) and key not in seen:
+            seen.add(key)
+            yield folder
+
+
+def _named_by_uv(root: Path, env: dict) -> str:
+    """What ``uv cache dir`` of the install's uv prints in *env* without
+    ``UV_CACHE_DIR``, "" when there is no uv or it cannot be asked (which is said)."""
+    uv = find_uv(root)
+    if not uv:
+        return ""
+    plain = {k: v for k, v in env.items()
+             if k not in ("UV_CACHE_DIR", "UV_NO_CACHE", "FORCE_COLOR", "CLICOLOR_FORCE")}
+    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    try:
+        done = subprocess.run([uv, "--color", "never", "cache", "dir"], cwd=str(root),
+                              env=plain, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=60,
+                              **flags)
+    except (OSError, subprocess.SubprocessError) as e:
+        say(f"uv could not be asked for its cache folder: {e}")
+        return ""
+    if done.returncode != 0:
+        say(f"uv could not name its cache folder: {done.stderr.strip()}")
+        return ""
+    return done.stdout.strip()
+
+
+def _held(folder: str, wanted: set) -> set:
+    """The names of *wanted* that are folders of an unpacked package in the uv cache at
+    *folder*. A part of it that cannot be read is left out, which is said once."""
+    found: set = set()
+    if not os.path.isdir(folder):
+        return found
+    unread = None
+    try:
+        for archive in os.scandir(folder):
+            if not (archive.name.startswith("archive-v") and archive.is_dir()):
+                continue
+            for entry in os.scandir(archive.path):
+                try:
+                    if entry.is_dir():
+                        found.update(wanted.intersection(os.listdir(entry.path)))
+                except OSError as e:
+                    unread = e
+                if found == wanted:
+                    return found
+    except OSError as e:
+        unread = e
+    if unread is not None:
+        say(f"Not all of the uv cache {folder} could be read: {unread}")
+    return found
+
+
+def _recorded(root, record: dict, key: str) -> str:
+    """The folder *record* names under *key*, "" without an absolute one. A folder inside
+    the one the record was written in is taken inside *root*, where that install is now."""
+    value = record.get(key)
+    if not isinstance(value, str) or not os.path.isabs(value):
+        return ""
+    old = record.get("root")
+    if not isinstance(old, str) or not old:
+        venv = str(record.get("venv") or "").rstrip("\\/")
+        old = os.path.dirname(venv) if os.path.basename(venv) == ".venv" else ""
+    if old:
+        try:
+            rel = os.path.relpath(os.path.abspath(value), os.path.abspath(old))
+        except ValueError:   # another drive
+            return value
+        if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
+            return os.path.abspath(os.path.join(str(root), rel))
+    return value
 
 
 def data_folder(root) -> Path:

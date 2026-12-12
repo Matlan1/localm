@@ -15,6 +15,14 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 - **Diagnostics and the model scan are separate in Settings.** In Settings > System > Diagnostics, Run diagnostics runs only the self-checks, and the button formerly named Run with model scan is now Run model scan and scans only the models. Each has its own status line and results, so running one keeps the other's. `POST /api/doctor/run` takes `"self_checks": false` with `"scan_models": true` for a scan on its own, and `GET /api/doctor` reports it under `model_scan`; `localm doctor --scan-models` is unchanged, and `localm scan` is the terminal command that only scans.
 
+### Fixed
+- An update no longer stops at "Replacing Python packages" with "Permission denied ... held by
+  Python" while another program has the same package loaded. An update now uses the package cache
+  the install was set up with, whatever `UV_CACHE_DIR` says at that moment. Where none is
+  recorded it uses the `.cache` folder inside the install, or else finds the uv cache that holds
+  the installed packages (a portable install also keeps its own Python folder). On Windows it installs its own copies of the files instead of links into the cache.
+  This also applies to updating from 0.3.5 or 0.3.6b1 to this version.
+
 ## [0.3.6b1] - 2026-12-11
 
 ### Added

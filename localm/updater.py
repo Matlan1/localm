@@ -1364,21 +1364,11 @@ def _record_contained_uv(target: Path, installed) -> None:
 
 
 def _deps_env(target: Path) -> dict:
-    """The environment for the dependency step: the current one, with uv's cache
-    and Python folders pointed at the install's own when it recorded them as
-    contained and the caller has not set them."""
-    import os
-    env = dict(os.environ)
+    """The environment for the dependency step: ``restoring.environment`` of the
+    install at *target*, without ``UV_PROJECT_ENVIRONMENT``."""
+    from localm.update_mechanism import restoring
+    env = restoring.environment(target)
     env.pop("UV_PROJECT_ENVIRONMENT", None)
-    try:
-        from localm import install_manifest
-        m = install_manifest.load(target) or {}
-    except Exception:
-        m = {}
-    if m.get("runtime_contained"):
-        for var, key in (("UV_CACHE_DIR", "cache_dir"), ("UV_PYTHON_INSTALL_DIR", "python_dir")):
-            if m.get(key) and var not in env:
-                env[var] = str(m[key])
     return env
 
 
