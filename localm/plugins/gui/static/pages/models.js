@@ -605,6 +605,8 @@ export async function refreshModelsPage() {
     }
     const integrityBadge = integrityBadgeFor(m);
     if (integrityBadge) nameLine.appendChild(integrityBadge);
+    const convertBadge = conversionBadge(m);
+    if (convertBadge) nameLine.appendChild(convertBadge);
     const visBadge = visionBadge(m.vision);
     if (visBadge) nameLine.appendChild(visBadge);
     for (const b of adapterBadgeSpecs(m)) {
@@ -1145,6 +1147,44 @@ function integrityBadgeFor(m) {
     refreshModelsPage();
   };
   return badge;
+}
+
+/** For a model llama.cpp reads only from a converted copy: a Convert button
+ *  until the copy exists, then a "converted" tag. Null for every other model. */
+function conversionBadge(m) {
+  if (!m.conversion) return null;
+  if (m.conversion !== "needed") {
+    const tag = el("span", "arch-badge", t("models.convert.converted"));
+    tag.title = t("models.convert.convertedHint");
+    return tag;
+  }
+  const button = el("button", "btn-secondary", t("models.convert.button"));
+  button.type = "button";
+  button.title = t("models.convert.hint");
+  button.onclick = async () => {
+    button.disabled = true;
+    const r = await fetch("/api/models/convert", {
+      method: "POST", headers: authHeaders(), body: JSON.stringify({ model: m.name }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      toast(data.detail || t("models.convert.failed"), true);
+      button.disabled = false;
+      return;
+    }
+    let lastLine = "";
+    const end = await streamJob(data.job_id, (line) => { lastLine = line; }, (ev) => {
+      if (ev.total) {
+        button.textContent = t("models.convert.progress",
+          { pct: Math.floor(ev.done / ev.total * 100) });
+      }
+    });
+    if (end.status !== "done" && end.status !== "disconnected") {
+      toast(lastLine || t("models.convert.failed"), true);
+    }
+    refreshModelsPage();
+  };
+  return button;
 }
 
 /** The vision pill for a `vision` field, or null when there must be no pill.

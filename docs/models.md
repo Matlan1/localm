@@ -69,6 +69,10 @@ Everything localm can load or run, by what it does. Every list below is read fro
 - **Hugging Face LoRA (PEFT) adapter folders** are typed `lora` but not attached to a model; language-model adapters attach as GGUF.
 - **Speculative-decoding draft heads** (`dflash`, `eagle3`, `gemma4-assistant`) and `kokoro`, `moshi`, `pockettts`, `tiny-voca`, `wavtokenizer-dec`, `zonos3` are recognised and refused for chat.
 
+## Weight formats llama.cpp cannot read
+
+PrismML's ternary GGUF models (tensor types PQ2_0, PTQ1_0 and PQ1_0, for example Ternary Bonsai) use a storage format llama.cpp does not read. localm converts them, once, into llama.cpp's own 2-bit format (Q2_0): every weight keeps exactly the same value, your file is not changed, and the copy goes under `cache/gguf-converted/` in the data folder. It takes about as much disk space as the model, a little more. The conversion runs on the first load and says so, with progress; to do it ahead of time, click **Convert** on the model's card on the Models page. Removing the model removes the copy.
+
 ## Model safety
 
 A GGUF from a model hub can hide data where no loader reads it, and its chat template decides what text reaches the model on every turn. In localm the template runs in llama.cpp's own template engine, which cannot read files or start programs, so the danger is the text: a template can make the model start every reply with a command for you to copy and run, or add a hidden "system directive" that tells an agent with a shell tool (such as the coder) to download and run a script, only when a message contains a trigger phrase. Payloads for such a command have been found after the last tensor, and can sit in large alignment padding, in an appended ZIP archive or behind zero-scale Q8_0 blocks. The SHA256 a pull checks is the hub's hash of the uploaded file, so it does not catch any of this.

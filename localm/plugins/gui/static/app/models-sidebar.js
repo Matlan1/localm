@@ -68,6 +68,7 @@ export function setStatus(state, text) {
 // psutil -> no CPU/RAM). VRAM shows used/total when the used figure is known,
 // and an explicitly labelled "N GB total" when it is not.
 export function renderHwStats(data) {
+  noteConversion((data && data.converting) || null);
   const el = $("hw-stats");
   if (!el) return;
   const gib = (b) => (b / GIB).toFixed(1);
@@ -1105,13 +1106,36 @@ function _announcedLoading(peerRoute) {
   return loading;
 }
 
+// The model file the server is converting now ({model, pct}), or null.
+let _conversion = null;
+
+/** Announce a running conversion in the status pill and the chat area, and put
+ *  the pill back when it ends. */
+export function noteConversion(conversion) {
+  const was = _conversion;
+  _conversion = conversion;
+  if (conversion) {
+    setStatus("busy", t("sidebar.status.converting",
+      { model: conversion.model, pct: conversion.pct }));
+  } else if (was) {
+    if (_switchingTo) setStatus("busy", t("sidebar.status.loading", { model: _switchingTo }));
+    else setStatus("ok", "");
+  }
+  if (conversion || was) _renderLoadBanner();
+}
+
 /** Show or hide the chat area's loading line to match the load in flight. */
 function _renderLoadBanner() {
   const banner = $("chat-load-banner");
   if (!banner) return;
   const loading = _announcedLoading(_peerSelected !== null);
-  banner.textContent = loading ? t("chat.modelLoadingBanner", { model: loading }) : "";
-  banner.hidden = !loading;
+  if (_conversion) {
+    banner.textContent = t("chat.modelConvertingBanner",
+      { model: _conversion.model, pct: _conversion.pct });
+  } else {
+    banner.textContent = loading ? t("chat.modelLoadingBanner", { model: loading }) : "";
+  }
+  banner.hidden = !loading && !_conversion;
   _releaseLoadWaiters();
 }
 

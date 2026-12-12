@@ -1600,7 +1600,12 @@ class IsolatedEmbedder(VramSizingMixin):
             main_gpu = (placement.main_gpu if placement is not None
                         else default_split_main_gpu(gpus=reading,
                                                     wait_for_inflight=True))
-        params = dict(model_path=self.model_path, n_gpu_layers=self.n_gpu_layers,
+        from localm.model_manager import gguf_repack
+        load_path = self.model_path
+        if gguf_repack.needs_conversion(Path(load_path)):
+            load_path = str(gguf_repack.ensure_converted(
+                Path(load_path), announce=logger.warning).path)
+        params = dict(model_path=load_path, n_gpu_layers=self.n_gpu_layers,
                       n_ctx=self._requested_n_ctx, pooling_type=self._pooling_type,
                       cpu_only=cpu_only, gpu_split_ratios=auto_ratios)
         if placement is not None:

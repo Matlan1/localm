@@ -52,6 +52,7 @@ export const I18N_EN = {
   "sidebar.searchChats": "search chats…",
   "sidebar.status.loadFailed": "load failed",
   "sidebar.status.loading": "loading {model}…",
+  "sidebar.status.converting": "converting {model}… {pct}%",
   "sidebar.status.modelsUnavailable": "models unavailable (HTTP {status})",
   "sidebar.status.needsKey": "this server needs an API key to manage models from here",
   "sidebar.status.noModel": "no model",
@@ -1659,6 +1660,12 @@ export const I18N_EN = {
   "models.integrity.kept": "kept as is",
   "models.integrity.keptHint": "You kept this model as it is despite these integrity findings ({when}). They are flagged again when the file changes. Details: localm scan {name}",
   "models.integrity.keepTitle": "Keep {name} as it is?",
+  "models.convert.button": "Convert",
+  "models.convert.hint": "llama.cpp cannot read this model's weight format. Convert writes a copy it can read, with the same weights; your file is not changed. Loading the model does this too.",
+  "models.convert.progress": "Converting {pct}%",
+  "models.convert.converted": "converted",
+  "models.convert.convertedHint": "A converted copy is ready and loading this model uses it. Your file is unchanged.",
+  "models.convert.failed": "The model was not converted.",
   "models.integrity.keepMessage": "The model stays registered and usable as it is, and these findings are no longer flagged until the file changes. Do not run any command the model suggests. A cleaned copy is the safer option: localm scan with --sanitize.",
   "models.integrity.keepConfirm": "Keep anyway",
   "models.integrity.keepFailed": "Could not keep the model as it is.",
@@ -3797,6 +3804,7 @@ export const I18N_EN = {
 
   // ---- Setup page (guided runtime + first model, manual entry only) ----
   "chat.modelLoadingBanner": "Loading {model}. A large model can take a while to load.",
+  "chat.modelConvertingBanner": "Converting {model} ({pct}%). This happens once: llama.cpp cannot read its weight format. The weights keep their exact values.",
   "chat.usage.firstToken": "first token after {ms} ms",
   "chat.status.waitingForModel": "Waiting for {model} to load",
   "chat.modelLoadFailed": "{model} did not load, so this message was not answered. Send it again once a model is loaded.",

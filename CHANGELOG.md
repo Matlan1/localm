@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Added
+
+- **PrismML's ternary GGUF models load** (PQ2_0, PTQ1_0, PQ1_0, for example Ternary Bonsai). llama.cpp cannot read their weight format, so localm converts them once into its 2-bit format with exactly the same weight values, keeping your file unchanged. The conversion says it is running and shows progress; a Convert button on the model's card does it ahead of the first load.
+
 ### Changed
 
 - **The model integrity scan reads everything.** `localm scan`, `localm doctor --scan-models` and Run model scan no longer read a sample of large Q8_0 models and call them partly checked: every byte that can hide data is read, with progress shown for large models. Results from an older scan are redone once. `localm scan --deep` is gone, since there is nothing left for it to add.

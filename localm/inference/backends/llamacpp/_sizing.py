@@ -833,7 +833,7 @@ class VramSizingMixin:
             cfg = load_config()
             if cfg.get("gpu_split_indices"):
                 return None
-            path = Path(self.model_path)
+            path = self._weights_file()
             layout = gguf_split_layout(path)
             if layout is None:
                 return None
@@ -980,7 +980,7 @@ class VramSizingMixin:
             from localm.model_manager.gguf import (
                 _MOE_EXPERT_TENSOR_RE, _RECURRENT_LAYER_TENSOR_RE,
                 gguf_nextn_predict_layers, gguf_split_layout)
-            path = Path(self.model_path)
+            path = self._weights_file()
             layout = gguf_split_layout(path)
             if layout is None:
                 return None
@@ -1331,7 +1331,7 @@ class VramSizingMixin:
                 MTP_GRAPH_ARCHITECTURES)
             from localm.model_manager.gguf import (
                 gguf_mtp_draft_kv_bytes_per_token, gguf_nextn_predict_layers)
-            path = Path(self.model_path)
+            path = self._weights_file()
             arch, nextn_layers = gguf_nextn_predict_layers(path)
             if arch in MTP_GRAPH_ARCHITECTURES and nextn_layers > 0:
                 kv_per_token = gguf_mtp_draft_kv_bytes_per_token(
@@ -1394,7 +1394,7 @@ class VramSizingMixin:
         try:
             from localm.model_manager.gguf import gguf_recurrent_state_bytes
             per_copy = gguf_recurrent_state_bytes(
-                Path(self.model_path), _parsed=self._gguf_parsed_tensor_entries())
+                self._weights_file(), _parsed=self._gguf_parsed_tensor_entries())
             if per_copy:
                 n_rs_seq = 0
                 source = getattr(self, "spec_source", None)
@@ -1450,7 +1450,7 @@ class VramSizingMixin:
                 gguf_file_bytes, gguf_kv_bytes_per_token)
             raw = getattr(self, "spec_draft_model", None)
             path = Path(raw) if raw else None
-            encoder_decoder = (gguf_architecture(Path(self.model_path))
+            encoder_decoder = (gguf_architecture(self._weights_file())
                                in _GGUF_ENCODER_DECODER_ARCHITECTURES)
             if (path is not None and path.is_file() and not encoder_decoder
                     and not self._draft_model_rejected_by_metadata(path)):
@@ -1603,10 +1603,15 @@ class VramSizingMixin:
             pass
         return []
 
+    def _weights_file(self) -> Path:
+        """The file whose tensors are loaded: the converted copy of the model
+        when it has one, else the model file."""
+        return Path(getattr(self, "_weights_path", None) or self.model_path)
+
     def _model_bytes(self) -> int:
         """Total size of the model on disk (all parts of a split GGUF)."""
         from localm.model_manager.gguf import gguf_file_bytes
-        return gguf_file_bytes(Path(self.model_path))
+        return gguf_file_bytes(self._weights_file())
 
     def _gguf_parsed_tensor_entries(self):
         """This load's own ``_gguf_tensor_offset_entries(model_path)`` result
@@ -1619,7 +1624,7 @@ class VramSizingMixin:
         if not hasattr(self, "_gguf_parsed_entries_cache"):
             from localm.model_manager.gguf import _gguf_tensor_offset_entries
             try:
-                parsed = _gguf_tensor_offset_entries(Path(self.model_path))
+                parsed = _gguf_tensor_offset_entries(self._weights_file())
             except Exception as exc:  # contracted not to raise - surface if it does
                 from localm.debuglog import logger as _dbg
                 _dbg.debug("gguf tensor-offset parse failed (%s); VRAM sizing "
@@ -1670,7 +1675,7 @@ class VramSizingMixin:
         from localm.model_manager.gguf import gguf_block_bytes
         try:
             blocks = gguf_block_bytes(
-                Path(self.model_path), _parsed=self._gguf_parsed_tensor_entries())
+                self._weights_file(), _parsed=self._gguf_parsed_tensor_entries())
         except Exception as exc:  # contracted not to raise - surface if it does
             from localm.debuglog import logger as _dbg
             _dbg.debug("gguf block-byte probe failed (%s); charging every "
@@ -1731,7 +1736,7 @@ class VramSizingMixin:
                            "nothing for it", Path(raw).name)
                 size = 0
             elif (self._keeps_no_kv_cache()
-                  or gguf_architecture(Path(self.model_path))
+                  or gguf_architecture(self._weights_file())
                   in _GGUF_ENCODER_DECODER_ARCHITECTURES):
                 size = 0
         self._projector_file_bytes_cached = size
@@ -1790,7 +1795,7 @@ class VramSizingMixin:
         from localm.model_manager.gguf import gguf_input_layer_bytes
         input_bytes = self._gguf_excluded_bytes(
             "_gguf_input_layer_bytes",
-            lambda: gguf_input_layer_bytes(Path(self.model_path), _parsed=parsed),
+            lambda: gguf_input_layer_bytes(self._weights_file(), _parsed=parsed),
             "input-layer byte")
         model_bytes = max(0, model_bytes - input_bytes)
         return max(0, model_bytes - self._moe_pinned_bytes(n_cpu_moe))
@@ -1905,7 +1910,7 @@ class VramSizingMixin:
         if cached is None:
             from localm.model_manager.gguf import gguf_kv_bytes_per_token
             try:
-                cached = int(gguf_kv_bytes_per_token(Path(self.model_path), kv_cache_type))
+                cached = int(gguf_kv_bytes_per_token(self._weights_file(), kv_cache_type))
             except Exception as exc:  # contracted not to raise - surface if it does
                 from localm.debuglog import logger as _dbg
                 _dbg.debug("gguf KV-shape probe failed (%s); falling back to the "
@@ -2556,7 +2561,7 @@ class VramSizingMixin:
         if not hasattr(self, "_header_layer_count"):
             from localm.model_manager.gguf import _gguf_split_layout_meta
             try:
-                meta = _gguf_split_layout_meta(Path(self.model_path))
+                meta = _gguf_split_layout_meta(self._weights_file())
             except Exception as exc:  # contracted not to raise - surface if it does
                 from localm.debuglog import logger as _dbg
                 _dbg.debug("gguf block_count probe failed (%s)", type(exc).__name__)
@@ -2574,7 +2579,7 @@ class VramSizingMixin:
         if not hasattr(self, "_trained_ctx_cache"):
             from localm.model_manager.gguf import gguf_context_length
             try:
-                value = gguf_context_length(Path(self.model_path))
+                value = gguf_context_length(self._weights_file())
             except Exception as exc:  # contracted not to raise - surface if it does
                 from localm.debuglog import logger as _dbg
                 _dbg.debug("gguf context_length probe failed (%s)", type(exc).__name__)
@@ -2939,7 +2944,7 @@ class VramSizingMixin:
         if pinned <= 0:
             return 0
         from localm.model_manager.gguf import gguf_expert_counts
-        n_expert, n_used = gguf_expert_counts(Path(self.model_path))
+        n_expert, n_used = gguf_expert_counts(self._weights_file())
         if n_expert <= 0 or n_used <= 0:
             return 0
         return pinned * min(n_used, n_expert) // n_expert
@@ -3005,7 +3010,7 @@ class VramSizingMixin:
         from localm.model_manager.gguf import gguf_row_lookup_bytes
         try:
             return gguf_row_lookup_bytes(
-                Path(self.model_path), gpu_layers <= 0,
+                self._weights_file(), gpu_layers <= 0,
                 _parsed=self._gguf_parsed_tensor_entries())
         except Exception as exc:  # contracted not to raise - surface if it does
             from localm.debuglog import logger as _dbg
