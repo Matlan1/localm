@@ -327,3 +327,47 @@ def test_a_quiet_command_is_ended_and_a_talking_one_is_not():
     assert done.stdout.split() == ["0", "1", "2", "3"]
     with pytest.raises(subprocess.TimeoutExpired):
         _run_until_quiet([sys.executable, "-c", "import time; time.sleep(60)"], 1.0)
+
+
+def test_each_pickle_owns_its_own_storage_folder(tmp_path):
+    constants = (b"\x80\x02((" + _text("storage") + b"ctorch\nFloatStorage\n" + _text("0")
+                 + _text("cpu") + b"K\x04tQt.")
+    p = write_ckpt(tmp_path / "ts.pth", extra=[("archive/constants.pkl", constants),
+                                               ("archive/constants/0", bytes(16))])
+    assert scan_checkpoint(p).verdict == "clean", scan_checkpoint(p).findings
+
+
+def test_a_pickle_torch_never_writes_is_an_extra_file(tmp_path):
+    p = write_ckpt(tmp_path / "x.pth", extra=[("archive/payload.pkl", b"\x80\x02N." )])
+    assert "checkpoint-extra-files" in codes(scan_checkpoint(p))
+
+
+def test_torch_hub_is_code(tmp_path):
+    p = write_ckpt(tmp_path / "h.pth", b"\x80\x02ctorch.hub\nload\n)R.", members=())
+    assert "pickle-runs-code" in codes(scan_checkpoint(p))
+
+
+@pytest.mark.parametrize("extra", [
+    struct.pack("<HH", 0x0001, 500) + b"M" * 500,
+    (struct.pack("<HH", 0x0001, 28) + b"M" * 28) * 8,
+])
+def test_data_under_the_zip64_id_is_counted(extra):
+    assert weight_scan._spare_extra(extra) > 64
+
+
+def test_an_unreadable_pickle_does_not_hide_the_readable_one(tmp_path):
+    p = tmp_path / "z.pth"
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("archive/data.pkl", b"\x80\x02cos\nsystem\nX\x04\x00\x00\x00echo\x85R.")
+        z.writestr("archive/constants.pkl", b"x" * 100, compress_type=zipfile.ZIP_BZIP2)
+    rep = scan_checkpoint(p)
+    assert "pickle-runs-code" in codes(rep) and rep.incomplete
+
+
+def test_a_command_printing_other_scripts_is_collected_not_hung():
+    from localm.plugins.mcpserver.tools.diagnostics import _run_until_quiet
+    code = ("import sys\n"
+            "for i in range(500):\n"
+            "    sys.stdout.buffer.write('\\u0441\\u201d model\\n'.encode('utf-8'))\n")
+    done = _run_until_quiet([sys.executable, "-c", code], 30.0)
+    assert done.stdout.count("model") == 500

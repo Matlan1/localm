@@ -66,7 +66,7 @@ _PICKLE_SAFE_GLOBALS = frozenset(
 _PICKLE_EXEC_MODULES = frozenset({
     "os", "posix", "nt", "subprocess", "sys", "shutil", "socket", "builtins",
     "__builtin__", "importlib", "runpy", "code", "ctypes", "multiprocessing",
-    "webbrowser", "pty", "pickle", "marshal", "operator", "functools", "urllib",
+    "webbrowser", "pty", "pickle", "marshal", "operator", "functools", "torch.hub", "urllib",
     "requests", "http", "asyncio", "pip"})
 _STORAGE_ITEM_BYTES = {
     "DoubleStorage": 8, "FloatStorage": 4, "HalfStorage": 2, "BFloat16Storage": 2,
@@ -79,6 +79,8 @@ _STORAGE_ITEM_BYTES = {
 _CKPT_TEXT_MEMBERS = ("version", "byteorder", ".format_version", ".storage_alignment",
                       ".data/serialization_id")
 _CKPT_TEXT_MAX = 128
+# The pickles torch.save and torch.jit.save write.
+_CKPT_PICKLES = ("data.pkl", "constants.pkl")
 # Extra-field bytes a member may carry outside zip64 sizes and alignment padding.
 _EXTRA_MAX = 64
 
@@ -219,10 +221,15 @@ def _spare_extra(extra: bytes) -> int:
     """Bytes of the extra field *extra* that hold neither zip64 sizes nor
     alignment padding."""
     spare = at = 0
+    zip64_seen = False
     while at + 4 <= len(extra):
         ident, length = struct.unpack_from("<HH", extra, at)
         body = extra[at + 4:at + 4 + length]
-        if ident != 0x0001 and body.strip(b"Z\x00"):
+        if ident == 0x0001 and not zip64_seen:
+            # At most three 8-byte sizes and a 4-byte disk number.
+            zip64_seen = True
+            spare += max(0, len(body) - 28)
+        elif body.strip(b"Z\x00"):
             spare += len(body)
         at += 4 + length
     return spare + len(extra[at:].strip(b"\x00"))
@@ -272,9 +279,15 @@ def _safe_global(module: str, name: str) -> bool:
     return module == "torch" and (name.endswith("Storage") or name in _TORCH_DTYPES)
 
 
+def _runs_code(module: str) -> bool:
+    """Whether *module*, or a package it lies in, is in ``_PICKLE_EXEC_MODULES``."""
+    parts = module.split(".")
+    return any(".".join(parts[:i]) in _PICKLE_EXEC_MODULES for i in range(1, len(parts) + 1))
+
+
 def _report_globals(report: ScanReport, path: Path, names: set) -> None:
     unsafe = sorted((m, n) for m, n in names if not _safe_global(m, n))
-    runs = [f"{m}.{n}" for m, n in unsafe if m.split(".")[0] in _PICKLE_EXEC_MODULES]
+    runs = [f"{m}.{n}" for m, n in unsafe if _runs_code(m)]
     if runs:
         report.findings.append(Finding(
             "pickle-runs-code", SEVERITY_HIGH,
@@ -304,18 +317,17 @@ def _scan_legacy(report: ScanReport, path: Path) -> None:
         "only the names its pickles refer to were checked")
 
 
-def _check_members(report: ScanReport, path: Path, zf, infos: list, facts: list) -> None:
+def _check_members(report: ScanReport, path: Path, zf, infos: list, facts: dict) -> None:
     """Add to *report* each member that is no part of a checkpoint, and each
-    whose size or text is not what a checkpoint declares. *facts* is what the
-    archive's pickles refer to."""
-    storages: dict = {}
-    for fact in facts:
-        storages.update(fact.storages)
+    whose size or text is not what a checkpoint declares. *facts* maps the name
+    of each of the archive's pickles, without its folder, to what it refers to:
+    the storages ``data.pkl`` names are the members of ``data/``, those of
+    ``constants.pkl`` the members of ``constants/``."""
     strangers, wrong = [], []
     for info in infos:
         inner = _inner_name(info.filename)
         head, _, tail = inner.partition("/")
-        if inner.endswith(".pkl") and "/" not in inner:
+        if inner in _CKPT_PICKLES:
             continue
         if inner in _CKPT_TEXT_MEMBERS:
             if info.file_size > _CKPT_TEXT_MAX:
@@ -324,8 +336,8 @@ def _check_members(report: ScanReport, path: Path, zf, infos: list, facts: list)
                 text = read_member_capped(zf, info, _CKPT_TEXT_MAX)
                 if not (text.isascii() and text.decode("ascii").strip().isprintable()):
                     wrong.append(info.filename)
-        elif head in ("data", "constants") and tail in storages:
-            kind, count = storages[tail]
+        elif (head + ".pkl") in facts and tail in facts[head + ".pkl"].storages:
+            kind, count = facts[head + ".pkl"].storages[tail]
             item = _STORAGE_ITEM_BYTES.get(kind)
             if item is not None and count is not None and info.file_size != item * count:
                 wrong.append(info.filename)
@@ -350,7 +362,7 @@ def scan_checkpoint(path: Path) -> ScanReport:
     file: one that cannot be read or parsed gives a report whose ``incomplete``
     says why."""
     report = ScanReport(path=str(path))
-    facts: list[PickleFacts] = []
+    facts: dict[str, PickleFacts] = {}
     try:
         if not zipfile.is_zipfile(path):
             _scan_legacy(report, path)
@@ -360,9 +372,14 @@ def scan_checkpoint(path: Path) -> ScanReport:
             pickles = [i for i in infos if i.filename.endswith(".pkl")]
             names: set = set()
             for info in pickles:
-                data = read_member_capped(zf, info, _PICKLE_MAX_BYTES)
+                try:
+                    data = read_member_capped(zf, info, _PICKLE_MAX_BYTES)
+                except Exception as exc:  # noqa: BLE001 - the other pickles are still read.
+                    report.incomplete.append(f"{path.name}: {info.filename} could not be "
+                                             f"read ({type(exc).__name__}: {exc})")
+                    continue
                 fact = pickle_facts(data, _PICKLE_MAX_OPS)
-                facts.append(fact)
+                facts[_inner_name(info.filename)] = fact
                 names |= fact.globals
                 if fact.error is not None:
                     report.incomplete.append(f"{path.name}: {info.filename} could not be read "
