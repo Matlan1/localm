@@ -890,9 +890,9 @@ class TestCdDerivedVarsSurviveBangInInstallPath:
         block = _manifest_record_block(bat)
         target = ".venv\\Scripts\\python -m localm.install_manifest record"
         assert target in block, "the manifest-record invocation text moved; update this test"
-        assert block.endswith(" >nul 2>nul\nendlocal"), \
+        assert block.endswith(" >nul\nendlocal"), \
             "the manifest-record line's shape changed; update this test"
-        echoed = (block[: -len(" >nul 2>nul\nendlocal")] + "\nendlocal").replace(
+        echoed = (block[: -len(" >nul\nendlocal")] + "\nendlocal").replace(
             target, "echo MANIFEST_ARGS", 1)
         script = (
             "@echo off\r\nsetlocal EnableDelayedExpansion\r\n"

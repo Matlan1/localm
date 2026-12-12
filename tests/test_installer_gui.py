@@ -544,6 +544,11 @@ class TestInstallParity:
         assert Path(_record(tmp_path)["data_dir"]) == tmp_path / "home"
         assert (tmp_path / "home" / ".localm-data").is_file()
 
+    def test_the_record_step_notes_the_uv_cache(self, gui, tmp_path, monkeypatch):
+        cmds = _commands_for(gui, monkeypatch, gui.Plan(backend="own"))
+        rec = [c for c in cmds if "localm.install_manifest" in c][0]
+        assert "--note-uv-cache" in rec
+
     def test_the_tooling_inside_the_folder_is_recorded(
             self, gui, tmp_path, monkeypatch):
         """On Portable the tooling lives inside the folder, so uninstall has to

@@ -27,8 +27,8 @@ world = tp.world
 uv = pytest.importorskip("uv")
 
 
-def _record(root: Path, **entries) -> None:
-    (root / ".localm-install.json").write_text(json.dumps({"schema": 3, **entries}),
+def _record(folder: Path, **entries) -> None:
+    (folder / ".localm-install.json").write_text(json.dumps({"schema": 3, **entries}),
                                                encoding="utf-8")
 
 
@@ -205,14 +205,14 @@ def test_setup_run_again_after_a_move_records_the_folders_where_they_are_now(tmp
 
 
 def test_every_setup_records_the_cache_it_used():
-    """Each record of the environment a setup makes, and of the finished install."""
+    """Both records the console setups make, and the setup window's last one."""
     for name in ("setup.bat", "setup.sh"):
         text = (REPO / name).read_text(encoding="utf-8").replace("\\\n", " ")
         records = [line for line in text.splitlines()
                    if "install_manifest record" in line and "--venv" in line]
         assert len(records) == 2 and all("--note-uv-cache" in r for r in records), (name, records)
     gui = (REPO / "installer" / "gui.py").read_text(encoding="utf-8")
-    assert "uv_cache_dir=im.uv_cache_of(" in gui and '"--note-uv-cache"' in gui
+    assert '"--note-uv-cache"' in gui
 
 
 def test_the_uv_of_an_update_gets_its_files_as_copies(monkeypatch):

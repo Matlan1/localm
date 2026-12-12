@@ -960,10 +960,8 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
                              f"expected: {e}") from e
         # Recorded now; the manifest step at the end records again.
         try:
-            im = install_manifest()
-            im.record(ROOT, venv=str(ROOT / ".venv"),
-                      uv_cache_dir=im.uv_cache_of(ROOT, find_uv(ROOT) or "", _env_for(plan)),
-                      **_tooling_fields(ROOT, plan.portable_store))
+            install_manifest().record(ROOT, venv=str(ROOT / ".venv"),
+                                      **_tooling_fields(ROOT, plan.portable_store))
         except Exception as e:
             emit(f"[!] could not record the environment yet: {e}")
     steps.append(Step("Creating the Python environment", venv, key="venv"))
