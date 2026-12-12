@@ -368,15 +368,43 @@ def find_uv(root) -> Optional[str]:
 
 def environment(root, base=None) -> dict:
     """The environment for uv at the install at *root*: a copy of *base* (this process's
-    environment when None). For a self-contained install ``UV_CACHE_DIR`` and
-    ``UV_PYTHON_INSTALL_DIR`` are the folders inside it, whatever *base* names, and
-    ``UV_NO_CACHE`` is removed."""
+    environment when None). ``UV_CACHE_DIR`` is the cache the install's record names
+    (``uv_cache_dir``, else ``cache_dir``), else ``<root>/.cache``, whatever *base*
+    names, and ``UV_NO_CACHE`` is removed. ``UV_PYTHON_INSTALL_DIR`` is the recorded
+    ``python_dir``, else ``<root>/.python`` when that folder is there or the install is
+    self-contained; otherwise it is left as *base* has it."""
     env = dict(os.environ if base is None else base)
-    if _installed(root).get("runtime_contained"):
-        env["UV_CACHE_DIR"] = str(Path(root) / ".cache")
-        env["UV_PYTHON_INSTALL_DIR"] = str(Path(root) / ".python")
-        env.pop("UV_NO_CACHE", None)
+    record = _installed(root)
+    inside = Path(os.path.abspath(root))
+    env["UV_CACHE_DIR"] = (_recorded(root, record, "uv_cache_dir")
+                           or _recorded(root, record, "cache_dir") or str(inside / ".cache"))
+    env.pop("UV_NO_CACHE", None)
+    python = _recorded(root, record, "python_dir")
+    if not python and (record.get("runtime_contained") or (inside / ".python").is_dir()):
+        python = str(inside / ".python")
+    if python:
+        env["UV_PYTHON_INSTALL_DIR"] = python
     return env
+
+
+def _recorded(root, record: dict, key: str) -> str:
+    """The folder *record* names under *key*, "" without an absolute one. A folder inside
+    the one the record was written in is taken inside *root*, where that install is now."""
+    value = record.get(key)
+    if not isinstance(value, str) or not os.path.isabs(value):
+        return ""
+    old = record.get("root")
+    if not isinstance(old, str) or not old:
+        venv = str(record.get("venv") or "").rstrip("\\/")
+        old = os.path.dirname(venv) if os.path.basename(venv) == ".venv" else ""
+    if old:
+        try:
+            rel = os.path.relpath(os.path.abspath(value), os.path.abspath(old))
+        except ValueError:   # another drive
+            return value
+        if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
+            return os.path.abspath(os.path.join(str(root), rel))
+    return value
 
 
 def data_folder(root) -> Path:

@@ -960,8 +960,10 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
                              f"expected: {e}") from e
         # Recorded now; the manifest step at the end records again.
         try:
-            install_manifest().record(ROOT, venv=str(ROOT / ".venv"),
-                                      **_tooling_fields(ROOT, plan.portable_store))
+            im = install_manifest()
+            im.record(ROOT, venv=str(ROOT / ".venv"),
+                      uv_cache_dir=im.uv_cache_of(ROOT, find_uv(ROOT) or "", _env_for(plan)),
+                      **_tooling_fields(ROOT, plan.portable_store))
         except Exception as e:
             emit(f"[!] could not record the environment yet: {e}")
     steps.append(Step("Creating the Python environment", venv, key="venv"))
@@ -1146,7 +1148,7 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
     def manifest(emit):
         # The data folder was recorded by the data step (prepare_data).
         args = [str(venv_python(ROOT)), "-m", "localm.install_manifest",
-                "record", "--root", ".",
+                "record", "--root", ".", "--note-uv-cache",
                 "--venv", str(ROOT / ".venv"),
                 "--lib-dir", str(ROOT / "runtime" / "localm_llama_runtime" / "lib"),
                 "--shortcut", state.get("shortcut", ""),

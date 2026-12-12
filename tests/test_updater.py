@@ -451,7 +451,7 @@ def test_deps_env_points_a_contained_install_at_its_own_cache(tmp_path, monkeypa
     assert env["UV_CACHE_DIR"] == str(inst / ".cache")
     assert env["UV_PYTHON_INSTALL_DIR"] == str(inst / ".python")
     (inst / ".localm-install.json").write_text(json.dumps({"schema": 3}), encoding="utf-8")
-    assert "UV_CACHE_DIR" not in updater._deps_env(inst)
+    assert updater._deps_env(inst)["UV_CACHE_DIR"] == str(inst / ".cache")
 
 
 def test_rollback_last_restores(tmp_path, monkeypatch, sig_env):

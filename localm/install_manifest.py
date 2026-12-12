@@ -125,6 +125,7 @@ _ALL_KEYS = ("venv", "lib_dir", "lib_entries", "home_cfg", "data_dir",
              "data_created", "data_preexisting", "data_parents_created",
              "previous_data_dirs",
              "shortcut", "files", "runtime_contained", "python_dir", "cache_dir",
+             "uv_cache_dir",
              "uv_dir", "uv_exe", "uv_shared_installed", "path_dir", "command_shim",
              "path_modified")
 
@@ -351,7 +352,7 @@ def _upgrade(m: dict, root: Path) -> dict:
 
 
 _IN_ROOT_KEYS = ("venv", "lib_dir", "home_cfg", "python_dir", "cache_dir", "uv_dir",
-                 "data_dir", "command_shim")
+                 "uv_cache_dir", "data_dir", "command_shim")
 _IN_ROOT_LISTS = ("files", "previous_data_dirs", "data_parents_created")
 
 
@@ -400,13 +401,45 @@ def _write(root: Path, data: dict) -> Path:
     return p
 
 
+def uv_cache_of(root, uv="", env: Optional[dict] = None) -> str:
+    """The cache folder uv uses for the install at *root* in the environment *env*
+    (this process's when None), as ``uv cache dir`` of *uv* names it. Without *uv*: of
+    ``<root>/.uv``, else of the recorded ``uv_exe``, else of the uv on PATH (never one
+    in the current folder). "" when there is no uv or it names none, which is said on
+    stderr."""
+    if not uv:
+        from localm import sysprog
+        name = "uv.exe" if os.name == "nt" else "uv"
+        own = [Path(root) / ".uv" / name, Path(root) / ".uv" / "bin" / name]
+        named = str((load(root) or {}).get("uv_exe") or "")
+        if os.path.isabs(named):
+            own.append(Path(named))
+        uv = next((str(p) for p in own if p.is_file()), None) or sysprog.find_on_path("uv")
+    said = "no uv was found"
+    if uv:
+        flags = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {})
+        try:
+            done = subprocess.run([str(uv), "cache", "dir"], cwd=str(root), env=env,
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=60, **flags)
+        except (OSError, subprocess.SubprocessError) as e:
+            said = str(e)
+        else:
+            found = done.stdout.strip()
+            if done.returncode == 0 and os.path.isabs(found):
+                return found
+            said = done.stderr.strip() or f"uv exited {done.returncode}"
+    print(f"[install] could not record uv's cache folder: {said}", file=sys.stderr)
+    return ""
+
+
 def record(root, *, venv="", lib_dir="", home_cfg="", data_dir="",
            data_created=False, shortcut="", stamp="",
            runtime_contained=False, python_dir="", cache_dir="", uv_dir="",
            path_dir="", command_shim="", path_modified=False,
            files: Iterable[str] = (), uv_shared_installed=False, uv_exe="",
            data_preexisting: Optional[list[str]] = None,
-           data_parents_created: Iterable[str] = ()) -> Path:
+           data_parents_created: Iterable[str] = (), uv_cache_dir="") -> Path:
     """Merge what a setup step created into the manifest under *root*.
 
     Empty values leave the recorded ones alone, flags only ever turn on, and
@@ -433,7 +466,7 @@ def record(root, *, venv="", lib_dir="", home_cfg="", data_dir="",
     for key, value in (("venv", venv), ("home_cfg", home_cfg),
                        ("shortcut", shortcut), ("python_dir", python_dir),
                        ("cache_dir", cache_dir), ("uv_dir", uv_dir),
-                       ("path_dir", path_dir)):
+                       ("path_dir", path_dir), ("uv_cache_dir", uv_cache_dir)):
         if value:
             data[key] = _abs(value)
     if command_shim:
@@ -2553,6 +2586,8 @@ def main(argv=None) -> int:
     r.add_argument("--runtime-contained", action="store_true")
     r.add_argument("--python-dir", default="")
     r.add_argument("--cache-dir", default="")
+    r.add_argument("--note-uv-cache", action="store_true",
+                   help="record the cache folder uv uses in this environment")
     r.add_argument("--uv-dir", default="")
     r.add_argument("--uv-shared-installed", action="store_true")
     r.add_argument("--uv-exe", default="")
@@ -2636,7 +2671,9 @@ def main(argv=None) -> int:
                        uv_dir=args.uv_dir, uv_shared_installed=args.uv_shared_installed,
                        uv_exe=args.uv_exe,
                        path_dir=args.path_dir, command_shim=args.command_shim,
-                       path_modified=args.path_modified, files=args.file)
+                       path_modified=args.path_modified, files=args.file,
+                       uv_cache_dir=(uv_cache_of(args.root, args.uv_exe)
+                                     if args.note_uv_cache else ""))
         except (OSError, ValueError) as e:
             print(f"[install] could not record the install: {e}", file=sys.stderr)
             return 1

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""What uv gets from the environment during an update: a self-contained install's own
-cache and Python folders, and files of its own in what it installs, so that a program
-which has a library of another cache loaded does not stop the update."""
+"""What uv gets from the environment during an update: the cache the install recorded,
+else the one inside it, never one the environment names then; the Python folder of a
+self-contained install; and files of its own in what it installs, so that a program
+which has a library of the cache loaded does not stop the update."""
 
 from __future__ import annotations
 
@@ -13,16 +14,17 @@ from pathlib import Path
 
 import pytest
 
-from localm import updater
+from localm import install_manifest, updater
 from localm.media import managed_comfy_update
 from localm.update_mechanism import applier, job, packages, restoring, steps_packages
 from tests import _update_mechanism as um
 from tests import test_update_mechanism_packages as tp
-from tests.test_update_gate import _statement
+from tests.test_update_gate import REPO, _statement
 from tests.test_update_mechanism_packages import (
     ID, LIBRARY, imported, site, versions, windows_only)
 
 world = tp.world
+uv = pytest.importorskip("uv")
 
 
 def _record(root: Path, **entries) -> None:
@@ -30,7 +32,7 @@ def _record(root: Path, **entries) -> None:
                                                encoding="utf-8")
 
 
-def _install_and_release(world, tmp_path: Path, *, contained: bool) -> Path:
+def _install_and_release(world, tmp_path: Path, **recorded) -> Path:
     """An install of alpha 1.0 with an update to alpha 2.0 extracted for it."""
     root = world.install(tmp_path / "inst", ["alpha==1.0"])
     release = tmp_path / "release"
@@ -43,7 +45,7 @@ def _install_and_release(world, tmp_path: Path, *, contained: bool) -> Path:
     um.write(root, {"update-package.json": _statement(old, "1")})
     um.write(root / ".localm-update" / ID / "new",
              {**files, "update-package.json": _statement(files, "2")})
-    _record(root, runtime_contained=contained, uv_exe=world.uv)
+    _record(root, uv_exe=world.uv, **recorded)
     return root
 
 
@@ -55,18 +57,26 @@ def _holds_the_new_library(world, tmp_path: Path):
 
 
 @windows_only
-@pytest.mark.parametrize("contained", [True, False], ids=["portable", "shared"])
-def test_an_update_completes_while_another_program_has_a_new_library_loaded(
-        world, tmp_path, monkeypatch, contained):
-    root = _install_and_release(world, tmp_path, contained=contained)
-    outer = world.env["UV_CACHE_DIR"]
+@pytest.mark.parametrize("kind", ["portable", "shared", "shared-no-record"])
+def test_an_update_uses_the_installs_cache_while_another_program_has_a_library_loaded(
+        world, tmp_path, monkeypatch, kind):
+    """The other program's library comes from the shared cache ``world.env`` names. The
+    environment of the update names that cache for a portable install and one for an
+    older shared install, and another folder for a shared install that recorded it."""
+    shared = world.env["UV_CACHE_DIR"]
+    record = {"portable": {"runtime_contained": True},
+              "shared": {"uv_cache_dir": shared},
+              "shared-no-record": {}}[kind]
+    root = _install_and_release(world, tmp_path, **record)
+    named = str(tmp_path / "named-at-update") if kind == "shared" else shared
     for key, value in world.env.items():
         if key.startswith("UV_"):
             monkeypatch.setenv(key, value)
-    monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", str(tmp_path / "outer-python"))
+    monkeypatch.setenv("UV_CACHE_DIR", named)
+    monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", str(tmp_path / "named-python"))
     monkeypatch.setenv("LOCALM_HOME", str(root / "home"))
-    expected = ((str(root / ".cache"), str(root / ".python")) if contained
-                else (outer, str(tmp_path / "outer-python")))
+    expected = (shared if kind == "shared" else str(root / ".cache"),
+                str(root / ".python" if kind == "portable" else tmp_path / "named-python"))
 
     calls: list = []
     real = subprocess.run
@@ -102,30 +112,82 @@ def test_an_update_completes_while_another_program_has_a_new_library_loaded(
     assert versions(root)["alpha"] == "2.0" and imported(root, "import alpha; print(alpha.V)") == "2"
     assert 0 < checked < len(calls), calls
     assert {c[1:] for c in calls} == {(*expected, "copy")}, calls
-    assert run_it.env["UV_CACHE_DIR"] == outer, "what starts localm again keeps the user's folders"
+    assert run_it.env["UV_CACHE_DIR"] == named, "what starts localm again keeps the user's folders"
 
 
-def test_a_self_contained_install_overrides_what_the_environment_names(tmp_path, monkeypatch):
-    monkeypatch.setenv("UV_CACHE_DIR", "outer-cache")
-    monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", "outer-python")
+def _environments(root: Path) -> list:
+    return [restoring.environment(root), updater._deps_env(root)]
+
+
+def test_the_recorded_cache_and_folders_win_over_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("UV_CACHE_DIR", "named-cache")
+    monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", "named-python")
     monkeypatch.setenv("UV_NO_CACHE", "1")
-    _record(tmp_path, runtime_contained=True)
-    for env in (restoring.environment(tmp_path), updater._deps_env(tmp_path)):
-        assert env["UV_CACHE_DIR"] == str(tmp_path / ".cache")
+    _record(tmp_path, runtime_contained=True, cache_dir=str(tmp_path / ".cache"),
+            python_dir=str(tmp_path / ".python"), uv_cache_dir=str(tmp_path / "used-by-setup"))
+    for env in _environments(tmp_path):
+        assert env["UV_CACHE_DIR"] == str(tmp_path / "used-by-setup")
         assert env["UV_PYTHON_INSTALL_DIR"] == str(tmp_path / ".python")
         assert "UV_NO_CACHE" not in env
+    _record(tmp_path, cache_dir=str(tmp_path / "older-field"))
+    assert restoring.environment(tmp_path)["UV_CACHE_DIR"] == str(tmp_path / "older-field")
     over = restoring.environment(tmp_path, {"UV_CACHE_DIR": "handed-in", "OTHER": "kept"})
-    assert over["UV_CACHE_DIR"] == str(tmp_path / ".cache") and over["OTHER"] == "kept"
+    assert over["UV_CACHE_DIR"] == str(tmp_path / "older-field") and over["OTHER"] == "kept"
 
 
-@pytest.mark.parametrize("record", [None, "not json", json.dumps({"schema": 3})])
-def test_any_other_install_keeps_what_the_environment_names(tmp_path, monkeypatch, record):
-    monkeypatch.setenv("UV_CACHE_DIR", "outer-cache")
-    monkeypatch.delenv("UV_PYTHON_INSTALL_DIR", raising=False)
+@pytest.mark.parametrize("record", [None, "not json", json.dumps({"schema": 3}),
+                                    json.dumps({"schema": 3, "uv_cache_dir": "relative"})])
+def test_without_a_recorded_cache_the_one_inside_the_install_is_used(
+        tmp_path, monkeypatch, record):
+    monkeypatch.setenv("UV_CACHE_DIR", "named-cache")
+    monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", "named-python")
     if record is not None:
         (tmp_path / ".localm-install.json").write_text(record, encoding="utf-8")
-    for env in (restoring.environment(tmp_path), updater._deps_env(tmp_path)):
-        assert env["UV_CACHE_DIR"] == "outer-cache" and "UV_PYTHON_INSTALL_DIR" not in env
+    for env in _environments(tmp_path):
+        assert env["UV_CACHE_DIR"] == str(tmp_path / ".cache")
+        assert env["UV_PYTHON_INSTALL_DIR"] == "named-python"
+    (tmp_path / ".python").mkdir()
+    for env in _environments(tmp_path):
+        assert env["UV_PYTHON_INSTALL_DIR"] == str(tmp_path / ".python")
+
+
+def test_a_moved_install_uses_the_folders_where_it_is_now(tmp_path):
+    before, now = tmp_path / "before", tmp_path / "now"
+    now.mkdir()
+    _record(now, root=str(before), runtime_contained=True,
+            uv_cache_dir=str(before / ".cache"), python_dir=str(before / ".python"))
+    env = restoring.environment(now)
+    assert env["UV_CACHE_DIR"] == str(now / ".cache")
+    assert env["UV_PYTHON_INSTALL_DIR"] == str(now / ".python")
+    _record(now, root=str(before), uv_cache_dir=str(tmp_path / "outside"))
+    assert restoring.environment(now)["UV_CACHE_DIR"] == str(tmp_path / "outside")
+
+
+def test_setup_records_the_cache_its_uv_uses_and_uninstall_leaves_it(tmp_path, monkeypatch):
+    root, cache = tmp_path / "inst", tmp_path / "shared-cache"
+    root.mkdir()
+    cache.mkdir()
+    monkeypatch.setenv("UV_CACHE_DIR", str(cache))
+    monkeypatch.setenv("PATH", str(Path(uv.find_uv_bin()).parent) + os.pathsep
+                       + os.environ.get("PATH", ""))
+    assert install_manifest.main(["record", "--root", str(root), "--venv", str(root / ".venv"),
+                                  "--note-uv-cache"]) == 0
+    assert install_manifest.load(root)["uv_cache_dir"] == str(cache)
+    monkeypatch.setenv("UV_CACHE_DIR", "named-cache")
+    assert restoring.environment(root)["UV_CACHE_DIR"] == str(cache)
+    report = install_manifest.uninstall(root, dry_run=True)
+    assert str(cache) not in json.dumps(report, default=str)
+
+
+def test_every_setup_records_the_cache_it_used():
+    """Each record of the environment a setup makes, and of the finished install."""
+    for name in ("setup.bat", "setup.sh"):
+        text = (REPO / name).read_text(encoding="utf-8").replace("\\\n", " ")
+        records = [line for line in text.splitlines()
+                   if "install_manifest record" in line and "--venv" in line]
+        assert len(records) == 2 and all("--note-uv-cache" in r for r in records), (name, records)
+    gui = (REPO / "installer" / "gui.py").read_text(encoding="utf-8")
+    assert "uv_cache_dir=im.uv_cache_of(" in gui and '"--note-uv-cache"' in gui
 
 
 def test_the_uv_of_an_update_gets_its_files_as_copies(monkeypatch):
