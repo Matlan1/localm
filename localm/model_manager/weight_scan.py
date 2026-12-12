@@ -2,12 +2,14 @@
 """Integrity scan of the weight files that are not GGUF: safetensors, and
 PyTorch pickle checkpoints.
 
-A safetensors file is checked to account for every byte: its header, then the
-tensors' byte ranges one after another, each the size its dtype and shape give,
-and nothing after the last one.
+A safetensors file is checked to account for every byte: its header, which
+names each tensor's dtype, shape and byte range and nothing more, then those
+ranges one after another, each the size its dtype and shape give, and nothing
+after the last one.
 
 A checkpoint is checked without unpickling it: every global its pickles name,
-and every byte of the zip archive belonging to a member a checkpoint has."""
+that the archive holds only the members a checkpoint has and its pickles use,
+each of the size they declare, and that no bytes sit outside them."""
 
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ import struct
 import zipfile
 from pathlib import Path
 
-from .ckpt_tensors import open_capped_zip, pickle_globals, read_member_capped
+from .ckpt_tensors import PickleFacts, open_capped_zip, pickle_facts, read_member_capped
 from .gguf import _fmt_bytes, _sniff_trailing
 from .template_lint import SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport
 
@@ -25,7 +27,10 @@ PICKLE_SUFFIXES = (".pth", ".pt", ".ckpt")
 
 # The largest header the safetensors library itself accepts.
 _ST_MAX_HEADER = 100 * 1000 * 1000
-_ST_MAX_METADATA_VALUE = 4 * 1024 * 1024
+_ST_MAX_METADATA = 4 * 1024 * 1024
+_ST_MAX_NAME = 4096
+_ST_MAX_DIMS = 64
+_ST_ENTRY_KEYS = frozenset({"dtype", "shape", "data_offsets"})
 _ST_DTYPE_BITS = {
     "BOOL": 8, "F4": 4, "F6_E2M3": 6, "F6_E3M2": 6, "U8": 8, "I8": 8,
     "F8_E5M2": 8, "F8_E4M3": 8, "F8_E5M2FNUZ": 8, "F8_E4M3FNUZ": 8, "F8_E8M0": 8,
@@ -35,29 +40,54 @@ _ST_DTYPE_BITS = {
 
 _PICKLE_MAX_BYTES = 256 * 1024 * 1024
 _PICKLE_MAX_OPS = 50_000_000
+# A checkpoint in torch's format before zip archives is several pickles in a row.
+_LEGACY_PICKLES = 5
+_TORCH_DTYPES = frozenset({
+    "float16", "float32", "float64", "bfloat16", "int8", "uint8", "int16", "uint16",
+    "int32", "uint32", "int64", "uint64", "bool", "complex32", "complex64", "complex128",
+    "float8_e4m3fn", "float8_e5m2", "qint8", "quint8", "qint32"})
+# The builtins protocol 2 writes for plain values, under either module name.
+_PLAIN_BUILTINS = ("set", "frozenset", "complex", "bytearray", "slice", "range", "int",
+                   "float", "bool", "str", "bytes", "list", "dict", "tuple")
 # The globals torch.save and numpy write for tensors and plain values.
 _PICKLE_SAFE_GLOBALS = frozenset(
     {("collections", "OrderedDict"), ("torch", "Size"), ("torch", "device"),
-     ("torch.nn.parameter", "Parameter"), ("numpy", "dtype"), ("numpy", "ndarray"),
-     ("_codecs", "encode")}
+     ("torch", "Tensor"), ("torch.nn.parameter", "Parameter"),
+     ("torch.storage", "UntypedStorage"), ("torch._tensor", "_rebuild_from_type_v2"),
+     ("numpy", "dtype"), ("numpy", "ndarray"), ("_codecs", "encode")}
     | {("torch._utils", n) for n in (
-        "_rebuild_tensor", "_rebuild_tensor_v2", "_rebuild_parameter",
+        "_rebuild_tensor", "_rebuild_tensor_v2", "_rebuild_tensor_v3", "_rebuild_parameter",
         "_rebuild_parameter_with_state", "_rebuild_qtensor", "_rebuild_sparse_tensor",
         "_rebuild_meta_tensor_no_storage")}
     | {(m, n) for m in ("numpy.core.multiarray", "numpy._core.multiarray")
-       for n in ("scalar", "_reconstruct")})
-_TORCH_DTYPES = frozenset({
-    "float16", "float32", "float64", "bfloat16", "int8", "uint8", "int16", "int32",
-    "int64", "bool", "complex64", "complex128"})
+       for n in ("scalar", "_reconstruct")}
+    | {(m, n) for m in ("builtins", "__builtin__") for n in _PLAIN_BUILTINS})
 # Modules whose globals start programs, open files or connections, or import code.
 _PICKLE_EXEC_MODULES = frozenset({
     "os", "posix", "nt", "subprocess", "sys", "shutil", "socket", "builtins",
     "__builtin__", "importlib", "runpy", "code", "ctypes", "multiprocessing",
-    "webbrowser", "pty", "pickle", "marshal", "operator", "functools", "torch.hub",
-    "urllib.request", "requests", "http.client", "asyncio", "pip"})
-# Member names torch.save writes into a checkpoint archive.
-_CKPT_MEMBERS = ("data.pkl", "constants.pkl", "version", "byteorder", ".format_version",
-                 ".storage_alignment", ".data/serialization_id")
+    "webbrowser", "pty", "pickle", "marshal", "operator", "functools", "urllib",
+    "requests", "http", "asyncio", "pip"})
+_STORAGE_ITEM_BYTES = {
+    "DoubleStorage": 8, "FloatStorage": 4, "HalfStorage": 2, "BFloat16Storage": 2,
+    "LongStorage": 8, "IntStorage": 4, "ShortStorage": 2, "CharStorage": 1,
+    "ByteStorage": 1, "BoolStorage": 1, "ComplexFloatStorage": 8,
+    "ComplexDoubleStorage": 16, "UntypedStorage": 1, "QInt8Storage": 1,
+    "QUInt8Storage": 1, "QInt32Storage": 4}
+# Members torch.save writes beside the pickles and the tensor data: each a
+# short line of text.
+_CKPT_TEXT_MEMBERS = ("version", "byteorder", ".format_version", ".storage_alignment",
+                      ".data/serialization_id")
+_CKPT_TEXT_MAX = 128
+# Extra-field bytes a member may carry outside zip64 sizes and alignment padding.
+_EXTRA_MAX = 64
+
+
+def _no_duplicates(pairs: list) -> dict:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("a key appears twice")
+    return out
 
 
 def scan_safetensors(path: Path) -> ScanReport:
@@ -76,28 +106,35 @@ def scan_safetensors(path: Path) -> ScanReport:
                                          "missing or impossible")
                 return report
             try:
-                header = json.loads(f.read(n).decode("utf-8"))
-                entries = []
+                header = json.loads(f.read(n).decode("utf-8"),
+                                    object_pairs_hook=_no_duplicates)
+                entries, extra = [], []
                 for name, info in header.items():
                     if name == "__metadata__":
                         continue
                     begin, end = info["data_offsets"]
                     entries.append((begin, end, name, info["dtype"], info["shape"]))
+                    if set(info) - _ST_ENTRY_KEYS or len(name) > _ST_MAX_NAME:
+                        extra.append(name[:80])
                 entries.sort()
                 metadata = header.get("__metadata__") or {}
+                held = sum(len(str(k)) + len(str(v)) for k, v in metadata.items())
                 _check_st_entries(report, path, entries, size - 8 - n)
-                for key, value in metadata.items():
-                    if len(str(value)) > _ST_MAX_METADATA_VALUE:
-                        report.findings.append(Finding(
-                            "safetensors-metadata-payload", SEVERITY_HIGH,
-                            f"{path.name}: the metadata value {key!r} holds "
-                            f"{_fmt_bytes(len(str(value)))}; no loader needs it"))
             except (UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError,
                     RecursionError) as exc:
                 report.incomplete.append(f"{path.name}: the safetensors header could not be "
                                          f"parsed ({type(exc).__name__})")
                 return report
-            data_end = 8 + n + (entries[-1][1] if entries else 0)
+            if held > _ST_MAX_METADATA:
+                report.findings.append(Finding(
+                    "safetensors-metadata-payload", SEVERITY_HIGH,
+                    f"{path.name}: its metadata holds {_fmt_bytes(held)}; no loader needs it"))
+            if extra:
+                report.findings.append(Finding(
+                    "safetensors-header-payload", SEVERITY_MEDIUM,
+                    f"{path.name}: {len(extra)} tensor entr(ies) carry more than a dtype, "
+                    f"shape and byte range, for example {extra[0]!r}"))
+            data_end = 8 + n + max((e[1] for e in entries), default=0)
             if size > data_end:
                 report.findings.append(Finding(
                     "safetensors-trailing-data", SEVERITY_HIGH,
@@ -127,6 +164,8 @@ def _check_st_entries(report: ScanReport, path: Path, entries: list, data_len: i
         if bits is None:
             unknown.append(str(dtype))
             continue
+        if len(shape) > _ST_MAX_DIMS:
+            raise ValueError("too many dimensions")
         count = 1
         for d in shape:
             if not isinstance(d, int) or d < 0:
@@ -157,23 +196,42 @@ def _check_st_entries(report: ScanReport, path: Path, entries: list, data_len: i
             "(an incomplete download or a damaged file)"))
 
 
-def _safe_global(module: str, name: str) -> bool:
-    if (module, name) in _PICKLE_SAFE_GLOBALS:
-        return True
-    return module == "torch" and (name.endswith("Storage") or name in _TORCH_DTYPES)
+def _inner_name(name: str) -> str:
+    """A member name without the archive's top folder."""
+    return name.split("/", 1)[1] if "/" in name else name
 
 
-def _ckpt_member(name: str) -> bool:
-    inner = name.split("/", 1)[1] if "/" in name else name
-    if inner in _CKPT_MEMBERS:
-        return True
-    head, _, tail = inner.partition("/")
-    return head in ("data", "constants") and tail.isdigit()
+def _descriptor_length(f, info) -> int:
+    """The length of the data descriptor at the position of *f* that repeats the
+    sizes of *info*, or 0 when none does. Its size fields are 4 or 8 bytes and
+    its signature is optional."""
+    raw = f.read(24)
+    signed = 4 if raw[:4] == b"PK\x07\x08" else 0
+    for fmt, width in (("<QQ", 16), ("<II", 8)):
+        at = signed + 4
+        if len(raw) >= at + width and struct.unpack_from(fmt, raw, at) == (
+                info.compress_size, info.file_size):
+            return at + width
+    return 0
+
+
+def _spare_extra(extra: bytes) -> int:
+    """Bytes of the extra field *extra* that hold neither zip64 sizes nor
+    alignment padding."""
+    spare = at = 0
+    while at + 4 <= len(extra):
+        ident, length = struct.unpack_from("<HH", extra, at)
+        body = extra[at + 4:at + 4 + length]
+        if ident != 0x0001 and body.strip(b"Z\x00"):
+            spare += len(body)
+        at += 4 + length
+    return spare + len(extra[at:].strip(b"\x00"))
 
 
 def _stray_bytes(path: Path, infos: list, directory_start: int) -> int:
-    """Bytes of the archive *path* before its central directory that belong to
-    no member's header, data or data descriptor."""
+    """Bytes of the archive *path* that belong to no member: gaps before the
+    central directory, member comments, and extra fields that hold more than
+    zip sizes and padding."""
     stray = pos = 0
     with open(path, "rb") as f:
         for info in sorted(infos, key=lambda i: i.header_offset):
@@ -182,63 +240,41 @@ def _stray_bytes(path: Path, infos: list, directory_start: int) -> int:
             if len(local) != 30 or local[:4] != b"PK\x03\x04":
                 raise zipfile.BadZipFile(f"no local header for {info.filename}")
             name_len, extra_len = struct.unpack("<HH", local[26:30])
+            f.seek(name_len, 1)
+            spare = _spare_extra(f.read(extra_len)) + _spare_extra(info.extra)
+            if spare > _EXTRA_MAX:
+                stray += spare
+            stray += len(info.comment)
+            stray += max(0, info.header_offset - pos)
             end = info.header_offset + 30 + name_len + extra_len + info.compress_size
-            gap = info.header_offset - pos
-            stray += max(0, gap)
             if info.flag_bits & 0x08:
                 f.seek(end)
-                descriptor = f.read(24)
-                wide = info.file_size >= 0xFFFFFFFF or info.compress_size >= 0xFFFFFFFF
-                length = (20 if wide else 12) + (4 if descriptor[:4] == b"PK\x07\x08" else 0)
-                end += length
+                end += _descriptor_length(f, info)
             pos = end
     return stray + max(0, directory_start - pos)
 
 
-def scan_checkpoint(path: Path) -> ScanReport:
-    """Check the PyTorch checkpoint *path* without unpickling it: every global
-    its pickles name, the member names, and that no bytes sit outside them.
-    Never raises for the file: one that cannot be read or parsed gives a report
-    whose ``incomplete`` says why."""
-    report = ScanReport(path=str(path))
-    try:
-        if not zipfile.is_zipfile(path):
-            report.incomplete.append(
-                f"{path.name} is not a zip-format PyTorch checkpoint (a legacy or damaged "
-                "one), which this localm cannot check")
-            return report
-        with open_capped_zip(path) as zf:
-            infos = zf.infolist()
-            stray = _stray_bytes(path, infos, zf.start_dir)
-            strangers = [i.filename for i in infos if not _ckpt_member(i.filename)]
-            pickles = [i for i in infos if i.filename.endswith(".pkl")]
-            names: set = set()
-            for info in pickles:
-                names |= pickle_globals(read_member_capped(zf, info, _PICKLE_MAX_BYTES),
-                                        _PICKLE_MAX_OPS)
-            end_of_archive = zf.start_dir
-        with open(path, "rb") as f:
-            size = path.stat().st_size
-            f.seek(max(end_of_archive, size - 65557))
-            tail = f.read()
-            at = tail.rfind(b"PK\x05\x06")
-            after = 0
-            if at >= 0 and len(tail) >= at + 22:
-                comment = struct.unpack("<H", tail[at + 20:at + 22])[0]
-                after = len(tail) - (at + 22 + comment)
-                stray += comment
-        stray += max(0, after)
-    except Exception as exc:  # noqa: BLE001 - reported as a check that could not run.
-        report.incomplete.append(f"{path.name} could not be checked "
-                                 f"({type(exc).__name__}: {exc})")
-        return report
-    if not pickles:
-        report.incomplete.append(f"{path.name} holds no pickle, so it is not a checkpoint "
-                                 "this localm knows")
-    unsafe = sorted(f"{m}.{n}" for m, n in names if not _safe_global(m, n))
-    runs = sorted(f"{m}.{n}" for m, n in names
-                  if not _safe_global(m, n) and (m in _PICKLE_EXEC_MODULES
-                                                 or m.split(".")[0] in _PICKLE_EXEC_MODULES))
+def _after_archive(path: Path, directory_start: int) -> int:
+    """Bytes of the archive *path* after its end record, its comment included."""
+    size = path.stat().st_size
+    with open(path, "rb") as f:
+        f.seek(max(directory_start, size - 65557))
+        tail = f.read()
+    at = tail.rfind(b"PK\x05\x06")
+    if at < 0 or len(tail) < at + 22:
+        return 0
+    return len(tail) - (at + 22)
+
+
+def _safe_global(module: str, name: str) -> bool:
+    if (module, name) in _PICKLE_SAFE_GLOBALS:
+        return True
+    return module == "torch" and (name.endswith("Storage") or name in _TORCH_DTYPES)
+
+
+def _report_globals(report: ScanReport, path: Path, names: set) -> None:
+    unsafe = sorted((m, n) for m, n in names if not _safe_global(m, n))
+    runs = [f"{m}.{n}" for m, n in unsafe if m.split(".")[0] in _PICKLE_EXEC_MODULES]
     if runs:
         report.findings.append(Finding(
             "pickle-runs-code", SEVERITY_HIGH,
@@ -247,12 +283,105 @@ def scan_checkpoint(path: Path) -> ScanReport:
         report.findings.append(Finding(
             "pickle-unknown-global", SEVERITY_MEDIUM,
             f"{path.name}: it refers to more than tensors and plain values "
-            f"({', '.join(unsafe[:5])})"))
+            f"({', '.join(f'{m}.{n}' for m, n in unsafe[:5])})"))
+
+
+def _scan_legacy(report: ScanReport, path: Path) -> None:
+    """A checkpoint that is not a zip archive: list what its pickles name. Its
+    tensor data is not checked, so the report is never clean."""
+    with open(path, "rb") as f:
+        data = f.read(_PICKLE_MAX_BYTES)
+    names: set = set()
+    for _ in range(_LEGACY_PICKLES):
+        facts = pickle_facts(data, _PICKLE_MAX_OPS)
+        names |= facts.globals
+        if facts.end is None:
+            break
+        data = data[facts.end:]
+    _report_globals(report, path, names)
+    report.incomplete.append(
+        f"{path.name} is not a zip-format PyTorch checkpoint (a legacy or damaged one), so "
+        "only the names its pickles refer to were checked")
+
+
+def _check_members(report: ScanReport, path: Path, zf, infos: list, facts: list) -> None:
+    """Add to *report* each member that is no part of a checkpoint, and each
+    whose size or text is not what a checkpoint declares. *facts* is what the
+    archive's pickles refer to."""
+    storages: dict = {}
+    for fact in facts:
+        storages.update(fact.storages)
+    strangers, wrong = [], []
+    for info in infos:
+        inner = _inner_name(info.filename)
+        head, _, tail = inner.partition("/")
+        if inner.endswith(".pkl") and "/" not in inner:
+            continue
+        if inner in _CKPT_TEXT_MEMBERS:
+            if info.file_size > _CKPT_TEXT_MAX:
+                wrong.append(info.filename)
+            else:
+                text = read_member_capped(zf, info, _CKPT_TEXT_MAX)
+                if not (text.isascii() and text.decode("ascii").strip().isprintable()):
+                    wrong.append(info.filename)
+        elif head in ("data", "constants") and tail in storages:
+            kind, count = storages[tail]
+            item = _STORAGE_ITEM_BYTES.get(kind)
+            if item is not None and count is not None and info.file_size != item * count:
+                wrong.append(info.filename)
+        else:
+            strangers.append(info.filename)
     if strangers:
         report.findings.append(Finding(
             "checkpoint-extra-files", SEVERITY_MEDIUM,
-            f"{path.name}: the archive holds {len(strangers)} file(s) that are no part of a "
-            f"checkpoint, for example {strangers[0]!r}"))
+            f"{path.name}: the archive holds {len(strangers)} file(s) its pickles do not use "
+            f"and no checkpoint has, for example {strangers[0]!r}"))
+    if wrong:
+        report.findings.append(Finding(
+            "checkpoint-member-payload", SEVERITY_HIGH,
+            f"{path.name}: {len(wrong)} member(s) hold something other than what the "
+            f"checkpoint declares, for example {wrong[0]!r}"))
+
+
+def scan_checkpoint(path: Path) -> ScanReport:
+    """Check the PyTorch checkpoint *path* without unpickling it: every global
+    its pickles name, that its members are those a checkpoint has, of the
+    declared sizes, and that no bytes sit outside them. Never raises for the
+    file: one that cannot be read or parsed gives a report whose ``incomplete``
+    says why."""
+    report = ScanReport(path=str(path))
+    facts: list[PickleFacts] = []
+    try:
+        if not zipfile.is_zipfile(path):
+            _scan_legacy(report, path)
+            return report
+        with open_capped_zip(path) as zf:
+            infos = zf.infolist()
+            pickles = [i for i in infos if i.filename.endswith(".pkl")]
+            names: set = set()
+            for info in pickles:
+                data = read_member_capped(zf, info, _PICKLE_MAX_BYTES)
+                fact = pickle_facts(data, _PICKLE_MAX_OPS)
+                facts.append(fact)
+                names |= fact.globals
+                if fact.error is not None:
+                    report.incomplete.append(f"{path.name}: {info.filename} could not be read "
+                                             f"to its end ({fact.error})")
+                elif fact.end is not None and fact.end < len(data):
+                    report.findings.append(Finding(
+                        "pickle-trailing-data", SEVERITY_HIGH,
+                        f"{path.name}: {_fmt_bytes(len(data) - fact.end)} of data follow the "
+                        f"end of {info.filename}"))
+            _report_globals(report, path, names)
+            stray = _stray_bytes(path, infos, zf.start_dir) + _after_archive(path, zf.start_dir)
+            _check_members(report, path, zf, infos, facts)
+    except Exception as exc:  # noqa: BLE001 - reported as a check that could not run.
+        report.incomplete.append(f"{path.name} could not be checked "
+                                 f"({type(exc).__name__}: {exc})")
+        return report
+    if not pickles:
+        report.incomplete.append(f"{path.name} holds no pickle, so it is not a checkpoint "
+                                 "this localm knows")
     if stray:
         report.findings.append(Finding(
             "checkpoint-unreferenced-data", SEVERITY_HIGH,

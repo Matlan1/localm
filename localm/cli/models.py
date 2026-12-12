@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import contextlib
 import os
 import re
 import sys
@@ -1590,14 +1591,14 @@ def scan_cmd(target, sanitize, chat_template_file, drop_chat_template, keep_anyw
             console.print(f"[red]{escape(str(path_only))} is not a model file or folder the "
                           "scan can check.[/red]")
             sys.exit(2)
-        with model_scan.console_progress() as progress:
+        with _scan_progress(as_json) as progress:
             report = model_scan.scan_model_path(
-                path_only,
-                progress=lambda done, total: progress(path_only.name, 1, 1, done, total))
+                path_only, progress=None if progress is None else
+                lambda done, total: progress(path_only.name, 1, 1, done, total))
         _shown(str(path_only), path_only,
                report, model_scan.result_record(report, model_scan.file_stamp(path_only)))
     else:
-        with model_scan.console_progress() as progress:
+        with _scan_progress(as_json) as progress:
             rows = model_scan.scan_registered(names, use_stored=False, on_progress=progress,
                                               on_result=None if keep_anyway else _shown)
         if keep_anyway:
@@ -1630,6 +1631,14 @@ def scan_cmd(target, sanitize, chat_template_file, drop_chat_template, keep_anyw
         sys.exit(1)
 
 
+def _scan_progress(as_json: bool):
+    """The scan's progress display, or a context yielding None for ``--json``,
+    whose output holds nothing but the JSON."""
+    from ..model_manager import model_scan
+
+    return contextlib.nullcontext(None) if as_json else model_scan.console_progress()
+
+
 def _needs_attention(rec: dict) -> bool:
     """True for a scan result with unacknowledged findings or an incomplete scan."""
     verdict = rec.get("verdict")
@@ -1646,11 +1655,12 @@ def _sanitize_copy(name: str, src: Path, report, chat_template_file: Optional[st
     from rich.markup import escape
 
     from ..model_manager import model_scan
-    from ..model_manager.gguf import split_gguf_parts, write_gguf_sanitized
+    from ..model_manager.gguf import (_starts_with_gguf_magic, split_gguf_parts,
+                                      write_gguf_sanitized)
 
-    if src.is_dir() or split_gguf_parts(src.name):
+    if src.is_dir() or split_gguf_parts(src.name) or not _starts_with_gguf_magic(src):
         console.print("[red]--sanitize writes single-file GGUF models only; this model is a "
-                      "folder or a split GGUF.[/red]")
+                      "folder, a split GGUF or another kind of file.[/red]")
         return False
     template_hit = any(f.code.startswith("template-") for f in report.findings)
     if template_hit and not (chat_template_file or drop_chat_template):

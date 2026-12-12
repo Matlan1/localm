@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
 from pathlib import Path
 
 from ..server import _text_result, bool_arg
@@ -35,6 +36,40 @@ def _child_identity_env() -> dict:
     prior = env.get("PYTHONPATH")
     env["PYTHONPATH"] = pkg_root + ((os.pathsep + prior) if prior else "")
     return env
+
+
+# The model scan has no fixed duration; a doctor run that prints nothing for this
+# long is ended.
+_SCAN_QUIET_S = 900.0
+
+
+def _run_until_quiet(cmd: list, quiet_s: float, **popen) -> subprocess.CompletedProcess:
+    """Run *cmd* and collect its output (stderr merged in), ending it only when
+    it prints no line for *quiet_s* seconds, which raises
+    :class:`subprocess.TimeoutExpired`."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            **popen)
+    quiet = threading.Event()
+
+    def _expire() -> None:
+        quiet.set()
+        proc.kill()
+
+    lines: list = []
+    timer = threading.Timer(quiet_s, _expire)
+    timer.start()
+    try:
+        for line in proc.stdout:
+            timer.cancel()
+            timer = threading.Timer(quiet_s, _expire)
+            timer.start()
+            lines.append(line)
+    finally:
+        timer.cancel()
+        proc.wait()
+    if quiet.is_set():
+        raise subprocess.TimeoutExpired(cmd, quiet_s)
+    return subprocess.CompletedProcess(cmd, proc.returncode, "".join(lines), "")
 
 
 def build() -> dict[str, dict]:
@@ -140,17 +175,21 @@ def build() -> dict[str, dict]:
             # env=_child_identity_env(): a doctor that re-resolves home/code
             # from ambient state reports on the WRONG install whenever this
             # server's home came from its own location (source-checkout setup).
-            proc = subprocess.run(cmd, capture_output=True, text=True,
-                                  timeout=300 if scan_models else 60,
-                                  env=_child_identity_env(),
-                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if scan_models:
+                proc = _run_until_quiet(cmd, _SCAN_QUIET_S, env=_child_identity_env(),
+                                        creationflags=flags)
+            else:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
+                                      env=_child_identity_env(), creationflags=flags)
             output = proc.stdout
             if proc.stderr:
                 output += "\n\nStderr:\n" + proc.stderr
             return _text_result(output)
         except subprocess.TimeoutExpired:
             return _text_result(
-                f"Doctor task timed out after {300 if scan_models else 60}s", is_error=True)
+                f"Doctor printed nothing for {_SCAN_QUIET_S:.0f}s and was ended" if scan_models
+                else "Doctor task timed out after 60s", is_error=True)
         except Exception as e:
             return _text_result(f"Failed to run doctor: {e}", is_error=True)
 

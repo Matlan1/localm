@@ -1055,7 +1055,7 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
             note=", ".join(uncovered), info=True))
     if not rows and not uncovered:
         findings.append(Finding(
-            OK, "model integrity: no model is registered", info=True))
+            OK, "model integrity: no registered model has files to scan", info=True))
     return _result(MODEL_SCAN_KEY, MODEL_SCAN_LABEL, findings)
 
 

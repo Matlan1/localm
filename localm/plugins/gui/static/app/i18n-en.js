@@ -1655,7 +1655,7 @@ export const I18N_EN = {
   "models.bundledCodeAlwaysNote": "This model ships its own code, which localm does not run for this kind of model; it uses transformers' own support for it instead. That may be why this failed.",
   "models.ownCodeOff": "own code off",
   "models.integrity.findings": "unsafe file",
-  "models.integrity.findingsHint": "The integrity scan found hidden data or a suspicious chat template in this model. Do not run any command it suggests. Details and a cleaned copy: localm scan {name} --sanitize. Click to keep it as it is anyway.",
+  "models.integrity.findingsHint": "The integrity scan found hidden data or a suspicious chat template in this model. Do not run any command it suggests. Details and what to do: localm scan {name}. Click to keep it as it is anyway.",
   "models.integrity.kept": "kept as is",
   "models.integrity.keptHint": "You kept this model as it is despite these integrity findings ({when}). They are flagged again when the file changes. Details: localm scan {name}",
   "models.integrity.keepTitle": "Keep {name} as it is?",

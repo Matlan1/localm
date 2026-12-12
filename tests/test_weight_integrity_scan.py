@@ -5,15 +5,18 @@ runtime, and the scan's progress keeping an isolated diagnostics run alive."""
 from __future__ import annotations
 
 import ctypes
+import io
 import json
 import struct
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
 import pytest
 
 from localm import diagnostics
-from localm.model_manager import model_scan
+from localm.model_manager import model_scan, weight_scan
 from localm.model_manager.gguf import GGML_TYPE_BLOCKS
 from localm.model_manager.weight_scan import scan_checkpoint, scan_safetensors
 
@@ -71,17 +74,25 @@ def test_a_truncated_safetensors_file_is_found(tmp_path):
     assert "safetensors-truncated" in codes(scan_safetensors(p))
 
 
-# A protocol 2 pickle of an OrderedDict holding one rebuilt tensor.
-_HONEST_PICKLE = (b"\x80\x02ccollections\nOrderedDict\n)RX\x01\x00\x00\x00w"
-                  b"ctorch._utils\n_rebuild_tensor_v2\n(ctorch\nFloatStorage\n"
-                  b"K\x00K\x02\x85K\x01\x85tRs.")
+def _text(value: str) -> bytes:
+    return b"X" + struct.pack("<I", len(value)) + value.encode()
 
 
-def write_ckpt(path: Path, pickle_bytes: bytes = _HONEST_PICKLE, extra=()) -> Path:
+# A protocol 2 pickle of an OrderedDict holding one tensor of two floats whose
+# storage is the archive member data/0, the way torch.save writes it.
+_HONEST_PICKLE = (b"\x80\x02ccollections\nOrderedDict\n)R" + _text("w")
+                  + b"ctorch._utils\n_rebuild_tensor_v2\n(("
+                  + _text("storage") + b"ctorch\nFloatStorage\n" + _text("0") + _text("cpu")
+                  + b"K\x02tQK\x00K\x02\x85K\x01\x85tRs.")
+
+
+def write_ckpt(path: Path, pickle_bytes: bytes = _HONEST_PICKLE, extra=(),
+               members=(("archive/data/0", bytes(8)),), version: str = "3\n") -> Path:
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("archive/data.pkl", pickle_bytes)
-        z.writestr("archive/data/0", bytes(8))
-        z.writestr("archive/version", "3\n")
+        for name, data in members:
+            z.writestr(name, data)
+        z.writestr("archive/version", version)
         for name, data in extra:
             z.writestr(name, data)
     return path
@@ -190,3 +201,129 @@ def test_scan_progress_keeps_an_isolated_run_alive(monkeypatch):
     assert rep.verdict != diagnostics.ERROR, rep.error
     rep = diagnostics.run_report_isolated(timeout=2.5)
     assert rep.verdict == diagnostics.ERROR and "did not finish" in rep.error
+
+
+def _descriptor(wide: bool, size: int) -> bytes:
+    return b"PK\x07\x08" + bytes(4) + struct.pack("<QQ" if wide else "<II", size, size)
+
+
+@pytest.mark.parametrize("wide", [False, True])
+@pytest.mark.parametrize("signed", [False, True])
+def test_a_data_descriptor_of_either_width_is_measured(wide, signed):
+    info = zipfile.ZipInfo("a")
+    info.compress_size = info.file_size = 6
+    blob = _descriptor(wide, 6)[0 if signed else 4:]
+    got = weight_scan._descriptor_length(io.BytesIO(blob + b"PK\x03\x04" + bytes(30)), info)
+    assert got == len(blob)
+
+
+@pytest.mark.parametrize("payload", [
+    b"\x80\x02c__builtin__\nset\n]\x85R.",
+    b"\x80\x02c__builtin__\ncomplex\nK\x01K\x02\x86R.",
+])
+def test_plain_values_of_protocol_2_are_not_code(tmp_path, payload):
+    rep = scan_checkpoint(write_ckpt(tmp_path / "s.pth", payload, members=()))
+    assert rep.verdict == "clean", (rep.findings, rep.incomplete)
+
+
+@pytest.mark.parametrize("payload", [
+    b"\x80\x02cos\nsystem\nX\x04\x00\x00\x00echo\x85R",
+    b"\x80\x02\x82\x01cos\nsystem\nX\x04\x00\x00\x00echo\x85R.",
+])
+def test_a_broken_pickle_still_names_the_code_it_would_run(tmp_path, payload):
+    rep = scan_checkpoint(write_ckpt(tmp_path / "b.pth", payload, members=()))
+    assert "pickle-runs-code" in codes(rep) and rep.incomplete
+
+
+def test_a_legacy_pickle_that_would_run_code_is_found(tmp_path):
+    p = tmp_path / "old.pth"
+    p.write_bytes(b"\x80\x02K\x01.\x80\x02cos\nsystem\nX\x04\x00\x00\x00echo\x85R.")
+    rep = scan_checkpoint(p)
+    assert "pickle-runs-code" in codes(rep)
+
+
+@pytest.mark.parametrize("kwargs, code", [
+    ({"extra": [("archive/data/999", b"MZ" + bytes(64))]}, "checkpoint-extra-files"),
+    ({"version": "MZ" + "\x00" * 8}, "checkpoint-member-payload"),
+    ({"version": "3" * 4096}, "checkpoint-member-payload"),
+    ({"members": [("archive/data/0", bytes(8) + b"MZ" + bytes(64))]},
+     "checkpoint-member-payload"),
+    ({"pickle_bytes": _HONEST_PICKLE + b"MZ" + bytes(64)}, "pickle-trailing-data"),
+])
+def test_payloads_inside_a_checkpoint_are_found(tmp_path, kwargs, code):
+    rep = scan_checkpoint(write_ckpt(tmp_path / "p.pth", **kwargs))
+    assert code in codes(rep), (rep.findings, rep.incomplete)
+
+
+@pytest.mark.parametrize("where", ["comment", "extra"])
+def test_payloads_beside_a_member_are_found(tmp_path, where):
+    p = tmp_path / "c.pth"
+    write_ckpt(p)
+    with zipfile.ZipFile(p, "a") as z:
+        info = zipfile.ZipInfo("archive/byteorder")
+        if where == "comment":
+            info.comment = b"MZ" + bytes(range(1, 200))
+        else:
+            info.extra = struct.pack("<HH", 0x9999, 200) + bytes(range(1, 201))
+        z.writestr(info, "little")
+    assert "checkpoint-unreferenced-data" in codes(scan_checkpoint(p))
+
+
+@pytest.mark.parametrize("tensors, meta", [
+    ([("a", "F32", [2], 8)], {"k%d" % i: "x" * (3 * 1024 * 1024) for i in range(2)}),
+    ([("n" * 5000, "F32", [2], 8)], None),
+])
+def test_data_packed_into_a_safetensors_header_is_found(tmp_path, tensors, meta):
+    rep = scan_safetensors(write_st(tmp_path / "h.safetensors", tensors, meta=meta))
+    assert rep.verdict == "findings"
+
+
+def test_an_extra_key_on_a_tensor_entry_is_found(tmp_path):
+    raw = json.dumps({"a": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8],
+                            "payload": "x" * 100}}).encode()
+    p = tmp_path / "e.safetensors"
+    p.write_bytes(struct.pack("<Q", len(raw)) + raw + bytes(8))
+    assert "safetensors-header-payload" in codes(scan_safetensors(p))
+
+
+def test_a_huge_shape_is_refused_at_once(tmp_path):
+    p = write_st(tmp_path / "d.safetensors", [("a", "F32", [2 ** 60] * 200000, 8)])
+    assert scan_safetensors(p).verdict == "incomplete"
+
+
+@pytest.mark.parametrize("name", ["adapter_model.bin", "diffusion_pytorch_model.bin",
+                                  "weights.bin"])
+def test_a_pickled_bin_in_a_model_folder_is_checked(tmp_path, name):
+    folder = tmp_path / "hf"
+    folder.mkdir()
+    (folder / "tokenizer_config.json").write_text("{}")
+    write_ckpt(folder / name, b"\x80\x02cos\nsystem\nX\x04\x00\x00\x00echo\x85R.", members=())
+    assert "pickle-runs-code" in codes(model_scan.scan_model_path(folder))
+
+
+def test_a_flagged_weight_file_is_not_offered_a_gguf_cleanup(tmp_path, capsys, monkeypatch):
+    from tests.conftest import make_console_wide_and_plain
+    make_console_wide_and_plain(monkeypatch)
+    p = write_st(tmp_path / "t.safetensors", TENSORS, trailing=b"hidden")
+    rep = model_scan.scan_model_path(p)
+    model_scan.print_report("t", model_scan.result_record(rep, model_scan.file_stamp(p)),
+                            report=rep, is_gguf=True)
+    out = capsys.readouterr().out
+    assert "replace the file" in out and "--sanitize" not in out
+
+
+def test_scan_json_holds_only_json(tmp_path, cli_runner, monkeypatch):
+    from localm import cli
+    p = write_st(tmp_path / "j.safetensors", TENSORS)
+    monkeypatch.setattr(model_scan, "_PROGRESS_MIN_BYTES", 1)
+    result = cli_runner.invoke(cli.main, ["scan", str(p), "--json"])
+    assert json.loads(result.output)[0]["verdict"] == "clean", result.output
+
+
+def test_a_quiet_command_is_ended_and_a_talking_one_is_not():
+    from localm.plugins.mcpserver.tools.diagnostics import _run_until_quiet
+    talking = "import time\nfor i in range(4):\n    time.sleep(1); print(i, flush=True)"
+    done = _run_until_quiet([sys.executable, "-c", talking], 3.0)
+    assert done.stdout.split() == ["0", "1", "2", "3"]
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run_until_quiet([sys.executable, "-c", "import time; time.sleep(60)"], 1.0)

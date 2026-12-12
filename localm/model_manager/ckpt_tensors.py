@@ -85,24 +85,70 @@ def _reduce(func, args):
     return _OPAQUE
 
 
-def pickle_globals(data: bytes, max_ops: int) -> set:
-    """``{(module, name)}`` of every global the pickle *data* refers to, found
-    by replaying it the way :func:`read_checkpoint_tensors` does, so nothing in
-    it runs. Raises for a pickle this reader cannot replay to its end."""
-    seen: set = set()
-    _replay(data, seen=seen, max_ops=max_ops)
-    return seen
+class PickleFacts:
+    """What one pickle refers to. ``globals`` is ``{(module, name)}``;
+    ``storages`` maps each storage key its persistent ids name to
+    ``(storage class name, element count)``, ``(None, None)`` where the id does
+    not say; ``end`` is the offset just past its STOP opcode; ``error`` names
+    why it could not be replayed to the end, else None."""
+
+    def __init__(self):
+        self.globals: set = set()
+        self.storages: dict = {}
+        self.end: Optional[int] = None
+        self.error: Optional[str] = None
 
 
-def _replay(data: bytes, *, seen: Optional[set] = None, max_ops: int = _MAX_OPS):
+def pickle_facts(data: bytes, max_ops: int) -> PickleFacts:
+    """:class:`PickleFacts` of the pickle that starts *data*, found by replaying
+    it the way :func:`read_checkpoint_tensors` does, so nothing in it runs. A
+    pickle that cannot be replayed still has the globals its opcodes name listed.
+    Never raises."""
+    facts = PickleFacts()
+    try:
+        _replay(data, facts=facts, max_ops=max_ops)
+    except Exception as e:  # noqa: BLE001 - reported in facts.error.
+        facts.error = f"{type(e).__name__}: {e}"
+        _named_globals(data, facts, max_ops)
+    return facts
+
+
+def _named_globals(data: bytes, facts: PickleFacts, max_ops: int) -> None:
+    """Add to *facts* every global the opcodes of *data* name, as far as they
+    can be read; a STACK_GLOBAL takes the two strings pushed before it."""
+    strings: list = []
+    try:
+        for ops, (opcode, arg, _pos) in enumerate(pickletools.genops(data)):
+            if ops > max_ops:
+                return
+            if opcode.name in ("GLOBAL", "INST"):
+                module, _, attr = str(arg).partition(" ")
+                facts.globals.add((module, attr))
+            elif opcode.name == "STACK_GLOBAL" and len(strings) >= 2:
+                facts.globals.add((strings[-2], strings[-1]))
+            elif isinstance(arg, str):
+                strings.append(arg)
+    except Exception as e:  # noqa: BLE001 - a damaged tail ends the listing.
+        logger.debug("pickle global listing stopped: %s: %s", type(e).__name__, e)
+
+
+def _record_storage(facts: PickleFacts, pid) -> None:
+    if (isinstance(pid, tuple) and len(pid) >= 5 and pid[0] == "storage"
+            and isinstance(pid[2], str)):
+        kind = pid[1].name if isinstance(pid[1], _Global) else None
+        count = pid[4] if isinstance(pid[4], int) else None
+        facts.storages[pid[2]] = (kind, count)
+
+
+def _replay(data: bytes, *, facts: Optional[PickleFacts] = None, max_ops: int = _MAX_OPS):
     """The object *data* pickles, with tensors as :class:`_Tensor`, dicts, lists
-    and tuples as their Python types and everything else opaque. Every global
-    the pickle names is added to *seen* when that is given."""
+    and tuples as their Python types and everything else opaque. *facts*, when
+    given, is filled with what the pickle refers to."""
     stack: list = []
     marks: list = []
     memo: dict = {}
     ops = 0
-    for opcode, arg, _pos in pickletools.genops(data):
+    for opcode, arg, pos in pickletools.genops(data):
         ops += 1
         if ops > max_ops:
             raise _Unsupported("too many opcodes")
@@ -110,6 +156,8 @@ def _replay(data: bytes, *, seen: Optional[set] = None, max_ops: int = _MAX_OPS)
         if name in ("PROTO", "FRAME", "NOP"):
             continue
         if name == "STOP":
+            if facts is not None:
+                facts.end = pos + 1
             return stack[-1]
         if name == "MARK":
             marks.append(stack)
@@ -175,16 +223,16 @@ def _replay(data: bytes, *, seen: Optional[set] = None, max_ops: int = _MAX_OPS)
         elif name == "GLOBAL":
             module, _, attr = str(arg).partition(" ")
             stack.append(_Global(module, attr))
-            if seen is not None:
-                seen.add((module, attr))
+            if facts is not None:
+                facts.globals.add((module, attr))
         elif name == "STACK_GLOBAL":
             attr = stack.pop()
             module = stack.pop()
             if not (isinstance(module, str) and isinstance(attr, str)):
                 raise _Unsupported("STACK_GLOBAL operands")
             stack.append(_Global(module, attr))
-            if seen is not None:
-                seen.add((module, attr))
+            if facts is not None:
+                facts.globals.add((module, attr))
         elif name == "REDUCE":
             args = stack.pop()
             func = stack.pop()
@@ -193,15 +241,17 @@ def _replay(data: bytes, *, seen: Optional[set] = None, max_ops: int = _MAX_OPS)
             del stack[-(2 if name == "NEWOBJ" else 3):]
             stack.append(_OPAQUE)
         elif name in ("OBJ", "INST"):
-            if seen is not None and name == "INST":
+            if facts is not None and name == "INST":
                 module, _, attr = str(arg).partition(" ")
-                seen.add((module, attr))
+                facts.globals.add((module, attr))
             stack = marks.pop()
             stack.append(_OPAQUE)
         elif name == "BUILD":
             stack.pop()
         elif name in ("BINPERSID", "PERSID"):
-            stack.pop()
+            pid = stack.pop()
+            if facts is not None:
+                _record_storage(facts, pid)
             stack.append(_OPAQUE)
         elif name == "POP":
             stack.pop()

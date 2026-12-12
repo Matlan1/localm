@@ -59,17 +59,32 @@ def _gguf_parts(path: Path) -> list[Path]:
 
 def _weight_kind(path: Path) -> Optional[str]:
     """``gguf``, ``safetensors`` or ``checkpoint`` for a weight file the scan
-    checks, else None. A ``.bin`` counts only as a ``pytorch_model*.bin``
-    checkpoint."""
+    checks, else None. A ``.bin`` is a ``checkpoint`` when its name is one the
+    model libraries give pickled weights, or its first bytes are a zip archive's
+    or a pickle's."""
     suffix = path.suffix.lower()
     if suffix in SAFETENSORS_SUFFIXES:
         return "safetensors"
-    if suffix in PICKLE_SUFFIXES or (suffix == ".bin"
-                                     and path.name.lower().startswith("pytorch_model")):
+    if suffix in PICKLE_SUFFIXES or (suffix == ".bin" and _pickled_bin(path)):
         return "checkpoint"
     if suffix == ".gguf" or (path.is_file() and _starts_with_gguf_magic(path)):
         return "gguf"
     return None
+
+
+_PICKLED_BIN_NAMES = ("pytorch_model", "adapter_model", "diffusion_pytorch_model")
+
+
+def _pickled_bin(path: Path) -> bool:
+    if path.name.lower().startswith(_PICKLED_BIN_NAMES):
+        return True
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4)
+    except OSError:
+        return False
+    return head == b"PK\x03\x04" or (head[:1] == b"\x80" and head[1:2] in (b"\x02", b"\x03",
+                                                                          b"\x04", b"\x05"))
 
 
 def _folder_weights(folder: Path) -> list[Path]:
@@ -790,10 +805,15 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
     if verdict == VERDICT_FINDINGS and not record.get("acknowledged"):
         console.print("    [bold]What you can do:[/bold] do not run any command this model "
                       "suggests.")
-        if is_gguf is not False:
+        codes = _record_codes(record)
+        if any(c.startswith(("safetensors-", "pickle-", "checkpoint-")) for c in codes):
+            console.print("      replace the file:      do not load it; get it again from a "
+                          "publisher you trust", soft_wrap=True)
+        if any(c.startswith("gguf-") for c in codes) or (
+                is_gguf is not False and any(c.startswith("template-") for c in codes)):
             console.print(f"      write a cleaned copy:  localm scan {label} --sanitize "
                           "[--chat-template-file FILE]")
-        else:
+        elif any(c.startswith("template-") for c in codes):
             console.print("      replace the chat template in the files named above with a "
                           "reviewed one")
         if can_keep and gui:
