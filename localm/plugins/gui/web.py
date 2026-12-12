@@ -21,6 +21,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -597,6 +598,7 @@ class IntegrityKeepRequest(BaseModel):
 
 class ModelConvertRequest(BaseModel):
     model: str
+    mode: Literal["copy", "in_place"]
 
 
 class RelocateModelRequest(BaseModel):

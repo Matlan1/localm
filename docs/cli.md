@@ -413,6 +413,16 @@ localm unload [MODEL] [--force] # free VRAM on the running server: all models, o
 
 `localm rm` only deletes the file when the last alias pointing at it is removed and the file lives in `<data dir>/models`; a model registered in place is only unregistered. The confirmation prompt states exactly what will happen. When the removal would delete the file, it also refuses while a running localm server that uses this data directory (whichever folder it serves) still has that file loaded - checked regardless of `--yes`, before the confirmation prompt, since this one-shot process shares no memory with a server and has to ask over HTTP; a server it cannot reach counts as "cannot rule it out", not as a green light. `localm unload` talks to the server serving the current directory (or `LOCALM_URL`); with no argument it unloads every model that is not busy with a request and stops the image, video and music runtimes no job is using; a model still busy after a short wait is left loaded and named in the output (exit code 1 when nothing could be unloaded for that reason). A named model that is still busy after the wait is left loaded and the command exits 1. `--force` stops the requests running on a busy model (the reply being written is cut off) and unloads it. A named model that is not loaded is a no-op.
 
+### Convert a model llama.cpp cannot read
+
+```bash
+localm convert MODEL --copy       # write a converted copy beside the file and register it
+localm convert MODEL --in-place   # replace the file, once the new one is written and checked
+localm convert MODEL              # asks which
+```
+
+PrismML's ternary GGUF types (PQ2_0, PTQ1_0, PQ1_0) are converted into Q2_0 with the same weight values. `localm run` asks before it converts; a server does not convert. See [models.md](models.md#weight-formats-llamacpp-cannot-read).
+
 ### Scan models for hidden data and poisoned chat templates
 
 ```bash

@@ -67,6 +67,18 @@ def _adapter_maps(registry: dict, row_names: list) -> tuple:
     return adapter_info, attached_to, resident
 
 
+def _conversion_question(name: str, entry):
+    """The load answer asking how to convert the model *name*, or None when its
+    weights load as they are."""
+    from localm.model_manager import _entry_path, gguf_repack
+
+    path = _entry_path(entry) if isinstance(entry, dict) else None
+    if path is None or not gguf_repack.needs_conversion(Path(path)):
+        return None
+    return {"status": "confirm_required", "reason": "needs_conversion", "model": name,
+            "detail": gguf_repack.needs_conversion_message(Path(path), name)}
+
+
 def register(app: FastAPI, context: ModelRouteContext) -> None:
     active_model = context.active_model
     switch_model = context.switch_model
@@ -186,8 +198,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 if summary is not None:
                     integrity[_n] = summary
                 if p.suffix.lower() == ".gguf" and _repack.needs_conversion(p):
-                    conversion[_n] = ("done" if _repack.existing_converted(p) is not None
-                                      else "needed")
+                    conversion[_n] = "needed"
                 if p.is_dir():
                     if _uses_transformers_classes(str(p)):
                         own_code_off.add(_n)
@@ -290,8 +301,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             # Present for every model the integrity scan covers.
             if name in integrity_results:
                 row_out["integrity"] = integrity_results[name]
-            # Present for a model llama.cpp reads only from a converted copy:
-            # "needed" until that copy exists, then "done".
+            # "needed" for a model llama.cpp cannot read until it is converted.
             if name in conversions:
                 row_out["conversion"] = conversions[name]
             if context_lens.get(name) is not None:
@@ -477,6 +487,10 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             refusal = await chat_load_refusal_off_loop(req.model, registry)
             if refusal is not None:
                 raise HTTPException(422, refusal)
+            asked = await asyncio.get_running_loop().run_in_executor(
+                None, _conversion_question, req.model, registry.get(req.model))
+            if asked is not None:
+                return asked
         # Route every switch through the coordinator so a new selection preempts an
         # in-flight load instead of queuing behind it. The coordinator returns the
         # authoritative status: loaded, already_active, superseded (a newer
@@ -580,9 +594,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         from localm.discover import vram_capacity
         from localm.model_meta import cached_n_layers
         from localm.model_manager import _entry_path
-        from localm.model_manager.gguf_repack import loaded_bytes
         from localm.model_manager.gguf import (
-            gguf_architecture, gguf_input_layer_bytes,
+            gguf_architecture, gguf_file_bytes, gguf_input_layer_bytes,
             gguf_is_diffusion_architecture, gguf_kv_bytes_per_token,
             gguf_moe_pinned_expert_bytes)
         from localm.sysstats import estimate_vram
@@ -683,7 +696,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                                         "%s; the running load's estimate charges "
                                         "the whole file", type(exc).__name__, ep)
                         kv = not gguf_is_diffusion_architecture(gguf_architecture(p))
-                        return (loaded_bytes(p) or p.stat().st_size,
+                        return (gguf_file_bytes(p) or p.stat().st_size,
                                 cached_n_layers(str(p)), kv_bpt,
                                 moe_pinned, input_bytes, kv, held_pinned)
                 except (OSError, ValueError):

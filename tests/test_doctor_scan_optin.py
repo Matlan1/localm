@@ -151,7 +151,8 @@ def test_a_scan_without_self_checks_runs_only_the_scan(monkeypatch):
                             lambda name=name: pytest.fail(f"{name} ran"))
     scan = diagnostics.CheckResult(key=diagnostics.MODEL_SCAN_KEY, label="scan",
                                    status=diagnostics.OK, summary="", findings=())
-    monkeypatch.setattr(diagnostics, "check_model_integrity", lambda: scan)
+    monkeypatch.setattr(diagnostics, "check_model_integrity",
+                        lambda on_progress=None: scan)
     progress = []
 
     results = diagnostics.run_checks(lambda *ev: progress.append(ev),

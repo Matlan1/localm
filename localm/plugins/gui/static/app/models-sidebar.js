@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { buildEmptyHint, chat, lsSetScoped } from "./chat.js";
 import { recordGuiError } from "./client-log.js";
-import { $, GIB, SHELL_TOKEN, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, openModal, readSSE, streamJob, toast } from "./helpers.js";
+import { $, GIB, SHELL_TOKEN, askAndConvert, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, openModal, readSSE, streamJob, toast } from "./helpers.js";
 import { applyI18n, onLanguageReload, t, tn } from "./i18n.js";
 import { interruptedCount, loadInterrupted, onInterruptedChange, renderInterrupted } from "./interrupted-pulls.js";
 import { refreshPerfEstimate } from "./settings-perf.js";
@@ -1838,6 +1838,12 @@ export async function switchModel(model, { local = false, activate = true, selec
       repeatError: (d) => d.detail || t("sidebar.status.loadFailed"),
       beforeRetry: () => setStatus("busy", t("sidebar.status.loading", { model })),
       ask: async (d) => {
+        if (d.reason === "needs_conversion") {
+          // Converting makes its own job; the model it leaves is then loaded.
+          const ready = await askAndConvert(d.model, d.detail);
+          if (ready) setTimeout(() => switchModel(ready, { local, activate, select }), 0);
+          return null;
+        }
         const notChat = d.reason === "not_chat_model";
         const unloadAsk = d.reason === "unload_ask";
         if (d.reason === "unload_choice") {

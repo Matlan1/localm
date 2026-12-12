@@ -13,7 +13,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ### Added
 
-- **PrismML's ternary GGUF models load** (PQ2_0, PTQ1_0, PQ1_0, for example Ternary Bonsai). llama.cpp cannot read their weight format, so localm converts them once into its 2-bit format with exactly the same weight values, keeping your file unchanged. The conversion says it is running and shows progress; a Convert button on the model's card does it ahead of the first load.
+- **PrismML's ternary GGUF models load** (PQ2_0, PTQ1_0, PQ1_0, for example Ternary Bonsai). llama.cpp cannot read their weight format, so localm converts them into its 2-bit format with exactly the same weight values. It asks first: make a converted copy beside your file, or replace the file. The new file is written and checked before anything is replaced, with progress shown. Use the Convert button on the model's card, `localm convert`, or answer the question `localm run` asks.
 
 ### Changed
 

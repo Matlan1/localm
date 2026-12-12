@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
-import { $, GIB, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { emptyState, iconEl } from "../app/icons.js";
@@ -1149,39 +1149,19 @@ function integrityBadgeFor(m) {
   return badge;
 }
 
-/** For a model llama.cpp reads only from a converted copy: a Convert button
- *  until the copy exists, then a "converted" tag. Null for every other model. */
+/** A Convert button for a model llama.cpp cannot read until it is converted,
+ *  or null for every other model. */
 function conversionBadge(m) {
-  if (!m.conversion) return null;
-  if (m.conversion !== "needed") {
-    const tag = el("span", "arch-badge", t("models.convert.converted"));
-    tag.title = t("models.convert.convertedHint");
-    return tag;
-  }
+  if (m.conversion !== "needed") return null;
   const button = el("button", "btn-secondary", t("models.convert.button"));
   button.type = "button";
   button.title = t("models.convert.hint");
   button.onclick = async () => {
     button.disabled = true;
-    const r = await fetch("/api/models/convert", {
-      method: "POST", headers: authHeaders(), body: JSON.stringify({ model: m.name }),
+    const ready = await askAndConvert(m.name, t("models.convert.hint"), (pct) => {
+      button.textContent = t("models.convert.progress", { pct });
     });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      toast(data.detail || t("models.convert.failed"), true);
-      button.disabled = false;
-      return;
-    }
-    let lastLine = "";
-    const end = await streamJob(data.job_id, (line) => { lastLine = line; }, (ev) => {
-      if (ev.total) {
-        button.textContent = t("models.convert.progress",
-          { pct: Math.floor(ev.done / ev.total * 100) });
-      }
-    });
-    if (end.status !== "done" && end.status !== "disconnected") {
-      toast(lastLine || t("models.convert.failed"), true);
-    }
+    if (ready) toast(t("models.convert.done", { model: ready }));
     refreshModelsPage();
   };
   return button;

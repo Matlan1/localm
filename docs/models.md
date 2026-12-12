@@ -71,7 +71,7 @@ Everything localm can load or run, by what it does. Every list below is read fro
 
 ## Weight formats llama.cpp cannot read
 
-PrismML's ternary GGUF models (tensor types PQ2_0, PTQ1_0 and PQ1_0, for example Ternary Bonsai) use a storage format llama.cpp does not read. localm converts them, once, into llama.cpp's own 2-bit format (Q2_0): every weight keeps exactly the same value, your file is not changed, and the copy goes under `cache/gguf-converted/` in the data folder. It takes about as much disk space as the model, a little more. The conversion runs on the first load and says so, with progress; to do it ahead of time, click **Convert** on the model's card on the Models page. Removing the model removes the copy.
+PrismML's ternary GGUF models (tensor types PQ2_0, PTQ1_0 and PQ1_0, for example Ternary Bonsai) use a storage format llama.cpp does not read. localm converts them into llama.cpp's own 2-bit format (Q2_0), with exactly the same weight values, when you say so. Loading such a model asks how: make a converted copy, saved beside the model file as `<name>-converted-Q2_0.gguf` and registered as its own model, or replace the file. Either way the new file is written next to the original and checked first, so a failure or a cancel leaves your file as it was; it needs about as much free disk space as the model, a little more. The Models page has a **Convert** button on the model's card, and `localm convert <model> --copy` or `--in-place` does the same; `localm run` asks at the terminal. A server or API request never converts on its own: it answers that the model needs converting.
 
 ## Model safety
 

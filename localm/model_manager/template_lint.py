@@ -25,7 +25,7 @@ VERDICT_INCOMPLETE = "incomplete"
 
 # Bumped when a check or the stored record changes, so a stored result from an
 # older scanner reads as stale.
-SCANNER_VERSION = 3
+SCANNER_VERSION = 4
 
 _EVIDENCE_CHARS = 120
 

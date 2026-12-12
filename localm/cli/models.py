@@ -1503,6 +1503,117 @@ def add(path, name, no_hash, fast, on_duplicate, type, store, mmproj, keep_anywa
             sys.exit(1)
 
 
+def _convert_with_progress(name: str, path: Path, mode: str) -> tuple[str, Path]:
+    """Convert the model *name* at *path* (a registered name, or a path on disk)
+    in *mode*, showing how far it is; ``(name, path)`` of the model to load.
+    Exits 1 when it cannot be converted."""
+    from rich.markup import escape
+    from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn
+
+    from ..model_manager import gguf_repack
+    from ..model_manager.convert import convert_registered
+    from localm.config import load_registry
+    from ..model_manager.registry import get_model_path
+
+    try:
+        with Progress(TextColumn("[dim]{task.description}[/dim]"), BarColumn(),
+                      TaskProgressColumn(), transient=True, console=console) as bar:
+            task = bar.add_task(f"Converting {escape(path.name)}", total=None)
+
+            def _progress(done: int, total: int) -> None:
+                bar.update(task, completed=done, total=total)
+
+            def _say(line: str) -> None:
+                console.print(line, markup=False, highlight=False)
+
+            if name in load_registry():
+                result = convert_registered(name, mode, announce=_say, progress=_progress)
+                converted = get_model_path(result) or path
+            else:
+                convert = (gguf_repack.convert_in_place if mode == "in_place"
+                           else gguf_repack.convert_to_copy)
+                converted = convert(path, announce=_say, progress=_progress)
+                result = str(converted)
+    except (gguf_repack.ConversionImpossible, OSError) as exc:
+        console.print(f"[red]{escape(path.name)} was not converted:[/red] {escape(str(exc))}")
+        sys.exit(1)
+    console.print(f"[green]✓[/green] Converted. The model to load is "
+                  f"[cyan]{escape(result)}[/cyan].")
+    return result, converted
+
+
+def _ask_how_to_convert() -> Optional[str]:
+    """``copy``, ``in_place`` or None (leave it), asked at the terminal."""
+    answer = click.prompt(
+        "Convert it? 'copy' keeps your file and writes a converted one beside it, "
+        "'in-place' replaces your file, 'no' leaves it",
+        type=click.Choice(["copy", "in-place", "no"]), default="no")
+    return None if answer == "no" else answer.replace("-", "_")
+
+
+def offer_conversion(name: str, path: Path) -> tuple[str, Path]:
+    """``(name, path)`` of the model to load for *name* at *path*. A model whose
+    weight types llama.cpp cannot read is converted the way the user picks at
+    the terminal; without a terminal, or when they say no, this exits 1 with how
+    to convert it."""
+    from rich.markup import escape
+
+    import localm.model_manager as _mm
+
+    from ..model_manager import gguf_repack
+
+    if path.suffix.lower() != ".gguf" or not gguf_repack.needs_conversion(path):
+        return name, path
+    console.print(f"[yellow]{escape(gguf_repack.needs_conversion_message(path, name))}[/yellow]")
+    mode = _ask_how_to_convert() if _mm.can_prompt() else None
+    if mode is None:
+        sys.exit(1)
+    return _convert_with_progress(name, path, mode)
+
+
+@main.command("convert")
+@click.argument("model", shell_complete=_complete_model_name)
+@click.option("--in-place", "mode", flag_value="in_place",
+              help="Replace the model's file with the converted one.")
+@click.option("--copy", "mode", flag_value="copy",
+              help="Write a converted copy beside the model's file and register it.")
+def convert_cmd(model, mode):
+    """Convert a model whose weight format llama.cpp cannot read (PrismML's
+    ternary GGUF types) into Q2_0, weight for weight.
+
+    Without --in-place or --copy you are asked which.
+
+    \b
+    Examples:
+      localm convert ternary-bonsai --copy
+      localm convert ternary-bonsai --in-place
+    """
+    from rich.markup import escape
+
+    import localm.model_manager as _mm
+
+    from ..model_manager import gguf_repack
+    from ..model_manager.registry import get_model_path
+
+    path = get_model_path(model)
+    if path is None and Path(model).expanduser().is_file():
+        path = Path(model).expanduser()
+    if path is None:
+        console.print(f"[red]No registered model or file named {escape(model)}.[/red]")
+        sys.exit(2)
+    if not gguf_repack.needs_conversion(path):
+        console.print(f"{escape(model)} does not need converting: llama.cpp reads it as it is.")
+        return
+    if mode is None:
+        if not _mm.can_prompt():
+            console.print("[red]Say how: --copy or --in-place.[/red]")
+            sys.exit(2)
+        mode = _ask_how_to_convert()
+        if mode is None:
+            return
+    _convert_with_progress(model, path, mode)
+
+
 @main.command("scan")
 @click.argument("target", required=False, shell_complete=_complete_model_name)
 @click.option("--deep", is_flag=True,

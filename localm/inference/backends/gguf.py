@@ -299,10 +299,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
     # The file the worker loads when it is not model_path (its scale-repaired
     # copy), and why a refusal for a missing weight scale still stands.
     _load_path: Optional[str] = None
-    # The Q2_0 copies of the model and of the draft model (gguf_repack), when
-    # llama.cpp cannot read their own weight types.
-    _weights_path: Optional[str] = None
-    _draft_weights_path: Optional[str] = None
     _scale_repair_note: Optional[str] = None
 
     def __init__(
@@ -778,11 +774,15 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             gguf_pretokenizer(Path(self.model_path)))
         if refusal is not None:
             raise PretokenizerUnusableModelError(refusal)
-        # Weight types llama.cpp cannot read are converted first, so sizing and
-        # the load both read the file that is loaded.
-        self._weights_path = self._converted_weights(self.model_path)
+        # Weight types llama.cpp cannot read are refused; converting is the
+        # user's choice.
+        from localm.model_manager import gguf_repack
+        read = [self.model_path]
         if getattr(self, "spec_source", None) == "draft" and self.spec_draft_model:
-            self._draft_weights_path = self._converted_weights(str(self.spec_draft_model))
+            read.append(str(self.spec_draft_model))
+        for path in read:
+            if gguf_repack.needs_conversion(Path(path)):
+                raise UnsupportedModelRoleError(gguf_repack.needs_conversion_message(path))
         # Place the draft model before the target's GPU layers are sized.
         if (getattr(self, "spec_source", None) == "draft"
                 and not self._decide_draft_placement()):
@@ -841,43 +841,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         finally:
             end_shared_gpu_reading()
 
-    def _converted_weights(self, path: str) -> Optional[str]:
-        """None when llama.cpp reads the weight types of the GGUF *path*; else
-        the path of its Q2_0 copy, converting it first when there is none. Says
-        that it is converting and shows how far it is. Raises
-        ModelLoadCancelled when the cancel event ends the conversion, and
-        RuntimeError naming why it cannot be converted."""
-        from rich.markup import escape
-        from rich.progress import (BarColumn, Progress, TaskProgressColumn, TextColumn,
-                                   TimeElapsedColumn)
-
-        from localm.model_manager import gguf_repack
-
-        source = Path(path)
-        if not gguf_repack.needs_conversion(source):
-            return None
-        try:
-            found = gguf_repack.existing_converted(source)
-            if found is None:
-                with Progress(TextColumn("[dim]{task.description}[/dim]"), BarColumn(),
-                              TaskProgressColumn(), TimeElapsedColumn(), transient=True,
-                              console=console) as bar:
-                    task = bar.add_task(f"Converting {escape(source.name)}", total=None)
-                    found = gguf_repack.ensure_converted(
-                        source, cancel=self._load_cancel,
-                        announce=lambda line: console.print(f"  {line}", markup=False),
-                        progress=lambda done, total: bar.update(task, completed=done,
-                                                                total=total))
-        except gguf_repack.ConversionCancelled:
-            raise ModelLoadCancelled(
-                f"loading {source.name} was superseded while it was being converted") from None
-        except (gguf_repack.ConversionImpossible, OSError) as exc:
-            raise RuntimeError(f"{source.name} could not be converted for llama.cpp: {exc}") from exc
-        console.print(f"  loading the converted copy of this file ({found.size / 1024**3:.1f} GB "
-                      f"in {found.path.parent}); your file is unchanged",
-                      markup=False, highlight=False)
-        return str(found.path)
-
     def _load_native_repairing_scales(self) -> None:
         """Run ``_load_native``, loading the scale-repaired copy of the file
         (``gguf_scale_repair``) when one exists, and repairing the file and
@@ -894,8 +857,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             ScaleRepairCancelled, ScaleRepairImpossible, existing_repaired_copy,
             repair_model_file)
 
-        original = Path(self._weights_path or self.model_path)
-        self._load_path = str(original)
+        original = Path(self.model_path)
+        self._load_path = self.model_path
         self._scale_repair_note = None
         repaired = False
         known = existing_repaired_copy(original)
@@ -1242,7 +1205,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             self.applied_gpu_split = None
 
         params = dict(
-            model_path=self._load_path or self._weights_path or self.model_path,
+            model_path=self._load_path or self.model_path,
             mmproj_path=self.mmproj_path,       # vision via mtmd, in the child
             n_ctx=self.n_ctx,
             n_gpu_layers=gpu_layers,
@@ -1266,8 +1229,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         if source is not None and source != ("mtp" if self.mtp_enabled else "off"):
             params["spec_source"] = source
         if source == "draft":
-            params["spec_draft_model"] = (self._draft_weights_path
-                                          or getattr(self, "spec_draft_model", None))
+            params["spec_draft_model"] = getattr(self, "spec_draft_model", None)
             params["spec_draft_gpu"] = bool(getattr(self, "draft_model_on_gpu", True))
         if getattr(self, "spec_draft_tokens", None) is not None:
             params["spec_draft_tokens"] = int(self.spec_draft_tokens)

@@ -81,20 +81,14 @@ def alternate_layout_files(folder: Path) -> frozenset[Path]:
 
 
 def model_footprint_bytes(model_path: Any) -> int:
-    """Size of what loading a model reads: a single GGUF file (the converted
-    copy's size when it needs conversion, ``gguf_repack``), or a sharded HF
-    directory's size on disk.
+    """On-disk size of a model: a single GGUF file, or a sharded HF directory.
 
     The directory walk is bounded (see _FOOTPRINT_MAX_FILES).
     """
     from localm.debuglog import logger     # function-scoped import
     p = Path(model_path)
     if p.is_file():
-        size = p.stat().st_size
-        if p.suffix.lower() == ".gguf":
-            from localm.model_manager.gguf_repack import conversion_growth
-            size += conversion_growth(p)
-        return size
+        return p.stat().st_size
     if p.is_dir():
         total = 0
         seen = 0

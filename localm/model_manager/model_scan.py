@@ -81,10 +81,6 @@ def _named_kind(path: Path) -> Optional[str]:
     return "gguf" if suffix == ".gguf" else None
 
 
-# The suffixes a weight file in a model folder has.
-_STAMP_SUFFIXES = frozenset((*SAFETENSORS_SUFFIXES, *PICKLE_SUFFIXES, ".bin", ".gguf"))
-
-
 _PICKLED_BIN_NAMES = ("pytorch_model", "adapter_model", "diffusion_pytorch_model")
 
 
@@ -238,27 +234,48 @@ def scan_model_path(path: Path, progress=None) -> ScanReport:
 
 
 def file_stamp(path: Path) -> Optional[list]:
-    """``[[name, size, mtime_ns], ...]`` of the files the scan of *path* reads,
-    or None when one cannot be stat'ed."""
+    """What a scan of *path* records to tell later whether what it read has
+    changed: ``[[name, size, mtime_ns], ...]`` of the files it reads and, for a
+    folder model, ``[folder + "/", 0, mtime_ns]`` of the folder and each folder
+    in it, whose time moves when a file is added or removed. None when one
+    cannot be stat'ed. It lists a folder, so it is taken by a scan only;
+    :func:`stamp_current` checks a stamp without listing anything."""
     path = Path(path)
     try:
-        if path.is_dir():
-            files = [path / n for n in _HF_TEMPLATE_FILES if (path / n).is_file()]
-            files += sorted(path.glob("additional_chat_templates/*.jinja"))
-            files += sorted(p for p in path.rglob("*")
-                            if p.suffix.lower() in _STAMP_SUFFIXES and p.is_file())
-        elif _weight_kind(path) == "gguf":
+        if not path.is_dir():
             files = _gguf_parts(path)
-        else:
-            files = [path]
+            return [[p.name, p.stat().st_size, p.stat().st_mtime_ns] for p in files]
+        files = [path / n for n in _HF_TEMPLATE_FILES if (path / n).is_file()]
+        files += sorted(path.glob("additional_chat_templates/*.jinja"))
+        files += _folder_weights(path)
         out = []
         for p in files:
             st = p.stat()
-            name = p.relative_to(path).as_posix() if path.is_dir() else p.name
-            out.append([name, st.st_size, st.st_mtime_ns])
+            out.append([p.relative_to(path).as_posix(), st.st_size, st.st_mtime_ns])
+        folders = [path, *sorted(p for p in path.rglob("*") if p.is_dir())]
+        for d in folders:
+            name = "" if d == path else d.relative_to(path).as_posix()
+            out.append([name + "/", 0, d.stat().st_mtime_ns])
         return out
     except OSError:
         return None
+
+
+def stamp_current(path: Path, stamp) -> bool:
+    """Whether what :func:`file_stamp` recorded in *stamp* for the model at
+    *path* is still so. Stats the recorded names only; lists and opens nothing."""
+    path = Path(path)
+    if not isinstance(stamp, list) or not stamp:
+        return False
+    try:
+        root = path if path.is_dir() else path.parent
+        for name, size, mtime in stamp:
+            st = (root / name).stat()
+            if st.st_mtime_ns != mtime or (not name.endswith("/") and st.st_size != size):
+                return False
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
 
 
 def result_record(report: ScanReport, stamp: Optional[list]) -> dict:
@@ -321,7 +338,7 @@ def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple
         return STATE_STALE, rec
     if not _record_valid(rec):
         return STATE_UNREADABLE, None
-    if path is not None and (rec.get("stamp") is None or rec.get("stamp") != file_stamp(path)):
+    if path is not None and not stamp_current(path, rec.get("stamp")):
         return STATE_STALE, rec
     if rec.get("verdict") == VERDICT_PENDING:
         return STATE_PENDING, rec
@@ -335,7 +352,8 @@ def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
     ``scanned_at`` and ``acknowledged`` (when the user kept it, else None). None for a model the scan does not cover that has no
     record."""
     state, rec = integrity_state(entry, path)
-    if state in (STATE_MISSING, STATE_STALE) and not scannable(path):
+    # A folder is not listed here: it is shown as not scanned until a scan reads it.
+    if state in (STATE_MISSING, STATE_STALE) and not path.is_dir() and not scannable(path):
         return None
     out: dict = {"state": state}
     if state == STATE_FRESH and rec is not None:
@@ -377,8 +395,8 @@ def acknowledgement(entry: Optional[dict], path: Path, record: Optional[dict]) -
         return None
     if not _str_list(ack.get("codes")) or not isinstance(ack.get("stamp"), list):
         return None
-    stamp = file_stamp(path)
-    if stamp is None or ack.get("stamp") != stamp:
+    stamp = record.get("stamp")
+    if ack.get("stamp") != stamp or not stamp_current(path, stamp):
         return None
     codes = _record_codes(record)
     if not codes or not codes <= set(ack["codes"]):
@@ -395,9 +413,9 @@ def acknowledge(names: Iterable[str], path: Path, record: dict) -> dict:
     from localm.config import update_registry
     if record.get("verdict") != VERDICT_FINDINGS:
         raise ValueError("there is no finding to acknowledge")
-    stamp = file_stamp(path)
-    if stamp is None:
-        raise OSError(f"{path} cannot be read")
+    stamp = record.get("stamp")
+    if not stamp_current(path, stamp):
+        raise OSError(f"{path} cannot be read, or changed since its scan")
     ack = {"stamp": stamp, "codes": sorted(_record_codes(record)),
            "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
     wanted = set(names)
@@ -496,7 +514,7 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
                     on_progress(name, at, len(by_path), done, total)
 
             report = scan_model_path(p, progress=_step)
-            if file_stamp(p) != before:
+            if not stamp_current(p, before):
                 report.incomplete.append("the file changed while it was scanned; scan it again")
             rec = result_record(report, before)
             try:
@@ -678,6 +696,15 @@ def console_progress():
     yield _line
 
 
+def _path_stamp(path: Path) -> Optional[tuple]:
+    """Size and time of the file or folder *path* itself, or None."""
+    try:
+        st = path.stat()
+    except (OSError, ValueError):
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
 def registry_snapshot() -> dict:
     """``{name: (path, stamp)}`` of every registry entry, to find later which
     entries a pull or an add created or changed."""
@@ -687,7 +714,7 @@ def registry_snapshot() -> dict:
     for name, entry in load_registry().items():
         ep = _entry_path(entry)
         if ep is not None:
-            snap[name] = (ep, file_stamp(Path(ep)))
+            snap[name] = (ep, _path_stamp(Path(ep)))
     return snap
 
 
@@ -702,7 +729,7 @@ def changed_since(snapshot: dict) -> list[str]:
         if ep is None:
             continue
         before = snapshot.get(name)
-        if before is None or before[0] != ep or before[1] != file_stamp(Path(ep)):
+        if before is None or before[0] != ep or before[1] != _path_stamp(Path(ep)):
             out.append(name)
     return out
 

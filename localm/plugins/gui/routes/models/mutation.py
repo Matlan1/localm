@@ -122,24 +122,22 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
 
     @app.post("/api/models/convert", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
     async def model_convert(req: ModelConvertRequest, request: Request):
-        """Write the copy llama.cpp can read of a model whose weight types it
-        cannot (``gguf_repack``), as a job, ahead of the model's first load.
-        409 when the model needs no conversion, is converted already, or a
-        conversion is running."""
+        """Convert a model whose weight types llama.cpp cannot read, as a job:
+        ``mode`` ``copy`` writes and registers a converted copy beside the model
+        file, ``in_place`` replaces the file. The job's last progress event has
+        phase ``done`` and the ``name`` of the model that can be loaded. 409
+        when the model needs no conversion or a conversion is running."""
         from localm.model_manager import _entry_path, gguf_repack
+        from localm.model_manager.convert import convert_registered
         registry = _require_registered(req.model)
         ep = _entry_path(registry[req.model])
         refusal = "This model does not need converting."
         if ep is None:
             raise HTTPException(409, refusal)
         source = Path(ep)
-
-        def _needed():
-            return (gguf_repack.needs_conversion(source)
-                    and gguf_repack.existing_converted(source) is None)
-
         loop = asyncio.get_running_loop()
-        if not await loop.run_in_executor(get_plugin_executor(), _needed):
+        if not await loop.run_in_executor(get_plugin_executor(),
+                                          gguf_repack.needs_conversion, source):
             raise HTTPException(409, refusal)
         if jobs.has_running("model-convert"):
             raise HTTPException(409, "A model is being converted already.")
@@ -155,8 +153,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                                  unit="bytes", name=req.model)
 
             try:
-                gguf_repack.ensure_converted(
-                    source, cancel=job.cancel_event, progress=_progress,
+                name = convert_registered(
+                    req.model, req.mode, cancel=job.cancel_event, progress=_progress,
                     announce=lambda line: job.push({"type": "line", "text": line}))
             except gguf_repack.ConversionCancelled:
                 job.raise_if_cancelled()
@@ -164,8 +162,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             except (gguf_repack.ConversionImpossible, OSError) as e:
                 job.push({"type": "line", "text": f"Conversion failed: {e}"})
                 return False
-            job.push({"type": "line",
-                      "text": "Converted. The model now loads from the converted copy."})
+            job.push({"type": "line", "text": f"Converted. Load {name}."})
+            job.progress(phase="done", done=1, total=1, unit="models", name=name)
             return True
 
         job = jobs.start_fn("model-convert", _convert, owner=principal_id(request),

@@ -10,6 +10,7 @@ import json
 import struct
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -373,20 +374,40 @@ def test_a_command_printing_other_scripts_is_collected_not_hung():
     assert done.stdout.count("model") == 500
 
 
-def test_stamping_and_listing_a_model_folder_opens_no_weight_file(tmp_path, monkeypatch):
+def test_checking_a_scanned_folder_lists_and_opens_nothing(tmp_path, monkeypatch):
     folder = tmp_path / "hf"
-    write_st(folder / "model.safetensors", TENSORS)
-    (folder / "pytorch_model.bin").write_bytes(b"x")
-    (folder / "data.bin").write_bytes(b"x")
-    (folder / "notes.txt").write_text("x")
+    write_st(folder / "unet" / "model.safetensors", TENSORS)
+    record = model_scan.result_record(model_scan.scan_model_path(folder),
+                                      model_scan.file_stamp(folder))
+    entry = {model_scan.INTEGRITY_KEY: record}
 
-    def _opened(path):
-        raise AssertionError(f"opened {path}")
+    def _refuse(*args, **kwargs):
+        raise AssertionError("a folder was listed or a file opened")
 
-    monkeypatch.setattr(model_scan, "_starts_with_gguf_magic", _opened)
-    monkeypatch.setattr(model_scan, "_pickled_bin", _opened)
-    assert [name for name, _size, _time in model_scan.file_stamp(folder)] == [
-        "data.bin", "model.safetensors", "pytorch_model.bin"]
+    for name in ("rglob", "glob", "iterdir"):
+        monkeypatch.setattr(Path, name, _refuse)
+    monkeypatch.setattr(model_scan, "_starts_with_gguf_magic", _refuse)
+    monkeypatch.setattr(model_scan, "_pickled_bin", _refuse)
+    assert model_scan.integrity_summary(entry, folder)["state"] == "fresh"
+    assert model_scan.integrity_summary({}, folder) == {"state": "missing"}
+
+
+@pytest.mark.parametrize("change", ["rewrite", "add", "add_folder", "remove"])
+def test_a_changed_model_folder_is_no_longer_fresh(tmp_path, change):
+    folder = tmp_path / "hf"
+    weights = write_st(folder / "unet" / "model.safetensors", TENSORS)
+    stamp = model_scan.file_stamp(folder)
+    assert model_scan.stamp_current(folder, stamp)
+    time.sleep(0.05)
+    if change == "rewrite":
+        write_st(weights, TENSORS, trailing=b"x")
+    elif change == "add":
+        write_st(folder / "unet" / "more.safetensors", TENSORS)
+    elif change == "add_folder":
+        write_st(folder / "vae" / "model.safetensors", TENSORS)
+    else:
+        weights.unlink()
+    assert not model_scan.stamp_current(folder, stamp)
 
 
 def test_a_stopped_command_takes_its_children_with_it(tmp_path):
