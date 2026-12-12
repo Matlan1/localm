@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""GUI diagnostics routes: run localm's ACTIVE self-checks and read the result.
+"""GUI diagnostics routes: run localm's ACTIVE self-checks or the model scan and
+read the result.
 
   POST /api/doctor/run  -> start the checks as a background JOB; {"job_id"}
   GET  /api/doctor      -> the last report, plus whether a run is in flight
@@ -11,10 +12,12 @@ the ComfyUI hint, the Python version, package versions - has its own GUI form
 (``/api/stats``, ``/api/gpus``, ``/api/backend``, the Plugins page,
 ``/api/comfy/managed-status``, ``POST /api/bug-report``).
 
-The model integrity scan is a sixth check that runs only when the POST body
-says ``{"scan_models": true}`` (the GUI's "Run with model scan" button, the
-counterpart of ``localm doctor --scan-models``); every other run leaves the
-models unscanned.
+The model integrity scan runs only when the POST body says
+``{"scan_models": true}``: after the five checks (the counterpart of ``localm
+doctor --scan-models``), or on its own with ``"self_checks": false`` as well (the
+GUI's "Run model scan" button). Every other run leaves the models unscanned. A
+scan on its own keeps its result apart from the self-checks' one: it is read back
+under ``model_scan`` in ``GET /api/doctor``.
 
 The aggregate verdict is therefore worded as a statement about THESE CHECKS,
 never about the machine.
@@ -47,9 +50,10 @@ from localm.inference.http_server import (
     caller_is_operator, path_formatter, principal_id, require_scope,
 )
 
-# The job kind, which is also what ``has_running`` is keyed on. One run at a
+# The job kinds, which ``has_running`` is keyed on. One run of either kind at a
 # time.
 _KIND = "diagnostics"
+_SCAN_KIND = "model-scan"
 
 
 def _blank_state() -> dict:
@@ -61,71 +65,86 @@ def _blank_state() -> dict:
             "progress": None, "report": None, "scan_models": False}
 
 
-def _snapshot(app: FastAPI, jobs) -> dict:
-    """The GET body. ``running`` comes from the job manager rather than from a
-    flag this module maintains, so a worker thread that died without finishing
-    cannot leave the card spinning forever.
-
-    The worker WRITES this dict from a thread while the event loop READS it here.
-    Nothing is lost (one run at a time, so one writer), but the three progress
-    fields have to be read as a set: fetched one by one they could come from two
-    different updates and report a phase against the wrong count. They are stored
-    as ONE object and swapped in a single assignment, so a reader gets a
-    consistent triple or the previous one, never a mixture."""
-    st = getattr(app.state, "diagnostics_run", None) or _blank_state()
-    running = jobs.has_running(_KIND)
+def _view(st: dict, running: bool, keys: tuple) -> dict:
+    """One run's fields as the GET body carries them. *keys* are the checks it
+    covers."""
+    labels = {**diagnostics.CHECK_LABELS,
+              diagnostics.MODEL_SCAN_KEY: diagnostics.MODEL_SCAN_LABEL}
     return {
         "running": running,
         "job_id": st["job_id"],
         "started_at": st["started_at"],
         "finished_at": st["finished_at"],
-        # Only while something is in flight: a phase left over from a finished
-        # run reads as a check still going.
+        # Only while something is in flight.
         "progress": st["progress"] if running else None,
         "report": st["report"],
-        # What this endpoint checks, so a client can name the five before the
-        # first run.
-        "scan_models": bool(st.get("scan_models")),
-        "covers": [{"key": k, "label": diagnostics.CHECK_LABELS[k]}
-                   for k in diagnostics.CHECK_KEYS]
-                  + ([{"key": diagnostics.MODEL_SCAN_KEY,
-                       "label": diagnostics.MODEL_SCAN_LABEL}]
-                     if st.get("scan_models") else []),
+        "covers": [{"key": k, "label": labels[k]} for k in keys],
     }
+
+
+def _snapshot(app: FastAPI, jobs) -> dict:
+    """The GET body: the last self-check run at the top level, the last model
+    scan run on its own under ``model_scan``. ``running`` comes from the job
+    manager rather than from a flag this module maintains, so a worker thread
+    that died without finishing cannot leave the card spinning forever.
+
+    The worker WRITES these dicts from a thread while the event loop READS them
+    here. Nothing is lost (one run at a time, so one writer), but the three
+    progress fields have to be read as a set: they are stored as ONE object and
+    swapped in a single assignment, so a reader gets a consistent triple or the
+    previous one, never a mixture."""
+    st = getattr(app.state, "diagnostics_run", None) or _blank_state()
+    scan = getattr(app.state, "model_scan_run", None) or _blank_state()
+    included_scan = bool(st.get("scan_models"))
+    keys = diagnostics.CHECK_KEYS + (
+        (diagnostics.MODEL_SCAN_KEY,) if included_scan else ())
+    body = _view(st, jobs.has_running(_KIND), keys)
+    body["scan_models"] = included_scan
+    body["model_scan"] = _view(scan, jobs.has_running(_SCAN_KIND),
+                               (diagnostics.MODEL_SCAN_KEY,))
+    return body
 
 
 def register(app: FastAPI, ctx) -> None:
     jobs = ctx.jobs
     app.state.diagnostics_run = _blank_state()
+    app.state.model_scan_run = _blank_state()
 
     @app.get("/api/doctor",
              dependencies=[Depends(require_scope(scopes.CONFIG_READ))])
     async def doctor_report_ep(request: Request):
-        """The last diagnostics report, or nulls when nothing has been run.
+        """The last self-check report and the last model scan report, or nulls
+        where nothing has been run.
 
         Read-only and cheap: it runs no probe and starts no process, so a card
-        may poll it while a run is in flight. Every string in ``report`` is
+        may poll it while a run is in flight. Every string in a ``report`` is
         path-scrubbed (``http_server.path_formatter``) for a caller other than
         the local operator."""
         snap = _snapshot(request.app, jobs)
-        if snap["report"] is not None and not caller_is_operator(request):
-            snap["report"] = map_strings(snap["report"], path_formatter(request))
+        if not caller_is_operator(request):
+            for view in (snap, snap["model_scan"]):
+                if view["report"] is not None:
+                    view["report"] = map_strings(view["report"],
+                                                 path_formatter(request))
         return snap
 
     @app.post("/api/doctor/run",
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
     async def doctor_run_ep(request: Request):
-        """Run the five active self-checks in a child interpreter, as a job.
+        """Run the self-checks, the model scan or both in a child interpreter,
+        as a job.
 
-        The optional JSON body ``{"scan_models": true}`` adds the model
-        integrity scan; without it the models are not scanned. Any other value
-        of ``scan_models`` is a 400.
+        Optional JSON body, both values booleans: ``scan_models`` (default false)
+        adds the model integrity scan, ``self_checks`` (default true) set to
+        false leaves out the five active checks. Any other value, or both off,
+        is a 400.
 
         Refuses (409) while one is already running. Returns the job id so a
         client can stream it; the structured result is read back from
         ``GET /api/doctor``, never parsed out of the job log."""
         raw = await request.body()
         scan_models = False
+        self_checks = True
         if raw.strip():
             try:
                 body = json.loads(raw)
@@ -136,8 +155,15 @@ def register(app: FastAPI, ctx) -> None:
             scan_models = body.get("scan_models", False)
             if not isinstance(scan_models, bool):
                 raise HTTPException(400, "scan_models must be true or false.")
-        if jobs.has_running(_KIND):
-            raise HTTPException(409, "A diagnostics run is already in progress.")
+            self_checks = body.get("self_checks", True)
+            if not isinstance(self_checks, bool):
+                raise HTTPException(400, "self_checks must be true or false.")
+        if not self_checks and not scan_models:
+            raise HTTPException(400, "Nothing to run: self_checks is false and "
+                                     "scan_models is not true.")
+        if jobs.has_running(_KIND) or jobs.has_running(_SCAN_KIND):
+            raise HTTPException(
+                409, "A diagnostics run or model scan is already in progress.")
 
         # Published BEFORE start_fn, which starts its thread immediately: if the
         # reset happened after, a fast run could have its result overwritten by
@@ -146,7 +172,10 @@ def register(app: FastAPI, ctx) -> None:
         state = _blank_state()
         state["started_at"] = time.time()
         state["scan_models"] = scan_models
-        request.app.state.diagnostics_run = state
+        if self_checks:
+            request.app.state.diagnostics_run = state
+        else:
+            request.app.state.model_scan_run = state
 
         def _work(job) -> bool:
             def _progress(key, label, done, total):
@@ -158,22 +187,35 @@ def register(app: FastAPI, ctx) -> None:
                 state["progress"] = {"phase": label, "done": done, "total": total}
 
             report = diagnostics.run_report_isolated(on_progress=_progress,
-                                                     scan_models=scan_models)
+                                                     scan_models=scan_models,
+                                                     self_checks=self_checks)
             # finished_at BEFORE report, so a reader that can see the report can
             # always see when it landed. The reverse order leaves a window where
             # a finished report looks like it never finished.
             state["finished_at"] = time.time()
             state["report"] = report.as_dict()
-            job.push({"type": "line", "text": _job_line(report)})
+            line = _job_line(report) if self_checks else _scan_job_line(report)
+            job.push({"type": "line", "text": line})
             # The JOB failed only when the RUN could not be completed. A
             # report that ran and found a real fault is a successful run with a
             # failing verdict.
             return report.verdict != diagnostics.ERROR
 
-        job = jobs.start_fn(_KIND, _work, owner=principal_id(request),
-                            label="System diagnostics")
+        job = jobs.start_fn(_KIND if self_checks else _SCAN_KIND, _work,
+                            owner=principal_id(request),
+                            label="System diagnostics" if self_checks
+                            else "Model scan")
         state["job_id"] = job.id
         return {"job_id": job.id}
+
+
+def _scan_job_line(report) -> str:
+    """One line for the job log of a model scan run on its own."""
+    if report.verdict == diagnostics.ERROR:
+        return f"model scan could not run: {report.error}"
+    if report.verdict in (diagnostics.FAIL, diagnostics.WARN):
+        return "model scan: needs attention"
+    return "model scan: nothing needs attention"
 
 
 def _job_line(report) -> str:

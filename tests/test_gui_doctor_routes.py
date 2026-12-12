@@ -60,8 +60,10 @@ def stub_run(monkeypatch):
     diagnostics, which is where the route resolves the name from."""
     def _set(report, *, block: threading.Event | None = None,
              progress: list | None = None):
-        def _fake(*, timeout=360.0, on_progress=None, scan_models=False):
+        def _fake(*, timeout=360.0, on_progress=None, scan_models=False,
+                  self_checks=True):
             _set.scan_models_seen.append(scan_models)
+            _set.self_checks_seen.append(self_checks)
             for ev in (progress or []):
                 if on_progress:
                     on_progress(*ev)
@@ -70,6 +72,7 @@ def stub_run(monkeypatch):
             return report
         monkeypatch.setattr(d, "run_report_isolated", _fake)
     _set.scan_models_seen = []
+    _set.self_checks_seen = []
     return _set
 
 
@@ -304,3 +307,107 @@ def test_a_scan_models_value_that_is_not_a_boolean_is_refused(app, stub_run, raw
                           headers={"Content-Type": "application/json"})
     assert res.status_code == 400, res.text
     assert stub_run.scan_models_seen == []
+
+
+# --------------------------------------------------------------------------- #
+#  The model scan on its own                                                  #
+# --------------------------------------------------------------------------- #
+
+_SCAN_ONLY = {"scan_models": True, "self_checks": False}
+
+
+def _scan_report(status):
+    return d.build_report([d.CheckResult(
+        key=d.MODEL_SCAN_KEY, label=d.MODEL_SCAN_LABEL, status=status,
+        summary=f"scan says {status}", findings=())])
+
+
+def _wait_for_scan(client, deadline_s=10.0):
+    end = time.monotonic() + deadline_s
+    while time.monotonic() < end:
+        body = client.get("/api/doctor").json()
+        scan = body["model_scan"]
+        if not scan["running"] and scan["report"] is not None:
+            return body
+        time.sleep(0.02)
+    pytest.fail(f"the model scan job never finished: {client.get('/api/doctor').json()}")
+
+
+def test_before_any_run_the_model_scan_block_is_empty_and_covers_the_scan(app):
+    with TestClient(app) as client:
+        scan = client.get("/api/doctor").json()["model_scan"]
+    assert scan["report"] is None
+    assert scan["running"] is False
+    assert [c["key"] for c in scan["covers"]] == [d.MODEL_SCAN_KEY]
+
+
+def test_a_scan_only_run_leaves_out_the_self_checks_and_keeps_their_result(app, stub_run):
+    stub_run(_report(d.OK, d.OK, d.OK, d.OK, d.OK))
+    with TestClient(app) as client:
+        client.post("/api/doctor/run")
+        before = _wait_until_idle(client)
+        stub_run(_scan_report(d.WARN))
+        job_id = client.post("/api/doctor/run", json=_SCAN_ONLY).json()["job_id"]
+        body = _wait_for_scan(client)
+        activity = client.get("/api/activity").json()
+    assert stub_run.self_checks_seen == [True, False]
+    assert stub_run.scan_models_seen == [False, True]
+    assert [c["key"] for c in body["model_scan"]["report"]["checks"]] == [d.MODEL_SCAN_KEY]
+    assert body["model_scan"]["job_id"] == job_id
+    assert body["report"] == before["report"]
+    assert body["job_id"] == before["job_id"]
+    assert body["scan_models"] is False
+    row = next(j for j in activity["operations"] if j["id"] == job_id)
+    assert row["label"] == "Model scan", row
+
+
+def test_a_self_check_run_keeps_the_last_model_scan(app, stub_run):
+    stub_run(_scan_report(d.OK))
+    with TestClient(app) as client:
+        client.post("/api/doctor/run", json=_SCAN_ONLY)
+        scanned = _wait_for_scan(client)
+        assert scanned["report"] is None
+        stub_run(_report(d.OK, d.OK, d.OK, d.OK, d.OK))
+        client.post("/api/doctor/run")
+        body = _wait_until_idle(client)
+    assert body["model_scan"]["report"] == scanned["model_scan"]["report"]
+
+
+@pytest.mark.parametrize("first,second", [(None, _SCAN_ONLY), (_SCAN_ONLY, None)])
+def test_one_run_of_either_kind_at_a_time(app, stub_run, first, second):
+    gate = threading.Event()
+    stub_run(_scan_report(d.OK), block=gate)
+    try:
+        with TestClient(app) as client:
+            assert client.post("/api/doctor/run", json=first).status_code == 200
+            body = client.get("/api/doctor").json()
+            assert body["running"] is (first is None)
+            assert body["model_scan"]["running"] is (first is not None)
+            refused = client.post("/api/doctor/run", json=second)
+            assert refused.status_code == 409
+            assert "already in progress" in refused.json()["detail"]
+    finally:
+        gate.set()
+
+
+@pytest.mark.parametrize("sent", [{"self_checks": False},
+                                  {"self_checks": False, "scan_models": False},
+                                  {"self_checks": "no", "scan_models": True},
+                                  {"self_checks": None, "scan_models": True}])
+def test_a_run_with_nothing_to_do_or_a_bad_self_checks_value_is_refused(app, stub_run, sent):
+    stub_run(_scan_report(d.OK))
+    with TestClient(app) as client:
+        res = client.post("/api/doctor/run", json=sent)
+    assert res.status_code == 400, res.text
+    assert stub_run.self_checks_seen == []
+
+
+@pytest.mark.parametrize("status,line", [
+    (d.OK, "model scan: nothing needs attention"),
+    (d.WARN, "model scan: needs attention"),
+    (d.FAIL, "model scan: needs attention"),
+])
+def test_the_model_scan_job_line(status, line):
+    from localm.plugins.gui.routes import doctor as route
+
+    assert route._scan_job_line(_scan_report(status)) == line
