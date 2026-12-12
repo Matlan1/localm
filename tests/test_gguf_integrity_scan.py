@@ -196,10 +196,10 @@ def test_an_underflowed_scale_from_a_real_quantizer_is_not_a_finding(tmp_path):
 # ------------------------------------------------------------------ #
 
 def test_an_unknown_tensor_type_makes_the_scan_incomplete(tmp_path):
-    t = basic_tensors() + [("odd.weight", (64,), 142, b"\x01" * 64)]
+    t = basic_tensors() + [("odd.weight", (64,), 199, b"\x01" * 64)]
     rep = scan_gguf(write_gguf(tmp_path / "x.gguf", t))
     assert rep.verdict == "incomplete"
-    assert any("142" in line for line in rep.incomplete)
+    assert any("199" in line for line in rep.incomplete)
 
 
 def test_an_unparseable_header_makes_the_scan_incomplete(tmp_path):

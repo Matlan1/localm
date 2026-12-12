@@ -56,7 +56,7 @@ def test_the_scan_models_switch_scans_the_registered_models(cli_runner, monkeypa
 
     assert result.exit_code == 0, result.output
     assert len(calls) == 1
-    assert "no GGUF model or model folder is registered" in result.output
+    assert "no registered model has files to scan" in result.output
 
 
 def test_a_serious_finding_fails_doctor_only_when_asked_to_scan(cli_runner, monkeypatch):
@@ -101,7 +101,7 @@ def test_run_checks_runs_the_scan_as_a_sixth_check_only_when_asked(monkeypatch):
     monkeypatch.setattr(diagnostics, "check_hf_backend", lambda: ok("hf_backend"))
     scans = []
     monkeypatch.setattr(diagnostics, "check_model_integrity",
-                        lambda: scans.append(1) or ok(diagnostics.MODEL_SCAN_KEY))
+                        lambda on_progress=None: scans.append(1) or ok(diagnostics.MODEL_SCAN_KEY))
     progress = []
 
     plain = diagnostics.run_checks(lambda *ev: progress.append(ev))
