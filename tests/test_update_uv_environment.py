@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """What uv gets from the environment during an update: the cache the install recorded,
-else the one inside it, never one the environment names then; the Python folder of a
-self-contained install; and files of its own in what it installs, so that a program
-which has a library of the cache loaded does not stop the update."""
+else its own one, else the cache that holds its packages, else the one inside it; the
+Python folder of a self-contained install; and files of its own in what it installs, so
+that a program which has a library of the cache loaded does not stop the update."""
 
 from __future__ import annotations
 
@@ -62,8 +62,9 @@ def _holds_a_library(world, tmp_path: Path, version: str):
 def test_an_update_uses_the_installs_cache_while_another_program_has_a_library_loaded(
         world, tmp_path, monkeypatch, kind, held):
     """The other program's library comes from the shared cache ``world.env`` names. The
-    environment of the update names that cache for a portable install and one for an
-    older shared install, and another folder for a shared install that recorded it."""
+    environment of the update names that cache for a portable install and for an older
+    shared install, which finds its packages there, and another folder for a shared
+    install that recorded it."""
     shared = world.env["UV_CACHE_DIR"]
     record = {"portable": {"runtime_contained": True},
               "shared": {"uv_cache_dir": shared},
@@ -76,14 +77,14 @@ def test_an_update_uses_the_installs_cache_while_another_program_has_a_library_l
     monkeypatch.setenv("UV_CACHE_DIR", named)
     monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", str(tmp_path / "named-python"))
     monkeypatch.setenv("LOCALM_HOME", str(root / "home"))
-    expected = (shared if kind == "shared" else str(root / ".cache"),
+    expected = (str(root / ".cache") if kind == "portable" else shared,
                 str(root / ".python" if kind == "portable" else tmp_path / "named-python"))
 
     calls: list = []
     real = subprocess.run
 
     def run(argv, *args, **kw):
-        if str(argv[0]) == world.uv and argv[1] != "lock":
+        if str(argv[0]) == world.uv and argv[1] not in ("lock", "--color"):
             env = kw.get("env") or os.environ
             calls.append((argv[1], env.get("UV_CACHE_DIR"), env.get("UV_PYTHON_INSTALL_DIR"),
                           env.get("UV_LINK_MODE")))
@@ -152,6 +153,64 @@ def test_without_a_recorded_cache_the_one_inside_the_install_is_used(
     (tmp_path / ".python").mkdir()
     for env in _environments(tmp_path):
         assert env["UV_PYTHON_INSTALL_DIR"] == str(tmp_path / ".python")
+
+
+def _packages(folder: Path, *names: str) -> None:
+    """Folders of unpacked packages in *folder*, as site-packages and a uv cache's
+    archive entries have them."""
+    for name in names:
+        info = folder / f"{name}-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: 1.0\n", encoding="utf-8")
+
+
+@pytest.fixture
+def places(tmp_path, monkeypatch):
+    """An unrecorded install with the packages one and two, and no uv cache anywhere."""
+    root, home = tmp_path / "inst", tmp_path / "user"
+    _packages(root / ".venv" / "Lib" / "site-packages", "one", "two")
+    for key, value in (("USERPROFILE", home), ("HOME", home), ("LOCALAPPDATA", home / "local"),
+                       ("XDG_CACHE_HOME", home / "xdg"), ("UV_CACHE_DIR", tmp_path / "named")):
+        monkeypatch.setenv(key, str(value))
+    monkeypatch.setattr(restoring, "find_uv", lambda _root: None)
+    default = (home / "local" / "uv" / "cache") if os.name == "nt" else (home / "xdg" / "uv")
+    return root, tmp_path / "named", default
+
+
+def _chosen(root: Path) -> str:
+    return restoring.environment(root)["UV_CACHE_DIR"]
+
+
+def test_an_unrecorded_install_uses_the_cache_that_holds_its_packages(places):
+    root, named, default = places
+    assert _chosen(root) == str(root / ".cache"), "no cache holds anything"
+    _packages(named / "archive-v0" / "a", "other")
+    assert _chosen(root) == str(root / ".cache")
+    _packages(default / "archive-v0" / "b", "one")
+    assert _chosen(root) == str(default)
+    _packages(named / "archive-v0" / "c", "one")
+    _packages(named / "archive-v0" / "d", "two")
+    assert _chosen(root) == str(named), "the one that holds more"
+    (root / ".cache" / "tmp").mkdir(parents=True)
+    assert _chosen(root) == str(named), "a folder uv has not used is not a cache"
+    (root / ".cache" / "archive-v0").mkdir()
+    assert _chosen(root) == str(root / ".cache")
+
+
+def test_a_recorded_cache_wins_over_one_that_holds_the_packages(places, tmp_path):
+    root, named, _default = places
+    _packages(named / "archive-v0" / "a", "one", "two")
+    _record(root, uv_cache_dir=str(tmp_path / "recorded"))
+    assert _chosen(root) == str(tmp_path / "recorded")
+
+
+def test_the_cache_uvs_settings_name_is_looked_at(places, tmp_path, monkeypatch):
+    root, _named, _default = places
+    monkeypatch.setattr(restoring, "find_uv", lambda _root: uv.find_uv_bin())
+    configured = tmp_path / "configured"
+    (root / "uv.toml").write_text(f"cache-dir = '{configured}'\n", encoding="utf-8")
+    _packages(configured / "archive-v0" / "a", "one")
+    assert _chosen(root) == str(configured)
 
 
 def test_a_moved_install_uses_the_folders_where_it_is_now(tmp_path):

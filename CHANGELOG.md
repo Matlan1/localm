@@ -18,9 +18,9 @@ permanent public record of what shipped and are never rewritten; the in-progress
 ### Fixed
 - An update no longer stops at "Replacing Python packages" with "Permission denied ... held by
   Python" while another program has the same package loaded. An update now uses the package cache
-  the install was set up with, or the `.cache` folder inside the install when none is recorded,
-  whatever `UV_CACHE_DIR` says at that moment (a portable install also keeps its own Python
-  folder). On Windows it installs its own copies of the files instead of links into the cache.
+  the install was set up with, whatever `UV_CACHE_DIR` says at that moment. Where none is
+  recorded it uses the `.cache` folder inside the install, or else finds the uv cache that holds
+  the installed packages (a portable install also keeps its own Python folder). On Windows it installs its own copies of the files instead of links into the cache.
   This also applies to updating from 0.3.5 or 0.3.6b1 to this version.
 
 ## [0.3.6b1] - 2026-12-11
