@@ -85,14 +85,12 @@ def _view(st: dict, running: bool, keys: tuple) -> dict:
 def _snapshot(app: FastAPI, jobs) -> dict:
     """The GET body: the last self-check run at the top level, the last model
     scan run on its own under ``model_scan``. ``running`` comes from the job
-    manager rather than from a flag this module maintains, so a worker thread
-    that died without finishing cannot leave the card spinning forever.
+    manager.
 
-    The worker WRITES these dicts from a thread while the event loop READS them
-    here. Nothing is lost (one run at a time, so one writer), but the three
-    progress fields have to be read as a set: they are stored as ONE object and
-    swapped in a single assignment, so a reader gets a consistent triple or the
-    previous one, never a mixture."""
+    The worker thread writes these dicts while the event loop reads them here:
+    one run at a time, so one writer. The three progress fields are stored as
+    ONE object and swapped in a single assignment, so a reader gets a consistent
+    triple."""
     st = getattr(app.state, "diagnostics_run", None) or _blank_state()
     scan = getattr(app.state, "model_scan_run", None) or _blank_state()
     included_scan = bool(st.get("scan_models"))

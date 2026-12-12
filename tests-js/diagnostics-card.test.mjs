@@ -315,8 +315,8 @@ test("a running model scan leaves the self-check half as it was", () => {
 test("a finished model scan is reported in its own half only", () => {
   const win = load();
   for (const [status, said] of [["ok", "The model scan finished. Nothing needs attention."],
-                                ["warn", "The model scan found something that needs attention."],
-                                ["fail", "The model scan found something that needs attention."]]) {
+                                ["warn", "The model scan finished. Something needs attention."],
+                                ["fail", "The model scan finished. Something needs attention."]]) {
     win.renderDoctorReport(body({ model_scan: scanPart({
       report: { verdict: status, checks: [scanCheck(status, "model a: x")] } }) }));
     assert.equal(scanStatusText(win), said);

@@ -4184,9 +4184,7 @@ function renderDoctorPart(part, body) {
   // Before the first run, still show the rows - so the card names what it is
   // about to check rather than presenting an unexplained button.
   //
-  // MID-RUN, each row says where IT is, from the server's `done` count. A
-  // finished row says it was checked and that the result is coming: the browser
-  // does not have its result until the run ends (they arrive as one report).
+  // Mid-run, each row says where it is, from the server's `done` count.
   const done = (body.progress || {}).done || 0;
   const placeholder = (i) => {
     if (!body.running) return t("settings.diagnostics.placeholderNotRunYet");
@@ -4213,7 +4211,7 @@ export function renderDoctorReport(body) {
   const scan = body.model_scan || {};
   if (scan.running) _doctorRunningPart = _DOCTOR_PARTS.scan;
   else if (body.running) _doctorRunningPart = _DOCTOR_PARTS.checks;
-  // One run at a time, so a run of either kind holds both buttons.
+  // A run of either kind disables both buttons.
   for (const b of _doctorButtons()) b.disabled = _doctorIsRunning(body);
   renderDoctorPart(_DOCTOR_PARTS.checks, body);
   renderDoctorPart(_DOCTOR_PARTS.scan, scan);

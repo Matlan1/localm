@@ -2913,7 +2913,7 @@ export const I18N_EN = {
   "settings.diagnostics.scanStarting": "Starting the model scan...",
   "settings.diagnostics.scanRunning": "Scanning the models...",
   "settings.diagnostics.scanNothingFound": "The model scan finished. Nothing needs attention.",
-  "settings.diagnostics.scanNeedsAttention": "The model scan found something that needs attention.",
+  "settings.diagnostics.scanNeedsAttention": "The model scan finished. Something needs attention.",
   "settings.diagnostics.scanCouldNotRun": "The model scan could not be run: {error}",
   "settings.diagnostics.scanCouldNotStart": "Could not start the model scan: {message}",
   "settings.diagnostics.scanLostContact": "Lost contact with the server while the model scan was running.",
