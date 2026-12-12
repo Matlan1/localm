@@ -5028,6 +5028,8 @@ def remove_model(name: str) -> bool:
         console.print("[dim]Unregistered (file not deleted - lives outside <data dir>/models)[/dim]")
     from .gguf_scale_repair import remove_repaired_copy
     remove_repaired_copy(path)
+    from .gguf_repack import remove_converted
+    remove_converted(path)
     _mm.update_registry(lambda r: _pop_model_entry(r, name))       # atomic RMW
     console.print(f"[green]✓[/green] Removed [bold]{escape(name)}[/bold]")
     return True

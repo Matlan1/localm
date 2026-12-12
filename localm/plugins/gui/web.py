@@ -595,6 +595,10 @@ class IntegrityKeepRequest(BaseModel):
     model: str
 
 
+class ModelConvertRequest(BaseModel):
+    model: str
+
+
 class RelocateModelRequest(BaseModel):
     model: str
     new_path: str

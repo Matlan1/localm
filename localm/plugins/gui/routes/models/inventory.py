@@ -86,6 +86,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         from localm.model_manager import model_packages as _mpk
         from localm.model_manager.registry import entry_is_reranker as _entry_is_reranker
         from localm.model_manager import model_scan as _model_scan
+        from localm.model_manager import gguf_repack as _repack
         registry = load_registry()
         _hs.prune_removed_models(registry)
         current = active_model()
@@ -152,6 +153,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             # The integrity-scan state per NAME (model_scan.integrity_summary),
             # absent for a model the scan does not cover.
             integrity: dict = {}
+            conversion: dict = {}
             # The per-row resolve() has exactly one consumer, the resident-model
             # identity comparison below, so it is skipped entirely when neither an
             # embedder nor a reranker is loaded.
@@ -183,6 +185,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                     summary = {"state": _model_scan.STATE_UNREADABLE}
                 if summary is not None:
                     integrity[_n] = summary
+                if p.suffix.lower() == ".gguf" and _repack.needs_conversion(p):
+                    conversion[_n] = ("done" if _repack.existing_converted(p) is not None
+                                      else "needed")
                 if p.is_dir():
                     if _uses_transformers_classes(str(p)):
                         own_code_off.add(_n)
@@ -211,11 +216,11 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 except (OSError, ValueError):
                     resolved[ep] = None
             return (sizes, mtimes, missing, resolved, resident_resolved, vision,
-                    context_len, tool_use, audio, packages, rerankers, integrity)
+                    context_len, tool_use, audio, packages, rerankers, integrity, conversion)
 
         (sizes, mtimes, missing_flags, resolved_paths, resident_resolved, vision_caps,
          context_lens, tool_caps, audio_caps, package_needs,
-         reranker_names, integrity_results) = await loop.run_in_executor(
+         reranker_names, integrity_results, conversions) = await loop.run_in_executor(
             get_plugin_executor(), _probe_rows)
 
         adapter_info, attached_to, resident = await loop.run_in_executor(
@@ -285,6 +290,10 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             # Present for every model the integrity scan covers.
             if name in integrity_results:
                 row_out["integrity"] = integrity_results[name]
+            # Present for a model llama.cpp reads only from a converted copy:
+            # "needed" until that copy exists, then "done".
+            if name in conversions:
+                row_out["conversion"] = conversions[name]
             if context_lens.get(name) is not None:
                 row_out["context_length"] = context_lens[name]
             if tool_caps.get(name) is not None:
@@ -571,8 +580,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         from localm.discover import vram_capacity
         from localm.model_meta import cached_n_layers
         from localm.model_manager import _entry_path
+        from localm.model_manager.gguf_repack import loaded_bytes
         from localm.model_manager.gguf import (
-            gguf_architecture, gguf_file_bytes, gguf_input_layer_bytes,
+            gguf_architecture, gguf_input_layer_bytes,
             gguf_is_diffusion_architecture, gguf_kv_bytes_per_token,
             gguf_moe_pinned_expert_bytes)
         from localm.sysstats import estimate_vram
@@ -673,7 +683,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                                         "%s; the running load's estimate charges "
                                         "the whole file", type(exc).__name__, ep)
                         kv = not gguf_is_diffusion_architecture(gguf_architecture(p))
-                        return (gguf_file_bytes(p) or p.stat().st_size,
+                        return (loaded_bytes(p) or p.stat().st_size,
                                 cached_n_layers(str(p)), kv_bpt,
                                 moe_pinned, input_bytes, kv, held_pinned)
                 except (OSError, ValueError):
