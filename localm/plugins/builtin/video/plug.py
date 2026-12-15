@@ -142,7 +142,10 @@ async def video(req: VideoRequest, request: Request):
                                                        gallery.may_use(request))
     files = request_inputs.confined_files(req.images, {"end_image": req.end_image},
                                           gallery.may_use(request))
-    if input_image is None and "start_image" in files:
+    if "start_image" in files:
+        if input_image is not None:
+            raise HTTPException(400, "Two files were given for start_image "
+                                     "(input_image and images).")
         input_image = files.pop("start_image")
     workflow_inputs = request_inputs.check_workflow_inputs(req.workflow_inputs)
     caller_is_owner = bool(_host is not None and _host.caller_is_owner(request))

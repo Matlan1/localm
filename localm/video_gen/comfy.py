@@ -203,6 +203,9 @@ def _build_video_workflow(
     set_seed_on_all(workflow, seed)
     if steps is not None:
         ci.set_chain_steps(workflow, chain, steps)
+        for sid in ci.empty_stages(workflow, chain):
+            warnings.append(f"With {steps} steps the stage \"{ci.node_title(workflow, sid)}\" "
+                            "of this workflow runs no step; give more steps to use every stage.")
     if cfg is not None:
         ci.set_chain_value(workflow, chain, "cfg", cfg)
     _, create_video = find_node_by_class(workflow, "CreateVideo")

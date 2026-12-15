@@ -2664,7 +2664,9 @@ _IMAGE_SIGNATURES: tuple[tuple[tuple[int, bytes], ...], ...] = (
 _AUDIO_SIGNATURES: tuple[tuple[tuple[int, bytes], ...], ...] = (
     ((0, b"RIFF"), (8, b"WAVE")),                  # WAV
     ((0, b"ID3"),),                                # MP3 with an ID3 tag
-    ((0, b"\xff\xfb"),), ((0, b"\xff\xf3"),), ((0, b"\xff\xf2"),),  # MP3 frame
+    ((0, b"\xff\xfb"),), ((0, b"\xff\xfa"),), ((0, b"\xff\xf3"),),
+    ((0, b"\xff\xf2"),),                         # MP3 frame, with or without CRC
+    ((0, b"\xff\xf1"),), ((0, b"\xff\xf9"),),      # AAC in ADTS
     ((0, b"fLaC"),),                               # FLAC
     ((0, b"OggS"),),                               # Ogg (Vorbis, Opus)
     ((4, b"ftyp"),),                               # MP4 / M4A

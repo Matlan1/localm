@@ -346,3 +346,107 @@ def test_describe_inputs_for_the_page():
     offline = describe_inputs(wf, None, ["6.shift"], owner=True)
     assert offline["fields"] is None and offline["shown"] == ["6.shift"]
     assert len(offline["media_inputs"]) == 2
+
+
+# --- review follow-ups -----------------------------------------------------------
+
+def test_role_reached_through_a_resize_node():
+    wf = {"li": {"class_type": "LoadImage", "inputs": {"image": "example.png"}, "_meta": {"title": "Photo"}},
+          "sc": {"class_type": "ImageScale", "inputs": {"image": ["li", 0], "width": 832, "height": 480}},
+          "p": _enc("p"),
+          "i2v": {"class_type": "WanImageToVideo",
+                  "inputs": {"positive": ["p", 0], "negative": ["p", 0], "start_image": ["sc", 0]}},
+          "k": {"class_type": "KSampler", "inputs": {"positive": ["i2v", 0], "negative": ["i2v", 1],
+                                                     "latent_image": ["i2v", 2]}},
+          "d": {"class_type": "VAEDecode", "inputs": {"samples": ["k", 0]}},
+          "out": {"class_type": "SaveAnimatedWEBP", "inputs": {"images": ["d", 0]}}}
+    (m,) = ci.media_inputs(wf, None)
+    assert m["role"] == "start_image"
+    (b,) = ci.bind_media_inputs(wf, {"start_image": "s.png"}, None)
+    assert (b["node_id"], b["new_loader"]) == ("li", False)
+
+
+def test_upload_combos_are_not_fields():
+    info = copy.deepcopy(INFO)
+    info["VHS_LoadVideo"] = {"input": {"required": {"video": [["a.mp4", "secret_b.mp4"], {"video_upload": True}],
+                                                    "frame_load_cap": ["INT", {"min": 0}]}},
+                             "output": ["IMAGE"], "output_name": ["IMAGE"], "output_node": False}
+    wf = _flf()
+    wf["40"] = {"class_type": "VHS_LoadVideo", "inputs": {"video": "a.mp4", "frame_load_cap": 0}}
+    wf["10"]["inputs"]["end_image"] = ["40", 0]
+    keys = {f["key"] for f in ci.widget_inputs(wf, info)}
+    assert "40.video" not in keys and "40.frame_load_cap" in keys
+    with pytest.raises(ci.WorkflowInputError):
+        ci.apply_workflow_inputs(wf, {"40": {"video": "secret_b.mp4"}}, info, owner=False)
+
+
+def test_non_owner_sets_prompt_text_only():
+    info = copy.deepcopy(INFO)
+    info["RunCode"] = {"input": {"required": {"code": ["STRING", {"multiline": True}], "x": ["IMAGE"]}},
+                       "output": ["IMAGE"], "output_name": ["IMAGE"], "output_node": False}
+    wf = _flf()
+    wf["50"] = {"class_type": "RunCode", "inputs": {"code": "", "x": ["1", 0]}}
+    wf["10"]["inputs"]["start_image"] = ["50", 0]
+    with pytest.raises(ci.WorkflowInputError) as exc:
+        ci.apply_workflow_inputs(wf, {"50": {"code": "import os"}}, info, owner=False)
+    assert "owner" in str(exc.value)
+    assert ci.apply_workflow_inputs(wf, {"8": {"text": "hi"}}, info, owner=False) == 1
+    assert ci.apply_workflow_inputs(wf, {"50": {"code": "pass"}}, info, owner=True) == 1
+    view = ci.describe_inputs(wf, info, [], owner=False)
+    assert "50.code" not in {f["key"] for f in view["fields"]}
+
+
+def test_upload_bindings_records_each_upload_and_stops_on_a_failure():
+    wf = _flf()
+    b = ci.bind_media_inputs(wf, {"start_image": "s.png", "end_image": "e.png"}, INFO)
+    recorded, calls = [], []
+
+    def upload(path, kind):
+        calls.append(path)
+        if path == "e.png":
+            raise OSError("disk full")
+        return "up_" + path
+
+    ok, msg = ci.upload_bindings(wf, ci.PreparedInputs(b), upload, recorded.append)
+    assert not ok and "End image" in msg and "disk full" in msg
+    assert recorded == ["up_s.png"]
+    assert wf["1"]["inputs"]["image"] == "example.png"
+
+
+def test_uploaded_copy_removes_every_name(monkeypatch):
+    removed = []
+    monkeypatch.setattr(comfy_client, "remove_uploaded_input",
+                        lambda api_url, name, **kw: removed.append(name) or "")
+    monkeypatch.setattr(comfy_client, "_input_in_use", lambda name, jobs: False)
+    copy_ = comfy_client.UploadedInputCopy(None, "http://127.0.0.1:1", delete_outputs=True)
+    copy_.add("a.png")
+    copy_.add("b.png")
+    ok, msg = copy_.run(lambda: (True, "done"))
+    assert ok and msg == "done"
+    assert removed == ["a.png", "b.png"]
+
+
+@pytest.mark.parametrize("head, kind, expected", [
+    (b"RIFF\x00\x00\x00\x00WAVEfmt ", "audio", True),
+    (b"ID3\x04\x00\x00\x00\x00\x00\x00", "audio", True),
+    (b"\xff\xfa\x90\x00", "audio", True),
+    (b"\xff\xf1\x50\x80", "audio", True),
+    (b"fLaC\x00\x00\x00\x22", "audio", True),
+    (b"\x00\x00\x00\x18ftypmp42", "video", True),
+    (b"\x1a\x45\xdf\xa3\x01\x00", "video", True),
+    (b"token = plain text", "audio", False),
+    (b"token = plain text", "video", False),
+    (b"\x89PNG\r\n\x1a\n", "audio", False),
+])
+def test_looks_like_media(head, kind, expected):
+    assert comfy_client.looks_like_media(head, kind) is expected
+
+
+def test_upload_input_refuses_a_non_media_file_before_sending(tmp_path, monkeypatch):
+    secret = tmp_path / "auth.key"
+    secret.write_bytes(b"token = not-a-media-file\n")
+    sent = []
+    monkeypatch.setattr(comfy_client, "_comfy_urlopen", lambda *a, **k: sent.append(a))
+    with pytest.raises(ValueError):
+        comfy_client.upload_input(secret, "http://127.0.0.1:1", "audio")
+    assert sent == []

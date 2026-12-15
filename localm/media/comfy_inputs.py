@@ -402,6 +402,9 @@ MAX_MEDIA_FILES = 8
 # Input names that can name a location; never settable through workflow fields.
 _PATHLIKE_PARTS = ("path", "file", "dir", "folder", "url", "uri", "prefix", "location")
 
+# Spec flags of an input whose choices are files in ComfyUI's input folder.
+_UPLOAD_KEYS = ("image_upload", "video_upload", "audio_upload", "upload", "remote")
+
 
 class MediaInputError(ValueError):
     """A media input key or file that cannot be bound to the workflow."""
@@ -442,6 +445,26 @@ def _consumers(workflow: dict, node_id: str) -> list:
     return out
 
 
+def _downstream_role(workflow: dict, node_id: str) -> Optional[str]:
+    """The first of ``IMAGE_ROLES`` that the output of *node_id* reaches, directly or
+    through other nodes (a resize, a crop), within 8 hops; None otherwise."""
+    frontier, seen = [node_id], {node_id}
+    for _ in range(8):
+        nxt = []
+        for nid in frontier:
+            for c in _consumers(workflow, nid):
+                if c["input_name"] in IMAGE_ROLES:
+                    return c["input_name"]
+                if c["node_id"] not in seen and workflow.get(c["node_id"], {}).get(
+                        "class_type") not in SAMPLER_CLASSES:
+                    seen.add(c["node_id"])
+                    nxt.append(c["node_id"])
+        frontier = nxt
+        if not frontier:
+            break
+    return None
+
+
 def _loader_filled(node: dict, info: Optional[dict]) -> bool:
     cls = node.get("class_type")
     name = MEDIA_LOADERS[cls][1]
@@ -473,7 +496,7 @@ def media_inputs(workflow: dict, info: Optional[dict], reach: Optional[set] = No
         nid = str(nid)
         kind, name = MEDIA_LOADERS[cls]
         feeds = _consumers(workflow, nid)
-        role = next((f["input_name"] for f in feeds if f["input_name"] in IMAGE_ROLES), None)
+        role = _downstream_role(workflow, nid)
         out.append({"node_id": nid, "class_type": cls, "kind": kind, "input_name": name,
                     "title": node_title(workflow, nid), "feeds": feeds, "role": role,
                     "current": _inputs(node).get(name),
@@ -675,12 +698,18 @@ def widget_inputs(workflow: dict, info: Optional[dict], reach: Optional[set] = N
                 continue
             field = {"key": f"{nid}.{name}", "node_id": nid, "title": node_title(workflow, nid),
                      "class_type": cls, "input_name": name, "type": t, "current": value}
+            meta = entry[1] if len(entry) > 1 and isinstance(entry[1], dict) else {}
+            if any(k in meta for k in _UPLOAD_KEYS):
+                continue
             if t == "COMBO":
                 options = combo_options(info[cls], name) or []
                 if looks_like_model_files(options, current=value if isinstance(value, str) else None):
                     continue
                 field["options"] = options
             field.update(_widget_spec(entry))
+            if t == "STRING":
+                field["prompt_text"] = name in text_fields(node, info) and (
+                    cls in PROMPT_FIELDS or cls in NAMED_TEXT_FIELDS)
             out.append(field)
     return out
 
@@ -713,7 +742,7 @@ def _check_value(field: dict, value, owner: bool):
     if t == "STRING":
         if not isinstance(value, str):
             raise ValueError("must be text")
-        if not field.get("multiline") and not owner:
+        if not owner and not field.get("prompt_text"):
             raise ValueError("can be set only by the owner")
         return value
     raise ValueError("cannot be set")
@@ -726,7 +755,8 @@ def apply_workflow_inputs(workflow: dict, values: dict, info: Optional[dict], *,
     bad field and write nothing. More than ``MAX_WORKFLOW_FIELDS`` fields, a field
     that is not a settable widget (a link, a media file, a model file, a path-like
     input, an unknown node or input), a wrong type, an out-of-range number, a
-    choice not offered, and a single-line text from a non-owner are refused.
+    choice not offered, and a text field from a non-owner unless it is the prompt
+    text of a text encoder are refused.
     Returns the number of fields written."""
     if not values:
         return 0
@@ -818,6 +848,19 @@ def set_chain_steps(workflow: dict, chain: list, steps: int) -> None:
                 handover[orig] = inputs[key]
 
 
+def empty_stages(workflow: dict, chain: list) -> list:
+    """Sampler ids of *chain* whose ``start_at_step`` is at or past its
+    ``end_at_step`` (below ``STEP_SENTINEL``): stages that run no step."""
+    out = []
+    for sid in chain:
+        inputs = _inputs(workflow.get(sid))
+        start, end = inputs.get("start_at_step"), inputs.get("end_at_step")
+        if (isinstance(start, int) and isinstance(end, int) and end < STEP_SENTINEL
+                and start >= end):
+            out.append(sid)
+    return out
+
+
 def set_chain_value(workflow: dict, chain: list, name: str, value) -> int:
     """Set input *name* to *value* on every sampler of *chain* that has it.
     Returns how many were set."""
@@ -863,8 +906,8 @@ def describe_inputs(workflow: dict, info, shown: list, *, owner: bool,
     kind, role, what it feeds, whether it is filled and required; never ComfyUI's
     input folder listing), ``roles`` (``{start_image, end_image}`` -> whether the
     workflow can take that image), ``fields`` (settable inputs, or None when
-    ComfyUI's node list could not be read; a single-line text field is marked
-    ``owner_only`` and left out for a non-owner), ``shown`` (saved keys that
+    ComfyUI's node list could not be read; a text field other than a text
+    encoder's prompt is marked ``owner_only`` and left out for a non-owner), ``shown`` (saved keys that
     still exist) and, for *media* "image", ``img2img_loader`` (the loader an
     img2img source goes to, or None)."""
     reach = reachable(workflow, info)
@@ -878,10 +921,10 @@ def describe_inputs(workflow: dict, info, shown: list, *, owner: bool,
     if info is not None:
         fields = []
         for f in widget_inputs(workflow, info, reach):
-            single_line_text = f["type"] == "STRING" and not f.get("multiline")
-            if single_line_text and not owner:
+            owner_only = f["type"] == "STRING" and not f.get("prompt_text")
+            if owner_only and not owner:
                 continue
-            fields.append({**f, "owner_only": single_line_text})
+            fields.append({**f, "owner_only": owner_only})
     valid = {f["key"] for f in fields} if fields is not None else None
     out = {"media_inputs": loaders, "roles": roles, "fields": fields,
            "shown": [k for k in shown if valid is None or k in valid]}
