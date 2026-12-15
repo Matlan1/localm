@@ -17,7 +17,7 @@ const SHELL = [
   "/app/cmdk.js", "/app/settings-perf.js", "/app/coder.js", "/app/coder-languages.js",
   "/app/slash.js",
   "/app/init.js", "/app/media-gallery.js", "/app/native-models.js", "/app/native-workflows.js",
-  "/app/image-inputs.js",
+  "/app/image-inputs.js", "/app/workflow-fields.js",
   // Per-page modules.
   "/pages/dispatch.js", "/pages/models.js", "/pages/images.js",
   "/pages/plugins.js", "/pages/settings.js", "/pages/workflow.js",
