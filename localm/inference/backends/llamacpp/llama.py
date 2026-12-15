@@ -6021,15 +6021,21 @@ class LlamaCpp:
             cp.n_rs_seq = self._spec_rollback_snapshots(cp)
 
         failure: Optional[BaseException] = None
+        model = self._model_ptr
         try:
-            self._ctx_ptr = self._init_context(self._model_ptr, cp)
-            model = self._model_ptr
+            self._ctx_ptr = self._init_context(model, cp)
+        except Exception as exc:
+            failure = exc
+            self._ctx_ptr = None
+        try:
             if not self._ctx_ptr and offload_kqv and ram_fallback and model is not None:
                 from localm.debuglog import logger
                 logger.info("gguf context: a %d-token context with the KV cache in VRAM could "
-                            "not be created, keeping the KV cache in system RAM", target)
+                            "not be created (%s), keeping the KV cache in system RAM", target,
+                            type(failure).__name__ if failure is not None else "refused")
                 offload_kqv = False
                 cp.offload_kqv = False
+                failure = None
                 self._ctx_ptr = self._init_context(model, cp)
             if self._ctx_ptr and self.is_diffusion:
                 api.llama_set_causal_attn(self._ctx_ptr, False)

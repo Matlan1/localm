@@ -302,6 +302,22 @@ class TestCreateThatRaisesKeepsTheContext:
         assert isinstance(caught.value.__cause__, RuntimeError)
         assert _generate(llm, api, prompt=list(range(1, 31)), max_new_tokens=2) == [42, 42]
 
+    def test_a_raised_refusal_in_vram_grows_the_context_into_system_ram(self):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: True, cached=[])
+        llm._ram_check = _gate(lambda t, k: "fits", [])
+        api, _cp, created = _capacity_api(llm)
+
+        def init(_model, params):
+            created.append((params.n_ctx, params.offload_kqv))
+            if params.n_ctx > 4096 and params.offload_kqv:
+                raise RuntimeError("allocation guard refused")
+            return 444 + len(created)
+        api.llama_init_from_model.side_effect = init
+        with patch(API, api):
+            llm._prefill_fresh_context(list(range(1, 100)), needed=5000, ram_fallback=True)
+        assert created == [(8192, True), (8192, False)]
+        assert (llm._ctx_capacity, llm._offload_kqv) == (8192, False)
+
     def test_adapters_that_fail_on_the_new_context_keep_the_previous_one(self):
         llm = _llm(4096, vram_check=lambda t, c, hint=True: True, cached=[])
         llm._ram_check = _gate(lambda t, k: "fits", [])
