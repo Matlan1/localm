@@ -21,7 +21,8 @@ def test_notice_header_names_source_revision_and_license():
 
 
 def test_every_vendored_python_file_keeps_its_upstream_license_header():
-    for name in ("ace_step_transformer.py", "attention.py", "customer_attention_processor.py"):
+    for name in ("ace_step_transformer.py", "attention.py", "customer_attention_processor.py",
+                 "scheduling_euler.py", "scheduling_heun.py", "scheduling_pingpong.py"):
         head = (VENDOR / name).read_text(encoding="utf-8")[:600]
         assert "Apache License" in head, name
         assert "HuggingFace Team" in head, name
@@ -38,7 +39,12 @@ def test_the_four_configs_are_present_and_name_their_classes():
 def test_vendored_modules_import_with_the_pinned_diffusers():
     pytest.importorskip("torch")
     pytest.importorskip("diffusers")
-    from localm.media.acestep_v1.vendor import ace_step_transformer, music_vocoder
+    from localm.media.acestep_v1.vendor import (ace_step_transformer, music_vocoder,
+                                                scheduling_euler, scheduling_heun,
+                                                scheduling_pingpong)
+    assert hasattr(scheduling_euler, "FlowMatchEulerDiscreteScheduler")
+    assert hasattr(scheduling_heun, "FlowMatchHeunDiscreteScheduler")
+    assert hasattr(scheduling_pingpong, "FlowMatchPingPongScheduler")
     assert hasattr(ace_step_transformer, "ACEStepTransformer2DModel")
     assert hasattr(music_vocoder, "ADaMoSHiFiGANV1")
 

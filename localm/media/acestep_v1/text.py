@@ -11,10 +11,11 @@ _identifier = None
 
 
 @contextlib.contextmanager
-def weak_queries(modules):
-    """Scale the second batch row of each module's output by 0.01 while active."""
+def weak_queries(modules, rows=slice(1, None)):
+    """Scale the *rows* (by default every row after the first) of each module's output
+    by 0.01 while active."""
     def weaken(module, args, output):
-        output[1:] *= 0.01
+        output[rows] *= 0.01
         return output
 
     handles = []
@@ -77,32 +78,51 @@ def lyric_ids(tokenizer, lyrics: str) -> list:
     return ids
 
 
-def encode_tags(tags: str, components, device):
-    """UMT5 hidden states and attention mask of *tags*, two identical rows (the second is
-    weakened for the unconditional pass)."""
+def encode_tags(tags: str, components, device, weak: bool = False):
+    """UMT5 hidden states and attention mask of *tags* (batch one); with *weak* the
+    attention queries of blocks 8 and 9 are scaled down."""
     import torch
 
     ids = components.tokenizer.encode(tags.strip()).ids
-    tokens = torch.tensor([ids], device=device).repeat(2, 1)
+    tokens = torch.tensor([ids], device=device)
     attention = torch.ones_like(tokens)
-    encoder = components.umt5
-    blocks = encoder.encoder.block
-    with weak_queries([blocks[i].layer[0].SelfAttention.q for i in (8, 9)]):
-        hidden = encoder(input_ids=tokens, attention_mask=attention).last_hidden_state
+    blocks = components.umt5.encoder.block
+    modules = [blocks[i].layer[0].SelfAttention.q for i in (8, 9)] if weak else []
+    with weak_queries(modules, slice(None)):
+        hidden = components.umt5(input_ids=tokens, attention_mask=attention).last_hidden_state
     return hidden, attention
 
 
-def condition(components, tags: str, lyrics: str, device, lyrics_strength: float = 1.0):
-    """Conditioning for the transformer: ``(hidden, mask)`` for *tags* and *lyrics*, with
-    the lyric part of the hidden states scaled by *lyrics_strength*."""
+def condition(components, tags: str, lyrics: str, device, options):
+    """Conditioning of every branch the guidance needs: ``{"cond", "null", "text_only"}``,
+    each ``(hidden, mask)`` of batch one, for *tags* and *lyrics* under *options* (the
+    ``erg_tag``, ``erg_lyric`` and ``lyrics_strength`` fields; ``"text_only"`` only for
+    the double-condition guidance)."""
     import torch
 
-    hidden, attention = encode_tags(tags, components, device)
-    ids = torch.tensor([lyric_ids(components.lyric_tokenizer, lyrics)], device=device).repeat(2, 1)
-    mask = torch.full_like(ids, int(bool(lyrics.strip())))
-    layers = components.dit.lyric_encoder.encoders
-    with weak_queries([layers[i].self_attn.linear_q for i in (4, 5)]):
-        out, out_mask = components.dit.encode(hidden, attention, hidden.new_zeros(2, 512), ids, mask)
-    if lyrics_strength != 1.0:
-        out[:, -ids.shape[1]:] *= lyrics_strength
-    return out, out_mask
+    dit = components.dit
+    text, text_mask = encode_tags(tags, components, device)
+    ids = torch.tensor([lyric_ids(components.lyric_tokenizer, lyrics)], device=device)
+    lyric_mask = torch.full_like(ids, int(bool(lyrics.strip())))
+    speaker = text.new_zeros(1, 512)
+    layers = dit.lyric_encoder.encoders
+    lyric_queries = [layers[i].self_attn.linear_q for i in (4, 5)]
+
+    def encode(hidden, lyric, weak_lyric):
+        with weak_queries(lyric_queries if weak_lyric else [], slice(None)):
+            out, out_mask = dit.encode(hidden, text_mask, speaker, lyric, lyric_mask)
+        if options.lyrics_strength != 1.0:
+            out[:, -lyric.shape[1]:] *= options.lyrics_strength
+        return out, out_mask
+
+    branches = {"cond": encode(text, ids, False)}
+    if options.erg_lyric:
+        null_text = encode_tags(tags, components, device, weak=True)[0] if options.erg_tag \
+            else torch.zeros_like(text)
+        branches["null"] = encode(null_text, ids, True)
+    else:
+        branches["null"] = encode(torch.zeros_like(text), torch.zeros_like(ids), False)
+    if options.double_condition:
+        branches["text_only"] = encode(text, ids, True) if options.erg_lyric \
+            else encode(text, torch.zeros_like(ids), False)
+    return branches

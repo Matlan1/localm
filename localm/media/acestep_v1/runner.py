@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import V1BudgetRefused, V1Cancelled, V1Error, constants
+from .options import SamplerOptions
 
 _POLL_INTERVAL = 0.2
 GENERATE_TIMEOUT = 3600.0
@@ -53,14 +54,7 @@ def check_request(request: dict) -> None:
     if not low <= duration <= high:
         raise V1Error(f"ACE-Step v1 makes songs from {low:g} to {high:g} seconds; "
                       f"{duration:g} seconds was requested")
-    if int(request["steps"]) < 1:
-        raise V1Error("ACE-Step v1 needs at least one sampling step")
-    if float(request["cfg"]) <= 0:
-        raise V1Error("ACE-Step v1 needs a guidance scale above zero")
-    if not 0 < float(request.get("shift", constants.SIGMA_SHIFT)) <= 100:
-        raise V1Error("The ACE-Step v1 sampler shift must be above 0 and at most 100")
-    if not 0 <= float(request.get("lyrics_strength", 1.0)) <= 10:
-        raise V1Error("The ACE-Step v1 lyrics strength must be between 0 and 10")
+    SamplerOptions.from_dict(request.get("options"))
 
 
 class V1Runner:
@@ -183,8 +177,8 @@ class V1Runner:
                  timeout: float = GENERATE_TIMEOUT) -> dict:
         """Generate one song with the checkpoint at *model_path* into the WAV *out_path*.
 
-        *request* carries ``tags``, ``lyrics``, ``duration`` (3 to 240 s), ``seed``, ``steps``
-        and ``cfg``. Returns ``{"seconds", "device", "elapsed_s", ...}``. Raises
+        *request* carries ``tags``, ``lyrics``, ``duration`` (3 to 240 s), ``seed`` and
+        ``options`` (the fields of :class:`SamplerOptions`; unset ones take their defaults). Returns ``{"seconds", "device", "elapsed_s", ...}``. Raises
         :class:`V1Cancelled`, :class:`V1BudgetRefused` or :class:`V1Error`; a failed or
         cancelled job leaves no file at *out_path* and no ``.part`` file beside it."""
         check_request(request)

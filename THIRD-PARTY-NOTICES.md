@@ -54,7 +54,7 @@ not shipped in the package.
 ## Vendored in this repository (Python)
 
 Shipped under `localm/media/acestep_v1/vendor/`: the ACE-Step v1 network code the native
-Music backend runs (diffusion transformer, lyric encoder, vocoder, attention). Taken from the
+Music backend runs (diffusion transformer, lyric encoder, vocoder, attention, and the Euler, Heun and PingPong schedulers). Taken from the
 Apache-2.0 `ACE-Music/ACE-Music-V1-Flash` repository (`acemusic/backend/step10/`), which adapts
 `ace-step/ACE-Step` at revision `74121a5d8a9af2fd651ba70869e78868442f6329`. Each file keeps its
 upstream license header; the license text is `LICENSE.ace-step` beside the code.

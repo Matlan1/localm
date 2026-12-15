@@ -6,8 +6,12 @@ ACE-Music authors adapted from the ACE-Step repository
 (https://github.com/ace-step/ACE-Step) at revision
 74121a5d8a9af2fd651ba70869e78868442f6329.
 
+The three scheduler files (scheduling_euler.py, scheduling_heun.py,
+scheduling_pingpong.py) are acestep/schedulers/scheduling_flow_match_*.py of that same
+repository at that revision, unchanged apart from the file names.
+
 Copyright 2024 The HuggingFace Team (ace_step_transformer.py, attention.py,
-customer_attention_processor.py); Copyright 2025 Timedomain Inc. and stepfun
+customer_attention_processor.py, scheduling_*.py); Copyright 2025 Timedomain Inc. and stepfun
 (the ACE-Step project). The license text is LICENSE.ace-step in this directory.
 
 Changes in localm: none to the Python files beyond what they already carry; the

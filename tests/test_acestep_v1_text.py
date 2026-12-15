@@ -135,25 +135,86 @@ def test_language_identification_names_the_package_when_it_is_missing(monkeypatc
         text.language_of("hello world")
 
 
-def test_lyrics_strength_scales_only_the_lyric_part_of_the_conditioning(monkeypatch):
-    torch = pytest.importorskip("torch")
-    tags = torch.ones(2, 3, 4)
+class _Recorder:
+    """A fake transformer and encoder pair that records how each branch was encoded."""
 
-    class Encoder:
-        encoders = [type("L", (), {"self_attn": type("A", (), {"linear_q": torch.nn.Identity()})()})()
-                    for _ in range(6)]
+    def __init__(self):
+        self.calls = []
+        queries = [torch.nn.Identity() for _ in range(6)]
+        self.queries = queries
+        self.lyric_encoder = type("E", (), {"encoders": [
+            type("L", (), {"self_attn": type("A", (), {"linear_q": q})()})() for q in queries]})()
 
-    class Dit:
-        lyric_encoder = Encoder()
+    def encode(self, hidden, attention, speaker, ids, mask):
+        weak = [len(self.queries[i]._forward_hooks) for i in (4, 5)]
+        self.calls.append({"text_zero": bool(hidden.abs().sum() == 0), "lyric_zero": bool(ids.abs().sum() == 0),
+                           "speaker_zero": bool(speaker.abs().sum() == 0), "weak_lyric": weak == [1, 1],
+                           "text_len": hidden.shape[1]})
+        return torch.ones(1, 1 + hidden.shape[1] + ids.shape[1], 4), mask
 
-        @staticmethod
-        def encode(hidden, attention, speaker, ids, mask):
-            return torch.ones(2, 1 + 3 + ids.shape[1], 4), torch.ones(2, 1 + 3 + ids.shape[1])
 
-    comps = type("C", (), {"dit": Dit(), "lyric_tokenizer": object()})()
-    monkeypatch.setattr(text, "encode_tags", lambda t, c, d: (tags, torch.ones(2, 3)))
+def _components(monkeypatch, recorder):
+    comps = type("C", (), {"dit": recorder, "lyric_tokenizer": object()})()
+    weak_calls = []
+
+    def fake_tags(tags, components, device, weak=False):
+        weak_calls.append(weak)
+        return torch.full((1, 3, 4), 0.5 if weak else 1.0), torch.ones(1, 3, dtype=torch.long)
+
+    monkeypatch.setattr(text, "encode_tags", fake_tags)
     monkeypatch.setattr(text, "lyric_ids", lambda tok, lyrics: [5, 6])
-    base, _ = text.condition(comps, "t", "la", "cpu")
-    scaled, _ = text.condition(comps, "t", "la", "cpu", lyrics_strength=0.5)
-    assert torch.equal(base, torch.ones(2, 6, 4))
-    assert torch.equal(scaled[:, :4], torch.ones(2, 4, 4)) and torch.equal(scaled[:, 4:], torch.full((2, 2, 4), 0.5))
+    return comps, weak_calls
+
+
+def _options(**kw):
+    from localm.media.acestep_v1.options import SamplerOptions
+    return SamplerOptions(**kw)
+
+
+def test_default_conditioning_has_a_cond_and_a_weakened_null_branch(monkeypatch):
+    rec = _Recorder()
+    comps, weak_calls = _components(monkeypatch, rec)
+    out = text.condition(comps, "t", "la", "cpu", _options())
+    assert set(out) == {"cond", "null"}
+    assert weak_calls == [False, True]
+    assert rec.calls[0]["weak_lyric"] is False and rec.calls[0]["lyric_zero"] is False
+    assert rec.calls[1]["weak_lyric"] is True and rec.calls[1]["lyric_zero"] is False
+    assert rec.calls[1]["text_zero"] is False and rec.calls[1]["speaker_zero"] is True
+
+
+def test_without_the_lyric_and_tag_weakening_the_null_branch_is_all_zero(monkeypatch):
+    rec = _Recorder()
+    comps, weak_calls = _components(monkeypatch, rec)
+    text.condition(comps, "t", "la", "cpu", _options(erg_lyric=False))
+    assert weak_calls == [False]
+    assert rec.calls[1] == dict(rec.calls[1], text_zero=True, lyric_zero=True, weak_lyric=False)
+
+
+def test_tag_weakening_off_zeroes_the_null_text_but_keeps_the_weak_lyrics(monkeypatch):
+    rec = _Recorder()
+    comps, weak_calls = _components(monkeypatch, rec)
+    text.condition(comps, "t", "la", "cpu", _options(erg_tag=False))
+    assert weak_calls == [False]
+    assert rec.calls[1]["text_zero"] is True and rec.calls[1]["weak_lyric"] is True
+
+
+def test_double_condition_adds_a_text_only_branch(monkeypatch):
+    rec = _Recorder()
+    comps, _ = _components(monkeypatch, rec)
+    out = text.condition(comps, "t", "la", "cpu", _options(text_guidance=2.0, lyric_guidance=3.0))
+    assert set(out) == {"cond", "null", "text_only"}
+    assert rec.calls[2]["text_zero"] is False and rec.calls[2]["weak_lyric"] is True
+    rec2 = _Recorder()
+    comps2, _ = _components(monkeypatch, rec2)
+    text.condition(comps2, "t", "la", "cpu", _options(text_guidance=2.0, lyric_guidance=3.0, erg_lyric=False))
+    assert rec2.calls[2]["lyric_zero"] is True and rec2.calls[2]["weak_lyric"] is False
+
+
+def test_lyrics_strength_scales_only_the_lyric_part_of_every_branch(monkeypatch):
+    rec = _Recorder()
+    comps, _ = _components(monkeypatch, rec)
+    out = text.condition(comps, "t", "la", "cpu", _options(lyrics_strength=0.5))
+    for name in ("cond", "null"):
+        hidden = out[name][0]
+        assert torch.equal(hidden[:, :4], torch.ones(1, 4, 4))
+        assert torch.equal(hidden[:, 4:], torch.full((1, 2, 4), 0.5))

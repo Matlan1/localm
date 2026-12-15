@@ -39,18 +39,30 @@ def _engine(s: dict) -> str:
 
 
 def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
-            lyrics_strength=None, s: Optional[dict] = None, **_ignored) -> Optional[str]:
+            lyrics_strength=None, s: Optional[dict] = None, acestep_v1=None,
+            **_ignored) -> Optional[str]:
     """Why the native backend cannot honour a request with these inputs, or
     None. Checked before any download, VRAM handover or load. *s* (the job's
-    settings) lets the ACE-Step v1 engine, which applies the lyrics strength,
-    accept it."""
+    settings) lets the ACE-Step v1 engine, which applies the lyrics strength and
+    the euler, heun and pingpong samplers, accept them."""
     if model_overrides:
         return ("Workflow model choices apply to ComfyUI. The native backend uses "
                 "the models set in Settings > Media > Music.")
     v1 = s is not None and _engine(s) == "acestep_v1"
+    if acestep_v1 is not None and not v1:
+        return ("The ACE-Step v1 options apply when an ACE-Step v1 checkpoint is chosen as "
+                "the diffusion model.")
+    if v1:
+        from localm.media.acestep_v1 import options
+        if sampler_name is not None and sampler_name not in options.SCHEDULERS:
+            return (f"ACE-Step v1 samplers are {', '.join(options.SCHEDULERS)}; "
+                    f"'{sampler_name}' is not one of them.")
+        if scheduler is not None:
+            return ("ACE-Step v1 has no separate sigma scheduler: its sampler setting picks "
+                    f"{', '.join(options.SCHEDULERS)}. Leave the scheduler unset.")
+        return None
     named = [n for n, v in (("sampler", sampler_name), ("scheduler", scheduler),
-                            ("lyrics strength", None if v1 else lyrics_strength))
-             if v is not None]
+                            ("lyrics strength", lyrics_strength)) if v is not None]
     if named:
         if len(named) == 1:
             what = f"The {named[0]} setting applies"
@@ -221,6 +233,8 @@ def _generate(s: dict, tags: str, out_path: Path, *, self_url: Optional[str] = "
         return _generate_v1(s, tags, out_path, lyrics=lyrics, duration_seconds=duration_seconds,
                             seed=seed, steps=steps, cfg=cfg, shift=shift,
                             lyrics_strength=kwargs.get("lyrics_strength"),
+                            sampler_name=kwargs.get("sampler_name"),
+                            acestep_v1=kwargs.get("acestep_v1"),
                             write_sidecar=write_sidecar, on_progress=say,
                             cancel_check=cancel_check)
     instrumental = not (lyrics or "").strip()
@@ -295,27 +309,29 @@ def _save_sidecar(out_path: Path, sidecar: dict) -> str:
 def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
                  duration_seconds: float, seed: int, steps: Optional[int],
                  cfg: Optional[float], shift: Optional[float],
-                 lyrics_strength: Optional[float], write_sidecar: bool, on_progress,
+                 lyrics_strength: Optional[float], sampler_name: Optional[str],
+                 acestep_v1: Optional[dict], write_sidecar: bool, on_progress,
                  cancel_check) -> tuple[bool, str]:
     """Generate one track with the ACE-Step v1 torch worker into *out_path*."""
     from localm.config import load_config
     from localm.discover import resolve_preferred_device
-    from localm.media.acestep_v1 import (V1BudgetRefused, V1Cancelled, V1Error, constants,
-                                         shared)
+    from localm.media.acestep_v1 import V1BudgetRefused, V1Cancelled, V1Error, shared
+    from localm.media.acestep_v1.options import SamplerOptions
     checkpoint = _v1_checkpoint(s)
     if checkpoint is None:
         return False, "The ACE-Step v1 checkpoint is no longer registered or readable."
     instrumental = not (lyrics or "").strip()
     if _native(s).get("plan") is True:
         on_progress("ACE-Step v1 has no planner; the song is made from the tags and lyrics alone.")
+    chosen = {"steps": steps, "guidance": cfg, "shift": shift, "lyrics_strength": lyrics_strength,
+              "scheduler": sampler_name, **(acestep_v1 or {})}
+    try:
+        sampling = SamplerOptions.from_dict(chosen)
+    except V1Error as e:
+        return False, f"Native music generation failed: {e}"
     request = {"tags": tags, "lyrics": "" if instrumental else lyrics,
                "duration": float(duration_seconds), "seed": int(seed),
-               "steps": int(steps) if steps is not None else constants.STEPS,
-               "cfg": float(cfg) if cfg is not None else constants.GUIDANCE}
-    if shift is not None:
-        request["shift"] = float(shift)
-    if lyrics_strength is not None:
-        request["lyrics_strength"] = float(lyrics_strength)
+               "options": sampling.as_dict()}
     last = {"stage": None, "pct": -1}
 
     def on_event(msg) -> None:
@@ -351,9 +367,10 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
     if not write_sidecar:
         return True, message
     sidecar = {"tags": tags, "lyrics": None if instrumental else lyrics,
-               "duration_seconds": duration_seconds, "seed": seed, "steps": request["steps"],
-               "cfg": request["cfg"], "shift": shift, "lyrics_strength": lyrics_strength,
-               "backend": "native (acestep-v1 torch)",
+               "duration_seconds": duration_seconds, "seed": seed, "steps": sampling.steps,
+               "cfg": sampling.guidance, "shift": sampling.shift,
+               "lyrics_strength": sampling.lyrics_strength,
+               "acestep_v1": sampling.as_dict(), "backend": "native (acestep-v1 torch)",
                "length_seconds": round(float(info["seconds"]), 2),
                "elapsed_seconds": round(time.monotonic() - t0, 1),
                "created": time.strftime("%Y-%m-%dT%H:%M:%S")}

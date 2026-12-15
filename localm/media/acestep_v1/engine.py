@@ -10,6 +10,7 @@ import time
 import wave
 
 from . import V1BudgetRefused, V1Error, constants, decode, sampler, text
+from .options import SamplerOptions
 
 GIB = 1024 ** 3
 SAMPLING_ACTIVATIONS_BYTES = GIB
@@ -113,31 +114,33 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
     timings = {}
     with torch.inference_mode():
         t = time.monotonic()
-        hidden, mask = text.condition(components, payload["tags"], payload["lyrics"], device,
-                                      float(payload.get("lyrics_strength", 1.0)))
+        options = SamplerOptions.from_dict(payload.get("options"))
+        branches = text.condition(components, payload["tags"], payload["lyrics"], device, options)
         duration = float(payload["duration"])
         frames = sampler.latent_frames(duration)
         generator = torch.Generator(device="cpu").manual_seed(int(payload["seed"]))
         noise = torch.randn(1, 8, 16, frames, generator=generator, device="cpu").to(device, dtype)
-        attention = hidden.new_ones(2, frames)
+        step_generator = torch.Generator(device=device).manual_seed(int(payload["seed"]))
+        attention = noise.new_ones(3, frames)
         dit = components.dit
         queries = [attn.to_q for block in dit.transformer_blocks[15:20]
                    for attn in (block.attn, block.cross_attn)]
 
-        def velocity(latent, step, guided):
-            batch = 2 if guided else 1
-            with text.weak_queries(queries if guided else ()):
-                return dit.decode(latent.expand(batch, -1, -1, -1), attention[:batch],
-                                  hidden[:batch], mask[:batch], step.expand(batch),
-                                  output_length=frames).sample
+        def velocity(latent, step, names):
+            count = len(names)
+            hidden = torch.cat([branches[n][0] for n in names])
+            mask = torch.cat([branches[n][1] for n in names])
+            weak = queries if options.erg_diffusion and "null" in names else []
+            with text.weak_queries(weak, slice(count - 1, count)):
+                return dit.decode(latent.expand(count, -1, -1, -1), attention[:count],
+                                  hidden, mask, step.expand(count), output_length=frames).sample
 
         def stepped(done, total):
             note_free()
             on_event("progress", {"stage": "sampling", "done": done, "total": total})
 
-        latent = sampler.sample(velocity, noise, int(payload["steps"]), float(payload["cfg"]),
-                                on_step=stepped, cancel_check=cancel_check,
-                                shift=float(payload.get("shift", constants.SIGMA_SHIFT)))
+        latent = sampler.sample(velocity, noise, options, on_step=stepped,
+                                cancel_check=cancel_check, generator=step_generator)
         timings["sample_s"] = round(time.monotonic() - t, 2)
         t = time.monotonic()
         if cuda:

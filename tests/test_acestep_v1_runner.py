@@ -8,7 +8,7 @@ import pytest
 
 from localm.media.acestep_v1 import V1BudgetRefused, V1Cancelled, V1Error, runner, shared
 
-REQUEST = {"tags": "lofi", "lyrics": "", "duration": 10, "seed": 1, "steps": 8, "cfg": 5.0}
+REQUEST = {"tags": "lofi", "lyrics": "", "duration": 10, "seed": 1, "options": {"steps": 8, "guidance": 5.0}}
 
 
 @pytest.fixture
@@ -119,9 +119,9 @@ def test_free_if_idle_reports_busy_without_stopping_the_worker():
     assert shared.free_if_idle() is True
 
 
-def test_shift_and_lyrics_strength_are_range_checked_before_any_worker_starts():
-    runner.check_request(dict(REQUEST, shift=2.0, lyrics_strength=1.5))
-    with pytest.raises(V1Error, match="shift"):
-        runner.check_request(dict(REQUEST, shift=0))
-    with pytest.raises(V1Error, match="lyrics strength"):
-        runner.check_request(dict(REQUEST, lyrics_strength=11))
+def test_sampling_options_are_checked_before_any_worker_starts(fake):
+    runner.check_request(dict(REQUEST, options={"shift": 2.0, "lyrics_strength": 1.5, "scheduler": "heun"}))
+    for bad, word in (({"shift": 0}, "shift"), ({"lyrics_strength": 11}, "lyrics strength"),
+                      ({"scheduler": "karras"}, "samplers are")):
+        with pytest.raises(V1Error, match=word):
+            fake().generate("m.safetensors", dict(REQUEST, options=bad), "x.wav")

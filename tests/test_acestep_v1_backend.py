@@ -136,7 +136,7 @@ def test_v1_shift_and_lyrics_strength_reach_the_engine_and_the_sidecar(reg, call
     ok, msg = native.generate(dict(V1_SETTINGS), "lofi", out, shift=2.0, lyrics_strength=1.5,
                               duration_seconds=3.0)
     assert ok, msg
-    assert calls["request"]["shift"] == 2.0 and calls["request"]["lyrics_strength"] == 1.5
+    assert calls["request"]["options"]["shift"] == 2.0 and calls["request"]["options"]["lyrics_strength"] == 1.5
     sidecar = json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))
     assert sidecar["shift"] == 2.0 and sidecar["lyrics_strength"] == 1.5
 
@@ -145,7 +145,32 @@ def test_v1_accepts_lyrics_strength_but_a_1_5_job_still_refuses_it_and_both_refu
     v1 = dict(V1_SETTINGS)
     assert native.refusal(lyrics_strength=1.2, s=v1) is None
     assert "lyrics strength" in native.refusal(lyrics_strength=1.2, s={"native": {}})
-    assert "sampler" in native.refusal(sampler_name="euler", s=v1)
+    assert native.refusal(sampler_name="heun", s=v1) is None
+    assert "samplers are euler, heun, pingpong" in native.refusal(sampler_name="euler_ancestral", s=v1)
+    assert "no separate sigma scheduler" in native.refusal(scheduler="karras", s=v1)
+    assert "sampler" in native.refusal(sampler_name="euler", s={"native": {}})
+    assert "apply when an ACE-Step v1 checkpoint" in native.refusal(acestep_v1={"omega": 5}, s={"native": {}})
+    assert native.refusal(acestep_v1={"omega": 5}, s=v1) is None
+
+
+def test_v1_sampler_and_every_reference_option_reach_the_engine_and_the_sidecar(reg, calls, tmp_path):
+    out = tmp_path / "t.wav"
+    chosen = {"guidance_type": "cfg_star", "omega": 4.0, "guidance_interval": 0.8, "guidance_decay": 0.5,
+              "min_guidance": 2.0, "text_guidance": 2.0, "lyric_guidance": 3.0, "erg_tag": False,
+              "erg_lyric": False, "erg_diffusion": False}
+    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", out, sampler_name="pingpong",
+                              acestep_v1=chosen, duration_seconds=3.0)
+    assert ok, msg
+    sent = calls["request"]["options"]
+    assert sent["scheduler"] == "pingpong" and all(sent[k] == v for k, v in chosen.items())
+    sidecar = json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))
+    assert sidecar["acestep_v1"] == sent
+
+
+def test_an_option_the_reference_cannot_take_is_reported_not_run(reg, calls, tmp_path):
+    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", tmp_path / "t.wav",
+                              acestep_v1={"guidance_interval": 3.0}, duration_seconds=3.0)
+    assert not ok and "guidance interval" in msg and calls["runner"] == 0
 
 
 def test_v1_planner_note_is_announced(reg, calls, tmp_path):
@@ -170,7 +195,7 @@ def test_v1_sidecar_has_no_planner_key(reg, calls, tmp_path):
     sidecar = json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))
     assert "planner" not in sidecar and sidecar["backend"] == "native (acestep-v1 torch)"
     assert sidecar["steps"] == 12 and sidecar["cfg"] == 5.0
-    assert calls["request"]["steps"] == 12
+    assert calls["request"]["options"]["steps"] == 12 and calls["request"]["options"]["guidance"] == 5.0
 
 
 def test_prepare_and_apply_choice_set_the_engine(reg, monkeypatch):

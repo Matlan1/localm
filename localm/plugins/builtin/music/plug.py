@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import time
+from typing import Literal
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -46,6 +47,21 @@ from . import backend as _backend
 _router = APIRouter()
 
 
+class AceStepV1Options(BaseModel):
+    """ACE-Step v1 sampling inputs beyond the shared ones (steps, cfg, shift, sampler,
+    lyrics strength). Native backend with an ACE-Step v1 checkpoint only."""
+    guidance_type: Literal["apg", "cfg", "cfg_star"] | None = None
+    omega: float | None = Field(None, allow_inf_nan=False)
+    guidance_interval: float | None = Field(None, allow_inf_nan=False)
+    guidance_decay: float | None = Field(None, allow_inf_nan=False)
+    min_guidance: float | None = Field(None, allow_inf_nan=False)
+    text_guidance: float | None = Field(None, allow_inf_nan=False)
+    lyric_guidance: float | None = Field(None, allow_inf_nan=False)
+    erg_tag: bool | None = None
+    erg_lyric: bool | None = None
+    erg_diffusion: bool | None = None
+
+
 class MusicRequest(BaseModel):
     tags: str                         # style prompt: genre, mood, instruments
     lyrics: str | None = None         # None/empty = instrumental
@@ -64,6 +80,8 @@ class MusicRequest(BaseModel):
     # laid over Settings > Media > Music for this job (components: dit, text_encoder,
     # vae, lm).
     native_models: dict[str, str] | None = None
+    # Native backend with an ACE-Step v1 checkpoint only; see AceStepV1Options.
+    acestep_v1: AceStepV1Options | None = None
 
 
 class MoveFileRequest(BaseModel):
@@ -96,6 +114,8 @@ async def _require_native_acceptance(req: MusicRequest) -> None:
         from localm.media import backend_choice
         s = backend_choice.refine_auto(_backend.settings(load_config()), "Music")
         refusal = getattr(_backend._impl(s), "refusal", None)
+        if req.acestep_v1 is not None and not getattr(_backend._impl(s), "SUPPORTS_JOB_OPTIONS", False):
+            return "The ACE-Step v1 options apply to the native backend only."
         if refusal is None:
             return None
         from localm.media.native_models import check_request as check_native
@@ -106,7 +126,8 @@ async def _require_native_acceptance(req: MusicRequest) -> None:
             from .backends import native
             return native.refusal(
                 model_overrides=req.model_overrides, sampler_name=req.sampler_name,
-                scheduler=req.scheduler, lyrics_strength=req.lyrics_strength, s=s)
+                scheduler=req.scheduler, lyrics_strength=req.lyrics_strength, s=s,
+                acestep_v1=req.acestep_v1)
         return refusal(
             model_overrides=req.model_overrides, sampler_name=req.sampler_name,
             scheduler=req.scheduler, lyrics_strength=req.lyrics_strength)
@@ -128,7 +149,8 @@ async def music(req: MusicRequest, request: Request):
     if req.steps is not None and not (1 <= req.steps <= NATIVE_STEPS_MAX):
         raise HTTPException(400, f"Steps must be between 1 and {NATIVE_STEPS_MAX}")
     if (req.sampler_name is not None or req.scheduler is not None
-            or req.lyrics_strength is not None or req.model_overrides):
+            or req.lyrics_strength is not None or req.model_overrides
+            or req.acestep_v1 is not None):
         await _require_native_acceptance(req)
     from localm.debuglog import logger
     logger.info("music: %d-char tags (duration=%gs)",
@@ -179,7 +201,8 @@ async def music(req: MusicRequest, request: Request):
             s = _backend.apply_job_choice(s, native_choice, _cfg)
             refused = native.refusal(
                 model_overrides=req.model_overrides, sampler_name=req.sampler_name,
-                scheduler=req.scheduler, lyrics_strength=req.lyrics_strength, s=s)
+                scheduler=req.scheduler, lyrics_strength=req.lyrics_strength, s=s,
+                acestep_v1=req.acestep_v1)
             if refused:
                 job.push({"type": "line", "text": refused})
                 return False
@@ -260,6 +283,8 @@ async def music(req: MusicRequest, request: Request):
                 kwargs["shift"] = req.shift
             if req.model_overrides:
                 kwargs["model_overrides"] = req.model_overrides
+            if req.acestep_v1 is not None:
+                kwargs["acestep_v1"] = req.acestep_v1.model_dump(exclude_none=True)
 
             def _settle(kept, private_now, path: Path = track_path):
                 nonlocal track_path
