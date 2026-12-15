@@ -317,6 +317,8 @@ class OuroForCausalLM(OuroPreTrainedModel, GenerationMixin):
                 use_weighted_exit=False, exit_at_step=None, exit_threshold=None, **kwargs):
         if kwargs.get("labels") is not None:
             raise ValueError("training is not supported")
+        if past_key_values is None:
+            past_key_values = kwargs.get("cache")
         last, outputs, gates, cache = self.model(
             input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
             past_key_values=past_key_values, inputs_embeds=inputs_embeds, use_cache=use_cache)
