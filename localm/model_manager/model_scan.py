@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from ..debuglog import logger
+from . import folder_code
 from .gguf import _starts_with_gguf_magic, scan_gguf, split_gguf_parts
 from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
                             VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
@@ -165,6 +166,57 @@ def _hf_templates(folder: Path, report: ScanReport) -> list[tuple[str, str]]:
     return out
 
 
+def _trust_setting() -> bool:
+    """The ``hf_trust_remote_code`` setting; False when it cannot be read."""
+    try:
+        from localm.config import load_config
+        return bool(load_config().get("hf_trust_remote_code", False))
+    except Exception as exc:  # noqa: BLE001 - an unreadable setting counts as off.
+        logger.debug("scan: could not read hf_trust_remote_code, assuming off: %s", exc)
+        return False
+
+
+def _scan_folder_code(folder: Path, report: ScanReport) -> None:
+    """Add to *report* what *folder* carries that can run as code, read without
+    running anything. Code that will run when the model loads is a finding; code
+    localm will not run is listed in ``checked``."""
+    found = folder_code.inspect_folder(folder)
+    for name in found.unreadable:
+        report.incomplete.append(f"{name} could not be read for the code check")
+    trust = _trust_setting()
+    native = found.model_type in folder_code.TRANSFORMERS_FIRST
+    runs = trust and (found.custom_generate or (bool(found.auto_map_files) and not native))
+    if found.ships_code:
+        names = found.code_files or found.auto_map_files or [folder_code.CUSTOM_GENERATE_DIR]
+        what = folder_code.listed(names)
+        if runs:
+            report.findings.append(Finding(
+                "hf-bundled-code", SEVERITY_MEDIUM,
+                f"this folder ships code ({what}) and it runs when the model loads, because "
+                "'Allow model-bundled custom code' is on"))
+        else:
+            reason = ("transformers' own classes are used for this model type" if native
+                      else "'Allow model-bundled custom code' is off")
+            report.checked.append(f"code in the folder, not run ({reason}): {what}")
+    if found.calls:
+        shown = folder_code.listed(found.calls)
+        if runs:
+            report.findings.append(Finding(
+                "hf-bundled-code-calls", SEVERITY_MEDIUM,
+                f"the code that runs on load starts programs, opens connections, loads native "
+                f"code or runs text as code, or holds a large embedded string: {shown}"))
+        else:
+            report.checked.append(f"calls in the folder's code that would matter if it ran: {shown}")
+    if found.adapter_base:
+        report.checked.append(f"adapter: transformers fetches its base model {found.adapter_base!r} "
+                              "from the Hugging Face Hub when it is not a local folder")
+    if found.unloaded_files:
+        report.checked.append("files localm never loads and did not check: "
+                              + folder_code.listed(found.unloaded_files))
+    if not (found.ships_code or found.adapter_base or found.unloaded_files):
+        report.checked.append("folder code: none found")
+
+
 def _missing_shards(folder: Path, report: ScanReport) -> None:
     """Add to *report* each weight file a ``*.index.json`` under *folder* names
     that is not there."""
@@ -207,6 +259,7 @@ def scan_model_path(path: Path, progress=None) -> ScanReport:
             linted = lint_all_into(report, _hf_templates(path, report))
             report.checked.append(f"chat templates linted: {linted}")
             _missing_shards(path, report)
+            _scan_folder_code(path, report)
             parts = _folder_weights(path)
         elif _weight_kind(path) == "gguf":
             parts = _gguf_parts(path)
@@ -248,6 +301,8 @@ def file_stamp(path: Path) -> Optional[list]:
         files = [path / n for n in _HF_TEMPLATE_FILES if (path / n).is_file()]
         files += sorted(path.glob("additional_chat_templates/*.jinja"))
         files += _folder_weights(path)
+        files += [path / name for name in folder_code.stamp_names(path)
+                  if (path / name) not in files]
         out = []
         for p in files:
             st = p.stat()
@@ -270,7 +325,7 @@ def stamp_current(path: Path, stamp) -> bool:
     try:
         root = path if path.is_dir() else path.parent
         for name, size, mtime in stamp:
-            st = (root / name).stat()
+            st = (root / name.rstrip("/")).stat()
             if st.st_mtime_ns != mtime or (not name.endswith("/") and st.st_size != size):
                 return False
     except (OSError, TypeError, ValueError):
@@ -282,6 +337,7 @@ def result_record(report: ScanReport, stamp: Optional[list]) -> dict:
     """The dict stored on a registry entry for *report*."""
     return {
         "scanner": SCANNER_VERSION,
+        "hf_trust": _trust_setting(),
         "verdict": report.verdict,
         "severity": report.severity,
         "stamp": stamp,
@@ -291,6 +347,7 @@ def result_record(report: ScanReport, stamp: Optional[list]) -> dict:
         "finding_count": len(report.findings),
         "codes": sorted({f.code for f in report.findings}),
         "incomplete": list(report.incomplete),
+        "not_judged": list(report.not_judged),
     }
 
 
@@ -339,6 +396,9 @@ def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple
     if not _record_valid(rec):
         return STATE_UNREADABLE, None
     if path is not None and not stamp_current(path, rec.get("stamp")):
+        return STATE_STALE, rec
+    if (path is not None and path.is_dir() and isinstance(rec.get("hf_trust"), bool)
+            and rec["hf_trust"] != _trust_setting()):
         return STATE_STALE, rec
     if rec.get("verdict") == VERDICT_PENDING:
         return STATE_PENDING, rec
@@ -533,10 +593,17 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
     return out
 
 
+# GGUF findings a cleaned copy cannot fix.
+_NOT_SANITIZABLE = frozenset({"gguf-dead-bytes", "gguf-truncated", "gguf-bad-alignment",
+                              "gguf-unaligned-tensor", "gguf-overlapping-tensors"})
+
+
 def _can_sanitize(path: Path, codes: set) -> bool:
     """Whether ``localm scan --sanitize`` can write a cleaned copy of the model
-    at *path*, whose findings are *codes*."""
-    return (any(c.startswith(("gguf-", "template-")) for c in codes)
+    at *path*, whose findings are *codes*: some finding is one a cleaned copy
+    fixes."""
+    return (any(c.startswith("template-") or (c.startswith("gguf-") and c not in _NOT_SANITIZABLE)
+                for c in codes)
             and not path.is_dir() and _weight_kind(path) == "gguf")
 
 
@@ -831,8 +898,9 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
                       f"problem(s), kept as it is [dim](acknowledged "
                       f"{escape(str(record['acknowledged']))})[/dim]:")
     elif verdict == VERDICT_CLEAN:
-        console.print(f"[green]✓[/green] Integrity scan of [bold]{label}[/bold]: no hidden data, "
-                      "no suspicious chat template")
+        console.print(f"[green]✓[/green] Integrity scan of [bold]{label}[/bold]: nothing found "
+                      "in what it checks (file layout, padding, data after the weights, hidden "
+                      "data in the weights it can judge, chat templates)")
     elif verdict == VERDICT_INCOMPLETE:
         console.print(f"[yellow]![/yellow] Integrity scan of [bold]{label}[/bold] is incomplete: "
                       "it does not vouch for this model")
@@ -854,6 +922,8 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
             console.print(f"       [dim]{escape(f.evidence)}[/dim]")
     for line in record.get("incomplete") or []:
         console.print(f"    [yellow]![/yellow] not checked: {escape(line)}")
+    for line in record.get("not_judged") or []:
+        console.print(f"    [dim]not judged: {escape(line)}[/dim]")
     if verbose and report is not None:
         for line in report.checked:
             console.print(f"    [dim]checked: {escape(line)}[/dim]")
@@ -861,10 +931,11 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
         console.print("    [bold]What you can do:[/bold] do not run any command this model "
                       "suggests.")
         codes = _record_codes(record)
-        if any(c.startswith(("safetensors-", "pickle-", "checkpoint-")) for c in codes):
+        if any(c.startswith(("safetensors-", "pickle-", "checkpoint-")) or c == "gguf-dead-bytes"
+               for c in codes):
             console.print("      replace the file:      do not load it; get it again from a "
                           "publisher you trust", soft_wrap=True)
-        if any(c.startswith("gguf-") for c in codes) or (
+        if any(c.startswith("gguf-") and c not in _NOT_SANITIZABLE for c in codes) or (
                 is_gguf is not False and any(c.startswith("template-") for c in codes)):
             console.print(f"      write a cleaned copy:  localm scan {label} --sanitize "
                           "[--chat-template-file FILE]")

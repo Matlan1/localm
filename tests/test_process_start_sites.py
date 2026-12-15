@@ -49,6 +49,8 @@ LOCALM_ELSEWHERE = {
     "installer/gui.py:Wizard._launch:Popen": "LocaLM.exe gui",
     "localm/diagnostics.py:run_report_isolated:Popen": "python -c, imports localm.diagnostics",
     "localm/inference/http_server.py:_execv_restart:execve": "python -m localm gui, same process",
+    "localm/plugins/mcpserver/tools/diagnostics.py:_run_until_quiet:Popen":
+        "python -m localm doctor, waited for",
     "localm/update_mechanism/steps_update.py:run_child:Popen":
         "python -m localm, waited for; or python -c import torch, waited for",
     "localm/update_mechanism/applier.py:Applier._launch:Popen":

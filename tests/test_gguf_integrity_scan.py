@@ -834,7 +834,7 @@ def test_doctor_names_a_registered_model_the_scan_does_not_cover(tmp_path, capsy
     doc._check_model_integrity()
     out = capsys.readouterr().out
     assert doc._failures == []
-    assert "1 fully checked model(s)" in out
+    assert "in 1 model(s)" in out
     assert "1 model(s) are of a kind the scan does not check" in out and "onnx-voice" in out
 
 

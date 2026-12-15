@@ -66,9 +66,13 @@ def test_every_weight_converts_to_the_same_value_and_scale(kind):
 def _model(path, seed: int = 1):
     """A GGUF with a PQ2_0 and a PQ1_0 tensor among ordinary ones."""
     rng = random.Random(seed)
+
+    def blocks(size: int, count: int) -> bytes:
+        return b"".join(struct.pack("<e", rng.uniform(0.01, 1.0)) + rng.randbytes(size - 2)
+                        for _ in range(count))
     tensors = [*basic_tensors(),
-               ("blk.0.ffn_up.weight", (256, 4), 142, rng.randbytes(34 * 8)),
-               ("blk.0.ffn_down.weight", (64, 3), 144, rng.randbytes(10 * 3)),
+               ("blk.0.ffn_up.weight", (256, 4), 142, blocks(34, 8)),
+               ("blk.0.ffn_down.weight", (64, 3), 144, blocks(10, 3)),
                ("output_norm.weight", (8, 1), F32, struct.pack("<8f", *range(8)))]
     kv = struct.pack("<Q", 17) + b"general.file_type" + struct.pack("<II", 4, 141)
     return write_gguf(path, tensors, extra_kvs=(kv,)), tensors
@@ -100,7 +104,7 @@ def _check_weights(path, tensors) -> None:
 
 
 def _names(folder) -> list:
-    return sorted(p.name for p in folder.iterdir())
+    return sorted(p.name for p in folder.iterdir() if p.name != ".localm")
 
 
 def test_a_copy_goes_beside_the_model_and_leaves_it_alone(tmp_path):

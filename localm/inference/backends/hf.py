@@ -23,6 +23,7 @@ from typing import Callable, Iterator, Optional
 
 from localm.console import console
 from localm.debuglog import logger
+from localm.model_manager import folder_code
 
 from ._hf_runner import (
     EMBED_MAX_CHARS_DEFAULT,
@@ -64,40 +65,16 @@ def _trust_remote_code_enabled() -> bool:
 
 
 def _declares_custom_code(model_path: str) -> bool:
-    """True when this model directory asks transformers to run its own Python.
-
-    That is what an ``auto_map`` entry means: a class is loaded from a .py inside
-    the directory. Read from the on-disk JSON only - nothing is imported here.
-    """
-    import json
-    p = Path(model_path)
-    if not p.is_dir():
-        return False
-    # Every file transformers consults for auto_map. preprocessor_config.json
-    # (with the pre) is the one AutoProcessor reads.
-    for fname in ("config.json", "tokenizer_config.json",
-                  "preprocessor_config.json", "processor_config.json",
-                  "video_preprocessor_config.json"):
-        f = p / fname
-        if not f.is_file():
-            continue
-        try:
-            # Any non-empty auto_map counts, including the legacy list/tuple form
-            # transformers still accepts.
-            if json.loads(f.read_text(encoding="utf-8")).get("auto_map"):
-                return True
-        except Exception as e:
-            # A malformed or unreadable file is evidence neither of safety nor of
-            # custom code; the real load fails on it later with a better message.
-            # Logged rather than decided silently.
-            logger.debug("hf: could not parse %s while checking for custom "
-                         "code: %s", f, e)
-    return False
+    """True when this model directory asks transformers to run its own Python:
+    an ``auto_map`` entry in a file transformers consults, or a ``custom_generate``
+    folder. Read from the on-disk files only - nothing is imported here."""
+    return folder_code.declares_custom_code(Path(model_path))
 
 
 def _has_transformers_support(model_path: str) -> bool:
-    """True when the installed transformers ships its own classes for the ``model_type``
-    in the folder's ``config.json``. Reads files only; nothing is imported."""
+    """True when the installed transformers, or localm itself (``LOCALM_OWN_TYPES``), has
+    classes for the ``model_type`` in the folder's ``config.json``. Reads files only;
+    nothing is imported."""
     import importlib.util
     import json
     try:
@@ -112,12 +89,14 @@ def _has_transformers_support(model_path: str) -> bool:
     name = model_type.replace("-", "_")
     if not name.isidentifier():
         return False
+    if model_type in folder_code.LOCALM_OWN_TYPES:
+        return True
     return (Path(spec.origin).parent / "models" / name / f"configuration_{name}.py").is_file()
 
 
 # Model types whose bundled code targets an older transformers and whose classes in
 # transformers load the same checkpoint: they use those whatever hf_trust_remote_code says.
-_TRANSFORMERS_FIRST = frozenset({"kimi_linear"})
+_TRANSFORMERS_FIRST = folder_code.TRANSFORMERS_FIRST
 
 
 def _config_model_type(model_path: str):

@@ -1616,8 +1616,6 @@ def convert_cmd(model, mode):
 
 @main.command("scan")
 @click.argument("target", required=False, shell_complete=_complete_model_name)
-@click.option("--deep", is_flag=True,
-              help="Accepted for older scripts: the scan always reads everything.")
 @click.option("--sanitize", is_flag=True,
               help="Write a cleaned copy of the GGUF beside it: nothing after the last tensor, "
                    "zeroed padding, hidden Q8_0 data cleared (the weights stay the same).")
@@ -1632,12 +1630,12 @@ def convert_cmd(model, mode):
                    "and no longer flagged until the file changes.")
 @click.option("--json", "as_json", is_flag=True, help="Print the results as JSON.")
 @click.option("-v", "--verbose", is_flag=True, help="List every check that ran.")
-def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, keep_anyway,
+def scan_cmd(target, sanitize, chat_template_file, drop_chat_template, keep_anyway,
              as_json, verbose):
     """Scan models for hidden data and a poisoned chat template.
 
     TARGET is a registered model name or a path; without it every registered
-    model is scanned, and every byte that can hide data is read. Checks a GGUF
+    model is scanned. Checks a GGUF
     for data after the last tensor, non-zero alignment padding and data hidden
     behind zero-scale Q8_0 blocks, a safetensors file for bytes no tensor owns,
     a PyTorch checkpoint for pickled code and stray data, and lints
@@ -1665,8 +1663,6 @@ def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, kee
     from ..model_manager import model_scan
     from ..model_manager.registry import get_model_path
 
-    if deep:
-        click.echo("--deep is not needed: the scan always reads everything.", err=True)
     if (chat_template_file or drop_chat_template) and not sanitize:
         console.print("[red]--chat-template-file and --drop-chat-template go with --sanitize.[/red]")
         sys.exit(2)

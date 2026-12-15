@@ -25,7 +25,7 @@ VERDICT_INCOMPLETE = "incomplete"
 
 # Bumped when a check or the stored record changes, so a stored result from an
 # older scanner reads as stale.
-SCANNER_VERSION = 4
+SCANNER_VERSION = 5
 
 _EVIDENCE_CHARS = 120
 
@@ -53,6 +53,8 @@ class ScanReport:
     ``incomplete`` checks that could not run or stopped early; any entry here
                    means the scan does not vouch for the file.
     ``checked``    one short line per check that ran.
+    ``not_judged`` tensor types whose data no rule checks; they do not change
+                   the verdict.
 
     ``verdict`` is ``findings`` when anything was found, else ``incomplete``
     when a check could not run, else ``clean``."""
@@ -60,6 +62,7 @@ class ScanReport:
     findings: list = field(default_factory=list)
     incomplete: list = field(default_factory=list)
     checked: list = field(default_factory=list)
+    not_judged: list = field(default_factory=list)
 
     @property
     def severity(self) -> Optional[str]:
@@ -84,12 +87,14 @@ class ScanReport:
         self.findings.extend(other.findings)
         self.incomplete.extend(other.incomplete)
         self.checked.extend(other.checked)
+        self.not_judged.extend(other.not_judged)
 
     def to_dict(self) -> dict:
         return {"path": self.path, "verdict": self.verdict,
                 "findings": [f.to_dict() for f in self.findings],
                 "incomplete": list(self.incomplete),
-                "checked": list(self.checked)}
+                "checked": list(self.checked),
+                "not_judged": list(self.not_judged)}
 
 
 def evidence_excerpt(text: str, start: int = 0, end: Optional[int] = None) -> str:

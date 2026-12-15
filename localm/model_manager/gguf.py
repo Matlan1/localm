@@ -25,6 +25,7 @@ from rich.progress import TimeRemainingColumn
 from rich.table import Column
 from ..debuglog import logger
 from ..kv_cache import kv_bytes_for_type
+from . import gguf_dead_bytes as _dead_bytes
 from . import placing
 from ._shared import console
 from .unsupported import GGUF_IMATRIX_REFUSAL, gguf_file_refusal, gguf_header_refusal, gguf_version_supported
@@ -3553,8 +3554,9 @@ GGML_TYPE_BLOCKS = {
 GGML_TYPE_Q8_0 = 8
 _Q8_0_BLOCK = 34
 
-# ggml's GGML_MAX_DIMS.
-_GGML_MAX_DIMS = 4
+# Most dimensions a tensor may have: stable-diffusion.cpp's ggml (video models such as
+# Wan store 5-D tensors) allows 5, llama.cpp's 4.
+_GGML_MAX_DIMS = 5
 
 # Bytes read at a time.
 _SCAN_READ_CHUNK = _Q8_0_BLOCK * 64 * 1024
@@ -3913,14 +3915,17 @@ def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, progress, report,
                 f"{_fmt_bytes(extra)} of data follow the last tensor, where no loader reads; "
                 + _sniff_trailing(f, pad_end, file_size),
                 f"bytes {pad_end}-{file_size}"))
-    # Padding, unreferenced regions and Q8_0 data.
+    # Padding, unreferenced regions and tensor data.
     padding = [(s, e) for s, e in padding if e > s]
-    regions = [(data_start + t.offset, data_start + t.offset + n)
-               for t, n in ordered if t.ggml_type == GGML_TYPE_Q8_0]
+    regions = [(data_start + t.offset, data_start + t.offset + nbytes, t) for t, nbytes in ordered]
+    rules = {t.ggml_type: _dead_bytes.rules_for(t.ggml_type, GGML_TYPE_BLOCKS[t.ggml_type][0],
+                                                GGML_TYPE_BLOCKS[t.ggml_type][2])
+             for _s, _e, t in regions}
     pad_total = sum(e - s for s, e in padding)
     hole_total = sum(e - s for s, e in holes)
-    q8_total = sum(e - s for s, e in regions)
-    total = pad_total + hole_total + q8_total
+    data_total = sum(e - s for s, e, t in regions
+                     if rules[t.ggml_type].high or rules[t.ggml_type].notes)
+    total = pad_total + hole_total + data_total
     done = 0
 
     def _advance(n: int) -> None:
@@ -3947,27 +3952,72 @@ def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, progress, report,
             "gguf-unreferenced-data", HIGH,
             f"{_fmt_bytes(hole_nonzero)} of non-zero data sit between tensors where no "
             "tensor points"))
-    # Q8_0 blocks with a zero scale.
-    if not regions:
-        report.checked.append("Q8_0 blocks: none in this file")
-        return
-    hidden = 0
-    for s, e in regions:
-        f.seek(s)
-        remaining = e - s
+    _scan_tensor_data(f, regions, rules, report, _advance, Finding, HIGH)
+
+
+def _scan_tensor_data(f, regions, rules, report, advance, Finding, HIGH: str) -> None:
+    """Read the tensors of *regions* (``(start, end, info)``) that have a rule in
+    *rules* and add to *report* what the rules find, what was read, and the types
+    that were not judged. *advance* is called with the bytes of each chunk read."""
+    cap = _dead_bytes.MAX_HITS_PER_TENSOR
+    stats: dict = {}
+    for start, end, t in regions:
+        rule = rules[t.ggml_type]
+        entry = stats.setdefault(t.ggml_type, {"bytes": 0, "found": {}, "capped": False,
+                                               "notes": 0})
+        entry["bytes"] += end - start
+        if not (rule.high or rule.notes):
+            continue
+        size = _dead_bytes.chunk_size(GGML_TYPE_BLOCKS[t.ggml_type][2])
+        f.seek(start)
+        remaining = end - start
+        listed = 0
         while remaining > 0:
-            chunk = f.read(min(remaining, _SCAN_READ_CHUNK))
+            chunk = f.read(min(remaining, size))
             if not chunk:
                 raise OSError("the file ended early")
-            hidden += q8_0_hidden_blocks(chunk)
+            at = end - remaining
+            if rule.high and listed < cap:
+                for hit in rule.high(chunk):
+                    listed += 1
+                    count, first = entry["found"].get(hit.severity, (0, None))
+                    entry["found"][hit.severity] = (
+                        count + 1, first or (t.name, at + hit.offset, hit.reason))
+                if listed >= cap:
+                    entry["capped"] = True
+            if rule.notes:
+                entry["notes"] += rule.notes(chunk)
             remaining -= len(chunk)
-            _advance(len(chunk))
-    if hidden:
-        report.findings.append(Finding(
-            "gguf-q8-zero-scale-data", HIGH,
-            f"{hidden} Q8_0 block(s) carry data behind a zero scale "
-            f"({_fmt_bytes(hidden * 32)} that dequantize to zero)"))
-    report.checked.append(f"Q8_0 blocks read in full ({_fmt_bytes(q8_total)})")
+            advance(len(chunk))
+    for type_id in sorted(stats):
+        entry, rule = stats[type_id], rules[type_id]
+        label = f"{rule.name} ({_fmt_bytes(entry['bytes'])})"
+        if _dead_bytes.HIGH in entry["found"]:
+            count, (tensor, offset, reason) = entry["found"][_dead_bytes.HIGH]
+            if rule.code == "gguf-q8-zero-scale-data":
+                text = (f"{count} Q8_0 block(s) carry data behind a zero scale "
+                        f"({_fmt_bytes(count * 32)} that dequantize to zero)")
+            else:
+                more = "at least " if entry["capped"] else ""
+                text = (f"{more}{count} {rule.name} block(s) hold {reason}; the first is in "
+                        f"tensor {tensor!r} at byte {offset}")
+            report.findings.append(Finding(rule.code, HIGH, text))
+        if _dead_bytes.MEDIUM in entry["found"]:
+            count = entry["found"][_dead_bytes.MEDIUM][0]
+            more = "at least " if entry["capped"] else ""
+            report.not_judged.append(
+                f"{label}: {more}{count} block(s) hold content behind a zero scale, as quantizers "
+                "also write for weights too small for their scale; the scan cannot tell that "
+                "from hidden data, so it is counted, not a finding")
+        if rule.high or rule.notes:
+            line = f"{label} read in full: {rule.describe}" if rule.describe else f"{label} read in full"
+            if entry["notes"]:
+                line += f"; {entry['notes']} counted, not a finding"
+            report.checked.append(line)
+        elif rule.every_bit_live:
+            report.checked.append(f"{label}: {rule.describe}")
+        else:
+            report.not_judged.append(f"{label}: {rule.not_judged}")
 
 
 def write_gguf_sanitized(src: Path, dst: Path, *, chat_template: "Optional[str]",

@@ -438,12 +438,11 @@ def test_a_scan_without_a_terminal_says_where_it_is_on_time(monkeypatch, capsys)
     assert "Scanning small (1/3): 10%" in out and "Scanning small (1/3): 11%" in out
 
 
-def test_deep_is_still_accepted_and_said_to_be_unneeded(tmp_path, cli_runner):
+def test_scan_has_no_deep_option(tmp_path, cli_runner):
     from localm import cli
     p = write_st(tmp_path / "d.safetensors", TENSORS)
     result = cli_runner.invoke(cli.main, ["scan", str(p), "--deep"])
-    assert result.exit_code == 0, result.output
-    assert "reads everything" in result.output
+    assert result.exit_code == 2 and "No such option" in result.output
 
 
 @pytest.mark.parametrize("payload", [

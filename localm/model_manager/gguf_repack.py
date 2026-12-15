@@ -200,6 +200,19 @@ def needs_conversion(path: Path) -> bool:
     return conversion_growth(path) > 0
 
 
+def _is_converted(path: Path) -> bool:
+    """Whether *path* (any part of a split model) reads as a GGUF file and holds
+    no tensor of a type in ``CONVERTIBLE_TYPES``. Never raises."""
+    try:
+        return not _parts_need_conversion(path)
+    except (ConversionImpossible, OSError):
+        return False
+
+
+def _parts_need_conversion(path: Path) -> bool:
+    return any(_file_growth(p) > 0 for p in _parts(Path(path)))
+
+
 def needs_conversion_message(path: str | Path, name: Optional[str] = None) -> str:
     """Why the model at *path*, registered as *name*, cannot be loaded as it is,
     and how to convert it."""
@@ -462,7 +475,7 @@ def convert_to_copy(src: Path, cancel=None, announce: Optional[Callable[[str], N
         targets = {p: copy_path(p) for p in parts}
         there = [t for t in targets.values() if t.exists()]
         if there:
-            if len(there) == len(parts) and not needs_conversion(copy_path(src)):
+            if len(there) == len(parts) and _is_converted(copy_path(src)):
                 return copy_path(src)
             raise ConversionImpossible(f"{there[0].name} already exists in {src.parent}; "
                                        "move or delete it, then convert again")

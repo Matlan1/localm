@@ -1052,8 +1052,8 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
             ok += 1
     if ok:
         findings.append(Finding(
-            OK, f"model integrity: no hidden data or suspicious chat template in "
-                f"{ok} fully checked model(s)"))
+            OK, f"model integrity: nothing found in what the scan checks (hidden data it can judge, "
+                f"chat templates) in {ok} model(s)"))
     if uncovered:
         findings.append(Finding(
             OK, f"model integrity: {len(uncovered)} model(s) are of a kind the scan does "

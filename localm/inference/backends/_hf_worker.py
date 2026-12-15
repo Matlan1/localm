@@ -2083,12 +2083,18 @@ class HFWorker:
         # PARENT, BEFORE this class is ever constructed - see hf.py's load().
         # This method only needs the boolean for the trust_remote_code= kwarg
         # below.
-        from localm.inference.backends.hf import runs_without_its_own_code, uses_transformers_classes
+        from localm.inference.backends.hf import (_config_model_type, runs_without_its_own_code,
+                                                  uses_transformers_classes)
         without_own_code = runs_without_its_own_code(self.model_path)
         transformers_classes = uses_transformers_classes(self.model_path)
         trust_remote_code = _trust_remote_code_enabled() and not transformers_classes
         _apply_gpu_order(self._gpu_order)
         torch = _require_torch()
+        if transformers_classes:
+            from localm.model_manager import folder_code
+            if _config_model_type(self.model_path) in folder_code.LOCALM_OWN_TYPES:
+                from localm.inference.backends import _hf_ouro
+                _hf_ouro.register()
         from localm.inference.backends import _st_plan
         self._st_plan = (_st_plan.load_plan(self.model_path)
                          if self.task == "chat" else None)
