@@ -190,11 +190,13 @@ class TestFreshContextVramCheck:
         mock_api = MagicMock()
         cp = MagicMock()
         mock_api.llama_context_default_params.return_value = cp
-        mock_api.llama_init_from_model.return_value = 0    # NULL: allocation failed
+        tried = []
+        mock_api.llama_init_from_model.side_effect = (
+            lambda _m, p: tried.append((p.n_ctx, p.offload_kqv)) or 0)   # NULL every time
         with patch("localm.inference.backends.llamacpp.llama.api", mock_api):
             with pytest.raises(RuntimeError, match="Not enough memory"):
                 llm._prefill_fresh_context(list(range(100)), needed=5000)
-        assert cp.offload_kqv is False     # it did try the system-RAM path first
+        assert tried[0] == (8192, False)     # it did try the system-RAM path first
 
     def test_no_vram_check_configured_is_a_noop(self):
         # A LlamaCpp built without a vram_check (the default) takes the plain path.

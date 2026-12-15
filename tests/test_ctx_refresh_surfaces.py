@@ -17,7 +17,9 @@ from tests.test_context_window_growth import _LiveCeilingBackend
 class TestConfigRoute:
     def test_refresh_recomputes_the_ceiling_before_it_is_reported(self):
         backend = _LiveCeilingBackend(capacity=4096, ceiling=98304)
-        client = TestClient(create_app(_EngineWithBackend(backend)))
+        app = create_app(_EngineWithBackend(backend))
+        client = TestClient(app)
+        client.headers["Authorization"] = f"Bearer {app.state.shell_token}"
         assert client.get("/v1/config").json()["effective_ctx_max"] == 4096
         assert backend.refreshes == 0
         assert client.get("/v1/config?refresh=1").json()["effective_ctx_max"] == 98304

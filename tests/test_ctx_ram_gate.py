@@ -252,7 +252,7 @@ class TestCreateFailureKeepsTheContext:
                 llm._prefill_fresh_context(list(range(1, 100)), needed=5000)
         assert not isinstance(caught.value, ContextCapacityExceededError)
         assert created == [(8192, True), (4096, True)]
-        assert llm._ctx_ptr is None
+        assert not llm._ctx_ptr
 
     def test_slots_recreate_keeps_an_empty_previous_context(self):
         llm = _llm(4096, vram_check=lambda t, c, hint=True: True)
@@ -271,7 +271,7 @@ class TestCreateFailureKeepsTheContext:
             with pytest.raises(RuntimeError) as caught:
                 llm._recreate_slots_context(16384, True)
         assert not isinstance(caught.value, ContextCapacityExceededError)
-        assert llm._ctx_ptr is None
+        assert not llm._ctx_ptr
 
 
 def _raises_above(llm, limit):

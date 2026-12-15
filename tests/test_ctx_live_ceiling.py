@@ -134,7 +134,8 @@ class TestParent:
         b.live_context = {"n_ctx": 8192, "kv_in_vram": True}
         b._runner = SimpleNamespace(live_context=busy)
         assert b.refresh_ctx_ceiling() == _spill(40 * GIB) > 16384
-        ram["available"] = 10 * GIB
+        ram["available"] = 3 * GIB
+        assert _spill(3 * GIB) < 16384
         assert b.refresh_ctx_ceiling() == 16384
 
     def test_a_busy_worker_keeps_the_last_ceiling(self):
@@ -187,7 +188,8 @@ class TestParent:
 class TestWorkerRequestStart:
     def test_each_request_recomputes_the_ceiling_first(self, tmp_path, ram):
         w = _worker(tmp_path)
-        ram["available"] = 10 * GIB
+        ram["available"] = 3 * GIB
+        assert _spill(3 * GIB) < 16384
         w._refresh_ctx_ceiling()
         assert w._llm._n_ctx_max == 16384
         ram["available"] = 40 * GIB
