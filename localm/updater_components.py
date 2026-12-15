@@ -1344,6 +1344,62 @@ def _restore_venv(copy: Path, venv: Path, *, own: bool = False, only=None) -> li
     return [f"{shown}: " + "; ".join(errors[:5])] if errors else []
 
 
+_NATIVE = (".pyd", ".dll", ".exe")
+
+
+def move_replaced_aside(venv: Path, removed: list) -> list:
+    """Move the native files (``.pyd``, ``.dll``, ``.exe``) of the distributions named
+    in *removed* out of *venv* into ``<venv>.localm-replaced``, so that a library a
+    running process has loaded does not stop uv from replacing the distribution (Windows
+    moves a loaded file but does not delete it). *removed* is the first list of
+    ``update_mechanism.packages.changes``: ``(canonical name, version, local)``.
+    Returns the journal ``[(original, where it was moved to)]``, empty off Windows. When
+    a file cannot be moved, every file already moved is moved back and the OSError is
+    raised."""
+    import uuid
+    if os.name != "nt" or not removed:
+        return []
+    site = site_packages(venv)
+    if site is None:
+        return []
+    now = dists(site)
+    aside = _move_aside_dir(venv) / uuid.uuid4().hex
+    journal: list = []
+    try:
+        for name, _version, _local in removed:
+            for rel in _record(site, now[name]["dir"]) if name in now else ():
+                path = site / rel
+                if path.suffix.lower() not in _NATIVE or not (_inside(path, venv)
+                                                              and path.is_file()):
+                    continue
+                target = aside / f"{len(journal)}-{path.name}"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(path, target)
+                journal.append((path, target))
+    except OSError as e:
+        failed = put_back_aside(journal)
+        if failed:
+            raise OSError(f"{e}; putting the moved files back failed: "
+                          + "; ".join(failed[:5])) from e
+        raise
+    return journal
+
+
+def put_back_aside(journal: list) -> list:
+    """Move back every file of *journal* (:func:`move_replaced_aside`) whose original
+    path has no file. Returns one line for each that could not be moved back."""
+    errors = []
+    for original, aside in reversed(journal):
+        if os.path.lexists(original):
+            continue
+        try:
+            Path(original).parent.mkdir(parents=True, exist_ok=True)
+            os.replace(aside, original)
+        except OSError as e:
+            errors.append(f"{original}: {e}")
+    return errors
+
+
 def _snapshot_tree(root: Path, dest: Path) -> dict:
     """Copy the source files of the tree at *root* (``source_archive.tree_files``,
     as they are on disk, the localm patch set included) and its source record into

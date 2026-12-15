@@ -293,6 +293,30 @@ def _last_steps(version: Optional[str], root=None) -> list:
     return out
 
 
+def _move_loaded_aside(root: Path, cmd: list, env: dict, say: Callable, uc) -> list:
+    """Move the native files of the packages ``uv`` would replace or remove, as a dry run
+    of *cmd* run in *env* names them, out of the venv of *root* with *uc*, the module
+    ``updater_components`` (``move_replaced_aside``). Returns the journal. A dry run that fails or cannot be read
+    is said through *say* and moves nothing. Raises OSError when a file cannot be moved."""
+    if os.name != "nt":
+        return []
+    from localm.update_mechanism import packages
+    flags = {"creationflags": subprocess.CREATE_NO_WINDOW}
+    try:
+        done = subprocess.run([*cmd, "--dry-run"], cwd=str(root),
+                              env={**env, "NO_COLOR": "1"},
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=900, **flags)
+        if done.returncode != 0:
+            raise packages.Refused(f"uv exited {done.returncode}: {packages._last(done.stderr)}")
+        removed = packages.changes(done.stderr + "\n" + done.stdout)[0]
+    except (OSError, subprocess.SubprocessError, packages.Refused) as e:
+        say(f"Could not tell which packages uv replaces ({e}); reinstalling without moving "
+            "loaded files aside.")
+        return []
+    return uc.move_replaced_aside(root / ".venv", removed)
+
+
 def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable) -> str:
     """Reinstall localm and its dependencies into the venv of *root* with the
     install's own uv from its ``uv.lock``, keeping a copy of the venv first
@@ -313,15 +337,23 @@ def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable) ->
     say("Reinstalling localm and its dependencies...")
     run = runner or (lambda c: subprocess.run(c, cwd=str(root),
                                               env=updater._deps_env(root)).returncode)
+    uc._clear_moved_aside(root / ".venv")
+    journal: list = []
     try:
         try:
-            rc = int(run(cmd))
-            problem = None if rc == 0 else f"{Path(str(cmd[0])).name} exited {rc}"
-        except Exception as e:
-            problem = f"could not run {cmd[0]}: {e}"
+            journal = _move_loaded_aside(root, cmd, updater._deps_env(root), say, uc)
+        except OSError as e:
+            problem = f"could not move the loaded files out of the way: {e}"
+        else:
+            try:
+                rc = int(run(cmd))
+                problem = None if rc == 0 else f"{Path(str(cmd[0])).name} exited {rc}"
+            except Exception as e:
+                problem = f"could not run {cmd[0]}: {e}"
         if problem is None:
+            uc._clear_moved_aside(root / ".venv")
             return "reinstalled localm and its dependencies"
-        errors = uc.restore(snap, root=root, say=say)
+        errors = [*uc.put_back_aside(journal), *uc.restore(snap, root=root, say=say)]
         if errors:
             raise LocalmError("the dependencies could not be reinstalled AND putting the "
                               "previous ones back failed", reason=f"{problem}; "

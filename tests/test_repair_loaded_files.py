@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""``update --repair`` reinstalls a dependency whose native library a running process has
+loaded, whatever the install and its venv snapshot are made of, and puts every file back
+when the reinstall fails."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import shutil
+import subprocess
+
+import pytest
+
+from localm import _apply_update as au
+from localm import updater, updater_components as uc, updater_parts
+from localm.bugreport import LocalmError
+from tests import test_update_mechanism_packages as tp
+from tests.test_update_mechanism_packages import LIBRARY, imported, site, windows_only
+
+world = tp.world
+pytestmark = windows_only
+SYNC = [*tp.SYNC, "--offline", "--no-install-project"]
+VERSION = "import alpha; print(alpha.V)"
+
+
+@pytest.fixture
+def repair(world, tmp_path, monkeypatch):
+    """An install made of copies with alpha 1.0 whose lock wants alpha 2.0, and a way to
+    run the repair against it with the real uv."""
+    world.env["UV_LINK_MODE"] = "copy"
+    root = world.install(tmp_path / "inst", ["alpha==1.0"])
+    world.env.pop("UV_LINK_MODE")
+    world.lock(root, ["alpha==2.0"])
+    monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(au, "post_swap_command", lambda klass, backend=None, uv=None: [uv, *SYNC])
+    monkeypatch.setattr(updater, "_uv_for_deps", lambda target: world.uv)
+    monkeypatch.setattr(updater, "_require_deps_source", lambda tree: None)
+    monkeypatch.setattr(updater, "_deps_env", lambda target: dict(world.env))
+
+    def run(cmd) -> int:
+        return subprocess.run([str(c) for c in cmd], cwd=str(root), env=world.env,
+                              capture_output=True, text=True).returncode
+
+    held = ctypes.WinDLL(str(site(root) / LIBRARY))
+    yield root, run
+    ctypes.windll.kernel32.FreeLibrary(ctypes.c_void_p(held._handle))
+
+
+@pytest.mark.parametrize("snapshot", ["hard links", "copies"])
+def test_repair_replaces_a_package_a_running_process_has_loaded(repair, monkeypatch, snapshot):
+    root, run = repair
+    if snapshot == "copies":
+        monkeypatch.setattr(uc, "_link", shutil.copy2)
+    said: list = []
+    note = updater_parts._reinstall_deps(root, runner=run, say=said.append)
+    assert note == "reinstalled localm and its dependencies"
+    assert imported(root, VERSION) == "2"
+
+
+def test_repair_puts_every_moved_file_back_when_uv_changes_nothing_and_fails(
+        repair, monkeypatch):
+    root, _run = repair
+    monkeypatch.setattr(uc, "_link", shutil.copy2)
+    before = sorted(p.relative_to(root).as_posix() for p in (root / ".venv").rglob("*"))
+    with pytest.raises(LocalmError) as failed:
+        updater_parts._reinstall_deps(root, runner=lambda _cmd: 1, say=lambda _m: None)
+    assert "previous ones were put back" in str(failed.value)
+    assert sorted(p.relative_to(root).as_posix() for p in (root / ".venv").rglob("*")) == before
+    assert (site(root) / LIBRARY).is_file()
+    assert (root / ".venv" / "Scripts" / "alpha-run.exe").is_file()
+    assert imported(root, VERSION) == "1"
+
+
+def test_a_skipped_dry_run_is_said_and_the_reinstall_still_runs(repair, monkeypatch):
+    root, run = repair
+    real = subprocess.run
+
+    def refuses_the_dry_run(argv, *args, **kw):
+        if "--dry-run" in argv:
+            return subprocess.CompletedProcess(argv, 2, "", "error: no")
+        return real(argv, *args, **kw)
+
+    monkeypatch.setattr(updater_parts.subprocess, "run", refuses_the_dry_run)
+    said: list = []
+    updater_parts._reinstall_deps(root, runner=run, say=said.append)
+    assert any("Could not tell which packages uv replaces" in line for line in said), said
+    assert imported(root, VERSION) == "2"
+
+
+def test_a_file_that_cannot_be_moved_leaves_every_file_where_it_was(repair, monkeypatch):
+    root, _run = repair
+    venv = root / ".venv"
+    removed = [("alpha", "1.0", False)]
+    real, calls = os.replace, []
+
+    def fails_the_second(src, dst):
+        calls.append(src)
+        if len(calls) == 2:
+            raise PermissionError("in use")
+        return real(src, dst)
+
+    monkeypatch.setattr(uc.os, "replace", fails_the_second)
+    with pytest.raises(OSError):
+        uc.move_replaced_aside(venv, removed)
+    monkeypatch.undo()
+    assert len(calls) == 2
+    assert (site(root) / LIBRARY).is_file()
+    assert (venv / "Scripts" / "alpha-run.exe").is_file()
+
+
+def test_put_back_aside_moves_back_only_what_is_missing(tmp_path):
+    kept, gone = tmp_path / "kept.pyd", tmp_path / "gone" / "gone.pyd"
+    aside_kept, aside_gone = tmp_path / "a" / "0-kept.pyd", tmp_path / "a" / "1-gone.pyd"
+    aside_kept.parent.mkdir()
+    for path, text in ((kept, "new"), (aside_kept, "old"), (aside_gone, "old")):
+        path.write_text(text)
+    assert uc.put_back_aside([(kept, aside_kept), (gone, aside_gone)]) == []
+    assert kept.read_text() == "new" and gone.read_text() == "old"
+    assert uc.put_back_aside([(gone, tmp_path / "nowhere")]) == []
