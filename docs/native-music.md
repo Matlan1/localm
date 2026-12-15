@@ -60,14 +60,30 @@ Paths and model names are owner-only settings. Network (UNC) and device paths ar
 
 ## What it does and does not do
 
-- Only ACE-Step 1.5 GGUF parts run. An ACE-Step v1 checkpoint such as
-  `ace_step_v1_3.5b.safetensors` (the single-file ComfyUI checkpoint) cannot: the pinned
-  KoboldCpp takes the four 1.5 GGUF parts (planner, text encoder, diffusion model, VAE) and
-  has no ACE-Step v1 model. The Music page's model picker lists such registered files with that
-  reason instead of hiding them; they still work with ComfyUI.
+- Two engines. ACE-Step 1.5 runs from its four GGUF parts (planner, text encoder, diffusion
+  model, VAE) on the pinned KoboldCpp. An ACE-Step v1 all-in-one checkpoint such as
+  `ace_step_v1_3.5b.safetensors` (the single-file ComfyUI checkpoint) runs on localm's own
+  PyTorch worker, with no ComfyUI: pick it as the diffusion model on the Music page (it holds
+  its own text encoder, DCAE and vocoder, so those slots grey out), with `--diffusion-model`
+  on `localm music`, or as the diffusion model in Settings. It needs PyTorch and the
+  Hugging Face packages, as [gpu-setup.md](gpu-setup.md) describes under "HuggingFace
+  Transformers (PyTorch)"; a missing package is named when a job starts. A v1 file that holds
+  only the transformer is listed on the page with what it lacks.
+- ACE-Step v1 songs run from 3 to 240 seconds, with no planner. The worker decodes the audio
+  in windows of 64 to 96 latent frames sized to the free VRAM (the peak stays within 70% of
+  the card), stays loaded between songs, and exits after 10 minutes without one, on Stop, or
+  with localm. The first song of a new length is slower: the GPU library tunes each new
+  window shape once.
+- ACE-Step v1 inputs, each on the Music page (Advanced fold), in the API (`acestep_v1`
+  object, `sampler_name`, `shift`, `lyrics_strength`) and on `localm music`: sampler (euler,
+  heun, pingpong), guidance type (apg, cfg, cfg_star), shift, omega, guidance interval and
+  decay with a minimum scale, double-condition text and lyric scales, lyrics strength, three
+  switches that turn off the weakened unconditional branches, and a step list that runs
+  chosen steps of a longer schedule (euler and pingpong). Default 60 steps and guidance 15.
+  The ComfyUI sigma scheduler names have no meaning for ACE-Step v1 and are refused.
 - Style tags, optional lyrics, duration, seed, steps, CFG and shift. ComfyUI-only inputs
-  (workflow model picks, sampler, scheduler, lyrics strength) are refused with a reason
-  rather than ignored. Per-component GPU placement applies to ComfyUI only; with it turned
+  (workflow model picks, sampler and scheduler for ACE-Step 1.5, lyrics strength for 1.5)
+  are refused with a reason rather than ignored. Per-component GPU placement applies to ComfyUI only; with it turned
   on, a native job says so and loads each model on one GPU.
 - A track that comes back broken (no sound, or stuck at full scale, which some GPUs produce
   for some prompts) is never saved. With the runtime on `auto` the job generates it again on

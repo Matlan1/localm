@@ -60,6 +60,7 @@ Everything localm can load or run, by what it does. Every list below is read fro
 ## Music
 
 - **Built-in (koboldcpp, ACE-Step 1.5 GGUF):** `acestep-dit`, `acestep-lm`, `acestep-text-enc`, `acestep-vae`, from `Serveurperso/ACE-Step-1.5-GGUF` by default.
+- **Built-in (localm's own PyTorch worker, ACE-Step v1):** the single-file `ace_step_v1_3.5b.safetensors` checkpoint (text encoder, DCAE and vocoder inside).
 - **ComfyUI:** ACE-Step v1 3.5B workflows.
 
 ## Recognised but not run

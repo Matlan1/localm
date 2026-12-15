@@ -62,7 +62,12 @@ def calls(monkeypatch):
     def fake_generate(self, model_path, request, out_path, **kw):
         counts["runner"] += 1
         counts["request"] = request
-        Path(out_path).write_bytes(b"RIFFxxxxWAVE")
+        import wave
+        with wave.open(str(out_path), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(48000)
+            w.writeframes(b"\x01\x00\x02\x00" * 4800)
         return {"seconds": 3.0, "device": "cuda:0"}
 
     def fake_prepare(*a, **k):
@@ -229,3 +234,39 @@ def test_missing_dependency_is_reported_not_hidden(reg, monkeypatch):
     monkeypatch.setattr(runner, "check_dependencies", refuse)
     ok, msg = native.ensure_available(dict(V1_SETTINGS))
     assert not ok and "diffusers" in msg
+
+
+def test_cli_music_passes_every_v1_option_and_the_diffusion_model(reg, calls, cli_runner, tmp_path, monkeypatch):
+    import localm.image_gen.comfy as comfy
+    import localm.music_gen as music_gen
+    from localm.media import comfy_client
+    from localm.cli import main
+
+    def never(*a, **k):
+        raise AssertionError("the ComfyUI path ran for a native job")
+
+    monkeypatch.setattr(comfy, "ensure_comfy", never)
+    monkeypatch.setattr(music_gen, "generate_music", never)
+    monkeypatch.setattr(comfy_client, "_comfy_alive", lambda *a, **k: False)
+    monkeypatch.setattr(native, "free_vram", lambda s: True)
+    out = tmp_path / "song.wav"
+    result = cli_runner.invoke(main, [
+        "music", "lofi", "-d", "5", "-o", str(out), "--seed", "9", "--steps", "10", "--cfg", "6",
+        "--diffusion-model", "ace_step_v1_3.5b", "--shift", "2", "--sampler", "heun",
+        "--lyrics-strength", "1.5", "--guidance-type", "cfg", "--omega", "4", "--guidance-interval", "0.8",
+        "--guidance-decay", "0.5", "--min-guidance", "2", "--text-guidance", "2", "--lyric-guidance", "3",
+        "--no-erg-tag", "--no-erg-lyric", "--no-erg-diffusion"])
+    assert result.exit_code == 0, result.output
+    sent = calls["request"]["options"]
+    assert (sent["steps"], sent["guidance"], sent["shift"], sent["scheduler"], sent["lyrics_strength"]) == (
+        10, 6.0, 2.0, "heun", 1.5)
+    assert (sent["guidance_type"], sent["omega"], sent["guidance_interval"], sent["guidance_decay"],
+            sent["min_guidance"], sent["text_guidance"], sent["lyric_guidance"]) == ("cfg", 4.0, 0.8, 0.5, 2.0, 2.0, 3.0)
+    assert (sent["erg_tag"], sent["erg_lyric"], sent["erg_diffusion"]) == (False, False, False)
+    assert calls["runner"] == 1 and calls["kobold_prepare"] == 0
+
+
+def test_cli_music_refuses_a_diffusion_model_that_is_not_registered(reg, cli_runner, tmp_path):
+    from localm.cli import main
+    result = cli_runner.invoke(main, ["music", "lofi", "-o", str(tmp_path / "x.wav"), "--diffusion-model", "nope"])
+    assert result.exit_code == 2 and "not a registered model" in result.output
