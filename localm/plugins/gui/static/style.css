@@ -1656,8 +1656,10 @@ pre:hover .canvas-btn { opacity: 1; }
   margin: 0 0 4px; font-size: 15px;
   border-bottom: 1px solid var(--border); padding-bottom: 8px;
 }
+/* Two columns, collapsing to one when a column would be narrower than 260px. */
 .settings-fields {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 4px 14px; margin-top: 10px;
+  display: grid; gap: 4px 14px; margin-top: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(260px, calc(50% - 7px))), 1fr));
 }
 .settings-fields .sub { margin: 0 0 10px; font-size: 12px; }
 .settings-field-link { display: block; margin: 0 0 10px; font-size: 12px; }
@@ -1682,11 +1684,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   border-left-color: var(--accent, var(--border));
   padding: 10px 12px; min-width: 0;
 }
-/* .settings-fields' page-wide 1fr-1fr split has no minimum column width, so it
-   does not know when ITS OWN container (one third-width media-subsection card)
-   is too narrow for two columns, independent of the page's own mobile
-   breakpoint below. Scoped to this nesting only; every other .settings-fields
-   on the page keeps its fixed two-column layout. */
+/* Inside a media subsection card the fields use as many 150px columns as fit. */
 .media-subsection .settings-fields {
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 }
@@ -1719,7 +1717,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 /* Settings "Avatars" section: user_avatar / model_avatar_default fields, plus
    the per-model override list, same bordered-box language as .media-comfy-box. */
 .avatar-field-row {
-  display: flex; align-items: center; gap: 12px; margin-top: 12px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 12px;
 }
 .avatar-field-label { min-width: 140px; color: var(--text-dim); font-size: 13px; }
 .avatar-picker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1731,7 +1729,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 }
 .avatar-picker-preview img { width: 100%; height: 100%; object-fit: cover; }
 .avatar-picker-glyph { width: 110px; }
-.avatar-name-input { width: 220px; }
+.avatar-name-input { width: 220px; max-width: 100%; }
 .avatar-overrides-box {
   border: 1px solid var(--border); border-radius: 8px;
   padding: 10px 12px; margin-top: 12px;

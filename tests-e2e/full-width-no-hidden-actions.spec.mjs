@@ -165,6 +165,34 @@ test("no control leaves its card at any width", async ({ page }) => {
   expect(failures, failures.slice(0, 15).join("\n")).toEqual([]);
 });
 
+test("no control leaves its card in any settings section at any width", async ({ page }) => {
+  test.setTimeout(600_000);
+  await routeFixtures(page);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/?view=settings");
+  const links = page.locator("#settings-nav .settings-nav-link");
+  await expect(links.first()).toBeVisible({ timeout: 30_000 });
+  const count = await links.count();
+  expect(count, "settings has sections to sweep").toBeGreaterThan(1);
+  const failures = [];
+  for (let i = 0; i < count; i++) {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await links.nth(i).click();
+    await page.waitForTimeout(400);
+    const label = (await links.nth(i).textContent()).trim();
+    for (let width = 360; width <= 2560; width += 80) {
+      await page.setViewportSize({ width, height: 1000 });
+      await page.waitForTimeout(60);
+      const m = await measure(page, "settings");
+      if (m.outside.length || m.scrollers.length) {
+        failures.push(`${label}@${width}: outside=[${m.outside.slice(0, 4).join("|")}]`
+          + ` scrollers=[${m.scrollers.join(", ")}]`);
+      }
+    }
+  }
+  expect(failures, failures.slice(0, 15).join("\n")).toEqual([]);
+});
+
 test("a sidebar dragged to its widest still leaves every control reachable", async ({ page }) => {
   await routeFixtures(page);
   await page.setViewportSize({ width: 1280, height: 1000 });
