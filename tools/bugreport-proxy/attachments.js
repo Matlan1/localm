@@ -5,7 +5,9 @@
 // (worker.js turns them into JSON responses) except servePicture, which returns a
 // Response.
 
-import { reserve, release, takeView, status as quotaStatus, claimKeys, unclaimKeys } from "./quota.js";
+import {
+  reserve, release, takeView, status as quotaStatus, claimKeys, unclaimKeys, keepClaims, CLAIM_KEEP_MS,
+} from "./quota.js";
 
 export const ATTACH_MAX_BYTES = 4194304;
 export const ATTACH_MAX_FILES = 5;
@@ -36,6 +38,7 @@ export function attachmentsGate(env, authorized) {
     return reply(503, { error: "attachments not configured: set the ATTACHMENTS bucket, the QUOTA database and PUBLIC_BASE_URL" });
   }
   if (!env.SHARED_SECRET) return reply(503, { error: "attachments disabled: set SHARED_SECRET" });
+  if (!env.PICTURE_KEY_SECRET) return reply(503, { error: "attachments disabled: set PICTURE_KEY_SECRET" });
   if (!authorized) return reply(401, { error: "unauthorized" });
   return null;
 }
@@ -43,6 +46,43 @@ export function attachmentsGate(env, authorized) {
 export function randomKey() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const KEY_RANDOM_CHARS = 24;
+const textEncoder = new TextEncoder();
+let macKeyCache = { secret: null, key: null };
+
+async function macKey(secret) {
+  if (macKeyCache.secret !== secret) {
+    macKeyCache = {
+      secret,
+      key: await crypto.subtle.importKey("raw", textEncoder.encode(secret), { name: "HMAC", hash: "SHA-256" },
+        false, ["sign"]),
+    };
+  }
+  return macKeyCache.key;
+}
+
+async function macOf(env, random) {
+  const sig = await crypto.subtle.sign("HMAC", await macKey(String(env.PICTURE_KEY_SECRET)),
+    textEncoder.encode(`a:${random}`));
+  return Array.from(new Uint8Array(sig).slice(0, 4), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// A key for an a/ object: 24 random hex digits followed by 8 digits of an HMAC of them under
+// PICTURE_KEY_SECRET, so a key this Worker did not make is told apart without any storage call.
+export async function signedKey(env) {
+  const random = randomKey().slice(0, KEY_RANDOM_CHARS);
+  return random + await macOf(env, random);
+}
+
+// True when *key* (32 hex digits) was made by signedKey with this Worker's secret.
+export async function keyIsSigned(env, key) {
+  if (!KEY_RE.test(key) || !env.PICTURE_KEY_SECRET) return false;
+  const want = await macOf(env, key.slice(0, KEY_RANDOM_CHARS));
+  let diff = 0;
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ key.charCodeAt(KEY_RANDOM_CHARS + i);
+  return diff === 0;
 }
 
 function safeName(value) {
@@ -202,16 +242,18 @@ async function writeRecord(bucket, rid, copies, created, issue) {
   });
 }
 
-// Validates the pictures a report names, reserves their bytes and operations against the
-// quota, claims each pending key for this filing (a key is used by one report only), copies
-// each to a fresh a/ key, writes the retention record and returns { block, commit(number),
+// Validates the pictures a report names, claims each pending key for this filing (a key is
+// used by one report only), reserves the operations and bytes of the copies, copies each to
+// a fresh signed a/ key, writes the retention record and returns { block, commit(number),
 // rollback() } where block is the markdown to append to the issue body; commit also deletes
 // the pending uploads and gives their bytes back. Or { error: { status, body } } (422 for a
 // picture that does not match or was already used, 429 past the rate limit, 507 or 503 when
-// the quota refuses, 502 for a storage failure). *ip* names the caller for the rate limit.
+// the quota refuses, 502 for a storage failure; the body of each says filed: false). Each step
+// reserves only the operations it is about to make: the reads before the claim, the writes
+// after every key checked out and was claimed. *ip* names the caller for the rate limit.
 export async function beginAttachments(entries, env, authorized, ip = "unknown") {
   const gate = attachmentsGate(env, authorized);
-  if (gate) return { error: gate };
+  if (gate) return { error: reply(gate.status, { ...gate.body, filed: false }) };
   const bucket = env.ATTACHMENTS;
   const copies = [];
   const rid = randomKey();
@@ -224,7 +266,7 @@ export async function beginAttachments(entries, env, authorized, ip = "unknown")
   const rollback = async () => {
     for (const c of copies) await quietDelete(bucket, `a/${c.key}`);
     if (recordWritten) await quietDelete(bucket, `i/${rid}`);
-    await release(env, { bytes: reservedBytes });
+    if (reservedBytes) await release(env, { bytes: reservedBytes });
     reservedBytes = 0;
     if (claim) await unclaimKeys(env, pendingKeys, claim.owner);
     claim = null;
@@ -239,9 +281,8 @@ export async function beginAttachments(entries, env, authorized, ip = "unknown")
         if (!success) throw new Refused("rate limited: too many pictures from your network, please wait", 429);
       }
     }
-    const got = await reserve(env, { bytes: n * ATTACH_MAX_BYTES, a: n + 4, bw: 2 * n });
-    if (!got.ok) { refusal = got; throw new Refused("quota"); }
-    reservedBytes = n * ATTACH_MAX_BYTES;
+    const reads = await reserve(env, { bw: n });
+    if (!reads.ok) { refusal = reads; throw new Refused("quota"); }
     let actual = 0;
     for (const p of parsed) {
       const head = await bucket.head(`pending/${p.key}`);
@@ -252,8 +293,6 @@ export async function beginAttachments(entries, env, authorized, ip = "unknown")
       actual += head.size;
       pendingSizes.push(head.size);
     }
-    await release(env, { bytes: reservedBytes - actual });
-    reservedBytes = actual;
     pendingKeys = parsed.map((p) => p.key);
     const claimed = await claimKeys(env, pendingKeys);
     if (!claimed.ok) {
@@ -262,10 +301,13 @@ export async function beginAttachments(entries, env, authorized, ip = "unknown")
       throw new Refused("quota");
     }
     claim = claimed;
+    const writes = await reserve(env, { bytes: actual, a: n + 2, bw: n });
+    if (!writes.ok) { refusal = writes; throw new Refused("quota"); }
+    reservedBytes = actual;
     for (const p of parsed) {
       const src = await bucket.get(`pending/${p.key}`);
       if (!src || !src.body) throw new Refused("a picture was not uploaded or does not match");
-      const finalKey = randomKey();
+      const finalKey = await signedKey(env);
       const { readable, writable } = new FixedLengthStream(src.size);
       const piping = src.body.pipeTo(writable);
       await Promise.all([
@@ -289,6 +331,7 @@ export async function beginAttachments(entries, env, authorized, ip = "unknown")
   }
   const base = String(env.PUBLIC_BASE_URL).replace(/\/+$/, "");
   const lines = copies.map((c) => `![${c.name}](${base}/a/${c.key}.${c.ext})`);
+  const owner = claim.owner;
   return {
     block: "\n\n## Attached pictures\n\n" + lines.join("\n") + "\n",
     rollback,
@@ -299,15 +342,21 @@ export async function beginAttachments(entries, env, authorized, ip = "unknown")
         }
       }
       let freed = 0;
+      const deleted = [];
+      const kept = [];
       for (let i = 0; i < pendingKeys.length; i++) {
         try {
           await bucket.delete(`pending/${pendingKeys[i]}`);
           freed += pendingSizes[i];
+          deleted.push(pendingKeys[i]);
         } catch (e) {
+          kept.push(pendingKeys[i]);
           console.error("pending upload delete failed", pendingKeys[i], (e && e.message) || String(e));
         }
       }
       if (freed) await release(env, { bytes: freed, pending: freed });
+      await unclaimKeys(env, deleted, owner);
+      await keepClaims(env, kept, owner, Date.now() + CLAIM_KEEP_MS);
     },
   };
 }
@@ -317,13 +366,40 @@ function unavailable(reason) {
     { status: 503, headers: { "Content-Type": "application/json", "Retry-After": "3600" } });
 }
 
+const GONE_TTL_MS = 600000;
+const GONE_MAX = 2000;
+const gone = new Map();
+
+export function resetServeCache() { gone.clear(); }
+
+function rememberGone(key, now) {
+  if (gone.size >= GONE_MAX) gone.delete(gone.keys().next().value);
+  gone.set(key, now + GONE_TTL_MS);
+}
+
 // GET or HEAD /a/<key>.<ext>: one counted read of an object under a/ whose stored type
-// matches the extension; pending/ and every other prefix are unreachable. 503 while the
-// quota does not allow the read.
-export async function servePicture(request, env, file) {
+// matches the extension; pending/ and every other prefix are unreachable. A key this Worker
+// did not sign is a 404 with no storage or counter call; a key found missing is remembered
+// for ten minutes in this isolate; one caller asking for one picture more often than the
+// rate limit allows gets a 429. 503 while the quota does not allow the read.
+export async function servePicture(request, env, file, now = Date.now()) {
   const m = /^([0-9a-f]{32})\.(png|jpg)$/.exec(file);
   const missing = () => new Response("not found", { status: 404 });
   if (!m || !env.ATTACHMENTS) return missing();
+  if (!env.PICTURE_KEY_SECRET) return unavailable("unavailable");
+  if (!(await keyIsSigned(env, m[1]))) return missing();
+  const until = gone.get(m[1]);
+  if (until !== undefined) {
+    if (until > now) return missing();
+    gone.delete(m[1]);
+  }
+  if (env.RATE_LIMIT) {
+    const ip = request.headers.get("cf-connecting-ip") || "unknown";
+    const { success } = await env.RATE_LIMIT.limit({ key: `view:${ip}:${m[1]}` });
+    if (!success) {
+      return new Response("too many requests", { status: 429, headers: { "Retry-After": "60" } });
+    }
+  }
   const view = await takeView(env);
   if (!view.ok) return unavailable(view.reason);
   const bucket = env.ATTACHMENTS;
@@ -340,7 +416,7 @@ export async function servePicture(request, env, file) {
     }
     throw e;
   }
-  if (!obj) return missing();
+  if (!obj) { rememberGone(m[1], now); return missing(); }
   const type = obj.httpMetadata && obj.httpMetadata.contentType;
   if (!Object.hasOwn(ATTACH_TYPES, type) || ATTACH_TYPES[type] !== m[2]) {
     if (obj.body) await obj.body.cancel();

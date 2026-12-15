@@ -56,7 +56,7 @@ export function makeBucket({ pageSize = 1000 } = {}) {
   const store = new Map();
   const calls = [];
   const bucket = {
-    store, calls, pageSize, failOn: null, failList: false,
+    store, calls, pageSize, failOn: null, failList: false, deleteCalls: [],
     async put(key, value, opts = {}) {
       calls.push(["put", key]);
       if (bucket.failOn && bucket.failOn("put", key)) throw new Error("put failed");
@@ -95,9 +95,14 @@ export function makeBucket({ pageSize = 1000 } = {}) {
       return out;
     },
     async delete(key) {
-      calls.push(["delete", key]);
-      if (bucket.failOn && bucket.failOn("delete", key)) throw new Error("delete failed");
-      store.delete(key);
+      const keys = Array.isArray(key) ? key : [key];
+      if (keys.length > 1000) throw new Error("delete takes at most 1000 keys");
+      bucket.deleteCalls.push(keys.length);
+      for (const k of keys) calls.push(["delete", k]);
+      for (const k of keys) {
+        if (bucket.failOn && bucket.failOn("delete", k)) throw new Error("delete failed");
+      }
+      for (const k of keys) store.delete(k);
     },
     async list({ prefix = "", cursor, include } = {}) {
       calls.push(["list", prefix]);

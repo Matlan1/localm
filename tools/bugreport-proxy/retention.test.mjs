@@ -444,3 +444,72 @@ test("bytes reserved while the sweep lists the bucket are kept by the reconcile"
   await sweep(b, { issues: { 2: { state: "open" } } }, NOW, { QUOTA: d1 });
   assert.equal(d1.row("2026-12").bytes, 1 + 300);
 });
+
+// -------------------- cleanup that needs no GitHub, batches, completeness --------------------
+
+test("pending uploads, unnamed pictures and expired claims are cleared in one run even when the repository cannot be read", async () => {
+  const b = makeBucket();
+  const d1 = makeD1();
+  d1.db.prepare("INSERT INTO claims (key, until, owner) VALUES (?, ?, ?)").run("old", NOW - 1000, "x");
+  for (let i = 1; i <= 2500; i++) pendingObject(b, key(i), 3);
+  b.store.set(`a/${key(9000)}`, { bytes: new Uint8Array([1]), httpMetadata: {}, customMetadata: {}, uploaded: new Date(NOW - 5 * DAY) });
+  const { status } = await sweep(b, { repoStatus: 500 }, NOW, { QUOTA: d1 });
+  assert.equal([...b.store.keys()].filter((k) => k.startsWith("pending/")).length, 0);
+  assert.ok(!has(b, `a/${key(9000)}`));
+  assert.equal(status.pending_deleted, 2500);
+  assert.equal(status.orphans_deleted, 1);
+  assert.match(status.error, /repository lookup returned 500/);
+  assert.equal(d1.db.prepare("SELECT COUNT(*) AS n FROM claims").get().n, 0);
+  assert.deepEqual(b.deleteCalls.filter((n) => n > 1).sort((x, y) => y - x), [1000, 1000, 500]);
+});
+
+test("a cleanup step that fails does not stop the others, and the status names it", async () => {
+  const b = makeBucket();
+  pendingObject(b, key(1), 3);
+  b.store.set(`a/${key(9000)}`, { bytes: new Uint8Array([1]), httpMetadata: {}, customMetadata: {}, uploaded: new Date(NOW - 5 * DAY) });
+  b.failOn = (op, k) => op === "delete" && k.startsWith("pending/");
+  const { status } = await sweep(b, {});
+  assert.ok(has(b, `pending/${key(1)}`));
+  assert.ok(!has(b, `a/${key(9000)}`), "the orphan step still ran");
+  assert.equal(status.pending_deleted, 0);
+  assert.match(status.error, /cleanup failed: pending/);
+});
+
+test("an empty answer from the issue list does not make a record unlinked", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: null, keys: [key(1)], createdAgo: 30, uploadedAgo: 30 });
+  const { status } = await sweep(b, { allIssues: [] });
+  assert.ok(has(b, `a/${key(1)}`) && has(b, "i/r"));
+  assert.equal(status.unlinked_deleted, 0);
+});
+
+test("a short list that neither reaches back to the record nor ends at issue 1 does not make it unlinked", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: null, keys: [key(1)], createdAgo: 30, uploadedAgo: 30 });
+  const { status } = await sweep(b, { allIssues: [{ number: 7, created_at: iso(NOW - DAY), body: "x" }] });
+  assert.ok(has(b, "i/r"));
+  assert.equal(status.unlinked_deleted, 0);
+});
+
+test("a list read down to issue 1 proves nothing older exists, so the record is unlinked", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: null, keys: [key(1)], createdAgo: 30, uploadedAgo: 30 });
+  const allIssues = [{ number: 3, created_at: iso(NOW - DAY), body: "x" }, { number: 1, created_at: iso(NOW - DAY), body: "y" }];
+  const { status } = await sweep(b, { allIssues });
+  assert.ok(!has(b, "i/r") && !has(b, `a/${key(1)}`));
+  assert.equal(status.unlinked_deleted, 1);
+});
+
+test("unnumbered records are resolved at most MAX_NUMBERLESS a run and the rest follow the next day", async () => {
+  const { MAX_NUMBERLESS } = await import("./retention.js");
+  const b = makeBucket();
+  const total = MAX_NUMBERLESS + 40;
+  for (let i = 1; i <= total; i++) seed(b, { rid: `r${i}`, issue: null, keys: [key(i)], createdAgo: 5, uploadedAgo: 5 });
+  const allIssues = Array.from({ length: total }, (_, i) => linking(1000 + i, key(i + 1), 1));
+  allIssues.push({ number: 5, created_at: iso(NOW - 60 * DAY), body: "old" });
+  const open = Object.fromEntries(allIssues.map((it) => [it.number, { state: "open" }]));
+  const first = await sweep(b, { allIssues, issues: open });
+  assert.equal(first.status.healed, MAX_NUMBERLESS);
+  const second = await sweep(b, { allIssues, issues: open }, NOW + DAY);
+  assert.equal(second.status.healed, 40);
+});

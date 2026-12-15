@@ -18,6 +18,9 @@ export const ACCEPTING_FRACTION = 0.9;
 const STATUS_TTL_MS = 60000;
 
 export const CLAIM_LEASE_MS = 600000;
+// How long the claim of a key whose pending upload could not be deleted is kept: longer than
+// the age at which the sweep deletes a pending upload plus the interval between sweeps.
+export const CLAIM_KEEP_MS = 4 * 86400000;
 
 export const SCHEMA_SQL =
   "CREATE TABLE IF NOT EXISTS quota (period TEXT PRIMARY KEY, bytes INTEGER NOT NULL, " +
@@ -30,6 +33,7 @@ export const SQL_CLAIM =
   "WHERE claims.until < ?4 RETURNING key";
 export const SQL_UNCLAIM = "DELETE FROM claims WHERE key = ?1 AND owner = ?2";
 export const SQL_PRUNE_CLAIMS = "DELETE FROM claims WHERE until < ?1";
+export const SQL_KEEP_CLAIM = "UPDATE claims SET until = ?3 WHERE key = ?1 AND owner = ?2";
 
 export const SQL_INHERIT =
   "INSERT OR IGNORE INTO quota (period, bytes, pending, a, bw, bv) " +
@@ -131,6 +135,17 @@ export async function unclaimKeys(env, keys, owner) {
     await db.batch(keys.map((k) => db.prepare(SQL_UNCLAIM).bind(k, owner)));
   } catch (e) {
     console.error("picture unclaim failed", (e && e.message) || String(e));
+  }
+}
+
+// Extends the claims *owner* holds on *keys* to *until* (ms). Best effort; never throws.
+export async function keepClaims(env, keys, owner, until) {
+  const db = env.QUOTA;
+  if (!db || !keys.length) return;
+  try {
+    await db.batch(keys.map((k) => db.prepare(SQL_KEEP_CLAIM).bind(k, owner, until)));
+  } catch (e) {
+    console.error("picture claim extension failed", (e && e.message) || String(e));
   }
 }
 

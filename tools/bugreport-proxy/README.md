@@ -218,8 +218,22 @@ node --test tools/bugreport-proxy/worker.test.mjs
 ## Pictures
 
 A bug report can carry up to 5 screenshots (PNG or JPEG, 4 MB each). They need the `ATTACHMENTS`
-R2 bucket, `PUBLIC_BASE_URL` and `SHARED_SECRET`; without any of them the picture routes answer 503
-and a report that names pictures is refused (a report without pictures is filed as always).
+R2 bucket, the `QUOTA` D1 database, `PUBLIC_BASE_URL`, `SHARED_SECRET` and `PICTURE_KEY_SECRET`; without
+any of them the picture routes answer 503 and a report that names pictures is refused with
+`filed: false` (a report without pictures is filed as always).
+
+Setup, once, before the first deploy that carries the `QUOTA` binding:
+
+```
+wrangler r2 bucket create localm-bugreport-attachments
+wrangler d1 create localm-bugreport-quota        # put the id it prints in wrangler.toml
+wrangler d1 execute localm-bugreport-quota --remote --file=schema.sql
+wrangler secret put PICTURE_KEY_SECRET           # any random string of 16 or more characters
+```
+
+`schema.sql` creates the two tables (`quota` and `claims`); without them every picture route answers
+503. `PICTURE_KEY_SECRET` signs the keys of filed pictures, so a link for a key this Worker did not
+make is a 404 that costs no storage call. Changing it later makes every filed picture link a 404.
 
 - `GET /attachments` (secret): the limits and the status of the last retention sweep
   (`last_sweep`, `sweep_age_hours`). An older Worker answers 404 here.
@@ -229,7 +243,8 @@ and a report that names pictures is refused (a report without pictures is filed 
   to the rate limit once per started megabyte under the `att:<ip>` key.
 - `POST /` with `attachments: [{key, name, mime, sha256}]`: each pending key is claimed for this
   report (a key is used by one report only; the claim is a row in the `claims` table that lapses after
-  10 minutes), each picture is copied to a fresh `a/<key>` object, a retention record `i/<id>` is
+  10 minutes while the report is filed, and is kept for 4 days when the pending upload could not be
+  deleted), each picture is copied to a fresh signed `a/<key>` object, a retention record `i/<id>` is
   written, the issue is filed with the picture links appended, and the record gets the issue number.
   Once the issue exists the pending uploads are deleted and their bytes are given back to the
   counters. Naming a key that another report already used answers 422. Each named picture is charged
@@ -237,18 +252,26 @@ and a report that names pictures is refused (a report without pictures is filed 
   deleted and the claims are given back, so the same uploads can be filed again.
 - `GET` / `HEAD /a/<key>.<png|jpg>` (no secret, supports `Range` and `If-None-Match`): serves only
   filed pictures, with `nosniff` and a locked-down content security policy. `pending/` is never served.
+  A key this Worker did not sign is a 404 with no storage or counter call; a key found missing is
+  remembered for 10 minutes by the isolate; one caller asking for one picture more than the rate limit
+  allows (the `view:<ip>:<key>` key, so many readers behind one proxy address are not throttled
+  together) gets a 429.
 
-Uploads that are never filed are deleted from `pending/` by the daily sweep once they are a day old;
-no lifecycle rule is needed.
+The daily sweep starts with the cleanup that needs no GitHub call: every upload in `pending/` older
+than a day, every `a/` object no record names older than 2 days, and every expired claim, is deleted in
+the run (R2 deletes up to 1000 keys per call); each step has its own error handling and a step that
+fails is named in the status `error`. No lifecycle rule is needed. The Class A cap bounds the number of
+uploads a month, so no separate count cap is kept.
 
 Retention: a daily cron (`scheduled`) deletes a picture `GRACE_DAYS` (7) days after its issue closed.
 A reopened issue within the grace keeps its pictures. A deleted issue ages out after 7 days of
 consecutive 404s; a run that cannot see the repository, or where most lookups return 404, deletes
 nothing. `a/` objects that no record names are removed after 2 days. A record whose issue number
-could not be written is resolved after 2 days: the sweep reads the newest issues (up to 500) and
-gives the record the number of the issue that links its pictures; when the issues read reach back to
-the record's age and none links them, the record and its pictures are deleted, and when they do not
-reach back, or the list cannot be read, the record is kept. Closed issues are read in up to 5 pages of
+could not be written is resolved after 2 days, at most 60 records a run (newest first, the window
+moving on each day): the sweep reads the newest issues (up to 500) and gives the record the number of
+the issue that links its pictures; when the issues read reach back to the record's age, or down to
+issue 1, and none links them, the record and its pictures are deleted, and when they do not
+reach back, or the list is empty or cannot be read, the record is kept. Closed issues are read in up to 5 pages of
 100 (the most recently updated), which settles every record whose issue is among them without a
 lookup. For the rest, at most 15 single issue lookups run per sweep and which records get them rotates
 by day: a closed issue older than that window has its pictures deleted within 7 days plus

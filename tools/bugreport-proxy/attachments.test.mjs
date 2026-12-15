@@ -24,7 +24,7 @@ const SKELETON = [
 function envWith(bucket, extra = {}) {
   return {
     GITHUB_TOKEN: "ght_issue", TARGET_REPO: "Matlan1/localm", SHARED_SECRET: SECRET,
-    ATTACHMENTS: bucket, QUOTA: makeD1(), PUBLIC_BASE_URL: BASE, ...extra,
+    ATTACHMENTS: bucket, QUOTA: makeD1(), PUBLIC_BASE_URL: BASE, PICTURE_KEY_SECRET: "k3y-secret-for-tests", ...extra,
   };
 }
 
@@ -674,8 +674,10 @@ test("quota: serving costs one counted read, and past the view budget it is a 50
 test("quota: a missing key costs exactly one read and a picture of the wrong stored type is a 404 whose body is cancelled", async () => {
   const bucket = makeBucket();
   const env = envWith(bucket);
-  const missingKey = "c".repeat(32);
-  const wrongKey = "d".repeat(32);
+  const { signedKey, resetServeCache } = await import("./attachments.js");
+  resetServeCache();
+  const missingKey = await signedKey(env);
+  const wrongKey = await signedKey(env);
   await bucket.put(`a/${wrongKey}`, new Uint8Array(30), { httpMetadata: { contentType: "image/svg+xml" } });
   let cancelled = false;
   const realGet = bucket.get.bind(bucket);
@@ -699,4 +701,130 @@ test("quota: an unsatisfiable range answers 416 with the object's size", async (
   const res = await worker.fetch(new Request(`${BASE}/a/${aKey}.png`, { headers: { range: `bytes=${png.length + 9}-` } }), env);
   assert.equal(res.status, 416);
   assert.equal(res.headers.get("content-range"), `bytes */${png.length}`);
+});
+
+// ------------------------- operations reserved per step -------------------------
+
+const counters = (env) => env.QUOTA.rows()[0];
+
+test("report: pictures that were never uploaded cost only the reads that were made, no write", async () => {
+  const env = envWith(makeBucket());
+  const made = Array.from({ length: 5 }, (_, i) => ({
+    key: String(i).repeat(32), mime: "image/png", sha256: "a".repeat(64), name: "x.png" }));
+  const { res, body } = await postWithPictures(env, made);
+  assert.equal(res.status, 422);
+  assert.equal(body.filed, false);
+  const row = counters(env);
+  assert.equal(row.a, 0, "no Class A write was reserved");
+  assert.equal(row.bw, 5, "the five reads that were made stay counted");
+  assert.equal(row.bytes, 0);
+});
+
+test("report: nine of ten reports filed at once with one key keep only the winner's writes counted", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const good = await uploaded(env);
+  const before = { ...counters(env) };
+  const restore = stubFetch(githubOk());
+  let results;
+  try {
+    results = await Promise.all(Array.from({ length: 10 }, () =>
+      worker.fetch(reportRequest({ title: "t", body: SKELETON, attachments: [good] }), env)));
+  } finally { restore(); }
+  assert.equal(results.filter((r) => r.status === 201).length, 1);
+  const row = counters(env);
+  assert.equal(row.a - before.a, 1 + 2, "one copy, the record and its update; nothing for the nine that lost");
+  assert.equal(row.bw - before.bw, 10 + 1, "ten reads for the keys and one for the winner's copy");
+});
+
+// ------------------------------- claims at commit -------------------------------
+
+test("report: when a pending upload cannot be deleted its claim is kept past the sweep's age and interval", async () => {
+  const { CLAIM_KEEP_MS } = await import("./quota.js");
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const good = await uploaded(env);
+  bucket.failOn = (op, k) => op === "delete" && k === `pending/${good.key}`;
+  const origError = console.error;
+  console.error = () => {};
+  let first;
+  try { first = await postWithPictures(env, [good]); } finally { console.error = origError; }
+  assert.equal(first.res.status, 201);
+  const row = env.QUOTA.db.prepare("SELECT until FROM claims WHERE key = ?").get(good.key);
+  assert.ok(row.until >= Date.now() + CLAIM_KEEP_MS - 60000, "the claim outlives the pending object's cleanup");
+  bucket.failOn = null;
+  const again = await postWithPictures(env, [good]);
+  assert.equal(again.res.status, 422);
+  assert.match(again.body.error, /already used/);
+});
+
+test("report: when the pending upload is deleted the claim is given up", async () => {
+  const env = envWith(makeBucket());
+  const good = await uploaded(env);
+  await postWithPictures(env, [good]);
+  assert.equal(env.QUOTA.db.prepare("SELECT COUNT(*) AS n FROM claims").get().n, 0);
+});
+
+// ------------------------------ signed keys, views ------------------------------
+
+test("serve: a key this Worker did not sign is a 404 with no storage call and no view counted", async () => {
+  const { bucket, env, aKey } = await filedPicture();
+  const forged = aKey.slice(0, 24) + (aKey.slice(24) === "00000000" ? "00000001" : "00000000");
+  bucket.calls.length = 0;
+  const before = counters(env).bv;
+  for (const k of [forged, "e".repeat(32), "0".repeat(32)]) {
+    assert.equal((await worker.fetch(new Request(`${BASE}/a/${k}.png`), env)).status, 404);
+  }
+  assert.deepEqual(bucket.calls, []);
+  assert.equal(counters(env).bv, before);
+});
+
+test("serve: a signed key found missing is remembered, so asking again makes no storage call", async () => {
+  const { signedKey, resetServeCache } = await import("./attachments.js");
+  resetServeCache();
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const k = await signedKey(env);
+  assert.equal((await worker.fetch(new Request(`${BASE}/a/${k}.png`), env)).status, 404);
+  const first = bucket.calls.filter((c) => c[0] === "get").length;
+  assert.equal(first, 1);
+  assert.equal((await worker.fetch(new Request(`${BASE}/a/${k}.png`), env)).status, 404);
+  assert.equal(bucket.calls.filter((c) => c[0] === "get").length, 1);
+});
+
+test("serve: one caller asking for one picture too often gets a 429 and a different picture is unaffected", async () => {
+  const { bucket, env, aKey } = await filedPicture();
+  const other = await uploaded(env, makePng(60));
+  await postWithPictures(env, [other]);
+  const otherKey = keysUnder(bucket, "a/").map((k) => k.slice(2)).find((k) => k !== aKey);
+  const asked = [];
+  const limiter = { limit: async ({ key }) => { asked.push(key); return { success: !key.endsWith(aKey) }; } };
+  const limited = { ...env, RATE_LIMIT: limiter };
+  const ip = { "cf-connecting-ip": "5.6.7.8" };
+  const denied = await worker.fetch(new Request(`${BASE}/a/${aKey}.png`, { headers: ip }), limited);
+  assert.equal(denied.status, 429);
+  assert.equal(denied.headers.get("retry-after"), "60");
+  const fine = await worker.fetch(new Request(`${BASE}/a/${otherKey}.png`, { headers: ip }), limited);
+  assert.equal(fine.status, 200);
+  assert.deepEqual(asked, [`view:5.6.7.8:${aKey}`, `view:5.6.7.8:${otherKey}`]);
+});
+
+test("a report that names pictures without PICTURE_KEY_SECRET is a 503 that says it was not filed; serving is a 503", async () => {
+  const env = envWith(makeBucket());
+  const good = await uploaded(env);
+  const bare = { ...env, PICTURE_KEY_SECRET: undefined };
+  const { res, body } = await postWithPictures(bare, [good]);
+  assert.equal(res.status, 503);
+  assert.equal(body.filed, false);
+  const served = await worker.fetch(new Request(`${BASE}/a/${"a".repeat(32)}.png`), bare);
+  assert.equal(served.status, 503);
+});
+
+test("the schema file creates the same two tables as the schema the Worker is tested with, and the README names it", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { SCHEMA_SQL } = await import("./quota.js");
+  const dir = new URL(".", import.meta.url);
+  const norm = (t) => t.replace(/\s+/g, " ").replace(/; ?/g, ";").trim().replace(/;$/, "");
+  assert.equal(norm(readFileSync(new URL("schema.sql", dir), "utf8")), norm(SCHEMA_SQL));
+  assert.match(readFileSync(new URL("README.md", dir), "utf8"), /d1 execute localm-bugreport-quota --remote --file=schema\.sql/);
 });
