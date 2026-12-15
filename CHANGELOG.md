@@ -17,7 +17,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ### Fixed
 
-- **Copy buttons work in the Linux app window and over plain http.** The copy buttons (chat messages, code blocks, tool results, Settings errors, the media gallery's Copy path, images) did nothing in the Linux app window: the window never answered the page's clipboard permission request, so the copy never finished and no message appeared. The window now answers it, granting the clipboard, microphone and camera to localm's own page only and denying every other request. On a page opened over plain http at an address other than localhost, where the browser offers no clipboard API, text is copied with the browser's older copy command. A copy that is refused, or does not answer within 3 seconds, shows the "Could not copy" message.
+- **Copy buttons work in the Linux app window and over plain http.** The copy buttons (chat messages, code blocks, tool results, Settings errors, the media gallery's Copy path, images) did nothing in the Linux app window: the window never answered the page's clipboard permission request, so the copy never finished and no message appeared. The window now answers it: the clipboard is granted to localm's own page only and every other request is denied. The microphone and camera already worked in the window and still do. On a page opened over plain http at an address other than localhost, where the browser offers no clipboard API, text is copied with the browser's older copy command. A copy that is refused, or does not answer within 3 seconds, shows the "Could not copy" message.
 ## [0.3.6b1] - 2026-12-11
 
 ### Added
