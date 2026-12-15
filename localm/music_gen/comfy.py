@@ -198,7 +198,9 @@ def _build_music_workflow(
         if ckpt_loader is not None and "ckpt_name" in ckpt_loader.get("inputs", {}):
             ckpt_loader["inputs"]["ckpt_name"] = ckpt_name
 
-    apply_weight_dtype(workflow, float_type)
+    dtype_note = apply_weight_dtype(workflow, float_type)
+    if dtype_note:
+        warnings.append(dtype_note)
     if check_only:
         return True, "", ci.PreparedInputs([], warnings)
     try:

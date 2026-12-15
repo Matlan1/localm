@@ -211,7 +211,9 @@ def _build_video_workflow(
     _, create_video = find_node_by_class(workflow, "CreateVideo")
     if create_video is not None and "fps" in create_video.get("inputs", {}):
         create_video["inputs"]["fps"] = fps
-    apply_weight_dtype(workflow, float_type)
+    dtype_note = apply_weight_dtype(workflow, float_type)
+    if dtype_note:
+        warnings.append(dtype_note)
     if check_only:
         return True, "", ci.PreparedInputs([], warnings)
     try:

@@ -3812,15 +3812,25 @@ def select_output_info(entry: dict, output_keys) -> Optional[dict]:
 UNET_WEIGHT_DTYPES = ("default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2")
 
 
-def apply_weight_dtype(workflow: dict, float_type: Optional[str]) -> None:
+def apply_weight_dtype(workflow: dict, float_type: Optional[str]) -> Optional[str]:
     """Write *float_type* into ``weight_dtype`` of each UNETLoader in *workflow*.
     A no-op for None, "default" and any value not in ``UNET_WEIGHT_DTYPES``. Other
-    loaders have no such input and are left as they are."""
+    loaders have no such input and are left as they are.
+
+    Returns a note for the user when *float_type* is a value to apply but the
+    workflow has no UNETLoader to take it (a GGUF or checkpoint loader), else None."""
     if float_type == "default" or float_type not in UNET_WEIGHT_DTYPES:
-        return
+        return None
+    written = 0
     for node in workflow.values():
         if node.get("class_type") == "UNETLoader":
             node.setdefault("inputs", {})["weight_dtype"] = float_type
+            written += 1
+    if written:
+        return None
+    return (f"The model weight dtype {float_type!r} from Settings -> Media applies to a "
+            "UNETLoader node; this workflow loads its model another way, so the "
+            "workflow's own precision is used.")
 
 
 def weight_dtype_warning(float_type: Optional[str]) -> Optional[str]:

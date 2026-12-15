@@ -423,3 +423,120 @@ class TestReporterFirstLastFrameWorkflow:
         ok, msg, _ = self._build(wf, {}, steps=30)
         assert ok, msg
         assert wf["12"]["inputs"]["end_at_step"] == 10000
+
+
+class TestVideoInputInventory:
+    """Every input the video page, HTTP API and CLI offer reaches the graph, on the
+    shipped template, the #3488 first-last-frame workflow and a user I2V workflow
+    with a LoRA loader."""
+
+    ARGS = dict(prompt="INV PROMPT", negative_prompt="INV NEGATIVE", frames=33, fps=12,
+                width=640, height=368, steps=9, cfg=4.5, seed=4242, float_type="fp8_e4m3fn")
+
+    @staticmethod
+    def _load(name):
+        if name == "shipped":
+            return json.loads((Path(comfy.__file__).parent / "wan_workflow.json").read_text(encoding="utf-8"))
+        if name == "flf":
+            p = Path(__file__).parent / "fixtures" / "comfy" / "wan22_flf_api.json"
+            return json.loads(p.read_text(encoding="utf-8"))
+        return {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "wan.safetensors", "weight_dtype": "default"}},
+            "2": {"class_type": "LoraLoaderModelOnly", "_meta": {"title": "Style LoRA"},
+                  "inputs": {"model": ["1", 0], "lora_name": "style.safetensors", "strength_model": 1.0}},
+            "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": "umt5.safetensors", "type": "wan"}},
+            "4": {"class_type": "VAELoader", "inputs": {"vae_name": "vae.safetensors"}},
+            "5": {"class_type": "LoadImage", "_meta": {"title": "Photo"}, "inputs": {"image": "example.png"}},
+            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["3", 0]}},
+            "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["3", 0]}},
+            "8": {"class_type": "WanImageToVideo", "inputs": {
+                "positive": ["6", 0], "negative": ["7", 0], "vae": ["4", 0], "start_image": ["5", 0],
+                "width": 832, "height": 480, "length": 81, "batch_size": 1}},
+            "9": {"class_type": "KSampler", "inputs": {
+                "model": ["2", 0], "positive": ["8", 0], "negative": ["8", 1], "latent_image": ["8", 2],
+                "seed": 1, "steps": 20, "cfg": 6.0, "sampler_name": "uni_pc", "scheduler": "simple",
+                "denoise": 1.0}},
+            "10": {"class_type": "VAEDecode", "inputs": {"samples": ["9", 0], "vae": ["4", 0]}},
+            "11": {"class_type": "CreateVideo", "inputs": {"images": ["10", 0], "fps": 16}},
+            "12": {"class_type": "SaveVideo", "inputs": {"video": ["11", 0], "filename_prefix": "v"}},
+        }
+
+    @staticmethod
+    def _png(tmp_path, name):
+        f = tmp_path / name
+        f.write_bytes(b"\x89PNG\r\n\x1a\n")
+        return f
+
+    def _build(self, wf, files, **kw):
+        args = dict(self.ARGS, files=files, info=None)
+        args.update(kw)
+        return comfy._build_video_workflow(wf, **args)
+
+    @staticmethod
+    def _nodes(wf, cls):
+        return [n["inputs"] for n in wf.values() if n["class_type"] == cls]
+
+    def test_shipped_template(self, tmp_path):
+        from localm.media import comfy_inputs as ci
+        wf = self._load("shipped")
+        ok, msg, prepared = self._build(wf, {"start_image": self._png(tmp_path, "s.png")})
+        assert ok, msg
+        ci.apply_media_bindings(wf, prepared.bindings, {"start_image": "up_s.png"})
+        assert wf["4"]["inputs"]["text"] == "INV PROMPT" and wf["5"]["inputs"]["text"] == "INV NEGATIVE"
+        lat = wf["6"]["inputs"]
+        assert (lat["width"], lat["height"], lat["length"]) == (640, 368, 33)
+        src = lat["start_image"][0]
+        assert wf[src]["class_type"] == "LoadImage" and wf[src]["inputs"]["image"] == "up_s.png"
+        k = wf["8"]["inputs"]
+        assert (k["steps"], k["cfg"], k["seed"]) == (9, 4.5, 4242)
+        assert wf["10"]["inputs"]["fps"] == 12
+        assert wf["1"]["inputs"]["weight_dtype"] == "fp8_e4m3fn"
+        assert prepared.warnings == []
+
+    def test_shipped_template_refuses_an_end_image_by_name(self, tmp_path):
+        ok, msg, _ = self._build(self._load("shipped"), {"end_image": self._png(tmp_path, "e.png")})
+        assert not ok and "end image" in msg.lower()
+
+    def test_first_last_frame_workflow(self, tmp_path):
+        from localm.media import comfy_inputs as ci
+        wf = self._load("flf")
+        ok, msg, prepared = self._build(wf, {"start_image": self._png(tmp_path, "s.png"),
+                                              "end_image": self._png(tmp_path, "e.png")},
+                                        workflow_inputs={"6": {"shift": 7.5}})
+        assert ok, msg
+        ci.apply_media_bindings(wf, prepared.bindings, {"start_image": "up_s.png", "end_image": "up_e.png"})
+        assert (wf["1"]["inputs"]["image"], wf["17"]["inputs"]["image"]) == ("up_s.png", "up_e.png")
+        assert wf["8"]["inputs"]["text"] == "INV PROMPT" and wf["9"]["inputs"]["text"] == "INV NEGATIVE"
+        lat = wf["10"]["inputs"]
+        assert (lat["width"], lat["height"], lat["length"]) == (640, 368, 33)
+        for sid in ("11", "12"):
+            k = wf[sid]["inputs"]
+            assert (k["steps"], k["cfg"], k["noise_seed"]) == (9, 4.5, 4242)
+        assert wf["11"]["inputs"]["end_at_step"] == wf["12"]["inputs"]["start_at_step"]
+        assert wf["14"]["inputs"]["fps"] == 12
+        assert (wf["6"]["inputs"]["shift"], wf["7"]["inputs"]["shift"]) == (7.5, 5)
+        (note,) = prepared.warnings
+        assert "fp8_e4m3fn" in note and "UNETLoader" in note
+
+    def test_user_i2v_workflow_with_a_lora_loader(self, tmp_path):
+        from localm.media import comfy_inputs as ci
+        wf = self._load("user")
+        ok, msg, prepared = self._build(wf, {"start_image": self._png(tmp_path, "s.png")},
+                                        workflow_inputs={"2": {"strength_model": 0.6},
+                                                         "9": {"sampler_name": "euler"}})
+        assert ok, msg
+        ci.apply_media_bindings(wf, prepared.bindings, {"start_image": "up_s.png"})
+        assert wf["5"]["inputs"]["image"] == "up_s.png"
+        assert self._nodes(wf, "LoadImage") == [wf["5"]["inputs"]]
+        assert wf["6"]["inputs"]["text"] == "INV PROMPT" and wf["7"]["inputs"]["text"] == "INV NEGATIVE"
+        lat = wf["8"]["inputs"]
+        assert (lat["width"], lat["height"], lat["length"]) == (640, 368, 33)
+        k = wf["9"]["inputs"]
+        assert (k["steps"], k["cfg"], k["seed"], k["sampler_name"]) == (9, 4.5, 4242, "euler")
+        assert wf["2"]["inputs"]["strength_model"] == 0.6
+        assert wf["11"]["inputs"]["fps"] == 12
+        assert wf["1"]["inputs"]["weight_dtype"] == "fp8_e4m3fn"
+
+    def test_user_i2v_workflow_without_its_image_is_refused_by_title(self):
+        ok, msg, _ = self._build(self._load("user"), {})
+        assert not ok and "Photo" in msg

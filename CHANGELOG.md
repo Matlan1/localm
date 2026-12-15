@@ -21,7 +21,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ### Fixed
 
-- **A ComfyUI workflow's prompt and images reach the right nodes** (part of #3488). The typed prompt and negative prompt are written to the text encoders even when a node such as WanFirstLastFrameToVideo, a ControlNet or a guider sits between them and the sampler; each given image goes into the workflow's own loader instead of a new one; steps and CFG reach both stages of a two-stage Wan 2.2 workflow and keep its hand-over step; an imported image workflow no longer depends on the built-in workflow's node numbers. A workflow whose image or audio input is left on ComfyUI's sample file is now refused with the name of that input, on every surface, instead of running on the sample picture.
+- **A ComfyUI workflow's prompt and images reach the right nodes** (part of #3488). The typed prompt and negative prompt are written to the text encoders even when a node such as WanFirstLastFrameToVideo, a ControlNet or a guider sits between them and the sampler; each given image goes into the workflow's own loader instead of a new one; steps and CFG reach both stages of a two-stage Wan 2.2 workflow and keep its hand-over step; an imported image workflow no longer depends on the built-in workflow's node numbers. A workflow whose image or audio input is left on ComfyUI's sample file is now refused with the name of that input, on every surface, instead of running on the sample picture. A model weight dtype chosen in Settings that the workflow has no node to take (a GGUF model loader) is now named in the job's output instead of being dropped without a word.
 
 ## [0.3.6b1] - 2026-12-11
 
