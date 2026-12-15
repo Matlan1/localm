@@ -411,7 +411,7 @@ class GgufWorker(VramSizingMixin):
                     room = live["vram_budget"] - live["vram_usage"] - live["vram_margin"]
                     own = live["n_ctx"] if live["kv_in_vram"] else 0
                     live["vram_ctx"] = own + max(0, room) // per_vram
-        if not (getattr(llm, "is_diffusion", False) or getattr(llm, "is_encoder_decoder", False)):
+        if not getattr(llm, "is_encoder_decoder", False):
             try:
                 ceiling = self.live_ctx_ceiling(
                     live["n_ctx"], getattr(llm, "_offload_kqv", True) is not False)

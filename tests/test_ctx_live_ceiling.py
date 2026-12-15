@@ -139,10 +139,26 @@ class TestParent:
         assert b.effective_ctx_max == 16384
 
     def test_a_reply_report_moves_the_ceiling(self):
-        b = _backend(None)
-        b._follow_ctx_ceiling({"n_ctx": 8192, "ctx_ceiling": 65536})
+        from localm.inference.backends.gguf import GgufBackend
+
+        class _Runner:
+            last_done = None
+
+            def __init__(self, context):
+                self.context = context
+
+            def chat_stream(self, **_kwargs):
+                yield "hi"
+                self.last_done = {"finish_reason": "stop", "context": self.context}
+
+        b = GgufBackend("absent.gguf", n_ctx=512)
+        b._loaded = True
+        b.effective_ctx_max = 16384
+        b._runner = _Runner({"n_ctx": 8192, "ctx_ceiling": 65536})
+        assert list(b.chat_stream([{"role": "user", "content": "hi"}], max_tokens=8)) == ["hi"]
         assert b.effective_ctx_max == 65536
-        b._follow_ctx_ceiling({"n_ctx": 8192})
+        b._runner = _Runner({"n_ctx": 8192})
+        list(b.chat_stream([{"role": "user", "content": "hi"}], max_tokens=8))
         assert b.effective_ctx_max == 65536
 
     def test_engine_refresh_reports_the_live_ceiling(self, monkeypatch):

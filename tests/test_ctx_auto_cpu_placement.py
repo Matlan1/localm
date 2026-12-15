@@ -302,7 +302,11 @@ class TestCeilingPastVram:
 
     def test_cpu_only_is_not_compared_twice(self, make):
         b, _ = make(0, vram=80 * GIB, ram=8 * GIB)
+        asked = []
+        real = b._spill_ctx_tokens
+        b._spill_ctx_tokens = lambda gpu_layers: asked.append(gpu_layers) or real(gpu_layers)
         assert b._effective_ctx_max() == 25600
+        assert asked == []
 
     @pytest.mark.parametrize("n_ctx_max", [None, 0, 32768])
     def test_planning_reserve_stays_bounded_when_the_ceiling_is_large(self, make, n_ctx_max):
