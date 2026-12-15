@@ -4361,12 +4361,12 @@ class LlamaCpp:
         previous_kqv = self._offload_kqv is not False
         try:
             self._new_slots_context(model, target, offload_kqv)
-        except RuntimeError as refused:
+        except Exception as refused:
             if not previous or self._ctx_ptr:
                 raise
             try:
                 self._new_slots_context(model, previous, previous_kqv)
-            except RuntimeError:
+            except Exception:
                 raise refused from None
             self._ctx_capacity = previous
             self._place_kv(previous, previous_kqv)
@@ -5923,12 +5923,14 @@ class LlamaCpp:
         not attempted.
 
         When the new context cannot be created (with the KV cache in system
-        RAM too, when *ram_fallback* tried it), the previous context is created
+        RAM too, when *ram_fallback* tried it), or its creation or the adapters
+        on it raise, the previous context is created
         again at its size and KV placement, with the adapters and the draft
         context, and the carried cache is loaded into it
         (:meth:`_reopen_context`); ContextCapacityExceededError is raised then.
-        RuntimeError is raised only when the previous context cannot be created
-        again either; the model then has no context.
+        RuntimeError (or the exception the creation raised) is raised only
+        when the previous context cannot be created again either; the model
+        then has no context.
 
         Otherwise consults ``self._vram_check`` (when set) with the target n_ctx BEFORE
         freeing the live context, so a refusal leaves the old, still-working
@@ -6018,35 +6020,44 @@ class LlamaCpp:
         if self._spec_rollback_wanted() and hasattr(cp, "n_rs_seq"):
             cp.n_rs_seq = self._spec_rollback_snapshots(cp)
 
-        self._ctx_ptr = self._init_context(self._model_ptr, cp)
-        model = self._model_ptr
-        if not self._ctx_ptr and offload_kqv and ram_fallback and model is not None:
-            from localm.debuglog import logger
-            logger.info("gguf context: a %d-token context with the KV cache in VRAM could "
-                        "not be created, keeping the KV cache in system RAM", target)
-            offload_kqv = False
-            cp.offload_kqv = False
-            self._ctx_ptr = self._init_context(model, cp)
-        if self._ctx_ptr and self.is_diffusion:
-            api.llama_set_causal_attn(self._ctx_ptr, False)
-        if self._ctx_ptr:
-            try:
+        failure: Optional[BaseException] = None
+        try:
+            self._ctx_ptr = self._init_context(self._model_ptr, cp)
+            model = self._model_ptr
+            if not self._ctx_ptr and offload_kqv and ram_fallback and model is not None:
+                from localm.debuglog import logger
+                logger.info("gguf context: a %d-token context with the KV cache in VRAM could "
+                            "not be created, keeping the KV cache in system RAM", target)
+                offload_kqv = False
+                cp.offload_kqv = False
+                self._ctx_ptr = self._init_context(model, cp)
+            if self._ctx_ptr and self.is_diffusion:
+                api.llama_set_causal_attn(self._ctx_ptr, False)
+            if self._ctx_ptr:
                 self._apply_adapters(self._ctx_ptr)
-            except Exception:
+        except Exception as exc:
+            failure = exc
+            if self._ctx_ptr:
                 api.llama_free(self._ctx_ptr)
                 self._ctx_ptr = None
-                raise
         if not self._ctx_ptr:
             where = ("even with the KV cache in system RAM"
                      if not offload_kqv else "with the KV cache in VRAM")
             if previous and self._reopen_context(previous, previous_kqv, carried,
                                                  had_draft_context):
+                if failure is not None:
+                    raise ContextCapacityExceededError(
+                        f"A {target:,}-token context could not be created "
+                        f"({type(failure).__name__}: {failure}); the {previous:,}-token "
+                        f"context is kept.") from failure
                 raise ContextCapacityExceededError(
                     f"Not enough memory to create a {target:,}-token context, {where}; "
                     f"the {previous:,}-token context is kept.")
             if had_draft_context:
                 self._disable_mtp("context-refused",
                                   "the main context could not be recreated at %d tokens" % target)
+            if failure is not None:
+                raise failure
             raise RuntimeError(
                 f"Not enough memory to create a {target:,}-token context, {where}. "
                 f"Start a new chat, lower n_ctx_max, or free some memory."

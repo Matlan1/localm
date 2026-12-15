@@ -272,3 +272,58 @@ class TestCreateFailureKeepsTheContext:
                 llm._recreate_slots_context(16384, True)
         assert not isinstance(caught.value, ContextCapacityExceededError)
         assert llm._ctx_ptr is None
+
+
+def _raises_above(llm, limit):
+    """A fake api whose native context creation raises for more than *limit*
+    cells, the way an allocation guard refuses."""
+    api, cp, created = _capacity_api(llm)
+
+    def init(_model, params):
+        created.append((params.n_ctx, params.offload_kqv))
+        if params.n_ctx > limit:
+            raise RuntimeError("allocation guard refused")
+        return 444 + len(created)
+    api.llama_init_from_model.side_effect = init
+    return api, cp, created
+
+
+class TestCreateThatRaisesKeepsTheContext:
+    def test_a_create_that_raises_keeps_the_previous_context(self):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: True, cached=[])
+        llm._ram_check = _gate(lambda t, k: "fits", [])
+        api, _cp, created = _raises_above(llm, 4096)
+        with patch(API, api):
+            with pytest.raises(ContextCapacityExceededError) as caught:
+                llm._prefill_fresh_context(list(range(1, 100)), needed=5000)
+        assert created == [(8192, True), (4096, True)]
+        assert llm._ctx_ptr and llm._ctx_capacity == 4096
+        assert "allocation guard refused" in str(caught.value)
+        assert isinstance(caught.value.__cause__, RuntimeError)
+        assert _generate(llm, api, prompt=list(range(1, 31)), max_new_tokens=2) == [42, 42]
+
+    def test_adapters_that_fail_on_the_new_context_keep_the_previous_one(self):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: True, cached=[])
+        llm._ram_check = _gate(lambda t, k: "fits", [])
+        api, _cp, created = _capacity_api(llm)
+        applied = []
+
+        def apply(ctx):
+            applied.append(ctx)
+            if len(applied) == 1:
+                raise OSError("adapter apply failed")
+        with patch(API, api), patch.object(type(llm), "_apply_adapters", side_effect=apply):
+            with pytest.raises(ContextCapacityExceededError):
+                llm._prefill_fresh_context(list(range(1, 100)), needed=5000)
+        assert [n for n, _k in created] == [8192, 4096]
+        api.llama_free.assert_any_call(applied[0])
+        assert llm._ctx_ptr == applied[1] and llm._ctx_capacity == 4096
+
+    def test_slots_recreate_that_raises_keeps_an_empty_previous_context(self):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: True)
+        api, _cp, created = _raises_above(llm, 4096)
+        with patch(API, api):
+            with pytest.raises(ContextCapacityExceededError):
+                llm._recreate_slots_context(16384, True)
+        assert created == [(16384, True), (4096, True)]
+        assert llm._ctx_ptr and llm._ctx_capacity == 4096
