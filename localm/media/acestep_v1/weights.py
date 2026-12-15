@@ -49,7 +49,7 @@ def build_tokenizer(spiece: bytes):
     """A fast tokenizer for the UMT5 prompt encoder from the checkpoint's sentencepiece
     bytes: truncates at 256 tokens and ends every sequence with the end-of-sequence id.
     Byte fallback is not part of fast tokenizers, as in the reference tokenizer."""
-    import transformers.convert_slow_tokenizer as convert
+    from transformers.convert_slow_tokenizer import T5Converter
 
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "spiece.model"
@@ -60,7 +60,7 @@ def build_tokenizer(spiece: bytes):
                                convert_tokens_to_ids=ids.__getitem__)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            tokenizer = convert.T5Converter(slow).converted()
+            tokenizer = T5Converter(slow).converted()
     tokenizer.enable_truncation(TAG_MAX_TOKENS)
     return tokenizer
 
@@ -109,6 +109,14 @@ def _built_on(device: str, dtype):
         torch.set_default_dtype(previous)
 
 
+def build_on(factory, device: str, dtype):
+    """``factory()`` built with *dtype* on *device*, with every parameter and buffer,
+    including those created through legacy tensor constructors, moved there."""
+    with _built_on(device, dtype):
+        module = factory()
+    return module.eval().to(device=device, dtype=dtype)
+
+
 def load_components(path: str, device: str, dtype) -> Components:
     """Build the transformer, UMT5 encoder (both in *dtype*), autoencoder and vocoder
     (float32), the prompt tokenizer and the lyric tokenizer from the all-in-one
@@ -127,12 +135,13 @@ def load_components(path: str, device: str, dtype) -> Components:
         if missing:
             raise V1Error("This file is not a complete ACE-Step v1 checkpoint; it lacks: "
                           + ", ".join(missing))
-        with _built_on(device, dtype):
-            dit = ACEStepTransformer2DModel(**_config("dit.json")).eval()
-            umt5 = UMT5EncoderModel(UMT5Config.from_dict(_config("umt5.json"))).eval()
-        with _built_on(device, torch.float32):
-            dcae = AutoencoderDC.from_config(_config("dcae.json")).eval()
-            vocoder = ADaMoSHiFiGANV1(**_config("vocoder.json")).eval()
+        dit = build_on(lambda: ACEStepTransformer2DModel(**_config("dit.json")), device, dtype)
+        umt5 = build_on(lambda: UMT5EncoderModel(UMT5Config.from_dict(_config("umt5.json"))),
+                        device, dtype)
+        dcae = build_on(lambda: AutoencoderDC.from_config(_config("dcae.json")), device,
+                        torch.float32)
+        vocoder = build_on(lambda: ADaMoSHiFiGANV1(**_config("vocoder.json")), device,
+                           torch.float32)
         load_into(dit, handle, DIT_PREFIX)
         load_into(umt5, handle, UMT5_PREFIX)
         load_into(dcae, handle, DCAE_PREFIX)

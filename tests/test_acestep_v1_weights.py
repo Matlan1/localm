@@ -81,3 +81,27 @@ def test_tokenizer_from_spiece_bytes_matches_sentencepiece_and_adds_eos(tmp_path
     proc = spm.SentencePieceProcessor(model_file=str(tmp_path / "m.model"))
     for text in ("lofi piano", "rock drums loud"):
         assert tok.encode(text).ids == proc.encode(text) + [1]
+
+
+class _LegacyParameter(torch.nn.Module):
+    """A module whose parameter comes from the legacy ``torch.Tensor`` constructor."""
+
+    def __init__(self):
+        super().__init__()
+        self.linear = torch.nn.Linear(2, 2)
+        self.bias_u = torch.nn.Parameter(torch.Tensor(2, 3))
+
+
+def test_build_on_puts_every_parameter_on_the_device_including_legacy_constructors():
+    module = weights.build_on(_LegacyParameter, "meta", torch.bfloat16)
+    assert {p.device.type for p in module.parameters()} == {"meta"}
+    assert {p.dtype for p in module.parameters()} == {torch.bfloat16}
+
+
+def test_the_vendored_lyric_encoder_builds_entirely_on_the_requested_device():
+    pytest.importorskip("diffusers")
+    from localm.media.acestep_v1.vendor.ace_step_transformer import ACEStepTransformer2DModel
+    module = weights.build_on(lambda: ACEStepTransformer2DModel(**weights._config("dit.json")),
+                              "meta", torch.bfloat16)
+    assert {p.device.type for p in module.parameters()} == {"meta"}
+    assert {b.device.type for b in module.buffers()} <= {"meta"}
