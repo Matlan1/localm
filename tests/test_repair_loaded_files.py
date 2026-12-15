@@ -9,6 +9,7 @@ import ctypes
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +23,35 @@ world = tp.world
 pytestmark = windows_only
 SYNC = [*tp.SYNC, "--offline", "--no-install-project"]
 VERSION = "import alpha; print(alpha.V)"
+
+
+def _map_file(path: Path):
+    """Map *path* into this process the way a program that reads a data file through
+    memory does (the file handle is closed, the mapping stays; the file can then be moved
+    but not deleted). Returns the function that unmaps it."""
+    k32 = ctypes.windll.kernel32
+    for name in ("CreateFileW", "CreateFileMappingW", "MapViewOfFile"):
+        getattr(k32, name).restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+    k32.CreateFileMappingW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+                                       ctypes.c_uint32, ctypes.c_uint32, ctypes.c_wchar_p]
+    k32.MapViewOfFile.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                  ctypes.c_uint32, ctypes.c_size_t]
+    k32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                                ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                ctypes.c_void_p]
+    handle = k32.CreateFileW(str(path), 0x80000000, 7, None, 3, 0, None)
+    assert handle not in (None, ctypes.c_void_p(-1).value), "the file could not be opened"
+    mapping = k32.CreateFileMappingW(handle, None, 2, 0, 0, None)
+    view = k32.MapViewOfFile(mapping, 4, 0, 0, 0)
+    k32.CloseHandle(mapping)
+    k32.CloseHandle(handle)
+    assert view, "the file could not be mapped"
+
+    def unmap() -> None:
+        k32.UnmapViewOfFile(view)
+    return unmap
 
 
 @pytest.fixture
@@ -43,7 +73,9 @@ def repair(world, tmp_path, monkeypatch):
                               capture_output=True, text=True).returncode
 
     held = ctypes.WinDLL(str(site(root) / LIBRARY))
+    unmap = _map_file(site(root) / "alpha" / "data.txt")
     yield root, run
+    unmap()
     ctypes.windll.kernel32.FreeLibrary(ctypes.c_void_p(held._handle))
 
 
@@ -56,6 +88,7 @@ def test_repair_replaces_a_package_a_running_process_has_loaded(repair, monkeypa
     note = updater_parts._reinstall_deps(root, runner=run, say=said.append)
     assert note == "reinstalled localm and its dependencies"
     assert imported(root, VERSION) == "2"
+    assert (site(root) / "alpha" / "data.txt").read_text(encoding="utf-8") == "two\n"
 
 
 def test_repair_puts_every_moved_file_back_when_uv_changes_nothing_and_fails(
