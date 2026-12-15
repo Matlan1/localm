@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -933,9 +934,33 @@ def test_a_huge_file_is_refused_before_it_is_read_whole(cli_runner, tmp_path, st
     big = tmp_path / "huge.log"
     with big.open("wb") as f:
         f.truncate(maintenance._ATTACH_READ_LIMIT + 10)
+    reads = []
+    real_open = Path.open
+
+    class _Spy:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def __enter__(self):
+            self._handle.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._handle.__exit__(*exc)
+
+        def read(self, size=-1):
+            reads.append(size)
+            return self._handle.read(size)
+
+    def spy_open(self, *args, **kwargs):
+        handle = real_open(self, *args, **kwargs)
+        return _Spy(handle) if self == big else handle
+
+    monkeypatch.setattr(Path, "open", spy_open)
     result = cli_runner.invoke(main, ["feedback", "-m", "Idea", "--attach", str(big)])
     assert result.exit_code == 1
     assert "larger than" in " ".join(result.output.split())
+    assert reads == [maintenance._ATTACH_READ_LIMIT + 1]
 
 
 def test_a_server_that_never_recorded_a_sweep_is_logged(caplog):
