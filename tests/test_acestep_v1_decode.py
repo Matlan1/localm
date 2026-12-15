@@ -61,19 +61,32 @@ def _latents(frames):
     return torch.randn(1, 8, 16, frames, generator=torch.Generator().manual_seed(3))
 
 
+def _whole(lat):
+    """The decode of *lat* in one unpadded call."""
+    scaled = lat.float() / constants.LATENT_SCALE + constants.LATENT_SHIFT
+    mel = _Dcae().decoder(scaled)
+    mel = (mel * 0.5 + 0.5) * constants.MEL_SCALE + constants.MEL_SHIFT
+    return _Voc().decode(mel[0]).squeeze(1).T.numpy()
+
+
 def test_tiled_equals_whole_when_the_overlap_covers_the_receptive_field():
-    lat = _latents(120)
-    whole = decode.decode(lat, _Dcae(), _Voc(), window=120, overlap=3)
-    tiled = decode.decode(lat, _Dcae(), _Voc(), window=32, overlap=3)
-    assert whole.shape == tiled.shape == (120 * 8 * 512, 2)
-    assert abs(whole - tiled).max() < 1e-5
+    for frames in (120, 150, 217):
+        lat = _latents(frames)
+        tiled = decode.decode(lat, _Dcae(), _Voc(), window=32, overlap=3)
+        assert tiled.shape == (frames * 8 * 512, 2)
+        assert abs(_whole(lat) - tiled).max() < 1e-5, frames
+
+
+def test_the_last_window_reads_real_frames_up_to_the_end_of_the_song():
+    lat = _latents(150)
+    tiled = decode.decode(lat, _Dcae(), _Voc(), window=64, overlap=3)
+    assert abs(_whole(lat) - tiled)[-20_000:].max() < 1e-5
 
 
 def test_too_small_an_overlap_leaves_a_seam():
     lat = _latents(120)
-    whole = decode.decode(lat, _Dcae(), _Voc(), window=120, overlap=0)
     seam = decode.decode(lat, _Dcae(), _Voc(), window=32, overlap=0)
-    assert abs(whole - seam).max() > 1e-3
+    assert abs(_whole(lat) - seam).max() > 1e-3
 
 
 def _shapes(frames, window=64, overlap=3):
@@ -89,16 +102,27 @@ def test_every_call_has_the_same_width_whatever_the_song_length():
         assert (dcae_widths, voc_widths) == expected, frames
 
 
-def test_the_output_is_exactly_the_song_length_when_the_last_window_is_padded():
+def test_the_output_is_exactly_the_song_length():
     for frames in (33, 65, 150, 217):
         assert _shapes(frames)[2].shape == (frames * 8 * constants.HOP, 2)
 
 
-def test_the_padded_last_window_matches_the_whole_decode_at_the_end_of_the_song():
-    lat = _latents(150)
-    whole = decode.decode(lat, _Dcae(), _Voc(), window=150, overlap=3)
-    padded = decode.decode(lat, _Dcae(), _Voc(), window=64, overlap=3)
-    assert abs(whole - padded)[-20_000:].max() < 1e-5
+@pytest.mark.parametrize("keep,context", [(64, 32), (96, 32), (448, 32), (5, 2)])
+def test_call_plan_keeps_every_frame_once_and_never_reads_past_the_song(keep, context):
+    width = keep + 2 * context
+    for total in range(1, 4 * width):
+        plan = decode.call_plan(total, keep, context)
+        covered = []
+        for start, lo, hi in plan:
+            assert 0 <= lo <= hi <= width
+            if total > width:
+                assert 0 <= start and start + width <= total
+            covered.extend(range(start + lo, start + hi))
+        assert covered == list(range(total)), total
+        if total > width:
+            for start, lo, hi in plan:
+                assert lo >= context or start == 0
+                assert hi + context <= width or start + width == total
 
 
 def test_one_window_covers_a_short_latent_in_a_single_call():

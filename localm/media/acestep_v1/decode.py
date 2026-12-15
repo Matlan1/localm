@@ -37,51 +37,66 @@ def _pad_time(x, left, right):
     return F.pad(x, (left, right, 0, 0), mode=PAD_MODE)
 
 
+def call_plan(total: int, keep: int, context: int) -> list:
+    """The calls that cover *total* frames, each as ``(start, lo, hi)``: the call reads
+    ``keep + 2 * context`` frames from *start* and its output frames ``lo`` to ``hi`` are the
+    ones kept, in order. Every call but a last one shifted back to end at *total* has
+    *context* frames on both sides, and a call at either end of the song reads real frames
+    up to the song's own edge, so the calls never read past it. A *total* shorter than one
+    call is a single call from 0 that reads past the end (the caller pads)."""
+    width = keep + 2 * context
+    if total <= width:
+        return [(0, 0, total)]
+    plan = []
+    for first in range(0, total, keep):
+        last = min(first + keep, total)
+        start = min(max(0, first - context), total - width)
+        plan.append((start, first - start, last - start))
+    return plan
+
+
 def _dcae_mels(scaled, dcae, window, overlap, on_progress, cancel_check):
     """Mel frames for *scaled* (1, 8, 16, frames): ``ceil(frames / window)`` calls of width
-    ``window + 2 * overlap``, the ends of the latent padded to fill the first and last call;
-    each call's output keeps its middle ``window`` frames."""
+    ``window + 2 * overlap`` laid out by :func:`call_plan`; a latent shorter than one call
+    is padded at its end with ``PAD_MODE`` to the call width."""
     import torch
 
     frames = scaled.shape[-1]
-    count = -(-frames // window)
-    padded = _pad_time(scaled, overlap, count * window - frames + overlap)
-    keep = window * MEL_PER_FRAME
+    width = window + 2 * overlap
+    plan = call_plan(frames, window, overlap)
     pieces = []
-    for n in range(count):
+    for n, (start, lo, hi) in enumerate(plan):
         _check(cancel_check)
-        mel = dcae.decoder(padded[..., n * window:n * window + window + 2 * overlap])
-        left = overlap * MEL_PER_FRAME
-        pieces.append(mel[..., left:left + keep])
+        part = scaled[..., start:start + width]
+        mel = dcae.decoder(_pad_time(part, 0, width - part.shape[-1]))
+        pieces.append(mel[..., lo * MEL_PER_FRAME:hi * MEL_PER_FRAME])
         if on_progress is not None:
-            on_progress(n + 1, count)
-    return torch.cat(pieces, dim=-1)[..., :frames * MEL_PER_FRAME]
+            on_progress(n + 1, len(plan))
+    return torch.cat(pieces, dim=-1)
 
 
 def decode(latents, dcae, vocoder, window: int, overlap: int, on_progress=None, cancel_check=None):
     """Decode *latents* (1, 8, 16, frames) to a stereo float32 array (samples, 2) at 44.1 kHz.
 
     The autoencoder decodes in windows of *window* latent frames, each call seeing
-    *overlap* frames of context on both sides (the ends of the song padded with
-    ``PAD_MODE``), and every call has the same width; the context is trimmed from the
-    output, so the result equals the whole decode when *overlap* covers the decoder's
-    receptive field. The vocoder runs over tiles of ``VOCODER_TILE`` mel frames with
-    ``VOCODER_CONTEXT`` frames of context on both sides, the ends padded the same way and
-    every call the same width. ``cancel_check()`` returning true raises
-    :class:`V1Cancelled` between windows and tiles."""
+    *overlap* frames of context on both sides, and every call has the same width; the
+    context is trimmed from the output, so the result equals the whole decode when
+    *overlap* covers the decoder's receptive field. The vocoder runs over tiles of
+    ``VOCODER_TILE`` mel frames with ``VOCODER_CONTEXT`` frames of context on both sides,
+    every call the same width. A song shorter than one call is padded at its end with
+    ``PAD_MODE``. ``cancel_check()`` returning true raises :class:`V1Cancelled` between
+    windows and tiles."""
     import numpy as np
 
     scaled = latents.float() / LATENT_SCALE + LATENT_SHIFT
     mels = _dcae_mels(scaled, dcae, window, overlap, on_progress, cancel_check)
     mels = (mels * 0.5 + 0.5) * MEL_SCALE + MEL_SHIFT
     total = mels.shape[-1]
-    count = -(-total // VOCODER_TILE)
-    padded = _pad_time(mels, VOCODER_CONTEXT, count * VOCODER_TILE - total + VOCODER_CONTEXT)
+    width = VOCODER_TILE + 2 * VOCODER_CONTEXT
     pieces = []
-    for n in range(count):
+    for start, lo, hi in call_plan(total, VOCODER_TILE, VOCODER_CONTEXT):
         _check(cancel_check)
-        start = n * VOCODER_TILE
-        audio = vocoder.decode(padded[0, :, :, start:start + VOCODER_TILE + 2 * VOCODER_CONTEXT]).squeeze(1)
-        skip = VOCODER_CONTEXT * HOP
-        pieces.append(audio[:, skip:skip + VOCODER_TILE * HOP].T.float().cpu().numpy())
-    return np.concatenate(pieces)[:total * HOP]
+        part = mels[0, :, :, start:start + width]
+        audio = vocoder.decode(_pad_time(part, 0, width - part.shape[-1])).squeeze(1)
+        pieces.append(audio[:, lo * HOP:hi * HOP].T.float().cpu().numpy())
+    return np.concatenate(pieces)

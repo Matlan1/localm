@@ -145,8 +145,10 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
         timings["sample_s"] = round(time.monotonic() - t, 2)
         t = time.monotonic()
         if cuda:
+            torch.cuda.empty_cache()
             free, total = torch.cuda.mem_get_info(torch.device(device))
             window = decode.window_frames(free, total)
+            timings["decode_window"] = window
         else:
             window = frames
 
