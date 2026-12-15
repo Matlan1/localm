@@ -1026,7 +1026,7 @@ pre:hover .canvas-btn { opacity: 1; }
 #coder-setup .sub { color: var(--text-dim); margin-bottom: 22px; font-size: 13.5px; }
 #coder-setup label { display: block; font-size: 13px; color: var(--text-dim); margin: 14px 0 5px; }
 #coder-setup .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-#coder-setup .row input[type="text"] { flex: 1 1 12rem; min-width: min(12rem, 100%); width: auto; }
+#coder-setup .row input[type="text"] { flex: 1 1 10rem; min-width: min(10rem, 100%); width: auto; }
 #coder-setup .row .btn-secondary { flex-shrink: 0; }
 /* password is listed with text and number, not left to inherit: the API-key
    field for an off-machine model server is the only password input on this
@@ -1481,7 +1481,7 @@ pre:hover .canvas-btn { opacity: 1; }
 .card .row input { flex: 1; }
 /* Text-like inputs keep a usable width; the row wraps onto a new line below it. */
 .card .row input:not([type=checkbox]):not([type=radio]):not([type=range]) {
-  flex: 1 1 12rem; min-width: min(12rem, 100%);
+  flex: 1 1 10rem; min-width: min(10rem, 100%);
 }
 /* A select in a card row sizes to its content instead of the 100% width above,
    so the flex:1 inputs beside it keep the remaining space.
@@ -1659,7 +1659,7 @@ pre:hover .canvas-btn { opacity: 1; }
 /* Two columns, collapsing to one when a column would be narrower than 260px. */
 .settings-fields {
   display: grid; gap: 4px 14px; margin-top: 10px;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(260px, calc(50% - 7px))), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(260px, calc(50% - 8px))), 1fr));
 }
 .settings-fields .sub { margin: 0 0 10px; font-size: 12px; }
 .settings-field-link { display: block; margin: 0 0 10px; font-size: 12px; }
@@ -2161,6 +2161,13 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .fit-stacked .data-table, .fit-stacked .data-table tbody,
 .fit-stacked .data-table tr, .fit-stacked .data-table td { display: block; width: 100%; }
 .fit-stacked .data-table thead { display: none; }
+/* A sortable table keeps its headers in stacked mode as a wrapping row of sort labels. */
+.fit-stacked .data-table thead:has(th.sortable) { display: block; }
+.fit-stacked .data-table thead tr {
+  display: flex; flex-wrap: wrap; gap: 2px 14px; border: none; margin: 0 0 6px; padding: 0 4px;
+}
+.fit-stacked .data-table thead th { display: inline-block; width: auto; padding: 4px 6px; border: none; }
+.fit-stacked .data-table thead th:not(.sortable) { display: none; }
 .fit-stacked .data-table tr {
   border: 1px solid var(--border); border-radius: 8px;
   margin-bottom: 10px; padding: 6px 4px;

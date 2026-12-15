@@ -193,6 +193,19 @@ test("no control leaves its card in any settings section at any width", async ({
   expect(failures, failures.slice(0, 15).join("\n")).toEqual([]);
 });
 
+test("a stacked Models table keeps its sort headers reachable", async ({ page }) => {
+  await routeFixtures(page);
+  await page.setViewportSize({ width: 900, height: 1000 });
+  await page.goto("/?view=models");
+  await expect(page.locator("#models-table.fit-stacked")).toBeVisible({ timeout: 30_000 });
+  const sortable = page.locator("#models-table th.sortable");
+  const visible = await sortable.evaluateAll((ths) => ths.filter((th) => th.getBoundingClientRect().width > 0).length);
+  expect(visible, "every sortable header is visible in stacked mode").toBe(await sortable.count());
+  await page.locator("#models-table th.sortable", { hasText: /size/i }).click();
+  await expect(page.locator("#models-table th.sortable", { hasText: /size/i }))
+    .toHaveAttribute("aria-sort", /ascending|descending/);
+});
+
 test("a sidebar dragged to its widest still leaves every control reachable", async ({ page }) => {
   await routeFixtures(page);
   await page.setViewportSize({ width: 1280, height: 1000 });
