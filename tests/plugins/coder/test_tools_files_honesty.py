@@ -225,3 +225,29 @@ class TestReadFileEmptyWithRange:
         r = tool_read_file(tmp_path, "three.txt", offset=2, limit=2)
         assert r.ok is True
         assert "<lines>2-3 of 3</lines>" in r.output
+
+
+class TestSearchReplaceKeepsTrackOfAFileItCouldNotRestore:
+    def test_the_file_whose_own_write_and_put_back_both_failed_is_reported_and_tracked(self, tmp_path):
+        import os
+        from pathlib import Path
+
+        (tmp_path / "a.py").write_bytes(b"alpha = 1\nbeta = 2\ngamma = 3\n")
+        os.link(tmp_path / "a.py", tmp_path / "a_link.txt")
+        calls = {"n": 0}
+
+        def cut_then_fail(self, data):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                with open(self, "wb") as fh:
+                    fh.write(data[:10])
+            raise OSError(5, "I/O error")
+
+        with patch.object(Path, "write_bytes", cut_then_fail):
+            r = tool_search_replace(tmp_path, pattern="beta", replacement="delta", glob="a.py")
+        assert (tmp_path / "a.py").read_bytes() == b"alpha = 1\n"          # the cut it was left in
+        assert r.ok is False
+        assert "PARTIAL APPLY" in r.output and "a.py" in r.output.split("Modified:")[1]
+        assert "no file was changed" not in r.output
+        assert r.changes and r.changes[0][0] == "a.py"
+        assert r.changes[0][1] == b"alpha = 1\nbeta = 2\ngamma = 3\n"

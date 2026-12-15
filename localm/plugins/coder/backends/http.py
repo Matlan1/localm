@@ -1703,6 +1703,12 @@ class HTTPBackend(BaseLLMBackend):
                     raise CoderServerError(
                         f"HTTP {refusal.get('status')} error from {self._chat_url()}: "
                         f"{refusal.get('detail') or 'request refused'}")
+                failure = chunk.get("error")
+                if failure:
+                    detail = failure.get("message") if isinstance(failure, dict) else failure
+                    raise CoderServerError(
+                        f"The server at {self._chat_url()} reported an error in the reply, "
+                        f"so it was not finished: {detail or 'no reason given'}")
                 finish = (chunk.get("choices") or [{}])[0].get("finish_reason")
                 if finish == "error":
                     raise CoderServerError(
@@ -1711,7 +1717,7 @@ class HTTPBackend(BaseLLMBackend):
                     self.last_finish_reason = finish
                 if grammar_dropped_in(chunk):
                     self.last_grammar_dropped = True
-                delta = chunk.get("choices", [{}])[0].get("delta", {})
+                delta = (chunk.get("choices") or [{}])[0].get("delta", {})
                 status = delta.get("status")
                 if delta.get("status_code") == "compacting":
                     self.last_reply_compacted = True

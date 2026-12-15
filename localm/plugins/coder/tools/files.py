@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import ast
 import contextvars
+import dataclasses
 import difflib
+import functools
 import glob as _glob
 import io
 import json
@@ -20,7 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from localm.storekit import replace_file
+from localm import storekit as _storekit
+from localm.storekit import IncompleteWrite
 from localm.textguard import neutralise
 
 from .base import (
@@ -667,6 +670,40 @@ def _read_syntax_note(path: Path, raw: str, rel: Optional[Path] = None) -> str:
     return f"\n[syntax check] {path.name} does not parse: {warn}" + _failing_lines_note(path, text, rel)
 
 
+# The notes of the writes the running tool made in place (not in one step).
+_write_notes: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
+    "coder_write_notes", default=None)
+
+
+def replace_file(path: Path, data: bytes) -> Optional[str]:
+    """:func:`localm.storekit.replace_file`; a write it had to make in place is
+    noted for :func:`_reports_in_place_writes`."""
+    note = _storekit.replace_file(path, data)
+    notes = _write_notes.get()
+    if note and notes is not None:
+        notes.append(note)
+    return note
+
+
+def _reports_in_place_writes(tool: Callable) -> Callable:
+    """*tool* that adds a line to its result for each file it had to write in
+    place (not in one step), so the model and the user know a failure part way
+    could have left that file incomplete."""
+    @functools.wraps(tool)
+    def run(*args, **kwargs):
+        notes: list = []
+        token = _write_notes.set(notes)
+        try:
+            result = tool(*args, **kwargs)
+        finally:
+            _write_notes.reset(token)
+        if notes and isinstance(result, ToolResult):
+            result = dataclasses.replace(
+                result, output=result.output + "\n[not atomic] " + " ".join(dict.fromkeys(notes)))
+        return result
+    return run
+
+
 def _written_bytes(content: str) -> bytes:
     """The bytes ``tool_write_file`` writes for *content*: UTF-8 with each
     newline written as ``os.linesep``."""
@@ -791,6 +828,7 @@ def write_call_refusal(cwd: Path, args: dict) -> Optional[str]:
     return plan if isinstance(plan, str) else None
 
 
+@_reports_in_place_writes
 def tool_write_file(cwd: Path, path: str, content: str,
                     allow_shrink: bool = False,
                     _restricted: bool = True) -> ToolResult:
@@ -1667,6 +1705,7 @@ _EMPTY_OLD_MESSAGE = (
 )
 
 
+@_reports_in_place_writes
 def tool_edit_file(cwd: Path, path: str, old: str, new: str,
                    _restricted: bool = True) -> ToolResult:
     """Replace the first occurrence of `old` with `new` in `path`."""
@@ -1916,6 +1955,7 @@ def plan_edit_files(cwd: Path, edits: object,
     return EditFilesPlan(targets, labels, snapshots, before, current, len(edits))
 
 
+@_reports_in_place_writes
 def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolResult:
     """
     Apply the same class of exact-string edit as ``edit_file`` across several
@@ -2042,6 +2082,7 @@ def patch_call_refusal(cwd: Path, args: dict) -> Optional[str]:
     return plan if isinstance(plan, str) else None
 
 
+@_reports_in_place_writes
 def tool_patch_file(cwd: Path, path: str, diff: str,
                     _restricted: bool = True) -> ToolResult:
     """
@@ -2222,6 +2263,7 @@ def tool_tree(
     )
 
 
+@_reports_in_place_writes
 def tool_edit_notebook_cell(
     cwd: Path,
     path: str,
@@ -2643,6 +2685,7 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     )
 
 
+@_reports_in_place_writes
 def tool_search_replace(
     cwd: Path,
     pattern: str,
@@ -2868,8 +2911,12 @@ def tool_search_replace(
         try:
             _write_keeping_eol(fp, old_bytes.decode("utf-8", "replace"), new_text)
         except Exception as e:
-            kept: list[tuple[str, bytes, str]] = []
-            not_back: list[str] = []
+            # A file whose own write failed and could not be put back is
+            # modified: it is reported and tracked for undo like the files
+            # written before it.
+            kept: list[tuple[str, bytes, str]] = (
+                [(str(rel), old_bytes, new_text)] if isinstance(e, IncompleteWrite) else [])
+            not_back: list[str] = [f"{rel}: {e}"] if kept else []
             for (done_fp, done_rel, _t, _n, done_old), done in zip(
                     changes, applied, strict=False):
                 try:

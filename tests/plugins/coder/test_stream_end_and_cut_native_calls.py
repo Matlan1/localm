@@ -111,3 +111,20 @@ def test_a_native_call_that_writes_a_key_twice_does_not_run():
     text = _native("write_file", '{"path": "a.py", "content": "FULL", "content": "x"}',
                    "tool_calls")
     assert _calls(text) == []
+
+
+def test_the_stream_of_llama_server_ends_with_a_finish_chunk_then_done():
+    assert _read([_chunk({"role": "assistant", "content": ""}), _chunk({"content": "whole"}),
+                  _chunk(finish="stop"), "data: [DONE]"]) == "whole"
+
+
+def test_the_stream_of_ollama_ends_with_a_finish_chunk_a_usage_chunk_then_done():
+    usage = _data({"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 1}})
+    assert _read([_chunk({"role": "assistant", "content": "whole"}), _chunk(finish="stop"),
+                  usage, "data: [DONE]"]) == "whole"
+
+
+def test_an_error_event_before_done_is_an_error_not_a_finished_reply():
+    error = _data({"error": {"message": "the model crashed", "code": 500}})
+    with pytest.raises(http.CoderServerError):
+        _read([_chunk({"content": "half"}), error, "data: [DONE]"])

@@ -31,8 +31,28 @@ from localm import procid, sysprog
 logger = logging.getLogger("localm")
 
 
-def replace_file(path: Path, data: bytes) -> None:
+class IncompleteWrite(OSError):
+    """A write over an existing file failed and so did putting its earlier
+    content back: the file may hold neither. ``path`` is that file."""
+
+    def __init__(self, message: str, path: Path) -> None:
+        super().__init__(message)
+        self.path = path
+
+
+# Errors of the new-file route that an in-place write may still get past: the
+# folder takes no new files, the rename is refused, or the file is a mount point.
+_IN_PLACE_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EBUSY, errno.EXDEV})
+
+
+def _may_write_in_place(e: OSError) -> bool:
+    return isinstance(e, PermissionError) or e.errno in _IN_PLACE_ERRNOS
+
+
+def replace_file(path: Path, data: bytes) -> Optional[str]:
     """Make the file at *path* hold *data*: all of it, or what it held before.
+    Returns None when the file was replaced in one step, else a sentence saying
+    why it was written in place instead (the write was not atomic).
 
     *data* goes to a new file in the same directory, which then takes the
     file's place. A symbolic link stays a link and its target is replaced; the
@@ -40,15 +60,18 @@ def replace_file(path: Path, data: bytes) -> None:
     A file that has other names (hard links) is written in place instead, and
     its earlier bytes are written back when that write fails; a killed process
     can leave such a file cut short. The same in-place write is the last resort
-    when the replace stays refused (on Windows, another process holds the file
-    open without allowing a rename); it is logged as a warning.
+    for an existing file when the new file cannot be made or the rename is
+    refused (the folder takes no new files, another process holds the file open
+    without allowing a rename, a single-file mount, another device); it is
+    logged as a warning and returned.
 
     On Windows the Hidden and System attributes are kept; the file's own ACL and
     alternate data streams are not (the new file takes its folder's ACL).
 
     Raises ``PermissionError`` for a file that is not writable, and whatever
-    ``OSError`` the write raised. Never leaves the temporary file behind unless
-    the process is killed."""
+    ``OSError`` the write raised (:class:`IncompleteWrite` when the earlier
+    content could not be put back). Never leaves the temporary file behind
+    unless the process is killed."""
     target = Path(os.path.realpath(path))
     try:
         st = os.stat(target)
@@ -59,7 +82,23 @@ def replace_file(path: Path, data: bytes) -> None:
             raise PermissionError(errno.EACCES, "the file is not writable", str(target))
         if st.st_nlink > 1:
             _overwrite_or_restore(target, data)
-            return
+            return None
+    try:
+        _replace_by_rename(target, data, st)
+        return None
+    except OSError as refused:
+        if st is None or not _may_write_in_place(refused):
+            raise
+        why = f"{target.name} could not be replaced in one step ({refused})"
+        logger.warning("storekit: %s; it is written in place", why)
+        _overwrite_or_restore(target, data)
+        return why + ", so it was written in place and a failure part way could leave it incomplete"
+
+
+def _replace_by_rename(target: Path, data: bytes, st: Optional[os.stat_result]) -> None:
+    """Write *data* to a new file beside *target* and rename it over *target*
+    (*st*: its ``os.stat``, None when it does not exist). Raises ``OSError``;
+    leaves no temporary file."""
     tmp = target.with_name(f".{target.name[:40]}.{uuid.uuid4().hex}.tmp")
     try:
         # os.open honours the umask for a new file, as a plain open would.
@@ -80,12 +119,7 @@ def replace_file(path: Path, data: bytes) -> None:
             try:
                 os.replace(tmp, target)
                 return
-            except PermissionError as refused:
-                if attempt == _REPLACE_ATTEMPTS - 1 and st is not None:
-                    logger.warning("storekit: %s could not be replaced (%s); it is "
-                                   "written in place", target, refused)
-                    _overwrite_or_restore(target, data)
-                    return
+            except PermissionError:
                 if attempt == _REPLACE_ATTEMPTS - 1:
                     raise
                 time.sleep(0.05)
@@ -115,7 +149,8 @@ def _keep_windows_attributes(before: os.stat_result, new: Path) -> None:
 
 def _overwrite_or_restore(target: Path, data: bytes) -> None:
     """Write *data* over *target* in place; on failure write its earlier bytes
-    back and raise. Raises ``OSError`` naming *target* when that fails too."""
+    back and raise. Raises :class:`IncompleteWrite` naming *target* when that
+    fails too."""
     before = target.read_bytes()
     try:
         target.write_bytes(data)
@@ -123,9 +158,9 @@ def _overwrite_or_restore(target: Path, data: bytes) -> None:
         try:
             target.write_bytes(before)
         except OSError as again:
-            raise OSError(
+            raise IncompleteWrite(
                 f"writing {target} failed ({failed}) and so did putting its earlier "
-                f"content back ({again}): the file may be incomplete") from failed
+                f"content back ({again}): the file may be incomplete", target) from failed
         raise
 
 

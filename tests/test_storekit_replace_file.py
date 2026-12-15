@@ -132,3 +132,62 @@ def test_the_hidden_attribute_is_kept(target):
     ctypes.windll.kernel32.SetFileAttributesW(str(target), stat.FILE_ATTRIBUTE_HIDDEN)
     storekit.replace_file(target, b"new")
     assert os.stat(target).st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN
+
+
+@pytest.mark.parametrize("failing", ["open", "replace"])
+@pytest.mark.parametrize("error", [PermissionError(13, "denied"), OSError(16, "busy"),
+                                   OSError(18, "cross-device"), OSError(1, "not permitted")])
+def test_a_file_that_cannot_be_replaced_in_one_step_is_written_in_place(target, failing, error):
+    with patch.object(storekit.os, failing, side_effect=error), \
+            patch.object(storekit.time, "sleep"):
+        note = storekit.replace_file(target, b"new content")
+    assert note and "in place" in note
+    assert target.read_bytes() == b"new content"
+    assert _names(target.parent) == ["a.txt"]
+
+
+def test_an_atomic_write_returns_no_note(target):
+    assert storekit.replace_file(target, b"new") is None
+
+
+def test_a_full_disk_while_making_the_new_file_is_not_written_in_place(target):
+    with patch.object(storekit.os, "open", side_effect=OSError(28, "no space")):
+        with pytest.raises(OSError, match="no space"):
+            storekit.replace_file(target, b"new")
+    assert target.read_bytes() == b"old content\n"
+
+
+def test_a_new_file_that_cannot_be_made_raises(tmp_path):
+    with patch.object(storekit.os, "open", side_effect=PermissionError(13, "denied")):
+        with pytest.raises(PermissionError):
+            storekit.replace_file(tmp_path / "new.txt", b"x")
+    assert _names(tmp_path) == []
+
+
+def test_a_failed_in_place_write_that_cannot_be_put_back_says_so(target):
+    link = target.with_name("link.txt")
+    os.link(target, link)
+
+    def cut_then_fail(self, data):
+        cut_then_fail.calls += 1
+        if cut_then_fail.calls == 1:
+            with open(self, "wb") as fh:
+                fh.write(data[:4])
+        raise OSError(5, "I/O error")
+    cut_then_fail.calls = 0
+    with patch.object(Path, "write_bytes", cut_then_fail):
+        with pytest.raises(storekit.IncompleteWrite) as caught:
+            storekit.replace_file(target, b"new content that is long")
+    assert Path(caught.value.path) == Path(os.path.realpath(target))
+    assert target.read_bytes() == b"new "
+
+
+def test_write_file_tells_the_model_when_it_wrote_in_place(tmp_path):
+    (tmp_path / "a.txt").write_bytes(b"old\n")
+    with patch.object(storekit.os, "replace", side_effect=OSError(16, "busy")):
+        result = tool_write_file(tmp_path, "a.txt", "new\n", allow_shrink=True)
+    assert result.ok, result.output
+    assert "[not atomic]" in result.output and "in place" in result.output
+    assert (tmp_path / "a.txt").read_bytes().replace(b"\r\n", b"\n") == b"new\n"
+    plain = tool_write_file(tmp_path, "b.txt", "x\n")
+    assert plain.ok and "[not atomic]" not in plain.output
