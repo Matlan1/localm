@@ -1039,8 +1039,8 @@ def insert_loras(workflow: dict, chain: list, loras: list, info: Optional[dict])
     loaders in the chain (:func:`model_roots`) ``high`` is the first sampler's
     and ``low`` the last sampler's, ``both`` every one. Returns the new node ids.
     Raises :class:`WorkflowInputError` when ComfyUI has no such node or does not
-    list a file, the chain has no model loader, or a stage names a model a
-    one-model chain does not have."""
+    list a file, a strength is not a finite number, the chain has no model loader,
+    or a stage names a model a one-model chain does not have."""
     if not loras:
         return []
     options = combo_options((info or {}).get(_LORA_NODE), "lora_name")
@@ -1059,6 +1059,10 @@ def insert_loras(workflow: dict, chain: list, loras: list, info: Optional[dict])
         if stage not in LORA_STAGES:
             raise WorkflowInputError(f"LoRA {name}: the stage must be one of "
                                      + ", ".join(LORA_STAGES) + ".")
+        strength = lora.get("strength")
+        if (isinstance(strength, bool) or not isinstance(strength, (int, float))
+                or strength != strength or strength in (float("inf"), float("-inf"))):
+            raise WorkflowInputError(f"LoRA {name}: the strength must be a finite number.")
         if lora["file"] not in options:
             raise WorkflowInputError(
                 f"ComfyUI does not list the LoRA file {lora['file']} ({name}); put it in "

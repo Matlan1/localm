@@ -1398,7 +1398,7 @@ def test_a_boundary_without_a_high_noise_model_is_named(fake_video, tmp_path):
     assert runner.generates[0]["moe_boundary"] is None
 
 
-def test_the_picker_preview_names_a_high_noise_model_that_does_not_pair(tmp_path, monkeypatch):
+def test_the_high_noise_preview_part_names_a_model_that_does_not_pair(tmp_path, monkeypatch):
     from localm.media.sdcpp.families import FileInfo
     from localm.plugins.builtin.video import backend as video_backend
     main, high = tmp_path / "low.gguf", tmp_path / "high.gguf"
@@ -1407,10 +1407,99 @@ def test_the_picker_preview_names_a_high_noise_model_that_does_not_pair(tmp_path
     variants = {"low.gguf": "i2v-a14b", "high.gguf": "5b"}
     monkeypatch.setattr(native.families, "inspect_file", lambda p: FileInfo(
         "diffusion", "wan2.2", {"variant": variants[Path(p).name]}))
-    err = video_backend.preview_error(str(main), {"high_noise_model": str(high)})
-    assert err and "does not pair" in err
-    assert video_backend.preview_error(str(main), {"high_noise_model": str(main)}).startswith(
+    part = video_backend.preview_high_noise(str(main), str(high))
+    assert part["component"] == {"name": "high.gguf", "auto": False}
+    assert any("does not pair" in n for n in part["notes"])
+    assert video_backend.preview_high_noise(str(main), str(main))["notes"][0].startswith(
         "The high-noise model is the same file")
-    assert video_backend.preview_error(str(main), {}) is None
-    assert video_backend.preview_error(str(tmp_path / "missing.gguf"),
-                                       {"high_noise_model": str(high)}) is None
+    assert video_backend.preview_high_noise(str(tmp_path / "missing.gguf"), str(high))["notes"] == []
+
+
+def _video_route(monkeypatch, tmp_path, settings_native):
+    """A client of the real /api/video/native-models route on the video backend,
+    with the generic preview recorded and a fixed registry."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import localm.config as cfgmod
+    import localm.model_manager as mm
+    from localm.media import native_models
+    from localm.media.sdcpp import pairing
+    from localm.plugins.builtin.video import backend as video_backend
+    reg = {}
+    for name in ("Wan-LowNoise", "Wan-HighNoise"):
+        f = tmp_path / f"{name}.gguf"
+        f.write_bytes(b"w")
+        reg[name] = {"model_type": "diffusion-unet", "path": str(f)}
+    monkeypatch.setattr(cfgmod, "load_registry", lambda: reg)
+    monkeypatch.setattr(mm, "load_registry", lambda: reg)
+    asked = []
+
+    def preview(media, model, explicit, cands, recommended=None):
+        asked.append(dict(explicit))
+        return {"model": model, "family": "wan2.2", "family_label": "Wan 2.2", "variant": None,
+                "kind": "diffusion", "needs": [], "optional": [], "components": {},
+                "missing": [], "notes": [], "defaults": None, "capabilities": None,
+                "hires": None, "error": None}
+    monkeypatch.setattr(pairing, "preview", preview)
+    monkeypatch.setattr(video_backend, "settings", lambda cfg: {"native": settings_native})
+    app = FastAPI()
+    app.include_router(native_models.make_router("video", "video", video_backend))
+    return TestClient(app), asked
+
+
+def test_the_preview_shows_the_high_noise_model_as_its_own_part(tmp_path, monkeypatch):
+    client, asked = _video_route(monkeypatch, tmp_path, {"model": "Wan-LowNoise",
+                                                         "high_noise_model": "Wan-HighNoise"})
+    monkeypatch.setattr(native, "pair_error", lambda model, high: None)
+    r = client.get("/api/video/native-models")
+    assert r.status_code == 200, r.text
+    prev = r.json()["preview"]
+    assert "high_noise_model" not in asked[0], "the high-noise model went to the slot preview"
+    assert prev["components"]["high_noise_model"] == {"name": "Wan-HighNoise", "auto": False}
+    assert not any("left out" in n for n in prev["notes"]) and prev["error"] is None
+
+
+def test_the_preview_notes_halves_that_look_swapped_or_do_not_pair(tmp_path, monkeypatch):
+    client, _asked = _video_route(monkeypatch, tmp_path, {"model": "Wan-HighNoise",
+                                                          "high_noise_model": "Wan-LowNoise"})
+    monkeypatch.setattr(native, "pair_error", lambda model, high: "They do not pair.")
+    prev = client.get("/api/video/native-models").json()["preview"]
+    assert prev["error"] is None
+    assert "They do not pair." in prev["notes"]
+    assert any("look swapped" in n for n in prev["notes"])
+
+
+@pytest.mark.parametrize("low, high, swapped", [
+    ("Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf", "Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf", False),
+    ("Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf", "Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf", True),
+    ("wan2.2_i2v_low_noise_14B_fp8.safetensors", "wan2.2_i2v_high_noise_14B_fp8.safetensors", False),
+    ("wan2.2_i2v_high_noise_14B.gguf", "wan2.2_i2v_low_noise_14B.gguf", True),
+    ("wan-a14b-low-q8.gguf", "wan-a14b-high-q8.gguf", False),
+    ("wan_a14b_high_q8.gguf", "other.gguf", True),
+    ("first.gguf", "second.gguf", False),
+    ("lowres-model.gguf", "highlight.gguf", False),
+])
+def test_swapped_halves_are_named_by_their_file_names(low, high, swapped):
+    note = native.swap_note(low, high)
+    assert (note is not None) is swapped
+    if note:
+        assert low in note and high in note and "look swapped" in note
+
+
+def test_a_job_on_swapped_halves_says_so(fake_video, tmp_path, monkeypatch):
+    from localm.media.sdcpp.families import FileInfo
+    runner, s = fake_video
+    main, high = tmp_path / "Wan-HighNoise.gguf", tmp_path / "Wan-LowNoise.gguf"
+    for f in (main, high):
+        f.write_bytes(b"w")
+    real = native.families.inspect_file
+    monkeypatch.setattr(native.families, "inspect_file", lambda p: (
+        FileInfo("diffusion", "wan2.2", {"variant": "i2v-a14b"})
+        if Path(p).name.startswith("Wan-") else real(p)))
+    s = dict(s, native=dict(s["native"], model=str(main), high_noise_model=str(high)))
+    lines = []
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, write_sidecar=False, on_progress=lines.append)
+    assert ok, msg
+    assert any("look swapped" in line for line in lines), lines

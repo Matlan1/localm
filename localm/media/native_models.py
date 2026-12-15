@@ -427,7 +427,9 @@ def make_router(media: str, prefix: str, plugin_backend) -> APIRouter:
     """``GET /api/<prefix>/native-models``: the picker options for *media*
     (``pairing.native_options``), the settings' current choice, and a preview
     (``pairing.preview``) of what a job would load for the model and slots in
-    the query string (or the settings when the query names no model). For a
+    the query string (or the settings when the query names no model); a backend's
+    ``preview_high_noise`` hook adds the video high-noise model as its own
+    component, apart from the companion slots. For a
     caller other than the local operator every string in the response is
     path-scrubbed (``http_server.path_formatter``)."""
     router = APIRouter()
@@ -456,13 +458,16 @@ def make_router(media: str, prefix: str, plugin_backend) -> APIRouter:
             picked = {k: query.get(k, "" if other_model and k != "model" else configured[k])
                       for k in keys}
             model = picked.pop("model", "")
+            high_hook = getattr(plugin_backend, "preview_high_noise", None)
+            high = picked.pop("high_noise_model", "") if high_hook is not None else ""
             recommended = getattr(plugin_backend, "recommended_defaults", None)
             preview = (pairing.preview(media, model, picked, cands,
                                        recommended() if recommended else None)
                        if model else None)
-            check = getattr(plugin_backend, "preview_error", None)
-            if preview and check is not None and not preview.get("error"):
-                preview["error"] = check(model, picked)
+            if preview and high:
+                part = high_hook(model, high)
+                preview["components"]["high_noise_model"] = part["component"]
+                preview["notes"] = list(preview["notes"]) + part["notes"]
             if preview and preview["defaults"]:
                 for key in ("steps", "cfg_scale"):
                     if blk.get(key) is not None:

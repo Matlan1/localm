@@ -126,11 +126,18 @@ def settings(full_config: dict) -> dict:
     }
 
 
-def preview_error(model: str, picked: dict) -> Optional[str]:
-    """Why the high-noise model in *picked* (``{slot: registered name}``) does not
-    pair with the native model *model*, or None (also when none is picked)."""
+def preview_high_noise(model: str, high_noise_model: str) -> dict:
+    """The model preview's part for the high-noise model *high_noise_model* beside
+    the native model *model*: ``{"component": {"name", "auto"}, "notes": [...]}``,
+    the notes naming why the two do not pair (``native.pair_error``) or that their
+    names look swapped (``native.swap_note``)."""
+    from localm.media.sdcpp.files import display_name
+
     from .backends import native
-    return native.pair_error(model, str(picked.get("high_noise_model") or ""))
+    notes = [n for n in (native.pair_error(model, high_noise_model),
+                         native.swap_note(model, high_noise_model)) if n]
+    return {"component": {"name": display_name(high_noise_model), "auto": False},
+            "notes": notes}
 
 
 def prepare_for_job(s: dict, full_config: dict) -> dict:

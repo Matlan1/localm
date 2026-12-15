@@ -198,6 +198,12 @@ export function createNativeModelPicker({ media, prefix, mountId, onData }) {
       box.appendChild(nmField(t(NM_SLOT_KEYS[slot] || slot), sel));
     }
 
+    const high = comps.high_noise_model;
+    if (high) {
+      box.appendChild(el("div", "sub native-high-noise",
+        t("nativeModels.highNoise", { name: high.name })));
+    }
+
     if (prev && prev.error) {
       const err = el("div", "sub");
       const offer = prev.offer || [];

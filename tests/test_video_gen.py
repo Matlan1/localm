@@ -694,3 +694,15 @@ def test_registered_lora_files_resolve_to_the_file_comfyui_lists(monkeypatch, tm
                       "stage": "low"}]
     assert comfy._registered_lora_files([{"name": "chat"}])[1] == "'chat' is not a registered LoRA."
     assert comfy._registered_lora_files(None) == ([], None)
+
+
+@pytest.mark.parametrize("strength", ["0.5", float("nan"), float("inf"), True, None])
+def test_a_lora_strength_that_is_not_a_finite_number_is_refused(strength):
+    from localm.media import comfy_inputs as ci
+    wf = TestVideoInputInventory._load("flf")
+    chain = ci.sampler_chain(wf, None)
+    lora = {"name": "style", "file": "style.safetensors", "strength": strength, "stage": "both"}
+    with pytest.raises(ci.WorkflowInputError) as exc:
+        ci.insert_loras(wf, chain, [lora], TestVideoInputInventory._LORA_INFO)
+    assert "finite number" in str(exc.value)
+    assert not any(n["class_type"] == "LoraLoaderModelOnly" for n in wf.values())

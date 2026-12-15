@@ -45,7 +45,9 @@ as **Native model** and the high-noise half as **Native high-noise model**: the 
 half runs the first steps and the low-noise half takes over below the noise level set in
 **Native high-noise boundary** (blank uses stable-diffusion.cpp's 0.875). Both files must be
 halves of the same model, or the job is refused with both names; a single half runs alone
-with a note. stable-diffusion.cpp loads the high-noise half only from a file with plain
+with a note. The two halves look alike to localm, so the slot decides which runs first; when
+their file names say the opposite halves, the model preview and the job output note that they
+look swapped. stable-diffusion.cpp loads the high-noise half only from a file with plain
 weight names, such as the Wan 2.2 A14B GGUF files; a ComfyUI-style file whose weights are
 named `model.diffusion_model....` is refused with that reason (it works with the ComfyUI
 backend).

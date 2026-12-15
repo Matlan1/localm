@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -192,6 +193,30 @@ def _high_noise(blk: dict, main_info, main_label: str,
     return name, path
 
 
+_NOISE_WORD = {"high": re.compile(r"high[\W_]*noise|(?:^|[\W_])high(?:$|[\W_])"),
+               "low": re.compile(r"low[\W_]*noise|(?:^|[\W_])low(?:$|[\W_])")}
+
+
+def _noise_half(name: str) -> Optional[str]:
+    """``"high"`` or ``"low"`` when the file name *name* says which noise half it
+    is (``HighNoise``, ``high_noise``, ``_high_``, ``-low-``), else None."""
+    stem = Path(name).stem.lower()
+    said = [half for half, rx in _NOISE_WORD.items() if rx.search(stem)]
+    return said[0] if len(said) == 1 else None
+
+
+def swap_note(model: str, high_noise_model: str) -> Optional[str]:
+    """A note when the file names of the native model (the low-noise slot) and
+    the high-noise model say the opposite halves, or None. The two halves have
+    the same layout, so only the names can tell them apart."""
+    low_name, high_name = display_name(model), display_name(high_noise_model)
+    if _noise_half(low_name) == "high" or _noise_half(high_name) == "low":
+        return (f"'{low_name}' is in the low-noise slot (Native model) and '{high_name}' in "
+                "the high-noise slot, but their names say the opposite: they look swapped. "
+                "The slot decides which half runs the first steps.")
+    return None
+
+
 def pair_error(model: str, high_noise_model: str) -> Optional[str]:
     """Why *high_noise_model* (a registered name or path) cannot be the high-noise
     half for the native model *model* (``_high_noise``), or None, also when either
@@ -241,11 +266,14 @@ def resolve_models(s: dict) -> dict:
         info = built["info"]
         components = dict(built["components"])
         high = _high_noise(blk, info, label, main_path)
+        notes = list(built["notes"])
         if high is not None:
             ctx["high_noise_diffusion_model_path"] = str(high[1])
             components["high_noise_model"] = {"name": high[0], "auto": False}
+            swapped = swap_note(label, high[0])
+            if swapped:
+                notes.append(swapped)
             label = f"{label} + {high[0]}"
-        notes = list(built["notes"])
         if high is None and info.detail.get("variant") == "i2v-a14b":
             notes.append(f"'{label}' is one half of a Wan 2.2 A14B pair; set the other half "
                          "as the high-noise model in Settings > Media > Video for its full "

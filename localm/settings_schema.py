@@ -2177,12 +2177,12 @@ MEDIA_PLUGIN_FIELDS: list = [
     MediaField("native_high_noise_model", ("native", "high_noise_model"), "", Widget.TEXT,
                "Native high-noise model",
                "Optional (Wan 2.2 A14B): the high-noise half of the model pair, run for the "
-               "first steps; the native model above is the low-noise half.",
+               "first steps; Native model is the low-noise half.",
                plugins=_VIDEO_ONLY, admin_only=True),
     MediaField("native_moe_boundary", ("native", "moe_boundary"), "", Widget.TEXT,
                "Native high-noise boundary",
-               "With a high-noise model: the noise level (0 to 1) below which the low-noise "
-               "model takes over. Blank uses stable-diffusion.cpp's 0.875.",
+               "With a high-noise model: the low-noise model takes over once the noise level "
+               "drops under this value (0 to 1). Blank uses stable-diffusion.cpp's 0.875.",
                plugins=_VIDEO_ONLY),
     MediaField("backend", ("backend",), "", Widget.SELECT, "Music backend",
                "auto = ComfyUI when it is set up, else native; native = built-in "
