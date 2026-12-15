@@ -309,7 +309,7 @@ _JSON_SECRET_RE = re.compile(
     r"|access[_-]?token|signature)"
     r"|[A-Za-z0-9_-]*[A-Za-z0-9][_-](?:key|auth|sig)"
     r")[\"']\s*:\s*)"
-    r"(?=\S)(?!<redacted>)"
+    r"(?=\S)(?!<redacted>)(?![\"']<redacted>[\"'](?=[\s,}\]]|$))"
     r"(?!\s*[\"']?(?:true|false|none|null|nil|yes|no|on|off|enabled|disabled|[01])"
     r"[\"']?\s*(?:[,}\]]|$))"
     r"(?:[A-Za-z]?\"(?:[^\"\\\r\n]|\\.)*\"?|[A-Za-z]?'(?:[^'\\\r\n]|\\.)*'?"

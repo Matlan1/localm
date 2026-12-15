@@ -750,3 +750,32 @@ def test_the_cli_feedback_refuses_a_file_that_cannot_be_attached_and_saves_nothi
     assert result.exit_code == 1 and "Not attached" in result.output
     after = list((home_dir() / "bug-reports").glob("feedback-*.md")) if (home_dir() / "bug-reports").exists() else []
     assert after == before
+
+
+# ----------------- a cleaned JSON file survives the editable review unchanged -----------------
+
+def test_the_text_scrub_leaves_an_already_redacted_json_value_exactly_as_it_is():
+    text = '{"api_key": "<redacted>", "password": \'<redacted>\', "n": 1}\n  "token": "<redacted>"\n'
+    assert bugreport._scrub_secrets(text) == text
+
+
+@pytest.mark.parametrize("disguised", ['"<redacted>real-secret-value"', '"x<redacted>"'])
+def test_the_text_scrub_still_redacts_a_value_that_only_starts_like_a_redaction(disguised):
+    out = bugreport._scrub_secrets('{"api_key": ' + disguised + "}")
+    assert "real-secret-value" not in out and "x<redacted>" not in out
+
+
+def test_an_edit_of_a_suggestion_with_a_cleaned_json_file_is_not_reported_as_changed(client, stores_pictures):
+    doc = client.post("/api/bug-report/attachments", json={
+        "name": "flow.json",
+        "data_b64": base64.b64encode(b'{"api_key": "sk-test-0123456789abcdef", "steps": 20}').decode()}).json()
+    first = client.post("/api/feedback", json={"kind": "suggestion", "text": "Idea",
+                                               "attachment_ids": [doc["id"]]}).json()
+    assert '"api_key": "<redacted>"' in first["report_markdown"]
+    edited = client.post("/api/feedback", json={
+        "kind": "suggestion", "text": first["report_markdown"].replace("Idea", "Idea, with more", 1),
+        "edited": True, "replaces": {"filename": first["filename"], "sha256": first["report_sha256"]}})
+    assert edited.status_code == 200, edited.text
+    body = edited.json()
+    assert body["text_changed"] is False
+    assert '"api_key": "<redacted>"' in body["report_markdown"]
