@@ -33,11 +33,14 @@ permanent public record of what shipped and are never rewritten; the in-progress
   Python" while another program has the same package loaded. An update now uses the package cache
   the install was set up with, whatever `UV_CACHE_DIR` says at that moment. Where none is
   recorded it uses the `.cache` folder inside the install, or else finds the uv cache that holds
-  the installed packages (a portable install also keeps its own Python folder). On Windows it installs its own copies of the files instead of links into the cache.
+  the installed packages, or else the folder uv itself uses for your account (a portable install
+  also keeps its own Python folder). On Windows it installs its own copies of the files instead of links into the cache.
   This also applies to updating from 0.3.5 or 0.3.6b1 to this version.
 - Repair (`localm update --repair`) replaces a package whose library LocaLM itself has loaded, also
-  on a drive without hard links (for example exFAT), and puts every file back when the reinstall
-  fails.
+  on a drive without hard links (for example exFAT). It puts every file back when the reinstall
+  fails, and when the repair itself is interrupted (the computer is switched off, the process is
+  ended) the next start of LocaLM puts them back. A file that cannot be put back stays where it
+  is, with the copy of the environment, and LocaLM says where.
 
 ## [0.3.6b1] - 2026-12-11
 

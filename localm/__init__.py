@@ -73,6 +73,8 @@ def _gate(me=None) -> bool:
                     time.sleep(0.2)
                     continue
                 name_at = end
+            elif phase == "repair":
+                _say("A repair of LocaLM was interrupted. Putting the files it moved back...")
             elif phase != "setup":
                 _say("An update of LocaLM was interrupted. Putting the previous version back...")
             waited = True

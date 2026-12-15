@@ -22,6 +22,8 @@ _LEAVES_RUNNING = (job.ENDING, job.DONE, job.ENDED)
 #: The phase in the record of an install whose setup has to install the packages before
 #: anything of localm starts (``localm/__init__.py`` lets what setup starts through).
 SETUP = "setup"
+#: The phase in the record of a repair that moved files out of the venv and has not ended.
+REPAIR = "repair"
 #: Seconds a process that has just started has until it says that it waits.
 _ARRIVE_S = 1.0
 _DOWNLOAD = "https://github.com/Matlan1/localm/releases"
@@ -78,6 +80,8 @@ def _once(root) -> tuple:
     """One attempt: the exit status and the lines for the user."""
     try:
         with job.Lock(root) as lock:
+            if _phase(root) == REPAIR:
+                return _undo_repair(root)
             if _waits_for_setup(root) and not in_setup():
                 return FAILED, [f"LocaLM's setup did not finish. Run setup in {root} again."]
             notes: list = []
@@ -230,12 +234,43 @@ def end_setup(root) -> int:
         return FAILED
 
 
-def _waits_for_setup(root) -> bool:
+def _phase(root) -> str:
+    """The phase in the record of the install at *root*, an empty string when it has none
+    that can be read."""
     try:
         raw = disk.read_json(job.record_path(root), job.MAX_RECORD_BYTES)
-    except ValueError:
-        return False
-    return isinstance(raw, dict) and raw.get("phase") == SETUP
+    except (OSError, ValueError, disk.Held, disk.Unsafe):
+        return ""
+    phase = raw.get("phase") if isinstance(raw, dict) else ""
+    return phase if isinstance(phase, str) else ""
+
+
+def _waits_for_setup(root) -> bool:
+    return _phase(root) == SETUP
+
+
+def _undo_repair(root) -> tuple:
+    """The exit status and the lines for a repair that ended before it was done: the
+    files it moved out of the venv are moved back (``updater_components.put_back_aside``)
+    and its record is deleted, unless one cannot be moved back."""
+    components = shared.updater_components
+    venv = Path(root) / ".venv"
+    try:
+        pending = components.aside_pending(venv)
+    except OSError as e:
+        pending, damaged = [], str(e)
+    else:
+        damaged = ""
+    errors = [damaged] if damaged else components.put_back_aside(venv)
+    if errors:
+        folder = components._move_aside_dir(venv)
+        return FAILED, [f"A repair of LocaLM was interrupted and {len(pending) or 'its'} files "
+                        f"could not be put back: {'; '.join(errors[:5])}.",
+                        f"They are in {folder}. Close the programs that use them, then start "
+                        "LocaLM again; do not delete that folder."]
+    disk.unlink(job.record_path(root))
+    return OK, [f"A repair of LocaLM was interrupted: the {len(pending)} files it moved out of "
+                "the Python environment are back. Run 'localm update --repair' again."]
 
 
 def _set_aside(lock: job.Lock, *, added: bool = True) -> str:
@@ -370,19 +405,28 @@ def find_uv(root) -> Optional[str]:
 def environment(root, base=None) -> dict:
     """The environment for uv at the install at *root*: a copy of *base* (this process's
     environment when None). ``UV_CACHE_DIR`` is the cache the install's record names
-    (``uv_cache_dir``, else ``cache_dir``), else ``<root>/.cache`` when that is a uv
-    cache or the install is self-contained, else the cache :func:`_holding_cache` finds,
-    else ``<root>/.cache``; ``UV_NO_CACHE`` is removed. ``UV_PYTHON_INSTALL_DIR`` is the recorded
+    (``uv_cache_dir``, else ``cache_dir``; a folder that is not there and cannot be made
+    is skipped, which is said), else ``<root>/.cache`` when that is a uv cache or the
+    install is self-contained, else the cache :func:`_holding_cache` finds, else the
+    folder uv itself uses in this environment (:func:`_named_by_uv`), else
+    ``<root>/.cache``; ``UV_NO_CACHE`` is removed. ``UV_PYTHON_INSTALL_DIR`` is the recorded
     ``python_dir``, else ``<root>/.python`` when that folder is there or the install is
     self-contained; otherwise it is left as *base* has it."""
     env = dict(os.environ if base is None else base)
     record = _installed(root)
     inside = Path(os.path.abspath(root))
     own = str(inside / ".cache")
-    cache = (_recorded(root, record, "uv_cache_dir")
-             or _recorded(root, record, "cache_dir"))
+    cache = ""
+    for key in ("uv_cache_dir", "cache_dir"):
+        named = _recorded(root, record, key)
+        if named and (os.path.isdir(named) or os.path.isdir(os.path.dirname(named))):
+            cache = named
+            break
+        if named:
+            say(f"The package cache {named}, named in the record of this install, is not there "
+                "and cannot be made; another one is used.")
     if not cache and not (record.get("runtime_contained") or _is_uv_cache(own)):
-        cache = _holding_cache(inside, env)
+        cache = _holding_cache(inside, env) or _named_by_uv(inside, env)
     env["UV_CACHE_DIR"] = cache or own
     env.pop("UV_NO_CACHE", None)
     python = _recorded(root, record, "python_dir")

@@ -147,6 +147,7 @@ def test_without_a_recorded_cache_the_one_inside_the_install_is_used(
         tmp_path, monkeypatch, record):
     monkeypatch.setenv("UV_CACHE_DIR", "named-cache")
     monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", "named-python")
+    monkeypatch.setattr(restoring, "find_uv", lambda _root: None)
     if record is not None:
         (tmp_path / ".localm-install.json").write_text(record, encoding="utf-8")
     for env in _environments(tmp_path):
@@ -200,6 +201,32 @@ def test_an_unrecorded_install_uses_the_cache_that_holds_its_packages(places):
     assert _chosen(root) == str(named), "a folder uv has not used is not a cache"
     (root / ".cache" / "archive-v0").mkdir()
     assert _chosen(root) == str(root / ".cache")
+
+
+def test_a_shared_install_with_no_cache_anywhere_uses_the_folder_uv_names_not_one_inside_it(
+        places, monkeypatch):
+    root, _named, default = places
+    monkeypatch.setattr(restoring, "find_uv", lambda _root: uv.find_uv_bin())
+    assert _chosen(root) == str(default)
+    assert not str(default).startswith(str(root))
+    _record(root, runtime_contained=True)
+    assert _chosen(root) == str(root / ".cache"), "a self-contained install keeps its own"
+
+
+def test_a_recorded_cache_on_a_drive_that_is_gone_is_skipped_and_said(
+        places, tmp_path, capsys):
+    root, _named, _default = places
+    gone = str(Path(tmp_path.anchor or "/") / "no-such-folder-localm" / "deeper" / "cache")
+    root.mkdir(parents=True, exist_ok=True)
+    _record(root, uv_cache_dir=gone)
+    assert _chosen(root) == str(root / ".cache")
+    assert gone in capsys.readouterr().err
+    made = tmp_path / "parent-there" / "cache"
+    made.parent.mkdir()
+    _record(root, uv_cache_dir=str(made))
+    assert _chosen(root) == str(made), "a folder uv can make is used"
+    _record(root, uv_cache_dir=gone, cache_dir=str(made))
+    assert _chosen(root) == str(made), "the older field is tried when the newer one is gone"
 
 
 def test_the_cache_an_update_used_is_recorded_when_none_is(tmp_path):
