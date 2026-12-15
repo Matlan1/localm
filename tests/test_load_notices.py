@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A load that failed or was refused is kept for the GUI, whichever path started it."""
+
+from __future__ import annotations
+
+import builtins
+import contextlib
+import json
+import threading
+from pathlib import Path
+
+import pytest
+
+from localm.inference import load_notices
+from localm.inference.backends import hf as hf_backend
+from localm.inference.backends.base import CustomCodeRefusedError, ModelLoadCancelled, ModelRefusedError
+from localm.inference.engine import Engine
+from tests.test_gguf_architecture_roles import _gguf
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    load_notices.reset()
+    yield
+    load_notices.reset()
+
+
+class _FakeBackend:
+    def __init__(self, error=None):
+        self.error = error
+        self.loaded = False
+        self.model_path = "m.gguf"
+
+    def load(self):
+        if self.error is not None:
+            raise self.error
+        self.loaded = True
+
+    def set_load_cancel(self, event):
+        pass
+
+    def unload(self):
+        self.loaded = False
+
+
+@pytest.fixture
+def engine(tmp_path, monkeypatch):
+    monkeypatch.setattr(Engine, "_load_guard", lambda self: contextlib.nullcontext())
+    monkeypatch.setattr(Engine, "_load_locked", lambda self: self._backend.load())
+    eng = Engine(str(_gguf(tmp_path / "m.gguf", "llama")), display_name="m")
+    eng._backend = _FakeBackend()
+    return eng
+
+
+def _models(fingerprint_of=lambda m: "same"):
+    return [n.model for n in load_notices.snapshot(fingerprint_of)]
+
+
+def test_a_failed_load_is_recorded_and_a_successful_one_clears_it(engine):
+    engine._backend.error = RuntimeError("no memory for it")
+    with pytest.raises(RuntimeError):
+        engine.load()
+    [notice] = load_notices.snapshot(lambda m: load_notices._NOTICES[m].fingerprint)
+    assert (notice.model, notice.code, notice.reason) == ("m", "load_failed", "no memory for it")
+    engine._backend.error = None
+    engine.load()
+    assert load_notices._NOTICES == {}
+
+
+def test_a_cancelled_load_records_nothing(engine):
+    engine._backend.error = ModelLoadCancelled("superseded")
+    with pytest.raises(ModelLoadCancelled):
+        engine.load()
+    assert load_notices._NOTICES == {}
+
+
+def test_a_capability_routed_load_records_nothing(engine):
+    engine.routed_load = True
+    engine._backend.error = RuntimeError("no memory for it")
+    with pytest.raises(RuntimeError):
+        engine.load()
+    assert load_notices._NOTICES == {}
+
+
+def test_a_model_refusal_has_its_own_code(engine):
+    engine._backend.error = ModelRefusedError("not a chat model")
+    with pytest.raises(ModelRefusedError):
+        engine.load()
+    assert load_notices._NOTICES["m"].code == "refused"
+
+
+def test_a_preflight_refusal_is_recorded_with_the_setting_that_allows_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(hf_backend, "_trust_remote_code_enabled", lambda: False)
+    folder = tmp_path / "ouro"
+    folder.mkdir()
+    (folder / "config.json").write_text(json.dumps(
+        {"model_type": "no_such_type", "auto_map": {"AutoModelForCausalLM": "m.X"}}), encoding="utf-8")
+    eng = Engine(str(folder), display_name="ouro")
+    with pytest.raises(CustomCodeRefusedError):
+        eng.preflight()
+    notice = load_notices._NOTICES["ouro"]
+    assert notice.code == "custom_code"
+    assert notice.fix == {"kind": "setting", "key": "hf_trust_remote_code"}
+    assert "requires custom code" in notice.reason
+
+
+def test_a_notice_stops_applying_when_the_load_settings_change(engine):
+    engine._backend.error = RuntimeError("boom")
+    with pytest.raises(RuntimeError):
+        engine.load()
+    recorded = load_notices._NOTICES["m"].fingerprint
+    assert _models(lambda m: recorded) == ["m"]
+    assert _models(lambda m: recorded + "-changed") == []
+    assert load_notices._NOTICES == {}
+
+
+def test_a_failed_launcher_preload_is_recorded(engine):
+    from localm.plugins.gui.cli import _start_preload
+
+    class _Console:
+        def print(self, *a, **k):
+            pass
+
+    engine._backend.error = RuntimeError("the preload failed")
+    _start_preload(_Console(), engine)
+    for t in threading.enumerate():
+        if t.name == "preload":
+            t.join(10)
+    assert load_notices._NOTICES["m"].reason == "the preload failed"
+
+
+def test_the_notice_key_is_the_registry_name_the_sidebar_lists(tmp_path, monkeypatch):
+    from localm.inference import http_server as hs
+    path = _gguf(tmp_path / "m.gguf", "llama")
+    monkeypatch.setattr("localm.config.load_registry", lambda: {"my-alias": {"path": str(path)}})
+    monkeypatch.setattr("localm.model_manager.get_model_info", lambda n: (str(path), "m.gguf-hint"))
+    monkeypatch.setattr("localm.model_manager.get_model_mmproj", lambda n: None)
+    assert hs._default_engine_factory("my-alias").display_name == "my-alias"
+
+
+def test_recording_writes_nothing_to_disk(monkeypatch):
+    real_open = builtins.open
+
+    def guarded(file, mode="r", *a, **k):
+        if any(c in mode for c in "wax+"):
+            pytest.fail(f"a notice wrote to {file}")
+        return real_open(file, mode, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", guarded)
+    monkeypatch.setattr(Path, "write_text", lambda *a, **k: pytest.fail("write_text"))
+    monkeypatch.setattr(Path, "write_bytes", lambda *a, **k: pytest.fail("write_bytes"))
+    load_notices.record("m", RuntimeError("boom"), fingerprint="f")
+    load_notices.snapshot(lambda m: "f")
+    load_notices.clear("m")

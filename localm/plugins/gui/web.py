@@ -834,6 +834,8 @@ def attach_gui(
     _routes_system.register(app, ctx)
     from .routes import live as _routes_live
     _routes_live.register(app, ctx)
+    from .routes import load_notices as _routes_load_notices
+    _routes_load_notices.register(app, ctx)
     from .routes import client_errors as _routes_client_errors
     _routes_client_errors.register(app, ctx)
     from .routes import pairing as _routes_pairing

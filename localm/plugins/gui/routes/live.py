@@ -7,6 +7,7 @@ time. Frames are single-line JSON ``data:`` events:
 
   {"type": "stats", "data": {...}}     what /api/stats returns
   {"type": "activity", ...}            what /api/activity returns
+  {"type": "load_notices", ...}        what /api/load-notices returns, sent when it changes
 
 A ``: keepalive`` comment goes out whenever nothing else has for
 ``web._KEEPALIVE_S`` seconds, so a client can tell a quiet server from a dead
@@ -28,7 +29,9 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 import localm.plugins.gui.web as _web
 from localm import livefeed, portmux
 from localm.executor import get_plugin_executor
+from localm.inference import load_notices
 from localm.inference.http_server import _require_auth
+from localm.plugins.gui.routes.load_notices import notices_for
 from localm.plugins.gui.routes.jobs import activity_snapshot
 from localm.streaming_response import StreamingResponse
 
@@ -94,6 +97,7 @@ def register(app: FastAPI, ctx) -> None:
             last_activity_at = 0.0
             last_sent = loop.time()
             last_auth = last_sent
+            last_notices = "[]"
             woke = True
             try:
                 while True:
@@ -123,6 +127,14 @@ def register(app: FastAPI, ctx) -> None:
                             last_activity_at = now
                             last_sent = now
                             yield _frame({"type": "activity", **payload})
+                        if load_notices.has_any() or last_notices != "[]":
+                            notices = await loop.run_in_executor(
+                                get_plugin_executor(), notices_for, request)
+                            notices_sig = json.dumps(notices, sort_keys=True, default=str)
+                            if notices_sig != last_notices:
+                                last_notices = notices_sig
+                                last_sent = loop.time()
+                                yield _frame({"type": "load_notices", "notices": notices})
                     woke = await sub.wait(min(_web._KEEPALIVE_S, STOP_POLL_S))
                     if loop.time() - last_sent >= _web._KEEPALIVE_S:
                         last_sent = loop.time()

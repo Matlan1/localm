@@ -17,8 +17,9 @@ from localm.config import load_config
 from localm.console import console
 from localm.debuglog import logger
 from localm import livefeed as _livefeed
+from localm.inference import load_notices
 from localm.inference.backends.base import (
-    LOADING_MODEL_STATUS, RAW_PROMPT_UNSUPPORTED_MESSAGE, BaseBackend)
+    LOADING_MODEL_STATUS, RAW_PROMPT_UNSUPPORTED_MESSAGE, BaseBackend, ModelLoadCancelled)
 from localm.inference.mmap_setting import describe_mmap, resolve_use_mmap
 from localm.kv_cache import resolve_kv_cache_type
 from localm.inference.parallel_setting import resolve_parallel_slots
@@ -594,11 +595,37 @@ class Engine:
             if self._backend.loaded:
                 return
             self.loading = True
+            fingerprint = self._notice_fingerprint()
             try:
                 self._load_locked()
+            except ModelLoadCancelled:
+                raise
+            except Exception as exc:
+                self._note_failed_load(exc, fingerprint)
+                raise
+            else:
+                load_notices.clear(self.display_name)
             finally:
                 self.loading = False
                 _livefeed.kick("model loaded")
+
+    def _notice_fingerprint(self) -> str:
+        """The load fingerprint of this model now (``routing_latch.load_fingerprint``),
+        or "" when it cannot be read."""
+        from localm.inference.routing_latch import load_fingerprint
+        try:
+            return load_fingerprint(self.display_name)
+        except Exception as exc:
+            logger.debug("load fingerprint of %s unreadable: %s", self.display_name, exc)
+            return ""
+
+    def _note_failed_load(self, exc: BaseException, fingerprint: str) -> None:
+        """Keep *exc* as this model's load notice for the GUI, unless a request this
+        engine's load was made for was not the user's (``routed_load``: capability
+        routing chose the model)."""
+        if getattr(self, "routed_load", False):
+            return
+        load_notices.record(self.display_name, exc, fingerprint=fingerprint)
 
     def _load_locked(self) -> None:
         """The body of load(), for a backend that is not loaded yet. Caller
@@ -661,13 +688,18 @@ class Engine:
         LoRA adapters attached as the load attaches them. Loads nothing, reads no VRAM,
         and does nothing for a backend without ``preflight``. Raises what
         ``create_backend`` and ``_attach_registered_adapters`` raise."""
-        run = self._next_load_backend("preflight")
-        if run is None:
-            return
-        backend = getattr(run, "__self__", None)
-        if backend is not None:
-            self._attach_registered_adapters(backend)
-        run()
+        fingerprint = self._notice_fingerprint()
+        try:
+            run = self._next_load_backend("preflight")
+            if run is None:
+                return
+            backend = getattr(run, "__self__", None)
+            if backend is not None:
+                self._attach_registered_adapters(backend)
+            run()
+        except Exception as exc:
+            self._note_failed_load(exc, fingerprint)
+            raise
 
     def _next_load_backend(self, method: str) -> Optional[Callable[..., Any]]:
         """The bound *method* of the backend the next load runs, or None when
