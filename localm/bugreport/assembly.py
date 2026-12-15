@@ -9,6 +9,7 @@ import traceback
 from typing import Optional
 
 from localm.bugreport._common import MAINTAINER_EMAIL
+from localm.bugreport.attachments import report_section
 from localm.bugreport.diagnostics import _localm_version, _ring_activity, collect_diagnostics
 import localm.bugreport as _br
 
@@ -257,6 +258,11 @@ def build_report(summary: str, reason: str = "",
         "## What happened",
         happened_body,
         "",
+    ]
+    attached = ctx.get("attachments")
+    if attached:
+        parts += report_section(attached) + [""]
+    parts += [
         "## App state",
         "\n".join(_app_state_lines(diag)),
         "",
@@ -326,14 +332,18 @@ def feedback_text(text: str) -> str:
     return (text or "").replace("\ufeff", "").strip()
 
 
-def build_feedback(text: str) -> str:
+def build_feedback(text: str, attachments=()) -> str:
     """Render feedback or a suggestion as editable markdown: the person's own text
-    (scrubbed like a bug report's) under its first line as the heading, the localm
-    version and the edit note. No diagnostics, log, settings or browser context."""
+    (scrubbed like a bug report's) under its first line as the heading, the
+    ``## Attachments`` section of *attachments* (sanitised files, see
+    ``attachments.report_section``) when there are any, the localm version and the
+    edit note. No diagnostics, log, settings or browser context. Raises
+    AttachmentRefused when the files cannot be sent."""
     text = _br._scrub_secrets(feedback_text(text))
     title = text.splitlines()[0].strip()[:120].strip() if text else "feedback"
+    section = [*report_section(attachments), ""] if attachments else []
     return "\n".join([
-        f"# {title}", "", text, "", f"localm {_localm_version()}", "",
+        f"# {title}", "", text, "", *section, f"localm {_localm_version()}", "",
         "---", _report_footer(), "",
     ])
 

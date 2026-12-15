@@ -3370,3 +3370,15 @@ div:has(> .data-table) { overflow-x: auto; }
 #setup-install-python { margin-top: 6px; }
 .setup-lang-part { margin-top: 6px; }
 .setup-lang-part input { width: 100%; }
+
+/* Report a bug: attached files. */
+.bug-attach { margin-top: 8px; }
+.bug-attach-row { border: 1px solid var(--border, #3a3f4b); border-radius: 8px; padding: 8px; margin-top: 8px; }
+.bug-attach-thumb { max-width: 240px; max-height: 160px; display: block; margin-top: 6px; border-radius: 4px; }
+.bug-attach-text { max-height: 160px; overflow: auto; margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; }
+.bug-attach-editor { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.8); padding: 16px; overflow: auto; color: #fff; }
+.bug-attach-editor-stage { position: relative; display: inline-block; margin: 8px 0; }
+.bug-attach-editor-stage img { display: block; max-width: min(100%, 900px); user-select: none; -webkit-user-drag: none; }
+.bug-attach-editor-layer { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+.bug-attach-mark { position: absolute; background: #000; outline: 2px solid #fff; }
+#bug-review-pictures, #feedback-review-pictures, #suggestion-review-pictures { margin-top: 8px; }

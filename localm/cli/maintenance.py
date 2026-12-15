@@ -383,6 +383,38 @@ def _live_server_stall_stacks() -> str:
     return ""
 
 
+def _attachments_from_paths(paths: tuple) -> list:
+    """The sanitised files for the ``--attach`` paths of ``localm bug-report``. Prints
+    what was done to each and exits 1, naming the file and the reason, when a file
+    cannot be read or attached."""
+    from pathlib import Path
+
+    from localm import bugreport
+    from rich.markup import escape
+    items = []
+    for raw in paths:
+        path = Path(raw).expanduser()
+        try:
+            data = path.read_bytes()
+        except OSError as e:
+            console.print(f"[yellow]Could not read {escape(str(path))}:[/yellow] "
+                          f"{escape(e.strerror or str(e))}", soft_wrap=True)
+            sys.exit(1)
+        try:
+            item = bugreport.sanitize(path.name, data)
+            reason = bugreport.unsendable_reason(item, items)
+            if reason:
+                raise bugreport.AttachmentRefused(f"{item.name}: {reason}")
+            bugreport.check_batch([*items, item])
+        except bugreport.AttachmentRefused as e:
+            console.print(f"[yellow]Not attached:[/yellow] {escape(e.reason)}", soft_wrap=True)
+            sys.exit(1)
+        items.append(item)
+        console.print(f"[green]Attached[/green] {escape(item.name)}: {escape(item.note)}.",
+                      soft_wrap=True)
+    return items
+
+
 @main.command("bug-report")
 @click.option("-m", "--message", default="", help="What were you doing?")
 @click.option("-e", "--expected", default="",
@@ -402,8 +434,13 @@ def _live_server_stall_stacks() -> str:
               help="Send it immediately, as --send does, also with Network access "
                    "off: one connection to the bug-report server for this report "
                    "only. Network access stays off.")
+@click.option("--attach", "attach", multiple=True, type=click.Path(dir_okay=False),
+              help="Attach a text, JSON, YAML, log, Markdown or CSV file; repeat for "
+                   "more (up to 5). The file is cleaned of personal paths, addresses "
+                   "and secret-named values and placed inside the saved report, which "
+                   "you can read and edit before it is sent.")
 def bug_report_cmd(message: str, expected: str, happened: str,
-                   no_log: bool, send: bool, send_anyway: bool) -> None:
+                   no_log: bool, send: bool, send_anyway: bool, attach: tuple) -> None:
     """Generate an editable bug report and offer to send it to the maintainer.
 
     Three DISTINCT questions - what you were doing, what you expected, what
@@ -444,6 +481,7 @@ def bug_report_cmd(message: str, expected: str, happened: str,
                       "prompt) - an empty report helps no one.[/yellow]")
         sys.exit(1)
 
+    attachments = _attachments_from_paths(attach)
     summary = bugreport.report_title("", what_happened, description)
     console.print(f"[bold]Filing a bug report:[/bold] {escape(summary)}")
     # The reporter's server may have hung in a DIFFERENT process (this CLI is not
@@ -451,10 +489,20 @@ def bug_report_cmd(message: str, expected: str, happened: str,
     # not this process's pid.
     hang = bugreport.live_server_hang_trace()
     stall_stacks = "" if hang else _live_server_stall_stacks()
-    path = bugreport.save_user_report(
-        description, what_i_expected=what_expected, what_happened=what_happened,
-        include_log=not no_log, extra_hang_trace=hang, stall_stacks=stall_stacks,
-        log_pid=None if no_log else bugreport.live_server_log_pid())
+    try:
+        path = bugreport.save_user_report(
+            description, what_i_expected=what_expected, what_happened=what_happened,
+            include_log=not no_log, extra_hang_trace=hang, stall_stacks=stall_stacks,
+            log_pid=None if no_log else bugreport.live_server_log_pid(),
+            attachments=attachments)
+    except bugreport.AttachmentRefused as e:
+        console.print(f"[yellow]Nothing was saved or sent.[/yellow] {escape(e.reason)}",
+                      soft_wrap=True)
+        sys.exit(1)
+    if path is not None and attachments:
+        console.print("[dim]The attached files are inside the saved report. Only obvious "
+                      "secrets and personal paths are removed: open the report and read "
+                      "them before it is sent.[/dim]", soft_wrap=True)
     if path is not None:
         console.print(
             f"[dim]A bug report was saved (edit it before sending):[/dim] {escape(str(path))}",
@@ -479,10 +527,16 @@ def bug_report_cmd(message: str, expected: str, happened: str,
               help="Send it immediately, as --send does, also with Network access "
                    "off: one connection to the bug-report server for this report "
                    "only. Network access stays off.")
-def feedback_cmd(message: str, suggestion: bool, send: bool, send_anyway: bool) -> None:
+@click.option("--attach", "attach", multiple=True, type=click.Path(dir_okay=False),
+              help="Attach a picture (PNG, JPEG, GIF, WebP), or a text, JSON, YAML, log, "
+                   "Markdown or CSV file; repeat for more (up to 5). It is cleaned like a "
+                   "bug report's file; a picture is uploaded with the text when it is "
+                   "sent.")
+def feedback_cmd(message: str, suggestion: bool, send: bool, send_anyway: bool,
+                 attach: tuple) -> None:
     """Write feedback or a suggestion and offer to send it to the maintainer.
 
-    Only your text and the localm version are included: no diagnostics, log,
+    Only your text, the localm version and any files you attach are included: no diagnostics, log,
     settings or chat content. It is saved as an editable markdown file first,
     and becomes a public GitHub issue when sent. No GitHub account is needed.
     To report a problem use localm bug-report."""
@@ -498,8 +552,18 @@ def feedback_cmd(message: str, suggestion: bool, send: bool, send_anyway: bool) 
     if not text:
         console.print("[yellow]Write something first (-m, or answer the prompt).[/yellow]")
         sys.exit(1)
-    report = bugreport.build_feedback(text)
-    path = bugreport.save_feedback(text, kind)
+    attachments = _attachments_from_paths(attach)
+    try:
+        report = bugreport.build_feedback(text, attachments)
+        path = bugreport.save_feedback(text, kind, attachments=attachments)
+    except bugreport.AttachmentRefused as e:
+        console.print(f"[yellow]Nothing was saved or sent.[/yellow] {escape(e.reason)}",
+                      soft_wrap=True)
+        sys.exit(1)
+    if path is not None and attachments:
+        console.print("[dim]The attached files are inside the saved text. Only obvious "
+                      "secrets and personal paths are removed: open it and read them "
+                      "before it is sent.[/dim]", soft_wrap=True)
     if path is not None:
         console.print(f"[dim]Saved (edit it before sending):[/dim] {escape(str(path))}",
                       soft_wrap=True)

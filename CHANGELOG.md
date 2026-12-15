@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Added
+
+- **Bug reports, feedback and suggestions can carry files.** In Settings > Report a bug, Feedback and Suggestion, and with `localm bug-report --attach FILE` or `localm feedback --attach FILE`, you can attach JSON, YAML, log, text, Markdown and CSV files (up to 5). localm replaces secret-named values, personal paths and email addresses in them, shows you the cleaned file, and puts it inside the report you review before anything is sent. Only obvious secrets are removed, so read each file first. Screenshots (PNG or JPEG, up to 4 MB each) can be picked, dropped or pasted too: localm removes their hidden details (location, camera), lets you black out parts by hand, and sends them with the report to the bug-report server, which links them in the issue. They are kept while the issue is open and deleted 7 days after it closes. A screenshot cannot be attached when the server cannot store pictures yet or has reached its storage limit, and the page says so; with Network access off it is checked when you choose Send anyway. The review step shows the pictures that will be uploaded, and if you send a report by email instead, localm tells you where its pictures are so you can attach them yourself.
+
 ### Changed
 
 - **Diagnostics and the model scan are separate in Settings.** In Settings > System > Diagnostics, Run diagnostics runs only the self-checks, and the button formerly named Run with model scan is now Run model scan and scans only the models. Each has its own status line and results, so running one keeps the other's. `POST /api/doctor/run` takes `"self_checks": false` with `"scan_models": true` for a scan on its own, and `GET /api/doctor` reports it under `model_scan`; `localm doctor --scan-models` is unchanged, and `localm scan` is the terminal command that only scans.

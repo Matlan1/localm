@@ -180,14 +180,27 @@ def offer_to_send(summary: str, path: Optional[Path], text: str, *,
             from localm import procs
             procs.open_for_user(open_browser, mailto_url(*report, kind=kind))
             console.print(f"[green]Opened your mail app to {MAINTAINER_EMAIL}.[/green]")
+            _say_pictures_stay(path)
         elif action == "self":
             console.print(f"[dim]Thanks. Send {markup_safe(where)} to {MAINTAINER_EMAIL} or on "
                           "Discord when you can.[/dim]", soft_wrap=True)
+            _say_pictures_stay(path)
         else:
             console.print("[dim]No report sent. It is saved if you change your mind.[/dim]")
     except Exception:
         console.print("[yellow]Could not open that automatically - the report is at "
                       f"{markup_safe(where)}.[/yellow]", soft_wrap=True)
+
+
+def _say_pictures_stay(path: Optional[Path]) -> None:
+    """After a report goes by email or by hand: say where its pictures are, which an email
+    does not carry, when it has any."""
+    if path is None:
+        return
+    folder = _br.sidecar_dir(path)
+    if folder.is_dir():
+        console.print("[yellow]The pictures of this report are not part of an email. Attach the files "
+                      f"in {markup_safe(str(folder))} yourself.[/yellow]", soft_wrap=True)
 
 
 def _send_anyway_offer(command: str = "localm bug-report") -> str:
@@ -212,16 +225,19 @@ def _auto_send(summary: str, path: Optional[Path], text: str,
                       f"saved at {markup_safe(where)}; email it to {MAINTAINER_EMAIL} "
                       "instead.[/yellow]", soft_wrap=True)
         return False
+    pictures = _saved_pictures(path, body)
+    if pictures is None:
+        return False
     try:
         res = _br.upload_report(summary, body, url=up_url, token=up_token,
-                                send_anyway=send_anyway, kind=kind)
+                                send_anyway=send_anyway, kind=kind, attachments=pictures)
     except RateLimitedError as e:
         import time as _time
         console.print(f"[yellow]Rate limited. Retrying in {e.retry_after}s...[/yellow]")
         _time.sleep(e.retry_after)
         try:
             res = _br.upload_report(summary, body, url=up_url, token=up_token,
-                                    send_anyway=send_anyway, kind=kind)
+                                    send_anyway=send_anyway, kind=kind, attachments=pictures)
         except LocalmError as e2:
             console.print(f"[yellow]Still could not send it.[/yellow] "
                           f"{e2.hint or e2.reason}")
@@ -237,6 +253,18 @@ def _auto_send(summary: str, path: Optional[Path], text: str,
         return False
     _print_sent(res)
     return True
+
+
+def _saved_pictures(path: Optional[Path], body: str):
+    """The pictures saved beside the report *path* that *body* still lists, or None after
+    saying so when they cannot be read, so nothing is sent. Empty without a saved file."""
+    if path is None:
+        return []
+    try:
+        return _br.load_pictures(path, body)
+    except _br.AttachmentRefused as e:
+        console.print(f"[yellow]Nothing was sent. {markup_safe(e.reason)}[/yellow]", soft_wrap=True)
+        return None
 
 
 def _print_sent(res) -> None:
@@ -275,9 +303,12 @@ def _upload_with_retries(summary: str, path: Optional[Path], text: str, up_url, 
         report = _read_report(summary, path, text, where)
         if report is None:
             return
+        pictures = _saved_pictures(path, report[1])
+        if pictures is None:
+            return
         try:
             res = _br.upload_report(report[0], report[1], url=up_url, token=up_token,
-                                    send_anyway=send_anyway, kind=kind)
+                                    send_anyway=send_anyway, kind=kind, attachments=pictures)
             _print_sent(res)
             break
         except RateLimitedError as e:

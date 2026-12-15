@@ -482,7 +482,9 @@ shows a "Send anyway" button (to the owner only), `localm bug-report` and the
 standalone reporter ask "Send this one report anyway?" at their terminal prompt
 (no is the default), and both take `--send-anyway` for a run without a prompt.
 Sending anyway makes one connection to the bug-report server for that report
-only; Network access stays off and no setting is changed. When
+only; Network access stays off and no setting is changed.
+
+**Files you attach to a report.** In the GUI (pick, drop or paste) and with `localm bug-report --attach`, a JSON, YAML, log, text, Markdown or CSV file is cleaned and then placed inside the report text, so you see it in the review and it is sent only with the report. The cleaning replaces the values of secret-named keys (password, token, secret, api key, credentials and similar), personal paths, email addresses and machine names; it does not recognise a secret by its shape, so read each file before sending. A file that cannot be cleaned is refused, never sent as it is. Nothing about a staged file is written to disk until you save the report. A screenshot has its hidden details (location, camera, software) removed and can be blacked out by hand in the GUI; its visible content cannot be scrubbed, so black out anything private before you save. A saved report keeps its pictures in a folder beside it (the report's name ending `.attachments`), and Send uploads them to the bug-report server before the report; the server stores them and the issue links them. They stay while the issue is open and are deleted from the server's storage 7 days after it closes; copies already cached by a browser or GitHub's image proxy can outlive that. With Network access off no connection is made to check whether the server stores pictures: you can attach one, and it is uploaded only if you choose Send anyway. A picture is not part of an email: after a report goes by email or by hand, the command line and the page name the folder to attach from. When
 the standalone reporter cannot read the setting (no `config.json` in the data
 directory yet, or one it cannot parse) it asks before sending, with no as the
 default, and sends nothing without a terminal; `--send-anyway` answers that
@@ -490,8 +492,8 @@ question with yes.
 
 **Feedback and suggestions carry no diagnostics.** Settings > System > Feedback and
 Suggestion, and `localm feedback`, save and send only the text you write, the localm
-version and which of the two it is: no log, model, configuration, environment or
-browser details. The text goes through the same redaction, the same review or prompt
+version, which of the two it is and the files you attach (cleaned and shown to you
+like a bug report's): no log, model, configuration, environment or browser details. The text goes through the same redaction, the same review or prompt
 and the same Network access rule, and becomes a public GitHub issue when sent.
 
 **What is redacted from a report:**

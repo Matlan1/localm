@@ -190,6 +190,7 @@ def register(app: FastAPI, ctx) -> None:
         # markdown code fence, never executed.
         client = _sanitize_client_context(body.get("client"))
         show = _hs.path_formatter(request)
+        ids, attached = _take_staged(body)
         # Off the event loop and bounded: a synchronous log read, scrub and file write
         # on the loop stalls every concurrent request. See _BUG_REPORT_SAVE_TIMEOUT_S.
         def _save():
@@ -198,9 +199,97 @@ def register(app: FastAPI, ctx) -> None:
                 description, what_i_expected=what_i_expected, what_happened=what_happened,
                 include_log=bool(body.get("include_log")), client=client,
                 stall_stacks=recent_stall_stacks(),
-                scrub=None if show is str else show)
+                scrub=None if show is str else show, attachments=attached)
 
-        return await _saved_report_response(_save, show, "bug report")
+        try:
+            result = await _saved_report_response(_save, show, "bug report")
+        except bugreport.AttachmentRefused as e:
+            raise HTTPException(400, e.reason) from e
+        folder = bugreport.saved_pictures_folder(result["filename"]) if result.get("filename") else None
+        if folder:
+            result["pictures_folder"] = show(folder)
+        bugreport.STAGED.release(ids)
+        return result
+
+    @app.get("/api/bug-report/attachments/capability",
+             dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
+    async def bug_attachment_capability_ep():
+        """What a report can carry: ``{text, images, reason, max_files, max_text_bytes,
+        max_image_bytes, inline_chars}``. ``images`` is False, with ``reason``, while
+        the bug-report server cannot store pictures."""
+        from localm.bugreport import attachments as _a
+        sendable, reason = await asyncio.to_thread(_a.image_capability)
+        return {"text": True, "images": sendable, "reason": "" if sendable else reason,
+                "max_files": _a.MAX_FILES, "max_text_bytes": _a.MAX_TEXT_BYTES,
+                "max_image_bytes": _a.MAX_IMAGE_BYTES, "inline_chars": _a.INLINE_BUDGET_CHARS}
+
+    @app.post("/api/bug-report/attachments",
+              dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
+    async def stage_bug_attachment_ep(body: dict, request: Request):
+        """Sanitise one file for a bug report and keep it in memory until the report
+        is saved. *body* is ``{"name", "data_b64"}``. Returns ``{id, name, kind, mime,
+        bytes, sha256, redactions, note, sendable, reason, preview}``: *preview* is the
+        text the report will carry, or a ``data:`` URL of the cleaned picture, and
+        *sendable* False (with *reason*) when the file cannot go with a report yet.
+        Nothing is written to disk. 400 with the reason for a file that cannot be
+        attached. For a caller other than the local operator the text is
+        path-scrubbed before it is hashed. Requires the owner or config-write scope,
+        and a same-origin request."""
+        import base64
+        import binascii
+        from localm import bugreport
+        from localm.bugreport import attachments as _a
+        name, encoded = body.get("name"), body.get("data_b64")
+        if not isinstance(name, str) or not isinstance(encoded, str) or not encoded:
+            raise HTTPException(400, "Send the file as {name, data_b64}.")
+        if len(encoded) > (max(_a.MAX_IMAGE_BYTES, _a.MAX_TEXT_BYTES) * 4) // 3 + 8:
+            raise HTTPException(400, "That file is too large to attach.")
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError) as e:
+            raise HTTPException(400, "The file data is not valid base64.") from e
+        show = _hs.path_formatter(request)
+
+        def _stage():
+            item = bugreport.sanitize(name, data, scrub=None if show is str else show)
+            key, item = bugreport.STAGED.stage(item)
+            others = [a for k, a in bugreport.STAGED.items() if k != key]
+            return key, item, _a.unsendable_reason(item, others)
+
+        try:
+            key, item, reason = await run_in_threadpool_bounded(
+                _stage, timeout=_BUG_REPORT_SAVE_TIMEOUT_S)
+        except bugreport.AttachmentRefused as e:
+            raise HTTPException(400, e.reason) from e
+        except ThreadCallTimeout as e:
+            raise HTTPException(504, f"Cleaning the file timed out: {e}") from e
+        preview = (item.data.decode("utf-8") if item.kind == "text" else
+                   f"data:{item.mime};base64," + base64.b64encode(item.data).decode("ascii"))
+        return {"id": key, "name": item.name, "kind": item.kind, "mime": item.mime,
+                "bytes": len(item.data), "sha256": item.sha256, "redactions": item.redactions,
+                "note": item.note, "sendable": reason is None, "reason": reason or "",
+                "preview": preview}
+
+    @app.delete("/api/bug-report/attachments/{attachment_id}",
+                dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
+    async def drop_bug_attachment_ep(attachment_id: str):
+        """Forget a file staged for a bug report. Always ``{"dropped": true}``."""
+        from localm import bugreport
+        bugreport.STAGED.drop(attachment_id)
+        return {"dropped": True}
+
+    def _take_staged(body: dict):
+        """The staged files named by ``attachment_ids`` in *body* as (ids, files); 400 for
+        a malformed list or an id that is not staged."""
+        from localm import bugreport
+        ids = body.get("attachment_ids") or []
+        if (not isinstance(ids, list) or len(ids) > bugreport.attachments.MAX_FILES
+                or not all(isinstance(i, str) for i in ids)):
+            raise HTTPException(400, "attachment_ids must be a list of the ids staged for this report.")
+        try:
+            return ids, bugreport.STAGED.take(ids)
+        except bugreport.AttachmentRefused as e:
+            raise HTTPException(400, e.reason) from e
 
     @app.post("/api/feedback",
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
@@ -225,8 +314,14 @@ def register(app: FastAPI, ctx) -> None:
         ``replace_error`` with the reason. For a caller
         other than the local operator the text is path-scrubbed before it is
         saved. 400 for another kind or an empty text, 500 when the file cannot be
-        written, 504 when saving takes too long. Requires the owner or
-        config-write scope, and a same-origin request."""
+        written, 504 when saving takes too long. ``attachment_ids`` (the ids
+        ``POST /api/bug-report/attachments`` returned, at most 5) puts those files
+        into a new text as ``POST /api/bug-report`` does: text files inside the
+        saved text, pictures in a folder beside it named in the response as
+        ``pictures_folder``; an edited text takes none (400) and keeps the
+        pictures of the draft it replaces whose line it still lists, and a line
+        that lists a picture the draft does not hold is a 400. Requires the owner
+        or config-write scope, and a same-origin request."""
         from localm import bugreport
         kind, text = body.get("kind"), body.get("text")
         edited = body.get("edited") is True
@@ -240,16 +335,35 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(400, 'replaces must be {"filename", "sha256"}.')
         show = _hs.path_formatter(request)
         removal: dict = {}
+        ids, attached = _take_staged(body)
+        if edited and ids:
+            raise HTTPException(400, "An edited text cannot take new files.")
+        carried: list = []
+        if edited and replaces is not None:
+            try:
+                if bugreport.saved_report_kind(replaces.get("filename")) == kind:
+                    carried = bugreport.load_saved_pictures(replaces.get("filename"), text)
+            except ValueError:
+                carried = []
+            except bugreport.AttachmentRefused as e:
+                raise HTTPException(400, e.reason) from e
 
         def _save():
             path = bugreport.save_feedback(text, kind, scrub=None if show is str else show,
-                                           edited=edited)
+                                           edited=edited, attachments=attached, carried=carried)
             if path is not None and replaces is not None:
                 removal["error"] = bugreport.remove_feedback_draft(
                     replaces.get("filename"), replaces.get("sha256"), kind)
             return path
 
-        result = await _saved_report_response(_save, show, kind)
+        try:
+            result = await _saved_report_response(_save, show, kind)
+        except bugreport.AttachmentRefused as e:
+            raise HTTPException(400, e.reason) from e
+        folder = bugreport.saved_pictures_folder(result["filename"]) if result.get("filename") else None
+        if folder:
+            result["pictures_folder"] = show(folder)
+        bugreport.STAGED.release(ids)
         if edited:
             saved = result.get("report_markdown")
             result["text_changed"] = (
@@ -310,15 +424,23 @@ def register(app: FastAPI, ctx) -> None:
         title = bugreport.report_title_from_markdown(text)
         kind = bugreport.saved_report_kind(filename)
         result: dict = {"filename": filename, "maintainer": bugreport.MAINTAINER_EMAIL}
+        try:
+            pictures = await asyncio.to_thread(bugreport.load_saved_pictures, filename, text)
+        except bugreport.AttachmentRefused as e:
+            raise HTTPException(409, e.reason) from e
+        # With pictures the send has its own deadline (send_budget_s), and the offload
+        # waits five seconds longer so that deadline, not this clock, ends the send.
+        upload_budget = (bugreport.send_budget_s(pictures) + 5.0 if pictures
+                         else _BUG_REPORT_UPLOAD_TIMEOUT_S)
 
         # Off the event loop: a blocking HTTPS POST to the upload proxy on
         # upload_report's own 15s socket timeout.
         def _upload():
-            return bugreport.upload_report(title, text, send_anyway=send_anyway, kind=kind)
+            return bugreport.upload_report(title, text, send_anyway=send_anyway, kind=kind,
+                                           attachments=pictures)
 
         try:
-            up = await run_in_threadpool_bounded(
-                _upload, timeout=_BUG_REPORT_UPLOAD_TIMEOUT_S)
+            up = await run_in_threadpool_bounded(_upload, timeout=upload_budget)
             result["uploaded"] = True
             if isinstance(up, dict) and up.get("url"):
                 result["issue_url"] = up["url"]
@@ -352,7 +474,7 @@ def register(app: FastAPI, ctx) -> None:
             # by __qualname__, which the client has no use for. The budget and the
             # callable are already logged at WARNING by run_in_threadpool_bounded.
             result["upload_error"] = (
-                f"the upload did not finish within {_BUG_REPORT_UPLOAD_TIMEOUT_S:.0f}s")
+                f"the upload did not finish within {upload_budget:.0f}s")
         return result
 
     @app.get("/api/issues", dependencies=[Depends(require_scope(scopes.CONFIG_READ))])

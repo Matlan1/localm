@@ -1139,6 +1139,9 @@ present on a headless `localm serve` with no plugins installed, not only under
 | `POST /api/bug-report` | `config:write` | Generate and save a bug report for review. |
 | `POST /api/feedback` | `config:write` | Save feedback or a suggestion for review. |
 | `POST /api/bug-report/send` | `config:write` | File a saved, reviewed report. |
+| `POST /api/bug-report/attachments` | `config:write` | Clean one file for a bug report and keep it in memory until the report is saved. Body `{name, data_b64}`; returns `{id, name, kind, mime, bytes, sha256, redactions, note, sendable, reason, preview}` (`preview` is the cleaned text, or a `data:` URL of the cleaned picture; `sendable` is false, with `reason`, for a picture while the bug-report server cannot store pictures or is full). `400` with the reason for a file that cannot be attached, `504` when cleaning takes too long. Nothing is written to disk. |
+| `DELETE /api/bug-report/attachments/{id}` | `config:write` | Forget a staged file. Returns `{"dropped": true}`. |
+| `GET /api/bug-report/attachments/capability` | `config:write` | What a report can carry: `{text, images, reason, max_files, max_text_bytes, max_image_bytes, inline_chars}`. `images` is asked of the bug-report server (cached for a minute) and is false, with `reason`, when it cannot store pictures or has reached its storage limit; with Network access off no connection is made and it is true. |
 
 **A proxy failure is reported in the body, not the status.** `GET /api/update/check`
 answers `200` with an `error` string when the proxy cannot be reached, rather than
@@ -1210,8 +1213,12 @@ scrape_configs:
 Scope: `config:write`.
 
 Takes a JSON object. Recognised fields are `description` (alias `message`),
-`what_i_expected`, `what_happened`, `include_log` and `client`. It saves the
-report and never files it anywhere.
+`what_i_expected`, `what_happened`, `include_log`, `client` and `attachment_ids`
+(the ids `POST /api/bug-report/attachments` returned, at most 5; their cleaned text
+is put inside the saved report and each picture is kept in a folder beside it, named
+in the reply as `pictures_folder`; an unknown id, a picture while the bug-report
+server cannot store pictures, or a report longer than the bug-report server keeps is
+a `400`). It saves the report and never files it anywhere.
 
 - At least one of `description`/`message` or `what_happened` must be non-empty,
   otherwise `400`. `what_i_expected` on its own does NOT satisfy that check.
@@ -1235,9 +1242,11 @@ that of a model registered in place).
 
 Scope: `config:write`.
 
-Takes `{"kind": "feedback" | "suggestion", "text": ...}`. It saves the text with
-the localm version, and nothing else, as `<kind>-<stamp>.md` and never files it
-anywhere. Another `kind` or an empty `text` is a `400`. The response, its path
+Takes `{"kind": "feedback" | "suggestion", "text": ..., "attachment_ids": [...]}`.
+It saves the text with the localm version and the files named by `attachment_ids`
+(as `POST /api/bug-report` takes them: text files inside the saved text, pictures
+in a folder beside it, named in the reply as `pictures_folder`), and nothing else,
+as `<kind>-<stamp>.md` and never files it anywhere. Another `kind` or an empty `text` is a `400`. The response, its path
 scrubbing and the `500`/`504` failures are those of `POST /api/bug-report`.
 
 With `"edited": true`, `text` is the whole text edited on review, saved as it is
@@ -1249,6 +1258,9 @@ the edit is saved that draft is deleted, so text edited out of it does not stay
 on disk. The response then carries `replaced`, and `replace_error` with the
 reason when the draft was left in place (another kind, a changed text, or a
 file that could not be deleted). A `replaces` that is not an object is a `400`.
+An edited text takes no `attachment_ids` (`400`); it keeps the pictures of the draft
+it replaces whose line it still lists, and a line that lists a picture the draft
+does not hold is a `400`.
 
 ### `POST /api/bug-report/send`
 

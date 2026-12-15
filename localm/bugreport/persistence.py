@@ -8,8 +8,11 @@ from __future__ import annotations
 import string
 import threading
 from pathlib import Path
-from typing import Callable, Optional, TypeGuard
+from typing import Callable, Optional, Sequence, TypeGuard
 
+from localm.bugreport.attachments import (
+    REPORT_MAX_CHARS, Attachment, AttachmentRefused, load_pictures, picture_line, picture_lines,
+    remove_sidecar, save_sidecar, sidecar_dir)
 from localm.bugreport.logs import _recent_hang_traces_result, _recent_log_tail_result
 from localm.bugreport.assembly import (
     FEEDBACK_KINDS, build_feedback, build_feedback_edit, build_report, report_title,
@@ -137,7 +140,22 @@ def remove_feedback_draft(filename: object, sha256: object, kind: str) -> Option
         return None
     except OSError as e:
         return f"it could not be deleted: {e}"
-    return None
+    return remove_sidecar(path)
+
+
+def load_saved_pictures(filename: object, text: str) -> list:
+    """The pictures saved beside the report *filename* whose line is in *text*, as
+    ``Attachment`` objects (see ``attachments.load_pictures``). Raises ValueError for
+    a name that is not a saved report's and AttachmentRefused when a picture cannot be
+    loaded."""
+    return load_pictures(_saved_report_path(filename), text)
+
+
+def saved_pictures_folder(filename: object) -> Optional[str]:
+    """The folder that holds the pictures saved beside the report *filename*, or None when
+    it has none. Raises ValueError for a name that is not a saved report's."""
+    folder = sidecar_dir(_saved_report_path(filename))
+    return str(folder) if folder.is_dir() else None
 
 
 def report_digest(text: str) -> str:
@@ -168,7 +186,8 @@ def save_user_report(description: str = "", *, summary: str = "",
                      extra_hang_trace: str = "",
                      stall_stacks: str = "",
                      scrub: Optional[Callable[[str], str]] = None,
-                     log_pid: Optional[int] = None) -> Optional[Path]:
+                     log_pid: Optional[int] = None,
+                     attachments: Sequence[Attachment] = ()) -> Optional[Path]:
     """Build and save a USER-initiated bug report and return its path.
 
     The shared backend for the GUI "Report a bug" control and the
@@ -200,7 +219,11 @@ def save_user_report(description: str = "", *, summary: str = "",
     path) and to the whole report text before it is saved, so the saved file
     holds exactly the scrubbed text. *log_pid*, when given, names the process
     whose own debug log *include_log* attaches (the CLI passes the live
-    server's, see live_server_log_pid); else this process's own log."""
+    server's, see live_server_log_pid); else this process's own log.
+    *attachments* are the sanitised files the report carries, each text file inside
+    the report text under ``## Attachments``. Raises AttachmentRefused, before
+    anything is written, when they cannot be sent or when the report with them is
+    longer than ``REPORT_MAX_CHARS``."""
     with _SAVE_REPORT_LOCK:
         description = (description or "").strip()
         what_i_expected = (what_i_expected or "").strip()
@@ -249,10 +272,33 @@ def save_user_report(description: str = "", *, summary: str = "",
             context["hang_unavailable"] = hang_unavailable
         if isinstance(client, dict) and client:
             context["client"] = client
+        if attachments:
+            context["attachments"] = list(attachments)
         text = build_report(summary, context=context)
         if scrub is not None:
             text = scrub(text)
-        return _br.save_report(text)
+        if attachments and len(text) > REPORT_MAX_CHARS:
+            raise AttachmentRefused(
+                f"The report with its files is {len(text)} characters and the bug-report "
+                f"server keeps {REPORT_MAX_CHARS}. Remove a file, or leave out the log.")
+        lines = set(text.splitlines())
+        for item in attachments:
+            if item.kind == "image" and picture_line(item) not in lines:
+                raise AttachmentRefused(
+                    f"{item.name} could not be listed in the report. Remove it and try again.")
+        path = _br.save_report(text)
+        if path is not None and attachments:
+            try:
+                save_sidecar(path, attachments)
+            except OSError as e:
+                from localm.debuglog import logger
+                logger.warning("bug report: the pictures could not be saved: %s", e)
+                try:
+                    path.unlink()
+                except OSError as gone:
+                    logger.warning("bug report: the report without its pictures could not be removed: %s", gone)
+                return None
+        return path
 
 
 def saved_report_kind(filename: object) -> str:
@@ -266,19 +312,62 @@ def saved_report_kind(filename: object) -> str:
 
 def save_feedback(text: str, kind: str, *,
                   scrub: Optional[Callable[[str], str]] = None,
-                  edited: bool = False) -> Optional[Path]:
+                  edited: bool = False,
+                  attachments: Sequence[Attachment] = (),
+                  carried: Sequence[Attachment] = ()) -> Optional[Path]:
     """Save feedback or a suggestion (*kind*, one of ``FEEDBACK_KINDS``) as
     ``<kind>-<stamp>.md`` beside the bug reports and return its path (None on a
     write failure). *text* is the person's own text, rendered by
     ``build_feedback``; with *edited*, it is the whole text they edited on
     review, rendered by ``build_feedback_edit``. *scrub*, when given, is applied
     to the text before the report is built and to the whole report before it is
-    saved. Raises ValueError for any other *kind*."""
+    saved. *attachments* are the sanitised files a new text carries (text files inside
+    the report, pictures beside it, as ``save_user_report`` does). An *edited* text
+    carries no new files: its picture lines must each match one of *carried*, the
+    pictures of the draft it replaces, and only those pictures are kept beside the
+    saved file. Raises ValueError for any other *kind* and AttachmentRefused, before
+    anything is written, when the files cannot be sent, the text is longer than
+    ``REPORT_MAX_CHARS`` with them, or an edited text lists a picture that is not one
+    of *carried*."""
     if kind not in FEEDBACK_KINDS:
         raise ValueError(f"not a feedback kind: {kind!r}")
+    if edited and attachments:
+        raise AttachmentRefused("An edited text cannot take new files.")
     if scrub is not None:
         text = scrub(text or "")
-    report = build_feedback_edit(text) if edited else build_feedback(text)
+    report = build_feedback_edit(text) if edited else build_feedback(text, attachments)
     if scrub is not None:
         report = scrub(report)
-    return _br.save_report(report, kind=kind)
+    pictures = list(carried) if edited else [a for a in attachments if a.kind == "image"]
+    if edited:
+        lines = set(report.splitlines())
+        kept = [p for p in pictures if picture_line(p) in lines]
+        listed = picture_lines(report)
+        if sorted(listed) != sorted(picture_line(p) for p in kept):
+            raise AttachmentRefused(
+                "The text lists a picture that is not attached to this draft. Remove that "
+                "line, or attach the picture again.")
+        pictures = kept
+    if (attachments or pictures) and len(report) > REPORT_MAX_CHARS:
+        raise AttachmentRefused(
+            f"The text with its files is {len(report)} characters and the bug-report "
+            f"server keeps {REPORT_MAX_CHARS}. Remove a file or shorten the text.")
+    if not edited:
+        lines = set(report.splitlines())
+        for item in pictures:
+            if picture_line(item) not in lines:
+                raise AttachmentRefused(
+                    f"{item.name} could not be listed in the text. Remove it and try again.")
+    path = _br.save_report(report, kind=kind)
+    if path is not None and pictures:
+        try:
+            save_sidecar(path, pictures)
+        except OSError as e:
+            from localm.debuglog import logger
+            logger.warning("%s: the pictures could not be saved: %s", kind, e)
+            try:
+                path.unlink()
+            except OSError as gone:
+                logger.warning("%s: the text without its pictures could not be removed: %s", kind, gone)
+            return None
+    return path
