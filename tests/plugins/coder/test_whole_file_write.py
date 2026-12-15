@@ -122,3 +122,14 @@ def test_patch_mode_refuses_the_same_rewrite(tmp_path):
     target, agent = _run(tmp_path, [_write("replaced = True\n")], patch_mode=True)
     assert target.read_text() == _OLD
     assert not agent._patch_overlay.has_changes()
+
+
+def test_a_file_the_model_wrote_earlier_in_the_same_reply_may_be_rewritten(tmp_path):
+    first = "".join(f"first_value_{i} = {i}\n" for i in range(40))
+    second = "".join(f"first_value_{i} = {i}\n" for i in range(20))
+    backend = _Backend([_xml("write_file", path="n.py", content=first) + "\n"
+                        + _xml("write_file", path="n.py", content=second, allow_shrink=True),
+                        "Done."])
+    agent = _agent(tmp_path, backend, on_event=lambda e: None)
+    agent.run_task("write n.py twice")
+    assert (tmp_path / "n.py").read_text() == second

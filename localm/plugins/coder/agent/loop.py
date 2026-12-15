@@ -1386,6 +1386,8 @@ class _LoopMixin:
                 self._reply_usage = {}
                 try:
                     response = self._call_llm(messages, interactive=interactive)
+                    self._shown_messages = [*messages,
+                                            {"role": "assistant", "content": response}]
                 except (CoderServerError, ContextCapacityExceededError) as e:
                     if (not isinstance(e, CoderServerLostError)
                             and self._reply_limit_refused(e)):

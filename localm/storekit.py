@@ -39,12 +39,16 @@ def replace_file(path: Path, data: bytes) -> None:
     target keeps its permission bits and, where the system allows, its owner.
     A file that has other names (hard links) is written in place instead, and
     its earlier bytes are written back when that write fails; a killed process
-    can leave such a file cut short.
+    can leave such a file cut short. The same in-place write is the last resort
+    when the replace stays refused (on Windows, another process holds the file
+    open without allowing a rename); it is logged as a warning.
+
+    On Windows the Hidden and System attributes are kept; the file's own ACL and
+    alternate data streams are not (the new file takes its folder's ACL).
 
     Raises ``PermissionError`` for a file that is not writable, and whatever
-    ``OSError`` the write or the replace raised (on Windows after retrying a
-    replace another process's open handle refused). Never leaves the temporary
-    file behind unless the process is killed."""
+    ``OSError`` the write raised. Never leaves the temporary file behind unless
+    the process is killed."""
     target = Path(os.path.realpath(path))
     try:
         st = os.stat(target)
@@ -66,6 +70,7 @@ def replace_file(path: Path, data: bytes) -> None:
             os.fsync(fh.fileno())
         if st is not None:
             os.chmod(tmp, stat.S_IMODE(st.st_mode))
+            _keep_windows_attributes(st, tmp)
             if hasattr(os, "chown"):
                 try:
                     os.chown(tmp, st.st_uid, st.st_gid)
@@ -75,7 +80,12 @@ def replace_file(path: Path, data: bytes) -> None:
             try:
                 os.replace(tmp, target)
                 return
-            except PermissionError:
+            except PermissionError as refused:
+                if attempt == _REPLACE_ATTEMPTS - 1 and st is not None:
+                    logger.warning("storekit: %s could not be replaced (%s); it is "
+                                   "written in place", target, refused)
+                    _overwrite_or_restore(target, data)
+                    return
                 if attempt == _REPLACE_ATTEMPTS - 1:
                     raise
                 time.sleep(0.05)
@@ -88,6 +98,19 @@ def replace_file(path: Path, data: bytes) -> None:
 
 # Tries of the final rename in replace_file, 50 ms apart.
 _REPLACE_ATTEMPTS = 20
+
+
+def _keep_windows_attributes(before: os.stat_result, new: Path) -> None:
+    """Give *new* the Hidden and System attributes the file it replaces had
+    (*before*, its ``os.stat``). Does nothing off Windows."""
+    keep = getattr(before, "st_file_attributes", 0) & (
+        stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM)
+    if not keep or sys.platform != "win32":
+        return
+    import ctypes
+    if not ctypes.windll.kernel32.SetFileAttributesW(str(new), keep):
+        logger.warning("storekit: the Hidden/System attributes were not kept on %s "
+                       "(error %s)", new, ctypes.GetLastError())
 
 
 def _overwrite_or_restore(target: Path, data: bytes) -> None:

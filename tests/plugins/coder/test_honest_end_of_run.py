@@ -114,6 +114,7 @@ def test_the_record_names_the_files_the_run_created(tmp_path):
     (tmp_path / "old.py").write_text("x = 1\n", encoding="utf-8")
     agent = _make_agent(tmp_path, auto_approve=True, self_verify=False)
     result = _run(agent, "edit and add", [
+        _call("read_file", path="old.py"),
         _call("write_file", path="old.py", content="x = 2\n"),
         _call("write_file", path="debug_db.py", content="print(1)\n"),
         "Done."])

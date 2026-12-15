@@ -20,6 +20,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **Coder: a whole-file write no longer loses parts of the file.** `write_file` over an existing file is not run when it leaves out lines the model does not have in its context, or when the new content is much shorter than the file and the model did not say it means to remove that much. The file stays as it was and the model is told why. A reply cut off by the reply limit no longer asks the model to send again a file that cannot fit, and tells it not to shorten what it writes.
 - **Coder: a write that fails leaves the file as it was.** The coder's file writes, undo and patch file now replace a file in one step. Before, a failure in the middle (a full disk, a character that cannot be written as UTF-8) could leave the file empty or cut short.
 - **Coder: a reply that ends before it is finished runs nothing.** A model server's reply stream that stopped with no end marker was read as complete, and a tool call whose arguments were cut off ran with none.
+- **Coder: the text of a tool call arrives exactly as the model wrote it.** Text such as `<message>`, `<thought>`, `<unused1>` or a Gemma quote token inside the content of a `write_file` call was deleted, and repairs of broken JSON changed the text of strings. A call that writes a key twice, whose backslashes could be read two ways, or whose text a closing tag cuts short now does not run, and the model is asked to send it again.
 
 ## [0.3.6b1] - 2026-12-11
 

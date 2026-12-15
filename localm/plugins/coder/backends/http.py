@@ -480,9 +480,16 @@ def _unfinished_native_call(name: str, raw: str) -> str:
     """A call to *name* that reads as left unfinished, holding the ``path`` of
     the cut argument text *raw* when that path arrived whole, and nothing else
     of it."""
-    path = _CUT_PATH_RE.search(raw)
-    args = f'{{"path": {path.group(1)}, ' if path else "{"
-    return f'<tool_call>\n{{"name": {json.dumps(name)}, "args": {args}'
+    from localm.inference.tool_formats import JSON
+    found = _CUT_PATH_RE.search(raw)
+    args: dict = {}
+    if found:
+        try:
+            args = {"path": json.loads(found.group(1))}
+        except (ValueError, RecursionError):
+            args = {}
+    whole = JSON.render_call(name, args)
+    return whole[:whole.rindex("}}")] + (", " if args else "")
 
 
 def _incomplete_reply(url: str) -> CoderServerError:
@@ -1384,28 +1391,25 @@ class HTTPBackend(BaseLLMBackend):
         """Convert an OpenAI tool_calls list to our internal json call format
         (``tool_formats.JSON.render_call``).
 
-        A call whose arguments are not a JSON object is never rendered as a call
-        that can run. With *cut* (the reply limit ended the reply) the last call,
-        when its arguments are missing or incomplete, is rendered as a call left
-        unfinished; any other such call is rendered as a call that does not
-        parse."""
+        A call whose arguments are not one JSON object (cut off, not an object,
+        or a key written twice) is never rendered as a call that can run: it is
+        rendered as a call left unfinished. With *cut* (the reply limit ended
+        the reply) so is the last call when its arguments are missing."""
         import json as _json
 
         from localm.inference.tool_formats import JSON
+        from localm.plugins.coder.parser import _no_duplicate_keys
         parts = []
         for i, tc in enumerate(tool_calls):
             fn   = tc.get("function", {})
             name = fn.get("name", "")
             raw = fn.get("arguments") or ""
             try:
-                args = _json.loads(raw or "{}")
-            except ValueError:
+                args = _json.loads(raw or "{}", object_pairs_hook=_no_duplicate_keys)
+            except (ValueError, RecursionError):
                 args = None
-            if cut and i == len(tool_calls) - 1 and (not raw or not isinstance(args, dict)):
+            if not isinstance(args, dict) or (cut and i == len(tool_calls) - 1 and not raw):
                 parts.append(_unfinished_native_call(name, raw))
-            elif not isinstance(args, dict):
-                parts.append(f'<tool_call>\n{{"name": {_json.dumps(name)}, "args": '
-                             "<the arguments were not a JSON object>}\n</tool_call>")
             else:
                 parts.append(JSON.render_call(name, args))
         return "\n".join(parts)

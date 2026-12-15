@@ -98,10 +98,16 @@ def test_a_cut_call_of_a_tool_without_arguments_does_not_run():
 def test_bad_argument_json_runs_nothing():
     text = _native("run_tests", '{"filter": "a" b"}', "tool_calls")
     assert _calls(text) == []
-    assert unfinished_call(text, _NAMES) == ""
+    assert unfinished_call(text, _NAMES) == "run_tests"
 
 
 def test_whole_arguments_run_as_written():
     text = _native("write_file", '{"path": "a.py", "content": "x"}', "tool_calls")
     assert [(c.name, c.args) for c in _calls(text)] == [
         ("write_file", {"path": "a.py", "content": "x"})]
+
+
+def test_a_native_call_that_writes_a_key_twice_does_not_run():
+    text = _native("write_file", '{"path": "a.py", "content": "FULL", "content": "x"}',
+                   "tool_calls")
+    assert _calls(text) == []

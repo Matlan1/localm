@@ -34,13 +34,15 @@ CONTENTS = [
 ]
 
 
-def _visible(raw: str, pieces: int = 0) -> str:
+def _scrubbed(raw: str, pieces: int = 0) -> str:
     if pieces:
-        scrubbed = "".join(scrub_stream(iter([raw[i:i + pieces]
-                                              for i in range(0, len(raw), pieces)])))
-    else:
-        scrubbed = scrub_text(raw)
-    return split_think(scrubbed)[0]
+        return "".join(scrub_stream(iter([raw[i:i + pieces]
+                                          for i in range(0, len(raw), pieces)])))
+    return scrub_text(raw)
+
+
+def _visible(raw: str, pieces: int = 0) -> str:
+    return split_think(_scrubbed(raw, pieces))[0]
 
 
 def _json_call(content: str) -> str:
@@ -215,3 +217,26 @@ def test_an_unfinished_gemma_head_quoted_in_a_json_call_keeps_that_call():
     content = "Example: <|tool_call>call:read_file{path:"
     text = _json_call(content)
     assert _content(_visible(text)) == [content]
+
+
+_NATIVE_CALL = (
+    "<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n"
+    "<parameter=content>\nx\n</parameter>\n</function>\n</tool_call>\n")
+_AFTER = "done <unused1>x <|channel|>analysis<|message|>think hard<|end|>ok"
+
+
+@pytest.mark.parametrize("pieces", [0, 1, 2, 3, 5, 11, 13])
+def test_markers_after_a_finished_native_call_are_scrubbed_as_before(pieces):
+    raw = _NATIVE_CALL + _AFTER
+    shown = _scrubbed(raw, pieces)
+    assert shown.startswith(_NATIVE_CALL)
+    assert shown[len(_NATIVE_CALL):] == "done x <think>\nthink hardok"
+
+
+@pytest.mark.parametrize("pieces", [0, 1, 4, 12])
+def test_a_marker_inside_a_native_call_stays_and_one_after_it_does_not(pieces):
+    raw = (_NATIVE_CALL.replace("\nx\n", "\n<message>hi</message> <unused1>\n")
+           + "after <unused1>.")
+    shown = _scrubbed(raw, pieces)
+    assert "<message>hi</message> <unused1>" in shown
+    assert shown.endswith("after .")

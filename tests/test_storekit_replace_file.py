@@ -107,3 +107,28 @@ def test_edit_file_with_an_unencodable_character_leaves_the_file(tmp_path):
     result = tool_edit_file(tmp_path, "a.txt", "old", "\ud83d")
     assert result.ok is False
     assert (tmp_path / "a.txt").read_bytes() == b"old content\n"
+
+
+def test_a_file_another_process_holds_open_is_written_in_place(target):
+    real = os.replace
+    refusals: list = []
+
+    def refuse(src, dst):
+        refusals.append(1)
+        raise PermissionError(13, "in use")
+
+    with patch.object(storekit.os, "replace", refuse), \
+         patch.object(storekit.time, "sleep"):
+        storekit.replace_file(target, b"new")
+    assert len(refusals) == storekit._REPLACE_ATTEMPTS
+    assert target.read_bytes() == b"new"
+    assert _names(target.parent) == ["a.txt"]
+    assert real is os.replace
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the attributes are Windows ones")
+def test_the_hidden_attribute_is_kept(target):
+    import ctypes
+    ctypes.windll.kernel32.SetFileAttributesW(str(target), stat.FILE_ATTRIBUTE_HIDDEN)
+    storekit.replace_file(target, b"new")
+    assert os.stat(target).st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN

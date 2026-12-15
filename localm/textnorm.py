@@ -64,6 +64,8 @@ _HARMONY_END_RE = re.compile(r"<\|(?:call|end|return)\|>")
 # header is kept as text.
 _HARMONY_SPECIAL_RE = re.compile(r"<\|[a-z_]{1,16}\|>")
 _CALL_CLOSE = "}\n</tool_call>"
+_NATIVE_CALL_END_RE = re.compile(r"</parameter>\s*</function>\s*</tool_call>")
+_NATIVE_END_HOLD = 96
 # The harmony markers whose text ends a message or switches its channel.
 HARMONY_RESERVED_MARKERS = ("<|start|>", "<|end|>", "<|call|>", "<|return|>", "<|channel|>",
                             "<|message|>", "<|constrain|>")
@@ -326,7 +328,7 @@ class _ScrubState:
                  "_call_ended_think", "_msg_start", "_ended", "_tainted",
                  "_stopped", "_xml", "_otail", "dead", "_section", "_sect_start",
                  "_sect_dead", "_sect_ok", "_kimi", "_bare", "_split", "_gstr", "_gemma",
-                 "_in_think")
+                 "_in_think", "_xtail", "_xdone")
 
     def __init__(self) -> None:
         self.think = False
@@ -353,6 +355,8 @@ class _ScrubState:
         self._gstr = False       # inside a <|"|> string of a Gemma call's arguments
         self._gemma = False      # the open call the model writes is a Gemma call:NAME{...}
         self._in_think = False   # the open call the model writes opened in a think block
+        self._xtail = ""         # the end of the text of a native call, for its closing tags
+        self._xdone = False      # the native call's closing tags were written
         # The text written outside calls, split into reasoning and answer, for
         # the code spans of the answer (ThinkSplitter._code).
         self._split = ThinkSplitter(calls=False)
@@ -422,8 +426,15 @@ class _ScrubState:
                         end = self._stopped
                         self._xml = (seg[end] == "<"
                                      and seg[end + 1:end + 2] not in ("", "/"))
+                        self._xtail = ""
+                        self._xdone = False
                     if end >= 0:
                         self._otail = ""
+                        pos = end
+                        continue
+                if self._xml and not self._scan and not self._xdone:
+                    end = self._xml_end(seg, pos)
+                    if end >= 0 and (turn is None or end <= turn.start()):
                         pos = end
                         continue
                 if turn is None:
@@ -443,6 +454,22 @@ class _ScrubState:
             self._otail = ""
             pos = end
         return -1
+
+    def _xml_end(self, seg: str, pos: int) -> int:
+        """Where the closing tags (``</parameter></function></tool_call>``) of
+        the open native call end in *seg* (from *pos*; they may start in the text
+        written before), after which no marker is inside its arguments (a turn
+        marker still ends the reply); -1 while it stays open, the end of its text
+        then kept for the next segment."""
+        window = self._xtail + seg[pos:]
+        m = _NATIVE_CALL_END_RE.search(window)
+        if m is None:
+            self._xtail = window[-_NATIVE_END_HOLD:]
+            return -1
+        end = pos + m.end() - len(self._xtail)
+        self._xdone = True
+        self._xtail = ""
+        return end
 
     def _ending(self, seg: str, pos: int, rx: re.Pattern[str], end_rx: re.Pattern[str],
                 hold: int) -> tuple[int, Optional[str]]:
@@ -506,7 +533,8 @@ class _ScrubState:
             return False
         if self.call:
             return self._scan and (self._quote or self._depth > 0)
-        return self._xml or (self._scan and (self._depth > 0 or self._quote or self._gstr))
+        return (self._xml and not self._xdone) or (
+            self._scan and (self._depth > 0 or self._quote or self._gstr))
 
     def keeps(self) -> bool:
         """True when a marker that comes next is kept as it is: it stands

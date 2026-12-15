@@ -1315,6 +1315,8 @@ def _parse_passes(text: str, tool_names: Optional[set],
         open_at = head.end() - 1
         body_end = gemma_call.object_end(text, open_at)
         if body_end < 0:
+            if _GEMMA_QUOTE not in text[open_at:]:
+                continue
             gemma_owned.append((head.start(), len(text)))
             break
         if _GEMMA_QUOTE not in text[open_at:body_end]:
