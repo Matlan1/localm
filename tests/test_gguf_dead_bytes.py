@@ -7,7 +7,6 @@ import random
 import struct
 import time
 
-import numpy as np
 import pytest
 
 from localm.model_manager import gguf_dead_bytes as dead
@@ -137,23 +136,24 @@ def test_nvfp4_flags_the_unused_top_bit_and_quants_behind_a_zero_scale(quantizer
     assert [h.reason for h in dead.RULES[40].high(bytes(zero))] == ["quants behind a zero scale"]
 
 
-def _floats(dtype, values) -> bytes:
-    return np.array(values, dtype=dtype).tobytes()
+def _floats(code: str, values) -> bytes:
+    return struct.pack(f"<{len(values)}{code}", *values)
 
 
 def test_nan_weights_are_flagged_and_other_special_floats_are_not():
+    nan, inf = float("nan"), float("inf")
     cases = {
-        "float32": _floats(np.float32, [1.0, np.nan, np.inf, -np.inf, 0.0, -0.0, 1e-40]),
-        "float16": _floats(np.float16, [1.0, np.nan, np.inf, -np.inf, 0.0, -0.0, 6e-8]),
-        "float64": _floats(np.float64, [1.0, np.nan, np.inf, -np.inf, 0.0, -0.0, 1e-310]),
+        "float32": _floats("f", [1.0, nan, inf, -inf, 0.0, -0.0, 1e-40]),
+        "float16": _floats("e", [1.0, nan, inf, -inf, 0.0, -0.0, 6e-8]),
+        "float64": _floats("d", [1.0, nan, inf, -inf, 0.0, -0.0, 1e-310]),
     }
     for name, data in cases.items():
-        hits, inf = dead._float_hits(data, name)
+        hits, infinities = dead._float_hits(data, name)
         assert [h.offset // dead._FLOAT_LAYOUTS[name][0] for h in hits] == [1], name
-        assert inf == 2, name
-    bf16 = np.array([0x3F80, 0x7FC0, 0x7F80, 0xFF80, 0x0000, 0x7F81], dtype=np.uint16).tobytes()
+        assert infinities == 2, name
+    bf16 = _floats("H", [0x3F80, 0x7FC0, 0x7F80, 0xFF80, 0x0000, 0x7F81])
     assert [h.offset // 2 for h in dead._float_hits(bf16, "bfloat16")[0]] == [1, 5]
-    payload = np.array([0x7C01, 0x7D00], dtype=np.uint16).tobytes()
+    payload = _floats("H", [0x7C01, 0x7D00])
     assert len(dead._float_hits(payload, "float16")[0]) == 2
 
 
