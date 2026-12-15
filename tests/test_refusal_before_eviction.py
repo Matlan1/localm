@@ -161,7 +161,7 @@ class _Passing(_Refusing):
 def test_a_passing_preflight_still_evicts_when_room_is_needed(tight_box):
     resident = _seat_resident()
     incoming = _Passing("incoming")
-    result = asyncio.run(hs.switch_engine("incoming", lambda n: incoming))
+    result = asyncio.run(hs.switch_engine("incoming", lambda n: incoming, preempt=False))
     assert result["status"] == "loaded"
     assert incoming.preflight_calls == 1 and incoming.load_calls == 1
     assert not resident.loaded and resident.unload_calls == 1

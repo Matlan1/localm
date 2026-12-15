@@ -95,6 +95,7 @@ def test_a_preflight_refusal_is_recorded_with_the_setting_that_allows_it(tmp_pat
     folder.mkdir()
     (folder / "config.json").write_text(json.dumps(
         {"model_type": "no_such_type", "auto_map": {"AutoModelForCausalLM": "m.X"}}), encoding="utf-8")
+    (folder / "model.safetensors").write_bytes(b"")
     eng = Engine(str(folder), display_name="ouro")
     with pytest.raises(CustomCodeRefusedError):
         eng.preflight()

@@ -1003,8 +1003,8 @@ async def _switch_preflight_first(name: str, factory, *, routed: bool = False,
     switch, no stop of media runtimes, no GPU lease. Returns ``(engine, fingerprint)``:
     the engine it built for the check and the load fingerprint it was built under
     (``(None, None)`` when the model is loaded already, a resident engine was
-    checked, or no engine could be built yet), so the load does not build a second
-    one. With *skip_if_latched*, a model routing's latch still skips raises
+    checked, the model is not registered, or no engine could be built yet), so the
+    load does not build a second one. With *skip_if_latched*, a model routing's latch still skips raises
     ``LoadSkipped`` before anything else. *routed* marks the engine as loaded for
     capability routing, not by the user's choice."""
     loop = asyncio.get_running_loop()
@@ -1019,6 +1019,9 @@ async def _switch_preflight_first(name: str, factory, *, routed: bool = False,
         _mark_routed(resident, routed)
         await _switch_preflight(loop, name, resident)
         return None, None
+    from localm.model_manager import get_model_info
+    if await loop.run_in_executor(None, get_model_info, name) is None:
+        return None, None
     fingerprint = await loop.run_in_executor(None, _routing_latch.fingerprint, name)
     try:
         built = await loop.run_in_executor(None, factory, name)
@@ -1027,9 +1030,7 @@ async def _switch_preflight_first(name: str, factory, *, routed: bool = False,
         _dbg.debug("switch_engine: no engine to preflight for '%s' yet (%s); the load "
                    "builds it again and reports this", name, exc)
         if not isinstance(exc, HTTPException) and not routed:
-            from localm.model_manager import get_model_info
-            if await loop.run_in_executor(None, get_model_info, name) is not None:
-                load_notices.record_now(name, exc)
+            load_notices.record_now(name, exc)
         return None, None
     _mark_routed(built, routed)
     await _switch_preflight(loop, name, built)

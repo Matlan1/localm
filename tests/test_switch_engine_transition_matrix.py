@@ -457,7 +457,7 @@ class TestSuperseded:
         assert res_a == {"status": "superseded", "model": "model-a", "by": "model-b"}
         assert res_b == {"status": "loaded", "model": "model-b"}
         assert env.probes == probes_before_turn, "no probe once overtaken"
-        assert env.built == ["model-b"]
+        assert env.built == ["model-a", "model-b"], "model-a's engine is built once, for its preflight"
         assert not a.loaded and "model-a" not in hs._engines
         assert hs._active_model_name == "model-b"
 

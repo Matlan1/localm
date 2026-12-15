@@ -318,7 +318,8 @@ def test_loading_an_engine_kicks_the_feed_after_the_load_ends_either_way(recorde
 
     def fake(fail):
         e = types.SimpleNamespace(
-            _load_lock=threading.RLock(),
+            _load_lock=threading.RLock(), display_name="fake",
+            _notice_fingerprint=lambda: "", _note_failed_load=lambda exc, fingerprint: None,
             _backend=types.SimpleNamespace(loaded=False), loading=False)
 
         def _load_locked():

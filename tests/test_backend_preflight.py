@@ -27,6 +27,7 @@ def _custom_code_folder(folder: Path) -> Path:
     (folder / "config.json").write_text(json.dumps(
         {"model_type": "no_such_type", "auto_map": {"AutoModelForCausalLM": "modeling_x.X"}}),
         encoding="utf-8")
+    (folder / "model.safetensors").write_bytes(b"")
     return folder
 
 

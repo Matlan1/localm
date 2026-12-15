@@ -2437,7 +2437,8 @@ def _gguf_declared_min_size(path: Path) -> Optional[int]:
     but before it ends - still passes this check; only truncation before the
     last tensor's data even starts is caught.
 
-    Returns None - never raises - whenever the header cannot be parsed this
+    Returns None - never raises - for a header that declares no tensor (there is
+    no tensor data to cut) and whenever the header cannot be parsed this
     way (a GGUF v1 file, an implausible tensor/kv count, a truncation inside
     the KV or tensor-info section itself, a corrupt/hostile KV array whose
     declared element count seeks past what Python's file API can address, or
@@ -2473,6 +2474,8 @@ def _gguf_declared_min_size(path: Path) -> Optional[int]:
     except (OSError, struct.error, IndexError, UnicodeDecodeError, ValueError):
         return None
 
+    if tensor_count == 0:
+        return None
     remainder = data_start % _GGUF_DEFAULT_ALIGNMENT
     if remainder:
         data_start += _GGUF_DEFAULT_ALIGNMENT - remainder
