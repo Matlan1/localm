@@ -13,11 +13,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ### Added
 
-<<<<<<< HEAD
 - **PrismML's ternary GGUF models load** (PQ2_0, PTQ1_0, PQ1_0, for example Ternary Bonsai). llama.cpp cannot read their weight format, so localm converts them into its 2-bit format with exactly the same weight values. It asks first: make a converted copy beside your file, or replace the file. The new file is written and checked before anything is replaced, with progress shown. Use the Convert button on the model's card, `localm convert`, or answer the question `localm run` asks.
-=======
 - **Every input of an imported ComfyUI workflow can be used.** The Image, Music and Video pages list the workflow's own image, audio and video inputs by their titles and what they feed, one field each, and an Add field button picks any other setting of the workflow (a shift, a sampler, a frame count) to show and change; the fields shown are kept per workflow. The Video page has an End image field next to the Start image, for first-last-frame workflows such as Wan 2.2 FLF. The HTTP API takes `end_image`, `images` (a file per input, by title, node id or `start_image`/`end_image`) and `workflow_inputs`, and `localm image`, `localm music` and `localm video` take `--input KEY=FILE` and `--set NODE.INPUT=VALUE`; `localm video` also takes `--end-image`. The Music page and `localm music` set the tempo, key, beats per bar and vocal language of an ACE-Step 1.5 ComfyUI workflow.
->>>>>>> ae253ac3007a9877767919b80060f184de70804c
 
 ### Changed
 
