@@ -276,3 +276,18 @@ def test_an_engine_built_before_the_load_settings_changed_is_built_again(tight_b
     finally:
         hs._routing_latch.fingerprint = real
     assert built == ["incoming", "incoming"]
+
+
+def test_a_registered_model_whose_engine_cannot_be_built_leaves_a_notice(tight_box):
+    from localm.inference import load_notices
+    load_notices.reset()
+    resident = _seat_resident()
+
+    def factory(name):
+        raise RuntimeError("no backend can run this folder")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(hs.switch_engine("incoming", factory))
+    assert "no backend can run this folder" in load_notices._NOTICES["incoming"].reason
+    assert resident.loaded
+    load_notices.reset()

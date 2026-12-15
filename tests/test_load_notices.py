@@ -160,3 +160,18 @@ def test_a_loaded_engine_that_would_now_be_refused_records_no_notice(engine):
     with pytest.raises(RuntimeError):
         engine.preflight()
     assert load_notices._NOTICES == {}
+
+
+def test_a_startup_model_whose_engine_cannot_be_built_leaves_a_notice():
+    from localm.plugins.gui.cli import _build_startup_engine
+
+    class _Console:
+        def print(self, *a, **k):
+            pass
+
+    def boom(model, info, mmproj):
+        raise ModelRefusedError("this backend cannot load the folder")
+
+    engine, model_less = _build_startup_engine(_Console(), boom, "Ouro-2.6B", None, mmproj=None, api_mode=False)
+    assert engine is None and model_less is True
+    assert "cannot load the folder" in load_notices._NOTICES["Ouro-2.6B"].reason

@@ -57,6 +57,7 @@ from localm.inference.backends.base import (
     VisionInputError,
 )
 from localm.inference import load_lease, residency, switch_admission
+from localm.inference import load_notices
 from localm.inference.load_lease import LoadBusyError
 from localm.inference.compact import CompactionCache
 from localm.inference.engine import Engine
@@ -1025,6 +1026,10 @@ async def _switch_preflight_first(name: str, factory, *, routed: bool = False,
         from localm.debuglog import logger as _dbg
         _dbg.debug("switch_engine: no engine to preflight for '%s' yet (%s); the load "
                    "builds it again and reports this", name, exc)
+        if not isinstance(exc, HTTPException) and not routed:
+            from localm.model_manager import get_model_info
+            if await loop.run_in_executor(None, get_model_info, name) is not None:
+                load_notices.record_now(name, exc)
         return None, None
     _mark_routed(built, routed)
     await _switch_preflight(loop, name, built)
