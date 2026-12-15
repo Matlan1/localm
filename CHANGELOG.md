@@ -14,6 +14,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
 ### Added
 
 - **Every input of an imported ComfyUI workflow can be used.** The Image, Music and Video pages list the workflow's own image, audio and video inputs by their titles and what they feed, one field each, and an Add field button picks any other setting of the workflow (a shift, a sampler, a frame count) to show and change; the fields shown are kept per workflow. The Video page has an End image field next to the Start image, for first-last-frame workflows such as Wan 2.2 FLF. The HTTP API takes `end_image`, `images` (a file per input, by title, node id or `start_image`/`end_image`) and `workflow_inputs`, and `localm image`, `localm music` and `localm video` take `--input KEY=FILE` and `--set NODE.INPUT=VALUE`; `localm video` also takes `--end-image`. The Music page and `localm music` set the tempo, key, beats per bar and vocal language of an ACE-Step 1.5 ComfyUI workflow.
+- **Native video takes an end image and runs Wan 2.2 A14B as its two-model pair.** The built-in video backend now uses an end image with the models that support one (Wan 2.1 FLF2V and I2V, Wan 2.2 I2V A14B, Hunyuan Video, LTX-AV, MiniMax-H3) and refuses it by name on any other model. Settings > Media > Video has a Native high-noise model for the high-noise half of a Wan 2.2 A14B model, checked to pair with the native model, and a Native high-noise boundary for when the low-noise half takes over.
+- **LoRAs work with ComfyUI video.** Registered LoRAs chosen for a video job now go into a ComfyUI workflow too: each gets a LoRA loader after the workflow's diffusion model loader, after both of a two-model Wan 2.2 workflow, so a workflow without a LoRA node can take one.
 
 ### Changed
 

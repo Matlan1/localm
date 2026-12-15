@@ -37,7 +37,8 @@ class _Job:
         pass
 
 
-def _drive(monkeypatch, plug, handler, req, *, owner, tmp_path, real_backend=False):
+def _drive(monkeypatch, plug, handler, req, *, owner, tmp_path, real_backend=False,
+           native=False):
     """Run *handler* for *req* as a caller whose owner status is *owner*, run the
     job it starts, and return the kwargs the backend's generate received. With
     *real_backend* the plugin's own ComfyUI backend runs instead, and the job's
@@ -47,7 +48,11 @@ def _drive(monkeypatch, plug, handler, req, *, owner, tmp_path, real_backend=Fal
     monkeypatch.setattr(media_paths, "check_input_image", lambda raw, may_use=None: Path(raw))
     monkeypatch.setattr(plug, "_host", SimpleNamespace(caller_is_owner=lambda request: owner))
     monkeypatch.setattr(plug._backend, "settings", lambda cfg: s)
-    if not real_backend:
+    if native:
+        monkeypatch.setattr(plug._backend, "supports",
+                            lambda s, name: name == "SUPPORTS_JOB_OPTIONS")
+        monkeypatch.setattr(plug._backend, "apply_job_choice", lambda s, choice, cfg: s)
+    elif not real_backend:
         monkeypatch.setattr(plug._backend, "supports", lambda s, name: False)
     if hasattr(plug._backend, "prepare_for_job"):
         monkeypatch.setattr(plug._backend, "prepare_for_job", lambda s, cfg: s)
@@ -259,3 +264,27 @@ def test_image_route_takes_an_owner_field_and_a_harmless_guest_field(monkeypatch
     _drive(monkeypatch, image_plug, image_plug.imagine, req, owner=True, tmp_path=tmp_path,
            real_backend=True)
     assert len(submitted) == 2 and submitted[1]["10"]["inputs"]["scale_by"] == 8.0
+
+
+def test_video_route_sends_the_end_image_to_the_native_backend(monkeypatch, tmp_path):
+    req = video_plug.VideoRequest(prompt="p", input_image="s.png", end_image="e.png")
+    seen = _drive(monkeypatch, video_plug, video_plug.video, req, owner=True,
+                  tmp_path=tmp_path, native=True)
+    assert seen["end_image"] == Path("e.png") and seen["input_image"] == Path("s.png")
+    assert "images" not in seen and "workflow_inputs" not in seen
+
+
+def test_video_route_refuses_other_files_on_the_native_backend(monkeypatch, tmp_path):
+    req = video_plug.VideoRequest(prompt="p", images={"Style": "st.png"})
+    with pytest.raises(AssertionError, match="generate was not called"):
+        _drive(monkeypatch, video_plug, video_plug.video, req, owner=True, tmp_path=tmp_path,
+               native=True)
+
+
+def test_video_route_sends_loras_to_the_comfyui_backend(monkeypatch, tmp_path):
+    import localm.config as cfg
+    monkeypatch.setattr(cfg, "load_registry", lambda: {
+        "style": {"model_type": "lora", "path": str(tmp_path / "style.safetensors")}})
+    req = video_plug.VideoRequest(prompt="p", loras=[{"name": "style", "strength": 0.6}])
+    seen = _drive(monkeypatch, video_plug, video_plug.video, req, owner=True, tmp_path=tmp_path)
+    assert seen["loras"] == [{"name": "style", "strength": 0.6}]

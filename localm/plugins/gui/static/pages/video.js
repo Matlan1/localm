@@ -50,7 +50,7 @@ const videoGallery = createGallery({
     $("video-prompt").value = m.prompt || "";
     $("video-negative").value = m.negative_prompt || "";
     $("video-image").value = m.input_image || "";
-    $("video-end-image").value = (m.input_files || {}).end_image || "";
+    $("video-end-image").value = (m.input_files || {}).end_image || m.end_image || "";
     $("video-seconds").value = m.seconds ?? "";
     $("video-fps").value = m.fps ?? "";
     $("video-width").value = m.width ?? "";
@@ -174,7 +174,7 @@ export async function refreshVideoBackend() {
   }
   if (native) {
     clearWorkflowFields("video", "video-workflow-fields");
-    setEndImageAvailable(false, t("video.endImageNative"));
+    setEndImageAvailable(true, "", t("video.endImageNative"));
   } else {
     refreshVideoWorkflowFields();
   }
@@ -194,14 +194,15 @@ export async function refreshVideoBackend() {
 /* Loaders the page's Start and End image fields cover. */
 const VIDEO_ROLE_COVERED = (m) => m.role === "start_image" || m.role === "end_image";
 
-/* Enable or disable the End image field, with *why* shown under it. */
-function setEndImageAvailable(available, why = "") {
+/* Enable or disable the End image field, with *why* (disabled) or *note*
+   (enabled) shown under it. */
+function setEndImageAvailable(available, why = "", note = "") {
   const input = $("video-end-image");
   const hint = $("video-end-image-hint");
   if (!input || !hint) return;
   input.disabled = !available;
-  hint.textContent = available ? "" : why;
-  hint.hidden = available;
+  hint.textContent = available ? note : why;
+  hint.hidden = !hint.textContent;
 }
 
 /* Read the active ComfyUI workflow's own inputs into this page. */

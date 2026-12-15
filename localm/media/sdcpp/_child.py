@@ -17,7 +17,8 @@ command at a time:
     (an image is {"width", "height", "channel", "data"}; a mask has 1 channel)
     ("generate_video", {"prompt", "negative_prompt", "width", "height", "video_frames",
                         "fps", "steps", "cfg_scale", "flow_shift", "seed",
-                        "sample_method", "scheduler", "init_image", "loras"})
+                        "sample_method", "scheduler", "init_image", "end_image",
+                        "moe_boundary", "loras"})
     ("upscale_image", {"runtime_dir", "extra_dirs", "model_path", "image", "tile_size"})
     ("attention_rate", {"runtime_dir", "head_dim", "devices"})
     ("shutdown", None)
@@ -950,14 +951,19 @@ def _do_generate_video(payload, cancel_event):
     if sched is not None:
         p.sample_params.scheduler = sched
     _set_vae_tiling(p, payload)
-    keep = None
-    init = payload.get("init_image")
-    if init:
-        w, h, c, data = int(init["width"]), int(init["height"]), int(init["channel"]), init["data"]
+    if payload.get("moe_boundary") is not None:
+        p.moe_boundary = float(payload["moe_boundary"])
+    keep = []
+    for field in ("init_image", "end_image"):
+        img = payload.get(field)
+        if not img:
+            continue
+        w, h, c, data = int(img["width"]), int(img["height"]), int(img["channel"]), img["data"]
         if len(data) != w * h * c:
-            raise ValueError("init image buffer does not match its size")
-        keep = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
-        p.init_image = b.sd_image_t(w, h, c, ctypes.cast(keep, ctypes.POINTER(ctypes.c_uint8)))
+            raise ValueError(f"{field.replace('_', ' ')} buffer does not match its size")
+        buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
+        keep.append(buf)
+        setattr(p, field, b.sd_image_t(w, h, c, ctypes.cast(buf, ctypes.POINTER(ctypes.c_uint8))))
     out = ctypes.POINTER(b.sd_video_generation_result_t)()
     lib.sd_cancel_generation(ctx, b.SD_CANCEL_RESET)
     _reset_generation_state()

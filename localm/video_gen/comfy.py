@@ -161,6 +161,7 @@ def _build_video_workflow(
     workflow_inputs: Optional[dict] = None,
     owner: bool = True,
     check_only: bool = False,
+    loras: Optional[list] = None,
 ) -> tuple[bool, str, Optional[ci.PreparedInputs]]:
     """Shape the Wan workflow in place from the call's parameters. Uploads nothing.
 
@@ -174,7 +175,9 @@ def _build_video_workflow(
     The prompt and negative prompt go to the text nodes traced back from the
     first sampler through conditioning nodes; steps and cfg to every sampler of
     the chain (with a two-stage split rescaled); the frame count and size to the
-    first sampler's latent source. *workflow_inputs* go first, so the call's own
+    first sampler's latent source. *loras* (``[{"name", "file", "strength",
+    "stage"}]``) each get a LoRA loader after the diffusion model loader of their
+    stage (:func:`localm.media.comfy_inputs.insert_loras`). *workflow_inputs* go first, so the call's own
     values win where both set an input (each such field is a note). *check_only* shapes the
     graph for a model check: files and workflow fields are neither bound nor
     refused."""
@@ -234,6 +237,11 @@ def _build_video_workflow(
     dtype_note = apply_weight_dtype(workflow, float_type)
     if dtype_note:
         warnings.append(dtype_note)
+    if loras:
+        try:
+            ci.insert_loras(workflow, chain, loras, info)
+        except ci.WorkflowInputError as e:
+            return False, str(e), None
     if check_only:
         return True, "", ci.PreparedInputs([], warnings)
     warnings.extend(ci.overridden_fields(workflow, written))
@@ -243,6 +251,27 @@ def _build_video_workflow(
         return False, str(e), None
     return True, "", ci.PreparedInputs(bindings, warnings,
                                       ci.sent_fields(workflow, workflow_inputs))
+
+
+def _registered_lora_files(loras: Optional[list]) -> tuple[list, Optional[str]]:
+    """``([{"name", "file", "strength", "stage"}], None)`` for the registered LoRAs
+    *loras* (``[{"name", "strength", "stage"?}]``), ``file`` being the LoRA's file
+    name, or ``([], reason)`` when one is not a registered LoRA file."""
+    if not loras:
+        return [], None
+    from localm.config import load_registry
+    reg = load_registry()
+    out = []
+    for item in loras:
+        name = str(item.get("name") or "").strip()
+        entry = reg.get(name)
+        raw = entry.get("path") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict) or entry.get("model_type") != "lora" or not raw:
+            return [], f"'{name}' is not a registered LoRA."
+        out.append({"name": name, "file": Path(str(raw)).name,
+                    "strength": float(item.get("strength", 1.0)),
+                    "stage": item.get("stage") or "both"})
+    return out, None
 
 
 def _upload_media(path, api_url: str, kind: str) -> str:
@@ -332,6 +361,7 @@ def generate_video(
     images: Optional[dict] = None,
     workflow_inputs: Optional[dict] = None,
     owner: bool = True,
+    loras: Optional[list] = None,
     model_overrides: Optional[dict] = None,
     api_url: Optional[str] = None,
     localm_url: Optional[str] = None,
@@ -392,6 +422,10 @@ def generate_video(
         (:func:`localm.media.comfy_inputs.apply_workflow_inputs`).
     owner
         Whether the caller may set single-line text fields.
+    loras
+        ``[{"name", "strength", "stage"}]`` registered LoRAs; each goes into a LoRA
+        loader after the diffusion model of its ``stage`` (``both``, ``high`` or
+        ``low``, default ``both``); ComfyUI must list its file.
     model_overrides
         Generic per-node model-slot overrides (see image_gen.comfy.generate_image's
         docstring for the full explanation) - ``{node_id: {input_name: value}}``,
@@ -447,6 +481,9 @@ def generate_video(
             if key in files:
                 return False, f"Two files were given for \"{key}\"."
             files[key] = path
+    lora_files, refused = _registered_lora_files(loras)
+    if refused:
+        return False, refused
 
     # Make sure ComfyUI is up (auto-launching when configured) - before
     # costing the user an LLM unload
@@ -486,6 +523,7 @@ def generate_video(
         info=info,
         workflow_inputs=workflow_inputs,
         owner=owner,
+        loras=lora_files,
     )
     if not ok:
         return False, msg
@@ -662,7 +700,9 @@ def generate_video(
             steps=steps,
             cfg=cfg,
             input_image=input_image,
-            record=prepared.record() if prepared is not None else None,
+            record={**(prepared.record() if prepared is not None else {}),
+                    **({"loras": [{k: x[k] for k in ("name", "strength", "stage")}
+                                  for x in lora_files]} if lora_files else {})},
             start_time=start_time,
             comfy_console_warning=comfy_console_warning_text,
             comfy_console_checked=console_checked,

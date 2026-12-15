@@ -1122,3 +1122,120 @@ def test_chosen_loras_reach_the_native_runner(fake_video, tmp_path, monkeypatch)
     assert asked and asked[0][0] == [{"name": "style", "strength": 0.6}]
     (p,) = runner.generates
     assert p["loras"] == [{"path": str(lora), "multiplier": 0.6}]
+
+
+def test_an_end_image_reaches_a_model_that_uses_one(fake_video, tmp_path):
+    from PIL import Image
+    runner, s = fake_video
+    runner.desc = "Wan2.1-FLF2V-14B"
+    start, end = tmp_path / "s.png", tmp_path / "e.png"
+    Image.new("RGB", (128, 96), (230, 20, 20)).save(start)
+    Image.new("RGB", (64, 48), (20, 20, 230)).save(end)
+    lines = []
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, input_image=start, end_image=end,
+                              write_sidecar=True, on_progress=lines.append)
+    assert ok, msg
+    (p,) = runner.generates
+    assert p["init_image"]["data"][:3] == bytes((230, 20, 20))
+    last = p["end_image"]
+    assert (last["width"], last["height"], last["channel"]) == (128, 96, 3)
+    assert last["data"][:3] == bytes((20, 20, 230))
+    assert any("end image" in line for line in lines), lines
+    sidecar = json.loads((tmp_path / "clip.mp4.json").read_text(encoding="utf-8"))
+    assert sidecar["end_image"] == str(end)
+
+
+@pytest.mark.parametrize("desc", ["Wan2.1-T2V-1.3B", "Wan2.2-TI2V-5B", ""])
+def test_an_end_image_is_refused_by_name_on_a_model_that_ignores_it(fake_video, tmp_path, desc):
+    from PIL import Image
+    runner, s = fake_video
+    runner.desc = desc
+    end = tmp_path / "e.png"
+    Image.new("RGB", (64, 48)).save(end)
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, end_image=end, write_sidecar=False)
+    assert not ok and "cannot end on a given image" in msg and "dit" in msg
+    assert runner.generates == []
+
+
+def test_takes_end_image_follows_the_library():
+    for desc in ("Wan2.1-I2V-14B", "Wan2.2-I2V-14B", "Wan2.1-I2V-1.3B", "Wan2.1-FLF2V-14B"):
+        assert native.takes_end_image({"version": "Wan 2.x", "desc": desc})
+    for version in ("Hunyuan Video", "LTXAV", "MiniMax-H3"):
+        assert native.takes_end_image({"version": version, "desc": ""})
+    for info in ({"version": "Wan 2.2 TI2V", "desc": "Wan2.2-TI2V-5B"},
+                 {"version": "Wan 2.x", "desc": "Wan2.1-T2V-14B"},
+                 {"version": "LingBot Video", "desc": ""}):
+        assert not native.takes_end_image(info)
+
+
+def test_the_recommended_model_refuses_an_end_image_before_any_load(tmp_path, monkeypatch):
+    rec = native.RECOMMENDED_VIDEO_MODELS[0]
+    assert rec.end_image is False
+    monkeypatch.setattr(native, "resolve_models", lambda s: {"recommended": rec})
+    msg = native.refusal(end_image=tmp_path / "e.png", s={"backend": "native", "native": {}})
+    assert msg and rec.name in msg and "end on a given image" in msg
+
+
+def _a14b_pair(monkeypatch, tmp_path, s, *, high_variant="i2v-a14b"):
+    """Settings *s* with a high-noise model beside the native model, both read
+    as Wan 2.2 A14B halves (the high one as *high_variant*)."""
+    from localm.media.sdcpp.families import FileInfo
+    high = tmp_path / "high.gguf"
+    high.write_bytes(b"w")
+    real = native.families.inspect_file
+
+    def inspect(path):
+        name = Path(path).name
+        if name == "dit.gguf":
+            return FileInfo("diffusion", "wan2.2", {"variant": "i2v-a14b"})
+        if name == "high.gguf":
+            return FileInfo("diffusion", "wan2.2", {"variant": high_variant})
+        return real(path)
+    monkeypatch.setattr(native.families, "inspect_file", inspect)
+    return dict(s, native=dict(s["native"], high_noise_model=str(high), moe_boundary=0.9)), high
+
+
+def test_a_wan22_a14b_pair_loads_both_halves(fake_video, tmp_path, monkeypatch):
+    runner, s = fake_video
+    s, high = _a14b_pair(monkeypatch, tmp_path, s)
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, write_sidecar=True)
+    assert ok, msg
+    (ctx,) = runner.loads
+    assert ctx["high_noise_diffusion_model_path"] == str(high)
+    (p,) = runner.generates
+    assert p["moe_boundary"] == 0.9
+    sidecar = json.loads((tmp_path / "clip.mp4.json").read_text(encoding="utf-8"))
+    assert sidecar["components"]["high_noise_model"] == "high.gguf"
+    assert sidecar["moe_boundary"] == 0.9
+
+
+def test_a_high_noise_model_that_does_not_pair_is_refused(fake_video, tmp_path, monkeypatch):
+    runner, s = fake_video
+    s, _high = _a14b_pair(monkeypatch, tmp_path, s, high_variant="5b")
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, write_sidecar=False)
+    assert not ok and "does not pair" in msg and "high" in msg
+    assert runner.loads == []
+
+
+def test_a_single_a14b_half_is_named_and_the_boundary_stays_unset(fake_video, tmp_path,
+                                                                  monkeypatch):
+    runner, s = fake_video
+    s, _high = _a14b_pair(monkeypatch, tmp_path, s)
+    s = dict(s, native={k: v for k, v in s["native"].items() if k != "high_noise_model"})
+    lines = []
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, write_sidecar=False, on_progress=lines.append)
+    assert ok, msg
+    assert any("one half of a Wan 2.2 A14B pair" in line for line in lines), lines
+    (p,) = runner.generates
+    assert p["moe_boundary"] is None
+    assert "high_noise_diffusion_model_path" not in runner.loads[0]
+
+
+def test_a_high_noise_model_without_a_native_model_is_refused(tmp_path):
+    with pytest.raises(native._ModelError, match="no native model"):
+        native.resolve_models({"native": {"high_noise_model": str(tmp_path / "h.gguf")}})
