@@ -112,3 +112,59 @@ def test_a_backend_without_preflight_is_accepted_by_the_engine(tmp_path):
     engine = Engine(str(_gguf(tmp_path / "m.gguf", "llama")), display_name="m")
     engine._backend = object()
     engine.preflight()
+
+
+def _truncated_gguf(path: Path) -> Path:
+    import struct
+
+    def string(text: str) -> bytes:
+        raw = text.encode()
+        return struct.pack("<Q", len(raw)) + raw
+
+    kv = string("general.architecture") + struct.pack("<I", 8) + string("llama")
+    info = string("blk.0.w") + struct.pack("<I", 1) + struct.pack("<Q", 32) + struct.pack("<I", 0) \
+        + struct.pack("<Q", 1 << 20)
+    head = b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", 1, 1)
+    path.write_bytes(head + kv + info + b"\0" * 2048)
+    return path
+
+
+def test_a_gguf_cut_short_is_refused_by_preflight_with_the_damaged_file_text(tmp_path):
+    from localm.inference.backends.base import ModelFileDamagedError
+    backend = GgufBackend(str(_truncated_gguf(tmp_path / "cut.gguf")))
+    with pytest.raises(ModelFileDamagedError) as caught:
+        backend.preflight()
+    assert "damaged or not a valid model file" in str(caught.value)
+    assert "its last tensor starts at byte" in str(caught.value)
+
+
+def test_a_complete_gguf_passes_the_truncation_check(tmp_path):
+    GgufBackend(str(_gguf(tmp_path / "ok.gguf", "llama"))).preflight()
+
+
+def test_an_unreadable_gguf_is_refused_by_preflight_with_the_system_reason(tmp_path, monkeypatch):
+    import builtins
+
+    from localm.inference.backends.base import ModelFileUnreadableError
+    f = _gguf(tmp_path / "locked.gguf", "llama")
+    real_open = builtins.open
+
+    def locked(file, *a, **k):
+        if str(file) == str(f):
+            raise PermissionError(13, "Permission denied")
+        return real_open(file, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", locked)
+    with pytest.raises(ModelFileUnreadableError) as caught:
+        GgufBackend(str(f)).preflight()
+    assert "could not be opened" in str(caught.value) and "Permission denied" in str(caught.value)
+
+
+def test_a_file_that_is_not_there_is_left_to_the_registry_check(tmp_path):
+    GgufBackend(str(tmp_path / "not-there.gguf")).preflight()
+
+
+def test_an_hf_device_override_that_names_no_device_is_refused_by_preflight(tmp_path):
+    with pytest.raises(ModelRefusedError) as caught:
+        HFBackend(str(tmp_path), device="gpu7").preflight()
+    assert "unknown device" in str(caught.value)

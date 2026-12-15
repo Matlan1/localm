@@ -2653,6 +2653,24 @@ def gguf_general_type(path: Path) -> Optional[str]:
     return None
 
 
+def gguf_truncated_reason(path: Path) -> Optional[str]:
+    """The reason the GGUF file *path* is cut short, or None when nothing shows it:
+    the file is shorter than the byte its own header says its last tensor starts at.
+    A truncation inside the last tensor's own data, and a header that cannot be
+    parsed, give None (no signal). Never raises."""
+    declared = _gguf_declared_min_size(path)
+    if declared is None:
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    if size >= declared:
+        return None
+    return (f"the file is {size} bytes but its header says its last tensor starts at "
+            f"byte {declared}")
+
+
 def gguf_unusable_reason(path: Path) -> Optional[str]:
     """The sentence explaining why the GGUF file *path* cannot be registered or
     loaded as a model (unsupported GGUF version, byte-swapped file, importance

@@ -144,6 +144,19 @@ def _unopenable_file_reason(exc: BaseException) -> Optional[str]:
     return match.group(1).strip() if match is not None else None
 
 
+def _unreadable_message(name: str, reason: str) -> str:
+    """The refusal text for a model file that cannot be opened, with the system's *reason*."""
+    return (f"{name} could not be opened: llama.cpp reported \"{reason}\". Check that "
+            f"the file exists, that this account may read it and that no other program "
+            f"holds it open, then try again.")
+
+
+def _damaged_message(name: str, reason: str) -> str:
+    """The refusal text for a model file that is damaged or incomplete, with the *reason*."""
+    return (f"{name} is damaged or not a valid model file: llama.cpp could not read it "
+            f"({reason}). Download it again, or use a different file.")
+
+
 _REPAIRED_COPY_REFUSED = (
     "localm added the missing scale tensors in a repaired copy, but llama.cpp still "
     "refuses that copy")
@@ -733,8 +746,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         """The refusals decided from the file and its header, before any VRAM probe or
         worker spawn: a split GGUF missing a part (FileNotFoundError), a file llama.cpp
         cannot read or that is not a model, a file that is not a chat model, a vision
-        projector, an unusable attached LoRA adapter, and a pre-tokenizer that cannot
-        hold a conversation."""
+        projector, an unusable attached LoRA adapter, a pre-tokenizer that cannot
+        hold a conversation, an existing file that cannot be opened and a file cut short."""
         # Split GGUF pre-flight: all sibling parts must be present.
         from localm.model_manager import missing_split_parts
         missing = missing_split_parts(Path(self.model_path))
@@ -777,6 +790,19 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             gguf_pretokenizer(Path(self.model_path)))
         if refusal is not None:
             raise PretokenizerUnusableModelError(refusal)
+        try:
+            with open(self.model_path, "rb"):
+                pass
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise ModelFileUnreadableError(
+                _unreadable_message(Path(self.model_path).name,
+                                    exc.strerror or type(exc).__name__)) from exc
+        from localm.model_manager.gguf import gguf_truncated_reason
+        cut = gguf_truncated_reason(Path(self.model_path))
+        if cut is not None:
+            raise ModelFileDamagedError(_damaged_message(Path(self.model_path).name, cut))
 
     def load(self) -> None:
         # Fresh loaded-model session: re-arm the RAM-offload notice.
@@ -815,16 +841,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 unreadable = _unopenable_file_reason(exc)
                 if unreadable is not None:
                     raise ModelFileUnreadableError(
-                        f"{Path(self.model_path).name} could not be opened: llama.cpp "
-                        f"reported \"{unreadable}\". Check that the file exists, that "
-                        f"this account may read it and that no other program holds it "
-                        f"open, then try again.") from exc
+                        _unreadable_message(Path(self.model_path).name, unreadable)) from exc
                 damaged = _damaged_file_reason(exc)
                 if damaged is not None:
                     raise ModelFileDamagedError(
-                        f"{Path(self.model_path).name} is damaged or not a valid "
-                        f"model file: llama.cpp could not read it ({damaged}). "
-                        f"Download it again, or use a different file.") from exc
+                        _damaged_message(Path(self.model_path).name, damaged)) from exc
                 scale = weight_scale_refusal(str(exc))
                 if scale is not None:
                     raise ModelFileNeedsReconversionError(refusal_message(

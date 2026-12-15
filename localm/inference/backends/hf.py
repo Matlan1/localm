@@ -433,13 +433,16 @@ class HFBackend(BaseBackend):
         """The refusals decided before a worker is spawned: custom code the user has not
         trusted (auto_map), a folder format this backend cannot load (MLX, EXL2/EXL3,
         OpenVINO), a tokenizer.json regex pattern that fails the Oniguruma safety probe,
-        and a shard index whose weight_map points outside the model directory."""
+        a shard index whose weight_map points outside the model directory, and a device
+        override that names no device."""
         _check_custom_code_allowed(self.model_path)
         _check_format_supported(self.model_path)
         from localm.inference.hf_tokenizer_safety import validate_tokenizer_json
         validate_tokenizer_json(self.model_path)
         from localm.inference.hf_shard_index_safety import validate_shard_index
         validate_shard_index(self.model_path)
+        from ._hf_worker import _device_choice
+        _device_choice(self._device)
 
     def load(self) -> None:
         self.preflight()
