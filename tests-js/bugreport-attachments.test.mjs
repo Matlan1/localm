@@ -219,10 +219,16 @@ test("nothing about a file reaches the console", async () => {
   assert.deepEqual(seen.filter((s) => /SECRET-FILE-CONTENT|base64|iVBOR|U0VDUkVU/.test(s)), []);
 });
 
-test("the capability answer sets the hint", async () => {
-  const { doc } = load({ capability: { text: true, images: false, reason: "r", max_files: 3 } });
+test("loading the card makes no request, so the bug-report server is not contacted until a file is added", async () => {
+  const { log } = load();
   await flush();
-  assert.match(doc.getElementById("bug-attach-hint").textContent, /Up to 3 files/);
+  assert.deepEqual(log.map((c) => c.url), []);
+});
+
+test("the hint names the limit of 5 files", async () => {
+  const { doc } = load();
+  await flush();
+  assert.match(doc.getElementById("bug-attach-hint").textContent, /Up to 5 files/);
 });
 
 const REVIEW = { report_markdown: "# localm bug report: x", report_sha256: "a".repeat(64),

@@ -4,7 +4,7 @@
 // by attachments.js before an issue exists) name the a/ keys of one report in their
 // customMetadata: keys, created, issue (number or empty), missing_since.
 
-import { meterBucket, readCounters, reconcile, spend } from "./quota.js";
+import { meterBucket, pruneClaims, readCounters, reconcile, spend } from "./quota.js";
 
 export const GRACE_DAYS = 7;
 export const ORPHAN_AGE_DAYS = 2;
@@ -12,6 +12,9 @@ export const MAX_LOOKUPS = 15;
 export const MAX_RECORD_DELETES = 50;
 export const MAX_ORPHAN_DELETES = 100;
 export const MAX_ISSUE_PAGES = 5;
+export const MAX_CLOSED_PAGES = 5;
+export const PENDING_AGE_DAYS = 1;
+export const MAX_PENDING_DELETES = 200;
 const DAY = 86400000;
 const HOUR = 3600000;
 
@@ -121,7 +124,7 @@ export async function retentionSweep(env, token, now = Date.now()) {
   const before = await readCounters(env);
   const status = {
     at: new Date(now).toISOString(), examined: 0, deleted_issues: 0, deleted_files: 0,
-    skipped: 0, orphans_deleted: 0, healed: 0, unlinked_deleted: 0, reconciled: false, error: null,
+    skipped: 0, orphans_deleted: 0, pending_deleted: 0, healed: 0, unlinked_deleted: 0, reconciled: false, error: null,
   };
   try {
     await sweep(metered, token, now, status);
@@ -177,12 +180,15 @@ async function sweep(env, token, now, status) {
   });
 
   const closed = new Map();
-  const closedList = await ghGet(token, `/repos/${env.TARGET_REPO}/issues?state=closed&sort=updated&direction=desc&per_page=100`);
-  if (closedList.ok) {
+  for (let page = 1; page <= MAX_CLOSED_PAGES; page++) {
+    const closedList = await ghGet(token, `/repos/${env.TARGET_REPO}/issues?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`);
+    if (!closedList.ok) break;
     const arr = await closedList.json();
-    for (const it of Array.isArray(arr) ? arr : []) {
+    if (!Array.isArray(arr)) break;
+    for (const it of arr) {
       if (!it.pull_request && it.closed_at) closed.set(it.number, it.closed_at);
     }
+    if (arr.length < 100) break;
   }
 
   const toDelete = [];
@@ -266,4 +272,31 @@ async function sweep(env, token, now, status) {
     }
   }
   status.orphans_deleted = removed;
+
+  let pendingRemoved = 0;
+  for (const o of await listAll(bucket, { prefix: "pending/" })) {
+    if (pendingRemoved >= MAX_PENDING_DELETES) break;
+    const age = o.uploaded ? now - new Date(o.uploaded).getTime() : null;
+    if (age === null || age < PENDING_AGE_DAYS * DAY) continue;
+    try { await bucket.delete(o.key); pendingRemoved += 1; } catch (e) {
+      console.error("pending delete failed", o.key, (e && e.message) || String(e));
+    }
+  }
+  status.pending_deleted = pendingRemoved;
+  await pruneClaims(env, now);
+}
+
+// Writes sweep/last.json for a sweep that could not run, so the capability answer shows it.
+export async function recordSweepFailure(env, message, now = Date.now()) {
+  const status = {
+    at: new Date(now).toISOString(), examined: 0, deleted_issues: 0, deleted_files: 0,
+    skipped: 0, orphans_deleted: 0, pending_deleted: 0, healed: 0, unlinked_deleted: 0,
+    reconciled: false, error: String(message).slice(0, 200),
+  };
+  try {
+    await env.ATTACHMENTS.put("sweep/last.json", JSON.stringify(status), { httpMetadata: { contentType: "application/json" } });
+  } catch (e) {
+    console.error("sweep status write failed", (e && e.message) || String(e));
+  }
+  return status;
 }

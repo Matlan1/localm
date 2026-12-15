@@ -569,10 +569,17 @@ def attachments_supported(url: Optional[str] = None, token: Optional[str] = None
             _CAPABILITY[url] = (time.monotonic(), result)
             return result
         age = reply.get("sweep_age_hours")
+        last = reply.get("last_sweep")
+        from localm.debuglog import logger
         if isinstance(age, (int, float)) and age > _SWEEP_STALE_HOURS:
-            from localm.debuglog import logger
             logger.warning("bug-report server: the sweep that deletes pictures of closed issues last "
                            "ran %s hours ago", int(age))
+        elif not isinstance(age, (int, float)):
+            logger.warning("bug-report server: no sweep of pictures of closed issues has been "
+                           "recorded, so pictures may not be deleted")
+        if isinstance(last, dict) and last.get("error"):
+            logger.warning("bug-report server: the last sweep of pictures of closed issues failed: %s",
+                           str(last.get("error"))[:200])
         result = (True, "")
     elif int(status) in (401, 404, 405, 503):
         result = (False, "The bug-report server cannot store pictures yet.")

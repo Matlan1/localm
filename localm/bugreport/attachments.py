@@ -116,6 +116,19 @@ _BENIGN_KEY_PREFIXES = frozenset({"primary", "foreign", "sort", "partition", "ca
 _PRIVATE_KEY_BLOCK = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?"
     r"(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\Z)", re.DOTALL)
+_TOKEN_SHAPES = re.compile(
+    r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"
+    r"|\bgh[pousr]_[A-Za-z0-9]{30,}"
+    r"|\bgithub_pat_[A-Za-z0-9_]{40,}"
+    r"|\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA)[A-Z0-9]{16}\b"
+    r"|\bxox[abeprs]-[A-Za-z0-9-]{10,}"
+    r"|\bAIza[0-9A-Za-z_-]{35}"
+    r"|\b[sr]k_(?:live|test)_[0-9A-Za-z]{16,}"
+    r"|\bhf_[A-Za-z0-9]{30,}"
+    r"|\bnpm_[A-Za-z0-9]{36}\b")
+_SECRET_FLAG = re.compile(
+    r"(?i)(?P<flag>--?(?:password|passwd|pwd|passphrase|secret|token|api-?key|access-?token|auth-?token)"
+    r"(?:[ \t]+|=))(?!<redacted>)(?P<value>\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)")
 _FLAG_VALUES = frozenset({"true", "false", "none", "null", "nil", "yes", "no", "on", "off",
                           "enabled", "disabled", "0", "1", ""})
 
@@ -139,6 +152,8 @@ def _is_secret_key(key: str) -> bool:
 def _scrub_string(text: str, scrub: Optional[Callable[[str], str]]) -> str:
     from localm.bugreport import scrub as _s
     text = _PRIVATE_KEY_BLOCK.sub(REDACTED, text)
+    text = _TOKEN_SHAPES.sub(REDACTED, text)
+    text = _SECRET_FLAG.sub(lambda m: m.group("flag") + REDACTED, text)
     text = _s._scrub_secrets(text)
     return scrub(text) if scrub is not None else text
 
@@ -390,6 +405,19 @@ def _is_image(data: bytes) -> bool:
     return (data.startswith(_IMAGE_MAGIC) or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"))
 
 
+def _zero_hidden_colour(pic):
+    """*pic* with the colour of every fully transparent pixel set to black, so the PNG
+    does not carry what was hidden behind the transparency."""
+    if pic.mode not in ("RGBA", "LA"):
+        return pic
+    from PIL import Image
+    *colour, alpha = pic.split()
+    clear = alpha.point(lambda v: 255 if v == 0 else 0)
+    for band in colour:
+        band.paste(0, mask=clear)
+    return Image.merge(pic.mode, [*colour, alpha])
+
+
 def _sanitize_image(name: str, data: bytes) -> Attachment:
     from PIL import Image, ImageOps, UnidentifiedImageError
     if len(data) > MAX_IMAGE_BYTES:
@@ -434,6 +462,7 @@ def _sanitize_image(name: str, data: bytes) -> Attachment:
         pic = pic.copy()
         pic.thumbnail((MAX_EDGE_PX, MAX_EDGE_PX))
         note += f"; scaled down to {MAX_EDGE_PX} pixels on the longest side"
+    pic = _zero_hidden_colour(pic)
     fresh = Image.frombytes(pic.mode, pic.size, pic.tobytes())
     as_jpeg = fmt in ("JPEG", "MPO") and fresh.mode in ("RGB", "L")
     buf = io.BytesIO()
@@ -460,7 +489,7 @@ def sanitize(name: str, data: bytes, *,
     after the built-in scrubbing, before the digest is taken. Raises
     AttachmentRefused with a sentence for the person when the file cannot be
     attached."""
-    shown = safe_name(name)
+    shown = safe_name(_scrub_string(os.path.basename(str(name or "").replace("\\", "/")), scrub))
     if not isinstance(data, (bytes, bytearray)) or not data:
         raise AttachmentRefused(f"{shown} is empty")
     data = bytes(data)
@@ -539,8 +568,9 @@ def ensure_sendable(items: Sequence[Attachment]) -> None:
 
 class Staging:
     """Sanitised files waiting to be saved into a report. They live in memory only,
-    each for ``ttl`` seconds, at most ``MAX_FILES`` of them and ``MAX_TOTAL_BYTES``
-    together; nothing is written anywhere. Thread-safe."""
+    each for ``ttl`` seconds. The files of one group (one card's report) are at most
+    ``MAX_FILES`` and ``MAX_TOTAL_BYTES`` together; groups do not share limits. Nothing is
+    written anywhere. Thread-safe."""
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic,
                  ttl: float = STAGE_TTL_S) -> None:

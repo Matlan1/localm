@@ -383,6 +383,9 @@ def _live_server_stall_stacks() -> str:
     return ""
 
 
+_ATTACH_READ_LIMIT = 8 * 1048576
+
+
 def _attachments_from_paths(paths: tuple) -> list:
     """The sanitised files for the ``--attach`` paths of ``localm bug-report``. Prints
     what was done to each and exits 1, naming the file and the reason, when a file
@@ -395,7 +398,13 @@ def _attachments_from_paths(paths: tuple) -> list:
     for raw in paths:
         path = Path(raw).expanduser()
         try:
-            data = path.read_bytes()
+            with path.open("rb") as handle:
+                data = handle.read(_ATTACH_READ_LIMIT + 1)
+            if len(data) > _ATTACH_READ_LIMIT:
+                console.print(f"[yellow]Not attached:[/yellow] {escape(path.name)} is larger than "
+                              f"{_ATTACH_READ_LIMIT // 1048576} MB, more than a picture or text "
+                              "file can be.", soft_wrap=True)
+                sys.exit(1)
         except OSError as e:
             console.print(f"[yellow]Could not read {escape(str(path))}:[/yellow] "
                           f"{escape(e.strerror or str(e))}", soft_wrap=True)
@@ -502,9 +511,7 @@ def bug_report_cmd(message: str, expected: str, happened: str,
                       soft_wrap=True)
         sys.exit(1)
     if path is not None and attachments:
-        console.print("[dim]The attached files are inside the saved report. Only obvious "
-                      "secrets and personal paths are removed: open the report and read "
-                      "them before it is sent.[/dim]", soft_wrap=True)
+        _say_attachments_saved(path, attachments, "report")
     if path is not None:
         console.print(
             f"[dim]A bug report was saved (edit it before sending):[/dim] {escape(str(path))}",
@@ -520,6 +527,25 @@ def bug_report_cmd(message: str, expected: str, happened: str,
                                    auto_send=send, send_anyway=send_anyway)
     if (send or send_anyway) and not sent:
         sys.exit(1)
+
+
+def _say_attachments_saved(path, attachments, noun: str) -> None:
+    """After a save with attachments: say where text files and pictures are. A text file
+    is inside the saved *noun*; a picture is kept in a folder beside it and uploaded only
+    when the *noun* is sent."""
+    from localm import bugreport
+    from rich.markup import escape
+    texts = [a.name for a in attachments if a.kind != "image"]
+    pictures = [a.name for a in attachments if a.kind == "image"]
+    if texts:
+        console.print(f"[dim]Text files ({escape(', '.join(texts))}) are inside the saved {noun}. "
+                      "Only obvious secrets and personal paths are removed: open it and read "
+                      "them before it is sent.[/dim]", soft_wrap=True)
+    if pictures:
+        console.print(f"[dim]Pictures ({escape(', '.join(pictures))}) are kept in "
+                      f"{escape(str(bugreport.sidecar_dir(path)))} with hidden details removed, "
+                      f"and are uploaded with the {noun} only when you send it. Look at them "
+                      "there first.[/dim]", soft_wrap=True)
 
 
 @main.command("feedback")
@@ -567,9 +593,7 @@ def feedback_cmd(message: str, suggestion: bool, send: bool, send_anyway: bool,
                       soft_wrap=True)
         sys.exit(1)
     if path is not None and attachments:
-        console.print("[dim]The attached files are inside the saved text. Only obvious "
-                      "secrets and personal paths are removed: open it and read them "
-                      "before it is sent.[/dim]", soft_wrap=True)
+        _say_attachments_saved(path, attachments, "text")
     if path is not None:
         console.print(f"[dim]Saved (edit it before sending):[/dim] {escape(str(path))}",
                       soft_wrap=True)

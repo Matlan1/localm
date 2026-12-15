@@ -5,6 +5,7 @@ A report is uploaded only on the user's menu choice or an explicit send flag.
 
 from __future__ import annotations
 
+import re
 import webbrowser
 from pathlib import Path
 from typing import Optional
@@ -147,9 +148,11 @@ def offer_to_send(summary: str, path: Optional[Path], text: str, *,
     # upload endpoint is configured does not renumber the always-present channels
     # (email is [2], self [3] regardless of the upload option).
     actions = {}
+    listed = _listed_pictures(path, text)
     if can_upload:
+        extra = f" and its {_picture_count(listed)}: {_picture_list(listed)}" if listed else ""
         console.print("  [1] Send to the maintainer now  "
-                      "[dim](uploads the report - no GitHub account needed)[/dim]")
+                      f"[dim](uploads the report{markup_safe(extra)} - no GitHub account needed)[/dim]")
         actions["1"] = "upload"
     console.print("  [2] Email the maintainer  [dim](opens your mail app, works anywhere)[/dim]")
     console.print(f"  [3] I'll send it myself   [dim](Discord / email to {MAINTAINER_EMAIL})[/dim]")
@@ -192,6 +195,42 @@ def offer_to_send(summary: str, path: Optional[Path], text: str, *,
                       f"{markup_safe(where)}.[/yellow]", soft_wrap=True)
 
 
+_PICTURE_ENTRY = re.compile(r"^- (.+?) \([^,()]+, (\d+) bytes,")
+
+
+def _listed_pictures(path: Optional[Path], text: str = "") -> list:
+    """``(name, bytes)`` of each picture the report at *path* lists (*text* when no file
+    was saved), in report order."""
+    try:
+        body = path.read_text(encoding="utf-8") if path is not None else text
+    except (OSError, UnicodeDecodeError):
+        return []
+    out = []
+    for line in _br.picture_lines(body):
+        m = _PICTURE_ENTRY.match(line)
+        if m:
+            out.append((m.group(1), int(m.group(2))))
+    return out
+
+
+def _picture_count(listed: list) -> str:
+    return f"{len(listed)} picture" + ("" if len(listed) == 1 else "s")
+
+
+def _picture_list(listed: list) -> str:
+    return ", ".join(f"{name} ({size // 1024 or 1} KB)" for name, size in listed)
+
+
+def _say_pictures_sent(path: Optional[Path], body: str) -> None:
+    """Before an upload: name the pictures that go with the report and where they are."""
+    listed = _listed_pictures(None, body)
+    if not listed:
+        return
+    where = f" from {_br.sidecar_dir(path)}" if path is not None else ""
+    console.print(f"[yellow]Uploading {_picture_count(listed)} with the report{markup_safe(where)}: "
+                  f"{markup_safe(_picture_list(listed))}[/yellow]", soft_wrap=True)
+
+
 def _say_pictures_stay(path: Optional[Path]) -> None:
     """After a report goes by email or by hand: say where its pictures are, which an email
     does not carry, when it has any."""
@@ -228,6 +267,7 @@ def _auto_send(summary: str, path: Optional[Path], text: str,
     pictures = _saved_pictures(path, body)
     if pictures is None:
         return False
+    _say_pictures_sent(path, body)
     try:
         res = _br.upload_report(summary, body, url=up_url, token=up_token,
                                 send_anyway=send_anyway, kind=kind, attachments=pictures)
@@ -311,6 +351,7 @@ def _upload_with_retries(summary: str, path: Optional[Path], text: str, up_url, 
         pictures = _saved_pictures(path, report[1])
         if pictures is None:
             return
+        _say_pictures_sent(path, report[1])
         try:
             res = _br.upload_report(report[0], report[1], url=up_url, token=up_token,
                                     send_anyway=send_anyway, kind=kind, attachments=pictures)

@@ -888,3 +888,66 @@ def test_the_stage_route_counts_the_files_of_each_card_on_its_own(client, stores
     ok = stage("feedback", 0)
     assert ok.status_code == 200 and ok.json()["name"] == "f0.txt"
     assert stage("Not A Group!", 9).status_code == 400
+
+
+# ---------------- the CLI names pictures and their folder, and bounds what it reads ----------------
+
+def test_the_menu_names_the_pictures_the_send_choice_uploads(monkeypatch, capsys):
+    from localm.bugreport import consent
+    pic = _pic()
+    path = _save_with([pic], monkeypatch)
+    monkeypatch.setattr(bugreport, "upload_config", lambda: (URL, "tok"))
+    sent = []
+    monkeypatch.setattr(bugreport, "upload_report", lambda *a, **k: sent.append(k["attachments"]) or {"url": None})
+    consent.offer_to_send("froze", path, "", prompt=lambda _t: "1")
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "uploads the report and its 1 picture: shot.png" in shown
+    assert "Uploading 1 picture with the report" in shown and "shot.png" in shown
+    assert len(sent) == 1 and len(sent[0]) == 1
+
+
+def test_send_names_the_pictures_before_it_uploads_them(monkeypatch, capsys):
+    from localm.bugreport import consent
+    path = _save_with([_pic()], monkeypatch)
+    monkeypatch.setattr(bugreport, "upload_config", lambda: (URL, "tok"))
+    monkeypatch.setattr(bugreport, "upload_report", lambda *a, **k: {"url": None})
+    assert consent.offer_to_send("froze", path, "", auto_send=True) is True
+    assert "Uploading 1 picture with the report" in " ".join(capsys.readouterr().out.split())
+
+
+def test_the_cli_says_text_files_are_in_the_report_and_pictures_are_in_a_folder(cli_runner, tmp_path, stores_pictures):
+    from localm.cli import main
+    pic = tmp_path / "shot.png"
+    pic.write_bytes(_png(3))
+    note = tmp_path / "flow.json"
+    note.write_text('{"a": 1}', encoding="utf-8")
+    result = cli_runner.invoke(main, ["feedback", "-m", "Idea", "--attach", str(pic), "--attach", str(note)])
+    out = " ".join(result.output.split())
+    assert "Text files (flow.json) are inside the saved text" in out
+    assert "Pictures (shot.png) are kept in" in out and ".attachments" in out
+    assert "uploaded with the text only when you send it" in out
+
+
+def test_a_huge_file_is_refused_before_it_is_read_whole(cli_runner, tmp_path, stores_pictures, monkeypatch):
+    from localm.cli import main, maintenance
+    big = tmp_path / "huge.log"
+    with big.open("wb") as f:
+        f.truncate(maintenance._ATTACH_READ_LIMIT + 10)
+    result = cli_runner.invoke(main, ["feedback", "-m", "Idea", "--attach", str(big)])
+    assert result.exit_code == 1
+    assert "larger than" in " ".join(result.output.split())
+
+
+def test_a_server_that_never_recorded_a_sweep_is_logged(caplog):
+    import logging
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        transport.attachments_supported(URL, "tok", opener=Server(caps=(200, {"ok": True, "last_sweep": None, "sweep_age_hours": None})))
+    assert any("no sweep" in r.getMessage() for r in caplog.records)
+
+
+def test_a_failed_sweep_is_logged_with_its_error(caplog):
+    import logging
+    caps = {"ok": True, "sweep_age_hours": 2, "last_sweep": {"error": "no issue token (status 502)"}}
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        transport.attachments_supported(URL, "tok", opener=Server(caps=(200, caps)))
+    assert any("no issue token" in r.getMessage() for r in caplog.records)

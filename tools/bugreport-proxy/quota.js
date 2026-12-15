@@ -17,9 +17,19 @@ export const LEASE_SIZE = 20;
 export const ACCEPTING_FRACTION = 0.9;
 const STATUS_TTL_MS = 60000;
 
+export const CLAIM_LEASE_MS = 600000;
+
 export const SCHEMA_SQL =
   "CREATE TABLE IF NOT EXISTS quota (period TEXT PRIMARY KEY, bytes INTEGER NOT NULL, " +
-  "pending INTEGER NOT NULL, a INTEGER NOT NULL, bw INTEGER NOT NULL, bv INTEGER NOT NULL)";
+  "pending INTEGER NOT NULL, a INTEGER NOT NULL, bw INTEGER NOT NULL, bv INTEGER NOT NULL); " +
+  "CREATE TABLE IF NOT EXISTS claims (key TEXT PRIMARY KEY, until INTEGER NOT NULL, owner TEXT NOT NULL)";
+
+export const SQL_CLAIM =
+  "INSERT INTO claims (key, until, owner) VALUES (?1, ?2, ?3) " +
+  "ON CONFLICT(key) DO UPDATE SET until = excluded.until, owner = excluded.owner " +
+  "WHERE claims.until < ?4 RETURNING key";
+export const SQL_UNCLAIM = "DELETE FROM claims WHERE key = ?1 AND owner = ?2";
+export const SQL_PRUNE_CLAIMS = "DELETE FROM claims WHERE until < ?1";
 
 export const SQL_INHERIT =
   "INSERT OR IGNORE INTO quota (period, bytes, pending, a, bw, bv) " +
@@ -88,6 +98,48 @@ export async function reserve(env, want, now = Date.now()) {
   } catch (e) {
     console.error("quota reserve failed", (e && e.message) || String(e));
     return { ok: false, reason: "unavailable" };
+  }
+}
+
+// Claims each of *keys* (pending picture keys) for one filing, atomically per key: a key
+// another filing holds, within its lease, is not claimed. Returns { ok: true, owner } when
+// every key is claimed, { ok: false, reason: "used" } when one is held by another filing, or
+// { ok: false, reason: "unavailable" } when there is no binding or D1 failed. A partial claim
+// is given back. Never throws.
+export async function claimKeys(env, keys, now = Date.now()) {
+  const db = env.QUOTA;
+  if (!db) return { ok: false, reason: "unavailable" };
+  const owner = crypto.randomUUID();
+  try {
+    const res = await db.batch(keys.map((k) => db.prepare(SQL_CLAIM).bind(k, now + CLAIM_LEASE_MS, owner, now)));
+    const all = res.every((r) => Array.isArray(r.results) && r.results.length === 1);
+    if (all) return { ok: true, owner };
+    await unclaimKeys(env, keys, owner);
+    return { ok: false, reason: "used" };
+  } catch (e) {
+    console.error("picture claim failed", (e && e.message) || String(e));
+    await unclaimKeys(env, keys, owner);
+    return { ok: false, reason: "unavailable" };
+  }
+}
+
+// Gives back the claims *owner* holds on *keys*. Best effort; never throws.
+export async function unclaimKeys(env, keys, owner) {
+  const db = env.QUOTA;
+  if (!db || !keys.length) return;
+  try {
+    await db.batch(keys.map((k) => db.prepare(SQL_UNCLAIM).bind(k, owner)));
+  } catch (e) {
+    console.error("picture unclaim failed", (e && e.message) || String(e));
+  }
+}
+
+// Deletes the claims whose lease has run out. Best effort; never throws.
+export async function pruneClaims(env, now = Date.now()) {
+  const db = env.QUOTA;
+  if (!db) return;
+  try { await db.prepare(SQL_PRUNE_CLAIMS).bind(now).run(); } catch (e) {
+    console.error("claim prune failed", (e && e.message) || String(e));
   }
 }
 

@@ -5,7 +5,7 @@
 // (worker.js turns them into JSON responses) except servePicture, which returns a
 // Response.
 
-import { reserve, release, takeView, status as quotaStatus } from "./quota.js";
+import { reserve, release, takeView, status as quotaStatus, claimKeys, unclaimKeys } from "./quota.js";
 
 export const ATTACH_MAX_BYTES = 4194304;
 export const ATTACH_MAX_FILES = 5;
@@ -176,7 +176,9 @@ export async function uploadPicture(request, env, authorized) {
   return reply(201, { ok: true, key, bytes: size });
 }
 
-class Refused extends Error {}
+class Refused extends Error {
+  constructor(message, status = 422) { super(message); this.status = status; }
+}
 
 function parseEntries(entries) {
   if (!Array.isArray(entries) || entries.length === 0 || entries.length > ATTACH_MAX_FILES) {
@@ -201,11 +203,13 @@ async function writeRecord(bucket, rid, copies, created, issue) {
 }
 
 // Validates the pictures a report names, reserves their bytes and operations against the
-// quota, copies each to a fresh a/ key, writes the retention record and returns
-// { block, commit(number), rollback() } where block is the markdown to append to the issue
-// body; or { error: { status, body } } (422 for a picture that does not match, 507 or 503
-// when the quota refuses, 502 for a storage failure).
-export async function beginAttachments(entries, env, authorized) {
+// quota, claims each pending key for this filing (a key is used by one report only), copies
+// each to a fresh a/ key, writes the retention record and returns { block, commit(number),
+// rollback() } where block is the markdown to append to the issue body; commit also deletes
+// the pending uploads and gives their bytes back. Or { error: { status, body } } (422 for a
+// picture that does not match or was already used, 429 past the rate limit, 507 or 503 when
+// the quota refuses, 502 for a storage failure). *ip* names the caller for the rate limit.
+export async function beginAttachments(entries, env, authorized, ip = "unknown") {
   const gate = attachmentsGate(env, authorized);
   if (gate) return { error: gate };
   const bucket = env.ATTACHMENTS;
@@ -214,16 +218,27 @@ export async function beginAttachments(entries, env, authorized) {
   const created = new Date().toISOString();
   let recordWritten = false;
   let reservedBytes = 0;
+  let claim = null;
+  let pendingKeys = [];
+  let pendingSizes = [];
   const rollback = async () => {
     for (const c of copies) await quietDelete(bucket, `a/${c.key}`);
     if (recordWritten) await quietDelete(bucket, `i/${rid}`);
     await release(env, { bytes: reservedBytes });
     reservedBytes = 0;
+    if (claim) await unclaimKeys(env, pendingKeys, claim.owner);
+    claim = null;
   };
   let refusal = null;
   try {
     const parsed = parseEntries(entries);
     const n = parsed.length;
+    if (env.RATE_LIMIT) {
+      for (let i = 0; i < n; i++) {
+        const { success } = await env.RATE_LIMIT.limit({ key: `att:${ip}` });
+        if (!success) throw new Refused("rate limited: too many pictures from your network, please wait", 429);
+      }
+    }
     const got = await reserve(env, { bytes: n * ATTACH_MAX_BYTES, a: n + 4, bw: 2 * n });
     if (!got.ok) { refusal = got; throw new Refused("quota"); }
     reservedBytes = n * ATTACH_MAX_BYTES;
@@ -235,9 +250,18 @@ export async function beginAttachments(entries, env, authorized) {
         throw new Refused("a picture was not uploaded or does not match");
       }
       actual += head.size;
+      pendingSizes.push(head.size);
     }
     await release(env, { bytes: reservedBytes - actual });
     reservedBytes = actual;
+    pendingKeys = parsed.map((p) => p.key);
+    const claimed = await claimKeys(env, pendingKeys);
+    if (!claimed.ok) {
+      if (claimed.reason === "used") throw new Refused("a picture was already used by another report");
+      refusal = claimed;
+      throw new Refused("quota");
+    }
+    claim = claimed;
     for (const p of parsed) {
       const src = await bucket.get(`pending/${p.key}`);
       if (!src || !src.body) throw new Refused("a picture was not uploaded or does not match");
@@ -259,7 +283,7 @@ export async function beginAttachments(entries, env, authorized) {
   } catch (e) {
     await rollback();
     if (refusal) return { error: { ...quotaReply(refusal), body: { ...quotaReply(refusal).body, filed: false } } };
-    if (e instanceof Refused) return { error: reply(422, { error: e.message, filed: false }) };
+    if (e instanceof Refused) return { error: reply(e.status, { error: e.message, filed: false }) };
     console.error("attachment copy failed", (e && e.stack) || String(e));
     return { error: reply(502, { error: "pictures could not be stored", filed: false }) };
   }
@@ -270,10 +294,20 @@ export async function beginAttachments(entries, env, authorized) {
     rollback,
     async commit(number) {
       for (let attempt = 1; attempt <= 3; attempt++) {
-        try { await writeRecord(bucket, rid, copies, created, number); return; } catch (e) {
+        try { await writeRecord(bucket, rid, copies, created, number); break; } catch (e) {
           console.error("retention record update failed", rid, attempt, (e && e.message) || String(e));
         }
       }
+      let freed = 0;
+      for (let i = 0; i < pendingKeys.length; i++) {
+        try {
+          await bucket.delete(`pending/${pendingKeys[i]}`);
+          freed += pendingSizes[i];
+        } catch (e) {
+          console.error("pending upload delete failed", pendingKeys[i], (e && e.message) || String(e));
+        }
+      }
+      if (freed) await release(env, { bytes: freed, pending: freed });
     },
   };
 }

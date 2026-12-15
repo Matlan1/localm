@@ -246,7 +246,7 @@ test("report: pictures are copied to fresh a/ keys, linked after the report text
   const rec = bucket.store.get(records[0]).customMetadata;
   assert.equal(rec.issue, "9");
   assert.deepEqual(rec.keys.split(",").sort(), aKeys.map((k) => k.slice(2)).sort());
-  assert.equal(keysUnder(bucket, "pending/").length, 2);
+  assert.equal(keysUnder(bucket, "pending/").length, 0, "a filed report consumes its pending uploads");
 });
 
 test("report: a hostile picture name cannot change the markdown", async () => {
@@ -336,20 +336,107 @@ test("report: when the GitHub call throws the copies and the record are deleted"
   assert.equal(keysUnder(bucket, "i/").length, 0);
 });
 
-test("report: two reports naming one pending key never share a copy; the failing one cannot delete the other's picture", async () => {
+test("report: a pending key is single-use; a second report naming it is refused, files nothing and deletes nothing of the first", async () => {
   const bucket = makeBucket();
   const env = envWith(bucket);
   const good = await uploaded(env);
   const first = await postWithPictures(env, [good]);
   assert.equal(first.res.status, 201);
   const aAfterFirst = keysUnder(bucket, "a/");
-  const restore = stubFetch(async () => new Response("down", { status: 500 }));
-  try {
-    const second = await worker.fetch(reportRequest({ title: "t", body: SKELETON, attachments: [good] }), env);
-    assert.equal(second.status, 502);
-  } finally { restore(); }
+  const seen = [];
+  const second = await postWithPictures(env, [good], seen);
+  assert.equal(second.res.status, 422);
+  assert.equal(second.body.filed, false);
+  assert.equal(seen.length, 0, "no issue is filed for the reused key");
   assert.deepEqual(keysUnder(bucket, "a/"), aAfterFirst);
   assert.equal(keysUnder(bucket, "i/").length, 1);
+});
+
+test("report: reusing one pending upload cannot fill the bucket, however many reports name it", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const good = await uploaded(env);
+  let filed = 0;
+  for (let i = 0; i < 6; i++) {
+    const { res } = await postWithPictures(env, [good]);
+    if (res.status === 201) filed += 1;
+  }
+  assert.equal(filed, 1);
+  assert.equal(keysUnder(bucket, "a/").length, 1);
+});
+
+test("report: two reports filed at once with the same pending key: exactly one is filed", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const good = await uploaded(env);
+  const restore = stubFetch(githubOk([]));
+  let results;
+  try {
+    results = await Promise.all([1, 2, 3].map(() => worker.fetch(
+      reportRequest({ title: "t", body: SKELETON, attachments: [good] }), env)));
+  } finally { restore(); }
+  assert.deepEqual(results.map((r) => r.status).sort(), [201, 422, 422]);
+  assert.equal(keysUnder(bucket, "a/").length, 1);
+});
+
+test("report: a refused issue gives the pending key back so the same upload can be filed again", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const good = await uploaded(env);
+  const restore = stubFetch(async () => new Response("down", { status: 500 }));
+  try {
+    const first = await worker.fetch(reportRequest({ title: "t", body: SKELETON, attachments: [good] }), env);
+    assert.equal(first.status, 502);
+  } finally { restore(); }
+  assert.equal(keysUnder(bucket, "pending/").length, 1);
+  const again = await postWithPictures(env, [good]);
+  assert.equal(again.res.status, 201);
+});
+
+test("report: filing a report frees the pending bytes in the counters", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const png = makePng();
+  const good = await uploaded(env, png);
+  const before = env.QUOTA.db.prepare("SELECT bytes, pending FROM quota").get();
+  assert.equal(before.pending, png.length);
+  const { res } = await postWithPictures(env, [good]);
+  assert.equal(res.status, 201);
+  const after = env.QUOTA.db.prepare("SELECT bytes, pending FROM quota").get();
+  assert.equal(after.pending, 0);
+  assert.equal(after.bytes, png.length, "only the a/ copy is stored now");
+});
+
+test("report: a claim held by another filing is given up after its lease so a crashed filing does not block the key for good", async () => {
+  const { claimKeys, CLAIM_LEASE_MS } = await import("./quota.js");
+  const env = envWith(makeBucket());
+  const key = "a".repeat(32);
+  const t0 = Date.now();
+  const first = await claimKeys(env, [key], t0);
+  assert.equal(first.ok, true);
+  assert.equal((await claimKeys(env, [key], t0 + 1000)).reason, "used");
+  assert.equal((await claimKeys(env, [key], t0 + CLAIM_LEASE_MS + 1)).ok, true);
+});
+
+test("report: each named picture costs a rate-limit token when the report is filed, and a refusal files nothing", async () => {
+  const bucket = makeBucket();
+  const taken = [];
+  let allow = 100;
+  const limiter = { limit: async ({ key }) => { taken.push(key); return { success: allow-- > 0 }; } };
+  const env = envWith(bucket, { RATE_LIMIT: limiter });
+  const a = await uploaded(env, makePng());
+  const b = await uploaded(env, makePng(), { name: "b.png" });
+  taken.length = 0;
+  const { res } = await postWithPictures(env, [a, b]);
+  assert.equal(res.status, 201);
+  assert.equal(taken.filter((k) => k.startsWith("att:")).length, 2);
+  const c = await uploaded(env, makePng(), { name: "c.png" });
+  allow = 0;
+  const seen = [];
+  const denied = await postWithPictures(env, [c], seen);
+  assert.equal(denied.res.status, 429);
+  assert.equal(seen.length, 0);
+  assert.equal(keysUnder(bucket, "a/").length, 2);
 });
 
 test("report: a failed retention record write refuses the report and removes the copies", async () => {

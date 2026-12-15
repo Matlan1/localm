@@ -11,23 +11,7 @@ import { t } from "./i18n.js";
 const SAFE_IMAGE_SRC = /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]*={0,2}$/;
 const TEXT_PREVIEW_CHARS = 1200;
 
-let _capability = { text: true, images: false, reason: "", max_files: 5 };
-let _capabilityRead = null;
-
-/** Read what the server can carry once; every area shares the answer. */
-function _readCapability() {
-  if (!_capabilityRead) {
-    _capabilityRead = (async () => {
-      try {
-        const r = await fetch("/api/bug-report/attachments/capability", { headers: authHeaders() });
-        if (r.ok) _capability = { ..._capability, ...(await r.json()) };
-      } catch (_e) {
-        // An unreadable capability answer leaves the defaults in place.
-      }
-    })();
-  }
-  return _capabilityRead;
-}
+const MAX_FILES = 5;
 
 function _readBuffer(file) {
   if (typeof file.arrayBuffer === "function") return file.arrayBuffer();
@@ -197,9 +181,9 @@ export function createAttachmentArea(prefix, cardId) {
     /** Stage one File (or Blob with a name): the server cleans it, the list shows it. */
     async stageFile(file) {
       const name = file.name || "pasted-image.png";
-      if (staged.length >= (_capability.max_files || 5)) {
+      if (staged.length >= MAX_FILES) {
         toast(t("settings.bug.attach.failed",
-          { name, message: t("settings.bug.attach.tooMany", { max: _capability.max_files }) }), true);
+          { name, message: t("settings.bug.attach.tooMany", { max: MAX_FILES }) }), true);
         return null;
       }
       try {
@@ -310,8 +294,8 @@ export function createAttachmentArea(prefix, cardId) {
       if (warn) warn.hidden = staged.length === 0;
     },
 
-    /** Wire the picker, the drop area and paste on the card, and read what the server
-     *  can carry. */
+    /** Wire the picker, the drop area and paste on the card. Nothing is requested until
+     *  a file is picked, dropped or pasted. */
     async init() {
       const pick = at("attach-pick"), input = at("attach-input"), card = $(cardId);
       if (!pick || !input || !card) return;
@@ -336,9 +320,8 @@ export function createAttachmentArea(prefix, cardId) {
         ev.preventDefault();
         await area.stageFiles(files);
       });
-      await _readCapability();
       const hint = at("attach-hint");
-      if (hint) hint.textContent = t("settings.bug.attach.hint", { max: _capability.max_files });
+      if (hint) hint.textContent = t("settings.bug.attach.hint", { max: MAX_FILES });
       area.render();
     },
   };

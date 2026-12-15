@@ -21,7 +21,7 @@
 // Deploy + secrets: see README.md.
 import { isPrereleaseTag, tagAtMost } from "./versionorder.js";
 import { capability, uploadPicture, beginAttachments, servePicture } from "./attachments.js";
-import { retentionSweep } from "./retention.js";
+import { recordSweepFailure, retentionSweep } from "./retention.js";
 
 export default {
   async fetch(request, env) {
@@ -88,6 +88,7 @@ async function runRetentionSweep(env) {
   const auth = await issueToken(env);
   if (auth.error) {
     console.error("retention sweep: no issue token", auth.error.status);
+    await recordSweepFailure(env, `no issue token (status ${auth.error.status})`);
     return;
   }
   await retentionSweep(env, auth.token);
@@ -256,7 +257,8 @@ async function fileReport(request, env) {
   let report = full.slice(0, 60000);
   let pictures = null;
   if (payload.attachments !== undefined && !(Array.isArray(payload.attachments) && payload.attachments.length === 0)) {
-    pictures = await beginAttachments(payload.attachments, env, secretOk(request, env));
+    pictures = await beginAttachments(payload.attachments, env, secretOk(request, env),
+      request.headers.get("cf-connecting-ip") || "unknown");
     if (pictures.error) return json(pictures.error.body, pictures.error.status);
     report += pictures.block;
   }

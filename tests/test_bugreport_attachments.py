@@ -447,3 +447,65 @@ def _png_bytes():
     buf = io.BytesIO()
     Image.new("RGB", (4, 4), 5).save(buf, "PNG")
     return buf.getvalue()
+
+
+# ------------------------------ token shapes, hidden colour, file names ------------------------------
+
+def _shapes():
+    gh = "ghp" + "_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    return {
+        "jwt": "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0" + "." + "dBjftJeZ4CVPmB92K27uhbUJU1p1rwW1gFWFOEjXk",
+        "github": gh,
+        "github_oauth": "gho" + "_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8",
+        "github_pat": "github" + "_pat_" + "11ABCDEFG0abcdefghij_klmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUV",
+        "aws": "AK" + "IA" + "IOSFODNN7EXAMPLE",
+        "slack": "xox" + "b-123456789012-1234567890123-AbCdEfGhIjKlMnOpQrStUvWx",
+        "stripe": "sk" + "_live_" + "abcdefghijklmnop1234",
+        "huggingface": "hf" + "_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7",
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(_shapes()))
+def test_a_token_is_replaced_by_its_shape_wherever_it_stands(shape):
+    token = _shapes()[shape]
+    for name, text in [("a.log", f"pushed with {token} today\n"),
+                       ("a.txt", f"note: {token}\n"),
+                       ("a.json", json.dumps({"log": f"saw {token} here"})),
+                       ("a.yaml", f"message: saw {token} here\n")]:
+        out = _clean(name, text)
+        assert token not in out, (name, out)
+        assert "<redacted>" in out
+
+
+@pytest.mark.parametrize("line,secret,kept", [
+    ("run app --password hunter2supersecret --user bob", "hunter2supersecret", "--user bob"),
+    ("run app --token abc123DEF456 --x", "abc123DEF456", "--x"),
+    ('run app --api-key "quoted secret value" --y', "quoted secret value", "--y"),
+    ("curl -u me --secret=eq-secret-value http://h", "eq-secret-value", "http://h"),
+])
+def test_a_secret_command_line_flag_loses_its_value(line, secret, kept):
+    out = _clean("a.log", line + "\n")
+    assert secret not in out and kept in out
+
+
+def test_ordinary_text_and_already_redacted_values_are_left_alone():
+    text = "model loaded in 3 seconds, batch 512\nrun app --user bob --password <redacted>\n"
+    assert _clean("a.log", text) == text
+    once = _clean("a.log", "run app --password hunter2\n")
+    assert _clean("a.log", once) == once
+
+
+def test_the_colour_hidden_behind_transparent_pixels_is_not_kept():
+    from PIL import Image
+    img = Image.new("RGBA", (4, 4), (250, 10, 20, 0))
+    img.putpixel((1, 1), (1, 2, 3, 255))
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    out = Image.open(io.BytesIO(att.sanitize("t.png", buf.getvalue()).data))
+    assert out.getpixel((0, 0)) == (0, 0, 0, 0)
+    assert out.getpixel((1, 1)) == (1, 2, 3, 255)
+
+
+def test_the_file_name_is_scrubbed_of_an_email_address():
+    item = att.sanitize("shot of bob@corp-secret.example.png", _png_bytes())
+    assert "corp-secret" not in item.name and item.name.endswith(".png")

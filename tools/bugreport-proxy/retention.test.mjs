@@ -41,6 +41,10 @@ function github(world) {
     if (u.endsWith("/repos/Matlan1/localm")) return new Response("{}", { status: world.repoStatus ?? 200 });
     if (u.includes("/issues?state=closed")) {
       if ((world.listStatus ?? 200) !== 200) return new Response("{}", { status: world.listStatus });
+      if (world.closedPages) {
+        const p = Number(/[?&]page=(\d+)/.exec(u)[1]);
+        return new Response(JSON.stringify(world.closedPages[p - 1] || []), { status: 200 });
+      }
       return new Response(JSON.stringify(world.closed || []), { status: 200 });
     }
     if (u.includes("/issues?state=all")) {
@@ -325,6 +329,74 @@ test("scheduled registers the sweep with waitUntil and the sweep runs with the i
   } finally { globalThis.fetch = orig; }
   assert.ok(!has(b, "i/r"));
   assert.ok(has(b, "sweep/last.json"));
+});
+
+test("scheduled with no issue token writes the failure to sweep/last.json so the capability answer shows it", async () => {
+  const b = makeBucket();
+  const origError = console.error;
+  console.error = () => {};
+  const pending = [];
+  try {
+    await worker.scheduled({}, { ATTACHMENTS: b, TARGET_REPO: "Matlan1/localm" }, { waitUntil: (p) => pending.push(p) });
+    await Promise.all(pending);
+  } finally { console.error = origError; }
+  const written = JSON.parse(new TextDecoder().decode(b.store.get("sweep/last.json").bytes));
+  assert.match(written.error, /no issue token \(status 500\)/);
+  assert.ok(Number.isFinite(Date.parse(written.at)));
+});
+
+const pendingObject = (b, k, ageDays) => b.store.set(`pending/${k}`, {
+  bytes: new Uint8Array([1, 2, 3]), httpMetadata: {}, customMetadata: {}, uploaded: new Date(NOW - ageDays * DAY),
+});
+
+test("an upload no report claimed is deleted from pending/ after a day and kept before", async () => {
+  const b = makeBucket();
+  pendingObject(b, key(1), 2);
+  pendingObject(b, key(2), 0.5);
+  const { status } = await sweep(b, {});
+  assert.ok(!has(b, `pending/${key(1)}`));
+  assert.ok(has(b, `pending/${key(2)}`));
+  assert.equal(status.pending_deleted, 1);
+});
+
+test("the sweep recounts the byte counters after it deleted old pending uploads", async () => {
+  const b = makeBucket();
+  const d1 = makeD1();
+  await reserve({ QUOTA: d1 }, { bytes: 3000, pending: 3000 });
+  for (let i = 1; i <= 3; i++) {
+    b.store.set(`pending/${key(i)}`, { bytes: new Uint8Array(1000), httpMetadata: {}, customMetadata: {}, uploaded: new Date(NOW - 3 * DAY) });
+  }
+  const { status } = await sweep(b, {}, NOW, { QUOTA: d1 });
+  assert.equal(status.pending_deleted, 3);
+  const row = d1.db.prepare("SELECT bytes, pending FROM quota").get();
+  assert.equal(row.pending, 0);
+  assert.equal(row.bytes, 0);
+});
+
+test("a picture's pending upload that is still younger than a day is never deleted by the sweep", async () => {
+  const b = makeBucket();
+  for (let i = 1; i <= 3; i++) pendingObject(b, key(i), 0.9);
+  await sweep(b, {});
+  assert.equal([...b.store.keys()].filter((k) => k.startsWith("pending/")).length, 3);
+});
+
+test("the sweep prunes claims whose lease has run out and keeps live ones", async () => {
+  const b = makeBucket();
+  const d1 = makeD1();
+  d1.db.prepare("INSERT INTO claims (key, until, owner) VALUES (?, ?, ?)").run("old", NOW - 1000, "x");
+  d1.db.prepare("INSERT INTO claims (key, until, owner) VALUES (?, ?, ?)").run("live", NOW + 100000, "y");
+  await sweep(b, {}, NOW, { QUOTA: d1 });
+  assert.deepEqual(d1.db.prepare("SELECT key FROM claims").all().map((r) => r.key), ["live"]);
+});
+
+test("closed issues beyond the first 100 are found by the paged closed list without a single lookup", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "deep", issue: 250, keys: [key(1)] });
+  const page1 = Array.from({ length: 100 }, (_, i) => ({ number: 1000 + i, closed_at: iso(NOW - 10 * DAY) }));
+  const page2 = [{ number: 250, closed_at: iso(NOW - 9 * DAY) }];
+  const { calls } = await sweep(b, { closedPages: [page1, page2] });
+  assert.ok(!has(b, "i/deep"));
+  assert.equal(calls.filter((c) => /\/issues\/\d+$/.test(c)).length, 0);
 });
 
 test("scheduled without a bucket does nothing", async () => {
