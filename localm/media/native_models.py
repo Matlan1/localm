@@ -460,6 +460,9 @@ def make_router(media: str, prefix: str, plugin_backend) -> APIRouter:
             preview = (pairing.preview(media, model, picked, cands,
                                        recommended() if recommended else None)
                        if model else None)
+            check = getattr(plugin_backend, "preview_error", None)
+            if preview and check is not None and not preview.get("error"):
+                preview["error"] = check(model, picked)
             if preview and preview["defaults"]:
                 for key in ("steps", "cfg_scale"):
                     if blk.get(key) is not None:

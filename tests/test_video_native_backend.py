@@ -1146,7 +1146,7 @@ def test_an_end_image_reaches_a_model_that_uses_one(fake_video, tmp_path):
     assert sidecar["end_image"] == str(end)
 
 
-@pytest.mark.parametrize("desc", ["Wan2.1-T2V-1.3B", "Wan2.2-TI2V-5B", ""])
+@pytest.mark.parametrize("desc", ["Wan2.1-T2V-1.3B", "Wan2.2-S2V-14B", ""])
 def test_an_end_image_is_refused_by_name_on_a_model_that_ignores_it(fake_video, tmp_path, desc):
     from PIL import Image
     runner, s = fake_video
@@ -1164,10 +1164,14 @@ def test_takes_end_image_follows_the_library():
         assert native.takes_end_image({"version": "Wan 2.x", "desc": desc})
     for version in ("Hunyuan Video", "LTXAV", "MiniMax-H3"):
         assert native.takes_end_image({"version": version, "desc": ""})
-    for info in ({"version": "Wan 2.2 TI2V", "desc": "Wan2.2-TI2V-5B"},
-                 {"version": "Wan 2.x", "desc": "Wan2.1-T2V-14B"},
+    for info in ({"version": "Wan 2.x", "desc": "Wan2.1-T2V-14B"},
+                 {"version": "Wan 2.2 S2V", "desc": "Wan2.2-S2V-14B"},
                  {"version": "LingBot Video", "desc": ""}):
         assert not native.takes_end_image(info)
+        assert not native.takes_end_image(info, with_start=True)
+    ti2v = {"version": "Wan 2.2 TI2V", "desc": "Wan2.2-TI2V-5B"}
+    assert native.takes_end_image(ti2v, with_start=True)
+    assert not native.takes_end_image(ti2v)
 
 
 def test_the_recommended_model_refuses_an_end_image_before_any_load(tmp_path, monkeypatch):
@@ -1241,16 +1245,38 @@ def test_a_high_noise_model_without_a_native_model_is_refused(tmp_path):
         native.resolve_models({"native": {"high_noise_model": str(tmp_path / "h.gguf")}})
 
 
+def _registered_lora(monkeypatch, tmp_path):
+    """Register one LoRA file named ``style`` (read through the real resolve_loras)."""
+    import localm.model_manager as mm
+    lora = tmp_path / "style.safetensors"
+    lora.write_bytes(b"w")
+    monkeypatch.setattr(mm, "load_registry", lambda: {
+        "style": {"model_type": "lora", "path": str(lora)}})
+    return lora
+
+
+def test_one_lora_given_for_each_stage_keeps_both(fake_video, tmp_path, monkeypatch):
+    runner, s = fake_video
+    s, _high = _a14b_pair(monkeypatch, tmp_path, s)
+    _registered_lora(monkeypatch, tmp_path)
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, loras=[{"name": "style", "strength": 0.8, "stage": "high"},
+                                                {"name": "style", "strength": 0.5, "stage": "low"}],
+                              write_sidecar=True)
+    assert ok, msg
+    (p,) = runner.generates
+    assert [(x["multiplier"], x["is_high_noise"]) for x in p["loras"]] == [(0.8, True), (0.5, False)]
+    sidecar = json.loads((tmp_path / "clip.mp4.json").read_text(encoding="utf-8"))
+    assert [x["stage"] for x in sidecar["loras"]] == ["high", "low"]
+
+
 @pytest.mark.parametrize("stage, flags", [("both", [False, True]), ("high", [True]),
                                           ("low", [False])])
 def test_a_lora_goes_to_its_stage_of_a_two_model_job(fake_video, tmp_path, monkeypatch,
                                                      stage, flags):
     runner, s = fake_video
     s, _high = _a14b_pair(monkeypatch, tmp_path, s)
-    lora = tmp_path / "style.safetensors"
-    lora.write_bytes(b"w")
-    monkeypatch.setattr(native.pairing, "resolve_loras", lambda loras, family: (
-        [{"name": "style", "path": str(lora), "multiplier": 0.6}], []))
+    _registered_lora(monkeypatch, tmp_path)
     ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
                               height=96, loras=[{"name": "style", "strength": 0.6,
                                                  "stage": stage}], write_sidecar=False)
@@ -1261,9 +1287,7 @@ def test_a_lora_goes_to_its_stage_of_a_two_model_job(fake_video, tmp_path, monke
 
 def test_a_lora_stage_on_a_one_model_job_is_refused(fake_video, tmp_path, monkeypatch):
     runner, s = fake_video
-    monkeypatch.setattr(native.pairing, "resolve_loras", lambda loras, family: (
-        [{"name": "style", "path": str(tmp_path / "style.safetensors"), "multiplier": 1.0}],
-        []))
+    _registered_lora(monkeypatch, tmp_path)
     ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
                               height=96, loras=[{"name": "style", "stage": "high"}],
                               write_sidecar=False)
@@ -1333,3 +1357,60 @@ def test_a_high_noise_file_with_prefixed_weight_names_is_refused(fake_video, tmp
                               height=96, write_sidecar=False)
     assert not ok and "'model.diffusion_model....'" in msg and "plain" in msg
     assert runner.loads == []
+
+
+def test_ti2v_5b_takes_an_end_image_only_with_a_start_image(fake_video, tmp_path):
+    from PIL import Image
+    runner, s = fake_video
+    runner.desc = "Wan2.2-TI2V-5B"
+    start, end = tmp_path / "s.png", tmp_path / "e.png"
+    Image.new("RGB", (128, 96), (230, 20, 20)).save(start)
+    Image.new("RGB", (128, 96), (20, 20, 230)).save(end)
+    ok, msg = native.generate(s, "p", tmp_path / "a.mp4", seconds=1, fps=12, width=128,
+                              height=96, end_image=end, write_sidecar=False)
+    assert not ok and "only together with a start image" in msg
+    ok, msg = native.generate(s, "p", tmp_path / "b.mp4", seconds=1, fps=12, width=128,
+                              height=96, input_image=start, end_image=end, write_sidecar=False)
+    assert ok, msg
+    assert runner.generates[-1]["end_image"]["data"][:3] == bytes((20, 20, 230))
+
+
+def test_a_lora_stage_on_one_model_is_refused_before_the_handover(fake_video, tmp_path,
+                                                                 monkeypatch):
+    runner, s = fake_video
+    _registered_lora(monkeypatch, tmp_path)
+    msg = native.lora_refusal(s, [{"name": "style", "strength": 1.0, "stage": "low"}])
+    assert msg and "no low-noise stage" in msg
+    assert native.lora_refusal(s, [{"name": "style", "strength": 1.0}]) is None
+    pair, _high = _a14b_pair(monkeypatch, tmp_path, s)
+    assert native.lora_refusal(pair, [{"name": "style", "stage": "low"}]) is None
+    assert runner.loads == []
+
+
+def test_a_boundary_without_a_high_noise_model_is_named(fake_video, tmp_path):
+    runner, s = fake_video
+    s = dict(s, native=dict(s["native"], moe_boundary=0.9))
+    lines = []
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, write_sidecar=False, on_progress=lines.append)
+    assert ok, msg
+    assert any("applies only with a high-noise model" in line for line in lines), lines
+    assert runner.generates[0]["moe_boundary"] is None
+
+
+def test_the_picker_preview_names_a_high_noise_model_that_does_not_pair(tmp_path, monkeypatch):
+    from localm.media.sdcpp.families import FileInfo
+    from localm.plugins.builtin.video import backend as video_backend
+    main, high = tmp_path / "low.gguf", tmp_path / "high.gguf"
+    for f in (main, high):
+        f.write_bytes(b"w")
+    variants = {"low.gguf": "i2v-a14b", "high.gguf": "5b"}
+    monkeypatch.setattr(native.families, "inspect_file", lambda p: FileInfo(
+        "diffusion", "wan2.2", {"variant": variants[Path(p).name]}))
+    err = video_backend.preview_error(str(main), {"high_noise_model": str(high)})
+    assert err and "does not pair" in err
+    assert video_backend.preview_error(str(main), {"high_noise_model": str(main)}).startswith(
+        "The high-noise model is the same file")
+    assert video_backend.preview_error(str(main), {}) is None
+    assert video_backend.preview_error(str(tmp_path / "missing.gguf"),
+                                       {"high_noise_model": str(high)}) is None

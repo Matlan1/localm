@@ -3665,7 +3665,7 @@ export const I18N_EN = {
   "video.startImageLabel": "Start image (optional, image-to-video)",
   "video.startImagePlaceholder": "a generated image or an uploaded file",
   "video.endImageLabel": "End image (optional, last frame)",
-  "video.endImageNative": "Used by first-last-frame and image-to-video models (Wan FLF2V and I2V, Wan 2.2 I2V A14B, Hunyuan Video, LTX-AV); other models refuse it.",
+  "video.endImageNative": "Used by first-last-frame and image-to-video models (Wan FLF2V and I2V, Wan 2.2 I2V A14B, Wan 2.2 TI2V 5B with a start image, Hunyuan Video, LTX-AV); other models refuse it.",
   "video.endImageNoInput": "The active workflow has no end image input.",
   "workflowFields.title": "Workflow inputs",
   "workflowFields.keepsWorkflowFile": "keeps the workflow's own file",

@@ -37,7 +37,8 @@ A start image needs an image-to-video model (Wan I2V, FLF2V or TI2V); a text-to-
 such as the recommended one refuses it with a reason rather than ignoring it. An end image
 (the clip's last frame: the End image field, `end_image` in the API, `--end-image` on the
 command line) is used by Wan 2.1 FLF2V and I2V, Wan 2.2 I2V A14B, Hunyuan Video, LTX-AV and
-MiniMax-H3; any other model refuses it by name.
+MiniMax-H3, and by Wan 2.2 TI2V 5B together with a start image; any other model refuses it
+by name.
 
 A Wan 2.2 A14B model comes as two halves, high noise and low noise. Set the low-noise half
 as **Native model** and the high-noise half as **Native high-noise model**: the high-noise

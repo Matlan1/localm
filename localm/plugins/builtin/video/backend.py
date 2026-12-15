@@ -126,6 +126,13 @@ def settings(full_config: dict) -> dict:
     }
 
 
+def preview_error(model: str, picked: dict) -> Optional[str]:
+    """Why the high-noise model in *picked* (``{slot: registered name}``) does not
+    pair with the native model *model*, or None (also when none is picked)."""
+    from .backends import native
+    return native.pair_error(model, str(picked.get("high_noise_model") or ""))
+
+
 def prepare_for_job(s: dict, full_config: dict) -> dict:
     """Finish resolving *s* (from ``settings``) for one generation, in the job's
     own thread: ``auto`` re-checked against a live ComfyUI

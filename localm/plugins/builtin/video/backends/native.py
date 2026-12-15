@@ -192,6 +192,24 @@ def _high_noise(blk: dict, main_info, main_label: str,
     return name, path
 
 
+def pair_error(model: str, high_noise_model: str) -> Optional[str]:
+    """Why *high_noise_model* (a registered name or path) cannot be the high-noise
+    half for the native model *model* (``_high_noise``), or None, also when either
+    is blank. A model that cannot be resolved is left to the job, which names it."""
+    if not model.strip() or not high_noise_model.strip():
+        return None
+    try:
+        main = _resolve_file(model, "model")
+    except _ModelError:
+        return None
+    try:
+        _high_noise({"high_noise_model": high_noise_model}, families.inspect_file(main),
+                    display_name(model), main)
+    except _ModelError as e:
+        return str(e)
+    return None
+
+
 def resolve_models(s: dict) -> dict:
     """The model files the native backend would load for settings *s*:
     ``{"key", "ctx", "label", "recommended", "family", "components",
@@ -390,17 +408,22 @@ _END_IMAGE_DESCS = frozenset({"Wan2.1-I2V-14B", "Wan2.2-I2V-14B", "Wan2.1-I2V-1.
 _END_IMAGE_VERSIONS = frozenset({"Hunyuan Video", "LTXAV", "MiniMax-H3"})
 
 
-def takes_end_image(info: dict) -> bool:
+# Wan 2.2 TI2V 5B uses an end image only together with a start image.
+_END_WITH_START_DESCS = frozenset({"Wan2.2-TI2V-5B"})
+
+
+def takes_end_image(info: dict, with_start: bool = False) -> bool:
     """True when the loaded model (*info* from the worker's load: ``version``,
-    ``desc``) uses an end image."""
-    return ((info.get("desc") or "") in _END_IMAGE_DESCS
-            or (info.get("version") or "") in _END_IMAGE_VERSIONS)
+    ``desc``) uses an end image, given a start image or not (*with_start*)."""
+    desc = info.get("desc") or ""
+    return (desc in _END_IMAGE_DESCS or (info.get("version") or "") in _END_IMAGE_VERSIONS
+            or (with_start and desc in _END_WITH_START_DESCS))
 
 
 def _end_image_refusal(name: str) -> str:
     return (f"{name} cannot end on a given image. Use a first-last-frame or image-to-video "
-            "model (Wan 2.1 FLF2V or I2V, Wan 2.2 I2V A14B, Hunyuan Video, LTX-AV) in "
-            "Settings > Media > Video, or leave the end image out.")
+            "model (Wan 2.1 FLF2V or I2V, Wan 2.2 I2V A14B or TI2V 5B, Hunyuan Video, LTX-AV) "
+            "in Settings > Media > Video, or leave the end image out.")
 
 
 def _start_image_refusal(name: str) -> str:
@@ -409,10 +432,24 @@ def _start_image_refusal(name: str) -> str:
             "encoder) in Settings > Media > Video, or leave the start image out.")
 
 
+def _stage_refusal(models: dict, loras: list) -> Optional[str]:
+    """Why a LoRA of *loras* names a high- or low-noise stage the model set
+    *models* (``resolve_models``) does not have, or None."""
+    if "high_noise_diffusion_model_path" in models["ctx"]:
+        return None
+    for x in loras:
+        stage = x.get("stage") or "both"
+        if stage != "both":
+            return (f"LoRA {x.get('name')}: {models['label']} is one model, so it has no "
+                    f"{stage}-noise stage; set a high-noise model in Settings > Media > "
+                    "Video or use the stage both.")
+    return None
+
+
 def lora_refusal(s: dict, loras: list) -> Optional[str]:
-    """Why the LoRAs *loras* (``[{"name", "strength"}]``) cannot be applied to
-    the model the settings *s* resolve to (``pairing.resolve_loras``), or
-    None. A model set that does not resolve is left to ``ensure_available``,
+    """Why the LoRAs *loras* (``[{"name", "strength", "stage"?}]``) cannot be
+    applied to the model the settings *s* resolve to (``pairing.resolve_loras``,
+    or a stage the model set does not have), or None. A model set that does not resolve is left to ``ensure_available``,
     which reports it. Checked before any VRAM handover."""
     if not loras:
         return None
@@ -424,7 +461,7 @@ def lora_refusal(s: dict, loras: list) -> Optional[str]:
         pairing.resolve_loras(list(loras), models.get("family"))
     except _ModelError as e:
         return str(e)
-    return None
+    return _stage_refusal(models, list(loras))
 
 
 def refusal(*, model_overrides=None, placement=None, width=None, height=None,
@@ -756,14 +793,15 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
     except _ModelError as e:
         return False, str(e)
     two_models = "high_noise_diffusion_model_path" in models["ctx"]
-    stage_of = {str(x.get("name")): x.get("stage") or "both" for x in (loras or [])}
+    refused = _stage_refusal(models, lora_files)
+    if refused:
+        return False, refused
+    if blk.get("moe_boundary") is not None and not two_models:
+        say("The high-noise boundary in Settings applies only with a high-noise model, so it "
+            "is not used for this job.")
     lora_entries = []
     for x in lora_files:
-        stage = stage_of.get(x["name"], "both")
-        if stage != "both" and not two_models:
-            return False, (f"LoRA {x['name']}: {models['label']} is one model, so it has no "
-                           f"{stage}-noise stage; set a high-noise model in Settings > Media > "
-                           "Video or use the stage both.")
+        stage = x.get("stage") or "both"
         for high in ((False, True) if two_models and stage == "both"
                      else (stage == "high",)):
             lora_entries.append({"path": x["path"], "multiplier": x["multiplier"],
@@ -818,7 +856,10 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
                                "a video generation model.")
             if input_image and "-T2V-" in (info.get("desc") or ""):
                 return False, _start_image_refusal(models["label"])
-            if end_image and not takes_end_image(info):
+            if end_image and not takes_end_image(info, with_start=bool(input_image)):
+                if (info.get("desc") or "") in _END_WITH_START_DESCS:
+                    return False, (f"{models['label']} uses an end image only together with a "
+                                   "start image; give a start image too.")
                 return False, _end_image_refusal(models["label"])
             init = (_load_init_image(Path(input_image), width, height, say)
                     if input_image else None)
@@ -902,8 +943,8 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
                                        (models.get("registered") or {}).items()
                                        if k != "model"} or None),
                     "loras": [{"name": x["name"], "strength": x["multiplier"],
-                               **({"stage": stage_of[x["name"]]}
-                                  if stage_of.get(x["name"], "both") != "both" else {}),
+                               **({"stage": x["stage"]}
+                                  if x.get("stage", "both") != "both" else {}),
                                **({} if x.get("checked", True) else {"family_checked": False})}
                               for x in lora_files] or None,
                     "runtime": f"stable-diffusion.cpp {sd_runtime.pins.TAG} ({rt.backend})",

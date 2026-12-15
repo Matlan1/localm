@@ -211,7 +211,13 @@ def preview_png(width: int, height: int, channel: int, data: bytes) -> bytes:
 
 
 def _make_callbacks(resp_q):
+    """The log, progress and preview callbacks of the library. In debug mode
+    (``debuglog.log_file_path``) every library log line below WARN is also written
+    to the debug log, with the prompt and model paths redacted (``_redacted``)."""
+    from localm.debuglog import log_file_path
+
     from . import _binding as b
+    debug_lines = log_file_path() is not None
 
     def _log(level, text, _data):
         try:
@@ -220,6 +226,9 @@ def _make_callbacks(resp_q):
             return
         if not msg:
             return
+        if debug_lines and level < b.SD_LOG_WARN:
+            from localm.debuglog import logger
+            logger.debug("sd.cpp: %s", _redacted(msg))
         low = msg.lower()
         if "decoding" in low and "latent" in low:
             _State.decoding = True
