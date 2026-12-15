@@ -214,17 +214,21 @@ async def video(req: VideoRequest, request: Request):
                 s["native"] = dict(s.get("native") or {}, flow_shift=req.flow_shift)
         elif native_loras:
             job.push({"type": "line", "text":
-                      "LoRAs chosen this way apply to the native backend only."})
+                      "LoRAs chosen this way apply to the native backend only; with "
+                      "ComfyUI pick the file of the workflow's own LoRA loader in the "
+                      "Workflow panel and set its strength with Add field."})
             return False
         elif req.flow_shift is not None:
             job.push({"type": "line", "text":
-                      "Flow shift applies to the native backend; with ComfyUI set it in "
-                      "the workflow."})
+                      "Flow shift applies to the native backend; with ComfyUI set the "
+                      "workflow's own shift field (Add field on the Video page, "
+                      "workflow_inputs in the API, --set on the command line)."})
             return False
         elif native_extras:
             job.push({"type": "line", "text":
                       "Sampler and scheduler apply to the native backend; with ComfyUI "
-                      "set them in the workflow."})
+                      "set the workflow's own sampler fields (Add field on the Video page, "
+                      "workflow_inputs in the API, --set on the command line)."})
             return False
         ok, msg = _backend.ensure_available(
             s, on_progress=lambda t: job.push({"type": "line", "text": t}))
