@@ -11,7 +11,7 @@ value clears the setting, so the slot is picked automatically.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -30,12 +30,13 @@ def media_keys(media: str) -> tuple:
     """The choice keys a *media* request may set."""
     if media == "music":
         return MUSIC_KEYS
-    return ("model",) + MEDIA_SLOTS[media]
+    return ("model",) + MEDIA_SLOTS[media] + (("high_noise_model",) if media == "video" else ())
 
 
 class LoraChoice(BaseModel):
     name: str
     strength: float = Field(default=1.0, ge=-4.0, le=4.0, allow_inf_nan=False)
+    stage: Literal["both", "high", "low"] = "both"
 
 
 class HiresChoice(BaseModel):
@@ -284,8 +285,9 @@ def validate_choice(native_models: Optional[dict], media: str,
 
 
 def validate_loras(loras: Optional[list], reg: Optional[dict] = None) -> list:
-    """*loras* (``LoraChoice`` items) as ``[{"name", "strength"}]``; each name
-    must be a registered ``lora`` entry. Raises ``ValueError``."""
+    """*loras* (``LoraChoice`` items) as ``[{"name", "strength"}]``, plus
+    ``"stage"`` when it is not ``both``; each name must be a registered ``lora``
+    entry. Raises ``ValueError``."""
     if not loras:
         return []
     if len(loras) > MAX_LORAS:
@@ -299,7 +301,9 @@ def validate_loras(loras: Optional[list], reg: Optional[dict] = None) -> list:
         entry = reg.get(name)
         if not isinstance(entry, dict) or entry.get("model_type") != "lora":
             raise ValueError(f"'{name}' is not a registered LoRA.")
-        out.append({"name": name, "strength": float(item.strength)})
+        stage = getattr(item, "stage", "both")
+        out.append({"name": name, "strength": float(item.strength),
+                    **({"stage": stage} if stage != "both" else {})})
     return out
 
 
@@ -313,7 +317,7 @@ def apply_choice(s: dict, choice: dict) -> dict:
     out = dict(s)
     blk = dict(s.get("native") or {}) if isinstance(s.get("native"), dict) else {}
     if "model" in choice and choice["model"] != str(blk.get("model") or "").strip():
-        for slot in set(MEDIA_SLOTS["image"]) | set(MEDIA_SLOTS["video"]):
+        for slot in set(MEDIA_SLOTS["image"]) | set(MEDIA_SLOTS["video"]) | {"high_noise_model"}:
             blk.pop(slot, None)
     blk.update(choice)
     out["native"] = blk
@@ -322,9 +326,13 @@ def apply_choice(s: dict, choice: dict) -> dict:
 
 def check_request(native_models: Optional[dict], loras: Optional[list],
                   media: str) -> tuple[dict, list]:
-    """Validate a request's choices; a bad one is a 400."""
+    """Validate a request's choices; a bad one is a 400, and so is a LoRA stage
+    for any *media* but video."""
     try:
-        return validate_choice(native_models, media), validate_loras(loras)
+        checked = validate_loras(loras)
+        if media != "video" and any("stage" in x for x in checked):
+            raise ValueError("A LoRA stage (high or low noise) applies to video only.")
+        return validate_choice(native_models, media), checked
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
@@ -419,7 +427,9 @@ def make_router(media: str, prefix: str, plugin_backend) -> APIRouter:
     """``GET /api/<prefix>/native-models``: the picker options for *media*
     (``pairing.native_options``), the settings' current choice, and a preview
     (``pairing.preview``) of what a job would load for the model and slots in
-    the query string (or the settings when the query names no model). For a
+    the query string (or the settings when the query names no model); a backend's
+    ``preview_high_noise`` hook adds the video high-noise model as its own
+    component, apart from the companion slots. For a
     caller other than the local operator every string in the response is
     path-scrubbed (``http_server.path_formatter``)."""
     router = APIRouter()
@@ -429,7 +439,7 @@ def make_router(media: str, prefix: str, plugin_backend) -> APIRouter:
         from localm.inference._threadpool_timeout import (
             ThreadCallTimeout, run_in_threadpool_bounded,
         )
-        keys = ("model",) + MEDIA_SLOTS[media]
+        keys = media_keys(media)
         query = {k: v for k, v in request.query_params.items() if k in keys}
         try:
             query = validate_choice(query, media)
@@ -448,10 +458,16 @@ def make_router(media: str, prefix: str, plugin_backend) -> APIRouter:
             picked = {k: query.get(k, "" if other_model and k != "model" else configured[k])
                       for k in keys}
             model = picked.pop("model", "")
+            high_hook = getattr(plugin_backend, "preview_high_noise", None)
+            high = picked.pop("high_noise_model", "") if high_hook is not None else ""
             recommended = getattr(plugin_backend, "recommended_defaults", None)
             preview = (pairing.preview(media, model, picked, cands,
                                        recommended() if recommended else None)
                        if model else None)
+            if preview and high and high_hook is not None:
+                part = high_hook(model, high)
+                preview["components"]["high_noise_model"] = part["component"]
+                preview["notes"] = list(preview["notes"]) + part["notes"]
             if preview and preview["defaults"]:
                 for key in ("steps", "cfg_scale"):
                     if blk.get(key) is not None:

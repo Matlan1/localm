@@ -262,11 +262,13 @@ def _workflow_input_options(f):
              "loader's title, its node id, or start_image / end_image (repeatable).")(f)
 
 
-def _workflow_kwargs(media_backend, s: dict, inputs, sets, named: dict) -> dict:
+def _workflow_kwargs(media_backend, s: dict, inputs, sets, named: dict,
+                     native_keys: tuple = ()) -> dict:
     """``generate`` keyword arguments for ``--input``/``--set`` and the command's
-    named files (*named*: ``{"end_image": path or None, ...}``). Exits 2 on a
-    malformed option, a file that does not exist, or any of them on a backend
-    that takes no workflow (the built-in one)."""
+    named files (*named*: ``{"end_image": path or None, ...}``). On a backend that
+    takes no workflow (the built-in one) the files keyed by *native_keys* go to it
+    as keyword arguments of those names. Exits 2 on a malformed option, a file that
+    does not exist, or on the built-in backend any field or any other file."""
     import json as _json
 
     from rich.markup import escape
@@ -306,9 +308,11 @@ def _workflow_kwargs(media_backend, s: dict, inputs, sets, named: dict) -> dict:
     if not files and not fields:
         return {}
     if media_backend.supports(s, "SUPPORTS_JOB_OPTIONS"):
-        refused = request_inputs.native_refusal(files=files, workflow_inputs=fields or None)
+        refused = request_inputs.native_refusal(files=files, workflow_inputs=fields or None,
+                                                start_keys=native_keys)
         if refused:
             _fail(refused)
+        return {k: files[k] for k in native_keys if k in files}
     out: dict = {"owner": True}
     if files:
         out["images"] = files
@@ -596,7 +600,8 @@ def video_cmd(prompt, negative, duration, fps, width, height, input_image,
     _cfg = load_config()
     video_backend = _media_plugin("video", "backend")
     s = video_backend.prepare_for_job(video_backend.settings(_cfg), _cfg)
-    kwargs.update(_workflow_kwargs(video_backend, s, inputs, sets, {"end_image": end_image}))
+    kwargs.update(_workflow_kwargs(video_backend, s, inputs, sets, {"end_image": end_image},
+                                   native_keys=("end_image",)))
     _via_backend(video_backend, s, prompt, out_path, "video", explicit=bool(out),
                  seconds=duration, fps=fps,
                  input_image=Path(input_image) if input_image else None, **kwargs)

@@ -228,3 +228,18 @@ test("a model missing companion files offers their download instead of a command
   assert.equal(pulls[0].sha256, VAE.source.sha256);
   assert.equal(pulls[0].model_type, "vae");
 });
+
+test("the picker shows a set high-noise model as its own line, with the preview's notes", async () => {
+  const over = (model) => model && ({
+    model, kind: "diffusion", family: "wan2.2", family_label: "Wan 2.2", needs: [],
+    components: { high_noise_model: { name: "Wan-HighNoise", auto: false } },
+    missing: [], notes: ["They look swapped."], error: null });
+  const { win, $ } = app({ previewOver: over });
+  await settle(win, "await refreshImageBackend(); imageModelPicker.state.models = { model: 'fluxunchained' }; await imageModelPicker.refresh();");
+  const mount = $("img-native-models");
+  const line = mount.querySelector(".native-high-noise");
+  assert.ok(line, "a line for the high-noise model");
+  assert.equal(line.textContent, "High-noise model: Wan-HighNoise (runs the first steps)");
+  assert.match(mount.textContent, /They look swapped\./);
+  assert.equal(mount.querySelector("select[data-slot='high_noise_model']"), null);
+});
