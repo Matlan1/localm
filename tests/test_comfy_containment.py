@@ -1067,11 +1067,12 @@ _FAILED_EXITS = {
     "failed_fetch": (_set(view_fails=True), "Failed to download"),
 }
 _EXIT_IDS = list(_FAILED_EXITS)
+_UPLOADED_EXIT_IDS = [e for e in _EXIT_IDS if e != "preflight"]
 _GENS = ["image", "video"]
 
 
 @pytest.mark.parametrize("gen", _GENS)
-@pytest.mark.parametrize("exit_path", _EXIT_IDS)
+@pytest.mark.parametrize("exit_path", _UPLOADED_EXIT_IDS)
 def test_a_failed_job_removes_its_input_copy(stub, tmp_path, monkeypatch, gen, exit_path):
     prepare, says = _FAILED_EXITS[exit_path]
     kwargs = prepare(stub)
@@ -1089,7 +1090,7 @@ def test_a_failed_job_removes_its_input_copy(stub, tmp_path, monkeypatch, gen, e
 
 
 @pytest.mark.parametrize("gen", _GENS)
-@pytest.mark.parametrize("exit_path", _EXIT_IDS)
+@pytest.mark.parametrize("exit_path", _UPLOADED_EXIT_IDS)
 def test_a_failed_removal_is_in_the_failed_jobs_message(stub, tmp_path, monkeypatch, gen, exit_path):
     prepare, says = _FAILED_EXITS[exit_path]
     kwargs = prepare(stub)
@@ -1115,6 +1116,16 @@ def test_without_delete_outputs_a_failed_job_keeps_its_input_copy(
     assert not ok
     assert _input_files(stub) == stub.uploaded_names
     assert "WARNING" not in msg
+
+
+@pytest.mark.parametrize("gen", _GENS)
+def test_a_missing_model_is_refused_before_anything_is_uploaded(stub, tmp_path, monkeypatch, gen):
+    prepare, says = _FAILED_EXITS["preflight"]
+    kwargs = prepare(stub)
+    ok, msg = _generate(gen, stub, tmp_path, monkeypatch, **kwargs)
+    assert not ok and says in msg
+    assert stub.uploaded_names == []
+    assert _input_files(stub) == []
 
 
 @pytest.mark.parametrize("gen", _GENS)
@@ -1262,11 +1273,11 @@ def test_a_workflow_the_image_builder_cannot_shape_uploads_nothing(stub, tmp_pat
     monkeypatch.setattr(comfy, "workflow_path", lambda: workflow)
     source = tmp_path / "photo.png"
     source.write_bytes(_minimal_png())
-    with pytest.raises(KeyError):
-        comfy.generate_image(
-            "a cat", tmp_path / "img.png", api_url=stub.base_url, input_image=source,
-            delete_outputs=True, write_sidecar=False)
+    ok, msg = comfy.generate_image(
+        "a cat", tmp_path / "img.png", api_url=stub.base_url, input_image=source,
+        delete_outputs=True, write_sidecar=False)
     assert stub.uploaded_names == []
+    assert not ok and "sampler" in msg.lower()
 
 
 # --------------------------------------------------------------------------- #

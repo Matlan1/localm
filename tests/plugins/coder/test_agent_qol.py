@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from localm.storekit import replace_file
+from localm.plugins.coder.tools import files as files_module
 from localm.plugins.coder.audit import SessionMode
 from localm.plugins.coder.tools import ToolDef, ToolResult
 from tests.conftest import final_answer as _final_answer
@@ -86,6 +88,7 @@ class TestChangedFiles:
         not the intermediate state."""
         (tmp_path / "a.txt").write_text("v1\n", encoding="utf-8")
         agent = _make_agent(tmp_path, [
+            _tc("read_file", path="a.txt"),
             _tc("write_file", path="a.txt", content="v2\n"),
             _tc("edit_file", path="a.txt", old="v2", new="v3"),
             "Done."])
@@ -159,20 +162,19 @@ class TestChangedFiles:
         _post_tool_success's search_replace branch does not gate on it."""
         (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
         (tmp_path / "b.py").write_text("x = 1\n", encoding="utf-8")
-        real_write = Path.write_text
         calls = {"n": 0}
 
-        def failing_write(self, *args, **kwargs):
+        def failing_write(path, data):
             calls["n"] += 1
-            if calls["n"] == 2:
+            if calls["n"] >= 2:                 # the second write and the put back
                 raise OSError("disk full")
-            return real_write(self, *args, **kwargs)
+            return replace_file(path, data)
 
         agent = _make_agent(tmp_path, [
             _tc("search_replace", pattern="x = 1", replacement="x = 2",
                 glob="*.py"),
             "Done."])
-        with patch.object(Path, "write_text", failing_write):
+        with patch.object(files_module, "replace_file", failing_write):
             agent.run_task("bump the constant in both files")
         files = agent.changed_files()
         assert len(files) == 1          # only the file that actually wrote
@@ -628,7 +630,7 @@ class TestToolResultAlwaysEmitted:
         # 3) patch-mode: write_file intercepted as a diff, not applied to disk.
         agent.patch_mode = True
         r3 = agent._execute_tool(
-            _make_call("write_file", path="in_scope.py", content="x = 2\n"),
+            _make_call("write_file", path="in_scope.py", content="x = 1\ny = 2\n"),
             interactive=False)
         agent.patch_mode = False
         assert r3.ok and "[patch-mode]" in r3.output

@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
+from localm.storekit import replace_file
+
 import localm.plugins.coder.agent as _agent
 from ..display import (
     ActivitySpinner, console, consume_confirm_always,
@@ -365,6 +367,9 @@ class _ExecutionMixin:
         restricted: bool
         _session_tests: Any
         language_context: Any
+        def _build_messages(self) -> list[dict]: ...
+        @staticmethod
+        def _message_text(message: dict) -> str: ...
         def _written_files(self, captured: bool = False,
                            keep_gone: bool = False) -> list[dict]: ...
         _undo_stack: list
@@ -1155,6 +1160,18 @@ class _ExecutionMixin:
                            summary=f"outside scope '{self.scope}'")
                 return result
 
+        # A whole-file write that would lose text of the file is not run, and is
+        # not captured as a diff either.
+        lost = self._overwrite_loss(call)
+        if lost is not None:
+            result = self._track_tool_failure(call, ToolResult.error(lost))
+            self._audit.notice("write_would_lose_text", lost)
+            if interactive:
+                print_tool_error(call.name, result.output)
+            self._emit("tool_result", tool=call.name, ok=False,
+                       summary="not run: the write would lose text of the file")
+            return result
+
         # Patch-mode: intercept write tools, accumulate diffs, do not touch disk.
         # A write tool the interceptor cannot express as a diff must NOT fall
         # through to a real disk write. search_replace is eligible too
@@ -1842,6 +1859,37 @@ class _ExecutionMixin:
                 break
             agent = getattr(agent, "parent", None)
 
+    def _overwrite_loss(self, call: ToolCall) -> Optional[str]:
+        """Why the ``write_file`` *call* is refused for losing text of the file
+        it replaces (``tools.files.overwrite_loss_refusal``, judged against the
+        messages of the request the call answers, else the current history),
+        or None. None for any other call and for a file that does not exist."""
+        if call.name != "write_file":
+            return None
+        path, content = call.args.get("path"), call.args.get("content")
+        if not path or not isinstance(path, str) or not isinstance(content, str):
+            return None
+        from ..tools.files import _confine, flag_is_set, overwrite_loss_refusal
+        try:
+            target = _confine(self.cwd, path)
+        except PermissionError:
+            return None
+        before = self._patch_overlay.current(target) if self.patch_mode else None
+        if before is None:
+            if not target.is_file():
+                return None
+            try:
+                before = target.read_text(encoding="utf-8", errors="replace")
+            except OSError as e:
+                return (f"write_file was NOT run: {path} could not be read ({e}), "
+                        "so what the write would replace is not known.")
+        shown = getattr(self, "_shown_messages", None)
+        if shown is None:
+            shown = self._build_messages()
+        return overwrite_loss_refusal(
+            path, before, content, [self._message_text(m) for m in shown],
+            flag_is_set(call.args.get("allow_shrink")))
+
     def _pre_confirm_refusal(self, call: ToolCall) -> Optional[str]:
         """Why *call* is certain to be refused whatever the user answers, in the
         words the tool itself would answer with, or None. Checked before anyone
@@ -2498,14 +2546,15 @@ class _ExecutionMixin:
         """
         Return the accumulated unified diff (and optionally write it to a file).
 
-        Clears the internal patch buffer.
+        Clears the internal patch buffer. A file that cannot be written raises
+        and leaves the buffer as it was.
         """
         content = self.current_patch()
-        self._patch_chunks.clear()
-        self._patch_overlay.clear()
         if output_path is not None:
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_text(content, encoding="utf-8", newline="")
+            replace_file(output_path, content.encode("utf-8"))
+        self._patch_chunks.clear()
+        self._patch_overlay.clear()
         return content
 
     def _confirm_agent_label(self) -> Optional[str]:

@@ -7,6 +7,7 @@ import { chat, deleteAllServerConversations, lsSetScoped, retainConversations } 
 import { $, authHeaders, confirmDanger, el, jobStatusWord, openModal, reloadApp, showInlineError, streamJob, streamJobToLog, toast } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
+import { fitTable } from "../app/table-fit.js";
 import { pickPath } from "../app/picker.js";
 import { caps, refreshKbSelect } from "../app/settings-perf.js";
 
@@ -175,6 +176,7 @@ export async function refreshKnowledgePage() {
   }
   table.appendChild(tbody);
   box.appendChild(table);
+  fitTable(box);
 }
 
 /* ---- Embedding model: status + one-click setup / model picker ---------- */

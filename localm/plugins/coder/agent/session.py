@@ -331,9 +331,7 @@ class _SessionMixin:
         gen_kwargs is rebuilt from the NEW model's profile plus only the
         caller-explicit keys recorded at construction (see
         _explicit_gen_kwargs), so a value the OLD model's profile filled in
-        does not survive as if it had been chosen for the new one. max_tokens
-        follows _max_tokens_explicit: recomputed via cli_max_tokens for the
-        new model when it was itself profile-derived, left alone otherwise.
+        does not survive as if it had been chosen for the new one.
         The grammar-unsupported latches are cleared too, since they describe
         the backend that was loaded before this switch.
         """
@@ -354,15 +352,11 @@ class _SessionMixin:
                 self._family_id = f"{model} {src}"
         except Exception:
             pass
-        from ..harness_profiles import agent_gen_overrides, cli_max_tokens
+        from ..harness_profiles import agent_gen_overrides
         explicit = {k: self.gen_kwargs[k] for k in self._explicit_gen_kwargs
                     if k in self.gen_kwargs}
-        new_gen_kwargs = {**agent_gen_overrides(model, getattr(self, "backend", None)), **explicit}
-        if self._max_tokens_explicit is False:
-            new_gen_kwargs["max_tokens"] = cli_max_tokens(model)
-        elif "max_tokens" in self.gen_kwargs:
-            new_gen_kwargs["max_tokens"] = self.gen_kwargs["max_tokens"]
-        self.gen_kwargs = new_gen_kwargs
+        self.gen_kwargs = {**agent_gen_overrides(model, getattr(self, "backend", None)),
+                           **explicit}
         self._grammar_confirmed_unsupported = False
         self._lazy_grammar_confirmed_unsupported = False
         self._usage_base = None

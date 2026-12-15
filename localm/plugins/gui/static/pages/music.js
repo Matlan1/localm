@@ -13,6 +13,7 @@ import { createNativeWorkflowCard, nwfNumber, nwfSetField } from "../app/native-
 import { chatPageModelChoice } from "../app/slash.js";
 import { hideStop, showStop } from "./images.js";
 import { modelOverrides } from "./workflow.js";
+import { clearWorkflowFields, collectWorkflowFields, refreshWorkflowFields, workflowPanelHooks } from "../app/workflow-fields.js";
 
 /* ================================================================ */
 /*  Music library                                                    */
@@ -202,6 +203,22 @@ function renderBackendNote() {
   note.hidden = !text;
 }
 
+/* Read the active ComfyUI workflow's own inputs (a reference audio loader and
+   any field the user shows) into this page; the encoder values show for
+   ComfyUI only. */
+export async function refreshMusicWorkflowFields() {
+  const native = musicBackend.active === "native";
+  for (const node of document.querySelectorAll("#view-music .music-comfy-only")) {
+    node.hidden = native;
+  }
+  if (native) {
+    clearWorkflowFields("music", "music-workflow-fields");
+    return;
+  }
+  await refreshWorkflowFields("music", "music-workflow-fields");
+}
+workflowPanelHooks.music = refreshMusicWorkflowFields;
+
 export async function refreshMusicBackend() {
   let data;
   try {
@@ -230,6 +247,7 @@ export async function refreshMusicBackend() {
     if (native) musicModelPicker.refresh();
   }
   setV1Visible(native && musicModelPicker.isV1());
+  refreshMusicWorkflowFields();
 }
 
 /* ================================================================ */
@@ -273,6 +291,18 @@ $("music-generate").onclick = async () => {
     const shift = nwfNumber("music-shift");
     if (shift !== null) body.shift = shift;
     Object.assign(body, musicV1Fields());
+  }
+  if (!native) {
+    const bpm = $("music-bpm").value.trim();
+    if (bpm !== "" && !Number.isNaN(Number(bpm))) body.bpm = Number(bpm);
+    for (const [field, id] of [["keyscale", "music-key"], ["timesignature", "music-time-signature"],
+                               ["language", "music-language"]]) {
+      const v = $(id).value.trim();
+      if (v) body[field] = v;
+    }
+    const fields = collectWorkflowFields("music");
+    if (fields.error) { toast(fields.error, true); return; }
+    Object.assign(body, fields);
   }
   await musicJobs.run(() => runMusicJob(async (log) => {
     const proceed = await checkModelsBeforeGenerate("music", log,
