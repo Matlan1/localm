@@ -370,9 +370,21 @@ export function loadNoticeCard(n) {
   actions.appendChild(_noticeButton(t("loadNotice.dismiss"), () => {
     _dismissedNotices.set(n.model, n.at);
     renderLoadNotices();
+    _forgetNoticeOnServer(n.model);
   }));
   card.appendChild(actions);
   return card;
+}
+
+/** Tell the server to forget the notice of *model*, so no other page shows it again. */
+async function _forgetNoticeOnServer(model) {
+  try {
+    await fetch("/api/load-notices/dismiss", {
+      method: "POST",
+      headers: { ...authHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ model }),
+    });
+  } catch { /* the card stays hidden on this page */ }
 }
 
 async function _loadAgain(model) {

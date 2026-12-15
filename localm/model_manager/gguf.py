@@ -2428,7 +2428,7 @@ def _gguf_declared_min_size(path: Path) -> Optional[int]:
     own GGUF header declares: the byte offset, from the start of the file, at
     which the LAST tensor's data begins. Tensor-info offsets are relative to
     the start of the tensor-data section (right after the KV+tensor-info
-    block, alignment-padded) - the same layout gguf_moe_pinned_expert_bytes
+    block, padded to the header's ``general.alignment``, else 32) - the same layout gguf_moe_pinned_expert_bytes
     above walks, and this mirrors its parsing.
 
     NOT the full expected file size: that needs each tensor's exact byte
@@ -2454,10 +2454,16 @@ def _gguf_declared_min_size(path: Path) -> Optional[int]:
             tensor_count, kv_count = struct.unpack("<QQ", f.read(16))
             if tensor_count > _GGUF_MAX_TENSOR_COUNT:
                 return None
+            alignment = _GGUF_DEFAULT_ALIGNMENT
             for _ in range(kv_count):
-                _gguf_read_string_stream(f)          # key (value unused here)
+                key = _gguf_read_string_stream(f)
                 (vtype,) = struct.unpack("<I", f.read(4))
-                _gguf_skip_value_stream(f, vtype)
+                if key == "general.alignment" and vtype == _GGUF_TYPE_UINT32:
+                    (declared_alignment,) = struct.unpack("<I", f.read(4))
+                    if declared_alignment > 0:
+                        alignment = declared_alignment
+                else:
+                    _gguf_skip_value_stream(f, vtype)
             max_offset = 0
             for _ in range(tensor_count):
                 _gguf_read_string_stream(f)          # name (unused here)
@@ -2476,9 +2482,9 @@ def _gguf_declared_min_size(path: Path) -> Optional[int]:
 
     if tensor_count == 0:
         return None
-    remainder = data_start % _GGUF_DEFAULT_ALIGNMENT
+    remainder = data_start % alignment
     if remainder:
-        data_start += _GGUF_DEFAULT_ALIGNMENT - remainder
+        data_start += alignment - remainder
     return data_start + max_offset
 
 

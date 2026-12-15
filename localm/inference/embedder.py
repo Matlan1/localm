@@ -2018,6 +2018,16 @@ _SWAP_DEGRADED = {
 }
 
 
+def _embedder_file_refusal(path: str) -> Optional[str]:
+    """The sentence refusing the embedding model file *path* because the file is cut
+    short (``gguf_truncated_reason``), or None when nothing shows it. Reads only the
+    header; never raises."""
+    from localm.inference.backends.gguf import _damaged_message
+    from localm.model_manager.gguf import gguf_truncated_reason
+    cut = gguf_truncated_reason(Path(path))
+    return None if cut is None else _damaged_message(Path(path).name, cut)
+
+
 def _maybe_swap_for_embedder(path: str, n_gpu_layers: int) -> Optional[str]:
     """Before the embedder's native load, evict a resident chat model when it
     would not otherwise fit - the SAME VRAM-aware swap the image/music/video
@@ -2217,7 +2227,9 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
             # evict_chat_for_embedder() and decide_embedder_swap() are idempotent,
             # and the load below re-checks the singleton state.
             _emit_stage(on_progress, "Checking VRAM (may evict a resident chat model)...")
-            swap_status = _maybe_swap_for_embedder(path, intent_ngl)
+            file_refusal = _embedder_file_refusal(path)
+            swap_status = (None if file_refusal is not None
+                           else _maybe_swap_for_embedder(path, intent_ngl))
             if swap_status in _SWAP_DEGRADED:
                 _emit_stage(on_progress,
                             f"Could not free VRAM: {_SWAP_DEGRADED[swap_status]}.")
@@ -2252,6 +2264,8 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                         # _reload's spawn_and_load() passes no override.
                         _emit_stage(on_progress,
                                    "Loading into memory (this can take up to five minutes)...")
+                        if file_refusal is not None:
+                            raise RuntimeError(file_refusal)
                         new = IsolatedEmbedder(
                             path, n_gpu_layers=ngl, pooling_type=pooling,
                             gpu_fallback_reason=placement_reason)
@@ -2285,7 +2299,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                         # against that identity.
                         _LOAD_FAILED_SPEC = cur_spec
                         _LAST_ERROR = str(e)
-                        load_notices.record_now(str(cur_spec), e)
+                        load_notices.record_now(str(cur_spec), e, kind="embedder")
                         kept = getattr(_EMBEDDER, "loaded_spec", None)
                         logger.warning(
                             "could not load embedding model %s (%s); %s", path, e,

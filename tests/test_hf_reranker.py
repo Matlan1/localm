@@ -504,6 +504,27 @@ class TestFailedRestart:
         finally:
             load_notices.reset()
 
+    def test_a_restart_that_works_clears_the_notice_of_the_earlier_failure(self, tmp_path):
+        from localm.inference import load_notices
+        from localm.inference.backends.base import ModelRefusedError
+        load_notices.reset()
+        hf = self._resident(tmp_path)
+        name = Path(hf.model_path).name
+        load_notices.record(name, ModelRefusedError("worker exited during load"),
+                            fingerprint="f", kind="reranker")
+
+        class _Restarts(_FailingBackend):
+            def load(self):
+                self.loads += 1
+
+        hf._backend = _Restarts()
+        try:
+            hf._restart()
+            assert hf._backend.loads == 1
+            assert name not in load_notices._NOTICES
+        finally:
+            load_notices.reset()
+
 
 def _build_reward_model(folder):
     """A tiny random LlamaForSequenceClassification (one output) whose tokenizer

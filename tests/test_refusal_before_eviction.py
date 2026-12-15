@@ -323,3 +323,42 @@ def test_a_capability_routed_switch_marks_its_engine_and_an_explicit_one_clears_
     engine._loaded = False
     asyncio.run(hs.switch_engine("incoming", lambda n: engine))
     assert engine.routed_load is False
+
+
+def test_a_registered_model_whose_files_are_missing_is_kept_as_a_notice_and_evicts_nothing(
+        tight_box, monkeypatch):
+    from localm.inference import load_notices
+    load_notices.reset()
+    resident = _seat_resident()
+    monkeypatch.setattr("localm.model_manager.get_model_info",
+                        lambda n: None if n == "incoming" else (f"models/{n}.gguf", "hint"))
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(hs.switch_engine("incoming", lambda n: _Passing(n)))
+    assert caught.value.status_code == 404
+    assert "Model files not found: incoming" in load_notices._NOTICES["incoming"].reason
+    assert resident.loaded and resident.unload_calls == 0
+    load_notices.reset()
+
+
+def test_a_capability_routed_switch_with_missing_files_leaves_no_notice(tight_box, monkeypatch):
+    from localm.inference import load_notices
+    load_notices.reset()
+    _seat_resident()
+    monkeypatch.setattr("localm.model_manager.get_model_info",
+                        lambda n: None if n == "incoming" else (f"models/{n}.gguf", "hint"))
+    with pytest.raises(HTTPException):
+        asyncio.run(hs.switch_engine("incoming", lambda n: _Passing(n), preempt=False, routed=True))
+    assert load_notices._NOTICES == {}
+
+
+def test_a_name_that_is_not_registered_leaves_no_notice(tight_box, monkeypatch):
+    from localm.inference import load_notices
+    load_notices.reset()
+    _seat_resident()
+    monkeypatch.setattr("localm.model_manager.get_model_info",
+                        lambda n: None if n == "typo" else (f"models/{n}.gguf", "hint"))
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(hs.switch_engine("typo", lambda n: _Passing(n)))
+    assert caught.value.status_code == 404
+    assert load_notices._NOTICES == {}

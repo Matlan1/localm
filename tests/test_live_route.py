@@ -574,3 +574,56 @@ def test_a_stale_notice_of_a_model_that_is_no_longer_registered_is_not_listed(
     monkeypatch.setattr(route, "get_model_info", lambda model: None)
     with TestClient(app) as c:
         assert c.get("/api/load-notices").json()["notices"] == []
+
+
+def test_dismissing_a_notice_forgets_it_for_every_page(app, notice):
+    from localm.inference import load_notices
+    notice(model="m")
+    notice(model="other", reason="'other' requires custom code")
+    with TestClient(app) as c:
+        sent = c.post("/api/load-notices/dismiss", json={"model": "m"})
+        assert sent.status_code == 200 and sent.json() == {"dismissed": True}
+        assert [n["model"] for n in c.get("/api/load-notices").json()["notices"]] == ["other"]
+        assert c.post("/api/load-notices/dismiss", json={"model": "m"}).json() == {"dismissed": False}
+    assert set(load_notices._NOTICES) == {"other"}
+
+
+def test_an_embedder_notice_is_listed_only_while_that_embedding_model_is_configured(
+        app, monkeypatch):
+    from localm.inference import load_notices
+    from localm.inference.backends.base import ModelRefusedError
+    load_notices.reset()
+    load_notices.record("old-embedder", ModelRefusedError("cut short"), fingerprint="f",
+                        kind="embedder")
+    monkeypatch.setattr("localm.plugins.gui.routes.load_notices.load_fingerprint", lambda m: "f")
+    from localm import config
+    real = config.load_config
+    cfg = {"embedding_model": "old-embedder"}
+    monkeypatch.setattr(config, "load_config", lambda: {**real(), **cfg})
+    try:
+        with TestClient(app) as c:
+            assert [n["model"] for n in c.get("/api/load-notices").json()["notices"]] == ["old-embedder"]
+            cfg["embedding_model"] = "new-embedder"
+            assert c.get("/api/load-notices").json()["notices"] == []
+    finally:
+        load_notices.reset()
+
+
+def test_only_a_chat_notice_offers_the_model_that_was_unloaded(app, monkeypatch):
+    from localm.inference import load_notices
+    from localm.inference.backends.base import ModelRefusedError
+    from localm.inference import http_server as hs
+    load_notices.reset()
+    monkeypatch.setattr("localm.plugins.gui.routes.load_notices.load_fingerprint", lambda m: "f")
+    monkeypatch.setattr(hs, "_last_active_model_name", "Small")
+    for model, kind in (("Big", "chat"), ("an-embedder", "embedder")):
+        load_notices.record(model, ModelRefusedError("no"), fingerprint="f", kind=kind)
+    from localm import config
+    real = config.load_config
+    monkeypatch.setattr(config, "load_config", lambda: {**real(), "embedding_model": "an-embedder"})
+    try:
+        with TestClient(app) as c:
+            got = {n["model"]: n["previous"] for n in c.get("/api/load-notices").json()["notices"]}
+    finally:
+        load_notices.reset()
+    assert got == {"Big": "Small", "an-embedder": None}

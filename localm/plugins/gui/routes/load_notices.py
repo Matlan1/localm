@@ -6,12 +6,14 @@ list is pushed as ``{"type": "load_notices", "notices": [...]}`` on ``/api/live`
 ``reason`` is path-scrubbed for a caller other than the local operator; ``owner`` says
 whether the caller may change the setting a ``fix`` names; ``stale`` marks a notice whose
 load settings or model files changed since it was recorded; ``previous`` names the model
-the failed switch unloaded, when it is not loaded now.
+the failed switch unloaded, when it is not loaded now (only for a ``kind`` "chat" notice).
+``POST /api/load-notices/dismiss`` with ``{"model": ...}`` forgets one notice.
 """
 
 from __future__ import annotations
 
 from fastapi import Depends, FastAPI, Request
+from pydantic import BaseModel
 
 from localm import scopes
 from localm.executor import get_plugin_executor
@@ -21,12 +23,18 @@ from localm.inference.routing_latch import load_fingerprint
 from localm.model_manager import get_model_info
 
 
+class _Dismiss(BaseModel):
+    model: str
+
+
 def notices_for(request: Request) -> list[dict]:
     """The notices that still apply, as *request*'s caller may see them. Blocking:
     reads the load fingerprint of each notice's model; run it off the event loop."""
     if not hs.caller_grants(request, scopes.MODELS_READ):
         return []
     owner = hs.caller_is_operator(request)
+    from localm.config import load_config
+    embedding_model = load_config().get("embedding_model")
     show = hs.path_formatter(request)
     previous = hs._last_active_model_name
     previous_gone = bool(previous) and not hs._is_reusable(hs._engines.get(previous))
@@ -34,11 +42,14 @@ def notices_for(request: Request) -> list[dict]:
     for notice in load_notices.snapshot(load_fingerprint):
         if notice.stale and get_model_info(notice.model) is None:
             continue
+        if notice.kind == "embedder" and notice.model != str(embedding_model):
+            continue
         item = notice.as_dict()
         item["reason"] = show(item["reason"])
         item["model"] = show(item["model"])
         item["owner"] = owner
-        shown_previous = previous if previous_gone and previous != notice.model else None
+        shown_previous = (previous if previous_gone and previous != notice.model
+                          and notice.kind == "chat" else None)
         item["previous"] = show(shown_previous) if shown_previous else None
         out.append(item)
     return out
@@ -52,3 +63,8 @@ def register(app: FastAPI, ctx) -> None:
         loop = asyncio.get_running_loop()
         notices = await loop.run_in_executor(get_plugin_executor(), notices_for, request)
         return {"notices": notices}
+
+    @app.post("/api/load-notices/dismiss", dependencies=[Depends(hs.require_scope(scopes.MODELS_WRITE))])
+    async def gui_dismiss_load_notice(body: _Dismiss):
+        """Forget the notice of one model, for every open page."""
+        return {"dismissed": load_notices.clear(body.model)}

@@ -18,6 +18,7 @@ import time
 from dataclasses import asdict, dataclass, replace
 from typing import Callable, Optional
 
+from localm import livefeed
 from localm.debuglog import logger
 from localm.inference.backends.base import CustomCodeRefusedError, ModelRefusedError
 
@@ -28,7 +29,8 @@ class Notice:
     "load_failed"), the full ``reason`` text, the ``fix`` the GUI offers (``{"kind":
     "setting", "key": ...}`` or None), when it happened (``at``, epoch seconds) and the
     ``fingerprint`` the load was made under. ``stale`` is set by :func:`snapshot` on a
-    notice whose fingerprint no longer matches."""
+    notice whose fingerprint no longer matches. ``kind`` is "chat" for a model the
+    sidebar can switch to, "embedder" or "reranker" for a retrieval model's own load."""
 
     model: str
     code: str
@@ -37,6 +39,7 @@ class Notice:
     at: float
     fingerprint: str
     stale: bool = False
+    kind: str = "chat"
 
     def as_dict(self) -> dict:
         out = asdict(self)
@@ -58,27 +61,33 @@ def classify(exc: BaseException) -> tuple[str, Optional[dict]]:
     return "load_failed", None
 
 
-def record(model: str, exc: BaseException, *, fingerprint: str) -> Notice:
-    """Keep *exc* as the failed load of *model*, replacing an earlier notice for it."""
+def record(model: str, exc: BaseException, *, fingerprint: str, kind: str = "chat") -> Notice:
+    """Keep *exc* as the failed load of *model*, replacing an earlier notice for it,
+    and wake the live feed so an open GUI shows it at once."""
     code, fix = classify(exc)
     notice = Notice(model=model, code=code, reason=str(exc), fix=fix, at=time.time(),
-                    fingerprint=fingerprint)
+                    fingerprint=fingerprint, kind=kind)
     with _LOCK:
         _NOTICES[model] = notice
+    livefeed.kick("load notice")
     return notice
 
 
-def record_now(model: str, exc: BaseException) -> Notice:
+def record_now(model: str, exc: BaseException, *, kind: str = "chat") -> Notice:
     """:func:`record` for a load that is not an ``Engine`` load (the embedder, the
-    reranker): the fingerprint is taken now."""
+    reranker, a refusal ``switch_engine`` decides): the fingerprint is taken now."""
     from localm.inference.routing_latch import load_fingerprint
-    return record(model, exc, fingerprint=load_fingerprint(model))
+    return record(model, exc, fingerprint=load_fingerprint(model), kind=kind)
 
 
-def clear(model: str) -> None:
-    """Forget the notice of *model*, if any."""
+def clear(model: str) -> bool:
+    """Forget the notice of *model*. Returns True, and wakes the live feed, when there
+    was one."""
     with _LOCK:
-        _NOTICES.pop(model, None)
+        had = _NOTICES.pop(model, None) is not None
+    if had:
+        livefeed.kick("load notice cleared")
+    return had
 
 
 def has_any() -> bool:

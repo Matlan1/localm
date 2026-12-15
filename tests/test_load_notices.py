@@ -220,3 +220,14 @@ def test_a_startup_model_whose_engine_cannot_be_built_leaves_a_notice():
     engine, model_less = _build_startup_engine(_Console(), boom, "Ouro-2.6B", None, mmproj=None, api_mode=False)
     assert engine is None and model_less is True
     assert "cannot load the folder" in load_notices._NOTICES["Ouro-2.6B"].reason
+
+def test_recording_and_clearing_a_notice_wake_the_live_feed(monkeypatch):
+    from localm import livefeed
+    woken = []
+    monkeypatch.setattr(livefeed, "kick", lambda why="": woken.append(why))
+    load_notices.record("m", RuntimeError("no memory"), fingerprint="f")
+    assert woken == ["load notice"]
+    assert load_notices.clear("m") is True
+    assert woken == ["load notice", "load notice cleared"]
+    assert load_notices.clear("m") is False
+    assert len(woken) == 2

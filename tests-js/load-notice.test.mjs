@@ -90,6 +90,19 @@ test("dismiss hides a notice until a newer one for the model arrives", () => {
   assert.equal(card(w).hidden, false);
 });
 
+test("dismiss tells the server to forget the notice, so another page does not show it again", () => {
+  const calls = [];
+  const w = load(async (url, init) => {
+    calls.push({ url, method: init && init.method, body: init && init.body });
+    return { ok: true, status: 200, json: async () => ({}), text: async () => "" };
+  });
+  w.applyLoadNotices([failed()]);
+  [...card(w).querySelectorAll("button")].find((b) => b.textContent === "Dismiss").click();
+  const sent = calls.find((c) => c.url === "/api/load-notices/dismiss");
+  assert.equal(sent.method, "POST");
+  assert.deepEqual(JSON.parse(sent.body), { model: "Big" });
+});
+
 test("an empty list hides the card, and a live frame replaces what was shown", () => {
   const w = load();
   w.applyLoadNotices([failed()]);

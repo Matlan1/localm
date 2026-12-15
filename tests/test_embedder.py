@@ -815,6 +815,29 @@ def test_a_failed_embedding_model_load_leaves_a_load_notice(monkeypatch):
         load_notices.reset()
 
 
+def test_a_cut_embedding_model_file_is_refused_before_a_chat_model_is_evicted(monkeypatch, tmp_path):
+    from localm.inference import load_notices
+    from tests.test_gguf_magic_floor import _gguf_header
+    load_notices.reset()
+    cut = tmp_path / "cut-embedder.gguf"
+    cut.write_bytes(_gguf_header([("weight.0", 4096), ("weight.1", 1)]))
+    set_config(monkeypatch, lambda: {"embedding_model": "x", "n_gpu_layers": 99,
+                                 "net_mode": "off"})
+    monkeypatch.setattr(emb, "resolve_embedding_model_path",
+                        lambda *, allow_download=None, spec=None: str(cut))
+    swapped, built = [], []
+    monkeypatch.setattr(emb, "_maybe_swap_for_embedder",
+                        lambda *a, **k: swapped.append(a) or None)
+    monkeypatch.setattr(emb, "IsolatedEmbedder", lambda *a, **k: built.append(a))
+
+    assert emb.get_embedder() is None
+    try:
+        assert swapped == [] and built == []
+        assert "damaged or not a valid model file" in load_notices._NOTICES["x"].reason
+    finally:
+        load_notices.reset()
+
+
 def test_get_embedder_recovers_after_the_config_changes_to_a_good_spec(monkeypatch):
     """``_LOAD_FAILED_SPEC`` is compared against the CURRENT config value, so a
     genuinely different spec clears the stale latch and gets a real load
