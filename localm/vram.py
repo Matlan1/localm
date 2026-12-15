@@ -744,22 +744,61 @@ def unload_chat_for_media(job: Any, self_url: str, media_label: str,
 # --------------------------------------------------------------------------- #
 #
 # The native image and video backends share one stable-diffusion.cpp worker; the
-# native music backend runs a KoboldCpp server. Each stays loaded after its job
-# (idle timeout, 10 minutes), so a job of the other kind starts with that VRAM
-# still taken.
+# native music backend runs a KoboldCpp server for ACE-Step 1.5 and its own torch
+# worker for ACE-Step v1. Each stays loaded after its job (idle timeout, 10
+# minutes), so a job of the other kind starts with that VRAM still taken.
 
 _NATIVE_RUNTIME_OF = {"image": "sdcpp", "video": "sdcpp", "music": "koboldcpp"}
 _NATIVE_RUNTIME_NAME = {"sdcpp": "native image/video worker",
-                        "koboldcpp": "native music runtime"}
+                        "koboldcpp": "native music runtime",
+                        "acestep_v1": "native ACE-Step v1 music worker"}
+_ACESTEP_V1_ENGINE = "acestep_v1"
+
+
+def _own_native_runtime(media_label: str, settings: dict) -> Optional[str]:
+    """The native runtime key a *media_label* job with *settings* runs on: the
+    ACE-Step v1 worker for a music job whose ``native_engine`` is "acestep_v1",
+    else the label's default runtime; None for an unknown label."""
+    if media_label == "music" and settings.get("native_engine") == _ACESTEP_V1_ENGINE:
+        return "acestep_v1"
+    return _NATIVE_RUNTIME_OF.get(media_label)
+
+
+class _RuntimeOps:
+    """The four calls the media hand-over makes on one native runtime."""
+
+    def __init__(self, loaded, free, busy, stop_if_idle):
+        self.loaded = loaded
+        self.free = free
+        self.busy = busy
+        self.stop_if_idle = stop_if_idle
+
+
+def _runtime_ops(key: str) -> _RuntimeOps:
+    """The calls for the native runtime *key* ("sdcpp", "acestep_v1" or
+    "koboldcpp"). Raises ``KeyError`` for any other key."""
+    if key == "sdcpp":
+        from localm.media.sdcpp import shared
+        return _RuntimeOps(lambda: shared.worker_pid() is not None, shared.free,
+                           shared.is_busy, shared.free_if_idle)
+    if key == "acestep_v1":
+        from localm.media.acestep_v1 import shared as v1_shared
+        return _RuntimeOps(lambda: v1_shared.worker_pid() is not None, v1_shared.free,
+                           v1_shared.is_busy, v1_shared.free_if_idle)
+    if key != "koboldcpp":
+        raise KeyError(key)
+    from localm.media.koboldcpp import server
+
+    def _kobold_free(cancel_check=None):
+        server.stop(cancel_check)
+        return server.running_pid() is None
+    return _RuntimeOps(lambda: server.running_pid() is not None, _kobold_free,
+                       server.is_busy, server.stop_if_idle)
 
 
 def _native_runtime_loaded(key: str) -> bool:
     """Whether this process currently holds the native runtime *key* loaded."""
-    if key == "sdcpp":
-        from localm.media.sdcpp import shared
-        return shared.worker_pid() is not None
-    from localm.media.koboldcpp import server
-    return server.running_pid() is not None
+    return _runtime_ops(key).loaded()
 
 
 def _native_runtime_free(key: str,
@@ -768,12 +807,7 @@ def _native_runtime_free(key: str,
     makes), waiting for the job it is running unless *cancel_check* turns true
     first. True once it is no longer running; False when the wait was cancelled
     or the runtime kept running."""
-    if key == "sdcpp":
-        from localm.media.sdcpp import shared
-        return shared.free(cancel_check)
-    from localm.media.koboldcpp import server
-    server.stop(cancel_check)
-    return server.running_pid() is None
+    return _runtime_ops(key).free(cancel_check)
 
 
 def loaded_native_media_runtimes() -> list:
@@ -791,11 +825,7 @@ def loaded_native_media_runtimes() -> list:
 
 def _native_runtime_busy(key: str) -> bool:
     """Whether a job holds the native runtime *key*'s job lock. Takes no lock."""
-    if key == "sdcpp":
-        from localm.media.sdcpp import shared
-        return shared.is_busy()
-    from localm.media.koboldcpp import server
-    return server.is_busy()
+    return _runtime_ops(key).busy()
 
 
 def native_media_runtime_states() -> dict:
@@ -816,11 +846,7 @@ def native_media_runtime_states() -> dict:
 def _native_runtime_stop_if_idle(key: str) -> Optional[bool]:
     """Stop the native runtime *key* when no job holds it, without waiting. None
     when a job holds it; otherwise True once it is no longer running."""
-    if key == "sdcpp":
-        from localm.media.sdcpp import shared
-        return shared.free_if_idle()
-    from localm.media.koboldcpp import server
-    return server.stop_if_idle()
+    return _runtime_ops(key).stop_if_idle()
 
 
 MEDIA_STOPPED = "stopped"
@@ -900,7 +926,7 @@ def release_other_native_media(
     need = settings.get("vram_estimate_bytes")
     if not isinstance(need, int) or isinstance(need, bool) or need <= 0:
         return ReleaseResult()
-    own = _NATIVE_RUNTIME_OF.get(media_label)
+    own = _own_native_runtime(media_label, settings)
     others = []
     for key in _NATIVE_RUNTIME_NAME:
         if key == own:

@@ -170,15 +170,18 @@ def apply_job_choice(s: dict, choice: dict, full_config: dict) -> dict:
 
 
 def _set_vram_estimate(s: dict, full_config: dict) -> dict:
-    """A native *s*'s ``vram_estimate_bytes`` set from the model files it
-    resolves to; left as is when the plugin sets ``vram_estimate_gb`` or the
-    backend is not native. Returns *s*, updated in place."""
+    """A native *s*'s ``native_engine`` ("koboldcpp" or "acestep_v1") set from its
+    chosen DiT, and its ``vram_estimate_bytes`` set from the model files it
+    resolves to; the estimate is left as is when the plugin sets
+    ``vram_estimate_gb``, and nothing is set when the backend is not native.
+    Returns *s*, updated in place."""
     if s.get("backend") != "native":
         return s
+    from .backends import native
+    s["native_engine"] = native._engine(s)
     block, _w = media_config.resolve_config("music", full_config)
     if isinstance(block.get("vram_estimate_gb"), (int, float)):
         return s
-    from .backends import native
     s["vram_estimate_bytes"] = native.vram_estimate_bytes(s)
     return s
 

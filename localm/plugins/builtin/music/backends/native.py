@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Native music backend: ACE-Step 1.5 through the managed KoboldCpp runtime.
+"""Native music backend: ACE-Step 1.5 through the managed KoboldCpp runtime, and
+ACE-Step v1 through localm's own torch worker.
 
 Implements the media backend seam (``ensure_available`` / ``free_vram`` /
 ``generate``) plus ``refusal`` (inputs only ComfyUI can honour), ``status`` (what
@@ -24,6 +25,17 @@ SUPPORTS_JOB_OPTIONS = True
 def _native(s: dict) -> dict:
     blk = s.get("native")
     return blk if isinstance(blk, dict) else {}
+
+
+def _v1_checkpoint(s: dict) -> Optional[Path]:
+    """The ACE-Step v1 checkpoint the job's chosen DiT names, or None."""
+    from localm.media.acestep_v1 import choice
+    return choice.checkpoint_for(str(_native(s).get("dit") or ""))
+
+
+def _engine(s: dict) -> str:
+    """"acestep_v1" when the job's chosen DiT is an ACE-Step v1 checkpoint, else "koboldcpp"."""
+    return "acestep_v1" if _v1_checkpoint(s) is not None else "koboldcpp"
 
 
 def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
@@ -51,6 +63,13 @@ def ensure_available(s: dict, on_progress=None) -> tuple[bool, str]:
     how to get it."""
     from localm.media.koboldcpp import music, pins
     say = on_progress or (lambda _m: None)
+    if _engine(s) == "acestep_v1":
+        from localm.media.acestep_v1 import V1Error, runner
+        try:
+            runner.check_dependencies()
+        except V1Error as e:
+            return False, f"Native music generation is not available: {e}"
+        return True, "Native music runtime ready (ACE-Step v1, torch)."
     try:
         backend, _models = music.prepare(_native(s), s.get("native_runtime") or "auto",
                                          plan=bool(s.get("plan", True)), on_progress=say)
@@ -62,9 +81,12 @@ def ensure_available(s: dict, on_progress=None) -> tuple[bool, str]:
 
 
 def free_vram(s: dict) -> bool:
-    """Stop the music server; process exit returns all of its VRAM."""
+    """Stop both music engines (the KoboldCpp server and the ACE-Step v1 worker);
+    process exit returns all of their VRAM."""
+    from localm.media.acestep_v1 import shared as v1_shared
     from localm.media.koboldcpp import server
     server.stop()
+    v1_shared.free()
     return True
 
 
@@ -87,6 +109,10 @@ def _model_paths(s: dict) -> dict:
 def vram_estimate_bytes(s: dict) -> int:
     """Peak VRAM estimate for the model files the job would load, or for the
     default set when they are not downloaded yet."""
+    checkpoint = _v1_checkpoint(s)
+    if checkpoint is not None:
+        from localm.media.acestep_v1 import engine
+        return engine.estimate_bytes(checkpoint.stat().st_size)
     from localm.media.koboldcpp.models import _OVERHEAD_WITH_LM, _OVERHEAD_WITHOUT_LM
     from localm.media.koboldcpp.models import estimate_bytes
     from localm.media.koboldcpp.server import ModelSet
@@ -108,6 +134,18 @@ def status(s: dict) -> dict:
     build, if any), ``models`` (component -> registry name or file name, or
     None when not downloaded) and ``missing`` (the components a job would pull
     first, each with its download spec)."""
+    checkpoint = _v1_checkpoint(s)
+    if checkpoint is not None:
+        from localm.media.acestep_v1 import runner
+        from localm.media.acestep_v1 import V1Error
+        try:
+            runner.check_dependencies()
+            installed = True
+        except V1Error:
+            installed = False
+        return {"runtime": {"engine": "acestep-v1", "installed": installed},
+                "models": {"dit": str(_native(s).get("dit") or checkpoint.name)},
+                "missing": []}
     from localm.media.koboldcpp import models, runtime
     from localm.media.koboldcpp.music import NativeMusicError, backend_order
     choice = s.get("native_runtime") or "auto"
@@ -166,6 +204,10 @@ def _generate(s: dict, tags: str, out_path: Path, *, self_url: Optional[str] = "
     refused = refusal(**kwargs)
     if refused:
         return False, refused
+    if _engine(s) == "acestep_v1":
+        if shift is not None:
+            return False, ("ACE-Step v1 uses a fixed sampler shift; leave the shift setting "
+                           "unset.")
     if swap and self_url:
         from localm.media.comfy_client import _localm_unload
         say("Freeing VRAM: unloading the chat model...")
@@ -175,6 +217,10 @@ def _generate(s: dict, tags: str, out_path: Path, *, self_url: Optional[str] = "
             "fit in the remaining VRAM.")
     if seed is None or seed <= 0:
         seed = secrets.randbelow(2 ** 31 - 2) + 1
+    if _engine(s) == "acestep_v1":
+        return _generate_v1(s, tags, out_path, lyrics=lyrics, duration_seconds=duration_seconds,
+                            seed=seed, steps=steps, cfg=cfg, write_sidecar=write_sidecar,
+                            on_progress=say, cancel_check=cancel_check)
     instrumental = not (lyrics or "").strip()
     request = {
         "caption": tags,
@@ -229,11 +275,78 @@ def _generate(s: dict, tags: str, out_path: Path, *, self_url: Optional[str] = "
         "elapsed_seconds": round(time.monotonic() - t0, 1),
         "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
+    return True, message + _save_sidecar(out_path, sidecar)
+
+
+def _save_sidecar(out_path: Path, sidecar: dict) -> str:
+    """Write *sidecar* beside *out_path*; "" on success, else a note saying it failed."""
     try:
         out_path.with_suffix(out_path.suffix + ".json").write_text(
             json.dumps({k: v for k, v in sidecar.items() if v is not None},
                        indent=2, ensure_ascii=False), encoding="utf-8")
     except OSError as e:
-        message += (f"\nThe reproducibility sidecar could not be saved ({e}); "
-                    "the track itself was saved.")
-    return True, message
+        return (f"\nThe reproducibility sidecar could not be saved ({e}); "
+                "the track itself was saved.")
+    return ""
+
+
+def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
+                 duration_seconds: float, seed: int, steps: Optional[int],
+                 cfg: Optional[float], write_sidecar: bool, on_progress,
+                 cancel_check) -> tuple[bool, str]:
+    """Generate one track with the ACE-Step v1 torch worker into *out_path*."""
+    from localm.config import load_config
+    from localm.discover import resolve_preferred_device
+    from localm.media.acestep_v1 import (V1BudgetRefused, V1Cancelled, V1Error, constants,
+                                         shared)
+    checkpoint = _v1_checkpoint(s)
+    if checkpoint is None:
+        return False, "The ACE-Step v1 checkpoint is no longer registered or readable."
+    instrumental = not (lyrics or "").strip()
+    if _native(s).get("plan") is True:
+        on_progress("ACE-Step v1 has no planner; the song is made from the tags and lyrics alone.")
+    request = {"tags": tags, "lyrics": "" if instrumental else lyrics,
+               "duration": float(duration_seconds), "seed": int(seed),
+               "steps": int(steps) if steps is not None else constants.STEPS,
+               "cfg": float(cfg) if cfg is not None else constants.GUIDANCE}
+    last = {"stage": None, "pct": -1}
+
+    def on_event(msg) -> None:
+        kind, data = msg[0], msg[1]
+        if kind == "log":
+            on_progress(str(data))
+        elif kind == "progress" and data.get("total"):
+            pct = int(100 * data["done"] / data["total"])
+            if data["stage"] != last["stage"] or pct >= last["pct"] + 10 or pct == 100:
+                last.update(stage=data["stage"], pct=pct)
+                on_progress(f"{data['stage'].capitalize()}: {pct}%")
+
+    t0 = time.monotonic()
+    try:
+        device_index = resolve_preferred_device(load_config())
+        with shared.lock:
+            cancelled = False
+            try:
+                info = shared.runner.generate(
+                    str(checkpoint), request, str(out_path), on_event=on_event,
+                    cancel_check=cancel_check, device_index=device_index)
+            except V1Cancelled:
+                cancelled = True
+                raise
+            finally:
+                shared.after_job(cancelled)
+    except V1Cancelled:
+        return False, "Cancelled."
+    except (V1BudgetRefused, V1Error) as e:
+        return False, f"Native music generation failed: {e}"
+    message = (f"Track saved to {out_path} ({info['seconds']:.1f} s track, seed {seed} - "
+               "reuse it to reproduce)")
+    if not write_sidecar:
+        return True, message
+    sidecar = {"tags": tags, "lyrics": None if instrumental else lyrics,
+               "duration_seconds": duration_seconds, "seed": seed, "steps": request["steps"],
+               "cfg": request["cfg"], "backend": "native (acestep-v1 torch)",
+               "length_seconds": round(float(info["seconds"]), 2),
+               "elapsed_seconds": round(time.monotonic() - t0, 1),
+               "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    return True, message + _save_sidecar(out_path, sidecar)

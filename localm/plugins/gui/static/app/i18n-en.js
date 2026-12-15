@@ -3709,6 +3709,7 @@ export const I18N_EN = {
   "nativeModels.loras": "LoRAs",
   "nativeModels.model": "Model",
   "nativeModels.music.dit": "Diffusion model (DiT)",
+  "nativeModels.music.insideCheckpoint": "inside the checkpoint",
   "nativeModels.music.lm": "Planner (LM)",
   "nativeModels.music.textEncoder": "Text encoder",
   "nativeModels.music.unsupported": "Not runnable by the native backend:",

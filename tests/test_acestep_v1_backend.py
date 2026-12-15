@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""ACE-Step v1 on the native music backend: the picker data, the routing between the
+two engines, the refusals and the sidecar."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import struct
+from pathlib import Path
+
+import pytest
+
+from localm.media import native_models, native_offer
+from localm.media.acestep_v1 import runner, shared
+from localm.media.koboldcpp import music
+from localm.plugins.builtin.music import backend as music_backend
+from localm.plugins.builtin.music.backends import native
+
+V1_TENSORS = [
+    "text_encoders.umt5base.logit_scale",
+    "model.diffusion_model.genre_embedder.weight",
+    "model.diffusion_model.lyric_embs.weight",
+    "model.diffusion_model.final_layer.linear.bias",
+]
+V1_DIT_ONLY = V1_TENSORS[1:3]
+
+
+def _safetensors(path: Path, names) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header, offset = {"__metadata__": {}}, 0
+    for n in names:
+        header[n] = {"dtype": "F16", "shape": [1], "data_offsets": [offset, offset + 2]}
+        offset += 2
+    raw = json.dumps(header).encode()
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw + b"\x00" * offset)
+    return path
+
+
+def _entry(path: Path) -> dict:
+    return {"path": str(path), "model_type": "diffusion-unet"}
+
+
+@pytest.fixture
+def reg(tmp_path, monkeypatch):
+    registry = {"ace_step_v1_3.5b": _entry(_safetensors(tmp_path / "a" / "ace_step_v1_3.5b.safetensors", V1_TENSORS))}
+    import localm.config as cfgmod
+    monkeypatch.setattr(cfgmod, "load_registry", lambda: registry)
+    monkeypatch.setattr("localm.plugins.lookup.is_available", lambda name: True)
+    monkeypatch.setattr(runner, "check_dependencies", lambda *a, **k: None)
+    return registry
+
+
+V1_SETTINGS = {"backend": "native", "native": {"dit": "ace_step_v1_3.5b"}, "plan": True}
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    counts = {"runner": 0, "kobold_prepare": 0, "kobold_generate": 0}
+
+    def fake_generate(self, model_path, request, out_path, **kw):
+        counts["runner"] += 1
+        counts["request"] = request
+        Path(out_path).write_bytes(b"RIFFxxxxWAVE")
+        return {"seconds": 3.0, "device": "cuda:0"}
+
+    def fake_prepare(*a, **k):
+        counts["kobold_prepare"] += 1
+        return "vulkan", {}
+
+    def fake_wav(*a, **k):
+        counts["kobold_generate"] += 1
+        raise music.NativeMusicError("kobold must not run")
+
+    monkeypatch.setattr(runner.V1Runner, "generate", fake_generate)
+    monkeypatch.setattr(music, "prepare", fake_prepare)
+    monkeypatch.setattr(music, "generate_wav", fake_wav)
+    monkeypatch.setattr(shared, "after_job", lambda cancelled: None)
+    return counts
+
+
+def test_v1_file_is_offered_as_runnable(reg):
+    rows = native_models.music_options(reg)["dit"]
+    assert rows == [{"name": "ace_step_v1_3.5b", "file": "ace_step_v1_3.5b.safetensors",
+                     "engine": "acestep-v1"}]
+    assert native_models.unsupported_music(reg) == []
+
+
+def test_two_real_copies_at_two_paths_show_one_row(reg, tmp_path):
+    second = _safetensors(tmp_path / "b" / "ace_step_v1_3.5b.safetensors", V1_TENSORS)
+    reg["ace_step_v1_3.5b-2"] = _entry(second)
+    assert os.path.realpath(reg["ace_step_v1_3.5b"]["path"]) != os.path.realpath(str(second))
+    rows = native_models.music_options(reg)["dit"]
+    assert [r["name"] for r in rows] == ["ace_step_v1_3.5b"]
+    assert native_models.unsupported_music(reg) == []
+
+
+def test_same_file_via_two_path_spellings_is_one_row(reg, tmp_path):
+    spelled = str(tmp_path / "a" / ".." / "a" / "ace_step_v1_3.5b.safetensors")
+    reg["alias"] = {"path": spelled, "model_type": "diffusion-unet"}
+    assert [r["name"] for r in native_models.music_options(reg)["dit"]] == ["ace_step_v1_3.5b"]
+
+
+def test_v1_job_gets_no_default_gguf_offer(reg):
+    assert native_offer.job_missing("music", native, dict(V1_SETTINGS)) == []
+    st = native.status(dict(V1_SETTINGS))
+    assert st["runtime"]["engine"] == "acestep-v1" and st["missing"] == []
+
+
+def test_v1_routes_to_the_runner_and_kobold_is_never_called(reg, calls, tmp_path):
+    ok, msg = native.ensure_available(dict(V1_SETTINGS))
+    assert ok, msg
+    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", tmp_path / "t.wav", lyrics=None,
+                              duration_seconds=3.0, seed=7)
+    assert ok, msg
+    assert (calls["runner"], calls["kobold_prepare"], calls["kobold_generate"]) == (1, 0, 0)
+
+
+def test_a_1_5_job_routes_to_kobold_and_never_to_the_runner(reg, calls, tmp_path):
+    s = {"backend": "native", "native": {}, "plan": True}
+    native.ensure_available(s)
+    native.generate(s, "lofi", tmp_path / "t.wav", duration_seconds=3.0, seed=7)
+    assert calls["runner"] == 0 and calls["kobold_prepare"] == 1 and calls["kobold_generate"] == 1
+
+
+def test_mixed_v1_dit_and_15_encoder_is_refused(reg):
+    reg["umt5"] = _entry(Path("x.gguf"))
+    with pytest.raises(ValueError, match="text_encoder"):
+        native_models.validate_choice({"dit": "ace_step_v1_3.5b", "text_encoder": "umt5"}, "music", reg)
+    assert native_models.validate_choice({"dit": "ace_step_v1_3.5b"}, "music", reg) == {"dit": "ace_step_v1_3.5b"}
+
+
+def test_v1_shift_is_refused_by_name_and_the_planner_note_is_announced(reg, calls, tmp_path):
+    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", tmp_path / "t.wav", shift=3.0)
+    assert not ok and "shift" in msg
+    assert calls["runner"] == 0
+    lines = []
+    s = {"backend": "native", "native": {"dit": "ace_step_v1_3.5b", "plan": True}, "plan": True}
+    ok, _ = native.generate(s, "lofi", tmp_path / "u.wav", on_progress=lines.append, duration_seconds=3.0)
+    assert ok and any("no planner" in line for line in lines)
+
+
+def test_incomplete_v1_names_the_missing_parts(tmp_path):
+    p = _safetensors(tmp_path / "dit_only.safetensors", V1_DIT_ONLY)
+    out = native_models.unsupported_music({"dit_only": _entry(p)})
+    assert len(out) == 1 and "text encoder" in out[0]["reason"] and "vocoder" in out[0]["reason"]
+    assert "works in ComfyUI only" not in out[0]["reason"]
+
+
+def test_v1_sidecar_has_no_planner_key(reg, calls, tmp_path):
+    out = tmp_path / "t.wav"
+    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", out, duration_seconds=3.0, seed=7,
+                              steps=12, cfg=5.0)
+    assert ok, msg
+    sidecar = json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))
+    assert "planner" not in sidecar and sidecar["backend"] == "native (acestep-v1 torch)"
+    assert sidecar["steps"] == 12 and sidecar["cfg"] == 5.0
+    assert calls["request"]["steps"] == 12
+
+
+def test_prepare_and_apply_choice_set_the_engine(reg, monkeypatch):
+    s = {"backend": "native", "native": {}, "plan": True}
+    monkeypatch.setattr("localm.plugins.media_config.resolve_config", lambda *a, **k: ({}, None))
+    monkeypatch.setattr(native, "vram_estimate_bytes", lambda s: 1)
+    music_backend._set_vram_estimate(s, {})
+    assert s["native_engine"] == "koboldcpp"
+    chosen = music_backend.apply_job_choice(s, {"dit": "ace_step_v1_3.5b"}, {})
+    assert chosen["native_engine"] == "acestep_v1" and s["native_engine"] == "koboldcpp"
+
+
+def test_v1_estimate_is_the_file_size_plus_decode_and_sampling(reg):
+    size = Path(reg["ace_step_v1_3.5b"]["path"]).stat().st_size
+    from localm.media.acestep_v1 import engine
+    assert native.vram_estimate_bytes(dict(V1_SETTINGS)) == engine.estimate_bytes(size) > size
+
+
+def test_free_vram_stops_both_engines(monkeypatch):
+    stopped = []
+    from localm.media.koboldcpp import server
+    monkeypatch.setattr(server, "stop", lambda *a, **k: stopped.append("koboldcpp"))
+    monkeypatch.setattr(shared, "free", lambda *a, **k: stopped.append("v1") or True)
+    assert native.free_vram({}) is True
+    assert stopped == ["koboldcpp", "v1"]
+
+
+def test_missing_dependency_is_reported_not_hidden(reg, monkeypatch):
+    def refuse(*a, **k):
+        raise runner.V1Error("ACE-Step v1 music needs the Python package diffusers; add PyTorch")
+    monkeypatch.setattr(runner, "check_dependencies", refuse)
+    ok, msg = native.ensure_available(dict(V1_SETTINGS))
+    assert not ok and "diffusers" in msg

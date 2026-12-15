@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """GUI routes for the native media runtimes a finished job leaves loaded (the
 stable-diffusion.cpp worker of the Images and Video pages, the KoboldCpp
-runtime of the Music page), so the model sidebar can show them and free them.
+runtime and the ACE-Step v1 worker of the Music page), so the model sidebar can show them and free them.
 
   GET  /api/media/runtimes         -> ``{"runtimes": [{"name", "state",
                                       "idle_unload_seconds"}]}``, one row per
@@ -29,9 +29,11 @@ _UNLOAD_TIMEOUT_S = 60.0
 def _idle_seconds() -> dict:
     """``{display name: seconds}`` after which each idle runtime stops itself."""
     from localm import vram
+    from localm.media.acestep_v1 import shared as v1_shared
     from localm.media.koboldcpp import server as kserver
     from localm.media.sdcpp import shared
-    by_key = {"sdcpp": shared.IDLE_UNLOAD_SECONDS, "koboldcpp": kserver.IDLE_SECONDS}
+    by_key = {"sdcpp": shared.IDLE_UNLOAD_SECONDS, "koboldcpp": kserver.IDLE_SECONDS,
+              "acestep_v1": v1_shared.IDLE_UNLOAD_SECONDS}
     return {name: by_key[key] for key, name in vram._NATIVE_RUNTIME_NAME.items()}
 
 
