@@ -16,6 +16,7 @@ import { createNativeWorkflowCard, nwfNumber, nwfSetField, nwfSetSelect } from "
 import { chatPageModelChoice } from "../app/slash.js";
 import { showView } from "../app/tabs.js";
 import { modelOverrides } from "./workflow.js";
+import { clearWorkflowFields, collectWorkflowFields, refreshWorkflowFields, workflowFieldsState, workflowPanelHooks } from "../app/workflow-fields.js";
 
 /* ================================================================ */
 /*  Image library                                                    */
@@ -244,6 +245,18 @@ function buildUpscaleAction(item, ctx) {
   return row;
 }
 
+/* Read the active ComfyUI workflow's own image inputs and fields into this
+   page; the loader an input image goes to is covered by the Input image field. */
+export async function refreshImageWorkflowFields() {
+  if (imageBackend.active === "native") {
+    clearWorkflowFields("image", "img-workflow-fields");
+    return;
+  }
+  await refreshWorkflowFields("image", "img-workflow-fields",
+    (m) => m.node_id === workflowFieldsState.image?.img2img_loader);
+}
+workflowPanelHooks.image = refreshImageWorkflowFields;
+
 export async function refreshImageBackend() {
   let data;
   try {
@@ -295,6 +308,7 @@ export async function refreshImageBackend() {
     "#view-images .img-native-only, #view-images .img-native-gen, #view-images .img-native-extra")) {
     node.hidden = !native;
   }
+  refreshImageWorkflowFields();
 }
 
 /* LoRA picker - populated from ComfyUI's live-installed LoRA files via
@@ -438,6 +452,11 @@ $("img-generate").onclick = async () => {
   const picked = imageModelFields(native);
   const nativeChoice = native ? picked : {};
   Object.assign(body, picked);
+  if (!native) {
+    const fields = collectWorkflowFields("image");
+    if (fields.error) { toast(fields.error, true); return; }
+    Object.assign(body, fields);
+  }
   if (native) {
     const problem = imageInputs.problem();
     if (problem) { toast(problem, true); return; }

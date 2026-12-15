@@ -36,6 +36,7 @@ import re
 import shutil
 import tempfile
 import threading
+from typing import Any
 import time
 from pathlib import Path
 
@@ -50,6 +51,7 @@ from localm.inference.http_server import (
 from localm.audit import carry_request_privacy
 from localm.media import gallery, held
 from localm.media import paths as media_paths
+from localm.media import request_inputs
 from localm.media.native_models import (
     MAX_BATCH, MAX_EMBEDDINGS, MAX_LORAS, MAX_REF_IMAGES, ControlChoice, HiresChoice, LoraChoice,
     check_generation_extras, check_image_inputs, check_request, validate_addons,
@@ -75,6 +77,11 @@ class ImagineRequest(BaseModel):
     guidance: float | None = Field(None, allow_inf_nan=False)
     cfg: float | None = Field(None, allow_inf_nan=False)          # negative-prompt CFG scale; no effect without one
     input_image: str | None = None    # path on this machine (img2img)
+    # {input: path} files for the workflow's own image loaders: a loader's node
+    # id, its title or a role (start_image, end_image). ComfyUI only.
+    images: dict[str, str] | None = None
+    # {node_id: {input_name: value}} the workflow's own fields (ComfyUI only).
+    workflow_inputs: dict[str, dict[str, Any]] | None = None
     denoise: float | None = Field(None, allow_inf_nan=False)
     steps: int | None = None                  # native backend only; None keeps the model default
     clip_skip: int | None = None              # native backend only; None keeps the model default
@@ -163,7 +170,8 @@ _IMAGE_INPUT_KEYS = ("init_image_data", "mask_image", "ref_images", "control_ima
 def _make_generate(req, *, input_image, lora_name, out_path, owner, self_url,
                    instance_token, width=None, height=None, in_gallery=True,
                    native_choice=None, native_loras=None, native_extras=None,
-                   withhold_on_trace=False, keeps=None):
+                   withhold_on_trace=False, keeps=None, files=None,
+                   workflow_inputs=None, caller_is_owner=False):
     """The background-job body for one image generation of ``req`` into
     ``out_path``: backend availability, VRAM handover, generation, and the
     chat-model reload on every exit path. ``width``/``height`` are forwarded to
@@ -177,7 +185,9 @@ def _make_generate(req, *, input_image, lora_name, out_path, owner, self_url,
     ComfyUI-copy removal fails the job. ``keeps`` (``media_keep_check``), when
     given, is asked when the job starts and when each image is written:
     ``out_path`` is then only a name, kept in the gallery when every answer is
-    True and held while localm runs otherwise."""
+    True and held while localm runs otherwise. ``files`` (``{key: Path}``),
+    ``workflow_inputs`` and ``caller_is_owner`` go to a ComfyUI workflow's own
+    inputs; a native job given files or workflow fields is refused."""
     extras = native_extras or {}
     saved_names: list = []
     held_names: list = []
@@ -205,9 +215,12 @@ def _make_generate(req, *, input_image, lora_name, out_path, owner, self_url,
             job.push({"type": "line", "text": s["backend_note"]})
         if _backend.supports(s, "SUPPORTS_JOB_OPTIONS"):
             from .backends import native
-            refused = native.refusal(model_overrides=req.model_overrides,
-                                     lora_name=lora_name, width=width, height=height,
-                                     **extras)
+            refused = (request_inputs.native_refusal(files=files or {},
+                                                     workflow_inputs=workflow_inputs,
+                                                     start_keys=())
+                       or native.refusal(model_overrides=req.model_overrides,
+                                         lora_name=lora_name, width=width, height=height,
+                                         **extras))
             if refused:
                 job.push({"type": "line", "outcome": True, "text": refused})
                 return False
@@ -231,7 +244,9 @@ def _make_generate(req, *, input_image, lora_name, out_path, owner, self_url,
                 "control_net") or (native_choice or {}).get("embeddings"):
             job.push({"type": "line", "outcome": True, "text":
                       "Masks, reference images, ControlNet and embeddings apply to the "
-                      "native backend; with ComfyUI use a workflow that has them."})
+                      "native backend; with ComfyUI use a workflow that has image inputs "
+                      "for them and give each file in that input's field (or as "
+                      "\"images\" in the API request)."})
             return False
         elif (extras.get("sample_method") or extras.get("scheduler") or extras.get("hires")
               or extras.get("batch", 1) > 1):
@@ -343,6 +358,9 @@ def _make_generate(req, *, input_image, lora_name, out_path, owner, self_url,
                 input_image=input_image,
                 denoise=req.denoise,
                 model_overrides=req.model_overrides,
+                **({"images": files or None, "workflow_inputs": workflow_inputs,
+                    "owner": caller_is_owner}
+                   if not _backend.supports(s, "SUPPORTS_JOB_OPTIONS") else {}),
                 lora_name=lora_name,
                 lora_strength_model=req.lora_strength_model,
                 lora_strength_clip=req.lora_strength_clip,
@@ -418,6 +436,9 @@ async def imagine(req: ImagineRequest, request: Request):
     if req.input_image:
         input_image = media_paths.confined_input_image(req.input_image,
                                                        gallery.may_use(request))
+    files = request_inputs.confined_files(req.images, {}, gallery.may_use(request))
+    workflow_inputs = request_inputs.check_workflow_inputs(req.workflow_inputs)
+    caller_is_owner = bool(_host is not None and _host.caller_is_owner(request))
     lora_name = _validate_lora_name(req.lora_name) if req.lora_name else None
     _validate_sampling(req)
     width, height = parse_image_size(req.size) or (None, None)
@@ -457,7 +478,8 @@ async def imagine(req: ImagineRequest, request: Request):
             out_path=out_path, owner=owner, self_url=self_url,
             instance_token=instance_token, width=width, height=height,
             native_choice=native_choice, native_loras=native_loras,
-            native_extras=native_extras)),
+            native_extras=native_extras, files=files, workflow_inputs=workflow_inputs,
+            caller_is_owner=caller_is_owner)),
         result_path=out_path.name, owner=owner)
     return {"job_id": job.id}
 
@@ -1050,7 +1072,14 @@ async def imagine_comfy_launch():
     return {"ok": ok, "message": message, "api_url": s["api_url"]}
 
 
+_host = None
+
+
 def register(host) -> None:
+    global _host
+    _host = host
+    from localm.plugins.media_inputs import make_inputs_router
+    host.mount_router(make_inputs_router("image", "imagine", _backend, host))
     host.mount_router(_router)
     # Workflow management (list/upload/select/delete) for the Image page, scoped
     # to this plugin's capability.
