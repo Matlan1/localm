@@ -110,6 +110,8 @@ async function measure(page, view) {
 }
 
 const TABLE_VIEWS = ["models", "plugins", "knowledge", "jobs", "settings"];
+const ALL_VIEWS = ["chat", "coder", "images", "music", "video", "knowledge", "jobs", "models",
+                   "plugins", "settings", "browser"];
 
 test("every page fills main with a small gutter", async ({ page }) => {
   await routeFixtures(page);
@@ -136,7 +138,7 @@ test("every page fills main with a small gutter", async ({ page }) => {
   }
 });
 
-test("no control leaves its card at any width", async ({ page }) => {
+test("no control leaves its card on any page at any width", async ({ page }) => {
   test.setTimeout(600_000);
   await routeFixtures(page);
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -150,7 +152,7 @@ test("no control leaves its card at any width", async ({ page }) => {
   }
 
   const failures = [];
-  for (const view of [...TABLE_VIEWS, "coder"]) {
+  for (const view of ALL_VIEWS) {
     await show(page, view);
     for (let width = 360; width <= 2560; width += 40) {
       await page.setViewportSize({ width, height: 1000 });
@@ -204,6 +206,50 @@ test("a stacked Models table keeps its sort headers reachable", async ({ page })
   await page.locator("#models-table th.sortable", { hasText: /size/i }).click();
   await expect(page.locator("#models-table th.sortable", { hasText: /size/i }))
     .toHaveAttribute("aria-sort", /ascending|descending/);
+});
+
+const CODER_BUTTONS = [
+  "coder-undo", "coder-files", "coder-controls", "coder-memory",
+  "coder-bg", "coder-compact", "coder-export", "coder-log",
+  "coder-history", "coder-stop", "coder-end",
+];
+
+test("every coder session toolbar button stays reachable at any width", async ({ page }) => {
+  test.setTimeout(300_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?view=coder");
+  await expect(page.locator("#setup-cwd")).toBeVisible({ timeout: 30_000 });
+  await page.evaluate(() => {
+    document.getElementById("coder-bar").classList.add("open");
+    const opt = document.createElement("option");
+    opt.textContent = "invoice-demo (24fd0d)";
+    document.getElementById("session-select").appendChild(opt);
+    document.getElementById("coder-cwd").textContent = "D:\\projects\\invoice-demo";
+    document.getElementById("coder-state").textContent = "idle";
+  });
+  const failures = [];
+  for (let width = 360; width <= 2560; width += 40) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(60);
+    const r = await page.evaluate((ids) => {
+      const bar = document.getElementById("coder-bar").getBoundingClientRect();
+      let measured = 0;
+      const bad = [];
+      for (const id of ids) {
+        const el = document.getElementById(id);
+        const b = el.getBoundingClientRect();
+        if (b.width === 0 && b.height === 0) continue;
+        measured += 1;
+        const hit = document.elementFromPoint(Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2));
+        if (b.right > bar.right + 1 || b.left < bar.left - 1 || !hit || !(hit === el || el.contains(hit))) bad.push(id);
+      }
+      return { measured, bad };
+    }, CODER_BUTTONS);
+    if (r.measured < CODER_BUTTONS.length - 1 || r.bad.length) {
+      failures.push(`${width}: measured=${r.measured} unreachable=[${r.bad.join("|")}]`);
+    }
+  }
+  expect(failures, failures.slice(0, 15).join("\n")).toEqual([]);
 });
 
 test("a sidebar dragged to its widest still leaves every control reachable", async ({ page }) => {
