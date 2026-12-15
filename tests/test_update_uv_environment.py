@@ -224,6 +224,16 @@ def test_the_cache_an_update_used_is_recorded_when_none_is(tmp_path):
     assert not record.exists()
 
 
+def test_only_the_updates_own_uv_calls_ask_for_copies(tmp_path, monkeypatch):
+    """The environments of repair, component and runtime installs keep the link mode
+    they are given: a reinstall with copies cannot replace a file the running server holds."""
+    monkeypatch.delenv("UV_LINK_MODE", raising=False)
+    assert "UV_LINK_MODE" not in restoring.environment(tmp_path)
+    assert "UV_LINK_MODE" not in updater._deps_env(tmp_path)
+    monkeypatch.setenv("UV_LINK_MODE", "hardlink")
+    assert updater._deps_env(tmp_path)["UV_LINK_MODE"] == "hardlink"
+
+
 def test_a_self_contained_install_never_looks_outside_its_folder(places):
     root, named, _default = places
     _packages(named / "archive-v0" / "a", "one", "two")
