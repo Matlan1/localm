@@ -129,6 +129,7 @@ _TOKEN_SHAPES = re.compile(
 _SECRET_FLAG = re.compile(
     r"(?i)(?P<flag>--?(?:password|passwd|pwd|passphrase|secret|token|api-?key|access-?token|auth-?token)"
     r"(?:[ \t]+|=))(?!<redacted>)(?P<value>\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)")
+_FLAG_IN_KEY = re.compile(r"(?:^|\s)--?[A-Za-z]")
 _FLAG_VALUES = frozenset({"true", "false", "none", "null", "nil", "yes", "no", "on", "off",
                           "enabled", "disabled", "0", "1", ""})
 
@@ -240,7 +241,7 @@ def _scrub_lines(text: str, scrub: Optional[Callable[[str], str]]) -> tuple:
             block_indent = None
             list_at_indent = False
         m = _KV_LINE.match(line)
-        if m and _is_secret_key(m.group("key")):
+        if m and _is_secret_key(m.group("key")) and not _FLAG_IN_KEY.search(m.group("key")):
             value = m.group("value").strip()
             if _BLOCK_INDICATOR.match(value):
                 block_indent, list_at_indent = indent, False

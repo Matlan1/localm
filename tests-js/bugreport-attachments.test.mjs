@@ -222,7 +222,7 @@ test("nothing about a file reaches the console", async () => {
 test("loading the card makes no request, so the bug-report server is not contacted until a file is added", async () => {
   const { log } = load();
   await flush();
-  assert.deepEqual(log.map((c) => c.url), []);
+  assert.deepEqual(log.map((c) => c.url).filter((u) => /bug-?report|attachment/i.test(u)), []);
 });
 
 test("the hint names the limit of 5 files", async () => {

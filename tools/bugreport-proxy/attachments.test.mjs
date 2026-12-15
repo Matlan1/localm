@@ -599,10 +599,11 @@ test("quota: a filed report keeps only the real bytes of its copies counted", as
   const env = envWith(bucket);
   const png = makePng();
   const good = await uploaded(env, png);
-  const before = env.QUOTA.rows()[0].bytes;
+  assert.equal(env.QUOTA.rows()[0].pending, png.length);
   const { res } = await postWithPictures(env, [good]);
   assert.equal(res.status, 201);
-  assert.equal(env.QUOTA.rows()[0].bytes, before + png.length);
+  assert.equal(env.QUOTA.rows()[0].bytes, png.length);
+  assert.equal(env.QUOTA.rows()[0].pending, 0);
 });
 
 test("quota: a failed filing gives the reserved bytes back", async () => {
