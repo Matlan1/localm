@@ -1344,14 +1344,11 @@ def _restore_venv(copy: Path, venv: Path, *, own: bool = False, only=None) -> li
     return [f"{shown}: " + "; ".join(errors[:5])] if errors else []
 
 
-_NATIVE = (".pyd", ".dll", ".exe")
-
-
 def move_replaced_aside(venv: Path, removed: list) -> list:
-    """Move the native files (``.pyd``, ``.dll``, ``.exe``) of the distributions named
-    in *removed* out of *venv* into ``<venv>.localm-replaced``, so that a library a
-    running process has loaded does not stop uv from replacing the distribution (Windows
-    moves a loaded file but does not delete it). *removed* is the first list of
+    """Move the files of the distributions named in *removed* out of *venv* into
+    ``<venv>.localm-replaced``, the distribution's own ``.dist-info`` folder excepted,
+    so that a file a running process has loaded or mapped does not stop uv from
+    replacing the distribution (Windows moves such a file but does not delete it). *removed* is the first list of
     ``update_mechanism.packages.changes``: ``(canonical name, version, local)``.
     Returns the journal ``[(original, where it was moved to)]``, empty off Windows. When
     a file cannot be moved, every file already moved is moved back and the OSError is
@@ -1369,8 +1366,8 @@ def move_replaced_aside(venv: Path, removed: list) -> list:
         for name, _version, _local in removed:
             for rel in _record(site, now[name]["dir"]) if name in now else ():
                 path = site / rel
-                if path.suffix.lower() not in _NATIVE or not (_inside(path, venv)
-                                                              and path.is_file()):
+                if (not (_inside(path, venv) and path.is_file())
+                        or any(part.endswith(".dist-info") for part in Path(rel).parts)):
                     continue
                 target = aside / f"{len(journal)}-{path.name}"
                 target.parent.mkdir(parents=True, exist_ok=True)

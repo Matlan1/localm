@@ -68,6 +68,7 @@ def test_repair_puts_every_moved_file_back_when_uv_changes_nothing_and_fails(
     assert "previous ones were put back" in str(failed.value)
     assert sorted(p.relative_to(root).as_posix() for p in (root / ".venv").rglob("*")) == before
     assert (site(root) / LIBRARY).is_file()
+    assert (site(root) / "alpha" / "__init__.py").is_file()
     assert (root / ".venv" / "Scripts" / "alpha-run.exe").is_file()
     assert imported(root, VERSION) == "1"
 
@@ -106,6 +107,7 @@ def test_a_file_that_cannot_be_moved_leaves_every_file_where_it_was(repair, monk
     monkeypatch.undo()
     assert len(calls) == 2
     assert (site(root) / LIBRARY).is_file()
+    assert (site(root) / "alpha" / "__init__.py").is_file()
     assert (venv / "Scripts" / "alpha-run.exe").is_file()
 
 
