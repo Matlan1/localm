@@ -86,7 +86,7 @@ function installStubs(win, { fetchImpl } = {}) {
 const APP_SCRIPTS = [
   "client-log", "helpers", "i18n-en", "i18n", "icons", "picker", "theme", "logo", "tabs", "interrupted-pulls",
   "models-sidebar",
-  "chat", "media-gallery", "native-models", "native-workflows", "image-inputs", "cmdk", "table-fit", "settings-perf",
+  "chat", "media-gallery", "native-models", "native-workflows", "image-inputs", "workflow-fields", "cmdk", "table-fit", "settings-perf",
   "coder-languages", "coder", "slash", "init",
 ];
 

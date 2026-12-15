@@ -11,10 +11,20 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Added
+
+- **Every input of an imported ComfyUI workflow can be used.** The Image, Music and Video pages list the workflow's own image, audio and video inputs by their titles and what they feed, one field each, and an Add field button picks any other setting of the workflow (a shift, a sampler, a frame count) to show and change; the fields shown are kept per workflow. The Video page has an End image field next to the Start image, for first-last-frame workflows such as Wan 2.2 FLF. The HTTP API takes `end_image`, `images` (a file per input, by title, node id or `start_image`/`end_image`) and `workflow_inputs`, and `localm image`, `localm music` and `localm video` take `--input KEY=FILE` and `--set NODE.INPUT=VALUE`; `localm video` also takes `--end-image`. The Music page and `localm music` set the tempo, key, beats per bar and vocal language of an ACE-Step 1.5 ComfyUI workflow.
+
 ### Changed
 
 - **Diagnostics and the model scan are separate in Settings.** In Settings > System > Diagnostics, Run diagnostics runs only the self-checks, and the button formerly named Run with model scan is now Run model scan and scans only the models. Each has its own status line and results, so running one keeps the other's. `POST /api/doctor/run` takes `"self_checks": false` with `"scan_models": true` for a scan on its own, and `GET /api/doctor` reports it under `model_scan`; `localm doctor --scan-models` is unchanged, and `localm scan` is the terminal command that only scans.
+- **The Hugging Face backend now runs on transformers 5.24** as well as 5.22 and 5.23; running setup again installs it.
+- **The automated browser accepts Playwright 1.66.** A new install gets it; an install that moves to it downloads the matching Chromium build again with `localm setup-browser`.
 - **Every page uses the full window width, and no button hides behind a sideways scroll.** Models, Plugins, Knowledge, Jobs, the media pages, Settings and the Coder setup now fill the space beside the sidebar with a small margin at any window size, instead of sitting in a fixed centred column. A table that does not fit its space first drops its less important columns (on Models: Source and Modified), then shows one card per row with every action visible, so a row's buttons are always reachable without a horizontal scrollbar. Form rows and Settings fields wrap onto new lines on a narrow window.
+
+### Fixed
+
+- **A ComfyUI workflow's prompt and images reach the right nodes** (part of #3488). The typed prompt and negative prompt are written to the text encoders even when a node such as WanFirstLastFrameToVideo, a ControlNet or a guider sits between them and the sampler; each given image goes into the workflow's own loader instead of a new one; steps and CFG reach both stages of a two-stage Wan 2.2 workflow and keep its hand-over step; an imported image workflow no longer depends on the built-in workflow's node numbers. A workflow whose image or audio input is left on ComfyUI's sample file is now refused with the name of that input, on every surface, instead of running on the sample picture. A model weight dtype chosen in Settings that the workflow has no node to take (a GGUF model loader) is now named in the job's output instead of being dropped without a word. A negative prompt, size, frame count or music duration the workflow has no input for is named too, and so is a prompt that also went to extra text nodes behind a combine node. Where a request option and a workflow field set the same input, the option wins and the field it replaced is named. A key that is not the owner's may set only the workflow fields that size the job within the request's own limits, and sampling settings such as the seed, CFG, sampler and scheduler; every other field is the owner's. The image and music sidecars now record the input files, and all three record the workflow fields that were used.
 
 ## [0.3.6b1] - 2026-12-11
 
