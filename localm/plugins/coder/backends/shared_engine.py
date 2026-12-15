@@ -373,3 +373,17 @@ class SharedEngineBackend(BaseLLMBackend):
         except Exception:
             return None
         return cap if isinstance(cap, int) and cap > 0 else None
+
+    def refresh_context_capacity(self) -> Optional[int]:
+        """:meth:`context_capacity` after the engine recomputed its context
+        ceiling from the memory available now (``refresh_context_capacity``,
+        when it has one). A failed refresh is logged at DEBUG."""
+        refresh = getattr(self._engine, "refresh_context_capacity", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception as exc:
+                from localm.debuglog import logger
+                logger.debug("coder context: refreshing the window failed (%s)",
+                             type(exc).__name__)
+        return self.context_capacity()

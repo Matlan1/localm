@@ -1030,3 +1030,46 @@ def test_the_fallback_notice_goes_to_the_progress_sink_when_there_is_one(proj, h
         agent._prompt_tokens_now()
     said.assert_called_once()
     shown.assert_not_called()
+
+
+class _GrowingBackend(_Backend):
+    """A backend whose window the memory available now grows to *grown*."""
+
+    def __init__(self, window, grown):
+        super().__init__(window=window)
+        self.grown = grown
+        self.refreshes = 0
+
+    def refresh_context_capacity(self):
+        self.refreshes += 1
+        self.window = self.grown
+        return self.grown
+
+
+def test_a_window_that_grew_is_asked_for_before_compacting(proj, home):
+    backend = _GrowingBackend(window=16384, grown=65536)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    _fill_past(agent, 16384)
+    snapshot = [dict(m) for m in agent._messages]
+    agent._maybe_compact(interactive=False)
+    assert backend.refreshes == 1
+    assert agent._messages == snapshot and backend.summary_calls() == []
+
+
+def test_a_window_that_did_not_grow_is_compacted(proj, home):
+    backend = _GrowingBackend(window=16384, grown=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    _fill_past(agent, 16384)
+    agent._maybe_compact(interactive=False)
+    assert backend.refreshes == 1
+    assert agent._prompt_tokens_estimate() <= agent._compaction_bounds(16384)[0]
+
+
+def test_a_prompt_inside_the_window_does_not_ask_for_a_refresh(proj, home):
+    backend = _GrowingBackend(window=65536, grown=131072)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    agent._maybe_compact(interactive=False)
+    assert backend.refreshes == 0

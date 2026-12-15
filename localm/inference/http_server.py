@@ -9083,10 +9083,13 @@ async def fit_context_window(engine, prompt_tokens, declared: Optional[int], mes
     in place up to it. A *declared* window is asked of the model's next load
     (:func:`request_context_window`); one past that ceiling is served with the
     ceiling, and *on_status* gets a ``window_short`` status once per engine for
-    each larger window (``window_short_said``). Only a prompt that passes the
-    recomputed ceiling, for which compaction is not the answer
+    each larger window (``window_short_said``). A prompt past the ceiling of a
+    model whose backend recomputes it (``refresh_ctx_ceiling``) is left to the
+    caller, which compacts it or refuses it naming the limit: no reload makes
+    room the memory does not have. Only for a backend with no such ceiling
+    does a prompt past the capacity, for which compaction is not the answer
     (:func:`compaction_avoids_growth`, skipped when a window is declared),
-    reaches :func:`grow_context_window`. Then :func:`reload_after_eviction`
+    reach :func:`grow_context_window`. Then :func:`reload_after_eviction`
     runs, after :func:`_clear_eviction_reloads`. Returns the engine that
     answers, holding the request's pin, and its capacity."""
     from localm.inference.compact import reply_reserve
@@ -9108,7 +9111,8 @@ async def fit_context_window(engine, prompt_tokens, declared: Optional[int], mes
         if not (isinstance(said, int) and declared <= said):
             engine.window_short_said = declared
             _announce_window_short(name, capacity, declared, on_status)
-    wanted = context_window_wanted(engine, prompt_tokens, None, capacity)
+    live = callable(getattr(getattr(engine, "_backend", None), "refresh_ctx_ceiling", None))
+    wanted = None if live else context_window_wanted(engine, prompt_tokens, None, capacity)
     if wanted is not None and (declared or not await loop.run_in_executor(
             None, compaction_avoids_growth, engine, messages, prompt_tokens, capacity)):
         engine = await grow_context_window(engine, wanted, on_status=on_status)
@@ -9148,10 +9152,10 @@ _CONTEXT_GROW_STEP = 4096
 
 async def grow_context_window(engine, tokens: int, *,
                               on_status: Optional[Callable[[str], None]] = None):
-    """The last resort for a prompt past the context ceiling the model
-    recomputed from the memory available (:func:`fit_context_window`); a
-    context grows in place up to that ceiling, so reaching this is a defect,
-    logged at WARNING. It runs at most once per engine
+    """The last resort for a prompt past the capacity of a model whose backend
+    does not recompute its context ceiling from the memory available
+    (:func:`fit_context_window`); a context grows in place up to that
+    ceiling, so reaching this is a defect, logged at WARNING. It runs at most once per engine
     (``context_grow_reloaded``).
 
     Reload the resident model of *engine*, which the calling request holds

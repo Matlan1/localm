@@ -93,6 +93,7 @@ class _SimContext:
         self.step_calls = []
         self.recreate_fail = []
         self.recreate_keep = []
+        self.ram_fits = None
         self.stop = threading.Event()
         self.fail = None          # entries -> rc, or None to decode normally
         self.stops = []           # the stop check of each decode that had one
@@ -124,6 +125,9 @@ class _SimContext:
 
     def vram_fit(self, target):
         return self.vram_fits(target) if callable(self.vram_fits) else self.vram_fits
+
+    def ram_fit(self, target, offload_kqv):
+        return True if self.ram_fits is None else self.ram_fits(target, offload_kqv)
 
     def step_reserve(self, need, step, others):
         self.step_calls.append((need, step, others))
@@ -1693,6 +1697,22 @@ def test_a_promised_reply_whose_growth_fails_ends_with_the_error(made):
             out.append(tok)
     assert out == _reference(PROMPTS[0], len(out))[0]
     assert len(out) > UNLIMITED_STEP
+
+
+def test_a_request_whose_growth_ram_cannot_hold_waits_for_the_running_reply(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=True)
+    ctx.ram_fits = lambda target, offload_kqv: target <= 512
+    sched = made(ctx, 2)
+    first = sched.submit(PROMPTS[0], 400, _Sampler())
+    got = [next(first)]
+    second = sched.submit(PROMPTS[1], 400, _Sampler())
+    results = {}
+    _run_threads([lambda: results.__setitem__("a", _drain(first)),
+                  lambda: results.__setitem__("b", _drain(second))], timeout=60)
+    rest, reason = results["a"]
+    assert (got + rest, reason) == _reference(PROMPTS[0], 400)
+    assert results["b"] == _reference(PROMPTS[1], 400)
+    assert ctx.recreated and all(target <= 512 for target, _kqv in ctx.recreated)
 
 
 def test_a_growth_refused_with_the_context_kept_ends_the_reply_with_length(made):

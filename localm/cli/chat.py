@@ -16,6 +16,20 @@ from ..debuglog import native_console_paused
 from ._core import console, err_console, main, _complete_model_name
 
 
+def _capacity_now(engine):
+    """*engine*'s context capacity after it recomputed its ceiling from the
+    memory available now (``refresh_context_capacity``, when it has one; a
+    failed refresh is logged at DEBUG), else ``context_capacity()``."""
+    refresh = getattr(engine, "refresh_context_capacity", None)
+    if callable(refresh):
+        try:
+            return refresh()
+        except Exception as exc:
+            from ..debuglog import logger
+            logger.debug("chat: context ceiling not refreshed (%s)", type(exc).__name__)
+    return engine.context_capacity()
+
+
 def _detached_stdio_kwargs() -> dict:
     """``subprocess.Popen`` keyword arguments for a server that outlives this
     command: its own session (POSIX) or process group with no console window
@@ -1175,7 +1189,7 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
         # ctx_auto), not the static config n_ctx_max, which both over-compacts a
         # small-window model and under-protects a large one. Fall back to the
         # config only when the engine cannot report a capacity (not loaded).
-        limit = engine.context_capacity() or load_config().get("n_ctx_max", 16384) or 0
+        limit = _capacity_now(engine) or load_config().get("n_ctx_max", 16384) or 0
         if router.min_context and not router.in_process:
             # Attached, a turn routed for context is sent whole, with
             # min_context naming the window it needs.
@@ -1459,7 +1473,7 @@ def _handle_command(
             new_messages, changed = compact_messages(
                 messages,
                 generate=lambda m, max_tok: _collect_summary(engine, m, max_tok),
-                limit_tokens=engine.context_capacity() or 0,
+                limit_tokens=_capacity_now(engine) or 0,
                 count_tokens=engine.count_tokens,
             )
             if changed:

@@ -119,6 +119,7 @@ class GgufWorker(VramSizingMixin):
         pin_host_bytes: Optional[int] = None,
         ctx_auto: bool = False,
         ctx_vram_window: Optional[int] = None,
+        runtime_has_no_gpu: bool = False,
     ) -> None:
         self.model_path = model_path
         # With ctx_auto, live_context recomputes the context ceiling
@@ -126,6 +127,8 @@ class GgufWorker(VramSizingMixin):
         self.ctx_auto = bool(ctx_auto)
         self.ctx_vram_window = (int(ctx_vram_window)
                                 if isinstance(ctx_vram_window, int) else None)
+        # The native runtime ships no GPU backend: every layer's KV cache is in RAM.
+        self.runtime_has_no_gpu = bool(runtime_has_no_gpu)
         self.mmproj_path = mmproj_path
         self.adapters = [(str(p), float(s)) for p, s in (adapters or [])]
         self.n_ctx = n_ctx
@@ -411,19 +414,32 @@ class GgufWorker(VramSizingMixin):
                     room = live["vram_budget"] - live["vram_usage"] - live["vram_margin"]
                     own = live["n_ctx"] if live["kv_in_vram"] else 0
                     live["vram_ctx"] = own + max(0, room) // per_vram
-        if not getattr(llm, "is_encoder_decoder", False):
-            try:
-                ceiling = self.live_ctx_ceiling(
-                    live["n_ctx"], getattr(llm, "_offload_kqv", True) is not False)
-            except Exception as exc:
-                from localm.debuglog import logger as _dbg
-                _dbg.warning("live context: the context ceiling was not recomputed (%s)",
-                             type(exc).__name__)
-                ceiling = None
-            if ceiling is not None:
-                llm._n_ctx_max = ceiling
-                live["ctx_ceiling"] = ceiling
+        ceiling = self._refresh_ctx_ceiling()
+        if ceiling is not None:
+            live["ctx_ceiling"] = ceiling
         return live
+
+    def _refresh_ctx_ceiling(self) -> Optional[int]:
+        """Recompute the live model's context ceiling for its live context now
+        (:meth:`live_ctx_ceiling`) and let the model grow up to it
+        (``_n_ctx_max``). Returns it, or None when there is none: no model, no
+        ``ctx_auto``, an encoder-decoder or diffusion model (no KV cache to
+        size), RAM unreadable, or a failure (logged at WARNING)."""
+        llm = self._llm
+        if llm is None or getattr(llm, "is_encoder_decoder", False):
+            return None
+        n_ctx = int(getattr(llm, "_ctx_capacity", 0) or 0) if getattr(llm, "_ctx_ptr", None) else 0
+        try:
+            ceiling = self.live_ctx_ceiling(
+                n_ctx, getattr(llm, "_offload_kqv", True) is not False)
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("live context: the context ceiling was not recomputed (%s)",
+                         type(exc).__name__)
+            return None
+        if ceiling is not None:
+            llm._n_ctx_max = ceiling
+        return ceiling
 
     @property
     def spec_report(self) -> Optional[dict]:
@@ -767,7 +783,11 @@ class GgufWorker(VramSizingMixin):
         loaded model in an unknown state, so continuing to serve from a
         possibly-corrupted context is the wrong call; the parent detects the
         dead child exactly as it would a hard native abort, and reports the
-        same "native inference fault, reload on next request" contract)."""
+        same "native inference fault, reload on next request" contract).
+
+        With ``ctx_auto``, the context ceiling is recomputed first
+        (:meth:`_refresh_ctx_ceiling`)."""
+        self._refresh_ctx_ceiling()
 
         def _make_kwargs(g: Optional[str]) -> dict:
             kw: dict = dict(

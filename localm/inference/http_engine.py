@@ -106,14 +106,16 @@ class HttpEngine:
         model is not loaded)."""
         return max(1, len(text or "") // 4)
 
-    def context_capacity(self) -> Optional[int]:
+    def context_capacity(self, refresh: bool = False) -> Optional[int]:
         """The loaded model's context ceiling from the server's /v1/config
         (``effective_ctx_max``), read on every call, since the server's ceiling
-        follows the memory available. A failed read returns the last ceiling
-        read, or None when none was. Best-effort: never raises."""
+        follows the memory available; with *refresh*, the server recomputes it
+        from the memory available now first (``?refresh=1``). A failed read
+        returns the last ceiling read, or None when none was. Best-effort:
+        never raises."""
         try:
             import requests
-            resp = requests.get(f"{self._base}/config",
+            resp = requests.get(f"{self._base}/config" + ("?refresh=1" if refresh else ""),
                                 headers=self._headers(), timeout=15,
                                 allow_redirects=False)
             if resp.status_code == 200:
@@ -124,6 +126,11 @@ class HttpEngine:
             from localm.debuglog import logger as _dbg
             _dbg.debug("http engine: /config not read (%s)", type(exc).__name__)
         return getattr(self, "_ctx_capacity", None)
+
+    def refresh_context_capacity(self) -> Optional[int]:
+        """:meth:`context_capacity` after the server recomputed its context
+        ceiling from the memory available now (``/v1/config?refresh=1``)."""
+        return self.context_capacity(refresh=True)
 
     # --- chat --------------------------------------------------------------- #
     def _headers(self) -> dict:

@@ -676,9 +676,25 @@ class TestGrowsInPlace:
         assert resp.status_code == 200, resp.text
         assert backend.loads == 0 and backend.ctx_reserve == 0
 
-    def test_the_last_resort_warns_as_a_defect_and_runs_once(self, caplog):
+    @pytest.mark.parametrize("how", ["completion", "declared"])
+    def test_past_the_live_ceiling_nothing_compactable_is_refused_without_a_reload(
+            self, caplog, how):
         import logging
         backend = _LiveCeilingBackend(capacity=100, ceiling=100)
+        client = TestClient(create_app(_EngineWithBackend(backend)))
+        with caplog.at_level(logging.WARNING, logger="localm"):
+            if how == "completion":
+                resp = client.post("/v1/completions", json={
+                    "model": "test-cap-model", "prompt": "x" * 6000, "max_tokens": 8})
+            else:
+                resp = _post_chat(client, "x" * 6000, context_reserve=65536)
+        assert resp.status_code == 413, resp.text
+        assert backend.loads == 0 and backend.ctx_reserve == 0
+        assert not [r for r in caplog.records if "is a defect" in r.getMessage()]
+
+    def test_the_last_resort_warns_as_a_defect_and_runs_once(self, caplog):
+        import logging
+        backend = _GrowableBackend(capacity=100)
         client = TestClient(create_app(_EngineWithBackend(backend)))
 
         with caplog.at_level(logging.WARNING, logger="localm"):

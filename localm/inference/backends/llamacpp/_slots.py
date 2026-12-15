@@ -713,7 +713,7 @@ class SlotScheduler:
             return _WAIT
         busy = committed > 0
         decision = self._ops.vram_fit(target)
-        if busy and decision is False:
+        if busy and (decision is False or not self._ram_fits(target, True)):
             return _WAIT
         ram_target = None
         if whole is not None and whole > need and decision is not False:
@@ -834,6 +834,13 @@ class SlotScheduler:
         if restored:
             logger.info("gguf slots: %d cached token(s) restored into the new context",
                         restored)
+
+    def _ram_fits(self, target: int, offload_kqv: bool) -> bool:
+        """Whether system RAM holds a context of *target* cells with the KV
+        cache placed by *offload_kqv* (``ops.ram_fit``; True for ops without
+        one)."""
+        fit = getattr(self._ops, "ram_fit", None)
+        return True if fit is None else bool(fit(target, offload_kqv))
 
     def _grow(self, target: int, offload_kqv: bool,
               ram_target: Optional[int] = None) -> None:
@@ -1149,6 +1156,8 @@ class SlotScheduler:
             decision = self._ops.vram_fit(target)
             if others and decision is False:
                 return _WAIT
+            if others and not self._ram_fits(target, decision is not False):
+                return _WAIT
             try:
                 self._grow(target, decision is not False)
             except Exception:
@@ -1169,7 +1178,9 @@ class SlotScheduler:
         the context beside other running replies when it must: with the KV
         cache in VRAM when the VRAM check allows the bigger context, else with
         it in system RAM and to the whole promise at once. False when the
-        ceiling has no room or a growth failed (``_grow`` ended the replies)."""
+        ceiling has no room, system RAM does not hold the larger context beside
+        other running replies (``ops.ram_fit``), or a growth failed (``_grow``
+        ended the replies)."""
         want = min(slot.reserve + UNLIMITED_STEP, slot.promise)
         cap = self._ops.capacity()
         committed = self._committed()
@@ -1191,6 +1202,9 @@ class SlotScheduler:
             ram_target = None
             if decision is not False:
                 ram_target = self._ops.target_ctx(committed + slot.promise - slot.reserve)
+            others = sum(1 for s in self._slots if s.stream is not None) > 1
+            if others and not self._ram_fits(target, decision is not False):
+                return False
             try:
                 self._grow(target, decision is not False, ram_target)
             except Exception:
@@ -1319,6 +1333,17 @@ class LlamaSlotOps:
 
     def recreate(self, target: int, offload_kqv: bool) -> None:
         self._llm._recreate_slots_context(target, offload_kqv)
+
+    def ram_fit(self, target: int, offload_kqv: bool) -> bool:
+        """False when ``_ram_check`` answers that system RAM cannot hold a
+        context of *target* cells with the KV cache placed by *offload_kqv*;
+        True otherwise or without a check. Changes nothing."""
+        llm = self._llm
+        check = getattr(llm, "_ram_check", None)
+        if check is None:
+            return True
+        return check(target, offload_kqv, 0, self.capacity(),
+                     llm._offload_kqv is not False) != "no"
 
     def take_kv_ram_notice(self) -> Optional[int]:
         return self._llm.take_kv_ram_notice()

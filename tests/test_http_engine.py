@@ -283,3 +283,19 @@ def test_chat_stream_a_normal_finish_does_not_raise(monkeypatch):
     import requests
     monkeypatch.setattr(requests, "post", lambda *a, **k: r)
     assert list(eng.chat_stream([{"role": "user", "content": "hi"}])) == ["ok"]
+
+
+def test_refresh_asks_the_server_to_recompute_the_ceiling(monkeypatch):
+    eng = HttpEngine("http://x/v1", token="t", model="m")
+    urls = []
+
+    def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+        urls.append(url)
+        r = MagicMock()
+        r.status_code = 200
+        r.json = lambda: {"effective_ctx_max": 98304}
+        return r
+
+    monkeypatch.setattr("requests.get", fake_get)
+    assert eng.refresh_context_capacity() == 98304
+    assert urls == ["http://x/v1/config?refresh=1"]

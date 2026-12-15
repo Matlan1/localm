@@ -1211,6 +1211,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         if self.ctx_auto and ctx_max is not None and self.ctx_vram_window is not None:
             params["ctx_auto"] = True
             params["ctx_vram_window"] = int(self.ctx_vram_window)
+        if self.runtime_has_no_gpu:
+            params["runtime_has_no_gpu"] = True
         if self.adapters:
             params["adapters"] = [[p, s] for p, s in self.adapters]
         if self.mtp_draft_tokens is not None:
@@ -1711,13 +1713,28 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         """Ask the worker for its ``live_context`` now, on every platform and
         placement, keep it as ``live_context`` and follow its ``ctx_ceiling``
         (:meth:`_follow_ctx_ceiling`). Returns ``effective_ctx_max``. A worker
-        busy with a reply, or a failed request (logged at DEBUG), leaves both
+        busy with a reply leaves ``live_context`` as last reported, and the
+        ceiling is recomputed here from it and the system RAM available now
+        (``live_ctx_ceiling``); a failed request (logged at DEBUG) leaves both
         as last reported."""
         runner = getattr(self, "_runner", None)
         if runner is None:
             return self.effective_ctx_max
         try:
             context = runner.live_context()
+        except RunnerBusy:
+            last = self.live_context
+            if isinstance(last, dict) and isinstance(last.get("n_ctx"), int):
+                try:
+                    ceiling = self.live_ctx_ceiling(
+                        last["n_ctx"], last.get("kv_in_vram", True) is not False)
+                except Exception as exc:
+                    from localm.debuglog import logger as _dbg
+                    _dbg.debug("gguf: context ceiling not recomputed (%s)",
+                               type(exc).__name__)
+                    ceiling = None
+                self._follow_ctx_ceiling({"ctx_ceiling": ceiling})
+            return self.effective_ctx_max
         except Exception as exc:
             from localm.debuglog import logger as _dbg
             _dbg.debug("gguf: context ceiling not refreshed (%s)", type(exc).__name__)

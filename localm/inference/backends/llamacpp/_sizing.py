@@ -2433,13 +2433,14 @@ class VramSizingMixin:
     def _host_kv_bytes(self, n_ctx: int, offload_kqv: bool) -> int:
         """Bytes of system RAM the KV cache of an *n_ctx*-token context takes:
         the whole KV cache and the draft source's KV when *offload_kqv* is
-        False or no layer is on the GPU, else the share of the layers left on
-        the CPU (:meth:`_kv_shares`)."""
+        False, no layer is on the GPU or the runtime has no GPU backend
+        (``runtime_has_no_gpu``), else the share of the layers left on the CPU
+        (:meth:`_kv_shares`)."""
         if n_ctx <= 0:
             return 0
         per_token = self._kv_bytes_per_token()
         gpu_layers = self._ctx_gpu_layers()
-        if not offload_kqv or gpu_layers == 0:
+        if not offload_kqv or gpu_layers == 0 or getattr(self, "runtime_has_no_gpu", False):
             return int(n_ctx) * (per_token + self._spec_kv_per_token())
         vram, _ram = self._kv_shares(gpu_layers)
         return int(n_ctx) * (per_token - int(per_token * vram))

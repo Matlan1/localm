@@ -91,6 +91,12 @@ class TestRamHoldsContext:
         b = make(99, ram=HOST_RAM_HEADROOM_BYTES // 2)
         assert b.ram_holds_context(16384, True, 4000, 8192, True) == "fits_without_carry"
 
+    def test_a_runtime_with_no_gpu_backend_charges_the_whole_kv(self, make):
+        b = make(99, ram=_room_for(4096))
+        b.runtime_has_no_gpu = True
+        assert b.ram_holds_context(16384, True, 0, 8192, True) == "no"
+        assert b.ram_holds_context(12288, True, 0, 8192, True) == "fits"
+
     def test_unreadable_ram_is_not_a_refusal(self, make):
         b = make(99, ram=None)
         assert b.ram_holds_context(10 ** 7, False, 10 ** 6, 0, True) == "fits"

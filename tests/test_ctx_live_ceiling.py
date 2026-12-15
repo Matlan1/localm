@@ -123,6 +123,20 @@ class TestParent:
         assert b.effective_ctx_max == 98304
         assert b.live_context["ctx_ceiling"] == 98304
 
+    def test_a_busy_worker_has_its_ceiling_recomputed_by_the_parent(self, tmp_path, ram):
+        from localm.inference.backends.llamacpp._runner import RunnerBusy
+
+        def busy():
+            raise RunnerBusy("busy")
+        b = _backend(None, ctx_auto=True, ctx_vram_window=16384, _gguf_kv_bpt=PER_TOKEN,
+                     _header_layer_count=LAYERS, n_gpu_layers=99, effective_gpu_layers=99,
+                     model_path=str(tmp_path / "absent.gguf"))
+        b.live_context = {"n_ctx": 8192, "kv_in_vram": True}
+        b._runner = SimpleNamespace(live_context=busy)
+        assert b.refresh_ctx_ceiling() == _spill(40 * GIB) > 16384
+        ram["available"] = 10 * GIB
+        assert b.refresh_ctx_ceiling() == 16384
+
     def test_a_busy_worker_keeps_the_last_ceiling(self):
         from localm.inference.backends.llamacpp._runner import RunnerBusy
 
@@ -168,3 +182,33 @@ class TestParent:
         eng._backend = _backend({"n_ctx": 8192, "ctx_ceiling": 131072})
         assert eng.context_capacity() == 16384
         assert eng.refresh_context_capacity() == 131072
+
+
+class TestWorkerRequestStart:
+    def test_each_request_recomputes_the_ceiling_first(self, tmp_path, ram):
+        w = _worker(tmp_path)
+        ram["available"] = 10 * GIB
+        w._refresh_ctx_ceiling()
+        assert w._llm._n_ctx_max == 16384
+        ram["available"] = 40 * GIB
+        assert w._refresh_ctx_ceiling() == _spill(40 * GIB)
+        assert w._llm._n_ctx_max == _spill(40 * GIB)
+
+    def test_chat_stream_refreshes_before_it_generates(self, tmp_path, ram):
+        from unittest.mock import patch
+        w = _worker(tmp_path)
+        order = []
+        with patch.object(type(w), "_refresh_ctx_ceiling",
+                          side_effect=lambda: order.append("refresh")):
+            gen = w.chat_stream([{"role": "user", "content": "hi"}], max_tokens=2)
+            try:
+                next(gen)
+            except Exception:
+                pass
+        assert order[:1] == ["refresh"]
+
+    def test_the_no_gpu_runtime_flag_reaches_the_worker(self):
+        from localm.inference.backends.llamacpp._worker import GgufWorker
+        assert GgufWorker("m.gguf", None, 512, 99, None, 512,
+                          runtime_has_no_gpu=True).runtime_has_no_gpu is True
+        assert GgufWorker("m.gguf", None, 512, 99, None, 512).runtime_has_no_gpu is False

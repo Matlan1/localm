@@ -137,11 +137,17 @@ async def transcribe(request: Request, model: str, data: bytes, label: str, *,
         except _hs._BACKEND_ERROR_TYPES as e:
             raise HTTPException(_hs.backend_error_status(e) or 500, str(e)) from e
         capacity = engine.context_capacity()
+        refresh = getattr(engine, "refresh_context_capacity", None)
+        if (isinstance(capacity, int) and isinstance(prompt_tokens, int)
+                and prompt_tokens >= capacity and callable(refresh)):
+            capacity = await loop.run_in_executor(None, refresh)
         budget = REPLY_TOKEN_CEILING
         if isinstance(capacity, int) and capacity > 0 and isinstance(prompt_tokens, int):
             if prompt_tokens >= capacity:
+                limit = await loop.run_in_executor(
+                    None, _hs.context_limit_reason, engine, capacity)
                 raise HTTPException(413, _hs.context_overflow_detail(
-                    prompt_tokens, capacity, limit=_hs.engine_context_limit(engine)[1]))
+                    prompt_tokens, capacity, limit=limit))
             budget = min(REPLY_TOKEN_CEILING, capacity - prompt_tokens)
 
         sem = _hs._inference_sems.setdefault(engine.display_name, InferenceGate())
