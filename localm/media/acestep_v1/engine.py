@@ -17,9 +17,10 @@ SAMPLING_ACTIVATIONS_BYTES = GIB
 
 
 def estimate_bytes(checkpoint_bytes: int) -> int:
-    """Free VRAM a job needs: the checkpoint's weights, the smallest decode window and
+    """Free VRAM a job needs: the checkpoint's weights, the smallest decode call (window plus context) and
     the sampling activations."""
-    return checkpoint_bytes + constants.MIN_WINDOW * constants.DCAE_BYTES_PER_FRAME + SAMPLING_ACTIVATIONS_BYTES
+    call = constants.MIN_WINDOW + 2 * constants.DCAE_OVERLAP
+    return checkpoint_bytes + call * constants.DCAE_BYTES_PER_FRAME + SAMPLING_ACTIVATIONS_BYTES
 
 
 def check_budget(free_bytes: int, needed_bytes: int) -> None:

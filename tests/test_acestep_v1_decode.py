@@ -17,7 +17,8 @@ def test_window_never_exceeds_the_margin_for_the_measured_per_frame_cost():
         free = total - int(used_gib * GIB)
         window = decode.window_frames(free, total)
         if window > constants.MIN_WINDOW:
-            assert int(used_gib * GIB) + window * constants.DCAE_BYTES_PER_FRAME <= constants.VRAM_MARGIN * total
+            call = window + 2 * constants.DCAE_OVERLAP
+            assert int(used_gib * GIB) + call * constants.DCAE_BYTES_PER_FRAME <= constants.VRAM_MARGIN * total
     assert decode.window_frames(total - 15 * GIB, total) == constants.MIN_WINDOW
 
 
@@ -62,7 +63,7 @@ def _latents(frames):
 
 def test_tiled_equals_whole_when_the_overlap_covers_the_receptive_field():
     lat = _latents(120)
-    whole = decode.decode(lat, _Dcae(), _Voc(), window=10_000, overlap=0)
+    whole = decode.decode(lat, _Dcae(), _Voc(), window=120, overlap=3)
     tiled = decode.decode(lat, _Dcae(), _Voc(), window=32, overlap=3)
     assert whole.shape == tiled.shape == (120 * 8 * 512, 2)
     assert abs(whole - tiled).max() < 1e-5
@@ -70,22 +71,46 @@ def test_tiled_equals_whole_when_the_overlap_covers_the_receptive_field():
 
 def test_too_small_an_overlap_leaves_a_seam():
     lat = _latents(120)
-    whole = decode.decode(lat, _Dcae(), _Voc(), window=10_000, overlap=0)
+    whole = decode.decode(lat, _Dcae(), _Voc(), window=120, overlap=0)
     seam = decode.decode(lat, _Dcae(), _Voc(), window=32, overlap=0)
     assert abs(whole - seam).max() > 1e-3
 
 
-def test_whole_decode_is_used_when_the_latent_fits_one_window():
+def _shapes(frames, window=64, overlap=3):
+    dcae, voc = _Dcae(), _Voc()
+    out = decode.decode(_latents(frames), dcae, voc, window=window, overlap=overlap)
+    return set(dcae.calls), set(voc.calls), out
+
+
+def test_every_call_has_the_same_width_whatever_the_song_length():
+    expected = ({64 + 2 * 3}, {constants.VOCODER_TILE + 2 * constants.VOCODER_CONTEXT})
+    for frames in (33, 40, 64, 65, 150, 217, 300):
+        dcae_widths, voc_widths, _ = _shapes(frames)
+        assert (dcae_widths, voc_widths) == expected, frames
+
+
+def test_the_output_is_exactly_the_song_length_when_the_last_window_is_padded():
+    for frames in (33, 65, 150, 217):
+        assert _shapes(frames)[2].shape == (frames * 8 * constants.HOP, 2)
+
+
+def test_the_padded_last_window_matches_the_whole_decode_at_the_end_of_the_song():
+    lat = _latents(150)
+    whole = decode.decode(lat, _Dcae(), _Voc(), window=150, overlap=3)
+    padded = decode.decode(lat, _Dcae(), _Voc(), window=64, overlap=3)
+    assert abs(whole - padded)[-20_000:].max() < 1e-5
+
+
+def test_one_window_covers_a_short_latent_in_a_single_call():
     dcae = _Dcae()
     decode.decode(_latents(40), dcae, _Voc(), window=64, overlap=3)
-    assert dcae.calls == [40]
+    assert dcae.calls == [64 + 2 * 3]
 
 
-def test_long_input_runs_in_multiple_windows_and_vocoder_tiles_are_bounded():
-    dcae, voc = _Dcae(), _Voc()
-    decode.decode(_latents(200), dcae, voc, window=64, overlap=3)
-    assert len(dcae.calls) > 1 and max(dcae.calls) <= 64 + 2 * 3
-    assert max(voc.calls) <= constants.VOCODER_TILE + 2 * constants.VOCODER_CONTEXT
+def test_long_input_runs_in_multiple_windows():
+    dcae = _Dcae()
+    decode.decode(_latents(200), dcae, _Voc(), window=64, overlap=3)
+    assert len(dcae.calls) == 4
 
 
 def test_cancel_between_windows_raises():
