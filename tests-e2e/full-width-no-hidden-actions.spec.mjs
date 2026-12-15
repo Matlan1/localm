@@ -101,19 +101,30 @@ async function measure(page, view) {
       const ox = getComputedStyle(e).overflowX;
       if ((ox === "auto" || ox === "scroll") && e.clientWidth > 0
           && e.scrollWidth > e.clientWidth + 1) {
+        const edge = e.getBoundingClientRect().right;
+        let widest = null;
+        for (const d of e.querySelectorAll("*")) {
+          const r = d.getBoundingClientRect();
+          if (r.width > 0 && r.right > edge + 1 && (!widest || r.right > widest.r.right)) widest = { d, r };
+        }
+        const src = widest ? `${widest.d.tagName}#${widest.d.id}.${String(widest.d.className).slice(0, 30)}` : "?";
         scrollers.push((e.id ? "#" + e.id : e.tagName + "." + e.className) + " +"
-          + (e.scrollWidth - e.clientWidth));
+          + (e.scrollWidth - e.clientWidth) + " by " + src);
       }
     }
     return { outside, scrollers };
   }, view);
 }
 
+test.beforeEach(async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+});
+
 const TABLE_VIEWS = ["models", "plugins", "knowledge", "jobs", "settings"];
 const ALL_VIEWS = ["chat", "coder", "images", "music", "video", "knowledge", "jobs", "models",
                    "plugins", "settings", "browser"];
 
-test("every page fills main with a small gutter", async ({ page }) => {
+test("every page fills its column with a small gutter", async ({ page }) => {
   await routeFixtures(page);
   for (const width of [1440, 1920, 2560]) {
     await page.setViewportSize({ width, height: 1000 });
@@ -123,13 +134,14 @@ test("every page fills main with a small gutter", async ({ page }) => {
                         "plugins", "settings", "jobs"]) {
       await show(page, view);
       const gaps = await page.evaluate((v) => {
-        const main = document.getElementById("main").getBoundingClientRect();
         let best = null;
         for (const e of document.querySelectorAll(`#view-${v} .page, #view-${v} #coder-setup`)) {
           const r = e.getBoundingClientRect();
-          if (r.width > 0 && (!best || r.width > best.width)) best = r;
+          if (r.width > 0 && (!best || r.width > best.r.width)) best = { e, r };
         }
-        return best && { left: best.left - main.left, right: main.right - best.right };
+        if (!best) return null;
+        const col = best.e.parentElement.getBoundingClientRect();
+        return { left: best.r.left - col.left, right: col.right - best.r.right };
       }, view);
       expect(gaps, `${view} has a content box`).not.toBeNull();
       expect(gaps.left, `${view} left gap at ${width}px`).toBeLessThanOrEqual(40);
@@ -151,8 +163,10 @@ test("no control leaves its card on any page at any width", async ({ page }) => 
       `${view} renders table rows to measure`).toBeVisible({ timeout: 30_000 });
   }
 
+  const views = await page.evaluate(() => [...document.querySelectorAll(".view")].map((v) => v.id.slice(5)));
+  for (const v of ALL_VIEWS) expect(views, `the ${v} view is built`).toContain(v);
   const failures = [];
-  for (const view of ALL_VIEWS) {
+  for (const view of views) {
     await show(page, view);
     for (let width = 360; width <= 2560; width += 40) {
       await page.setViewportSize({ width, height: 1000 });

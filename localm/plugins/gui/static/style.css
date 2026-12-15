@@ -1487,9 +1487,10 @@ pre:hover .canvas-btn { opacity: 1; }
    so the flex:1 inputs beside it keep the remaining space.
    See tests-e2e/card-row-select-width.spec.mjs. */
 .card .row select { flex: 0 0 auto; width: auto; }
-/* #pull-spec takes flex:4 against #pull-name and #pull-sha256's flex:1.
+/* #pull-spec takes flex:4 against #pull-name and #pull-sha256's flex:1, starts at
+   24rem and takes a line of its own when the row is narrower than that.
    See tests-e2e/card-row-select-width.spec.mjs. */
-#pull-spec { flex: 4; }
+#pull-spec { flex: 4 1 24rem; min-width: min(24rem, 100%); }
 .card .actions { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 10px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 14px; }
 
@@ -1559,7 +1560,7 @@ pre:hover .canvas-btn { opacity: 1; }
    (not anywhere) so the flex item's min-content stays the longest word - `anywhere`
    lets it collapse to one character per line, which it did: a 593px-tall row. */
 .data-table .name-cell .cell-line .name { min-width: 0; overflow-wrap: break-word; }
-.data-table .name-cell .cell-line > :not(.name) { flex: 0 0 auto; }
+.data-table .name-cell .cell-line > :not(.name) { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 /* A real section header inside a card: leading icon + title + one-line description, so no page
    shows a bare grey h3. Use .card-head { icon + .card-head-text { h3 + .card-desc } }. */
 .card-head { display: flex; align-items: center; gap: 10px; margin: 0 0 14px;
@@ -2172,7 +2173,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   border: 1px solid var(--border); border-radius: 8px;
   margin-bottom: 10px; padding: 6px 4px;
 }
-.fit-stacked .data-table td { border-bottom: none; padding: 4px 10px; }
+.fit-stacked .data-table td { border-bottom: none; padding: 4px 10px; overflow-wrap: anywhere; }
 .fit-stacked .data-table td:empty { display: none; }
 .fit-stacked .data-table .grow-cell { min-width: 0; }
 .fit-stacked .data-table .shrink-cell, .fit-stacked .data-table .clip-cell,
@@ -2901,7 +2902,8 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 /* GGUF LoRA adapter state on a Models row: attached / running / needs reload. */
 .adapter-badge {
   font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 9px;
-  letter-spacing: 0.02em; white-space: nowrap; flex: 0 0 auto;
+  letter-spacing: 0.02em; flex: 0 1 auto; min-width: 0; max-width: 100%;
+  overflow-wrap: anywhere;
   color: var(--text-dim); border: 1px solid var(--text-dim);
 }
 .adapter-badge.adapter-active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
@@ -3161,7 +3163,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   .media-subsection .settings-fields { grid-template-columns: 1fr; }
 
   /* Settings nav stacks above the content and wraps as a row of chips. */
-  .settings-layout { flex-direction: column; }
+  .settings-layout { flex-direction: column; align-items: stretch; }
   .settings-nav {
     position: static; flex-basis: auto; flex-direction: row; flex-wrap: wrap;
   }
