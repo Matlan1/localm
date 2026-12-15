@@ -189,7 +189,7 @@ export let _hwStatsTimer = null;
 
 function _startPolling() {
   if (_hwStatsTimer) return;
-  _hwStatsTimer = setInterval(() => { pollHwStats(); pollActivity(); }, _liveIntervalMs);
+  _hwStatsTimer = setInterval(() => { pollHwStats(); pollActivity(); pollLoadNotices(); }, _liveIntervalMs);
 }
 
 function _stopPolling() {
@@ -203,6 +203,7 @@ export function isLiveOpen() {
 function _applyLiveFrame(ev) {
   if (ev.type === "stats") renderHwStats(ev.data);
   else if (ev.type === "activity") _applyActivity(ev);
+  else if (ev.type === "load_notices") applyLoadNotices(ev.notices);
 }
 
 function _noteLiveFallback(why) {
@@ -278,6 +279,7 @@ export function startHwStats(intervalMs = 2500) {
   _liveIntervalMs = intervalMs;
   pollHwStats();
   pollActivity();   // ADR-0008 U4: folded into this existing poll, not a new timer
+  pollLoadNotices();
   loadInterrupted();
   _liveWanted = typeof document === "undefined" || !document.hidden;
   _liveBackoffMs = LIVE_BACKOFF_MIN_MS;
@@ -288,7 +290,7 @@ export function startHwStats(intervalMs = 2500) {
       _closeLive();
       return;
     }
-    pollHwStats(); pollActivity();   // refresh promptly on tab focus
+    pollHwStats(); pollActivity(); pollLoadNotices();   // refresh promptly on tab focus
     if (!_liveWanted) {
       _liveWanted = true;
       _liveBackoffMs = LIVE_BACKOFF_MIN_MS;
@@ -296,6 +298,99 @@ export function startHwStats(intervalMs = 2500) {
       _openLive();
     }
   });
+}
+
+// --------------------------------------------------------------------------- //
+//  Load notices: a model load that failed or was refused, from any path (the   //
+//  launcher's preload, a switch, an API call). The server keeps them; they     //
+//  arrive on the live stream and from GET /api/load-notices.                   //
+// --------------------------------------------------------------------------- //
+
+let _loadNotices = [];
+// model -> the `at` of the notice the person dismissed; a newer notice shows again.
+const _dismissedNotices = new Map();
+
+/** The notices the server last reported. */
+export function loadNotices() {
+  return _loadNotices;
+}
+
+/** Replace the notices shown with *list* (the server's whole list). */
+export function applyLoadNotices(list) {
+  _loadNotices = Array.isArray(list) ? list : [];
+  renderLoadNotices();
+}
+
+/** Read GET /api/load-notices and show it. A read that fails keeps what is shown. */
+export async function pollLoadNotices() {
+  try {
+    const r = await fetch("/api/load-notices", { headers: authHeaders() });
+    if (!r.ok) return;
+    applyLoadNotices((await r.json()).notices);
+  } catch { /* transient - keep the notices shown */ }
+}
+
+function _noticeButton(label, onClick) {
+  const b = el("button", "btn-secondary", label);
+  b.onclick = onClick;
+  return b;
+}
+
+/** The card for one notice: why the model was not loaded and the action that fixes it. */
+export function loadNoticeCard(n) {
+  const card = el("div", "load-notice");
+  card.dataset.model = n.model;
+  card.dataset.code = n.code;
+  card.appendChild(el("h4", "", t("loadNotice.title", { model: n.model })));
+  const customCode = n.code === "custom_code";
+  if (customCode) {
+    for (const key of ["ownsCode", "onlyIfAllowed", "whatAllowingMeans"]) {
+      card.appendChild(el("p", "", t(`loadNotice.customCode.${key}`)));
+    }
+    card.appendChild(el("p", "sub", t(n.owner ? "loadNotice.customCode.afterAllowing"
+      : "loadNotice.customCode.askOwner")));
+  } else {
+    card.appendChild(el("p", "load-notice-reason", n.reason));
+  }
+  const actions = el("div", "actions");
+  if (customCode && n.owner && n.fix && n.fix.kind === "setting") {
+    actions.appendChild(_noticeButton(t("loadNotice.openSetting"), () => {
+      if (typeof window.gotoSetting === "function") window.gotoSetting(n.fix.key);
+    }));
+  }
+  if (customCode && n.owner) {
+    actions.appendChild(_noticeButton(t("loadNotice.loadAgain", { model: n.model }),
+      () => _loadAgain(n.model)));
+  }
+  if (!customCode && n.previous) {
+    actions.appendChild(_noticeButton(t("loadNotice.loadPrevious", { model: n.previous }),
+      () => _loadAgain(n.previous)));
+  }
+  actions.appendChild(_noticeButton(t("loadNotice.dismiss"), () => {
+    _dismissedNotices.set(n.model, n.at);
+    renderLoadNotices();
+  }));
+  card.appendChild(actions);
+  return card;
+}
+
+async function _loadAgain(model) {
+  try {
+    await switchModel(model);
+  } catch (e) {
+    toast(t("models.switch.loadFailedToast", { message: e.message }), true);
+  }
+}
+
+/** Draw the notices that were not dismissed into the chat view and the Models page. */
+export function renderLoadNotices() {
+  const shown = _loadNotices.filter((n) => _dismissedNotices.get(n.model) !== n.at);
+  for (const id of ["chat-load-notice", "models-load-notice"]) {
+    const box = $(id);
+    if (!box) continue;
+    box.replaceChildren(...shown.map(loadNoticeCard));
+    box.hidden = shown.length === 0;
+  }
 }
 
 // --------------------------------------------------------------------------- //
@@ -1842,6 +1937,7 @@ export async function switchModel(model, { local = false, activate = true, selec
     // A failed load ends the busy pill and re-reads the server's model state.
     _lastLoadFailed = model;
     _endSwitch(model);
+    pollLoadNotices();
     setStatus("err", t("sidebar.status.loadFailed"));
     _holdLoadFailed = true;
     _showServedModel();
@@ -1849,6 +1945,7 @@ export async function switchModel(model, { local = false, activate = true, selec
     throw e;
   }
   _endSwitch(model);
+  pollLoadNotices();
   if (data.status === "superseded" || data.status === "cancelled") return data;
   if (!select) {
     await refreshModels();

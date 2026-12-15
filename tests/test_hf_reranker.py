@@ -14,6 +14,7 @@ import importlib.util
 import json
 
 import pytest
+from pathlib import Path
 
 from localm.config import load_registry
 from localm.inference import reranker
@@ -491,6 +492,17 @@ class TestFailedRestart:
             reranker.get_reranker(hf.model_path)
         assert "worker exited during load" in str(again.value)
         assert hf._backend.loads == 1
+
+    def test_a_failed_restart_leaves_a_load_notice(self, tmp_path):
+        from localm.inference import load_notices
+        load_notices.reset()
+        hf = self._resident(tmp_path)
+        with pytest.raises(reranker.RerankerUnavailableError):
+            hf.rerank([("q", "d")])
+        try:
+            assert "worker exited during load" in load_notices._NOTICES[Path(hf.model_path).name].reason
+        finally:
+            load_notices.reset()
 
 
 def _build_reward_model(folder):

@@ -64,6 +64,13 @@ def record(model: str, exc: BaseException, *, fingerprint: str) -> Notice:
     return notice
 
 
+def record_now(model: str, exc: BaseException) -> Notice:
+    """:func:`record` for a load that is not an ``Engine`` load (the embedder, the
+    reranker): the fingerprint is taken now."""
+    from localm.inference.routing_latch import load_fingerprint
+    return record(model, exc, fingerprint=load_fingerprint(model))
+
+
 def clear(model: str) -> None:
     """Forget the notice of *model*, if any."""
     with _LOCK:

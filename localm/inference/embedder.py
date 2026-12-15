@@ -52,7 +52,7 @@ from typing import Callable, Optional
 from localm import livefeed as _livefeed
 from localm import pathscrub
 from localm.debuglog import dedup_native_stderr, logger
-from localm.inference import pretokenizer_guard
+from localm.inference import load_notices, pretokenizer_guard
 from localm.inference.backends.llamacpp._sizing import VramSizingMixin
 from localm.inference.rerank_pairs import VocabSpecials, build_pair
 
@@ -2275,6 +2275,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                                         "switched the embedding model",
                                         getattr(retired, "loaded_spec", None), cur_spec)
                         _LAST_ERROR = None
+                        load_notices.clear(str(cur_spec))
                         _emit_stage(on_progress, f"Ready ({new.dim}-dim).")
                         _livefeed.kick("embedding model loaded")
                         return new
@@ -2284,6 +2285,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                         # against that identity.
                         _LOAD_FAILED_SPEC = cur_spec
                         _LAST_ERROR = str(e)
+                        load_notices.record_now(str(cur_spec), e)
                         kept = getattr(_EMBEDDER, "loaded_spec", None)
                         logger.warning(
                             "could not load embedding model %s (%s); %s", path, e,

@@ -795,6 +795,26 @@ def test_get_embedder_on_progress_reports_load_failure(monkeypatch):
               for m in messages), messages
 
 
+def test_a_failed_embedding_model_load_leaves_a_load_notice(monkeypatch):
+    from localm.inference import load_notices
+    load_notices.reset()
+    set_config(monkeypatch, lambda: {"embedding_model": "x", "n_gpu_layers": 99,
+                                 "net_mode": "off"})
+    monkeypatch.setattr(emb, "resolve_embedding_model_path",
+                        lambda *, allow_download=None, spec=None: "/models/not-an-embedder.gguf")
+
+    class _Boom:
+        def __init__(self, *a, **k):
+            raise RuntimeError("this llama.dll build does not expose the embeddings API")
+
+    monkeypatch.setattr(emb, "IsolatedEmbedder", _Boom)
+    assert emb.get_embedder() is None
+    try:
+        assert "embeddings API" in load_notices._NOTICES["x"].reason
+    finally:
+        load_notices.reset()
+
+
 def test_get_embedder_recovers_after_the_config_changes_to_a_good_spec(monkeypatch):
     """``_LOAD_FAILED_SPEC`` is compared against the CURRENT config value, so a
     genuinely different spec clears the stale latch and gets a real load

@@ -991,7 +991,7 @@ async def _switch_preflight(loop, name: str, engine) -> None:
         raise
 
 
-async def _switch_preflight_first(name: str, factory):
+async def _switch_preflight_first(name: str, factory, *, routed: bool = False):
     """Preflight of *name* before this switch claims anything: no cancel of another
     switch, no stop of media runtimes, no GPU lease. Returns the engine it built
     for the check (None when the model is loaded already, or when a resident engine
@@ -1001,6 +1001,7 @@ async def _switch_preflight_first(name: str, factory):
     if resident is not None and _is_reusable(resident):
         return None
     if resident is not None:
+        _mark_routed(resident, routed)
         await _switch_preflight(loop, name, resident)
         return None
     try:
@@ -1010,8 +1011,18 @@ async def _switch_preflight_first(name: str, factory):
         _dbg.debug("switch_engine: no engine to preflight for '%s' yet (%s); the load "
                    "builds it again and reports this", name, exc)
         return None
+    _mark_routed(built, routed)
     await _switch_preflight(loop, name, built)
     return built
+
+
+def _mark_routed(engine, routed: bool) -> None:
+    """Tell *engine* whether capability routing chose this load (``routed_load``): a
+    failure of a load nobody asked for leaves no GUI notice."""
+    try:
+        engine.routed_load = routed
+    except AttributeError:
+        return
 
 
 async def _switch_reload_allowed(loop, name: str, resident) -> bool:
@@ -1044,7 +1055,8 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
     await _refuse_non_chat_model(name, allow_embedding=allow_embedding)
 
     pre_built = await _switch_preflight_first(
-        name, make_engine if make_engine is not None else _engine_factory)
+        name, make_engine if make_engine is not None else _engine_factory,
+        routed=routed and not preempt)
 
     if preempt:
         _routing_loaded.discard(name)
@@ -1249,6 +1261,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                               fit.ask_reason())
                     raise RouteRefused(name, fit)
             _refuse_while_stopping()
+            _mark_routed(new_engine, routed and not preempt)
             load_started = time.monotonic()
             interrupted = await _switch_load(loop, name, new_engine, preempt=preempt,
                                              reading=reading)

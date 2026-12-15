@@ -37,6 +37,7 @@ from typing import NamedTuple, Optional
 from localm import livefeed as _livefeed
 from localm import pathscrub
 from localm.debuglog import logger
+from localm.inference import load_notices
 from localm.inference.backends.base import RerankerHeadMissingError
 
 # LOCK ORDER: engine._LOAD_LOCK (outer) -> _LOCK (inner), never the reverse, the
@@ -405,6 +406,7 @@ class HFReranker:
                     _livefeed.kick("reranker reloaded")
                 except Exception as e:
                     reason = pathscrub.scrub_paths(str(e))
+                    load_notices.record_now(Path(self.model_path).name, e)
                     logger.warning("could not reload reranker %s (%s)",
                                    Path(self.model_path).name, e)
                     self.close()
@@ -565,12 +567,14 @@ def _get_resident(path: str, purpose: str):
                 except Exception as e:
                     reason = pathscrub.scrub_paths(str(e))
                     _LOAD_FAILED[file_key] = (reason, time.monotonic())
+                    load_notices.record_now(Path(path).name, e)
                     logger.warning("could not load %s %s (%s)",
                                    "reranker" if purpose == _RERANK else "embedding model",
                                    Path(path).name, e)
                     raise RerankerUnavailableError(reason) from e
                 _RERANKER = loaded
                 _RERANKER_KEY = key
+                load_notices.clear(Path(path).name)
                 _livefeed.kick("reranker loaded")
                 if purpose == _EMBED:
                     logger.info("embedding model ready: %s (dim=%d)", Path(path).name,
