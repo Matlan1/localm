@@ -58,12 +58,10 @@ from localm.media.comfy_client import (
     ensure_comfy,
     find_node_by_class,
     inject_device_placement,
-    next_node_id,
     POLL_CANCELLED,
     POLL_EXEC_ERROR,
     POLL_TIMEOUT,
     preflight_models,
-    resolve_sampler_roles,
     select_output_info,
     set_seed_on_all,
     SUBMIT_ERROR,
@@ -71,7 +69,10 @@ from localm.media.comfy_client import (
     SUBMIT_NO_ID,
     SUBMIT_URL_ERROR,
     UploadedInputCopy,
+    upload_input,
 )
+from localm.media import comfy_client as _comfy_client
+from localm.media import comfy_inputs as ci
 
 # wan_workflow.json is the committed generic template (public Wan 2.2 5B
 # stack).  Drop a wan_workflow_local.json next to it (gitignored) to use
@@ -155,79 +156,100 @@ def _build_video_workflow(
     cfg: Optional[float],
     seed: int,
     float_type: Optional[str],
-    input_image: Optional[Path],
-    api_url: str,
-) -> tuple[bool, str, Optional[str]]:
-    """Shape the Wan workflow in place from the call's parameters.
+    files: Optional[dict] = None,
+    info: Optional[dict] = None,
+    workflow_inputs: Optional[dict] = None,
+    owner: bool = True,
+    check_only: bool = False,
+) -> tuple[bool, str, Optional[ci.PreparedInputs]]:
+    """Shape the Wan workflow in place from the call's parameters. Uploads nothing.
 
-    Returns ``(ok, message, uploaded_name)``: ``ok=False`` with an error message
-    when the graph has no sampler / prompt / latent node localm can drive, or the
-    input image is missing / fails to upload. ``uploaded_name`` is the ComfyUI-side
-    filename of an uploaded img2video source (for later containment) or None."""
-    # Resolve the nodes we drive by ROLE (sampler by class_type, then positive /
-    # negative / latent by following its graph edges) instead of hardcoded ids, so
-    # a user's own exported Wan graph works without renumbering (I3).
-    roles = resolve_sampler_roles(workflow)
-    _, sampler = roles["sampler"]
-    _, positive = roles["positive"]
-    _, negative = roles["negative"]
-    _, latent = roles["latent"]
-    sampler_inputs = sampler.get("inputs") if sampler else None
-    latent_inputs = latent.get("inputs") if latent else None
-    if (sampler is None or positive is None or latent is None
-            or not isinstance(sampler_inputs, dict)
-            or not isinstance(latent_inputs, dict)):
+    Returns ``(ok, message, prepared)``. ``ok=False`` with a message
+    when the graph has no sampler or latent node localm can drive, a file in
+    *files* is missing, a key of *files* or a value of *workflow_inputs* is
+    refused, or a media loader the run needs has no file. ``prepared`` holds where
+    each file of *files* goes once uploaded and the notes the caller shows; it is
+    None when ``ok`` is False.
+
+    The prompt and negative prompt go to the text nodes traced back from the
+    first sampler through conditioning nodes; steps and cfg to every sampler of
+    the chain (with a two-stage split rescaled); the frame count and size to the
+    first sampler's latent source. *workflow_inputs* go first, so the call's own
+    values win where both set an input (each such field is a note). *check_only* shapes the
+    graph for a model check: files and workflow fields are neither bound nor
+    refused."""
+    warnings: list = []
+    chain = ci.sampler_chain(workflow, info)
+    head = workflow.get(chain[0]) if chain else None
+    latent_id = ci.link_source_id(head, "latent_image") if head else None
+    latent = workflow.get(latent_id) if latent_id is not None else None
+    if head is None or not isinstance(latent, dict) or not isinstance(latent.get("inputs"), dict):
         return False, (
-            "The video workflow has no sampler / prompt / latent node (with inputs) "
+            "The video workflow has no sampler / latent node (with inputs) "
             "localm can drive. Export a Wan 2.2 workflow from ComfyUI (Save -> API "
             "format) and select it on the Workflow panel of the Video page."), None
+    for path in (files or {}).values():
+        if not Path(path).is_file():
+            return False, f"Input file not found: {path}", None
 
-    # Positive prompt (the conditioning node feeding the sampler's positive input).
-    if "text" in positive.get("inputs", {}):
-        positive["inputs"]["text"] = prompt
-    # Negative prompt - only when the negative branch is actually a text-encode
-    # node (Wan wires a CLIPTextEncode; a graph that zeroes the negative has no text).
-    if (negative_prompt is not None and negative is not None
-            and "text" in negative.get("inputs", {})):
-        negative["inputs"]["text"] = negative_prompt
-    # Video latent: frame count, then optional resolution.
-    latent_inputs["length"] = frames
-    if width is not None:
-        latent_inputs["width"] = width
-    if height is not None:
-        latent_inputs["height"] = height
-    # Sampler knobs: the seed goes on EVERY sampler (a two-stage Wan high/low-noise
-    # graph has two), steps/cfg on the primary sampler driving this latent.
+    written: dict = {}
+    if not check_only:
+        try:
+            ci.apply_workflow_inputs(workflow, workflow_inputs, info, owner=owner, media="video")
+        except ci.WorkflowInputError as e:
+            return False, str(e), None
+        written = ci.workflow_field_values(workflow, workflow_inputs)
+
+    pos, neg = ci.sampler_text_nodes(workflow, chain[0], info)
+    if not ci.write_prompt(workflow, pos, prompt, info):
+        warnings.append(ci.NO_PROMPT_WARNING)
+    if negative_prompt is not None and not ci.write_prompt(workflow, neg, negative_prompt, info):
+        warnings.append(ci.NO_NEGATIVE_WARNING)
+    for ids, which in ((pos, "prompt"), (neg if negative_prompt is not None else [], "negative prompt")):
+        note = ci.prompt_spread_note(workflow, ids, info, which)
+        if note:
+            warnings.append(note)
+    latent_inputs = latent["inputs"]
+    latent_title = ci.node_title(workflow, str(latent_id))
+    for name, value, option in (("length", frames, "frame count"), ("width", width, "width"),
+                                ("height", height, "height")):
+        if value is None:
+            continue
+        if name in latent_inputs and not ci.is_link(latent_inputs[name]):
+            latent_inputs[name] = value
+        else:
+            warnings.append(f"The latent node \"{latent_title}\" takes no {name} localm can "
+                            f"set, so the {option} ({value}) was not used.")
     set_seed_on_all(workflow, seed)
     if steps is not None:
-        sampler_inputs["steps"] = steps
+        ci.set_chain_steps(workflow, chain, steps)
+        for sid in ci.empty_stages(workflow, chain):
+            warnings.append(f"With {steps} steps the stage \"{ci.node_title(workflow, sid)}\" "
+                            "of this workflow runs no step; give more steps to use every stage.")
     if cfg is not None:
-        sampler_inputs["cfg"] = cfg
-    # Output frame rate on the CreateVideo node, wherever it sits in the graph.
+        ci.set_chain_value(workflow, chain, "cfg", cfg)
     _, create_video = find_node_by_class(workflow, "CreateVideo")
     if create_video is not None and "fps" in create_video.get("inputs", {}):
         create_video["inputs"]["fps"] = fps
+    dtype_note = apply_weight_dtype(workflow, float_type)
+    if dtype_note:
+        warnings.append(dtype_note)
+    if check_only:
+        return True, "", ci.PreparedInputs([], warnings)
+    warnings.extend(ci.overridden_fields(workflow, written))
+    try:
+        bindings = ci.bind_media_inputs(workflow, files or {}, info)
+    except ci.MediaInputError as e:
+        return False, str(e), None
+    return True, "", ci.PreparedInputs(bindings, warnings,
+                                      ci.sent_fields(workflow, workflow_inputs))
 
-    apply_weight_dtype(workflow, float_type)
 
-    # Image-to-video: upload the picture and feed it as the latent's start frame.
-    # A fresh node id (not a hardcoded "20") avoids clobbering a user's own node.
-    uploaded_name: Optional[str] = None
-    if input_image is not None:
-        if not input_image.is_file():
-            return False, f"Input image not found: {input_image}", None
-        try:
-            uploaded_name = _upload_image(input_image, api_url)
-        except Exception as e:
-            return False, f"Failed to upload input image to ComfyUI: {e}", None
-        load_id = next_node_id(workflow)
-        workflow[load_id] = {
-            "inputs": {"image": uploaded_name, "upload": "image"},
-            "class_type": "LoadImage",
-        }
-        latent_inputs["start_image"] = [load_id, 0]
-
-    return True, "", uploaded_name
+def _upload_media(path, api_url: str, kind: str) -> str:
+    """Upload one input file of *kind* to ComfyUI and return its ComfyUI name."""
+    if kind == "image":
+        return _upload_image(Path(path), api_url)
+    return upload_input(Path(path), api_url, kind)
 
 
 def _write_video_sidecar(
@@ -244,6 +266,7 @@ def _write_video_sidecar(
     cfg: Optional[float],
     input_image: Optional[Path],
     start_time: float,
+    record: Optional[dict] = None,
     comfy_console_warning: Optional[str] = None,
     comfy_console_checked: bool = False,
 ) -> Optional[str]:
@@ -273,6 +296,7 @@ def _write_video_sidecar(
             "comfy_console_warning": comfy_console_warning,
             "comfy_console_checked": comfy_console_checked,
             "input_image": str(input_image) if input_image else None,
+            **(record or {}),
             "elapsed_seconds": round(time.time() - start_time, 1),
             "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
@@ -304,6 +328,10 @@ def generate_video(
     cfg: Optional[float] = None,
     seed: Optional[int] = None,
     input_image: Optional[Path] = None,
+    end_image: Optional[Path] = None,
+    images: Optional[dict] = None,
+    workflow_inputs: Optional[dict] = None,
+    owner: bool = True,
     model_overrides: Optional[dict] = None,
     api_url: Optional[str] = None,
     localm_url: Optional[str] = None,
@@ -352,6 +380,18 @@ def generate_video(
     input_image
         Animate this picture instead of starting from noise (image-to-video).
         The image is uploaded to ComfyUI and fed as the latent's start frame.
+    end_image
+        Optional last frame; goes to the workflow's end image input.
+    images
+        ``{key: path}`` more input files: the key is a loader's node id, its
+        title or a role (``start_image``, ``end_image``). *input_image* and
+        *end_image* are the ``start_image`` and ``end_image`` keys.
+    workflow_inputs
+        ``{node_id: {input_name: value}}`` values for the workflow's own fields,
+        checked against ComfyUI's node list
+        (:func:`localm.media.comfy_inputs.apply_workflow_inputs`).
+    owner
+        Whether the caller may set single-line text fields.
     model_overrides
         Generic per-node model-slot overrides (see image_gen.comfy.generate_image's
         docstring for the full explanation) - ``{node_id: {input_name: value}}``,
@@ -401,6 +441,13 @@ def generate_video(
     if fps <= 0:
         return False, "FPS must be positive."
 
+    files = dict(images or {})
+    for key, path in (("start_image", input_image), ("end_image", end_image)):
+        if path is not None:
+            if key in files:
+                return False, f"Two files were given for \"{key}\"."
+            files[key] = path
+
     # Make sure ComfyUI is up (auto-launching when configured) - before
     # costing the user an LLM unload
     ok, msg = ensure_comfy(api_url, on_progress=_say,
@@ -422,7 +469,8 @@ def generate_video(
     seed = seed if seed is not None else random.randint(1, 10 ** 12)
     frames = _snap_frames(seconds, fps)
 
-    ok, msg, uploaded_name = _build_video_workflow(
+    info = _comfy_client.comfy_object_info(api_url)
+    ok, msg, prepared = _build_video_workflow(
         workflow,
         prompt=prompt,
         negative_prompt=negative_prompt,
@@ -434,13 +482,18 @@ def generate_video(
         cfg=cfg,
         seed=seed,
         float_type=float_type,
-        input_image=input_image,
-        api_url=api_url,
+        files=files,
+        info=info,
+        workflow_inputs=workflow_inputs,
+        owner=owner,
     )
     if not ok:
         return False, msg
+    warnings = prepared.warnings if prepared is not None else []
+    for note in warnings:
+        _say(note)
 
-    input_copy = UploadedInputCopy(uploaded_name, api_url, delete_outputs=delete_outputs,
+    input_copy = UploadedInputCopy(None, api_url, delete_outputs=delete_outputs,
                                    comfy_workdir=workdir)
 
     def _run_job() -> tuple[bool, str]:
@@ -452,9 +505,15 @@ def generate_video(
         # Pre-submit model validation: confirm the Wan model files exist (substituting
         # an unambiguous precision variant), failing EARLY with the exact missing file
         # BEFORE the LLM unload. Best-effort when /object_info is unreachable.
-        pf_ok, pf_msg = preflight_models(workflow, api_url, on_progress=_say)
+        pf_ok, pf_msg = preflight_models(workflow, api_url, on_progress=_say, info=info)
         if not pf_ok:
             return False, pf_msg
+
+        up_ok, up_msg = ci.upload_bindings(
+            workflow, prepared, lambda path, kind: _upload_media(path, api_url, kind),
+            input_copy.add)
+        if not up_ok:
+            return False, up_msg
 
         # Now free VRAM (the workflow is valid). swap=False keeps the chat model hot.
         if swap:
@@ -603,6 +662,7 @@ def generate_video(
             steps=steps,
             cfg=cfg,
             input_image=input_image,
+            record=prepared.record() if prepared is not None else None,
             start_time=start_time,
             comfy_console_warning=comfy_console_warning_text,
             comfy_console_checked=console_checked,
@@ -616,4 +676,7 @@ def generate_video(
                 comfy_console_msg),
             sidecar_warning)
 
-    return input_copy.run(_run_job)
+    ok, message = input_copy.run(_run_job)
+    if ok and warnings:
+        message = _with_warning(message, "\n".join(warnings))
+    return ok, message

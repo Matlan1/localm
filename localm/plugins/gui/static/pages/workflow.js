@@ -6,6 +6,7 @@
 import { $, authHeaders, confirmDanger, el, toast } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { emptyState } from "../app/icons.js";
+import { workflowPanelHooks } from "../app/workflow-fields.js";
 import { MEDIA_PLUGIN_ORDER } from "./settings.js";
 
 /* ================================================================ */
@@ -64,6 +65,7 @@ export async function refreshWorkflowPanel(media) {
 
   box.appendChild(comfyLaunchRow(media));
   box.appendChild(await comfyModelPicker(media));
+  if (workflowPanelHooks[media]) workflowPanelHooks[media]();
 }
 
 /** "Launch ComfyUI" button: starts (or confirms) the configured ComfyUI for

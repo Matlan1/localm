@@ -249,6 +249,74 @@ def _offer_save(held_path: Path, out_path: Path) -> None:
                       "open); localm removes it at its next start.[/yellow]")
 
 
+def _workflow_input_options(f):
+    """Add ``--input KEY=FILE`` and ``--set NODE.INPUT=VALUE`` (both repeatable) to
+    a media command."""
+    f = click.option(
+        "--set", "sets", multiple=True, metavar="NODE.INPUT=VALUE",
+        help="Set a field of the ComfyUI workflow, e.g. --set 6.shift=8 (repeatable; "
+             "the value is read as JSON when it parses, else as text).")(f)
+    return click.option(
+        "--input", "inputs", multiple=True, metavar="KEY=FILE",
+        help="A file for one of the ComfyUI workflow's own inputs: KEY is the "
+             "loader's title, its node id, or start_image / end_image (repeatable).")(f)
+
+
+def _workflow_kwargs(media_backend, s: dict, inputs, sets, named: dict) -> dict:
+    """``generate`` keyword arguments for ``--input``/``--set`` and the command's
+    named files (*named*: ``{"end_image": path or None, ...}``). Exits 2 on a
+    malformed option, a file that does not exist, or any of them on a backend
+    that takes no workflow (the built-in one)."""
+    import json as _json
+
+    from rich.markup import escape
+
+    from ..media import request_inputs
+
+    def _fail(text: str) -> None:
+        console.print(f"[red]{escape(text)}[/red]")
+        sys.exit(2)
+
+    files: dict = {}
+    for item in inputs:
+        key, sep, path = item.partition("=")
+        if not sep or not key.strip() or not path:
+            _fail(f"--input takes KEY=FILE, not {item!r}.")
+        if not Path(path).is_file():
+            _fail(f"--input {key}: file not found: {path}")
+        if key.strip() in files:
+            _fail(f"Two files were given for {key.strip()!r}.")
+        files[key.strip()] = Path(path)
+    for key, path in named.items():
+        if path is not None:
+            if key in files:
+                _fail(f"Two files were given for {key!r}.")
+            files[key] = Path(path)
+    fields: dict = {}
+    for item in sets:
+        target, sep, raw = item.partition("=")
+        node_id, dot, name = target.partition(".")
+        if not sep or not dot or not node_id or not name:
+            _fail(f"--set takes NODE.INPUT=VALUE, not {item!r}.")
+        try:
+            value = _json.loads(raw)
+        except (ValueError, RecursionError):
+            value = raw
+        fields.setdefault(node_id, {})[name] = value
+    if not files and not fields:
+        return {}
+    if media_backend.supports(s, "SUPPORTS_JOB_OPTIONS"):
+        refused = request_inputs.native_refusal(files=files, workflow_inputs=fields or None)
+        if refused:
+            _fail(refused)
+    out: dict = {"owner": True}
+    if files:
+        out["images"] = files
+    if fields:
+        out["workflow_inputs"] = fields
+    return out
+
+
 def _via_backend(media_backend, s: dict, prompt: str, out_path: Path, what: str,
                  *, explicit: bool, **gen_kwargs) -> None:
     """``localm image`` / ``localm music`` / ``localm video`` through the
@@ -340,8 +408,9 @@ def _via_backend(media_backend, s: dict, prompt: str, out_path: Path, what: str,
               help="Image size, e.g. 768x512 (multiples of 8, 64-2048 per side).")
 @click.option("-o", "--out", default=None,
               help="Output .png path [default: ./image_<timestamp>.png]")
+@_workflow_input_options
 def image_cmd(prompt, negative, guidance, cfg, seed, input_image, denoise,
-              lora_name, size, out):
+              lora_name, size, out, inputs, sets):
     """Generate an image with the image plugin's backend: the built-in native
     one (stable-diffusion.cpp) or ComfyUI, as set in the image settings
     ('auto' uses ComfyUI when it is set up, else native).
@@ -395,6 +464,7 @@ def image_cmd(prompt, negative, guidance, cfg, seed, input_image, denoise,
         kwargs["input_image"] = Path(input_image)
     if width is not None:
         kwargs["width"], kwargs["height"] = width, height
+    kwargs.update(_workflow_kwargs(image_backend, s, inputs, sets, {}))
     _via_backend(image_backend, s, prompt, out_path, "image", explicit=bool(out), **kwargs)
 
 
@@ -412,7 +482,17 @@ def image_cmd(prompt, negative, guidance, cfg, seed, input_image, denoise,
 @click.option("--steps", type=int, default=None,
               help="Sampler steps (default 50 with ComfyUI, 8 natively).")
 @click.option("--cfg", type=float, default=None, help="Guidance (default 5.0 with ComfyUI).")
-def music_cmd(tags, lyrics, duration, out, seed, steps, cfg):
+@click.option("--bpm", type=click.IntRange(10, 300), default=None,
+              help="Tempo for an ACE-Step 1.5 ComfyUI workflow.")
+@click.option("--key", "keyscale", default=None, help='Key, e.g. "C major" (ACE-Step 1.5, ComfyUI).')
+@click.option("--time-signature", "timesignature", type=click.Choice(["2", "3", "4", "6"]),
+              default=None, help="Beats per bar (ACE-Step 1.5, ComfyUI).")
+@click.option("--language", default=None, help="Vocal language code, e.g. en (ACE-Step 1.5, ComfyUI).")
+@click.option("--reference-audio", "reference_audio", type=click.Path(exists=True), default=None,
+              help="A file for the workflow's audio input (ComfyUI).")
+@_workflow_input_options
+def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, bpm, keyscale, timesignature,
+              language, reference_audio, inputs, sets):
     """Generate a music track with ACE-Step, through the music plugin's backend:
     the built-in native one (ACE-Step 1.5 on KoboldCpp) or ComfyUI, as set in
     the music settings ('auto' uses ComfyUI when it is set up, else native).
@@ -437,6 +517,16 @@ def music_cmd(tags, lyrics, duration, out, seed, steps, cfg):
               (("seed", seed), ("steps", steps), ("cfg", cfg)) if v is not None}
     _cfg = load_config()
     _s = music_backend.prepare_for_job(music_backend.settings(_cfg), _cfg)
+    encoder = {k: v for k, v in (("bpm", bpm), ("keyscale", keyscale),
+                                 ("timesignature", timesignature), ("language", language))
+               if v is not None}
+    if encoder and music_backend.supports(_s, "SUPPORTS_JOB_OPTIONS"):
+        console.print("[red]--bpm, --key, --time-signature and --language apply to a ComfyUI "
+                      "ACE-Step 1.5 workflow; the built-in backend does not take them yet.[/red]")
+        sys.exit(2)
+    kwargs.update(encoder)
+    kwargs.update(_workflow_kwargs(music_backend, _s, inputs, sets,
+                                   {"reference_audio": reference_audio}))
     declared = getattr(music_backend._impl(_s), "OUTPUT_SUFFIX", None)
     suffix = declared or ".flac"
     out_path = Path(out) if out \
@@ -472,8 +562,11 @@ def music_cmd(tags, lyrics, duration, out, seed, steps, cfg):
 @click.option("--seed", type=int, default=None, help="Reproducible seed.")
 @click.option("--steps", type=int, default=None, help="Sampler steps (default 30).")
 @click.option("--cfg", type=float, default=None, help="Guidance (default 5.0).")
+@click.option("--end-image", "end_image", type=click.Path(exists=True), default=None,
+              help="The last frame (a first-last-frame ComfyUI workflow).")
+@_workflow_input_options
 def video_cmd(prompt, negative, duration, fps, width, height, input_image,
-              out, seed, steps, cfg):
+              out, seed, steps, cfg, end_image, inputs, sets):
     """Generate a short video clip with the video plugin's backend: the built-in
     native one (stable-diffusion.cpp, Wan2.1 1.3B by default) or the ComfyUI
     Wan 2.2 workflow, as set in the video settings ('auto' uses ComfyUI when
@@ -483,6 +576,7 @@ def video_cmd(prompt, negative, duration, fps, width, height, input_image,
     Examples:
       localm video "a red fox running through snow, tracking shot"
       localm video "waves rolling in at dusk" --image beach.png -d 5
+      localm video "the day turns to night" --image day.png --end-image night.png
 
     On ComfyUI it must be running (or start it via the GUI, which can
     auto-launch it when comfy_launch_cmd is configured). Video is the slowest
@@ -502,6 +596,7 @@ def video_cmd(prompt, negative, duration, fps, width, height, input_image,
     _cfg = load_config()
     video_backend = _media_plugin("video", "backend")
     s = video_backend.prepare_for_job(video_backend.settings(_cfg), _cfg)
+    kwargs.update(_workflow_kwargs(video_backend, s, inputs, sets, {"end_image": end_image}))
     _via_backend(video_backend, s, prompt, out_path, "video", explicit=bool(out),
                  seconds=duration, fps=fps,
                  input_image=Path(input_image) if input_image else None, **kwargs)

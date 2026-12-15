@@ -3382,3 +3382,15 @@ div:has(> .data-table) { overflow-x: auto; }
 .bug-attach-editor-layer { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
 .bug-attach-mark { position: absolute; background: #000; outline: 2px solid #fff; }
 #bug-review-pictures, #feedback-review-pictures, #suggestion-review-pictures { margin-top: 8px; }
+
+/* Workflow inputs on the media pages (app/workflow-fields.js). */
+.wf-fields { margin-top: 10px; }
+.wf-fields-title { font-weight: 600; margin: 4px 0 6px; }
+.wf-field label { display: flex; align-items: center; gap: 6px; }
+.wf-remove { margin-left: auto; padding: 0 6px; line-height: 1.4; }
+.wf-add { margin-top: 8px; }
+.wf-picker { margin-top: 6px; border: 1px solid var(--border, #3333); border-radius: 6px; padding: 6px; }
+.wf-picker-list { max-height: 260px; overflow-y: auto; margin-top: 6px; }
+.wf-picker-group { font-size: 0.85em; opacity: 0.75; margin: 6px 0 2px; }
+.wf-picker-item { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 3px 6px; cursor: pointer; color: inherit; }
+.wf-picker-item:hover, .wf-picker-item:focus { background: var(--hover, #8882); }
