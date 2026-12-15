@@ -419,32 +419,23 @@ class GgufWorker(VramSizingMixin):
             live["ctx_ceiling"] = ceiling
         return live
 
-    def _droppable_ram_bytes(self) -> int:
-        """Bytes of this process's working set a memory-mapped load holds for
-        weights placed on a GPU, which are not read again, so the system can
-        drop them and a KV cache may take their room: the shared working set
-        (resident set less unique set) less the mapped weight bytes placed in
-        system RAM, at most the weight bytes placed on a GPU (the load's
-        ``weight_placement``). 0 for a load that is not memory-mapped, with no
-        GPU-placed weights, or when the working set cannot be read (logged at
-        DEBUG)."""
+    def _release_mapped_pages(self) -> None:
+        """After a memory-mapped load on Windows, drop the pages the load read
+        from this process's working set (``_mapped_pages.release_mapped_views``):
+        the weights uploaded to a GPU are not read again, and a page of a
+        weight computed in system RAM comes back from the system cache when it
+        is read. Before any reply, so only the load's reads are dropped. The
+        bytes released are logged at INFO; nothing happens for a load that is
+        not memory-mapped or on another platform."""
         llm = self._llm
         if llm is None or getattr(llm, "mmap_mapped", None) is not True:
-            return 0
-        placement = getattr(llm, "weight_placement", None) or []
-        mib = 1024 ** 2
-        in_ram = sum(int(p.get("mib", 0) * mib) for p in placement if p.get("is_ram"))
-        on_gpu = sum(int(p.get("mib", 0) * mib) for p in placement if not p.get("is_ram"))
-        if on_gpu <= 0:
-            return 0
-        try:
-            import psutil
-            full = psutil.Process().memory_full_info()
-        except Exception as exc:
+            return
+        from ._mapped_pages import model_file_names, release_mapped_views
+        released = release_mapped_views(model_file_names(self.model_path))
+        if released:
             from localm.debuglog import logger as _dbg
-            _dbg.debug("live context: the working set was not read (%s)", type(exc).__name__)
-            return 0
-        return max(0, min(int(full.rss) - int(full.uss) - in_ram, on_gpu))
+            _dbg.info("gguf load: released the working-set pages of %d MiB of "
+                      "memory-mapped model views", released // (1024 ** 2))
 
     def _refresh_ctx_ceiling(self) -> Optional[int]:
         """Recompute the live model's context ceiling for its live context now
@@ -595,6 +586,7 @@ class GgufWorker(VramSizingMixin):
             **optional,
         )
         self._loaded = True
+        self._release_mapped_pages()
         self._start_budget_watch()
         meta = {
             "n_layers": getattr(self._llm, "n_layers", None),

@@ -2445,13 +2445,6 @@ class VramSizingMixin:
         vram, _ram = self._kv_shares(gpu_layers)
         return int(n_ctx) * (per_token - int(per_token * vram))
 
-    def _droppable_ram_bytes(self) -> int:
-        """Bytes of system RAM that available RAM leaves out but a KV cache may
-        take: 0 here. The worker, which holds the model's memory mapping,
-        counts the resident mapped pages of weights placed on the GPU
-        (``GgufWorker._droppable_ram_bytes``)."""
-        return 0
-
     def ram_holds_context(self, n_ctx: int, offload_kqv: bool, carried_tokens: int,
                           current_ctx: int, current_offload_kqv: bool) -> str:
         """Whether available system RAM holds a new context of *n_ctx* tokens
@@ -2475,7 +2468,7 @@ class VramSizingMixin:
             return "fits"
         if available is None:
             return "fits"
-        room = max(0, int(available) + self._droppable_ram_bytes() - HOST_RAM_HEADROOM_BYTES)
+        room = max(0, int(available) - HOST_RAM_HEADROOM_BYTES)
         growth = max(0, self._host_kv_bytes(n_ctx, offload_kqv)
                      - self._host_kv_bytes(current_ctx, current_offload_kqv))
         copy = max(0, int(carried_tokens)) * (self._kv_bytes_per_token()
@@ -2506,7 +2499,7 @@ class VramSizingMixin:
         if available is None:
             return None
         room = (int(available) + self._host_kv_bytes(live_n_ctx, live_offload_kqv)
-                + self._droppable_ram_bytes() - HOST_RAM_HEADROOM_BYTES)
+                - HOST_RAM_HEADROOM_BYTES)
         spill = (max(0, room) // per_token // 1024) * 1024
         ceiling = max(int(self.ctx_vram_window), spill)
         trained = self._trained_ctx()

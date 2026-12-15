@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Release the pages a memory-mapped model load read from this process's
+working set on Windows, where llama.cpp keeps them (its ``unmap_fragment`` does
+nothing there; on Linux and macOS it unmaps the ranges it uploaded)."""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from typing import Iterable, Optional
+
+_SPLIT_RE = re.compile(r"^(?P<stem>.+)-(?P<part>\d{5})-of-(?P<count>\d{5})\.gguf$", re.IGNORECASE)
+
+
+def model_file_names(model_path: str) -> set[str]:
+    """Lower-case base names of the files a load of *model_path* maps: the
+    file itself, or every part of a split GGUF named
+    ``<stem>-NNNNN-of-MMMMM.gguf``."""
+    name = os.path.basename(model_path)
+    match = _SPLIT_RE.match(name)
+    if not match:
+        return {name.lower()}
+    count = int(match.group("count"))
+    stem = match.group("stem")
+    return {f"{stem}-{i:05d}-of-{count:05d}.gguf".lower() for i in range(1, count + 1)}
+
+
+def release_mapped_views(names: Iterable[str]) -> Optional[int]:
+    """On Windows, drop from this process's working set the pages of every
+    view this process maps of a file whose base name is in *names* (lower
+    case): ``VirtualUnlock`` on a range that is not locked removes its pages
+    from the working set, and they stay in the system's standby cache, counted
+    as available, until the memory is needed. A page read again comes back
+    from that cache. Returns the bytes of the views released, 0 when none was
+    found, None on other platforms. Never raises; a failed call is logged at
+    DEBUG."""
+    if sys.platform != "win32":
+        return None
+    wanted = {n.lower() for n in names}
+    try:
+        views = _mapped_views(wanted)
+    except Exception as exc:
+        from localm.debuglog import logger
+        logger.debug("mapped pages: the views were not listed (%s)", type(exc).__name__)
+        return 0
+    return _unlock(views)
+
+
+class LoadReleaser:
+    """Releases a memory-mapped load's pages from the working set while its
+    tensors upload, so pages already uploaded to a GPU do not push other
+    memory out: :meth:`step`, called from the load's progress callback, releases
+    the views of the model's files every :attr:`STEP` of progress. The views
+    are listed at the first step and kept; a load that maps no view of them
+    is not looked at again. Windows only (``release_mapped_views``)."""
+
+    STEP = 0.02
+
+    def __init__(self, names: Iterable[str]) -> None:
+        self.names = {n.lower() for n in names}
+        self.views: Optional[list[tuple[int, int]]] = None
+        self.next = 0.0
+        self.released = 0
+
+    def step(self, progress: float) -> None:
+        """Release the views when *progress* (0.0 to 1.0) reached the next
+        step. Never raises; a failure is logged at DEBUG."""
+        if progress < self.next or sys.platform != "win32":
+            return
+        self.next = progress + self.STEP
+        try:
+            if self.views is None:
+                self.views = _mapped_views(self.names)
+            if self.views:
+                self.released = max(self.released, _unlock(self.views))
+        except Exception as exc:
+            from localm.debuglog import logger
+            logger.debug("mapped pages: release during the load failed (%s)",
+                         type(exc).__name__)
+
+
+def _unlock(views: list[tuple[int, int]]) -> int:
+    """``VirtualUnlock`` every ``(base, size)`` of *views*; the bytes of the
+    views whose pages left the working set. A failure is logged at DEBUG."""
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.VirtualUnlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    k32.VirtualUnlock.restype = ctypes.c_int
+    released = 0
+    for base, size in views:
+        if k32.VirtualUnlock(ctypes.c_void_p(base), ctypes.c_size_t(size)):
+            released += size
+            continue
+        # ERROR_NOT_LOCKED (158): the pages were removed from the working set.
+        error = ctypes.get_last_error()
+        if error == 158:
+            released += size
+        else:
+            from localm.debuglog import logger
+            logger.debug("mapped pages: VirtualUnlock of %d bytes failed (error %d)",
+                         size, error)
+    return released
+
+
+def _mapped_views(names: set[str]) -> list[tuple[int, int]]:
+    """``(base, size)`` of every committed mapped region of this process whose
+    file's base name is in *names*."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _MBI(ctypes.Structure):
+        _fields_ = [("BaseAddress", ctypes.c_void_p), ("AllocationBase", ctypes.c_void_p),
+                    ("AllocationProtect", wintypes.DWORD), ("PartitionId", wintypes.WORD),
+                    ("RegionSize", ctypes.c_size_t), ("State", wintypes.DWORD),
+                    ("Protect", wintypes.DWORD), ("Type", wintypes.DWORD)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    k32.VirtualQuery.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MBI), ctypes.c_size_t]
+    k32.VirtualQuery.restype = ctypes.c_size_t
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi.GetMappedFileNameW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.LPWSTR,
+                                         wintypes.DWORD]
+    psapi.GetMappedFileNameW.restype = wintypes.DWORD
+    mem_commit, mem_mapped = 0x1000, 0x40000
+    process = k32.GetCurrentProcess()
+    buf = ctypes.create_unicode_buffer(1024)
+    mbi = _MBI()
+    views: list[tuple[int, int]] = []
+    address = 0
+    while k32.VirtualQuery(ctypes.c_void_p(address), ctypes.byref(mbi), ctypes.sizeof(mbi)):
+        base = int(mbi.BaseAddress or 0)
+        size = int(mbi.RegionSize)
+        if mbi.Type == mem_mapped and mbi.State == mem_commit:
+            if psapi.GetMappedFileNameW(process, ctypes.c_void_p(base), buf, len(buf)):
+                if os.path.basename(buf.value.replace("\\", "/")).lower() in names:
+                    views.append((base, size))
+        if size <= 0:
+            break
+        address = base + size
+    return views

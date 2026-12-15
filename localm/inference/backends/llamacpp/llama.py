@@ -1860,7 +1860,12 @@ class LlamaCpp:
         # is fully guarded and defaults to "continue" (return True).
         self._cancel_event = cancel_event
         self._load_progress_cb = None   # keep-alive ref for the native callback
-        if cancel_event is not None:
+        # A memory-mapped load on Windows releases its uploaded pages as it goes.
+        from ._mapped_pages import LoadReleaser, model_file_names
+        releaser = (LoadReleaser(model_file_names(model_path))
+                    if os.name == "nt" and use_mmap is not False else None)
+        self.load_releaser = releaser
+        if cancel_event is not None or releaser is not None:
             # _progress is DISCARDED: it looks like a ready-made load percentage
             # and it is not one. The VALUE is well-behaved - 0.0 -> 1.0, strictly
             # increasing - but the TIMING is unusable, because the count is
@@ -1873,9 +1878,11 @@ class LlamaCpp:
             # percentage is only meaningful INSIDE the tensor-upload phase and must
             # be labelled as such.
             @ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_float, ctypes.c_void_p)
-            def _load_progress(_progress, _user_data, _ev=cancel_event):
+            def _load_progress(progress, _user_data, _ev=cancel_event, _rel=releaser):
                 try:
-                    return not _ev.is_set()
+                    if _rel is not None:
+                        _rel.step(float(progress))
+                    return _ev is None or not _ev.is_set()
                 except Exception:
                     return True
             self._load_progress_cb = _load_progress
