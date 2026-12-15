@@ -128,6 +128,15 @@ class TestLoadReleaser:
         assert len(unlocked) == 4
         assert rel.released == 8 * MIB
 
+    @pytest.mark.parametrize("before", [[0.99], [0.0, 0.985], [0.5, 0.995], []])
+    def test_the_end_of_the_load_always_releases(self, monkeypatch, before):
+        rel, _listed, unlocked = self._releaser(monkeypatch, [(4096, MIB)])
+        for progress in before:
+            rel.step(progress)
+        done = len(unlocked)
+        rel.step(1.0)
+        assert len(unlocked) == done + 1
+
     def test_a_load_that_maps_no_view_is_not_looked_at_again(self, monkeypatch):
         rel, listed, unlocked = self._releaser(monkeypatch, [])
         for progress in (0.0, 0.5, 1.0):

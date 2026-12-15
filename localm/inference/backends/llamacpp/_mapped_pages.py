@@ -74,10 +74,11 @@ class LoadReleaser:
 
     def step(self, progress: float) -> None:
         """Release the views when *progress* (0.0 to 1.0) reached the next
-        step. Never raises; a failure is logged at DEBUG."""
+        step; a *progress* of 1.0 always reaches it. Never raises; a failure
+        is logged at DEBUG."""
         if progress < self.next or sys.platform != "win32":
             return
-        self.next = progress + self.STEP
+        self.next = min(progress + self.STEP, 1.0)
         try:
             if self.views is None:
                 self.views = _mapped_views(self.names)
