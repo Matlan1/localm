@@ -233,6 +233,7 @@ def test_a_self_contained_install_never_looks_outside_its_folder(places):
 
 def test_an_entry_that_cannot_be_read_does_not_hide_the_rest(places, monkeypatch, capsys):
     root, named, _default = places
+    _packages(root / ".venv" / "Lib" / "site-packages", "three")
     for folder, name in (("broken", "other"), ("b", "one"), ("c", "two")):
         _packages(named / "archive-v0" / folder, name)
     listdir = os.listdir
