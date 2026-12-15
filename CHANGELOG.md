@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Added
+
+- **ACE-Step v1 runs on the Music page natively.** A registered ACE-Step v1 all-in-one checkpoint (`ace_step_v1_3.5b.safetensors`) is now listed as runnable instead of "works in ComfyUI only", appears once even when two copies are registered, and makes songs of 3 to 240 seconds through localm's own PyTorch worker (no ComfyUI). The decode runs in VRAM-bounded tiles, the worker frees the GPU when idle or cancelled, and a missing Python package is named with how to add it. The picker greys out the text encoder, VAE and planner slots, which the checkpoint carries itself.
+
 ### Changed
 
 - **Diagnostics and the model scan are separate in Settings.** In Settings > System > Diagnostics, Run diagnostics runs only the self-checks, and the button formerly named Run with model scan is now Run model scan and scans only the models. Each has its own status line and results, so running one keeps the other's. `POST /api/doctor/run` takes `"self_checks": false` with `"scan_models": true` for a scan on its own, and `GET /api/doctor` reports it under `model_scan`; `localm doctor --scan-models` is unchanged, and `localm scan` is the terminal command that only scans.

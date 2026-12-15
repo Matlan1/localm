@@ -98,6 +98,15 @@ async def _require_native_acceptance(req: MusicRequest) -> None:
         refusal = getattr(_backend._impl(s), "refusal", None)
         if refusal is None:
             return None
+        from localm.media.native_models import check_request as check_native
+        from localm.media.native_models import apply_choice
+        choice, _ = check_native(req.native_models, None, "music")
+        s = apply_choice(s, choice) if choice else s
+        if getattr(_backend._impl(s), "SUPPORTS_JOB_OPTIONS", False):
+            from .backends import native
+            return native.refusal(
+                model_overrides=req.model_overrides, sampler_name=req.sampler_name,
+                scheduler=req.scheduler, lyrics_strength=req.lyrics_strength, s=s)
         return refusal(
             model_overrides=req.model_overrides, sampler_name=req.sampler_name,
             scheduler=req.scheduler, lyrics_strength=req.lyrics_strength)
@@ -167,13 +176,13 @@ async def music(req: MusicRequest, request: Request):
             getattr(_backend._impl(s), "OUTPUT_SUFFIX", out_path.suffix))
         if _backend.supports(s, "SUPPORTS_JOB_OPTIONS"):
             from .backends import native
+            s = _backend.apply_job_choice(s, native_choice, _cfg)
             refused = native.refusal(
                 model_overrides=req.model_overrides, sampler_name=req.sampler_name,
-                scheduler=req.scheduler, lyrics_strength=req.lyrics_strength)
+                scheduler=req.scheduler, lyrics_strength=req.lyrics_strength, s=s)
             if refused:
                 job.push({"type": "line", "text": refused})
                 return False
-            s = _backend.apply_job_choice(s, native_choice, _cfg)
         ok, msg = _backend.ensure_available(
             s, on_progress=lambda t: job.push({"type": "line", "text": t}))
         if not ok and _backend.supports(s, "SUPPORTS_JOB_OPTIONS"):

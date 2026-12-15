@@ -133,3 +133,27 @@ def test_language_identification_names_the_package_when_it_is_missing(monkeypatc
     monkeypatch.setattr(builtins, "__import__", fake)
     with pytest.raises(V1Error, match="py3langid"):
         text.language_of("hello world")
+
+
+def test_lyrics_strength_scales_only_the_lyric_part_of_the_conditioning(monkeypatch):
+    torch = pytest.importorskip("torch")
+    tags = torch.ones(2, 3, 4)
+
+    class Encoder:
+        encoders = [type("L", (), {"self_attn": type("A", (), {"linear_q": torch.nn.Identity()})()})()
+                    for _ in range(6)]
+
+    class Dit:
+        lyric_encoder = Encoder()
+
+        @staticmethod
+        def encode(hidden, attention, speaker, ids, mask):
+            return torch.ones(2, 1 + 3 + ids.shape[1], 4), torch.ones(2, 1 + 3 + ids.shape[1])
+
+    comps = type("C", (), {"dit": Dit(), "lyric_tokenizer": object()})()
+    monkeypatch.setattr(text, "encode_tags", lambda t, c, d: (tags, torch.ones(2, 3)))
+    monkeypatch.setattr(text, "lyric_ids", lambda tok, lyrics: [5, 6])
+    base, _ = text.condition(comps, "t", "la", "cpu")
+    scaled, _ = text.condition(comps, "t", "la", "cpu", lyrics_strength=0.5)
+    assert torch.equal(base, torch.ones(2, 6, 4))
+    assert torch.equal(scaled[:, :4], torch.ones(2, 4, 4)) and torch.equal(scaled[:, 4:], torch.full((2, 2, 4), 0.5))

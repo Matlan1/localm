@@ -92,8 +92,9 @@ def encode_tags(tags: str, components, device):
     return hidden, attention
 
 
-def condition(components, tags: str, lyrics: str, device):
-    """Conditioning for the transformer: ``(hidden, mask)`` for *tags* and *lyrics*."""
+def condition(components, tags: str, lyrics: str, device, lyrics_strength: float = 1.0):
+    """Conditioning for the transformer: ``(hidden, mask)`` for *tags* and *lyrics*, with
+    the lyric part of the hidden states scaled by *lyrics_strength*."""
     import torch
 
     hidden, attention = encode_tags(tags, components, device)
@@ -101,4 +102,7 @@ def condition(components, tags: str, lyrics: str, device):
     mask = torch.full_like(ids, int(bool(lyrics.strip())))
     layers = components.dit.lyric_encoder.encoders
     with weak_queries([layers[i].self_attn.linear_q for i in (4, 5)]):
-        return components.dit.encode(hidden, attention, hidden.new_zeros(2, 512), ids, mask)
+        out, out_mask = components.dit.encode(hidden, attention, hidden.new_zeros(2, 512), ids, mask)
+    if lyrics_strength != 1.0:
+        out[:, -ids.shape[1]:] *= lyrics_strength
+    return out, out_mask

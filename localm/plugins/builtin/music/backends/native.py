@@ -39,14 +39,18 @@ def _engine(s: dict) -> str:
 
 
 def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
-            lyrics_strength=None, **_ignored) -> Optional[str]:
+            lyrics_strength=None, s: Optional[dict] = None, **_ignored) -> Optional[str]:
     """Why the native backend cannot honour a request with these inputs, or
-    None. Checked before any download, VRAM handover or load."""
+    None. Checked before any download, VRAM handover or load. *s* (the job's
+    settings) lets the ACE-Step v1 engine, which applies the lyrics strength,
+    accept it."""
     if model_overrides:
         return ("Workflow model choices apply to ComfyUI. The native backend uses "
                 "the models set in Settings > Media > Music.")
+    v1 = s is not None and _engine(s) == "acestep_v1"
     named = [n for n, v in (("sampler", sampler_name), ("scheduler", scheduler),
-                            ("lyrics strength", lyrics_strength)) if v is not None]
+                            ("lyrics strength", None if v1 else lyrics_strength))
+             if v is not None]
     if named:
         if len(named) == 1:
             what = f"The {named[0]} setting applies"
@@ -201,13 +205,9 @@ def _generate(s: dict, tags: str, out_path: Path, *, self_url: Optional[str] = "
     job only says the chat model is still loaded."""
     from localm.media.koboldcpp import music
     say = on_progress or (lambda _m: None)
-    refused = refusal(**kwargs)
+    refused = refusal(s=s, **kwargs)
     if refused:
         return False, refused
-    if _engine(s) == "acestep_v1":
-        if shift is not None:
-            return False, ("ACE-Step v1 uses a fixed sampler shift; leave the shift setting "
-                           "unset.")
     if swap and self_url:
         from localm.media.comfy_client import _localm_unload
         say("Freeing VRAM: unloading the chat model...")
@@ -219,8 +219,10 @@ def _generate(s: dict, tags: str, out_path: Path, *, self_url: Optional[str] = "
         seed = secrets.randbelow(2 ** 31 - 2) + 1
     if _engine(s) == "acestep_v1":
         return _generate_v1(s, tags, out_path, lyrics=lyrics, duration_seconds=duration_seconds,
-                            seed=seed, steps=steps, cfg=cfg, write_sidecar=write_sidecar,
-                            on_progress=say, cancel_check=cancel_check)
+                            seed=seed, steps=steps, cfg=cfg, shift=shift,
+                            lyrics_strength=kwargs.get("lyrics_strength"),
+                            write_sidecar=write_sidecar, on_progress=say,
+                            cancel_check=cancel_check)
     instrumental = not (lyrics or "").strip()
     request = {
         "caption": tags,
@@ -292,7 +294,8 @@ def _save_sidecar(out_path: Path, sidecar: dict) -> str:
 
 def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
                  duration_seconds: float, seed: int, steps: Optional[int],
-                 cfg: Optional[float], write_sidecar: bool, on_progress,
+                 cfg: Optional[float], shift: Optional[float],
+                 lyrics_strength: Optional[float], write_sidecar: bool, on_progress,
                  cancel_check) -> tuple[bool, str]:
     """Generate one track with the ACE-Step v1 torch worker into *out_path*."""
     from localm.config import load_config
@@ -309,6 +312,10 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
                "duration": float(duration_seconds), "seed": int(seed),
                "steps": int(steps) if steps is not None else constants.STEPS,
                "cfg": float(cfg) if cfg is not None else constants.GUIDANCE}
+    if shift is not None:
+        request["shift"] = float(shift)
+    if lyrics_strength is not None:
+        request["lyrics_strength"] = float(lyrics_strength)
     last = {"stage": None, "pct": -1}
 
     def on_event(msg) -> None:
@@ -345,7 +352,8 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
         return True, message
     sidecar = {"tags": tags, "lyrics": None if instrumental else lyrics,
                "duration_seconds": duration_seconds, "seed": seed, "steps": request["steps"],
-               "cfg": request["cfg"], "backend": "native (acestep-v1 torch)",
+               "cfg": request["cfg"], "shift": shift, "lyrics_strength": lyrics_strength,
+               "backend": "native (acestep-v1 torch)",
                "length_seconds": round(float(info["seconds"]), 2),
                "elapsed_seconds": round(time.monotonic() - t0, 1),
                "created": time.strftime("%Y-%m-%dT%H:%M:%S")}

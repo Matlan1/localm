@@ -109,3 +109,11 @@ def test_cancel_between_steps_raises_and_stops_calling_the_model():
 def test_constants_match_the_reference_defaults():
     assert constants.STEPS == 60 and constants.GUIDANCE == 15.0 and constants.SIGMA_SHIFT == 3.0
     assert abs(constants.OMEGA - (0.9 + 0.2 / (1 + np.exp(-1.0)))) < 1e-12
+
+
+def test_shift_changes_the_schedule_and_matches_the_scheduler_with_that_shift():
+    default = sampler.sample(_stub_velocity, _noise(), steps=12, cfg=15.0)
+    shifted = sampler.sample(_stub_velocity, _noise(), steps=12, cfg=15.0, shift=1.0)
+    assert not torch.allclose(default, shifted, atol=1e-3)
+    explicit = sampler.sample(_stub_velocity, _noise(), steps=12, cfg=15.0, shift=constants.SIGMA_SHIFT)
+    assert torch.allclose(default, explicit, atol=0)

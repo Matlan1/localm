@@ -117,3 +117,11 @@ def test_free_if_idle_reports_busy_without_stopping_the_worker():
     finally:
         shared.lock.release()
     assert shared.free_if_idle() is True
+
+
+def test_shift_and_lyrics_strength_are_range_checked_before_any_worker_starts():
+    runner.check_request(dict(REQUEST, shift=2.0, lyrics_strength=1.5))
+    with pytest.raises(V1Error, match="shift"):
+        runner.check_request(dict(REQUEST, shift=0))
+    with pytest.raises(V1Error, match="lyrics strength"):
+        runner.check_request(dict(REQUEST, lyrics_strength=11))

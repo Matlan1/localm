@@ -131,10 +131,24 @@ def test_mixed_v1_dit_and_15_encoder_is_refused(reg):
     assert native_models.validate_choice({"dit": "ace_step_v1_3.5b"}, "music", reg) == {"dit": "ace_step_v1_3.5b"}
 
 
-def test_v1_shift_is_refused_by_name_and_the_planner_note_is_announced(reg, calls, tmp_path):
-    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", tmp_path / "t.wav", shift=3.0)
-    assert not ok and "shift" in msg
-    assert calls["runner"] == 0
+def test_v1_shift_and_lyrics_strength_reach_the_engine_and_the_sidecar(reg, calls, tmp_path):
+    out = tmp_path / "t.wav"
+    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", out, shift=2.0, lyrics_strength=1.5,
+                              duration_seconds=3.0)
+    assert ok, msg
+    assert calls["request"]["shift"] == 2.0 and calls["request"]["lyrics_strength"] == 1.5
+    sidecar = json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))
+    assert sidecar["shift"] == 2.0 and sidecar["lyrics_strength"] == 1.5
+
+
+def test_v1_accepts_lyrics_strength_but_a_1_5_job_still_refuses_it_and_both_refuse_a_sampler(reg):
+    v1 = dict(V1_SETTINGS)
+    assert native.refusal(lyrics_strength=1.2, s=v1) is None
+    assert "lyrics strength" in native.refusal(lyrics_strength=1.2, s={"native": {}})
+    assert "sampler" in native.refusal(sampler_name="euler", s=v1)
+
+
+def test_v1_planner_note_is_announced(reg, calls, tmp_path):
     lines = []
     s = {"backend": "native", "native": {"dit": "ace_step_v1_3.5b", "plan": True}, "plan": True}
     ok, _ = native.generate(s, "lofi", tmp_path / "u.wav", on_progress=lines.append, duration_seconds=3.0)

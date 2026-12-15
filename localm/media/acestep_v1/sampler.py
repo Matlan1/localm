@@ -28,16 +28,17 @@ def apg(positive, negative, momentum, scale):
     return (positive + (scale - 1) * delta).to(positive.dtype), momentum
 
 
-def sample(velocity_fn, noise, steps, cfg, on_step=None, cancel_check=None):
+def sample(velocity_fn, noise, steps, cfg, on_step=None, cancel_check=None, shift=SIGMA_SHIFT):
     """Run the flow-matching loop from *noise* and return the final latent.
 
     ``velocity_fn(latent, timestep, guided)`` returns the velocity: batch one on
     unguided steps, the conditional and unconditional branches stacked on guided
     steps. ``cancel_check()`` returning true raises :class:`V1Cancelled` before the
-    next step; ``on_step(done, total)`` is called after each step."""
+    next step; ``on_step(done, total)`` is called after each step. *shift* is the
+    flow-matching sigma shift of the timestep schedule."""
     from diffusers import FlowMatchEulerDiscreteScheduler
 
-    scheduler = FlowMatchEulerDiscreteScheduler(num_train_timesteps=1000, shift=SIGMA_SHIFT)
+    scheduler = FlowMatchEulerDiscreteScheduler(num_train_timesteps=1000, shift=shift)
     scheduler.set_timesteps(steps, device=noise.device)
     latent = noise
     momentum = 0

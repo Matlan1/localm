@@ -92,6 +92,15 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
     else:
         dtype = torch.float32
         on_event("log", "No GPU is available for ACE-Step v1: running on the CPU, which is slow.")
+    low_free = [None]
+
+    def note_free() -> None:
+        if cuda:
+            free = torch.cuda.mem_get_info(torch.device(device))[0]
+            low_free[0] = free if low_free[0] is None else min(low_free[0], free)
+
+    if cuda:
+        torch.cuda.reset_peak_memory_stats(torch.device(device))
     key = (payload["model_path"], device, str(dtype))
     if cache.get("key") != key:
         cache.clear()
@@ -104,7 +113,8 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
     timings = {}
     with torch.inference_mode():
         t = time.monotonic()
-        hidden, mask = text.condition(components, payload["tags"], payload["lyrics"], device)
+        hidden, mask = text.condition(components, payload["tags"], payload["lyrics"], device,
+                                      float(payload.get("lyrics_strength", 1.0)))
         duration = float(payload["duration"])
         frames = sampler.latent_frames(duration)
         generator = torch.Generator(device="cpu").manual_seed(int(payload["seed"]))
@@ -122,10 +132,12 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
                                   output_length=frames).sample
 
         def stepped(done, total):
+            note_free()
             on_event("progress", {"stage": "sampling", "done": done, "total": total})
 
         latent = sampler.sample(velocity, noise, int(payload["steps"]), float(payload["cfg"]),
-                                on_step=stepped, cancel_check=cancel_check)
+                                on_step=stepped, cancel_check=cancel_check,
+                                shift=float(payload.get("shift", constants.SIGMA_SHIFT)))
         timings["sample_s"] = round(time.monotonic() - t, 2)
         t = time.monotonic()
         if cuda:
@@ -135,6 +147,7 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
             window = frames
 
         def decoded(done, total):
+            note_free()
             on_event("progress", {"stage": "decoding", "done": done, "total": total})
 
         pcm = decode.decode(latent, components.dcae, components.vocoder, window,
@@ -144,6 +157,11 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
     validate_pcm(out)
     write_wav(out, payload["out_path"])
     if cuda:
+        note_free()
+        total = torch.cuda.mem_get_info(torch.device(device))[1]
+        timings["peak_allocated_bytes"] = torch.cuda.max_memory_allocated(torch.device(device))
+        timings["lowest_free_bytes"] = low_free[0]
+        timings["device_total_bytes"] = total
         torch.cuda.empty_cache()
     return {"seconds": round(len(out) / constants.OUT_RATE, 2), "device": device,
             "elapsed_s": round(time.monotonic() - started, 1), **timings}

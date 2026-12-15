@@ -57,6 +57,10 @@ def check_request(request: dict) -> None:
         raise V1Error("ACE-Step v1 needs at least one sampling step")
     if float(request["cfg"]) <= 0:
         raise V1Error("ACE-Step v1 needs a guidance scale above zero")
+    if not 0 < float(request.get("shift", constants.SIGMA_SHIFT)) <= 100:
+        raise V1Error("The ACE-Step v1 sampler shift must be above 0 and at most 100")
+    if not 0 <= float(request.get("lyrics_strength", 1.0)) <= 10:
+        raise V1Error("The ACE-Step v1 lyrics strength must be between 0 and 10")
 
 
 class V1Runner:
