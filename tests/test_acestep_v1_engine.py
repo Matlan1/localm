@@ -20,7 +20,8 @@ def test_budget_refusal_names_free_and_needed_vram():
 
 def test_estimate_covers_the_weights_and_the_smallest_decode_call():
     call = constants.MIN_WINDOW + 2 * constants.DCAE_OVERLAP
-    assert engine.estimate_bytes(7 * GIB) >= 7 * GIB + call * constants.DCAE_BYTES_PER_FRAME
+    assert engine.estimate_bytes(7 * GIB) == (7 * GIB + call * constants.DCAE_BYTES_PER_FRAME
+                                              + engine.SAMPLING_ACTIVATIONS_BYTES)
 
 
 def test_silent_or_non_finite_audio_fails_the_job():
