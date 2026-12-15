@@ -2,8 +2,10 @@
 // Fits a .data-table to the width of its wrapper. The wrapper carries the full
 // row when the table fits, else `fit-compact` (columns marked .opt-cell hidden),
 // else `fit-stacked` (one card per record). The wrapper
-// never scrolls sideways. Re-fits whenever the wrapper's width or content
-// changes, at most once per animation frame for content changes.
+// never scrolls sideways. Re-fits on the animation frame after the wrapper's
+// width or content changes, at most once per frame. The re-fit never runs inside
+// the ResizeObserver callback. See test "fitTable never re-fits inside the
+// ResizeObserver callback".
 
 export const FIT_MODES = ["full", "fit-compact", "fit-stacked"];
 
@@ -46,19 +48,21 @@ export function fitTable(wrapper) {
   refit(wrapper);
   if (observed.has(wrapper) || typeof ResizeObserver !== "function") return;
   observed.add(wrapper);
+  const nextFrame = globalThis.requestAnimationFrame || ((cb) => setTimeout(cb, 16));
+  let pending = false;
+  const refitNextFrame = () => {
+    if (pending) return;
+    pending = true;
+    nextFrame(() => { pending = false; refit(wrapper); });
+  };
   let lastWidth = wrapper.clientWidth;
   new ResizeObserver(() => {
     const width = wrapper.clientWidth;
     if (width === lastWidth) return;
     lastWidth = width;
-    refit(wrapper);
+    refitNextFrame();
   }).observe(wrapper);
   if (typeof MutationObserver !== "function") return;
-  const nextFrame = globalThis.requestAnimationFrame || ((cb) => setTimeout(cb, 16));
-  let pending = false;
-  new MutationObserver(() => {
-    if (pending) return;
-    pending = true;
-    nextFrame(() => { pending = false; refit(wrapper); });
-  }).observe(wrapper, { childList: true, subtree: true, characterData: true });
+  new MutationObserver(refitNextFrame)
+    .observe(wrapper, { childList: true, subtree: true, characterData: true });
 }

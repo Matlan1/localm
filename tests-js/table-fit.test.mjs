@@ -91,10 +91,27 @@ test("fitTable re-fits when the wrapper width changes, both ways", async () => {
   assert.ok(obs, "fitTable observes the wrapper's size");
   w.clientWidth = 1300;
   obs.cb([]);
+  runFrames();
   assert.equal(modeOf(w), "full");
   w.clientWidth = 950;
   obs.cb([]);
+  runFrames();
   assert.equal(modeOf(w), "fit-compact");
+});
+
+test("fitTable never re-fits inside the ResizeObserver callback", async () => {
+  const { fitTable } = await import(MOD);
+  const w = stubWrapper(700, { full: 1100, compact: 900, stacked: 600 });
+  fitTable(w);
+  runFrames();
+  const obs = observers.find((o) => o.targets.includes(w));
+  assert.equal(modeOf(w), "fit-stacked");
+  w.clientWidth = 1300;
+  obs.cb([]);
+  assert.equal(modeOf(w), "fit-stacked", "the callback itself leaves the layout alone");
+  assert.equal(frames.length, 1, "the callback schedules one re-fit on the next frame");
+  runFrames();
+  assert.equal(modeOf(w), "full");
 });
 
 test("fitTable re-fits once per frame when rows are added", async () => {
