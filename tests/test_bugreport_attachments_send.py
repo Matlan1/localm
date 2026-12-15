@@ -779,3 +779,113 @@ def test_an_edit_of_a_suggestion_with_a_cleaned_json_file_is_not_reported_as_cha
     body = edited.json()
     assert body["text_changed"] is False
     assert '"api_key": "<redacted>"' in body["report_markdown"]
+
+
+# ----------- a report that lists a picture which is not saved with it is never sent -----------
+
+def _listed_but_missing(monkeypatch):
+    pic = _pic()
+    path = _save_with([pic], monkeypatch)
+    import shutil
+    shutil.rmtree(att.sidecar_dir(path))
+    return pic, path
+
+
+def test_load_pictures_with_require_all_refuses_a_picture_line_with_no_saved_picture(monkeypatch):
+    pic, path = _listed_but_missing(monkeypatch)
+    text = path.read_text(encoding="utf-8")
+    assert att.load_pictures(path, text) == []
+    with pytest.raises(att.AttachmentRefused) as e:
+        att.load_pictures(path, text, require_all=True)
+    assert "not saved with it" in e.value.reason
+
+
+def test_a_picture_line_edited_by_hand_is_refused_at_send_and_a_removed_line_is_not(monkeypatch):
+    pic = _pic()
+    path = _save_with([pic], monkeypatch)
+    text = path.read_text(encoding="utf-8")
+    edited = text.replace("shot.png", "renamed.png")
+    with pytest.raises(att.AttachmentRefused):
+        att.load_pictures(path, edited, require_all=True)
+    removed = "\n".join(l for l in text.splitlines() if l != att.picture_line(pic))
+    assert att.load_pictures(path, removed, require_all=True) == []
+
+
+def test_the_send_route_refuses_a_report_whose_picture_folder_is_gone_and_sends_nothing(client, monkeypatch):
+    monkeypatch.setattr(transport, "attachments_supported", lambda *a, **k: (True, ""))
+    d = _stage_picture(client)
+    saved = client.post("/api/bug-report", json={"description": "froze", "attachment_ids": [d["id"]]}).json()
+    import shutil
+    shutil.rmtree(bugreport.saved_pictures_folder(saved["filename"]))
+    sent = []
+    monkeypatch.setattr(bugreport, "upload_report", lambda *a, **k: sent.append(1))
+    r = client.post("/api/bug-report/send", json={"filename": saved["filename"], "sha256": saved["report_sha256"]})
+    assert r.status_code == 409 and "not saved with it" in r.json()["detail"]
+    assert sent == []
+
+
+def test_the_cli_send_refuses_a_report_whose_picture_folder_is_gone(monkeypatch, capsys):
+    from localm.bugreport import consent
+    pic, path = _listed_but_missing(monkeypatch)
+    sent = []
+    monkeypatch.setattr(bugreport, "upload_config", lambda: (URL, "tok"))
+    monkeypatch.setattr(bugreport, "upload_report", lambda *a, **k: sent.append(1))
+    assert consent.offer_to_send("froze", path, "", send_anyway=True) is False
+    assert sent == [] and "Nothing was sent" in " ".join(capsys.readouterr().out.split())
+
+
+def test_text_with_picture_lines_and_no_saved_file_is_not_sent(monkeypatch, capsys):
+    from localm.bugreport import consent
+    text = "# t\n\n## Attachments\n" + att.picture_line(_pic()) + "\n"
+    sent = []
+    monkeypatch.setattr(bugreport, "upload_config", lambda: (URL, "tok"))
+    monkeypatch.setattr(bugreport, "upload_report", lambda *a, **k: sent.append(1))
+    assert consent.offer_to_send("t", None, text, send_anyway=True) is False
+    assert sent == []
+
+
+def test_the_cli_feedback_with_a_picture_sends_nothing_when_it_cannot_be_saved(cli_runner, tmp_path, stores_pictures, monkeypatch):
+    from localm.cli import main
+    p = tmp_path / "shot.png"
+    p.write_bytes(_png(3))
+    sent = []
+    monkeypatch.setattr(bugreport, "save_feedback", lambda *a, **k: None)
+    monkeypatch.setattr(bugreport, "upload_config", lambda: (URL, "tok"))
+    monkeypatch.setattr(bugreport, "upload_report", lambda *a, **k: sent.append(1))
+    result = cli_runner.invoke(main, ["feedback", "-m", "Idea", "--send", "--attach", str(p)])
+    assert result.exit_code == 1 and "Nothing was sent" in " ".join(result.output.split())
+    assert sent == []
+
+
+def test_the_cli_bug_report_with_a_picture_sends_nothing_when_it_cannot_be_saved(cli_runner, tmp_path, stores_pictures, monkeypatch):
+    from localm.cli import main
+    p = tmp_path / "shot.png"
+    p.write_bytes(_png(3))
+    sent = []
+    monkeypatch.setattr(bugreport, "save_user_report", lambda *a, **k: None)
+    monkeypatch.setattr(bugreport, "upload_config", lambda: (URL, "tok"))
+    monkeypatch.setattr(bugreport, "upload_report", lambda *a, **k: sent.append(1))
+    result = cli_runner.invoke(main, ["bug-report", "-m", "froze", "--no-log", "--send", "--attach", str(p)])
+    assert result.exit_code == 1 and "Nothing was sent" in " ".join(result.output.split())
+    assert sent == []
+
+
+def test_replacing_a_draft_whose_file_is_already_gone_still_removes_its_pictures(stores_pictures):
+    path = bugreport.save_feedback("Idea", "feedback", attachments=[_pic()])
+    text = path.read_text(encoding="utf-8")
+    digest = bugreport.report_digest(text)
+    path.unlink()
+    assert att.sidecar_dir(path).is_dir()
+    assert bugreport.remove_feedback_draft(path.name, digest, "feedback") is None
+    assert not att.sidecar_dir(path).exists()
+
+
+def test_the_stage_route_counts_the_files_of_each_card_on_its_own(client, stores_pictures):
+    def stage(group, i):
+        return client.post("/api/bug-report/attachments", json={
+            "name": f"f{i}.txt", "data_b64": base64.b64encode(b"hello").decode(), "group": group})
+    assert all(stage("bug", i).status_code == 200 for i in range(5))
+    assert stage("bug", 5).status_code == 400
+    ok = stage("feedback", 0)
+    assert ok.status_code == 200 and ok.json()["name"] == "f0.txt"
+    assert stage("Not A Group!", 9).status_code == 400

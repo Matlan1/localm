@@ -241,7 +241,12 @@ Retention: a daily cron (`scheduled`) deletes a picture `GRACE_DAYS` (7) days af
 A reopened issue within the grace keeps its pictures. A deleted issue ages out after 7 days of
 consecutive 404s; a run that cannot see the repository, or where most lookups return 404, deletes
 nothing. `a/` objects that no record names are removed after 2 days. A record whose issue number
-could not be written is kept. The sweep writes `sweep/last.json`, which `GET /attachments` reports.
+could not be written is resolved after 2 days: the sweep reads the newest issues (up to 500) and
+gives the record the number of the issue that links its pictures; when the issues read reach back to
+the record's age and none links them, the record and its pictures are deleted, and when they do not
+reach back, or the list cannot be read, the record is kept. At most 15 single issue lookups run per
+sweep, and which records get them rotates by day, so every open issue is looked up within a few days.
+The sweep writes `sweep/last.json`, which `GET /attachments` reports.
 Deleted pictures are removed from the bucket; copies already cached by browsers or GitHub's image
 proxy can outlive that. To remove a picture at once, delete its object from the bucket by hand
 (`wrangler r2 object delete localm-bugreport-attachments/a/<key>`).

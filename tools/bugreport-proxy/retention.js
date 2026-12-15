@@ -11,7 +11,9 @@ export const ORPHAN_AGE_DAYS = 2;
 export const MAX_LOOKUPS = 15;
 export const MAX_RECORD_DELETES = 50;
 export const MAX_ORPHAN_DELETES = 100;
+export const MAX_ISSUE_PAGES = 5;
 const DAY = 86400000;
+const HOUR = 3600000;
 
 function ghHeaders(token) {
   return {
@@ -47,6 +49,69 @@ async function deleteRecord(bucket, record) {
   await bucket.delete(record.name);
 }
 
+const KEY_LINK = /\/a\/([0-9a-f]{32})\.(?:png|jpg)\b/g;
+
+// The issue number that links each picture key, read from the newest issues down to one
+// created at or before *oldest* (ms). complete is true when every issue created after
+// *oldest* was read, so a key found nowhere is linked by no issue.
+async function issuesLinkingKeys(env, token, oldest) {
+  const found = new Map();
+  for (let page = 1; page <= MAX_ISSUE_PAGES; page++) {
+    const res = await ghGet(token, `/repos/${env.TARGET_REPO}/issues?state=all&sort=created&direction=desc&per_page=100&page=${page}`);
+    if (!res.ok) return { found, complete: false };
+    const arr = await res.json();
+    if (!Array.isArray(arr)) return { found, complete: false };
+    let reached = arr.length < 100;
+    for (const it of arr) {
+      if (it.pull_request) continue;
+      for (const m of String(it.body || "").matchAll(KEY_LINK)) found.set(m[1], it.number);
+      const created = Date.parse(it.created_at || "");
+      if (Number.isFinite(created) && created <= oldest) reached = true;
+    }
+    if (reached) return { found, complete: true };
+  }
+  return { found, complete: false };
+}
+
+// Gives a record with no issue number its number from the issue that links its pictures,
+// and deletes the record and its pictures when no issue links them. Only records older
+// than ORPHAN_AGE_DAYS are looked at; when the issue list cannot be read in full nothing
+// is deleted.
+async function resolveNumberless(env, token, bucket, records, now, status) {
+  const due = records.filter((r) => {
+    if (r.issue !== null || r.keys.length === 0) return false;
+    const age = ageMs(r.created, now);
+    return age !== null && age >= ORPHAN_AGE_DAYS * DAY;
+  });
+  if (!due.length) return;
+  const oldest = Math.min(...due.map((r) => Date.parse(r.created))) - HOUR;
+  let result;
+  try {
+    result = await issuesLinkingKeys(env, token, oldest);
+  } catch (e) {
+    console.error("issue list for unnumbered records failed", (e && e.message) || String(e));
+    return;
+  }
+  for (const r of due) {
+    const number = r.keys.map((k) => result.found.get(k)).find((n) => n !== undefined);
+    try {
+      if (number !== undefined) {
+        const meta = { ...r.meta, issue: String(number) };
+        await bucket.put(r.name, "", { customMetadata: meta });
+        r.meta = meta;
+        r.issue = number;
+        status.healed += 1;
+      } else if (result.complete) {
+        await deleteRecord(bucket, r);
+        records.splice(records.indexOf(r), 1);
+        status.unlinked_deleted += 1;
+      }
+    } catch (e) {
+      console.error("unnumbered record update failed", r.name, (e && e.message) || String(e));
+    }
+  }
+}
+
 // Runs one sweep with the installation token *token*; always writes sweep/last.json.
 // Returns the status object it wrote.
 export async function retentionSweep(env, token, now = Date.now()) {
@@ -56,7 +121,7 @@ export async function retentionSweep(env, token, now = Date.now()) {
   const before = await readCounters(env);
   const status = {
     at: new Date(now).toISOString(), examined: 0, deleted_issues: 0, deleted_files: 0,
-    skipped: 0, orphans_deleted: 0, reconciled: false, error: null,
+    skipped: 0, orphans_deleted: 0, healed: 0, unlinked_deleted: 0, reconciled: false, error: null,
   };
   try {
     await sweep(metered, token, now, status);
@@ -124,6 +189,8 @@ async function sweep(env, token, now, status) {
   const deleteOnNotFound = [];
   let lookups = 0;
   let notFound = 0;
+  await resolveNumberless(env, token, bucket, records, now, status);
+  const lookupQueue = [];
   for (const r of records) {
     status.examined += 1;
     if (r.issue === null || r.keys.length === 0) { status.skipped += 1; continue; }
@@ -132,6 +199,10 @@ async function sweep(env, token, now, status) {
       if (age !== null && age >= GRACE_DAYS * DAY) toDelete.push(r);
       continue;
     }
+    lookupQueue.push(r);
+  }
+  const start = lookupQueue.length ? (Math.floor(now / DAY) * MAX_LOOKUPS) % lookupQueue.length : 0;
+  for (const r of [...lookupQueue.slice(start), ...lookupQueue.slice(0, start)]) {
     if (lookups >= MAX_LOOKUPS) { status.skipped += 1; continue; }
     lookups += 1;
     let res;

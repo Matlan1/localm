@@ -129,7 +129,7 @@ def remove_feedback_draft(filename: object, sha256: object, kind: str) -> Option
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return None
+        return remove_sidecar(path)
     except (OSError, UnicodeDecodeError) as e:
         return f"it could not be read: {e}"
     if report_digest(text) != sha256.strip().lower():
@@ -137,18 +137,18 @@ def remove_feedback_draft(filename: object, sha256: object, kind: str) -> Option
     try:
         path.unlink()
     except FileNotFoundError:
-        return None
+        return remove_sidecar(path)
     except OSError as e:
         return f"it could not be deleted: {e}"
     return remove_sidecar(path)
 
 
-def load_saved_pictures(filename: object, text: str) -> list:
+def load_saved_pictures(filename: object, text: str, *, require_all: bool = False) -> list:
     """The pictures saved beside the report *filename* whose line is in *text*, as
     ``Attachment`` objects (see ``attachments.load_pictures``). Raises ValueError for
     a name that is not a saved report's and AttachmentRefused when a picture cannot be
-    loaded."""
-    return load_pictures(_saved_report_path(filename), text)
+    loaded or, with *require_all*, when *text* lists a picture that is not saved."""
+    return load_pictures(_saved_report_path(filename), text, require_all=require_all)
 
 
 def saved_pictures_folder(filename: object) -> Optional[str]:

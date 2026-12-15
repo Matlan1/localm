@@ -48,11 +48,11 @@ function _b64(buffer) {
   return btoa(bin);
 }
 
-async function _postFile(name, data_b64) {
+async function _postFile(name, data_b64, group) {
   const r = await fetch("/api/bug-report/attachments", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify({ name, data_b64 }),
+    body: JSON.stringify({ name, data_b64, group }),
   });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.detail || r.statusText);
@@ -203,7 +203,7 @@ export function createAttachmentArea(prefix, cardId) {
         return null;
       }
       try {
-        const data = await _postFile(name, _b64(await _readBuffer(file)));
+        const data = await _postFile(name, _b64(await _readBuffer(file)), prefix);
         staged.push(data);
         area.render();
         return data;
@@ -248,14 +248,14 @@ export function createAttachmentArea(prefix, cardId) {
       const url = canvas.toDataURL("image/png");
       const base = item.name.replace(/\.[^.]+$/, "");
       try {
-        const data = await _postFile(base + ".png", url.slice(url.indexOf(",") + 1));
+        const data = await _postFile(base + ".png", url.slice(url.indexOf(",") + 1), prefix);
         const index = staged.findIndex((f) => f.id === id);
         if (index >= 0) staged[index] = data;
-        else staged.push(data);
-        await fetch("/api/bug-report/attachments/" + encodeURIComponent(id),
+        const stale = index >= 0 ? id : data.id;
+        await fetch("/api/bug-report/attachments/" + encodeURIComponent(stale),
           { method: "DELETE", headers: authHeaders() });
         area.render();
-        return data;
+        return index >= 0 ? data : null;
       } catch (e) {
         toast(t("settings.bug.attach.failed", { name: item.name, message: e.message }), true);
         return null;

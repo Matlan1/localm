@@ -354,3 +354,32 @@ for (const kind of ["feedback", "suggestion"]) {
     assert.equal(doc.querySelectorAll(`#${kind}-attach-list .bug-attach-row`).length, 1);
   });
 }
+
+test("each card names itself when it stages a file, so the cards do not share limits", async () => {
+  const { window, doc, log } = load();
+  await flush();
+  await window.stageFiles([file("a.json")]);
+  await stageOn(window, doc, "feedback", "b.json");
+  await stageOn(window, doc, "suggestion", "c.json");
+  assert.deepEqual(posts(log).map((c) => c.body.group), ["bug", "feedback", "suggestion"]);
+});
+
+test("black out: a picture removed while its blackout is being saved does not come back", async () => {
+  const { window, log } = load();
+  await flush();
+  await window.stageFiles([file("shot.png")]);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const ctx = { drawImage() {}, fillStyle: "", fillRect() {} };
+  const canvas = { width: 0, height: 0, getContext: () => ctx, toDataURL: () => "data:image/png;base64,QUJD" };
+  const pending = window.applyBlackout("id1", [{ x: 1, y: 2, w: 30, h: 10 }], {
+    loadImage: async () => { await gate; return { naturalWidth: 100, naturalHeight: 50 }; },
+    makeCanvas: () => canvas,
+  });
+  await window.removeBugAttachment("id1");
+  release();
+  const out = await pending;
+  assert.equal(out, null);
+  assert.deepEqual(Array.from(window.bugAttachmentIds()), []);
+  assert.ok(log.some((c) => c.method === "DELETE" && c.url.endsWith("/id2")), "the copy made for the removed picture is dropped");
+});

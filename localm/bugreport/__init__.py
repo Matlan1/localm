@@ -61,7 +61,7 @@ from localm.bugreport.scrub import (
 )
 from localm.bugreport.attachments import (
     Attachment, AttachmentRefused, STAGED, Staging, check_batch, ensure_sendable,
-    image_capability, load_pictures, picture_line, remove_sidecar, report_section, safe_name,
+    image_capability, load_pictures, picture_line, picture_lines, remove_sidecar, report_section, safe_name,
     sanitize, save_sidecar, sidecar_dir, unsendable_reason,
 )
 from localm.bugreport.diagnostics import (
@@ -122,7 +122,7 @@ _diagnostic_sources = {}
 
 __all__ = [
     "Attachment", "AttachmentRefused", "STAGED", "Staging", "check_batch", "ensure_sendable",
-    "image_capability", "load_pictures", "picture_line", "remove_sidecar", "report_section",
+    "image_capability", "load_pictures", "picture_line", "picture_lines", "remove_sidecar", "report_section",
     "safe_name", "sanitize", "save_sidecar", "sidecar_dir", "unsendable_reason",
     "attachments_supported", "send_budget_s",
     "_all_crash_markers", "_all_crash_stopping_records", "_APIKEY_RE", "_AUTH_HEADER_RE",

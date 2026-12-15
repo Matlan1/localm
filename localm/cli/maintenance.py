@@ -435,10 +435,12 @@ def _attachments_from_paths(paths: tuple) -> list:
                    "off: one connection to the bug-report server for this report "
                    "only. Network access stays off.")
 @click.option("--attach", "attach", multiple=True, type=click.Path(dir_okay=False),
-              help="Attach a text, JSON, YAML, log, Markdown or CSV file; repeat for "
-                   "more (up to 5). The file is cleaned of personal paths, addresses "
-                   "and secret-named values and placed inside the saved report, which "
-                   "you can read and edit before it is sent.")
+              help="Attach a picture (PNG, JPEG, GIF, WebP) or a text, JSON, YAML, log, "
+                   "Markdown or CSV file; repeat for more (up to 5). A text file is "
+                   "cleaned of personal paths, addresses and secret-named values and "
+                   "placed inside the saved report, which you can read and edit before "
+                   "it is sent; a picture is cleaned of its hidden details and uploaded "
+                   "with the report when you send it.")
 def bug_report_cmd(message: str, expected: str, happened: str,
                    no_log: bool, send: bool, send_anyway: bool, attach: tuple) -> None:
     """Generate an editable bug report and offer to send it to the maintainer.
@@ -510,6 +512,10 @@ def bug_report_cmd(message: str, expected: str, happened: str,
     else:
         console.print("[yellow]Could not save a report file; you can still copy the "
                       "details above.[/yellow]")
+        if attachments:
+            console.print("[yellow]Nothing was sent: the report could not be saved with its "
+                          "attached files.[/yellow]", soft_wrap=True)
+            sys.exit(1)
     sent = bugreport.offer_to_send(summary, path, "", interactive=interactive,
                                    auto_send=send, send_anyway=send_anyway)
     if (send or send_anyway) and not sent:
@@ -570,6 +576,10 @@ def feedback_cmd(message: str, suggestion: bool, send: bool, send_anyway: bool,
     else:
         console.print("[yellow]Could not save a file; you can still copy this:[/yellow]")
         console.print(escape(report), soft_wrap=True)
+        if attachments:
+            console.print("[yellow]Nothing was sent: the text could not be saved with its "
+                          "attached files.[/yellow]", soft_wrap=True)
+            sys.exit(1)
     sent = bugreport.offer_to_send(
         bugreport.report_title_from_markdown(report), path, report, interactive=interactive,
         auto_send=send, send_anyway=send_anyway, kind=kind,

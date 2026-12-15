@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import struct
 import time
 import zlib
@@ -345,3 +346,104 @@ def _picture_server_cannot_store_pictures(monkeypatch):
     from localm.bugreport import transport
     monkeypatch.setattr(transport, "attachments_supported",
                         lambda *a, **k: (False, "The bug-report server cannot store pictures yet."))
+
+
+# ----------------------- nested secrets, private keys and CSV columns -----------------------
+
+def _clean(name: str, text: str) -> str:
+    return att.sanitize(name, text.encode()).data.decode()
+
+
+@pytest.mark.parametrize("name,text,secrets,kept", [
+    ("a.yaml", "user: bob\npassword: |\n  hunter2supersecret\n  second-secret-line\nnext: 1\n",
+     ["hunter2supersecret", "second-secret-line"], ["next: 1", "user: bob"]),
+    ("a.yaml", "token: >-\n  folded-secret-value\nok: 1\n", ["folded-secret-value"], ["ok: 1"]),
+    ("a.yaml", 'secret: "first line\n  CONTINUED-SECRET\n  last line"\nafter: 2\n',
+     ["CONTINUED-SECRET", "first line", "last line"], ["after: 2"]),
+    ("a.yaml", "tokens:\n- list-secret-one\n- list-secret-two\nfine: 1\n",
+     ["list-secret-one", "list-secret-two"], ["fine: 1"]),
+    ("a.yaml", "creds: {password: flow-secret, user: x}\nmode: {name: fast}\n",
+     ["flow-secret"], ["user: x", "mode: {name: fast}"]),
+    ("a.yaml", 'x: {"api_key": "quoted-flow-secret", "n": 1}\n', ["quoted-flow-secret"], ['"n": 1']),
+    ("a.yaml", "encryption_key: enc-secret\nssh_key=ssh-secret\nlicense_key: lic-secret\n"
+               "signing_key: sign-secret\nprimary_key: id\nsort_key: name\n",
+     ["enc-secret", "ssh-secret", "lic-secret", "sign-secret"], ["primary_key: id", "sort_key: name"]),
+])
+def test_nested_and_unusually_named_secrets_are_replaced(name, text, secrets, kept):
+    out = _clean(name, text)
+    for secret in secrets:
+        assert secret not in out, (secret, out)
+    for line in kept:
+        assert line in out, (line, out)
+
+
+_DASHES = "-" * 5
+_PEM = (_DASHES + "BEGIN RSA PRIVATE" + " KEY" + _DASHES + "\nMIIEowIBAAKCAQEAbase64body\nSECOND-PEM-LINE\n"
+        + _DASHES + "END RSA PRIVATE" + " KEY" + _DASHES)
+
+
+@pytest.mark.parametrize("name,text", [
+    ("a.txt", "before\n" + _PEM + "\nafter\n"),
+    ("a.yaml", "private_key: |\n  " + _PEM.replace("\n", "\n  ") + "\nname: z\n"),
+    ("a.yaml", "key: " + _PEM.replace("\n", "\n") + "\nname: z\n"),
+    ("a.json", json.dumps({"data": _PEM, "n": 1})),
+    ("a.txt", _DASHES + "BEGIN OPENSSH PRIVATE" + " KEY" + _DASHES + "\ncut-off-body-with-no-end\n"),
+])
+def test_private_key_blocks_are_replaced_wherever_they_stand(name, text):
+    out = _clean(name, text)
+    assert "base64body" not in out and "SECOND-PEM-LINE" not in out and "cut-off-body" not in out
+    assert "<redacted>" in out
+
+
+def test_a_private_key_block_leaves_the_text_around_it():
+    out = _clean("a.txt", "before\n" + _PEM + "\nafter\n")
+    assert out.startswith("before\n") and out.rstrip().endswith("after")
+
+
+def test_csv_secret_columns_and_key_value_rows_are_replaced():
+    out = _clean("a.csv", "name,password,token\nbob,pw-cell-secret,tk-cell-secret\n")
+    assert "pw-cell-secret" not in out and "tk-cell-secret" not in out and "bob" in out
+    kv = _clean("b.csv", "key,value\napi_key,kv-secret\nname,bob\n")
+    assert "kv-secret" not in kv and "name,bob" in kv
+
+
+def test_a_csv_without_secrets_is_left_as_it_is_and_says_nothing_was_replaced():
+    item = att.sanitize("c.csv", b"name,city\nbob,Berlin\n")
+    assert item.data == b"name,city\nbob,Berlin\n" and item.redactions == 0
+
+
+def test_a_png_with_a_transparency_colour_keeps_its_transparency():
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("L", (4, 4), 0).save(buf, "PNG", transparency=0)
+    out = att.sanitize("t.png", buf.getvalue())
+    assert Image.open(io.BytesIO(out.data)).mode == "RGBA"
+    assert Image.open(io.BytesIO(out.data)).getpixel((0, 0))[3] == 0
+
+
+def test_staged_files_of_different_cards_do_not_share_limits_or_names():
+    st = att.Staging()
+    for i in range(att.MAX_FILES):
+        st.stage(att.sanitize(f"f{i}.txt", b"x"), "bug")
+    with pytest.raises(att.AttachmentRefused):
+        st.stage(att.sanitize("sixth.txt", b"x"), "bug")
+    _, other = st.stage(att.sanitize("f0.txt", b"x"), "feedback")
+    assert other.name == "f0.txt"
+    assert [a.name for _, a in st.items("feedback")] == ["f0.txt"]
+    assert len(st.items()) == att.MAX_FILES + 1
+
+
+def test_a_long_name_stays_within_64_characters_when_a_second_file_gets_a_numeral():
+    st = att.Staging()
+    name = "x" * 60 + ".png"
+    img = att.sanitize(name, _png_bytes())
+    a = st.stage(img, "bug")[1]
+    b = st.stage(img, "bug")[1]
+    assert len(a.name) <= 64 and len(b.name) <= 64 and a.name != b.name
+    assert re.fullmatch(r"[A-Za-z0-9._-]{1,64}", b.name)
+
+
+def _png_bytes():
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), 5).save(buf, "PNG")
+    return buf.getvalue()

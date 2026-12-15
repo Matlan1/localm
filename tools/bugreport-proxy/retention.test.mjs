@@ -43,6 +43,11 @@ function github(world) {
       if ((world.listStatus ?? 200) !== 200) return new Response("{}", { status: world.listStatus });
       return new Response(JSON.stringify(world.closed || []), { status: 200 });
     }
+    if (u.includes("/issues?state=all")) {
+      if ((world.allStatus ?? 200) !== 200) return new Response("{}", { status: world.allStatus });
+      const page = Number(/[?&]page=(\d+)/.exec(u)[1]);
+      return new Response(JSON.stringify((world.allIssues || []).slice((page - 1) * 100, page * 100)), { status: 200 });
+    }
     const m = /\/issues\/(\d+)$/.exec(u);
     if (m) {
       const it = (world.issues || {})[m[1]];
@@ -207,12 +212,73 @@ test("a picture no record names is deleted after 2 days and kept before; a recor
   assert.ok(has(b, `a/${key(1)}`));
 });
 
-test("a record with no issue number keeps its pictures however old it is", async () => {
+test("a record with no issue number is kept when the issue list cannot be read", async () => {
   const b = makeBucket();
   seed(b, { rid: "r", issue: null, keys: [key(1)], createdAgo: 90, uploadedAgo: 90 });
-  const { status } = await sweep(b, {});
+  const { status } = await sweep(b, { allStatus: 500 });
   assert.ok(has(b, `a/${key(1)}`) && has(b, "i/r"));
   assert.equal(status.skipped, 1);
+  assert.equal(status.unlinked_deleted, 0);
+});
+
+const linking = (number, k, createdAgo, ext = "png") => ({
+  number, created_at: iso(NOW - createdAgo * DAY), body: `text\n\n![shot](https://proxy.example/a/${k}.${ext})`,
+});
+
+test("a record with no issue number is given the number of the issue that links its picture", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: null, keys: [key(1)], createdAgo: 3, uploadedAgo: 3 });
+  const world = { allIssues: [linking(12, key(2), 1), linking(9, key(1), 3), { number: 4, created_at: iso(NOW - 40 * DAY), body: "old" }], issues: { 9: { state: "open" } } };
+  const { status } = await sweep(b, world);
+  assert.equal(b.store.get("i/r").customMetadata.issue, "9");
+  assert.ok(has(b, `a/${key(1)}`));
+  assert.equal(status.healed, 1);
+  const later = await sweep(b, { closed: [{ number: 9, closed_at: iso(NOW - 8 * DAY) }] });
+  assert.ok(!has(b, `a/${key(1)}`) && !has(b, "i/r"), "once its issue is closed 7 days the pictures go");
+  assert.equal(later.status.deleted_issues, 1);
+});
+
+test("a record no issue links is deleted with its pictures once the issue list covers its age", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: null, keys: [key(1)], createdAgo: 5, uploadedAgo: 5 });
+  seed(b, { rid: "keep", issue: null, keys: [key(2)], createdAgo: 5, uploadedAgo: 5 });
+  const world = { allIssues: [linking(30, key(2), 1), { number: 20, created_at: iso(NOW - 6 * DAY), body: "no links" }], issues: { 30: { state: "open" } } };
+  const { status } = await sweep(b, world);
+  assert.ok(!has(b, `a/${key(1)}`) && !has(b, "i/r"));
+  assert.ok(has(b, `a/${key(2)}`) && has(b, "i/keep"));
+  assert.equal(status.unlinked_deleted, 1);
+  assert.equal(status.healed, 1);
+});
+
+test("an unnumbered record is kept when the issues read do not reach back to its age", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: null, keys: [key(1)], createdAgo: 30, uploadedAgo: 30 });
+  const allIssues = Array.from({ length: 500 }, (_, i) => ({ number: 1000 - i, created_at: iso(NOW - DAY), body: "x" }));
+  const { status, calls } = await sweep(b, { allIssues });
+  assert.ok(has(b, `a/${key(1)}`) && has(b, "i/r"));
+  assert.equal(status.unlinked_deleted, 0);
+  assert.equal(calls.filter((c) => c.includes("/issues?state=all")).length, 5);
+});
+
+test("an unnumbered record younger than 2 days is left alone and no issue list is read", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: null, keys: [key(1)], createdAgo: 1, uploadedAgo: 1 });
+  const { calls } = await sweep(b, { allIssues: [] });
+  assert.ok(has(b, "i/r"));
+  assert.equal(calls.filter((c) => c.includes("/issues?state=all")).length, 0);
+});
+
+test("with more open issues than lookups per run, every issue is looked up within a few days", async () => {
+  const b = makeBucket();
+  const total = MAX_LOOKUPS * 2 + 10;
+  for (let i = 1; i <= total; i++) seed(b, { rid: `r${i}`, issue: i, keys: [key(i)] });
+  const world = { issues: Object.fromEntries(Array.from({ length: total }, (_, i) => [i + 1, { state: "open" }])) };
+  const seen = new Set();
+  for (let day = 0; day < 3; day++) {
+    const { calls } = await sweep(b, world, NOW + day * DAY);
+    for (const c of calls) { const m = /\/issues\/(\d+)$/.exec(c); if (m) seen.add(Number(m[1])); }
+  }
+  assert.equal(seen.size, total);
 });
 
 test("a failed picture delete keeps the record for the next run", async () => {

@@ -110,6 +110,12 @@ _SECRET_WORDS = frozenset({
     "bearer", "signature", "sig"})
 _SECRET_PAIRS = frozenset({("api", "key"), ("private", "key"), ("access", "key"),
                            ("session", "id"), ("client", "id")})
+_BENIGN_KEY_PREFIXES = frozenset({"primary", "foreign", "sort", "partition", "cache", "hot",
+                                  "json", "dict", "map", "lookup", "row", "unique", "index",
+                                  "object", "state"})
+_PRIVATE_KEY_BLOCK = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?"
+    r"(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\Z)", re.DOTALL)
 _FLAG_VALUES = frozenset({"true", "false", "none", "null", "nil", "yes", "no", "on", "off",
                           "enabled", "disabled", "0", "1", ""})
 
@@ -120,14 +126,19 @@ def _key_words(key: str) -> list:
 
 
 def _is_secret_key(key: str) -> bool:
+    """True when *key* names a secret: a secret word, a secret word pair, or any name
+    ending in ``key`` other than the database and cache kinds."""
     words = _key_words(key)
-    if words == ["key"] or any(w in _SECRET_WORDS for w in words):
+    if any(w in _SECRET_WORDS for w in words):
+        return True
+    if words and words[-1] == "key" and (len(words) == 1 or words[-2] not in _BENIGN_KEY_PREFIXES):
         return True
     return any(pair in _SECRET_PAIRS for pair in zip(words, words[1:]))
 
 
 def _scrub_string(text: str, scrub: Optional[Callable[[str], str]]) -> str:
     from localm.bugreport import scrub as _s
+    text = _PRIVATE_KEY_BLOCK.sub(REDACTED, text)
     text = _s._scrub_secrets(text)
     return scrub(text) if scrub is not None else text
 
@@ -139,40 +150,139 @@ _KV_LINE = re.compile(
     r"(?P<sep>[ \t]*[:=][ \t]*)(?P<value>.*)$")
 
 
+_BLOCK_INDICATOR = re.compile(r"^[|>][+-]?[0-9]?[+-]?\s*(?:#.*)?$")
+_FLOW_PAIR = re.compile(
+    r"(?P<key>[\"']?[A-Za-z0-9_.\-]{1,80}[\"']?)(?P<sep>\s*:\s*)"
+    r"(?P<value>\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^,}\]{\[\s][^,}\]]*)")
+
+
+def _redact_flow_pairs(line: str) -> tuple:
+    """(line, replaced) with the value of every secret-named ``key: value`` pair of a
+    line that holds a ``{...}`` mapping replaced."""
+    count = 0
+
+    def sub(m):
+        nonlocal count
+        value = m.group("value").strip()
+        if (_is_secret_key(m.group("key").strip("\"'")) and value != REDACTED
+                and value.rstrip(",").strip("\"'").lower() not in _FLAG_VALUES):
+            count += 1
+            return f"{m.group('key')}{m.group('sep')}{REDACTED}"
+        return m.group(0)
+
+    return _FLOW_PAIR.sub(sub, line), count
+
+
+def _quote_is_open(value: str) -> Optional[str]:
+    """The quote character that *value* opens and does not close on its line, else None."""
+    if value[:1] not in ("'", '"'):
+        return None
+    quote = value[0]
+    body = value[1:]
+    i = 0
+    while i < len(body):
+        if quote == '"' and body[i] == "\\":
+            i += 2
+            continue
+        if body[i] == quote:
+            return None
+        i += 1
+    return quote
+
+
 def _scrub_lines(text: str, scrub: Optional[Callable[[str], str]]) -> tuple:
-    """(text, replaced) for a YAML, log, config or plain text file: lines whose key is
-    secret-named lose their value (and the lines nested under a key with no value),
-    then every line is scrubbed of personal paths, addresses and URL credentials."""
+    """(text, replaced) for a YAML, log, config or plain text file: private key blocks are
+    replaced; lines whose key is secret-named lose their value, including a block scalar
+    (``|``, ``>``), a quoted value that runs over several lines, the lines nested under a
+    key with no value and a ``-`` list at the key's own indent; secret-named pairs inside
+    a ``{...}`` mapping lose their value; then every line is scrubbed of personal paths,
+    addresses and URL credentials."""
     replaced = 0
     out = []
     block_indent: Optional[int] = None
+    list_at_indent = False
+    open_quote: Optional[str] = None
+    text, keys = _PRIVATE_KEY_BLOCK.subn(REDACTED, text)
+    replaced += keys
     for line in text.split("\n"):
         stripped = line.strip()
         indent = len(line) - len(line.lstrip(" \t"))
+        if open_quote is not None:
+            out.append(" " * indent + REDACTED if stripped else line)
+            if open_quote in line:
+                open_quote = None
+            continue
         if block_indent is not None:
-            if stripped and indent > block_indent:
+            if stripped and (indent > block_indent
+                             or (list_at_indent and indent == block_indent
+                                 and stripped.startswith("- "))):
                 out.append(" " * indent + REDACTED)
                 replaced += 1
                 continue
+            if not stripped:
+                out.append(line)
+                continue
             block_indent = None
+            list_at_indent = False
         m = _KV_LINE.match(line)
         if m and _is_secret_key(m.group("key")):
             value = m.group("value").strip()
-            if value.rstrip(",").strip("\"'").lower() in _FLAG_VALUES or value == REDACTED:
-                if not value:
-                    block_indent = indent
+            if _BLOCK_INDICATOR.match(value):
+                block_indent, list_at_indent = indent, False
                 out.append(line)
                 continue
+            if value.rstrip(",").strip("\"'").lower() in _FLAG_VALUES or value == REDACTED:
+                if not value:
+                    block_indent, list_at_indent = indent, True
+                out.append(line)
+                continue
+            open_quote = _quote_is_open(value)
             out.append(f"{m.group('indent')}{m.group('lead')}{m.group('key')}"
                        f"{m.group('sep')}{REDACTED}")
             replaced += 1
             continue
+        if "{" in line:
+            line, count = _redact_flow_pairs(line)
+            replaced += count
         out.append(line)
     text = "\n".join(out)
     scrubbed = _scrub_string(text, scrub)
     if scrubbed != text:
         replaced += sum(1 for a, b in zip(text.split("\n"), scrubbed.split("\n")) if a != b) or 1
     return scrubbed, replaced
+
+
+def _scrub_csv(text: str) -> Optional[tuple]:
+    """(text, replaced) for a CSV file with the cells of every secret-named column, and the
+    cell after a secret-named cell, replaced; None when the file cannot be read as CSV or
+    holds nothing to replace."""
+    import csv
+    import io
+    try:
+        rows = list(csv.reader(io.StringIO(text, newline="")))
+    except csv.Error:
+        return None
+    if not rows:
+        return None
+    secret_columns = {i for i, head in enumerate(rows[0]) if head.strip().lower() != "key"
+                      and _is_secret_key(head)}
+    replaced = 0
+    for row in rows[1:]:
+        for i, cell in enumerate(row):
+            named = _is_secret_key(cell) and len(cell.strip()) <= 60 and " " not in cell.strip()
+            if named and i + 1 < len(row) and row[i + 1].strip().lower() not in _FLAG_VALUES \
+                    and row[i + 1] != REDACTED:
+                row[i + 1] = REDACTED
+                replaced += 1
+        for i in secret_columns:
+            if i < len(row) and row[i].strip().lower() not in _FLAG_VALUES and row[i] != REDACTED:
+                row[i] = REDACTED
+                replaced += 1
+    if not replaced:
+        return None
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerows(rows)
+    return buf.getvalue(), replaced
 
 
 # ------------------------------- JSON -------------------------------
@@ -258,7 +368,13 @@ def _sanitize_text(name: str, data: bytes, scrub) -> Attachment:
             except (ValueError, RecursionError):
                 raise AttachmentRefused(f"{name} could not be cleaned as JSON") from None
     if cleaned is None:
+        csv_cells = 0
+        if ext == ".csv":
+            done = _scrub_csv(text)
+            if done is not None:
+                text, csv_cells = done
         cleaned, replaced = _scrub_lines(text, scrub)
+        replaced += csv_cells
     out = cleaned.encode("utf-8")
     note = ("secret-named values, personal paths and addresses were replaced"
             if replaced else "nothing needed replacing")
@@ -305,6 +421,8 @@ def _sanitize_image(name: str, data: bytes) -> Attachment:
         raise AttachmentRefused(f"{name} is not a picture that can be read") from None
     pic = ImageOps.exif_transpose(src)
     has_alpha = pic.mode in ("RGBA", "LA", "PA") or "transparency" in pic.info
+    if "transparency" in pic.info and pic.mode in ("L", "RGB"):
+        pic = pic.convert("RGBA")
     if pic.mode not in ("RGB", "RGBA", "L", "LA"):
         target = "RGBA" if has_alpha else "RGB"
         try:
@@ -433,26 +551,28 @@ class Staging:
 
     def _purge(self) -> None:
         now = self._clock()
-        for key in [k for k, (_, until) in self._items.items() if until <= now]:
+        for key in [k for k, (_, until, _g) in self._items.items() if until <= now]:
             del self._items[key]
 
-    def stage(self, item: Attachment) -> tuple:
-        """``(id, item)``: *item* staged under a new 128-bit random id, with a numeral
-        added to its name when a staged file already has it. Raises AttachmentRefused
-        when it would pass a limit."""
+    def stage(self, item: Attachment, group: str = "") -> tuple:
+        """``(id, item)``: *item* staged under a new 128-bit random id in *group* (the
+        files of one report; each card has its own), with a numeral added to its name when
+        a file of the group already has it, the name staying within 64 characters. Raises
+        AttachmentRefused when it would pass a limit of the group."""
         with self._lock:
             self._purge()
-            held = [a for a, _ in self._items.values()]
+            held = [a for a, _, g in self._items.values() if g == group]
             names = {a.name for a in held}
             name, n = item.name, 1
             while name in names:
                 n += 1
                 stem, dot, ext = item.name.rpartition(".")
-                name = f"{stem}-{n}.{ext}" if dot else f"{item.name}-{n}"
+                tail = f"-{n}.{ext}" if dot else f"-{n}"
+                name = (stem if dot else item.name)[: 64 - len(tail)] + tail
             item = dataclasses.replace(item, name=name)
             check_batch([*held, item])
             key = secrets.token_hex(16)
-            self._items[key] = (item, self._clock() + self._ttl)
+            self._items[key] = (item, self._clock() + self._ttl, group)
             return key, item
 
     def get(self, key: str) -> Attachment:
@@ -464,11 +584,12 @@ class Staging:
                 raise AttachmentRefused("A file you attached is no longer here; add it again.")
             return entry[0]
 
-    def items(self) -> list:
-        """``(id, file)`` of every staged file, oldest first."""
+    def items(self, group: Optional[str] = None) -> list:
+        """``(id, file)`` of every staged file, oldest first; only those of *group* when
+        it is given."""
         with self._lock:
             self._purge()
-            return [(k, a) for k, (a, _) in self._items.items()]
+            return [(k, a) for k, (a, _, g) in self._items.items() if group is None or g == group]
 
     def take(self, keys: Sequence[str]) -> list:
         """The staged files *keys* in order, left staged; AttachmentRefused when one is
@@ -597,12 +718,31 @@ def remove_sidecar(report_path) -> Optional[str]:
     return None
 
 
-def load_pictures(report_path, report_text: str) -> list:
+def _unmatched_picture_lines(report_text: str, loaded: Sequence[Attachment]) -> list:
+    """The picture lines of *report_text* that no picture of *loaded* belongs to."""
+    have = {picture_line(p) for p in loaded}
+    return [line for line in picture_lines(report_text) if line not in have]
+
+
+def load_pictures(report_path, report_text: str, *, require_all: bool = False) -> list:
     """The pictures saved beside *report_path* whose line is still in *report_text*, as
     ``Attachment`` objects in the order they were saved. A picture whose line was removed
-    from the report is not returned. Raises AttachmentRefused, naming the file, when the
+    from the report is not returned. With *require_all*, every picture line of the report
+    must belong to a returned picture. Raises AttachmentRefused, naming the file, when the
     manifest cannot be read or a picture is missing, unreadable, or no longer has the
-    digest it was saved with."""
+    digest it was saved with, and, with *require_all*, when the report lists a picture
+    that is not saved with it."""
+    out = _load_listed_pictures(report_path, report_text)
+    if require_all:
+        missing = _unmatched_picture_lines(report_text, out)
+        if missing:
+            raise AttachmentRefused(
+                f"The report lists {len(missing)} picture(s) that are not saved with it, so it "
+                "was not sent. Attach the pictures again, or remove their lines from the report.")
+    return out
+
+
+def _load_listed_pictures(report_path, report_text: str) -> list:
     folder = sidecar_dir(report_path)
     if not folder.is_dir():
         return []

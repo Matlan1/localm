@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from functools import partial
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
@@ -227,7 +228,10 @@ def register(app: FastAPI, ctx) -> None:
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
     async def stage_bug_attachment_ep(body: dict, request: Request):
         """Sanitise one file for a bug report and keep it in memory until the report
-        is saved. *body* is ``{"name", "data_b64"}``. Returns ``{id, name, kind, mime,
+        is saved. *body* is ``{"name", "data_b64", "group"}``: *group* (optional, 0 to 16
+        lowercase letters) names the card the file is for; the limits of one report
+        (5 files, the text budget, one name once) count the files of a group only.
+        Returns ``{id, name, kind, mime,
         bytes, sha256, redactions, note, sendable, reason, preview}``: *preview* is the
         text the report will carry, or a ``data:`` URL of the cleaned picture, and
         *sendable* False (with *reason*) when the file cannot go with a report yet.
@@ -249,11 +253,14 @@ def register(app: FastAPI, ctx) -> None:
         except (binascii.Error, ValueError) as e:
             raise HTTPException(400, "The file data is not valid base64.") from e
         show = _hs.path_formatter(request)
+        group = body.get("group", "")
+        if not isinstance(group, str) or not re.fullmatch(r"[a-z]{0,16}", group):
+            raise HTTPException(400, "group must be the name of the card the file is for.")
 
         def _stage():
             item = bugreport.sanitize(name, data, scrub=None if show is str else show)
-            key, item = bugreport.STAGED.stage(item)
-            others = [a for k, a in bugreport.STAGED.items() if k != key]
+            key, item = bugreport.STAGED.stage(item, group)
+            others = [a for k, a in bugreport.STAGED.items(group) if k != key]
             return key, item, _a.unsendable_reason(item, others)
 
         try:
@@ -425,7 +432,8 @@ def register(app: FastAPI, ctx) -> None:
         kind = bugreport.saved_report_kind(filename)
         result: dict = {"filename": filename, "maintainer": bugreport.MAINTAINER_EMAIL}
         try:
-            pictures = await asyncio.to_thread(bugreport.load_saved_pictures, filename, text)
+            pictures = await asyncio.to_thread(
+                partial(bugreport.load_saved_pictures, filename, text, require_all=True))
         except bugreport.AttachmentRefused as e:
             raise HTTPException(409, e.reason) from e
         # With pictures the send has its own deadline (send_budget_s), and the offload

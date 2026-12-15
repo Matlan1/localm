@@ -257,11 +257,16 @@ def _auto_send(summary: str, path: Optional[Path], text: str,
 
 def _saved_pictures(path: Optional[Path], body: str):
     """The pictures saved beside the report *path* that *body* still lists, or None after
-    saying so when they cannot be read, so nothing is sent. Empty without a saved file."""
-    if path is None:
-        return []
+    saying so when they cannot be read or the report lists one that is not saved, so
+    nothing is sent. Empty when no file was saved and the text lists no picture."""
     try:
-        return _br.load_pictures(path, body)
+        if path is None:
+            if _br.picture_lines(body):
+                raise _br.AttachmentRefused(
+                    "The report could not be saved with its pictures, so it cannot upload them. "
+                    "Attach them again.")
+            return []
+        return _br.load_pictures(path, body, require_all=True)
     except _br.AttachmentRefused as e:
         console.print(f"[yellow]Nothing was sent. {markup_safe(e.reason)}[/yellow]", soft_wrap=True)
         return None
