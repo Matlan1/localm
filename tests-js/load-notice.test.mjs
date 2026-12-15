@@ -110,3 +110,20 @@ test("pollLoadNotices shows what GET /api/load-notices returns and keeps the car
   await w.pollLoadNotices();
   assert.equal(card(w).querySelectorAll(".load-notice").length, 1);
 });
+
+test("a stale custom-code notice tells the owner the settings changed and still offers load again", () => {
+  const w = load();
+  w.applyLoadNotices([customCode({ stale: true })]);
+  const text = card(w).textContent;
+  assert.match(text, /settings changed since this was refused/);
+  assert.doesNotMatch(text, /After you allow it/);
+  assert.deepEqual(buttons(card(w)), ["Open the setting", "Load Ouro-2.6B again", "Dismiss"]);
+});
+
+test("a stale notice for a person who may not change the setting still says who can", () => {
+  const w = load();
+  w.applyLoadNotices([customCode({ stale: true, owner: false })]);
+  const text = card(w).textContent;
+  assert.match(text, /Only the person who runs this localm can allow it/);
+  assert.doesNotMatch(text, /settings changed since/);
+});

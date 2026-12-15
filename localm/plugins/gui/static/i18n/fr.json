@@ -3447,6 +3447,7 @@
   "loadNotice.customCode.whatAllowingMeans": "L'autoriser signifie que le code du modèle s'exécute sur cet ordinateur avec les droits de votre compte. N'autorisez que pour un modèle d'une source de confiance.",
   "loadNotice.customCode.askOwner": "Seule la personne qui gère ce localm peut l'autoriser (Paramètres > Modèle, ou `localm config hf_trust_remote_code true`).",
   "loadNotice.customCode.afterAllowing": "Une fois autorisé, rechargez le modèle.",
+  "loadNotice.staleNote": "Les réglages ont changé depuis. Rechargez le modèle pour réessayer.",
   "chat.modelLoadingBanner": "Chargement de {model}. Un grand modèle peut prendre un moment.",
   "chat.usage.firstToken": "premier jeton après {ms} ms",
   "chat.status.waitingForModel": "En attente du chargement de {model}",

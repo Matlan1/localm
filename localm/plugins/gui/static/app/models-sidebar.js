@@ -347,8 +347,9 @@ export function loadNoticeCard(n) {
     for (const key of ["ownsCode", "onlyIfAllowed", "whatAllowingMeans"]) {
       card.appendChild(el("p", "", t(`loadNotice.customCode.${key}`)));
     }
-    card.appendChild(el("p", "sub", t(n.owner ? "loadNotice.customCode.afterAllowing"
-      : "loadNotice.customCode.askOwner")));
+    let after = "loadNotice.customCode.askOwner";
+    if (n.owner) after = n.stale ? "loadNotice.staleNote" : "loadNotice.customCode.afterAllowing";
+    card.appendChild(el("p", "sub", t(after)));
   } else {
     card.appendChild(el("p", "load-notice-reason", n.reason));
   }

@@ -553,3 +553,24 @@ def test_a_non_owner_gets_the_model_name_without_a_folder_path(app, notice, tmp_
     with TestClient(app) as c:
         item = c.get("/api/load-notices", headers=_hdr(key)).json()["notices"][0]
     assert str(tmp_path) not in item["model"] and "my-embedder.gguf" in item["model"]
+
+
+def test_a_notice_whose_settings_changed_is_listed_as_stale_while_its_model_is_registered(
+        app, notice, monkeypatch):
+    from localm.plugins.gui.routes import load_notices as route
+    notice()
+    monkeypatch.setattr(route, "load_fingerprint", lambda model: "changed")
+    monkeypatch.setattr(route, "get_model_info", lambda model: {"name": model})
+    with TestClient(app) as c:
+        [item] = c.get("/api/load-notices").json()["notices"]
+    assert item["model"] == "m" and item["stale"] is True
+
+
+def test_a_stale_notice_of_a_model_that_is_no_longer_registered_is_not_listed(
+        app, notice, monkeypatch):
+    from localm.plugins.gui.routes import load_notices as route
+    notice()
+    monkeypatch.setattr(route, "load_fingerprint", lambda model: "changed")
+    monkeypatch.setattr(route, "get_model_info", lambda model: None)
+    with TestClient(app) as c:
+        assert c.get("/api/load-notices").json()["notices"] == []

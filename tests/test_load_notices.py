@@ -105,7 +105,7 @@ def test_a_preflight_refusal_is_recorded_with_the_setting_that_allows_it(tmp_pat
     assert "requires custom code" in notice.reason
 
 
-def test_a_notice_stops_applying_when_the_load_settings_change(engine):
+def test_a_notice_without_a_fix_stops_applying_when_the_load_settings_change(engine):
     engine._backend.error = RuntimeError("boom")
     with pytest.raises(RuntimeError):
         engine.load()
@@ -113,6 +113,18 @@ def test_a_notice_stops_applying_when_the_load_settings_change(engine):
     assert _models(lambda m: recorded) == ["m"]
     assert _models(lambda m: recorded + "-changed") == []
     assert load_notices._NOTICES == {}
+
+
+def test_a_notice_with_a_fix_is_kept_as_stale_when_the_load_settings_change():
+    exc = CustomCodeRefusedError("needs custom code")
+    load_notices.record("ouro", exc, fingerprint="before")
+    [fresh] = load_notices.snapshot(lambda m: "before")
+    [stale] = load_notices.snapshot(lambda m: "after")
+    assert (fresh.stale, stale.stale, stale.model) == (False, True, "ouro")
+    assert stale.as_dict()["stale"] is True
+    assert "ouro" in load_notices._NOTICES
+    load_notices.clear("ouro")
+    assert load_notices.snapshot(lambda m: "after") == []
 
 
 def test_a_failed_launcher_preload_is_recorded(engine):

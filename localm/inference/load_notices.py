@@ -6,14 +6,16 @@ whichever path started the load (the launcher's background preload, a sidebar
 switch, ``/v1/models/load``, a request that names an unloaded model). A notice
 lives in memory only and is never written to disk. It stops applying when the
 model loads, or when the load settings or the model's files changed since it
-was recorded (the fingerprint of ``routing_latch.load_fingerprint``).
+was recorded (the fingerprint of ``routing_latch.load_fingerprint``): a notice
+that names a ``fix`` is then kept and marked ``stale`` so the person who applied
+the fix can still retry from the card; any other notice is dropped.
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Callable, Optional
 
 from localm.debuglog import logger
@@ -25,7 +27,8 @@ class Notice:
     """One failed or refused load: the model, a ``code`` ("custom_code", "refused" or
     "load_failed"), the full ``reason`` text, the ``fix`` the GUI offers (``{"kind":
     "setting", "key": ...}`` or None), when it happened (``at``, epoch seconds) and the
-    ``fingerprint`` the load was made under."""
+    ``fingerprint`` the load was made under. ``stale`` is set by :func:`snapshot` on a
+    notice whose fingerprint no longer matches."""
 
     model: str
     code: str
@@ -33,6 +36,7 @@ class Notice:
     fix: Optional[dict]
     at: float
     fingerprint: str
+    stale: bool = False
 
     def as_dict(self) -> dict:
         out = asdict(self)
@@ -90,23 +94,28 @@ def reset() -> None:
 
 
 def snapshot(fingerprint_of: Callable[[str], str]) -> list[Notice]:
-    """The notices that still apply, newest first. A notice whose model now has a
-    different ``fingerprint_of(model)`` than the one it was recorded under is
-    dropped and forgotten."""
+    """The notices to show, newest first. A notice whose model now has a different
+    ``fingerprint_of(model)`` than the one it was recorded under is returned with
+    ``stale`` set when it names a ``fix``, and dropped and forgotten when it does not."""
     with _LOCK:
         held = list(_NOTICES.values())
-    stale = []
+    shown, dropped = [], []
     for notice in held:
         try:
-            if fingerprint_of(notice.model) != notice.fingerprint:
-                stale.append(notice)
+            changed = fingerprint_of(notice.model) != notice.fingerprint
         except Exception as exc:
             logger.debug("load notice for %s kept, its fingerprint could not be read: %s",
                          notice.model, exc)
-    if stale:
+            changed = False
+        if not changed:
+            shown.append(notice)
+        elif notice.fix is not None:
+            shown.append(replace(notice, stale=True))
+        else:
+            dropped.append(notice)
+    if dropped:
         with _LOCK:
-            for notice in stale:
+            for notice in dropped:
                 if _NOTICES.get(notice.model) is notice:
                     del _NOTICES[notice.model]
-    gone = {n.model for n in stale}
-    return sorted((n for n in held if n.model not in gone), key=lambda n: n.at, reverse=True)
+    return sorted(shown, key=lambda n: n.at, reverse=True)
