@@ -67,7 +67,7 @@ bindReloadToggle("music", "music-reload-llm");
    ComfyUI workflow, so the Workflow card is hidden and its model picks are not
    sent while it is active; the note under the Generate heading says which
    backend runs. */
-export const musicBackend = { active: null, choice: null };
+export const musicBackend = { active: null, choice: null, data: null };
 
 /* The ACE-Step v1 sampling fields: shown while the native backend runs an ACE-Step v1
    checkpoint (the picker's DiT choice, or the settings' default DiT). */
@@ -83,6 +83,7 @@ const V1_DURATION = { min: "3", max: "240" };
 let pageDuration = null;
 
 function setV1Visible(v1) {
+  renderBackendNote();
   const show = v1 && musicBackend.active === "native";
   const duration = $("music-duration");
   if (duration) {
@@ -171,6 +172,36 @@ export const musicWorkflowCard = createNativeWorkflowCard({
 
 mountEnhanceButton({ media: "music", fieldId: "music-tags" });
 
+function renderBackendNote() {
+  const note = $("music-backend-note");
+  if (!note) return;
+  const data = musicBackend.data || {};
+  let text = "";
+  if (musicBackend.active === "native") {
+    const n = data.native || {};
+    const missing = n.missing || [];
+    if (musicModelPicker.isV1()) {
+      text = t("music.backendNativeV1");
+    } else if (missing.length) {
+      const size = missing.reduce((sum, m) => sum + (m.size_bytes || 0), 0);
+      const all = Object.keys(n.models || {}).length;
+      text = missing.length < all
+        ? t("music.backendNativeSomeMissing",
+          { count: missing.length, total: all, size: fmtBytes(size) })
+        : t("music.backendNativeMissing", { size: fmtBytes(size) });
+    } else {
+      const rt = n.runtime || {};
+      text = t("music.backendNative", {
+        runtime: rt.installed ? (rt.backend || rt.choice) : t("music.backendRuntimeOnFirstUse"),
+      });
+    }
+  } else if (musicBackend.active === "comfy") {
+    text = t("music.backendComfy");
+  }
+  note.textContent = text;
+  note.hidden = !text;
+}
+
 export async function refreshMusicBackend() {
   let data;
   try {
@@ -180,32 +211,9 @@ export async function refreshMusicBackend() {
   } catch { return; }
   musicBackend.active = data.active || null;
   musicBackend.choice = data.choice || null;
+  musicBackend.data = data;
   const native = musicBackend.active === "native";
-  const note = $("music-backend-note");
-  if (note) {
-    let text = "";
-    if (native) {
-      const n = data.native || {};
-      const missing = n.missing || [];
-      if (missing.length) {
-        const size = missing.reduce((sum, m) => sum + (m.size_bytes || 0), 0);
-        const all = Object.keys(n.models || {}).length;
-        text = missing.length < all
-          ? t("music.backendNativeSomeMissing",
-            { count: missing.length, total: all, size: fmtBytes(size) })
-          : t("music.backendNativeMissing", { size: fmtBytes(size) });
-      } else {
-        const rt = n.runtime || {};
-        text = t("music.backendNative", {
-          runtime: rt.installed ? (rt.backend || rt.choice) : t("music.backendRuntimeOnFirstUse"),
-        });
-      }
-    } else if (musicBackend.active === "comfy") {
-      text = t("music.backendComfy");
-    }
-    note.textContent = text;
-    note.hidden = !text;
-  }
+  renderBackendNote();
   const card = $("music-workflow-card");
   if (card) card.hidden = native;
   const workflows = $("music-native-workflow-card");

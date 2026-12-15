@@ -95,3 +95,27 @@ test("a 1.5 model sends none of the v1 fields even when they hold values", async
   runScript(win, "globalThis.__f = JSON.stringify(musicV1Fields());");
   assert.deepEqual(JSON.parse(win.__f), {});
 });
+
+test("the backend note names the v1 engine while a v1 checkpoint is picked and the 1.5 note returns after", async () => {
+  const { win } = setup();
+  const note = () => win.document.getElementById("music-backend-note").textContent;
+  runScript(win, "globalThis.__p = (async () => { await refreshMusicBackend(); await musicModelPicker.setModels({ dit: 'dit15' }); })();");
+  await win.__p;
+  assert.match(note(), /native ACE-Step 1\.5/);
+  runScript(win, "globalThis.__p = musicModelPicker.setModels({ dit: 'ace_step_v1_3.5b' });");
+  await win.__p;
+  assert.match(note(), /native ACE-Step v1 \(PyTorch worker\).*nothing to download/);
+  runScript(win, "globalThis.__p = musicModelPicker.setModels({ dit: 'dit15' });");
+  await win.__p;
+  assert.match(note(), /native ACE-Step 1\.5/);
+});
+
+test("every v1 control carries its English label, not its translation key", async () => {
+  const { win } = setup();
+  const nodes = [...win.document.querySelectorAll("#view-music .music-v1-only")];
+  assert.ok(nodes.length >= 12);
+  for (const node of nodes) {
+    assert.doesNotMatch(node.textContent, /musicV1\./);
+    assert.ok(node.textContent.trim().length > 0);
+  }
+});

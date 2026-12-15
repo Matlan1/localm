@@ -3633,6 +3633,8 @@ export const I18N_EN = {
     "Backend: native ACE-Step 1.5. No music models yet: Generate offers to download the default set ({size}).",
   "music.backendNativeSomeMissing":
     "Backend: native ACE-Step 1.5. Missing {count} of {total} default music models: Generate offers to download them ({size}).",
+  "music.backendNativeV1":
+    "Backend: native ACE-Step v1 (PyTorch worker). The checkpoint holds its own text encoder, autoencoder and vocoder, so there is nothing to download.",
   "music.backendRuntimeOnFirstUse": "installed on first use",
   "music.intro":
     "Generates music on this machine with ACE-Step, on the built-in native runtime or on your ComfyUI (Settings > Media > Music). The chat model unloads when the music models need the VRAM and reloads afterwards.",
