@@ -230,3 +230,28 @@ def test_a_write_call_cut_anywhere_never_gives_a_shorter_file(fmt, content):
                 for call in parse_tool_calls(text, _NAMES, cut=cut, **options):
                     assert call.name != "write_file" or call.args == args, (
                         fmt, cut_at, piece, cut, call.args)
+
+
+def test_a_screenshot_that_cannot_be_saved_leaves_the_file_as_it_was(tmp_path):
+    from localm.plugins.coder.tools import browser as browser_module
+
+    class _Page:
+        def screenshot(self, full_page=False):
+            return b"\x89PNG new"
+
+    class _Session:
+        browser_enabled = True
+        job_owner = "write-path-test"
+
+    (tmp_path / "shot.png").write_bytes(b"\x89PNG old")
+    with patch.object(browser_module, "_existing", lambda session: _Page()):
+        ok = browser_module.tool_browser_screenshot(
+            tmp_path, "shot.png", _session=_Session())
+        assert ok.ok, ok.output
+        assert (tmp_path / "shot.png").read_bytes() == b"\x89PNG new"
+        (tmp_path / "shot.png").write_bytes(b"\x89PNG old")
+        with patch.object(browser_module, "replace_file", side_effect=OSError("disk full")):
+            failed = browser_module.tool_browser_screenshot(
+                tmp_path, "shot.png", _session=_Session())
+    assert not failed.ok and "not saved" in failed.output
+    assert (tmp_path / "shot.png").read_bytes() == b"\x89PNG old"

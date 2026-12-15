@@ -367,6 +367,9 @@ class _ExecutionMixin:
         restricted: bool
         _session_tests: Any
         language_context: Any
+        def _build_messages(self) -> list[dict]: ...
+        @staticmethod
+        def _message_text(message: dict) -> str: ...
         def _written_files(self, captured: bool = False,
                            keep_gone: bool = False) -> list[dict]: ...
         _undo_stack: list
