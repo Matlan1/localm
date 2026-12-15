@@ -476,6 +476,66 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
     return None, None
 
 
+def load_warning_for(entry: dict, path: Path, name: str) -> Optional[str]:
+    """The text of the warning printed when the model *name* (registry *entry*,
+    file or folder *path*) loads while its stored integrity scan did not finish,
+    could not check everything, or found something the user did not acknowledge;
+    None when there is nothing to warn about. Reads only the stored record and
+    the file's size and time; never scans or logs. Never raises."""
+    try:
+        state, rec = integrity_state(entry, path)
+        why = None
+        if state == STATE_PENDING:
+            why = "its integrity scan did not finish"
+        elif state == STATE_FRESH and rec is not None:
+            if rec["verdict"] == VERDICT_INCOMPLETE:
+                why = ("its integrity scan could not check everything ("
+                       + "; ".join(rec["incomplete"]) + ")")
+            elif (rec["verdict"] == VERDICT_FINDINGS
+                  and acknowledgement(entry, path, rec) is None):
+                why = (f"its integrity scan found {rec['finding_count']} problem(s): "
+                       + "; ".join(f["message"] for f in rec["findings"][:3]))
+        if why is None:
+            return None
+        return f"loading model {name} although {why}; details: localm scan {name}"
+    except Exception as e:  # noqa: BLE001 - reported as the warning text.
+        return f"could not read the integrity record of {name} ({e})"
+
+
+_PROBLEM_KEYS = {
+    "unsafe file": "unsafe-file",
+    "check file": "check-file",
+    "scan incomplete": "incomplete",
+    "scan record unreadable": "unreadable",
+    "kept as is": "kept",
+    "scan not finished": "not-finished",
+}
+
+
+def problem_state(summary: Optional[dict]) -> Optional[tuple[str, str]]:
+    """``(key, label)`` of the scan state in *summary* (an ``integrity_summary``
+    result) when it is a problem a model pick-list must show: key
+    ``unsafe-file``, ``check-file``, ``incomplete``, ``unreadable``, ``kept`` or
+    ``not-finished``, with its ``state_words`` label. None for a model that was
+    checked clean, was not scanned or was partly checked, and for None."""
+    words = state_words(summary)
+    key = _PROBLEM_KEYS.get(words[0]) if words else None
+    return (key, words[0]) if key else None
+
+
+def pick_warning(entry: dict, path: Path, name: str) -> Optional[str]:
+    """The warning to show where the user picks the model *name*: the text
+    ``load_warning_for`` gives, else for a scan result that is unreadable or kept
+    as is a line naming that state. None when there is nothing to warn about."""
+    text = load_warning_for(entry, path, name)
+    if text:
+        return text
+    problem = problem_state(integrity_summary(entry, path))
+    if problem is not None and problem[0] in ("unreadable", "kept"):
+        return f"{name}: {problem[1]}; details: localm scan {name}"
+    return None
+
+
 def unchecked_load_warning(path, name: Optional[str] = None, log: bool = True) -> Optional[str]:
     """Log a WARNING, and return its text, when the model file or folder *path*
     is about to load while the stored integrity scan of its registry entry did
@@ -510,20 +570,8 @@ def unchecked_load_warning(path, name: Optional[str] = None, log: bool = True) -
             except OSError:
                 if Path(ep) != target:
                     continue
-            state, rec = integrity_state(entry, target)
-            why = None
-            if state == STATE_PENDING:
-                why = "its integrity scan did not finish"
-            elif state == STATE_FRESH and rec is not None:
-                if rec["verdict"] == VERDICT_INCOMPLETE:
-                    why = ("its integrity scan could not check everything ("
-                           + "; ".join(rec["incomplete"]) + ")")
-                elif (rec["verdict"] == VERDICT_FINDINGS
-                      and acknowledgement(entry, target, rec) is None):
-                    why = (f"its integrity scan found {rec['finding_count']} problem(s): "
-                           + "; ".join(f["message"] for f in rec["findings"][:3]))
-            if why is not None:
-                msg = f"loading model {n} although {why}; details: localm scan {n}"
+            msg = load_warning_for(entry, target, n)
+            if msg is not None:
                 if log:
                     logger.warning(msg)
                 return msg

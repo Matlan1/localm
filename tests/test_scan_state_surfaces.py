@@ -204,3 +204,71 @@ def test_a_fresh_record_with_a_verdict_this_localm_does_not_write_is_never_clean
 
 def test_state_words_is_none_for_a_model_the_scan_does_not_cover():
     assert model_scan.state_words(None) is None
+
+
+# ---- the model list of the GUI (the pick-lists read it) --------------------
+
+PROBLEM_KEY = {
+    "unsafe-file": "unsafe-file", "check-file": "check-file", "incomplete": "incomplete",
+    "unreadable": "unreadable", "kept": "kept", "not-finished": "not-finished",
+}
+
+
+@pytest.fixture
+def gui_rows(tmp_path, monkeypatch):
+    import localm.config as cfg
+    from fastapi import FastAPI
+    from localm.plugins.gui.web import attach_gui
+    home = tmp_path / ".localm"
+    home.mkdir()
+    monkeypatch.setenv("LOCALM_HOME", str(home))
+    monkeypatch.setattr(cfg, "HOME_DIR", home)
+    monkeypatch.setattr(cfg, "CONFIG_FILE", home / "config.json")
+    monkeypatch.setattr(cfg, "REGISTRY_FILE", home / "registry.json")
+    built = build_entries(tmp_path)
+    cfg.update_registry(lambda reg: reg.update(built))
+    app = FastAPI()
+    attach_gui(app, self_url="http://127.0.0.1:9/v1",
+               switch_model=lambda name: {"status": "loaded", "model": name},
+               active_model=lambda: "")
+    with TestClient(app) as client:
+        yield {m["name"]: m for m in client.get("/api/models").json()["models"]}
+
+
+@pytest.mark.parametrize("state", sorted(EXPECTED))
+def test_a_gui_model_row_names_its_scan_problem_only_when_it_has_one(gui_rows, state):
+    assert gui_rows[state].get("scan_problem") == PROBLEM_KEY.get(state)
+
+
+@pytest.mark.parametrize("state", sorted(WARNING_TEXT := {
+    "unsafe-file": "its integrity scan found", "check-file": "its integrity scan found",
+    "incomplete": "could not check everything", "not-finished": "did not finish",
+    "unreadable": "scan record unreadable; details: localm scan unreadable",
+    "kept": "kept as is; details: localm scan kept"}))
+def test_a_gui_model_row_carries_the_warning_the_load_prints(gui_rows, state):
+    assert WARNING_TEXT[state] in gui_rows[state]["load_warning"]
+
+
+@pytest.mark.parametrize("state", ["not-scanned", "changed-since", "clean", "partly-checked"])
+def test_a_gui_model_row_without_a_problem_has_no_warning(gui_rows, state):
+    assert "load_warning" not in gui_rows[state]
+
+
+def test_the_row_warning_is_the_text_the_engine_logs_at_load(entries):
+    for state in ("unsafe-file", "incomplete", "not-finished"):
+        entry = entries[state]
+        path = Path(entry["path"])
+        assert model_scan.load_warning_for(entry, path, state) == model_scan.pick_warning(entry, path, state)
+        with patch("localm.config.load_registry", return_value={state: entry}):
+            assert model_scan.unchecked_load_warning(path, state, log=False) == \
+                model_scan.load_warning_for(entry, path, state)
+
+
+def test_problem_state_names_the_six_problems_and_nothing_else(entries):
+    seen = {}
+    for state, entry in entries.items():
+        problem = model_scan.problem_state(model_scan.integrity_summary(entry, Path(entry["path"])))
+        seen[state] = problem[0] if problem else None
+    assert seen == {s: PROBLEM_KEY.get(s) for s in EXPECTED} | {"not-finished": "not-finished"}
+    assert model_scan.problem_state(None) is None
+    assert model_scan.problem_state({"state": "fresh", "verdict": "something-new"})[0] == "unreadable"

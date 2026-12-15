@@ -332,27 +332,27 @@ def _auth():
 
 def load_model_labels() -> dict:
     """``{registered name: scan state word}`` for each registered model whose
-    integrity scan state is a problem: ``unsafe file``, ``check file``,
-    ``scan incomplete``, ``scan record unreadable``, ``kept as is`` or ``scan not
-    finished``. A model that was checked clean, was not scanned or was partly
-    checked has no entry.
-    A plain registry read; never raises."""
+    integrity scan state is a problem (``model_scan.problem_state``): ``unsafe
+    file``, ``check file``, ``scan incomplete``, ``scan record unreadable``,
+    ``kept as is`` or ``scan not finished``. A model that was checked clean, was
+    not scanned or was partly checked has no entry. A plain registry read; never
+    raises."""
     try:
         sys.path.insert(0, str(REPO_DIR))
         from localm.config import load_registry
         from localm.model_manager import _entry_path
-        from localm.model_manager.model_scan import integrity_summary, state_words
+        from localm.model_manager.model_scan import integrity_summary, problem_state
         out = {}
         for name, entry in load_registry().items():
             ep = _entry_path(entry)
             if ep is None:
                 continue
             try:
-                words = state_words(integrity_summary(entry, Path(ep)))
+                problem = problem_state(integrity_summary(entry, Path(ep)))
             except Exception:  # noqa: BLE001 - one bad record must not blank the list.
-                words = ("scan record unreadable", "warn")
-            if words is not None and (words[1] in ("bad", "warn") or words[0] == "scan not finished"):
-                out[name] = words[0]
+                problem = ("unreadable", "scan record unreadable")
+            if problem is not None:
+                out[name] = problem[1]
         return out
     except Exception:
         return {}
@@ -365,28 +365,21 @@ def model_display_name(name: str, label: str | None) -> str:
 
 
 def model_warning(name: str) -> str:
-    """The warning to show before loading the registered model *name*: the text
-    the load prints when its integrity scan did not finish, could not check
-    everything or found something that was not kept; for a model whose scan
-    result is unreadable or kept as is, a line naming that state. Empty when
-    there is nothing to warn about. Never raises."""
+    """The warning to show before loading the registered model *name*
+    (``model_scan.pick_warning``): the text the load prints when its integrity
+    scan did not finish, could not check everything or found something that was
+    not kept; for a result that is unreadable or kept as is, a line naming that
+    state. Empty when there is nothing to warn about. Never raises."""
     try:
         sys.path.insert(0, str(REPO_DIR))
         from localm.config import load_registry
         from localm.model_manager import _entry_path
-        from localm.model_manager.model_scan import (
-            integrity_summary, state_words, unchecked_load_warning)
+        from localm.model_manager.model_scan import pick_warning
         entry = load_registry().get(name)
         ep = _entry_path(entry)
         if ep is None:
             return ""
-        text = unchecked_load_warning(ep, name, log=False)
-        if text:
-            return text
-        words = state_words(integrity_summary(entry, Path(ep)))
-        if words is not None and words[0] in ("scan record unreadable", "kept as is"):
-            return f"{name}: {words[0]}; details: localm scan {name}"
-        return ""
+        return pick_warning(entry, Path(ep), name) or ""
     except Exception:
         return ""
 

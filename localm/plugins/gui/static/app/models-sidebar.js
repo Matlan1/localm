@@ -1096,6 +1096,24 @@ window.refreshInstallGateIfOpen = function () {
 
 export let modelCache = { models: [], active: "" };
 
+// Label key of each scan problem a /api/models row names in `scan_problem`.
+const SCAN_PROBLEM_LABEL = {
+  "unsafe-file": "models.integrity.findings",
+  "check-file": "models.integrity.check",
+  "incomplete": "models.integrity.incomplete",
+  "unreadable": "models.integrity.unreadable",
+  "kept": "models.integrity.kept",
+  "not-finished": "models.integrity.pending",
+};
+
+// The dropdown entry of model row *m*: its scan problem in brackets before the
+// name (none for a model without one), then the size.
+function modelOptionText(m) {
+  const size = m.size_bytes ? ` (${(m.size_bytes / GIB).toFixed(1)} GB)` : "";
+  const key = SCAN_PROBLEM_LABEL[m.scan_problem];
+  return (key ? `[${t(key)}] ` : "") + m.name + size;
+}
+
 /** The model whose load the dropdown and the chat area announce, "" when none.
  *  A load that leaves the answering model as it is (a load beside, a reload of a
  *  model that is not the active one) is not announced as the selection. */
@@ -1307,8 +1325,7 @@ export async function refreshModels() {
       for (const m of modelCache.models) {
         const opt = document.createElement("option");
         opt.value = m.name;
-        const size = m.size_bytes ? ` (${(m.size_bytes / GIB).toFixed(1)} GB)` : "";
-        opt.textContent = m.name + size;
+        opt.textContent = modelOptionText(m);
         if (!loadingNow && (peerRoute ? m.name === _peerSelected
             : m.active)) opt.selected = true;
         modelSelect.appendChild(opt);
@@ -1986,6 +2003,8 @@ modelSelect.onchange = async () => {
   // property of the CODE, not just of the DOM attribute, so it holds even if
   // something else ever forces the select's value.
   if (!model) return;
+  const picked = modelCache.models.find((m) => m.name === model);
+  if (picked && picked.load_warning) toast(picked.load_warning);
   try {
     const res = await switchModel(model);
     // Superseded: a newer selection is now loading - stay quiet and let its own
