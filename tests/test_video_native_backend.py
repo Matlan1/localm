@@ -1080,3 +1080,45 @@ def test_reuse_of_a_recommended_set_clip_names_registered_models(fake_video, tmp
     reused = native.resolve_models({"backend": "native", "native": {
         "model": side["model"], **side["components"]}})
     assert reused["ctx"]["diffusion_model_path"] == str(tmp_path / rec.parts[0].filename)
+
+
+def test_every_video_option_reaches_the_native_runner(fake_video, tmp_path):
+    from PIL import Image
+    runner, s = fake_video
+    s = dict(s, native=dict(s["native"], flow_shift=3.25))
+    start = tmp_path / "start.png"
+    Image.new("RGB", (128, 96), (230, 20, 20)).save(start)
+    ok, msg = native.generate(s, "NATIVE PROMPT", tmp_path / "clip.mp4", negative_prompt="NATIVE NEG",
+                              seconds=1, fps=12, width=128, height=96, seed=4242, steps=9, cfg=4.5,
+                              input_image=start, sample_method="euler", scheduler="simple",
+                              write_sidecar=False)
+    assert ok, msg
+    (p,) = runner.generates
+    assert (p["prompt"], p["negative_prompt"]) == ("NATIVE PROMPT", "NATIVE NEG")
+    assert (p["width"], p["height"], p["fps"], p["seed"], p["steps"]) == (128, 96, 12, 4242, 9)
+    assert p["video_frames"] == native.frame_count(1, 12)
+    assert (p["cfg_scale"], p["flow_shift"]) == (4.5, 3.25)
+    assert (p["sample_method"], p["scheduler"]) == ("euler", "simple")
+    init = p["init_image"]
+    assert (init["width"], init["height"], init["channel"]) == (128, 96, 3)
+    assert init["data"][:3] == bytes((230, 20, 20))
+
+
+def test_chosen_loras_reach_the_native_runner(fake_video, tmp_path, monkeypatch):
+    runner, s = fake_video
+    lora = tmp_path / "style.safetensors"
+    lora.write_bytes(b"w")
+    asked = []
+
+    def resolve(loras, family):
+        asked.append((list(loras), family))
+        return [{"name": "style", "path": str(lora), "multiplier": 0.6}], []
+
+    monkeypatch.setattr(native.pairing, "resolve_loras", resolve)
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, loras=[{"name": "style", "strength": 0.6}],
+                              write_sidecar=False)
+    assert ok, msg
+    assert asked and asked[0][0] == [{"name": "style", "strength": 0.6}]
+    (p,) = runner.generates
+    assert p["loras"] == [{"path": str(lora), "multiplier": 0.6}]
