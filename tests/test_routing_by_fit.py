@@ -1026,3 +1026,30 @@ class TestCpuOnlyReason:
                 ["v"], residents={}, build=lambda n: zero, reading=_reading(free=1 << 40),
                 ram_available=_BIG, ram_total=_BIG, unload_policy="always")["v"]
         assert fit.configured_layers == 0 and "n_gpu_layers" in fit.ask_reason()
+
+
+def test_a_job_pinned_to_a_model_that_cannot_load_ends_as_an_error_carrying_the_reason(
+        job_world, monkeypatch):
+    import asyncio
+    import threading
+    from fastapi import HTTPException
+    from localm.plugins.builtin.jobs import runner
+    job_world.model = "plain"
+    refusal = "Failed to load 'plain': it requires custom code"
+
+    async def fake_get_engine(name, **kw):
+        raise HTTPException(503, refusal)
+    monkeypatch.setattr(hs, "get_engine", fake_get_engine)
+    monkeypatch.setattr(runner, "_creator_refusal", lambda job: None)
+    loop = asyncio.new_event_loop()
+    t = threading.Thread(target=loop.run_forever, daemon=True)
+    t.start()
+    monkeypatch.setattr(hs, "_server_loop", loop)
+    try:
+        record = runner.run_job(job_world)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(5)
+        loop.close()
+    assert record["status"] == "error"
+    assert f"could not load plain: {refusal}" in record["error"]
