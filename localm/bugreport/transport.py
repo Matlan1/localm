@@ -334,7 +334,7 @@ def upload_report(title: str, body: str, *, url: Optional[str] = None,
             logging.getLogger("localm").info(
                 "bugreport: sending one report on the person's Send anyway choice; "
                 "the Network access setting is unchanged")
-    message = {"title": (title or "localm bug report")[:200], "body": body or ""}
+    message: dict = {"title": (title or "localm bug report")[:200], "body": body or ""}
     if kind != "bug":
         message["type"] = kind
     pictures = list(attachments)
@@ -556,7 +556,7 @@ def attachments_supported(url: Optional[str] = None, token: Optional[str] = None
                            + (e.hint or e.summary))
     if int(status) == 200:
         try:
-            reply = _json.loads(raw)
+            reply = _json.loads(raw) if raw is not None else None
         except (ValueError, TypeError, RecursionError):
             reply = None
         if not isinstance(reply, dict) or reply.get("ok") is not True:

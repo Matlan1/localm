@@ -13,6 +13,10 @@ const TEXT_PREVIEW_CHARS = 1200;
 
 const MAX_FILES = 5;
 
+let _blackoutIo = {};
+/** Supply loadImage and makeCanvas to every blackout (a test's stand-ins). */
+export function setBlackoutIo(io) { _blackoutIo = io || {}; }
+
 function _readBuffer(file) {
   if (typeof file.arrayBuffer === "function") return file.arrayBuffer();
   return new Promise((resolve, reject) => {
@@ -32,11 +36,13 @@ function _b64(buffer) {
   return btoa(bin);
 }
 
-async function _postFile(name, data_b64, group) {
+async function _postFile(name, data_b64, group, replaces) {
+  const body = { name, data_b64, group };
+  if (replaces) body.replaces = replaces;
   const r = await fetch("/api/bug-report/attachments", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify({ name, data_b64, group }),
+    body: JSON.stringify(body),
   });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.detail || r.statusText);
@@ -117,8 +123,9 @@ function _openBlackoutEditor(item, onApply) {
   cancel.onclick = () => overlay.remove();
   apply.onclick = async () => {
     apply.disabled = true;
-    if (rects.length) await onApply(rects);
-    overlay.remove();
+    const done = rects.length ? await onApply(rects) : true;
+    if (done) overlay.remove();
+    else apply.disabled = false;
   };
   buttons.append(apply, undo, cancel);
   overlay.append(help, stage, buttons);
@@ -133,6 +140,7 @@ function _openBlackoutEditor(item, onApply) {
  *  sendable, reason, preview }, in the order they were added. */
 export function createAttachmentArea(prefix, cardId) {
   let staged = [];
+  let reviewed = [];
   const at = (part) => $(`${prefix}-${part}`);
 
   const area = {
@@ -153,11 +161,24 @@ export function createAttachmentArea(prefix, cardId) {
     /** The staged pictures as { name, src }, for the review panel; only safe data URLs. */
     pictures() {
       return staged.filter((f) => f.kind === "image" && SAFE_IMAGE_SRC.test(f.preview || ""))
-        .map((f) => ({ name: f.name, src: f.preview }));
+        .map((f) => ({ name: f.name, src: f.preview, sha256: f.sha256 }));
     },
 
-    /** Show *pictures* ({ name, src }) in the review box, or hide it. */
+    /** Show *pictures* ({ name, src, sha256 }) in the review box, or hide it. */
     showReview(pictures) {
+      reviewed = pictures || [];
+      area.drawReview(reviewed);
+    },
+
+    /** Show only the pictures of the review box whose digest is still named in *markdown*,
+     *  the report text as it now stands, since a picture whose line was removed is not sent. */
+    refreshReview(markdown) {
+      const text = String(markdown || "");
+      reviewed = reviewed.filter((p) => p.sha256 && text.includes("sha256 " + p.sha256));
+      area.drawReview(reviewed);
+    },
+
+    drawReview(pictures) {
       const box = at("review-pictures");
       if (!box) return;
       box.replaceChildren();
@@ -214,9 +235,10 @@ export function createAttachmentArea(prefix, cardId) {
 
     /** Replace the staged picture *id* with a copy whose *rects* ({x, y, w, h} in the
      *  picture's own pixels) are black. The copy goes through the server's cleaning like
-     *  any other picture, and the old one is dropped. *io* lets a test supply loadImage
-     *  and makeCanvas. */
-    async blackout(id, rects, io = {}) {
+     *  any other picture, and the server drops the old one in the same step; when the copy
+     *  is refused the old picture stays staged and null is returned. *io* lets a test
+     *  supply loadImage and makeCanvas. */
+    async blackout(id, rects, io = _blackoutIo) {
       const item = staged.find((f) => f.id === id);
       if (!item || item.kind !== "image" || !SAFE_IMAGE_SRC.test(item.preview)) return null;
       const loadImage = io.loadImage || _loadImage;
@@ -232,14 +254,16 @@ export function createAttachmentArea(prefix, cardId) {
       const url = canvas.toDataURL("image/png");
       const base = item.name.replace(/\.[^.]+$/, "");
       try {
-        const data = await _postFile(base + ".png", url.slice(url.indexOf(",") + 1), prefix);
+        const data = await _postFile(base + ".png", url.slice(url.indexOf(",") + 1), prefix, id);
         const index = staged.findIndex((f) => f.id === id);
-        if (index >= 0) staged[index] = data;
-        const stale = index >= 0 ? id : data.id;
-        await fetch("/api/bug-report/attachments/" + encodeURIComponent(stale),
-          { method: "DELETE", headers: authHeaders() });
+        if (index < 0) {
+          await fetch("/api/bug-report/attachments/" + encodeURIComponent(data.id),
+            { method: "DELETE", headers: authHeaders() });
+          return null;
+        }
+        staged[index] = data;
         area.render();
-        return index >= 0 ? data : null;
+        return data;
       } catch (e) {
         toast(t("settings.bug.attach.failed", { name: item.name, message: e.message }), true);
         return null;
@@ -294,8 +318,23 @@ export function createAttachmentArea(prefix, cardId) {
       if (warn) warn.hidden = staged.length === 0;
     },
 
-    /** Wire the picker, the drop area and paste on the card. Nothing is requested until
-     *  a file is picked, dropped or pasted. */
+    /** Show again the files this card's group still has staged on the server, after a page
+     *  reload. A local request only; the bug-report server is not contacted. */
+    async restore() {
+      try {
+        const r = await fetch("/api/bug-report/attachments?group=" + encodeURIComponent(prefix),
+          { headers: authHeaders() });
+        if (!r.ok) return;
+        const data = await r.json().catch(() => ({}));
+        if (Array.isArray(data.files)) staged = data.files;
+      } catch (e) {
+        console.warn("staged files could not be listed", e.message);
+      }
+      area.render();
+    },
+
+    /** Wire the picker, the drop area and paste on the card, and show the files already
+     *  staged for it. No request leaves this machine until a picture is filed. */
     async init() {
       const pick = at("attach-pick"), input = at("attach-input"), card = $(cardId);
       if (!pick || !input || !card) return;
@@ -323,6 +362,7 @@ export function createAttachmentArea(prefix, cardId) {
       const hint = at("attach-hint");
       if (hint) hint.textContent = t("settings.bug.attach.hint", { max: MAX_FILES });
       area.render();
+      await area.restore();
     },
   };
   return area;

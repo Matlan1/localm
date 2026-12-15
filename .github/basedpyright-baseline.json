@@ -408,16 +408,6 @@
                 }
             }
         ],
-        "./localm/bugreport/transport.py": [
-            {
-                "code": "reportRedeclaration",
-                "range": {
-                    "startColumn": 18,
-                    "endColumn": 24,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./localm/cli/chat.py": [
             {
                 "code": "reportArgumentType",

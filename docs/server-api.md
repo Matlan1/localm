@@ -1139,7 +1139,8 @@ present on a headless `localm serve` with no plugins installed, not only under
 | `POST /api/bug-report` | `config:write` | Generate and save a bug report for review. |
 | `POST /api/feedback` | `config:write` | Save feedback or a suggestion for review. |
 | `POST /api/bug-report/send` | `config:write` | File a saved, reviewed report. |
-| `POST /api/bug-report/attachments` | `config:write` | Clean one file for a bug report and keep it in memory until the report is saved. Body `{name, data_b64}`; returns `{id, name, kind, mime, bytes, sha256, redactions, note, sendable, reason, preview}` (`preview` is the cleaned text, or a `data:` URL of the cleaned picture; `sendable` is false, with `reason`, for a picture while the bug-report server cannot store pictures or is full). `400` with the reason for a file that cannot be attached, `504` when cleaning takes too long. Nothing is written to disk. |
+| `POST /api/bug-report/attachments` | `config:write` | Clean one file for a bug report and keep it in memory until the report is saved. Body `{name, data_b64, group, replaces}`: `group` (optional, 0 to 16 lowercase letters, anything else is a `400`) names the card the file is for, and the limits of one report (5 files, the text budget, one name once) count the files of a group only; `replaces` (optional) is the id of a file staged in the same group that this file takes the place of in one step, so it does not count against the limits, and when this file is refused the old one stays staged (`400`; an id that is not staged is a `400` too). Returns `{id, name, kind, mime, bytes, sha256, redactions, note, sendable, reason, preview}` (`preview` is the cleaned text, or a `data:` URL of the cleaned picture; `sendable` is false, with `reason`, for a picture while the bug-report server cannot store pictures or is full). `400` with the reason for a file that cannot be attached, `504` when cleaning takes too long. Nothing is written to disk. |
+| `GET /api/bug-report/attachments?group=` | `config:write` | The files staged for a card's group, oldest first, as `{"files": [...]}` with each file in the shape the staging route returns, so a page that was reloaded can show them again. A malformed `group` is a `400`. A local request only. |
 | `DELETE /api/bug-report/attachments/{id}` | `config:write` | Forget a staged file. Returns `{"dropped": true}`. |
 | `GET /api/bug-report/attachments/capability` | `config:write` | What a report can carry: `{text, images, reason, max_files, max_text_bytes, max_image_bytes, inline_chars}`. `images` is asked of the bug-report server (cached for a minute) and is false, with `reason`, when it cannot store pictures or has reached its storage limit; with Network access off no connection is made and it is true. |
 
@@ -1277,7 +1278,8 @@ issue title is the report's own heading.
 - A missing digest, or a filename that is not a bare saved-report name
   (`bug-<stamp>.md`, `feedback-<stamp>.md` or `suggestion-<stamp>.md`), returns `400`. A file that cannot be read returns `404`.
   A file whose text no longer matches the digest returns `409`, and nothing is
-  sent.
+  sent; so does a report that lists a picture which is not saved beside it (or whose
+  saved picture changed), with the reason in the body.
 - Past those checks the response is a `200` carrying `filename` and `maintainer`.
   A failed upload (including one that times out) has `uploaded: false` plus `upload_stage`,
   `upload_message` and `upload_error`; the file stays saved. A rate-limited

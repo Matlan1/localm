@@ -702,6 +702,21 @@ def test_the_feedback_route_edit_carries_the_pictures_and_replaces_the_draft(cli
     assert [p.sha256 for p in pics] == [pic["sha256"]]
 
 
+def test_the_feedback_route_edit_of_a_draft_whose_saved_picture_changed_is_a_400(client, stores_pictures):
+    pic = _stage_picture(client)
+    first = client.post("/api/feedback", json={"kind": "suggestion", "text": "Idea",
+                                               "attachment_ids": [pic["id"]]}).json()
+    folder = Path(bugreport.saved_pictures_folder(first["filename"]))
+    saved = next(p for p in folder.iterdir() if p.name != "manifest.json")
+    saved.write_bytes(b"changed after it was saved")
+    edited = client.post("/api/feedback", json={
+        "kind": "suggestion", "text": first["report_markdown"] + "\nMore\n", "edited": True,
+        "replaces": {"filename": first["filename"], "sha256": first["report_sha256"]}})
+    assert edited.status_code == 400, edited.text
+    assert "changed after it was saved" in edited.text
+    assert bugreport.saved_pictures_folder(first["filename"]), "the old draft keeps its folder"
+
+
 def test_the_feedback_route_edit_refuses_new_files_and_a_made_up_picture_line(client, stores_pictures):
     pic = _stage_picture(client)
     r = client.post("/api/feedback", json={"kind": "feedback", "text": "x", "edited": True,
@@ -976,3 +991,78 @@ def test_a_failed_sweep_is_logged_with_its_error(caplog):
     with caplog.at_level(logging.WARNING, logger="localm"):
         transport.attachments_supported(URL, "tok", opener=Server(caps=(200, caps)))
     assert any("no issue token" in r.getMessage() for r in caplog.records)
+
+
+# ------------------- replace in one step, list the group, permissions -------------------
+
+def _b64_png(seed=7):
+    return base64.b64encode(_png(seed)).decode()
+
+
+def _stage_in(client, group, name="shot.png", **extra):
+    return client.post("/api/bug-report/attachments",
+                       json={"name": name, "data_b64": _b64_png(), "group": group, **extra})
+
+
+def test_a_staged_file_is_replaced_in_one_step_and_the_old_one_is_gone(client):
+    first = _stage_in(client, "bug").json()
+    second = _stage_in(client, "bug", replaces=first["id"])
+    assert second.status_code == 200, second.text
+    listed = client.get("/api/bug-report/attachments", params={"group": "bug"}).json()["files"]
+    assert [f["id"] for f in listed] == [second.json()["id"]]
+    assert second.json()["name"] == "shot.png", "the replaced file's name is free again"
+
+
+def test_a_refused_replacement_leaves_the_old_file_staged(client):
+    first = _stage_in(client, "bug").json()
+    bad = client.post("/api/bug-report/attachments", json={
+        "name": "x.png", "data_b64": base64.b64encode(b"not a picture at all").decode(),
+        "group": "bug", "replaces": first["id"]})
+    assert bad.status_code == 400
+    listed = client.get("/api/bug-report/attachments", params={"group": "bug"}).json()["files"]
+    assert [f["id"] for f in listed] == [first["id"]]
+
+
+def test_a_file_can_replace_one_when_the_group_is_full_but_a_new_one_cannot(client):
+    ids = [_stage_in(client, "bug", name=f"p{i}.png").json()["id"] for i in range(5)]
+    assert _stage_in(client, "bug", name="extra.png").status_code == 400
+    replaced = _stage_in(client, "bug", name="p0.png", replaces=ids[0])
+    assert replaced.status_code == 200, replaced.text
+    assert len(client.get("/api/bug-report/attachments", params={"group": "bug"}).json()["files"]) == 5
+
+
+def test_a_file_cannot_replace_one_of_another_group_or_an_unknown_id(client):
+    other = _stage_in(client, "feedback").json()
+    assert _stage_in(client, "bug", replaces=other["id"]).status_code == 400
+    assert _stage_in(client, "bug", replaces="0" * 32).status_code == 400
+    assert client.post("/api/bug-report/attachments", json={
+        "name": "a.png", "data_b64": _b64_png(), "group": "bug", "replaces": 5}).status_code == 400
+    still = client.get("/api/bug-report/attachments", params={"group": "feedback"}).json()["files"]
+    assert [f["id"] for f in still] == [other["id"]]
+
+
+def test_the_page_can_list_the_staged_files_of_its_group_after_a_reload(client):
+    a = _stage_in(client, "bug", name="a.png").json()
+    _stage_in(client, "feedback", name="b.png")
+    listed = client.get("/api/bug-report/attachments", params={"group": "bug"})
+    assert listed.status_code == 200
+    files = listed.json()["files"]
+    assert [f["id"] for f in files] == [a["id"]]
+    assert files[0]["preview"].startswith("data:image/png;base64,") and files[0]["sendable"] in (True, False)
+    assert client.get("/api/bug-report/attachments", params={"group": "BAD GROUP"}).status_code == 400
+
+
+def test_the_pictures_folder_and_its_files_are_made_readable_by_the_owner_only(tmp_path, monkeypatch):
+    modes = {}
+    real = Path.chmod
+
+    def spy(self, mode, *a, **k):
+        modes[self.name] = mode
+        return real(self, mode, *a, **k)
+    monkeypatch.setattr(Path, "chmod", spy)
+    report = tmp_path / "bug-1.md"
+    report.write_text("# r\n", encoding="utf-8")
+    att.save_sidecar(report, [_pic()])
+    assert modes["bug-1.attachments"] == 0o700
+    files = [n for n in modes if n != "bug-1.attachments"]
+    assert len(files) == 2 and all(modes[n] == 0o600 for n in files)

@@ -3589,7 +3589,7 @@ function initFeedbackCard(kind) {
     reviewed = { filename: data.filename, sha256: data.report_sha256, where,
       shown: data.report_markdown };
     at("preview").value = data.report_markdown;
-    if (!data.pictures_folder) files.showReview(null);
+    files.refreshReview(data.report_markdown);
     if (data.text_changed !== false) {
       say(t("settings.feedback.editChanged", { where }));
       return false;

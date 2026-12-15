@@ -462,6 +462,10 @@ def _shapes():
         "slack": "xox" + "b-123456789012-1234567890123-AbCdEfGhIjKlMnOpQrStUvWx",
         "stripe": "sk" + "_live_" + "abcdefghijklmnop1234",
         "huggingface": "hf" + "_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7",
+        "gitlab": "glp" + "at-" + "abcdefghij0123456789xyz",
+        "slack_webhook": "https://hooks." + "slack.com/services/T00000000/B00000000/" + "XXXXXXXXXXXXXXXXXXXXXXXX",
+        "discord_webhook": "https://disc" + "ord.com/api/webhooks/" + "123456789012345678/abcdefghijklmnopqrstuvwxyz0123",
+        "digitalocean": "dop" + "_v1_" + "0123456789abcdef" * 4,
     }
 
 
@@ -509,3 +513,173 @@ def test_the_colour_hidden_behind_transparent_pixels_is_not_kept():
 def test_the_file_name_is_scrubbed_of_an_email_address():
     item = att.sanitize("shot of bob@corp-secret.example.png", _png_bytes())
     assert "corp-secret" not in item.name and item.name.endswith(".png")
+
+
+# ------------------------- name and value siblings, flags, query names -------------------------
+
+@pytest.mark.parametrize("name,text", [
+    ("a.json", json.dumps({"env": [{"name": "DB_PASSWORD", "value": "hunter2"}]})),
+    ("a.json", json.dumps({"env": [{"value": "hunter2", "name": "DB_PASSWORD"}]})),
+    ("a.json", json.dumps({"vars": [{"key": "API_TOKEN", "default": "hunter2"}]})),
+    ("a.yaml", "env:\n  - name: DB_PASSWORD\n    value: hunter2\n  - name: HOST\n    value: example\n"),
+    ("a.yaml", "env:\n  - value: hunter2\n    name: DB_PASSWORD\n  - name: HOST\n    value: example\n"),
+    ("a.yml", "- name: DB_PASSWORD\n  value: \"hunter2\"\n"),
+    ("a.yaml", "env:\n  - name: SECRET_KEY\n    value: |\n      hunter2\n      more\n"),
+])
+def test_the_value_next_to_a_secret_name_is_replaced(name, text):
+    out = _clean(name, text)
+    assert "hunter2" not in out and "more" not in out
+    assert "<redacted>" in out
+
+
+def test_a_value_next_to_an_ordinary_name_is_kept():
+    yaml_out = _clean("a.yaml", "env:\n  - name: DB_PASSWORD\n    value: hunter2\n  - name: HOST\n    value: example\n")
+    assert "value: example" in yaml_out
+    json_out = _clean("a.json", json.dumps({"env": [{"name": "HOST", "value": "example"},
+                                                    {"name": "DB_PASSWORD", "value": "hunter2"}]}))
+    assert '"example"' in json_out and "hunter2" not in json_out
+
+
+@pytest.mark.parametrize("name,text,secrets,kept", [
+    ("a.json", json.dumps({"args": ["--api-key", "abc123def456", "--token", "tok999", "--port", "80"]}),
+     ["abc123def456", "tok999"], ['"--port"', '"80"']),
+    ("a.yaml", "args:\n  - --api-key\n  - abc123def456\n  - -p\n  - 8080\n", ["abc123def456"], ["- -p", "- 8080"]),
+    ("a.yaml", 'args: ["--hf_token", "hf-abc123", "--x", "y"]\n', ["hf-abc123"], ['"--x", "y"']),
+    ("a.log", "run --api_key abc123 --hf_token=zzz999 --pass wordy7 --port 80 -p 8080\n",
+     ["abc123", "zzz999", "wordy7"], ["--port 80", "-p 8080"]),
+    ("a.log", "curl -u someone:pa55word https://h/x\n", ["pa55word"], ["someone", "https://h/x"]),
+    ("a.json", json.dumps({"cmd": "tool --api-key abc123def456 --verbose"}), ["abc123def456"], ["--verbose"]),
+])
+def test_a_secret_command_line_flag_is_cleaned_in_every_shape_it_arrives_in(name, text, secrets, kept):
+    out = _clean(name, text)
+    for secret in secrets:
+        assert secret not in out, (name, out)
+    for keep in kept:
+        assert keep in out, (name, out)
+
+
+@pytest.mark.parametrize("name", ["a.log", "a.json"])
+def test_a_flag_that_is_not_a_secret_keeps_its_value(name):
+    text = '--port 8080 -p 22 --name bob --key-file ca.pem' if name == "a.log" else json.dumps(
+        {"args": ["--port", "8080", "-p", "22", "--name", "bob"]})
+    out = _clean(name, text)
+    assert "8080" in out and "22" in out and "bob" in out
+
+
+def test_query_names_that_carry_a_credential_are_cleaned():
+    out = _clean("a.log", "GET /cb?code=oa7Hq91&state=keepme&sessionid=ss77&jwt=jj88&page=2&sid_key=zz\n")
+    for secret in ("oa7Hq91", "ss77", "jj88", "zz"):
+        assert secret not in out
+    assert "state=keepme" in out and "page=2" in out
+
+
+def test_one_list_of_secret_words_serves_keys_flags_and_query_names():
+    for word in ("hf_token", "hf-token", "client_secret", "client-secret", "x_api_key", "x-api-key"):
+        assert att._is_secret_key(word)
+        out = _clean("a.log", f"run --{word} v4lue99 u?{word}=q5555\n")
+        assert "v4lue99" not in out and "q5555" not in out, (word, out)
+
+
+# --------------------------------- UTF-16, picture errors ---------------------------------
+
+def test_a_utf16_text_file_with_a_byte_order_mark_is_read_and_cleaned():
+    data = "password: hunter2\r\nhost: example\r\n".encode("utf-16")
+    out = att.sanitize("ps.txt", data)
+    text = out.data.decode("utf-8")
+    assert "hunter2" not in text and "host: example" in text
+    assert "UTF-16" in out.note
+
+
+def test_a_utf16_file_that_is_cut_in_the_middle_of_a_character_is_refused_with_a_sentence():
+    data = "password: x".encode("utf-16")[:-1]
+    with pytest.raises(att.AttachmentRefused, match="UTF-16"):
+        att.sanitize("ps.txt", data)
+
+
+def test_an_error_while_a_picture_is_rebuilt_is_a_refusal_not_a_crash(monkeypatch):
+    from PIL import ImageOps
+
+    def boom(*_a, **_k):
+        raise OSError("broken exif")
+    monkeypatch.setattr(ImageOps, "exif_transpose", boom)
+    with pytest.raises(att.AttachmentRefused, match="could not be cleaned"):
+        att.sanitize("s.png", _png())
+
+
+# ------------------------------ time on padded and hostile input ------------------------------
+
+def test_no_cleaning_pattern_takes_long_on_a_megabyte_of_padding_or_repetition():
+    import subprocess
+    import sys
+    code = r'''
+import sys, time
+from localm.bugreport import attachments as att
+n = 1_000_000
+def rep(unit): return (unit * (n // len(unit) + 1))[:n]
+shapes = {
+    "spaces": " " * n, "spaces then x": " " * (n - 1) + "x", "tabs": "\t" * n,
+    "indented keys": rep("   a:\n"), "double quotes": '"' * n, "single quotes": "'" * n,
+    "dashes": "-" * n, "dash space": rep("- "), "a colon": rep("a:"), "key equals": rep("key="),
+    "backslashes": "\\" * n, "newlines": "\n" * n, "one long line": "word " * (n // 5),
+    "braces": "{" * n, "json pairs": rep('"a": "b", '), "flags": rep("--a "), "short flags": rep("-p "),
+    "bearer": rep("Bearer "), "authorization": rep("authorization:"), "urls": rep("http://"),
+    "queries": rep("?a=b&"), "percent": rep("%3A%5C"), "emails": rep("a@b."), "paths": rep("C:\\Users\\x\\"),
+}
+worst = 0.0
+for name, text in shapes.items():
+    for file in ("a.log", "a.json"):
+        t = time.perf_counter()
+        try:
+            att.sanitize(file, text.encode())
+        except att.AttachmentRefused:
+            pass
+        took = time.perf_counter() - t
+        worst = max(worst, took)
+        print(f"{took:.2f} {file} {name}", flush=True)
+print(f"worst {worst:.2f}")
+'''
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=240,
+                          creationflags=flags, cwd=str(Path(__file__).resolve().parents[1]))
+    assert done.returncode == 0, done.stderr[-500:]
+    slow = [line for line in done.stdout.splitlines()
+            if not line.startswith("worst") and float(line.split()[0]) > 15.0]
+    assert slow == []
+
+
+# ------------------------- encoded and WSL home paths, replace staging -------------------------
+
+@pytest.mark.parametrize("text", [
+    "opened C%3A%5CUsers%5Cbobbuilder%5Cdocs%5Cx.txt now\n",
+    "opened c%3a%2fUsers%2fbobbuilder%2fdocs%2fx.txt now\n",
+    "at \\\\wsl.localhost\\Ubuntu\\home\\bobbuilder\\proj\\x.py\n",
+    "at \\\\wsl$\\Debian\\home\\bobbuilder\\proj\n",
+    "at //wsl.localhost/Ubuntu/home/bobbuilder/proj\n",
+])
+def test_an_encoded_home_path_and_a_wsl_home_path_lose_the_account_name(text):
+    out = _clean("a.log", text)
+    assert "bobbuilder" not in out
+    assert "<redacted>" in out
+    assert _clean("a.json", json.dumps({"p": text})).count("bobbuilder") == 0
+
+
+def test_text_with_percent_signs_that_is_not_a_path_is_left_alone():
+    out = _clean("a.log", "progress 100%25 done and %zz kept\n")
+    assert out == "progress 100%25 done and %zz kept\n"
+
+
+def test_staging_a_replacement_keeps_the_name_and_drops_the_old_file_in_one_step():
+    st = att.Staging()
+    first_id, first = st.stage(att.sanitize("a.png", _png_bytes()), "bug")
+    new_id, new = st.stage(att.sanitize("a.png", _png_bytes()), "bug", replaces=first_id)
+    assert new.name == first.name
+    assert [k for k, _ in st.items("bug")] == [new_id]
+
+
+def test_a_replacement_that_passes_a_limit_leaves_the_old_file(monkeypatch):
+    st = att.Staging()
+    first_id, _ = st.stage(att.sanitize("a.png", _png_bytes()), "bug")
+    monkeypatch.setattr(att, "MAX_TOTAL_BYTES", 10)
+    with pytest.raises(att.AttachmentRefused):
+        st.stage(att.sanitize("b.png", _png_bytes()), "bug", replaces=first_id)
+    assert [k for k, _ in st.items("bug")] == [first_id]

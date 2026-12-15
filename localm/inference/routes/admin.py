@@ -256,10 +256,13 @@ def register(app: FastAPI, ctx) -> None:
         group = body.get("group", "")
         if not isinstance(group, str) or not re.fullmatch(r"[a-z]{0,16}", group):
             raise HTTPException(400, "group must be the name of the card the file is for.")
+        replaces = body.get("replaces")
+        if replaces is not None and not isinstance(replaces, str):
+            raise HTTPException(400, "replaces must be the id of the staged file it replaces.")
 
         def _stage():
             item = bugreport.sanitize(name, data, scrub=None if show is str else show)
-            key, item = bugreport.STAGED.stage(item, group)
+            key, item = bugreport.STAGED.stage(item, group, replaces)
             others = [a for k, a in bugreport.STAGED.items(group) if k != key]
             return key, item, _a.unsendable_reason(item, others)
 
@@ -270,12 +273,32 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(400, e.reason) from e
         except ThreadCallTimeout as e:
             raise HTTPException(504, f"Cleaning the file timed out: {e}") from e
+        return _staged_json(key, item, reason)
+
+    def _staged_json(key: str, item, reason):
+        import base64
         preview = (item.data.decode("utf-8") if item.kind == "text" else
                    f"data:{item.mime};base64," + base64.b64encode(item.data).decode("ascii"))
         return {"id": key, "name": item.name, "kind": item.kind, "mime": item.mime,
                 "bytes": len(item.data), "sha256": item.sha256, "redactions": item.redactions,
                 "note": item.note, "sendable": reason is None, "reason": reason or "",
                 "preview": preview}
+
+    @app.get("/api/bug-report/attachments",
+             dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
+    async def list_bug_attachments_ep(group: str = ""):
+        """The files staged for the card *group* (0 to 16 lowercase letters), oldest first,
+        as ``{"files": [...]}`` in the shape the staging route returns each file in, so a
+        page that was reloaded can show them again and clear or send them. Nothing is
+        written. 400 for a malformed group."""
+        from localm import bugreport
+        from localm.bugreport import attachments as _a
+        if not re.fullmatch(r"[a-z]{0,16}", group):
+            raise HTTPException(400, "group must be the name of the card the files are for.")
+        held = bugreport.STAGED.items(group)
+        return {"files": [
+            _staged_json(k, a, _a.unsendable_reason(a, [o for j, o in held if j != k]))
+            for k, a in held]}
 
     @app.delete("/api/bug-report/attachments/{attachment_id}",
                 dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
@@ -289,8 +312,9 @@ def register(app: FastAPI, ctx) -> None:
         """The staged files named by ``attachment_ids`` in *body* as (ids, files); 400 for
         a malformed list or an id that is not staged."""
         from localm import bugreport
+        from localm.bugreport.attachments import MAX_FILES
         ids = body.get("attachment_ids") or []
-        if (not isinstance(ids, list) or len(ids) > bugreport.attachments.MAX_FILES
+        if (not isinstance(ids, list) or len(ids) > MAX_FILES
                 or not all(isinstance(i, str) for i in ids)):
             raise HTTPException(400, "attachment_ids must be a list of the ids staged for this report.")
         try:
@@ -350,10 +374,10 @@ def register(app: FastAPI, ctx) -> None:
             try:
                 if bugreport.saved_report_kind(replaces.get("filename")) == kind:
                     carried = bugreport.load_saved_pictures(replaces.get("filename"), text)
-            except ValueError:
-                carried = []
             except bugreport.AttachmentRefused as e:
                 raise HTTPException(400, e.reason) from e
+            except ValueError:
+                carried = []
 
         def _save():
             path = bugreport.save_feedback(text, kind, scrub=None if show is str else show,

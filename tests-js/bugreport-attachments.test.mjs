@@ -10,7 +10,7 @@ function reply(body, status = 200) {
 }
 
 // A fetch stub that plays the server's side of the attachment routes.
-function makeFetch(log, { capability, imageSendable = false, review = null } = {}) {
+function makeFetch(log, { capability, imageSendable = false, review = null, listed = [], refuseReplace = false } = {}) {
   let n = 0;
   return async (url, opts = {}) => {
     const u = String(url);
@@ -21,8 +21,12 @@ function makeFetch(log, { capability, imageSendable = false, review = null } = {
       return reply(capability || { text: true, images: false, reason: "wait for the server",
         max_files: 5 });
     }
+    if (u.startsWith("/api/bug-report/attachments?group=") && method === "GET") {
+      return reply({ files: listed });
+    }
     if (u === "/api/bug-report/attachments" && method === "POST") {
       if (body.name.startsWith("bad")) return reply({ detail: "not a type that can be attached" }, 400);
+      if (body.replaces && refuseReplace) return reply({ detail: "too many files in this report" }, 400);
       n += 1;
       const image = /\.(png|jpe?g)$/.test(body.name);
       return reply({
@@ -203,9 +207,88 @@ test("black out: the edited picture is staged in place of the old one", async ()
   const sent = posts(log).at(-1);
   assert.equal(sent.body.name, "shot.png");
   assert.equal(sent.body.data_b64, "QUJD");
-  assert.ok(log.some((c) => c.method === "DELETE" && c.url.endsWith("/id1")), "old file dropped");
+  assert.equal(sent.body.replaces, "id1", "the server swaps the old file for the new one in one step");
+  assert.equal(log.filter((c) => c.method === "DELETE").length, 0, "no separate delete is made");
   assert.equal(out.id, "id2");
   assert.deepEqual(Array.from(window.bugAttachmentIds()), ["id2"]);
+});
+
+function drawOnPicture(window, doc) {
+  window.HTMLElement.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 50 });
+  const layer = doc.querySelector(".bug-attach-editor-layer");
+  const down = new window.Event("pointerdown", { bubbles: true });
+  Object.assign(down, { clientX: 0, clientY: 0 });
+  layer.dispatchEvent(down);
+  const up = new window.Event("pointerup", { bubbles: true });
+  Object.assign(up, { clientX: 50, clientY: 20 });
+  layer.dispatchEvent(up);
+}
+
+test("black out: when the server refuses the copy the old picture stays staged and the editor stays open", async () => {
+  const log = [];
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch(log, { refuseReplace: true }) });
+  const doc = window.document;
+  await flush();
+  await window.stageFiles([file("shot.png")]);
+  const ctx = { drawImage() {}, fillStyle: "", fillRect() {} };
+  window.setBlackoutIo({
+    loadImage: async () => ({ naturalWidth: 100, naturalHeight: 50 }),
+    makeCanvas: () => ({ width: 0, height: 0, getContext: () => ctx, toDataURL: () => "data:image/png;base64,QUJD" }),
+  });
+  doc.querySelector("#bug-attach-list .bug-attach-row .actions button").click();
+  assert.ok(doc.querySelector(".bug-attach-editor"), "the editor opens");
+  drawOnPicture(window, doc);
+  doc.querySelector(".bug-attach-editor .btn-primary").click();
+  await flush();
+  assert.ok(doc.querySelector(".bug-attach-editor"), "the editor is still open after a refusal");
+  assert.equal(doc.querySelector(".bug-attach-editor .btn-primary").disabled, false);
+  assert.deepEqual(Array.from(window.bugAttachmentIds()), ["id1"], "the original is still the staged one");
+  assert.match(doc.body.textContent, /too many files in this report/);
+});
+
+test("black out: when the copy is accepted the editor closes", async () => {
+  const { window, doc } = load();
+  await flush();
+  await window.stageFiles([file("shot.png")]);
+  const ctx = { drawImage() {}, fillStyle: "", fillRect() {} };
+  window.setBlackoutIo({
+    loadImage: async () => ({ naturalWidth: 100, naturalHeight: 50 }),
+    makeCanvas: () => ({ width: 0, height: 0, getContext: () => ctx, toDataURL: () => "data:image/png;base64,QUJD" }),
+  });
+  doc.querySelector("#bug-attach-list .bug-attach-row .actions button").click();
+  drawOnPicture(window, doc);
+  doc.querySelector(".bug-attach-editor .btn-primary").click();
+  await flush();
+  assert.equal(doc.querySelector(".bug-attach-editor"), null);
+  assert.deepEqual(Array.from(window.bugAttachmentIds()), ["id2"]);
+});
+
+test("after a page reload the files still staged on the server are listed again and can be removed", async () => {
+  const listed = [{ id: "kept1", name: "old.txt", kind: "text", mime: "text/plain", bytes: 5, redactions: 0,
+    note: "nothing needed replacing", sendable: true, reason: "", preview: "hello", sha256: "1".repeat(64) }];
+  const { window, doc, log } = load({ listed });
+  await flush();
+  assert.deepEqual(Array.from(window.bugAttachmentIds()), ["kept1"]);
+  assert.match(doc.querySelector("#bug-attach-list").textContent, /old\.txt/);
+  assert.equal(log.filter((c) => c.url === "/api/bug-report/attachments?group=bug").length, 1);
+  doc.querySelector("#bug-attach-list .bug-attach-row .actions button:last-child").click();
+  await flush();
+  assert.ok(log.some((c) => c.method === "DELETE" && c.url.endsWith("/kept1")));
+});
+
+test("the review box shows only the pictures whose line is still in the report text", async () => {
+  const { window, doc } = load();
+  await flush();
+  const area = window.createAttachmentArea("bug", "sec-bugreport");
+  const one = { name: "a.png", src: PNG_URL, sha256: "a".repeat(64) };
+  const two = { name: "b.png", src: PNG_URL, sha256: "b".repeat(64) };
+  area.showReview([one, two]);
+  const box = doc.getElementById("bug-review-pictures");
+  assert.equal(box.querySelectorAll("img").length, 2);
+  area.refreshReview(`text\n- b.png (image/png, 10 bytes, sha256 ${"b".repeat(64)}, picture uploaded when the report is sent)\n`);
+  assert.deepEqual(Array.from(box.querySelectorAll("img")).map((i) => i.alt), ["b.png"]);
+  area.refreshReview("no picture lines left");
+  assert.equal(box.hidden, true);
 });
 
 test("nothing about a file reaches the console", async () => {
@@ -219,10 +302,13 @@ test("nothing about a file reaches the console", async () => {
   assert.deepEqual(seen.filter((s) => /SECRET-FILE-CONTENT|base64|iVBOR|U0VDUkVU/.test(s)), []);
 });
 
-test("loading the card makes no request, so the bug-report server is not contacted until a file is added", async () => {
+test("loading the card asks only the local server which files are staged, never the bug-report server", async () => {
   const { log } = load();
   await flush();
-  assert.deepEqual(log.map((c) => c.url).filter((u) => /bug-?report|attachment/i.test(u)), []);
+  const urls = log.map((c) => c.url).filter((u) => /bug-?report|attachment/i.test(u));
+  assert.ok(urls.includes("/api/bug-report/attachments?group=bug"));
+  assert.ok(urls.every((u) => /^\/api\/bug-report\/attachments\?group=[a-z]+$/.test(u)), urls.join(" "));
+  assert.ok(log.filter((c) => /bug-?report|attachment/i.test(c.url)).every((c) => c.method === "GET"));
 });
 
 test("the hint names the limit of 5 files", async () => {
