@@ -227,15 +227,19 @@ and a report that names pictures is refused (a report without pictures is filed 
   `X-Localm-Mime`, `X-Localm-Sha256` (hex) and `X-Localm-Name`. R2 verifies the digest, the Worker
   checks the picture signature and trailer, and the object is stored under `pending/<key>`. Charged
   to the rate limit once per started megabyte under the `att:<ip>` key.
-- `POST /` with `attachments: [{key, name, mime, sha256}]`: each picture is copied to a fresh
-  `a/<key>` object, a retention record `i/<id>` is written, the issue is filed with the picture links
-  appended, and the record gets the issue number. If GitHub refuses, this request's copies and record
-  are deleted.
+- `POST /` with `attachments: [{key, name, mime, sha256}]`: each pending key is claimed for this
+  report (a key is used by one report only; the claim is a row in the `claims` table that lapses after
+  10 minutes), each picture is copied to a fresh `a/<key>` object, a retention record `i/<id>` is
+  written, the issue is filed with the picture links appended, and the record gets the issue number.
+  Once the issue exists the pending uploads are deleted and their bytes are given back to the
+  counters. Naming a key that another report already used answers 422. Each named picture is charged
+  to the rate limit under the `att:<ip>` key. If GitHub refuses, this request's copies and record are
+  deleted and the claims are given back, so the same uploads can be filed again.
 - `GET` / `HEAD /a/<key>.<png|jpg>` (no secret, supports `Range` and `If-None-Match`): serves only
   filed pictures, with `nosniff` and a locked-down content security policy. `pending/` is never served.
 
-Set the lifecycle rule once so uploads that are never filed expire: prefix `pending/`, delete after
-1 day.
+Uploads that are never filed are deleted from `pending/` by the daily sweep once they are a day old;
+no lifecycle rule is needed.
 
 Retention: a daily cron (`scheduled`) deletes a picture `GRACE_DAYS` (7) days after its issue closed.
 A reopened issue within the grace keeps its pictures. A deleted issue ages out after 7 days of
@@ -244,8 +248,12 @@ nothing. `a/` objects that no record names are removed after 2 days. A record wh
 could not be written is resolved after 2 days: the sweep reads the newest issues (up to 500) and
 gives the record the number of the issue that links its pictures; when the issues read reach back to
 the record's age and none links them, the record and its pictures are deleted, and when they do not
-reach back, or the list cannot be read, the record is kept. At most 15 single issue lookups run per
-sweep, and which records get them rotates by day, so every open issue is looked up within a few days.
+reach back, or the list cannot be read, the record is kept. Closed issues are read in up to 5 pages of
+100 (the most recently updated), which settles every record whose issue is among them without a
+lookup. For the rest, at most 15 single issue lookups run per sweep and which records get them rotates
+by day: a closed issue older than that window has its pictures deleted within 7 days plus
+ceil(R / 15) days, where R is the number of records whose issue is outside the closed pages and not
+yet deleted. A sweep that cannot run (no issue token) writes its failure to `sweep/last.json`.
 The sweep writes `sweep/last.json`, which `GET /attachments` reports.
 Deleted pictures are removed from the bucket; copies already cached by browsers or GitHub's image
 proxy can outlive that. To remove a picture at once, delete its object from the bucket by hand

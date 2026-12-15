@@ -24,7 +24,7 @@ enabled = true
 head_sampling_rate = 0.05
 
 # Picture storage for bug reports (attachments.js). The bucket must exist; objects under
-# pending/ expire after one day through a lifecycle rule (see README.md, "Pictures").
+# pending/ that were never filed are deleted by the daily sweep after one day (see README.md, "Pictures").
 [[r2_buckets]]
 binding = "ATTACHMENTS"
 bucket_name = "localm-bugreport-attachments"
