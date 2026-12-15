@@ -13,7 +13,11 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ### Added
 
+<<<<<<< HEAD
 - **PrismML's ternary GGUF models load** (PQ2_0, PTQ1_0, PQ1_0, for example Ternary Bonsai). llama.cpp cannot read their weight format, so localm converts them into its 2-bit format with exactly the same weight values. It asks first: make a converted copy beside your file, or replace the file. The new file is written and checked before anything is replaced, with progress shown. Use the Convert button on the model's card, `localm convert`, or answer the question `localm run` asks.
+=======
+- **Every input of an imported ComfyUI workflow can be used.** The Image, Music and Video pages list the workflow's own image, audio and video inputs by their titles and what they feed, one field each, and an Add field button picks any other setting of the workflow (a shift, a sampler, a frame count) to show and change; the fields shown are kept per workflow. The Video page has an End image field next to the Start image, for first-last-frame workflows such as Wan 2.2 FLF. The HTTP API takes `end_image`, `images` (a file per input, by title, node id or `start_image`/`end_image`) and `workflow_inputs`, and `localm image`, `localm music` and `localm video` take `--input KEY=FILE` and `--set NODE.INPUT=VALUE`; `localm video` also takes `--end-image`. The Music page and `localm music` set the tempo, key, beats per bar and vocal language of an ACE-Step 1.5 ComfyUI workflow.
+>>>>>>> ae253ac3007a9877767919b80060f184de70804c
 
 ### Changed
 
@@ -21,6 +25,12 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **The integrity scan also checks safetensors files and PyTorch checkpoints**, including every weight file of a model folder: bytes no tensor owns, data after the end, and, in a `.pth` or `.pt` file, code that unpickling would run. They were skipped before. A registered model of a kind the scan does not check is now named in the doctor output.
 - **The scan names the code a Hugging Face model folder ships.** It lists Python and compiled files, `auto_map` entries, `custom_generate` folders and files localm never loads. It is a finding only when that code would run (the setting 'Allow model-bundled custom code' is on and the model is not run on transformers' own classes); otherwise it is listed as code that does not run. Turning that setting on or off, or changing one of those files, makes the stored result stale.
 - **Diagnostics and the model scan are separate in Settings.** In Settings > System > Diagnostics, Run diagnostics runs only the self-checks, and the button formerly named Run with model scan is now Run model scan and scans only the models. Each has its own status line and results, so running one keeps the other's. `POST /api/doctor/run` takes `"self_checks": false` with `"scan_models": true` for a scan on its own, and `GET /api/doctor` reports it under `model_scan`; `localm doctor --scan-models` is unchanged, and `localm scan` is the terminal command that only scans.
+- **The Hugging Face backend now runs on transformers 5.24** as well as 5.22 and 5.23; running setup again installs it.
+- **The automated browser accepts Playwright 1.66.** A new install gets it; an install that moves to it downloads the matching Chromium build again with `localm setup-browser`.
+
+### Fixed
+
+- **A ComfyUI workflow's prompt and images reach the right nodes** (part of #3488). The typed prompt and negative prompt are written to the text encoders even when a node such as WanFirstLastFrameToVideo, a ControlNet or a guider sits between them and the sampler; each given image goes into the workflow's own loader instead of a new one; steps and CFG reach both stages of a two-stage Wan 2.2 workflow and keep its hand-over step; an imported image workflow no longer depends on the built-in workflow's node numbers. A workflow whose image or audio input is left on ComfyUI's sample file is now refused with the name of that input, on every surface, instead of running on the sample picture. A model weight dtype chosen in Settings that the workflow has no node to take (a GGUF model loader) is now named in the job's output instead of being dropped without a word. A negative prompt, size, frame count or music duration the workflow has no input for is named too, and so is a prompt that also went to extra text nodes behind a combine node. Where a request option and a workflow field set the same input, the option wins and the field it replaced is named. A key that is not the owner's may set only the workflow fields that size the job within the request's own limits, and sampling settings such as the seed, CFG, sampler and scheduler; every other field is the owner's. The image and music sidecars now record the input files, and all three record the workflow fields that were used.
 
 ### Fixed
 

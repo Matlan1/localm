@@ -129,11 +129,12 @@ class TestImageNoticesReachTheJob:
             on_progress("Starting ComfyUI...")
             return True, ""
 
-        def _preflight(workflow, api_url, on_progress=None):
+        def _preflight(workflow, api_url, on_progress=None, info=None):
             on_progress("Model 'a.gguf' is not installed; substituting 'b.gguf'")
             return False, "stop here"
 
         monkeypatch.setattr(comfy, "ensure_comfy", _ensure)
+        monkeypatch.setattr(comfy._comfy_client, "comfy_object_info", lambda url, **k: None)
         monkeypatch.setattr(comfy, "_build_image_workflow",
                             lambda workflow, **kw: (True, "", None))
         monkeypatch.setattr(comfy, "preflight_models", _preflight)
