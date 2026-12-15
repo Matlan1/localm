@@ -476,7 +476,7 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
     return None, None
 
 
-def unchecked_load_warning(path, name: Optional[str] = None) -> Optional[str]:
+def unchecked_load_warning(path, name: Optional[str] = None, log: bool = True) -> Optional[str]:
     """Log a WARNING, and return its text, when the model file or folder *path*
     is about to load while the stored integrity scan of its registry entry did
     not finish, could not check everything, or found something the user did
@@ -484,8 +484,9 @@ def unchecked_load_warning(path, name: Optional[str] = None) -> Optional[str]:
     as its file, else every registered name whose file *path* is. Returns None
     when there is nothing to warn about, including a model that is not
     registered, was never scanned or *path* is not a path. Reads only the stored record and the
-    file's size and time; never scans. Never raises: a failure to read the
-    record is itself logged as a WARNING and returned."""
+    file's size and time; never scans. *log* False returns the text without
+    logging it. Never raises: a failure to read the record is itself logged as a
+    WARNING (when *log*) and returned."""
     if not isinstance(path, (str, os.PathLike)):
         return None
     try:
@@ -523,12 +524,14 @@ def unchecked_load_warning(path, name: Optional[str] = None) -> Optional[str]:
                            + "; ".join(f["message"] for f in rec["findings"][:3]))
             if why is not None:
                 msg = f"loading model {n} although {why}; details: localm scan {n}"
-                logger.warning(msg)
+                if log:
+                    logger.warning(msg)
                 return msg
         return None
     except Exception as e:  # noqa: BLE001 - reported as a warning; the load goes on.
-        logger.warning("could not read the integrity record of %s", name or path,
-                       exc_info=True)
+        if log:
+            logger.warning("could not read the integrity record of %s", name or path,
+                           exc_info=True)
         return f"could not read the integrity record of {name or path} ({e})"
 
 
