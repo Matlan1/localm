@@ -1166,7 +1166,6 @@
   "mediaGallery.confirmDeleteOne.body": "Dadurch wird die Datei von der Festplatte entfernt.",
   "mediaGallery.confirmDeleteOne.title": "\"{name}\" löschen?",
   "mediaGallery.copyPath": "Pfad kopieren",
-  "mediaGallery.copyPathFailed": "Kopieren fehlgeschlagen: {message}",
   "mediaGallery.defaultPlaceholder": "Standard",
   "mediaGallery.delete": "Löschen",
   "mediaGallery.deleteFailed": "Löschen fehlgeschlagen: {message}",

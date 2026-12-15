@@ -213,6 +213,58 @@ def _confine_qt_profile(path: str) -> None:
     qt.QWebEngineProfile = _ConfinedProfile
 
 
+_QT_PERMISSION_MARK = "_localm_permission_handler"
+_QT_MEDIA_FEATURES = frozenset(
+    {"MediaAudioCapture", "MediaVideoCapture", "MediaAudioVideoCapture"})
+
+
+def _qt_origin(url: Any) -> tuple:
+    """(scheme, host, port) of a QUrl."""
+    return (url.scheme(), url.host(), url.port())
+
+
+def _qt_permission_granted(feature_name: str, origin: tuple, page_origin: tuple) -> bool:
+    """Whether the app window grants *feature_name* to the page at *origin*:
+    microphone, camera and clipboard access, only to the window's own origin
+    *page_origin*; every other request, and every other origin, is denied."""
+    if origin != page_origin:
+        return False
+    return feature_name in _QT_MEDIA_FEATURES or feature_name == "ClipboardReadWrite"
+
+
+def _fix_qt_clipboard() -> str:
+    """Make pywebview's Qt backend answer every feature-permission request.
+
+    Its handler passes bare ints to setFeaturePermission, which PyQt6 rejects
+    with a TypeError inside the slot, so the first navigator.clipboard call
+    never settles. Replaces BrowserView.WebPage.onFeaturePermissionRequested by
+    a handler answering with PermissionPolicy members and granting only what
+    _qt_permission_granted allows. Idempotent. Returns "" when the handler is
+    in place and a short reason when it could not be installed; never raises.
+    Call before webview.start(), on the thread that imports the Qt backend."""
+    try:
+        qt: Any = importlib.import_module("webview.platforms.qt")
+        if not getattr(qt, "is_webengine", False):
+            return "the Qt backend is not QtWebEngine"
+        page_cls = qt.BrowserView.WebPage
+        if getattr(page_cls, _QT_PERMISSION_MARK, False):
+            return ""
+        policy = qt.QWebPage.PermissionPolicy
+        granted = policy.PermissionGrantedByUser
+        denied = policy.PermissionDeniedByUser
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+    def _on_permission(self, url, feature):
+        name = getattr(feature, "name", None) or str(feature).rsplit(".", 1)[-1]
+        allowed = _qt_permission_granted(name, _qt_origin(url), _qt_origin(self.url()))
+        self.setFeaturePermission(url, feature, granted if allowed else denied)
+
+    page_cls.onFeaturePermissionRequested = _on_permission
+    setattr(page_cls, _QT_PERMISSION_MARK, True)
+    return ""
+
+
 def _is_network_path(path: str) -> bool:
     """Whether *path* is on a network location (a UNC path or a mapped network
     drive). Windows only; False elsewhere or when the drive type is unknown."""
@@ -418,6 +470,12 @@ def run_native_window(url: str, name: str = "LocaLM", *,
     threading.Thread(target=_watch_loaded, name="localm-webview-confirm",
                      daemon=True).start()
     start_kwargs = _window_start_kwargs()
+    if start_kwargs.get("gui") == "qt":
+        permission_problem = _fix_qt_clipboard()
+        if permission_problem:
+            logger.warning("appface: the app window's permission requests are not "
+                           "answered (%s); the copy buttons and the microphone "
+                           "may not work in it", permission_problem)
     download_problem = _allow_window_downloads(webview)
     if download_problem:
         logger.warning("appface: downloads could not be enabled in the app "

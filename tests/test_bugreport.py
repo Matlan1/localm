@@ -9,6 +9,7 @@ offer routes to the chosen channel without leaking secrets.
 
 from __future__ import annotations
 
+import logging
 import os
 import pathlib
 import stat
@@ -1102,6 +1103,76 @@ def test_main_excepthook_keyboardinterrupt_does_not_report(monkeypatch):
     monkeypatch.setattr(sys, "__excepthook__", lambda *a: None)
     bugreport._handle_main_exception(KeyboardInterrupt, KeyboardInterrupt(), None)
     assert calls == []
+
+
+def _uncaught_records(caplog):
+    return [r for r in caplog.records
+            if r.name.startswith("localm") and r.levelno >= logging.ERROR and r.exc_info]
+
+
+def test_main_excepthook_logs_the_exception_with_its_traceback(monkeypatch, caplog):
+    monkeypatch.setattr(bugreport, "report_failure", lambda **k: None)
+    err = TypeError("argument 3 has unexpected type 'int'")
+    with caplog.at_level(logging.ERROR, logger="localm"):
+        bugreport._handle_main_exception(TypeError, err, None)
+    records = _uncaught_records(caplog)
+    assert len(records) == 1
+    assert records[0].exc_info[1] is err
+    assert "main thread" in records[0].getMessage()
+
+
+def test_main_excepthook_logs_even_when_reporting_fails(monkeypatch, caplog):
+    def _boom(**k):
+        raise RuntimeError("reporter down")
+    monkeypatch.setattr(bugreport, "report_failure", _boom)
+    monkeypatch.setattr(sys, "__excepthook__", lambda *a: None)
+    with caplog.at_level(logging.ERROR, logger="localm"):
+        bugreport._handle_main_exception(ValueError, ValueError("boom"), None)
+    assert len(_uncaught_records(caplog)) == 1
+
+
+def test_main_excepthook_keyboardinterrupt_is_not_logged_as_an_error(monkeypatch, caplog):
+    monkeypatch.setattr(bugreport, "report_failure", lambda **k: None)
+    monkeypatch.setattr(sys, "__excepthook__", lambda *a: None)
+    with caplog.at_level(logging.ERROR, logger="localm"):
+        bugreport._handle_main_exception(KeyboardInterrupt, KeyboardInterrupt(), None)
+    assert _uncaught_records(caplog) == []
+
+
+def test_thread_excepthook_logs_the_exception_with_the_thread_name(monkeypatch, caplog):
+    monkeypatch.setattr(bugreport, "report_failure", lambda **k: None)
+    err = ValueError("worker boom")
+    args = types.SimpleNamespace(
+        exc_type=ValueError, exc_value=err, exc_traceback=None,
+        thread=types.SimpleNamespace(name="jobs-runner"))
+    with caplog.at_level(logging.ERROR, logger="localm"):
+        bugreport._handle_thread_exception(args)
+    records = _uncaught_records(caplog)
+    assert len(records) == 1
+    assert records[0].exc_info[1] is err
+    assert "jobs-runner" in records[0].getMessage()
+
+
+def test_asyncio_handler_logs_the_exception(monkeypatch, caplog):
+    monkeypatch.setattr(bugreport, "report_failure", lambda **k: None)
+
+    class _Loop:
+        handler = None
+
+        def set_exception_handler(self, h):
+            self.handler = h
+
+        def default_exception_handler(self, ctx):
+            pass
+
+    loop = _Loop()
+    assert bugreport.install_asyncio_handler(loop) is True
+    err = KeyError("k")
+    with caplog.at_level(logging.ERROR, logger="localm"):
+        loop.handler(loop, {"message": "Task exception was never retrieved", "exception": err})
+    records = _uncaught_records(caplog)
+    assert len(records) == 1
+    assert records[0].exc_info[1] is err
 
 
 def test_install_global_handlers_noop_under_pytest(monkeypatch):

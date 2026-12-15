@@ -1201,7 +1201,6 @@
   "mediaGallery.confirmDeleteOne.body": "Esto elimina el archivo del disco.",
   "mediaGallery.confirmDeleteOne.title": "¿Eliminar \"{name}\"?",
   "mediaGallery.copyPath": "copiar ruta",
-  "mediaGallery.copyPathFailed": "No se pudo copiar: {message}",
   "mediaGallery.defaultPlaceholder": "predeterminado",
   "mediaGallery.delete": "Eliminar",
   "mediaGallery.deleteFailed": "No se pudo eliminar: {message}",
