@@ -6,6 +6,7 @@
 import { $, authHeaders, confirmDanger, el, toast } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { emptyState } from "../app/icons.js";
+import { workflowPanelHooks } from "../app/workflow-fields.js";
 import { MEDIA_PLUGIN_ORDER } from "./settings.js";
 
 /* ================================================================ */
@@ -66,10 +67,6 @@ export async function refreshWorkflowPanel(media) {
   box.appendChild(await comfyModelPicker(media));
   if (workflowPanelHooks[media]) workflowPanelHooks[media]();
 }
-
-/* Per-media callbacks run after the workflow panel was refreshed (the active
-   workflow may have changed): each page re-reads that workflow's own inputs. */
-export const workflowPanelHooks = { image: null, music: null, video: null };
 
 /** "Launch ComfyUI" button: starts (or confirms) the configured ComfyUI for
  *  this media plugin without running a generation, then opens it in a new tab

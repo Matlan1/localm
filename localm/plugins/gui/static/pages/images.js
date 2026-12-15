@@ -15,10 +15,8 @@ import { createNativeGenControls, createNativeModelPicker, mountEnhanceButton } 
 import { createNativeWorkflowCard, nwfNumber, nwfSetField, nwfSetSelect } from "../app/native-workflows.js";
 import { chatPageModelChoice } from "../app/slash.js";
 import { showView } from "../app/tabs.js";
-import { modelOverrides, workflowPanelHooks } from "./workflow.js";
-import {
-  clearWorkflowFields, collectWorkflowFields, refreshWorkflowFields, workflowFieldsState,
-} from "../app/workflow-fields.js";
+import { modelOverrides } from "./workflow.js";
+import { clearWorkflowFields, collectWorkflowFields, refreshWorkflowFields, workflowFieldsState, workflowPanelHooks } from "../app/workflow-fields.js";
 
 /* ================================================================ */
 /*  Image library                                                    */

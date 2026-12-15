@@ -12,10 +12,8 @@ import { createMusicModelPicker, mountEnhanceButton } from "../app/native-models
 import { createNativeWorkflowCard, nwfNumber, nwfSetField } from "../app/native-workflows.js";
 import { chatPageModelChoice } from "../app/slash.js";
 import { hideStop, showStop } from "./images.js";
-import { modelOverrides, workflowPanelHooks } from "./workflow.js";
-import {
-  clearWorkflowFields, collectWorkflowFields, refreshWorkflowFields,
-} from "../app/workflow-fields.js";
+import { modelOverrides } from "./workflow.js";
+import { clearWorkflowFields, collectWorkflowFields, refreshWorkflowFields, workflowPanelHooks } from "../app/workflow-fields.js";
 
 /* ================================================================ */
 /*  Music library                                                    */

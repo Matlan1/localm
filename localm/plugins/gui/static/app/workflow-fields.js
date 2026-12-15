@@ -14,6 +14,10 @@ const WF_PREFIX = { image: "imagine", music: "music", video: "video" };
 /* The last /comfy-inputs answer per media, and the page's own role keys. */
 export const workflowFieldsState = { image: null, music: null, video: null };
 
+/* Per-media callbacks the Workflow card runs after it refreshed (the active
+   workflow may have changed): each page re-reads that workflow's own inputs. */
+export const workflowPanelHooks = { image: null, music: null, video: null };
+
 /** Fetch the active workflow's inputs for *media* and render them into the
  *  element *mountId*. *covered(loader)* says whether a page field already
  *  covers a loader (start and end image fields). Returns the answer, or null. */
