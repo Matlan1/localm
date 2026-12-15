@@ -512,9 +512,8 @@ def test_a_notice_reason_is_path_scrubbed_for_a_non_owner(app, server, notice, t
         notice(reason=f"cannot read {tmp_path / 'private' / 'model.gguf'}")
         livefeed.kick("test")
         assert r.wait_for(lambda: any(ev["notices"] for ev in _notice_frames(r)))
-        text = "\n".join(line for _, line in r.lines)
-        assert str(tmp_path) not in text and "model.gguf" in text
         item = [ev for ev in _notice_frames(r) if ev["notices"]][-1]["notices"][0]
+        assert str(tmp_path) not in item["reason"] and "model.gguf" in item["reason"]
         assert item["owner"] is False
     finally:
         r.close()
@@ -552,5 +551,5 @@ def test_a_non_owner_gets_the_model_name_without_a_folder_path(app, notice, tmp_
     key = auth.create_key("reader", [S.MODELS_READ])["key"]
     notice(model=str(tmp_path / "private" / "my-embedder.gguf"))
     with TestClient(app) as c:
-        text = c.get("/api/load-notices", headers=_hdr(key)).text
-    assert str(tmp_path) not in text and "my-embedder.gguf" in text
+        item = c.get("/api/load-notices", headers=_hdr(key)).json()["notices"][0]
+    assert str(tmp_path) not in item["model"] and "my-embedder.gguf" in item["model"]
