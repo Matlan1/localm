@@ -10,6 +10,7 @@ import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { bugAttachmentIds, bugAttachmentsBlocked, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewPictures, stagedPictures } from "../app/bugreport-attachments.js";
 import { emptyState, iconEl } from "../app/icons.js";
+import { fitTable } from "../app/table-fit.js";
 import { refreshModels, showKeyGate, switchModel, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
@@ -197,9 +198,9 @@ const MODEL_COLUMNS = [
   { key: "name", label: "models.col.name", sortable: true, kind: "string", get: (m) => m.name || "" },
   { key: "model_type", label: "models.col.role", sortable: true, kind: "string",
     get: (m) => (modelTypeOf(m) === UNTAGGED_TYPE ? "" : (m.model_type || "llm")) },
-  { key: "source", label: "models.col.source", sortable: true, kind: "string", get: (m) => modelSourceText(m) },
+  { key: "source", label: "models.col.source", sortable: true, optional: true, kind: "string", get: (m) => modelSourceText(m) },
   { key: "size_bytes", label: "models.col.size", sortable: true, kind: "number", get: (m) => m.size_bytes },
-  { key: "mtime", label: "models.col.modified", sortable: true, kind: "number", get: (m) => m.mtime },
+  { key: "mtime", label: "models.col.modified", sortable: true, optional: true, kind: "number", get: (m) => m.mtime },
   { key: "actions", label: "", sortable: false },
 ];
 const _SORTABLE_KEYS = MODEL_COLUMNS.filter((c) => c.sortable).map((c) => c.key);
@@ -531,7 +532,7 @@ export async function refreshModelsPage() {
   const thead = el("thead");
   const hr = el("tr");
   for (const col of MODEL_COLUMNS) {
-    const th = el("th", "", col.label ? t(col.label) : "");
+    const th = el("th", col.optional ? "opt-cell" : "", col.label ? t(col.label) : "");
     if (col.sortable) {
       th.classList.add("sortable");
       th.tabIndex = 0;
@@ -676,11 +677,11 @@ export async function refreshModelsPage() {
 
     // The source clips to an ellipsis, with the full value on hover.
     const sourceText = modelSourceText(m);
-    const sourceTd = el("td", "mono clip-cell", sourceText);
+    const sourceTd = el("td", "mono clip-cell opt-cell", sourceText);
     if (sourceText) sourceTd.title = sourceText;
     tr.appendChild(sourceTd);
     tr.appendChild(el("td", "mono shrink-cell", fmtSize(m.size_bytes)));
-    tr.appendChild(el("td", "mono shrink-cell", fmtModelDate(m.mtime)));
+    tr.appendChild(el("td", "mono shrink-cell opt-cell", fmtModelDate(m.mtime)));
 
     const actions = el("td", "actions-cell");
     const detail = el("button", "secondary", t("models.action.info"));
@@ -891,6 +892,7 @@ export async function refreshModelsPage() {
   if (myGen !== _modelsRenderGen) return;
   // One call, so the old table stays on screen until the new one is ready.
   box.replaceChildren(...(hiddenOther ? [otherHiddenNote(hiddenOther), table] : [table]));
+  fitTable(box);
 }
 
 /** Ask the user to agree to the packages localm would install for *plan*
@@ -2030,6 +2032,7 @@ export async function refreshInstancesCard() {
   table.appendChild(thead);
   table.appendChild(tbody);
   box.replaceChildren(table);
+  fitTable(box);
 }
 window.refreshInstancesCard = refreshInstancesCard;
 window.setShowScanMarks = (on) => { _showScanMarks = on !== false; };

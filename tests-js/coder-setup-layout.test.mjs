@@ -19,12 +19,12 @@ const rule = (sel) => {
   return text.slice(open + 1, close);
 };
 
-test("coder setup: the card is no longer pinned to a narrow column", () => {
+test("coder setup: the card fills the coder column with a small gutter", () => {
   const r = rule("#coder-setup");
-  assert.doesNotMatch(r, /max-width:\s*680px/,
-    "680px left the form a narrow column with its flag row crushed beside it");
-  assert.match(r, /max-width:\s*\d{4}px/,
-    "a cap still exists - an unbounded form line on an ultrawide reads worse, not better");
+  assert.doesNotMatch(r, /max-width/,
+    "a fixed cap leaves the setup form a centred column with empty space beside it");
+  assert.doesNotMatch(r, /margin:[^;]*\bauto\b/,
+    "an auto margin centres the card instead of keeping the gutter on both sides");
 });
 
 test("coder setup: the six flags are a wrapping grid, not one flex row", () => {
