@@ -1860,10 +1860,10 @@ class LlamaCpp:
         # is fully guarded and defaults to "continue" (return True).
         self._cancel_event = cancel_event
         self._load_progress_cb = None   # keep-alive ref for the native callback
-        # A memory-mapped load on Windows releases its uploaded pages as it goes.
-        from ._mapped_pages import LoadReleaser, model_file_names
-        releaser = (LoadReleaser(model_file_names(model_path))
-                    if os.name == "nt" and use_mmap is not False else None)
+        from ._mapped_pages import load_releaser
+        from ._structs import get_use_mlock
+        releaser = load_releaser(model_path, use_mmap=use_mmap, gpu_layers=n_gpu_layers,
+                                 mlock=get_use_mlock(mp))
         self.load_releaser = releaser
         if cancel_event is not None or releaser is not None:
             # _progress is DISCARDED: it looks like a ready-made load percentage

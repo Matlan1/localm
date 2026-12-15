@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Release the pages a memory-mapped model load read from this process's
-working set on Windows, where llama.cpp keeps them (its ``unmap_fragment`` does
-nothing there; on Linux and macOS it unmaps the ranges it uploaded)."""
+working set on Windows."""
 
 from __future__ import annotations
 
@@ -47,11 +46,21 @@ def release_mapped_views(names: Iterable[str]) -> Optional[int]:
     return _unlock(views)
 
 
+def load_releaser(model_path: str, *, use_mmap: Optional[bool], gpu_layers: int,
+                  mlock: bool) -> Optional[LoadReleaser]:
+    """A :class:`LoadReleaser` for a load of *model_path* on Windows that may
+    memory-map the weights (*use_mmap* not False) and places layers on a GPU
+    (*gpu_layers* not 0), its weights not locked in RAM (*mlock* False); None
+    for any other load."""
+    if sys.platform != "win32" or use_mmap is False or gpu_layers == 0 or mlock:
+        return None
+    return LoadReleaser(model_file_names(model_path))
+
+
 class LoadReleaser:
     """Releases a memory-mapped load's pages from the working set while its
-    tensors upload, so pages already uploaded to a GPU do not push other
-    memory out: :meth:`step`, called from the load's progress callback, releases
-    the views of the model's files every :attr:`STEP` of progress. The views
+    tensors upload: :meth:`step`, called from the load's progress callback,
+    releases the views of the model's files every :attr:`STEP` of progress. The views
     are listed at the first step and kept; a load that maps no view of them
     is not looked at again. Windows only (``release_mapped_views``)."""
 

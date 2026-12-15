@@ -7,7 +7,6 @@ alone."""
 import mmap
 import sys
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
@@ -56,23 +55,59 @@ def test_other_platforms_release_nothing(monkeypatch):
     assert release_mapped_views({"x.gguf"}) is None
 
 
-def _worker(mapped):
+def _worker(released):
     from localm.inference.backends.llamacpp._worker import GgufWorker
     w = GgufWorker.__new__(GgufWorker)
-    w.model_path = "D:/m/Qwen2.5-7B-Q4_K_M.gguf"
-    w._llm = SimpleNamespace(mmap_mapped=mapped)
+    w._llm = SimpleNamespace(load_releaser=SimpleNamespace(released=released))
     return w
 
 
-@pytest.mark.parametrize("mapped, calls", [(True, 1), (False, 0), (None, 0)])
-def test_the_worker_releases_only_after_a_mapped_load(mapped, calls):
-    seen = []
-    with patch.object(_mapped_pages, "release_mapped_views",
-                      side_effect=lambda names: seen.append(names) or 0):
-        _worker(mapped)._release_mapped_pages()
-    assert len(seen) == calls
-    if calls:
-        assert seen[0] == {"qwen2.5-7b-q4_k_m.gguf"}
+@pytest.mark.parametrize("released, lines", [(4 * 1024 * MIB, 1), (0, 0)])
+def test_the_worker_reports_what_the_load_released(caplog, released, lines):
+    import logging
+    with caplog.at_level(logging.INFO, logger="localm"):
+        _worker(released)._report_released_pages()
+    said = [r for r in caplog.records if "released the working-set pages" in r.getMessage()]
+    assert len(said) == lines
+    if lines:
+        assert "4096 MiB" in said[0].getMessage()
+
+
+class TestWhichLoadsRelease:
+    def _make(self, monkeypatch, **kw):
+        monkeypatch.setattr(_mapped_pages.sys, "platform", "win32")
+        args = dict(use_mmap=None, gpu_layers=99, mlock=False)
+        args.update(kw)
+        return _mapped_pages.load_releaser("D:/m/a.gguf", **args)
+
+    def test_a_mapped_gpu_load_releases(self, monkeypatch):
+        assert isinstance(self._make(monkeypatch), _mapped_pages.LoadReleaser)
+        assert isinstance(self._make(monkeypatch, use_mmap=True), _mapped_pages.LoadReleaser)
+
+    def test_a_load_with_no_layer_on_a_gpu_does_not(self, monkeypatch):
+        assert self._make(monkeypatch, gpu_layers=0) is None
+
+    def test_a_read_load_does_not(self, monkeypatch):
+        assert self._make(monkeypatch, use_mmap=False) is None
+
+    def test_a_locked_load_does_not(self, monkeypatch):
+        assert self._make(monkeypatch, mlock=True) is None
+
+    def test_other_platforms_do_not(self, monkeypatch):
+        monkeypatch.setattr(_mapped_pages.sys, "platform", "linux")
+        assert _mapped_pages.load_releaser("D:/m/a.gguf", use_mmap=None, gpu_layers=99,
+                                           mlock=False) is None
+
+
+def test_mlock_is_read_from_every_params_layout():
+    from localm.inference.backends.llamacpp import _structs
+    for cls in _structs._LOAD_MODE_LAYOUTS:
+        mp = cls()
+        mp.load_mode = _structs.LLAMA_LOAD_MODE_MMAP_MLOCK
+        assert _structs.get_use_mlock(mp) is True
+        mp.load_mode = _structs.LLAMA_LOAD_MODE_MMAP
+        assert _structs.get_use_mlock(mp) is False
+    assert _structs.get_use_mlock(SimpleNamespace(use_mlock=True)) is True
 
 
 class TestLoadReleaser:
