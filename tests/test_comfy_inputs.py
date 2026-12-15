@@ -312,16 +312,29 @@ def test_apply_workflow_inputs_refuses(values, word):
     assert wf == before
 
 
+def _label_node_graph():
+    """The FLF graph with node 8 a custom node whose single-line ``text`` is not a
+    text encoder's prompt."""
+    wf, info = _flf(), copy.deepcopy(INFO)
+    wf["8"]["class_type"] = "LabelNode"
+    info["LabelNode"] = {"input": {"required": {"text": ["STRING", {}], "clip": ["CLIP"]}},
+                         "output": ["CONDITIONING"], "output_name": ["CONDITIONING"],
+                         "output_node": False}
+    return wf, info
+
+
 def test_apply_workflow_inputs_writes_and_gates_single_line_text():
     wf = _flf()
     assert ci.apply_workflow_inputs(wf, {"6": {"shift": 7.5}, "10": {"length": 33}}, INFO, owner=False) == 2
     assert wf["6"]["inputs"]["shift"] == 7.5 and wf["10"]["inputs"]["length"] == 33
     info = copy.deepcopy(INFO)
     info["CLIPTextEncode"]["input"]["required"]["text"] = ["STRING", {}]
+    assert ci.apply_workflow_inputs(wf, {"8": {"text": "x"}}, info, owner=False) == 1
+    wf2, info2 = _label_node_graph()
     with pytest.raises(ci.WorkflowInputError) as exc:
-        ci.apply_workflow_inputs(wf, {"8": {"text": "x"}}, info, owner=False)
+        ci.apply_workflow_inputs(wf2, {"8": {"text": "x"}}, info2, owner=False)
     assert "owner" in str(exc.value)
-    assert ci.apply_workflow_inputs(wf, {"8": {"text": "x"}}, info, owner=True) == 1
+    assert ci.apply_workflow_inputs(wf2, {"8": {"text": "x"}}, info2, owner=True) == 1
     too_many = {str(i): {"x": 1} for i in range(ci.MAX_WORKFLOW_FIELDS + 1)}
     with pytest.raises(ci.WorkflowInputError):
         ci.apply_workflow_inputs(wf, too_many, INFO, owner=True)
@@ -340,8 +353,11 @@ def test_describe_inputs_for_the_page():
     assert {f["key"] for f in view["fields"]} >= {"6.shift", "10.length", "8.text"}
     info = copy.deepcopy(INFO)
     info["CLIPTextEncode"]["input"]["required"]["text"] = ["STRING", {}]
-    assert "8.text" not in {f["key"] for f in describe_inputs(wf, info, [], owner=False)["fields"]}
-    owner_view = describe_inputs(wf, info, [], owner=True)
+    encoder = next(f for f in describe_inputs(wf, info, [], owner=False)["fields"] if f["key"] == "8.text")
+    assert encoder["owner_only"] is False
+    wf2, info2 = _label_node_graph()
+    assert "8.text" not in {f["key"] for f in describe_inputs(wf2, info2, [], owner=False)["fields"]}
+    owner_view = describe_inputs(wf2, info2, [], owner=True)
     assert next(f for f in owner_view["fields"] if f["key"] == "8.text")["owner_only"] is True
     offline = describe_inputs(wf, None, ["6.shift"], owner=True)
     assert offline["fields"] is None and offline["shown"] == ["6.shift"]

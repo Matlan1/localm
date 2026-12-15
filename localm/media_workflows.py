@@ -259,8 +259,9 @@ MAX_SHOWN_FIELDS = 64
 def _fields_path(media: str, name: Optional[str]) -> Path:
     """``<workflow stem>.fields`` beside the workflow, or ``default.fields`` for the
     built-in workflow (*name* None). Raises ValueError on an invalid name."""
-    stem = Path(name).stem if name else "default"
-    return _confined(media, f"{stem}.fields")
+    if not name:
+        return _confined(media, "default.fields")
+    return _confined(media, f"{_confined(media, name).stem}.fields")
 
 
 def read_shown_fields(media: str, name: Optional[str],

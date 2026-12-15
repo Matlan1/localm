@@ -500,9 +500,11 @@ class TestVideoInputInventory:
     def test_first_last_frame_workflow(self, tmp_path):
         from localm.media import comfy_inputs as ci
         wf = self._load("flf")
+        info = json.loads((Path(__file__).parent / "fixtures" / "comfy" /
+                           "wan22_flf_object_info.json").read_text(encoding="utf-8"))
         ok, msg, prepared = self._build(wf, {"start_image": self._png(tmp_path, "s.png"),
                                               "end_image": self._png(tmp_path, "e.png")},
-                                        workflow_inputs={"6": {"shift": 7.5}})
+                                        workflow_inputs={"6": {"shift": 7.5}}, info=info)
         assert ok, msg
         ci.apply_media_bindings(wf, prepared.bindings, {"start_image": "up_s.png", "end_image": "up_e.png"})
         assert (wf["1"]["inputs"]["image"], wf["17"]["inputs"]["image"]) == ("up_s.png", "up_e.png")
@@ -521,9 +523,23 @@ class TestVideoInputInventory:
     def test_user_i2v_workflow_with_a_lora_loader(self, tmp_path):
         from localm.media import comfy_inputs as ci
         wf = self._load("user")
+        info = {
+            "LoraLoaderModelOnly": {"input": {"required": {
+                "model": ["MODEL"], "lora_name": [["style.safetensors"]],
+                "strength_model": ["FLOAT", {"min": -100.0, "max": 100.0}]}},
+                "output": ["MODEL"], "output_name": ["MODEL"], "output_node": False},
+            "KSampler": {"input": {"required": {
+                "model": ["MODEL"], "seed": ["INT", {}], "steps": ["INT", {"min": 1}],
+                "cfg": ["FLOAT", {}], "sampler_name": [["euler", "uni_pc"]],
+                "scheduler": [["simple"]], "positive": ["CONDITIONING"],
+                "negative": ["CONDITIONING"], "latent_image": ["LATENT"],
+                "denoise": ["FLOAT", {}]}},
+                "output": ["LATENT"], "output_name": ["LATENT"], "output_node": False},
+        }
         ok, msg, prepared = self._build(wf, {"start_image": self._png(tmp_path, "s.png")},
                                         workflow_inputs={"2": {"strength_model": 0.6},
-                                                         "9": {"sampler_name": "euler"}})
+                                                         "9": {"sampler_name": "euler"}},
+                                        info=info)
         assert ok, msg
         ci.apply_media_bindings(wf, prepared.bindings, {"start_image": "up_s.png"})
         assert wf["5"]["inputs"]["image"] == "up_s.png"
