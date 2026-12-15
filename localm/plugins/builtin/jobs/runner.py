@@ -566,32 +566,15 @@ def _load_engine(model: Optional[str]) -> tuple[Optional[object], bool]:
     if _bad:
         raise RuntimeError(_bad)
 
+    _live = None
     try:
         from localm.inference.http_server import _engine as _live
-        if _live is not None and _live.loaded:
-            if not name or _live.display_name == name:
-                return _live, True    # reuse the shared engine - no VRAM cost, no load
-            
-            # VRAM gate: unload the live engine if VRAM is tight. Uses
-            # vram_capacity_joined() (combined free across a configured multi-GPU
-            # split, else the single-GPU vram_info() number, waiting for a probe
-            # already in flight), the same ceiling switch_engine's eviction gate uses.
-            from localm import vram as _vram
-            from localm.discover import vram_capacity_joined
-            free = vram_capacity_joined()[0].get("free")
-            est = _vram.media_estimate_bytes("chat")
-            if _vram.should_swap_for_media(free, est):
-                # Route the eviction through the guarded server-loop path instead of
-                # a raw _live.unload() on this worker thread: unload_one_model honors
-                # the in-flight pin and serializes with get_engine, and does its own
-                # VRAM-release wait on the loop.
-                _evict_shared_engine_for_media(_live)
+        if _live is not None and _live.loaded and (not name or _live.display_name == name):
+            return _live, True    # reuse the shared engine - no VRAM cost, no load
     except Exception as e:
-        # Best-effort live-engine reuse plus VRAM gate. Any failure here falls
-        # through to loading a fresh engine below, with the cause logged.
         from localm.debuglog import logger as _dbg
-        _dbg.debug("jobs: live-engine reuse / VRAM gate skipped (%s); "
-                   "loading a fresh engine instead", e)
+        _dbg.debug("jobs: live-engine reuse skipped (%s); loading a fresh engine instead", e)
+        _live = None
 
     if not name:
         cfg = load_config()
@@ -608,6 +591,23 @@ def _load_engine(model: Optional[str]) -> tuple[Optional[object], bool]:
         raise RuntimeError(f"model not found: {name}")
     model_path, display_hint = info
     eng = Engine(str(model_path), display_name=(name if model else display_hint))
+    # A refusal decided from the model's files raises here, before the live engine is unloaded.
+    eng.preflight()
+
+    try:
+        if _live is not None and _live.loaded:
+            # Unload the live engine through the server loop when VRAM is tight; the
+            # ceiling is the one switch_engine's eviction gate uses.
+            from localm import vram as _vram
+            from localm.discover import vram_capacity_joined
+            free = vram_capacity_joined()[0].get("free")
+            est = _vram.media_estimate_bytes("chat")
+            if _vram.should_swap_for_media(free, est):
+                _evict_shared_engine_for_media(_live)
+    except Exception as e:
+        # Best-effort VRAM gate: a failure falls through to the load, cause logged.
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("jobs: VRAM gate skipped (%s); loading a fresh engine instead", e)
     eng.load()
     return eng, False   # freshly loaded by the runner - owned, safe to unload after
 

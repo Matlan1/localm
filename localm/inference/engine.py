@@ -595,19 +595,41 @@ class Engine:
             if self._backend.loaded:
                 return
             self.loading = True
-            fingerprint = self._notice_fingerprint()
+            before = self._notice_parts()
             try:
                 self._load_locked()
             except ModelLoadCancelled:
                 raise
             except Exception as exc:
-                self._note_failed_load(exc, fingerprint)
+                self._note_failed_load(exc, self._failed_load_fingerprint(before))
                 raise
             else:
                 load_notices.clear(self.display_name)
             finally:
                 self.loading = False
                 _livefeed.kick("model loaded")
+
+    def _notice_parts(self) -> Optional[dict]:
+        """``routing_latch.load_fingerprint_parts`` of this model now, or None when
+        they cannot be read."""
+        from localm.inference.routing_latch import load_fingerprint_parts
+        try:
+            return load_fingerprint_parts(self.display_name)
+        except Exception as exc:
+            logger.debug("load fingerprint parts of %s unreadable: %s", self.display_name, exc)
+            return None
+
+    def _failed_load_fingerprint(self, before: Optional[dict]) -> str:
+        """The fingerprint a failed load is recorded under: the one of *before*, taken
+        when the load began, unless only the model's files differ now (the load itself
+        rewrote them), in which case the one of the files as they are now."""
+        from localm.inference.routing_latch import FILE_PARTS, fingerprint_of
+        after = self._notice_parts()
+        if before is None or after is None:
+            return fingerprint_of(before) if before is not None else ""
+        settings_same = all(before.get(k) == after.get(k)
+                            for k in set(before) | set(after) if k not in FILE_PARTS)
+        return fingerprint_of(after if settings_same else before)
 
     def _notice_fingerprint(self) -> str:
         """The load fingerprint of this model now (``routing_latch.load_fingerprint``),

@@ -286,10 +286,33 @@ def test_a_registered_model_whose_engine_cannot_be_built_leaves_a_notice(tight_b
     def factory(name):
         raise RuntimeError("no backend can run this folder")
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(HTTPException) as caught:
         asyncio.run(hs.switch_engine("incoming", factory))
+    assert caught.value.status_code == 503
+    assert "no backend can run this folder" in caught.value.detail
     assert "no backend can run this folder" in load_notices._NOTICES["incoming"].reason
     assert resident.loaded
+    load_notices.reset()
+
+
+def test_a_folder_model_whose_engine_cannot_be_built_evicts_nothing(tight_box, monkeypatch):
+    from localm.inference import load_notices
+    load_notices.reset()
+    monkeypatch.setattr("localm.model_manager.get_model_info",
+                        lambda n: (f"models/{n}", "hint"))
+    resident = _seat_resident()
+    built = []
+
+    def factory(name):
+        built.append(name)
+        raise ValueError("Cannot determine backend")
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(hs.switch_engine("incoming", factory))
+    assert caught.value.status_code == 503
+    assert resident.loaded and resident.unload_calls == 0
+    assert hs._engines.get("resident") is resident
+    assert built == ["incoming"]
     load_notices.reset()
 
 

@@ -90,6 +90,14 @@ class RouteRefused(HTTPException):
         super().__init__(503, f"'{name}' was not loaded: {self.reason}")
 
 
+class SwitchRefused(HTTPException):
+    """A 503 or 404 of ``switch_engine`` that refuses a load for a reason the switch
+    itself decided (the model's files are missing, a static GPU split is short of
+    VRAM, the VRAM probe stays inconclusive, a backend plugin was disabled while the
+    load ran). ``switch_engine`` keeps one as the model's load notice unless the load
+    was capability-routed."""
+
+
 class LoadSkipped(HTTPException):
     """503 raised instead of a load that was refused because the model's last
     load failed and that failure still applies. ``skipped`` is the latch's
@@ -822,8 +830,9 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
     model, that model becomes ``_last_active_model_name``
     (``_remember_evicted_active``).
 
-    Raises HTTPException 404 when *name* is registered but its files are not
-    found, and 503 when a static split device is short of VRAM, the VRAM probe
+    Raises 404 when *name* is not registered or its files are not found (for a
+    registered model a ``SwitchRefused``, an HTTPException recorded as the model's
+    load notice unless *routed*), and 503 when a static split device is short of VRAM, the VRAM probe
     stays inconclusive, *name* is still being freed by another request, or the
     backend fails to load it. ``LoadSkipped`` (a 503) is raised for
     *skip_if_latched*.
@@ -855,6 +864,11 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
             on_status=_note_stage, allow_embedding=allow_embedding,
             reserve_ctx=reserve_ctx, keep_others=keep_others, own_pins=own_pins,
             claim=claim, ram_ok=ram_ok, spare_busy=spare_busy)
+    except SwitchRefused as exc:
+        if not routed:
+            from localm.inference.backends.base import ModelRefusedError
+            load_notices.record_now(name, ModelRefusedError(str(exc.detail)))
+        raise
     finally:
         _forget_routing_reading()
         left = _loads_in_flight.get(name, 1) - 1
@@ -1003,9 +1017,10 @@ async def _switch_preflight_first(name: str, factory, *, routed: bool = False,
     switch, no stop of media runtimes, no GPU lease. Returns ``(engine, fingerprint)``:
     the engine it built for the check and the load fingerprint it was built under
     (``(None, None)`` when the model is loaded already, a resident engine was
-    checked, the model is not registered, or no engine could be built yet), so the
-    load does not build a second one. With *skip_if_latched*, a model routing's latch still skips raises
-    ``LoadSkipped`` before anything else. *routed* marks the engine as loaded for
+    checked, or the model is not registered), so the load does not build a second
+    one. An engine that cannot be built is recorded as a failed load and raised as
+    the 503 a failed load raises. With *skip_if_latched*, a model routing's latch
+    still skips raises ``LoadSkipped`` before anything else. *routed* marks the engine as loaded for
     capability routing, not by the user's choice."""
     loop = asyncio.get_running_loop()
     resident = _engines.get(name)
@@ -1025,13 +1040,12 @@ async def _switch_preflight_first(name: str, factory, *, routed: bool = False,
     fingerprint = await loop.run_in_executor(None, _routing_latch.fingerprint, name)
     try:
         built = await loop.run_in_executor(None, factory, name)
+    except HTTPException:
+        raise
     except Exception as exc:
-        from localm.debuglog import logger as _dbg
-        _dbg.debug("switch_engine: no engine to preflight for '%s' yet (%s); the load "
-                   "builds it again and reports this", name, exc)
-        if not isinstance(exc, HTTPException) and not routed:
+        if not routed:
             load_notices.record_now(name, exc)
-        return None, None
+        raise _load_failure_http(name, exc, fingerprint) from exc
     _mark_routed(built, routed)
     await _switch_preflight(loop, name, built)
     return built, fingerprint
@@ -1303,7 +1317,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                 from localm.inference import backend_registry
                 if not backend_registry.has_plugin(backend_plugin):
                     await loop.run_in_executor(None, new_engine.unload)
-                    raise HTTPException(
+                    raise SwitchRefused(
                         503, f"'{name}' was not kept loaded: plugin "
                         f"{backend_plugin!r}, whose backend runs it, was disabled "
                         f"while it loaded.")
@@ -1405,7 +1419,8 @@ def _switch_load_budget(name: str) -> switch_admission.LoadBudget | None:
         m_path, _ = info
         file_size = residency.model_footprint_bytes(m_path)
     elif registry:
-        raise HTTPException(404, f"Model files not found: {name}")
+        raise (SwitchRefused if name in registry else HTTPException)(
+            404, f"Model files not found: {name}")
     if not registry:
         return None
 
@@ -1941,7 +1956,7 @@ async def _switch_exhaustion_ladder(loop, probe: switch_admission.VramProbe,
 
     final = switch_admission.final_exhaustion_verdict(probe, preempt=preempt, force=force)
     if final == switch_admission.REFUSE_SPLIT_SHORTFALL:
-        raise HTTPException(
+        raise SwitchRefused(
             503, switch_admission.split_shortfall_refusal(budget.name, probe.shortfall))
     if final == switch_admission.CONFIRM_DEGRADED_LOAD:
         return step(switch_admission.RETURN_RESULT,
@@ -2126,8 +2141,8 @@ def _switch_inconclusive_failure(name: str,
             switch_admission.inconclusive_restart_reason(name, attempts))
         if _hang_alarm_instance is not None else False)
     if restarting:
-        return HTTPException(503, switch_admission.inconclusive_restarting_refusal(name))
-    return HTTPException(503, switch_admission.inconclusive_refusal(name, attempts, elapsed))
+        return SwitchRefused(503, switch_admission.inconclusive_restarting_refusal(name))
+    return SwitchRefused(503, switch_admission.inconclusive_refusal(name, attempts, elapsed))
 
 
 # _switch_unload_policy_step's answer when the normal eviction loop goes on

@@ -67,6 +67,38 @@ def test_a_failed_load_is_recorded_and_a_successful_one_clears_it(engine):
     assert load_notices._NOTICES == {}
 
 
+def test_a_load_that_rewrites_the_model_file_and_is_refused_keeps_its_notice(engine, monkeypatch):
+    from localm.inference import routing_latch
+    state = {"model": ["m.gguf", 10, 1], "mode": "on"}
+    monkeypatch.setattr(routing_latch, "load_fingerprint_parts",
+                        lambda name: {"config": {"mode": state["mode"]}, "model": list(state["model"])})
+
+    def repair_then_refuse():
+        state["model"] = ["m.gguf", 12, 2]
+        raise ModelRefusedError("still needs reconversion")
+
+    engine._backend.load = repair_then_refuse
+    with pytest.raises(ModelRefusedError):
+        engine.load()
+    assert _models(lambda m: routing_latch.load_fingerprint(m)) == ["m"]
+
+
+def test_a_load_that_fails_while_the_load_settings_change_is_recorded_under_the_old_ones(engine, monkeypatch):
+    from localm.inference import routing_latch
+    state = {"model": ["m.gguf", 10, 1], "mode": "on"}
+    monkeypatch.setattr(routing_latch, "load_fingerprint_parts",
+                        lambda name: {"config": {"mode": state["mode"]}, "model": list(state["model"])})
+
+    def fail_after_setting_change():
+        state["mode"] = "off"
+        raise RuntimeError("no memory for it")
+
+    engine._backend.load = fail_after_setting_change
+    with pytest.raises(RuntimeError):
+        engine.load()
+    assert _models(lambda m: routing_latch.load_fingerprint(m)) == []
+
+
 def test_a_cancelled_load_records_nothing(engine):
     engine._backend.error = ModelLoadCancelled("superseded")
     with pytest.raises(ModelLoadCancelled):
