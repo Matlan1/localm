@@ -215,3 +215,26 @@ def test_omega_changes_the_step_around_its_mean():
     a = sampler.sample(_stub_velocity, _noise(), _opts(omega=10.0))
     b = sampler.sample(_stub_velocity, _noise(), _opts(omega=0.0))
     assert not torch.allclose(a, b, atol=1e-4)
+
+
+@pytest.mark.parametrize("kind", ["euler", "pingpong"])
+def test_oss_steps_run_exactly_those_steps_of_the_longer_schedule(kind):
+    calls = []
+
+    def fn(latent, t, names):
+        calls.append(float(t))
+        return _stub_velocity(latent, t, names)
+
+    gen = torch.Generator().manual_seed(1)
+    out = sampler.sample(fn, _noise(), _opts(scheduler=kind, oss_steps=(4, 8, 12), guidance=1.0), generator=gen)
+    full = sampler.make_scheduler(_opts())
+    full.set_timesteps(12)
+    want = [float(full.timesteps[n - 1]) for n in (4, 8, 12)]
+    assert calls == pytest.approx(want, rel=1e-3) and len(calls) == 3 and torch.isfinite(out).all()
+
+
+def test_the_guided_span_follows_the_length_of_the_oss_list():
+    seen = []
+    sampler.sample(lambda l, t, n: seen.append(n) or _stub_velocity(l, t, n), _noise(),
+                   _opts(oss_steps=(2, 4, 6, 8)))
+    assert [len(n) for n in seen] == [1, 2, 2, 1]

@@ -472,7 +472,7 @@ export function createNativeGenControls({ prefix }) {
 
 /** The music picker: one select per ACE-Step component. A refresh drops a
  *  remembered component the server no longer lists. */
-export function createMusicModelPicker({ mountId }) {
+export function createMusicModelPicker({ mountId, onChange = () => {} }) {
   const storeKey = "localm.nativeModels.music";
   let state = nmLoad(storeKey, {});
   let data = null;
@@ -507,7 +507,8 @@ export function createMusicModelPicker({ mountId }) {
    *  text encoder, VAE and vocoder. */
   function v1Chosen() {
     const dits = (data && data.components && data.components.dit) || [];
-    return dits.some((it) => it.name === state.dit && it.engine === "acestep-v1");
+    const name = state.dit || ((data && data.current) || {}).dit;
+    return dits.some((it) => it.name === name && it.engine === "acestep-v1");
   }
 
   function render() {
@@ -535,6 +536,7 @@ export function createMusicModelPicker({ mountId }) {
       box.appendChild(nmField(t(NM_MUSIC_KEYS[key]), sel));
     }
     if (inside) box.appendChild(el("div", "sub native-models-v1-note", t("nativeModels.music.insideCheckpoint")));
+    onChange(inside);
     const unsupported = data.unsupported || [];
     if (unsupported.length) {
       const list = el("div", "sub native-models-unsupported");
@@ -564,7 +566,7 @@ export function createMusicModelPicker({ mountId }) {
     return refresh();
   }
 
-  return { refresh, choice, setModels, get state() { return state; } };
+  return { refresh, choice, setModels, isV1: v1Chosen, get state() { return state; } };
 }
 
 /* ================================================================ */

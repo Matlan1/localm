@@ -52,6 +52,7 @@ const musicGallery = createGallery({
     $("music-steps").value = m.steps ?? "";
     $("music-cfg").value = m.cfg ?? "";
     if ($("music-shift")) $("music-shift").value = m.shift ?? "";
+    if ($("music-v1-sampler")) fillV1Fields(m);
     // Most of these fields live behind this page's Advanced fold; open it when
     // they are filled.
     revealFilledAdvanced($("view-music"));
@@ -68,7 +69,84 @@ bindReloadToggle("music", "music-reload-llm");
    backend runs. */
 export const musicBackend = { active: null, choice: null };
 
-export const musicModelPicker = createMusicModelPicker({ mountId: "music-native-models" });
+/* The ACE-Step v1 sampling fields: shown while the native backend runs an ACE-Step v1
+   checkpoint (the picker's DiT choice, or the settings' default DiT). */
+const V1_NUMBERS = [["lyrics_strength", "music-v1-lyrics-strength"]];
+const V1_OPTION_NUMBERS = [["omega", "music-v1-omega"], ["guidance_interval", "music-v1-interval"],
+                           ["guidance_decay", "music-v1-decay"], ["min_guidance", "music-v1-min-guidance"],
+                           ["text_guidance", "music-v1-text-guidance"],
+                           ["lyric_guidance", "music-v1-lyric-guidance"]];
+const V1_OPTION_FLAGS = [["erg_tag", "music-v1-erg-tag"], ["erg_lyric", "music-v1-erg-lyric"],
+                         ["erg_diffusion", "music-v1-erg-diffusion"]];
+
+const V1_DURATION = { min: "3", max: "240" };
+let pageDuration = null;
+
+function setV1Visible(v1) {
+  const show = v1 && musicBackend.active === "native";
+  const duration = $("music-duration");
+  if (duration) {
+    if (pageDuration === null) pageDuration = { min: duration.min, max: duration.max };
+    const limits = show ? V1_DURATION : pageDuration;
+    duration.min = limits.min;
+    duration.max = limits.max;
+  }
+  for (const node of document.querySelectorAll("#view-music .music-v1-only")) node.hidden = !show;
+  for (const [id, key] of [["music-steps", "music.stepsPlaceholder"],
+                           ["music-cfg", "music.cfgPlaceholder"]]) {
+    const input = $(id);
+    if (!input) continue;
+    const suffix = show ? "V1" : (musicBackend.active === "native" ? "Native" : "");
+    input.dataset.i18nPlaceholder = `${key}${suffix}`;
+    input.placeholder = t(input.dataset.i18nPlaceholder);
+  }
+}
+
+export const musicModelPicker = createMusicModelPicker({ mountId: "music-native-models", onChange: setV1Visible });
+
+/* The ACE-Step v1 sampling inputs the page holds, as request fields; empty fields and
+   fields left at the default are left out. Nothing for another engine. */
+export function musicV1Fields() {
+  if (!musicModelPicker.isV1()) return {};
+  const out = {};
+  const sampler = $("music-v1-sampler").value;
+  if (sampler) out.sampler_name = sampler;
+  for (const [field, id] of V1_NUMBERS) {
+    const v = nwfNumber(id);
+    if (v !== null) out[field] = v;
+  }
+  const opts = {};
+  const guidanceType = $("music-v1-guidance-type").value;
+  if (guidanceType) opts.guidance_type = guidanceType;
+  for (const [field, id] of V1_OPTION_NUMBERS) {
+    const v = nwfNumber(id);
+    if (v !== null) opts[field] = v;
+  }
+  for (const [field, id] of V1_OPTION_FLAGS) {
+    if (!$(id).checked) opts[field] = false;
+  }
+  const oss = $("music-v1-oss-steps").value.trim();
+  if (oss) opts.oss_steps = oss;
+  if (Object.keys(opts).length) out.acestep_v1 = opts;
+  return out;
+}
+
+/* Fill the ACE-Step v1 fields from a track's saved settings (the "reuse" action). */
+function fillV1Fields(meta) {
+  const opts = meta.acestep_v1 || {};
+  $("music-v1-sampler").value = opts.scheduler && opts.scheduler !== "euler" ? opts.scheduler : "";
+  $("music-v1-guidance-type").value = opts.guidance_type && opts.guidance_type !== "apg" ? opts.guidance_type : "";
+  const fill = (id, v, def) => { $(id).value = v === undefined || v === def ? "" : v; };
+  fill("music-v1-lyrics-strength", meta.lyrics_strength, 1);
+  fill("music-v1-omega", opts.omega, 10);
+  fill("music-v1-interval", opts.guidance_interval, 0.5);
+  fill("music-v1-decay", opts.guidance_decay, 0);
+  fill("music-v1-min-guidance", opts.min_guidance, 3);
+  fill("music-v1-text-guidance", opts.text_guidance, 0);
+  fill("music-v1-lyric-guidance", opts.lyric_guidance, 0);
+  for (const [field, id] of V1_OPTION_FLAGS) $(id).checked = opts[field] !== false;
+  $("music-v1-oss-steps").value = (opts.oss_steps || []).join(", ");
+}
 
 /* The native workflow card: presets of the ACE-Step parts and the settings below. */
 export const musicWorkflowCard = createNativeWorkflowCard({
@@ -143,13 +221,7 @@ export async function refreshMusicBackend() {
     picker.hidden = !native;
     if (native) musicModelPicker.refresh();
   }
-  for (const [id, key] of [["music-steps", "music.stepsPlaceholder"],
-                           ["music-cfg", "music.cfgPlaceholder"]]) {
-    const input = $(id);
-    if (!input) continue;
-    input.dataset.i18nPlaceholder = native ? `${key}Native` : key;
-    input.placeholder = t(input.dataset.i18nPlaceholder);
-  }
+  setV1Visible(native && musicModelPicker.isV1());
 }
 
 /* ================================================================ */
@@ -192,6 +264,7 @@ $("music-generate").onclick = async () => {
   if (native) {
     const shift = nwfNumber("music-shift");
     if (shift !== null) body.shift = shift;
+    Object.assign(body, musicV1Fields());
   }
   await musicJobs.run(() => runMusicJob(async (log) => {
     const proceed = await checkModelsBeforeGenerate("music", log,

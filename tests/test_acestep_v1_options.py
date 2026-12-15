@@ -44,3 +44,14 @@ def test_double_condition_needs_both_scales_above_one():
 
 def test_the_option_lists_are_the_reference_ones():
     assert SCHEDULERS == ("euler", "heun", "pingpong") and GUIDANCE_TYPES == ("apg", "cfg", "cfg_star")
+
+
+def test_oss_steps_accept_a_list_or_a_comma_string_and_refuse_nonsense():
+    assert SamplerOptions.from_dict({"oss_steps": [10, 20, 60]}).oss_steps == (10, 20, 60)
+    assert SamplerOptions.from_dict({"oss_steps": "10, 20,60"}).oss_steps == (10, 20, 60)
+    assert SamplerOptions.from_dict({}).oss_steps == ()
+    for bad in ("a,b", [0], [1001], list(range(1, 202))):
+        with pytest.raises(V1Error):
+            SamplerOptions.from_dict({"oss_steps": bad})
+    with pytest.raises(V1Error, match="heun"):
+        SamplerOptions.from_dict({"oss_steps": [5, 10], "scheduler": "heun"})

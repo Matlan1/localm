@@ -21,7 +21,9 @@ class SamplerOptions:
     the steps, its scale falling toward ``min_guidance`` by ``guidance_decay``.
     ``text_guidance`` and ``lyric_guidance`` above 1 switch to the double-condition
     guidance. The three ``erg_*`` switches weaken the unconditional branch's tag
-    encoding, lyric encoding and transformer attention queries."""
+    encoding, lyric encoding and transformer attention queries. ``oss_steps``, when not
+    empty, replaces the evenly spaced schedule: the 1-based step numbers of a schedule of
+    ``max(oss_steps)`` steps to run (euler and pingpong only)."""
 
     steps: int = constants.STEPS
     guidance: float = constants.GUIDANCE
@@ -38,6 +40,7 @@ class SamplerOptions:
     erg_tag: bool = True
     erg_lyric: bool = True
     erg_diffusion: bool = True
+    oss_steps: tuple = ()
 
     @property
     def double_condition(self) -> bool:
@@ -56,11 +59,16 @@ class SamplerOptions:
         unknown = sorted(set(data) - names)
         if unknown:
             raise V1Error(f"Unknown ACE-Step v1 option: {', '.join(unknown)}")
+        if data.get("oss_steps") is not None:
+            data["oss_steps"] = _oss_steps(data["oss_steps"])
         merged = cls(**{k: v for k, v in data.items() if v is not None})
         merged.validate()
         return merged
 
     def validate(self) -> None:
+        if self.oss_steps and self.scheduler == "heun":
+            raise V1Error("The ACE-Step v1 heun sampler takes no step list; use euler or "
+                          "pingpong with oss_steps")
         if int(self.steps) < 1:
             raise V1Error("ACE-Step v1 needs at least one sampling step")
         if float(self.guidance) <= 0:
@@ -84,3 +92,16 @@ class SamplerOptions:
         for name in ("min_guidance", "text_guidance", "lyric_guidance"):
             if not 0 <= float(getattr(self, name)) <= 100:
                 raise V1Error(f"The ACE-Step v1 {name.replace('_', ' ')} must be between 0 and 100")
+
+
+def _oss_steps(value) -> tuple:
+    """*value* (a list or a comma-separated string) as a tuple of step numbers; raises
+    :class:`V1Error` for anything else."""
+    parts = [p for p in str(value).replace(" ", "").split(",") if p] if isinstance(value, str) else list(value)
+    try:
+        steps = tuple(int(p) for p in parts)
+    except (TypeError, ValueError):
+        raise V1Error("The ACE-Step v1 step list must be whole numbers") from None
+    if steps and not (len(steps) <= 200 and all(1 <= n <= 1000 for n in steps)):
+        raise V1Error("The ACE-Step v1 step list holds at most 200 step numbers, each from 1 to 1000")
+    return steps

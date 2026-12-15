@@ -60,6 +60,7 @@ class AceStepV1Options(BaseModel):
     erg_tag: bool | None = None
     erg_lyric: bool | None = None
     erg_diffusion: bool | None = None
+    oss_steps: list[int] | str | None = None
 
 
 class MusicRequest(BaseModel):

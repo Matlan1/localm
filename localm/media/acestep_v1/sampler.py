@@ -72,6 +72,20 @@ def make_scheduler(options: SamplerOptions):
     return cls(num_train_timesteps=1000, shift=options.shift)
 
 
+def set_schedule(scheduler, options: SamplerOptions, device) -> int:
+    """Set *scheduler*'s timesteps from *options*: ``steps`` evenly spaced, or the
+    ``oss_steps`` picked from a schedule of ``max(oss_steps)`` steps. Returns the number
+    of steps the schedule has."""
+    if not options.oss_steps:
+        scheduler.set_timesteps(options.steps, device=device)
+        return options.steps
+    scheduler.set_timesteps(max(options.oss_steps), device=device)
+    picked = scheduler.timesteps[[n - 1 for n in options.oss_steps]]
+    scheduler.set_timesteps(len(options.oss_steps), device=device,
+                            sigmas=(picked / 1000).float().cpu().numpy())
+    return len(options.oss_steps)
+
+
 def sample(velocity_fn, noise, options: SamplerOptions, on_step=None, cancel_check=None,
            generator=None):
     """Run the flow-matching loop from *noise* and return the final latent.
@@ -83,9 +97,9 @@ def sample(velocity_fn, noise, options: SamplerOptions, on_step=None, cancel_che
     :class:`V1Cancelled` before the next step; ``on_step(done, total)`` is called after
     each step. *generator* feeds the schedulers that add noise."""
     scheduler = make_scheduler(options)
-    scheduler.set_timesteps(options.steps, device=noise.device)
+    steps = set_schedule(scheduler, options, noise.device)
     timesteps = scheduler.timesteps
-    start, end = guidance_window(options.steps, options.guidance_interval)
+    start, end = guidance_window(steps, options.guidance_interval)
     use_guidance = options.guidance not in (0.0, 1.0)
     double = options.double_condition
     latent = noise
