@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -33,6 +34,7 @@ from localm.inference.http_server import path_formatter, principal_id
 from localm.audit import carry_request_privacy
 from localm.media import gallery, held
 from localm.media import paths as media_paths
+from localm.media import request_inputs
 from localm.media.native_models import check_request
 from localm.plugins.media_config import (
     media_keep_check, media_session_is_private, range_refusal,
@@ -64,6 +66,18 @@ class MusicRequest(BaseModel):
     # laid over Settings > Media > Music for this job (components: dit, text_encoder,
     # vae, lm).
     native_models: dict[str, str] | None = None
+    # ACE-Step 1.5 encoder values: tempo, key ("C major"), beats per bar, vocal
+    # language code. A value the workflow has no input for is reported.
+    bpm: int | None = Field(None, ge=10, le=300)
+    keyscale: str | None = Field(None, max_length=16)
+    timesignature: Literal["2", "3", "4", "6"] | None = None
+    language: str | None = Field(None, max_length=16)
+    # Path on this machine of a reference audio for the workflow's audio loader.
+    reference_audio: str | None = None
+    # {input: path} files for the workflow's own loaders (node id or title).
+    images: dict[str, str] | None = None
+    # {node_id: {input_name: value}} the workflow's own fields (ComfyUI only).
+    workflow_inputs: dict[str, dict[str, Any]] | None = None
 
 
 class MoveFileRequest(BaseModel):
@@ -141,6 +155,15 @@ async def music(req: MusicRequest, request: Request):
     # keyless server too - see selfclient.self_request's docstring.
     instance_token = getattr(request.app.state, "instance_token", None)
 
+    files = request_inputs.confined_files(req.images, {}, gallery.may_use(request))
+    if req.reference_audio:
+        files["reference_audio"] = media_paths.confined_input_image(
+            req.reference_audio, gallery.may_use(request))
+    workflow_inputs = request_inputs.check_workflow_inputs(req.workflow_inputs)
+    caller_is_owner = bool(_host is not None and _host.caller_is_owner(request))
+    encoder_values = {k: getattr(req, k) for k in ("bpm", "keyscale", "timesignature",
+                                                   "language")
+                      if getattr(req, k) is not None}
     native_choice, _ = check_request(req.native_models, None, "music")
     out_name = f"{time.strftime('%Y%m%d_%H%M%S')}_{os.urandom(3).hex()}.flac"
     owner = principal_id(request)
@@ -170,6 +193,15 @@ async def music(req: MusicRequest, request: Request):
             refused = native.refusal(
                 model_overrides=req.model_overrides, sampler_name=req.sampler_name,
                 scheduler=req.scheduler, lyrics_strength=req.lyrics_strength)
+            if refused:
+                job.push({"type": "line", "text": refused})
+                return False
+            refused = request_inputs.native_refusal(files=files,
+                                                    workflow_inputs=workflow_inputs,
+                                                    start_keys=())
+            if not refused and encoder_values:
+                refused = ("Tempo, key, time signature and language apply to a ComfyUI "
+                           "ACE-Step 1.5 workflow; the built-in backend does not take them yet.")
             if refused:
                 job.push({"type": "line", "text": refused})
                 return False
@@ -251,6 +283,13 @@ async def music(req: MusicRequest, request: Request):
                 kwargs["shift"] = req.shift
             if req.model_overrides:
                 kwargs["model_overrides"] = req.model_overrides
+            if not _backend.supports(s, "SUPPORTS_JOB_OPTIONS"):
+                kwargs.update(encoder_values)
+                if files:
+                    kwargs["images"] = files
+                if workflow_inputs:
+                    kwargs["workflow_inputs"] = workflow_inputs
+                kwargs["owner"] = caller_is_owner
 
             def _settle(kept, private_now, path: Path = track_path):
                 nonlocal track_path
@@ -465,7 +504,14 @@ async def music_comfy_launch():
     return {"ok": ok, "message": message, "api_url": s["api_url"]}
 
 
+_host = None
+
+
 def register(host) -> None:
+    global _host
+    _host = host
+    from localm.plugins.media_inputs import make_inputs_router
+    host.mount_router(make_inputs_router("music", "music", _backend, host))
     host.mount_router(_router)
     # Workflow management (list/upload/select/delete) for the Music page, scoped
     # to this plugin's capability.

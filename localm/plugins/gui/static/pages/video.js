@@ -12,7 +12,10 @@ import { createNativeGenControls, createNativeModelPicker, mountEnhanceButton } 
 import { createNativeWorkflowCard, nwfNumber, nwfSetField, nwfSetSelect } from "../app/native-workflows.js";
 import { chatPageModelChoice } from "../app/slash.js";
 import { hideStop, showStop } from "./images.js";
-import { modelOverrides } from "./workflow.js";
+import { modelOverrides, workflowPanelHooks } from "./workflow.js";
+import {
+  clearWorkflowFields, collectWorkflowFields, refreshWorkflowFields, workflowTakesRole,
+} from "../app/workflow-fields.js";
 
 /* ================================================================ */
 /*  Video library                                                    */
@@ -49,6 +52,7 @@ const videoGallery = createGallery({
     $("video-prompt").value = m.prompt || "";
     $("video-negative").value = m.negative_prompt || "";
     $("video-image").value = m.input_image || "";
+    $("video-end-image").value = (m.input_files || {}).end_image || "";
     $("video-seconds").value = m.seconds ?? "";
     $("video-fps").value = m.fps ?? "";
     $("video-width").value = m.width ?? "";
@@ -171,6 +175,12 @@ export async function refreshVideoBackend() {
     if (input) input.placeholder = t(key);
   }
   if (native) {
+    clearWorkflowFields("video", "video-workflow-fields");
+    setEndImageAvailable(false, t("video.endImageNative"));
+  } else {
+    refreshVideoWorkflowFields();
+  }
+  if (native) {
     $("video-width").placeholder = t("video.defaultPlaceholder", { value: rec.width });
     $("video-height").placeholder = t("video.defaultPlaceholder", { value: rec.height });
     if (!n.model || n.model === rec.name) {
@@ -183,6 +193,27 @@ export async function refreshVideoBackend() {
 /*  Generation                                                       */
 /* ================================================================ */
 
+/* Loaders the page's Start and End image fields cover. */
+const VIDEO_ROLE_COVERED = (m) => m.role === "start_image" || m.role === "end_image";
+
+/* Enable or disable the End image field, with *why* shown under it. */
+function setEndImageAvailable(available, why = "") {
+  const input = $("video-end-image");
+  const hint = $("video-end-image-hint");
+  if (!input || !hint) return;
+  input.disabled = !available;
+  hint.textContent = available ? "" : why;
+  hint.hidden = available;
+}
+
+/* Read the active ComfyUI workflow's own inputs into this page. */
+export async function refreshVideoWorkflowFields() {
+  if (videoBackend.active === "native") return;
+  await refreshWorkflowFields("video", "video-workflow-fields", VIDEO_ROLE_COVERED);
+  setEndImageAvailable(workflowTakesRole("video", "end_image"), t("video.endImageNoInput"));
+}
+workflowPanelHooks.video = refreshVideoWorkflowFields;
+
 $("video-generate").onclick = async () => {
   const promptText = $("video-prompt").value.trim();
   if (!promptText) { toast(t("video.enterPrompt"), true); return; }
@@ -192,6 +223,8 @@ $("video-generate").onclick = async () => {
   if (negative) body.negative_prompt = negative;
   const image = $("video-image").value.trim();
   if (image) body.input_image = image;
+  const endImage = $("video-end-image").disabled ? "" : $("video-end-image").value.trim();
+  if (endImage) body.end_image = endImage;
   for (const [field, id] of [["seconds", "video-seconds"], ["fps", "video-fps"],
                              ["width", "video-width"], ["height", "video-height"],
                              ["seed", "video-seed"], ["steps", "video-steps"],
@@ -200,6 +233,11 @@ $("video-generate").onclick = async () => {
     if (v !== "" && !Number.isNaN(Number(v))) body[field] = Number(v);
   }
   const native = videoBackend.active === "native";
+  if (!native) {
+    const fields = collectWorkflowFields("video", { start_image: image, end_image: endImage });
+    if (fields.error) { toast(fields.error, true); return; }
+    Object.assign(body, fields);
+  }
   if (native && videoWorkflowCard.pending) {
     $("video-generate").disabled = true;
     let ready;

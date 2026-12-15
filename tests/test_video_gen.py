@@ -3,6 +3,7 @@
 
 import json
 import os
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -356,3 +357,69 @@ class TestComfyRunsOnAmd:
 
     def test_unreachable_is_unknown(self):
         assert self._ask(OSError("refused")) is None
+
+
+class TestReporterFirstLastFrameWorkflow:
+    """The first-last-frame Wan 2.2 workflow of GitHub issue 3488."""
+
+    @staticmethod
+    def _wf():
+        p = Path(__file__).parent / "fixtures" / "comfy" / "wan22_flf_api.json"
+        return json.loads(p.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _build(wf, files, **kw):
+        args = dict(prompt="MY PROMPT", negative_prompt="MY NEGATIVE", frames=17, fps=16,
+                    width=None, height=None, steps=30, cfg=None, seed=7, float_type=None,
+                    files=files, info=None)
+        args.update(kw)
+        return comfy._build_video_workflow(wf, **args)
+
+    def test_each_image_prompt_and_both_stages(self, tmp_path):
+        start, end = tmp_path / "s.png", tmp_path / "e.png"
+        for f in (start, end):
+            f.write_bytes(b"\x89PNG\r\n\x1a\n")
+        wf = self._wf()
+        ok, msg, prepared = self._build(wf, {"start_image": start, "end_image": end})
+        assert ok, msg
+        assert prepared.warnings == []
+        from localm.media import comfy_inputs as ci
+        ci.apply_media_bindings(wf, prepared.bindings, {"start_image": "up_s.png", "end_image": "up_e.png"})
+        assert wf["1"]["inputs"]["image"] == "up_s.png"
+        assert wf["17"]["inputs"]["image"] == "up_e.png"
+        assert sum(1 for n in wf.values() if n["class_type"] == "LoadImage") == 2
+        assert wf["8"]["inputs"]["text"] == "MY PROMPT"
+        assert wf["9"]["inputs"]["text"] == "MY NEGATIVE"
+        assert wf["10"]["inputs"]["length"] == 17
+        hi, lo = wf["11"]["inputs"], wf["12"]["inputs"]
+        assert (hi["steps"], hi["start_at_step"], hi["end_at_step"]) == (30, 0, 15)
+        assert (lo["steps"], lo["start_at_step"], lo["end_at_step"]) == (30, 15, 30)
+        assert hi["add_noise"] == "enable" and lo["add_noise"] == "disable"
+        assert hi["return_with_leftover_noise"] == "enable"
+
+    def test_missing_end_image_is_refused_by_title(self, tmp_path):
+        start = tmp_path / "s.png"
+        start.write_bytes(b"\x89PNG\r\n\x1a\n")
+        ok, msg, _ = self._build(self._wf(), {"start_image": start})
+        assert not ok
+        assert "End image" in msg
+
+    @pytest.mark.parametrize("steps, split", [(1, (1, 1)), (2, (1, 1)), (3, (2, 2)), (20, (10, 10))])
+    def test_split_rescale_small_step_counts(self, tmp_path, steps, split):
+        wf = self._wf()
+        for nid in ("1", "17"):
+            wf[nid]["inputs"]["image"] = "kept.png"
+        ok, msg, _ = self._build(wf, {}, steps=steps)
+        assert ok, msg
+        hi, lo = wf["11"]["inputs"], wf["12"]["inputs"]
+        assert (hi["end_at_step"], lo["start_at_step"]) == split
+        assert lo["end_at_step"] == steps
+
+    def test_end_sentinel_kept(self, tmp_path):
+        wf = self._wf()
+        for nid in ("1", "17"):
+            wf[nid]["inputs"]["image"] = "kept.png"
+        wf["12"]["inputs"]["end_at_step"] = 10000
+        ok, msg, _ = self._build(wf, {}, steps=30)
+        assert ok, msg
+        assert wf["12"]["inputs"]["end_at_step"] == 10000

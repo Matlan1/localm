@@ -736,3 +736,23 @@ def test_concurrent_select_and_delete_never_orphans_the_selection(home):
             assert (d / sel).is_file(), (
                 f"config selected {sel!r} but the file does not exist on disk - "
                 "orphaned selection, the invariant was violated")
+
+
+def test_shown_fields_persist_beside_the_workflow_and_go_with_it():
+    mw.save_workflow("video", "flf.json", b'{"1": {"class_type": "KSampler", "inputs": {}}}')
+    mw.save_workflow("video", "other.json", b'{"1": {"class_type": "KSampler", "inputs": {}}}')
+    assert mw.write_shown_fields("video", "flf.json", ["6.shift", "10.length", "6.shift"]) == [
+        "6.shift", "10.length"]
+    assert mw.read_shown_fields("video", "flf.json") == ["6.shift", "10.length"]
+    assert mw.read_shown_fields("video", "flf.json", valid={"10.length"}) == ["10.length"]
+    assert [w["name"] for w in mw.list_workflows("video")].count("flf.fields") == 0
+    mw.write_shown_fields("video", None, ["3.steps"])
+    assert mw.read_shown_fields("video", None) == ["3.steps"]
+    mw.select_workflow("video", "other.json")
+    mw.delete_workflow("video", "flf.json")
+    assert mw.read_shown_fields("video", "flf.json") == []
+    for bad in (["nodot"], ["x." * 200], [f"{i}.a" for i in range(mw.MAX_SHOWN_FIELDS + 1)]):
+        with pytest.raises(ValueError):
+            mw.write_shown_fields("video", "other.json", bad)
+    with pytest.raises(ValueError):
+        mw.write_shown_fields("video", "../escape.json", ["1.a"])

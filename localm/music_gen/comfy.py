@@ -50,13 +50,17 @@ from localm.media.comfy_client import (
     POLL_EXEC_ERROR,
     POLL_TIMEOUT,
     preflight_models,
-    resolve_sampler_roles,
     set_seed_on_all,
     SUBMIT_ERROR,
     SUBMIT_HTTP_ERROR,
     SUBMIT_NO_ID,
     SUBMIT_URL_ERROR,
+    UploadedInputCopy,
+    _upload_image,
+    comfy_object_info,
+    upload_input,
 )
+from localm.media import comfy_inputs as ci
 
 # ace_workflow.json is the committed generic template (public ACE-Step
 # checkpoint).  An ace_workflow_local.json next to it (gitignored) overrides it
@@ -81,6 +85,10 @@ def workflow_path() -> Path:
 _INSTRUMENTAL = "[inst]"
 
 
+# ACE-Step 1.5 encoder inputs set from the call, by input name.
+_ACE15_FIELDS = ("bpm", "keyscale", "timesignature", "language")
+
+
 def _build_music_workflow(
     workflow: dict,
     *,
@@ -96,53 +104,94 @@ def _build_music_workflow(
     sampler_name: Optional[str] = None,
     scheduler: Optional[str] = None,
     shift: Optional[float] = None,
-) -> tuple[bool, str]:
-    """Shape the ACE-Step workflow in place from the call's parameters.
+    bpm: Optional[int] = None,
+    keyscale: Optional[str] = None,
+    timesignature: Optional[str] = None,
+    language: Optional[str] = None,
+    files: Optional[dict] = None,
+    info: Optional[dict] = None,
+    workflow_inputs: Optional[dict] = None,
+    owner: bool = True,
+    check_only: bool = False,
+) -> tuple[bool, str, Optional[ci.PreparedInputs]]:
+    """Shape the ACE-Step workflow in place from the call's parameters. Uploads nothing.
 
-    Returns ``(ok, message)``: ``ok=False`` with an error message when the graph
-    has no sampler / prompt / latent node localm can drive."""
-    # Resolve the nodes we drive by ROLE (sampler by class_type, then the ACE-Step
-    # prompt and latent by following its graph edges) instead of hardcoded ids, so
-    # a user's own exported ACE-Step graph works without renumbering.
-    roles = resolve_sampler_roles(workflow)
-    _, sampler = roles["sampler"]
-    _, positive = roles["positive"]
-    _, latent = roles["latent"]
-    if sampler is None or positive is None or latent is None:
+    Returns ``(ok, message, prepared)``: ``ok=False`` with an error message when
+    the graph has no sampler or latent node localm can drive, an input file is
+    missing, a value is not one the encoder offers, a file key or workflow field
+    is refused, or a media loader the run needs has no file; ``prepared`` holds
+    where each file goes once uploaded and notes to show (None when ``ok`` is
+    False).
+
+    Tags, lyrics and lyrics strength go to the text nodes traced back from the
+    first sampler; an ACE-Step 1.5 encoder there also gets the seed and the
+    duration, and *bpm*, *keyscale*, *timesignature* and *language* when given.
+    A given value the workflow has no input for is a note. Steps, cfg, sampler
+    and scheduler go to every sampler of the chain. *check_only* shapes the graph
+    for a model check: files and workflow fields are neither bound nor refused."""
+    warnings: list = []
+    chain = ci.sampler_chain(workflow, info)
+    head = workflow.get(chain[0]) if chain else None
+    latent_id = ci.link_source_id(head, "latent_image") if head else None
+    latent = workflow.get(latent_id) if latent_id is not None else None
+    if head is None or not isinstance(latent, dict):
         return False, (
-            "The music workflow has no sampler / prompt / latent node localm can "
+            "The music workflow has no sampler / latent node localm can "
             "drive. Export an ACE-Step workflow from ComfyUI (Save -> API format) "
-            "and select it on the Workflow panel of the Music page.")
+            "and select it on the Workflow panel of the Music page."), None
+    for path in (files or {}).values():
+        if not Path(path).is_file():
+            return False, f"Input file not found: {path}", None
 
-    # ACE-Step latent length (seconds), then the prompt node's tags / lyrics.
     if "seconds" in latent.get("inputs", {}):
         latent["inputs"]["seconds"] = float(duration_seconds)
-    pin = positive.get("inputs", {})
-    if "tags" in pin:
-        pin["tags"] = tags
-    if "lyrics" in pin:
-        pin["lyrics"] = lyrics_text
-    if "lyrics_strength" in pin:
-        pin["lyrics_strength"] = lyrics_strength
-    # Sampler knobs: the seed goes on EVERY sampler (set_seed_on_all), steps/cfg on
-    # the primary sampler driving this latent.
+    pos, _neg = ci.sampler_text_nodes(workflow, chain[0], info)
+    given = {"bpm": bpm, "keyscale": keyscale, "timesignature": timesignature,
+             "language": language}
+    placed: set = set()
+    wrote_text = False
+    for nid in pos:
+        pin = workflow[nid].get("inputs", {})
+        cls = workflow[nid].get("class_type")
+        if cls in ci.NAMED_TEXT_FIELDS:
+            for name, value in (("tags", tags), ("lyrics", lyrics_text),
+                                ("lyrics_strength", lyrics_strength)):
+                if name in pin and not ci.is_link(pin[name]):
+                    pin[name] = value
+                    wrote_text = True
+            if "duration" in pin and not ci.is_link(pin["duration"]):
+                pin["duration"] = float(duration_seconds)
+            if "seed" in pin and not ci.is_link(pin["seed"]):
+                pin["seed"] = seed
+            for name in _ACE15_FIELDS:
+                value = given[name]
+                if value is None or name not in pin or ci.is_link(pin[name]):
+                    continue
+                options = ci.combo_options((info or {}).get(cls), name)
+                if options and str(value) not in options:
+                    return False, (f"{name} {value!r} is not one this workflow's encoder "
+                                   f"offers ({', '.join(options[:12])}"
+                                   f"{', ...' if len(options) > 12 else ''})."), None
+                pin[name] = str(value) if options else value
+                placed.add(name)
+        elif ci.write_prompt(workflow, [nid], tags, info):
+            wrote_text = True
+    if not wrote_text:
+        warnings.append(ci.NO_PROMPT_WARNING)
+    for name, value in given.items():
+        if value is not None and name not in placed:
+            warnings.append(f"This workflow has no {name} input, so the {name} was not used.")
     set_seed_on_all(workflow, seed)
-    if "steps" in sampler.get("inputs", {}):
-        sampler["inputs"]["steps"] = steps
-    if "cfg" in sampler.get("inputs", {}):
-        sampler["inputs"]["cfg"] = cfg
-    if sampler_name and "sampler_name" in sampler.get("inputs", {}):
-        sampler["inputs"]["sampler_name"] = sampler_name
-    if scheduler and "scheduler" in sampler.get("inputs", {}):
-        sampler["inputs"]["scheduler"] = scheduler
-    # Shift lives on the ModelSamplingSD3 node feeding the sampler, not on the
-    # sampler node itself - found by class_type (same idiom as ckpt_loader below)
-    # so a user's own exported graph works without renumbering.
+    ci.set_chain_steps(workflow, chain, steps)
+    ci.set_chain_value(workflow, chain, "cfg", cfg)
+    if sampler_name:
+        ci.set_chain_value(workflow, chain, "sampler_name", sampler_name)
+    if scheduler:
+        ci.set_chain_value(workflow, chain, "scheduler", scheduler)
     if shift is not None:
         _, model_sampling = find_node_by_class(workflow, "ModelSamplingSD3")
         if model_sampling is not None and "shift" in model_sampling.get("inputs", {}):
             model_sampling["inputs"]["shift"] = shift
-    # Optional checkpoint override, found by class_type.
     if ckpt_name:
         _, ckpt_loader = find_node_by_class(
             workflow, "CheckpointLoaderSimple", "CheckpointLoader")
@@ -150,8 +199,14 @@ def _build_music_workflow(
             ckpt_loader["inputs"]["ckpt_name"] = ckpt_name
 
     apply_weight_dtype(workflow, float_type)
-
-    return True, ""
+    if check_only:
+        return True, "", ci.PreparedInputs([], warnings)
+    try:
+        ci.apply_workflow_inputs(workflow, workflow_inputs, info, owner=owner)
+        bindings = ci.bind_media_inputs(workflow, files or {}, info)
+    except (ci.WorkflowInputError, ci.MediaInputError) as e:
+        return False, str(e), None
+    return True, "", ci.PreparedInputs(bindings, warnings)
 
 
 def generate_music(
@@ -183,6 +238,13 @@ def generate_music(
     delete_outputs: bool = False,
     containment_required: bool = False,
     placement: Optional[dict] = None,
+    bpm: Optional[int] = None,
+    keyscale: Optional[str] = None,
+    timesignature: Optional[str] = None,
+    language: Optional[str] = None,
+    images: Optional[dict] = None,
+    workflow_inputs: Optional[dict] = None,
+    owner: bool = True,
 ) -> tuple[bool, str]:
     """
     Generate a music track and save it to *output_path* (FLAC).
@@ -234,6 +296,18 @@ def generate_music(
         when no owner API key is configured.
     max_poll_seconds
         Timeout waiting for ComfyUI (default 30 minutes - long tracks are slow).
+    bpm / keyscale / timesignature / language
+        ACE-Step 1.5 encoder values (tempo, key such as ``"C major"``, beats per
+        bar ``"2"``/``"3"``/``"4"``/``"6"``, vocal language code); a value the
+        workflow has no input for is reported, not used.
+    images
+        ``{key: path}`` files for the workflow's own loaders (a reference audio
+        for a LoadAudio): the key is a loader's node id or title.
+    workflow_inputs
+        ``{node_id: {input_name: value}}`` values for the workflow's own fields,
+        checked against ComfyUI's node list.
+    owner
+        Whether the caller may set single-line text fields.
     on_progress
         Optional ``Callable[[str], None]`` for status lines.
 
@@ -273,7 +347,8 @@ def generate_music(
     seed = seed if seed is not None else random.randint(1, 10 ** 12)
     lyrics_text = (lyrics or "").strip() or _INSTRUMENTAL
 
-    ok, msg = _build_music_workflow(
+    info = comfy_object_info(api_url)
+    ok, msg, prepared = _build_music_workflow(
         workflow,
         tags=tags,
         lyrics_text=lyrics_text,
@@ -287,9 +362,45 @@ def generate_music(
         shift=shift,
         ckpt_name=ckpt_name,
         float_type=float_type,
+        bpm=bpm,
+        keyscale=keyscale,
+        timesignature=timesignature,
+        language=language,
+        files=images,
+        info=info,
+        workflow_inputs=workflow_inputs,
+        owner=owner,
     )
     if not ok:
         return False, msg
+    warnings = prepared.warnings if prepared is not None else []
+    for note in warnings:
+        _say(note)
+    input_copy = UploadedInputCopy(None, api_url, delete_outputs=delete_outputs,
+                                   comfy_workdir=workdir)
+    ok, message = input_copy.run(lambda: _music_job(
+        workflow, prepared, input_copy, api_url=api_url, say=_say,
+        on_progress=on_progress, localm_url=localm_url, instance_token=instance_token,
+        swap=swap, placement=placement, cancel_check=cancel_check,
+        max_poll_seconds=max_poll_seconds, output_path=output_path,
+        delete_outputs=delete_outputs, containment_required=containment_required,
+        write_sidecar=write_sidecar, tags=tags, lyrics=lyrics, lyrics_text=lyrics_text,
+        duration_seconds=duration_seconds, seed=seed, steps=steps, cfg=cfg,
+        lyrics_strength=lyrics_strength, sampler_name=sampler_name,
+        scheduler=scheduler, shift=shift, workdir=workdir))
+    if ok and warnings:
+        message = _with_warning(message, "\n".join(warnings))
+    return ok, message
+
+
+def _music_job(workflow: dict, prepared, input_copy, *, api_url, say, on_progress,
+               localm_url, instance_token, swap, placement, cancel_check,
+               max_poll_seconds, output_path, delete_outputs, containment_required,
+               write_sidecar, tags, lyrics, lyrics_text, duration_seconds, seed, steps, cfg,
+               lyrics_strength, sampler_name, scheduler, shift, workdir) -> tuple[bool, str]:
+    """Model preflight, input uploads, VRAM handover, submit, poll and save of one
+    music job built by :func:`generate_music`. Returns ``(ok, message)``."""
+    _say = say
 
     # Pre-submit model validation: confirm the ACE-Step checkpoint exists
     # (substituting an unambiguous precision variant), failing EARLY with the exact
@@ -297,6 +408,12 @@ def generate_music(
     pf_ok, pf_msg = preflight_models(workflow, api_url, on_progress=_say)
     if not pf_ok:
         return False, pf_msg
+    up_ok, up_msg = ci.upload_bindings(
+        workflow, prepared, lambda path, kind: _upload_image(Path(path), api_url)
+        if kind == "image" else upload_input(Path(path), api_url, kind),
+        input_copy.add)
+    if not up_ok:
+        return False, up_msg
 
     # Now free VRAM (the workflow is valid). swap=False keeps the chat model hot.
     if swap:
@@ -340,6 +457,7 @@ def generate_music(
     elif kind == SUBMIT_ERROR:
         return False, f"Error queuing prompt in ComfyUI: {value}"
     prompt_id = value
+    input_copy.prompt_id = str(prompt_id)
 
     # Poll history until the track is rendered, reporting the ComfyUI queue
     # position while queued and the elapsed rendering time every 15s. start_time

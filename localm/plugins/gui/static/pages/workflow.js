@@ -64,7 +64,12 @@ export async function refreshWorkflowPanel(media) {
 
   box.appendChild(comfyLaunchRow(media));
   box.appendChild(await comfyModelPicker(media));
+  if (workflowPanelHooks[media]) workflowPanelHooks[media]();
 }
+
+/* Per-media callbacks run after the workflow panel was refreshed (the active
+   workflow may have changed): each page re-reads that workflow's own inputs. */
+export const workflowPanelHooks = { image: null, music: null, video: null };
 
 /** "Launch ComfyUI" button: starts (or confirms) the configured ComfyUI for
  *  this media plugin without running a generation, then opens it in a new tab

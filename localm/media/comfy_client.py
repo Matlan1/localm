@@ -32,6 +32,16 @@ from typing import Callable, Optional
 from localm import netpolicy, procs
 from localm.http_ssl import verified_urlopen
 from localm.media import held
+from localm.media.comfy_inputs import (
+    MODEL_FILE_EXTS as _MODEL_FILE_EXTS,
+    SAMPLER_CLASSES as _SAMPLER_CLASSES,
+    combo_options as _combo_options,
+    is_link as _is_link,
+    link_source_id as _link_source_id,
+    looks_like_model_files as _looks_like_model_files,
+    sampler_chain,
+    sampler_text_nodes,
+)
 from localm.pathsafe import confined_under, is_unc_or_device_path
 
 
@@ -47,26 +57,6 @@ from localm.pathsafe import confined_under, is_unc_or_device_path
 #  latent edges to their source nodes - works on any graph that wires those roles,
 #  so a local override does not have to preserve the template's exact ids.
 
-# Sampler node classes that carry the seed / steps / cfg knobs and the
-# positive / negative / latent_image edges we trace the other roles from.
-_SAMPLER_CLASSES = (
-    "KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced",
-)
-
-
-def _is_link(value) -> bool:
-    """True when an input value is a ComfyUI link: ``[source_node_id, output_index]``."""
-    return (isinstance(value, list) and len(value) == 2
-            and isinstance(value[0], (str, int)) and not isinstance(value[0], bool)
-            and isinstance(value[1], int) and not isinstance(value[1], bool))
-
-
-def _link_source_id(node: dict, input_name: str) -> Optional[str]:
-    """The source node id an input is wired to, or None when it is a literal."""
-    if not isinstance(node, dict):
-        return None
-    value = node.get("inputs", {}).get(input_name)
-    return str(value[0]) if _is_link(value) else None
 
 
 def find_node_by_class(workflow: dict, *class_types: str):
@@ -85,26 +75,32 @@ def find_nodes_by_class(workflow: dict, *class_types: str) -> list:
             if isinstance(node, dict) and node.get("class_type") in class_types]
 
 
-def resolve_sampler_roles(workflow: dict) -> dict:
-    """Resolve ``{sampler, positive, negative, latent}`` to ``(node_id, node)`` by
-    following the sampler's input edges, so node ids can be anything.
+def resolve_sampler_roles(workflow: dict, info: Optional[dict] = None) -> dict:
+    """Resolve ``{sampler, positive, negative, latent}`` to ``(node_id, node)``.
 
-    A role is ``(None, None)`` when the sampler or that edge is absent. ``positive``
-    / ``negative`` point at whatever conditioning node feeds them (a CLIPTextEncode,
-    a TextEncodeAceStepAudio, a ConditioningZeroOut, ...); the caller injects the
-    field that node actually has rather than assuming a text box."""
+    ``sampler`` is the head of :func:`sampler_chain` (the first stage, whatever
+    the dict order). ``positive`` / ``negative`` are the first text-holding node
+    on that sampler's branch, traced back through conditioning nodes and its
+    guider (:func:`sampler_text_nodes`); when no text node is reached, the
+    sampler's direct source, unless that node is on the positive branch. ``latent``
+    is the head sampler's ``latent_image`` source. A role is ``(None, None)``
+    when it cannot be resolved."""
     roles = {"sampler": (None, None), "positive": (None, None),
              "negative": (None, None), "latent": (None, None)}
-    sid, sampler = find_node_by_class(workflow, *_SAMPLER_CLASSES)
-    if sampler is None:
+    chain = sampler_chain(workflow, info)
+    if not chain:
         return roles
+    sid = chain[0]
+    sampler = workflow[sid]
     roles["sampler"] = (sid, sampler)
-    for role, input_name in (("positive", "positive"),
-                             ("negative", "negative"),
-                             ("latent", "latent_image")):
-        src = _link_source_id(sampler, input_name)
-        if src is not None and src in workflow:
-            roles[role] = (src, workflow[src])
+    pos, neg = sampler_text_nodes(workflow, sid, info)
+    for role, found in (("positive", pos), ("negative", neg)):
+        nid = found[0] if found else _link_source_id(sampler, role)
+        if nid is not None and nid in workflow and not (role == "negative" and nid in pos):
+            roles[role] = (nid, workflow[nid])
+    src = _link_source_id(sampler, "latent_image")
+    if src is not None and src in workflow:
+        roles["latent"] = (src, workflow[src])
     return roles
 
 
@@ -330,10 +326,6 @@ def resolve_media_placement(config: Optional[dict], api_url: str):
 
 # Extensions that mark a combo's options as model files (so a value not in the list
 # is a missing-model error we can name/fix), as opposed to an enum like sampler_name.
-_MODEL_FILE_EXTS = (".safetensors", ".ckpt", ".gguf", ".pt", ".pth", ".bin",
-                    ".sft", ".onnx", ".pte")
-
-
 def comfy_object_info(api_url: str, timeout: float = 10.0) -> Optional[dict]:
     """ComfyUI's full ``/object_info`` map ``{class_type: spec}``, or None when it
     cannot be fetched or parsed (so the caller treats preflight as best-effort)."""
@@ -343,48 +335,6 @@ def comfy_object_info(api_url: str, timeout: float = 10.0) -> Optional[dict]:
         return data if isinstance(data, dict) else None
     except Exception:
         return None
-
-
-def _combo_options(spec: dict, input_name: str) -> Optional[list]:
-    """The list of literal choices for a combo input of an /object_info node spec,
-    or None when the input is not a combo.
-
-    ComfyUI serves TWO combo shapes and both are live, so both must be parsed:
-
-    - **v1 nodes** (the classic ``INPUT_TYPES`` dict, e.g. CheckpointLoaderSimple):
-      ``[choices_list, meta?]`` - the choices ARE the first element. A non-combo v1
-      input's first element is a type-name string ("INT", "MODEL", ...), not a list.
-    - **v3 nodes** (the ``comfy_api`` schema, e.g. the Select*Device multigpu nodes):
-      ``["COMBO", {"options": choices_list, ...}]`` - the first element is the io_type
-      string "COMBO" and the choices live under ``meta["options"]``: server.py serves
-      ``INPUT_TYPES()`` -> ``get_v1_info`` -> ``add_to_dict_v1``, which emits
-      ``(input.get_io_type(), input.as_dict())``, and ``Combo.get_io_type()`` is
-      "COMBO" with the choices inside ``as_dict()``
-      (comfy_api/latest/_io.py, ComfyUI git 867404b).
-
-    A non-combo input (v1 or v3) returns None either way: its meta dict has no
-    ``options`` list."""
-    if not isinstance(spec, dict):
-        return None
-    io = spec.get("input")
-    if not isinstance(io, dict):
-        return None
-    for section in ("required", "optional"):
-        sec = io.get(section)
-        if isinstance(sec, dict) and input_name in sec:
-            entry = sec[input_name]
-            if not (isinstance(entry, list) and entry):
-                continue
-            # v1: the first element is the choices list.
-            if isinstance(entry[0], list):
-                return [o for o in entry[0] if isinstance(o, str)]
-            # v3: first element is the io_type string, choices under meta["options"].
-            if (isinstance(entry[0], str) and len(entry) > 1
-                    and isinstance(entry[1], dict)):
-                opts = entry[1].get("options")
-                if isinstance(opts, list):
-                    return [o for o in opts if isinstance(o, str)]
-    return None
 
 
 @dataclass(frozen=True)
@@ -440,36 +390,6 @@ def probe_placement_capability(api_url: str, *,
             False, gpu_options,
             "ComfyUI sees fewer than two GPUs, so there is no second card to place onto")
     return PlacementCapability(True, gpu_options)
-
-
-def _looks_like_model_files(options: list, current: Optional[str] = None) -> bool:
-    """True when a combo's options look like model files (a mismatch is then a
-    missing-model error we can name), not an enum like sampler_name / scheduler.
-
-    With 2+ live options this is decided from *options* ALONE: a real enum
-    (sampler_name, scheduler, ...) always has several live choices, and none
-    of them can ever look like a filename, so blending an unrelated *current*
-    value into that vote could only ever wrongly flip a genuine enum.
-
-    With 0 or 1 live options there is not enough of a sample to judge alone:
-    that is exactly what "ComfyUI has NOTHING of this file type installed"
-    (an empty list) or "this loader's only live choice is a non-file
-    sentinel" (e.g. a VAE loader offering just its built-in pixel-space
-    passthrough when no external VAE is installed) looks like. There *current*
-    - the node's value already in the workflow JSON, a concrete filename
-    regardless of whether ComfyUI has it installed - is the fallback signal,
-    so the slot still surfaces as "install this" instead of silently
-    vanishing from the picker (and from preflight_models(), which walks the
-    same slots). A single-option enum whose lone value is itself a stray
-    extension-like string is the residual false-positive this cannot rule
-    out; this validation is best-effort."""
-    opts = options or []
-    if len(opts) > 1:
-        hits = sum(1 for o in opts if o.lower().endswith(_MODEL_FILE_EXTS))
-        return hits >= max(1, len(opts) // 2)
-    if opts and opts[0].lower().endswith(_MODEL_FILE_EXTS):
-        return True
-    return bool(current) and current.lower().endswith(_MODEL_FILE_EXTS)
 
 
 def model_type_for_node(class_type: str) -> str:
@@ -2739,6 +2659,40 @@ _IMAGE_SIGNATURES: tuple[tuple[tuple[int, bytes], ...], ...] = (
 )
 
 
+# Magic-byte signatures of the audio and video containers ComfyUI's LoadAudio and
+# LoadVideo nodes read (both decode through PyAV).
+_AUDIO_SIGNATURES: tuple[tuple[tuple[int, bytes], ...], ...] = (
+    ((0, b"RIFF"), (8, b"WAVE")),                  # WAV
+    ((0, b"ID3"),),                                # MP3 with an ID3 tag
+    ((0, b"\xff\xfb"),), ((0, b"\xff\xf3"),), ((0, b"\xff\xf2"),),  # MP3 frame
+    ((0, b"fLaC"),),                               # FLAC
+    ((0, b"OggS"),),                               # Ogg (Vorbis, Opus)
+    ((4, b"ftyp"),),                               # MP4 / M4A
+)
+_VIDEO_SIGNATURES: tuple[tuple[tuple[int, bytes], ...], ...] = (
+    ((4, b"ftyp"),),                               # MP4, MOV, M4V
+    ((0, b"\x1a\x45\xdf\xa3"),),                   # Matroska, WebM
+    ((0, b"RIFF"), (8, b"AVI ")),                  # AVI
+    ((0, b"OggS"),),                               # Ogg
+    ((0, b"GIF87a"),), ((0, b"GIF89a"),),          # animated GIF
+)
+_SIGNATURES_BY_KIND = {"audio": _AUDIO_SIGNATURES, "video": _VIDEO_SIGNATURES}
+_FORMATS_BY_KIND = {
+    "image": "PNG, JPEG, GIF, BMP, WebP or TIFF",
+    "audio": "WAV, MP3, FLAC, Ogg or M4A",
+    "video": "MP4, MOV, WebM, MKV, AVI, Ogg or GIF",
+}
+
+
+def looks_like_media(head: bytes, kind: str) -> bool:
+    """True when *head* (the first bytes of a file) starts with the signature of
+    a format ComfyUI's loader for *kind* ("image", "audio" or "video") reads."""
+    if kind == "image":
+        return looks_like_image(head)
+    return any(all(head[off:off + len(sig)] == sig for off, sig in windows)
+               for windows in _SIGNATURES_BY_KIND.get(kind, ()))
+
+
 def looks_like_image(head: bytes) -> bool:
     """True when *head* (the first bytes of a file) starts with the signature of
     a raster image format ComfyUI can load."""
@@ -2747,8 +2701,14 @@ def looks_like_image(head: bytes) -> bool:
 
 
 def _upload_image(image_path: Path, api_url: str) -> str:
+    """Upload a local image to ComfyUI: :func:`upload_input` with kind "image"."""
+    return upload_input(image_path, api_url, "image")
+
+
+def upload_input(image_path: Path, api_url: str, kind: str = "image") -> str:
     """
-    Upload a local image to ComfyUI via POST /upload/image.
+    Upload a local image, audio or video file (*kind*) to ComfyUI via POST
+    /upload/image, which stores any file in ComfyUI's input folder.
 
     Sent as ``localm-input-<sha256 prefix><extension>``, which is what
     ``remove_uploaded_input`` checks a file against before deleting it, and
@@ -2766,7 +2726,14 @@ def _upload_image(image_path: Path, api_url: str) -> str:
     """
     with open(image_path, "rb") as f:
         head = f.read(16)
-    if not looks_like_image(head):
+    if kind not in _FORMATS_BY_KIND:
+        raise ValueError(f"cannot upload a {kind!r} input to ComfyUI")
+    if kind != "image" and not looks_like_media(head, kind):
+        raise ValueError(
+            f"{image_path.name} is not in a format this upload supports "
+            f"({_FORMATS_BY_KIND[kind]} - detected from the file's own header, not "
+            f"its extension); refusing to upload it to ComfyUI")
+    if kind == "image" and not looks_like_image(head):
         # Does NOT say "is not an image": this allowlist is narrower than
         # "image". localm itself accepts .heic/.heif elsewhere (gui/web.py
         # _SHARE_IMAGE_EXTS, i.e. an ordinary iPhone photo), and those are
@@ -2778,7 +2745,11 @@ def _upload_image(image_path: Path, api_url: str) -> str:
             f"own header, not its extension); refusing to upload it to ComfyUI")
     boundary = "LocalcoderUploadBoundary"
     img_bytes = image_path.read_bytes()
-    content_type = "image/jpeg" if image_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+    if kind == "image":
+        content_type = ("image/jpeg" if image_path.suffix.lower() in (".jpg", ".jpeg")
+                        else "image/png")
+    else:
+        content_type = "application/octet-stream"
     extension = "".join(c for c in image_path.suffix.lower() if c == "." or c.isalnum())
     upload_name = f"localm-input-{hashlib.sha256(img_bytes).hexdigest()[:32]}{extension}"
 
@@ -3374,9 +3345,11 @@ def remove_uploaded_input(api_url: str, uploaded_input: str, *,
 
 
 class UploadedInputCopy:
-    """The source image one job uploaded to ComfyUI, removed however the job ends.
+    """The input files one job uploaded to ComfyUI, removed however the job ends.
 
-    A no-op when *name* is None (nothing was uploaded) or *delete_outputs* is off.
+    *name* is one uploaded name, a list of them, or None; :meth:`add` records a
+    name uploaded later. A no-op when nothing was uploaded or *delete_outputs* is
+    off.
     The generator sets ``prompt_id`` once ComfyUI accepts the job.
 
     An unfinished job is stopped first: it is cancelled again if ComfyUI still lists
@@ -3384,10 +3357,13 @@ class UploadedInputCopy:
     the copy stays and the warning says so. A queue that cannot be read counts as
     stopped."""
 
-    def __init__(self, name: Optional[str], api_url: str, *, delete_outputs: bool,
+    def __init__(self, name, api_url: str, *, delete_outputs: bool,
                  comfy_output_dir: Optional[str] = None,
                  comfy_workdir: Optional[str] = None) -> None:
-        self.name = name
+        if isinstance(name, (list, tuple)):
+            self.names = [str(n) for n in name if n]
+        else:
+            self.names = [str(name)] if name else []
         self.api_url = api_url
         self.delete_outputs = delete_outputs
         self.comfy_output_dir = comfy_output_dir
@@ -3411,27 +3387,41 @@ class UploadedInputCopy:
             raise
         return ok, _with_warning(message, self._remove(finished=ok))
 
+    @property
+    def name(self) -> Optional[str]:
+        """The first uploaded name, or None."""
+        return self.names[0] if self.names else None
+
+    def add(self, name: str) -> None:
+        """Record one more uploaded file name to remove when the job ends."""
+        if name:
+            self.names.append(str(name))
+
     def _remove(self, *, finished: bool) -> str:
-        """Remove the copy. *finished* False stops an unfinished job first. Returns
-        a WARNING line, or "". Never raises an ``Exception``."""
-        if not (self.name and self.delete_outputs):
+        """Remove every copy. *finished* False stops an unfinished job first.
+        Returns WARNING lines, or "". Never raises an ``Exception``."""
+        if not (self.names and self.delete_outputs):
             return ""
+        return "\n".join(w for w in (self._remove_one(n, finished=finished)
+                                      for n in dict.fromkeys(self.names)) if w)
+
+    def _remove_one(self, name: str, *, finished: bool) -> str:
         jobs = _TRACKED_JOBS.get()
         if jobs is not None:
-            jobs.uploads.pop(self.name, None)
+            jobs.uploads.pop(name, None)
         try:
             if (not finished and self.prompt_id
                     and not _comfy_job_stopped(self.api_url, self.prompt_id)):
                 reason = ("ComfyUI did not stop this job, so a copy of your input "
-                          "image stays in its input folder")
-            elif _input_in_use(self.name, jobs):
+                          "file stays in its input folder")
+            elif _input_in_use(name, jobs):
                 reason = ""
             else:
                 reason = remove_uploaded_input(
-                    self.api_url, self.name, comfy_output_dir=self.comfy_output_dir,
+                    self.api_url, name, comfy_output_dir=self.comfy_output_dir,
                     comfy_workdir=self.comfy_workdir)
         except Exception as e:
-            reason = f"a copy of your input image may remain in ComfyUI's input folder ({e})"
+            reason = f"a copy of your input file may remain in ComfyUI's input folder ({e})"
         return f"WARNING: {reason}." if reason else ""
 
 

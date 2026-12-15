@@ -244,6 +244,56 @@ def delete_workflow(media: str, name: str) -> None:
     if selected_name(media) == p.name:
         raise ValueError("cannot delete the active workflow; select another first")
     p.unlink()
+    fields = _fields_path(media, p.name)
+    if fields.is_file():
+        fields.unlink()
+
+
+# ---------------------------------------------------------------------------
+#  Fields shown per workflow
+# ---------------------------------------------------------------------------
+
+MAX_SHOWN_FIELDS = 64
+
+
+def _fields_path(media: str, name: Optional[str]) -> Path:
+    """``<workflow stem>.fields`` beside the workflow, or ``default.fields`` for the
+    built-in workflow (*name* None). Raises ValueError on an invalid name."""
+    stem = Path(name).stem if name else "default"
+    return _confined(media, f"{stem}.fields")
+
+
+def read_shown_fields(media: str, name: Optional[str],
+                      valid: Optional[set] = None) -> list:
+    """The ``node_id.input`` keys shown for workflow *name*, in order; keys not in
+    *valid* (when given) are left out. ``[]`` when none were saved or the file
+    cannot be read."""
+    try:
+        data = json.loads(_fields_path(media, name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    keys = [k for k in data if isinstance(k, str)] if isinstance(data, list) else []
+    return [k for k in keys if valid is None or k in valid][:MAX_SHOWN_FIELDS]
+
+
+def write_shown_fields(media: str, name: Optional[str], keys: list) -> list:
+    """Save the ``node_id.input`` keys shown for workflow *name* and return them.
+    Raises ValueError for more than ``MAX_SHOWN_FIELDS`` keys or a key that is not
+    ``<node id>.<input>``."""
+    if len(keys) > MAX_SHOWN_FIELDS:
+        raise ValueError(f"at most {MAX_SHOWN_FIELDS} fields")
+    out = []
+    for k in keys:
+        if not (isinstance(k, str) and 0 < len(k) <= 200 and "." in k.strip(".")):
+            raise ValueError(f"not a field key: {k!r}")
+        if k not in out:
+            out.append(k)
+    from localm.storekit import atomic_write
+    with _lock_for(media):
+        p = _fields_path(media, name)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(p, json.dumps(out))
+    return out
 
 
 # ---------------------------------------------------------------------------
