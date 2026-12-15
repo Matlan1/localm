@@ -1330,6 +1330,7 @@
   "models.detail.size": "Tamaño",
   "models.detail.source": "Origen",
   "models.detail.status": "Estado",
+  "models.detail.scan": "Análisis de integridad",
   "models.detail.statusActiveLoaded": "activo, cargado",
   "models.detail.statusActiveNotLoaded": "activo, no cargado",
   "models.detail.statusRegistered": "registrado",

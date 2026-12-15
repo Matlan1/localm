@@ -1304,6 +1304,7 @@
   "models.detail.size": "Größe",
   "models.detail.source": "Quelle",
   "models.detail.status": "Status",
+  "models.detail.scan": "Integritätsprüfung",
   "models.detail.statusActiveLoaded": "aktiv, geladen",
   "models.detail.statusActiveNotLoaded": "aktiv, nicht geladen",
   "models.detail.statusRegistered": "registriert",

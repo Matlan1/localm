@@ -1963,6 +1963,26 @@ def _file_format(path: Path) -> str:
     return suffix.lstrip(".") or "file"
 
 
+_SCAN_TONE_STYLE = {"bad": "red", "warn": "yellow", "ok": "green", "dim": "dim"}
+
+
+def _scan_cell(info: dict, path: Path) -> str:
+    """The Scan column cell of a ``localm list`` row: the integrity-scan state of
+    the model named in words, coloured by its tone, or ``-`` for a model the
+    scan does not cover."""
+    from . import model_scan
+    try:
+        words = model_scan.state_words(model_scan.integrity_summary(info, path))
+    except Exception:  # noqa: BLE001 - one bad record must not fail the whole listing.
+        logger.warning("could not read the integrity record of %s", path, exc_info=True)
+        words = ("scan record unreadable", "warn")
+    if words is None:
+        return "-"
+    label, tone = words
+    style = _SCAN_TONE_STYLE[tone]
+    return f"[{style}]{label}[/{style}]"
+
+
 def list_models(type_filter: Optional[str] = None) -> None:
     from rich.markup import escape
 
@@ -1986,6 +2006,7 @@ def list_models(type_filter: Optional[str] = None) -> None:
     table.add_column("Role", style="magenta")
     table.add_column("Size", justify="right", style="green")
     table.add_column("Source", style="dim")
+    table.add_column("Scan")
     table.add_column("Path", style="dim", overflow="fold")
 
     for name, info in sorted(reg.items()):
@@ -1999,7 +2020,7 @@ def list_models(type_filter: Optional[str] = None) -> None:
             # to a safe charset - Table.add_row() parses "[...]" the same as
             # console.print().
             table.add_row(f"[red]{escape(name)}[/red]", "[red]corrupt[/red]", "-",
-                          "[red]-[/red]", "-",
+                          "[red]-[/red]", "-", "-",
                           "[red](malformed registry entry)[/red]")
             continue
         path = Path(epath)
@@ -2026,7 +2047,8 @@ def list_models(type_filter: Optional[str] = None) -> None:
             size = "[red]-[/red]"
             name_cell = f"[red]{escape(name)}[/red]"
 
-        table.add_row(name_cell, kind, role, size, source, escape(str(path)))
+        table.add_row(name_cell, kind, role, size, source, _scan_cell(info, path),
+                      escape(str(path)))
 
     console.print(table)
 

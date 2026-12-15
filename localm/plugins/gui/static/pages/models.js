@@ -1036,6 +1036,8 @@ export async function showModelDetail(name) {
       } else row.appendChild(document.createTextNode(String(v)));
       body.appendChild(row);
     }
+    const scanRow = scanDetailRow(name, data.integrity);
+    if (scanRow) body.appendChild(scanRow);
   });
 }
 
@@ -1104,10 +1106,10 @@ const SCAN_MARK_LOOK = {
 // The small icon for a scan state that is not a finding: the state's label
 // and hint are its tooltip and its accessible name, so it is noticeable only
 // when looked for and never absent from the page. Null while the marks are
-// switched off, unless the state is one that always shows.
-function integrityMark(state, labelKey, lines, hintKey, vars) {
+// switched off, unless the state is one that always shows or *always* is set.
+function integrityMark(state, labelKey, lines, hintKey, vars, always) {
   const look = SCAN_MARK_LOOK[state];
-  if (!_showScanMarks && !look.always) return null;
+  if (!_showScanMarks && !look.always && !always) return null;
   const label = t(labelKey);
   const mark = iconEl(look.icon, look.cls ? "scan-mark " + look.cls : "scan-mark");
   mark.dataset.scanState = state;
@@ -1139,31 +1141,47 @@ function integrityPill(cls, labelKey, lines, hintKey, vars) {
 // SCAN_MARK_LOOK) with the text in its tooltip. A scan that could not check
 // everything or whose record is unreadable says nothing about the model being
 // unsafe, and never reads as clean.
-function integrityBadgeFor(m) {
+// What the scan state of model *m* says: its state key (the SCAN_MARK_LOOK keys,
+// plus "unsafe" and "check" for a finding the user has not kept), the label key,
+// the detail lines, the hint key and the text variables. Null for a model the
+// scan does not cover. A verdict this page does not know reads as unreadable.
+function integrityDescribe(m) {
   const res = m.integrity;
   if (!res) return null;
   const vars = { name: m.name, when: res.acknowledged };
-  if (res.state === "missing") return integrityMark("missing", "models.integrity.notScanned", [], "models.integrity.notScannedHint", vars);
-  if (res.state === "stale") return integrityMark("stale", "models.integrity.notScanned", [], "models.integrity.staleHint", vars);
-  if (res.state === "pending") return integrityMark("pending", "models.integrity.pending", [], "models.integrity.pendingHint", vars);
-  if (res.state !== "fresh") return integrityMark("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint", vars);
-  if (res.verdict === "sampled") return integrityMark("sampled", "models.integrity.sampled", res.sampled || [], "models.integrity.sampledHint", vars);
-  if (res.verdict === "incomplete") return integrityMark("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint", vars);
+  const d = (state, labelKey, lines, hintKey) => ({ state, labelKey, lines, hintKey, vars });
+  if (res.state === "missing") return d("missing", "models.integrity.notScanned", [], "models.integrity.notScannedHint");
+  if (res.state === "stale") return d("stale", "models.integrity.notScanned", [], "models.integrity.staleHint");
+  if (res.state === "pending") return d("pending", "models.integrity.pending", [], "models.integrity.pendingHint");
+  if (res.state !== "fresh") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
+  if (res.verdict === "sampled") return d("sampled", "models.integrity.sampled", res.sampled || [], "models.integrity.sampledHint");
+  if (res.verdict === "incomplete") return d("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint");
   if (res.verdict === "clean") {
     const on = scannedOn(res.scanned_at);
-    return integrityMark("clean", "models.integrity.clean", on ? [t("models.integrity.scannedOn", { when: on })] : [], "models.integrity.cleanHint", vars);
+    return d("clean", "models.integrity.clean", on ? [t("models.integrity.scannedOn", { when: on })] : [], "models.integrity.cleanHint");
   }
-  if (res.verdict !== "findings") return integrityMark("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint", vars);
+  if (res.verdict !== "findings") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
   const lines = res.findings || [];
-  if (res.acknowledged) return integrityMark("kept", "models.integrity.kept", lines, "models.integrity.keptHint", vars);
-  const high = res.severity !== "medium";
-  const badge = el("button", "job-state " + (high ? "st-error" : "st-warn"),
-    t(high ? "models.integrity.findings" : "models.integrity.check"));
+  if (res.acknowledged) return d("kept", "models.integrity.kept", lines, "models.integrity.keptHint");
+  return res.severity !== "medium"
+    ? d("unsafe", "models.integrity.findings", lines, "models.integrity.findingsHint")
+    : d("check", "models.integrity.check", lines, "models.integrity.checkHint");
+}
+
+// The scan mark or finding button of model *m*, or null. *always* draws the
+// marks even with the Show model scan marks setting off.
+function integrityBadgeFor(m, always) {
+  const d = integrityDescribe(m);
+  if (!d) return null;
+  if (d.state !== "unsafe" && d.state !== "check") {
+    return integrityMark(d.state, d.labelKey, d.lines, d.hintKey, d.vars, always);
+  }
+  const badge = el("button", "job-state " + (d.state === "unsafe" ? "st-error" : "st-warn"), t(d.labelKey));
   badge.type = "button";
-  badge.title = lines.join("\n") + "\n\n" + t(high ? "models.integrity.findingsHint" : "models.integrity.checkHint", vars);
+  badge.title = d.lines.join("\n") + "\n\n" + t(d.hintKey, d.vars);
   badge.onclick = async () => {
     const ok = await confirmDangerAsync(t("models.integrity.keepTitle", { name: m.name }),
-      lines.join("\n") + "\n\n" + t("models.integrity.keepMessage"),
+      d.lines.join("\n") + "\n\n" + t("models.integrity.keepMessage"),
       t("models.integrity.keepConfirm"));
     if (!ok) return;
     const r = await fetch("/api/models/integrity/keep", {
@@ -1175,6 +1193,22 @@ function integrityBadgeFor(m) {
     refreshModelsPage();
   };
   return badge;
+}
+
+// The "Integrity scan" row of the model detail: the mark (always drawn), its
+// label, every detail line and the hint. Null for a model the scan does not cover.
+function scanDetailRow(name, integrity) {
+  const m = { name, integrity };
+  const d = integrityDescribe(m);
+  if (!d) return null;
+  const row = el("div", "log-entry");
+  row.appendChild(el("span", "t", t("models.detail.scan")));
+  const badge = integrityBadgeFor(m, true);
+  row.appendChild(badge);
+  if (badge.tagName !== "BUTTON") row.appendChild(document.createTextNode(" " + t(d.labelKey)));
+  for (const line of d.lines) row.appendChild(el("div", "sub", line));
+  row.appendChild(el("div", "sub", t(d.hintKey, d.vars)));
+  return row;
 }
 
 /** The vision pill for a `vision` field, or null when there must be no pill.

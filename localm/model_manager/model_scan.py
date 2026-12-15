@@ -251,6 +251,35 @@ def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
     return out
 
 
+def state_words(summary: Optional[dict]) -> Optional[tuple[str, str]]:
+    """``(label, tone)`` naming the scan state in *summary* (an
+    ``integrity_summary`` result) for a text display. *tone* is ``bad``,
+    ``warn``, ``ok`` or ``dim``. A fresh record whose verdict is not one this
+    localm writes reads as an unreadable record, never as clean. None when
+    *summary* is None."""
+    if summary is None:
+        return None
+    state = summary.get("state")
+    if state in (STATE_MISSING, STATE_STALE):
+        return "not scanned", "dim"
+    if state == STATE_PENDING:
+        return "scan not finished", "dim"
+    verdict = summary.get("verdict")
+    if state != STATE_FRESH or verdict not in _VERDICTS:
+        return "scan record unreadable", "warn"
+    if verdict == VERDICT_SAMPLED:
+        return "partly checked", "dim"
+    if verdict == VERDICT_INCOMPLETE:
+        return "scan incomplete", "warn"
+    if verdict == VERDICT_CLEAN:
+        return "checked, nothing found", "ok"
+    if verdict == VERDICT_FINDINGS:
+        if summary.get("acknowledged"):
+            return "kept as is", "warn"
+        return ("check file", "warn") if summary.get("severity") == SEVERITY_MEDIUM else ("unsafe file", "bad")
+    return "scan record unreadable", "warn"
+
+
 def stored_result(entry: Optional[dict], path: Optional[Path] = None) -> Optional[dict]:
     """The integrity result stored on registry *entry* when ``integrity_state``
     calls it fresh; else None."""

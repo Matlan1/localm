@@ -1431,6 +1431,7 @@ export const I18N_EN = {
   "models.detail.size": "Size",
   "models.detail.source": "Source",
   "models.detail.status": "Status",
+  "models.detail.scan": "Integrity scan",
   "models.detail.statusActiveLoaded": "active, loaded",
   "models.detail.statusActiveNotLoaded": "active, not loaded",
   "models.detail.statusRegistered": "registered",
