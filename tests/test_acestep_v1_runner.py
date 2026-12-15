@@ -57,6 +57,18 @@ def test_cooperative_cancel_returns_without_killing_the_worker(fake, tmp_path, m
         r.generate("m.safetensors", REQUEST, str(tmp_path / "a.wav"),
                    cancel_check=lambda: time.monotonic() - start > 1.0)
     assert sorted(os.listdir(tmp_path)) == []
+    assert r.is_alive()
+
+
+def test_a_failed_job_leaves_a_file_that_was_already_at_the_output_path(fake, tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALM_ACESTEP_V1_TEST_MODE", "budget")
+    earlier = tmp_path / "a.wav"
+    earlier.write_bytes(b"earlier song")
+    (tmp_path / "a.wav.part").write_bytes(b"half")
+    with pytest.raises(V1BudgetRefused):
+        fake().generate("m.safetensors", REQUEST, str(earlier))
+    assert sorted(os.listdir(tmp_path)) == ["a.wav"]
+    assert earlier.read_bytes() == b"earlier song"
 
 
 def test_worker_exit_is_reported_with_its_code(fake, tmp_path, monkeypatch):

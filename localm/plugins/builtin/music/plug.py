@@ -35,6 +35,7 @@ from localm.audit import carry_request_privacy
 from localm.media import gallery, held
 from localm.media import paths as media_paths
 from localm.media.native_models import check_request
+from localm.media.acestep_v1 import constants as v1_constants
 from localm.plugins.media_config import (
     media_keep_check, media_session_is_private, range_refusal,
 )
@@ -128,7 +129,8 @@ async def _require_native_acceptance(req: MusicRequest) -> None:
             return native.refusal(
                 model_overrides=req.model_overrides, sampler_name=req.sampler_name,
                 scheduler=req.scheduler, lyrics_strength=req.lyrics_strength, s=s,
-                acestep_v1=req.acestep_v1)
+                acestep_v1=req.acestep_v1, steps=req.steps, cfg=req.cfg, shift=req.shift,
+                duration_seconds=req.duration_seconds)
         return refusal(
             model_overrides=req.model_overrides, sampler_name=req.sampler_name,
             scheduler=req.scheduler, lyrics_strength=req.lyrics_strength)
@@ -151,7 +153,8 @@ async def music(req: MusicRequest, request: Request):
         raise HTTPException(400, f"Steps must be between 1 and {NATIVE_STEPS_MAX}")
     if (req.sampler_name is not None or req.scheduler is not None
             or req.lyrics_strength is not None or req.model_overrides
-            or req.acestep_v1 is not None):
+            or req.acestep_v1 is not None or req.cfg is not None or req.shift is not None
+            or not v1_constants.MIN_DURATION_S <= req.duration_seconds <= v1_constants.MAX_DURATION_S):
         await _require_native_acceptance(req)
     from localm.debuglog import logger
     logger.info("music: %d-char tags (duration=%gs)",
@@ -203,7 +206,8 @@ async def music(req: MusicRequest, request: Request):
             refused = native.refusal(
                 model_overrides=req.model_overrides, sampler_name=req.sampler_name,
                 scheduler=req.scheduler, lyrics_strength=req.lyrics_strength, s=s,
-                acestep_v1=req.acestep_v1)
+                acestep_v1=req.acestep_v1, steps=req.steps, cfg=req.cfg, shift=req.shift,
+                duration_seconds=req.duration_seconds)
             if refused:
                 job.push({"type": "line", "text": refused})
                 return False

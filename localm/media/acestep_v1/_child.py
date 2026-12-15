@@ -40,9 +40,9 @@ def _fake_generate(mode: str, payload: dict, resp_q, cancel_event):
 
 
 def configure_environment() -> None:
-    """Offline model loading, and the convolution find mode: a convolution shape the GPU
-    library has not seen takes its top-ranked solver instead of being timed against every
-    candidate. A mode the person already set stays."""
+    """Set offline model loading and the GPU library's convolution find mode (FAST: the
+    top-ranked solver is taken without timing candidates). A find mode the person already
+    set stays."""
     from localm import comgr_temp
     comgr_temp.register()
     os.environ["HF_HUB_OFFLINE"] = "1"

@@ -2,8 +2,7 @@
 """Latent to waveform decode of ACE-Step v1, tiled to a VRAM budget.
 
 A song longer than one call decodes in autoencoder calls that all have the same input
-width and vocoder calls that all have the same input width, whatever its length, so the GPU
-library meets each convolution shape once."""
+width and vocoder calls that all have the same input width, whatever its length."""
 
 from . import V1Cancelled
 from .constants import (DCAE_BYTES_PER_FRAME, DCAE_OVERLAP, HOP, LATENT_SCALE, LATENT_SHIFT,
@@ -16,9 +15,7 @@ def window_frames(free_bytes: int, total_bytes: int, bytes_per_frame: int = DCAE
     """Latent window of the autoencoder decode: the largest whose call (the window plus
     *overlap* frames of context on each side) keeps the card's total use (already-held
     memory plus the call's working set) within *margin* of *total_bytes*, rounded down to
-    a multiple of ``WINDOW_STEP`` and kept between ``MIN_WINDOW`` and ``MAX_WINDOW``. The
-    few distinct sizes let the GPU library reuse its per-shape tuning from one song to the
-    next."""
+    a multiple of ``WINDOW_STEP`` and kept between ``MIN_WINDOW`` and ``MAX_WINDOW``."""
     used = total_bytes - free_bytes
     room = int(total_bytes * margin) - used
     fit = ((room // bytes_per_frame) - 2 * overlap) // WINDOW_STEP * WINDOW_STEP

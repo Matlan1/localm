@@ -8,7 +8,7 @@ from . import V1Error
 from .constants import MAX_LYRIC_TOKENS, TRAINING_LANGUAGES
 
 _identifier = None
-# The identifier's label for Norwegian is "no"; the training tag is "nb".
+# Maps between the identifier's Norwegian label ("no") and the training tag ("nb").
 _IDENTIFIER_LABELS = {"nb": "no"}
 _TRAINING_LABELS = {"no": "nb"}
 

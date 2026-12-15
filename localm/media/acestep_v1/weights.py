@@ -48,7 +48,7 @@ def missing_parts(keys) -> list:
 def build_tokenizer(spiece: bytes):
     """A fast tokenizer for the UMT5 prompt encoder from the checkpoint's sentencepiece
     bytes: truncates at 256 tokens and ends every sequence with the end-of-sequence id.
-    Byte fallback is not part of fast tokenizers, as in the reference tokenizer."""
+    Characters outside the vocabulary map to the unknown token (no byte fallback)."""
     from transformers.convert_slow_tokenizer import T5Converter
 
     with tempfile.TemporaryDirectory() as folder:

@@ -32,14 +32,32 @@ def checkpoint_path(entry: Optional[dict]) -> Optional[Path]:
 
 
 def checkpoint_for(value: str, reg: Optional[dict] = None) -> Optional[Path]:
-    """The v1 checkpoint file a configured *value* (a registry model name) names, else None."""
+    """The v1 checkpoint file a configured *value* (a registry model name or a file path) names,
+    else None."""
     value = (value or "").strip()
     if not value:
         return None
     if reg is None:
         from localm.config import load_registry
         reg = load_registry()
-    return checkpoint_path(reg.get(value))
+    entry = reg.get(value)
+    if entry is None:
+        entry = _entry_for_path(value, reg)
+    return checkpoint_path(entry)
+
+
+def _entry_for_path(value: str, reg: dict) -> Optional[dict]:
+    """The registry entry whose file is *value* (a path), else a bare entry for *value*
+    when it names an existing file; None otherwise."""
+    try:
+        target = Path(value).resolve()
+    except (OSError, ValueError):
+        return None
+    for entry in reg.values():
+        raw = entry.get("path") if isinstance(entry, dict) else None
+        if isinstance(raw, str) and raw and Path(raw).resolve() == target:
+            return entry
+    return {"path": str(target)} if target.is_file() else None
 
 
 def listed_checkpoints(reg: dict) -> list:

@@ -40,7 +40,8 @@ def _engine(s: dict) -> str:
 
 def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
             lyrics_strength=None, s: Optional[dict] = None, acestep_v1=None,
-            steps=None, cfg=None, shift=None, **_ignored) -> Optional[str]:
+            steps=None, cfg=None, shift=None, duration_seconds=None,
+            **_ignored) -> Optional[str]:
     """Why the native backend cannot honour a request with these inputs, or
     None. Checked before any download, VRAM handover or load. *s* (the job's
     settings) lets the ACE-Step v1 engine, which applies the lyrics strength and
@@ -60,6 +61,11 @@ def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
         if scheduler is not None:
             return ("ACE-Step v1 has no separate sigma scheduler: its sampler setting picks "
                     f"{', '.join(options.SCHEDULERS)}. Leave the scheduler unset.")
+        from localm.media.acestep_v1 import constants
+        low, high = constants.MIN_DURATION_S, constants.MAX_DURATION_S
+        if duration_seconds is not None and not low <= float(duration_seconds) <= high:
+            return (f"ACE-Step v1 makes songs from {low:g} to {high:g} seconds; "
+                    f"{float(duration_seconds):g} seconds was requested")
         chosen = {"steps": steps, "guidance": cfg, "shift": shift, "lyrics_strength": lyrics_strength,
                   "scheduler": sampler_name, **(acestep_v1 or {})}
         try:
@@ -108,8 +114,7 @@ def free_vram(s: dict) -> bool:
     from localm.media.acestep_v1 import shared as v1_shared
     from localm.media.koboldcpp import server
     server.stop()
-    v1_shared.free()
-    return True
+    return v1_shared.free()
 
 
 def _model_paths(s: dict) -> dict:

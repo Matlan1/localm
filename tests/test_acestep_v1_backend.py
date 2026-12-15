@@ -316,3 +316,53 @@ def test_the_refusal_names_a_value_the_reference_cannot_take_before_any_work(reg
     assert "shift" in native.refusal(s=s, shift=0.0)
     assert native.refusal(s=s, sampler_name="pingpong", steps=20, cfg=7.0, shift=2.0, lyrics_strength=2.0,
                           acestep_v1={"oss_steps": [4, 8], "guidance_type": "cfg"}) is None
+
+
+def test_a_settings_value_that_is_a_file_path_routes_to_the_v1_engine(reg, tmp_path):
+    path = reg["ace_step_v1_3.5b"]["path"]
+    from localm.media.acestep_v1 import choice
+    assert choice.checkpoint_for(path, reg) == Path(path)
+    assert native._engine({"native": {"dit": path}}) == "acestep_v1"
+    other = _safetensors(tmp_path / "elsewhere" / "copy.safetensors", V1_TENSORS)
+    assert choice.checkpoint_for(str(other), reg) == other
+    assert choice.checkpoint_for(str(tmp_path / "missing.safetensors"), reg) is None
+
+
+def test_comfyui_refuses_the_v1_options():
+    refusal = music_backend._COMFY_REF.refusal
+    assert "native backend only" in refusal(acestep_v1={"omega": 5.0}, sampler_name=None)
+    assert refusal(sampler_name="euler", lyrics_strength=1.0) is None
+
+
+def test_freeing_vram_reports_a_v1_worker_that_survived(monkeypatch):
+    from localm.media.koboldcpp import server
+    monkeypatch.setattr(server, "stop", lambda: None)
+    monkeypatch.setattr(shared, "free", lambda cancel_check=None: False)
+    assert native.free_vram({}) is False
+    monkeypatch.setattr(shared, "free", lambda cancel_check=None: True)
+    assert native.free_vram({}) is True
+
+
+def test_refusal_names_a_song_length_the_engine_cannot_make(reg):
+    s = dict(V1_SETTINGS)
+    assert "3 to 240 seconds" in native.refusal(s=s, duration_seconds=300.0)
+    assert "3 to 240 seconds" in native.refusal(s=s, duration_seconds=1.0)
+    assert native.refusal(s=s, duration_seconds=240.0) is None
+
+
+def test_the_route_refuses_before_any_handover(reg, tmp_path, monkeypatch, calls):
+    from fastapi.testclient import TestClient
+    from tests.test_music_native_backend import _key, _music_app
+    touched = []
+    for name in ("release_other_native_media", "unload_chat_for_media"):
+        monkeypatch.setattr(f"localm.vram.{name}", lambda *a, _n=name, **k: touched.append(_n))
+    app = _music_app(tmp_path, monkeypatch)
+    h = _key(["music"])
+    base = {"tags": "lofi", "native_models": {"dit": "ace_step_v1_3.5b"}}
+    with TestClient(app) as c:
+        for extra, words in (({"duration_seconds": 300}, "3 to 240 seconds"),
+                             ({"duration_seconds": 10, "cfg": -5}, "guidance"),
+                             ({"duration_seconds": 10, "shift": 500}, "shift")):
+            r = c.post("/api/music", headers=h, json={**base, **extra})
+            assert r.status_code == 400 and words in r.json()["detail"], r.text
+    assert touched == [] and calls["runner"] == 0

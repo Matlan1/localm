@@ -280,7 +280,16 @@ def _comfy_generate(s: dict, tags: str, out_path: Path, *,
         )
 
 
+def _comfy_refusal(*, acestep_v1=None, **_ignored) -> Optional[str]:
+    """Why ComfyUI cannot honour a request: the ACE-Step v1 options apply to the native
+    backend only. None otherwise."""
+    if acestep_v1 is not None:
+        return "The ACE-Step v1 options apply to the native backend only."
+    return None
+
+
 _COMFY_REF = SimpleNamespace(
+    refusal=_comfy_refusal,
     ensure_available=_comfy_ensure_available,
     free_vram=_comfy_free_vram,
     generate=_comfy_generate,

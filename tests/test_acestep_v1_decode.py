@@ -17,26 +17,25 @@ def _no_grad():
         yield
 
 
-def test_window_never_exceeds_the_margin_for_the_measured_per_frame_cost():
+def test_window_is_the_largest_whose_call_fits_the_margin():
     total = 16 * GIB
-    for used_gib in (7.7, 8.0, 9.0, 10.0):
-        free = total - int(used_gib * GIB)
-        window = decode.window_frames(free, total)
-        if window > constants.MIN_WINDOW:
-            call = window + 2 * constants.DCAE_OVERLAP
-            assert int(used_gib * GIB) + call * constants.DCAE_BYTES_PER_FRAME <= constants.VRAM_MARGIN * total
-    assert decode.window_frames(total - 15 * GIB, total) == constants.MIN_WINDOW
+    limit = constants.VRAM_MARGIN * total
+    seen = set()
+    for used_mib in range(6000, 12000, 100):
+        used = used_mib * 1024 ** 2
+        window = decode.window_frames(total - used, total)
+
+        def fits(w):
+            return used + (w + 2 * constants.DCAE_OVERLAP) * constants.DCAE_BYTES_PER_FRAME <= limit
+        assert window == (constants.MAX_WINDOW if fits(constants.MAX_WINDOW) else constants.MIN_WINDOW)
+        seen.add(window)
+    assert seen == {constants.MIN_WINDOW, constants.MAX_WINDOW}
 
 
 def test_a_roomier_card_gets_a_larger_window():
     small = decode.window_frames(4.6 * GIB, 16 * GIB)
     large = decode.window_frames(12 * GIB, 16 * GIB)
     assert small == constants.MIN_WINDOW and large == constants.MAX_WINDOW
-
-
-def test_the_window_is_a_multiple_of_the_step_so_sizes_repeat_between_songs():
-    sizes = {decode.window_frames(int(free * GIB), 16 * GIB) for free in (4.7, 5.0, 5.2, 5.5, 6.0, 8.0)}
-    assert all(w % constants.WINDOW_STEP == 0 for w in sizes) and len(sizes) <= 2
 
 
 class _Dcae:

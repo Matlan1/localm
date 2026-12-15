@@ -29,6 +29,11 @@ _INSTALL_STEP = ("add PyTorch and the Hugging Face packages first, as docs/gpu-s
                  "describes under \"HuggingFace Transformers (PyTorch)\"")
 
 
+def _log():
+    from localm.debuglog import logger
+    return logger
+
+
 def _module_present(module: str) -> bool:
     try:
         return importlib.util.find_spec(module) is not None
@@ -89,8 +94,9 @@ class V1Runner:
             if proc.is_alive():
                 try:
                     proc.kill()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as e:  # noqa: BLE001
+                    _log().warning("ACE-Step v1 worker (pid %s) could not be killed: %s: %s",
+                                   proc.pid, type(e).__name__, e)
                 proc.join(timeout=5)
             if proc.is_alive():
                 still.append(proc)
@@ -124,7 +130,9 @@ class V1Runner:
             if cancel_check is not None and cancel_deadline is None:
                 try:
                     wanted = bool(cancel_check())
-                except Exception:  # noqa: BLE001
+                except Exception as e:  # noqa: BLE001
+                    _log().warning("ACE-Step v1 cancel check raised %s: %s; the job keeps running",
+                                   type(e).__name__, e)
                     wanted = False
                 if wanted:
                     cancel.set()
@@ -153,8 +161,9 @@ class V1Runner:
                 if on_event is not None:
                     try:
                         on_event(msg)
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as e:  # noqa: BLE001
+                        _log().warning("ACE-Step v1 progress callback raised %s: %s",
+                                       type(e).__name__, e)
                 continue
             if cancel_deadline is not None:
                 cancel.clear()
@@ -180,7 +189,8 @@ class V1Runner:
         *request* carries ``tags``, ``lyrics``, ``duration`` (3 to 240 s), ``seed`` and
         ``options`` (the fields of :class:`SamplerOptions`; unset ones take their defaults). Returns ``{"seconds", "device", "elapsed_s", ...}``. Raises
         :class:`V1Cancelled`, :class:`V1BudgetRefused` or :class:`V1Error`; a failed or
-        cancelled job leaves no file at *out_path* and no ``.part`` file beside it."""
+        cancelled job leaves no ``.part`` file beside *out_path* and no new file at it (a file already
+        at *out_path* before the job is left as it was)."""
         check_request(request)
         if not os.environ.get("LOCALM_ACESTEP_V1_TEST_MODE"):
             check_dependencies()
@@ -188,6 +198,7 @@ class V1Runner:
         needed = estimate_bytes(Path(model_path).stat().st_size) if os.path.exists(model_path) else 0
         payload = dict(request, model_path=str(model_path), out_path=str(out_path),
                        device_index=device_index, needed_bytes=needed)
+        existed = os.path.exists(out_path)
         if not self.is_alive():
             self.shutdown(grace=0)
             self._spawn()
@@ -197,7 +208,7 @@ class V1Runner:
         try:
             return self._wait(timeout, on_event, cancel_check)
         except BaseException:
-            for leftover in (out_path, out_path + ".part"):
+            for leftover in ((out_path + ".part",) if existed else (out_path, out_path + ".part")):
                 try:
                     os.unlink(leftover)
                 except OSError:
@@ -228,18 +239,19 @@ class V1Runner:
         if proc.is_alive() and grace > 0 and self._req_q is not None:
             try:
                 self._req_q.put(("shutdown", None))
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                _log().warning("ACE-Step v1 worker shutdown request failed: %s: %s",
+                               type(e).__name__, e)
             proc.join(timeout=grace)
         if proc.is_alive():
             try:
                 proc.kill()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                _log().warning("ACE-Step v1 worker (pid %s) could not be killed: %s: %s",
+                               proc.pid, type(e).__name__, e)
             proc.join(timeout=5)
         if proc.is_alive():
-            from localm.debuglog import logger
-            logger.warning("ACE-Step v1 worker (pid %s) kept running after it was killed", proc.pid)
+            _log().warning("ACE-Step v1 worker (pid %s) kept running after it was killed", proc.pid)
             self._survivors.append(proc)
         self._reset()
         return not self._survivors
