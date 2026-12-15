@@ -22,6 +22,9 @@ permanent public record of what shipped and are never rewritten; the in-progress
   recorded it uses the `.cache` folder inside the install, or else finds the uv cache that holds
   the installed packages (a portable install also keeps its own Python folder). On Windows it installs its own copies of the files instead of links into the cache.
   This also applies to updating from 0.3.5 or 0.3.6b1 to this version.
+- Repair (`localm update --repair`) replaces a package whose library LocaLM itself has loaded, also
+  on a drive without hard links (for example exFAT), and puts every file back when the reinstall
+  fails.
 
 ## [0.3.6b1] - 2026-12-11
 
