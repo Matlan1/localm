@@ -1296,8 +1296,9 @@ def _restore_venv(copy: Path, venv: Path, *, own: bool = False, only=None,
     keep = {}
     for name in changed:
         if name in was:
-            for rel in _record(site_was, was[name]["dir"]):
-                src = site_was / rel
+            listed = [site_was / rel for rel in _record(site_was, was[name]["dir"])]
+            listed += [f for f in (site_was / was[name]["dir"]).rglob("*") if f.is_file()]
+            for src in listed:
                 if _inside(src, copy) and src.is_file():
                     keep[(venv_r / src.resolve().relative_to(copy_r))] = src
     unchanged, remove = set(), {}
@@ -1338,7 +1339,15 @@ def _restore_venv(copy: Path, venv: Path, *, own: bool = False, only=None,
     errors = []
     for name in changed:
         if name in now:
-            shutil.rmtree(site_now / now[name]["dir"], ignore_errors=True)
+            folder = site_now / now[name]["dir"]
+            if force and name in was and now[name]["dir"] == was[name]["dir"]:
+                for f in [f for f in folder.rglob("*") if f.is_file() and f.resolve() not in keep]:
+                    try:
+                        f.unlink()
+                    except OSError as e:
+                        errors.append(f"remove {f.name}: {e}")
+            else:
+                shutil.rmtree(folder, ignore_errors=True)
     for dst, src in keep.items():
         if dst in unchanged:
             continue

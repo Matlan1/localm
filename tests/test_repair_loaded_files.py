@@ -359,10 +359,11 @@ updater._deps_env = lambda target: dict(os.environ)
 
 
 def runner(cmd):
-    if os.environ.get("HALFWAY") == "1":
+    if os.environ.get("HALFWAY"):
         import shutil
         site = root / ".venv" / "Lib" / "site-packages"
-        shutil.rmtree(site / "alpha-1.0.dist-info")
+        if os.environ["HALFWAY"] == "uninstalled":
+            shutil.rmtree(site / "alpha-1.0.dist-info")
         (site / "alpha" / "new.py").write_text("x = 2\n")
         (site / "alpha" / "data.txt").write_text("two\n")
     flag.write_text("moved")
@@ -435,12 +436,13 @@ def _record_problems(root: Path) -> list:
     return problems
 
 
+@pytest.mark.parametrize("halfway", ["uninstalled", "same dist-info kept"])
 def test_a_repair_killed_with_uv_halfway_leaves_every_package_all_old_by_its_record(
-        repair, world, tmp_path):
+        repair, world, tmp_path, halfway):
     root, _run = repair
     mechanism = Path(updater.__file__).resolve().parent / "update_mechanism"
     flag = tmp_path / "moved.flag"
-    env = {**world.env, "LOCALM_HOME": str(tmp_path / "home"), "HALFWAY": "1"}
+    env = {**world.env, "LOCALM_HOME": str(tmp_path / "home"), "HALFWAY": halfway}
     child = subprocess.Popen(
         [sys.executable, "-c", KILLED, str(root), str(world.uv), str(flag), *SYNC],
         env=env, cwd=str(Path(updater.__file__).resolve().parents[1]),
@@ -452,7 +454,7 @@ def test_a_repair_killed_with_uv_halfway_leaves_every_package_all_old_by_its_rec
             time.sleep(0.2)
         assert flag.exists(), "the repair never reached uv"
         assert (site(root) / "alpha" / "new.py").is_file()
-        assert not (site(root) / "alpha-1.0.dist-info").exists()
+        assert (site(root) / "alpha-1.0.dist-info").exists() == (halfway != "uninstalled")
     finally:
         child.kill()
         child.wait()
