@@ -15,6 +15,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 - **Diagnostics and the model scan are separate in Settings.** In Settings > System > Diagnostics, Run diagnostics runs only the self-checks, and the button formerly named Run with model scan is now Run model scan and scans only the models. Each has its own status line and results, so running one keeps the other's. `POST /api/doctor/run` takes `"self_checks": false` with `"scan_models": true` for a scan on its own, and `GET /api/doctor` reports it under `model_scan`; `localm doctor --scan-models` is unchanged, and `localm scan` is the terminal command that only scans.
 - **The Hugging Face backend now runs on transformers 5.24** as well as 5.22 and 5.23; running setup again installs it.
+- **The automated browser accepts Playwright 1.66.** A new install gets it; an install that moves to it downloads the matching Chromium build again with `localm setup-browser`.
 
 ## [0.3.6b1] - 2026-12-11
 
