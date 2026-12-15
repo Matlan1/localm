@@ -213,6 +213,111 @@ def _confine_qt_profile(path: str) -> None:
     qt.QWebEngineProfile = _ConfinedProfile
 
 
+_QT_PERMISSION_MARK = "_localm_permission_handler"
+_QT_MEDIA_FEATURES = frozenset(
+    {"MediaAudioCapture", "MediaVideoCapture", "MediaAudioVideoCapture"})
+
+
+def _qt_origin(url: Any) -> tuple:
+    """(scheme, host, port) of a QUrl."""
+    return (url.scheme(), url.host(), url.port())
+
+
+def _qt_permission_granted(feature_name: str, origin: tuple, page_origin: tuple) -> bool:
+    """Whether the app window grants *feature_name* to the page at *origin*:
+    microphone, camera and clipboard access, only to the window's own origin
+    *page_origin*; every other request, and every other origin, is denied."""
+    if origin != page_origin:
+        return False
+    return feature_name in _QT_MEDIA_FEATURES or feature_name == "ClipboardReadWrite"
+
+
+def _fix_qt_clipboard() -> str:
+    """Make pywebview's Qt backend answer every feature-permission request.
+
+    Its handler passes bare ints to setFeaturePermission, which PyQt6 rejects
+    with a TypeError inside the slot, so the first navigator.clipboard call
+    never settles. Replaces BrowserView.WebPage.onFeaturePermissionRequested by
+    a handler answering with PermissionPolicy members and granting only what
+    _qt_permission_granted allows. Idempotent. Returns "" when the handler is
+    in place and a short reason when it could not be installed; never raises.
+    Call before webview.start(), on the thread that imports the Qt backend."""
+    try:
+        qt: Any = importlib.import_module("webview.platforms.qt")
+        if not getattr(qt, "is_webengine", False):
+            return "the Qt backend is not QtWebEngine"
+        page_cls = qt.BrowserView.WebPage
+        if getattr(page_cls, _QT_PERMISSION_MARK, False):
+            return ""
+        policy = qt.QWebPage.PermissionPolicy
+        granted = policy.PermissionGrantedByUser
+        denied = policy.PermissionDeniedByUser
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+    def _on_permission(self, url, feature):
+        name = getattr(feature, "name", None) or str(feature).rsplit(".", 1)[-1]
+        allowed = _qt_permission_granted(name, _qt_origin(url), _qt_origin(self.url()))
+        self.setFeaturePermission(url, feature, granted if allowed else denied)
+
+    page_cls.onFeaturePermissionRequested = _on_permission
+    setattr(page_cls, _QT_PERMISSION_MARK, True)
+    return ""
+
+
+_QT_MENU_MARK = "_localm_edit_menu"
+_QT_EDIT_ACTIONS = ("Undo", "Redo", "Cut", "Copy", "Paste", "SelectAll",
+                    "CopyLinkToClipboard", "CopyImageToClipboard",
+                    "CopyImageUrlToClipboard")
+
+
+def _fix_qt_edit_menu() -> str:
+    """Give the Qt app window a right-click menu with the editing actions.
+
+    pywebview's Qt backend switches the context menu off unless its debug flag
+    is set, and that flag also opens devtools. Replaces the window class's
+    contextMenuEvent and setContextMenuPolicy so a right click shows only the
+    standard menu's Undo, Redo, Cut, Copy, Paste, Select all, Copy link address
+    and Copy image entries that apply where it was clicked, plus Select all.
+    Idempotent. Returns "" when the menu is in place and a short reason when
+    it could not be installed; never raises. Call before webview.start(), on
+    the thread that imports the Qt backend."""
+    try:
+        qt: Any = importlib.import_module("webview.platforms.qt")
+        if not getattr(qt, "is_webengine", False):
+            return "the Qt backend is not QtWebEngine"
+        view_cls = qt.BrowserView.WebView
+        if getattr(view_cls, _QT_MENU_MARK, False):
+            return ""
+        base = qt.QWebView
+        web_action = qt.QWebPage.WebAction
+        wanted = [getattr(web_action, name) for name in _QT_EDIT_ACTIONS]
+        default_policy = qt.QtCore.Qt.ContextMenuPolicy.DefaultContextMenu
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+    def _keep_default_policy(self, policy):
+        base.setContextMenuPolicy(self, default_policy)
+
+    def _edit_menu(self, event):
+        page = self.page()
+        allowed = [page.action(action) for action in wanted]
+        menu = self.createStandardContextMenu()
+        for entry in list(menu.actions()):
+            if entry.isSeparator() or entry not in allowed:
+                menu.removeAction(entry)
+        select_all = page.action(web_action.SelectAll)
+        if select_all not in menu.actions():
+            menu.addAction(select_all)
+        self._localm_edit_menu = menu
+        menu.popup(event.globalPos())
+
+    view_cls.setContextMenuPolicy = _keep_default_policy
+    view_cls.contextMenuEvent = _edit_menu
+    setattr(view_cls, _QT_MENU_MARK, True)
+    return ""
+
+
 def _is_network_path(path: str) -> bool:
     """Whether *path* is on a network location (a UNC path or a mapped network
     drive). Windows only; False elsewhere or when the drive type is unknown."""
@@ -418,6 +523,16 @@ def run_native_window(url: str, name: str = "LocaLM", *,
     threading.Thread(target=_watch_loaded, name="localm-webview-confirm",
                      daemon=True).start()
     start_kwargs = _window_start_kwargs()
+    if start_kwargs.get("gui") == "qt":
+        permission_problem = _fix_qt_clipboard()
+        if permission_problem:
+            logger.warning("appface: the app window's permission requests are not "
+                           "answered (%s); the copy buttons may not work in it",
+                           permission_problem)
+        menu_problem = _fix_qt_edit_menu()
+        if menu_problem:
+            logger.warning("appface: the app window has no right-click menu (%s); "
+                           "Ctrl+C, Ctrl+V and Ctrl+A still work in it", menu_problem)
     download_problem = _allow_window_downloads(webview)
     if download_problem:
         logger.warning("appface: downloads could not be enabled in the app "

@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
-import { $, GIB, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { $, GIB, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { emptyState, iconEl } from "../app/icons.js";
@@ -2334,15 +2334,8 @@ export function renderRecentErrors(list = recentGuiErrors()) {
     const actions = el("div", "actions");
     const copy = el("button", "btn-secondary", t("settings.recentErrors.copy"));
     copy.type = "button";
-    copy.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(entry.text);
-        copy.textContent = t("settings.recentErrors.copied");
-        setTimeout(() => (copy.textContent = t("settings.recentErrors.copy")), 1200);
-      } catch {
-        toast(t("chat.copyBlocked"), true);
-      }
-    };
+    copy.onclick = () => copyTextWithFeedback(copy, entry.text,
+      t("settings.recentErrors.copy"), t("settings.recentErrors.copied"));
     const report = el("button", "btn-secondary", t("settings.recentErrors.report"));
     report.type = "button";
     report.onclick = () => reportGuiErrorEntry(entry);
