@@ -25,6 +25,9 @@ def make_inputs_router(media: str, prefix: str, backend, host):
 
     router = APIRouter()
 
+    class _Unreachable(Exception):
+        pass
+
     class ShownRequest(BaseModel):
         keys: list[str]
 
@@ -64,15 +67,24 @@ def make_inputs_router(media: str, prefix: str, backend, host):
 
         def _do():
             _s, workflow, info, name = _load()
-            view = describe_inputs(workflow, info, [], owner=owner)
-            if view["fields"] is not None:
-                valid = {f["key"] for f in view["fields"]}
-                unknown = [k for k in body.keys if k not in valid]
-                if unknown:
-                    raise ValueError(f"not a field of this workflow: {unknown[0]}")
-            return {"shown": write_shown_fields(media, name, body.keys)}
+            if info is None:
+                raise _Unreachable("ComfyUI's node list could not be read, so the fields "
+                                   "cannot be checked; start ComfyUI and try again.")
+            view = describe_inputs(workflow, info, [], owner=owner, media=media)
+            valid = {f["key"] for f in view["fields"]}
+            unknown = [k for k in body.keys if k not in valid]
+            if unknown:
+                raise ValueError(f"not a field of this workflow: {unknown[0]}")
+            hidden: frozenset = frozenset()
+            if not owner:
+                hidden = frozenset({f["key"] for f in describe_inputs(
+                    workflow, info, [], owner=True, media=media)["fields"]} - valid)
+            saved = write_shown_fields(media, name, body.keys, keep=hidden)
+            return {"shown": [k for k in saved if k in valid]}
         try:
             return await run_in_threadpool_bounded(_do, timeout=20.0)
+        except _Unreachable as e:
+            raise HTTPException(503, str(e)) from e
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         except ThreadCallTimeout as e:

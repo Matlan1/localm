@@ -85,8 +85,8 @@ def resolve_sampler_roles(workflow: dict, info: Optional[dict] = None) -> dict:
     sampler's direct source, unless that node is on the positive branch. ``latent``
     is the head sampler's ``latent_image`` source. A role is ``(None, None)``
     when it cannot be resolved."""
-    roles = {"sampler": (None, None), "positive": (None, None),
-             "negative": (None, None), "latent": (None, None)}
+    roles: dict[str, tuple] = {"sampler": (None, None), "positive": (None, None),
+                               "negative": (None, None), "latent": (None, None)}
     chain = sampler_chain(workflow, info)
     if not chain:
         return roles

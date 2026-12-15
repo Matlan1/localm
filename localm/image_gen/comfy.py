@@ -263,11 +263,19 @@ def _build_image_workflow(
     img2img source and every file of *files*) and notes to show; None when
     ``ok`` is False. Nodes are found by class and by following links from the
     first sampler, never by node id. *check_only* shapes the graph for a model
-    check: files and workflow fields are neither bound nor refused. *api_url*
-    is not used."""
+    check: files and workflow fields are neither bound nor refused. *workflow_inputs*
+    go first, so the call's own values win where both set an input (each such
+    field is a note). *api_url* is not used."""
     warnings: list = []
     if (width is None) != (height is None):
         return False, "width and height must be given together.", None
+    written: dict = {}
+    if not check_only:
+        try:
+            ci.apply_workflow_inputs(workflow, workflow_inputs, info, owner=owner, media="image")
+        except ci.WorkflowInputError as e:
+            return False, str(e), None
+        written = ci.workflow_field_values(workflow, workflow_inputs)
     if width is not None and height is not None:
         if input_image is not None:
             return False, ("An output size cannot be combined with an input image: "
@@ -308,6 +316,9 @@ def _build_image_workflow(
         w, h = _image_dimensions(input_image)
         own = ci.img2img_loader(workflow, info)
         if own is not None:
+            if own in files:
+                return False, (f"Two files were given for \"{ci.node_title(workflow, own)}\": "
+                               "the input image and an input file."), None
             files[own] = input_image
         else:
             vae = find_component_producer(workflow, "vae")
@@ -338,6 +349,10 @@ def _build_image_workflow(
     pos, neg = ci.sampler_text_nodes(workflow, head_id, info) if head_id else ([], [])
     if not ci.write_prompt(workflow, pos, prompt, info):
         warnings.append(ci.NO_PROMPT_WARNING)
+    for ids, which in ((pos, "prompt"), (neg if negative_prompt else [], "negative prompt")):
+        note = ci.prompt_spread_note(workflow, ids, info, which)
+        if note:
+            warnings.append(note)
 
     if guidance is not None:
         for _, node in find_nodes_by_class(workflow, "FluxGuidance"):
@@ -370,7 +385,8 @@ def _build_image_workflow(
             ci.write_prompt(workflow, neg, negative_prompt, info)
         else:
             guider_link = workflow[head_id]["inputs"].get("guider") if head_id else None
-            guider = workflow.get(str(guider_link[0])) if _is_link(guider_link) else None
+            guider = (workflow.get(str(guider_link[0]))
+                      if guider_link is not None and _is_link(guider_link) else None)
             clip_link = (workflow[pos[0]].get("inputs", {}).get("clip") if pos else None)
             if (isinstance(guider, dict) and guider.get("class_type") == "BasicGuider"
                     and _is_link(clip_link)):
@@ -391,18 +407,18 @@ def _build_image_workflow(
                                     "negative": negative_link,
                                     "cfg": cfg if cfg is not None else 3.5}
             else:
-                warnings.append("This workflow has no negative prompt input localm can "
-                                "reach from its sampler, so the negative prompt was not used.")
+                warnings.append(ci.NO_NEGATIVE_WARNING)
 
     set_seed_on_all(workflow, seed)
     if check_only:
         return True, "", ci.PreparedInputs([], warnings)
+    warnings.extend(ci.overridden_fields(workflow, written))
     try:
-        ci.apply_workflow_inputs(workflow, workflow_inputs, info, owner=owner)
         bindings = ci.bind_media_inputs(workflow, files, info)
-    except (ci.WorkflowInputError, ci.MediaInputError) as e:
+    except ci.MediaInputError as e:
         return False, str(e), None
-    return True, "", ci.PreparedInputs(extra_bindings + bindings, warnings)
+    return True, "", ci.PreparedInputs(extra_bindings + bindings, warnings,
+                                      ci.sent_fields(workflow, workflow_inputs))
 
 
 def _write_image_sidecar(
@@ -423,6 +439,7 @@ def _write_image_sidecar(
     start_time: float,
     comfy_console_warning: Optional[str] = None,
     comfy_console_checked: bool = False,
+    record: Optional[dict] = None,
 ) -> str:
     """Write the ``<output>.json`` reproducibility sidecar next to the image.
 
@@ -459,6 +476,7 @@ def _write_image_sidecar(
                        if input_image else None,
             "clip_name1": clip_name1,
             "clip_name2": clip_name2,
+            **(record or {}),
             "elapsed_seconds": round(time.time() - start_time, 1),
             "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
@@ -635,6 +653,9 @@ def generate_image(
         else:
             _con.print(f"[dim]{escape(text)}[/dim]")
 
+    if lora_name and not is_safe_lora_name(lora_name):
+        return False, f"Invalid LoRA name: {lora_name!r}"
+
     # 0. Make sure ComfyUI is up (auto-launching when configured), before the
     # LLM unload below.
     ok, msg = ensure_comfy(api_url, on_progress=_say,
@@ -658,8 +679,6 @@ def generate_image(
     # encoder overrides, img2img, prompt / guidance / LoRA / negative injection,
     # seed). Seed is resolved (or randomised) up front so it lands in the sidecar.
     seed = seed if seed is not None else random.randint(1, 10 ** 12)
-    if lora_name and not is_safe_lora_name(lora_name):
-        return False, f"Invalid LoRA name: {lora_name!r}"
     node_info = _comfy_client.comfy_object_info(api_url)
     ok, msg, prepared = _build_image_workflow(
         workflow,
@@ -869,6 +888,7 @@ def generate_image(
                     start_time=start_time,
                     comfy_console_warning=comfy_console_warning_text,
                     comfy_console_checked=console_checked,
+                    record=prepared.record() if prepared is not None else None,
                 )
 
             comfy_warning = (

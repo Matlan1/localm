@@ -1102,3 +1102,23 @@ def test_every_video_option_reaches_the_native_runner(fake_video, tmp_path):
     init = p["init_image"]
     assert (init["width"], init["height"], init["channel"]) == (128, 96, 3)
     assert init["data"][:3] == bytes((230, 20, 20))
+
+
+def test_chosen_loras_reach_the_native_runner(fake_video, tmp_path, monkeypatch):
+    runner, s = fake_video
+    lora = tmp_path / "style.safetensors"
+    lora.write_bytes(b"w")
+    asked = []
+
+    def resolve(loras, family):
+        asked.append((list(loras), family))
+        return [{"name": "style", "path": str(lora), "multiplier": 0.6}], []
+
+    monkeypatch.setattr(native.pairing, "resolve_loras", resolve)
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, loras=[{"name": "style", "strength": 0.6}],
+                              write_sidecar=False)
+    assert ok, msg
+    assert asked and asked[0][0] == [{"name": "style", "strength": 0.6}]
+    (p,) = runner.generates
+    assert p["loras"] == [{"path": str(lora), "multiplier": 0.6}]

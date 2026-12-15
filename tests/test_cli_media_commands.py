@@ -184,6 +184,18 @@ class TestVideoCmdWorkflowInputs:
         assert kw["workflow_inputs"] == {"6": {"shift": 7.5}, "8": {"text": "hi there"}}
         assert kw["owner"] is True
 
+    def test_a_named_file_and_an_input_for_the_same_key_exit_2(self, tmp_path):
+        end = tmp_path / "e.png"
+        end.write_bytes(b"\x89PNG\r\n\x1a\n")
+        calls, result = _invoke(
+            ["video", "a fox", "--end-image", str(end), "--input", f"end_image={end}"],
+            "localm.video_gen.generate_video",
+            mode=SessionMode.LOG,
+            default_api_url_target="localm.media.comfy_client.default_api_url",
+        )
+        assert result.exit_code == 2, result.output
+        assert "Two files" in result.output and calls == []
+
     @pytest.mark.parametrize("args, word", [
         (["--input", "no-equals"], "KEY=FILE"),
         (["--input", "x=missing.png"], "file not found"),

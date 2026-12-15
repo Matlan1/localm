@@ -289,6 +289,8 @@ def _workflow_kwargs(media_backend, s: dict, inputs, sets, named: dict) -> dict:
         files[key.strip()] = Path(path)
     for key, path in named.items():
         if path is not None:
+            if key in files:
+                _fail(f"Two files were given for {key!r}.")
             files[key] = Path(path)
     fields: dict = {}
     for item in sets:

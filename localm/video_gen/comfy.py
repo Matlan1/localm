@@ -174,7 +174,8 @@ def _build_video_workflow(
     The prompt and negative prompt go to the text nodes traced back from the
     first sampler through conditioning nodes; steps and cfg to every sampler of
     the chain (with a two-stage split rescaled); the frame count and size to the
-    first sampler's latent source; *workflow_inputs* last. *check_only* shapes the
+    first sampler's latent source. *workflow_inputs* go first, so the call's own
+    values win where both set an input (each such field is a note). *check_only* shapes the
     graph for a model check: files and workflow fields are neither bound nor
     refused."""
     warnings: list = []
@@ -191,15 +192,34 @@ def _build_video_workflow(
         if not Path(path).is_file():
             return False, f"Input file not found: {path}", None
 
+    written: dict = {}
+    if not check_only:
+        try:
+            ci.apply_workflow_inputs(workflow, workflow_inputs, info, owner=owner, media="video")
+        except ci.WorkflowInputError as e:
+            return False, str(e), None
+        written = ci.workflow_field_values(workflow, workflow_inputs)
+
     pos, neg = ci.sampler_text_nodes(workflow, chain[0], info)
     if not ci.write_prompt(workflow, pos, prompt, info):
         warnings.append(ci.NO_PROMPT_WARNING)
-    if negative_prompt is not None:
-        ci.write_prompt(workflow, neg, negative_prompt, info)
+    if negative_prompt is not None and not ci.write_prompt(workflow, neg, negative_prompt, info):
+        warnings.append(ci.NO_NEGATIVE_WARNING)
+    for ids, which in ((pos, "prompt"), (neg if negative_prompt is not None else [], "negative prompt")):
+        note = ci.prompt_spread_note(workflow, ids, info, which)
+        if note:
+            warnings.append(note)
     latent_inputs = latent["inputs"]
-    for name, value in (("length", frames), ("width", width), ("height", height)):
-        if value is not None and name in latent_inputs:
+    latent_title = ci.node_title(workflow, str(latent_id))
+    for name, value, option in (("length", frames, "frame count"), ("width", width, "width"),
+                                ("height", height, "height")):
+        if value is None:
+            continue
+        if name in latent_inputs and not ci.is_link(latent_inputs[name]):
             latent_inputs[name] = value
+        else:
+            warnings.append(f"The latent node \"{latent_title}\" takes no {name} localm can "
+                            f"set, so the {option} ({value}) was not used.")
     set_seed_on_all(workflow, seed)
     if steps is not None:
         ci.set_chain_steps(workflow, chain, steps)
@@ -216,12 +236,13 @@ def _build_video_workflow(
         warnings.append(dtype_note)
     if check_only:
         return True, "", ci.PreparedInputs([], warnings)
+    warnings.extend(ci.overridden_fields(workflow, written))
     try:
-        ci.apply_workflow_inputs(workflow, workflow_inputs, info, owner=owner)
         bindings = ci.bind_media_inputs(workflow, files or {}, info)
-    except (ci.WorkflowInputError, ci.MediaInputError) as e:
+    except ci.MediaInputError as e:
         return False, str(e), None
-    return True, "", ci.PreparedInputs(bindings, warnings)
+    return True, "", ci.PreparedInputs(bindings, warnings,
+                                      ci.sent_fields(workflow, workflow_inputs))
 
 
 def _upload_media(path, api_url: str, kind: str) -> str:
@@ -245,7 +266,7 @@ def _write_video_sidecar(
     cfg: Optional[float],
     input_image: Optional[Path],
     start_time: float,
-    input_files: Optional[dict] = None,
+    record: Optional[dict] = None,
     comfy_console_warning: Optional[str] = None,
     comfy_console_checked: bool = False,
 ) -> Optional[str]:
@@ -275,8 +296,7 @@ def _write_video_sidecar(
             "comfy_console_warning": comfy_console_warning,
             "comfy_console_checked": comfy_console_checked,
             "input_image": str(input_image) if input_image else None,
-            "input_files": ({str(k): str(v) for k, v in input_files.items()}
-                            if input_files else None),
+            **(record or {}),
             "elapsed_seconds": round(time.time() - start_time, 1),
             "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
@@ -421,6 +441,13 @@ def generate_video(
     if fps <= 0:
         return False, "FPS must be positive."
 
+    files = dict(images or {})
+    for key, path in (("start_image", input_image), ("end_image", end_image)):
+        if path is not None:
+            if key in files:
+                return False, f"Two files were given for \"{key}\"."
+            files[key] = path
+
     # Make sure ComfyUI is up (auto-launching when configured) - before
     # costing the user an LLM unload
     ok, msg = ensure_comfy(api_url, on_progress=_say,
@@ -442,10 +469,6 @@ def generate_video(
     seed = seed if seed is not None else random.randint(1, 10 ** 12)
     frames = _snap_frames(seconds, fps)
 
-    files = dict(images or {})
-    for key, path in (("start_image", input_image), ("end_image", end_image)):
-        if path is not None:
-            files[key] = path
     info = _comfy_client.comfy_object_info(api_url)
     ok, msg, prepared = _build_video_workflow(
         workflow,
@@ -639,7 +662,7 @@ def generate_video(
             steps=steps,
             cfg=cfg,
             input_image=input_image,
-                input_files=files,
+            record=prepared.record() if prepared is not None else None,
             start_time=start_time,
             comfy_console_warning=comfy_console_warning_text,
             comfy_console_checked=console_checked,

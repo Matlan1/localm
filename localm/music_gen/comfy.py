@@ -127,8 +127,10 @@ def _build_music_workflow(
     first sampler; an ACE-Step 1.5 encoder there also gets the seed and the
     duration, and *bpm*, *keyscale*, *timesignature* and *language* when given.
     A given value the workflow has no input for is a note. Steps, cfg, sampler
-    and scheduler go to every sampler of the chain. *check_only* shapes the graph
-    for a model check: files and workflow fields are neither bound nor refused."""
+    and scheduler go to every sampler of the chain. *workflow_inputs* go first, so
+    the call's own values win where both set an input (each such field is a note).
+    *check_only* shapes the graph for a model check: files and workflow fields are
+    neither bound nor refused."""
     warnings: list = []
     chain = ci.sampler_chain(workflow, info)
     head = workflow.get(chain[0]) if chain else None
@@ -142,9 +144,18 @@ def _build_music_workflow(
     for path in (files or {}).values():
         if not Path(path).is_file():
             return False, f"Input file not found: {path}", None
+    written: dict = {}
+    if not check_only:
+        try:
+            ci.apply_workflow_inputs(workflow, workflow_inputs, info, owner=owner, media="music")
+        except ci.WorkflowInputError as e:
+            return False, str(e), None
+        written = ci.workflow_field_values(workflow, workflow_inputs)
 
-    if "seconds" in latent.get("inputs", {}):
+    wrote_duration = False
+    if "seconds" in latent.get("inputs", {}) and not ci.is_link(latent["inputs"]["seconds"]):
         latent["inputs"]["seconds"] = float(duration_seconds)
+        wrote_duration = True
     pos, _neg = ci.sampler_text_nodes(workflow, chain[0], info)
     given = {"bpm": bpm, "keyscale": keyscale, "timesignature": timesignature,
              "language": language}
@@ -161,6 +172,7 @@ def _build_music_workflow(
                     wrote_text = True
             if "duration" in pin and not ci.is_link(pin["duration"]):
                 pin["duration"] = float(duration_seconds)
+                wrote_duration = True
             if "seed" in pin and not ci.is_link(pin["seed"]):
                 pin["seed"] = seed
             for name in _ACE15_FIELDS:
@@ -178,6 +190,12 @@ def _build_music_workflow(
             wrote_text = True
     if not wrote_text:
         warnings.append(ci.NO_PROMPT_WARNING)
+    if not wrote_duration:
+        warnings.append("This workflow has no duration input localm can set, so the "
+                        f"duration ({duration_seconds:g} s) was not used.")
+    note = ci.prompt_spread_note(workflow, pos, info, "tags")
+    if note:
+        warnings.append(note)
     for name, value in given.items():
         if value is not None and name not in placed:
             warnings.append(f"This workflow has no {name} input, so the {name} was not used.")
@@ -203,12 +221,13 @@ def _build_music_workflow(
         warnings.append(dtype_note)
     if check_only:
         return True, "", ci.PreparedInputs([], warnings)
+    warnings.extend(ci.overridden_fields(workflow, written))
     try:
-        ci.apply_workflow_inputs(workflow, workflow_inputs, info, owner=owner)
         bindings = ci.bind_media_inputs(workflow, files or {}, info)
-    except (ci.WorkflowInputError, ci.MediaInputError) as e:
+    except ci.MediaInputError as e:
         return False, str(e), None
-    return True, "", ci.PreparedInputs(bindings, warnings)
+    return True, "", ci.PreparedInputs(bindings, warnings,
+                                      ci.sent_fields(workflow, workflow_inputs))
 
 
 def generate_music(
@@ -566,6 +585,7 @@ def _music_job(workflow: dict, prepared, input_copy, *, api_url, say, on_progres
             "steps": steps,
             "cfg": cfg,
             "lyrics_strength": lyrics_strength,
+            **(prepared.record() if prepared is not None else {}),
             "comfy_console_warning": comfy_console_warning_text,
             "comfy_console_checked": console_checked,
             "elapsed_seconds": round(time.time() - start_time, 1),

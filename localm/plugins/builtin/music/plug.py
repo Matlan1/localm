@@ -155,10 +155,8 @@ async def music(req: MusicRequest, request: Request):
     # keyless server too - see selfclient.self_request's docstring.
     instance_token = getattr(request.app.state, "instance_token", None)
 
-    files = request_inputs.confined_files(req.images, {}, gallery.may_use(request))
-    if req.reference_audio:
-        files["reference_audio"] = media_paths.confined_input_image(
-            req.reference_audio, gallery.may_use(request))
+    files = request_inputs.confined_files(req.images, {"reference_audio": req.reference_audio},
+                                          gallery.may_use(request))
     workflow_inputs = request_inputs.check_workflow_inputs(req.workflow_inputs)
     caller_is_owner = bool(_host is not None and _host.caller_is_owner(request))
     encoder_values = {k: getattr(req, k) for k in ("bpm", "keyscale", "timesignature",

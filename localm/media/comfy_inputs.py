@@ -11,7 +11,7 @@ workflow unless its name says so.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import TypeGuard, Optional
 
 SAMPLER_CLASSES = (
     "KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced",
@@ -68,7 +68,7 @@ _MAX_HOPS = 64
 _OPPOSITE = {"positive": "negative", "negative": "positive"}
 
 
-def is_link(value) -> bool:
+def is_link(value) -> TypeGuard[list]:
     """True when an input value is a ComfyUI link ``[source_node_id, output_index]``."""
     return (isinstance(value, list) and len(value) == 2
             and isinstance(value[0], (str, int)) and not isinstance(value[0], bool)
@@ -89,7 +89,7 @@ def _inputs(node) -> dict:
     return inputs if isinstance(inputs, dict) else {}
 
 
-def input_spec(info: Optional[dict], class_type: str, input_name: str) -> Optional[list]:
+def input_spec(info: Optional[dict], class_type: Optional[str], input_name: str) -> Optional[list]:
     """The ``/object_info`` entry ``[type_or_choices, meta?]`` of one input, or None."""
     spec = info.get(class_type) if isinstance(info, dict) else None
     io = spec.get("input") if isinstance(spec, dict) else None
@@ -104,7 +104,7 @@ def input_spec(info: Optional[dict], class_type: str, input_name: str) -> Option
     return None
 
 
-def input_type(info: Optional[dict], class_type: str, input_name: str) -> Optional[str]:
+def input_type(info: Optional[dict], class_type: Optional[str], input_name: str) -> Optional[str]:
     """The io type of one input ("INT", "STRING", "COMBO", "CONDITIONING", ...), or None."""
     entry = input_spec(info, class_type, input_name)
     if entry is None:
@@ -114,7 +114,7 @@ def input_type(info: Optional[dict], class_type: str, input_name: str) -> Option
     return entry[0] if isinstance(entry[0], str) else None
 
 
-def combo_options(spec: dict, input_name: str) -> Optional[list]:
+def combo_options(spec: Optional[dict], input_name: str) -> Optional[list]:
     """The literal choices of a combo input of one ``/object_info`` node spec, or
     None when the input is not a combo. Reads both shapes ComfyUI serves: v1
     ``[choices, meta?]`` and v3 ``["COMBO", {"options": choices, ...}]``."""
@@ -130,7 +130,7 @@ def combo_options(spec: dict, input_name: str) -> Optional[list]:
     return None
 
 
-def _output_name(info: Optional[dict], class_type: str, slot: int) -> Optional[str]:
+def _output_name(info: Optional[dict], class_type: Optional[str], slot: int) -> Optional[str]:
     spec = info.get(class_type) if isinstance(info, dict) else None
     names = spec.get("output_name") if isinstance(spec, dict) else None
     if isinstance(names, list) and 0 <= slot < len(names) and isinstance(names[slot], str):
@@ -138,14 +138,14 @@ def _output_name(info: Optional[dict], class_type: str, slot: int) -> Optional[s
     return None
 
 
-def _is_cond_input(info: Optional[dict], class_type: str, name: str) -> bool:
+def _is_cond_input(info: Optional[dict], class_type: Optional[str], name: str) -> bool:
     t = input_type(info, class_type, name)
     if t is not None:
         return t == "CONDITIONING"
     return name in _COND_INPUT_NAMES
 
 
-def _is_latent_input(info: Optional[dict], class_type: str, name: str) -> bool:
+def _is_latent_input(info: Optional[dict], class_type: Optional[str], name: str) -> bool:
     t = input_type(info, class_type, name)
     if t is not None:
         return t == "LATENT"
@@ -251,6 +251,8 @@ def prompt_targets(workflow: dict, node_ids: list, info: Optional[dict]) -> list
             elif is_link(value):
                 src_id = str(value[0])
                 src = workflow.get(src_id)
+                if not isinstance(src, dict):
+                    continue
                 for name, v in _inputs(src).items():
                     if isinstance(v, str) and (
                             input_type(info, src.get("class_type"), name) in (None, "STRING")):
@@ -421,6 +423,52 @@ class MissingMediaInputs(MediaInputError):
             "\"images\" in the API request, or with --input on the command line.")
 
 
+# Upper bounds a non-owner may set on a workflow field, by what the input sizes,
+# per media; the same bounds as the request's own options. A workflow's own larger
+# value stays settable.
+NON_OWNER_CAPS = {
+    "image": {"size": 2048, "frames": 1201, "batch": 16, "steps": 200, "duration": 20.0,
+              "fps": 60},
+    "video": {"size": 4096, "frames": 1201, "batch": 1, "steps": 200, "duration": 20.0,
+              "fps": 60},
+    "music": {"size": 4096, "frames": 1201, "batch": 1, "steps": 200, "duration": 3600.0,
+              "fps": 60},
+}
+_CAP_NAMES = {
+    "frames": {"length", "frames", "num_frames", "frame_count", "video_frames", "max_frames",
+               "frame_load_cap"},
+    "batch": {"batch_size", "batch_count", "batch", "amount"},
+    "steps": {"steps", "num_steps", "total_steps", "num_inference_steps"},
+    "duration": {"seconds", "duration", "duration_seconds", "audio_duration"},
+    "fps": {"fps", "frame_rate"},
+}
+
+
+def _cap_kind(input_name: str) -> Optional[str]:
+    name = input_name.lower()
+    if name in ("width", "height") or name.endswith(("_width", "_height")):
+        return "size"
+    return next((kind for kind, names in _CAP_NAMES.items() if name in names), None)
+
+
+def non_owner_field(field: dict, media: str) -> dict:
+    """*field* with its ``max`` lowered to :data:`NON_OWNER_CAPS` for *media* when
+    its input sizes the job (a width or height, a frame count, a batch, steps, a
+    duration, a frame rate); the workflow's own current value is never below the
+    bound. Other fields, and an unknown *media*, are returned unchanged."""
+    caps = NON_OWNER_CAPS.get(media)
+    kind = _cap_kind(field["input_name"]) if field["type"] in ("INT", "FLOAT") else None
+    if caps is None or kind is None:
+        return field
+    current = field.get("current")
+    limit = caps[kind]
+    if isinstance(current, (int, float)) and not isinstance(current, bool):
+        limit = max(limit, current)
+    if "max" in field and field["max"] <= limit:
+        return field
+    return {**field, "max": limit}
+
+
 class WorkflowInputError(ValueError):
     """A workflow field value that is refused. The message names the field."""
 
@@ -466,8 +514,10 @@ def _downstream_role(workflow: dict, node_id: str) -> Optional[str]:
 
 
 def _loader_filled(node: dict, info: Optional[dict]) -> bool:
-    cls = node.get("class_type")
-    name = MEDIA_LOADERS[cls][1]
+    entry = MEDIA_LOADERS.get(str(node.get("class_type")))
+    if entry is None:
+        return True
+    cls, name = node.get("class_type"), entry[1]
     current = _inputs(node).get(name)
     if not isinstance(current, str) or not current.strip():
         return False
@@ -523,7 +573,7 @@ def _has_role_input(node: dict, role: str, info: Optional[dict]) -> bool:
     cls = node.get("class_type")
     if input_type(info, cls, role) == "IMAGE":
         return True
-    return role in ROLE_INPUT_NODES.get(cls, ())
+    return role in ROLE_INPUT_NODES.get(str(cls), ())
 
 
 def role_slots(workflow: dict, info: Optional[dict]) -> dict:
@@ -673,14 +723,26 @@ def _is_pathlike(name: str) -> bool:
     return any(part in low for part in _PATHLIKE_PARTS)
 
 
+def page_prompt_keys(workflow: dict, info: Optional[dict]) -> set:
+    """``node_id.input`` keys the page's prompt and negative prompt write to: the
+    text fields traced back from the head sampler of the chain."""
+    chain = sampler_chain(workflow, info)
+    if not chain:
+        return set()
+    pos, neg = sampler_text_nodes(workflow, chain[0], info)
+    return {f"{nid}.{name}" for nid, name in prompt_targets(workflow, pos + neg, info)}
+
+
 def widget_inputs(workflow: dict, info: Optional[dict], reach: Optional[set] = None) -> list:
     """Every literal input of a node an output depends on that the user may set:
     ``{key, node_id, title, class_type, input_name, type, current, options?, min?,
     max?, step?, multiline?}``. Leaves out links, media loader files, model-file
-    combos and path-like inputs. ``[]`` without *info*."""
+    combos, path-like inputs and the text fields the page's prompt and negative
+    prompt write to. ``[]`` without *info*."""
     if not isinstance(info, dict):
         return []
     reach = reachable(workflow, info) if reach is None else reach
+    prompt_keys = page_prompt_keys(workflow, info)
     out = []
     for nid, node in workflow.items():
         nid = str(nid)
@@ -688,7 +750,7 @@ def widget_inputs(workflow: dict, info: Optional[dict], reach: Optional[set] = N
         if nid not in reach or cls not in info:
             continue
         for name, value in _inputs(node).items():
-            if is_link(value) or _is_pathlike(name):
+            if is_link(value) or _is_pathlike(name) or f"{nid}.{name}" in prompt_keys:
                 continue
             if cls in MEDIA_LOADERS and name in (MEDIA_LOADERS[cls][1], "upload"):
                 continue
@@ -748,15 +810,42 @@ def _check_value(field: dict, value, owner: bool):
     raise ValueError("cannot be set")
 
 
-def apply_workflow_inputs(workflow: dict, values: dict, info: Optional[dict], *,
-                          owner: bool) -> int:
+def workflow_field_values(workflow: dict, values: Optional[dict]) -> dict:
+    """``{(node_id, input_name): value}`` the graph holds now for each field of
+    *values* (``{node_id: {input_name: value}}``); for :func:`overridden_fields`."""
+    out: dict = {}
+    for nid, inputs in (values or {}).items():
+        node = workflow.get(str(nid))
+        if isinstance(node, dict) and isinstance(inputs, dict):
+            for name in inputs:
+                out[(str(nid), name)] = _inputs(node).get(name)
+    return out
+
+
+def overridden_fields(workflow: dict, written: dict) -> list:
+    """One note per field of *written* (from :func:`workflow_field_values` right
+    after :func:`apply_workflow_inputs`) whose value the request's own options
+    have since replaced."""
+    notes = []
+    for (nid, name), value in written.items():
+        now = _inputs(workflow.get(nid)).get(name)
+        if now != value:
+            notes.append(f"The workflow field {node_title(workflow, nid)}.{name} was replaced "
+                         f"by this request's own setting ({now!r}); change that setting "
+                         "instead.")
+    return notes
+
+
+def apply_workflow_inputs(workflow: dict, values: Optional[dict], info: Optional[dict], *,
+                          owner: bool, media: str = "") -> int:
     """Validate ``{node_id: {input_name: value}}`` against :func:`widget_inputs`
     and write every value, or raise :class:`WorkflowInputError` naming the first
     bad field and write nothing. More than ``MAX_WORKFLOW_FIELDS`` fields, a field
     that is not a settable widget (a link, a media file, a model file, a path-like
     input, an unknown node or input), a wrong type, an out-of-range number, a
     choice not offered, and a text field from a non-owner unless it is the prompt
-    text of a text encoder are refused.
+    text of a text encoder are refused. For a non-owner, a number that sizes the
+    job is also bounded by :func:`non_owner_field` for *media*.
     Returns the number of fields written."""
     if not values:
         return 0
@@ -769,6 +858,7 @@ def apply_workflow_inputs(workflow: dict, values: dict, info: Optional[dict], *,
         raise WorkflowInputError(
             "Workflow fields cannot be checked: ComfyUI's node list could not be read.")
     fields = {f["key"]: f for f in widget_inputs(workflow, info)}
+    prompt_keys = page_prompt_keys(workflow, info)
     writes = []
     for nid, inputs in values.items():
         for name, value in inputs.items():
@@ -776,8 +866,14 @@ def apply_workflow_inputs(workflow: dict, values: dict, info: Optional[dict], *,
             label = (f"{node_title(workflow, str(nid))}.{name}"
                      if isinstance(workflow.get(str(nid)), dict) else key)
             field = fields.get(key)
+            if field is None and key in prompt_keys:
+                raise WorkflowInputError(
+                    f"{label} is the workflow's prompt; set it with the prompt or "
+                    "negative prompt.")
             if field is None:
                 raise WorkflowInputError(f"{label} cannot be set from localm.")
+            if not owner:
+                field = non_owner_field(field, media)
             try:
                 writes.append((str(nid), name, _check_value(field, value, owner)))
             except ValueError as e:
@@ -796,6 +892,8 @@ STEP_SENTINEL = 10000
 
 NO_PROMPT_WARNING = ("This workflow has no text prompt input localm can reach from "
                      "its sampler, so the prompt was not used.")
+NO_NEGATIVE_WARNING = ("This workflow has no negative prompt input localm can reach from "
+                       "its sampler, so the negative prompt was not used.")
 
 
 def write_prompt(workflow: dict, node_ids: list, text: str, info: Optional[dict]) -> int:
@@ -805,6 +903,22 @@ def write_prompt(workflow: dict, node_ids: list, text: str, info: Optional[dict]
     for nid, field in targets:
         workflow[nid]["inputs"][field] = text
     return len(targets)
+
+
+def prompt_spread_note(workflow: dict, node_ids: list, info: Optional[dict],
+                       which: str) -> Optional[str]:
+    """A note naming the text nodes after the first that :func:`write_prompt`
+    writes *which* ("prompt", "negative prompt") to, or None when it reaches one
+    node or none."""
+    seen: list = []
+    for nid, _field in prompt_targets(workflow, node_ids, info):
+        if nid not in seen:
+            seen.append(nid)
+    if len(seen) < 2:
+        return None
+    names = ", ".join(f'"{node_title(workflow, nid)}"' for nid in seen[1:])
+    return (f"The {which} also went to {names}, which feed the same sampler "
+            f"through a combine or concat node.")
 
 
 def _scale_step(value, old: int, steps: int):
@@ -875,11 +989,31 @@ def set_chain_value(workflow: dict, chain: list, name: str, value) -> int:
 
 class PreparedInputs:
     """What a builder decided and the caller still has to do: ``bindings`` to
-    upload (:func:`bind_media_inputs`) and ``warnings`` to show."""
+    upload (:func:`bind_media_inputs`), ``warnings`` to show and ``fields``
+    (``{"node_id.input": value}``, each workflow field as the graph holds it after
+    the call's own values were written) to record."""
 
-    def __init__(self, bindings: Optional[list] = None, warnings: Optional[list] = None):
+    def __init__(self, bindings: Optional[list] = None, warnings: Optional[list] = None,
+                 fields: Optional[dict] = None):
         self.bindings = list(bindings or [])
         self.warnings = list(warnings or [])
+        self.fields = dict(fields or {})
+
+    def record(self) -> dict:
+        """``{"input_files": {key: path}, "workflow_inputs": {"node.input": value}}``
+        for a sidecar, each left out when empty."""
+        out: dict = {}
+        files = {str(b["key"]): str(b["path"]) for b in self.bindings}
+        if files:
+            out["input_files"] = files
+        if self.fields:
+            out["workflow_inputs"] = dict(self.fields)
+        return out
+
+
+def sent_fields(workflow: dict, values: Optional[dict]) -> dict:
+    """``{"node_id.input": value}`` the graph holds for each field of *values*."""
+    return {f"{nid}.{name}": v for (nid, name), v in workflow_field_values(workflow, values).items()}
 
 
 def upload_bindings(workflow: dict, prepared: Optional[PreparedInputs], upload, record) -> tuple[bool, str]:
@@ -924,6 +1058,8 @@ def describe_inputs(workflow: dict, info, shown: list, *, owner: bool,
             owner_only = f["type"] == "STRING" and not f.get("prompt_text")
             if owner_only and not owner:
                 continue
+            if not owner:
+                f = non_owner_field(f, media)
             fields.append({**f, "owner_only": owner_only})
     valid = {f["key"] for f in fields} if fields is not None else None
     out = {"media_inputs": loaders, "roles": roles, "fields": fields,

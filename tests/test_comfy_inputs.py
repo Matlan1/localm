@@ -284,7 +284,7 @@ def test_widget_inputs_typed_from_object_info():
     assert fields["6.shift"]["type"] == "FLOAT" and fields["6.shift"]["max"] == 100.0
     assert fields["10.length"]["step"] == 4
     assert fields["11.sampler_name"]["options"] == ["euler", "uni_pc"]
-    assert fields["8.text"]["multiline"] is True
+    assert "8.text" not in fields and "9.text" not in fields
     assert "4.unet_name" not in fields
     assert "1.image" not in fields
     assert "15.filename_prefix" not in fields
@@ -312,14 +312,19 @@ def test_apply_workflow_inputs_refuses(values, word):
     assert wf == before
 
 
-def _label_node_graph():
-    """The FLF graph with node 8 a custom node whose single-line ``text`` is not a
-    text encoder's prompt."""
+def _extra_text_graph():
+    """The FLF graph plus a single-line ``label`` text on node 6 (not a prompt) and a
+    second text encoder (node 60) that feeds the start-frame vision input, off the
+    sampler's prompt branches."""
     wf, info = _flf(), copy.deepcopy(INFO)
-    wf["8"]["class_type"] = "LabelNode"
-    info["LabelNode"] = {"input": {"required": {"text": ["STRING", {}], "clip": ["CLIP"]}},
-                         "output": ["CONDITIONING"], "output_name": ["CONDITIONING"],
-                         "output_node": False}
+    wf["6"]["inputs"]["label"] = ""
+    info["ModelSamplingSD3"]["input"]["required"]["label"] = ["STRING", {}]
+    wf["60"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["16", 0]}}
+    wf["61"] = {"class_type": "CondNote", "inputs": {"cond": ["60", 0]}}
+    wf["10"]["inputs"]["clip_vision_start_image"] = ["61", 0]
+    info["CondNote"] = {"input": {"required": {"cond": ["CONDITIONING"]}},
+                        "output": ["CLIP_VISION_OUTPUT"], "output_name": ["CLIP_VISION_OUTPUT"],
+                        "output_node": False}
     return wf, info
 
 
@@ -327,14 +332,16 @@ def test_apply_workflow_inputs_writes_and_gates_single_line_text():
     wf = _flf()
     assert ci.apply_workflow_inputs(wf, {"6": {"shift": 7.5}, "10": {"length": 33}}, INFO, owner=False) == 2
     assert wf["6"]["inputs"]["shift"] == 7.5 and wf["10"]["inputs"]["length"] == 33
-    info = copy.deepcopy(INFO)
-    info["CLIPTextEncode"]["input"]["required"]["text"] = ["STRING", {}]
-    assert ci.apply_workflow_inputs(wf, {"8": {"text": "x"}}, info, owner=False) == 1
-    wf2, info2 = _label_node_graph()
     with pytest.raises(ci.WorkflowInputError) as exc:
-        ci.apply_workflow_inputs(wf2, {"8": {"text": "x"}}, info2, owner=False)
+        ci.apply_workflow_inputs(wf, {"8": {"text": "x"}}, INFO, owner=True)
+    assert "prompt" in str(exc.value)
+    assert wf["8"]["inputs"]["text"] != "x"
+    wf2, info2 = _extra_text_graph()
+    assert ci.apply_workflow_inputs(wf2, {"60": {"text": "a style"}}, info2, owner=False) == 1
+    with pytest.raises(ci.WorkflowInputError) as exc:
+        ci.apply_workflow_inputs(wf2, {"6": {"label": "x"}}, info2, owner=False)
     assert "owner" in str(exc.value)
-    assert ci.apply_workflow_inputs(wf2, {"8": {"text": "x"}}, info2, owner=True) == 1
+    assert ci.apply_workflow_inputs(wf2, {"6": {"label": "x"}}, info2, owner=True) == 1
     too_many = {str(i): {"x": 1} for i in range(ci.MAX_WORKFLOW_FIELDS + 1)}
     with pytest.raises(ci.WorkflowInputError):
         ci.apply_workflow_inputs(wf, too_many, INFO, owner=True)
@@ -350,15 +357,15 @@ def test_describe_inputs_for_the_page():
     assert all("current" not in m and "options" not in m for m in view["media_inputs"])
     assert view["roles"] == {"start_image": True, "end_image": True}
     assert view["shown"] == ["6.shift"]
-    assert {f["key"] for f in view["fields"]} >= {"6.shift", "10.length", "8.text"}
+    assert {f["key"] for f in view["fields"]} >= {"6.shift", "10.length"}
+    assert not {"8.text", "9.text"} & {f["key"] for f in view["fields"]}
     info = copy.deepcopy(INFO)
     info["CLIPTextEncode"]["input"]["required"]["text"] = ["STRING", {}]
-    encoder = next(f for f in describe_inputs(wf, info, [], owner=False)["fields"] if f["key"] == "8.text")
-    assert encoder["owner_only"] is False
-    wf2, info2 = _label_node_graph()
-    assert "8.text" not in {f["key"] for f in describe_inputs(wf2, info2, [], owner=False)["fields"]}
-    owner_view = describe_inputs(wf2, info2, [], owner=True)
-    assert next(f for f in owner_view["fields"] if f["key"] == "8.text")["owner_only"] is True
+    wf2, info2 = _extra_text_graph()
+    guest = {f["key"]: f for f in describe_inputs(wf2, info2, [], owner=False)["fields"]}
+    assert guest["60.text"]["owner_only"] is False and "6.label" not in guest
+    owner_view = {f["key"]: f for f in describe_inputs(wf2, info2, [], owner=True)["fields"]}
+    assert owner_view["6.label"]["owner_only"] is True
     offline = describe_inputs(wf, None, ["6.shift"], owner=True)
     assert offline["fields"] is None and offline["shown"] == ["6.shift"]
     assert len(offline["media_inputs"]) == 2
@@ -406,7 +413,6 @@ def test_non_owner_sets_prompt_text_only():
     with pytest.raises(ci.WorkflowInputError) as exc:
         ci.apply_workflow_inputs(wf, {"50": {"code": "import os"}}, info, owner=False)
     assert "owner" in str(exc.value)
-    assert ci.apply_workflow_inputs(wf, {"8": {"text": "hi"}}, info, owner=False) == 1
     assert ci.apply_workflow_inputs(wf, {"50": {"code": "pass"}}, info, owner=True) == 1
     view = ci.describe_inputs(wf, info, [], owner=False)
     assert "50.code" not in {f["key"] for f in view["fields"]}
@@ -490,8 +496,67 @@ def test_real_object_info_inputs_and_fields():
     assert [(m["node_id"], m["role"], m["filled"], m["required"]) for m in loaders] == [
         ("1", "start_image", False, True), ("17", "end_image", False, True)]
     keys = {f["key"] for f in ci.widget_inputs(wf, info)}
-    assert {"6.shift", "7.shift", "11.sampler_name", "14.fps", "8.text"} <= keys
+    assert {"6.shift", "7.shift", "11.sampler_name", "14.fps"} <= keys
+    assert not {"8.text", "9.text"} & keys
     assert not keys & {"1.image", "17.image", "4.unet_name", "16.clip_name", "15.filename_prefix"}
     with pytest.raises(ci.MissingMediaInputs) as exc:
         ci.bind_media_inputs(wf, {"start_image": "s.png"}, info)
     assert "End image" in str(exc.value)
+
+
+def test_non_owner_cannot_raise_job_size_past_the_request_bounds():
+    info, wf = _real_info(), _flf()
+    huge = {"10": {"length": 16384, "batch_size": 4096, "width": 16384}, "11": {"steps": 10000}}
+    for nid, inputs in huge.items():
+        for name, value in inputs.items():
+            with pytest.raises(ci.WorkflowInputError) as exc:
+                ci.apply_workflow_inputs(_flf(), {nid: {name: value}}, info, owner=False,
+                                         media="video")
+            assert "at most" in str(exc.value), (nid, name)
+    assert wf["10"]["inputs"]["length"] != 16384
+    assert ci.apply_workflow_inputs(wf, {"10": {"length": 81}, "11": {"steps": 30}}, info,
+                                    owner=False, media="video") == 2
+    owner_wf = _flf()
+    assert ci.apply_workflow_inputs(owner_wf, huge, info, owner=True, media="video") == 4
+    assert owner_wf["10"]["inputs"]["batch_size"] == 4096
+    guest = {f["key"]: f for f in ci.describe_inputs(_flf(), info, [], owner=False,
+                                                     media="video")["fields"]}
+    assert guest["10.width"]["max"] == ci.NON_OWNER_CAPS["video"]["size"]
+    assert guest["10.batch_size"]["max"] == 1
+
+
+def test_non_owner_caps_keep_the_workflows_own_larger_value():
+    field = {"input_name": "length", "type": "INT", "current": 2000, "max": 16384}
+    assert ci.non_owner_field(field, "video")["max"] == 2000
+    assert ci.non_owner_field({**field, "input_name": "shift"}, "video")["max"] == 16384
+
+
+def test_non_owner_caps_match_the_request_bounds():
+    from localm.media.native_models import MAX_BATCH
+    from localm.plugins.builtin.image.plug import MAX_IMAGE_SIDE
+    from localm.plugins.media_config import REQUEST_RANGES
+    from localm.settings_schema import NATIVE_STEPS_MAX
+    caps = ci.NON_OWNER_CAPS
+    assert caps["image"]["size"] == MAX_IMAGE_SIDE and caps["image"]["batch"] == MAX_BATCH
+    assert {c["steps"] for c in caps.values()} == {NATIVE_STEPS_MAX}
+    assert caps["video"]["duration"] == REQUEST_RANGES["seconds"][1]
+    assert caps["music"]["duration"] == REQUEST_RANGES["duration_seconds"][1]
+    assert caps["video"]["frames"] == int(REQUEST_RANGES["seconds"][1] * caps["video"]["fps"]) + 1
+
+
+def test_overridden_fields_name_each_field_the_request_replaced():
+    wf = _flf()
+    ci.apply_workflow_inputs(wf, {"10": {"length": 33}, "6": {"shift": 7.5}}, INFO, owner=True)
+    written = ci.workflow_field_values(wf, {"10": {"length": 33}, "6": {"shift": 7.5}})
+    wf["10"]["inputs"]["length"] = 17
+    notes = ci.overridden_fields(wf, written)
+    assert len(notes) == 1 and ".length" in notes[0] and "17" in notes[0]
+
+
+def test_prompt_spread_note_names_the_extra_text_nodes():
+    wf = _flf()
+    wf["60"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "style", "clip": ["16", 0]},
+                "_meta": {"title": "Style text"}}
+    assert ci.prompt_spread_note(wf, ["8"], INFO, "prompt") is None
+    note = ci.prompt_spread_note(wf, ["8", "60"], INFO, "prompt")
+    assert note and '"Style text"' in note and "prompt" in note

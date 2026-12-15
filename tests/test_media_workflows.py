@@ -745,7 +745,11 @@ def test_shown_fields_persist_beside_the_workflow_and_go_with_it():
         "6.shift", "10.length"]
     assert mw.read_shown_fields("video", "flf.json") == ["6.shift", "10.length"]
     assert mw.read_shown_fields("video", "flf.json", valid={"10.length"}) == ["10.length"]
-    assert [w["name"] for w in mw.list_workflows("video")].count("flf.fields") == 0
+    names = [w["name"] for w in mw.list_workflows("video")]
+    assert names.count("flf.fields") == names.count("flf.json.fields") == 0
+    mw.save_workflow("video", "default.json", b'{"1": {"class_type": "KSampler", "inputs": {}}}')
+    mw.write_shown_fields("video", "default.json", ["9.cfg"])
+    assert mw.read_shown_fields("video", None) == [] and mw.read_shown_fields("video", "default.json") == ["9.cfg"]
     mw.write_shown_fields("video", None, ["3.steps"])
     assert mw.read_shown_fields("video", None) == ["3.steps"]
     mw.select_workflow("video", "other.json")

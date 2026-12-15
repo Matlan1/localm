@@ -30,8 +30,9 @@ def home(tmp_path, monkeypatch):
     return h
 
 
-def _client(monkeypatch, *, owner, info=None):
-    mw.save_workflow("video", "flf.json", FLF.read_bytes())
+def _client(monkeypatch, *, owner, info=None, workflow=None):
+    mw.save_workflow("video", "flf.json",
+                     json.dumps(workflow).encode() if workflow else FLF.read_bytes())
     mw.select_workflow("video", "flf.json")
     monkeypatch.setattr(comfy_client, "comfy_object_info", lambda url, **k: info)
     backend = SimpleNamespace(settings=lambda c: {"api_url": "http://127.0.0.1:1"})
@@ -86,3 +87,34 @@ def test_native_backend_refuses_workflow_inputs_by_name():
     assert "end image" in msg
     assert "Workflow fields" in request_inputs.native_refusal(files={}, workflow_inputs={"1": {"a": 1}})
     assert json.dumps(msg)
+
+
+def _labelled():
+    """The FLF workflow and ComfyUI's node list for it, with an owner-only text
+    input (6.label) beside the numeric 6.shift."""
+    wf = json.loads(FLF.read_text(encoding="utf-8"))
+    wf["6"]["inputs"]["label"] = ""
+    info = json.loads((FLF.parent / "wan22_flf_object_info.json").read_text(encoding="utf-8"))
+    info["ModelSamplingSD3"]["input"]["required"]["label"] = ["STRING", {}]
+    return wf, info
+
+
+def test_a_non_owner_save_keeps_the_owners_hidden_fields(home, monkeypatch):
+    wf, info = _labelled()
+    owner = _client(monkeypatch, owner=True, info=info, workflow=wf)
+    assert owner.put("/api/video/comfy-inputs/shown",
+                     json={"keys": ["6.label", "6.shift"]}).status_code == 200
+    guest = _client(monkeypatch, owner=False, info=info, workflow=wf)
+    r = guest.put("/api/video/comfy-inputs/shown", json={"keys": ["7.shift"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["shown"] == ["7.shift"]
+    assert mw.read_shown_fields("video", "flf.json") == ["7.shift", "6.label"]
+    denied = guest.put("/api/video/comfy-inputs/shown", json={"keys": ["6.label"]})
+    assert denied.status_code == 400
+
+
+def test_shown_fields_are_not_saved_unchecked_when_comfyui_is_down(home, monkeypatch):
+    client = _client(monkeypatch, owner=True, info=None)
+    r = client.put("/api/video/comfy-inputs/shown", json={"keys": ["99.anything"]})
+    assert r.status_code == 503, r.text
+    assert mw.read_shown_fields("video", "flf.json") == []

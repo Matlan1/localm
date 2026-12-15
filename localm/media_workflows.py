@@ -257,11 +257,12 @@ MAX_SHOWN_FIELDS = 64
 
 
 def _fields_path(media: str, name: Optional[str]) -> Path:
-    """``<workflow stem>.fields`` beside the workflow, or ``default.fields`` for the
-    built-in workflow (*name* None). Raises ValueError on an invalid name."""
+    """``<workflow file name>.fields`` beside the workflow (``flf.json.fields``), or
+    ``default.fields`` for the built-in workflow (*name* None). Raises ValueError on
+    an invalid name."""
     if not name:
         return _confined(media, "default.fields")
-    return _confined(media, f"{_confined(media, name).stem}.fields")
+    return _confined(media, f"{_confined(media, name).name}.fields")
 
 
 def read_shown_fields(media: str, name: Optional[str],
@@ -277,20 +278,24 @@ def read_shown_fields(media: str, name: Optional[str],
     return [k for k in keys if valid is None or k in valid][:MAX_SHOWN_FIELDS]
 
 
-def write_shown_fields(media: str, name: Optional[str], keys: list) -> list:
-    """Save the ``node_id.input`` keys shown for workflow *name* and return them.
-    Raises ValueError for more than ``MAX_SHOWN_FIELDS`` keys or a key that is not
-    ``<node id>.<input>``."""
-    if len(keys) > MAX_SHOWN_FIELDS:
-        raise ValueError(f"at most {MAX_SHOWN_FIELDS} fields")
-    out = []
+def write_shown_fields(media: str, name: Optional[str], keys: list,
+                       keep: frozenset = frozenset()) -> list:
+    """Save the ``node_id.input`` keys shown for workflow *name* and return them:
+    *keys*, then each already saved key that is in *keep* (read and written under
+    one lock). Raises ValueError for more than ``MAX_SHOWN_FIELDS`` keys or a key
+    that is not ``<node id>.<input>``."""
     for k in keys:
         if not (isinstance(k, str) and 0 < len(k) <= 200 and "." in k.strip(".")):
             raise ValueError(f"not a field key: {k!r}")
-        if k not in out:
-            out.append(k)
     from localm.storekit import atomic_write
     with _lock_for(media):
+        kept = [k for k in read_shown_fields(media, name) if k in keep] if keep else []
+        out = []
+        for k in list(keys) + kept:
+            if k not in out:
+                out.append(k)
+        if len(out) > MAX_SHOWN_FIELDS:
+            raise ValueError(f"at most {MAX_SHOWN_FIELDS} fields")
         p = _fields_path(media, name)
         p.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(p, json.dumps(out))

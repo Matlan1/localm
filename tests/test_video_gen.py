@@ -397,6 +397,48 @@ class TestReporterFirstLastFrameWorkflow:
         assert hi["add_noise"] == "enable" and lo["add_noise"] == "disable"
         assert hi["return_with_leftover_noise"] == "enable"
 
+    @staticmethod
+    def _info():
+        p = Path(__file__).parent / "fixtures" / "comfy" / "wan22_flf_object_info.json"
+        return json.loads(p.read_text(encoding="utf-8"))
+
+    def _images(self, tmp_path):
+        start, end = tmp_path / "s.png", tmp_path / "e.png"
+        for f in (start, end):
+            f.write_bytes(b"\x89PNG\r\n\x1a\n")
+        return {"start_image": start, "end_image": end}
+
+    def test_request_values_win_over_workflow_fields_and_are_named(self, tmp_path):
+        wf = self._wf()
+        ok, msg, prepared = self._build(
+            wf, self._images(tmp_path), info=self._info(),
+            workflow_inputs={"10": {"length": 33}, "6": {"shift": 7.5}})
+        assert ok, msg
+        assert wf["10"]["inputs"]["length"] == 17 and wf["6"]["inputs"]["shift"] == 7.5
+        notes = [w for w in prepared.warnings if "workflow field" in w]
+        assert len(notes) == 1 and ".length" in notes[0]
+        assert prepared.fields == {"10.length": 17, "6.shift": 7.5}
+        assert prepared.record()["workflow_inputs"] == {"10.length": 17, "6.shift": 7.5}
+        assert set(prepared.record()["input_files"]) == {"start_image", "end_image"}
+
+    def test_negative_and_size_the_workflow_cannot_take_are_reported(self, tmp_path):
+        wf = self._wf()
+        del wf["9"]["inputs"]["text"]
+        del wf["10"]["inputs"]["width"]
+        ok, msg, prepared = self._build(wf, self._images(tmp_path), width=640)
+        assert ok, msg
+        assert any("negative prompt was not used" in w for w in prepared.warnings)
+        assert any("width (640) was not used" in w for w in prepared.warnings)
+
+    def test_end_image_given_twice_is_refused_before_comfyui_starts(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(comfy, "ensure_comfy",
+                            lambda *a, **k: pytest.fail("ComfyUI was started"))
+        img = tmp_path / "e.png"
+        img.write_bytes(b"\x89PNG\r\n\x1a\n")
+        ok, msg = comfy.generate_video("p", tmp_path / "o.mp4", end_image=img,
+                                       images={"end_image": img})
+        assert not ok and "end_image" in msg
+
     def test_missing_end_image_is_refused_by_title(self, tmp_path):
         start = tmp_path / "s.png"
         start.write_bytes(b"\x89PNG\r\n\x1a\n")
