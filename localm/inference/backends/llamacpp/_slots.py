@@ -52,7 +52,7 @@ import threading
 import time
 from typing import Any, Callable, Iterator, Optional
 
-from localm.inference.backends.base import WAITING_FOR_MODEL_STATUS
+from localm.inference.backends.base import WAITING_FOR_MODEL_STATUS, ContextCapacityExceededError
 from localm.inference.protocol import WARN_STATUS_CODES as _WARN_STATUS_CODES
 
 GENERATING_STATUS = "Generating response..."
@@ -732,7 +732,9 @@ class SlotScheduler:
         ``_copy_caches`` and ``_restore_caches``); a cache that cannot be put
         back is dropped. A context that cannot be created
         with the KV cache in VRAM is created with it in system RAM; when that
-        fails too the model has no context and ``_fit`` grows a new one."""
+        fails too, the caches are put into the context of the previous size
+        when ``ops.recreate`` kept one, else the model has no context and
+        ``_fit`` grows a new one."""
         from localm.debuglog import logger
         others = sum(len(s.kv) for s in self._slots if s is not slot)
         try:
@@ -756,13 +758,15 @@ class SlotScheduler:
         except Exception as exc:
             logger.info("gguf slots: a %d-token context (KV cache in %s) could not be "
                         "created: %s", target, "VRAM" if offload_kqv else "system RAM", exc)
-            if not offload_kqv:
-                return
-            try:
-                self._ops.recreate(target, False)
-            except Exception as exc:
-                logger.info("gguf slots: a %d-token context with the KV cache in system "
-                            "RAM could not be created either: %s", target, exc)
+            recreated = False
+            if offload_kqv:
+                try:
+                    self._ops.recreate(target, False)
+                    recreated = True
+                except Exception as exc:
+                    logger.info("gguf slots: a %d-token context with the KV cache in system "
+                                "RAM could not be created either: %s", target, exc)
+            if not recreated and not self._ops.capacity():
                 return
         self._restore_caches(kept, copies)
 
@@ -838,8 +842,9 @@ class SlotScheduler:
         else decoded again. Idle caches are dropped. When
         *ram_target* is given and the context cannot be created with the KV
         cache in VRAM, one of *ram_target* cells is created with it in system
-        RAM instead. A failed recreate ends every active reply with its
-        exception and re-raises."""
+        RAM instead. A failed recreate re-raises: when the context of the
+        previous size was kept (ContextCapacityExceededError) every active reply
+        ends with "length", otherwise with the exception."""
         from localm.debuglog import logger
         active = [s for s in self._slots if s.stream is not None]
         for slot in active:
@@ -861,7 +866,10 @@ class SlotScheduler:
             for slot in self._slots:
                 slot.kv = []
             for slot in active:
-                self._end(slot, "error", exc, drop=False)
+                if isinstance(exc, ContextCapacityExceededError):
+                    self._end(slot, "length", drop=True)
+                else:
+                    self._end(slot, "error", exc, drop=False)
             raise
         self._touched = True
         for slot in self._slots:

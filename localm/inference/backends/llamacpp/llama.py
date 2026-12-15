@@ -4324,8 +4324,11 @@ class LlamaCpp:
         """Replace the context with an empty one of *target* cells for the slot
         scheduler. Caller holds ``_gen_lock``. Raises
         ContextCapacityExceededError, with the live context kept and emptied
-        (:meth:`_clear_live_memory`), when ``_ram_check`` answers "no"; RuntimeError when the new context cannot
-        be created; the model then has no context until the next recreate.
+        (:meth:`_clear_live_memory`), when ``_ram_check`` answers "no", and with
+        an empty context of the previous size and KV placement created again
+        when the new context cannot be created; RuntimeError when the previous
+        one cannot be created again either; the model then has no context
+        until the next recreate.
 
         With *offload_kqv* on Windows, a new context after which this
         process's video memory in shared system memory
@@ -4354,7 +4357,22 @@ class LlamaCpp:
                     f"system RAM; the {current:,}-token context is kept.")
         self._consume_decode_refresh()
         before = _paged_gpu_bytes() if offload_kqv else None
-        self._new_slots_context(model, target, offload_kqv)
+        previous = int(self._ctx_capacity) if self._ctx_ptr else 0
+        previous_kqv = self._offload_kqv is not False
+        try:
+            self._new_slots_context(model, target, offload_kqv)
+        except RuntimeError as refused:
+            if not previous or self._ctx_ptr:
+                raise
+            try:
+                self._new_slots_context(model, previous, previous_kqv)
+            except RuntimeError:
+                raise refused from None
+            self._ctx_capacity = previous
+            self._place_kv(previous, previous_kqv)
+            raise ContextCapacityExceededError(
+                f"Not enough memory to create a {target:,}-token context; the "
+                f"{previous:,}-token context is kept.") from refused
         after = _paged_gpu_bytes() if before is not None else None
         moved = self._spill_moved(target, before, after)
         if moved > self._KV_SPILL_BYTES:
@@ -5904,6 +5922,14 @@ class LlamaCpp:
         without carrying the cache, and a *ram_fallback* the RAM cannot hold is
         not attempted.
 
+        When the new context cannot be created (with the KV cache in system
+        RAM too, when *ram_fallback* tried it), the previous context is created
+        again at its size and KV placement, with the adapters and the draft
+        context, and the carried cache is loaded into it
+        (:meth:`_reopen_context`); ContextCapacityExceededError is raised then.
+        RuntimeError is raised only when the previous context cannot be created
+        again either; the model then has no context.
+
         Otherwise consults ``self._vram_check`` (when set) with the target n_ctx BEFORE
         freeing the live context, so a refusal leaves the old, still-working
         context and its cache intact instead of destroying it first and only
@@ -5916,6 +5942,8 @@ class LlamaCpp:
         """
         target = self._target_ctx(needed)
         offload_kqv = True
+        decision = "planned" if plan is not None else None
+        verdict = None
         vram_check = getattr(self, "_vram_check", None)
         if plan is not None:
             target, offload_kqv = plan
@@ -5957,8 +5985,16 @@ class LlamaCpp:
                             "whole prompt", carry, target)
                 keep_prefix = False
 
+        from localm.debuglog import logger as _log
+        _log.info("gguf context: replacing the %d-token context with a %d-token one: VRAM "
+                  "check %s, KV cache in %s, RAM check %s, RAM fallback %s",
+                  int(self._ctx_capacity) if self._ctx_ptr else 0, target, decision,
+                  "VRAM" if offload_kqv else "system RAM", verdict,
+                  "allowed" if offload_kqv and ram_fallback else "not used")
         carried = (self._snapshot_cache(prompt_tokens, target)
                    if keep_prefix else None)
+        previous = int(self._ctx_capacity) if self._ctx_ptr else 0
+        previous_kqv = self._offload_kqv is not False
         self._consume_decode_refresh()
         self._debug_vram_stage("before free", target)
         if self._ctx_ptr:
@@ -6001,15 +6037,16 @@ class LlamaCpp:
                 self._ctx_ptr = None
                 raise
         if not self._ctx_ptr:
+            where = ("even with the KV cache in system RAM"
+                     if not offload_kqv else "with the KV cache in VRAM")
+            if previous and self._reopen_context(previous, previous_kqv, carried,
+                                                 had_draft_context):
+                raise ContextCapacityExceededError(
+                    f"Not enough memory to create a {target:,}-token context, {where}; "
+                    f"the {previous:,}-token context is kept.")
             if had_draft_context:
                 self._disable_mtp("context-refused",
                                   "the main context could not be recreated at %d tokens" % target)
-            # The native context could not be created. Report HONESTLY where the KV
-            # was placed: "even in system RAM" only when we actually chose RAM;
-            # if we judged it fit VRAM and it still failed, say so - do not claim
-            # a RAM fallback that was never attempted.
-            where = ("even with the KV cache in system RAM"
-                     if not offload_kqv else "with the KV cache in VRAM")
             raise RuntimeError(
                 f"Not enough memory to create a {target:,}-token context, {where}. "
                 f"Start a new chat, lower n_ctx_max, or free some memory."
@@ -6041,6 +6078,50 @@ class LlamaCpp:
 
         self._cached_tokens = list(prompt_tokens)
         self._debug_vram_stage("after prefill", cp.n_ctx)
+
+    def _reopen_context(self, n_ctx: int, offload_kqv: bool, carried,
+                        draft: bool) -> bool:
+        """Create the main context again at *n_ctx* cells with the KV cache
+        placed by *offload_kqv*, after a larger replacement could not be
+        created: the adapters applied, the draft context rebuilt when *draft*
+        and MTP is usable, and *carried* (a ``_snapshot_cache`` copy, or None)
+        loaded into it (:meth:`_restore_cache`). False, with no context, when
+        it cannot be created or the adapters fail (logged at WARNING). Never
+        raises."""
+        from localm.debuglog import logger
+        cp = self._main_context_params(n_ctx, offload_kqv)
+        if self._spec_rollback_wanted() and hasattr(cp, "n_rs_seq"):
+            cp.n_rs_seq = self._spec_rollback_snapshots(cp)
+        try:
+            ctx = self._init_context(self._model_ptr, cp)
+        except Exception as exc:
+            logger.warning("gguf context: the %d-token context could not be created again "
+                           "(%s)", n_ctx, type(exc).__name__)
+            return False
+        if not ctx:
+            logger.warning("gguf context: the %d-token context could not be created again",
+                           n_ctx)
+            return False
+        try:
+            if self.is_diffusion:
+                api.llama_set_causal_attn(ctx, False)
+            self._apply_adapters(ctx)
+        except Exception as exc:
+            api.llama_free(ctx)
+            logger.warning("gguf context: the %d-token context was created again but its "
+                           "adapters failed (%s)", n_ctx, type(exc).__name__)
+            return False
+        self._ctx_ptr = ctx
+        self._ctx_capacity = cp.n_ctx
+        self._place_kv(cp.n_ctx, offload_kqv)
+        self._tokenizer._ctx = ctx
+        if draft and self._mtp_usable:
+            self._rebuild_mtp_context(cp.n_ctx, offload_kqv)
+        if carried is not None:
+            self._restore_cache(carried)
+        logger.info("gguf context: kept the %d-token context; the larger one did not fit",
+                    cp.n_ctx)
+        return True
 
     def _debug_vram_stage(self, stage: str, n_ctx: int) -> None:
         """Log this process's Windows video memory budget and usage at DEBUG as

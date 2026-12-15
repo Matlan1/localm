@@ -19,7 +19,7 @@ import time
 
 import pytest
 
-from localm.inference.backends.base import WAITING_FOR_MODEL_STATUS
+from localm.inference.backends.base import WAITING_FOR_MODEL_STATUS, ContextCapacityExceededError
 from localm.inference.backends.llamacpp import _slots
 from localm.inference.backends.llamacpp._slots import (
     RESERVE_PAD, UNLIMITED_STEP, UNLOADED_MESSAGE, ExclusiveCancelled, SlotScheduler)
@@ -92,6 +92,7 @@ class _SimContext:
         self.step_choice = None   # (need, step, others) -> cells, or None for need
         self.step_calls = []
         self.recreate_fail = []
+        self.recreate_keep = []
         self.stop = threading.Event()
         self.fail = None          # entries -> rc, or None to decode normally
         self.stops = []           # the stop check of each decode that had one
@@ -151,6 +152,9 @@ class _SimContext:
             self.cap = 0
             self.cells = {}
             raise RuntimeError("Not enough memory")
+        if (target, offload_kqv) in self.recreate_keep:
+            self.cells = {}
+            raise ContextCapacityExceededError("Not enough memory; the context is kept")
         self.cap = target
         self.cells = {}
 
@@ -1689,6 +1693,20 @@ def test_a_promised_reply_whose_growth_fails_ends_with_the_error(made):
             out.append(tok)
     assert out == _reference(PROMPTS[0], len(out))[0]
     assert len(out) > UNLIMITED_STEP
+
+
+def test_a_growth_refused_with_the_context_kept_ends_the_reply_with_length(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
+    ctx.step_choice = _take_step
+    ctx.recreate_keep = [(1280, False)]
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 1000)
+    assert rec["reason"] == "length"
+    assert 0 < len(rec["out"]) < 1000
+    assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
+    assert ctx.cap == 768
+    again = _collect(sched, PROMPTS[1], 8)
+    assert (again["out"], again["reason"]) == _reference(PROMPTS[1], 8)
 
 
 def test_a_step_context_that_vram_cannot_hold_is_created_in_system_ram(made):

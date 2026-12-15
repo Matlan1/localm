@@ -141,11 +141,11 @@ class TestPrefillFreshContext:
     def test_a_fallback_ram_cannot_hold_is_not_attempted(self):
         llm = _llm(4096, vram_check=lambda t, c: True, cached=[])
         llm._ram_check = _gate(lambda t, k: "fits" if k else "no", [])
-        api, _cp = _api(init=[0, 555])
+        api, _cp, created = _fails_above(llm, 4096)
         with patch(API, api):
-            with pytest.raises(RuntimeError) as caught:
+            with pytest.raises(ContextCapacityExceededError) as caught:
                 llm._prefill_fresh_context(list(range(100)), needed=5000, ram_fallback=True)
-        assert api.llama_init_from_model.call_count == 1
+        assert created == [(8192, True), (4096, True)]
         assert "with the KV cache in VRAM" in str(caught.value)
 
     def test_without_a_gate_nothing_changes(self):
@@ -180,3 +180,89 @@ class TestSlots:
         assert (llm._ctx_ptr, llm._ctx_capacity) == (222, 4096)
         assert api.llama_memory_clear.call_count == 1
         assert llm._cached_tokens == []
+
+
+def _fails_above(llm, limit):
+    """A fake api (``_capacity_api``) whose native context creation fails for
+    more than *limit* cells."""
+    api, cp, created = _capacity_api(llm)
+
+    def init(_model, params):
+        created.append((params.n_ctx, params.offload_kqv))
+        return 0 if params.n_ctx > limit else 444 + len(created)
+    api.llama_init_from_model.side_effect = init
+    return api, cp, created
+
+
+class TestCreateFailureKeepsTheContext:
+    def test_the_previous_context_and_its_cache_come_back_and_the_chat_goes_on(self):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: True, cached=list(range(1, 50)))
+        llm._ram_check = _gate(lambda t, k: "fits", [])
+        api, _cp, created = _fails_above(llm, 4096)
+        carried = (list(range(1, 50)), b"state", [])
+        cls = type(llm)
+        with patch(API, api), \
+                patch.object(cls, "_snapshot_cache", return_value=carried), \
+                patch.object(cls, "_restore_cache", return_value=True) as restore:
+            with pytest.raises(ContextCapacityExceededError) as caught:
+                llm._prefill_fresh_context(list(range(1, 100)), needed=5000)
+        assert created == [(8192, True), (4096, True)]
+        restore.assert_called_once_with(carried)
+        assert (llm._ctx_capacity, llm._offload_kqv) == (4096, True)
+        assert llm._ctx_ptr and llm._tokenizer._ctx == llm._ctx_ptr
+        assert "4,096-token context is kept" in str(caught.value)
+        out = _generate(llm, api, prompt=list(range(1, 31)), max_new_tokens=2)
+        assert out == [42, 42]
+        assert created[2:] == []
+
+    def test_the_kv_placement_of_the_previous_context_is_kept(self):
+        llm = _llm(4096, offload_kqv=False, vram_check=lambda t, c, hint=True: False,
+                   cached=[])
+        llm._ram_check = _gate(lambda t, k: "fits", [])
+        api, _cp, created = _fails_above(llm, 4096)
+        with patch(API, api):
+            with pytest.raises(ContextCapacityExceededError):
+                llm._prefill_fresh_context(list(range(1, 100)), needed=5000)
+        assert created == [(8192, False), (4096, False)]
+        assert llm._offload_kqv is False
+
+    def test_a_reply_that_cannot_grow_ends_with_length_and_the_chat_goes_on(self):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: t <= 4096, cached=[])
+        llm._ram_check = _gate(lambda t, k: "fits", [])
+        api, _cp, created = _fails_above(llm, 4096)
+        out = _generate(llm, api, prompt=list(range(1, 301)), max_new_tokens=8192)
+        assert llm.last_finish_reason == "length"
+        assert 0 < len(out) < 8192
+        assert llm._ctx_ptr and llm._ctx_capacity == 4096
+        assert any(n > 4096 for n, _k in created)
+        assert _generate(llm, api, prompt=list(range(1, 31)), max_new_tokens=2) == [42, 42]
+
+    def test_only_when_the_previous_context_cannot_come_back_is_it_a_runtime_error(self):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: True, cached=[])
+        llm._ram_check = _gate(lambda t, k: "fits", [])
+        api, _cp, created = _fails_above(llm, 0)
+        with patch(API, api):
+            with pytest.raises(RuntimeError) as caught:
+                llm._prefill_fresh_context(list(range(1, 100)), needed=5000)
+        assert not isinstance(caught.value, ContextCapacityExceededError)
+        assert created == [(8192, True), (4096, True)]
+        assert llm._ctx_ptr is None
+
+    def test_slots_recreate_keeps_an_empty_previous_context(self):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: True)
+        api, _cp, created = _fails_above(llm, 4096)
+        with patch(API, api):
+            with pytest.raises(ContextCapacityExceededError):
+                llm._recreate_slots_context(16384, True)
+        assert created == [(16384, True), (4096, True)]
+        assert (llm._ctx_capacity, llm._offload_kqv) == (4096, True)
+        assert llm._ctx_ptr and llm._cached_tokens == []
+
+    def test_slots_recreate_with_no_previous_context_back_is_a_runtime_error(self):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: True)
+        api, _cp, _created = _fails_above(llm, 0)
+        with patch(API, api):
+            with pytest.raises(RuntimeError) as caught:
+                llm._recreate_slots_context(16384, True)
+        assert not isinstance(caught.value, ContextCapacityExceededError)
+        assert llm._ctx_ptr is None
