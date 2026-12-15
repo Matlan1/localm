@@ -1806,7 +1806,8 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .workflow-row:hover, .workflow-row.active { background: var(--bg-input); }
 .workflow-row.active { box-shadow: inset 2px 0 0 var(--accent); }
 .workflow-pick { flex: 1; text-align: left; }
-.workflow-upload { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.workflow-upload { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.workflow-upload input[type=file] { min-width: 0; max-width: 100%; }
 .comfy-launch-row { margin-top: 10px; }
 .comfy-model-picker { margin-top: 10px; }
 .comfy-model-picker-head {
