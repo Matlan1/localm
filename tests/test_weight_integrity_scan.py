@@ -422,9 +422,12 @@ def test_a_stopped_command_takes_its_children_with_it(tmp_path):
     with pytest.raises(subprocess.TimeoutExpired):
         _run_until_quiet([sys.executable, "-c", code], 5.0)
     child = int(pid_file.read_text())
-    gone, _alive = psutil.wait_procs(
-        [psutil.Process(child)] if psutil.pid_exists(child) else [], timeout=10)
-    assert not psutil.pid_exists(child) or gone
+    try:
+        survivors = [psutil.Process(child)]
+    except psutil.NoSuchProcess:
+        survivors = []
+    _gone, alive = psutil.wait_procs(survivors, timeout=10)
+    assert not alive
 
 
 def test_a_scan_without_a_terminal_says_where_it_is_on_time(monkeypatch, capsys):
