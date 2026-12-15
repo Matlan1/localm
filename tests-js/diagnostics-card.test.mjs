@@ -35,6 +35,18 @@ function load() {
 }
 
 const statusText = (win) => win.document.getElementById("doctor-status").textContent;
+const scanStatusText = (win) => win.document.getElementById("model-scan-status").textContent;
+const scanRows = (win) =>
+  [...win.document.getElementById("model-scan-checks").querySelectorAll(".doctor-check")];
+const SCAN_COVERS = [{ key: "model_integrity", label: "Model integrity scan" }];
+const scanPart = (over = {}) => ({
+  running: false, job_id: null, started_at: null, finished_at: null,
+  progress: null, report: null, covers: SCAN_COVERS, ...over,
+});
+const scanCheck = (status, summary) => ({
+  key: "model_integrity", label: "Model integrity scan", status, summary,
+  findings: [{ status, text: summary }],
+});
 const rows = (win) =>
   [...win.document.getElementById("doctor-checks").querySelectorAll(".doctor-check")];
 const pillOf = (row) => row.querySelector(".job-state");
@@ -229,7 +241,7 @@ test("mid-run, each row says where IT is rather than all claiming to be waiting"
 
 
 // --------------------------------------------------------------------------- //
-//  The model scan is opt-in                                                    //
+//  Each button runs only its own job                                           //
 // --------------------------------------------------------------------------- //
 
 function runWith(clickId) {
@@ -259,10 +271,10 @@ test("Run diagnostics asks for no model scan", async () => {
   assert.deepEqual(posts, [{ scan_models: false }]);
 });
 
-test("Run with model scan sends the scan option", async () => {
+test("Run model scan asks for the scan without the self-checks", async () => {
   const { posts, click } = runWith("doctor-run-scan");
   await click();
-  assert.deepEqual(posts, [{ scan_models: true }]);
+  assert.deepEqual(posts, [{ scan_models: true, self_checks: false }]);
 });
 
 test("both buttons are disabled while a run is in flight and enabled after it", () => {
@@ -271,6 +283,64 @@ test("both buttons are disabled while a run is in flight and enabled after it", 
   assert.equal(win.document.getElementById("doctor-run").disabled, true);
   assert.equal(win.document.getElementById("doctor-run-scan").disabled, true);
   win.renderDoctorReport(body({ report: { verdict: "ok", checks: [check("venv", "ok", "ok")] } }));
+  assert.equal(win.document.getElementById("doctor-run").disabled, false);
+  assert.equal(win.document.getElementById("doctor-run-scan").disabled, false);
+});
+
+test("before any run each half says it has not run and names what it will check", () => {
+  const win = load();
+  assert.equal(win.document.getElementById("doctor-run-scan").textContent, "Run model scan");
+  win.renderDoctorReport(body({ model_scan: scanPart() }));
+  assert.equal(statusText(win), "Not run yet. These checks take about half a minute.");
+  assert.equal(scanStatusText(win), "Not run yet. The scan takes longer with many models.");
+  assert.equal(rows(win).length, 5);
+  assert.deepEqual(scanRows(win).map((r) => r.querySelector(".job-name").textContent),
+                   ["Model integrity scan"]);
+});
+
+test("a running model scan leaves the self-check half as it was", () => {
+  const win = load();
+  win.renderDoctorReport(body({
+    report: { verdict: "ok", checks: [check("venv", "ok", "ok")] },
+    model_scan: scanPart({ running: true,
+      progress: { phase: "Model integrity scan", done: 0, total: 1 } }),
+  }));
+  assert.match(statusText(win), /All 1 active checks passed/);
+  assert.equal(scanStatusText(win), "Scanning the models...");
+  assert.equal(scanRows(win)[0].querySelector(".sub").textContent, "checking now...");
+  assert.equal(win.document.getElementById("doctor-run").disabled, true);
+  assert.equal(win.document.getElementById("doctor-run-scan").disabled, true);
+});
+
+test("a finished model scan is reported in its own half only", () => {
+  const win = load();
+  for (const [status, said] of [["ok", "The model scan finished. Nothing needs attention."],
+                                ["warn", "The model scan finished. Something needs attention."],
+                                ["fail", "The model scan finished. Something needs attention."]]) {
+    win.renderDoctorReport(body({ model_scan: scanPart({
+      report: { verdict: status, checks: [scanCheck(status, "model a: x")] } }) }));
+    assert.equal(scanStatusText(win), said);
+    assert.equal(scanRows(win).length, 1);
+    assert.match(statusText(win), /Not run yet/);
+    assert.equal(rows(win).length, 5);
+  }
+});
+
+test("a model scan that could NOT happen never renders as a clean result", () => {
+  const win = load();
+  win.renderDoctorReport(body({ model_scan: scanPart({
+    report: { verdict: "error", checks: [], error: "it printed no result" } }) }));
+  assert.match(scanStatusText(win), /model scan could not be run: it printed no result/);
+});
+
+test("a refused model scan is reported next to its own button", async () => {
+  const { window: win } = loadAppWithPages({
+    fetchImpl: async (url, opts = {}) => (String(url) === "/api/doctor/run" && opts.method === "POST"
+      ? { ok: false, status: 409, statusText: "Conflict", json: async () => ({ detail: "busy" }) }
+      : { ok: true, status: 200, json: async () => ({}), text: async () => "" }),
+  });
+  await win.runModelScan();
+  assert.match(scanStatusText(win), /Could not start the model scan: busy/);
   assert.equal(win.document.getElementById("doctor-run").disabled, false);
   assert.equal(win.document.getElementById("doctor-run-scan").disabled, false);
 });

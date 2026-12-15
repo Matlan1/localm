@@ -14,6 +14,7 @@ const PAIRS = [
   ["runtime-update-check", "runtime-update-status"],
   ["runtime-rollback", "runtime-rollback-status"],
   ["doctor-run", "doctor-status"],
+  ["doctor-run-scan", "model-scan-status"],
   ["bug-send", "bug-result"],
   ["logs-export", "logs-result"],
   ["upload-send", "upload-result"],
