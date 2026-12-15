@@ -1016,13 +1016,7 @@ pre:hover .canvas-btn { opacity: 1; }
 /* ---------------- coder ---------------- */
 
 #coder-setup {
-  /* Was `max-width: 680px`, which on a wide window left the form as a narrow
-     column in a sea of background while its own flag row had no space to breathe.
-     The cap stays, because a form line stretched across an ultrawide is worse to
-     read than one that is too narrow, but it is now wide enough for the two-column
-     field rows AND the flag grid below to sit at a comfortable width. */
-  max-width: 1040px;
-  margin: 40px auto;
+  margin: 24px 32px;
   background: var(--bg-raised);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -1031,8 +1025,8 @@ pre:hover .canvas-btn { opacity: 1; }
 #coder-setup h2 { margin: 0 0 6px; font-size: 20px; }
 #coder-setup .sub { color: var(--text-dim); margin-bottom: 22px; font-size: 13.5px; }
 #coder-setup label { display: block; font-size: 13px; color: var(--text-dim); margin: 14px 0 5px; }
-#coder-setup .row { display: flex; gap: 8px; align-items: center; }
-#coder-setup .row input[type="text"] { flex: 1; width: auto; }
+#coder-setup .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#coder-setup .row input[type="text"] { flex: 1 1 12rem; min-width: min(12rem, 100%); width: auto; }
 #coder-setup .row .btn-secondary { flex-shrink: 0; }
 /* password is listed with text and number, not left to inherit: the API-key
    field for an off-machine model server is the only password input on this
@@ -1452,14 +1446,8 @@ pre:hover .canvas-btn { opacity: 1; }
   flex: 1;
   overflow-y: auto;
   padding: 28px 32px 60px;
-  max-width: 1280px;
-  margin: 0 auto;
   width: 100%;
 }
-/* Settings is a dense two-column form, not prose: let it stretch to fill a wide
-   screen instead of sitting in a centred 1280px column. The prose pages
-   (Models / Plugins / Knowledge) keep the readable cap above. */
-#view-settings .page { max-width: 1700px; }
 .page h2 { margin: 0 0 6px; }
 .page .sub { color: var(--text-dim); font-size: 13.5px; margin-bottom: 18px; }
 .page code {
@@ -1489,8 +1477,12 @@ pre:hover .canvas-btn { opacity: 1; }
   font-family: var(--sans);
 }
 .card textarea { resize: vertical; }
-.card .row { display: flex; gap: 10px; align-items: center; }
+.card .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .card .row input { flex: 1; }
+/* Text-like inputs keep a usable width; the row wraps onto a new line below it. */
+.card .row input:not([type=checkbox]):not([type=radio]):not([type=range]) {
+  flex: 1 1 12rem; min-width: min(12rem, 100%);
+}
 /* A select in a card row sizes to its content instead of the 100% width above,
    so the flex:1 inputs beside it keep the remaining space.
    See tests-e2e/card-row-select-width.spec.mjs. */
@@ -2098,10 +2090,10 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .data-table td { padding: 8px 10px; border-bottom: 1px solid var(--border);
   vertical-align: middle; }
 .data-table tr:last-child td { border-bottom: none; }
-/* One record is one row. The actions cell never wraps its controls onto a second
-   line (they used to stack one per line, turning a single model into a 163px-tall
-   block), and the columns that hold reference text rather than identity shrink to
-   their content so the name column keeps the slack. */
+/* The full row: one record per row, the actions cell on one line, and the
+   reference columns shrunk to their content so the name column keeps the slack.
+   app/table-fit.js switches to the compact or stacked rules further down when
+   the full row does not fit its wrapper. */
 .data-table .actions-cell { white-space: nowrap; text-align: right; }
 .data-table .shrink-cell { white-space: nowrap; width: 1%; }
 /* A long hf: source or path is reference text, not the row's identity - clipping it
@@ -2111,11 +2103,6 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .data-table .clip-cell {
   max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-/* Keeping every record on one line gives the table a floor width. In a window too
-   narrow for it (but still above the mobile card breakpoint) the table scrolls
-   inside its own card rather than pushing the whole page sideways - the row stays
-   intact and the card keeps its edges. */
-div:has(> .data-table) { overflow-x: auto; }
 /* The one column that should absorb the slack rather than shrink to its content.
    The floor stops it collapsing into a column one word wide when the row's other
    columns are all at their natural width - past that point the table scrolls (rule
@@ -2169,6 +2156,28 @@ div:has(> .data-table) { overflow-x: auto; }
    match that badge's stronger severity, same shape as .warn for .retrieval-badge. */
 .data-table button.corrupt-fix { color: var(--red); border-color: var(--red); }
 .data-table button.corrupt-fix:hover { color: #fff; background: var(--red); border-color: var(--red); }
+/* Table fitting (app/table-fit.js). .fit-compact hides the .opt-cell columns;
+   .fit-stacked shows one card per record with the short reference cells sharing
+   a line and the row actions wrapping under them. */
+.fit-compact .data-table .opt-cell { display: none; }
+.fit-stacked .data-table, .fit-stacked .data-table tbody,
+.fit-stacked .data-table tr, .fit-stacked .data-table td { display: block; width: 100%; }
+.fit-stacked .data-table thead { display: none; }
+.fit-stacked .data-table tr {
+  border: 1px solid var(--border); border-radius: 8px;
+  margin-bottom: 10px; padding: 6px 4px;
+}
+.fit-stacked .data-table td { border-bottom: none; padding: 4px 10px; }
+.fit-stacked .data-table td:empty { display: none; }
+.fit-stacked .data-table .grow-cell { min-width: 0; }
+.fit-stacked .data-table .shrink-cell, .fit-stacked .data-table .clip-cell,
+.fit-stacked .data-table .opt-cell {
+  display: inline-block; width: auto; max-width: 100%;
+  overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere;
+}
+.fit-stacked .data-table .actions-cell { white-space: normal; text-align: left; }
+.fit-stacked .data-table .actions-cell button { margin: 6px 6px 0 0; }
+.fit-stacked .data-table .name-cell .cell-line { flex-wrap: wrap; }
 
 /* media generation galleries (image / music / video)
 
@@ -3153,9 +3162,6 @@ div:has(> .data-table) { overflow-x: auto; }
   }
   .settings-nav-link { width: auto; }
 
-  /* Let row inputs + their buttons wrap instead of overflowing the card. */
-  .card .row { flex-wrap: wrap; }
-
   /* R17: no room for the open-sessions rail on a phone - fall back to the
      #session-select dropdown in the coder bar, and stack the coder column. */
   #view-coder.active { flex-direction: column; }
@@ -3172,31 +3178,9 @@ div:has(> .data-table) { overflow-x: auto; }
   /* Same 16px rule for the settings search box, and full width on a phone. */
   .settings-filter { max-width: none; padding: 9px 11px; font-size: 16px; }
 
-  /* U7-PLUGIN-TABLE-MOBILE: a 4-column data table (plugin catalog, key list)
-     overflows the narrow viewport. Stack each row as a card so the description
-     wraps and the action buttons drop below instead of forcing horizontal pan. */
-  .data-table, .data-table tbody, .data-table tr, .data-table td { display: block; width: 100%; }
-  .data-table thead { display: none; }
-  .data-table tr {
-    border: 1px solid var(--border); border-radius: 8px;
-    margin-bottom: 10px; padding: 6px 4px;
-  }
-  .data-table td { border-bottom: none; padding: 4px 10px; }
-  .data-table td:empty { display: none; }
+  /* Touch-sized table rows and buttons. */
   .data-table .name { font-size: 15px; }
-  .data-table button { margin-left: 0; margin-top: 6px; min-height: 36px; }
-  /* The desktop one-row rules are the opposite of what a stacked card wants: here
-     the row IS allowed to use several lines, so the action buttons wrap, the
-     shrink-to-content columns go full width again, and the clipped source shows in
-     full rather than ending in an ellipsis with nowhere to hover for the title. */
-  .data-table .actions-cell { white-space: normal; text-align: left; }
-  .data-table .shrink-cell { width: 100%; white-space: normal; }
-  .data-table .clip-cell {
-    max-width: none; overflow: visible; text-overflow: clip; white-space: normal;
-  }
-  /* The name line keeps its icon+name+badges flex, but badges drop under a long
-     name instead of forcing a horizontal pan. */
-  .data-table .name-cell .cell-line { flex-wrap: wrap; }
+  .data-table button { min-height: 36px; }
 }
 
 /* Unified Model Browser Tab Navigation */
