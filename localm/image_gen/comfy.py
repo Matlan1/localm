@@ -90,6 +90,7 @@ from localm.media.comfy_client import (
     UploadedInputCopy,
     workflow_model_slots,
 )
+from localm.media import comfy_client as _comfy_client
 from localm.media import comfy_inputs as ci
 
 # load_config is referenced by some tests as a module attribute (a soft,
@@ -657,7 +658,9 @@ def generate_image(
     # encoder overrides, img2img, prompt / guidance / LoRA / negative injection,
     # seed). Seed is resolved (or randomised) up front so it lands in the sidecar.
     seed = seed if seed is not None else random.randint(1, 10 ** 12)
-    info = comfy_object_info(api_url)
+    if lora_name and not is_safe_lora_name(lora_name):
+        return False, f"Invalid LoRA name: {lora_name!r}"
+    node_info = _comfy_client.comfy_object_info(api_url)
     ok, msg, prepared = _build_image_workflow(
         workflow,
         prompt=prompt,
@@ -678,7 +681,7 @@ def generate_image(
         width=width,
         height=height,
         files=images,
-        info=info,
+        info=node_info,
         workflow_inputs=workflow_inputs,
         owner=owner,
     )
@@ -697,7 +700,7 @@ def generate_image(
         # loader's model file exists (auto-substituting an unambiguous precision
         # variant) and fail with the exact missing filename, before the LLM unload
         # below. Best-effort: a no-op when /object_info is unreachable.
-        pf_ok, pf_msg = preflight_models(workflow, api_url, on_progress=_say)
+        pf_ok, pf_msg = preflight_models(workflow, api_url, on_progress=_say, info=node_info)
         if not pf_ok:
             return False, pf_msg
 

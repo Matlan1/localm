@@ -57,9 +57,9 @@ from localm.media.comfy_client import (
     SUBMIT_URL_ERROR,
     UploadedInputCopy,
     _upload_image,
-    comfy_object_info,
     upload_input,
 )
+from localm.media import comfy_client as _comfy_client
 from localm.media import comfy_inputs as ci
 
 # ace_workflow.json is the committed generic template (public ACE-Step
@@ -349,7 +349,7 @@ def generate_music(
     seed = seed if seed is not None else random.randint(1, 10 ** 12)
     lyrics_text = (lyrics or "").strip() or _INSTRUMENTAL
 
-    info = comfy_object_info(api_url)
+    info = _comfy_client.comfy_object_info(api_url)
     ok, msg, prepared = _build_music_workflow(
         workflow,
         tags=tags,
@@ -389,13 +389,13 @@ def generate_music(
         write_sidecar=write_sidecar, tags=tags, lyrics=lyrics, lyrics_text=lyrics_text,
         duration_seconds=duration_seconds, seed=seed, steps=steps, cfg=cfg,
         lyrics_strength=lyrics_strength, sampler_name=sampler_name,
-        scheduler=scheduler, shift=shift, workdir=workdir))
+        scheduler=scheduler, shift=shift, workdir=workdir, node_info=info))
     if ok and warnings:
         message = _with_warning(message, "\n".join(warnings))
     return ok, message
 
 
-def _music_job(workflow: dict, prepared, input_copy, *, api_url, say, on_progress,
+def _music_job(workflow: dict, prepared, input_copy, *, api_url, say, on_progress, node_info,
                localm_url, instance_token, swap, placement, cancel_check,
                max_poll_seconds, output_path, delete_outputs, containment_required,
                write_sidecar, tags, lyrics, lyrics_text, duration_seconds, seed, steps, cfg,
@@ -407,7 +407,7 @@ def _music_job(workflow: dict, prepared, input_copy, *, api_url, say, on_progres
     # Pre-submit model validation: confirm the ACE-Step checkpoint exists
     # (substituting an unambiguous precision variant), failing EARLY with the exact
     # missing file BEFORE the LLM unload. Best-effort when /object_info is unreachable.
-    pf_ok, pf_msg = preflight_models(workflow, api_url, on_progress=_say)
+    pf_ok, pf_msg = preflight_models(workflow, api_url, on_progress=_say, info=node_info)
     if not pf_ok:
         return False, pf_msg
     up_ok, up_msg = ci.upload_bindings(

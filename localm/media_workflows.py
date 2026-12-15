@@ -271,7 +271,7 @@ def read_shown_fields(media: str, name: Optional[str],
     cannot be read."""
     try:
         data = json.loads(_fields_path(media, name).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return []
     keys = [k for k in data if isinstance(k, str)] if isinstance(data, list) else []
     return [k for k in keys if valid is None or k in valid][:MAX_SHOWN_FIELDS]

@@ -69,9 +69,9 @@ from localm.media.comfy_client import (
     SUBMIT_NO_ID,
     SUBMIT_URL_ERROR,
     UploadedInputCopy,
-    comfy_object_info,
     upload_input,
 )
+from localm.media import comfy_client as _comfy_client
 from localm.media import comfy_inputs as ci
 
 # wan_workflow.json is the committed generic template (public Wan 2.2 5B
@@ -446,7 +446,7 @@ def generate_video(
     for key, path in (("start_image", input_image), ("end_image", end_image)):
         if path is not None:
             files[key] = path
-    info = comfy_object_info(api_url)
+    info = _comfy_client.comfy_object_info(api_url)
     ok, msg, prepared = _build_video_workflow(
         workflow,
         prompt=prompt,
@@ -482,7 +482,7 @@ def generate_video(
         # Pre-submit model validation: confirm the Wan model files exist (substituting
         # an unambiguous precision variant), failing EARLY with the exact missing file
         # BEFORE the LLM unload. Best-effort when /object_info is unreachable.
-        pf_ok, pf_msg = preflight_models(workflow, api_url, on_progress=_say)
+        pf_ok, pf_msg = preflight_models(workflow, api_url, on_progress=_say, info=info)
         if not pf_ok:
             return False, pf_msg
 

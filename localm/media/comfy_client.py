@@ -501,7 +501,8 @@ def _format_missing(missing: list) -> str:
     return "\n".join(lines)
 
 
-def workflow_model_slots(workflow: dict, api_url: str) -> Optional[list]:
+def workflow_model_slots(workflow: dict, api_url: str, *,
+                         info: Optional[dict] = None) -> Optional[list]:
     """Every model-file combo slot in *workflow*, resolved against ComfyUI's live
     ``/object_info``: ``[{"node_id", "class_type", "input_name", "current",
     "options"}, ...]``. This is the node/input walk ``preflight_models()`` uses to
@@ -511,7 +512,8 @@ def workflow_model_slots(workflow: dict, api_url: str) -> Optional[list]:
     None when ``/object_info`` cannot be fetched (ComfyUI unreachable) - distinct
     from ``[]`` (reachable, but this workflow genuinely has no model-file inputs),
     so a caller can tell "cannot determine" from "determined: none"."""
-    info = comfy_object_info(api_url)
+    if not info:
+        info = comfy_object_info(api_url)
     if not info:
         return None
     slots = []
@@ -565,7 +567,8 @@ def apply_model_overrides(workflow: dict, overrides: dict) -> int:
     return changed
 
 
-def preflight_models(workflow: dict, api_url: str, *, on_progress=None) -> tuple[bool, str]:
+def preflight_models(workflow: dict, api_url: str, *, on_progress=None,
+                     info: Optional[dict] = None) -> tuple[bool, str]:
     """Validate every loader's model file against ComfyUI ``/object_info`` BEFORE the
     caller unloads the chat model.
 
@@ -574,7 +577,7 @@ def preflight_models(workflow: dict, api_url: str, *, on_progress=None) -> tuple
     specific, Workflow-panel-pointing error when a required model is missing and no
     one variant fits; ``ok=True`` (empty message) otherwise. Best-effort: returns
     ``(True, "")`` when /object_info is unavailable (defer to submit-time validation)."""
-    slots = workflow_model_slots(workflow, api_url)
+    slots = workflow_model_slots(workflow, api_url, info=info)
     if slots is None:
         return True, ""        # cannot validate -> defer to submit-time validation
     missing: list = []

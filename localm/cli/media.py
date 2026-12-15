@@ -298,7 +298,7 @@ def _workflow_kwargs(media_backend, s: dict, inputs, sets, named: dict) -> dict:
             _fail(f"--set takes NODE.INPUT=VALUE, not {item!r}.")
         try:
             value = _json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             value = raw
         fields.setdefault(node_id, {})[name] = value
     if not files and not fields:
