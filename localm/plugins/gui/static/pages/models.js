@@ -1078,23 +1078,50 @@ const CAP_LABEL = { vision: "models.cap.vision" };
 const CAP_TITLE = { vision: "models.cap.visionTitle" };
 
 // Whether the quiet scan marks are drawn (the "Show model scan marks" setting,
-// models_show_scan_marks, sent with every /api/models answer). It hides ONLY the
-// small icons; a finding ("unsafe file", "check file") always shows.
+// models_show_scan_marks, sent with every /api/models answer). It hides only the
+// marks that say "no issue" (checked and clean, not scanned, not finished, partly
+// checked). A finding, a scan that could not check everything, an unreadable scan
+// result and a model kept as is always show.
 let _showScanMarks = true;
+
+// How each scan state that is not a finding looks: the icon (a shape, so the
+// states differ without colour), the colour class, and whether the mark shows
+// with the setting off. Plain grey is "nothing known": not scanned, not finished,
+// kept as is; green with a check is checked in full with nothing found; a blue
+// half shield is checked in part; an amber alert shield is a scan that could not
+// vouch for the model.
+const SCAN_MARK_LOOK = {
+  clean: { icon: "shieldCheck", cls: "scan-mark-clean", always: false },
+  missing: { icon: "shield", cls: "", always: false },
+  stale: { icon: "shield", cls: "", always: false },
+  pending: { icon: "shield", cls: "", always: false },
+  sampled: { icon: "shieldHalf", cls: "scan-mark-partial", always: false },
+  incomplete: { icon: "shieldAlert", cls: "scan-mark-warn", always: true },
+  unreadable: { icon: "shieldAlert", cls: "scan-mark-warn", always: true },
+  kept: { icon: "shieldAlert", cls: "scan-mark-kept", always: true },
+};
 
 // The small icon for a scan state that is not a finding: the state's label
 // and hint are its tooltip and its accessible name, so it is noticeable only
-// when looked for and never absent from the page. *warn* tints it amber (a scan
-// that could not vouch for the model). Null while the marks are switched off.
-function integrityMark(state, labelKey, lines, hintKey, vars, warn) {
-  if (!_showScanMarks) return null;
+// when looked for and never absent from the page. Null while the marks are
+// switched off, unless the state is one that always shows.
+function integrityMark(state, labelKey, lines, hintKey, vars) {
+  const look = SCAN_MARK_LOOK[state];
+  if (!_showScanMarks && !look.always) return null;
   const label = t(labelKey);
-  const mark = iconEl("shield", warn ? "scan-mark scan-mark-warn" : "scan-mark");
+  const mark = iconEl(look.icon, look.cls ? "scan-mark " + look.cls : "scan-mark");
   mark.dataset.scanState = state;
   mark.setAttribute("role", "img");
   mark.setAttribute("aria-label", label);
   mark.title = label + "\n" + (lines.length ? lines.join("\n") + "\n" : "") + "\n" + t(hintKey, vars);
   return mark;
+}
+
+// The date the integrity scan of a model ran, for its tooltip, or "" when the
+// record carries none.
+function scannedOn(iso) {
+  const d = iso ? new Date(iso) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString() : "";
 }
 
 // A labelled integrity pill: a span with class *cls*, text *labelKey* and a
@@ -1108,12 +1135,10 @@ function integrityPill(cls, labelKey, lines, hintKey, vars) {
 // The integrity-scan state of a model row (row.integrity, present for every
 // model the scan covers). A finding stays loud: a red "unsafe file" button for
 // a high-severity one and an amber "check file" button for a medium one (a click
-// offers Keep anyway). Every other state is a small icon (integrityMark) with
-// the text in its tooltip: dim for not scanned (never scanned, or changed
-// since), scan not finished, scan record unreadable, partly checked (part of
-// the data only sampled), kept as is, and fully checked with nothing found; amber
-// for scan incomplete (the scan could not check everything, which says nothing
-// about the model being unsafe, and never reads as clean).
+// offers Keep anyway). Every other state is a small icon (integrityMark, looks in
+// SCAN_MARK_LOOK) with the text in its tooltip. A scan that could not check
+// everything or whose record is unreadable says nothing about the model being
+// unsafe, and never reads as clean.
 function integrityBadgeFor(m) {
   const res = m.integrity;
   if (!res) return null;
@@ -1123,8 +1148,12 @@ function integrityBadgeFor(m) {
   if (res.state === "pending") return integrityMark("pending", "models.integrity.pending", [], "models.integrity.pendingHint", vars);
   if (res.state !== "fresh") return integrityMark("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint", vars);
   if (res.verdict === "sampled") return integrityMark("sampled", "models.integrity.sampled", res.sampled || [], "models.integrity.sampledHint", vars);
-  if (res.verdict === "incomplete") return integrityMark("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint", vars, true);
-  if (res.verdict !== "findings") return integrityMark("clean", "models.integrity.clean", [], "models.integrity.cleanHint", vars);
+  if (res.verdict === "incomplete") return integrityMark("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint", vars);
+  if (res.verdict === "clean") {
+    const on = scannedOn(res.scanned_at);
+    return integrityMark("clean", "models.integrity.clean", on ? [t("models.integrity.scannedOn", { when: on })] : [], "models.integrity.cleanHint", vars);
+  }
+  if (res.verdict !== "findings") return integrityMark("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint", vars);
   const lines = res.findings || [];
   if (res.acknowledged) return integrityMark("kept", "models.integrity.kept", lines, "models.integrity.keptHint", vars);
   const high = res.severity !== "medium";

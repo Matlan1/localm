@@ -1926,8 +1926,14 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .scan-mark { display: inline-flex; align-items: center; vertical-align: middle;
   color: var(--text-dim); opacity: 0.45; cursor: help; }
 .scan-mark svg { width: 13px; height: 13px; }
-.scan-mark:hover { opacity: 0.9; }
-.scan-mark.scan-mark-warn { color: var(--yellow); opacity: 0.8; }
+.scan-mark:hover { opacity: 0.95; }
+/* Each state with something to say has its own colour: green checked with nothing
+   found, blue checked in part, amber could not check everything. */
+.scan-mark.scan-mark-clean { color: var(--green); opacity: 0.8; }
+.scan-mark.scan-mark-partial { color: var(--accent); opacity: 0.85; }
+.scan-mark.scan-mark-warn { color: var(--yellow); opacity: 0.95; }
+.scan-mark.scan-mark-kept { color: var(--text-dim); opacity: 0.9; }
+.scan-mark.scan-mark-clean:hover, .scan-mark.scan-mark-partial:hover, .scan-mark.scan-mark-warn:hover { opacity: 1; }
 .job-state.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 /* Run-status pills (a job's last_status, or a result row's status). Backgrounds are
    color-mixed from the theme tokens so both themes follow the palette (no raw hex). */
