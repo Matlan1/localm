@@ -92,6 +92,9 @@ def _agent(cwd, backend=None, **kw):
 
 
 def _write(agent, path, content):
+    target = agent.cwd / path
+    if target.is_file():
+        agent._messages.append({"role": "user", "content": target.read_text(encoding="utf-8")})
     result = agent._execute_tool(
         ToolCall(name="write_file", args={"path": path, "content": content},
                  raw="", start=0, end=0),

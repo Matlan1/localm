@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -72,6 +73,7 @@ class RecommendedVideoModel:
     height: int
     negative_prompt: str
     start_image: bool = False
+    end_image: bool = False
 
 
 RECOMMENDED_VIDEO_MODELS: tuple[RecommendedVideoModel, ...] = (
@@ -140,15 +142,110 @@ def missing_model_message(blk: Optional[dict] = None) -> str:
             "Settings > Media > Video > Native model and its text encoder and VAE.")
 
 
+# stable-diffusion.cpp puts this in front of every high-noise tensor name that
+# does not start with it (model_loader.cpp), so the file's own names must be bare.
+_HIGH_NOISE_PREFIX = "model.high_noise_diffusion_model."
+_WAN_PROBE_TENSOR = "blocks.0.self_attn.q.weight"
+
+
+def _tensor_prefix(path: Path) -> Optional[str]:
+    """The prefix in front of the Wan block names of the model file *path*
+    (``""`` for bare names), or None when the names cannot be read."""
+    read = families.read_tensors(path)
+    if not read:
+        return None
+    for name in read[0]:
+        if name.endswith(_WAN_PROBE_TENSOR):
+            return name[:-len(_WAN_PROBE_TENSOR)]
+    return None
+
+
+def _high_noise(blk: dict, main_info, main_label: str,
+                main_path: Path) -> Optional[tuple[str, Path]]:
+    """``(name, path)`` of the settings' high-noise model, checked to be another
+    file than the main model (*main_path*) and a diffusion model of the same
+    family and variant as it (*main_info*, labelled *main_label*), or None when
+    none is set. Raises ``_ModelError`` naming both files when they do not pair."""
+    value = (blk.get("high_noise_model") or "").strip()
+    if not value:
+        return None
+    path = _resolve_file(value, "high-noise model")
+    name = display_name(value)
+    if path.resolve() == Path(main_path).resolve():
+        raise _ModelError(
+            f"The high-noise model is the same file as the native model ('{main_label}'). "
+            "Set the high-noise half of the Wan 2.2 A14B pair there, or clear it.")
+    info = families.inspect_file(path)
+    if main_info is None or info.kind != "diffusion" or info.as_dict() != main_info.as_dict():
+        raise _ModelError(
+            f"The high-noise model '{name}' does not pair with '{main_label}': both must be "
+            "the two halves of one Wan 2.2 A14B model (high noise and low noise). Set the "
+            "low-noise half as the native model in Settings > Media > Video, or clear the "
+            "high-noise model.")
+    prefix = _tensor_prefix(path)
+    if prefix not in (None, "", _HIGH_NOISE_PREFIX):
+        raise _ModelError(
+            f"The high-noise model '{name}' names its weights '{prefix}...', and "
+            "stable-diffusion.cpp loads a high-noise model only from a file with plain "
+            "weight names, such as the Wan 2.2 A14B GGUF files (for example "
+            "QuantStack/Wan2.2-I2V-A14B-GGUF). Use such a file, or the ComfyUI backend "
+            "for this one.")
+    return name, path
+
+
+_NOISE_WORD = {"high": re.compile(r"high[\W_]*noise|(?:^|[\W_])high(?:$|[\W_])"),
+               "low": re.compile(r"low[\W_]*noise|(?:^|[\W_])low(?:$|[\W_])")}
+
+
+def _noise_half(name: str) -> Optional[str]:
+    """``"high"`` or ``"low"`` when the file name *name* says which noise half it
+    is (``HighNoise``, ``high_noise``, ``_high_``, ``-low-``), else None."""
+    stem = Path(name).stem.lower()
+    said = [half for half, rx in _NOISE_WORD.items() if rx.search(stem)]
+    return said[0] if len(said) == 1 else None
+
+
+def swap_note(model: str, high_noise_model: str) -> Optional[str]:
+    """A note when the file names of the native model (the low-noise slot) and
+    the high-noise model say the opposite halves, or None. The two halves have
+    the same layout, so only the names can tell them apart."""
+    low_name, high_name = display_name(model), display_name(high_noise_model)
+    if _noise_half(low_name) == "high" or _noise_half(high_name) == "low":
+        return (f"'{low_name}' is in the low-noise slot (Native model) and '{high_name}' in "
+                "the high-noise slot, but their names say the opposite: they look swapped. "
+                "The slot decides which half runs the first steps.")
+    return None
+
+
+def pair_error(model: str, high_noise_model: str) -> Optional[str]:
+    """Why *high_noise_model* (a registered name or path) cannot be the high-noise
+    half for the native model *model* (``_high_noise``), or None, also when either
+    is blank. A model that cannot be resolved is left to the job, which names it."""
+    if not model.strip() or not high_noise_model.strip():
+        return None
+    try:
+        main = _resolve_file(model, "model")
+    except _ModelError:
+        return None
+    try:
+        _high_noise({"high_noise_model": high_noise_model}, families.inspect_file(main),
+                    display_name(model), main)
+    except _ModelError as e:
+        return str(e)
+    return None
+
+
 def resolve_models(s: dict) -> dict:
     """The model files the native backend would load for settings *s*:
     ``{"key", "ctx", "label", "recommended", "family", "components",
     "notes", "defaults"}``, plus ``"registered"`` (``{role: registered name}``
     of the recommended set's files) when the recommended set is used. ``ctx`` also turns on diffusion flash attention.
     A set model's missing text encoder, VAE and CLIP vision encoder are
-    picked from the registry (``pairing.build_context``). Raises
-    ``_ModelError`` (``pairing.MissingComponents`` when a companion file is
-    missing) with a user-facing reason when they cannot be resolved."""
+    picked from the registry (``pairing.build_context``). A set high-noise model
+    (``_high_noise``) goes into ``ctx`` as ``high_noise_diffusion_model_path``
+    and into ``components`` as ``high_noise_model``. Raises ``_ModelError``
+    (``pairing.MissingComponents`` when a companion file is missing) with a
+    user-facing reason when they cannot be resolved."""
     blk = _native_block(s)
     model = (blk.get("model") or "").strip()
     ctx: dict = {}
@@ -161,16 +258,36 @@ def resolve_models(s: dict) -> dict:
                 explicit[key] = (display_name(value),
                                  _resolve_file(value, key.replace("_", "-")))
         label = display_name(model)
-        built = pairing.build_context(_resolve_file(model, "model"), label, explicit,
+        main_path = _resolve_file(model, "model")
+        built = pairing.build_context(main_path, label, explicit,
                                       where="Settings > Media > Video", media="video")
         ctx = dict(built["ctx"])
         ctx["diffusion_flash_attn"] = True
         info = built["info"]
+        components = dict(built["components"])
+        high = _high_noise(blk, info, label, main_path)
+        notes = list(built["notes"])
+        if high is not None:
+            ctx["high_noise_diffusion_model_path"] = str(high[1])
+            components["high_noise_model"] = {"name": high[0], "auto": False}
+            swapped = swap_note(label, high[0])
+            if swapped:
+                notes.append(swapped)
+            label = f"{label} + {high[0]}"
+        if high is None and info.detail.get("variant") == "i2v-a14b":
+            notes.append(f"'{label}' is one half of a Wan 2.2 A14B pair; set the other half "
+                         "as the high-noise model in Settings > Media > Video for its full "
+                         "quality (the native model is the low-noise half).")
         return {"key": tuple(sorted(ctx.items())), "ctx": ctx, "label": label,
                 "recommended": None, "family": info.family,
-                "components": built["components"], "notes": built["notes"],
+                "components": components, "notes": notes,
                 "defaults": families.defaults_for(info)}
     rec = RECOMMENDED_VIDEO_MODELS[0]
+    if (blk.get("high_noise_model") or "").strip():
+        raise _ModelError(
+            "A high-noise model is set, but no native model: set the low-noise half of the "
+            "Wan 2.2 A14B pair as the native model in Settings > Media > Video, or clear the "
+            "high-noise model.")
     if missing_parts(rec, blk):
         raise _ModelError(missing_model_message(blk))
     registered = {}
@@ -309,16 +426,58 @@ def check_size(width: int, height: int) -> Optional[str]:
     return None
 
 
+# The input files the native backend takes: the start image and the end image.
+IMAGE_KEYS = ("start_image", "end_image")
+
+# The models stable-diffusion.cpp conditions on an end image: Wan diffusion
+# models by their description, the other families by version name.
+_END_IMAGE_DESCS = frozenset({"Wan2.1-I2V-14B", "Wan2.2-I2V-14B", "Wan2.1-I2V-1.3B",
+                              "Wan2.1-FLF2V-14B"})
+_END_IMAGE_VERSIONS = frozenset({"Hunyuan Video", "LTXAV", "MiniMax-H3"})
+
+
+# Wan 2.2 TI2V 5B uses an end image only together with a start image.
+_END_WITH_START_DESCS = frozenset({"Wan2.2-TI2V-5B"})
+
+
+def takes_end_image(info: dict, with_start: bool = False) -> bool:
+    """True when the loaded model (*info* from the worker's load: ``version``,
+    ``desc``) uses an end image, given a start image or not (*with_start*)."""
+    desc = info.get("desc") or ""
+    return (desc in _END_IMAGE_DESCS or (info.get("version") or "") in _END_IMAGE_VERSIONS
+            or (with_start and desc in _END_WITH_START_DESCS))
+
+
+def _end_image_refusal(name: str) -> str:
+    return (f"{name} cannot end on a given image. Use a first-last-frame or image-to-video "
+            "model (Wan 2.1 FLF2V or I2V, Wan 2.2 I2V A14B or TI2V 5B, Hunyuan Video, LTX-AV) "
+            "in Settings > Media > Video, or leave the end image out.")
+
+
 def _start_image_refusal(name: str) -> str:
     return (f"{name} is a text-to-video model and cannot start from an image. Set an "
             "image-to-video model (for example a Wan I2V model with its CLIP vision "
             "encoder) in Settings > Media > Video, or leave the start image out.")
 
 
+def _stage_refusal(models: dict, loras: list) -> Optional[str]:
+    """Why a LoRA of *loras* names a high- or low-noise stage the model set
+    *models* (``resolve_models``) does not have, or None."""
+    if "high_noise_diffusion_model_path" in models["ctx"]:
+        return None
+    for x in loras:
+        stage = x.get("stage") or "both"
+        if stage != "both":
+            return (f"LoRA {x.get('name')}: {models['label']} is one model, so it has no "
+                    f"{stage}-noise stage; set a high-noise model in Settings > Media > "
+                    "Video or use the stage both.")
+    return None
+
+
 def lora_refusal(s: dict, loras: list) -> Optional[str]:
-    """Why the LoRAs *loras* (``[{"name", "strength"}]``) cannot be applied to
-    the model the settings *s* resolve to (``pairing.resolve_loras``), or
-    None. A model set that does not resolve is left to ``ensure_available``,
+    """Why the LoRAs *loras* (``[{"name", "strength", "stage"?}]``) cannot be
+    applied to the model the settings *s* resolve to (``pairing.resolve_loras``,
+    or a stage the model set does not have), or None. A model set that does not resolve is left to ``ensure_available``,
     which reports it. Checked before any VRAM handover."""
     if not loras:
         return None
@@ -330,19 +489,20 @@ def lora_refusal(s: dict, loras: list) -> Optional[str]:
         pairing.resolve_loras(list(loras), models.get("family"))
     except _ModelError as e:
         return str(e)
-    return None
+    return _stage_refusal(models, list(loras))
 
 
 def refusal(*, model_overrides=None, placement=None, width=None, height=None,
             seconds=None, fps=None, input_image=None, s: Optional[dict] = None,
-            unsupported=(), sample_method=None, scheduler=None,
+            unsupported=(), sample_method=None, scheduler=None, end_image=None,
             **_ignored) -> Optional[str]:
     """Why the native backend cannot honour a request with these inputs, or
     None. Checked before any download, VRAM handover or load. *unsupported*
     names keyword arguments the backend does not take. With *s* (the plugin
     settings), an unknown sampler in Settings is refused
-    (``sampling.settings_refusal``), and with an *input_image* too a configured
-    model known not to take a start image; others are checked once loaded."""
+    (``sampling.settings_refusal``), and with an *input_image* or *end_image* too
+    a configured model known not to take a start or end image; others are
+    checked once loaded."""
     if unsupported:
         return ("The native video backend does not support: "
                 + ", ".join(sorted(unsupported)) + ".")
@@ -380,6 +540,13 @@ def refusal(*, model_overrides=None, placement=None, width=None, height=None,
             rec = None
         if rec is not None and not rec.start_image:
             return _start_image_refusal(rec.name)
+    if end_image and s is not None:
+        try:
+            rec = resolve_models(s)["recommended"]
+        except Exception:  # noqa: BLE001
+            rec = None
+        if rec is not None and not rec.end_image:
+            return _end_image_refusal(rec.name)
     return None
 
 
@@ -432,14 +599,15 @@ def _write_mp4(out_path: Path, result: dict, fps: int) -> None:
 
 
 def _load_init_image(path: Path, width: int, height: int,
-                     say: Optional[Callable[[str], None]] = None) -> dict:
-    """The start image at *path* as RGB pixels at *width* x *height*; the
-    resize is said through *say* (``sampling.resize_note``)."""
+                     say: Optional[Callable[[str], None]] = None,
+                     what: str = "start image") -> dict:
+    """The image at *path* as RGB pixels at *width* x *height*; the resize is
+    said through *say* (``sampling.resize_note``), naming the image *what*."""
     from PIL import Image
     with Image.open(path) as im:
         im = im.convert("RGB")
         if (im.width, im.height) != (width, height):
-            note = sampling.resize_note((im.width, im.height), (width, height), "start image")
+            note = sampling.resize_note((im.width, im.height), (width, height), what)
             if note and say is not None:
                 say(note)
             im = im.resize((width, height), Image.Resampling.LANCZOS)
@@ -596,6 +764,7 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
               cfg: Optional[float] = None,
               seed: Optional[int] = None,
               input_image: Optional[Path] = None,
+              end_image: Optional[Path] = None,
               model_overrides: Optional[dict] = None,
               swap: bool = False,
               delete_outputs: Optional[bool] = None,
@@ -620,12 +789,14 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
     registered LoRAs (``pairing.resolve_loras``). *on_preview*, when given,
     receives ``{"step", "steps", "width", "height", "png"}`` for each
     in-progress frame the worker makes. *on_queue_state* is called while the
-    job waits for another image or video job (``shared.held``)."""
+    job waits for another image or video job (``shared.held``). *end_image* is
+    the clip's last frame; a model that does not use one (:func:`takes_end_image`)
+    is refused by name."""
     say = _say(on_progress)
     refused = refusal(model_overrides=model_overrides, placement=placement,
                       width=width, height=height, seconds=seconds, fps=fps,
                       input_image=input_image, s=s, unsupported=tuple(unsupported),
-                      sample_method=sample_method, scheduler=scheduler)
+                      sample_method=sample_method, scheduler=scheduler, end_image=end_image)
     if refused:
         return False, refused
     started = time.monotonic()
@@ -649,6 +820,20 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
         lora_files, lora_notes = pairing.resolve_loras(list(loras or []), models.get("family"))
     except _ModelError as e:
         return False, str(e)
+    two_models = "high_noise_diffusion_model_path" in models["ctx"]
+    refused = _stage_refusal(models, lora_files)
+    if refused:
+        return False, refused
+    if blk.get("moe_boundary") is not None and not two_models:
+        say("The high-noise boundary in Settings applies only with a high-noise model, so it "
+            "is not used for this job.")
+    lora_entries = []
+    for x in lora_files:
+        stage = x.get("stage") or "both"
+        for high in ((False, True) if two_models and stage == "both"
+                     else (stage == "high",)):
+            lora_entries.append({"path": x["path"], "multiplier": x["multiplier"],
+                                 "is_high_noise": high})
     for note in list(models.get("notes") or ()) + lora_notes:
         say(note)
     if lora_files:
@@ -699,8 +884,15 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
                                "a video generation model.")
             if input_image and "-T2V-" in (info.get("desc") or ""):
                 return False, _start_image_refusal(models["label"])
+            if end_image and not takes_end_image(info, with_start=bool(input_image)):
+                if (info.get("desc") or "") in _END_WITH_START_DESCS:
+                    return False, (f"{models['label']} uses an end image only together with a "
+                                   "start image; give a start image too.")
+                return False, _end_image_refusal(models["label"])
             init = (_load_init_image(Path(input_image), width, height, say)
                     if input_image else None)
+            last = (_load_init_image(Path(end_image), width, height, say, "end image")
+                    if end_image else None)
             too_long = _attention_refusal(runner, rt, info, models["label"], width, height,
                                           frames, int(fps), say)
             if too_long:
@@ -712,15 +904,17 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
                                "or pick another GPU runtime in Settings > Media > Video > "
                                "Native runtime.")
             params = {
+                "moe_boundary": (blk.get("moe_boundary")
+                                 if "high_noise_diffusion_model_path" in ctx else None),
                 "prompt": prompt, "negative_prompt": negative,
                 "width": width, "height": height, "seed": int(seed),
                 "video_frames": frames, "fps": int(fps),
                 "steps": steps, "cfg_scale": cfg_scale, "flow_shift": flow_shift,
                 "sample_method": sample_method or blk.get("sample_method") or None,
                 "scheduler": scheduler or blk.get("scheduler") or None,
-                "init_image": init, "preview": on_preview is not None,
-                "loras": [{"path": x["path"], "multiplier": x["multiplier"]}
-                          for x in lora_files],
+                "init_image": init, "end_image": last,
+                "preview": on_preview is not None,
+                "loras": lora_entries,
                 "vae_tile_size": tile,
             }
             if negative_prompt and cfg_scale is not None and abs(float(cfg_scale) - 1.0) < 1e-5:
@@ -761,12 +955,14 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
                 {k: v for k, v in {
                     "prompt": prompt, "negative_prompt": negative or None, "seed": int(seed),
                     "cfg": cfg_scale, "steps": steps, "flow_shift": flow_shift,
+                    "moe_boundary": params["moe_boundary"],
                     "sample_method": params["sample_method"],
                     "scheduler": params["scheduler"],
                     "width": result["width"], "height": result["height"],
                     "frames": len(result["frames"]), "fps": out_fps,
                     "seconds": round(len(result["frames"]) / out_fps, 2),
                     "input_image": str(input_image) if input_image else None,
+                    "end_image": str(end_image) if end_image else None,
                     "backend": "native",
                     "model": (models.get("registered") or {}).get("model") or models["label"],
                     "components": ({k: v["name"] for k, v in
@@ -775,6 +971,8 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
                                        (models.get("registered") or {}).items()
                                        if k != "model"} or None),
                     "loras": [{"name": x["name"], "strength": x["multiplier"],
+                               **({"stage": x["stage"]}
+                                  if x.get("stage", "both") != "both" else {}),
                                **({} if x.get("checked", True) else {"family_checked": False})}
                               for x in lora_files] or None,
                     "runtime": f"stable-diffusion.cpp {sd_runtime.pins.TAG} ({rt.backend})",

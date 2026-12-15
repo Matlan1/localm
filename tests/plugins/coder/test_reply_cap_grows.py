@@ -33,7 +33,7 @@ class _UsageBackend(_Backend):
         return self.window
 
     def chat(self, messages, **kw):
-        if self.refuse_over is not None and kw.get("max_tokens", 0) > self.refuse_over:
+        if self.refuse_over is not None and (kw.get("max_tokens") or 0) > self.refuse_over:
             self.calls.append(([dict(m) for m in messages], kw))
             raise CoderServerError(
                 f"HTTP 400: max_tokens is too large: {kw['max_tokens']}", status=400)
@@ -79,20 +79,18 @@ def test_every_cut_doubles_the_limit_again_and_the_run_goes_on(tmp_path):
     usages = [{"prompt_tokens": 500, "completion_tokens": n} for n in (100, 200, 400)]
     backend = _UsageBackend([HALF_XML, HALF_XML, HALF_XML, _FULL, "Done."],
                             usages=usages, window=100000)
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False,
-                   on_event=lambda e: None)
+    agent = _agent(tmp_path, backend, on_event=lambda e: None)
     result = agent.run_task("write big.py")
-    assert _limits(backend) == [100, 200, 400, 800, 800]
+    assert _limits(backend) == [None, 200, 400, 800, 800]
     assert "kept ending before" not in result
     assert (tmp_path / "big.py").exists()
 
 
 def test_with_no_window_or_length_reported_the_raises_still_end(tmp_path):
-    backend = _UsageBackend([HALF_XML] * 10)
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False,
-                   max_turns=20, on_event=lambda e: None)
+    backend = _UsageBackend([HALF_XML] * 10, usages=[{"completion_tokens": 100}])
+    agent = _agent(tmp_path, backend, max_turns=20, on_event=lambda e: None)
     result = agent.run_task("write big.py")
-    assert _limits(backend) == [100, 200, 400]
+    assert _limits(backend) == [None, 200, 400]
     assert "kept ending before the call was complete" in result
 
 
@@ -101,12 +99,11 @@ def test_the_window_is_the_ceiling_and_is_named_once_it_is_reached(tmp_path):
         [HALF_XML, HALF_XML, _FULL, "Done."], window=10000,
         usages=[{"prompt_tokens": 9850, "completion_tokens": 100},
                 {"prompt_tokens": 9850, "completion_tokens": 150}])
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False,
-                   on_event=lambda e: None)
+    agent = _agent(tmp_path, backend, on_event=lambda e: None)
     with patch.object(agent, "_maybe_compact"), \
          patch.object(agent, "_compact_to", return_value=False) as compact:
         agent.run_task("write big.py")
-    assert _limits(backend) == [100, 150, 150, 150]
+    assert _limits(backend) == [None, 150, 150, 150]
     assert compact.call_count == 2
     notes = _cut_notes(agent)
     assert "150 tokens from here on" in notes[0] and "again, whole" in notes[0]
@@ -117,40 +114,69 @@ def test_the_window_is_the_ceiling_and_is_named_once_it_is_reached(tmp_path):
 def test_compacting_makes_room_for_the_longer_reply(tmp_path):
     backend = _UsageBackend([HALF_XML, _FULL, "Done."], window=10000,
                             usages=[{"prompt_tokens": 9850, "completion_tokens": 100}])
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False,
-                   on_event=lambda e: None)
+    agent = _agent(tmp_path, backend, on_event=lambda e: None)
     with patch.object(agent, "_maybe_compact"), \
          patch.object(agent, "_compact_to", return_value=True) as compact, \
          patch.object(agent, "_prompt_tokens_estimate", return_value=1000):
         agent.run_task("write big.py")
     assert compact.call_args.args[:2] == (10000 - 200, 10000)
-    assert _limits(backend) == [100, 200, 200]
+    assert _limits(backend) == [None, 200, 200]
 
 
 def test_a_reply_stopped_short_of_the_limit_met_the_window(tmp_path):
-    backend = _UsageBackend([HALF_XML, _FULL, "Done."],
-                            usages=[{"prompt_tokens": 500, "completion_tokens": 60}])
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False,
-                   on_event=lambda e: None)
+    backend = _UsageBackend([HALF_XML, HALF_XML, _FULL, "Done."],
+                            usages=[{"prompt_tokens": 500, "completion_tokens": 100},
+                                    {"prompt_tokens": 500, "completion_tokens": 60}])
+    agent = _agent(tmp_path, backend, on_event=lambda e: None)
     with patch.object(agent, "_compact_to", return_value=False):
         agent.run_task("write big.py")
-    assert _limits(backend) == [100, 100, 100]
-    note = _cut_notes(agent)[0]
+    assert _limits(backend) == [None, 200, 200, 200]
+    note = _cut_notes(agent)[1]
     assert "560-token context window" in note and "smaller steps" in note
 
 
 def test_a_limit_the_caller_set_stays(tmp_path):
-    for explicit in (None, True):
-        cwd = tmp_path / str(explicit)
-        cwd.mkdir()
-        backend = _UsageBackend([HALF_XML, _FULL, "Done."])
-        agent = _agent(cwd, backend, max_tokens=100, max_tokens_explicit=explicit,
-                       on_event=lambda e: None)
+    backend = _UsageBackend([HALF_XML, _FULL, "Done."])
+    agent = _agent(tmp_path, backend, max_tokens=100, on_event=lambda e: None)
+    agent.run_task("write big.py")
+    assert _limits(backend) == [100, 100, 100]
+    note = _cut_notes(agent)[0]
+    assert "the limit this run was given" in note and "smaller steps" in note
+    assert agent._reply_limit is None
+
+
+class _FittingBackend(_UsageBackend):
+    """A _UsageBackend of a server that fits a reply limit to its window."""
+
+    clamps_reply_limit = True
+
+
+def test_a_server_that_fits_the_limit_gets_all_the_room_at_once(tmp_path):
+    backend = _FittingBackend(
+        [HALF_XML, _FULL, "Done."], window=32768,
+        usages=[{"prompt_tokens": 20135, "completion_tokens": 2048}])
+    agent = _agent(tmp_path, backend, on_event=lambda e: None)
+    with patch.object(agent, "_maybe_compact"):
         agent.run_task("write big.py")
-        assert _limits(backend) == [100, 100, 100]
-        note = _cut_notes(agent)[0]
-        assert "the limit this run was given" in note and "smaller steps" in note
-        assert agent._reply_limit is None
+    assert _limits(backend) == [None, 32768 - 20135, 32768 - 20135]
+
+
+def test_a_cut_rewrite_of_a_file_over_the_limit_is_not_asked_for_again(tmp_path):
+    (tmp_path / "big.py").write_text("name_of_a_value = 12345\n" * 400)
+    backend = _UsageBackend([HALF_XML, "I stop here."], window=100000,
+                            usages=[{"prompt_tokens": 500, "completion_tokens": 100}])
+    agent = _agent(tmp_path, backend, on_event=lambda e: None)
+    agent.run_task("write big.py")
+    note = _cut_notes(agent)[0]
+    assert "200 tokens from here on" in note and "edit_file" in note
+    assert "again, whole" not in note
+
+
+def test_the_note_for_a_grown_limit_forbids_shortening(tmp_path):
+    backend = _UsageBackend([HALF_XML, _FULL, "Done."])
+    agent = _agent(tmp_path, backend, on_event=lambda e: None)
+    agent.run_task("write big.py")
+    assert "do not shorten" in _cut_notes(agent)[0]
 
 
 def test_a_side_call_after_the_cut_reply_does_not_set_the_limit(tmp_path):
@@ -165,11 +191,11 @@ def test_a_side_call_after_the_cut_reply_does_not_set_the_limit(tmp_path):
 
 
 def test_a_refused_raise_steps_back_and_asks_for_smaller_steps(tmp_path):
-    backend = _UsageBackend([HALF_XML, _FULL, "Done."], refuse_over=150)
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False,
-                   on_event=lambda e: None)
+    backend = _UsageBackend([HALF_XML, _FULL, "Done."], refuse_over=150,
+                            usages=[{"completion_tokens": 100}] * 3)
+    agent = _agent(tmp_path, backend, on_event=lambda e: None)
     result = agent.run_task("write big.py")
-    assert _limits(backend) == [100, 200, 100, 100]
+    assert _limits(backend) == [None, 200, None, None]
     notes = [t for t in _texts(agent, "user") if "refused a reply as long as 200" in t]
     assert len(notes) == 1 and "at most 100 tokens" in notes[0]
     assert "smaller steps" in notes[0]
@@ -180,10 +206,9 @@ def test_a_refused_raise_steps_back_and_asks_for_smaller_steps(tmp_path):
 def test_a_known_window_without_a_prompt_count_uses_the_estimate(tmp_path):
     backend = _UsageBackend([HALF_XML, _FULL, "Done."], window=10000,
                             usages=[{"completion_tokens": 100}])
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False,
-                   on_event=lambda e: None)
+    agent = _agent(tmp_path, backend, on_event=lambda e: None)
     with patch.object(agent, "_maybe_compact"), \
          patch.object(agent, "_compact_to", return_value=False), \
          patch.object(agent, "_prompt_tokens_estimate", return_value=9850):
         agent.run_task("write big.py")
-    assert _limits(backend) == [100, 150, 150]
+    assert _limits(backend) == [None, 150, 150]

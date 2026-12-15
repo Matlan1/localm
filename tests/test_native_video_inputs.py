@@ -31,7 +31,12 @@ class _Lib:
                     "cfg": round(sp.guidance.txt_cfg, 3), "flow_shift": round(sp.flow_shift, 3),
                     "sample_method": sp.sample_method, "scheduler": sp.scheduler,
                     "init": (p.init_image.width, p.init_image.height, p.init_image.channel),
-                    "loras": [(p.loras[i].path.decode(), round(p.loras[i].multiplier, 3))
+                    "init_px": p.init_image.data[0],
+                    "end": (p.end_image.width, p.end_image.height, p.end_image.channel),
+                    "end_px": p.end_image.data[0],
+                    "moe_boundary": round(p.moe_boundary, 3),
+                    "loras": [(p.loras[i].path.decode(), round(p.loras[i].multiplier, 3),
+                               bool(p.loras[i].is_high_noise))
                               for i in range(p.lora_count)],
                 }
                 return False
@@ -46,8 +51,11 @@ def test_every_native_video_input_reaches_the_library(monkeypatch):
     payload = {"prompt": "NATIVE PROMPT", "negative_prompt": "NATIVE NEG", "width": 480,
                "height": 272, "video_frames": 33, "fps": 12, "seed": 4242, "steps": 9,
                "cfg_scale": 4.5, "flow_shift": 3.25, "sample_method": "euler",
-               "scheduler": "simple", "loras": [{"path": "style.safetensors", "multiplier": 0.6}],
-               "init_image": {"width": 4, "height": 2, "channel": 3, "data": b"\x01" * 24}}
+               "scheduler": "simple", "moe_boundary": 0.9,
+               "loras": [{"path": "style.safetensors", "multiplier": 0.6},
+                         {"path": "hi.safetensors", "multiplier": 0.5, "is_high_noise": True}],
+               "init_image": {"width": 4, "height": 2, "channel": 3, "data": b"\x01" * 24},
+               "end_image": {"width": 4, "height": 2, "channel": 3, "data": b"\x07" * 24}}
     assert set(payload) == set(_child.__doc__.split('("generate_video", {', 1)[1]
                                 .split("})", 1)[0].replace('"', "").replace("\n", " ")
                                 .replace(" ", "").split(","))
@@ -56,6 +64,7 @@ def test_every_native_video_input_reaches_the_library(monkeypatch):
     assert lib.seen == {
         "prompt": "NATIVE PROMPT", "negative_prompt": "NATIVE NEG", "width": 480, "height": 272,
         "video_frames": 33, "fps": 12, "seed": 4242, "steps": 9, "cfg": 4.5, "flow_shift": 3.25,
-        "sample_method": 3, "scheduler": 2, "init": (4, 2, 3),
-        "loras": [("style.safetensors", 0.6)],
+        "sample_method": 3, "scheduler": 2, "init": (4, 2, 3), "init_px": 1,
+        "end": (4, 2, 3), "end_px": 7, "moe_boundary": 0.9,
+        "loras": [("style.safetensors", 0.6, False), ("hi.safetensors", 0.5, True)],
     }

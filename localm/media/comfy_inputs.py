@@ -1002,6 +1002,95 @@ def empty_stages(workflow: dict, chain: list) -> list:
     return out
 
 
+LORA_STAGES = ("both", "high", "low")
+_LORA_NODE = "LoraLoaderModelOnly"
+
+
+def model_roots(workflow: dict, chain: list) -> list:
+    """``[(node_id, slot)]``, in chain order and distinct: for each sampler of
+    *chain*, the output at the root of its model link (followed through
+    ``model`` inputs, or a guider's): the diffusion model loader it samples."""
+    out: list = []
+    for sid in chain:
+        node = workflow.get(sid)
+        link = _inputs(node).get("model", _inputs(node).get("guider"))
+        seen: set = set()
+        root = None
+        for _ in range(_MAX_HOPS):
+            if not is_link(link):
+                break
+            nid = str(link[0])
+            src = workflow.get(nid)
+            if not isinstance(src, dict) or nid in seen:
+                break
+            seen.add(nid)
+            root = (nid, link[1])
+            link = _inputs(src).get("model")
+        if root is not None and root not in out:
+            out.append(root)
+    return out
+
+
+def insert_loras(workflow: dict, chain: list, loras: list, info: Optional[dict]) -> list:
+    """Insert one ``LoraLoaderModelOnly`` per LoRA and stage right after the
+    diffusion model loader it applies to, rerouting that loader's consumers.
+    *loras* is ``[{"name", "file", "strength", "stage"}]``: ``file`` the name
+    ComfyUI lists, ``stage`` one of :data:`LORA_STAGES`; with two or more model
+    loaders in the chain (:func:`model_roots`) ``high`` is the first sampler's
+    and ``low`` the last sampler's, ``both`` every one. Returns the new node ids.
+    Raises :class:`WorkflowInputError` when ComfyUI has no such node or does not
+    list a file, a strength is not a finite number, the chain has no model loader,
+    or a stage names a model a one-model chain does not have."""
+    if not loras:
+        return []
+    options = combo_options((info or {}).get(_LORA_NODE), "lora_name")
+    if options is None:
+        raise WorkflowInputError(
+            f"ComfyUI's node list has no {_LORA_NODE}, so a LoRA cannot be added; "
+            "update ComfyUI.")
+    roots = model_roots(workflow, chain)
+    if not roots:
+        raise WorkflowInputError("This workflow has no diffusion model loader feeding its "
+                                 "sampler, so a LoRA cannot be added.")
+    current = {root: root for root in roots}
+    added: list = []
+    for lora in loras:
+        name, stage = lora["name"], lora.get("stage") or "both"
+        if stage not in LORA_STAGES:
+            raise WorkflowInputError(f"LoRA {name}: the stage must be one of "
+                                     + ", ".join(LORA_STAGES) + ".")
+        strength = lora.get("strength")
+        if (isinstance(strength, bool) or not isinstance(strength, (int, float))
+                or strength != strength or strength in (float("inf"), float("-inf"))):
+            raise WorkflowInputError(f"LoRA {name}: the strength must be a finite number.")
+        if lora["file"] not in options:
+            raise WorkflowInputError(
+                f"ComfyUI does not list the LoRA file {lora['file']} ({name}); put it in "
+                "ComfyUI's loras folder, or register it in localm for the managed ComfyUI.")
+        if stage == "both":
+            targets = roots
+        elif len(roots) < 2:
+            raise WorkflowInputError(
+                f"LoRA {name}: this workflow has one diffusion model, so it has no "
+                f"{stage}-noise stage; use the stage both.")
+        else:
+            targets = [roots[0] if stage == "high" else roots[-1]]
+        for root in targets:
+            src = current[root]
+            nid = _next_id(workflow)
+            for node in workflow.values():
+                for key, val in _inputs(node).items():
+                    if is_link(val) and str(val[0]) == src[0] and val[1] == src[1]:
+                        node["inputs"][key] = [nid, 0]
+            workflow[nid] = {"class_type": _LORA_NODE,
+                             "inputs": {"model": [src[0], src[1]], "lora_name": lora["file"],
+                                        "strength_model": float(lora["strength"])},
+                             "_meta": {"title": f"LoRA {name}"}}
+            current[root] = (nid, 0)
+            added.append(nid)
+    return added
+
+
 def set_chain_value(workflow: dict, chain: list, name: str, value) -> int:
     """Set input *name* to *value* on every sampler of *chain* that has it.
     Returns how many were set."""

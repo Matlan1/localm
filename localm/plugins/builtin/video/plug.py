@@ -196,12 +196,14 @@ async def video(req: VideoRequest, request: Request):
             refused = native.refusal(model_overrides=req.model_overrides,
                                      width=req.width, height=req.height,
                                      seconds=req.seconds, fps=req.fps,
-                                     input_image=input_image, s=s, **native_extras)
+                                     input_image=input_image, end_image=files.get("end_image"),
+                                     s=s, **native_extras)
             if refused:
                 job.push({"type": "line", "text": refused})
                 return False
             refused = request_inputs.native_refusal(files=files,
-                                                    workflow_inputs=workflow_inputs)
+                                                    workflow_inputs=workflow_inputs,
+                                                    start_keys=native.IMAGE_KEYS)
             if refused:
                 job.push({"type": "line", "text": refused})
                 return False
@@ -212,12 +214,6 @@ async def video(req: VideoRequest, request: Request):
             if req.flow_shift is not None:
                 s = dict(s)
                 s["native"] = dict(s.get("native") or {}, flow_shift=req.flow_shift)
-        elif native_loras:
-            job.push({"type": "line", "text":
-                      "LoRAs chosen this way apply to the native backend only; with "
-                      "ComfyUI pick the file of the workflow's own LoRA loader in the "
-                      "Workflow panel and set its strength with Add field."})
-            return False
         elif req.flow_shift is not None:
             job.push({"type": "line", "text":
                       "Flow shift applies to the native backend; with ComfyUI set the "
@@ -299,6 +295,8 @@ async def video(req: VideoRequest, request: Request):
                 if workflow_inputs:
                     kwargs["workflow_inputs"] = workflow_inputs
                 kwargs["owner"] = caller_is_owner
+            elif "end_image" in files:
+                kwargs["end_image"] = files["end_image"]
             if _backend.supports(s, "SUPPORTS_JOB_OPTIONS"):
                 kwargs["on_preview"] = lambda p: job.push(frame_event(p))
                 kwargs["on_queue_state"] = lambda state: job.progress(phase=state)
