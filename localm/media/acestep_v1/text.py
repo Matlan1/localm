@@ -8,6 +8,9 @@ from . import V1Error
 from .constants import MAX_LYRIC_TOKENS, TRAINING_LANGUAGES
 
 _identifier = None
+# The identifier's label for Norwegian is "no"; the training tag is "nb".
+_IDENTIFIER_LABELS = {"nb": "no"}
+_TRAINING_LABELS = {"no": "nb"}
 
 
 @contextlib.contextmanager
@@ -38,8 +41,9 @@ def _identify(words: str) -> str:
                       "language; install the Hugging Face extras of localm") from e
     if _identifier is None:
         _identifier = LanguageIdentifier.from_model_file(MODEL_FILE, norm_probs=True)
-        _identifier.set_languages(list(TRAINING_LANGUAGES))
-    return _identifier.classify(words)[0]
+        _identifier.set_languages([_IDENTIFIER_LABELS.get(l, l) for l in TRAINING_LANGUAGES])
+    label = _identifier.classify(words)[0]
+    return _TRAINING_LABELS.get(label, label)
 
 
 def language_of(lyrics: str) -> str:
