@@ -2,19 +2,22 @@
 """Latent to waveform decode of ACE-Step v1, tiled to a VRAM budget."""
 
 from . import V1Cancelled
-from .constants import (DCAE_BYTES_PER_FRAME, HOP, LATENT_SCALE, LATENT_SHIFT, MEL_PER_FRAME,
-                        MEL_SCALE, MEL_SHIFT, MIN_WINDOW, VOCODER_CONTEXT, VOCODER_TILE,
-                        VRAM_MARGIN)
+from .constants import (DCAE_BYTES_PER_FRAME, HOP, LATENT_SCALE, LATENT_SHIFT, MAX_WINDOW,
+                        MEL_PER_FRAME, MEL_SCALE, MEL_SHIFT, MIN_WINDOW, VOCODER_CONTEXT,
+                        VOCODER_TILE, VRAM_MARGIN, WINDOW_STEP)
 
 
 def window_frames(free_bytes: int, total_bytes: int, bytes_per_frame: int = DCAE_BYTES_PER_FRAME,
                   margin: float = VRAM_MARGIN) -> int:
-    """Largest latent window whose decode working set keeps the card's total use
-    (already-held memory plus the window) within *margin* of *total_bytes*; never
-    below ``MIN_WINDOW``."""
+    """Latent window of the autoencoder decode: the largest whose working set keeps the
+    card's total use (already-held memory plus the window) within *margin* of
+    *total_bytes*, rounded down to a multiple of ``WINDOW_STEP`` and kept between
+    ``MIN_WINDOW`` and ``MAX_WINDOW``. The few distinct sizes let the GPU library reuse
+    its per-shape tuning from one song to the next."""
     used = total_bytes - free_bytes
     room = int(total_bytes * margin) - used
-    return max(MIN_WINDOW, room // bytes_per_frame)
+    fit = (room // bytes_per_frame) // WINDOW_STEP * WINDOW_STEP
+    return max(MIN_WINDOW, min(MAX_WINDOW, fit))
 
 
 def _check(cancel_check):

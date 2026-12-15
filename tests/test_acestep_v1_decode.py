@@ -22,9 +22,14 @@ def test_window_never_exceeds_the_margin_for_the_measured_per_frame_cost():
 
 
 def test_a_roomier_card_gets_a_larger_window():
-    small = decode.window_frames(6 * GIB, 16 * GIB)
+    small = decode.window_frames(4.6 * GIB, 16 * GIB)
     large = decode.window_frames(12 * GIB, 16 * GIB)
-    assert large > small >= constants.MIN_WINDOW
+    assert small == constants.MIN_WINDOW and large == constants.MAX_WINDOW
+
+
+def test_the_window_is_a_multiple_of_the_step_so_sizes_repeat_between_songs():
+    sizes = {decode.window_frames(int(free * GIB), 16 * GIB) for free in (4.7, 5.0, 5.2, 5.5, 6.0, 8.0)}
+    assert all(w % constants.WINDOW_STEP == 0 for w in sizes) and len(sizes) <= 2
 
 
 class _Dcae:
