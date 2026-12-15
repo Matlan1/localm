@@ -962,8 +962,9 @@ class Engine:
         (``mmap_setting.describe_mmap``), present only when there is something
         to say; for ``mmap_cpu_from_disk`` it is the backend's disk-speed
         warning (``mmap_disk_note``) when it has one, and
-        ``mmap_cpu_read_bytes`` / ``mmap_ram_available_bytes`` carry its sizes
-        when the load's mmap decision knew them. A ``use_mmap`` off load
+        ``mmap_cpu_read_bytes`` / ``mmap_ram_available_bytes`` /
+        ``mmap_headroom_bytes`` carry its sizes (the RAM kept free beside the
+        weights) when the load's mmap decision knew them. A ``use_mmap`` off load
         whose weights did not fit available RAM also carries
         ``mmap_ram_short`` True, and its warning as ``mmap_note``."""
         effective = getattr(self._backend, "effective_use_mmap", None)
@@ -985,8 +986,10 @@ class Engine:
                 read = getattr(decision, "host_bytes", None)
             avail = getattr(decision, "ram_available", None)
             if isinstance(read, int) and isinstance(avail, int):
+                from .backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
                 state["mmap_cpu_read_bytes"] = read
                 state["mmap_ram_available_bytes"] = avail
+                state["mmap_headroom_bytes"] = HOST_RAM_HEADROOM_BYTES
         short = getattr(self._backend, "mmap_ram_short_note", "")
         if setting == "off" and isinstance(short, str) and short:
             state["mmap_ram_short"] = True

@@ -15,6 +15,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 - **Diagnostics and the model scan are separate in Settings.** In Settings > System > Diagnostics, Run diagnostics runs only the self-checks, and the button formerly named Run with model scan is now Run model scan and scans only the models. Each has its own status line and results, so running one keeps the other's. `POST /api/doctor/run` takes `"self_checks": false` with `"scan_models": true` for a scan on its own, and `GET /api/doctor` reports it under `model_scan`; `localm doctor --scan-models` is unchanged, and `localm scan` is the terminal command that only scans.
 
+- **A large model is no longer memory-mapped because a free-memory reading dipped.** For a model whose largest weight table the runtime reads on demand (Qwen4-35B-A3B), the automatic memory-mapping choice counted that table as weights to load into memory, so a reading a little under the bar kept the whole model memory-mapped and generation was much slower. It now counts only what a plain load reads into memory, and refuses to read a set into memory that does not fit the machine's physical RAM. The load note in the app, in the terminal and in the server's load response (`mmap_headroom_bytes` is new) now says the same thing with the same figures: the weights are read from disk when first used and generation is slower than with them in memory.
+
 ## [0.3.6b1] - 2026-12-11
 
 ### Added

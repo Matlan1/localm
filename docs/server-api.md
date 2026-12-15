@@ -943,8 +943,9 @@ request at once, and says how many. A load that reports its memory-mapping also
 carries `use_mmap`, `mmap`, `mmap_from_disk` and `mmap_cpu_from_disk`, with
 `mmap_note` and `mmap_ram_short` when there is something to say; a
 `mmap_cpu_from_disk` load that warned about disk speed also carries
-`mmap_cpu_read_bytes` (the weights the CPU reads while generating) and
-`mmap_ram_available_bytes`, and `adapters`
+`mmap_cpu_read_bytes` (the weights the CPU reads while generating),
+`mmap_ram_available_bytes` and `mmap_headroom_bytes` (the RAM kept free beside the
+weights), and `adapters`
 lists the LoRA adapters applied. Without `model` and with nothing active,
 loaded or configured to fall back to, the load is a 503; an unregistered name is a
 404 (a 503 while no model is registered at all).

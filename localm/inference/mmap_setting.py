@@ -13,11 +13,15 @@ USE_MMAP_ON = "on"
 USE_MMAP_OFF = "off"
 USE_MMAP_MODES = (USE_MMAP_AUTO, USE_MMAP_ON, USE_MMAP_OFF)
 
-MMAP_FROM_DISK_NOTE = ("model may not fit in available RAM, running from "
-                       "disk-backed memory, first tokens slower")
-MMAP_CPU_FROM_DISK_NOTE = ("the weights kept in system RAM may not fit in "
-                           "available RAM, CPU layers read them from disk-backed "
-                           "memory, every token slower")
+# What mapping the model file means for speed, as every note and toast words it.
+MMAP_CONSEQUENCE = ("llama.cpp memory-maps the model file: the weights are read from disk "
+                    "when first used and can be dropped again while memory is short, so "
+                    "generation is slower than with the weights in memory")
+MMAP_FROM_DISK_NOTE = ("the model may not fit in available RAM, so " + MMAP_CONSEQUENCE)
+MMAP_CPU_FROM_DISK_NOTE = ("the weights kept in system RAM may not fit in available RAM, "
+                           "so " + MMAP_CONSEQUENCE)
+MMAP_REMEDY = ("Free more RAM, use a smaller quant, or put more of the model on the GPU "
+               "if VRAM allows.")
 
 
 def unmapped_exceeds_ram_note(host_bytes: int, ram_available: int) -> str:
@@ -34,14 +38,14 @@ def cpu_reads_from_disk_note(cpu_read_bytes: int, ram_available: int,
                              headroom_bytes: int) -> str:
     """The warning for an ``auto`` load whose *cpu_read_bytes* of weights the CPU
     reads while generating do not fit the *ram_available* bytes of available
-    RAM with *headroom_bytes* to spare."""
+    RAM with *headroom_bytes* to spare. The GUI string
+    ``models.switch.mmapCpuFromDiskSized`` carries the same text with
+    ``{read}``, ``{avail}`` and ``{headroom}`` in place of the figures."""
     gib = 1024 ** 3
     return (f"the {cpu_read_bytes / gib:.1f} GB of weights the CPU reads while "
             f"generating do not fit the {ram_available / gib:.1f} GB of available RAM "
-            f"with {headroom_bytes / gib:.0f} GB to spare, so llama.cpp "
-            f"memory-maps the model file and reads them from disk: generation speed "
-            f"is limited by the disk. Free more RAM, use a smaller quant, or put more "
-            f"of the model on the GPU if VRAM allows.")
+            f"with {headroom_bytes / gib:.0f} GB to spare, so {MMAP_CONSEQUENCE}. "
+            f"{MMAP_REMEDY}")
 
 
 def coerce_use_mmap(val) -> Optional[str]:

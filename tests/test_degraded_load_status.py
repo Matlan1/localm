@@ -83,7 +83,8 @@ class TestLoadDegraded:
 
         degraded = [s for s in said if status_code_of(s) == "load_degraded"]
         assert len(degraded) == 1
-        assert "reads 30.0 GB from disk with 6.0 GB of memory free" in degraded[0]
+        assert ("the CPU reads 30.0 GB of weights with 6.0 GB of memory free, so they are read "
+                "from disk until they are in memory") in degraded[0]
 
     def test_experts_chosen_in_ram_say_so_with_the_layers_wholly_on_the_gpu(self):
         backend = _PlacedBackend(offloaded=40, total=40)

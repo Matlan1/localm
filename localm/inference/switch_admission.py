@@ -568,8 +568,9 @@ def ram_short_confirm(name: str, shortfall: RamShortfall, peers: Iterable[str] =
     if peers:
         detail += (f" {', '.join(peers)} of another localm instance already has it "
                    "loaded: use that copy instead of loading a second one.")
-    detail += (" Loading it anyway makes llama.cpp read those weights from the model "
-               "file while generating, so replies are limited by the disk, and other "
+    detail += (" Loading it anyway makes llama.cpp memory-map the model file: those weights "
+               "are read from disk when first used and can be dropped again while memory is "
+               "short, so replies are slower than with the weights in memory, and other "
                "programs on this machine may run short of memory.")
     return {
         "status": "confirm_required", "model": name, "reason": RAM_SHORT,

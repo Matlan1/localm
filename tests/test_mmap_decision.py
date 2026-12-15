@@ -20,7 +20,7 @@ import pytest
 from localm.inference.backends.gguf import GgufBackend
 from localm.inference.backends.llamacpp import llama as llama_mod
 from localm.inference.backends.llamacpp._sizing import (
-    HOST_RAM_HEADROOM_BYTES, MmapDecision, decide_use_mmap)
+    HOST_RAM_HEADROOM_BYTES, MmapDecision, decide_use_mmap, runtime_maps_lazy_tensors)
 from localm.inference.backends.llamacpp._structs import (
     LLAMA_LOAD_MODE_AUTO, LLAMA_LOAD_MODE_MMAP, LLAMA_LOAD_MODE_NONE,
     LlamaModelParamsV1, LlamaModelParamsV2, LlamaModelParamsV3)
@@ -872,7 +872,7 @@ class TestDescribeMmapDecision:
         (MmapDecision(False, "fits_ram", 4 * GIB, 8 * GIB, 6 * GIB), "off",
          "fit 6.0 GB of 8.0 GB RAM available, so they are read into memory"),
         (MmapDecision(None, "exceeds_ram", 9 * GIB, 8 * GIB, 6 * GIB),
-         "on (llama.cpp default)", "first tokens slower"),
+         "on (llama.cpp default)", "stay mapped from the model file"),
         (MmapDecision(None, "partial_offload", 9 * GIB, 8 * GIB, 6 * GIB, 3 * GIB),
          "on (llama.cpp default)", "not every layer is on the GPU; the 3.0 GB of "
          "weights the CPU reads (9.0 GB of weights kept in system RAM) fit 6.0 GB"),
@@ -911,7 +911,8 @@ class TestDiskSpeedWarning:
             note = GgufBackend._warn_cpu_reads_from_disk(REPORTED)
         assert note.startswith("mmap on: the 54.5 GB of weights the CPU reads")
         assert "24.4 GB of available RAM with 2 GB to spare" in note
-        assert "generation speed is limited by the disk" in note
+        assert "generation is slower than with the weights in memory" in note
+        assert "limited by the disk" not in note
         for lever in ("Free more RAM", "a smaller quant", "more of the model on the GPU"):
             assert lever in note
         assert printed.call_count == 1 and warned.call_count == 1
@@ -935,11 +936,11 @@ class TestDiskSpeedWarning:
              patch("localm.inference.backends.gguf.console.print",
                    lambda *a, **k: order.append(str(a[0]) if a else "")):
             _load_mapped_ordered(b, order)
-        hits = [i for i, line in enumerate(order) if "limited by the disk" in line]
+        hits = [i for i, line in enumerate(order) if "slower than with the weights in memory" in line]
         assert len(hits) == 1 and hits[0] < order.index("spawn")
         assert not any("every token slower" in line for line in order)
         assert b.mmap_cpu_from_disk is True
-        assert b.mmap_disk_note and "limited by the disk" in b.mmap_disk_note
+        assert b.mmap_disk_note and "slower than with the weights in memory" in b.mmap_disk_note
 
     def test_a_partial_load_that_fits_does_not_warn(self, tmp_path):
         b = _backend(_per_layer_model(tmp_path), n_gpu_layers=2)
@@ -948,7 +949,7 @@ class TestDiskSpeedWarning:
              patch("localm.inference.backends.gguf.console.print",
                    lambda *a, **k: order.append(str(a[0]) if a else "")):
             _load_mapped_ordered(b, order)
-        assert not any("limited by the disk" in line for line in order)
+        assert not any("slower than with the weights in memory" in line for line in order)
         assert b.mmap_disk_note == ""
 
     def test_the_api_note_is_the_warning(self, tmp_path):
@@ -978,7 +979,7 @@ class TestDiskSpeedWarning:
                    lambda *a, **k: order.append(str(a[0]) if a else "")),              patch("localm.discover.list_gpus", return_value=(list(GPU), "ok")),              patch("localm.inference.backends.llamacpp._runner.ModelRunner."
                    "spawn_and_load", side_effect=_spawn):
             b._load_native()
-        warned = next(i for i, line in enumerate(order) if "limited by the disk" in line)
+        warned = next(i for i, line in enumerate(order) if "slower than with the weights in memory" in line)
         withdrawn = next(i for i, line in enumerate(order)
                          if "warning above does not apply" in line)
         assert warned < order.index("spawn") < withdrawn
@@ -1029,3 +1030,210 @@ def _load_mapped_ordered(backend, order):
          patch("localm.inference.backends.llamacpp._runner.ModelRunner."
                "spawn_and_load", side_effect=_spawn):
         backend._load_native()
+
+
+# --------------------------------------------------------------------------- #
+#  Bytes a plain-memory load really allocates decide the mode                  #
+# --------------------------------------------------------------------------- #
+
+# The two snapshots of the Qwen4-35B-A3B-UD-Q6K load on a 32 GB box.
+QWEN4_HOST = 39533694976
+QWEN4_LAZY = 21760489553
+QWEN4_READ = 17356029952
+QWEN4_TOTAL = 34278871040
+SLOW_AVAILABLE, SLOW_COMMIT = 17810202624, 41140740096
+FAST_AVAILABLE, FAST_COMMIT = 21184802816, 46069141504
+LAZY_GATE = "localm.inference.backends.llamacpp._sizing.runtime_maps_lazy_tensors"
+LAZY_COUNT = "localm.model_manager.gguf.gguf_lazy_mapped_bytes"
+REGISTRY = "localm.inference.backends.llamacpp._loader.gpu_devices_isolated"
+
+
+class TestPlainBytesDecideTheMode:
+    def _decide(self, available, commit, plain=QWEN4_HOST - QWEN4_LAZY, total=QWEN4_TOTAL):
+        return decide_use_mmap("auto", True, QWEN4_HOST, total, available, QWEN4_READ, commit,
+                               plain)
+
+    def test_the_slow_snapshot_reads_into_memory_once_the_mapped_table_is_not_counted(self):
+        d = self._decide(SLOW_AVAILABLE, SLOW_COMMIT)
+        assert (d.use_mmap, d.reason) == (False, "fits_commit")
+        assert (d.host_bytes, d.cpu_read_bytes, d.plain_bytes) == (
+            QWEN4_HOST, QWEN4_READ, QWEN4_HOST - QWEN4_LAZY)
+
+    def test_the_same_snapshot_with_the_table_counted_keeps_mmap(self):
+        d = self._decide(SLOW_AVAILABLE, SLOW_COMMIT, plain=None)
+        assert (d.use_mmap, d.reason) == (None, "exceeds_ram")
+
+    def test_the_fast_snapshot_reads_into_memory_from_available_ram(self):
+        d = self._decide(FAST_AVAILABLE, FAST_COMMIT)
+        assert (d.use_mmap, d.reason) == (False, "fits_ram")
+
+    def test_commit_alone_does_not_read_a_set_larger_than_physical_ram(self):
+        d = decide_use_mmap("auto", True, 10 * GIB, 11 * GIB, 1 * GIB, 10 * GIB, 100 * GIB,
+                            10 * GIB)
+        assert (d.use_mmap, d.reason) == (None, "exceeds_ram")
+
+    def test_commit_reads_a_set_that_fits_physical_ram(self):
+        d = decide_use_mmap("auto", True, 10 * GIB, 16 * GIB, 1 * GIB, 10 * GIB, 100 * GIB,
+                            10 * GIB)
+        assert (d.use_mmap, d.reason) == (False, "fits_commit")
+
+    def test_an_unknown_physical_total_does_not_refuse_the_commit_arm(self):
+        d = decide_use_mmap("auto", True, 10 * GIB, None, 1 * GIB, 10 * GIB, 100 * GIB, 10 * GIB)
+        assert (d.use_mmap, d.reason) == (False, "fits_commit")
+
+    def test_user_off_keeps_plain_bytes_for_the_load_warning(self):
+        d = decide_use_mmap("off", True, QWEN4_HOST, QWEN4_TOTAL, SLOW_AVAILABLE, QWEN4_READ,
+                            SLOW_COMMIT, 5)
+        assert (d.use_mmap, d.reason, d.plain_bytes) == (False, "user_off", 5)
+
+
+class TestRuntimeLazyGate:
+    @pytest.mark.parametrize("build,expected", [
+        ("b13029", True), ("b10653", True), ("b10652", False), ("b999", False),
+        ("garbage", False), ("", False), (None, False)])
+    def test_the_build_tag_decides(self, build, expected):
+        with patch("localm.setup_llama.runtime_dir.installed_build", return_value=build):
+            assert runtime_maps_lazy_tensors() is expected
+
+    def test_an_explicit_tag_wins_over_the_provisioned_one(self):
+        with patch("localm.setup_llama.runtime_dir.installed_build", return_value="b10000"):
+            assert runtime_maps_lazy_tensors("b13029") is True
+
+    def test_the_gate_never_loads_the_runtime_library(self):
+        with patch("localm.setup_llama.runtime_dir.installed_build", return_value="b13029"), \
+             patch("localm.inference.backends.llamacpp._loader.load_lib") as load_lib:
+            runtime_maps_lazy_tensors()
+        load_lib.assert_not_called()
+
+
+class TestLazyMappedBytesInTheSizingLayer:
+    LAZY = 3000
+
+    @staticmethod
+    def _device(name="ROCm0", dev_type=1):
+        return {"index": 0, "name": name, "description": name, "type": dev_type,
+                "free": 20 * GIB, "total": 24 * GIB}
+
+    def _decide(self, tmp_path, *, gate=True, inventory="discrete", extra=0):
+        if inventory == "discrete":
+            inventory = [self._device()]
+        b = _backend(_moe_model(tmp_path), n_cpu_moe=2)
+        host = b._host_resident_bytes()
+        with _ram(64 * GIB, host - self.LAZY + HOST_RAM_HEADROOM_BYTES + extra), \
+             patch(LAZY_GATE, return_value=gate), \
+             patch(LAZY_COUNT, return_value=self.LAZY), \
+             patch.object(type(b), "_commit_reading", return_value=None), \
+             patch(REGISTRY, return_value=inventory):
+            return host, b._resolve_use_mmap(99, GPU)
+
+    def test_a_discrete_gpu_and_a_lazy_runtime_subtract_the_mapped_table(self, tmp_path):
+        host, d = self._decide(tmp_path)
+        assert (d.use_mmap, d.reason) == (False, "fits_ram")
+        assert (d.host_bytes, d.plain_bytes) == (host, host - self.LAZY)
+
+    @pytest.mark.parametrize("name", ["CUDA0", "CUDA1", "ROCm0", "HIP0", "Vulkan0", "SYCL0"])
+    def test_every_backend_whose_discrete_devices_report_mmap_support_subtracts(
+            self, tmp_path, name):
+        _host, d = self._decide(tmp_path, inventory=[self._device(name)])
+        assert d.plain_bytes is not None
+
+    def test_the_cpu_read_bytes_do_not_shrink_with_the_subtraction(self, tmp_path):
+        _host, with_lazy = self._decide(tmp_path)
+        _host, without = self._decide(tmp_path, gate=False)
+        assert with_lazy.cpu_read_bytes == without.cpu_read_bytes == PINNED_TWO
+
+    def test_a_runtime_without_lazy_reads_subtracts_nothing(self, tmp_path):
+        _host, d = self._decide(tmp_path, gate=False)
+        assert (d.reason, d.plain_bytes) == ("exceeds_ram", None)
+
+    def test_an_integrated_gpu_alone_subtracts_nothing(self, tmp_path):
+        _host, d = self._decide(tmp_path, inventory=[self._device("Vulkan0", dev_type=2)])
+        assert d.plain_bytes is None and d.use_mmap is None
+
+    def test_an_integrated_gpu_beside_a_discrete_one_is_not_a_load_device(self, tmp_path):
+        _host, d = self._decide(tmp_path, inventory=[
+            self._device("Vulkan0", dev_type=2), dict(self._device("Vulkan1"), index=1)])
+        assert d.plain_bytes is not None
+
+    @pytest.mark.parametrize("name", ["Metal0", "OpenCL0", "Kompute0", ""])
+    def test_a_backend_not_known_to_report_mmap_support_subtracts_nothing(self, tmp_path, name):
+        _host, d = self._decide(tmp_path, inventory=[self._device(name)])
+        assert d.plain_bytes is None
+
+    @pytest.mark.parametrize("inventory", [None, []])
+    def test_a_registry_that_cannot_answer_or_lists_no_device_subtracts_nothing(
+            self, tmp_path, inventory):
+        _host, d = self._decide(tmp_path, inventory=inventory)
+        assert d.plain_bytes is None
+
+    def test_a_failing_registry_read_subtracts_nothing(self, tmp_path):
+        b = _backend(_moe_model(tmp_path), n_cpu_moe=2)
+        with _ram(64 * GIB, 1 * GIB), patch(LAZY_GATE, return_value=True), \
+             patch(LAZY_COUNT, return_value=self.LAZY), \
+             patch(REGISTRY, side_effect=OSError("daemon gone")):
+            d = b._resolve_use_mmap(99, GPU)
+        assert d.plain_bytes is None
+
+    def test_a_failing_count_subtracts_nothing(self, tmp_path):
+        b = _backend(_moe_model(tmp_path), n_cpu_moe=2)
+        with _ram(64 * GIB, 1 * GIB), patch(LAZY_GATE, return_value=True), \
+             patch(REGISTRY, return_value=[self._device()]), \
+             patch(LAZY_COUNT, side_effect=OSError("gone")):
+            d = b._resolve_use_mmap(99, GPU)
+        assert d.plain_bytes is None
+
+    def test_predict_placement_agrees_with_the_load_and_does_not_ask(self, tmp_path):
+        from localm.inference import switch_admission
+        b = _backend(_moe_model(tmp_path), n_cpu_moe=2)
+        host = b._host_resident_bytes()
+        available = host - self.LAZY + HOST_RAM_HEADROOM_BYTES
+        with patch(LAZY_GATE, return_value=True), patch(LAZY_COUNT, return_value=self.LAZY), \
+             patch(REGISTRY, return_value=[self._device()]):
+            placement = b.predict_placement(
+                free_vram=20 * GIB, total_vram=24 * GIB, ram_available=available,
+                ram_total=64 * GIB)
+        assert placement["mmap"] == "fits_ram"
+        assert (placement["host_bytes"], placement["cpu_read_bytes"]) == (host, PINNED_TWO)
+        assert placement["reads_from_disk"] is False
+        assert switch_admission.ram_shortfall(placement, HOST_RAM_HEADROOM_BYTES) is None
+
+    def test_a_slow_snapshot_that_fits_commit_is_not_a_disk_read_and_is_not_asked_about(
+            self, tmp_path):
+        import sys
+
+        from localm.inference import switch_admission
+        b = _backend(_moe_model(tmp_path), n_cpu_moe=2)
+        host = b._host_resident_bytes()
+        plain = host - self.LAZY
+        available = plain  # below plain + headroom, so only commit can admit it
+        with patch(LAZY_GATE, return_value=True), patch(LAZY_COUNT, return_value=self.LAZY), \
+             patch(REGISTRY, return_value=[self._device()]), \
+             patch.object(sys, "platform", "win32"), \
+             patch("localm.sysstats.commit_available", MagicMock(return_value=100 * GIB)):
+            placement = b.predict_placement(
+                free_vram=20 * GIB, total_vram=24 * GIB, ram_available=available,
+                ram_total=64 * GIB)
+        assert placement["mmap"] == "fits_commit"
+        assert placement["reads_from_disk"] is False
+        assert switch_admission.ram_shortfall(placement, HOST_RAM_HEADROOM_BYTES) is None
+
+    @pytest.mark.parametrize("platform,reason", [
+        ("win32", "fits_commit"), ("linux", "fits_commit"), ("darwin", "cpu_exceeds_ram")])
+    def test_the_commit_room_admits_a_plain_read_on_windows_and_linux_only(
+            self, tmp_path, platform, reason):
+        import sys
+        b = _backend(_moe_model(tmp_path), n_cpu_moe=2)
+        host = b._host_resident_bytes()
+        plain = host - self.LAZY
+        with patch(LAZY_GATE, return_value=True), patch(LAZY_COUNT, return_value=self.LAZY), \
+             patch(REGISTRY, return_value=[self._device()]), \
+             patch.object(sys, "platform", platform), \
+             patch("localm.sysstats.commit_available", MagicMock(return_value=100 * GIB)):
+            placement = b.predict_placement(
+                free_vram=20 * GIB, total_vram=24 * GIB, ram_available=plain,
+                ram_total=64 * GIB)
+        assert placement["mmap"] == reason
+
+    def test_the_pin_check_still_receives_the_unreduced_host_bytes(self, tmp_path):
+        host, d = self._decide(tmp_path)
+        assert d.host_bytes == host
