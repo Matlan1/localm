@@ -527,8 +527,8 @@ def run_native_window(url: str, name: str = "LocaLM", *,
         permission_problem = _fix_qt_clipboard()
         if permission_problem:
             logger.warning("appface: the app window's permission requests are not "
-                           "answered (%s); the copy buttons and the microphone "
-                           "may not work in it", permission_problem)
+                           "answered (%s); the copy buttons may not work in it",
+                           permission_problem)
         menu_problem = _fix_qt_edit_menu()
         if menu_problem:
             logger.warning("appface: the app window has no right-click menu (%s); "
