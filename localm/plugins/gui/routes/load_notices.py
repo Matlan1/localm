@@ -32,8 +32,10 @@ def notices_for(request: Request) -> list[dict]:
     for notice in load_notices.snapshot(load_fingerprint):
         item = notice.as_dict()
         item["reason"] = show(item["reason"])
+        item["model"] = show(item["model"])
         item["owner"] = owner
-        item["previous"] = previous if previous_gone and previous != notice.model else None
+        shown_previous = previous if previous_gone and previous != notice.model else None
+        item["previous"] = show(shown_previous) if shown_previous else None
         out.append(item)
     return out
 

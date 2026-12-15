@@ -152,3 +152,11 @@ def test_recording_writes_nothing_to_disk(monkeypatch):
     load_notices.record("m", RuntimeError("boom"), fingerprint="f")
     load_notices.snapshot(lambda m: "f")
     load_notices.clear("m")
+
+
+def test_a_loaded_engine_that_would_now_be_refused_records_no_notice(engine):
+    engine._backend.loaded = True
+    engine._backend.preflight = lambda: (_ for _ in ()).throw(RuntimeError("requires custom code"))
+    with pytest.raises(RuntimeError):
+        engine.preflight()
+    assert load_notices._NOTICES == {}

@@ -3447,7 +3447,6 @@
   "loadNotice.customCode.whatAllowingMeans": "Permitirlo significa que el código del modelo se ejecuta en este equipo con los permisos de tu cuenta. Permítelo solo para un modelo de una fuente en la que confíes.",
   "loadNotice.customCode.askOwner": "Solo la persona que administra este localm puede permitirlo (Ajustes > Modelo, o `localm config hf_trust_remote_code true`).",
   "loadNotice.customCode.afterAllowing": "Después de permitirlo, carga el modelo de nuevo.",
-  "loadNotice.failedTitle": "Por qué falló:",
   "chat.modelLoadingBanner": "Cargando {model}. Un modelo grande puede tardar un poco.",
   "chat.usage.firstToken": "primer token a los {ms} ms",
   "chat.status.waitingForModel": "Esperando a que se cargue {model}",

@@ -545,3 +545,12 @@ def test_a_notice_names_the_model_the_failed_switch_unloaded(app, notice, monkey
     monkeypatch.setattr(hs, "_last_active_model_name", None)
     with TestClient(app) as c:
         assert c.get("/api/load-notices").json()["notices"][0]["previous"] is None
+
+
+def test_a_non_owner_gets_the_model_name_without_a_folder_path(app, notice, tmp_path):
+    from localm import auth
+    key = auth.create_key("reader", [S.MODELS_READ])["key"]
+    notice(model=str(tmp_path / "private" / "my-embedder.gguf"))
+    with TestClient(app) as c:
+        text = c.get("/api/load-notices", headers=_hdr(key)).text
+    assert str(tmp_path) not in text and "my-embedder.gguf" in text

@@ -3816,7 +3816,6 @@ export const I18N_EN = {
   "loadNotice.customCode.whatAllowingMeans": "Allowing it means the model's code runs on this computer with your account's permissions. Allow it only for a model from a source you trust.",
   "loadNotice.customCode.askOwner": "Only the person who runs this localm can allow it (Settings > Model, or `localm config hf_trust_remote_code true`).",
   "loadNotice.customCode.afterAllowing": "After you allow it, load the model again.",
-  "loadNotice.failedTitle": "Why it failed:",
   "chat.modelLoadingBanner": "Loading {model}. A large model can take a while to load.",
   "chat.usage.firstToken": "first token after {ms} ms",
   "chat.status.waitingForModel": "Waiting for {model} to load",

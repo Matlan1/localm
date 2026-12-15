@@ -220,3 +220,59 @@ def test_a_resident_that_would_now_be_refused_is_kept_as_loaded(tight_box):
 
     assert asyncio.run(ask()) is False
     assert resident.loaded
+
+
+def test_no_await_separates_a_due_check_from_the_detach_that_follows_it():
+    import inspect
+    lines = inspect.getsource(hs._switch_engine_leased).splitlines()
+    detaches = [i for i, line in enumerate(lines) if "_switch_detach_victim(name, resident" in line]
+    assert len(detaches) == 2
+    for at in detaches:
+        start = next(i for i in range(at, -1, -1)
+                     if "_context_grow_due(" in lines[i] or "_placement_heal_due(" in lines[i])
+        between = [line for line in lines[start:at] if "await " in line and not line.lstrip().startswith("#")]
+        assert between == [], f"an await sits between the due check and the detach at line {at}: {between}"
+
+
+def test_a_latched_routed_model_is_skipped_before_it_is_preflighted(tight_box):
+    from localm.inference.http_server import LoadSkipped
+    _seat_resident()
+    refusing = _Refusing("incoming", RuntimeError("'incoming' requires custom code"))
+    hs._routing_latch.clear()
+    hs._routing_latch.record_failure("incoming", "earlier failure", fingerprint=hs._routing_latch.fingerprint("incoming"))
+    with pytest.raises(LoadSkipped):
+        asyncio.run(hs.switch_engine("incoming", lambda n: refusing, preempt=False,
+                                     routed=True, skip_if_latched=True))
+    hs._routing_latch.clear()
+
+
+def test_a_loaded_model_that_would_now_be_refused_is_not_recorded_as_a_failed_load(tight_box):
+    from localm.inference import load_notices
+    load_notices.reset()
+    hs._routing_latch.clear()
+    resident = _seat_resident()
+    resident.preflight = lambda: (_ for _ in ()).throw(RuntimeError("requires custom code"))
+
+    async def ask():
+        return await hs._switch_reload_allowed(asyncio.get_running_loop(), "resident", resident)
+
+    assert asyncio.run(ask()) is False
+    assert hs._routing_latch.failure("resident") is None
+    assert load_notices._NOTICES == {}
+
+
+def test_an_engine_built_before_the_load_settings_changed_is_built_again(tight_box):
+    built = []
+
+    def factory(name):
+        built.append(name)
+        return _Passing(name)
+
+    readings = iter(["before", "before", "after", "after", "after", "after"])
+    real = hs._routing_latch.fingerprint
+    hs._routing_latch.fingerprint = lambda name: next(readings, "after")
+    try:
+        asyncio.run(hs.switch_engine("incoming", factory))
+    finally:
+        hs._routing_latch.fingerprint = real
+    assert built == ["incoming", "incoming"]

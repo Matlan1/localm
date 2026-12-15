@@ -698,7 +698,8 @@ class Engine:
                 self._attach_registered_adapters(backend)
             run()
         except Exception as exc:
-            self._note_failed_load(exc, fingerprint)
+            if not self.loaded:
+                self._note_failed_load(exc, fingerprint)
             raise
 
     def _next_load_backend(self, method: str) -> Optional[Callable[..., Any]]:

@@ -3447,7 +3447,6 @@
   "loadNotice.customCode.whatAllowingMeans": "Erlauben heißt: Der Code des Modells läuft auf diesem Computer mit den Rechten Ihres Kontos. Erlauben Sie das nur für ein Modell aus einer Quelle, der Sie vertrauen.",
   "loadNotice.customCode.askOwner": "Nur die Person, die dieses localm betreibt, kann das erlauben (Einstellungen > Modell, oder `localm config hf_trust_remote_code true`).",
   "loadNotice.customCode.afterAllowing": "Laden Sie das Modell danach erneut.",
-  "loadNotice.failedTitle": "Warum es fehlschlug:",
   "chat.modelLoadingBanner": "{model} wird geladen. Ein großes Modell kann etwas dauern.",
   "chat.usage.firstToken": "erstes Token nach {ms} ms",
   "chat.status.waitingForModel": "Warte auf das Laden von {model}",

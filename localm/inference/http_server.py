@@ -969,51 +969,66 @@ def _load_failure_http(name: str, exc: BaseException, fingerprint: Optional[str]
     return HTTPException(503, f"Failed to load '{name}': {exc}")
 
 
-async def _switch_preflight(loop, name: str, engine) -> None:
+async def _switch_preflight(loop, name: str, engine, *, record: bool = True) -> None:
     """Run ``engine.preflight()`` on an executor thread: the refusals decided from
     the model's files and the config alone. A refusal (``RuntimeError`` or
     ``OSError``) is recorded as a failed load and raised as the 503 a failed load
-    raises. An engine without ``preflight`` is skipped. Reads no VRAM and takes no
-    lease, so nothing is evicted, cancelled or held for a refused model."""
+    raises. With *record* False (a model that is loaded already) a refusal is
+    raised as that 503 and recorded nowhere. An engine without ``preflight`` is
+    skipped. Reads no VRAM and takes no lease, so nothing is evicted, cancelled or
+    held for a refused model."""
     run = getattr(engine, "preflight", None)
     if not callable(run):
         return
-    fingerprint = await loop.run_in_executor(None, _routing_latch.fingerprint, name)
+    fingerprint = await loop.run_in_executor(None, _routing_latch.fingerprint, name) if record else None
     try:
         await loop.run_in_executor(None, carry_request_privacy(run))
     except (ModelLoadCancelled, LoadBusyError, HTTPException):
         raise
     except (RuntimeError, OSError) as exc:
+        if not record:
+            raise HTTPException(503, f"Failed to load '{name}': {exc}") from exc
         raise _load_failure_http(name, exc, fingerprint) from exc
     except Exception as exc:
-        _routing_latch.record_failure(name, f"{type(exc).__name__}: {exc}",
-                                      fingerprint=fingerprint)
+        if record:
+            _routing_latch.record_failure(name, f"{type(exc).__name__}: {exc}",
+                                          fingerprint=fingerprint)
         raise
 
 
-async def _switch_preflight_first(name: str, factory, *, routed: bool = False):
+async def _switch_preflight_first(name: str, factory, *, routed: bool = False,
+                                  skip_if_latched: bool = False):
     """Preflight of *name* before this switch claims anything: no cancel of another
-    switch, no stop of media runtimes, no GPU lease. Returns the engine it built
-    for the check (None when the model is loaded already, or when a resident engine
-    was checked), so the load does not build a second one."""
+    switch, no stop of media runtimes, no GPU lease. Returns ``(engine, fingerprint)``:
+    the engine it built for the check and the load fingerprint it was built under
+    (``(None, None)`` when the model is loaded already, a resident engine was
+    checked, or no engine could be built yet), so the load does not build a second
+    one. With *skip_if_latched*, a model routing's latch still skips raises
+    ``LoadSkipped`` before anything else. *routed* marks the engine as loaded for
+    capability routing, not by the user's choice."""
     loop = asyncio.get_running_loop()
     resident = _engines.get(name)
     if resident is not None and _is_reusable(resident):
-        return None
+        return None, None
+    if skip_if_latched and _routing_latch.failure(name) is not None:
+        latched = await loop.run_in_executor(None, _routing_latch.skipped, [name])
+        if name in latched:
+            raise LoadSkipped(latched[name])
     if resident is not None:
         _mark_routed(resident, routed)
         await _switch_preflight(loop, name, resident)
-        return None
+        return None, None
+    fingerprint = await loop.run_in_executor(None, _routing_latch.fingerprint, name)
     try:
         built = await loop.run_in_executor(None, factory, name)
     except Exception as exc:
         from localm.debuglog import logger as _dbg
         _dbg.debug("switch_engine: no engine to preflight for '%s' yet (%s); the load "
                    "builds it again and reports this", name, exc)
-        return None
+        return None, None
     _mark_routed(built, routed)
     await _switch_preflight(loop, name, built)
-    return built
+    return built, fingerprint
 
 
 def _mark_routed(engine, routed: bool) -> None:
@@ -1030,7 +1045,7 @@ async def _switch_reload_allowed(loop, name: str, resident) -> bool:
     ``preflight`` again. A refusal (a setting or file changed since it loaded) keeps
     the model as loaded: it is logged and False is returned."""
     try:
-        await _switch_preflight(loop, name, resident)
+        await _switch_preflight(loop, name, resident, record=False)
     except HTTPException as exc:
         from localm.debuglog import logger as _dbg
         _dbg.info("switch_engine: not reloading '%s', it is used as loaded: %s", name, exc.detail)
@@ -1054,9 +1069,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
     _refuse_while_stopping()
     await _refuse_non_chat_model(name, allow_embedding=allow_embedding)
 
-    pre_built = await _switch_preflight_first(
+    pre_built, pre_fingerprint = await _switch_preflight_first(
         name, make_engine if make_engine is not None else _engine_factory,
-        routed=routed and not preempt)
+        routed=routed and not preempt, skip_if_latched=skip_if_latched)
 
     if preempt:
         _routing_loaded.discard(name)
@@ -1078,6 +1093,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
             return {"status": "superseded", "model": name, "by": _switch_desired}
         if preempt or claim:
             _routing_loaded.discard(name)
+        if pre_built is not None and pre_fingerprint != await loop.run_in_executor(
+                None, _routing_latch.fingerprint, name):
+            pre_built = None
 
         users_resident = (_is_reusable(_engines.get(name))
                           and name not in _routing_loaded)
@@ -1113,9 +1131,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                     raise
                 heal_budget = await _switch_with_backend_need(loop, heal_budget, resident)
                 heal_probe = await _switch_probe_vram(loop, heal_budget)
-            if (_engines.get(name) is resident and _is_reusable(resident)
-                    and _context_grow_due(resident, reserve_ctx, own_pins)
-                    and await _switch_reload_allowed(loop, name, resident)):
+            reload_allowed = await _switch_reload_allowed(loop, name, resident)
+            if (reload_allowed and _engines.get(name) is resident and _is_reusable(resident)
+                    and _context_grow_due(resident, reserve_ctx, own_pins)):
                 from localm.debuglog import logger as _dbg
                 _dbg.info("switch_engine: reloading '%s' with a %s-token context "
                           "window (it has %s)", name, reserve_ctx,
@@ -1144,6 +1162,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                           "another load holds the GPU, it is used as loaded", name)
                 _postpone_placement_recheck(resident)
                 heal_budget = None
+            if heal_budget is not None and not await _switch_reload_allowed(loop, name, resident):
+                _postpone_placement_recheck(resident)
+                heal_budget = None
             if heal_budget is not None:
                 heal_budget = await _switch_with_backend_need(loop, heal_budget, resident)
                 heal_probe = await _switch_probe_vram(loop, heal_budget)
@@ -1161,11 +1182,6 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
             if heal_budget is None and _engines.get(name) is resident and _is_reusable(resident):
                 if newly_routed:
                     _routing_loaded.add(name)
-                _switch_reuse_resident(name, sem, activate=activate, on_active=on_active)
-                return {"status": "already_active", "model": name,
-                        **_gpu_placement_fields(resident)}
-            if heal_budget is not None and not await _switch_reload_allowed(loop, name, resident):
-                _postpone_placement_recheck(resident)
                 _switch_reuse_resident(name, sem, activate=activate, on_active=on_active)
                 return {"status": "already_active", "model": name,
                         **_gpu_placement_fields(resident)}
