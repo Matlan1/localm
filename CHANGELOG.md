@@ -15,6 +15,11 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 - **Diagnostics and the model scan are separate in Settings.** In Settings > System > Diagnostics, Run diagnostics runs only the self-checks, and the button formerly named Run with model scan is now Run model scan and scans only the models. Each has its own status line and results, so running one keeps the other's. `POST /api/doctor/run` takes `"self_checks": false` with `"scan_models": true` for a scan on its own, and `GET /api/doctor` reports it under `model_scan`; `localm doctor --scan-models` is unchanged, and `localm scan` is the terminal command that only scans.
 
+### Fixed
+
+- **A model that does not load now says why in the app.** When a load fails or is refused, whether it started from the launcher's model choice, the sidebar, the API or a background job, a card on the Chat view and the Models page names the model, gives the reason and offers the fix. A model that ships its own program code is refused unless Allow model-bundled custom code is on; its card says that the model ships its own code, that localm runs it only if you allow it, that allowing it lets the model's code run on this computer with your account's permissions (only for a source you trust), and opens the setting with one click. The reason used to reach only the debug console and the log. `GET /api/load-notices` and the `load_notices` frame of `/api/live` carry the same list.
+- **Choosing a model that is refused no longer unloads the model you had.** Refusals localm can decide from the model's files and settings (custom code, an unsupported folder format, an unsafe tokenizer or shard index, a file that is not a chat model, a missing split part, a file that cannot be opened or is cut short, an unusable LoRA adapter, an unknown HF device) now come before anything is unloaded, before another load in progress is cancelled and before the GPU is claimed. The app's load route now answers a refused or failed switch with the 503 and the reason instead of a 500.
+
 ## [0.3.6b1] - 2026-12-11
 
 ### Added
