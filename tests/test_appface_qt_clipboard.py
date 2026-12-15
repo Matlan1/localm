@@ -194,3 +194,159 @@ def test_a_handler_that_cannot_be_installed_is_logged_as_a_warning(monkeypatch, 
         _run_window(monkeypatch, "linux", lambda: "no such class")
     assert any("permission requests" in r.getMessage() and "no such class" in r.getMessage()
                and r.levelname == "WARNING" for r in caplog.records)
+
+
+class _Action:
+    def __init__(self, text, separator=False):
+        self.text = text
+        self.separator = separator
+
+    def isSeparator(self):
+        return self.separator
+
+
+class _Menu:
+    def __init__(self, entries):
+        self.entries = list(entries)
+        self.popped_at = None
+
+    def actions(self):
+        return list(self.entries)
+
+    def removeAction(self, action):
+        self.entries.remove(action)
+
+    def addAction(self, action):
+        self.entries.append(action)
+
+    def popup(self, position):
+        self.popped_at = position
+
+
+class _QWebView:
+    def setContextMenuPolicy(self, policy):
+        self.policy = policy
+
+
+class _View(_QWebView):
+    def __init__(self, shown=("Back", "Cut", "Copy", "Reload", "Paste")):
+        self._page_actions = {}
+        self._shown = shown
+        self.standard = None
+
+    def page(self):
+        return SimpleNamespace(action=self._action)
+
+    def _action(self, name):
+        return self._page_actions.setdefault(name, _Action(name))
+
+    def createStandardContextMenu(self):
+        entries = []
+        for name in self._shown:
+            if name == "-":
+                entries.append(_Action("", separator=True))
+            elif name in _EDIT_NAMES:
+                entries.append(self._action(name))
+            else:
+                entries.append(_Action(name))
+        self.standard = _Menu(entries)
+        return self.standard
+
+    def contextMenuEvent(self, event):
+        raise AssertionError("the shipped menu handler ran")
+
+
+_EDIT_NAMES = ("Undo", "Redo", "Cut", "Copy", "Paste", "SelectAll", "CopyLinkToClipboard",
+               "CopyImageToClipboard", "CopyImageUrlToClipboard")
+
+
+def _menu_backend(monkeypatch, **overrides):
+    actions = SimpleNamespace(**{n: n for n in _EDIT_NAMES})
+    qt = SimpleNamespace(
+        is_webengine=True,
+        BrowserView=SimpleNamespace(WebView=type("WebView", (_View,), {})),
+        QWebView=_QWebView,
+        QWebPage=SimpleNamespace(WebAction=actions),
+        QtCore=SimpleNamespace(Qt=SimpleNamespace(
+            ContextMenuPolicy=SimpleNamespace(DefaultContextMenu="default"))))
+    for key, value in overrides.items():
+        setattr(qt, key, value)
+    monkeypatch.setitem(sys.modules, "webview.platforms", SimpleNamespace(qt=qt))
+    monkeypatch.setitem(sys.modules, "webview.platforms.qt", qt)
+    return qt
+
+
+def _right_click(qt, shown):
+    view = qt.BrowserView.WebView(shown)
+    view.contextMenuEvent(SimpleNamespace(globalPos=lambda: (10, 20)))
+    return view
+
+
+def test_the_right_click_menu_keeps_only_the_editing_actions(monkeypatch):
+    qt = _menu_backend(monkeypatch)
+    assert appface._fix_qt_edit_menu() == ""
+    view = _right_click(qt, ("Back", "-", "Cut", "Copy", "Reload", "Paste", "Save page"))
+    assert [a.text for a in view.standard.entries] == ["Cut", "Copy", "Paste", "SelectAll"]
+    assert view.standard.popped_at == (10, 20)
+
+
+def test_select_all_is_offered_once(monkeypatch):
+    qt = _menu_backend(monkeypatch)
+    appface._fix_qt_edit_menu()
+    view = _right_click(qt, ("Copy", "SelectAll"))
+    assert [a.text for a in view.standard.entries] == ["Copy", "SelectAll"]
+
+
+def test_a_menu_with_only_page_navigation_offers_select_all(monkeypatch):
+    qt = _menu_backend(monkeypatch)
+    appface._fix_qt_edit_menu()
+    view = _right_click(qt, ("Back", "Forward", "Reload", "View page source"))
+    assert [a.text for a in view.standard.entries] == ["SelectAll"]
+
+
+def test_the_window_keeps_the_default_context_menu_policy(monkeypatch):
+    qt = _menu_backend(monkeypatch)
+    appface._fix_qt_edit_menu()
+    view = qt.BrowserView.WebView()
+    view.setContextMenuPolicy("no-context-menu")
+    assert view.policy == "default"
+
+
+def test_fixing_the_edit_menu_twice_installs_it_once(monkeypatch):
+    qt = _menu_backend(monkeypatch)
+    assert appface._fix_qt_edit_menu() == ""
+    first = qt.BrowserView.WebView.contextMenuEvent
+    assert appface._fix_qt_edit_menu() == ""
+    assert qt.BrowserView.WebView.contextMenuEvent is first
+
+
+def test_an_edit_menu_backend_that_is_not_webengine_says_why(monkeypatch):
+    _menu_backend(monkeypatch, is_webengine=False)
+    assert "QtWebEngine" in appface._fix_qt_edit_menu()
+
+
+@pytest.mark.parametrize("broken", [{"QWebPage": SimpleNamespace()},
+                                    {"QtCore": SimpleNamespace()},
+                                    {"BrowserView": SimpleNamespace()}])
+def test_a_backend_without_the_expected_view_returns_a_reason_and_never_raises(
+        monkeypatch, broken):
+    _menu_backend(monkeypatch, **broken)
+    assert appface._fix_qt_edit_menu() != ""
+
+
+def test_the_linux_window_installs_the_edit_menu_and_says_when_it_cannot(monkeypatch, caplog):
+    calls = []
+    monkeypatch.setattr(appface, "_fix_qt_edit_menu", lambda: calls.append(1) or "no view")
+    with caplog.at_level("WARNING", logger="localm"):
+        _run_window(monkeypatch, "linux", lambda: "")
+    assert calls == [1]
+    assert any("right-click menu" in r.getMessage() and "no view" in r.getMessage()
+               for r in caplog.records)
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_windows_and_macos_windows_get_no_edit_menu_patch(monkeypatch, platform):
+    calls = []
+    monkeypatch.setattr(appface, "_fix_qt_edit_menu", lambda: calls.append(1) or "")
+    _run_window(monkeypatch, platform, lambda: "")
+    assert calls == []

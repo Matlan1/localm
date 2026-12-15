@@ -265,6 +265,59 @@ def _fix_qt_clipboard() -> str:
     return ""
 
 
+_QT_MENU_MARK = "_localm_edit_menu"
+_QT_EDIT_ACTIONS = ("Undo", "Redo", "Cut", "Copy", "Paste", "SelectAll",
+                    "CopyLinkToClipboard", "CopyImageToClipboard",
+                    "CopyImageUrlToClipboard")
+
+
+def _fix_qt_edit_menu() -> str:
+    """Give the Qt app window a right-click menu with the editing actions.
+
+    pywebview's Qt backend switches the context menu off unless its debug flag
+    is set, and that flag also opens devtools. Replaces the window class's
+    contextMenuEvent and setContextMenuPolicy so a right click shows only the
+    standard menu's Undo, Redo, Cut, Copy, Paste, Select all, Copy link address
+    and Copy image entries that apply where it was clicked, plus Select all.
+    Idempotent. Returns "" when the menu is in place and a short reason when
+    it could not be installed; never raises. Call before webview.start(), on
+    the thread that imports the Qt backend."""
+    try:
+        qt: Any = importlib.import_module("webview.platforms.qt")
+        if not getattr(qt, "is_webengine", False):
+            return "the Qt backend is not QtWebEngine"
+        view_cls = qt.BrowserView.WebView
+        if getattr(view_cls, _QT_MENU_MARK, False):
+            return ""
+        base = qt.QWebView
+        web_action = qt.QWebPage.WebAction
+        wanted = [getattr(web_action, name) for name in _QT_EDIT_ACTIONS]
+        default_policy = qt.QtCore.Qt.ContextMenuPolicy.DefaultContextMenu
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+    def _keep_default_policy(self, policy):
+        base.setContextMenuPolicy(self, default_policy)
+
+    def _edit_menu(self, event):
+        page = self.page()
+        allowed = [page.action(action) for action in wanted]
+        menu = self.createStandardContextMenu()
+        for entry in list(menu.actions()):
+            if entry.isSeparator() or entry not in allowed:
+                menu.removeAction(entry)
+        select_all = page.action(web_action.SelectAll)
+        if select_all not in menu.actions():
+            menu.addAction(select_all)
+        self._localm_edit_menu = menu
+        menu.popup(event.globalPos())
+
+    view_cls.setContextMenuPolicy = _keep_default_policy
+    view_cls.contextMenuEvent = _edit_menu
+    setattr(view_cls, _QT_MENU_MARK, True)
+    return ""
+
+
 def _is_network_path(path: str) -> bool:
     """Whether *path* is on a network location (a UNC path or a mapped network
     drive). Windows only; False elsewhere or when the drive type is unknown."""
@@ -476,6 +529,10 @@ def run_native_window(url: str, name: str = "LocaLM", *,
             logger.warning("appface: the app window's permission requests are not "
                            "answered (%s); the copy buttons and the microphone "
                            "may not work in it", permission_problem)
+        menu_problem = _fix_qt_edit_menu()
+        if menu_problem:
+            logger.warning("appface: the app window has no right-click menu (%s); "
+                           "Ctrl+C, Ctrl+V and Ctrl+A still work in it", menu_problem)
     download_problem = _allow_window_downloads(webview)
     if download_problem:
         logger.warning("appface: downloads could not be enabled in the app "
