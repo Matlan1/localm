@@ -250,7 +250,7 @@ gpu = [
     "av>=19.0.2",
     "diffusers==0.43.0",
     "pypinyin>=0.53,<1",
-    "py3langid>=0.3.0,<1",
+    "py3langid>=0.4.0,<1",
     "torchaudio==2.11.0+rocm7.13.0; sys_platform == 'win32'",
     "torch==2.11.0+rocm7.13.0; sys_platform == 'win32'",
     "torchvision==0.26.0+rocm7.13.0; sys_platform == 'win32'",
@@ -305,7 +305,7 @@ hf = [
     "av>=19.0.2",
     "diffusers==0.43.0",
     "pypinyin>=0.53,<1",
-    "py3langid>=0.3.0,<1",
+    "py3langid>=0.4.0,<1",
 ]
 # Audio multimodal (Gemma4 unified audio)
 audio = [

@@ -186,7 +186,7 @@ def test_grammar_extra_brings_triton_windows_only_to_windows():
     assert not markers["triton-windows"].evaluate({"sys_platform": "linux"})
 
 
-ACESTEP_V1_PINS = ("diffusers==0.43.0", "pypinyin>=0.53,<1", "py3langid>=0.3.0,<1")
+ACESTEP_V1_PINS = ("diffusers==0.43.0", "pypinyin>=0.53,<1", "py3langid>=0.4.0,<1")
 
 
 def test_hf_and_gpu_extras_pin_the_acestep_v1_engine_packages():

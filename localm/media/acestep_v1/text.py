@@ -37,7 +37,7 @@ def _identify(words: str) -> str:
         raise V1Error("ACE-Step v1 lyrics need the py3langid package to pick the lyrics' "
                       "language; install the Hugging Face extras of localm") from e
     if _identifier is None:
-        _identifier = LanguageIdentifier.from_pickled_model(MODEL_FILE, norm_probs=True)
+        _identifier = LanguageIdentifier.from_model_file(MODEL_FILE, norm_probs=True)
         _identifier.set_languages(list(TRAINING_LANGUAGES))
     return _identifier.classify(words)[0]
 
