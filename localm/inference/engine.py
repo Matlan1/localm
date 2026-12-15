@@ -655,6 +655,20 @@ class Engine:
                 f"{self.display_name} was not kept loaded: plugin {plugin!r}, "
                 f"whose backend runs it, was disabled while it loaded")
 
+    def preflight(self) -> None:
+        """Raise the refusals the backend of the next load can decide from the model's
+        files and the config alone (``BaseBackend.preflight``), with the registered
+        LoRA adapters attached as the load attaches them. Loads nothing, reads no VRAM,
+        and does nothing for a backend without ``preflight``. Raises what
+        ``create_backend`` and ``_attach_registered_adapters`` raise."""
+        run = self._next_load_backend("preflight")
+        if run is None:
+            return
+        backend = getattr(run, "__self__", None)
+        if backend is not None:
+            self._attach_registered_adapters(backend)
+        run()
+
     def _next_load_backend(self, method: str) -> Optional[Callable[..., Any]]:
         """The bound *method* of the backend the next load runs, or None when
         this engine's backend has no callable *method*. That backend is the

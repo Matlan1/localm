@@ -729,9 +729,12 @@ class GgufBackend(VramSizingMixin, BaseBackend):
     # (_check_vram, _check_context_fit, _effective_gpu_layers, _effective_ctx_max)
     # are inherited from VramSizingMixin.
 
-    def load(self) -> None:
-        # Fresh loaded-model session: re-arm the RAM-offload notice.
-        self._ram_kv_hint_shown = False
+    def preflight(self) -> None:
+        """The refusals decided from the file and its header, before any VRAM probe or
+        worker spawn: a split GGUF missing a part (FileNotFoundError), a file llama.cpp
+        cannot read or that is not a model, a file that is not a chat model, a vision
+        projector, an unusable attached LoRA adapter, and a pre-tokenizer that cannot
+        hold a conversation."""
         # Split GGUF pre-flight: all sibling parts must be present.
         from localm.model_manager import missing_split_parts
         missing = missing_split_parts(Path(self.model_path))
@@ -774,6 +777,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             gguf_pretokenizer(Path(self.model_path)))
         if refusal is not None:
             raise PretokenizerUnusableModelError(refusal)
+
+    def load(self) -> None:
+        # Fresh loaded-model session: re-arm the RAM-offload notice.
+        self._ram_kv_hint_shown = False
+        self.preflight()
         # Place the draft model before the target's GPU layers are sized.
         if (getattr(self, "spec_source", None) == "draft"
                 and not self._decide_draft_placement()):
