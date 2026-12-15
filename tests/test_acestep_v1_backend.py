@@ -270,3 +270,38 @@ def test_cli_music_refuses_a_diffusion_model_that_is_not_registered(reg, cli_run
     from localm.cli import main
     result = cli_runner.invoke(main, ["music", "lofi", "-o", str(tmp_path / "x.wav"), "--diffusion-model", "nope"])
     assert result.exit_code == 2 and "not a registered model" in result.output
+
+
+def test_repl_generate_music_runs_a_v1_default_model_on_the_v1_engine(reg, calls, tmp_path, monkeypatch):
+    import io
+
+    from rich.console import Console
+
+    import localm.image_gen.comfy as comfy
+    import localm.music_gen as music_gen
+    from localm.cli import chat
+    from localm.media import comfy_client
+
+    def never(*a, **k):
+        raise AssertionError("the ComfyUI path ran for a native job")
+
+    monkeypatch.setattr(comfy, "ensure_comfy", never)
+    monkeypatch.setattr(music_gen, "generate_music", never)
+    monkeypatch.setattr(comfy_client, "_comfy_alive", lambda *a, **k: False)
+    monkeypatch.setattr(native, "free_vram", lambda s: True)
+    monkeypatch.setenv("LOCALM_MODE", "log")
+    original = music_backend.settings
+    monkeypatch.setattr(music_backend, "settings", lambda cfg: dict(
+        original(cfg), backend="native", native={"dit": "ace_step_v1_3.5b"}))
+
+    class Engine:
+        unloaded = 0
+
+        def unload(self):
+            Engine.unloaded += 1
+
+    console = Console(file=io.StringIO(), width=200)
+    chat._cmd_generate_media("generate-music", "happy lo-fi", Engine(), console, tmp_path)
+    assert len(list((tmp_path / "gui_music").glob("*_cli.wav"))) == 1 and Engine.unloaded == 1
+    assert calls["runner"] == 1 and calls["kobold_prepare"] == 0
+    assert "Track saved to" in console.file.getvalue()
