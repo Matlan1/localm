@@ -40,7 +40,7 @@ def _engine(s: dict) -> str:
 
 def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
             lyrics_strength=None, s: Optional[dict] = None, acestep_v1=None,
-            **_ignored) -> Optional[str]:
+            steps=None, cfg=None, shift=None, **_ignored) -> Optional[str]:
     """Why the native backend cannot honour a request with these inputs, or
     None. Checked before any download, VRAM handover or load. *s* (the job's
     settings) lets the ACE-Step v1 engine, which applies the lyrics strength and
@@ -53,13 +53,19 @@ def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
         return ("The ACE-Step v1 options apply when an ACE-Step v1 checkpoint is chosen as "
                 "the diffusion model.")
     if v1:
-        from localm.media.acestep_v1 import options
+        from localm.media.acestep_v1 import V1Error, options
         if sampler_name is not None and sampler_name not in options.SCHEDULERS:
             return (f"ACE-Step v1 samplers are {', '.join(options.SCHEDULERS)}; "
                     f"'{sampler_name}' is not one of them.")
         if scheduler is not None:
             return ("ACE-Step v1 has no separate sigma scheduler: its sampler setting picks "
                     f"{', '.join(options.SCHEDULERS)}. Leave the scheduler unset.")
+        chosen = {"steps": steps, "guidance": cfg, "shift": shift, "lyrics_strength": lyrics_strength,
+                  "scheduler": sampler_name, **(acestep_v1 or {})}
+        try:
+            options.SamplerOptions.from_dict(chosen)
+        except V1Error as e:
+            return str(e)
         return None
     named = [n for n, v in (("sampler", sampler_name), ("scheduler", scheduler),
                             ("lyrics strength", lyrics_strength)) if v is not None]

@@ -305,3 +305,14 @@ def test_repl_generate_music_runs_a_v1_default_model_on_the_v1_engine(reg, calls
     assert len(list((tmp_path / "gui_music").glob("*_cli.wav"))) == 1 and Engine.unloaded == 1
     assert calls["runner"] == 1 and calls["kobold_prepare"] == 0
     assert "Track saved to" in console.file.getvalue()
+
+
+def test_the_refusal_names_a_value_the_reference_cannot_take_before_any_work(reg):
+    s = dict(V1_SETTINGS)
+    msg = native.refusal(s=s, sampler_name="heun", acestep_v1={"oss_steps": [4, 8]})
+    assert msg and "heun" in msg and "step list" in msg
+    assert "guidance interval" in native.refusal(s=s, acestep_v1={"guidance_interval": 3.0})
+    assert "lyrics strength" in native.refusal(s=s, lyrics_strength=11.0)
+    assert "shift" in native.refusal(s=s, shift=0.0)
+    assert native.refusal(s=s, sampler_name="pingpong", steps=20, cfg=7.0, shift=2.0, lyrics_strength=2.0,
+                          acestep_v1={"oss_steps": [4, 8], "guidance_type": "cfg"}) is None
