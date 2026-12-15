@@ -61,7 +61,7 @@ test("every name cell in the app pairs its <td> with a .cell-line wrapper", () =
   }
 });
 
-test("a row's action controls never wrap onto a second line", () => {
+test("in the full and compact row a row's action controls stay on one line", () => {
   const bodies = rules(CSS).filter((r) => /\.actions-cell\s*$/.test(r.sel)).map((r) => r.body);
   assert.ok(bodies.length > 0, "there is an .actions-cell rule");
   assert.ok(bodies.some((b) => /white-space\s*:\s*nowrap/.test(b)),

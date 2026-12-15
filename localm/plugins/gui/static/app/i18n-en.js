@@ -3368,7 +3368,6 @@ export const I18N_EN = {
   "mediaGallery.confirmDeleteOne.body": "This removes the file from disk.",
   "mediaGallery.confirmDeleteOne.title": "Delete \"{name}\"?",
   "mediaGallery.copyPath": "copy path",
-  "mediaGallery.copyPathFailed": "Copy failed: {message}",
   "mediaGallery.defaultPlaceholder": "default",
   "mediaGallery.held.discardAll": "Remove all now",
   "mediaGallery.held.discardAllTitle": "Remove every result that is not kept?",

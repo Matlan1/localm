@@ -6,6 +6,7 @@
 import { $, authHeaders, confirmDanger, el, readSSE, toast, whileBusy } from "../app/helpers.js";
 import { onLanguageReload, t, tn, tOr } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
+import { fitTable } from "../app/table-fit.js";
 import { refreshPluginCommands } from "../app/settings-perf.js";
 
 /* ================================================================ */
@@ -169,6 +170,7 @@ export async function renderCatalogPlugins() {
   const tbody = el("tbody");
   table.appendChild(tbody);
   box.appendChild(table);
+  fitTable(box);
 
   // Populate the rows one after another. The token guard cancels a stale
   // populate if a newer refresh started or the user left the page mid-fill.
@@ -435,6 +437,7 @@ export async function refreshPluginsPage() {
       }
       table.appendChild(tbody);
       box.appendChild(table);
+      fitTable(box);
     }
     for (const [name, err] of data.errors) {
       box.appendChild(pluginErrorLine(name, err));

@@ -1201,7 +1201,6 @@
   "mediaGallery.confirmDeleteOne.body": "Cela supprime le fichier du disque.",
   "mediaGallery.confirmDeleteOne.title": "Supprimer « {name} » ?",
   "mediaGallery.copyPath": "copier le chemin",
-  "mediaGallery.copyPathFailed": "Échec de la copie : {message}",
   "mediaGallery.defaultPlaceholder": "par défaut",
   "mediaGallery.delete": "Supprimer",
   "mediaGallery.deleteFailed": "Échec de la suppression : {message}",
