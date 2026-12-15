@@ -133,7 +133,7 @@ def _is_secret_key(key: str) -> bool:
         return True
     if words and words[-1] == "key" and (len(words) == 1 or words[-2] not in _BENIGN_KEY_PREFIXES):
         return True
-    return any(pair in _SECRET_PAIRS for pair in zip(words, words[1:]))
+    return any(pair in _SECRET_PAIRS for pair in zip(words, words[1:], strict=False))
 
 
 def _scrub_string(text: str, scrub: Optional[Callable[[str], str]]) -> str:
@@ -248,7 +248,7 @@ def _scrub_lines(text: str, scrub: Optional[Callable[[str], str]]) -> tuple:
     text = "\n".join(out)
     scrubbed = _scrub_string(text, scrub)
     if scrubbed != text:
-        replaced += sum(1 for a, b in zip(text.split("\n"), scrubbed.split("\n")) if a != b) or 1
+        replaced += sum(1 for a, b in zip(text.split("\n"), scrubbed.split("\n"), strict=False) if a != b) or 1
     return scrubbed, replaced
 
 
@@ -676,7 +676,7 @@ _MANIFEST = "manifest.json"
 _PICTURE_FILE = re.compile(r"^\d{2}-[A-Za-z0-9._-]{1,64}$")
 
 
-def sidecar_dir(report_path) -> "os.PathLike":
+def sidecar_dir(report_path) -> os.PathLike:
     """The folder that holds the pictures of the saved report *report_path*: the report's
     path with ``.attachments`` in place of ``.md``."""
     return report_path.with_suffix(".attachments")

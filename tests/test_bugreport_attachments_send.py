@@ -7,7 +7,6 @@ pictures saved beside a report, and the send route and CLI that carry them.
 from __future__ import annotations
 
 import base64
-import hashlib
 import io
 import json
 from unittest.mock import MagicMock
@@ -188,7 +187,7 @@ def test_an_older_server_fails_the_send_before_anything_is_filed(status):
     with pytest.raises(bugreport.LocalmError) as e:
         _send(s, [_pic()])
     assert e.value.stage == "attachments_unsupported"
-    assert all(not c[0] == URL for c in s.calls), "the report was never posted"
+    assert all(c[0] != URL for c in s.calls), "the report was never posted"
 
 
 def test_a_rejected_picture_names_the_reason_and_nothing_is_filed():
@@ -196,7 +195,7 @@ def test_a_rejected_picture_names_the_reason_and_nothing_is_filed():
     with pytest.raises(bugreport.LocalmError) as e:
         _send(s, [_pic()])
     assert e.value.stage == "attachment_rejected" and "not a complete PNG" in e.value.hint
-    assert all(not c[0] == URL for c in s.calls)
+    assert all(c[0] != URL for c in s.calls)
 
 
 def test_a_picture_the_server_cannot_use_at_filing_is_rejected_and_its_key_forgotten():
@@ -256,7 +255,7 @@ def test_the_whole_send_has_one_deadline_and_nothing_is_filed_after_it(monkeypat
     with pytest.raises(bugreport.LocalmError) as e:
         _send(s, [_pic()])
     assert e.value.stage == "timeout"
-    assert all(not c[0] == URL for c in s.calls), "phase 2 was never sent"
+    assert all(c[0] != URL for c in s.calls), "phase 2 was never sent"
 
 
 def test_each_request_gets_the_time_left_and_never_more_than_the_socket_timeout():
@@ -488,7 +487,7 @@ def test_a_full_server_refuses_the_picture_with_a_message_that_says_text_reports
         _send(s, [_pic()])
     assert e.value.stage == "attachments_full"
     assert "a report without pictures still sends" in e.value.hint
-    assert all(not c[0] == URL for c in s.calls), "the report was never posted"
+    assert all(c[0] != URL for c in s.calls), "the report was never posted"
 
 
 def test_a_server_that_fills_up_between_the_upload_and_the_filing_says_so_and_keeps_the_keys():
