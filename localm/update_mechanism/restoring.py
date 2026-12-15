@@ -432,7 +432,7 @@ def environment(root, base=None) -> dict:
             say(f"The package cache {named}, named in the record of this install, is not there "
                 "and cannot be made; another one is used.")
     if not cache and not (record.get("runtime_contained") or _is_uv_cache(own)):
-        cache = _holding_cache(inside, env) or _named_by_uv(inside, env)
+        cache = _holding_cache(inside, env) or _uv_default_cache(inside, env)
     env["UV_CACHE_DIR"] = cache or own
     env.pop("UV_NO_CACHE", None)
     python = _recorded(root, record, "python_dir")
@@ -500,6 +500,14 @@ def _cache_folders(root: Path, env: dict):
         if os.path.isabs(folder) and key not in seen:
             seen.add(key)
             yield folder
+
+
+def _uv_default_cache(root: Path, env: dict) -> str:
+    """The folder uv itself uses in *env* for the install at *root* when it has a Python
+    environment, else "". It is where an install that was set up without a cache of its
+    own keeps its packages."""
+    components = shared.updater_components
+    return _named_by_uv(root, env) if components.site_packages(root / ".venv") else ""
 
 
 def _named_by_uv(root: Path, env: dict) -> str:
