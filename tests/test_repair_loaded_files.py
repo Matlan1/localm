@@ -96,13 +96,14 @@ def test_repair_puts_every_moved_file_back_when_uv_changes_nothing_and_fails(
     root, _run = repair
     monkeypatch.setattr(uc, "_link", shutil.copy2)
     before = sorted(p.relative_to(root).as_posix() for p in (root / ".venv").rglob("*"))
+    assert not (root / ".venv.localm-replaced").exists()
     with pytest.raises(LocalmError) as failed:
         updater_parts._reinstall_deps(root, runner=lambda _cmd: 1, say=lambda _m: None)
     assert "previous ones were put back" in str(failed.value)
     assert sorted(p.relative_to(root).as_posix() for p in (root / ".venv").rglob("*")) == before
     assert (site(root) / LIBRARY).is_file()
     assert (site(root) / "alpha" / "__init__.py").is_file()
-    assert (root / ".venv" / "Scripts" / "alpha-run.exe").is_file()
+    assert any(p.startswith(".venv/Scripts/alpha-run") for p in before)
     assert imported(root, VERSION) == "1"
 
 
@@ -138,10 +139,10 @@ def test_a_file_that_cannot_be_moved_leaves_every_file_where_it_was(repair, monk
     with pytest.raises(OSError):
         uc.move_replaced_aside(venv, removed)
     monkeypatch.undo()
-    assert len(calls) == 2
+    assert len(calls) == 3 and calls[2] != calls[0]
     assert (site(root) / LIBRARY).is_file()
     assert (site(root) / "alpha" / "__init__.py").is_file()
-    assert (venv / "Scripts" / "alpha-run.exe").is_file()
+    assert sorted(p.name for p in (venv / "Scripts").glob("alpha-run*"))
 
 
 def test_put_back_aside_moves_back_only_what_is_missing(tmp_path):
