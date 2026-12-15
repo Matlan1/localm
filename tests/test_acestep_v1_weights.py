@@ -74,7 +74,7 @@ def test_tokenizer_from_spiece_bytes_matches_sentencepiece_and_adds_eos(tmp_path
                                  "rock electric guitar loud drums",
                                  "jazz saxophone slow smooth night"] * 20), encoding="utf-8")
     prefix = tmp_path / "m"
-    spm.SentencePieceTrainer.train(input=str(corpus), model_prefix=str(prefix), vocab_size=60,
+    spm.SentencePieceTrainer.train(input=str(corpus), model_prefix=str(prefix), vocab_size=30, hard_vocab_limit=False,
                                    pad_id=0, eos_id=1, bos_id=2, unk_id=3)
     raw = (tmp_path / "m.model").read_bytes()
     tok = weights.build_tokenizer(raw)

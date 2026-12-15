@@ -229,7 +229,9 @@ def test_oss_steps_run_exactly_those_steps_of_the_longer_schedule(kind):
     out = sampler.sample(fn, _noise(), _opts(scheduler=kind, oss_steps=(4, 8, 12), guidance=1.0), generator=gen)
     full = sampler.make_scheduler(_opts())
     full.set_timesteps(12)
-    want = [float(full.timesteps[n - 1]) for n in (4, 8, 12)]
+    picked = [float(full.timesteps[n - 1]) / 1000 for n in (4, 8, 12)]
+    shift = constants.SIGMA_SHIFT
+    want = [1000 * shift * s / (1 + (shift - 1) * s) for s in picked]
     assert calls == pytest.approx(want, rel=1e-3) and len(calls) == 3 and torch.isfinite(out).all()
 
 

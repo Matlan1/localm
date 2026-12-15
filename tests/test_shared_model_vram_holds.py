@@ -157,7 +157,8 @@ class TestMediaRuntimeStates:
         monkeypatch.setattr(vram, "_native_runtime_stop_if_idle",
                             lambda key: pytest.fail("a state read stopped a runtime"))
         assert vram.native_media_runtime_states() == {
-            "native image/video worker": "busy", "native music runtime": "idle"}
+            "native image/video worker": "busy", "native music runtime": "idle",
+            "native ACE-Step v1 music worker": "idle"}
 
     def test_an_unreadable_runtime_is_unknown(self, monkeypatch):
         def _loaded(key):

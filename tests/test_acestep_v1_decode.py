@@ -11,6 +11,12 @@ F = torch.nn.functional
 GIB = 1024 ** 3
 
 
+@pytest.fixture(autouse=True)
+def _no_grad():
+    with torch.no_grad():
+        yield
+
+
 def test_window_never_exceeds_the_margin_for_the_measured_per_frame_cost():
     total = 16 * GIB
     for used_gib in (7.7, 8.0, 9.0, 10.0):

@@ -169,7 +169,7 @@ def test_v1_sampler_and_every_reference_option_reach_the_engine_and_the_sidecar(
     sent = calls["request"]["options"]
     assert sent["scheduler"] == "pingpong" and all(sent[k] == v for k, v in chosen.items())
     sidecar = json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))
-    assert sidecar["acestep_v1"] == sent
+    assert sidecar["acestep_v1"] == json.loads(json.dumps(sent))
 
 
 def test_an_option_the_reference_cannot_take_is_reported_not_run(reg, calls, tmp_path):
