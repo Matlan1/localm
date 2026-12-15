@@ -330,7 +330,8 @@ def _extra_text_graph():
 
 def test_apply_workflow_inputs_writes_and_gates_single_line_text():
     wf = _flf()
-    assert ci.apply_workflow_inputs(wf, {"6": {"shift": 7.5}, "10": {"length": 33}}, INFO, owner=False) == 2
+    assert ci.apply_workflow_inputs(wf, {"6": {"shift": 7.5}, "10": {"length": 33}}, INFO,
+                                    owner=False, media="video") == 2
     assert wf["6"]["inputs"]["shift"] == 7.5 and wf["10"]["inputs"]["length"] == 33
     with pytest.raises(ci.WorkflowInputError) as exc:
         ci.apply_workflow_inputs(wf, {"8": {"text": "x"}}, INFO, owner=True)
@@ -352,7 +353,7 @@ def test_apply_workflow_inputs_writes_and_gates_single_line_text():
 def test_describe_inputs_for_the_page():
     from localm.media.comfy_inputs import describe_inputs
     wf = _flf()
-    view = describe_inputs(wf, INFO, ["6.shift", "gone.x"], owner=False)
+    view = describe_inputs(wf, INFO, ["6.shift", "gone.x"], owner=False, media="video")
     assert [m["title"] for m in view["media_inputs"]] == ["Start image", "End image"]
     assert all("current" not in m and "options" not in m for m in view["media_inputs"])
     assert view["roles"] == {"start_image": True, "end_image": True}
@@ -560,3 +561,20 @@ def test_prompt_spread_note_names_the_extra_text_nodes():
     assert ci.prompt_spread_note(wf, ["8"], INFO, "prompt") is None
     note = ci.prompt_spread_note(wf, ["8", "60"], INFO, "prompt")
     assert note and '"Style text"' in note and "prompt" in note
+
+
+def test_a_non_owner_sets_only_fields_of_known_kinds():
+    def field(name, t, **k):
+        return {"input_name": name, "type": t, "current": k.pop("current", 1), **k}
+    assert ci.non_owner_field(field("scale_by", "FLOAT", max=8.0), "video") is None
+    assert ci.non_owner_field(field("megapixels", "FLOAT", max=16.0), "image") is None
+    assert ci.non_owner_field(field("tile_width", "INT", max=16384), "image") is None
+    assert ci.non_owner_field(field("tiled", "BOOLEAN"), "image") is None
+    assert ci.non_owner_field(field("upscale_method", "COMBO", options=["a"]), "image") is None
+    assert ci.non_owner_field(field("label", "STRING"), "image") is None
+    assert ci.non_owner_field(field("text", "STRING", prompt_text=True), "image") is not None
+    assert ci.non_owner_field(field("sampler_name", "COMBO", options=["a"]), "image") is not None
+    assert ci.non_owner_field(field("seed", "INT", max=2 ** 64), "image")["max"] == 2 ** 64
+    assert ci.non_owner_field(field("denoise", "FLOAT", max=5.0), "image")["max"] == 1.0
+    assert ci.non_owner_field(field("width", "INT", max=16384), "") is None
+    assert ci.non_owner_field(field("width", "INT", max=16384), "image")["max"] == 2048

@@ -435,6 +435,7 @@ NON_OWNER_CAPS = {
               "fps": 60},
 }
 _CAP_NAMES = {
+    "size": {"width", "height"},
     "frames": {"length", "frames", "num_frames", "frame_count", "video_frames", "max_frames",
                "frame_load_cap"},
     "batch": {"batch_size", "batch_count", "batch", "amount"},
@@ -442,24 +443,49 @@ _CAP_NAMES = {
     "duration": {"seconds", "duration", "duration_seconds", "audio_duration"},
     "fps": {"fps", "frame_rate"},
 }
+# Number inputs a non-owner may set within ComfyUI's own range: they choose how
+# the job samples, not how much work it is.
+_NON_OWNER_NUMBERS = frozenset({
+    "seed", "noise_seed", "cfg", "denoise", "shift", "max_shift", "base_shift", "guidance",
+    "strength", "strength_model", "strength_clip", "lyrics_strength", "start_at_step",
+    "end_at_step", "bpm",
+})
+# Choice inputs a non-owner may set.
+_NON_OWNER_CHOICES = frozenset({
+    "sampler_name", "scheduler", "add_noise", "return_with_leftover_noise", "keyscale",
+    "timesignature", "language",
+})
 
 
 def _cap_kind(input_name: str) -> Optional[str]:
-    name = input_name.lower()
-    if name in ("width", "height") or name.endswith(("_width", "_height")):
-        return "size"
-    return next((kind for kind, names in _CAP_NAMES.items() if name in names), None)
+    return next((kind for kind, names in _CAP_NAMES.items() if input_name in names), None)
 
 
-def non_owner_field(field: dict, media: str) -> dict:
-    """*field* with its ``max`` lowered to :data:`NON_OWNER_CAPS` for *media* when
-    its input sizes the job (a width or height, a frame count, a batch, steps, a
-    duration, a frame rate); the workflow's own current value is never below the
-    bound. Other fields, and an unknown *media*, are returned unchanged."""
-    caps = NON_OWNER_CAPS.get(media)
-    kind = _cap_kind(field["input_name"]) if field["type"] in ("INT", "FLOAT") else None
-    if caps is None or kind is None:
+def non_owner_field(field: dict, media: str) -> Optional[dict]:
+    """*field* as a non-owner may set it, or None when only the owner may.
+
+    A non-owner may set: a number input that sizes the job (``width``, ``height``,
+    a frame count, a batch, steps, a duration, a frame rate), with its ``max``
+    lowered to :data:`NON_OWNER_CAPS` for *media* (never below the workflow's own
+    current value); a number input of ``_NON_OWNER_NUMBERS`` within ComfyUI's
+    range (``denoise`` at most 1); a choice of ``_NON_OWNER_CHOICES``; and the
+    prompt text of a text encoder. Every other input, a true/false input, and any
+    sizing input for an unknown *media* are the owner's."""
+    t, name = field["type"], field["input_name"]
+    if t == "STRING":
+        return field if field.get("prompt_text") else None
+    if t == "COMBO":
+        return field if name in _NON_OWNER_CHOICES else None
+    if t not in ("INT", "FLOAT"):
+        return None
+    if name in _NON_OWNER_NUMBERS:
+        if name == "denoise" and field.get("max", 1.0) > 1.0:
+            return {**field, "max": 1.0}
         return field
+    caps = NON_OWNER_CAPS.get(media)
+    kind = _cap_kind(name)
+    if caps is None or kind is None:
+        return None
     current = field.get("current")
     limit = caps[kind]
     if isinstance(current, (int, float)) and not isinstance(current, bool):
@@ -843,9 +869,8 @@ def apply_workflow_inputs(workflow: dict, values: Optional[dict], info: Optional
     bad field and write nothing. More than ``MAX_WORKFLOW_FIELDS`` fields, a field
     that is not a settable widget (a link, a media file, a model file, a path-like
     input, an unknown node or input), a wrong type, an out-of-range number, a
-    choice not offered, and a text field from a non-owner unless it is the prompt
-    text of a text encoder are refused. For a non-owner, a number that sizes the
-    job is also bounded by :func:`non_owner_field` for *media*.
+    choice not offered, and for a non-owner any field :func:`non_owner_field`
+    leaves to the owner or a value past its bound for *media* are refused.
     Returns the number of fields written."""
     if not values:
         return 0
@@ -874,6 +899,8 @@ def apply_workflow_inputs(workflow: dict, values: Optional[dict], info: Optional
                 raise WorkflowInputError(f"{label} cannot be set from localm.")
             if not owner:
                 field = non_owner_field(field, media)
+                if field is None:
+                    raise WorkflowInputError(f"{label} can be set only by the owner.")
             try:
                 writes.append((str(nid), name, _check_value(field, value, owner)))
             except ValueError as e:
@@ -1040,8 +1067,9 @@ def describe_inputs(workflow: dict, info, shown: list, *, owner: bool,
     kind, role, what it feeds, whether it is filled and required; never ComfyUI's
     input folder listing), ``roles`` (``{start_image, end_image}`` -> whether the
     workflow can take that image), ``fields`` (settable inputs, or None when
-    ComfyUI's node list could not be read; a text field other than a text
-    encoder's prompt is marked ``owner_only`` and left out for a non-owner), ``shown`` (saved keys that
+    ComfyUI's node list could not be read; a field :func:`non_owner_field` leaves
+    to the owner is marked ``owner_only`` and left out for a non-owner, whose
+    fields carry their non-owner bounds), ``shown`` (saved keys that
     still exist) and, for *media* "image", ``img2img_loader`` (the loader an
     img2img source goes to, or None)."""
     reach = reachable(workflow, info)
@@ -1055,12 +1083,11 @@ def describe_inputs(workflow: dict, info, shown: list, *, owner: bool,
     if info is not None:
         fields = []
         for f in widget_inputs(workflow, info, reach):
-            owner_only = f["type"] == "STRING" and not f.get("prompt_text")
-            if owner_only and not owner:
+            guest = non_owner_field(f, media)
+            if guest is None and not owner:
                 continue
-            if not owner:
-                f = non_owner_field(f, media)
-            fields.append({**f, "owner_only": owner_only})
+            shown_field = f if owner or guest is None else guest
+            fields.append({**shown_field, "owner_only": guest is None})
     valid = {f["key"] for f in fields} if fields is not None else None
     out = {"media_inputs": loaders, "roles": roles, "fields": fields,
            "shown": [k for k in shown if valid is None or k in valid]}
