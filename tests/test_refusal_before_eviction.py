@@ -291,3 +291,12 @@ def test_a_registered_model_whose_engine_cannot_be_built_leaves_a_notice(tight_b
     assert "no backend can run this folder" in load_notices._NOTICES["incoming"].reason
     assert resident.loaded
     load_notices.reset()
+
+
+def test_a_capability_routed_switch_marks_its_engine_and_an_explicit_one_clears_the_mark(tight_box):
+    engine = _Passing("incoming")
+    asyncio.run(hs.switch_engine("incoming", lambda n: engine, preempt=False, routed=True))
+    assert engine.routed_load is True
+    engine._loaded = False
+    asyncio.run(hs.switch_engine("incoming", lambda n: engine))
+    assert engine.routed_load is False
