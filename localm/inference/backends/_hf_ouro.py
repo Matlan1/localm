@@ -335,7 +335,8 @@ class OuroForCausalLM(OuroPreTrainedModel, GenerationMixin):
                                   for i, h in enumerate(outputs)]).sum(dim=0)
         else:
             logits = self.lm_head(positions(last if hidden is None else hidden))
-        return CausalLMOutputWithPast(logits=logits, past_key_values=cache)
+        cache_field = "cache" if "cache" in CausalLMOutputWithPast.__dataclass_fields__ else "past_key_values"
+        return CausalLMOutputWithPast(**{"logits": logits, cache_field: cache})
 
 
 def register() -> bool:
