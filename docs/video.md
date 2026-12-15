@@ -103,7 +103,7 @@ The fp16 encoder (`umt5_xxl_fp16.safetensors`, ~11 GB) also works but uses more 
 
 ### GUI
 
-The **Video** page has the full form (prompt, negative, duration, fps, resolution, seed, steps, CFG, optional start image), a streamed job log, an inline player, and a history with play, move-to-folder, and delete actions.
+The **Video** page has the full form (prompt, negative, duration, fps, resolution, seed, steps, CFG, optional start and end image), a streamed job log, an inline player, and a history with play, move-to-folder, and delete actions. The End image field is for first-last-frame workflows; it is disabled with a note when the active workflow has no end image input, and on the native backend until it supports one. With ComfyUI, a **Workflow inputs** panel lists every other image, audio or video input of the active workflow by its title and what it feeds, and **Add field** picks any other setting of the workflow (a shift, a sampler, a frame count) to show and change; the fields you add are kept for that workflow.
 
 ### Chat
 
@@ -114,6 +114,8 @@ The **Video** page has the full form (prompt, negative, duration, fps, resolutio
 ```bash
 localm video "a red fox running through fresh snow, low tracking shot"
 localm video "waves rolling in at dusk" --image beach.png        # image-to-video
+localm video "day turns to night" --image day.png --end-image night.png   # first and last frame
+localm video "a dancer" --input "Pose ref=pose.png" --set 6.shift=8      # a workflow's own input and field
 localm video "city timelapse" -d 1 --steps 20 --seed 7   # quick iteration (~7 min)
 localm video "gentle ocean waves" --width 1280 --height 704      # explicit resolution
 localm video "a fox running, camera tracking low" --cfg 6.0      # follow the prompt harder
@@ -123,7 +125,7 @@ See the [CLI Reference](cli.md) for the full command syntax and options.
 
 ### API
 
-`POST /api/video` accepts prompt, seconds, fps, width, height, seed, steps, cfg, and input_image, and returns a job id.
+`POST /api/video` accepts prompt, negative_prompt, seconds, fps, width, height, seed, steps, cfg, input_image and end_image, and returns a job id. With ComfyUI it also takes `images` (a file for any of the workflow's own inputs, keyed by the input's title, its node id, or `start_image` / `end_image`) and `workflow_inputs` (`{"<node id>": {"<input>": value}}`, checked against ComfyUI's own node list). File paths must be in the uploads folder or a media gallery. `GET /api/video/comfy-inputs` lists the active workflow's inputs and fields.
 
 ```bash
 # Start a generation (returns job_id)
@@ -181,7 +183,7 @@ localm comfy workflow use video --clear             # back to the built-in defau
 
 Either way, uploaded workflows are stored per-plugin under the localm data directory (`workflows/video/`), which models you run stays private, and the choice survives a self-update (the `localm/` package directory is whole-tree-replaced on update; the data directory is not). Whatever is selected governs `localm video` too, not just the GUI.
 
-Parameters are injected by role, so node ids do not matter: the graph just needs a `KSampler` wired with `positive` / `negative` / `latent_image` inputs and a `CreateVideo` node for fps.
+Parameters are injected by role, so node ids do not matter. The graph needs a sampler (`KSampler`, `KSamplerAdvanced` or `SamplerCustom*`). localm follows it back to the text encoders through conditioning nodes such as `WanFirstLastFrameToVideo`, `WanImageToVideo`, ControlNet and guider nodes, and writes the prompt and negative prompt there; steps, CFG and seed go to every sampler of a multi-stage chain (a two-stage Wan 2.2 workflow keeps its hand-over step, scaled to the new step count); frames, width and height go to the latent node; fps to `CreateVideo`. Each image, audio or video loader of the workflow gets its own file: the start and end images go to the loaders that feed `start_image` and `end_image`, directly or through a resize node, and any other loader is filled by its title from the Workflow inputs panel, `images` or `--input`. A loader left on ComfyUI's sample file (`example.png`) is refused with its name instead of running on the sample picture. The Settings model weight dtype applies to a `UNETLoader`; a workflow that loads its model another way (a GGUF loader) keeps its own precision, and the job says so.
 
 The older `wan_workflow_local.json` file dropped next to `localm/video_gen/wan_workflow.json` still works for a from-source checkout (it is gitignored) but is superseded by the Workflow card above: on first load, any existing override there is migrated into the new per-plugin store automatically, keeping it selected and preserving your current setup. There is no equivalent path inside a `pip install localm` (no reachable `localm/video_gen/` folder to write into) - use the Workflow card above instead.
 
