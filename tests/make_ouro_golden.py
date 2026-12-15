@@ -1,10 +1,10 @@
 """Write the tiny Ouro model and the logits the bundled Ouro code gives for it.
 
-Usage: python scripts/make_ouro_golden.py OURO_MODEL_FOLDER
+Usage: python tests/make_ouro_golden.py OURO_MODEL_FOLDER
 
 OURO_MODEL_FOLDER is a downloaded Ouro checkpoint folder (it holds
-``modeling_ouro.py`` and ``configuration_ouro.py``). Its Python runs here, on
-purpose, to make the reference: run this only on a folder you trust. Writes
+``modeling_ouro.py`` and ``configuration_ouro.py``). Its Python runs here to
+make the reference: run this only on a folder you trust. Writes
 ``tests/data/ouro_tiny_weights.safetensors`` and ``tests/data/ouro_tiny_golden.json``,
 which ``tests/test_hf_ouro_native.py`` compares localm's own Ouro classes against.
 """

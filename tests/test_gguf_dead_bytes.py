@@ -230,3 +230,20 @@ def test_progress_covers_the_bytes_read_and_a_callback_can_stop_the_scan(tmp_pat
 
     with pytest.raises(Stop):
         scan_gguf(path, progress=stop)
+
+
+def test_a_five_dimensional_tensor_is_read_in_full(tmp_path):
+    data = struct.pack("<32f", *range(32))
+    path = write_gguf(tmp_path / "m.gguf", [("patch_embedding.weight", (2, 2, 2, 2, 2), 0, data)])
+    report = scan_gguf(path)
+    assert report.incomplete == [] and report.findings == []
+    assert any("F32" in line and "read in full" in line for line in report.checked)
+
+
+def test_a_nan_weight_in_a_five_dimensional_tensor_is_found(tmp_path):
+    data = struct.pack("<32f", *range(32))[:20] + struct.pack("<I", 0x7FC00000) + bytes(104)
+    path = write_gguf(tmp_path / "m.gguf", [("patch_embedding.weight", (2, 2, 2, 2, 2), 0, data)])
+    report = scan_gguf(path)
+    finding = next(f for f in report.findings if f.code == "gguf-dead-bytes")
+    offset = int(finding.message.rsplit("at byte ", 1)[1])
+    assert path.read_bytes()[offset:offset + 4] == struct.pack("<I", 0x7FC00000)
