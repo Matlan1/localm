@@ -1565,6 +1565,7 @@ def move_replaced_aside(venv: Path, removed: list) -> list:
             path = _aside_candidate(site, venv, name, row[0])
             if path is not None and _inside(path, venv) and path.is_file():
                 files.append(path)
+    files = list(dict.fromkeys(files))
     aside = _move_aside_dir(venv) / (_ASIDE_PREFIX + uuid.uuid4().hex)
     journal: list = []
     try:

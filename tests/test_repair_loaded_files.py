@@ -245,7 +245,7 @@ def test_a_package_that_cannot_be_restored_keeps_the_aside_folder_the_snapshot_a
     real = uc._link
 
     def refuses_the_library(src, dst):
-        if str(dst).endswith("_uuid.pyd"):
+        if str(dst).endswith("_uuid.pyd") and "\\.venv\\" in str(dst):
             raise PermissionError("in use")
         return real(src, dst)
 
@@ -362,7 +362,6 @@ def runner(cmd):
     if os.environ.get("HALFWAY") == "1":
         import shutil
         site = root / ".venv" / "Lib" / "site-packages"
-        (site / "alpha" / "old.py").unlink()
         shutil.rmtree(site / "alpha-1.0.dist-info")
         (site / "alpha" / "new.py").write_text("x = 2\n")
         (site / "alpha" / "data.txt").write_text("two\n")
