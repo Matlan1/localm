@@ -240,3 +240,61 @@ def test_a_marker_inside_a_native_call_stays_and_one_after_it_does_not(pieces):
     shown = _scrubbed(raw, pieces)
     assert "<message>hi</message> <unused1>" in shown
     assert shown.endswith("after .")
+
+
+_SPLIT_CONTENTS = [
+    "x <|start|>assistant<think> y",
+    "a <think> b",
+    "<|im_start|>user\nq <think>",
+    "<start_of_turn>x<think>",
+    "<|turn>m <think>",
+    "<|start|>",
+    "q<",
+    "<<|start|>",
+    Q + " <think> ",
+    "<|im_<think>start|>",
+]
+
+
+def _wrapped(kind: str, content: str) -> str:
+    tail = " tail <think>r</think>ok"
+    if kind == "json":
+        return _json_call(content) + tail
+    if kind == "xml":
+        return ("<tool_call>\n<function=write_file>\n<parameter=path>\na\n</parameter>\n"
+                "<parameter=content>\n" + content + "\n</parameter>\n</function>\n"
+                "</tool_call>" + tail)
+    return ("<|tool_call>call:write_file{path:" + Q + "a" + Q + ",content:" + Q + content
+            + Q + "}<tool_call|>" + tail)
+
+
+def _fed(text: str, cuts: tuple[int, ...]) -> tuple[str, str]:
+    splitter = ThinkSplitter()
+    answer = reasoning = ""
+    edges = (0, *cuts, len(text))
+    for a, b in zip(edges, edges[1:], strict=False):
+        shown, thought = splitter.feed(text[a:b])
+        answer, reasoning = answer + shown, reasoning + thought
+    shown, thought = splitter.flush()
+    return answer + shown, reasoning + thought
+
+
+@pytest.mark.parametrize("kind", ["json", "xml", "gemma"])
+@pytest.mark.parametrize("content", _SPLIT_CONTENTS)
+def test_the_think_splitter_gives_one_answer_at_every_split_position(kind, content):
+    text = scrub_text(_wrapped(kind, content))
+    whole = split_think(text)
+    for i in range(1, len(text)):
+        assert _fed(text, (i,)) == whole, (i, text[:i], text[i:])
+    for i in range(1, len(text), 3):
+        for j in range(i + 1, len(text), 3):
+            assert _fed(text, (i, j)) == whole, (i, j)
+
+
+@pytest.mark.parametrize("kind", ["json", "xml", "gemma"])
+def test_a_turn_opener_in_a_calls_text_ends_the_call_however_the_stream_is_cut(kind):
+    text = scrub_text(_wrapped(kind, "x <|start|>assistant<think> y"))
+    for size in range(1, len(text) + 1):
+        pieces = [text[i:i + size] for i in range(0, len(text), size)]
+        shown = _fed(text, tuple(range(size, len(text), size)))[0]
+        assert parse_tool_calls(shown, NAMES) == [], (size, len(pieces))

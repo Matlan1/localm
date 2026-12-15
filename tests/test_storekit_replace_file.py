@@ -98,7 +98,7 @@ _LONE = "kept line\n\ud83d\n"
 def test_write_file_with_an_unencodable_character_leaves_the_file(tmp_path):
     (tmp_path / "a.txt").write_bytes(b"old content\n")
     result = tool_write_file(tmp_path, "a.txt", _LONE)
-    assert result.ok is False and "was not written" in result.output
+    assert result.ok is False and "cannot be written" in result.output
     assert (tmp_path / "a.txt").read_bytes() == b"old content\n"
 
 

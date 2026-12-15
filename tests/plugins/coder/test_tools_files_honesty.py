@@ -52,12 +52,28 @@ class TestSearchReplacePartialWriteHonesty:
             r = tool_search_replace(cwd, pattern="old", replacement="new",
                                     glob="*.txt")
         assert r.ok is False
+        assert "no file was changed" in r.output
+        assert "PARTIAL APPLY" not in r.output
+        assert all((cwd / f"f{i}.txt").read_text(encoding="utf-8").count("new") == 0
+                   for i in range(3))
+
+    def test_a_failed_put_back_reports_the_files_left_changed(self, tmp_path):
+        cwd = self._project(tmp_path)
+        calls = {"n": 0}
+
+        def failing_write(path, data):
+            calls["n"] += 1
+            if calls["n"] >= 2:                       # the second write and the put back
+                raise OSError("disk full")
+            return replace_file(path, data)
+
+        with patch.object(files_module, "replace_file", failing_write):
+            r = tool_search_replace(cwd, pattern="old", replacement="new",
+                                    glob="*.txt")
+        assert r.ok is False
         assert "PARTIAL APPLY" in r.output
-        assert "1 of 3 file(s)" in r.output
         assert "Modified: f0.txt" in r.output
-        assert "NOT modified:" in r.output
-        assert "f1.txt" in r.output.split("NOT modified:")[1]
-        assert "f2.txt" in r.output.split("NOT modified:")[1]
+        assert "Not put back: f0.txt" in r.output
         # The filesystem really is in the reported state.
         assert (cwd / "f0.txt").read_text(encoding="utf-8") == "new value\n"
         assert (cwd / "f1.txt").read_text(encoding="utf-8") == "old value\n"
@@ -77,9 +93,8 @@ class TestSearchReplacePartialWriteHonesty:
             r = tool_search_replace(cwd, pattern="old", replacement="new",
                                     glob="*.txt")
         assert r.ok is False
-        assert "0 of 2 file(s)" in r.output
+        assert "no file was changed" in r.output
         assert "Modified:" not in r.output          # nothing was written
-        assert "NOT modified:" in r.output
         assert r.changes is None                    # nothing to track - nothing changed
 
     def test_all_writes_succeed_unchanged(self, tmp_path):

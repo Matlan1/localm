@@ -166,7 +166,7 @@ class TestChangedFiles:
 
         def failing_write(path, data):
             calls["n"] += 1
-            if calls["n"] == 2:
+            if calls["n"] >= 2:                 # the second write and the put back
                 raise OSError("disk full")
             return replace_file(path, data)
 

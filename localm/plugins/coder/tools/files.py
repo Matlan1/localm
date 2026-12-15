@@ -1129,6 +1129,11 @@ def _refusal_reason(p: Path, before: Optional[str], after: str,
     not before. A file that was already broken or cut off is not judged."""
     if before is not None and not before.strip():
         before = None
+    try:
+        after.encode("utf-8")
+    except UnicodeEncodeError as e:
+        return (f"character that cannot be written (U+{ord(after[e.start]):04X}, "
+                "half of a pair that was cut apart)")
     leaked = _wrapper_tag_leak(before or "", after)
     if leaked:
         return leaked
@@ -2863,18 +2868,26 @@ def tool_search_replace(
         try:
             _write_keeping_eol(fp, old_bytes.decode("utf-8", "replace"), new_text)
         except Exception as e:
-            # Earlier files in this batch are already modified on disk; report what
-            # was and was not applied. changes carries only the files that succeeded, so
-            # the caller can still record and undo the partial mutation.
-            pending = [str(r) for _, r, _, _, _ in changes
-                       if str(r) not in written]
+            kept: list[tuple[str, bytes, str]] = []
+            not_back: list[str] = []
+            for (done_fp, done_rel, _t, _n, done_old), done in zip(
+                    changes, applied, strict=False):
+                try:
+                    replace_file(done_fp, done_old)
+                except OSError as back:
+                    kept.append(done)
+                    not_back.append(f"{done_rel}: {back}")
+            if not kept:
+                return ToolResult.error(
+                    f"search_replace NOT applied - no file was changed: could not "
+                    f"write {rel}: {e}")
             return ToolResult.error(
                 f"Failed to write {rel}: {e}\n"
-                f"[PARTIAL APPLY: {len(written)} of {len(changes)} file(s) were "
-                f"already modified before this failure]\n"
-                + (f"Modified: {', '.join(written)}\n" if written else "")
-                + f"NOT modified: {', '.join(pending)}",
-                changes=applied or None,
+                f"[PARTIAL APPLY: {len(kept)} of {len(changes)} file(s) are modified "
+                "and could not be put back]\n"
+                f"Modified: {', '.join(r for r, _, _ in kept)}\n"
+                f"Not put back: {'; '.join(not_back)}",
+                changes=kept,
             )
         written.append(str(rel))
         applied.append((str(rel), old_bytes, new_text))

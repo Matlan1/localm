@@ -1136,12 +1136,16 @@ def _find_exit(text: str, markers: tuple[str, ...], start: int = 0) -> int:
     return min(found) if found else -1
 
 
+_CALL_HOLD_TAGS = (_QUOTE_TOKEN, *TURN_OPENERS, "<|start|>")
+
+
 class _CallFollower:
     """Follows the calls the model writes itself (``_ScrubState``) through
     scrubbed answer text fed piece by piece, to tell whether the next
     character stands inside a call's arguments (:meth:`_ScrubState.in_args`).
     A ``<|"|>`` quote token, which opens and closes a string of a Gemma call,
-    is read whole however the pieces cut it."""
+    and a turn opener (:data:`_DEFERRED_TURN_RE`), which ends the reply inside a
+    call's arguments, are read whole however the pieces cut them."""
 
     __slots__ = ("_state", "_held")
 
@@ -1158,7 +1162,7 @@ class _CallFollower:
     def feed(self, text: str) -> None:
         """Note *text*, the next answer text."""
         text = self._held + text
-        hold = _held_tag_suffix(text, _QUOTE_TOKEN)
+        hold = max(_held_tag_suffix(text, tag) for tag in _CALL_HOLD_TAGS)
         self._held = text[len(text) - hold:] if hold else ""
         self._read(text[:len(text) - hold])
 
