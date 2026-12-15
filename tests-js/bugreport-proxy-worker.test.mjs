@@ -14,12 +14,16 @@ const WORKER = join(dirname(fileURLToPath(import.meta.url)),
 
 // tools/bugreport-proxy has no package.json, so the source and the module it
 // imports are loaded through data: URLs to have them evaluated as ESM.
+function dataUrlOf(file) {
+  const src = readFileSync(join(dirname(WORKER), file), "utf8").replace(
+    /from "\.\/([\w-]+\.js)"/g, (_m, dep) => `from "${dataUrlOf(dep)}"`);
+  return "data:text/javascript;base64," + Buffer.from(src).toString("base64");
+}
+
 async function loadWorker() {
-  const order = readFileSync(join(dirname(WORKER), "versionorder.js"), "utf8");
-  const orderUrl = "data:text/javascript;base64," + Buffer.from(order).toString("base64");
-  const src = readFileSync(WORKER, "utf8").replace('from "./versionorder.js"', `from "${orderUrl}"`);
-  assert.ok(src.includes(orderUrl), "worker.js no longer imports ./versionorder.js");
-  const url = "data:text/javascript;base64," + Buffer.from(src).toString("base64");
+  const url = dataUrlOf("worker.js");
+  assert.ok(readFileSync(WORKER, "utf8").includes('from "./versionorder.js"'),
+    "worker.js no longer imports ./versionorder.js");
   return (await import(url)).default;
 }
 

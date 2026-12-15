@@ -10,6 +10,9 @@
 //   GET  /update/releases        installable app releases[UPDATE_GITHUB_TOKEN]
 //   GET  /update/release?version=V  one release's meta  [UPDATE_GITHUB_TOKEN]
 //   GET  /update/download?id=N   stream a build asset   [UPDATE_GITHUB_TOKEN]
+//   GET  /attachments            picture storage limits  [SHARED_SECRET, ATTACHMENTS bucket]
+//   POST /attachments            store one picture       [SHARED_SECRET, ATTACHMENTS bucket]
+//   GET  /a/<key>.<png|jpg>      serve a stored picture  [no secret; only filed pictures]
 //
 // No token ships in the app. The issue token cannot read code; the SEPARATE update
 // token can read releases/contents but cannot write. The shared secret gates the
@@ -17,6 +20,8 @@
 //
 // Deploy + secrets: see README.md.
 import { isPrereleaseTag, tagAtMost } from "./versionorder.js";
+import { capability, uploadPicture, beginAttachments, servePicture } from "./attachments.js";
+import { retentionSweep } from "./retention.js";
 
 export default {
   async fetch(request, env) {
@@ -29,6 +34,16 @@ export default {
       }
       if (request.method === "GET" && path === "/issues") {
         return await listIssues(request, env, url);
+      }
+      if (path === "/attachments" && (request.method === "GET" || request.method === "POST")) {
+        const authorized = secretOk(request, env);
+        const out = request.method === "GET"
+          ? await capability(env, authorized)
+          : await uploadPicture(request, env, authorized);
+        return json(out.body, out.status);
+      }
+      if ((request.method === "GET" || request.method === "HEAD") && path.startsWith("/a/")) {
+        return await servePicture(request, env, path.slice(3));
       }
       if (request.method === "GET" && path === "/update") {
         return await latestRelease(request, env, url);
@@ -62,7 +77,21 @@ export default {
       return json({ error: "proxy error", request_id: rid }, 500);
     }
   },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runRetentionSweep(env));
+  },
 };
+
+async function runRetentionSweep(env) {
+  if (!env.ATTACHMENTS) return;
+  const auth = await issueToken(env);
+  if (auth.error) {
+    console.error("retention sweep: no issue token", auth.error.status);
+    return;
+  }
+  await retentionSweep(env, auth.token);
+}
 
 // ----------------------------- gates ------------------------------------
 
@@ -224,20 +253,34 @@ async function fileReport(request, env) {
   }
   const auth = await issueToken(env);
   if (auth.error) return auth.error;
-  const report = full.slice(0, 60000);
+  let report = full.slice(0, 60000);
+  let pictures = null;
+  if (payload.attachments !== undefined && !(Array.isArray(payload.attachments) && payload.attachments.length === 0)) {
+    pictures = await beginAttachments(payload.attachments, env, secretOk(request, env));
+    if (pictures.error) return json(pictures.error.body, pictures.error.status);
+    report += pictures.block;
+  }
   const issue = { title, body: (type ? FEEDBACK_NOTE : REPORTER_NOTE) + report };
   const labels = (env.ISSUE_LABELS || "").split(",").map((s) => s.trim()).filter(Boolean);
   if (!type) labels.push(BUG_LABEL);
   else if (Object.hasOwn(TYPE_LABELS, type)) labels.push(TYPE_LABELS[type]);
   if (labels.length) issue.labels = [...new Set(labels)];
-  const gh = await ghFetch(auth.token, `/repos/${env.TARGET_REPO}/issues`, {
-    method: "POST", body: JSON.stringify(issue),
-  });
+  let gh;
+  try {
+    gh = await ghFetch(auth.token, `/repos/${env.TARGET_REPO}/issues`, {
+      method: "POST", body: JSON.stringify(issue),
+    });
+  } catch (e) {
+    if (pictures) await pictures.rollback();
+    throw e;
+  }
   if (!gh.ok) {
+    if (pictures) await pictures.rollback();
     const detail = (await gh.text().catch(() => "")).slice(0, 500);
     return json({ error: "GitHub rejected the issue", status: gh.status, detail }, 502);
   }
   const data = await gh.json();
+  if (pictures) await pictures.commit(data.number);
   return json({ ok: true, url: data.html_url, number: data.number }, 201);
 }
 
@@ -677,7 +720,7 @@ function json(obj, status = 200) {
 
 function cors(resp) {
   resp.headers.set("Access-Control-Allow-Origin", "*");
-  resp.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  resp.headers.set("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
   resp.headers.set("Access-Control-Allow-Headers", "Content-Type, X-Localm-Token");
   return resp;
 }

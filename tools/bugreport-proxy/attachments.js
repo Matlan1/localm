@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Picture storage for bug reports: upload to R2 under pending/, copy to a/ when a
+// report names the picture, serve only a/. Functions return { status, body } replies
+// (worker.js turns them into JSON responses) except servePicture, which returns a
+// Response.
+
+import { reserve, release, takeView, status as quotaStatus } from "./quota.js";
+
+export const ATTACH_MAX_BYTES = 4194304;
+export const ATTACH_MAX_FILES = 5;
+export const ATTACH_TYPES = { "image/png": "png", "image/jpeg": "jpg" };
+export const KEY_RE = /^[0-9a-f]{32}$/;
+const SHA_RE = /^[0-9a-f]{64}$/;
+const MB = 1048576;
+const SIGNATURE_BYTES = 16;
+const TRAILER_BYTES = 12;
+const PNG_HEAD = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const PNG_TAIL = [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
+const JPEG_HEAD = [0xff, 0xd8, 0xff];
+const JPEG_TAIL = [0xff, 0xd9];
+
+function reply(status, body) { return { status, body }; }
+
+// The refusal for a reserve that was not granted: 507 at a cap, 503 when the counter is unavailable.
+function quotaReply(got) {
+  return got.reason === "quota"
+    ? reply(507, { error: "picture storage is full for now", reason: "quota" })
+    : reply(503, { error: "picture storage is not available right now", reason: "unavailable" });
+}
+
+// The 503 and 401 replies shared by every attachment route: null when the storage
+// is configured, a shared secret is set and the caller presented it.
+export function attachmentsGate(env, authorized) {
+  if (!env.ATTACHMENTS || !env.PUBLIC_BASE_URL || !env.QUOTA) {
+    return reply(503, { error: "attachments not configured: set the ATTACHMENTS bucket, the QUOTA database and PUBLIC_BASE_URL" });
+  }
+  if (!env.SHARED_SECRET) return reply(503, { error: "attachments disabled: set SHARED_SECRET" });
+  if (!authorized) return reply(401, { error: "unauthorized" });
+  return null;
+}
+
+export function randomKey() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function safeName(value) {
+  return String(value || "").replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64) || "picture";
+}
+
+function startsWith(bytes, prefix) {
+  return prefix.every((b, i) => bytes[i] === b);
+}
+
+function endsWith(bytes, suffix) {
+  const at = bytes.length - suffix.length;
+  return at >= 0 && suffix.every((b, i) => bytes[at + i] === b);
+}
+
+async function readRange(bucket, key, offset, length) {
+  const obj = await bucket.get(key, { range: { offset, length } });
+  if (!obj || !obj.body) return null;
+  return new Uint8Array(await new Response(obj.body).arrayBuffer());
+}
+
+async function quietDelete(bucket, key) {
+  try { await bucket.delete(key); } catch (e) {
+    console.error("attachment delete failed", key, (e && e.message) || String(e));
+  }
+}
+
+// { ok: true } when the stored object has the declared size and the signature and
+// trailer of its declared type; { ok: false, reason } otherwise.
+async function verifyStored(bucket, key, mime, size) {
+  const head = await bucket.head(key);
+  if (!head) return { ok: false, reason: "picture was not stored" };
+  if (head.size !== size || head.size > ATTACH_MAX_BYTES) return { ok: false, reason: "picture size does not match" };
+  if (size < SIGNATURE_BYTES + TRAILER_BYTES) return { ok: false, reason: "not a picture" };
+  const first = await readRange(bucket, key, 0, SIGNATURE_BYTES);
+  const last = await readRange(bucket, key, size - TRAILER_BYTES, TRAILER_BYTES);
+  if (!first || !last) return { ok: false, reason: "picture could not be read back" };
+  const png = mime === "image/png";
+  const headOk = png ? startsWith(first, PNG_HEAD) : startsWith(first, JPEG_HEAD);
+  const tailOk = png ? endsWith(last, PNG_TAIL) : endsWith(last, JPEG_TAIL);
+  if (!headOk || !tailOk) return { ok: false, reason: "not a complete " + (png ? "PNG" : "JPEG") + " picture" };
+  return { ok: true };
+}
+
+let sweepCache = null;
+
+export function resetSweepCache() { sweepCache = null; }
+
+// The newest sweep status written by retention.js, or null when none is readable. Read at
+// most once a minute per isolate and counted as a view.
+async function readSweepStatus(env, now) {
+  if (sweepCache && now - sweepCache.at < 60000) return sweepCache.value;
+  const view = await takeView(env, now);
+  if (!view.ok) return null;
+  let value = null;
+  try {
+    const obj = await env.ATTACHMENTS.get("sweep/last.json");
+    if (obj && obj.body) value = JSON.parse(await new Response(obj.body).text());
+  } catch (e) {
+    console.error("sweep status unreadable", (e && e.message) || String(e));
+  }
+  sweepCache = { at: now, value };
+  return value;
+}
+
+export async function capability(env, authorized, now = Date.now()) {
+  const gate = attachmentsGate(env, authorized);
+  if (gate) return gate;
+  const last = await readSweepStatus(env, now);
+  const quota = await quotaStatus(env, now);
+  const at = last ? Date.parse(last.at) : NaN;
+  return reply(200, {
+    ok: true,
+    accepting: quota.accepting,
+    reason: quota.reason,
+    max_bytes: ATTACH_MAX_BYTES,
+    max_files: ATTACH_MAX_FILES,
+    types: Object.keys(ATTACH_TYPES),
+    last_sweep: last,
+    sweep_age_hours: Number.isFinite(at) ? Math.floor((now - at) / 3600000) : null,
+  });
+}
+
+// Raw-body upload of one picture into pending/<random key>.
+export async function uploadPicture(request, env, authorized) {
+  const gate = attachmentsGate(env, authorized);
+  if (gate) return gate;
+  const length = request.headers.get("content-length");
+  if (length === null || !/^\d+$/.test(length)) return reply(411, { error: "Content-Length required" });
+  const size = Number(length);
+  if (size === 0) return reply(400, { error: "empty picture" });
+  if (size > ATTACH_MAX_BYTES) return reply(413, { error: "picture too large", max_bytes: ATTACH_MAX_BYTES });
+  const mime = request.headers.get("x-localm-mime") || "";
+  if (!Object.hasOwn(ATTACH_TYPES, mime)) return reply(415, { error: "unsupported picture type" });
+  const digest = (request.headers.get("x-localm-sha256") || "").toLowerCase();
+  if (!SHA_RE.test(digest)) return reply(400, { error: "X-Localm-Sha256 must be 64 hex digits" });
+  const name = safeName(request.headers.get("x-localm-name"));
+  if (env.RATE_LIMIT) {
+    const ip = request.headers.get("cf-connecting-ip") || "unknown";
+    for (let i = 0; i < Math.ceil(size / MB); i++) {
+      const { success } = await env.RATE_LIMIT.limit({ key: `att:${ip}` });
+      if (!success) return reply(429, { error: "rate limited: too many pictures from your network, please wait", retry_after: 30 });
+    }
+  }
+  const bucket = env.ATTACHMENTS;
+  const got = await reserve(env, { bytes: size, pending: size, a: 1, bw: 3 });
+  if (!got.ok) return quotaReply(got);
+  const key = randomKey();
+  const stored = `pending/${key}`;
+  try {
+    await bucket.put(stored, request.body, {
+      sha256: digest,
+      httpMetadata: { contentType: mime },
+      customMetadata: { name, mime, sha256: digest },
+    });
+  } catch (e) {
+    await quietDelete(bucket, stored);
+    await release(env, { bytes: size, pending: size });
+    if (/\(10037\)\s*$/.test(String((e && e.message) || ""))) {
+      return reply(422, { error: "picture checksum does not match" });
+    }
+    console.error("attachment put failed", (e && e.stack) || String(e));
+    return reply(502, { error: "picture could not be stored" });
+  }
+  const check = await verifyStored(bucket, stored, mime, size);
+  if (!check.ok) {
+    await quietDelete(bucket, stored);
+    await release(env, { bytes: size, pending: size });
+    return reply(422, { error: check.reason });
+  }
+  return reply(201, { ok: true, key, bytes: size });
+}
+
+class Refused extends Error {}
+
+function parseEntries(entries) {
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > ATTACH_MAX_FILES) {
+    throw new Refused("attachments must list 1 to " + ATTACH_MAX_FILES + " pictures");
+  }
+  const seen = new Set();
+  return entries.map((e) => {
+    const ok = e && typeof e === "object" && typeof e.key === "string" && KEY_RE.test(e.key)
+      && typeof e.mime === "string" && Object.hasOwn(ATTACH_TYPES, e.mime)
+      && typeof e.sha256 === "string" && SHA_RE.test(e.sha256.toLowerCase());
+    if (!ok) throw new Refused("an attachment entry is not valid");
+    if (seen.has(e.key)) throw new Refused("a picture is listed twice");
+    seen.add(e.key);
+    return { key: e.key, mime: e.mime, sha256: e.sha256.toLowerCase(), name: safeName(e.name) };
+  });
+}
+
+async function writeRecord(bucket, rid, copies, created, issue) {
+  await bucket.put(`i/${rid}`, "", {
+    customMetadata: { keys: copies.map((c) => c.key).join(","), created, issue: issue === null ? "" : String(issue), missing_since: "" },
+  });
+}
+
+// Validates the pictures a report names, reserves their bytes and operations against the
+// quota, copies each to a fresh a/ key, writes the retention record and returns
+// { block, commit(number), rollback() } where block is the markdown to append to the issue
+// body; or { error: { status, body } } (422 for a picture that does not match, 507 or 503
+// when the quota refuses, 502 for a storage failure).
+export async function beginAttachments(entries, env, authorized) {
+  const gate = attachmentsGate(env, authorized);
+  if (gate) return { error: gate };
+  const bucket = env.ATTACHMENTS;
+  const copies = [];
+  const rid = randomKey();
+  const created = new Date().toISOString();
+  let recordWritten = false;
+  let reservedBytes = 0;
+  const rollback = async () => {
+    for (const c of copies) await quietDelete(bucket, `a/${c.key}`);
+    if (recordWritten) await quietDelete(bucket, `i/${rid}`);
+    await release(env, { bytes: reservedBytes });
+    reservedBytes = 0;
+  };
+  let refusal = null;
+  try {
+    const parsed = parseEntries(entries);
+    const n = parsed.length;
+    const got = await reserve(env, { bytes: n * ATTACH_MAX_BYTES, a: n + 4, bw: 2 * n });
+    if (!got.ok) { refusal = got; throw new Refused("quota"); }
+    reservedBytes = n * ATTACH_MAX_BYTES;
+    let actual = 0;
+    for (const p of parsed) {
+      const head = await bucket.head(`pending/${p.key}`);
+      const meta = head && head.customMetadata;
+      if (!head || !meta || meta.mime !== p.mime || meta.sha256 !== p.sha256 || head.size > ATTACH_MAX_BYTES) {
+        throw new Refused("a picture was not uploaded or does not match");
+      }
+      actual += head.size;
+    }
+    await release(env, { bytes: reservedBytes - actual });
+    reservedBytes = actual;
+    for (const p of parsed) {
+      const src = await bucket.get(`pending/${p.key}`);
+      if (!src || !src.body) throw new Refused("a picture was not uploaded or does not match");
+      const finalKey = randomKey();
+      const { readable, writable } = new FixedLengthStream(src.size);
+      const piping = src.body.pipeTo(writable);
+      await Promise.all([
+        bucket.put(`a/${finalKey}`, readable, {
+          sha256: p.sha256,
+          httpMetadata: { contentType: p.mime },
+          customMetadata: { name: p.name, mime: p.mime, sha256: p.sha256 },
+        }),
+        piping,
+      ]);
+      copies.push({ key: finalKey, ext: ATTACH_TYPES[p.mime], name: p.name });
+    }
+    await writeRecord(bucket, rid, copies, created, null);
+    recordWritten = true;
+  } catch (e) {
+    await rollback();
+    if (refusal) return { error: { ...quotaReply(refusal), body: { ...quotaReply(refusal).body, filed: false } } };
+    if (e instanceof Refused) return { error: reply(422, { error: e.message, filed: false }) };
+    console.error("attachment copy failed", (e && e.stack) || String(e));
+    return { error: reply(502, { error: "pictures could not be stored", filed: false }) };
+  }
+  const base = String(env.PUBLIC_BASE_URL).replace(/\/+$/, "");
+  const lines = copies.map((c) => `![${c.name}](${base}/a/${c.key}.${c.ext})`);
+  return {
+    block: "\n\n## Attached pictures\n\n" + lines.join("\n") + "\n",
+    rollback,
+    async commit(number) {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try { await writeRecord(bucket, rid, copies, created, number); return; } catch (e) {
+          console.error("retention record update failed", rid, attempt, (e && e.message) || String(e));
+        }
+      }
+    },
+  };
+}
+
+function unavailable(reason) {
+  return new Response(JSON.stringify({ error: "pictures are temporarily unavailable", reason }),
+    { status: 503, headers: { "Content-Type": "application/json", "Retry-After": "3600" } });
+}
+
+// GET or HEAD /a/<key>.<ext>: one counted read of an object under a/ whose stored type
+// matches the extension; pending/ and every other prefix are unreachable. 503 while the
+// quota does not allow the read.
+export async function servePicture(request, env, file) {
+  const m = /^([0-9a-f]{32})\.(png|jpg)$/.exec(file);
+  const missing = () => new Response("not found", { status: 404 });
+  if (!m || !env.ATTACHMENTS) return missing();
+  const view = await takeView(env);
+  if (!view.ok) return unavailable(view.reason);
+  const bucket = env.ATTACHMENTS;
+  const stored = `a/${m[1]}`;
+  const options = { onlyIf: request.headers };
+  if (request.headers.has("range")) options.range = request.headers;
+  let obj;
+  try { obj = await bucket.get(stored, options); } catch (e) {
+    if (/\(10039\)\s*$/.test(String((e && e.message) || ""))) {
+      const more = await takeView(env);
+      if (!more.ok) return unavailable(more.reason);
+      const head = await bucket.head(stored);
+      return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${head ? head.size : 0}` } });
+    }
+    throw e;
+  }
+  if (!obj) return missing();
+  const type = obj.httpMetadata && obj.httpMetadata.contentType;
+  if (!Object.hasOwn(ATTACH_TYPES, type) || ATTACH_TYPES[type] !== m[2]) {
+    if (obj.body) await obj.body.cancel();
+    return missing();
+  }
+  const headers = new Headers({
+    "Content-Type": type,
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "Accept-Ranges": "bytes",
+  });
+  if (obj.httpEtag) headers.set("ETag", obj.httpEtag);
+  if (obj.body === undefined) return new Response(null, { status: 304, headers });
+  let status = 200;
+  let length = obj.size;
+  if (obj.range && obj.range.offset !== undefined && (obj.range.offset !== 0 || obj.range.length !== obj.size)) {
+    status = 206;
+    length = obj.range.length;
+    headers.set("Content-Range", `bytes ${obj.range.offset}-${obj.range.offset + length - 1}/${obj.size}`);
+  }
+  headers.set("Content-Length", String(length));
+  return new Response(request.method === "HEAD" ? null : obj.body, { status, headers });
+}

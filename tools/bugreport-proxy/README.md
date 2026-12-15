@@ -214,3 +214,51 @@ GitHub call shape with `fetch` stubbed) is covered by
 ```sh
 node --test tools/bugreport-proxy/worker.test.mjs
 ```
+
+## Pictures
+
+A bug report can carry up to 5 screenshots (PNG or JPEG, 4 MB each). They need the `ATTACHMENTS`
+R2 bucket, `PUBLIC_BASE_URL` and `SHARED_SECRET`; without any of them the picture routes answer 503
+and a report that names pictures is refused (a report without pictures is filed as always).
+
+- `GET /attachments` (secret): the limits and the status of the last retention sweep
+  (`last_sweep`, `sweep_age_hours`). An older Worker answers 404 here.
+- `POST /attachments` (secret): one raw picture per request, with `Content-Length`,
+  `X-Localm-Mime`, `X-Localm-Sha256` (hex) and `X-Localm-Name`. R2 verifies the digest, the Worker
+  checks the picture signature and trailer, and the object is stored under `pending/<key>`. Charged
+  to the rate limit once per started megabyte under the `att:<ip>` key.
+- `POST /` with `attachments: [{key, name, mime, sha256}]`: each picture is copied to a fresh
+  `a/<key>` object, a retention record `i/<id>` is written, the issue is filed with the picture links
+  appended, and the record gets the issue number. If GitHub refuses, this request's copies and record
+  are deleted.
+- `GET` / `HEAD /a/<key>.<png|jpg>` (no secret, supports `Range` and `If-None-Match`): serves only
+  filed pictures, with `nosniff` and a locked-down content security policy. `pending/` is never served.
+
+Set the lifecycle rule once so uploads that are never filed expire: prefix `pending/`, delete after
+1 day.
+
+Retention: a daily cron (`scheduled`) deletes a picture `GRACE_DAYS` (7) days after its issue closed.
+A reopened issue within the grace keeps its pictures. A deleted issue ages out after 7 days of
+consecutive 404s; a run that cannot see the repository, or where most lookups return 404, deletes
+nothing. `a/` objects that no record names are removed after 2 days. A record whose issue number
+could not be written is kept. The sweep writes `sweep/last.json`, which `GET /attachments` reports.
+Deleted pictures are removed from the bucket; copies already cached by browsers or GitHub's image
+proxy can outlive that. To remove a picture at once, delete its object from the bucket by hand
+(`wrangler r2 object delete localm-bugreport-attachments/a/<key>`).
+
+Rollback caution: a Worker version without these routes cannot serve `/a/` links already filed.
+
+### The picture quota (never above the R2 free tier)
+
+R2 has no spending limit of its own, so the Worker refuses before it spends. Every R2 call a
+picture route makes is reserved first in a D1 table (`quota`, one row per calendar month, UTC) by
+one atomic statement, and a reserve that would pass a cap is refused: `POST /attachments` and a
+report that names pictures answer 507 `{reason: "quota"}`; a report without pictures is not
+touched. Caps (each a Worker variable `QUOTA_CAP_*`, never accepted above the free tier): 4 GB
+stored, 1 GB of unfiled uploads, 400,000 Class A, 1,000,000 Class B for uploads and reports,
+3,000,000 Class B for views (`GET /a/...`; a lease of 20 reads at a time). Without the `QUOTA`
+binding, or when D1 fails, the picture routes answer 503 and store nothing. `GET /attachments`
+reports `accepting` (false from 90% of any cap) and the sweep reconciles the stored bytes to what
+the bucket holds once a day. What the cap cannot stop: Worker request charges on a Workers Paid
+plan, Workers Logs ingestion (sampled at 5%), and R2 calls made by anything other than this
+Worker; a budget alert on the account is the backstop for those.

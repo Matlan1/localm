@@ -21,10 +21,37 @@ simple = { limit = 20, period = 60 }
 # debug from, even though the Worker ran fine otherwise.
 [observability]
 enabled = true
+head_sampling_rate = 0.05
+
+# Picture storage for bug reports (attachments.js). The bucket must exist; objects under
+# pending/ expire after one day through a lifecycle rule (see README.md, "Pictures").
+[[r2_buckets]]
+binding = "ATTACHMENTS"
+bucket_name = "localm-bugreport-attachments"
+
+# The picture quota (quota.js): a D1 database that holds the month's counters. Create it
+# once (`wrangler d1 create localm-bugreport-quota`), put its id below and uncomment; the
+# table is created by the schema statement in quota.js (SCHEMA_SQL). Without this binding
+# the picture routes refuse and no byte is stored.
+# [[d1_databases]]
+# binding = "QUOTA"
+# database_name = "localm-bugreport-quota"
+# database_id = "<id printed by wrangler d1 create>"
+
+# The daily retention sweep (retention.js): deletes the pictures of issues closed for
+# seven days. Time is UTC.
+[triggers]
+crons = ["17 3 * * *"]
 
 # Public, non-secret config. Point this at the repo issues + releases live in.
 [vars]
 TARGET_REPO = "Matlan1/localm"
+# Optional caps of the picture quota, each a positive integer inside the R2 free tier; a
+# larger or invalid value is ignored. Defaults: 4 GB stored, 1 GB of it unfiled uploads,
+# 400000 Class A, 1000000 Class B for uploads and reports, 3000000 Class B for views.
+# QUOTA_CAP_BYTES = "4294967296"
+# The origin pictures are served from; the links in an issue are built from it.
+PUBLIC_BASE_URL = "https://localm-bugreport-proxy.localm.workers.dev"
 # Optional: comma-separated extra labels for every issue, beside the one its type gets
 # (worker.js). They must ALREADY EXIST on the repo: GitHub rejects an issue that names a
 # missing label.

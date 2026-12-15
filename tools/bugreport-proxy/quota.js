@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Hard limits below the R2 free tier for the picture storage. One D1 table holds the
+// counters of the current calendar month (UTC); every R2 call a picture route makes is
+// reserved here before it is made, and a reserve that would pass a limit is refused.
+// No D1 binding, or any D1 error, refuses: a Worker without the counter stores nothing.
+
+export const FREE_TIER = { bytes: 10 * 1024 ** 3, classA: 1000000, classB: 10000000 };
+export const DEFAULT_CAPS = {
+  bytes: 4 * 1024 ** 3,
+  pending: 1024 ** 3,
+  classA: 400000,
+  classBWrites: 1000000,
+  classBViews: 3000000,
+};
+export const LEASE_SIZE = 20;
+export const ACCEPTING_FRACTION = 0.9;
+const STATUS_TTL_MS = 60000;
+
+export const SCHEMA_SQL =
+  "CREATE TABLE IF NOT EXISTS quota (period TEXT PRIMARY KEY, bytes INTEGER NOT NULL, " +
+  "pending INTEGER NOT NULL, a INTEGER NOT NULL, bw INTEGER NOT NULL, bv INTEGER NOT NULL)";
+
+export const SQL_INHERIT =
+  "INSERT OR IGNORE INTO quota (period, bytes, pending, a, bw, bv) " +
+  "SELECT ?1, bytes, pending, 0, 0, 0 FROM quota ORDER BY period DESC LIMIT 1";
+export const SQL_SEED = "INSERT OR IGNORE INTO quota (period, bytes, pending, a, bw, bv) VALUES (?1, 0, 0, 0, 0, 0)";
+export const SQL_RESERVE =
+  "UPDATE quota SET bytes = bytes + ?2, pending = pending + ?3, a = a + ?4, bw = bw + ?5, bv = bv + ?6 " +
+  "WHERE period = ?1 AND bytes + ?2 <= ?7 AND pending + ?3 <= ?8 AND a + ?4 <= ?9 " +
+  "AND bw + ?5 <= ?10 AND bv + ?6 <= ?11 RETURNING bytes";
+export const SQL_SPEND = "UPDATE quota SET a = a + ?2, bw = bw + ?3, bv = bv + ?4 WHERE period = ?1";
+export const SQL_RELEASE =
+  "UPDATE quota SET bytes = MAX(0, bytes - ?2), pending = MAX(0, pending - ?3) WHERE period = ?1";
+export const SQL_LATEST = "SELECT period, bytes, pending, a, bw, bv FROM quota ORDER BY period DESC LIMIT 1";
+export const SQL_RECONCILE =
+  "UPDATE quota SET bytes = ?2 + MAX(0, bytes - ?3), pending = ?4 + MAX(0, pending - ?5) WHERE period = ?1";
+
+// The period key of *now* (a Date or ms): "YYYY-MM" in UTC.
+export function periodOf(now = Date.now()) {
+  return new Date(now).toISOString().slice(0, 7);
+}
+
+// The caps in force: each Worker variable, when it is a positive integer inside the free
+// tier, else the default. The classB budgets together stay inside the free tier too.
+export function capsFrom(env) {
+  const caps = { ...DEFAULT_CAPS };
+  const read = (name, key, max) => {
+    const raw = env[name];
+    if (raw === undefined || raw === null || raw === "") return;
+    const n = Number(raw);
+    if (Number.isInteger(n) && n > 0 && n <= max) { caps[key] = n; return; }
+    console.error("quota cap ignored, not a positive integer inside the free tier", name);
+  };
+  read("QUOTA_CAP_BYTES", "bytes", FREE_TIER.bytes);
+  read("QUOTA_CAP_PENDING_BYTES", "pending", FREE_TIER.bytes);
+  read("QUOTA_CAP_CLASS_A", "classA", FREE_TIER.classA);
+  read("QUOTA_CAP_CLASS_B_WRITES", "classBWrites", FREE_TIER.classB);
+  read("QUOTA_CAP_CLASS_B_VIEWS", "classBViews", FREE_TIER.classB);
+  if (caps.pending > caps.bytes) caps.pending = caps.bytes;
+  if (caps.classBWrites + caps.classBViews > FREE_TIER.classB) {
+    console.error("quota class B caps together pass the free tier, defaults used");
+    caps.classBWrites = DEFAULT_CAPS.classBWrites;
+    caps.classBViews = DEFAULT_CAPS.classBViews;
+  }
+  return caps;
+}
+
+// Reserves *want* ({bytes, pending, a, bw, bv}, each default 0) against the caps, atomically:
+// the three statements run as one D1 batch (one transaction). Returns { ok: true },
+// { ok: false, reason: "quota" } when a cap would be passed, or { ok: false, reason:
+// "unavailable" } when there is no binding or D1 failed. Never throws.
+export async function reserve(env, want, now = Date.now()) {
+  const db = env.QUOTA;
+  if (!db) return { ok: false, reason: "unavailable" };
+  const w = { bytes: 0, pending: 0, a: 0, bw: 0, bv: 0, ...want };
+  const c = capsFrom(env);
+  const p = periodOf(now);
+  try {
+    const res = await db.batch([
+      db.prepare(SQL_INHERIT).bind(p),
+      db.prepare(SQL_SEED).bind(p),
+      db.prepare(SQL_RESERVE).bind(p, w.bytes, w.pending, w.a, w.bw, w.bv,
+        c.bytes, c.pending, c.classA, c.classBWrites, c.classBViews),
+    ]);
+    const rows = res[2] && res[2].results;
+    return Array.isArray(rows) && rows.length === 1 ? { ok: true } : { ok: false, reason: "quota" };
+  } catch (e) {
+    console.error("quota reserve failed", (e && e.message) || String(e));
+    return { ok: false, reason: "unavailable" };
+  }
+}
+
+// Gives back bytes reserved but not stored. Best effort; never throws, never below zero.
+export async function release(env, give, now = Date.now()) {
+  const db = env.QUOTA;
+  if (!db) return;
+  try {
+    await db.prepare(SQL_RELEASE).bind(periodOf(now), Math.max(0, give.bytes || 0), Math.max(0, give.pending || 0)).run();
+  } catch (e) {
+    console.error("quota release failed", (e && e.message) || String(e));
+  }
+}
+
+// Adds operations already made (the retention sweep's) without checking a cap. Never throws.
+export async function spend(env, ops, now = Date.now()) {
+  const db = env.QUOTA;
+  if (!db) return;
+  const p = periodOf(now);
+  try {
+    await db.batch([
+      db.prepare(SQL_INHERIT).bind(p),
+      db.prepare(SQL_SEED).bind(p),
+      db.prepare(SQL_SPEND).bind(p, ops.a || 0, ops.bw || 0, ops.bv || 0),
+    ]);
+  } catch (e) {
+    console.error("quota spend failed", (e && e.message) || String(e));
+  }
+}
+
+// A bucket whose put and list calls count as Class A and get and head calls as Class B
+// into *counts*; delete is free.
+export function meterBucket(bucket, counts) {
+  const wrap = (fn, key) => (...args) => { counts[key] += 1; return fn.apply(bucket, args); };
+  return {
+    put: wrap(bucket.put, "a"), list: wrap(bucket.list, "a"),
+    get: wrap(bucket.get, "bw"), head: wrap(bucket.head, "bw"),
+    delete: (...args) => bucket.delete(...args),
+  };
+}
+
+const lease = { left: 0, key: null };
+
+// Takes one view (one Class B) from this isolate's lease, reserving LEASE_SIZE more from
+// the counter when the lease is empty. A lease lost with its isolate only ever counts more
+// than was used. Returns { ok } or { ok: false, reason }.
+export async function takeView(env, now = Date.now()) {
+  const key = `${periodOf(now)}`;
+  if (lease.key !== key) { lease.left = 0; lease.key = key; }
+  if (lease.left > 0) { lease.left -= 1; return { ok: true }; }
+  const got = await reserve(env, { bv: LEASE_SIZE }, now);
+  if (!got.ok) return got;
+  lease.left = LEASE_SIZE - 1;
+  return { ok: true };
+}
+
+export function resetLease() { lease.left = 0; lease.key = null; }
+
+let statusCache = null;
+
+export function resetStatusCache() { statusCache = null; }
+
+// { accepting, reason } for the capability answer: false when the counter cannot be read or
+// any cap is at ACCEPTING_FRACTION. Cached for STATUS_TTL_MS in this isolate.
+export async function status(env, now = Date.now()) {
+  if (statusCache && now - statusCache.at < STATUS_TTL_MS) return statusCache.value;
+  let value;
+  const db = env.QUOTA;
+  if (!db) {
+    value = { accepting: false, reason: "unavailable" };
+  } else {
+    try {
+      const row = await db.prepare(SQL_LATEST).first();
+      const c = capsFrom(env);
+      const thisMonth = row && row.period === periodOf(now);
+      const used = row
+        ? { bytes: row.bytes, pending: row.pending, a: thisMonth ? row.a : 0,
+            bw: thisMonth ? row.bw : 0, bv: thisMonth ? row.bv : 0 }
+        : { bytes: 0, pending: 0, a: 0, bw: 0, bv: 0 };
+      const full = used.bytes >= c.bytes * ACCEPTING_FRACTION
+        || used.pending >= c.pending * ACCEPTING_FRACTION
+        || used.a >= c.classA * ACCEPTING_FRACTION
+        || used.bw >= c.classBWrites * ACCEPTING_FRACTION
+        || used.bv >= c.classBViews * ACCEPTING_FRACTION;
+      value = full ? { accepting: false, reason: "quota" } : { accepting: true, reason: "" };
+    } catch (e) {
+      console.error("quota status failed", (e && e.message) || String(e));
+      value = { accepting: false, reason: "unavailable" };
+    }
+  }
+  statusCache = { at: now, value };
+  return value;
+}
+
+// Sets the stored and pending byte counters to what the bucket really holds, without ever
+// going below bytes reserved while the listing ran: the counters are read first (b0, p0),
+// then the bucket is listed, then bytes = listed + max(0, now - b0). *listed* is
+// { bytes, pending }. Returns true when written. Never throws.
+export async function reconcile(env, listed, before, now = Date.now()) {
+  const db = env.QUOTA;
+  if (!db) return false;
+  const p = periodOf(now);
+  try {
+    await db.batch([
+      db.prepare(SQL_INHERIT).bind(p),
+      db.prepare(SQL_SEED).bind(p),
+      db.prepare(SQL_RECONCILE).bind(p, listed.bytes, before.bytes, listed.pending, before.pending),
+    ]);
+    return true;
+  } catch (e) {
+    console.error("quota reconcile failed", (e && e.message) || String(e));
+    return false;
+  }
+}
+
+// The latest counter row ({ bytes, pending, ... }) or null when unreadable; never throws.
+export async function readCounters(env) {
+  const db = env.QUOTA;
+  if (!db) return null;
+  try { return (await db.prepare(SQL_LATEST).first()) || { bytes: 0, pending: 0, a: 0, bw: 0, bv: 0 }; } catch (e) {
+    console.error("quota read failed", (e && e.message) || String(e));
+    return null;
+  }
+}

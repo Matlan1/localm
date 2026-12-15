@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Tests for the retention sweep of the localm proxy Worker, with an in-memory R2 bucket
+// and GitHub stubbed. Run: node --test tools/bugreport-proxy/retention.test.mjs
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import worker from "./worker.js";
+import { retentionSweep, GRACE_DAYS, MAX_LOOKUPS } from "./retention.js";
+import { makeBucket } from "./r2-stub.mjs";
+import { makeD1 } from "./d1-stub.mjs";
+import { reserve } from "./quota.js";
+
+const DAY = 86400000;
+const NOW = Date.parse("2026-12-20T12:00:00Z");
+const key = (i) => i.toString(16).padStart(32, "0");
+const iso = (ms) => new Date(ms).toISOString();
+
+function seed(bucket, { rid, issue, keys, createdAgo = 30, missingAgo = null, uploadedAgo = 30 }) {
+  for (const k of keys) {
+    bucket.store.set(`a/${k}`, {
+      bytes: new Uint8Array([1]), httpMetadata: { contentType: "image/png" }, customMetadata: {},
+      uploaded: new Date(NOW - uploadedAgo * DAY),
+    });
+  }
+  bucket.store.set(`i/${rid}`, {
+    bytes: new Uint8Array(), httpMetadata: {}, uploaded: new Date(NOW - createdAgo * DAY),
+    customMetadata: {
+      keys: keys.join(","), created: iso(NOW - createdAgo * DAY), issue: issue === null ? "" : String(issue),
+      missing_since: missingAgo === null ? "" : iso(NOW - missingAgo * DAY),
+    },
+  });
+}
+
+function github(world) {
+  const calls = [];
+  const impl = async (url) => {
+    const u = String(url);
+    calls.push(u);
+    if (world.throwOn && world.throwOn(u)) throw new Error("network down");
+    if (u.endsWith("/repos/Matlan1/localm")) return new Response("{}", { status: world.repoStatus ?? 200 });
+    if (u.includes("/issues?state=closed")) {
+      if ((world.listStatus ?? 200) !== 200) return new Response("{}", { status: world.listStatus });
+      return new Response(JSON.stringify(world.closed || []), { status: 200 });
+    }
+    const m = /\/issues\/(\d+)$/.exec(u);
+    if (m) {
+      const it = (world.issues || {})[m[1]];
+      if (!it) return new Response("{}", { status: 404 });
+      return new Response(JSON.stringify({ number: Number(m[1]), state: it.state, closed_at: it.closed_at ?? null }), { status: it.status ?? 200 });
+    }
+    return new Response("{}", { status: 500 });
+  };
+  return { calls, impl };
+}
+
+async function sweep(bucket, world, now = NOW, extra = {}) {
+  const gh = github(world);
+  const orig = globalThis.fetch;
+  globalThis.fetch = gh.impl;
+  const origLog = console.log;
+  const origError = console.error;
+  console.log = () => {};
+  console.error = () => {};
+  try {
+    const status = await retentionSweep({ ATTACHMENTS: bucket, TARGET_REPO: "Matlan1/localm", ...extra }, "tok", now);
+    return { status, calls: gh.calls };
+  } finally { globalThis.fetch = orig; console.log = origLog; console.error = origError; }
+}
+
+const has = (bucket, k) => bucket.store.has(k);
+
+test("grace is 7 days", () => { assert.equal(GRACE_DAYS, 7); });
+
+test("an open issue keeps its pictures and its record", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r1", issue: 5, keys: [key(1)] });
+  await sweep(b, { issues: { 5: { state: "open" } } });
+  assert.ok(has(b, `a/${key(1)}`) && has(b, "i/r1"));
+});
+
+test("an issue closed less than 7 days ago keeps its pictures; closed 7 days ago loses them, record last", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "young", issue: 1, keys: [key(1)] });
+  seed(b, { rid: "old", issue: 2, keys: [key(2), key(3)] });
+  const world = { closed: [{ number: 1, closed_at: iso(NOW - 6 * DAY) }, { number: 2, closed_at: iso(NOW - 7 * DAY) }] };
+  const { status } = await sweep(b, world);
+  assert.ok(has(b, `a/${key(1)}`) && has(b, "i/young"));
+  assert.ok(!has(b, `a/${key(2)}`) && !has(b, `a/${key(3)}`) && !has(b, "i/old"));
+  assert.equal(status.deleted_issues, 1);
+  assert.equal(status.deleted_files, 2);
+  const deletes = b.calls.filter((c) => c[0] === "delete").map((c) => c[1]);
+  assert.equal(deletes.at(-1), "i/old");
+});
+
+test("a reopened issue keeps its pictures, and a later close starts the clock again", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: 7, keys: [key(1)] });
+  await sweep(b, { issues: { 7: { state: "open" } } });
+  assert.ok(has(b, `a/${key(1)}`));
+  await sweep(b, { issues: { 7: { state: "closed", closed_at: iso(NOW - 2 * DAY) } } });
+  assert.ok(has(b, `a/${key(1)}`));
+  await sweep(b, { issues: { 7: { state: "closed", closed_at: iso(NOW - 8 * DAY) } } });
+  assert.ok(!has(b, `a/${key(1)}`) && !has(b, "i/r"));
+});
+
+test("a closed issue found only by a single lookup follows the same grace", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: 7, keys: [key(1)] });
+  await sweep(b, { issues: { 7: { state: "closed", closed_at: iso(NOW - 6 * DAY) } } });
+  assert.ok(has(b, "i/r"));
+});
+
+test("state closed with no closed_at, and 403, 429 and 500 answers, delete nothing", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "a", issue: 1, keys: [key(1)] });
+  seed(b, { rid: "b", issue: 2, keys: [key(2)] });
+  seed(b, { rid: "c", issue: 3, keys: [key(3)] });
+  seed(b, { rid: "d", issue: 4, keys: [key(4)] });
+  const world = { issues: {
+    1: { state: "closed", closed_at: null }, 2: { status: 403, state: "open" },
+    3: { status: 429, state: "open" }, 4: { status: 500, state: "open" } } };
+  const { status } = await sweep(b, world);
+  assert.equal(b.store.size, 8 + 1, "four records, four pictures and the status object");
+  assert.equal(status.deleted_issues, 0);
+});
+
+test("the first 404 only marks the record; 404s for 7 days in a row delete; a 200 clears the mark", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: 9, keys: [key(1)] });
+  await sweep(b, {});
+  assert.ok(has(b, `a/${key(1)}`));
+  assert.ok(b.store.get("i/r").customMetadata.missing_since);
+  await sweep(b, { issues: { 9: { state: "open" } } });
+  assert.equal(b.store.get("i/r").customMetadata.missing_since, "");
+  const c = makeBucket();
+  seed(c, { rid: "r", issue: 9, keys: [key(1)], missingAgo: 8 });
+  await sweep(c, {});
+  assert.ok(!has(c, `a/${key(1)}`) && !has(c, "i/r"));
+  const d = makeBucket();
+  seed(d, { rid: "r", issue: 9, keys: [key(1)], missingAgo: 3 });
+  await sweep(d, {});
+  assert.ok(has(d, `a/${key(1)}`));
+});
+
+test("when most lookups return 404 nothing is deleted for a missing issue", async () => {
+  const b = makeBucket();
+  for (let i = 1; i <= 4; i++) seed(b, { rid: `r${i}`, issue: i, keys: [key(i)], missingAgo: 9 });
+  const { status } = await sweep(b, {});
+  for (let i = 1; i <= 4; i++) assert.ok(has(b, `a/${key(i)}`));
+  assert.equal(status.deleted_issues, 0);
+});
+
+test("a repository lookup that fails aborts the run before any deletion and says so", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: 2, keys: [key(1)] });
+  const { status } = await sweep(b, { repoStatus: 404, closed: [{ number: 2, closed_at: iso(NOW - 30 * DAY) }] });
+  assert.ok(has(b, `a/${key(1)}`));
+  assert.match(status.error, /repository lookup returned 404/);
+  assert.ok(has(b, "sweep/last.json"));
+});
+
+test("when the closed-issue list fails the records are still checked one by one", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: 2, keys: [key(1)] });
+  await sweep(b, { listStatus: 500, issues: { 2: { state: "closed", closed_at: iso(NOW - 30 * DAY) } } });
+  assert.ok(!has(b, "i/r"));
+});
+
+test("at most MAX_LOOKUPS single lookups per run, counted over every external call", async () => {
+  const b = makeBucket();
+  for (let i = 1; i <= MAX_LOOKUPS + 10; i++) seed(b, { rid: `r${i}`, issue: i, keys: [key(i)] });
+  const world = { issues: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [i + 1, { state: "open" }])) };
+  const { calls, status } = await sweep(b, world);
+  assert.equal(calls.length, 2 + MAX_LOOKUPS);
+  assert.ok(calls.length <= 50);
+  assert.equal(status.skipped, 10);
+});
+
+test("the record listing follows its cursor", async () => {
+  const b = makeBucket({ pageSize: 2 });
+  for (let i = 1; i <= 5; i++) seed(b, { rid: `r${i}`, issue: i, keys: [key(i)] });
+  const closed = Array.from({ length: 5 }, (_, i) => ({ number: i + 1, closed_at: iso(NOW - 10 * DAY) }));
+  await sweep(b, { closed });
+  assert.equal([...b.store.keys()].filter((k) => k.startsWith("i/")).length, 0);
+});
+
+test("a listing failure deletes nothing, orphans included, and the status says why", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: 2, keys: [key(1)] });
+  b.store.set(`a/${key(9)}`, { bytes: new Uint8Array([1]), httpMetadata: {}, customMetadata: {}, uploaded: new Date(NOW - 40 * DAY) });
+  b.failList = true;
+  const { status } = await sweep(b, { closed: [{ number: 2, closed_at: iso(NOW - 30 * DAY) }] });
+  assert.ok(has(b, `a/${key(1)}`) && has(b, `a/${key(9)}`));
+  assert.match(status.error, /list failed/);
+});
+
+test("a picture no record names is deleted after 2 days and kept before; a recorded one is kept", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: 2, keys: [key(1)], uploadedAgo: 50 });
+  for (const [k, age] of [[key(8), 3], [key(9), 1]]) {
+    b.store.set(`a/${k}`, { bytes: new Uint8Array([1]), httpMetadata: {}, customMetadata: {}, uploaded: new Date(NOW - age * DAY) });
+  }
+  await sweep(b, { issues: { 2: { state: "open" } } });
+  assert.ok(!has(b, `a/${key(8)}`));
+  assert.ok(has(b, `a/${key(9)}`));
+  assert.ok(has(b, `a/${key(1)}`));
+});
+
+test("a record with no issue number keeps its pictures however old it is", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: null, keys: [key(1)], createdAgo: 90, uploadedAgo: 90 });
+  const { status } = await sweep(b, {});
+  assert.ok(has(b, `a/${key(1)}`) && has(b, "i/r"));
+  assert.equal(status.skipped, 1);
+});
+
+test("a failed picture delete keeps the record for the next run", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: 2, keys: [key(1)] });
+  b.failOn = (op, k) => op === "delete" && k === `a/${key(1)}`;
+  const { status } = await sweep(b, { closed: [{ number: 2, closed_at: iso(NOW - 30 * DAY) }] });
+  assert.ok(has(b, "i/r"));
+  assert.equal(status.deleted_issues, 0);
+  b.failOn = null;
+  await sweep(b, { closed: [{ number: 2, closed_at: iso(NOW - 30 * DAY) }] });
+  assert.ok(!has(b, "i/r"));
+});
+
+test("two sweeps at once finish cleanly", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: 2, keys: [key(1), key(2)] });
+  const world = { closed: [{ number: 2, closed_at: iso(NOW - 30 * DAY) }] };
+  const [one, two] = await Promise.all([sweep(b, world), sweep(b, world)]);
+  assert.equal(one.status.error, null);
+  assert.equal(two.status.error, null);
+  assert.ok(!has(b, "i/r"));
+});
+
+test("every run writes sweep/last.json", async () => {
+  const b = makeBucket();
+  await sweep(b, {});
+  const last = JSON.parse(new TextDecoder().decode(b.store.get("sweep/last.json").bytes));
+  assert.equal(last.at, iso(NOW));
+  assert.equal(last.error, null);
+});
+
+test("scheduled registers the sweep with waitUntil and the sweep runs with the issue token", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: 2, keys: [key(1)] });
+  const gh = github({ closed: [{ number: 2, closed_at: iso(Date.now() - 30 * DAY) }] });
+  const orig = globalThis.fetch;
+  globalThis.fetch = gh.impl;
+  const pending = [];
+  try {
+    await worker.scheduled({}, { ATTACHMENTS: b, TARGET_REPO: "Matlan1/localm", GITHUB_TOKEN: "ght" }, { waitUntil: (p) => pending.push(p) });
+    assert.equal(pending.length, 1);
+    await Promise.all(pending);
+  } finally { globalThis.fetch = orig; }
+  assert.ok(!has(b, "i/r"));
+  assert.ok(has(b, "sweep/last.json"));
+});
+
+test("scheduled without a bucket does nothing", async () => {
+  const pending = [];
+  await worker.scheduled({}, { TARGET_REPO: "Matlan1/localm", GITHUB_TOKEN: "ght" }, { waitUntil: (p) => pending.push(p) });
+  await Promise.all(pending);
+});
+
+test("the sweep sets the byte counters to what the bucket holds and counts its own operations", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: 2, keys: [key(1), key(2)] });
+  b.store.set("pending/x", { bytes: new Uint8Array(40), httpMetadata: {}, customMetadata: {}, uploaded: new Date(NOW) });
+  const d1 = makeD1();
+  await reserve({ QUOTA: d1 }, { bytes: 9999, pending: 9999 }, NOW);
+  const { status } = await sweep(b, { issues: { 2: { state: "open" } } }, NOW, { QUOTA: d1 });
+  assert.equal(status.reconciled, true);
+  const row = d1.row("2026-12");
+  assert.equal(row.bytes, 2 + 40);
+  assert.equal(row.pending, 40);
+  assert.ok(row.a >= 3, "the listings and the status write are counted as Class A");
+});
+
+test("a failing counter does not stop the sweep from deleting, and the status says it did not reconcile", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: 2, keys: [key(1)] });
+  const d1 = makeD1();
+  d1.failOn = true;
+  const { status } = await sweep(b, { closed: [{ number: 2, closed_at: iso(NOW - 30 * DAY) }] }, NOW, { QUOTA: d1 });
+  assert.ok(!has(b, "i/r") && !has(b, `a/${key(1)}`));
+  assert.equal(status.reconciled, false);
+  assert.equal(status.error, null);
+});
+
+test("bytes reserved while the sweep lists the bucket are kept by the reconcile", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: 2, keys: [key(1)] });
+  const d1 = makeD1();
+  await reserve({ QUOTA: d1 }, { bytes: 1000 }, NOW);
+  const realList = b.list.bind(b);
+  let injected = false;
+  b.list = async (opts) => {
+    if (!opts.prefix && !injected) { injected = true; await reserve({ QUOTA: d1 }, { bytes: 300 }, NOW); }
+    return realList(opts);
+  };
+  await sweep(b, { issues: { 2: { state: "open" } } }, NOW, { QUOTA: d1 });
+  assert.equal(d1.row("2026-12").bytes, 1 + 300);
+});

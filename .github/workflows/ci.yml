@@ -1294,7 +1294,7 @@ jobs:
 
       - name: Proxy tests
         if: steps.scope.outputs.run == 'true'
-        run: node --test --test-force-exit tools/bugreport-proxy/worker.test.mjs tests-js/bugreport-proxy-worker.test.mjs
+        run: node --test --test-force-exit tools/bugreport-proxy/worker.test.mjs tools/bugreport-proxy/attachments.test.mjs tools/bugreport-proxy/retention.test.mjs tools/bugreport-proxy/quota.test.mjs tests-js/bugreport-proxy-worker.test.mjs
 
   # Speech-to-text against the voice stack a user actually gets. Every other job
   # installs `.[dev,rag]`, which has no PyAV or faster-whisper, so the voice
