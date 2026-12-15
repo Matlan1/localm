@@ -560,7 +560,8 @@ class HTTPBackend(BaseLLMBackend):
 
     Every request to a localm server carries ``context_reserve``
     (``AGENT_CONTEXT_RESERVE``), the context window an agent session needs;
-    the server reloads a model with a smaller window when its settings allow.
+    a model's next load is planned for it, and a loaded model grows its context
+    in place.
     """
 
     # Tokens of context window an agent session asks a localm server for.

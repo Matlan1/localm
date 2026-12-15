@@ -39,7 +39,6 @@ from localm.inference.backends.base import (
 from localm.inference.chat_pipeline import ChatHookContext
 from localm.inference.code_sampling import coding_default_source, request_repeat_penalty
 from localm.inference.load_lease import LoadBusyError
-from localm.inference.compact import reply_reserve
 from localm.inference.gbnf import check_grammar_structure, validate_trigger_patterns
 from localm.inference.inference_gate import InferenceGate, exclusively
 from localm.inference.openai_compat import (
@@ -528,22 +527,9 @@ def register(app: FastAPI, ctx) -> None:
                     engine, client_messages)) from e
 
             from localm.inference.compact import compactable
-            capacity = engine.context_capacity()
             declared = max(req.min_context or 0, req.context_reserve or 0)
-            wanted = _hs.context_window_wanted(engine, prompt_tokens, declared, capacity)
-            # A conversation compaction can bring inside the window compacts
-            # instead of growing it, unless the client declared a window.
-            if (wanted is not None and not declared
-                    and await loop.run_in_executor(None, _hs.compaction_avoids_growth, engine,
-                                                   messages, prompt_tokens, capacity)):
-                wanted = None
-            if wanted is not None:
-                engine = await _hs.grow_context_window(engine, wanted, on_status=say)
-                capacity = engine.context_capacity()
-            if isinstance(prompt_tokens, int):
-                engine = await _hs.move_experts_for_context(
-                    engine, prompt_tokens + reply_reserve(capacity), on_status=say)
-                capacity = engine.context_capacity()
+            engine, capacity = await _hs.fit_context_window(
+                engine, prompt_tokens, declared, messages, on_status=say)
             compacted_here = False
             compact_in_stream = False
             if (_hs._needs_compaction(capacity, prompt_tokens, messages,
@@ -573,20 +559,13 @@ def register(app: FastAPI, ctx) -> None:
                             # generation, so it refuses rather than estimating.
                             raise HTTPException(400, str(e), headers={
                                 _hs.MEDIA_REFUSAL_HEADER: INPUT_REFUSED}) from e
-                        wanted = _hs.context_window_wanted(engine, prompt_tokens, None, capacity)
-                        if wanted is not None:
-                            engine = await _hs.grow_context_window(engine, wanted, on_status=say)
-                            capacity = engine.context_capacity()
-                        if isinstance(prompt_tokens, int):
-                            engine = await _hs.move_experts_for_context(
-                                engine, prompt_tokens + reply_reserve(capacity),
-                                on_status=say)
-                            capacity = engine.context_capacity()
+                        engine, capacity = await _hs.fit_context_window(
+                            engine, prompt_tokens, None, [], on_status=say)
 
             if (not compact_in_stream and isinstance(capacity, int) and capacity > 0
                     and isinstance(prompt_tokens, int) and prompt_tokens > capacity):
-                _limit, reason = await loop.run_in_executor(
-                    None, _hs.engine_context_limit, engine)
+                reason = await loop.run_in_executor(
+                    None, _hs.context_limit_reason, engine, capacity)
                 raise HTTPException(
                     413, _hs.context_overflow_detail(
                         prompt_tokens, capacity,
@@ -1144,19 +1123,11 @@ def register(app: FastAPI, ctx) -> None:
             except PretokenizerUnsafeInputError as e:
                 raise HTTPException(400, str(e)) from e
 
-            capacity = engine.context_capacity()
-            wanted = _hs.context_window_wanted(engine, prompt_tokens, None, capacity)
-            if wanted is not None:
-                engine = await _hs.grow_context_window(engine, wanted)
-                capacity = engine.context_capacity()
-            if isinstance(prompt_tokens, int):
-                engine = await _hs.move_experts_for_context(
-                    engine, prompt_tokens + reply_reserve(capacity))
-                capacity = engine.context_capacity()
+            engine, capacity = await _hs.fit_context_window(engine, prompt_tokens, None, [])
             if (isinstance(capacity, int) and capacity > 0
                     and isinstance(prompt_tokens, int) and prompt_tokens > capacity):
-                _limit, reason = await loop.run_in_executor(
-                    None, _hs.engine_context_limit, engine)
+                reason = await loop.run_in_executor(
+                    None, _hs.context_limit_reason, engine, capacity)
                 raise HTTPException(
                     413, _hs.context_overflow_detail(prompt_tokens, capacity,
                                                      limit=reason))

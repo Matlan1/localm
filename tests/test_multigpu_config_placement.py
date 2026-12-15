@@ -459,7 +459,8 @@ class TestContextCeilingFollowsTheFit:
                        _config(gpu_split_indices=None, main_gpu_index=None),
                        ctx_max=None)
         assert sorted(params["gpu_split_ratios"]) == [0, 1]
-        assert params["n_ctx_max"] == self._expected(b, 100_000_000, 2)
+        assert params["ctx_vram_window"] == self._expected(b, 100_000_000, 2)
+        assert params["n_ctx_max"] >= params["ctx_vram_window"]
 
     def test_a_one_gpu_fit_sizes_the_context_from_that_gpu(self, tmp_path):
         b = self._fit_backend(tmp_path)
@@ -468,7 +469,8 @@ class TestContextCeilingFollowsTheFit:
                        _config(gpu_split_indices=None, main_gpu_index=None),
                        ctx_max=None)
         assert params["gpu_split_ratios"] == {0: 1.0}
-        assert params["n_ctx_max"] == self._expected(b, 60_000_000, 1)
+        assert params["ctx_vram_window"] == self._expected(b, 60_000_000, 1)
+        assert params["n_ctx_max"] >= params["ctx_vram_window"]
 
     def test_a_default_split_that_fits_still_counts_every_gpu(self, tmp_path):
         b = self._fit_backend(tmp_path)
@@ -477,4 +479,5 @@ class TestContextCeilingFollowsTheFit:
                        _config(gpu_split_indices=None, main_gpu_index=None),
                        ctx_max=None)
         assert params["gpu_split_ratios"] is None
-        assert params["n_ctx_max"] == self._expected(b, 2 * 10 ** 9, 2)
+        assert params["ctx_vram_window"] == self._expected(b, 2 * 10 ** 9, 2)
+        assert params["n_ctx_max"] >= params["ctx_vram_window"]

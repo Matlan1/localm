@@ -1695,7 +1695,7 @@ def _context_grow_due(engine, tokens: int, own_pins: int = 0) -> bool:
     capacity = engine.context_capacity()
     if isinstance(capacity, int) and 0 < capacity < tokens:
         return True
-    return _experts_move_due(engine) or _eviction_reload_due(engine)
+    return _eviction_reload_due(engine)
 
 
 def _eviction_reload_due(engine) -> bool:
@@ -1707,18 +1707,6 @@ def _eviction_reload_due(engine) -> bool:
     evicted = live.get("evicted") if isinstance(live, dict) else None
     return (isinstance(evicted, int) and evicted > 0
             and not getattr(engine, "eviction_reload_failed", False))
-
-
-def _experts_move_due(engine) -> bool:
-    """Whether *engine*'s next load keeps more routed-expert layers in system
-    RAM than its loaded one: its backend's ``moe_cpu_floor`` is above the
-    ``effective_n_cpu_moe`` of the loaded placement. Reads state only."""
-    backend = getattr(engine, "_backend", None)
-    floor = getattr(backend, "moe_cpu_floor", 0)
-    if not isinstance(floor, int) or floor <= 0:
-        return False
-    loaded = getattr(backend, "effective_n_cpu_moe", None)
-    return not isinstance(loaded, int) or loaded < floor
 
 
 def _probe_free_reader(probe: switch_admission.VramProbe):
@@ -3106,8 +3094,7 @@ _GB = 1024 ** 3
 def _announce_load_degraded(name: str, engine, on_status) -> None:
     """Tell the waiting caller, through *on_status*, that the load of *name*
     just committed runs partly on the CPU (``_layers_moved_off_gpu``, or the
-    routed experts of more layers in system RAM, ``_experts_chosen_in_ram``,
-    than an expert move asked for, the backend's ``moe_cpu_floor``;
+    routed experts of layers in system RAM, ``_experts_chosen_in_ram``;
     ``offloaded`` then counts the layers wholly on the GPU) or reads
     its weights from disk (``Engine.mmap_state``: ``mmap_cpu_from_disk`` or
     ``mmap_ram_short``), as a ``load_degraded`` status. Nothing for a load
@@ -3122,9 +3109,7 @@ def _announce_load_degraded(name: str, engine, on_status) -> None:
         from_disk = bool(mmap_state.get("mmap_cpu_from_disk")
                          or mmap_state.get("mmap_ram_short"))
         moe = _experts_chosen_in_ram(engine)
-        floor = getattr(getattr(engine, "_backend", None), "moe_cpu_floor", 0)
-        floor = floor if isinstance(floor, int) else 0
-        if not (_layers_moved_off_gpu(engine) or moe > floor or from_disk):
+        if not (_layers_moved_off_gpu(engine) or moe > 0 or from_disk):
             return
         placement = getattr(engine, "gpu_placement", None)
         placement = placement if isinstance(placement, dict) else {}
@@ -8348,7 +8333,7 @@ async def _stream_sse_body(
                 prompt_tokens, capacity,
                 encoder_decoder=_engine_is_encoder_decoder(engine),
                 reply_reserve=_engine_reply_reserve(engine),
-                limit=engine_context_limit(engine)[1])
+                limit=context_limit_reason(engine, capacity))
         if refusal:
             if ctx is not None:
                 ctx.outcome = "error"
@@ -9000,7 +8985,8 @@ def context_overflow_detail(prompt_tokens: int, capacity: int,
     reply together. Otherwise *limit* names what keeps the window from growing
     (``Engine.context_reserve_limit``'s reason): "trained" (the model's trained
     window), "n_ctx_max" (the Context window (max) setting with automatic
-    sizing off) or "auto_cap" (the automatic size's ceiling); None when the
+    sizing off) or "auto_cap" (automatic sizing, held to the free memory);
+    None when the
     window could not grow for another reason. The text names settings by
     their Settings label and config key, never a command."""
     if encoder_decoder:
@@ -9020,9 +9006,9 @@ def context_overflow_detail(prompt_tokens: int, capacity: int,
                 "window (max) (n_ctx_max). Start a new chat, or raise that "
                 "setting.")
     if limit == "auto_cap":
-        return (head + f"the {capacity}-token ceiling of the automatic context "
-                "size. Start a new chat, or set Context window (max) "
-                "(n_ctx_max) to 0 for no ceiling.")
+        return (head + f"the {capacity}-token context window the free VRAM and "
+                "system RAM hold. Start a new chat, shorten the conversation, or "
+                "close other programs to free memory.")
     return (head + f"the model's {capacity}-token context window. Start a new "
             "chat or shorten the conversation.")
 
@@ -9086,13 +9072,89 @@ def engine_context_limit(engine) -> tuple[Optional[int], Optional[str]]:
     return answer if isinstance(answer, tuple) and len(answer) == 2 else (None, None)
 
 
+async def fit_context_window(engine, prompt_tokens, declared: Optional[int], messages, *,
+                             on_status: Optional[Callable[[str], None]] = None):
+    """``(engine, capacity)`` for a request of *prompt_tokens* that declares a
+    window of *declared* tokens (0 or None for none), held pinned on resident
+    *engine*. When the prompt with its reply buffer (``compact.reply_reserve``)
+    or *declared* passes ``Engine.context_capacity``, the capacity is read
+    again after the model recomputed its ceiling from the memory available now
+    (``Engine.refresh_context_capacity``, off the event loop): a context grows
+    in place up to it. A *declared* window is asked of the model's next load
+    (:func:`request_context_window`); one past that ceiling is served with the
+    ceiling, and *on_status* gets a ``window_short`` status once per engine for
+    each larger window (``window_short_said``). Only a prompt that passes the
+    recomputed ceiling, for which compaction is not the answer
+    (:func:`compaction_avoids_growth`, skipped when a window is declared),
+    reaches :func:`grow_context_window`. Then :func:`reload_after_eviction`
+    runs, after :func:`_clear_eviction_reloads`. Returns the engine that
+    answers, holding the request's pin, and its capacity."""
+    from localm.inference.compact import reply_reserve
+    loop = asyncio.get_running_loop()
+    declared = int(declared or 0)
+    capacity = engine.context_capacity()
+    if isinstance(capacity, int) and capacity > 0 and (
+            declared > capacity
+            or (isinstance(prompt_tokens, int)
+                and prompt_tokens + reply_reserve(capacity) > capacity)):
+        refresh = getattr(engine, "refresh_context_capacity", None)
+        if callable(refresh):
+            capacity = await loop.run_in_executor(None, refresh)
+    name = next((n for n, e in _engines.items() if e is engine), None)
+    if declared and name is not None:
+        request_context_window(name, declared)
+    if isinstance(capacity, int) and 0 < capacity < declared:
+        said = getattr(engine, "window_short_said", 0)
+        if not (isinstance(said, int) and declared <= said):
+            engine.window_short_said = declared
+            _announce_window_short(name, capacity, declared, on_status)
+    wanted = context_window_wanted(engine, prompt_tokens, None, capacity)
+    if wanted is not None and (declared or not await loop.run_in_executor(
+            None, compaction_avoids_growth, engine, messages, prompt_tokens, capacity)):
+        engine = await grow_context_window(engine, wanted, on_status=on_status)
+    _clear_eviction_reloads(engine)
+    engine = await reload_after_eviction(engine, on_status=on_status)
+    return engine, engine.context_capacity()
+
+
+def context_limit_reason(engine, capacity) -> Optional[str]:
+    """What holds *engine*'s context window at *capacity* tokens, for
+    :func:`context_overflow_detail`: ``engine_context_limit``'s reason, except
+    that a *capacity* that reaches the model's trained window (the backend's
+    ``_trained_ctx``) is "trained", and one below the limit that reason names
+    is "auto_cap" (the free memory). Reads the model file's header; never
+    raises (a failure is logged at DEBUG)."""
+    limit, reason = engine_context_limit(engine)
+    trained = getattr(getattr(engine, "_backend", None), "_trained_ctx", None)
+    try:
+        window = trained() if callable(trained) else None
+    except Exception as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("context: trained window of %s unreadable (%s)",
+                   getattr(engine, "display_name", engine), type(exc).__name__)
+        window = None
+    if not isinstance(capacity, int):
+        return reason
+    if isinstance(window, int) and window > 0 and capacity >= window:
+        return "trained"
+    if reason in ("trained", "auto_cap") and isinstance(limit, int) and capacity < limit:
+        return "auto_cap"
+    return reason
+
+
 # Growth targets round up to whole multiples of this many tokens.
 _CONTEXT_GROW_STEP = 4096
 
 
 async def grow_context_window(engine, tokens: int, *,
                               on_status: Optional[Callable[[str], None]] = None):
-    """Reload the resident model of *engine*, which the calling request holds
+    """The last resort for a prompt past the context ceiling the model
+    recomputed from the memory available (:func:`fit_context_window`); a
+    context grows in place up to that ceiling, so reaching this is a defect,
+    logged at WARNING. It runs at most once per engine
+    (``context_grow_reloaded``).
+
+    Reload the resident model of *engine*, which the calling request holds
     pinned, so its context window holds *tokens* (rounded up to
     ``_CONTEXT_GROW_STEP``, at most ``Engine.context_reserve_limit``), through
     ``switch_engine`` with ``reserve_ctx`` and the request's own pin allowed.
@@ -9131,8 +9193,14 @@ async def grow_context_window(engine, tokens: int, *,
         return engine
     if name is None:
         return engine
-    _dbg.info("context: '%s' has a %s-token window and a request needs %s; "
-              "reloading it with a %s-token window", name, capacity, tokens, target)
+    if getattr(engine, "context_grow_reloaded", False) is True:
+        _announce_window_short(name, capacity, target, on_status)
+        return engine
+    engine.context_grow_reloaded = True
+    _dbg.warning("context: '%s' has a %s-token window and a request needs %s, past the "
+                 "ceiling it grows to in place; reloading it with a %s-token window, which "
+                 "is a defect: a context grows without a reload", name, capacity, tokens,
+                 target)
     previous = getattr(engine, "ctx_reserve", 0)
     was_active = _active_model_name == name
     try:
@@ -9171,6 +9239,7 @@ async def grow_context_window(engine, tokens: int, *,
     if answering is not engine:
         _unpin(engine)
         _pin(answering)
+    answering.context_grow_reloaded = True
     new_capacity = answering.context_capacity()
     if not (isinstance(new_capacity, int) and new_capacity > capacity):
         answering.context_grow_failed = target
@@ -9265,263 +9334,11 @@ def _last_load_seconds(engine) -> Optional[float]:
         return _load_seconds.get(key)
 
 
-class ExpertMove(NamedTuple):
-    """What a request's context asks of a resident MoE model's expert
-    placement (:func:`expert_move_plan`): the *target* window in tokens, and
-    either the *floor* (layers whose routed experts the reload keeps in system
-    RAM) or the *configured* n_cpu_moe that the plan leaves as set. *window*
-    is the window the floor was sized for (None: the *target*)."""
-    target: int
-    floor: Optional[int]
-    configured: int
-    window: Optional[int] = None
-
-
-def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
-    """How resident *engine* keeps the KV cache of a *tokens*-token context in
-    VRAM, from what its worker reported after its last load or reply
-    (``Engine.live_context``: ``vram_free``, ``kv_per_token``, ``n_ctx``,
-    ``kv_in_vram``, ``compute_live``); None when the report lacks them.
-
-    The target window is *tokens* rounded up to ``_CONTEXT_GROW_STEP``, at
-    most ``Engine.context_capacity``. Its charge is the KV growth over the
-    live context while its KV cache is in VRAM, else the whole target, plus
-    the growth of the compute buffer over ``compute_live``, as the backend's
-    worker measures it for that window (``compute_buffers``; none is charged
-    for a window the worker answered it cannot measure). None when that
-    measurement was not asked (the worker is busy or the model is not
-    loaded): nothing is planned from a guess. None when the charge fits the reported free VRAM
-    (``_sizing.grow_fits``, the rule the worker's context gate keeps), or when
-    the model has no routed experts. For a configured
-    n_cpu_moe (above 0) the plan has no floor and names it. For a load that
-    chooses its own n_cpu_moe (``_trades_experts_for_context``) the floor is
-    the loaded n_cpu_moe plus the fewest further layers whose expert bytes
-    (``_moe_expert_bytes_by_layer``) cover the shortfall for the window one
-    ``_CONTEXT_GROW_STEP`` past the target (at most
-    ``Engine.context_capacity``), or for the target itself when that floor is
-    not possible; None when every expert layer does not cover the target, or
-    for any other load. Reads the model file's header; never raises."""
-    from localm.inference.backends.llamacpp._sizing import grow_fits, grow_shortfall
-    live = getattr(engine, "live_context", None)
-    if not isinstance(live, dict) or not all(
-            isinstance(live.get(k), int) for k in ("vram_free", "kv_per_token", "n_ctx")):
-        return None
-    backend = getattr(engine, "_backend", None)
-    if backend is None:
-        return None
-    try:
-        by_layer = backend._moe_expert_bytes_by_layer()
-    except Exception as exc:
-        from localm.debuglog import logger as _dbg
-        _dbg.debug("expert move: expert sizes unavailable (%s)", type(exc).__name__)
-        return None
-    if not by_layer:
-        return None
-    target = -(-int(tokens) // _CONTEXT_GROW_STEP) * _CONTEXT_GROW_STEP
-    capacity = engine.context_capacity()
-    if isinstance(capacity, int) and capacity > 0:
-        target = min(target, capacity)
-    per_token = live["kv_per_token"]
-    ahead = target + _CONTEXT_GROW_STEP
-    if isinstance(capacity, int) and capacity > 0:
-        ahead = min(ahead, capacity)
-    measure = getattr(backend, "compute_buffers", None)
-    measured: Optional[dict] = {}
-    if callable(measure):
-        try:
-            found = measure([target, ahead])
-            measured = found if isinstance(found, dict) else None
-        except Exception as exc:
-            from localm.debuglog import logger as _dbg
-            _dbg.debug("expert move: compute buffers not measured (%s)", type(exc).__name__)
-            measured = None
-        if measured is None:
-            return None
-    live_compute = live["compute_live"] if isinstance(live.get("compute_live"), int) else 0
-
-    def charge_for(window: int) -> int:
-        kv = ((window - live["n_ctx"]) * per_token if live.get("kv_in_vram")
-              else window * per_token)
-        buffer = measured.get(window) if isinstance(measured, dict) else None
-        return kv + (max(0, buffer - live_compute) if isinstance(buffer, int) else 0)
-    charge = charge_for(target)
-    room = live["vram_free"]
-    if charge <= 0 or grow_fits(charge, room):
-        return None
-    configured = int(getattr(backend, "n_cpu_moe", 0) or 0)
-    if configured > 0:
-        return ExpertMove(target, None, configured)
-    trades = getattr(backend, "_trades_experts_for_context", None)
-    if not callable(trades) or not trades():
-        return None
-    loaded = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
-    for window in dict.fromkeys((ahead, target)):
-        floor = _expert_floor(by_layer, loaded, grow_shortfall(charge_for(window), room))
-        if floor is not None:
-            return ExpertMove(target, floor, 0, window)
-    return None
-
-
-def _expert_floor(by_layer: dict, loaded: int, short: int) -> Optional[int]:
-    """The fewest layers, from *loaded* on, whose routed expert bytes
-    (*by_layer*) cover *short* bytes, as the n_cpu_moe that keeps them in
-    system RAM; None when every expert layer does not cover it."""
-    layer, freed = loaded, 0
-    while freed < short and layer in by_layer:
-        freed += by_layer[layer]
-        layer += 1
-    return layer if freed >= short else None
-
-
-async def move_experts_for_context(engine, tokens: int, *,
-                                   on_status: Optional[Callable[[str], None]] = None):
-    """Reload resident *engine*, which the calling request holds pinned, with
-    the routed experts of more layers in system RAM when its context of
-    *tokens* tokens would otherwise take its worker past the Windows video
-    memory budget (:func:`expert_move_plan`), so the KV cache stays in VRAM.
-
-    First reloads *engine* when a context creation pushed its memory out of
-    VRAM (:func:`reload_after_eviction`). Nothing is moved while another
-    program holds video memory the model needs (:func:`_budget_held_elsewhere`).
-    Returns the engine that answers
-    now, holding the request's pin. Sends
-    *on_status* ``protocol.moving_experts_status``, with the time the model's
-    last load took (:func:`_last_load_seconds`), before such a reload, and
-    not the reload's ``GROWING_CONTEXT_STATUS``; or
-    ``protocol.kv_in_ram_moe_set_status`` when a configured n_cpu_moe leaves
-    no room (nothing is reloaded then; said once per engine for each larger
-    window, ``moe_set_said``). Nothing is reloaded when another
-    request holds *engine*, or when an earlier move for at least that window
-    did not bring it within the budget (the engine's ``expert_move_failed``,
-    set here when the reloaded placement's report still asks for a move, or
-    when the reload raises); the worker then keeps that context's KV cache in
-    system RAM. A reload that raises loads *engine* again with its earlier
-    placement, as :func:`grow_context_window` does. One refused with
-    ``LoadBusyError`` sets no ``expert_move_failed`` and puts the floor back:
-    when *engine* is still loaded it is returned, else it is registered again
-    and loaded as before, and the error is raised only when that fails. Logs
-    the move and its reload time at INFO.
-
-    The expert floor a move set (``Engine.reserve_experts``) is lowered back,
-    for later loads only, when the move did not bring the window within the
-    budget, and when a request needs at most half the window it was set for
-    (``moe_floor_window``, :func:`_lower_expert_floor`)."""
-    from localm.debuglog import logger as _dbg
-    from localm.inference import protocol
-    _clear_eviction_reloads(engine)
-    _lower_expert_floor(engine, tokens)
-    engine = await reload_after_eviction(engine, on_status=on_status)
-    if _budget_held_elsewhere(getattr(engine, "live_context", None)):
-        return engine
-    loop = asyncio.get_running_loop()
-    plan = await loop.run_in_executor(None, expert_move_plan, engine, tokens)
-    if plan is None:
-        return engine
-    if plan.floor is None:
-        said = getattr(engine, "moe_set_said", 0)
-        if on_status is not None and not (isinstance(said, int) and plan.target <= said):
-            engine.moe_set_said = plan.target
-            on_status(protocol.kv_in_ram_moe_set_status(plan.configured, plan.target))
-        return engine
-    failed = getattr(engine, "expert_move_failed", None)
-    if isinstance(failed, int) and plan.target >= failed:
-        return engine
-    if getattr(engine, "active_requests", 0) > 1:
-        return engine
-    name = next((n for n, e in _engines.items() if e is engine), None)
-    if name is None:
-        return engine
-    backend = getattr(engine, "_backend", None)
-    loaded = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
-    previous = int(getattr(backend, "moe_cpu_floor", 0) or 0)
-    if on_status is not None:
-        on_status(protocol.moving_experts_status(plan.floor - loaded, plan.target,
-                                                 _last_load_seconds(engine)))
-    _dbg.info("context: '%s' needs a %s-token window past its video memory budget; "
-              "reloading it with the routed experts of %s layers (it has %s) in system RAM",
-              name, plan.target, plan.floor, loaded)
-    was_active = _active_model_name == name
-    engine.reserve_experts(plan.floor)
-    started = time.monotonic()
-    try:
-        await switch_engine(name, None, preempt=False, activate=False,
-                            reserve_ctx=plan.target, on_status=_without_growing(on_status),
-                            own_pins=1)
-    except LoadBusyError:
-        engine.reserve_experts(previous)
-        if _engines.get(name) is engine and engine.loaded:
-            return engine
-        if _engines.get(name) is None:
-            engine.unloading = False
-            _engines[name] = engine
-        await switch_engine(name, None, preempt=False,
-                            activate=was_active and _active_model_name in (None, name),
-                            on_status=on_status)
-        answering = _engines.get(name)
-        if answering is None or not answering.loaded:
-            raise
-        if answering is not engine:
-            _unpin(engine)
-            _pin(answering)
-        return answering
-    except Exception as exc:
-        _dbg.warning("context: reloading '%s' with the routed experts of %s layers in "
-                     "system RAM failed (%s: %s); loading it again as before", name,
-                     plan.floor, type(exc).__name__, getattr(exc, "detail", exc))
-        engine.reserve_experts(previous)
-        engine.expert_move_failed = plan.target
-        if _engines.get(name) is None:
-            engine.unloading = False
-            _engines[name] = engine
-        await switch_engine(name, None, preempt=False,
-                            activate=was_active and _active_model_name in (None, name),
-                            on_status=on_status)
-    answering = _engines.get(name)
-    if answering is None or not answering.loaded:
-        raise HTTPException(503, f"'{name}' could not be reloaded with its experts in "
-                                 "system RAM; retry the request.")
-    if answering is not engine:
-        _unpin(engine)
-        _pin(answering)
-    now = int(getattr(getattr(answering, "_backend", None), "effective_n_cpu_moe", 0) or 0)
-    again = await loop.run_in_executor(None, expert_move_plan, answering,
-                                       plan.window or plan.target)
-    if now < plan.floor or (again is not None and again.floor is not None):
-        answering.expert_move_failed = plan.target
-        answering.reserve_experts(previous)
-        _dbg.info("context: reloading '%s' with experts in system RAM did not bring a "
-                  "%s-token window within its video memory budget; its KV cache goes to "
-                  "system RAM", name, plan.target)
-    else:
-        answering.moe_floor_window = plan.target
-        _dbg.info("context: reloaded '%s' with the routed experts of %s layers in system "
-                  "RAM in %.1f s", name, now, time.monotonic() - started)
-    return answering
-
-
-def _lower_expert_floor(engine, tokens: int) -> None:
-    """Set *engine*'s expert floor back to 0 for later loads
-    (``Engine.reserve_experts``; the loaded placement stays) when *tokens* is
-    at most half the window a move set it for (``moe_floor_window``, then
-    cleared). Logs a lowering at INFO."""
-    window = getattr(engine, "moe_floor_window", None)
-    if not (isinstance(window, int) and tokens * 2 <= window):
-        return
-    engine.moe_floor_window = None
-    reserve = getattr(engine, "reserve_experts", None)
-    if callable(reserve):
-        reserve(0)
-        from localm.debuglog import logger as _dbg
-        _dbg.info("context: a request needs %s tokens, at most half the %s-token window "
-                  "the routed experts were moved for; the next load places them as before",
-                  tokens, window)
-
-
 async def reload_after_eviction(engine, *,
                                 on_status: Optional[Callable[[str], None]] = None):
     """Reload resident *engine*, which the calling request holds pinned, when
     a context creation pushed its memory out of VRAM
-    (:func:`_eviction_reload_due`), at its current context window: the new
+    (:func:`_eviction_reload_due`), at the size of its live context: the new
     load brings the weights back to VRAM and carries the larger margin the
     worker learned (``GgufBackend.vram_margin``).
 
@@ -9571,8 +9388,8 @@ async def reload_after_eviction(engine, *,
     _dbg.info("context: a context creation pushed %d MiB of '%s' out of VRAM; reloading it",
               evicted // 1024 ** 2, name)
     was_active = _active_model_name == name
-    capacity = engine.context_capacity()
-    reserve = capacity if isinstance(capacity, int) and capacity > 0 else None
+    live_n_ctx = engine.live_context.get("n_ctx")
+    reserve = live_n_ctx if isinstance(live_n_ctx, int) and live_n_ctx > 0 else None
     try:
         await switch_engine(name, None, preempt=False, activate=False, reserve_ctx=reserve,
                             on_status=_without_growing(on_status), own_pins=1)

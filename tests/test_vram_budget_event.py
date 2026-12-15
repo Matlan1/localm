@@ -3,7 +3,7 @@
 video memory budget and Windows moves part of a loaded model to system RAM:
 the worker sees it (a budget change notification, or a check before a
 request), no margin is learned from it, and the model keeps serving as it
-is, with no reload and no expert move, while Windows moves it back; the
+is, with no reload and its placement kept, while Windows moves it back; the
 caller is told once."""
 
 import threading
@@ -14,7 +14,7 @@ from localm import gpu_usage
 from localm.inference.backends.llamacpp import _worker
 from localm.inference.backends.llamacpp._budget_drop import BudgetDropTracker
 from localm.inference.protocol import status_code_of
-from tests.test_expert_move_for_context import (  # noqa: F401
+from tests.test_push_out_reload import (  # noqa: F401
     LEARNED, MIB, _clean_registries, _engine, _MoeBackend, _move)
 
 GIB = 1024 ** 3
@@ -287,13 +287,13 @@ class TestTheServer:
         _move(engine, 16000, said)
         assert backend.loads == 0 and said == []
 
-    def test_a_drop_holds_the_placement_with_no_expert_move(self):
+    def test_a_drop_holds_the_placement(self):
         backend = _DropBackend(short=True)
         backend.budget = 8000 * MIB
         engine = _engine(backend, busy=1)
         said = []
         assert _move(engine, 16000, said) is engine
-        assert backend.loads == 0 and backend.moe_cpu_floor == 0
+        assert backend.loads == 0 and backend.effective_n_cpu_moe == 29
         assert said == []
 
     def test_with_no_drop_a_context_push_out_reloads_as_before(self):

@@ -117,8 +117,15 @@ class GgufWorker(VramSizingMixin):
         no_host: bool = False,
         pin_check: bool = False,
         pin_host_bytes: Optional[int] = None,
+        ctx_auto: bool = False,
+        ctx_vram_window: Optional[int] = None,
     ) -> None:
         self.model_path = model_path
+        # With ctx_auto, live_context recomputes the context ceiling
+        # (live_ctx_ceiling) from ctx_vram_window and the available system RAM.
+        self.ctx_auto = bool(ctx_auto)
+        self.ctx_vram_window = (int(ctx_vram_window)
+                                if isinstance(ctx_vram_window, int) else None)
         self.mmproj_path = mmproj_path
         self.adapters = [(str(p), float(s)) for p, s in (adapters or [])]
         self.n_ctx = n_ctx
@@ -345,7 +352,10 @@ class GgufWorker(VramSizingMixin):
         system RAM takes), and with ``vram_budget`` also ``vram_ctx``: the
         tokens whose KV cache fits that budget less the usage and the margin
         (the live context's own cells counted when its KV cache is in
-        VRAM)."""
+        VRAM). With ``ctx_auto``, for a model that is neither a diffusion nor
+        an encoder-decoder model, it carries ``ctx_ceiling``, the context
+        ceiling recomputed now (:meth:`live_ctx_ceiling`), and the live model
+        grows up to it."""
         llm = self._llm
         if llm is None or not getattr(llm, "_ctx_ptr", None):
             return None
@@ -401,6 +411,18 @@ class GgufWorker(VramSizingMixin):
                     room = live["vram_budget"] - live["vram_usage"] - live["vram_margin"]
                     own = live["n_ctx"] if live["kv_in_vram"] else 0
                     live["vram_ctx"] = own + max(0, room) // per_vram
+        if not (getattr(llm, "is_diffusion", False) or getattr(llm, "is_encoder_decoder", False)):
+            try:
+                ceiling = self.live_ctx_ceiling(
+                    live["n_ctx"], getattr(llm, "_offload_kqv", True) is not False)
+            except Exception as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.warning("live context: the context ceiling was not recomputed (%s)",
+                             type(exc).__name__)
+                ceiling = None
+            if ceiling is not None:
+                llm._n_ctx_max = ceiling
+                live["ctx_ceiling"] = ceiling
         return live
 
     @property
@@ -517,6 +539,7 @@ class GgufWorker(VramSizingMixin):
             mmproj_path=self.mmproj_path,        # C1: in-process vision via mtmd
             cancel_event=self.cancel_event,       # abort mid-load if superseded
             vram_check=self._check_context_fit,   # guard context GROWTH too
+            ram_check=self.ram_holds_context,
             gpu_split_ratios=self.gpu_split_ratios,
             main_gpu=self.main_gpu,
             gpu_devices=self.gpu_devices,

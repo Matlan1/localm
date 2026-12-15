@@ -293,7 +293,6 @@ def create_backend(
     spec_draft_tokens: Optional[int] = None,
     spec_draft_model: Optional[str] = None,
     ctx_reserve: Optional[int] = None,
-    moe_cpu_floor: Optional[int] = None,
     vram_margin: Optional[int] = None,
 ) -> BaseBackend:
     """
@@ -370,7 +369,6 @@ def create_backend(
             moe_cache_mib=_resolve_moe_cache_mib(cfg),
             parallel_slots=resolve_parallel_slots(cfg),
             ctx_reserve=_resolve_ctx_reserve(cfg, ctx_reserve),
-            moe_cpu_floor=int(moe_cpu_floor or 0),
             vram_margin=vram_margin,
         )
 
@@ -500,7 +498,6 @@ class Engine:
         spec_draft_tokens: Optional[int] = None,
         spec_draft_model: Optional[str] = None,
         ctx_reserve: Optional[int] = None,
-        moe_cpu_floor: Optional[int] = None,
     ) -> None:
         self.model_path = model_path
         self.display_name = display_name or model_display_name(model_path)
@@ -521,7 +518,6 @@ class Engine:
             spec_draft_tokens=spec_draft_tokens,
             spec_draft_model=spec_draft_model,
             ctx_reserve=ctx_reserve,
-            moe_cpu_floor=moe_cpu_floor,
         )
         self._backend = create_backend(model_path, **self._backend_args)
         self._backend_fresh = True
@@ -530,14 +526,16 @@ class Engine:
         # Set by http_server.switch_engine after a load placed partly on the
         # CPU: a PlacementHeal naming what held the VRAM, else None.
         self.placement_heal = None
-        # Set by http_server's expert move and recovery reload
-        # (move_experts_for_context, reload_after_eviction).
-        self.moe_set_said = 0
-        self.expert_move_failed: Optional[int] = None
+        # Set by http_server's recovery reload (reload_after_eviction).
         self.eviction_reload_failed = False
         self.vram_taken_said = False
         self.eviction_reload_replies: Optional[int] = None
-        self.moe_floor_window: Optional[int] = None
+        # Set True by http_server.grow_context_window once it reloaded this
+        # engine to grow its context window.
+        self.context_grow_reloaded = False
+        # The largest declared window http_server.fit_context_window sent a
+        # window_short status for, 0 for none.
+        self.window_short_said = 0
         # Set True by an unload/eviction path for the duration of the native
         # free, so get_engine()/switch_engine()'s fast paths refuse to hand this
         # engine back, and so refuse to let a request pin it, while it is being
@@ -891,20 +889,6 @@ class Engine:
             backend.ctx_reserve = int(tokens)
         self._backend_fresh = False
 
-    def reserve_experts(self, layers: int) -> None:
-        """Make the next load keep the routed experts of at least *layers*
-        layers in system RAM when it chooses its own n_cpu_moe: the backend's
-        ``moe_cpu_floor`` is set to *layers* now and when it is rebuilt at its
-        next load. A configured n_cpu_moe is not changed. Does not reload a
-        loaded model."""
-        args = getattr(self, "_backend_args", None)
-        if args is not None:
-            args["moe_cpu_floor"] = int(layers)
-        backend: Any = self._backend
-        if hasattr(backend, "moe_cpu_floor"):
-            backend.moe_cpu_floor = int(layers)
-        self._backend_fresh = False
-
     @property
     def live_context(self) -> Optional[dict]:
         """``{"n_ctx": int, "kv_in_vram": bool}`` for the loaded model's live
@@ -1111,6 +1095,16 @@ class Engine:
         exact = getattr(self._backend, "count_messages_tokens_exact", None)
         n = exact(messages) if callable(exact) else None
         return n if isinstance(n, int) and not isinstance(n, bool) else None
+
+    def refresh_context_capacity(self) -> Optional[int]:
+        """:meth:`context_capacity` after the loaded backend recomputed its
+        context ceiling from the memory available now (its
+        ``refresh_ctx_ceiling``, when it has one). Blocks on a request to the
+        model's worker: call it off the event loop."""
+        refresh = getattr(self._backend, "refresh_ctx_ceiling", None)
+        if callable(refresh) and self.loaded:
+            refresh()
+        return self.context_capacity()
 
     def context_capacity(self) -> Optional[int]:
         """Maximum token capacity of the loaded model's context window.

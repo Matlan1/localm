@@ -1,0 +1,182 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Every context recreate asks whether system RAM holds the new context before
+the live context is freed: a refusal keeps the live context and its cache, a
+copy of the cache that does not fit is skipped, and a reply that cannot grow
+ends with finish_reason "length"."""
+
+from unittest.mock import patch
+
+import pytest
+
+from localm.inference.backends.base import ContextCapacityExceededError
+from localm.inference.backends.llamacpp import _sizing
+from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
+from tests.test_context_rightsize import API, _api, _capacity_api, _generate, _llm
+
+MIB = 1024 ** 2
+GIB = 1024 ** 3
+LAYERS = 30
+PER_TOKEN = LAYERS * 4096
+
+
+@pytest.fixture
+def make(monkeypatch, tmp_path):
+    monkeypatch.setattr(_sizing, "embedder_ctx_reservation_bytes", lambda: 0)
+
+    def _make(gpu_layers, *, ram):
+        from localm.inference.backends.gguf import GgufBackend
+        monkeypatch.setattr("localm.sysstats.system_ram", lambda: (64 * GIB, ram))
+        b = GgufBackend.__new__(GgufBackend)
+        b.model_path = str(tmp_path / "absent.gguf")
+        b.n_ctx = 4096
+        b.n_gpu_layers = gpu_layers
+        b.effective_gpu_layers = gpu_layers
+        b._gguf_kv_bpt = PER_TOKEN
+        b._header_layer_count = LAYERS
+        return b
+    return _make
+
+
+def _room_for(tokens):
+    return HOST_RAM_HEADROOM_BYTES + tokens * PER_TOKEN
+
+
+class TestRamHoldsContext:
+    def test_kv_in_vram_on_a_full_offload_charges_no_ram(self, make):
+        b = make(99, ram=HOST_RAM_HEADROOM_BYTES)
+        assert b.ram_holds_context(200_000, True, 0, 8192, True) == "fits"
+
+    def test_a_grow_with_the_kv_in_ram_charges_the_whole_kv(self, make):
+        b = make(99, ram=_room_for(40_000))
+        assert b.ram_holds_context(40_000, False, 0, 0, True) == "fits"
+        assert b.ram_holds_context(41_000, False, 0, 0, True) == "no"
+
+    def test_the_live_kv_in_ram_is_freed_by_the_replacement(self, make):
+        b = make(99, ram=_room_for(10_000))
+        assert b.ram_holds_context(40_000, False, 0, 32_000, False) == "fits"
+        assert b.ram_holds_context(40_000, False, 0, 32_000, True) == "no"
+
+    def test_cpu_only_grow_is_gated(self, make):
+        b = make(0, ram=_room_for(10_000))
+        assert b.ram_holds_context(12_000, True, 0, 0, True) == "no"
+        assert b.ram_holds_context(9_000, True, 0, 0, True) == "fits"
+
+    def test_partial_offload_charges_the_cpu_layers_kv(self, make):
+        b = make(16, ram=_room_for(10_000))
+        vram, _ram = b._kv_shares(16)
+        assert 0 < vram < 1
+        assert b.ram_holds_context(19_000, True, 0, 0, True) == "fits"
+        assert b.ram_holds_context(19_000, False, 0, 0, True) == "no"
+
+    def test_the_draft_kv_is_charged(self, make):
+        b = make(99, ram=_room_for(10_000))
+        assert b.ram_holds_context(10_000, False, 0, 0, True) == "fits"
+        b._spec_kv_per_token = lambda: PER_TOKEN
+        assert b.ram_holds_context(10_000, False, 0, 0, True) == "no"
+
+    def test_only_the_copy_does_not_fit(self, make):
+        b = make(99, ram=_room_for(10_000))
+        assert b.ram_holds_context(8_000, False, 2_000, 0, True) == "fits"
+        assert b.ram_holds_context(8_000, False, 4_000, 0, True) == "fits_without_carry"
+
+    @pytest.mark.parametrize("args", [(200_000, True, 0, 8192, True),
+                                      (4096, False, 0, 8192, False),
+                                      (8192, False, 0, 8192, False)])
+    def test_a_recreate_that_charges_nothing_fits_with_ram_under_the_headroom(
+            self, make, args):
+        b = make(99, ram=HOST_RAM_HEADROOM_BYTES // 2)
+        assert b.ram_holds_context(*args) == "fits"
+
+    def test_with_ram_under_the_headroom_a_copy_is_skipped_not_refused(self, make):
+        b = make(99, ram=HOST_RAM_HEADROOM_BYTES // 2)
+        assert b.ram_holds_context(16384, True, 4000, 8192, True) == "fits_without_carry"
+
+    def test_unreadable_ram_is_not_a_refusal(self, make):
+        b = make(99, ram=None)
+        assert b.ram_holds_context(10 ** 7, False, 10 ** 6, 0, True) == "fits"
+
+
+def _gate(answers, calls):
+    def check(target, offload_kqv, carried, current, current_kqv):
+        calls.append((target, offload_kqv, carried, current, current_kqv))
+        return answers(target, offload_kqv)
+    return check
+
+
+class TestPrefillFreshContext:
+    def test_a_grow_ram_cannot_hold_is_refused_and_the_live_context_kept(self):
+        calls = []
+        llm = _llm(4096, vram_check=lambda t, c: False)
+        llm._ram_check = _gate(lambda t, k: "no", calls)
+        cached = list(llm._cached_tokens)
+        api, _cp = _api()
+        with patch(API, api):
+            with pytest.raises(ContextCapacityExceededError) as caught:
+                llm._prefill_fresh_context(list(range(100)), needed=5000)
+        assert api.llama_free.call_count == 0
+        assert api.llama_init_from_model.call_count == 0
+        assert (llm._ctx_ptr, llm._ctx_capacity, llm._cached_tokens) == (222, 4096, cached)
+        assert calls == [(8192, False, len(cached), 4096, True)]
+        assert "system RAM" in str(caught.value)
+
+    def test_a_grow_that_fits_is_created(self):
+        calls = []
+        llm = _llm(4096, vram_check=lambda t, c: False)
+        llm._ram_check = _gate(lambda t, k: "fits", calls)
+        api, cp = _api()
+        with patch(API, api):
+            llm._prefill_fresh_context(list(range(100)), needed=5000)
+        assert (llm._ctx_capacity, cp.offload_kqv) == (8192, False)
+        assert len(calls) == 1
+
+    def test_only_the_copy_does_not_fit_so_it_reprefills(self):
+        llm = _llm(4096, vram_check=lambda t, c: True, cached=list(range(100)))
+        llm._ram_check = _gate(lambda t, k: "fits_without_carry", [])
+        api, _cp = _api()
+        with patch(API, api), patch.object(type(llm), "_snapshot_cache") as snap:
+            llm._prefill_fresh_context(list(range(200)), needed=5000)
+        snap.assert_not_called()
+        assert llm._ctx_capacity == 8192
+
+    def test_a_fallback_ram_cannot_hold_is_not_attempted(self):
+        llm = _llm(4096, vram_check=lambda t, c: True, cached=[])
+        llm._ram_check = _gate(lambda t, k: "fits" if k else "no", [])
+        api, _cp = _api(init=[0, 555])
+        with patch(API, api):
+            with pytest.raises(RuntimeError) as caught:
+                llm._prefill_fresh_context(list(range(100)), needed=5000, ram_fallback=True)
+        assert api.llama_init_from_model.call_count == 1
+        assert "with the KV cache in VRAM" in str(caught.value)
+
+    def test_without_a_gate_nothing_changes(self):
+        llm = _llm(4096, vram_check=lambda t, c: True)
+        api, _cp = _api()
+        with patch(API, api):
+            llm._prefill_fresh_context(list(range(100)), needed=5000)
+        assert llm._ctx_capacity == 8192
+
+
+class TestMidReply:
+    def test_a_refusal_mid_reply_ends_with_length_and_keeps_the_context(self):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: t <= 4096, cached=[])
+        llm._ram_check = _gate(lambda t, k: "no", [])
+        api, _cp, created = _capacity_api(llm)
+        out = _generate(llm, api, prompt=list(range(1, 301)), max_new_tokens=8192)
+        assert llm.last_finish_reason == "length"
+        assert 0 < len(out) < 8192
+        assert created == []
+        assert llm._ctx_ptr == 222 and llm._ctx_capacity == 4096
+
+
+class TestSlots:
+    def test_slots_recreate_is_gated(self):
+        llm = _llm(4096, vram_check=lambda t, c: False)
+        llm._ram_check = _gate(lambda t, k: "no", [])
+        api, _cp = _api()
+        with patch(API, api):
+            with pytest.raises(ContextCapacityExceededError):
+                llm._recreate_slots_context(16384, False)
+        assert api.llama_free.call_count == 0
+        assert (llm._ctx_ptr, llm._ctx_capacity) == (222, 4096)
+        assert api.llama_memory_clear.call_count == 1
+        assert llm._cached_tokens == []

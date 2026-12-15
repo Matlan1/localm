@@ -245,10 +245,72 @@ class TestFullOffloadUnchanged:
     def test_full_offload_prints_from_free_vram(self, make, monkeypatch):
         printed = []
         monkeypatch.setattr(_sizing.console, "print", lambda s, *a, **k: printed.append(s))
-        b, _ = make(99, vram=80 * GIB, ram=1 * GIB)
-        assert b._effective_ctx_max() == 65536
-        assert printed == ["[dim]  ctx auto : window may grow to 65,536 tokens "
+        b, _ = make(99, vram=8 * GIB, ram=1 * GIB)
+        window = b._auto_ctx_sized(capped=False)[0]
+        assert b._effective_ctx_max() == window
+        assert printed == [f"[dim]  ctx auto : window may grow to {window:,} tokens "
                            "(from free VRAM)[/dim]"]
+
+
+class TestCeilingPastVram:
+    """The automatic ceiling is the larger of the VRAM window and the window
+    whose whole KV cache fits free system RAM, at most the trained window, with
+    no 65536 clamp; the window a load is PLANNED for keeps that bound."""
+
+    @staticmethod
+    def _spill(b, gpu_layers, ram):
+        held = b._cpu_held_weight_bytes(gpu_layers)
+        return ((ram - held - HOST_RAM_HEADROOM_BYTES) // PER_TOKEN // 1024) * 1024
+
+    def test_full_offload_ceiling_reaches_the_spill_window(self, make, monkeypatch):
+        printed = []
+        monkeypatch.setattr(_sizing.console, "print", lambda s, *a, **k: printed.append(s))
+        b, _ = make(99, vram=6 * GIB, ram=40 * GIB)
+        vram_window = b._auto_ctx_sized(capped=False)[0]
+        spill = self._spill(b, 99, 40 * GIB)
+        assert spill > max(vram_window, 65536)
+        assert b._effective_ctx_max() == spill
+        assert b.ctx_vram_window == vram_window
+        assert printed == [f"[dim]  ctx auto : window may grow to {spill:,} tokens "
+                           "(from free VRAM, past it in free RAM)[/dim]"]
+
+    def test_partial_offload_ceiling_is_the_larger_of_split_and_spill(self, make):
+        b, _ = make(16, vram=16 * GIB, ram=40 * GIB)
+        window = b._auto_ctx_sized(capped=False)[0]
+        spill = self._spill(b, 16, 40 * GIB)
+        assert b._effective_ctx_max() == max(window, spill) == spill
+
+    def test_a_larger_vram_window_is_kept(self, make):
+        b, _ = make(99, vram=40 * GIB, ram=8 * GIB)
+        window = b._auto_ctx_sized(capped=False)[0]
+        assert window > self._spill(b, 99, 8 * GIB)
+        assert b._effective_ctx_max() == window
+
+    def test_ceiling_stops_at_the_trained_window(self, make):
+        b, _ = make(99, vram=6 * GIB, ram=200 * GIB)
+        b._trained_ctx_cache = 131072
+        assert b._effective_ctx_max() == 131072
+
+    def test_configured_n_ctx_max_still_caps(self, make):
+        b, _ = make(99, vram=6 * GIB, ram=200 * GIB, n_ctx_max=32768)
+        b.ctx_auto = False
+        assert b._effective_ctx_max() == 32768
+
+    def test_ram_unreadable_keeps_the_vram_window(self, make):
+        b, _ = make(99, vram=6 * GIB, ram=None)
+        assert b._effective_ctx_max() == b._auto_ctx_sized(capped=False)[0]
+
+    def test_cpu_only_is_not_compared_twice(self, make):
+        b, _ = make(0, vram=80 * GIB, ram=8 * GIB)
+        assert b._effective_ctx_max() == 25600
+
+    @pytest.mark.parametrize("n_ctx_max", [None, 0, 32768])
+    def test_planning_reserve_stays_bounded_when_the_ceiling_is_large(self, make, n_ctx_max):
+        b, _ = make(99, vram=6 * GIB, ram=200 * GIB, n_ctx_max=n_ctx_max)
+        b.ctx_reserve = 200_000
+        assert b._effective_ctx_max() > 65536
+        assert b.ctx_reserve_limit() == (65536, "auto_cap")
+        assert b._ctx_reserve_tokens() == 65536
 
 
 class TestMultiGpuPlacement:
@@ -289,17 +351,24 @@ class TestMultiGpuPlacement:
         cpu_held = 15 * BLOCK + INPUT
         assert tokens == _ceiling(6 * GIB - cpu_held - HOST_RAM_HEADROOM_BYTES,
                                   PER_TOKEN // 2)
-        assert readers.ram_calls == 1
+        assert readers.ram_calls == 2
         assert printed == [f"[dim]  ctx auto : window may grow to {tokens:,} tokens "
-                           "(from the free VRAM of each GPU and free RAM; "
-                           "no max (n_ctx_max=0))[/dim]"]
+                           "(from the free VRAM of each GPU and free RAM)[/dim]"]
 
-    def test_full_offload_placement_reads_no_ram(self, make):
-        b, readers = make(99, vram=None, ram=1 * GIB, n_ctx_max=0)
+    def test_full_offload_placement_is_not_clamped(self, make):
+        b, _ = make(99, vram=None, ram=1 * GIB)
         b._placement_units = self._units
         placement = self._placement(gpu_blocks=LAYERS, free_each=40 * GIB)
         assert b._placement_ctx_max(placement) > 65536
-        assert readers.ram_calls == 0
+
+    def test_placement_ceiling_reaches_the_spill_window(self, make):
+        b, _ = make(16, vram=None, ram=60 * GIB)
+        b._placement_units = self._units
+        placement = self._placement(gpu_blocks=15, free_each=2 * GIB)
+        held = b._cpu_held_weight_bytes(placement.n_gpu_layers)
+        spill = ((60 * GIB - held - HOST_RAM_HEADROOM_BYTES) // PER_TOKEN // 1024) * 1024
+        assert b._placement_ctx_max(placement) == spill
+        assert b.ctx_vram_window < spill
 
 
 class TestLiveContextKvPlacement:

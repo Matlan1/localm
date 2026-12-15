@@ -110,11 +110,10 @@ class TestReserveLimit:
         assert b.ctx_reserve_limit() == (100, "n_ctx_max")
         assert b._ctx_reserve_tokens() == 100
 
-    def test_the_automatic_ceiling_caps_it_unless_n_ctx_max_is_0(self, tmp_path):
-        capped = _backend(_moe_model(tmp_path), ctx_reserve=10**6, n_ctx_max=16384)
+    @pytest.mark.parametrize("n_ctx_max", [16384, 0])
+    def test_automatic_sizing_caps_the_planned_window(self, tmp_path, n_ctx_max):
+        capped = _backend(_moe_model(tmp_path), ctx_reserve=10**6, n_ctx_max=n_ctx_max)
         assert capped.ctx_reserve_limit() == (capped._AUTO_CTX_MAX, "auto_cap")
-        assert _backend(_moe_model(tmp_path, "u.gguf"),
-                        ctx_reserve=10**6).ctx_reserve_limit() == (None, None)
 
     def test_never_below_n_ctx(self, tmp_path):
         b = _backend(_trained_moe(tmp_path, 16), ctx_reserve=RESERVE)

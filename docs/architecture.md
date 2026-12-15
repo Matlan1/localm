@@ -415,13 +415,12 @@ comes back empty, the bridge carries a bounded digest of excerpts from the
 removed turns instead, and compaction never raises. Used by `localm run`
 interactive chat and by the server before a chat request that nearly fills
 the context; a client disconnect stops the server's summary generation.
-The server compacts instead of reloading the model with a larger window when
-the system prompt, the recent messages it keeps, a summary and the reply buffer fit
-the window and the request declares no window of its own (`min_context`,
-`context_reserve`); otherwise it reloads first, asking for at least twice the window when the
-prompt does not fit, or for the declared window (rounded up to a multiple of
-4096) when the request declares one, never more than the model's limit, and compacts only if the window is still too small
-afterwards.
+A loaded model's context grows in place, without a reload, up to the ceiling
+the model computes from the free VRAM and system RAM; before a prompt that
+passes the reported ceiling the server asks the model to compute it again from
+the memory available now. Only a conversation past that ceiling is compacted.
+A reload to grow the window is a last resort, made at most once per model and
+logged as a defect.
 The server compacts down to half the window, keeping as many recent messages
 as fit, and keeps each summary in memory per engine, keyed by a hash of the
 messages it covers: a later request that resends the same conversation gets

@@ -68,15 +68,6 @@ class TestGrowInsteadOfRefuse:
         assert backend.effective_ctx_max == hs._CONTEXT_GROW_STEP
         assert backend.loads == 1, "one reload"
 
-    def test_a_declared_context_reserve_grows_a_window_the_prompt_fits(self):
-        backend = _GrowableBackend(capacity=8192)
-        client = TestClient(create_app(_EngineWithBackend(backend)))
-
-        resp = _post_chat(client, "hi", context_reserve=32768)
-
-        assert resp.status_code == 200, resp.text
-        assert backend.effective_ctx_max == 32768
-
     def test_a_window_that_already_holds_the_request_is_not_reloaded(self):
         backend = _GrowableBackend(capacity=32768)
         client = TestClient(create_app(_EngineWithBackend(backend)))
@@ -601,3 +592,136 @@ class TestRequestedWindowSizesTheLoad:
 
         assert seen == [8192]
         assert engine.context_capacity() == 8192
+
+
+class _LiveCeilingBackend(_GrowableBackend):
+    """A backend that recomputes its context ceiling from the memory available
+    when asked (``refresh_ctx_ceiling``), the way GgufBackend does: its loaded
+    window grows in place up to *ceiling* without a reload."""
+
+    def __init__(self, capacity, ceiling):
+        super().__init__(capacity)
+        self.ceiling = ceiling
+        self.refreshes = 0
+
+    def refresh_ctx_ceiling(self):
+        self.refreshes += 1
+        self.effective_ctx_max = self.ceiling
+        return self.ceiling
+
+
+def _fit(engine, prompt_tokens, declared=None, messages=()):
+    hs._engines["test-cap-model"] = engine
+    said = []
+
+    async def _go():
+        return await hs.fit_context_window(engine, prompt_tokens, declared, list(messages),
+                                           on_status=said.append)
+    answering, capacity = asyncio.run(_go())
+    return answering, capacity, said
+
+
+class TestGrowsInPlace:
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.parametrize("size", [150, 1000, 6000])
+    def test_every_prompt_up_to_the_live_ceiling_never_reaches_a_reload(self, size, stream):
+        backend = _LiveCeilingBackend(capacity=100, ceiling=8192)
+        client = TestClient(create_app(_EngineWithBackend(backend)))
+
+        resp = _post_chat(client, "x" * size, stream=stream)
+
+        assert resp.status_code == 200, resp.text
+        if stream:
+            codes, errored = _stream_statuses(resp)
+            assert not errored and "growing_context" not in codes
+        assert backend.loads == 0 and backend.ctx_reserve == 0
+        assert backend.refreshes == 1
+        assert backend.effective_ctx_max == 8192
+
+    def test_a_prompt_inside_the_window_does_not_ask_the_worker(self):
+        backend = _LiveCeilingBackend(capacity=4096, ceiling=8192)
+        engine = _EngineWithBackend(backend)
+        answering, capacity, _said = _fit(engine, 100)
+        assert answering is engine and capacity == 4096
+        assert backend.refreshes == 0
+
+    def test_past_the_real_ceiling_the_chat_compacts_and_nothing_reloads(self):
+        backend = _LiveCeilingBackend(capacity=4096, ceiling=16384)
+        client = TestClient(create_app(_EngineWithBackend(backend)))
+        messages = _long_chat(19)
+        assert 16384 - 2048 < backend.count_messages_tokens(messages) <= 16384
+
+        resp = _post_messages(client, messages)
+
+        assert resp.status_code == 200, resp.text
+        assert resp.headers["X-Localm-Context-Compacted"] == "1"
+        assert backend.loads == 0
+
+    def test_a_declared_window_past_the_ceiling_is_served_and_asked_of_the_next_load(self):
+        backend = _LiveCeilingBackend(capacity=4096, ceiling=8192)
+        engine = _EngineWithBackend(backend)
+        answering, capacity, said = _fit(engine, 100, declared=65536)
+        assert answering is engine and capacity == 8192
+        assert backend.loads == 0
+        assert hs._requested_context["test-cap-model"] == 65536
+        short = [s for s in said if getattr(s, "code", None) == "window_short"]
+        assert [s.args for s in short] == [{"have": "8192", "wanted": "65536"}]
+        _fit(engine, 100, declared=65536)
+        assert len([s for s in said if getattr(s, "code", None) == "window_short"]) == 1
+
+    def test_a_declared_window_through_the_route_reloads_nothing(self):
+        backend = _LiveCeilingBackend(capacity=4096, ceiling=8192)
+        client = TestClient(create_app(_EngineWithBackend(backend)))
+        resp = _post_chat(client, "hi", context_reserve=65536)
+        assert resp.status_code == 200, resp.text
+        assert backend.loads == 0 and backend.ctx_reserve == 0
+
+    def test_the_last_resort_warns_as_a_defect_and_runs_once(self, caplog):
+        import logging
+        backend = _LiveCeilingBackend(capacity=100, ceiling=100)
+        client = TestClient(create_app(_EngineWithBackend(backend)))
+
+        with caplog.at_level(logging.WARNING, logger="localm"):
+            first = _post_chat(client, "x" * 150)
+            second = _post_chat(client, "x" * 6000)
+
+        assert first.status_code == 200, first.text
+        assert second.status_code == 413
+        assert backend.loads == 1
+        defects = [r for r in caplog.records if "is a defect" in r.getMessage()]
+        assert len(defects) == 1 and defects[0].levelno == logging.WARNING
+
+
+class _TrainedBackend(_LiveCeilingBackend):
+    def __init__(self, capacity, ceiling, trained, limit):
+        super().__init__(capacity, ceiling)
+        self._limit = limit
+        self.trained = trained
+
+    def _trained_ctx(self):
+        return self.trained
+
+
+class TestOverflowNamesTheRealLimit:
+    @pytest.mark.parametrize("capacity, trained, limit, reason", [
+        (262144, 262144, (65536, "auto_cap"), "trained"),
+        (100000, 262144, (65536, "auto_cap"), "auto_cap"),
+        (20000, 40960, (40960, "trained"), "auto_cap"),
+        (40960, 40960, (40960, "trained"), "trained"),
+        (8192, None, (8192, "n_ctx_max"), "n_ctx_max"),
+    ])
+    def test_the_reason_follows_the_live_ceiling(self, capacity, trained, limit, reason):
+        engine = _EngineWithBackend(_TrainedBackend(capacity, capacity, trained, limit))
+        assert hs.context_limit_reason(engine, capacity) == reason
+
+    def test_a_memory_limit_names_memory_not_a_setting(self):
+        text = hs.context_overflow_detail(300000, 262144, limit="auto_cap")
+        assert "free VRAM and system RAM" in text and "n_ctx_max" not in text
+
+    def test_the_route_names_the_trained_window(self):
+        backend = _TrainedBackend(100, 4096, 4096, (4096, "trained"))
+        client = TestClient(create_app(_EngineWithBackend(backend)))
+        resp = _post_chat(client, "x" * 6000)
+        assert resp.status_code == 413
+        assert "trained for" in resp.json()["detail"]
+        assert backend.loads == 0

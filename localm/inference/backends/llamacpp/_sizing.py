@@ -1226,19 +1226,19 @@ class VramSizingMixin:
         """The context ceiling of a load placed by *placement*: with ctx_auto,
         the largest window every device still holds once the configured
         embedder's expected footprint is shared among them
-        (``Placement.max_ctx``), clamped to ``_AUTO_CTX_MAX`` unless
-        n_ctx_max is 0, rounded down to whole KiB of tokens and floored at
-        ``_AUTO_CTX_MIN`` and :meth:`_ctx_reserve_tokens`; without ctx_auto,
-        n_ctx_max as configured. A placement that leaves layers on the CPU is
-        also held to the window whose KV cache for those layers fits free
-        system RAM (:meth:`_ram_ctx_tokens`), the reserved window included.
+        (``Placement.max_ctx``), rounded down to whole KiB of tokens and
+        floored at ``_AUTO_CTX_MIN`` and :meth:`_ctx_reserve_tokens`; without
+        ctx_auto, n_ctx_max as configured. A placement that leaves layers on
+        the CPU is also held to the window whose KV cache for those layers fits
+        free system RAM (:meth:`_ram_ctx_tokens`), the reserved window
+        included. The ceiling is then the larger of that window and the window
+        whose whole KV cache fits free system RAM (:meth:`_ceiling_past_vram`).
         None for a model that keeps no KV cache."""
         if self._keeps_no_kv_cache():
             return None
         n_ctx_max = getattr(self, "n_ctx_max", None)
         if not getattr(self, "ctx_auto", False):
             return n_ctx_max
-        unlimited = n_ctx_max == 0
         share = -(-embedder_ctx_reservation_bytes() // max(1, len(placement.loads)))
         tokens = placement.max_ctx(self.n_ctx, reserve_each=share)
         if tokens is None:
@@ -1263,12 +1263,10 @@ class VramSizingMixin:
                     floor = min(floor, (ram // 1024) * 1024)
                     source += " and free RAM"
         tokens = (tokens // 1024) * 1024
-        if not unlimited:
-            tokens = min(self._AUTO_CTX_MAX, tokens)
         tokens = int(max(self._AUTO_CTX_MIN, floor, tokens))
-        extra = "; no max (n_ctx_max=0)" if unlimited else ""
+        tokens, source = self._ceiling_past_vram(tokens, placement.n_gpu_layers, source)
         console.print(f"[dim]  ctx auto : window may grow to {tokens:,} tokens "
-                      f"({source}{extra})[/dim]")
+                      f"({source})[/dim]")
         return tokens
 
     @staticmethod
@@ -2421,6 +2419,121 @@ class VramSizingMixin:
         return max((spare - HOST_RAM_HEADROOM_BYTES) // per_token,
                    min(spare // per_token, self._AUTO_CTX_FALLBACK))
 
+    def _spill_ctx_tokens(self, gpu_layers: int) -> Optional[int]:
+        """Tokens of context whose WHOLE KV cache, the draft source's KV bytes
+        per token included, fits available system RAM beside the weights a load
+        with *gpu_layers* on the GPU keeps there (:meth:`_ram_ctx_tokens`): the
+        window a context reaches with its KV cache in system RAM. None when
+        available RAM cannot be read or the model keeps no KV per token."""
+        per_token = self._kv_bytes_per_token() + self._spec_kv_per_token()
+        if per_token <= 0:
+            return None
+        return self._ram_ctx_tokens(gpu_layers, per_token)
+
+    def _host_kv_bytes(self, n_ctx: int, offload_kqv: bool) -> int:
+        """Bytes of system RAM the KV cache of an *n_ctx*-token context takes:
+        the whole KV cache and the draft source's KV when *offload_kqv* is
+        False or no layer is on the GPU, else the share of the layers left on
+        the CPU (:meth:`_kv_shares`)."""
+        if n_ctx <= 0:
+            return 0
+        per_token = self._kv_bytes_per_token()
+        gpu_layers = self._ctx_gpu_layers()
+        if not offload_kqv or gpu_layers == 0:
+            return int(n_ctx) * (per_token + self._spec_kv_per_token())
+        vram, _ram = self._kv_shares(gpu_layers)
+        return int(n_ctx) * (per_token - int(per_token * vram))
+
+    def ram_holds_context(self, n_ctx: int, offload_kqv: bool, carried_tokens: int,
+                          current_ctx: int, current_offload_kqv: bool) -> str:
+        """Whether available system RAM holds a new context of *n_ctx* tokens
+        whose KV cache is placed by *offload_kqv*, replacing a live context of
+        *current_ctx* tokens placed by *current_offload_kqv* (0 when there is
+        none; its RAM share is freed by the replacement), with a host copy of
+        *carried_tokens* tokens of KV state taken before the free and released
+        after it. Charged: the copy plus the growth of the RAM share
+        (:meth:`_host_kv_bytes`), against available RAM
+        (:func:`ram_reading`) less :data:`HOST_RAM_HEADROOM_BYTES`, never below
+        0: a recreate that charges nothing always fits.
+
+        Returns ``"fits"``, ``"fits_without_carry"`` (only the copy does not
+        fit) or ``"no"``. ``"fits"`` when available RAM cannot be read. Never
+        raises."""
+        try:
+            _total, available = ram_reading()
+        except Exception as exc:  # contracted not to raise - surface if it does
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("ctx RAM check: reading system RAM raised %s", type(exc).__name__)
+            return "fits"
+        if available is None:
+            return "fits"
+        room = max(0, int(available) - HOST_RAM_HEADROOM_BYTES)
+        growth = max(0, self._host_kv_bytes(n_ctx, offload_kqv)
+                     - self._host_kv_bytes(current_ctx, current_offload_kqv))
+        copy = max(0, int(carried_tokens)) * (self._kv_bytes_per_token()
+                                              + self._spec_kv_per_token())
+        if growth + copy <= room:
+            return "fits"
+        if growth <= room:
+            return "fits_without_carry"
+        return "no"
+
+    def live_ctx_ceiling(self, live_n_ctx: int, live_offload_kqv: bool) -> Optional[int]:
+        """The automatic context ceiling of a loaded model now, with a live
+        context of *live_n_ctx* tokens placed by *live_offload_kqv*: the larger
+        of :attr:`ctx_vram_window` and the window whose whole KV cache, the
+        draft source's included, fits the available system RAM plus the RAM the
+        live context's KV cache already takes (:meth:`_host_kv_bytes`), less
+        :data:`HOST_RAM_HEADROOM_BYTES`, rounded down to whole KiB of tokens, at
+        most the model's trained window and never below *live_n_ctx*. The
+        weights are resident and not charged again. None without ``ctx_auto``,
+        without :attr:`ctx_vram_window`, when available RAM cannot be read, or
+        when the model keeps no KV per token."""
+        if not getattr(self, "ctx_auto", False) or self.ctx_vram_window is None:
+            return None
+        per_token = self._kv_bytes_per_token() + self._spec_kv_per_token()
+        if per_token <= 0:
+            return None
+        _total, available = ram_reading()
+        if available is None:
+            return None
+        room = (int(available) + self._host_kv_bytes(live_n_ctx, live_offload_kqv)
+                - HOST_RAM_HEADROOM_BYTES)
+        spill = (max(0, room) // per_token // 1024) * 1024
+        ceiling = max(int(self.ctx_vram_window), spill)
+        trained = self._trained_ctx()
+        if trained:
+            ceiling = min(ceiling, trained)
+        return max(int(live_n_ctx), ceiling)
+
+    # The window the last automatic ceiling found for the KV cache where the
+    # load places it, before the system-RAM window was compared
+    # (_ceiling_past_vram); None before any.
+    ctx_vram_window: Optional[int] = None
+
+    def _ceiling_past_vram(self, window: int, gpu_layers: int,
+                           source: str) -> tuple[int, str]:
+        """``(ceiling, source)`` for an automatic ceiling whose KV cache, where
+        the load places it, holds *window* tokens: the larger of *window* and
+        the window whose whole KV cache fits free system RAM
+        (:meth:`_spill_ctx_tokens` for *gpu_layers*, rounded down to whole KiB
+        of tokens; compared only when *gpu_layers* puts a layer on the GPU),
+        at most the model's trained window (:meth:`_trained_ctx`) and never
+        below ``n_ctx``. *source* gets ``", past it in free RAM"`` when the
+        system-RAM window is the larger. Sets :attr:`ctx_vram_window` to
+        *window*."""
+        self.ctx_vram_window = int(window)
+        ceiling = int(window)
+        on_gpu = gpu_layers != 0 and not getattr(self, "runtime_has_no_gpu", False)
+        spill = self._spill_ctx_tokens(gpu_layers) if on_gpu else None
+        if spill is not None and (spill // 1024) * 1024 > ceiling:
+            ceiling = (spill // 1024) * 1024
+            source += ", past it in free RAM"
+        trained = self._trained_ctx()
+        if trained:
+            ceiling = max(int(self.n_ctx), min(ceiling, trained))
+        return ceiling, source
+
     def _auto_ctx_sized(self, capped: bool = True,
                         split_budget: Optional[tuple[int, int]] = None
                         ) -> tuple[int, str]:
@@ -2515,24 +2628,23 @@ class VramSizingMixin:
                            ) -> Optional[int]:
         """The context ceiling to use for this load (auto or configured).
 
-        ctx_auto sizes the ceiling from the free memory the KV cache lands in
-        (:meth:`_auto_ctx_sized`) and prints where it came from. n_ctx_max==0
-        means the user asked for NO fixed ceiling; combined with ctx_auto that
-        lifts the conservative _AUTO_CTX_MAX safety clamp so the window can use
-        the full budget. When ctx_auto is off, n_ctx_max is used verbatim
-        (0/None already mean unlimited downstream). ``split_budget`` is passed
-        to :meth:`_auto_ctx_max`. A model that keeps no KV cache (a diffusion
-        model) gets None: its fixed window is reported by the worker at load."""
+        ctx_auto sizes the ceiling from the free memory the KV cache can use:
+        the window where the load places the KV cache (:meth:`_auto_ctx_sized`,
+        without its _AUTO_CTX_MAX clamp) or, when larger, the window whose whole
+        KV cache fits free system RAM (:meth:`_ceiling_past_vram`), and prints
+        where it came from; n_ctx_max is not read then. When ctx_auto is off,
+        n_ctx_max is used verbatim (0/None already mean unlimited downstream).
+        ``split_budget`` is passed to :meth:`_auto_ctx_sized`. A model that
+        keeps no KV cache (a diffusion model) gets None: its fixed window is
+        reported by the worker at load."""
         if self._keeps_no_kv_cache():
             return None
         if self.ctx_auto:
-            unlimited = (self.n_ctx_max == 0)
-            auto, source = self._auto_ctx_sized(capped=not unlimited,
-                                                split_budget=split_budget)
-            extra = "; no max (n_ctx_max=0)" if unlimited else ""
+            window, source = self._auto_ctx_sized(capped=False, split_budget=split_budget)
+            auto, source = self._ceiling_past_vram(window, self._ctx_gpu_layers(), source)
             console.print(
                 f"[dim]  ctx auto : window may grow to {auto:,} tokens "
-                f"({source}{extra})[/dim]"
+                f"({source})[/dim]"
             )
             return auto
         return self.n_ctx_max
@@ -2587,17 +2699,16 @@ class VramSizingMixin:
         """``(tokens, reason)``: the largest context window a load of this
         model may keep usable, and what sets it: "trained" (the model's
         trained window, :meth:`_trained_ctx`), "n_ctx_max" (ctx_auto off with
-        ``n_ctx_max`` set) or "auto_cap" (ctx_auto on with ``n_ctx_max`` not 0,
-        ``_AUTO_CTX_MAX``), the smallest of those that apply; ``(None, None)``
-        when none does."""
+        ``n_ctx_max`` set) or "auto_cap" (ctx_auto on, ``_AUTO_CTX_MAX``), the
+        smallest of those that apply; ``(None, None)`` when none does. It bounds
+        the window a load is planned for, not the context ceiling."""
         limits = []
         trained = self._trained_ctx()
         if trained:
             limits.append((trained, "trained"))
         n_ctx_max = getattr(self, "n_ctx_max", None)
         if getattr(self, "ctx_auto", False):
-            if n_ctx_max != 0:
-                limits.append((self._AUTO_CTX_MAX, "auto_cap"))
+            limits.append((self._AUTO_CTX_MAX, "auto_cap"))
         elif n_ctx_max:
             limits.append((int(n_ctx_max), "n_ctx_max"))
         if not limits:
@@ -2614,21 +2725,6 @@ class VramSizingMixin:
         if limit:
             want = min(want, limit)
         return max(n_ctx, want)
-
-    def _apply_moe_cpu_floor(self, budget: _AutoLayerBudget) -> _AutoLayerBudget:
-        """*budget* with ``moe_cpu_layers`` raised to the backend's
-        ``moe_cpu_floor`` (at most the model's routed-expert layers) when this
-        load chooses its own n_cpu_moe (:meth:`_trades_experts_for_context`)
-        and keeps every layer on the GPU; *budget* unchanged otherwise."""
-        floor = int(getattr(self, "moe_cpu_floor", 0) or 0)
-        if (floor <= budget.moe_cpu_layers or budget.layers < self._DEFAULT_GPU_LAYERS
-                or not self._trades_experts_for_context()):
-            return budget
-        by_layer = self._moe_expert_bytes_by_layer()
-        floor = min(floor, max(by_layer) + 1)
-        if floor <= budget.moe_cpu_layers:
-            return budget
-        return budget._replace(moe_cpu_layers=floor)
 
     def _trades_experts_for_context(self) -> bool:
         """True when this load chooses its n_cpu_moe itself for a model with
@@ -3261,7 +3357,6 @@ class VramSizingMixin:
                        "n_gpu_layers=%s", self.n_gpu_layers)
             self._record_gpu_sizing("unmeasurable", self.n_gpu_layers)
             return self.n_gpu_layers
-        budget = self._apply_moe_cpu_floor(budget)
         if budget.moe_cpu_layers > 0:
             self.effective_n_cpu_moe = budget.moe_cpu_layers
         auto = budget.layers
