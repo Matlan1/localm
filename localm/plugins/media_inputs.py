@@ -2,8 +2,6 @@
 """The routes that list a media plugin's active ComfyUI workflow inputs for the
 media page, and save which of its fields the page shows."""
 
-from __future__ import annotations
-
 import importlib
 import json
 

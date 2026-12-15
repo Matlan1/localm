@@ -450,3 +450,32 @@ def test_upload_input_refuses_a_non_media_file_before_sending(tmp_path, monkeypa
     with pytest.raises(ValueError):
         comfy_client.upload_input(secret, "http://127.0.0.1:1", "audio")
     assert sent == []
+
+
+# --- the reporter's workflow against ComfyUI's own /object_info (v0.47.0, ComfyUI-GGUF) ---
+
+def _real_info() -> dict:
+    return json.loads((FIXTURES / "wan22_flf_object_info.json").read_text(encoding="utf-8"))
+
+
+def test_real_object_info_names_wan_flf_outputs():
+    info = _real_info()
+    assert info["WanFirstLastFrameToVideo"]["output_name"] == ["positive", "negative", "latent"]
+    wf = _flf()
+    chain = ci.sampler_chain(wf, info)
+    assert chain == ["11", "12"]
+    pos, neg = ci.sampler_text_nodes(wf, "11", info)
+    assert (pos, neg) == (["8"], ["9"])
+
+
+def test_real_object_info_inputs_and_fields():
+    info, wf = _real_info(), _flf()
+    loaders = ci.media_inputs(wf, info)
+    assert [(m["node_id"], m["role"], m["filled"], m["required"]) for m in loaders] == [
+        ("1", "start_image", False, True), ("17", "end_image", False, True)]
+    keys = {f["key"] for f in ci.widget_inputs(wf, info)}
+    assert {"6.shift", "7.shift", "11.sampler_name", "14.fps", "8.text"} <= keys
+    assert not keys & {"1.image", "17.image", "4.unet_name", "16.clip_name", "15.filename_prefix"}
+    with pytest.raises(ci.MissingMediaInputs) as exc:
+        ci.bind_media_inputs(wf, {"start_image": "s.png"}, info)
+    assert "End image" in str(exc.value)
