@@ -13,7 +13,7 @@
 "use strict";
 
 import { lsSetScoped } from "./chat.js";
-import { $, authHeaders, confirmDanger, el, fetchImageURL, openModal, promptText, toast } from "./helpers.js";
+import { $, authHeaders, confirmDanger, copyText, el, fetchImageURL, openModal, promptText, toast } from "./helpers.js";
 import { onLanguageReload, t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { pickDirectory } from "./picker.js";
@@ -315,10 +315,8 @@ export function createGallery(cfg) {
       const copyPath = el("button", "btn-secondary", t("mediaGallery.copyPath"));
       copyPath.title = item.path || "";
       copyPath.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(item.path || item.name);
-          toast(t("mediaGallery.pathCopied"));
-        } catch (e) { toast(t("mediaGallery.copyPathFailed", { message: e.message }), true); }
+        const ok = await copyText(item.path || item.name);
+        toast(ok ? t("mediaGallery.pathCopied") : t("chat.copyBlocked"), !ok);
       };
       actions.appendChild(copyPath);
 

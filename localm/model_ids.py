@@ -32,7 +32,7 @@ CONFIG_MAP_KEYS = ("model_avatar_overrides",)
 # cover native_models.media_keys for every media. See
 # test_native_setting_keys_cover_every_media_slot.
 NATIVE_NAME_KEYS = ("model", "vae", "clip_l", "clip_g", "t5xxl", "llm", "llm_vision",
-                    "clip_vision", "dit", "text_encoder", "lm")
+                    "clip_vision", "high_noise_model", "dit", "text_encoder", "lm")
 
 
 @dataclass(frozen=True)

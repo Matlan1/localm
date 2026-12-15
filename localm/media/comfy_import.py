@@ -20,6 +20,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
+from localm.media.comfy_inputs import TERMINAL_CONDITIONERS, trace_text_nodes
+
 MAX_NODES = 2000
 
 WIDGETS = {
@@ -558,25 +560,32 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
             _map(part, "sampling settings")
         for noise in g.of(("RandomNoise",)):
             used.add(noise)
+        api = {nid: {"class_type": n["class_type"],
+                     "inputs": {k: ([v.node, v.slot] if isinstance(v, _Link) else v)
+                                for k, v in n["inputs"].items()}}
+               for nid, n in g.nodes.items()}
         for side, key in (("positive", "prompt"), ("negative", "negative_prompt")):
             if media == "music":
                 break
             v = view[side]
             if not isinstance(v, _Link):
                 continue
-            src = v.node if g.nodes.get(v.node, {}).get("class_type") in (
-                "CLIPTextEncode", "ConditioningZeroOut") else g.upstream(
-                    v.node, ("conditioning", "conditioning_1", "positive", "negative"),
-                    ("CLIPTextEncode", "ConditioningZeroOut"))
-            if src is None:
+            if g.nodes.get(v.node, {}).get("class_type") in TERMINAL_CONDITIONERS:
+                used.add(v.node)
                 continue
-            used.add(src)
-            if g.nodes[src]["class_type"] == "ConditioningZeroOut":
-                continue
-            text = g.value(src, "text", notes)
-            if isinstance(text, str):
-                _set_param(key, text, src)
-                _map(src, key.replace("_", " "))
+            texts = [nid for nid in trace_text_nodes(api, [v.node, v.slot], side, None)
+                     if g.nodes[nid]["class_type"] == "CLIPTextEncode"]
+            for i, src in enumerate(texts):
+                used.add(src)
+                if i:
+                    notes.append(f"{g.label(src)}: a further prompt joined on the "
+                                 f"{side} side was not kept; the built-in backend "
+                                 "takes one prompt.")
+                    continue
+                text = g.value(src, "text", notes)
+                if isinstance(text, str):
+                    _set_param(key, text, src)
+                    _map(src, key.replace("_", " "))
         guide = g.upstream(sampler, ("positive", "guider", "conditioning"), ("FluxGuidance",))
         guides = g.of(("FluxGuidance",))
         guide = guide or (guides[0] if guides else None)

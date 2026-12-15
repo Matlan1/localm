@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Optional
+from typing import Any, Optional
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -32,6 +32,7 @@ from localm.inference.http_server import path_formatter, principal_id
 from localm.audit import carry_request_privacy
 from localm.media import gallery, held
 from localm.media import paths as media_paths
+from localm.media import request_inputs
 from localm.media.native_models import (
     MAX_LORAS, LoraChoice, check_generation_extras, check_request,
 )
@@ -59,6 +60,12 @@ class VideoRequest(BaseModel):
     cfg: float | None = Field(None, allow_inf_nan=False)
     seed: int | None = None
     input_image: str | None = None    # path on this machine (image-to-video)
+    end_image: str | None = None      # path on this machine (last frame)
+    # {input: path} more input files: a loader's node id, its title or a role
+    # (start_image, end_image).
+    images: dict[str, str] | None = None
+    # {node_id: {input_name: value}} the workflow's own fields (ComfyUI only).
+    workflow_inputs: dict[str, dict[str, Any]] | None = None
     # {node_id: {input_name: value}} - see comfy_client.workflow_model_slots /
     # apply_model_overrides. Picked from the Workflow panel's model dropdowns.
     model_overrides: dict[str, dict[str, str]] | None = None
@@ -133,6 +140,15 @@ async def video(req: VideoRequest, request: Request):
     if req.input_image:
         input_image = media_paths.confined_input_image(req.input_image,
                                                        gallery.may_use(request))
+    files = request_inputs.confined_files(req.images, {"end_image": req.end_image},
+                                          gallery.may_use(request))
+    if "start_image" in files:
+        if input_image is not None:
+            raise HTTPException(400, "Two files were given for start_image "
+                                     "(input_image and images).")
+        input_image = files.pop("start_image")
+    workflow_inputs = request_inputs.check_workflow_inputs(req.workflow_inputs)
+    caller_is_owner = bool(_host is not None and _host.caller_is_owner(request))
     native_choice, native_loras = check_request(req.native_models, req.loras, "video")
     native_extras = check_generation_extras(req.sample_method, req.scheduler, None)
     native_extras = {k: native_extras[k] for k in ("sample_method", "scheduler")
@@ -180,7 +196,14 @@ async def video(req: VideoRequest, request: Request):
             refused = native.refusal(model_overrides=req.model_overrides,
                                      width=req.width, height=req.height,
                                      seconds=req.seconds, fps=req.fps,
-                                     input_image=input_image, s=s, **native_extras)
+                                     input_image=input_image, end_image=files.get("end_image"),
+                                     s=s, **native_extras)
+            if refused:
+                job.push({"type": "line", "text": refused})
+                return False
+            refused = request_inputs.native_refusal(files=files,
+                                                    workflow_inputs=workflow_inputs,
+                                                    start_keys=native.IMAGE_KEYS)
             if refused:
                 job.push({"type": "line", "text": refused})
                 return False
@@ -191,19 +214,17 @@ async def video(req: VideoRequest, request: Request):
             if req.flow_shift is not None:
                 s = dict(s)
                 s["native"] = dict(s.get("native") or {}, flow_shift=req.flow_shift)
-        elif native_loras:
-            job.push({"type": "line", "text":
-                      "LoRAs chosen this way apply to the native backend only."})
-            return False
         elif req.flow_shift is not None:
             job.push({"type": "line", "text":
-                      "Flow shift applies to the native backend; with ComfyUI set it in "
-                      "the workflow."})
+                      "Flow shift applies to the native backend; with ComfyUI set the "
+                      "workflow's own shift field (Add field on the Video page, "
+                      "workflow_inputs in the API, --set on the command line)."})
             return False
         elif native_extras:
             job.push({"type": "line", "text":
                       "Sampler and scheduler apply to the native backend; with ComfyUI "
-                      "set them in the workflow."})
+                      "set the workflow's own sampler fields (Add field on the Video page, "
+                      "workflow_inputs in the API, --set on the command line)."})
             return False
         ok, msg = _backend.ensure_available(
             s, on_progress=lambda t: job.push({"type": "line", "text": t}))
@@ -268,6 +289,14 @@ async def video(req: VideoRequest, request: Request):
             if native_loras:
                 kwargs["loras"] = native_loras
             kwargs.update(native_extras)
+            if not _backend.supports(s, "SUPPORTS_JOB_OPTIONS"):
+                if files:
+                    kwargs["images"] = files
+                if workflow_inputs:
+                    kwargs["workflow_inputs"] = workflow_inputs
+                kwargs["owner"] = caller_is_owner
+            elif "end_image" in files:
+                kwargs["end_image"] = files["end_image"]
             if _backend.supports(s, "SUPPORTS_JOB_OPTIONS"):
                 kwargs["on_preview"] = lambda p: job.push(frame_event(p))
                 kwargs["on_queue_state"] = lambda state: job.progress(phase=state)
@@ -482,7 +511,14 @@ async def video_comfy_launch():
     return {"ok": ok, "message": message, "api_url": s["api_url"]}
 
 
+_host = None
+
+
 def register(host) -> None:
+    global _host
+    _host = host
+    from localm.plugins.media_inputs import make_inputs_router
+    host.mount_router(make_inputs_router("video", "video", _backend, host))
     host.mount_router(_router)
     # Workflow management (list/upload/select/delete) for the Video page, scoped
     # to this plugin's capability.
