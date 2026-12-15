@@ -124,3 +124,99 @@ def test_a_refused_switch_evicts_nothing(tight_box):
     assert hs._engines.get("resident") is resident
     assert hs._active_model_name == "resident"
     assert refusing.load_calls == 0
+
+
+def test_a_refused_switch_cancels_no_other_switch(tight_box):
+    import threading
+    _seat_resident()
+    other = threading.Event()
+    hs._switch_desired = "other"
+    hs._switch_cancel = other
+    hs._switch_loading = "other"
+    refusing = _Refusing("incoming", RuntimeError("'incoming' requires custom code"))
+    try:
+        with pytest.raises(HTTPException):
+            asyncio.run(hs.switch_engine("incoming", lambda n: refusing))
+        assert not other.is_set()
+        assert hs._switch_desired == "other"
+    finally:
+        hs._switch_cancel = None
+        hs._switch_loading = None
+        hs._switch_desired = None
+
+
+class _Passing(_Refusing):
+    def __init__(self, name):
+        super().__init__(name, None)
+        self.preflight_calls = 0
+
+    def preflight(self):
+        self.preflight_calls += 1
+
+    def load(self):
+        self.load_calls += 1
+        self._loaded = True
+
+
+def test_a_passing_preflight_still_evicts_when_room_is_needed(tight_box):
+    resident = _seat_resident()
+    incoming = _Passing("incoming")
+    result = asyncio.run(hs.switch_engine("incoming", lambda n: incoming))
+    assert result["status"] == "loaded"
+    assert incoming.preflight_calls == 1 and incoming.load_calls == 1
+    assert not resident.loaded and resident.unload_calls == 1
+
+
+def test_a_loaded_model_is_not_preflighted_again(tight_box):
+    incoming = _Passing("incoming")
+    incoming._loaded = True
+    hs._engines["incoming"] = incoming
+    hs._engines_lru.append("incoming")
+    hs._inference_sems["incoming"] = hs.InferenceGate()
+    hs._active_model_name = "incoming"
+    result = asyncio.run(hs.switch_engine("incoming", lambda n: pytest.fail("built a second engine")))
+    assert result["status"] == "already_active"
+    assert incoming.preflight_calls == 0
+
+
+def test_a_refusal_is_recorded_as_a_failed_load(tight_box):
+    _seat_resident()
+    refusing = _Refusing("incoming", RuntimeError("'incoming' requires custom code"))
+    hs._routing_latch.clear()
+    with pytest.raises(HTTPException):
+        asyncio.run(hs.switch_engine("incoming", lambda n: refusing))
+    failure = hs._routing_latch.failure("incoming")
+    assert failure is not None and "requires custom code" in failure.reason
+
+
+def test_an_oserror_refusal_is_a_503_too(tight_box):
+    resident = _seat_resident()
+    refusing = _Refusing("incoming", FileNotFoundError("Split GGUF is incomplete"))
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(hs.switch_engine("incoming", lambda n: refusing))
+    assert caught.value.status_code == 503
+    assert "Split GGUF is incomplete" in str(caught.value.detail)
+    assert resident.loaded
+
+
+def test_the_engine_built_for_preflight_is_the_one_that_loads(tight_box):
+    _seat_resident()
+    built = []
+
+    def factory(name):
+        built.append(name)
+        return _Passing(name)
+
+    asyncio.run(hs.switch_engine("incoming", factory))
+    assert built == ["incoming"]
+
+
+def test_a_resident_that_would_now_be_refused_is_kept_as_loaded(tight_box):
+    resident = _seat_resident()
+    resident.preflight = lambda: (_ for _ in ()).throw(RuntimeError("requires custom code"))
+
+    async def ask():
+        return await hs._switch_reload_allowed(asyncio.get_running_loop(), "resident", resident)
+
+    assert asyncio.run(ask()) is False
+    assert resident.loaded

@@ -15,6 +15,7 @@ from localm import scopes
 from localm.debuglog import logger
 from localm.inference._threadpool_timeout import (ThreadCallTimeout,
                                                   run_in_threadpool_bounded)
+from localm.inference.load_lease import LoadBusyError
 from localm.inference.http_server import (principal_id, require_fs_host,
                                           require_scope, unload_all_models,
                                           unload_one_model)
@@ -486,6 +487,10 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             options["ram_ok"] = True
         try:
             result = await switch_model(req.model, **options)
+        except HTTPException:
+            raise
+        except LoadBusyError as e:
+            raise HTTPException(503, str(e), headers={"Retry-After": str(e.retry_after_s)}) from e
         except Exception as e:
             raise HTTPException(500, f"Failed to load {req.model}: {e}") from e
         # A switch_model that does not report a status (a minimal/legacy callable)
