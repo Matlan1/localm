@@ -419,6 +419,33 @@ class GgufWorker(VramSizingMixin):
             live["ctx_ceiling"] = ceiling
         return live
 
+    def _droppable_ram_bytes(self) -> int:
+        """Bytes of this process's working set a memory-mapped load holds for
+        weights placed on a GPU, which are not read again, so the system can
+        drop them and a KV cache may take their room: the shared working set
+        (resident set less unique set) less the mapped weight bytes placed in
+        system RAM, at most the weight bytes placed on a GPU (the load's
+        ``weight_placement``). 0 for a load that is not memory-mapped, with no
+        GPU-placed weights, or when the working set cannot be read (logged at
+        DEBUG)."""
+        llm = self._llm
+        if llm is None or getattr(llm, "mmap_mapped", None) is not True:
+            return 0
+        placement = getattr(llm, "weight_placement", None) or []
+        mib = 1024 ** 2
+        in_ram = sum(int(p.get("mib", 0) * mib) for p in placement if p.get("is_ram"))
+        on_gpu = sum(int(p.get("mib", 0) * mib) for p in placement if not p.get("is_ram"))
+        if on_gpu <= 0:
+            return 0
+        try:
+            import psutil
+            full = psutil.Process().memory_full_info()
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("live context: the working set was not read (%s)", type(exc).__name__)
+            return 0
+        return max(0, min(int(full.rss) - int(full.uss) - in_ram, on_gpu))
+
     def _refresh_ctx_ceiling(self) -> Optional[int]:
         """Recompute the live model's context ceiling for its live context now
         (:meth:`live_ctx_ceiling`) and let the model grow up to it
