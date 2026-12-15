@@ -464,7 +464,7 @@ def make_router(media: str, prefix: str, plugin_backend) -> APIRouter:
             preview = (pairing.preview(media, model, picked, cands,
                                        recommended() if recommended else None)
                        if model else None)
-            if preview and high:
+            if preview and high and high_hook is not None:
                 part = high_hook(model, high)
                 preview["components"]["high_noise_model"] = part["component"]
                 preview["notes"] = list(preview["notes"]) + part["notes"]
