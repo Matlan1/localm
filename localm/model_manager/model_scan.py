@@ -519,8 +519,10 @@ def problem_state(summary: Optional[dict]) -> Optional[tuple[str, str]]:
     ``not-finished``, with its ``state_words`` label. None for a model that was
     checked clean, was not scanned or was partly checked, and for None."""
     words = state_words(summary)
-    key = _PROBLEM_KEYS.get(words[0]) if words else None
-    return (key, words[0]) if key else None
+    if words is None:
+        return None
+    key = _PROBLEM_KEYS.get(words[0])
+    return (key, words[0]) if key is not None else None
 
 
 def pick_warning(entry: dict, path: Path, name: str) -> Optional[str]:
