@@ -3791,6 +3791,10 @@ export const I18N_EN = {
   "nativeModels.slot.t5xxl": "T5 text encoder",
   "nativeModels.slot.vae": "VAE",
   "nativeModels.strength": "Strength",
+  "nativeModels.stage": "Stage of a two-model job",
+  "nativeModels.stage.both": "Both stages",
+  "nativeModels.stage.high": "High noise",
+  "nativeModels.stage.low": "Low noise",
   "nativeModels.unknownFamily": "The model family cannot be read from this file; choose its text encoders below if it needs them (a VAE alone is not enough).",
 
   // ---- Browser tab (browser plugin, static/browser.js) ----

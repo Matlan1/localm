@@ -172,11 +172,14 @@ export async function refreshVideoBackend() {
     const input = $(id);
     if (input) input.placeholder = t(key);
   }
+  const comfyLoras = $("video-comfy-loras");
+  if (comfyLoras) comfyLoras.hidden = native;
   if (native) {
     clearWorkflowFields("video", "video-workflow-fields");
     setEndImageAvailable(true, "", t("video.endImageNative"));
   } else {
     refreshVideoWorkflowFields();
+    videoModelPicker.lorasInto(comfyLoras);
   }
   if (native) {
     $("video-width").placeholder = t("video.defaultPlaceholder", { value: rec.width });
@@ -267,12 +270,14 @@ $("video-generate").onclick = async () => {
 };
 
 /* The model fields Generate sends: the native picker's models and LoRAs on the
-   native backend, the workflow panel's model picks on ComfyUI (none when
-   nothing was picked). */
+   native backend; on ComfyUI the workflow panel's model picks and the LoRAs
+   (each left out when empty). */
 function videoModelFields(native) {
   if (native) return videoModelPicker.choice();
   const picks = modelOverrides.video;
-  return picks && Object.keys(picks).length ? { model_overrides: picks } : {};
+  const { loras } = videoModelPicker.choice();
+  return { ...(picks && Object.keys(picks).length ? { model_overrides: picks } : {}),
+           ...(loras ? { loras } : {}) };
 }
 
 /* The model fields of this page's pick for the chat's /generate-video, read

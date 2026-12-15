@@ -141,16 +141,39 @@ def missing_model_message(blk: Optional[dict] = None) -> str:
             "Settings > Media > Video > Native model and its text encoder and VAE.")
 
 
-def _high_noise(blk: dict, main_info, main_label: str) -> Optional[tuple[str, Path]]:
-    """``(name, path)`` of the settings' high-noise model, checked to be a
-    diffusion model of the same family and variant as the main model
-    (*main_info*, labelled *main_label*), or None when none is set. Raises
-    ``_ModelError`` naming both files when they do not pair."""
+# stable-diffusion.cpp puts this in front of every high-noise tensor name that
+# does not start with it (model_loader.cpp), so the file's own names must be bare.
+_HIGH_NOISE_PREFIX = "model.high_noise_diffusion_model."
+_WAN_PROBE_TENSOR = "blocks.0.self_attn.q.weight"
+
+
+def _tensor_prefix(path: Path) -> Optional[str]:
+    """The prefix in front of the Wan block names of the model file *path*
+    (``""`` for bare names), or None when the names cannot be read."""
+    read = families.read_tensors(path)
+    if not read:
+        return None
+    for name in read[0]:
+        if name.endswith(_WAN_PROBE_TENSOR):
+            return name[:-len(_WAN_PROBE_TENSOR)]
+    return None
+
+
+def _high_noise(blk: dict, main_info, main_label: str,
+                main_path: Path) -> Optional[tuple[str, Path]]:
+    """``(name, path)`` of the settings' high-noise model, checked to be another
+    file than the main model (*main_path*) and a diffusion model of the same
+    family and variant as it (*main_info*, labelled *main_label*), or None when
+    none is set. Raises ``_ModelError`` naming both files when they do not pair."""
     value = (blk.get("high_noise_model") or "").strip()
     if not value:
         return None
     path = _resolve_file(value, "high-noise model")
     name = display_name(value)
+    if path.resolve() == Path(main_path).resolve():
+        raise _ModelError(
+            f"The high-noise model is the same file as the native model ('{main_label}'). "
+            "Set the high-noise half of the Wan 2.2 A14B pair there, or clear it.")
     info = families.inspect_file(path)
     if main_info is None or info.kind != "diffusion" or info.as_dict() != main_info.as_dict():
         raise _ModelError(
@@ -158,6 +181,14 @@ def _high_noise(blk: dict, main_info, main_label: str) -> Optional[tuple[str, Pa
             "the two halves of one Wan 2.2 A14B model (high noise and low noise). Set the "
             "low-noise half as the native model in Settings > Media > Video, or clear the "
             "high-noise model.")
+    prefix = _tensor_prefix(path)
+    if prefix not in (None, "", _HIGH_NOISE_PREFIX):
+        raise _ModelError(
+            f"The high-noise model '{name}' names its weights '{prefix}...', and "
+            "stable-diffusion.cpp loads a high-noise model only from a file with plain "
+            "weight names, such as the Wan 2.2 A14B GGUF files (for example "
+            "QuantStack/Wan2.2-I2V-A14B-GGUF). Use such a file, or the ComfyUI backend "
+            "for this one.")
     return name, path
 
 
@@ -184,13 +215,14 @@ def resolve_models(s: dict) -> dict:
                 explicit[key] = (display_name(value),
                                  _resolve_file(value, key.replace("_", "-")))
         label = display_name(model)
-        built = pairing.build_context(_resolve_file(model, "model"), label, explicit,
+        main_path = _resolve_file(model, "model")
+        built = pairing.build_context(main_path, label, explicit,
                                       where="Settings > Media > Video", media="video")
         ctx = dict(built["ctx"])
         ctx["diffusion_flash_attn"] = True
         info = built["info"]
         components = dict(built["components"])
-        high = _high_noise(blk, info, label)
+        high = _high_noise(blk, info, label, main_path)
         if high is not None:
             ctx["high_noise_diffusion_model_path"] = str(high[1])
             components["high_noise_model"] = {"name": high[0], "auto": False}
@@ -723,6 +755,19 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
         lora_files, lora_notes = pairing.resolve_loras(list(loras or []), models.get("family"))
     except _ModelError as e:
         return False, str(e)
+    two_models = "high_noise_diffusion_model_path" in models["ctx"]
+    stage_of = {str(x.get("name")): x.get("stage") or "both" for x in (loras or [])}
+    lora_entries = []
+    for x in lora_files:
+        stage = stage_of.get(x["name"], "both")
+        if stage != "both" and not two_models:
+            return False, (f"LoRA {x['name']}: {models['label']} is one model, so it has no "
+                           f"{stage}-noise stage; set a high-noise model in Settings > Media > "
+                           "Video or use the stage both.")
+        for high in ((False, True) if two_models and stage == "both"
+                     else (stage == "high",)):
+            lora_entries.append({"path": x["path"], "multiplier": x["multiplier"],
+                                 "is_high_noise": high})
     for note in list(models.get("notes") or ()) + lora_notes:
         say(note)
     if lora_files:
@@ -800,8 +845,7 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
                 "scheduler": scheduler or blk.get("scheduler") or None,
                 "init_image": init, "end_image": last,
                 "preview": on_preview is not None,
-                "loras": [{"path": x["path"], "multiplier": x["multiplier"]}
-                          for x in lora_files],
+                "loras": lora_entries,
                 "vae_tile_size": tile,
             }
             if negative_prompt and cfg_scale is not None and abs(float(cfg_scale) - 1.0) < 1e-5:
@@ -858,6 +902,8 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
                                        (models.get("registered") or {}).items()
                                        if k != "model"} or None),
                     "loras": [{"name": x["name"], "strength": x["multiplier"],
+                               **({"stage": stage_of[x["name"]]}
+                                  if stage_of.get(x["name"], "both") != "both" else {}),
                                **({} if x.get("checked", True) else {"family_checked": False})}
                               for x in lora_files] or None,
                     "runtime": f"stable-diffusion.cpp {sd_runtime.pins.TAG} ({rt.backend})",

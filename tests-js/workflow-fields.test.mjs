@@ -115,3 +115,30 @@ test("end image field is disabled with a reason when the workflow has no end ima
   assert.equal(doc.querySelector("#video-end-image").disabled, true);
   assert.match(doc.querySelector("#video-end-image-hint").textContent, /no end image input/);
 });
+
+test("ComfyUI video shows the LoRA rows and Generate sends each LoRA with its stage", async () => {
+  const calls = [];
+  const base = makeFetch(calls, structuredClone(FLF_INPUTS));
+  const fetchImpl = async (url, opts = {}) => {
+    if (String(url).startsWith("/api/video/native-models")) {
+      return ok({ models: [], slots: {}, current: {}, preview: null,
+                  loras: [{ name: "style", file: "style.safetensors" }] });
+    }
+    return base(url, opts);
+  };
+  const { window: win } = loadAppWithPages({ fetchImpl });
+  runScript(win, "localStorage.removeItem('localm.nativeModels.video'); refreshVideoBackend();");
+  await drain();
+  const mount = win.document.querySelector("#video-comfy-loras");
+  assert.equal(mount.hidden, false, "the LoRA rows show on ComfyUI");
+  const add = [...mount.querySelectorAll("button")].find((b) => /Add LoRA/.test(b.textContent));
+  assert.ok(add, "an Add LoRA button");
+  add.click();
+  await drain();
+  const stage = mount.querySelector(".native-lora-row select.native-lora-stage");
+  assert.deepEqual([...stage.options].map((o) => o.value), ["both", "high", "low"]);
+  stage.value = "high";
+  stage.dispatchEvent(new win.Event("change"));
+  runScript(win, "window.__mf = JSON.stringify(videoModelFields(false));");
+  assert.deepEqual(JSON.parse(win.__mf), { loras: [{ name: "style", strength: 1, stage: "high" }] });
+});

@@ -221,11 +221,13 @@ export function createNativeModelPicker({ media, prefix, mountId, onData }) {
     }
     for (const n of (prev && prev.notes) || []) box.appendChild(el("div", "sub", n));
 
-    box.appendChild(renderLoras());
+    box.appendChild(renderLoras(() => render(document.getElementById(mountId))));
     mount.replaceChildren(box);
   }
 
-  function renderLoras() {
+  /* The LoRA rows; *rerender* redraws after a row is added or removed. A video
+     row also picks the stage of a two-model job (both, high or low noise). */
+  function renderLoras(rerender) {
     const wrap = el("div", "native-loras");
     wrap.appendChild(el("label", null, t("nativeModels.loras")));
     const available = (data && data.loras) || [];
@@ -247,8 +249,23 @@ export function createNativeModelPicker({ media, prefix, mountId, onData }) {
       };
       const remove = el("button", "btn-secondary btn-sm", t("nativeModels.removeLora"));
       remove.type = "button";
-      remove.onclick = () => { state.loras.splice(i, 1); persist(); render(document.getElementById(mountId)); };
-      row.append(sel, strength, remove);
+      remove.onclick = () => { state.loras.splice(i, 1); persist(); rerender(); };
+      row.append(sel, strength);
+      if (media === "video") {
+        const stage = document.createElement("select");
+        stage.className = "native-lora-stage";
+        stage.title = t("nativeModels.stage");
+        for (const s of ["both", "high", "low"]) {
+          const o = document.createElement("option");
+          o.value = s;
+          o.textContent = t(`nativeModels.stage.${s}`);
+          stage.appendChild(o);
+        }
+        stage.value = item.stage || "both";
+        stage.onchange = () => { item.stage = stage.value; persist(); };
+        row.appendChild(stage);
+      }
+      row.appendChild(remove);
       wrap.appendChild(row);
     });
     if (!available.length) {
@@ -259,7 +276,7 @@ export function createNativeModelPicker({ media, prefix, mountId, onData }) {
       add.onclick = () => {
         state.loras.push({ name: available[0].name, strength: 1 });
         persist();
-        render(document.getElementById(mountId));
+        rerender();
       };
       wrap.appendChild(add);
     }
@@ -270,7 +287,8 @@ export function createNativeModelPicker({ media, prefix, mountId, onData }) {
     const models = {};
     for (const [k, v] of Object.entries(state.models)) if (v) models[k] = v;
     const loras = state.loras.filter((x) => x.name)
-      .map((x) => ({ name: x.name, strength: Number.isFinite(Number(x.strength)) ? Number(x.strength) : 1 }));
+      .map((x) => ({ name: x.name, strength: Number.isFinite(Number(x.strength)) ? Number(x.strength) : 1,
+                     ...(media === "video" && x.stage && x.stage !== "both" ? { stage: x.stage } : {}) }));
     const out = {};
     if (Object.keys(models).length) out.native_models = models;
     if (loras.length) out.loras = loras;
@@ -279,7 +297,8 @@ export function createNativeModelPicker({ media, prefix, mountId, onData }) {
 
   function setLoras(list) {
     state.loras = (list || []).filter((x) => x && x.name).slice(0, NM_MAX_LORAS)
-      .map((x) => ({ name: String(x.name), strength: Number(x.strength ?? 1) }));
+      .map((x) => ({ name: String(x.name), strength: Number(x.strength ?? 1),
+                     ...(x.stage ? { stage: String(x.stage) } : {}) }));
     persist();
     if (data) render(document.getElementById(mountId));
   }
@@ -302,8 +321,16 @@ export function createNativeModelPicker({ media, prefix, mountId, onData }) {
     return hit ? hit.name : "";
   }
 
+  /* Draw only the LoRA rows into *mount* (the ComfyUI side of a page). */
+  async function lorasInto(mount) {
+    if (!mount) return;
+    if (!data) await refresh();
+    const go = () => mount.replaceChildren(renderLoras(go));
+    go();
+  }
+
   return {
-    refresh, choice, setLoras, setModels,
+    refresh, choice, setLoras, setModels, lorasInto,
     matchModel: (name) => matchOption("model", name),
     matchLora: (name) => matchOption("lora", name),
     // The family of the model a job would load (from the preview), or "".

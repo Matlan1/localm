@@ -1121,7 +1121,7 @@ def test_chosen_loras_reach_the_native_runner(fake_video, tmp_path, monkeypatch)
     assert ok, msg
     assert asked and asked[0][0] == [{"name": "style", "strength": 0.6}]
     (p,) = runner.generates
-    assert p["loras"] == [{"path": str(lora), "multiplier": 0.6}]
+    assert p["loras"] == [{"path": str(lora), "multiplier": 0.6, "is_high_noise": False}]
 
 
 def test_an_end_image_reaches_a_model_that_uses_one(fake_video, tmp_path):
@@ -1239,3 +1239,97 @@ def test_a_single_a14b_half_is_named_and_the_boundary_stays_unset(fake_video, tm
 def test_a_high_noise_model_without_a_native_model_is_refused(tmp_path):
     with pytest.raises(native._ModelError, match="no native model"):
         native.resolve_models({"native": {"high_noise_model": str(tmp_path / "h.gguf")}})
+
+
+@pytest.mark.parametrize("stage, flags", [("both", [False, True]), ("high", [True]),
+                                          ("low", [False])])
+def test_a_lora_goes_to_its_stage_of_a_two_model_job(fake_video, tmp_path, monkeypatch,
+                                                     stage, flags):
+    runner, s = fake_video
+    s, _high = _a14b_pair(monkeypatch, tmp_path, s)
+    lora = tmp_path / "style.safetensors"
+    lora.write_bytes(b"w")
+    monkeypatch.setattr(native.pairing, "resolve_loras", lambda loras, family: (
+        [{"name": "style", "path": str(lora), "multiplier": 0.6}], []))
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, loras=[{"name": "style", "strength": 0.6,
+                                                 "stage": stage}], write_sidecar=False)
+    assert ok, msg
+    (p,) = runner.generates
+    assert [x["is_high_noise"] for x in p["loras"]] == flags
+
+
+def test_a_lora_stage_on_a_one_model_job_is_refused(fake_video, tmp_path, monkeypatch):
+    runner, s = fake_video
+    monkeypatch.setattr(native.pairing, "resolve_loras", lambda loras, family: (
+        [{"name": "style", "path": str(tmp_path / "style.safetensors"), "multiplier": 1.0}],
+        []))
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, loras=[{"name": "style", "stage": "high"}],
+                              write_sidecar=False)
+    assert not ok and "no high-noise stage" in msg
+    assert runner.generates == []
+
+
+def test_a_lora_stage_is_checked_per_media(monkeypatch):
+    from fastapi import HTTPException
+
+    from localm.media import native_models as nm
+    reg = {"style": {"model_type": "lora", "path": "style.safetensors"}}
+    import localm.config as cfg
+    monkeypatch.setattr(cfg, "load_registry", lambda: reg)
+    picks = [nm.LoraChoice(name="style", stage="low")]
+    assert nm.check_request(None, picks, "video")[1] == [
+        {"name": "style", "strength": 1.0, "stage": "low"}]
+    assert nm.check_request(None, [nm.LoraChoice(name="style")], "image")[1] == [
+        {"name": "style", "strength": 1.0}]
+    with pytest.raises(HTTPException) as exc:
+        nm.check_request(None, picks, "image")
+    assert exc.value.status_code == 400 and "video only" in exc.value.detail
+    assert "high_noise_model" in nm.media_keys("video")
+    assert "high_noise_model" not in nm.media_keys("image")
+
+
+def test_the_native_model_file_as_its_own_high_noise_model_is_refused(fake_video, tmp_path,
+                                                                     monkeypatch):
+    runner, s = fake_video
+    s, _high = _a14b_pair(monkeypatch, tmp_path, s)
+    s = dict(s, native=dict(s["native"], high_noise_model=s["native"]["model"]))
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, write_sidecar=False)
+    assert not ok and "same file as the native model" in msg
+    assert runner.loads == []
+
+
+def _tiny_safetensors(path, names):
+    import struct
+    header = {n: {"dtype": "F16", "shape": [2, 2], "data_offsets": [i * 8, i * 8 + 8]}
+              for i, n in enumerate(names)}
+    raw = json.dumps(header).encode()
+    raw += b" " * ((8 - len(raw) % 8) % 8)
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw + b"\0" * (8 * len(names)))
+    return path
+
+
+@pytest.mark.parametrize("names, prefix", [
+    (["blocks.0.self_attn.q.weight", "head.head.weight"], ""),
+    (["model.diffusion_model.blocks.0.self_attn.q.weight"], "model.diffusion_model."),
+    (["model.high_noise_diffusion_model.blocks.0.self_attn.q.weight"],
+     "model.high_noise_diffusion_model."),
+    (["text.weight"], None),
+])
+def test_the_weight_name_prefix_of_a_model_file(tmp_path, names, prefix):
+    assert native._tensor_prefix(_tiny_safetensors(tmp_path / "m.safetensors", names)) == prefix
+
+
+def test_a_high_noise_file_with_prefixed_weight_names_is_refused(fake_video, tmp_path,
+                                                                 monkeypatch):
+    runner, s = fake_video
+    s, high = _a14b_pair(monkeypatch, tmp_path, s)
+    real = native._tensor_prefix
+    monkeypatch.setattr(native, "_tensor_prefix", lambda p: (
+        "model.diffusion_model." if Path(p) == high else real(p)))
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, write_sidecar=False)
+    assert not ok and "'model.diffusion_model....'" in msg and "plain" in msg
+    assert runner.loads == []
