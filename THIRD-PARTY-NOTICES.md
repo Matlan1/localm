@@ -51,6 +51,18 @@ The test suite carries four Gemma 4 chat templates from Google's `google/gemma-4
 [`tests/fixtures/gemma4_chat_templates/`](https://github.com/Matlan1/localm/blob/master/tests/fixtures/gemma4_chat_templates/README.md). They are
 not shipped in the package.
 
+## Vendored in this repository (Python)
+
+Shipped under `localm/media/acestep_v1/vendor/`: the ACE-Step v1 network code the native
+Music backend runs (diffusion transformer, lyric encoder, vocoder, attention). Taken from the
+Apache-2.0 `ACE-Music/ACE-Music-V1-Flash` repository (`acemusic/backend/step10/`), which adapts
+`ace-step/ACE-Step` at revision `74121a5d8a9af2fd651ba70869e78868442f6329`. Each file keeps its
+upstream license header; the license text is `LICENSE.ace-step` beside the code.
+
+| Component | Purpose | License | Copyright |
+|---|---|---|---|
+| ACE-Step v1 model code | Text-to-music network definitions | Apache-2.0 | (c) 2025 Timedomain Inc. and stepfun; (c) 2024 The HuggingFace Team (attention modules) |
+
 ## Bundled at release time (native inference binaries)
 
 The `localm-llama-runtime` package carries native inference binaries that are NOT

@@ -45,6 +45,7 @@ SHIPPED_MODULES = frozenset({
     "easydict", "matplotlib", "scipy", "decord", "datasets", "backoff", "cv2",
     "lmdb", "pretty_midi", "mir_eval", "sklearn", "monai", "onnxruntime", "x_transformers",
     "nltk", "g2p_en", "lightning", "ftfy", "icecream", "av", "soundfile",
+    "diffusers", "pypinyin", "py3langid",
 })
 
 # Modules of SHIPPED_MODULES that the [hf] and [gpu] extras leave out on some

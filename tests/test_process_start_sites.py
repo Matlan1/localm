@@ -38,6 +38,7 @@ LOCALM = frozenset({
     "localm/inference/hf_tokenizer_safety.py:_run_probe_subprocess:Popen",
     "localm/jobmanager.py:JobManager.start_cli._run:Popen",
     "localm/media/koboldcpp/models.py:_pull:Popen",
+    "localm/media/acestep_v1/runner.py:V1Runner._spawn:Process",
     "localm/media/sdcpp/runner.py:SdRunner._spawn:Process",
     "localm/plugins/coder/cli/_main.py:_build_backend_gated:Popen",
     "localm/plugins/coder/server.py:ManagedServer.start:Popen",

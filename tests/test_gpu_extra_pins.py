@@ -184,3 +184,18 @@ def test_grammar_extra_brings_triton_windows_only_to_windows():
     assert "triton-windows" in markers, "[grammar] must declare triton-windows"
     assert markers["triton-windows"].evaluate({"sys_platform": "win32"})
     assert not markers["triton-windows"].evaluate({"sys_platform": "linux"})
+
+
+ACESTEP_V1_PINS = ("diffusers==0.43.0", "pypinyin>=0.53,<1", "py3langid>=0.3.0,<1")
+
+
+def test_hf_and_gpu_extras_pin_the_acestep_v1_engine_packages():
+    for extra in ("hf", "gpu"):
+        declared = {r.split(";", 1)[0].strip() for r in _extra_requirements(extra)}
+        for pin in ACESTEP_V1_PINS:
+            assert pin in declared, f"[{extra}] must declare {pin}"
+
+
+def test_the_acestep_v1_engine_modules_are_shipped_modules():
+    from localm.model_manager import missing_packages as mp
+    assert {"diffusers", "pypinyin", "py3langid"} <= mp.SHIPPED_MODULES

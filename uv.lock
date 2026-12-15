@@ -563,43 +563,43 @@ wheels = [
 
 [package.optional-dependencies]
 cublas = [
-    { name = "nvidia-cublas", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cublas", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 cudart = [
-    { name = "nvidia-cuda-runtime", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cuda-runtime", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 cufft = [
-    { name = "nvidia-cufft", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cufft", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 cufile = [
-    { name = "nvidia-cufile", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cufile", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 cupti = [
-    { name = "nvidia-cuda-cupti", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cuda-cupti", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 curand = [
-    { name = "nvidia-curand", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-curand", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 cusolver = [
-    { name = "nvidia-cublas", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-cusolver", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-cusparse", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cublas", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-cusolver", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-cusparse", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 cusparse = [
-    { name = "nvidia-cusparse", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cusparse", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 nvjitlink = [
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 nvrtc = [
-    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 nvtx = [
-    { name = "nvidia-nvtx", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-nvtx", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 
 [[package]]
@@ -662,6 +662,25 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/0f/d5/c66da9b79e5bdb124974bfe172b4daf3c984ebd9c2a06e2b8a4dc7331c72/defusedxml-0.7.1.tar.gz", hash = "sha256:1bb3032db185915b62d7c6209c5a8792be6a32ab2fedacc84e01b52c51aa3e69", size = 75520, upload-time = "2021-03-08T10:59:26.269Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/07/6c/aa3f2f849e01cb6a001cd8554a88d4c77c5c1a31c95bdf1cf9301e6d9ef4/defusedxml-0.7.1-py2.py3-none-any.whl", hash = "sha256:a352e7e428770286cc899e2542b6cdaedb2b4953ff269a210103ec58f6198a61", size = 25604, upload-time = "2021-03-08T10:59:24.45Z" },
+]
+
+[[package]]
+name = "diffusers"
+version = "0.43.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "filelock" },
+    { name = "huggingface-hub" },
+    { name = "importlib-metadata" },
+    { name = "numpy" },
+    { name = "pillow" },
+    { name = "regex" },
+    { name = "requests" },
+    { name = "safetensors" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/70/73/5c04831659fc448c7cba0cc12b99c1dfed69c3069f93159589c91cee6840/diffusers-0.43.0.tar.gz", hash = "sha256:09b997c0e3ec775caf0604313613f7b64513dae1d54a9a083a4f2112072e539c", size = 5389433, upload-time = "2026-11-12T05:18:33.725Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6f/11/c07b85f2de44a3b554531e8f6d227082faf4cbd2715b0d35fbe64ae202be/diffusers-0.43.0-py3-none-any.whl", hash = "sha256:8afb8ff1b09d693854de0412d8bdc94fc9e6e6e4efefb2386c616f64a4dc9ac6", size = 6518637, upload-time = "2026-11-12T05:18:31.328Z" },
 ]
 
 [[package]]
@@ -1062,7 +1081,7 @@ dependencies = [
     { name = "click" },
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'" },
+    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
     { name = "httpx" },
     { name = "packaging" },
     { name = "pyyaml" },
@@ -1164,6 +1183,19 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/e8/ac/fb4c578f4a3256561548cd825646680edcadb9440f3f68add95ade1eb791/ifaddr-0.2.0.tar.gz", hash = "sha256:cc0cbfcaabf765d44595825fb96a99bb12c79716b73b44330ea38ee2b0c4aed4", size = 10485, upload-time = "2022-06-15T21:40:27.561Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/9c/1f/19ebc343cc71a7ffa78f17018535adc5cbdd87afb31d7c34874680148b32/ifaddr-0.2.0-py3-none-any.whl", hash = "sha256:085e0305cfe6f16ab12d72e2024030f5d52674afad6911bb1eee207177b8a748", size = 12314, upload-time = "2022-06-15T21:40:25.756Z" },
+]
+
+[[package]]
+name = "importlib-metadata"
+version = "10.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "lazy-importer" },
+    { name = "zipp" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/a6/91/0ef39e4ef4407de276289a3759977ac3a8cc546f59c55d725750eae3f41b/importlib_metadata-10.2.0.tar.gz", hash = "sha256:9413a2029fd9ca5669d27f1386071bbfe3c7ebca0545692ec975088241fe1d79", size = 72457, upload-time = "2026-11-09T19:09:10.915Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7f/61/0c0fae37eb561d8fddb788cbae0f227051628d70d67498a8a116c1f547d7/importlib_metadata-10.2.0-py3-none-any.whl", hash = "sha256:c7a4bf1c7479601f6b8e437cfc14f4f77028ba62a8f34ae95cd93d9774dfba51", size = 34109, upload-time = "2026-11-09T19:09:09.942Z" },
 ]
 
 [[package]]
@@ -1287,6 +1319,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/a9/c4/1407df7512a5b36cc79840e01710dc575733c461b13ab866cae77eaf87f3/kiwisolver-1.5.1-graalpy312-graalpy250_312_native-macosx_11_0_arm64.whl", hash = "sha256:482676e5bd48d70ac99d9fc78863469845421e01184fa83f1f9366dc49f7e974", size = 134002, upload-time = "2026-08-28T10:28:08.881Z" },
     { url = "https://files.pythonhosted.org/packages/16/45/c37a21ad5c0ab581a93c55ad544721aaa1f0ae94edb29c6a678a23d013e6/kiwisolver-1.5.1-graalpy312-graalpy250_312_native-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:072bdb15a3c19a5b5dbc8f8fb1f4e1884bf4f3507eeb4cc6334401274d37a5c0", size = 194292, upload-time = "2026-08-28T10:28:11.06Z" },
     { url = "https://files.pythonhosted.org/packages/a6/c1/69f00d627949580e43d57af0aa465df46868d7c29801c137a55374101294/kiwisolver-1.5.1-graalpy312-graalpy250_312_native-win_amd64.whl", hash = "sha256:a5a00665d1a0e26763a7338d7e911d4598fbc1d50dd0d6b7919b7dc6c5d6569f", size = 73362, upload-time = "2026-08-28T10:28:12.449Z" },
+]
+
+[[package]]
+name = "lazy-importer"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d9/23/d2c8308466a6831043ac3518e480c2e1a06b21a13e0a8f6542ab29cf592a/lazy_importer-0.1.0.tar.gz", hash = "sha256:b2e296716ce015c0cd80e57b940e52727c5b934b34b8656d5ce06bdd0ee5fbdd", size = 84008, upload-time = "2026-10-20T00:36:58.369Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0a/28/7ded071d0975dcc6d5d106ffbf7b3ca420f7caa3b8a235fa604b6e37032a/lazy_importer-0.1.0-py3-none-any.whl", hash = "sha256:bd93fab7bef18e842eea02b839410954d37889140dc64ca4d9680aec6880c739", size = 12580, upload-time = "2026-10-20T00:36:57.176Z" },
 ]
 
 [[package]]
@@ -1478,6 +1519,7 @@ gpu = [
     { name = "compressed-tensors" },
     { name = "datasets", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')" },
+    { name = "diffusers" },
     { name = "easydict" },
     { name = "einops" },
     { name = "ftfy" },
@@ -1498,6 +1540,8 @@ gpu = [
     { name = "pretty-midi" },
     { name = "protobuf" },
     { name = "psutil" },
+    { name = "py3langid" },
+    { name = "pypinyin" },
     { name = "rocm", marker = "sys_platform == 'win32'" },
     { name = "rocm-sdk-core", marker = "sys_platform == 'win32'" },
     { name = "rocm-sdk-libraries-gfx103x-all", marker = "sys_platform == 'win32'" },
@@ -1526,6 +1570,7 @@ hf = [
     { name = "compressed-tensors" },
     { name = "datasets", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')" },
+    { name = "diffusers" },
     { name = "easydict" },
     { name = "einops" },
     { name = "ftfy" },
@@ -1545,6 +1590,8 @@ hf = [
     { name = "pretty-midi" },
     { name = "protobuf" },
     { name = "psutil" },
+    { name = "py3langid" },
+    { name = "pypinyin" },
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "sentencepiece" },
@@ -1582,10 +1629,12 @@ requires-dist = [
     { name = "compressed-tensors", marker = "extra == 'gpu'", specifier = ">=0.15.0" },
     { name = "compressed-tensors", marker = "extra == 'hf'", specifier = ">=0.15.0" },
     { name = "cryptography", specifier = ">=50.0.1" },
-    { name = "datasets", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=5.1.0" },
-    { name = "datasets", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=5.1.0" },
+    { name = "datasets", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=5.1.0" },
+    { name = "datasets", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=5.1.0" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'gpu')", specifier = ">=0.6.0" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'hf') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'hf')", specifier = ">=0.6.0" },
+    { name = "diffusers", marker = "extra == 'gpu'", specifier = "==0.43.0" },
+    { name = "diffusers", marker = "extra == 'hf'", specifier = "==0.43.0" },
     { name = "easydict", marker = "extra == 'gpu'", specifier = ">=1.13" },
     { name = "easydict", marker = "extra == 'hf'", specifier = ">=1.13" },
     { name = "einops", marker = "extra == 'gpu'", specifier = ">=0.8.2" },
@@ -1604,8 +1653,8 @@ requires-dist = [
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.168.5" },
     { name = "icecream", marker = "extra == 'gpu'", specifier = ">=2.2.0" },
     { name = "icecream", marker = "extra == 'hf'", specifier = ">=2.2.0" },
-    { name = "librosa", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=0.11.0" },
-    { name = "librosa", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=0.11.0" },
+    { name = "librosa", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=0.11.0" },
+    { name = "librosa", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=0.11.0" },
     { name = "lightning", marker = "extra == 'gpu'", specifier = ">=2.6.6" },
     { name = "lightning", marker = "extra == 'hf'", specifier = ">=2.6.6" },
     { name = "lmdb", marker = "extra == 'gpu'", specifier = ">=3.0.0" },
@@ -1616,8 +1665,8 @@ requires-dist = [
     { name = "mir-eval", marker = "extra == 'hf'", specifier = ">=0.8.2" },
     { name = "mkdocs", marker = "extra == 'docs'", specifier = ">=1.6.1,<2" },
     { name = "mkdocs-material", marker = "extra == 'docs'", specifier = ">=9.7.7,<10" },
-    { name = "monai", marker = "(platform_machine != 'x86_64' and extra == 'gpu') or (sys_platform != 'darwin' and extra == 'gpu')", specifier = ">=1.6.1" },
-    { name = "monai", marker = "(platform_machine != 'x86_64' and extra == 'hf') or (sys_platform != 'darwin' and extra == 'hf')", specifier = ">=1.6.1" },
+    { name = "monai", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'gpu'", specifier = ">=1.6.1" },
+    { name = "monai", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'hf'", specifier = ">=1.6.1" },
     { name = "nltk", marker = "extra == 'gpu'", specifier = ">=3.10.4" },
     { name = "nltk", marker = "extra == 'hf'", specifier = ">=3.10.4" },
     { name = "num2words", marker = "extra == 'gpu'", specifier = ">=0.5.14" },
@@ -1627,8 +1676,8 @@ requires-dist = [
     { name = "onnxruntime", marker = "sys_platform != 'darwin' and extra == 'gpu'", specifier = ">=1.31.0" },
     { name = "onnxruntime", marker = "sys_platform != 'darwin' and extra == 'hf'", specifier = ">=1.31.0" },
     { name = "open-clip-torch", marker = "platform_machine != 'ARM64' and sys_platform == 'win32' and extra == 'gpu'", specifier = ">=3.3.0" },
-    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=5.0.0.93" },
-    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=5.0.0.93" },
+    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=5.0.0.93" },
+    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=5.0.0.93" },
     { name = "peft", marker = "extra == 'gpu'", specifier = ">=0.21.2" },
     { name = "peft", marker = "extra == 'hf'", specifier = ">=0.21.2" },
     { name = "pillow", specifier = ">=12.3.0" },
@@ -1641,14 +1690,18 @@ requires-dist = [
     { name = "psutil", marker = "extra == 'gpu'", specifier = ">=7.2.2" },
     { name = "psutil", marker = "extra == 'hf'", specifier = ">=7.2.2" },
     { name = "psutil", marker = "extra == 'monitor'", specifier = ">=7.2.2" },
+    { name = "py3langid", marker = "extra == 'gpu'", specifier = ">=0.3.0,<1" },
+    { name = "py3langid", marker = "extra == 'hf'", specifier = ">=0.3.0,<1" },
     { name = "pydantic", specifier = ">=2.13.5" },
     { name = "pypdf", specifier = ">=7.1.1" },
     { name = "pypdf", marker = "extra == 'dev'", specifier = ">=7.1.1" },
     { name = "pypdf", marker = "extra == 'rag'", specifier = ">=7.1.1" },
+    { name = "pypinyin", marker = "extra == 'gpu'", specifier = ">=0.53,<1" },
+    { name = "pypinyin", marker = "extra == 'hf'", specifier = ">=0.53,<1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
-    { name = "pywebview", marker = "(sys_platform == 'darwin' and extra == 'desktop') or (sys_platform == 'win32' and extra == 'desktop')", specifier = ">=6.2.1" },
+    { name = "pywebview", marker = "(sys_platform == 'darwin' or sys_platform == 'win32') and extra == 'desktop'", specifier = ">=6.2.1" },
     { name = "pywebview", extras = ["qt"], marker = "sys_platform == 'linux' and extra == 'desktop'", specifier = ">=6.2.1" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=311" },
     { name = "qrcode", specifier = ">=8.2" },
@@ -1668,8 +1721,8 @@ requires-dist = [
     { name = "sentencepiece", marker = "extra == 'hf'", specifier = ">=0.2.2" },
     { name = "soundfile", marker = "extra == 'audio'", specifier = ">=0.14.0" },
     { name = "starlette", specifier = ">=1.6.0" },
-    { name = "tiktoken", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=0.14.0" },
-    { name = "tiktoken", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=0.14.0" },
+    { name = "tiktoken", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=0.14.0" },
+    { name = "tiktoken", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=0.14.0" },
     { name = "timm", marker = "sys_platform == 'win32' and extra == 'gpu'", specifier = ">=1.0.30" },
     { name = "tokenizers", marker = "extra == 'gpu'", specifier = "==0.23.3" },
     { name = "tokenizers", marker = "extra == 'hf'", specifier = "==0.23.3" },
@@ -1699,8 +1752,8 @@ requires-dist = [
     { name = "triton-windows", marker = "sys_platform == 'win32' and extra == 'grammar'", specifier = ">=3.7" },
     { name = "uv", specifier = ">=0.13.6" },
     { name = "uvicorn", specifier = ">=0.52.4" },
-    { name = "x-transformers", marker = "(platform_machine != 'x86_64' and extra == 'gpu') or (sys_platform != 'darwin' and extra == 'gpu')", specifier = ">=2.31.11" },
-    { name = "x-transformers", marker = "(platform_machine != 'x86_64' and extra == 'hf') or (sys_platform != 'darwin' and extra == 'hf')", specifier = ">=2.31.11" },
+    { name = "x-transformers", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'gpu'", specifier = ">=2.31.11" },
+    { name = "x-transformers", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'hf'", specifier = ">=2.31.11" },
     { name = "xgrammar", marker = "extra == 'grammar'", specifier = ">=0.2.2" },
     { name = "zeroconf", specifier = ">=0.150.0" },
     { name = "zizmor", marker = "extra == 'dev'", specifier = ">=1.30.0" },
@@ -2575,6 +2628,18 @@ wheels = [
 ]
 
 [[package]]
+name = "py3langid"
+version = "0.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/16/fc/51c88e5ef8346878ae6c09e1f7c86c6e6308c57794723bf423a72ddba4dd/py3langid-0.4.0.tar.gz", hash = "sha256:5924159039b5cc282c2edc10a7ea9363b2099834a0e99ed8d5bea3cc435d7871", size = 4604185, upload-time = "2026-09-02T09:10:53.983Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/69/2d/0eeff2727c970b1d553be70d15ba2d84e3830696c09a79d954c5ae3d5212/py3langid-0.4.0-py3-none-any.whl", hash = "sha256:c25bd038147951ba3a89efe9ec12cc7d2116cb6f311ff8af84ade398a8bc0616", size = 4600605, upload-time = "2026-09-02T09:10:49.54Z" },
+]
+
+[[package]]
 name = "pyarrow"
 version = "26.0.1"
 source = { registry = "https://pypi.org/simple" }
@@ -2754,6 +2819,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/1c/70/6318f3d9d1319228403230a14fc7ffca5b111f33cd1d3257bbc35154b1c2/pypdf-7.3.0.tar.gz", hash = "sha256:770c1297fdaf07e9a9070f835a7342cc3baf0addca7507c2dbc7bb06fa4efd3d", size = 7287270, upload-time = "2026-12-06T14:43:20.234Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b6/62/0194fc291a32e91697edb7634ea359dbd2bddc4dbc791e5d0259400f2518/pypdf-7.3.0-py3-none-any.whl", hash = "sha256:bbd889459bc177355eac656becfcfc17ea80f8e6f89d988326c9da360c1cd6eb", size = 436212, upload-time = "2026-12-06T14:43:18.492Z" },
+]
+
+[[package]]
+name = "pypinyin"
+version = "0.55.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/b4/a4/784cf98c09e0dc22776b0d7d8a4a5b761218bcae4608c2416ce1e167c8af/pypinyin-0.55.0.tar.gz", hash = "sha256:b5711b3a0c6f76e67408ec6b2e3c4987a3a806b7c528076e7c7b86fcf0eaa66b", size = 839836, upload-time = "2025-07-20T12:01:50.657Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b9/7b/4cabc76fcc21c3c7d5c671d8783984d30ac9d3bb387c4ba784fca3cdfa3a/pypinyin-0.55.0-py2.py3-none-any.whl", hash = "sha256:d53b1e8ad2cdb815fb2cb604ed3123372f5a28c6f447571244aca36fc62a286f", size = 840203, upload-time = "2025-07-20T12:01:48.535Z" },
 ]
 
 [[package]]
@@ -4105,6 +4179,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/94/e6/4ac9d1a1adadf8bd9981175965a7191bffcddaeaa0c49799ae629a10231d/zeroconf-0.154.0-cp312-cp312-win32.whl", hash = "sha256:d8efb0ce0fc37727a69300d7544931f9ce6fd1ae384440ceaed7057b70d5d71c", size = 953575, upload-time = "2026-11-06T21:42:27.663Z" },
     { url = "https://files.pythonhosted.org/packages/5a/e8/d7d63ba8bc8ed924a801b1ccf53bd437a8baab529763e14d68cfd99c2f44/zeroconf-0.154.0-cp312-cp312-win_amd64.whl", hash = "sha256:e80c8b82c8c41091eaea0076e296159742d64a0596c3588d6f7d8b8ea5747eb1", size = 1078502, upload-time = "2026-11-06T21:42:29.094Z" },
     { url = "https://files.pythonhosted.org/packages/d9/c9/2f6eeff2784e4e915571667103cf7bc15a29aba93c02bf03198f37397b2f/zeroconf-0.154.0-cp312-cp312-win_arm64.whl", hash = "sha256:92d31ce91ad07198a5802d9856f7ede03dcc36a9f47146f4ea0cd2af7365db7a", size = 1009192, upload-time = "2026-11-06T21:42:30.736Z" },
+]
+
+[[package]]
+name = "zipp"
+version = "4.1.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/18/05/ba1458dee0ac485b2a01071c1b88f5199fe878a485df482e10e1ef2205cc/zipp-4.1.2.tar.gz", hash = "sha256:cf474b90b07ea932637e17c6b9479de2b2882900b0d311bdaf4f5c000a15a97f", size = 27864, upload-time = "2026-10-21T18:57:04.743Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b8/44/7bd2007260da11cccca29ba2d4c345f1287aa663db38ee7cefeabf6386a5/zipp-4.1.2-py3-none-any.whl", hash = "sha256:b30cb6cd253122169c47de245ca24a86bac2a5d3802ba15bf7ba6414eb9e144d", size = 10581, upload-time = "2026-10-21T18:57:03.79Z" },
 ]
 
 [[package]]

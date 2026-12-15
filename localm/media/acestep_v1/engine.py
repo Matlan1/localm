@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""One ACE-Step v1 generation: condition, sample, decode, write a 48 kHz WAV.
+
+Runs inside the worker process; torch is imported inside the functions that need it.
+"""
+
+import math
+import os
+import time
+import wave
+
+from . import V1BudgetRefused, V1Error, constants, decode, sampler, text
+
+GIB = 1024 ** 3
+SAMPLING_ACTIVATIONS_BYTES = GIB
+
+
+def estimate_bytes(checkpoint_bytes: int) -> int:
+    """Free VRAM a job needs: the checkpoint's weights, the smallest decode window and
+    the sampling activations."""
+    return checkpoint_bytes + constants.MIN_WINDOW * constants.DCAE_BYTES_PER_FRAME + SAMPLING_ACTIVATIONS_BYTES
+
+
+def check_budget(free_bytes: int, needed_bytes: int) -> None:
+    """Raise :class:`V1BudgetRefused` naming both sizes when *free_bytes* is below *needed_bytes*."""
+    if free_bytes < needed_bytes:
+        raise V1BudgetRefused(
+            f"ACE-Step v1 needs about {needed_bytes / GIB:.1f} GB of free video memory and the "
+            f"card has {free_bytes / GIB:.1f} GB free; close other GPU programs or unload the "
+            "chat model, then try again")
+
+
+def validate_pcm(pcm) -> None:
+    """Raise :class:`V1Error` when *pcm* has non-finite samples or is silent."""
+    import numpy as np
+
+    if not np.isfinite(pcm).all():
+        raise V1Error("ACE-Step v1 produced invalid audio (non-finite samples); nothing was saved")
+    if not np.any(pcm):
+        raise V1Error("ACE-Step v1 produced silent audio; nothing was saved")
+
+
+def resample_to_output(pcm, seconds: float):
+    """Trim *pcm* (samples, 2) at 44.1 kHz to *seconds* and resample it to 48 kHz."""
+    from scipy.signal import resample_poly
+
+    count = round(seconds * constants.RATE)
+    out = resample_poly(pcm[:count], constants.RESAMPLE_UP, constants.RESAMPLE_DOWN, axis=0)
+    import numpy as np
+    return np.clip(out, -1, 1).astype(np.float32, copy=False)
+
+
+def write_wav(pcm, out_path: str) -> None:
+    """Write *pcm* (samples, 2, floats in -1..1) as a 16-bit 48 kHz stereo WAV at *out_path*
+    through a ``.part`` file that is renamed when complete."""
+    import numpy as np
+
+    part = out_path + ".part"
+    data = (np.clip(pcm, -1, 1) * 32767.0).astype("<i2")
+    try:
+        with wave.open(part, "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(constants.OUT_RATE)
+            w.writeframes(data.tobytes())
+        os.replace(part, out_path)
+    finally:
+        if os.path.exists(part):
+            os.unlink(part)
+
+
+def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
+    """Generate one song for *payload* and write it to ``payload["out_path"]``.
+
+    *cache* holds the loaded components between jobs (keys ``key`` and ``components``).
+    ``on_event(kind, data)`` receives ``("log", str)`` and ``("progress", dict)``;
+    ``cancel_check()`` returning true raises :class:`V1Cancelled`. Returns the length and
+    timings of the job."""
+    import torch
+
+    from .weights import load_components
+
+    started = time.monotonic()
+    cuda = torch.cuda.is_available() and payload.get("device") != "cpu"
+    device = "cpu"
+    if cuda:
+        index = payload.get("device_index")
+        device = "cuda" if index is None else f"cuda:{index}"
+        check_budget(torch.cuda.mem_get_info(torch.device(device))[0] + _cached_bytes(cache),
+                     payload["needed_bytes"])
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    else:
+        dtype = torch.float32
+        on_event("log", "No GPU is available for ACE-Step v1: running on the CPU, which is slow.")
+    key = (payload["model_path"], device, str(dtype))
+    if cache.get("key") != key:
+        cache.clear()
+        if cuda:
+            torch.cuda.empty_cache()
+        on_event("log", "Loading ACE-Step v1...")
+        cache["components"] = load_components(payload["model_path"], device, dtype)
+        cache["key"] = key
+    components = cache["components"]
+    timings = {}
+    with torch.inference_mode():
+        t = time.monotonic()
+        hidden, mask = text.condition(components, payload["tags"], payload["lyrics"], device)
+        duration = float(payload["duration"])
+        frames = sampler.latent_frames(duration)
+        generator = torch.Generator(device="cpu").manual_seed(int(payload["seed"]))
+        noise = torch.randn(1, 8, 16, frames, generator=generator, device="cpu").to(device, dtype)
+        attention = hidden.new_ones(2, frames)
+        dit = components.dit
+        queries = [attn.to_q for block in dit.transformer_blocks[15:20]
+                   for attn in (block.attn, block.cross_attn)]
+
+        def velocity(latent, step, guided):
+            batch = 2 if guided else 1
+            with text.weak_queries(queries if guided else ()):
+                return dit.decode(latent.expand(batch, -1, -1, -1), attention[:batch],
+                                  hidden[:batch], mask[:batch], step.expand(batch),
+                                  output_length=frames).sample
+
+        def stepped(done, total):
+            on_event("progress", {"stage": "sampling", "done": done, "total": total})
+
+        latent = sampler.sample(velocity, noise, int(payload["steps"]), float(payload["cfg"]),
+                                on_step=stepped, cancel_check=cancel_check)
+        timings["sample_s"] = round(time.monotonic() - t, 2)
+        t = time.monotonic()
+        if cuda:
+            free, total = torch.cuda.mem_get_info(torch.device(device))
+            window = decode.window_frames(free, total)
+        else:
+            window = frames
+
+        def decoded(done, total):
+            on_event("progress", {"stage": "decoding", "done": done, "total": total})
+
+        pcm = decode.decode(latent, components.dcae, components.vocoder, window,
+                            constants.DCAE_OVERLAP, on_progress=decoded, cancel_check=cancel_check)
+        timings["decode_s"] = round(time.monotonic() - t, 2)
+    out = resample_to_output(pcm, duration)
+    validate_pcm(out)
+    write_wav(out, payload["out_path"])
+    if cuda:
+        torch.cuda.empty_cache()
+    return {"seconds": round(len(out) / constants.OUT_RATE, 2), "device": device,
+            "elapsed_s": round(time.monotonic() - started, 1), **timings}
+
+
+def _cached_bytes(cache: dict) -> int:
+    """Bytes the cached components already hold on the card (their weights)."""
+    components = cache.get("components")
+    if components is None:
+        return 0
+    import itertools
+    return sum(p.numel() * p.element_size()
+               for m in (components.dit, components.umt5, components.dcae, components.vocoder)
+               for p in itertools.chain(m.parameters(), m.buffers()))
