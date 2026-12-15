@@ -12,6 +12,7 @@ import queue as _queue
 import time
 
 from . import V1BudgetRefused, V1Cancelled, V1Error
+from .constants import MIOPEN_FIND_MODE
 
 TEST_MODE_ENV = "LOCALM_ACESTEP_V1_TEST_MODE"
 
@@ -38,6 +39,17 @@ def _fake_generate(mode: str, payload: dict, resp_q, cancel_event):
     return {"seconds": 1.0, "device": "fake"}
 
 
+def configure_environment() -> None:
+    """Offline model loading, and the convolution find mode: a convolution shape the GPU
+    library has not seen takes its top-ranked solver instead of being timed against every
+    candidate. A mode the person already set stays."""
+    from localm import comgr_temp
+    comgr_temp.register()
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    os.environ.setdefault("MIOPEN_FIND_MODE", MIOPEN_FIND_MODE)
+
+
 def worker_main(req_q, resp_q, cancel_event, crash_trace_path=None) -> None:
     """Child entry point: serve commands until "shutdown" or a closed queue."""
     from localm.debuglog import attach_child_logging
@@ -51,11 +63,8 @@ def worker_main(req_q, resp_q, cancel_event, crash_trace_path=None) -> None:
     suppress_native_error_dialogs()
     mode = os.environ.get(TEST_MODE_ENV)
     if not mode:
-        from localm import comgr_temp
-        comgr_temp.register()
+        configure_environment()
         add_venv_dll_directories()
-        os.environ["HF_HUB_OFFLINE"] = "1"
-        os.environ["TRANSFORMERS_OFFLINE"] = "1"
     cache: dict = {}
 
     def on_event(kind, data):

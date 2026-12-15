@@ -97,9 +97,16 @@ def _shapes(frames, window=64, overlap=3):
 
 def test_every_call_has_the_same_width_whatever_the_song_length():
     expected = ({64 + 2 * 3}, {constants.VOCODER_TILE + 2 * constants.VOCODER_CONTEXT})
-    for frames in (33, 40, 64, 65, 150, 217, 300):
+    for frames in (150, 217, 300, 1000):
         dcae_widths, voc_widths, _ = _shapes(frames)
         assert (dcae_widths, voc_widths) == expected, frames
+
+
+def test_a_song_no_longer_than_one_call_decodes_in_one_call_of_its_own_length():
+    for frames in (33, 40, 60, 63):
+        dcae_widths, voc_widths, out = _shapes(frames)
+        assert dcae_widths == {frames} and voc_widths == {frames * 8}, frames
+        assert abs(_whole(_latents(frames)) - out).max() < 1e-6
 
 
 def test_the_output_is_exactly_the_song_length():
@@ -123,12 +130,6 @@ def test_call_plan_keeps_every_frame_once_and_never_reads_past_the_song(keep, co
             for start, lo, hi in plan:
                 assert lo >= context or start == 0
                 assert hi + context <= width or start + width == total
-
-
-def test_one_window_covers_a_short_latent_in_a_single_call():
-    dcae = _Dcae()
-    decode.decode(_latents(40), dcae, _Voc(), window=64, overlap=3)
-    assert dcae.calls == [64 + 2 * 3]
 
 
 def test_long_input_runs_in_multiple_windows():

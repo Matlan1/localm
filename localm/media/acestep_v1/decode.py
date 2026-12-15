@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Latent to waveform decode of ACE-Step v1, tiled to a VRAM budget.
 
-Every autoencoder call has the same input width and every vocoder call the same input
-width, whatever the song length, so the GPU library tunes each convolution shape once."""
+A song longer than one call decodes in autoencoder calls that all have the same input
+width and vocoder calls that all have the same input width, whatever its length, so the GPU
+library meets each convolution shape once."""
 
 from . import V1Cancelled
 from .constants import (DCAE_BYTES_PER_FRAME, DCAE_OVERLAP, HOP, LATENT_SCALE, LATENT_SHIFT,
-                        MAX_WINDOW, MEL_PER_FRAME, MEL_SCALE, MEL_SHIFT, MIN_WINDOW, PAD_MODE,
+                        MAX_WINDOW, MEL_PER_FRAME, MEL_SCALE, MEL_SHIFT, MIN_WINDOW,
                         VOCODER_CONTEXT, VOCODER_TILE, VRAM_MARGIN, WINDOW_STEP)
 
 
@@ -29,21 +30,13 @@ def _check(cancel_check):
         raise V1Cancelled()
 
 
-def _pad_time(x, left, right):
-    import torch.nn.functional as F
-
-    if not left and not right:
-        return x
-    return F.pad(x, (left, right, 0, 0), mode=PAD_MODE)
-
-
 def call_plan(total: int, keep: int, context: int) -> list:
     """The calls that cover *total* frames, each as ``(start, lo, hi)``: the call reads
     ``keep + 2 * context`` frames from *start* and its output frames ``lo`` to ``hi`` are the
     ones kept, in order. Every call but a last one shifted back to end at *total* has
     *context* frames on both sides, and a call at either end of the song reads real frames
-    up to the song's own edge, so the calls never read past it. A *total* shorter than one
-    call is a single call from 0 that reads past the end (the caller pads)."""
+    up to the song's own edge, so the calls never read past it. A *total* no longer than one
+    call is a single call of its own length."""
     width = keep + 2 * context
     if total <= width:
         return [(0, 0, total)]
@@ -57,8 +50,8 @@ def call_plan(total: int, keep: int, context: int) -> list:
 
 def _dcae_mels(scaled, dcae, window, overlap, on_progress, cancel_check):
     """Mel frames for *scaled* (1, 8, 16, frames): ``ceil(frames / window)`` calls of width
-    ``window + 2 * overlap`` laid out by :func:`call_plan`; a latent shorter than one call
-    is padded at its end with ``PAD_MODE`` to the call width."""
+    ``window + 2 * overlap`` laid out by :func:`call_plan`; a latent no longer than one call
+    decodes in a single call of its own length."""
     import torch
 
     frames = scaled.shape[-1]
@@ -67,8 +60,7 @@ def _dcae_mels(scaled, dcae, window, overlap, on_progress, cancel_check):
     pieces = []
     for n, (start, lo, hi) in enumerate(plan):
         _check(cancel_check)
-        part = scaled[..., start:start + width]
-        mel = dcae.decoder(_pad_time(part, 0, width - part.shape[-1]))
+        mel = dcae.decoder(scaled[..., start:start + width])
         pieces.append(mel[..., lo * MEL_PER_FRAME:hi * MEL_PER_FRAME])
         if on_progress is not None:
             on_progress(n + 1, len(plan))
@@ -83,8 +75,8 @@ def decode(latents, dcae, vocoder, window: int, overlap: int, on_progress=None, 
     context is trimmed from the output, so the result equals the whole decode when
     *overlap* covers the decoder's receptive field. The vocoder runs over tiles of
     ``VOCODER_TILE`` mel frames with ``VOCODER_CONTEXT`` frames of context on both sides,
-    every call the same width. A song shorter than one call is padded at its end with
-    ``PAD_MODE``. ``cancel_check()`` returning true raises :class:`V1Cancelled` between
+    every call the same width. A song no longer than one call decodes in a single call of its
+    own length. ``cancel_check()`` returning true raises :class:`V1Cancelled` between
     windows and tiles."""
     import numpy as np
 
@@ -96,7 +88,6 @@ def decode(latents, dcae, vocoder, window: int, overlap: int, on_progress=None, 
     pieces = []
     for start, lo, hi in call_plan(total, VOCODER_TILE, VOCODER_CONTEXT):
         _check(cancel_check)
-        part = mels[0, :, :, start:start + width]
-        audio = vocoder.decode(_pad_time(part, 0, width - part.shape[-1])).squeeze(1)
+        audio = vocoder.decode(mels[0, :, :, start:start + width]).squeeze(1)
         pieces.append(audio[:, lo * HOP:hi * HOP].T.float().cpu().numpy())
     return np.concatenate(pieces)

@@ -125,3 +125,18 @@ def test_sampling_options_are_checked_before_any_worker_starts(fake):
                       ({"scheduler": "karras"}, "samplers are")):
         with pytest.raises(V1Error, match=word):
             fake().generate("m.safetensors", dict(REQUEST, options=bad), "x.wav")
+
+
+def test_the_worker_uses_the_fast_convolution_find_mode_unless_the_person_set_one(monkeypatch):
+    from localm import comgr_temp
+    from localm.media.acestep_v1 import _child, constants
+
+    monkeypatch.setattr(comgr_temp, "register", lambda: None)
+    for name in ("MIOPEN_FIND_MODE", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+        monkeypatch.delenv(name, raising=False)
+    _child.configure_environment()
+    assert os.environ["MIOPEN_FIND_MODE"] == constants.MIOPEN_FIND_MODE == "FAST"
+    monkeypatch.setenv("MIOPEN_FIND_MODE", "NORMAL")
+    _child.configure_environment()
+    assert os.environ["MIOPEN_FIND_MODE"] == "NORMAL"
+    assert os.environ["HF_HUB_OFFLINE"] == "1" and os.environ["TRANSFORMERS_OFFLINE"] == "1"

@@ -34,7 +34,7 @@ MAX_WINDOW = 96
 WINDOW_STEP = 32
 DCAE_OVERLAP = 32
 MEL_PER_FRAME = 8
-PAD_MODE = "replicate"
+MIOPEN_FIND_MODE = "FAST"
 
 TRAINING_LANGUAGES = (
     "en", "es", "pt", "ja", "fr", "ru", "ko", "de", "it", "tr", "id", "pl", "th", "hi", "sv",
