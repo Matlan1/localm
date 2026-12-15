@@ -319,12 +319,13 @@ def _move_loaded_aside(root: Path, cmd: list, env: dict, say: Callable, uc) -> l
 
 
 @contextlib.contextmanager
-def _repair_record(root: Path, uc):
+def _repair_record(root: Path, uc, copy: Path):
     """Hold the update lock of *root* and keep the record of an unfinished update, in
     phase ``repair``, while the body runs: a start of localm that finds the record with
     nobody holding the lock puts back the files the repair moved aside
-    (``restoring``). The record is deleted when the body ends with no file moved aside
-    that is not put back or replaced (``uc.aside_pending``). Raises LocalmError when
+    (``restoring``); it names the kept copy of the venv *copy*. The record is deleted when
+    the body ends with nothing moved aside that is not put back or replaced
+    (``uc.aside_open``). Raises LocalmError when
     another process updates this install or an update of it is not finished."""
     from localm.bugreport import LocalmError
     from localm.update_mechanism import disk, job, restoring
@@ -334,12 +335,12 @@ def _repair_record(root: Path, uc):
             if disk.lstat(record) is not None:
                 raise LocalmError("an update of this install is not finished, so nothing was "
                                   "repaired", reason="start localm again to finish it")
-            disk.write_json(record, {"id": "0" * 32, "phase": restoring.REPAIR})
+            disk.write_json(record, {"id": "0" * 32, "phase": restoring.REPAIR, "copy": str(copy)})
             try:
                 yield
             finally:
                 try:
-                    pending = uc.aside_pending(root / ".venv")
+                    pending = uc.aside_open(root / ".venv")
                 except OSError:
                     pending = True
                 if not pending:
@@ -366,9 +367,9 @@ def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable) ->
     updater._require_runnable(cmd, "deps")
     updater._require_deps_source(root)
     venv = root / ".venv"
-    left = uc.put_back_aside(venv)
+    left = uc.replay_aside(venv)
     if left:
-        raise LocalmError("files an earlier repair moved aside could not be put back, so "
+        raise LocalmError("an earlier repair that did not end could not be undone, so "
                           "nothing was repaired",
                           reason="; ".join(left[:5]) + f". They are in "
                           f"{uc._move_aside_dir(venv)}: close the programs that use them, "
@@ -379,6 +380,7 @@ def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable) ->
     except OSError as e:
         raise LocalmError("could not keep a copy of the venv, so nothing was repaired",
                           reason=str(e)) from None
+    copy = uc._venv_copy_path(venv, snap, "deps")
     say("Reinstalling localm and its dependencies...")
     env = updater._deps_env(root)
     if os.name == "nt":
@@ -386,8 +388,9 @@ def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable) ->
     run = runner or (lambda c: subprocess.run(c, cwd=str(root), env=env).returncode)
     kept = False
     try:
-        with _repair_record(root, uc):
+        with _repair_record(root, uc, copy):
             try:
+                uc.aside_note(venv, copy, snap)
                 _move_loaded_aside(root, cmd, env, say, uc)
                 rc = int(run(cmd))
                 problem = None if rc == 0 else f"{Path(str(cmd[0])).name} exited {rc}"
@@ -397,7 +400,7 @@ def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable) ->
                 for line in uc.settle_aside(venv):
                     say(f"The files the repair replaced could not be deleted: {line}")
                 return "reinstalled localm and its dependencies"
-            errors = uc.put_back_aside(venv)
+            errors = uc.replay_aside(venv, discard_snapshot=False)
             try:
                 errors += uc.restore(snap, root=root, say=say)
             except Exception as e:
@@ -416,7 +419,7 @@ def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable) ->
                               reason=updater.with_retry_hint(problem, root, "update --repair"))
     finally:
         try:
-            kept = kept or bool(uc.aside_pending(venv))
+            kept = kept or uc.aside_open(venv)
         except OSError:
             kept = True
         if not kept:

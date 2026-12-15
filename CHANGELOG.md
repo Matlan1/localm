@@ -39,8 +39,9 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Repair (`localm update --repair`) replaces a package whose library LocaLM itself has loaded, also
   on a drive without hard links (for example exFAT). It puts every file back when the reinstall
   fails, and when the repair itself is interrupted (the computer is switched off, the process is
-  ended) the next start of LocaLM puts them back. A file that cannot be put back stays where it
-  is, with the copy of the environment, and LocaLM says where.
+  ended) the next start of LocaLM puts every package it was replacing back whole, from a copy of
+  the environment kept for that. What cannot be put back stays where it is, with that copy, and
+  LocaLM says where.
 
 ## [0.3.6b1] - 2026-12-11
 

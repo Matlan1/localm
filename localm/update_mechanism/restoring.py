@@ -250,27 +250,33 @@ def _waits_for_setup(root) -> bool:
 
 
 def _undo_repair(root) -> tuple:
-    """The exit status and the lines for a repair that ended before it was done: the
-    files it moved out of the venv are moved back (``updater_components.put_back_aside``)
-    and its record is deleted, unless one cannot be moved back."""
+    """The exit status and the lines for a repair that ended before it was done: every
+    package it was replacing is restored from the copy of the venv it kept, whole
+    (``updater_components.replay_aside``), and its record is deleted, unless something
+    cannot be restored. Can be run again after it was ended halfway."""
     components = shared.updater_components
     venv = Path(root) / ".venv"
     try:
-        pending = components.aside_pending(venv)
+        state = components.aside_state(venv)
     except OSError as e:
-        pending, damaged = [], str(e)
+        state, damaged = None, str(e)
     else:
         damaged = ""
-    errors = [damaged] if damaged else components.put_back_aside(venv)
+    errors = [damaged] if damaged else components.replay_aside(venv)
     if errors:
         folder = components._move_aside_dir(venv)
-        return FAILED, [f"A repair of LocaLM was interrupted and {len(pending) or 'its'} files "
-                        f"could not be put back: {'; '.join(errors[:5])}.",
-                        f"They are in {folder}. Close the programs that use them, then start "
-                        "LocaLM again; do not delete that folder."]
+        return FAILED, [f"A repair of LocaLM was interrupted and its packages could not be put "
+                        f"back: {'; '.join(errors[:5])}.",
+                        f"The files are in {folder}. Close the programs that use them, then "
+                        "start LocaLM again; do not delete that folder."]
+    if state and not (state["moves"] or state["dists"]) and state["snapshot"]:
+        components.discard(Path(state["snapshot"]))
     disk.unlink(job.record_path(root))
-    return OK, [f"A repair of LocaLM was interrupted: the {len(pending)} files it moved out of "
-                "the Python environment are back. Run 'localm update --repair' again."]
+    if state and (state["moves"] or state["dists"]):
+        return OK, [f"A repair of LocaLM was interrupted: {len(state['dists'])} packages are "
+                    "as they were before it. Run 'localm update --repair' again."]
+    return OK, ["A repair of LocaLM was interrupted before it changed anything it had written "
+                "down. Run 'localm update --repair' again."]
 
 
 def _set_aside(lock: job.Lock, *, added: bool = True) -> str:
