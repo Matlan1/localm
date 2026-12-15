@@ -25,7 +25,7 @@ function setup({ current = {}, native = true } = {}) {
     return ok({});
   };
   const app = loadAppWithPages({ fetchImpl });
-  return { ...app, calls };
+  return { ...app, win: app.window, calls };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
