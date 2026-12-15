@@ -14,6 +14,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 ### Changed
 
 - **Diagnostics and the model scan are separate in Settings.** In Settings > System > Diagnostics, Run diagnostics runs only the self-checks, and the button formerly named Run with model scan is now Run model scan and scans only the models. Each has its own status line and results, so running one keeps the other's. `POST /api/doctor/run` takes `"self_checks": false` with `"scan_models": true` for a scan on its own, and `GET /api/doctor` reports it under `model_scan`; `localm doctor --scan-models` is unchanged, and `localm scan` is the terminal command that only scans.
+- **Every page uses the full window width, and no button hides behind a sideways scroll.** Models, Plugins, Knowledge, Jobs, the media pages, Settings and the Coder setup now fill the space beside the sidebar with a small margin at any window size, instead of sitting in a fixed centred column. A table that does not fit its space first drops its less important columns (on Models: Source and Modified), then shows one card per row with every action visible, so a row's buttons are always reachable without a horizontal scrollbar. Form rows and Settings fields wrap onto new lines on a narrow window.
 
 ## [0.3.6b1] - 2026-12-11
 
