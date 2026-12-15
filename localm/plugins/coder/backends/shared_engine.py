@@ -93,6 +93,7 @@ class SharedEngineBackend(BaseLLMBackend):
     native_tools = False
     supports_native_tools = False
     supports_model_override = False
+    clamps_reply_limit = True
 
     def __init__(self, engine, model_id: str, *,
                  lock: Optional[threading.Lock] = None,

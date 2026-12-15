@@ -178,10 +178,16 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
     "write_file": ToolDef(
         name="write_file",
         fn=tool_write_file,
-        description="Write or overwrite a file with new content.",
+        description=(
+            "Write a new file, or replace a whole file whose every line you have "
+            "read. To change part of a file, use edit_file."
+        ),
         params={
             "path":    {"type": "string", "description": "File path",         "required": True},
             "content": {"type": "string", "description": "Full file content", "required": True},
+            "allow_shrink": {"type": "bool", "description": (
+                "true only when the new content is meant to be much shorter than "
+                "the file it replaces"), "required": False},
         },
         destructive=True,
     ),

@@ -46,9 +46,6 @@ class TaskConfig:
     always_confirm: frozenset
     session_mode: SessionMode
     gen_kw: dict
-    # False: gen_kw["max_tokens"] came from harness_profiles.cli_max_tokens.
-    # True: it is an explicit CLI flag or project-config value.
-    max_tokens_explicit: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,15 +145,10 @@ def resolve_task_config(work_dir: Path, *, model: Optional[str] = None,
         model = _project_model(proj_cfg)
     if max_turns is None:
         max_turns = int(proj_cfg.get("max_turns", DEFAULT_MAX_TURNS))
-    max_tokens_explicit = max_tokens is not None
     if max_tokens is None:
         cfg_max_tokens = proj_cfg.get("max_tokens")
         if cfg_max_tokens is not None:
             max_tokens = int(cfg_max_tokens)
-            max_tokens_explicit = True
-        else:
-            from .harness_profiles import cli_max_tokens
-            max_tokens = cli_max_tokens(model)
     if temperature is None and "temperature" in proj_cfg:
         temperature = float(proj_cfg["temperature"])
     repeat_penalty = proj_cfg.get("repeat_penalty")
@@ -196,8 +188,7 @@ def resolve_task_config(work_dir: Path, *, model: Optional[str] = None,
     ] if v is not None}
     return TaskConfig(model=model, max_turns=max_turns, auto_approve=yes,
                       always_confirm=frozenset(always_confirm),
-                      session_mode=session_mode, gen_kw=gen_kw,
-                      max_tokens_explicit=max_tokens_explicit)
+                      session_mode=session_mode, gen_kw=gen_kw)
 
 
 def unattended_shell_gated(task: str, auto_approve: bool) -> bool:
@@ -213,7 +204,6 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
                 dry_run: bool = False, scope: Optional[str] = None,
                 custom_instructions: Optional[str] = None, verify_cmd=None,
                 browser_enabled: bool = False, on_event=None,
-                max_tokens_explicit: bool = False,
                 server_side: bool = False,
                 allow_network: bool = False,
                 language_context=None) -> Agent:
@@ -224,11 +214,6 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
     run denies every tool that runs project code instead of executing it
     unconfirmed. Only ``auto_approve`` (``--yes``) turns off the re-armed
     confirmation after untrusted content (``taint_rearms_confirm``).
-
-    ``max_tokens_explicit`` should be ``TaskConfig.max_tokens_explicit`` from
-    the same ``resolve_task_config`` call that produced ``gen_kw``, so a later
-    ``set_model`` can tell a project/CLI-pinned max_tokens from the
-    cli_max_tokens default.
 
     ``server_side`` marks an agent that runs inside the server (the MCP
     ``run_coder_task`` tool): a backend 401 fails the turn instead of asking for
@@ -260,7 +245,6 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
         custom_instructions=custom_instructions,
         verify_cmd=verify_cmd,
         browser_enabled=browser_enabled,
-        max_tokens_explicit=max_tokens_explicit,
         on_event=on_event,
         server_side=server_side,
         # Only the interactive REPL (no task) can answer a question or approve a plan.

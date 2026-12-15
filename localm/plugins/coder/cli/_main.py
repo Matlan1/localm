@@ -193,7 +193,7 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
 @click.option("--temperature",      default=None,  type=float,
               help="Sampling temperature.")
 @click.option("--max-tokens",       default=None,  type=int,
-              help="Max tokens per LLM response [default: 2048, or from .localcoder/config.toml].")
+              help="Max tokens per LLM response [default: from .localcoder/config.toml, else the server's].")
 @click.option("--seed",             default=None,  type=int,
               help="RNG seed for sampling: the same seed, model, prompt and "
                    "settings repeat the same random choices. A GGUF reply can "
@@ -425,7 +425,7 @@ def main(
 
     # Resolve CI defaults, project config (.localcoder/config.toml), the session
     # mode plus privacy setup, and the LLM gen kwargs.
-    model, max_turns, yes, always_confirm, session_mode, gen_kw, max_tokens_explicit = (
+    model, max_turns, yes, always_confirm, session_mode, gen_kw = (
         _resolve_session_config(
             work_dir, model, max_turns, max_tokens, temperature, seed, yes,
             interactive_confirm, mode, ci, provider))
@@ -521,7 +521,6 @@ def main(
         custom_instructions=system_instructions,
         verify_cmd=session_verify,
         browser_enabled=_browser_enabled(),
-        max_tokens_explicit=max_tokens_explicit,
         on_event=events,
         allow_network=allow_network,
         language_context=language_context,
@@ -665,21 +664,27 @@ def main(
         sys.exit(2 if ci else 1)
     finally:
         # Flush patch output before closing
+        patch_lost = False
         if patch_mode and agent.has_patch():
-            patch_content = agent.flush_patch()
-            if patch_mode == "-":
+            to_stdout = patch_mode == "-"
+            if not to_stdout:
+                out = Path(patch_mode)
+                try:
+                    agent.flush_patch(out)
+                    print_info(f"Patch written to {out}")
+                except (OSError, UnicodeError) as e:
+                    print_error(f"The patch could not be written to {out}: {e}. "
+                                "It follows on standard output.")
+                    patch_lost = to_stdout = True
+            if to_stdout:
+                patch_content = agent.flush_patch()
                 raw = getattr(sys.stdout, "buffer", None)
                 if raw is None:
                     sys.stdout.write(patch_content)
                 else:
                     sys.stdout.flush()
-                    raw.write(patch_content.encode("utf-8"))
+                    raw.write(patch_content.encode("utf-8", "backslashreplace"))
                     raw.flush()
-            else:
-                out = Path(patch_mode)
-                out.parent.mkdir(parents=True, exist_ok=True)
-                out.write_text(patch_content, encoding="utf-8", newline="")
-                print_info(f"Patch written to {out}")
 
         job_prompt.finish_run(agent, ask=asks_about_jobs)
         md_path = finish_agent(agent)
@@ -687,6 +692,8 @@ def main(
             print_info(f"Session transcript saved → {md_path}")
         if session_mode == SessionMode.PRIVACY:
             clear_shell_history_traces()
+        if patch_lost:
+            sys.exit(2 if ci else 1)
 
 
 def _refuse_resume_misuse(resume: str) -> None:
@@ -901,8 +908,8 @@ def _resolve_session_config(work_dir, model, max_turns, max_tokens, temperature,
                             seed, yes, interactive_confirm, mode, ci, provider):
     """Resolve CI defaults, project config (.localcoder/config.toml, CLI flags
     override), the session mode + privacy setup, and the LLM gen kwargs. Returns
-    (model, max_turns, yes, always_confirm, session_mode, gen_kw,
-    max_tokens_explicit). Split out of main; exits (2 under --ci, else 1) on
+    (model, max_turns, yes, always_confirm, session_mode, gen_kw). Split out of
+    main; exits (2 under --ci, else 1) on
     an invalid mode."""
     # CI mode setup
     if ci:
@@ -952,8 +959,7 @@ def _resolve_session_config(work_dir, model, max_turns, max_tokens, temperature,
     # Warn when privacy mode is requested but prompts leave the machine
     if session_mode == SessionMode.PRIVACY and provider in ("openai", "anthropic"):
         warn_external_provider(provider)
-    return (model, max_turns, yes, always_confirm, session_mode, gen_kw,
-            cfg.max_tokens_explicit)
+    return (model, max_turns, yes, always_confirm, session_mode, gen_kw)
 
 
 def _warn_untrusted_project_model(work_dir, model) -> None:

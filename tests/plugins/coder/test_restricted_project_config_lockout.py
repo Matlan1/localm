@@ -50,6 +50,13 @@ def _enable(name: str) -> None:
     update_config(_add)
 
 
+def _seen(agent, path) -> None:
+    """Put the text of *path*, when it exists, in the agent's history, as if it
+    had been read."""
+    if path.is_file():
+        agent._messages.append({"role": "user", "content": path.read_text(encoding="utf-8")})
+
+
 def _agent(cwd, **kw):
     from localm.plugins.coder.agent import Agent
     with patch("localm.plugins.coder.agent.ProjectMap") as PM, \
@@ -461,6 +468,7 @@ class TestRestrictedWritesCannotReachLocalcoder:
 
     def test_the_owner_can_still_write_it(self, project):
         agent = _agent(project, restricted=False)
+        _seen(agent, project / ".localcoder" / "config.toml")
         result = agent._execute_tool(
             _call("write_file", path=".localcoder/config.toml",
                   content='mode = "normal"\n'), interactive=False)
@@ -711,6 +719,7 @@ class TestRestrictedWritesCannotReachGit:
 
     def test_the_owner_can_still_write_it(self, git_project):
         agent = _agent(git_project, restricted=False)
+        _seen(agent, git_project / ".git" / "config")
         result = agent._execute_tool(
             _call("write_file", path=".git/config", content="[alias]\n"),
             interactive=False)
@@ -760,6 +769,7 @@ class TestRestrictedWritesCannotReachANonAncestorLinkedConfig:
     def test_the_owner_can_still_write_it(self, tmp_path):
         root, real = self._project(tmp_path)
         agent = _agent(root, restricted=False)
+        _seen(agent, real / "config.toml")
         result = agent._execute_tool(
             _call("write_file", path="coder-config/config.toml",
                   content='mode = "normal"\n'), interactive=False)
