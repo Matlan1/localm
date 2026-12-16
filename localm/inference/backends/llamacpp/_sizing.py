@@ -2387,6 +2387,10 @@ class VramSizingMixin:
                       else self.n_gpu_layers)
         if gpu_layers == 0:
             return None  # CPU-only run: KV already lives in RAM, nothing to decide
+        cards = self._split_grow_by_card(n_ctx, current_ctx)
+        if cards is not None:
+            self._check_compute_held()
+            return self._split_grow_fits(n_ctx, cards, hint)
         # Combined split budget first (per-layer KV spreads across the split
         # devices with the weights - see _check_vram). Inside the worker the
         # helper answers (None, None, 0) without probing.
@@ -2430,6 +2434,142 @@ class VramSizingMixin:
                 "generation will be slower. Free VRAM or lower n_ctx_max for "
                 "full-speed GPU KV cache.",
                 f"{n_ctx:,}", charge / 1024**3, free / 1024**3, blind_note)
+        return False
+
+    def _split_grow_by_card(self, n_ctx: int, current_ctx: int) -> Optional[dict[str, int]]:
+        """``{device buffer name: bytes}`` that growing the live context to
+        *n_ctx* tokens adds on each GPU, for a load whose KV cache spreads over
+        two or more GPUs; None for any other load or when the runtime's memory
+        breakdown (``LlamaCpp.measure_breakdown``) of the target cannot be read.
+
+        Each card is charged its KV cache, recurrent state and compute buffer of
+        the target context, less those of the live context (*current_ctx*, the
+        base n_ctx when larger or not told) when the live KV cache is in VRAM.
+        When the live KV cache is in system RAM, or the live breakdown cannot be
+        read, the whole target is charged. The draft source's bytes per token
+        (:meth:`_spec_kv_per_token`) are charged to every card. Never raises."""
+        llm = getattr(self, "_llm", None)
+        read: Any = getattr(llm, "measure_breakdown", None)
+        if not callable(read):
+            return None
+        from ._measured import is_host_buffer
+        from .llama import LlamaCpp
+        try:
+            got: Any = read(int(n_ctx))
+            target = got.figures
+            if not target:
+                return None
+            cards = [name for name, (_m, c, _k) in target.items()
+                     if not is_host_buffer(name) and c > 0]
+            if len(cards) < 2:
+                return None
+            kv_in_ram = getattr(llm, "_offload_kqv", True) is False
+            current = max(int(current_ctx), self.n_ctx)
+            live_read: Any = None if kv_in_ram else read(current)
+            live = None if live_read is None else live_read.figures
+            cells = LlamaCpp.padded_cells(n_ctx) - (
+                0 if live is None else LlamaCpp.padded_cells(current))
+            spec = self._spec_kv_per_token() * max(0, cells)
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("per-card context growth not read from the runtime (%s)",
+                       type(exc).__name__)
+            return None
+        charges: dict[str, int] = {}
+        for name in cards:
+            _m, ctx_bytes, compute = target[name]
+            held = 0
+            if live is not None and name in live:
+                _lm, live_ctx, live_compute = live[name]
+                held = int(live_ctx) + int(live_compute)
+            charges[name] = max(0, int(ctx_bytes) + int(compute) - held) + spec
+        return charges
+
+    @staticmethod
+    def _split_card_free(names: list) -> Optional[dict[str, int]]:
+        """``{device name: free bytes}`` of the GPUs named *names* (llama.cpp's
+        device names, which are also their buffer type names), read through the
+        crash-isolated probe daemon (``_loader.gpu_devices_isolated``). Where
+        that reading counts only the reading process's allocations
+        (``gpu_usage.raw_reading_is_process_scoped``), each card's free bytes
+        are its total less the usage of every process
+        (``gpu_usage.device_global_used_bytes``, paired by PCI bus). None when
+        any named card is missing from the reading or cannot be read or
+        corrected. Never raises."""
+        try:
+            from localm.inference.backends.llamacpp import _loader
+            inventory = _loader.gpu_devices_isolated()
+            if not inventory:
+                return None
+            by_name = {d.get("name"): d for d in inventory if isinstance(d, dict)}
+            found: list[dict] = []
+            for name in names:
+                d = by_name.get(name)
+                if d is None or not isinstance(d.get("total"), int) or d["total"] <= 0:
+                    return None
+                found.append(d)
+            from localm.gpu_usage import device_global_used_bytes, raw_reading_is_process_scoped
+            if not raw_reading_is_process_scoped():
+                return {n: max(0, int(d["free"])) for n, d in zip(names, found, strict=True)}
+            entries = []
+            for d in found:
+                bus_id = str(d.get("device_id") or "").split(":")
+                if len(bus_id) < 3:
+                    return None
+                entries.append({"index": d["index"], "total": d["total"],
+                                "pci_bus_id": int(bus_id[-2], 16)})
+            used = device_global_used_bytes(entries)
+            if any(d["index"] not in used for d in found):
+                return None
+            return {n: max(0, int(d["total"]) - int(used[d["index"]]))
+                    for n, d in zip(names, found, strict=True)}
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("per-card free video memory not read (%s)", type(exc).__name__)
+            return None
+
+    _split_unchecked_warned = False
+
+    def _split_grow_fits(self, n_ctx: int, charges: dict[str, int],
+                         hint: bool = True) -> Optional[bool]:
+        """:meth:`_check_context_fit` for a load spread over several GPUs:
+        True when every card's growth (*charges*, :meth:`_split_grow_by_card`)
+        fits that card's free VRAM (:meth:`_split_card_free`) less what Windows
+        moved of this model out of VRAM (:meth:`_vram_pushed_out`), False when
+        any card's does not, with the once-per-session system-RAM warning naming
+        that card unless *hint* is False. None, with one WARNING per load, when
+        a card's free VRAM cannot be read."""
+        from localm.debuglog import logger as _dbg
+        names = sorted(charges)
+        free = self._split_card_free(names)
+        if free is None:
+            if not self._split_unchecked_warned:
+                self._split_unchecked_warned = True
+                _dbg.warning(
+                    "large context (%s tokens): the free VRAM of each GPU this model is "
+                    "split over (%s) could not be read, so the context grows with its "
+                    "KV cache in VRAM unchecked.", f"{n_ctx:,}", ", ".join(names))
+            return None
+        out = int(self._vram_pushed_out(True) or 0)
+        room = {n: max(0, free[n] - out) for n in names}
+        short = [n for n in names if not grow_fits(charges[n], room[n])]
+        in_vram = not short
+        self._grow_prediction = (int(n_ctx), int(sum(room.values())),
+                                 int(sum(charges.values())), bool(in_vram))
+        _dbg.debug("ctx-grow fit per card: target=%d %s pushed_out=%d -> KV in %s", n_ctx,
+                   " ".join(f"{n}:charge={charges[n]},free={room[n]}" for n in names),
+                   out, "VRAM" if in_vram else "system RAM")
+        if in_vram:
+            return True
+        if hint and not self._ram_kv_hint_shown:
+            self._ram_kv_hint_shown = True
+            first = short[0]
+            _dbg.warning(
+                "large context (%s tokens): the KV cache does not fit free VRAM on %s "
+                "(need %.2f GB > %.2f GB free on that GPU), so it is kept in system RAM "
+                "and generation will be slower. Free VRAM or lower n_ctx_max for "
+                "full-speed GPU KV cache.",
+                f"{n_ctx:,}", first, charges[first] / 1024**3, room[first] / 1024**3)
         return False
 
     def log_grow_outcome(self, n_ctx: int) -> None:
