@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- **`localm run` takes the shortcut name a model was pulled with, and an unknown name fails at once.** `localm run llama3.2-1b` right after `localm pull llama3.2-1b` now runs the model that pull registered (`localm gui` and the `localm bench` commands too). A name that names no model now says "Model not found" straight away, instead of starting a background server, waiting 20 seconds and blaming a slow load; a background server that stops while starting is reported as stopped with its exit code.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added
