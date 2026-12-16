@@ -185,14 +185,14 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         ),
         params={
             "path":    {"type": "string", "description": "File path",         "required": True},
-            "content": {"type": "string", "description": "Full file content", "required": True},
-            "allow_shrink": {"type": "bool", "description": (
-                "true only when the new content is meant to be much shorter than "
-                "the file it replaces"), "required": False},
             "start_line": {"type": "int", "description": (
                 "only after a write_file of this path was cut off: the line after "
                 "the kept lines when the content is the rest, 1 when it is the "
                 "whole file again"), "required": False},
+            "content": {"type": "string", "description": "Full file content", "required": True},
+            "allow_shrink": {"type": "bool", "description": (
+                "true only when the new content is meant to be much shorter than "
+                "the file it replaces"), "required": False},
         },
         destructive=True,
     ),

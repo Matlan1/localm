@@ -39,6 +39,13 @@ from .constants import (
 from .planmode import INTERACTION_TOOLS
 from localm.textguard import compose, compose_join, strip_provenance_tags
 
+
+def _str_attr(obj, name: str) -> str:
+    """*obj*'s attribute *name* when it is a str, else ""."""
+    value = getattr(obj, name, "")
+    return value if isinstance(value, str) else ""
+
+
 # How to write a long file in parts, in the notes to the model.
 _SPLIT_ADVICE = ("To change an existing file, use edit_file on the parts that change. "
                  "For a new long file, write the first part with write_file, then add "
@@ -2361,11 +2368,13 @@ class _LoopMixin:
 
     def _kept_folder(self):
         """The folder of this session's kept lines in localm's data dir
-        (``coder/kept/<session id>``), or None in privacy mode or when the data
+        (``coder/kept/<session id>``), or None when the coder may not write on
+        its own (``audit.automatic_write_allowed``: privacy mode) or the data
         dir cannot be named. The first call of a session deletes the kept lines
         of every session older than ``cut_writes.MAX_AGE_S``
         (``cut_writes.prune``)."""
-        if self.mode == SessionMode.PRIVACY:
+        from localm.audit import automatic_write_allowed
+        if not automatic_write_allowed("coder", cwd=self.cwd):
             return None
         try:
             from localm.config import home_dir
@@ -4357,14 +4366,14 @@ class _LoopMixin:
                         )
                         if interactive:
                             print_tool_error(call.name, result.output)
-                    elif getattr(call, "refused", ""):
-                        result = ToolResult.error(call.refused)
+                    elif _str_attr(call, "refused"):
+                        result = ToolResult.error(_str_attr(call, "refused"))
                         if interactive:
                             print_tool_error(call.name, result.output)
                     else:
                         result = self._execute_tool(call, interactive=interactive)
-                        if getattr(call, "kept_key", "") and result.ok:
-                            self._drop_kept(call.kept_key)
+                        if _str_attr(call, "kept_key") and result.ok:
+                            self._drop_kept(_str_attr(call, "kept_key"))
                     result_blocks.append(self._result_block(call, result))
                     if call.name == "exit_plan_mode":
                         after_plan_verdict = True

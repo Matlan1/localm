@@ -513,14 +513,14 @@ class TestTheStrictReadingFollowsTheGrammar:
 # sha256 (first 16 hex) of each grammar for the real registry, on the text and
 # the token route, with the write_file tool as the registry describes it now.
 OTHER_FORMATS = {
-    (False, "HARMONY"): ("d4528a73e225bf6c", "82cf2ec9fbf3d51f", "f00d56247c3e6af8"),
-    (False, "JSON"): ("18ec0c0bcb6a1364", "fe2ec789dacf53bb", "a8680edac1fba623"),
-    (False, "KIMI_K2"): ("c36a264a5d009527", "1ba34fa5a7d1512c", "7dc2f5835ed1bc51"),
-    (False, "LLAMA3_JSON"): ("6079be274e588a2f", "91a9bfc145942077", "bea1b5390ad99216"),
-    (True, "HARMONY"): ("b82b36914521cc12", "d3726bfa39d75cfc", "e7e7cbc0f770f878"),
-    (True, "JSON"): ("18ec0c0bcb6a1364", "fe2ec789dacf53bb", "a8680edac1fba623"),
-    (True, "KIMI_K2"): ("98a2a238c8237ebe", "94951e22171f4341", "270aee39ffb656dd"),
-    (True, "LLAMA3_JSON"): ("6079be274e588a2f", "91a9bfc145942077", "bea1b5390ad99216"),
+    (False, "HARMONY"): ("acbef942e0bb7266", "6ed1a6168f4d1c07", "5d09459401cc12d5"),
+    (False, "JSON"): ("18ec0c0bcb6a1364", "9dee5d9bf7bcf7c1", "fc9824f76f1c5c48"),
+    (False, "KIMI_K2"): ("e0403d63fc056992", "c86cf0e602af3993", "82931cd14384cd99"),
+    (False, "LLAMA3_JSON"): ("19b0187fd927e35d", "3957bf98c148735f", "0da167e9df55b184"),
+    (True, "HARMONY"): ("d06e6fabcc14fd1d", "d0191386c580bd27", "768e64baa154b1e2"),
+    (True, "JSON"): ("18ec0c0bcb6a1364", "9dee5d9bf7bcf7c1", "fc9824f76f1c5c48"),
+    (True, "KIMI_K2"): ("4adc37cba0762404", "39fc38d27fb0ce7b", "d2de0f0b0f43ba27"),
+    (True, "LLAMA3_JSON"): ("19b0187fd927e35d", "3957bf98c148735f", "0da167e9df55b184"),
 }
 
 
