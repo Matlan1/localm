@@ -521,12 +521,18 @@ def test_attach_of_a_picture_works_when_the_server_stores_pictures(cli_runner, t
     assert len(att.load_files(saved, saved.read_text(encoding="utf-8"))) == 1
 
 
-def test_attach_of_a_picture_stops_with_the_servers_reason_when_it_cannot_store_it(cli_runner, tmp_path):
+def test_attach_of_a_picture_stops_with_the_servers_reason_when_it_cannot_store_it(
+        cli_runner, tmp_path, monkeypatch):
     from localm.cli import main
+    server = Server(caps=(404, {"error": "not found"}))
+    monkeypatch.setattr(transport, "_urllib_opener", server)
     p = tmp_path / "shot.png"
     p.write_bytes(_png(3))
     result = cli_runner.invoke(main, ["bug-report", "-m", "froze", "--no-log", "--attach", str(p)])
     assert result.exit_code == 1 and "cannot store files" in " ".join(result.output.split())
+    assert server.calls, "the server was asked whether it stores files"
+    assert all(u.endswith("/attachments") and data is None for u, data, _h, _t in server.calls), \
+        "nothing is uploaded to a server that cannot store files"
 
 
 # ------------------------------- the server's storage limit -------------------------------
