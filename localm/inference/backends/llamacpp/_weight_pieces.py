@@ -21,6 +21,8 @@ import sys
 from dataclasses import dataclass, field
 
 PIECE_BYTES = 1 << 30
+# Largest allocation a context's device buffers (KV cache, compute buffer) are made of.
+CONTEXT_PIECE_BYTES = 256 << 20
 _SIZE_MAX = (1 << (8 * ctypes.sizeof(ctypes.c_size_t))) - 1
 
 _GET_MAX_SIZE = ctypes.CFUNCTYPE(ctypes.c_size_t, ctypes.c_void_p)
@@ -89,7 +91,7 @@ def _registry():
 
 
 @contextlib.contextmanager
-def weight_pieces(piece_bytes: int = PIECE_BYTES):
+def weight_pieces(piece_bytes: int = PIECE_BYTES, what: str = "weights"):
     """Split model weight allocations on unbounded GPU buffer types while active.
 
     Yields a :class:`WeightPieces`. Off Windows, when no llama runtime is loaded
@@ -104,10 +106,13 @@ def weight_pieces(piece_bytes: int = PIECE_BYTES):
     Precondition: no other thread of this process allocates on a GPU buffer type
     while the block runs (one model load per process at a time). ``pieces``
     counts successful allocations; a tensor larger than *piece_bytes* gets an
-    allocation of its own size. Never raises from the patching itself.
+    allocation of its own size. *what* names the buffers in the log lines:
+    ``"weights"`` logs them at INFO, anything else at DEBUG. Never raises from
+    the patching itself.
     """
     from localm.debuglog import logger
     from ._loader import GGML_DEV_TYPE_CPU
+    say = logger.info if what == "weights" else logger.debug
     result = WeightPieces()
     if sys.platform != "win32":
         yield result
@@ -115,7 +120,7 @@ def weight_pieces(piece_bytes: int = PIECE_BYTES):
     try:
         fns = _registry()
     except Exception as e:  # noqa: BLE001 - a missing registry loads as before
-        logger.info("weight pieces: device registry unavailable (%s)", type(e).__name__)
+        say("weight pieces: device registry unavailable (%s)", type(e).__name__)
         fns = None
     if fns is None:
         yield result
@@ -172,17 +177,17 @@ def weight_pieces(piece_bytes: int = PIECE_BYTES):
                     continue
                 result.devices.append(name)
         except Exception as e:  # noqa: BLE001 - restore what was patched, load as before
-            logger.info("weight pieces: not applied (%s: %s)", type(e).__name__, e)
+            say("weight pieces: not applied (%s: %s)", type(e).__name__, e)
             _restore()
             result.devices.clear()
         for name, reason in result.skipped:
-            logger.info("weight pieces: %s left as one allocation (%s)", name, reason)
+            say("weight pieces: %s left as one allocation (%s)", name, reason)
         yield result
     finally:
         _restore()
         if result.devices:
-            logger.info("weight pieces: %s weights in %d allocation(s) (limit %d MiB each, "
+            say("weight pieces: %s %s in %d allocation(s) (limit %d MiB each, "
                         "a larger tensor gets its own; %d MiB in all)",
-                        ", ".join(result.devices), len(result.pieces), piece_bytes >> 20,
+                        ", ".join(result.devices), what, len(result.pieces), piece_bytes >> 20,
                         sum(result.pieces) >> 20)
         del keep

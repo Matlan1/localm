@@ -250,3 +250,42 @@ def test_the_draft_model_load_runs_inside_weight_pieces(tmp_path, monkeypatch):
             lambda p, mp: seen.append(state["active"]) or None)
         llm._load_draft_model(path, None, True, on_gpu=False)
     assert seen == [True] and state["active"] is False
+
+
+def test_every_context_creation_allocates_its_buffers_in_256_mib_pieces(monkeypatch):
+    import contextlib
+    import ctypes
+
+    from localm.inference.backends.llamacpp import _alloc_guard, _api
+    from localm.inference.backends.llamacpp import _weight_pieces as W
+
+    class _Params(ctypes.Structure):
+        _fields_ = [("swa_full", ctypes.c_bool)]
+    opened = []
+
+    @contextlib.contextmanager
+    def _pieces(piece_bytes, what="weights"):
+        opened.append((piece_bytes, what, _alloc_guard._lock.locked()))
+        yield W.WeightPieces()
+    monkeypatch.setattr(W, "weight_pieces", _pieces)
+    monkeypatch.setattr(_api, "_context_params_class", lambda: _Params)
+    monkeypatch.setattr(_api, "_bind", lambda *a, **k: (
+        lambda model, params: opened.append("created") or None))
+    _api.llama_init_from_model(1, _Params())
+    assert W.CONTEXT_PIECE_BYTES == 256 * 1024 ** 2
+    assert opened == [(W.CONTEXT_PIECE_BYTES, "context buffers", True), "created"]
+
+
+def test_context_buffers_are_logged_at_debug_and_weights_at_info(monkeypatch, caplog):
+    import logging
+
+    from localm.inference.backends.llamacpp import _weight_pieces as W
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(W, "_registry", lambda: (_ for _ in ()).throw(OSError("none")))
+    with caplog.at_level(logging.DEBUG, logger="localm"):
+        with W.weight_pieces(W.CONTEXT_PIECE_BYTES, "context buffers"):
+            pass
+        with W.weight_pieces():
+            pass
+    levels = [r.levelno for r in caplog.records if "device registry unavailable" in r.getMessage()]
+    assert levels == [logging.DEBUG, logging.INFO]
