@@ -584,7 +584,10 @@ def test_a_child_installs_and_loads_the_runtime_under_the_work_directory(tmp_pat
 def test_the_inference_worker_is_pointed_at_the_runtime_under_the_work_directory(tmp_path, monkeypatch):
     lib = tmp_path / "runtime-pkg" / "localm_llama_runtime" / "lib"
     monkeypatch.setenv(confirm.RUNTIME_LIB_ENV, str(lib))
-    monkeypatch.delenv("LLAMA_CPP_LIB", raising=False)
+    # setenv first, so monkeypatch restores the variable's state after the test
+    # even when it was not set: the call below writes os.environ itself.
+    monkeypatch.setenv("LLAMA_CPP_LIB", "")
+    monkeypatch.delenv("LLAMA_CPP_LIB")
     confirm.point_worker_at_workdir_runtime()
     assert os.environ["LLAMA_CPP_LIB"] == str(lib)
     from localm.inference.backends.llamacpp import _loader
