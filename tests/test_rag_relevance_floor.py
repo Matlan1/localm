@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from localm.rag.bm25 import BM25, stem
+from localm.rag._store.search import DEEP_RELEVANCE_FLOORS
 from localm.rag.store import (LEXICAL_RELEVANCE_COVERAGE, RELEVANCE_FLOORS,
                               Collection, refers_to_conversation)
 
@@ -113,6 +114,80 @@ class TestCosineFloor:
         everything = _texts(coll.query(q, k=4, embed_fn=embed))
         assert set(everything) == {GPU, SYNC}
         assert _texts(coll.query(q, k=4, embed_fn=embed, relevant_only=True)) == [SYNC]
+
+
+class TestFloorBeforeTopK:
+    """A chunk that clears the floor is returned even when chunks that fail it
+    outrank it on the blend. The top *k* (or the reranker's candidate pool) are
+    judged by ``RELEVANCE_FLOORS``; a chunk ranked below them needs the stricter
+    ``DEEP_RELEVANCE_FLOORS``."""
+
+    Q = "which web search result pages are quoted"
+    DEEP_STRONG = DEEP_RELEVANCE_FLOORS[BGE][0]
+
+    def _embed(self, cos_gpu):
+        return _embedder({self.Q: _query_vec(cos_gpu=cos_gpu,
+                                             cos_web=BGE_WEAK - 0.2)})
+
+    def test_deep_floor_is_stricter_than_the_measured_one(self):
+        for model, (strong, weak, need) in DEEP_RELEVANCE_FLOORS.items():
+            top = RELEVANCE_FLOORS[model]
+            assert strong > top[0] and weak > top[1] and need >= top[2], model
+
+    def test_answer_ranked_below_a_dropped_hit_is_returned(self, tmp_path):
+        embed = self._embed(self.DEEP_STRONG + 0.02)
+        coll = _collection(tmp_path)
+        assert _texts(coll.query(self.Q, k=1, embed_fn=embed)) == [WEB], \
+            "the shared words rank the off-topic chunk first on the blend"
+        assert _texts(coll.query(self.Q, k=1, embed_fn=embed,
+                                 relevant_only=True)) == [GPU]
+        assert _texts(coll.query(self.Q, k=4, embed_fn=embed,
+                                 relevant_only=True)) == [GPU]
+
+    def test_a_deeper_chunk_needs_the_deep_floor(self, tmp_path):
+        embed = self._embed((BGE_STRONG + self.DEEP_STRONG) / 2)
+        coll = _collection(tmp_path)
+        assert coll.query(self.Q, k=1, embed_fn=embed, relevant_only=True) == []
+        assert _texts(coll.query(self.Q, k=4, embed_fn=embed,
+                                 relevant_only=True)) == [GPU], \
+            "within the top k the measured floor applies"
+
+    def test_without_deep_floors_a_deeper_chunk_is_not_returned(
+            self, tmp_path, monkeypatch):
+        monkeypatch.delitem(DEEP_RELEVANCE_FLOORS, BGE)
+        embed = self._embed(0.9)
+        coll = _collection(tmp_path)
+        assert coll.query(self.Q, k=1, embed_fn=embed, relevant_only=True) == []
+
+    def test_keyword_collection_judges_every_chunk(self, tmp_path):
+        coll = _collection(tmp_path)
+        q = "web search web search rocm runtime gpu"
+        texts = [c["text"] for c in coll._chunks]
+        web_i, gpu_i = texts.index(WEB), texts.index(GPU)
+        cov = coll._lexical_index().coverage(q, [web_i, gpu_i])
+        assert cov[0] < LEXICAL_RELEVANCE_COVERAGE <= cov[1], cov
+        assert _texts(coll.query(q, k=1)) == [WEB]
+        assert _texts(coll.query(q, k=1, relevant_only=True)) == [GPU]
+
+    def test_rerank_pool_is_taken_after_the_floor(self, tmp_path):
+        embed = self._embed(self.DEEP_STRONG + 0.02)
+        coll = _collection(tmp_path)
+        hits = coll.query(self.Q, k=1, embed_fn=embed, relevant_only=True,
+                          rerank_fn=lambda q, texts: [1.0] * len(texts),
+                          rerank_candidates=1)
+        assert _texts(hits) == [GPU]
+
+    def test_degraded_rerank_gate_floors_the_whole_ranking(self, tmp_path):
+        def broken(q, texts):
+            raise RuntimeError("reranker down")
+
+        embed = self._embed(self.DEEP_STRONG + 0.02)
+        coll = _collection(tmp_path)
+        hits = coll.query(self.Q, k=1, embed_fn=embed, relevant_only=True,
+                          rerank_fn=broken, rerank_candidates=1,
+                          rerank_min_score=0.5)
+        assert coll.rerank_degrade_reason
+        assert _texts(hits) == [GPU]
 
 
 class TestKeywordCoverageBasis:

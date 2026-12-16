@@ -14,6 +14,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 ### Fixed
 
 - A model split over two or more GPUs now checks each card before a growing context keeps its KV cache in VRAM. The growth each card takes (its share of the KV cache and compute buffer, read from llama.cpp) must fit that card's free VRAM; when one card is short, the full context is kept with its KV cache in system RAM and the warning names the card. Before, the check could not read the free VRAM of a split load, so the context always grew in VRAM unchecked and could run a card out of memory. When a card's free VRAM cannot be read, localm now says so once per load.
+- Knowledge search with "relevant only" (the excerpts the GUI adds to a chat, `localm rag query --relevant-only`, `relevant_only` on the query route) no longer drops the document that answers the question when chunks that only share some of its words rank above it. The relevance check now runs over every chunk before the best ones are picked: the top results are judged as before, and a chunk found further down needs a closer match (stricter floors for bge-small-en-v1.5 and nomic-embed-text-v1.5), so more questions are answered without letting more unrelated ones through.
 
 ## [0.3.6] - 2026-12-16
 
