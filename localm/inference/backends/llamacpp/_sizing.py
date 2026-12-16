@@ -2243,8 +2243,9 @@ class VramSizingMixin:
 
         A charge of zero or less (a shrink, or a same-size recreate with the KV
         cache in VRAM and no larger compute buffer) answers True. The only limit
-        is the free VRAM read now (:func:`grow_fits`); this process's Windows
-        video memory budget is not consulted.
+        is the free VRAM read now less what Windows moved of this model out of
+        VRAM (:meth:`_free_vram_to_grow`, :func:`grow_fits`); this process's
+        Windows video memory budget is not consulted.
 
         The charge depends on WHERE the currently-resident KV lives. When it is
         in VRAM, only the NET growth is charged: recreation frees that KV back to
@@ -2269,9 +2270,7 @@ class VramSizingMixin:
         # Combined split budget first (per-layer KV spreads across the split
         # devices with the weights - see _check_vram). Inside the worker the
         # helper answers (None, None, 0) without probing.
-        free, _split_total, _split_devices = self._split_free_total_bytes()
-        if free is None:
-            free = self._free_vram_bytes()
+        free = self._free_vram_to_grow()
         if free is None:
             return None  # can't measure (no torch / no GPU) - keep the default (VRAM)
         parts = self._ctx_grow_charge(n_ctx, current_ctx, gpu_layers)
@@ -2570,6 +2569,29 @@ class VramSizingMixin:
             return "fits_without_carry"
         return "no"
 
+    def _vram_pushed_out(self) -> int:
+        """Bytes of the loaded model's video memory Windows holds in shared
+        system memory now instead of VRAM. 0 here; the GGUF worker answers
+        it from its own readings."""
+        return 0
+
+    def _free_vram_to_grow(self) -> Optional[int]:
+        """Free VRAM a live context may grow into: the split budget first,
+        else :meth:`_free_vram_bytes`, less :meth:`_vram_pushed_out` (at
+        least 0). None when free VRAM cannot be read. Logs the subtraction
+        at DEBUG when something is pushed out."""
+        free, _total, _devices = self._split_free_total_bytes()
+        if free is None:
+            free = self._free_vram_bytes()
+        if free is None:
+            return None
+        out = int(self._vram_pushed_out() or 0)
+        if out > 0:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("free-vram to grow: %d free less %d of this model pushed out of "
+                       "VRAM = %d", int(free), out, max(0, int(free) - out))
+        return max(0, int(free) - out)
+
     def _vram_window_now(self, live_n_ctx: int, live_offload_kqv: bool) -> Optional[int]:
         """The largest context, in whole KiB of tokens, that the context-growth
         gate (:meth:`_check_context_fit`) would place with its KV cache in VRAM
@@ -2577,8 +2599,9 @@ class VramSizingMixin:
         *live_offload_kqv*: the charge of growing to it
         (:meth:`_ctx_grow_charge` for that window; the whole KV cache when the
         live one is in system RAM) plus the compute buffer growth measured for
-        it (:meth:`_compute_growth_bytes`) within the free VRAM read now (the
-        split budget first, :func:`grow_fits`). The first window tried is the
+        it (:meth:`_compute_growth_bytes`) within the free VRAM read now less
+        what Windows moved of this model out of VRAM (:meth:`_free_vram_to_grow`,
+        :func:`grow_fits`). The first window tried is the
         free VRAM over the bytes per token; one that does not fit is lowered by
         its excess over those bytes, at most four times, and *live_n_ctx* is
         answered when none fits. None with no layer on a GPU, when free VRAM
@@ -2587,9 +2610,7 @@ class VramSizingMixin:
                       else self.n_gpu_layers)
         if gpu_layers == 0:
             return None
-        free, _total, _devices = self._split_free_total_bytes()
-        if free is None:
-            free = self._free_vram_bytes()
+        free = self._free_vram_to_grow()
         if free is None:
             return None
         parts = self._ctx_grow_charge(int(live_n_ctx), int(live_n_ctx), gpu_layers)

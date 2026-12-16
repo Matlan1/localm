@@ -78,6 +78,8 @@ class GgufWorker(VramSizingMixin):
     # Set by the runner: a threading.Event that asks the current generation
     # to stop. Polled between denoising steps of a diffusion model.
     stream_cancel: Optional[threading.Event] = None
+    # Shared GPU memory of this process when the budget watch started (_vram_pushed_out).
+    _shared_at_load: Optional[int] = None
     # Why the last chat_stream ended, and whether it took the grammar-fault
     # retry-without-grammar path (reported in the "done" envelope; the parent
     # owns the persistent latch). With parallel slots, the one that last ran on
@@ -683,6 +685,7 @@ class GgufWorker(VramSizingMixin):
         from localm.inference.backends.llamacpp.llama import LlamaCpp
         self._budget_tracker = BudgetDropTracker(LlamaCpp._KV_SPILL_BYTES)
         self._budget_ctx = None
+        self._shared_at_load = self._shared_gpu_bytes()
         self._observe_budget()
         watch = BudgetWatch(self._observe_budget)
         if watch.start():
@@ -691,6 +694,31 @@ class GgufWorker(VramSizingMixin):
             from localm.debuglog import logger as _dbg
             _dbg.debug("gguf worker: no video memory budget notifications; the budget is "
                        "checked at each request instead")
+
+    @staticmethod
+    def _shared_gpu_bytes() -> Optional[int]:
+        """This process's video memory in shared system memory now
+        (``llama._paged_gpu_bytes``, without pinned host memory), or None
+        when it cannot be read. Never raises."""
+        try:
+            from localm.inference.backends.llamacpp.llama import _paged_gpu_bytes
+            paged = _paged_gpu_bytes()
+        except Exception:
+            return None
+        return int(paged.paged) if paged is not None and paged.paged is not None else None
+
+    def _vram_pushed_out(self) -> int:
+        """Bytes of this model's video memory Windows holds in shared system
+        memory now instead of VRAM: this process's shared GPU memory now
+        (:meth:`_shared_gpu_bytes`) above its reading when the budget watch
+        started after the load (``_shared_at_load``). 0 off Windows, for a
+        load with no layer on the GPU, or when either reading is unmeasurable.
+        Never raises."""
+        base = getattr(self, "_shared_at_load", None)
+        if base is None:
+            return 0
+        now = self._shared_gpu_bytes()
+        return max(0, now - base) if now is not None else 0
 
     def _observe_budget(self) -> None:
         """Read the video memory budget and this process's video memory in
@@ -733,6 +761,7 @@ class GgufWorker(VramSizingMixin):
         if watch is not None:
             watch.stop()
         self._budget_tracker = None
+        self._shared_at_load = None
         if self._llm is not None and hasattr(self._llm, "close"):
             try:
                 self._llm.close()

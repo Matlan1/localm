@@ -129,6 +129,57 @@ class TestLiveCeiling:
         assert (got + 1024 - 8192) * PER_TOKEN + state > GIB
         assert (16384, 8192) in asked and (got, 8192) in asked
 
+    def test_vram_this_model_was_pushed_out_of_is_not_room(self, tmp_path, ram, monkeypatch):
+        from localm.inference.backends.llamacpp._worker import GgufWorker
+        ram["available"] = 0
+        ram["vram"] = 3 * GIB
+        w = _worker(tmp_path, n_ctx=8192, window=16384)
+        w._shared_at_load = 100 * 1024 ** 2
+        shared = {"now": 100 * 1024 ** 2}
+        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda: shared["now"]))
+        assert w.live_context["ctx_ceiling"] == _kib(8192 + 3 * GIB // PER_TOKEN)
+        shared["now"] += 2 * GIB
+        assert w.live_context["ctx_ceiling"] == _kib(8192 + GIB // PER_TOKEN)
+        shared["now"] += 2 * GIB
+        assert w.live_context["ctx_ceiling"] == 8192
+
+    def test_the_growth_gate_does_not_grow_into_vram_this_model_was_pushed_out_of(
+            self, tmp_path, ram, monkeypatch):
+        from localm.inference.backends.llamacpp._worker import GgufWorker
+        ram["vram"] = 3 * GIB
+        w = _worker(tmp_path, n_ctx=8192, window=65536)
+        w._shared_at_load = 0
+        shared = {"now": 0}
+        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda: shared["now"]))
+        target = 8192 + (3 * GIB // 2) // PER_TOKEN
+        assert w._check_context_fit(target, 8192, hint=False) is True
+        shared["now"] = 2 * GIB
+        assert w._check_context_fit(target, 8192, hint=False) is False
+
+    @pytest.mark.parametrize("base, now, out", [
+        (None, 5 * GIB, 0), (GIB, None, 0), (2 * GIB, GIB, 0), (GIB, 3 * GIB, 2 * GIB)])
+    def test_pushed_out_is_shared_gpu_memory_above_its_reading_at_load(
+            self, tmp_path, monkeypatch, base, now, out):
+        from localm.inference.backends.llamacpp._worker import GgufWorker
+        w = _worker(tmp_path)
+        w._shared_at_load = base
+        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda: now))
+        assert w._vram_pushed_out() == out
+
+    def test_the_shared_gpu_memory_at_load_is_read_when_the_budget_watch_starts(
+            self, tmp_path, monkeypatch):
+        import sys
+
+        from localm.inference.backends.llamacpp._worker import GgufWorker
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr("localm.gpu_usage.BudgetWatch",
+                            lambda cb: SimpleNamespace(start=lambda: False))
+        monkeypatch.setattr(GgufWorker, "_observe_budget", lambda self: None)
+        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda: 7 * GIB))
+        w = _worker(tmp_path)
+        w._start_budget_watch()
+        assert w._shared_at_load == 7 * GIB
+
     def test_unreadable_vram_keeps_the_load_window(self, tmp_path, ram):
         ram["available"] = 0
         w = _worker(tmp_path, n_ctx=8192, window=16384)
