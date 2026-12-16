@@ -21,7 +21,7 @@ binary this machine can run), before falling back to vulkan:
     ``/opt/rocm`` signal ``detect()`` probes for vendor identification), else
     ``vulkan``. ``hip`` is a real downloadable prebuilt binary on both platforms
     (``setup_llama._BACKEND_ASSETS``). On Windows a card of a family in
-    ``AMD_ROCM_FAMILIES`` (read from the chip, ``amd_family``) takes the self-contained
+    ``AMD_ROCM_FAMILIES`` (read from the chip, ``amd_rocm_family``) takes the self-contained
     ``amd-rocm`` bundle regardless, since it needs no system toolkit at all and
     so beats ``hip`` even when both are viable.
   * Intel, Windows -> ``sycl``: the Windows SYCL build is self-contained
@@ -323,8 +323,10 @@ class AmdFamily(NamedTuple):
     read, the product line shown in menus, the lemonade-sdk ``amd-rocm`` asset
     tag, the chip names it covers (as the HIP runtime and the Linux kernel
     report them), the folder of AMD's PyTorch wheel index for it on Windows and
-    on Linux (None where AMD publishes no PyTorch for it), and the adapter-name
-    markers of its integrated GPUs."""
+    on Linux (None where AMD publishes no PyTorch for it), the adapter-name
+    markers of its integrated GPUs, and the chips of the family its ``amd-rocm``
+    build has no kernels for (``amd_rocm_family``; when set, that covers every
+    integrated-GPU marker of the family)."""
     markers: tuple
     series: str
     tag: str
@@ -332,6 +334,7 @@ class AmdFamily(NamedTuple):
     win_torch: Optional[str]
     linux_torch: Optional[str]
     igpu_markers: tuple = ()
+    rocm_gaps: tuple = ()
 
 
 #: The AMD GPU families localm provisions per family, most recent first. The one
@@ -342,6 +345,7 @@ class AmdFamily(NamedTuple):
 AMD_ROCM_FAMILIES: dict[str, AmdFamily] = {
     "gfx120x": AmdFamily(("rx 9", "ai pro r9"), "RX 9000", "gfx120X",
                          ("gfx1200", "gfx1201"), "gfx120X-all", "gfx120X-all"),
+    "gfx117x": AmdFamily((), "gfx117X", "gfx117X", ("gfx1170", "gfx1171"), None, None),
     "gfx1151": AmdFamily((), "Radeon 8060S", "gfx1151", ("gfx1151",), "gfx1151", "gfx1151",
                          ("8060s", "8050s", "8040s")),
     "gfx1150": AmdFamily((), "Radeon 890M", "gfx1150", ("gfx1150",), "gfx1150", "gfx1150",
@@ -354,13 +358,15 @@ AMD_ROCM_FAMILIES: dict[str, AmdFamily] = {
                          "gfx110X-all", ("780m", "760m", "740m")),
     "gfx103x": AmdFamily(("rx 6", "radeon pro w6"), "RX 6000", "gfx103X",
                          ("gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035",
-                          "gfx1036"), "gfx103X-all", "gfx103X-all", ("680m", "660m", "610m")),
+                          "gfx1036"), "gfx103X-all", "gfx103X-all", ("680m", "660m", "610m"),
+                         ("gfx1033", "gfx1035", "gfx1036")),
     "gfx90a": AmdFamily((), "Instinct MI200", "gfx90a", ("gfx90a",), None, "gfx90a"),
     "gfx908": AmdFamily((), "Instinct MI100", "gfx908", ("gfx908",), None, "gfx908"),
 }
 
 #: The AMD chips that are integrated GPUs: a discrete GPU beside one is preferred.
-AMD_INTEGRATED_ARCHS = ("gfx1035", "gfx1036", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153")
+AMD_INTEGRATED_ARCHS = ("gfx1035", "gfx1036", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153",
+                        "gfx1170", "gfx1171")
 
 _KFD_NODES = "/sys/class/kfd/kfd/topology/nodes"  # hygiene-ok: the Linux kernel's GPU topology
 _HIP_PROBE = Path(__file__).resolve().parent / "setup_llama" / "_hip_probe.py"
@@ -464,6 +470,12 @@ def amd_gfx_family(names: str) -> str:
     return ""
 
 
+def _discrete_first(archs) -> list:
+    """*archs* with the integrated chips moved after the discrete ones."""
+    return ([a for a in archs if a not in AMD_INTEGRATED_ARCHS]
+            + [a for a in archs if a in AMD_INTEGRATED_ARCHS])
+
+
 def amd_family(det: Detection | None = None) -> str:
     """The AMD GPU family of this machine: the family of the first AMD chip the
     drivers report (``amd_gpu_archs``) that ``AMD_ROCM_FAMILIES`` covers, else
@@ -473,9 +485,7 @@ def amd_family(det: Detection | None = None) -> str:
     if "amd" not in d.vendors:
         return ""
     archs = list(d.gpu_archs)
-    ordered = ([a for a in archs if a not in AMD_INTEGRATED_ARCHS]
-               + [a for a in archs if a in AMD_INTEGRATED_ARCHS])
-    for arch in ordered:
+    for arch in _discrete_first(archs):
         family = family_of_arch(arch)
         if family:
             return family
@@ -485,6 +495,67 @@ def amd_family(det: Detection | None = None) -> str:
         _log.warning("AMD GPU %s is not in a family localm provisions per family; "
                      "by its name: %s", ", ".join(archs), by_name or "none")
     return by_name
+
+
+def amd_rocm_family(det: Detection | None = None) -> str:
+    """The family whose ``amd-rocm`` build serves this machine: ``amd_family``,
+    or "" when the chip that picks it, or with no such chip read the integrated
+    adapter name alone, is one that build has no kernels for."""
+    d = det or detect()
+    family = amd_family(d)
+    fam = AMD_ROCM_FAMILIES.get(family)
+    if fam is None or not fam.rocm_gaps:
+        return family
+    for arch in _discrete_first(d.gpu_archs):
+        if family_of_arch(arch) == family:
+            return "" if arch in fam.rocm_gaps else family
+    names = (d.gpu_names or "").lower()
+    if any(marker in names for marker in fam.markers):
+        return family
+    return "" if any(marker in names for marker in fam.igpu_markers) else family
+
+
+def amd_torch_family(det: Detection | None = None) -> str:
+    """The family whose PyTorch this machine takes: ``amd_family``, or "" when a
+    discrete chip of no family sits beside the chip that names one."""
+    d = det or detect()
+    archs = _discrete_first(d.gpu_archs)
+    if len(archs) > 1 and archs[0] not in AMD_INTEGRATED_ARCHS and not family_of_arch(archs[0]):
+        return ""
+    return amd_family(d)
+
+
+def hip_kernel_chips() -> frozenset:
+    """The chips AMD's ROCm kernels are pinned for in the newest ROCm release of
+    ``hip_sdk._HIP_SDK_WHEELS``, the one the pinned Windows ``hip`` build uses."""
+    from localm.hip_sdk import _HIP_SDK_WHEELS
+    release = max(_HIP_SDK_WHEELS, key=lambda r: tuple(int(p) for p in r.split(".")))
+    return frozenset(_HIP_SDK_WHEELS[release]["devices"])
+
+
+def amd_backend_for_chips(archs) -> str:
+    """The backend whose Windows build serves every chip of *archs*:
+    "amd-rocm" when each has its family's build, else "hip" when the ``hip``
+    build's kernels cover each, else "vulkan"."""
+    chips = [(a or "").strip().lower() for a in archs]
+    families = [AMD_ROCM_FAMILIES.get(family_of_arch(a)) for a in chips]
+    if chips and all(f is not None and a not in f.rocm_gaps for a, f in zip(chips, families, strict=True)):
+        return "amd-rocm"
+    if chips and all(a in hip_kernel_chips() for a in chips):
+        return "hip"
+    return "vulkan"
+
+
+def amd_windows_backend(det: Detection | None = None) -> str:
+    """The backend localm picks for this machine's AMD GPU on Windows: "hip" when
+    the first chip (discrete before integrated) has no amd-rocm build and the hip
+    build serves it, else "amd-rocm" when ``amd_rocm_family`` names a build, else
+    "vulkan"."""
+    d = det or detect()
+    archs = _discrete_first(d.gpu_archs)
+    if archs and amd_backend_for_chips(archs[:1]) == "hip":
+        return "hip"
+    return "amd-rocm" if amd_rocm_family(d) in AMD_ROCM_FAMILIES else "vulkan"
 
 
 def amd_rocm_label(family: str = "") -> str:
@@ -507,25 +578,23 @@ def recommended_install_backend(det: Detection | None = None) -> str:
         out-of-the-box with no CUDA Toolkit on either, and setup-llama's driver
         preflight + load-test fall back to vulkan if the driver is too old or the
         build fails to load)
-      * AMD, Windows, a family in AMD_ROCM_FAMILIES (``amd_family``)
-                                              -> amd-rocm  (self-contained build of
-        that family; needs no system toolkit at all, so it wins even when a system
-        ROCm install is ALSO present)
-      * AMD, any OS, elsewhere, WITH a working system ROCm/HIP toolkit detected
-        (see ``_rocm_toolkit_present``)       -> hip       (a real downloadable
-        prebuilt binary on both platforms - see ``setup_llama._BACKEND_ASSETS`` -
-        that needs this toolkit to load on Linux; covers Linux AMD and a Windows
-        AMD card of a family outside AMD_ROCM_FAMILIES)
-      * AMD, any OS, elsewhere, WITHOUT a detected toolkit -> vulkan (the vendor
-        path cannot run here)
+      * AMD, Windows (``amd_windows_backend``)  -> amd-rocm for a card with its
+        own self-contained build; hip for a chip no amd-rocm build contains and
+        the hip build's kernels cover (setup fetches the ROCm libraries, no
+        toolkit); vulkan for a chip in neither. When no chip name can be read
+        and no amd-rocm build is named -> hip with a toolkit, else vulkan
+      * AMD, Linux, WITH a working system ROCm/HIP toolkit detected
+        (see ``_rocm_toolkit_present``)       -> hip       (the upstream build
+        needs this toolkit to load on Linux)
+      * AMD, Linux, WITHOUT a detected toolkit -> vulkan
       * Intel, Windows                        -> sycl      (self-contained -
         bundles the whole oneAPI/Level-Zero runtime, only the GPU driver is
         needed. Works on integrated GPUs as well as discrete Arc/Battlemage)
       * Intel, Linux                          -> vulkan    (the Linux sycl
         build needs a separate system oneAPI install, so it stays an explicit
         opt-in menu pick)
-    The self-contained ROCm bundle is Windows only; self-contained CUDA is
-    both-OS, so only the AMD case is narrowed to Windows.
+    The self-contained ROCm builds are Windows only; self-contained CUDA is
+    both-OS.
 
     A pick with no prebuilt build for this machine's CPU architecture (see
     ``has_prebuilt``) becomes vulkan when that has one, else cpu: an Intel Mac
@@ -551,8 +620,10 @@ def _hardware_install_backend(d: Detection) -> str:
     if "nvidia" in d.vendors:
         return "cuda"
     if d.vendors == ["amd"]:
-        if sys.platform == "win32" and amd_family(d) in AMD_ROCM_FAMILIES:
-            return "amd-rocm"
+        if sys.platform == "win32":
+            pick = amd_windows_backend(d)
+            if pick != "vulkan" or d.gpu_archs:
+                return pick
         if _rocm_toolkit_present():
             return "hip"
     if d.vendors == ["intel"] and sys.platform == "win32":
@@ -804,7 +875,7 @@ def torch_pip_args(backend: str, det: Detection | None = None) -> str:
     if variant == "xpu":
         return f"torch torchvision --torch-backend={_TORCH_BACKEND['xpu']}"
     if variant == "rocm":
-        fam = amd_family(det)
+        fam = amd_torch_family(det)
         if sys.platform == "win32" and fam == "gfx103x":
             return "-e .[gpu]"
         if amd_rocm_index(fam):

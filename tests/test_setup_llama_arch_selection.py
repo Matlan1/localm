@@ -18,17 +18,26 @@ from localm.setup_llama import assets as sl_assets
 from localm.setup_llama.pins import _CUDA_TOOLKIT
 
 PIN = sl._PINNED_TAG
+MAC = sl._MACOS_X64_TAG
 W13 = _CUDA_TOOLKIT["win"]["cuda-13"]
 UPSTREAM = "ggml-org/llama.cpp"
 REAL_NAMES = sorted(n for n in sl._PINNED_FALLBACK_SHA256
                     if n.startswith(f"llama-{PIN}-") or n.startswith("cudart-llama-"))
 
 
-def _listing(names=REAL_NAMES) -> list:
+def _listing(names=REAL_NAMES, tag=PIN) -> list:
     return [{"name": n,
-             "browser_download_url": f"https://github.com/{UPSTREAM}/releases/download/{PIN}/{n}",
+             "browser_download_url": f"https://github.com/{UPSTREAM}/releases/download/{tag}/{n}",
              "digest": "sha256:" + sl._PINNED_FALLBACK_SHA256[n]}
             for n in names]
+
+
+def _pinned_listing(tag: str) -> list:
+    """The pinned assets of release *tag*, as its listing names them."""
+    if tag == PIN:
+        return _listing()
+    return _listing(sorted(n for n in sl._PINNED_FALLBACK_SHA256 if n.startswith(f"llama-{tag}-")),
+                    tag)
 
 
 @pytest.fixture
@@ -39,10 +48,10 @@ def machine(monkeypatch):
     monkeypatch.setattr(sl_assets.console, "print", lambda *a, **k: None)
 
     def _set(plat: str, arch: str, listing=None):
-        rows = _listing() if listing is None else listing
         monkeypatch.setattr(sl, "_platform_key", lambda: plat)
         monkeypatch.setattr(hwdetect, "machine_arch", lambda: arch)
-        monkeypatch.setattr(sl, "_release_assets", lambda tag, repo=None: list(rows))
+        monkeypatch.setattr(sl, "_release_assets", lambda tag, repo=None: (
+            _pinned_listing(tag) if listing is None else list(listing)))
     return _set
 
 
@@ -58,17 +67,23 @@ def _refusal(backend, line=None, tag=None) -> str:
 
 # ------------------------------- macOS ------------------------------------ #
 
-def test_the_listing_names_the_arm64_mac_build_before_the_x64_one():
-    assert (REAL_NAMES.index(f"llama-{PIN}-bin-macos-arm64.tar.gz")
-            < REAL_NAMES.index(f"llama-{PIN}-bin-macos-x64.tar.gz"))
+def test_an_intel_mac_skips_the_arm64_build_its_release_lists_first(machine):
+    x64 = f"llama-{MAC}-bin-macos-x64.tar.gz"
+    arm = {"name": f"llama-{MAC}-bin-macos-arm64.tar.gz",
+           "browser_download_url": f"https://github.com/{UPSTREAM}/releases/download/{MAC}/"
+                                   f"llama-{MAC}-bin-macos-arm64.tar.gz",
+           "digest": "sha256:" + "a" * 64}
+    machine("darwin", "x64", [arm, *_listing([x64], MAC)])
+    url, _sha, tag = sl._resolve_backend_asset("cpu")
+    assert _name(url) == x64 and tag == MAC
 
 
 @pytest.mark.parametrize("listing", [None, []], ids=["listing", "offline"])
-def test_intel_mac_cpu_gets_the_x64_build(machine, listing):
+def test_intel_mac_cpu_gets_the_x64_build_of_its_own_release(machine, listing):
     machine("darwin", "x64", listing)
     url, sha, tag = sl._resolve_backend_asset("cpu")
-    assert _name(url) == f"llama-{PIN}-bin-macos-x64.tar.gz"
-    assert sha == sl._PINNED_FALLBACK_SHA256[_name(url)] and tag == PIN
+    assert _name(url) == f"llama-{MAC}-bin-macos-x64.tar.gz"
+    assert sha == sl._PINNED_FALLBACK_SHA256[_name(url)] and tag == MAC
 
 
 @pytest.mark.parametrize("backend", ["cpu", "metal"])

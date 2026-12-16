@@ -1134,10 +1134,10 @@ class TestFit:
 
     def test_thresholds(self):
         total = 16_000_000_000
-        # need = size*1.10 + 1.5e9; 0.85*total = 13.6e9 → size ≈ 11e9 fits
-        assert fit_label(int(10e9), total) == "fits"
-        assert fit_label(int(12.5e9), total) == "tight"   # need ≈ 15.25e9 ≤ 16e9
-        assert fit_label(int(14e9), total) == "too-big"   # need ≈ 16.9e9
+        # need = size*1.10 + 3.3e9; 0.85*total = 13.6e9 → size ≈ 9.4e9 fits
+        assert fit_label(int(9e9), total) == "fits"        # need ≈ 13.2e9
+        assert fit_label(int(11e9), total) == "tight"      # need ≈ 15.4e9 ≤ 16e9
+        assert fit_label(int(14e9), total) == "too-big"    # need ≈ 18.7e9
 
     def test_vram_info_shape(self):
         info = vram_info()

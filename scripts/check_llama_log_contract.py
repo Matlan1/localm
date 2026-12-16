@@ -17,8 +17,10 @@ Usage:
 The runtime is the one the loader resolves (``LLAMA_CPP_LIB`` selects another).
 Loads the model with every layer on the GPU and creates a context. Exits 0
 when a DEVICE compute buffer line parsed for that context and for the
-metadata-only measurement of a larger one, 1 when either gave none (with the
-lines it saw, host lines included), 2 when the model could not be loaded.
+metadata-only measurement of a larger one and the context creation logged
+``_weight_pieces.MEMORY_DONE_LINE`` (where the split of its memory module into
+pieces ends), 1 when one of these is missing (with the lines it saw, host lines
+included), 2 when the model could not be loaded.
 """
 from __future__ import annotations
 
@@ -36,13 +38,22 @@ def main(argv: list[str] | None = None) -> int:
         print(f"no such model file: {path}", file=sys.stderr)
         return 2
     from localm.inference.backends.llamacpp import _logtap
+    from localm.inference.backends.llamacpp._weight_pieces import MEMORY_DONE_LINE
     from localm.inference.backends.llamacpp.llama import LlamaCpp
     position = _logtap.mark()
+    marker: list = []
+
+    def _watch(line: str) -> None:
+        if MEMORY_DONE_LINE in line:
+            marker.append(line)
+    _logtap.add_listener(_watch)
     try:
         llm = LlamaCpp(str(path), n_ctx=512, n_gpu_layers=99, verbose=True)
     except Exception as exc:
         print(f"the model did not load: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
+    finally:
+        _logtap.remove_listener(_watch)
     try:
         seen = _logtap.lines_since(position)
         live = llm.compute_buffer_bytes()
@@ -55,6 +66,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAIL: no DEVICE '<device> compute buffer size = N MiB' line parsed for "
               f"{which} (lines seen: {shown}). Either the wording changed (update "
               f"_logtap._COMPUTE_RE) or no GPU device was used (run on a GPU machine).")
+        return 1
+    if not marker:
+        print(f"FAIL: the context creation did not log {MEMORY_DONE_LINE!r}, so the "
+              f"split of a context's memory module into pieces never ends and its compute "
+              f"buffers are split too (update _weight_pieces.MEMORY_DONE_LINE).")
         return 1
     print(f"PASS: created context {live / 1024 ** 2:.2f} MiB, measured 1024-cell context "
           f"{measured / 1024 ** 2:.2f} MiB (lines seen: {shown})")

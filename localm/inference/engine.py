@@ -13,12 +13,13 @@ from typing import Any, Callable, Iterator, Optional
 
 from rich.markup import escape
 
-from localm.config import load_config
+from localm.config import config_key_stored, load_config
 from localm.console import console
 from localm.debuglog import logger
 from localm import livefeed as _livefeed
+from localm.inference import load_notices
 from localm.inference.backends.base import (
-    LOADING_MODEL_STATUS, RAW_PROMPT_UNSUPPORTED_MESSAGE, BaseBackend)
+    LOADING_MODEL_STATUS, RAW_PROMPT_UNSUPPORTED_MESSAGE, BaseBackend, ModelLoadCancelled)
 from localm.inference.mmap_setting import describe_mmap, resolve_use_mmap
 from localm.kv_cache import resolve_kv_cache_type
 from localm.inference.parallel_setting import resolve_parallel_slots
@@ -293,7 +294,6 @@ def create_backend(
     spec_draft_tokens: Optional[int] = None,
     spec_draft_model: Optional[str] = None,
     ctx_reserve: Optional[int] = None,
-    moe_cpu_floor: Optional[int] = None,
     vram_margin: Optional[int] = None,
 ) -> BaseBackend:
     """
@@ -348,7 +348,7 @@ def create_backend(
         source = resolve_spec_source(cfg, mtp_enabled, spec_source)
         if n_gpu_layers is None and (device or "").strip().lower() == "cpu":
             n_gpu_layers = 0   # --device cpu: nothing is offloaded to a GPU
-        return GgufBackend(
+        backend = GgufBackend(
             model_path,
             mmproj_path=mmproj_path,
             n_ctx=n_ctx or cfg["n_ctx"],
@@ -370,9 +370,11 @@ def create_backend(
             moe_cache_mib=_resolve_moe_cache_mib(cfg),
             parallel_slots=resolve_parallel_slots(cfg),
             ctx_reserve=_resolve_ctx_reserve(cfg, ctx_reserve),
-            moe_cpu_floor=int(moe_cpu_floor or 0),
             vram_margin=vram_margin,
         )
+        backend.context_set_by_user = (n_ctx is not None or config_key_stored("n_ctx")
+                                       or config_key_stored("ctx_reserve"))
+        return backend
 
     raise ValueError(
         f"Cannot determine backend for: {model_path}\n"
@@ -500,7 +502,6 @@ class Engine:
         spec_draft_tokens: Optional[int] = None,
         spec_draft_model: Optional[str] = None,
         ctx_reserve: Optional[int] = None,
-        moe_cpu_floor: Optional[int] = None,
     ) -> None:
         self.model_path = model_path
         self.display_name = display_name or model_display_name(model_path)
@@ -521,7 +522,6 @@ class Engine:
             spec_draft_tokens=spec_draft_tokens,
             spec_draft_model=spec_draft_model,
             ctx_reserve=ctx_reserve,
-            moe_cpu_floor=moe_cpu_floor,
         )
         self._backend = create_backend(model_path, **self._backend_args)
         self._backend_fresh = True
@@ -530,14 +530,16 @@ class Engine:
         # Set by http_server.switch_engine after a load placed partly on the
         # CPU: a PlacementHeal naming what held the VRAM, else None.
         self.placement_heal = None
-        # Set by http_server's expert move and recovery reload
-        # (move_experts_for_context, reload_after_eviction).
-        self.moe_set_said = 0
-        self.expert_move_failed: Optional[int] = None
+        # Set by http_server's recovery reload (reload_after_eviction).
         self.eviction_reload_failed = False
         self.vram_taken_said = False
         self.eviction_reload_replies: Optional[int] = None
-        self.moe_floor_window: Optional[int] = None
+        # Set True by http_server.grow_context_window once it reloaded this
+        # engine to grow its context window.
+        self.context_grow_reloaded = False
+        # The largest declared window http_server.fit_context_window sent a
+        # window_short status for, 0 for none.
+        self.window_short_said = 0
         # Set True by an unload/eviction path for the duration of the native
         # free, so get_engine()/switch_engine()'s fast paths refuse to hand this
         # engine back, and so refuse to let a request pin it, while it is being
@@ -593,12 +595,66 @@ class Engine:
         with self._load_guard():
             if self._backend.loaded:
                 return
-            self.loading = True
-            try:
-                self._load_locked()
-            finally:
-                self.loading = False
-                _livefeed.kick("model loaded")
+            self._kept_load(self._load_locked)
+
+    def _kept_load(self, body: Callable[[], None]) -> None:
+        """Run *body*, a load of this model made under the load guard, and keep its
+        outcome: a failure other than a cancel becomes this model's load notice, a
+        success forgets it (and every momentary one). Sets ``loading`` and wakes the
+        live feed."""
+        self.loading = True
+        before = self._notice_parts()
+        try:
+            body()
+        except ModelLoadCancelled:
+            raise
+        except Exception as exc:
+            self._note_failed_load(exc, self._failed_load_fingerprint(before))
+            raise
+        else:
+            load_notices.loaded(self.display_name)
+        finally:
+            self.loading = False
+            _livefeed.kick("model loaded")
+
+    def _notice_parts(self) -> Optional[dict]:
+        """``routing_latch.load_fingerprint_parts`` of this model now, or None when
+        they cannot be read."""
+        from localm.inference.routing_latch import load_fingerprint_parts
+        try:
+            return load_fingerprint_parts(self.display_name)
+        except Exception as exc:
+            logger.debug("load fingerprint parts of %s unreadable: %s", self.display_name, exc)
+            return None
+
+    def _failed_load_fingerprint(self, before: Optional[dict]) -> str:
+        """The fingerprint a failed load is recorded under: the one of *before*, taken
+        when the load began, unless only the model's files differ now (the load itself
+        rewrote them), in which case the one of the files as they are now."""
+        from localm.inference.routing_latch import FILE_PARTS, fingerprint_of
+        after = self._notice_parts()
+        if before is None or after is None:
+            return fingerprint_of(before) if before is not None else ""
+        settings_same = all(before.get(k) == after.get(k)
+                            for k in set(before) | set(after) if k not in FILE_PARTS)
+        return fingerprint_of(after if settings_same else before)
+
+    def _notice_fingerprint(self) -> str:
+        """The load fingerprint of this model now (``routing_latch.load_fingerprint``),
+        or "" when it cannot be read."""
+        from localm.inference.routing_latch import load_fingerprint
+        try:
+            return load_fingerprint(self.display_name)
+        except Exception as exc:
+            logger.debug("load fingerprint of %s unreadable: %s", self.display_name, exc)
+            return ""
+
+    def _note_failed_load(self, exc: BaseException, fingerprint: str) -> None:
+        """Keep *exc* as this model's load notice for the GUI, unless the load runs in
+        a ``load_notices.routed_scope`` of routed (capability routing chose the model)."""
+        if load_notices.routed_now():
+            return
+        load_notices.record(self.display_name, exc, fingerprint=fingerprint)
 
     def _load_locked(self) -> None:
         """The body of load(), for a backend that is not loaded yet. Caller
@@ -638,6 +694,11 @@ class Engine:
                           f"(scale {scale:g})[/dim]")
         self._load_backend()
 
+    def _reload_with_adapters(self) -> None:
+        """Attach the registered LoRA adapters and load the current backend."""
+        self._attach_registered_adapters()
+        self._load_backend()
+
     def _load_backend(self) -> None:
         """Load the current backend. When an inference backend a plugin
         registered built it, raises RuntimeError instead of loading when that
@@ -654,6 +715,26 @@ class Engine:
             raise RuntimeError(
                 f"{self.display_name} was not kept loaded: plugin {plugin!r}, "
                 f"whose backend runs it, was disabled while it loaded")
+
+    def preflight(self) -> None:
+        """Raise the refusals the backend of the next load can decide from the model's
+        files and the config alone (``BaseBackend.preflight``), with the registered
+        LoRA adapters attached as the load attaches them. Loads nothing, reads no VRAM,
+        and does nothing for a backend without ``preflight``. Raises what
+        ``create_backend`` and ``_attach_registered_adapters`` raise."""
+        fingerprint = self._notice_fingerprint()
+        try:
+            run = self._next_load_backend("preflight")
+            if run is None:
+                return
+            backend = getattr(run, "__self__", None)
+            if backend is not None:
+                self._attach_registered_adapters(backend)
+            run()
+        except Exception as exc:
+            if not self.loaded:
+                self._note_failed_load(exc, fingerprint)
+            raise
 
     def _next_load_backend(self, method: str) -> Optional[Callable[..., Any]]:
         """The bound *method* of the backend the next load runs, or None when
@@ -891,20 +972,6 @@ class Engine:
             backend.ctx_reserve = int(tokens)
         self._backend_fresh = False
 
-    def reserve_experts(self, layers: int) -> None:
-        """Make the next load keep the routed experts of at least *layers*
-        layers in system RAM when it chooses its own n_cpu_moe: the backend's
-        ``moe_cpu_floor`` is set to *layers* now and when it is rebuilt at its
-        next load. A configured n_cpu_moe is not changed. Does not reload a
-        loaded model."""
-        args = getattr(self, "_backend_args", None)
-        if args is not None:
-            args["moe_cpu_floor"] = int(layers)
-        backend: Any = self._backend
-        if hasattr(backend, "moe_cpu_floor"):
-            backend.moe_cpu_floor = int(layers)
-        self._backend_fresh = False
-
     @property
     def live_context(self) -> Optional[dict]:
         """``{"n_ctx": int, "kv_in_vram": bool}`` for the loaded model's live
@@ -1126,6 +1193,16 @@ class Engine:
         n = exact(messages) if callable(exact) else None
         return n if isinstance(n, int) and not isinstance(n, bool) else None
 
+    def refresh_context_capacity(self) -> Optional[int]:
+        """:meth:`context_capacity` after the loaded backend recomputed its
+        context ceiling from the memory available now (its
+        ``refresh_ctx_ceiling``, when it has one). Blocks on a request to the
+        model's worker: call it off the event loop."""
+        refresh = getattr(self._backend, "refresh_ctx_ceiling", None)
+        if callable(refresh) and self.loaded:
+            refresh()
+        return self.context_capacity()
+
     def context_capacity(self) -> Optional[int]:
         """Maximum token capacity of the loaded model's context window.
 
@@ -1204,8 +1281,7 @@ class Engine:
         if not self._backend.loaded:
             with self._load_guard():
                 if not self._backend.loaded:
-                    self._load_backend()
-                    _livefeed.kick("model loaded")
+                    self._kept_load(self._load_backend)
         if getattr(self._backend, "can_embed", True) is False:
             # Only knowable now (HF): the loaded checkpoint is a chat decoder,
             # so the dedicated embedder is substituted, and the substitution is
@@ -1312,9 +1388,7 @@ class Engine:
                     console.print(
                         f"[dim]Reloading [bold]{self.display_name}[/bold]…[/dim]"
                     )
-                    self._attach_registered_adapters()
-                    self._load_backend()
-                    _livefeed.kick("model loaded")
+                    self._kept_load(self._reload_with_adapters)
 
         cfg = load_config()
         temperature = temperature if temperature is not None else cfg["temperature"]

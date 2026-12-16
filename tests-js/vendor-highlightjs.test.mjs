@@ -56,9 +56,9 @@ const MIN_SAFE = [11, 12, 0];
 // Provenance pin. sha256, base64, over CRLF-normalised bytes. Recorded from
 // the npm registry artefact, tarball shasum-verified against the registry's
 // published dist.shasum before extraction:
-//   npm pack @highlightjs/cdn-assets@11.12.0  ->  package/highlight.min.js
-const VENDORED_VERSION = "11.12.0";
-const PINNED_HASH = "ircesJxR9QHl4lFX2c/xAORswpvL/HRNC3RtRR/Kf1M=";
+//   npm pack @highlightjs/cdn-assets@11.13.0  ->  package/highlight.min.js
+const VENDORED_VERSION = "11.13.0";
+const PINNED_HASH = "BjBKXeHT+ltdQCnmA2sIPQYenwI/J+HunMA6UE+pKro=";
 
 function readVendored(name) {
   return fs.readFileSync(new URL(name, VENDOR));
@@ -129,7 +129,7 @@ test("the vendored highlight.js loads and exposes a runtime version", () => {
   } finally { win.close(); }
 });
 
-test("the banner comment and the runtime version agree, and both say 11.12.0", () => {
+test("the banner comment and the runtime version agree, and both say 11.13.0", () => {
   // Two independent sources on purpose: a hand-edited banner over old bytes
   // is exactly the half-finished drop this guards against, and a banner
   // that was correctly bumped over a runtime that was not would be the

@@ -21,10 +21,10 @@ See the table below for what each backend needs and when to pick it.
 
 | Backend | Runs on | Notes |
 |---|---|---|
-| `vulkan` | any AMD / NVIDIA / Intel GPU | the universal fallback - only the normal display driver, no CUDA/ROCm/oneAPI toolkit; auto-picked for Intel on Linux and for AMD with no ROCm/HIP toolkit detected |
+| `vulkan` | any AMD / NVIDIA / Intel GPU | the universal fallback - only the normal display driver, no CUDA/ROCm/oneAPI toolkit; auto-picked for Intel on Linux, for AMD on Linux with no ROCm/HIP toolkit detected, and on Windows for an AMD chip neither `amd-rocm` nor `hip` has |
 | `cuda` | NVIDIA | auto-picked on every OS (peak performance); setup fetches the CUDA runtime for you (no Toolkit) on both Windows and Linux, then load-tests and offers vulkan/cpu if it cannot load |
-| `amd-rocm` | AMD RX 6000/7000/9000, Radeon PRO W6000/W7000, Radeon AI PRO R9700, Radeon 8060S/890M/860M/780M, Instinct MI100/MI200 (gfx103X/110X/1150/1151/1152/1153/120X/908/90a), Windows only | self-contained ROCm build matched to your card's family (bundles its runtime, no toolkit needed); auto-picked on Windows for those cards; on Linux use `hip` or `--from` instead |
-| `hip` | AMD (any gfx) | upstream ROCm build; on Windows setup also fetches the ROCm libraries it links (hipBLAS, rocBLAS and their kernels for your GPU) from AMD's own packages, so no HIP SDK install is needed; on Linux it needs a system ROCm; auto-picked when a system ROCm/HIP toolkit is detected present, else `vulkan` |
+| `amd-rocm` | AMD RX 6000/7000/9000, Radeon PRO W6000/W7000, Radeon AI PRO R9700, Radeon 8060S/890M/860M/780M, Instinct MI100/MI200 (gfx103X/110X/1150/1151/1152/1153/117X/120X/908/90a), Windows only | self-contained ROCm build matched to your card's family (bundles its runtime, no toolkit needed); auto-picked on Windows for those cards; on Linux use `hip` or `--from` instead |
+| `hip` | AMD (any gfx) | upstream ROCm build; on Windows setup also fetches the ROCm libraries it links (hipBLAS, rocBLAS and their kernels for your GPU) from AMD's own packages, so no HIP SDK install is needed; on Linux it needs a system ROCm; auto-picked on Windows for an AMD chip that `hip` has and no `amd-rocm` build does, and on Linux when a system ROCm/HIP toolkit is detected |
 | `sycl` | Intel GPU (Arc/Battlemage, or an 11th-gen+ Core integrated GPU) | self-contained on Windows (bundles the oneAPI runtime) and auto-picked there; needs a system oneAPI install on Linux, so it stays opt-in there |
 | `metal` | Apple Silicon | auto-picked on Apple Silicon (Intel Macs get `cpu`); experimental, Metal inference unverified - see the note below |
 | `cpu` | no GPU | always works |
@@ -34,7 +34,9 @@ releases (AMD uses a self-contained build); the loader auto-detects the GPU at
 runtime.
 
 setup fetches the build for the CPU architecture of localm's own Python:
-an Intel Mac gets the macOS x64 build and Apple Silicon the arm64 one. On ARM64
+an Intel Mac gets the macOS x64 build and Apple Silicon the arm64 one. llama.cpp
+publishes no macOS x64 build after b13171, so an Intel Mac installs llama.cpp b13170
+while other machines install the newer release this localm pins. On ARM64
 Linux and ARM64 Windows, `cpu`, `vulkan` and `cuda` have a build, and `cuda` is
 for Blackwell-class and newer GPUs only (upstream builds ARM64 CUDA on the 13.x
 line only), so an older NVIDIA GPU there is set up with `vulkan`. On ARM64 Linux
@@ -115,11 +117,20 @@ cannot be read, and fetches the matching self-contained build automatically:
 gfx103X for RX 6000 and Radeon PRO W6000, gfx110X for RX 7000, Radeon PRO W7000
 and the Radeon 780M/760M/740M, gfx120X for RX 9000 and Radeon AI PRO R9700,
 gfx1151, gfx1150 and gfx1152 for the Radeon 8060S, 890M and 860M, and the
-gfx1153, gfx908 and gfx90a builds for those chips. Setup recommends it for those
-cards. An AMD card of another family (RX 5000 and older) is not given this
-build: setup recommends vulkan, and an explicit `--backend amd-rocm` stops with
-a message naming the backends that run on it. This is Windows only; on Linux use `--backend hip` (needs a system
+gfx1153, gfx117X (gfx1170 and gfx1171), gfx908 and gfx90a builds for those chips. Setup recommends it for those
+cards. This is Windows only; on Linux use `--backend hip` (needs a system
 ROCm/HIP toolkit) instead.
+
+On Windows, a card whose chip no `amd-rocm` build contains, but whose kernels AMD
+publishes for the upstream `hip` build, gets `hip`: the RX 5000 series (gfx1010,
+gfx1011, gfx1012) and the RDNA2 chips gfx1033, gfx1035 and gfx1036 (Steam Deck,
+Radeon 680M, 660M, 610M). Setup fetches the ROCm libraries it needs, so no
+toolkit is needed; if the build cannot be completed or does not load, setup
+installs vulkan and says so. A chip that neither build has gets vulkan. An
+update of an install that records `amd-rocm` on such a chip moves it to `hip`;
+running `localm setup-llama --backend amd-rocm` yourself keeps what you asked
+for. The choice by chip rests on the GPU targets in the published builds; it has
+not been run on those chips.
 
 That build's own CPU backend uses no SIMD instructions, so setup also installs
 the AVX2/AVX-512 CPU backend from the same llama.cpp commit (the variant this
@@ -471,6 +482,35 @@ Set `LOCALM_MTMD_CPU=1` to force the old CPU-only behaviour:
 set LOCALM_MTMD_CPU=1
 localm run myvisionmodel --image photo.jpg --prompt "Describe this image."
 ```
+
+## How a GPU load is sized
+
+Before a model loads, localm asks the llama.cpp runtime what the load needs in
+video memory: the weights that go on the GPU, the KV cache and recurrent state of
+the layers that are on it, and the compute buffers. The runtime reports them
+without allocating anything (the model is opened without reading its weights), so
+`n_gpu_layers_auto` and the Mixture-of-Experts placement count what the load will
+hold instead of an estimate. A load asks the runtime once or a few times; the answers
+are kept per model file, runtime build and settings (in `runtime_breakdowns.json` of
+the data folder), so the same load is not asked about twice. When the runtime
+cannot answer, the load is sized from an estimate and the log says why.
+
+On Windows the video memory a program can keep resident on a card is the budget the
+system offers it, which is less than the card's total (about 15 of 16 GB on one
+16 GB card). Free video memory is counted against that budget, and a context whose
+buffers do not fit it is created with its KV cache in system RAM, where Windows
+would otherwise place a buffer that does not fit in shared system memory without an
+error. The badges next to files you can download are graded against the same budget
+and are estimates from the file size; the exact figure is read when a model loads.
+
+For a Mixture-of-Experts model whose context window you did not set (no `n_ctx` or
+`ctx_reserve` in the config and no window given with the load), localm keeps a few
+more layers' experts in system RAM so that 32,768 tokens of context fit in video
+memory (the model's own maximum when that is smaller). The context still starts
+small and grows; only the room is kept, and generation is a few percent slower for
+it. A window you set is planned exactly as set, and other models are placed as
+before. The load prints how many layers keep their experts in RAM and the window it
+keeps room for.
 
 ## GPU load in the GUI
 

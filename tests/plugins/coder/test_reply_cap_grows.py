@@ -151,14 +151,34 @@ class _FittingBackend(_UsageBackend):
     clamps_reply_limit = True
 
 
-def test_a_server_that_fits_the_limit_gets_all_the_room_at_once(tmp_path):
+def test_a_server_that_fits_the_limit_is_asked_for_the_whole_window_every_time(tmp_path):
     backend = _FittingBackend(
         [HALF_XML, _FULL, "Done."], window=32768,
         usages=[{"prompt_tokens": 20135, "completion_tokens": 2048}])
     agent = _agent(tmp_path, backend, on_event=lambda e: None)
     with patch.object(agent, "_maybe_compact"):
         agent.run_task("write big.py")
-    assert _limits(backend) == [None, 32768 - 20135, 32768 - 20135]
+    assert _limits(backend) == [32768, 32768, 32768]
+    assert agent._reply_limit is None
+
+
+def test_a_server_that_fits_the_limit_follows_a_window_that_grew(tmp_path):
+    backend = _FittingBackend(
+        [HALF_XML, _FULL, "Done."], window=32768,
+        usages=[{"prompt_tokens": 22012, "completion_tokens": 10756}])
+    agent = _agent(tmp_path, backend, on_event=lambda e: None)
+    sent = []
+    real = backend.chat
+
+    def _chat(messages, **kw):
+        sent.append(kw.get("max_tokens"))
+        if len(sent) == 1:
+            backend.window = 71680
+        return real(messages, **kw)
+    backend.chat = _chat
+    with patch.object(agent, "_maybe_compact"):
+        agent.run_task("write big.py")
+    assert sent[:2] == [32768, 71680]
 
 
 def test_a_cut_rewrite_of_a_file_over_the_limit_is_not_asked_for_again(tmp_path):

@@ -96,16 +96,23 @@ def test_a_denoise_from_0_to_1_still_starts_a_job(tmp_path, token):
     assert app.state.jobs.started == ["imagine"]
 
 
-@pytest.mark.parametrize("plugin,field,limit", [("music", "duration_seconds", 3600),
-                                                ("video", "seconds", 20)])
-@pytest.mark.parametrize("value", ["0.5", "0.99"])
-def test_a_duration_under_one_second_is_refused_as_the_text_says(tmp_path, plugin, field,
-                                                                 limit, value):
+@pytest.mark.parametrize("plugin,field,low,limit,value", [
+    ("music", "duration_seconds", "1", 3600, "0.5"), ("music", "duration_seconds", "1", 3600, "0.99"),
+    ("video", "seconds", "0.1", 20, "0.05"), ("video", "seconds", "0.1", 20, "0.099")])
+def test_a_duration_under_the_floor_is_refused_as_the_text_says(tmp_path, plugin, field, low,
+                                                                limit, value):
     app, client = _client(tmp_path, plugin)
     response = _post(client, plugin, field, value)
     assert response.status_code == 400, response.text[:300]
-    assert response.json()["detail"] == f"Duration must be between 1 and {limit} seconds"
+    assert response.json()["detail"] == f"Duration must be between {low} and {limit} seconds"
     assert app.state.jobs.started == []
+
+
+def test_a_clip_shorter_than_a_second_starts_a_video_job(tmp_path):
+    app, client = _client(tmp_path, "video")
+    response = _post(client, "video", "seconds", "0.39")
+    assert response.status_code == 200, response.text[:300]
+    assert app.state.jobs.started == ["video"]
 
 
 def test_the_cli_refuses_a_denoise_outside_0_to_1():

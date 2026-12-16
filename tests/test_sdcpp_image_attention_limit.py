@@ -67,7 +67,7 @@ def test_largest_square():
 ])
 def test_the_worker_reads_the_flash_attention_decision(monkeypatch, line, expected):
     monkeypatch.setattr(_child._State, "flash_auto_by_name", {})
-    log_cb, _progress, _preview = _child._make_callbacks(queue.Queue())
+    log_cb, _progress = _child._make_callbacks(queue.Queue())
     log_cb(b.SD_LOG_INFO, line + b" --- flash_attn.cpp:95", None)
     assert _child._State.flash_auto_by_name == {"vulkan0": expected}
     assert _child._module_flash({}, "diffusion", ["Vulkan0"]) is expected
@@ -76,7 +76,7 @@ def test_the_worker_reads_the_flash_attention_decision(monkeypatch, line, expect
 def test_the_worker_reads_the_flux_shape_from_the_load_log(monkeypatch):
     monkeypatch.setattr(_child._State, "dit_hidden", None)
     monkeypatch.setattr(_child._State, "dit_heads", None)
-    log_cb, _progress, _preview = _child._make_callbacks(queue.Queue())
+    log_cb, _progress = _child._make_callbacks(queue.Queue())
     log_cb(b.SD_LOG_VERBOSE, b"flux: depth = 5, depth_single_blocks = 20, guidance_embed = false, "
            b"context_in_dim = 7680, hidden_size = 3072, num_heads = 24 --- flux.hpp:185", None)
     assert (_child._State.dit_hidden, _child._State.dit_heads) == (3072, 24)
@@ -94,6 +94,35 @@ def test_the_load_info_says_whether_the_model_runs_flash_attention(monkeypatch, 
     monkeypatch.setattr(_child._State, "flash_auto_by_name",
                         {} if auto is None else {"vulkan0": auto})
     assert _child._module_flash(ctx, "diffusion") is expected
+
+
+@pytest.mark.parametrize("ctx,auto,control,expected", [
+    ({"flash_attn_mode": "diffusion=on"}, {}, False, (True, None)),
+    ({}, {"vulkan0": False}, False, (False, None)),
+    ({}, {"vulkan0": True}, True, (True, True)),
+    ({"control_net_path": "cn.gguf", "flash_attn_mode": "diffusion=on,controlnet=off"}, {},
+     True, (True, False)),
+    ({}, {}, False, (None, None)),
+])
+def test_the_generation_facts_carry_the_flash_attention_state(monkeypatch, ctx, auto, control,
+                                                              expected):
+    ctx = dict(ctx, **({"control_net_path": "cn.gguf"} if control else {}))
+    monkeypatch.setattr(_child._State, "ctx_fields", ctx)
+    monkeypatch.setattr(_child._State, "compute_names", ("Vulkan0",))
+    monkeypatch.setattr(_child._State, "flash_auto_by_name", auto)
+    facts = _child._logged_facts()
+    assert (facts["flash_attn"], facts["controlnet_flash_attn"]) == expected
+
+
+def test_the_runner_merges_the_flash_attention_state_of_a_generation_into_the_load_info():
+    from localm.media.sdcpp.runner import SdRunner
+    runner = SdRunner()
+    runner.load_info = {"flash_attn": None, "controlnet_flash_attn": None, "dit_hidden": 3072}
+    result = runner._take_facts({"data": b"x", "facts": {
+        "flash_attn": False, "controlnet_flash_attn": None, "dit_hidden": None}})
+    assert "facts" not in result and result["data"] == b"x"
+    assert runner.load_info == {"flash_attn": False, "controlnet_flash_attn": None,
+                                "dit_hidden": 3072}
 
 
 def test_the_worker_passes_the_flash_mode_to_the_library():
@@ -210,13 +239,42 @@ def test_a_slow_auto_flash_attention_is_turned_off_when_the_scores_fit(monkeypat
     assert any(line.startswith("Reloading Model with flash attention off") for line in said)
 
 
-def test_an_unknown_flash_state_counts_as_off(monkeypatch, tmp_path):
-    ok, msg, runner, _said = _image(monkeypatch, tmp_path, 1024, flash=None, rate=1e11)
+def test_an_unknown_flash_state_is_kept_when_it_is_safe_with_and_without_flash(
+        monkeypatch, tmp_path):
+    ok, msg, runner, said = _image(monkeypatch, tmp_path, 1024, flash=None)
     assert ok, msg
-    assert len(runner.loads) == 1 and runner.asked == []
-    ok, msg, runner, _said = _image(monkeypatch, tmp_path, 1152, flash=None)
+    assert len(runner.loads) == 1 and runner.asked == [128]
+    assert not [line for line in said if "Reloading" in line]
+
+
+def test_an_unknown_flash_state_is_turned_off_when_flash_is_too_slow_and_the_scores_fit(
+        monkeypatch, tmp_path):
+    ok, msg, runner, said = _image(monkeypatch, tmp_path, 1024, flash=None, rate=1e11)
+    assert ok, msg
+    assert len(runner.loads) == 2 and runner.asked == [128]
+    assert runner.loads[-1][1]["flash_attn_mode"] == "diffusion=off"
+    assert any(line.startswith("Reloading Model with flash attention off") for line in said)
+
+
+def test_an_unknown_flash_state_is_turned_on_when_the_scores_do_not_fit(monkeypatch, tmp_path):
+    ok, msg, runner, said = _image(monkeypatch, tmp_path, 1152, flash=None)
     assert ok, msg
     assert runner.loads[-1][1]["flash_attn_mode"] == "diffusion=on"
+    assert any(line.startswith("Reloading Model with flash attention on") for line in said)
+
+
+def test_an_unknown_flash_state_that_is_not_safe_either_way_is_refused(monkeypatch, tmp_path):
+    ok, msg, runner, _said = _image(monkeypatch, tmp_path, 1536, flash=None)
+    assert not ok and runner.params == []
+
+
+def test_a_known_flash_state_that_is_already_the_safe_one_is_kept(monkeypatch, tmp_path):
+    ok, msg, runner, _said = _image(monkeypatch, tmp_path, 1152, flash=True)
+    assert ok, msg
+    assert len(runner.loads) == 1
+    ok, msg, runner, _said = _image(monkeypatch, tmp_path, 1024, flash=False, rate=1e11)
+    assert ok, msg
+    assert len(runner.loads) == 1 and runner.asked == []
 
 
 def test_an_unknown_family_keeps_the_loaded_attention(monkeypatch, tmp_path):
@@ -338,7 +396,7 @@ def test_the_image_refusal_offers_no_runtime_the_machine_lacks(monkeypatch, tmp_
 def test_the_worker_reads_the_mmdit_shape_from_the_load_log(monkeypatch):
     monkeypatch.setattr(_child._State, "dit_hidden", None)
     monkeypatch.setattr(_child._State, "dit_heads", None)
-    log_cb, _progress, _preview = _child._make_callbacks(queue.Queue())
+    log_cb, _progress = _child._make_callbacks(queue.Queue())
     log_cb(b.SD_LOG_VERBOSE, b"mmdit: num_layers = 24, num_mmdit_x_layers = 13, hidden_size = "
            b"1536, patch_size = 2, in_channels = 16, out_channels = 16, context_size = 4096, "
            b"adm_in_channels = 2048, qk_norm = rms --- mmdit.hpp:129", None)
@@ -373,6 +431,7 @@ def test_sd3_medium_at_1024_keeps_its_loaded_attention(monkeypatch, tmp_path):
     ({"flash_attn_mode": "diffusion=on"}, False, False),
     ({"flash_attn_mode": "on"}, False, True),
     ({"diffusion_flash_attn": True}, False, False),
+    ({"diffusion_flash_attn": True}, True, False),
     ({"flash_attn": True}, False, True),
     ({}, None, None),
 ])
@@ -420,7 +479,7 @@ def test_a_slow_flash_attention_is_turned_off_for_the_controlnet_too(monkeypatch
 
 def _auto_lines(monkeypatch, lines):
     monkeypatch.setattr(_child._State, "flash_auto_by_name", {})
-    log_cb, _progress, _preview = _child._make_callbacks(queue.Queue())
+    log_cb, _progress = _child._make_callbacks(queue.Queue())
     for line in lines:
         log_cb(b.SD_LOG_INFO, line + b" --- flash_attn.cpp:95", None)
 

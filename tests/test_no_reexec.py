@@ -23,10 +23,10 @@ def test_a_real_reexec_fails_the_test_at_the_call(name):
 
 
 def test_the_server_restart_reaches_the_guard_when_a_test_does_not_patch_it():
-    """``_execv_restart`` without its ``os.execve`` patched stops at the guard instead of
+    """``_execv_restart`` without its ``os.execv`` patched stops at the guard instead of
     replacing the test process."""
     from localm.inference import http_server
-    with pytest.raises(pytest.fail.Exception, match=r"os\.execve"):
+    with pytest.raises(pytest.fail.Exception, match=r"os\.execv\("):
         http_server._execv_restart(None, None)
 
 

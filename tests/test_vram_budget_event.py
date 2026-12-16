@@ -3,7 +3,7 @@
 video memory budget and Windows moves part of a loaded model to system RAM:
 the worker sees it (a budget change notification, or a check before a
 request), no margin is learned from it, and the model keeps serving as it
-is, with no reload and no expert move, while Windows moves it back; the
+is, with no reload and its placement kept, while Windows moves it back; the
 caller is told once."""
 
 import threading
@@ -14,7 +14,7 @@ from localm import gpu_usage
 from localm.inference.backends.llamacpp import _worker
 from localm.inference.backends.llamacpp._budget_drop import BudgetDropTracker
 from localm.inference.protocol import status_code_of
-from tests.test_expert_move_for_context import (  # noqa: F401
+from tests.test_push_out_reload import (  # noqa: F401
     LEARNED, MIB, _clean_registries, _engine, _MoeBackend, _move)
 
 GIB = 1024 ** 3
@@ -66,6 +66,21 @@ class TestTheTracker:
         t.rebase((10 * GIB, 10 * GIB), 3 * GIB)
         assert (t.base_shared, t.evicted, t.dropped) == (1 * GIB, 2 * GIB, True)
 
+    def test_a_drop_is_another_programs_only_when_other_processes_grew(self):
+        t = BudgetDropTracker(SPILL)
+        t.rebase((14 * GIB, 12 * GIB), 1 * GIB, GIB)
+        assert t.by_other is False
+        t.observe((10 * GIB, 10 * GIB), 3 * GIB, GIB + SPILL)
+        assert t.dropped and t.by_other is False
+        t.observe((10 * GIB, 10 * GIB), 3 * GIB, 3 * GIB)
+        assert t.by_other is True
+
+    def test_unread_other_processes_leave_the_cause_open(self):
+        t = BudgetDropTracker(SPILL)
+        t.rebase((14 * GIB, 12 * GIB), 1 * GIB, None)
+        t.observe((10 * GIB, 10 * GIB), 3 * GIB, 3 * GIB)
+        assert t.dropped and t.by_other is None
+
     def test_a_rebase_follows_a_small_drift_and_a_rise(self):
         t = BudgetDropTracker(SPILL)
         t.rebase((14 * GIB, 12 * GIB), 1 * GIB)
@@ -79,8 +94,6 @@ class _Llm:
     _ctx_ptr = 1
     _ctx_capacity = 4096
     _offload_kqv = True
-    memory_pushed_out = 0
-    pushed_out_events = 0
     kv_bytes_per_token = 0
 
 
@@ -91,16 +104,17 @@ def _worker_with(monkeypatch, readings):
     monkeypatch.setattr(gpu_usage, "process_vram_budget",
                         lambda: (readings["budget"], readings["usage"]))
     monkeypatch.setattr("localm.inference.backends.llamacpp.llama._paged_gpu_bytes",
-                        lambda: gpu_usage.PagedVram(readings["shared"], 0, 0, 0, ""))
+                        lambda *a: gpu_usage.PagedVram(readings["shared"], 0, 0, 0, ""))
+    monkeypatch.setattr("localm.inference.backends.llamacpp.llama._other_processes_vram",
+                        lambda *a: readings.get("others"))
     monkeypatch.setattr(gpu_usage.BudgetWatch, "start", lambda self: False)
     w = object.__new__(_worker.GgufWorker)
+    w._READING_TTL_S = 0
+    w._settle_in_background = lambda: w._observe_budget(settle=True)
     w._llm = _Llm()
     w.effective_gpu_layers = 0
     w.n_gpu_layers = 0
     w.vram_margin = None
-    w.vram_margin_cap = None
-    w._learned_events = 0
-    w._last_vram_fit = None
     w.effective_gpu_layers = 99
     w._start_budget_watch()
     w.effective_gpu_layers = 0
@@ -108,7 +122,7 @@ def _worker_with(monkeypatch, readings):
 
 
 class TestTheWorker:
-    def test_a_push_out_after_a_budget_drop_is_reported_and_learns_no_margin(self, monkeypatch):
+    def test_a_push_out_after_a_budget_drop_is_reported(self, monkeypatch):
         r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB}
         w = _worker_with(monkeypatch, r)
         r.update(budget=10 * GIB, usage=10 * GIB, shared=3 * GIB)
@@ -116,7 +130,7 @@ class TestTheWorker:
         live = w.live_context
         assert live["evicted"] == 2 * GIB and live["evicted_by"] == "budget_drop"
         assert live["budget_dropped"] is True and live["budget_short"] is True
-        assert w._llm.pushed_out_events == 0 and w.vram_margin is None
+        assert w.vram_margin is None
 
     def test_an_unmeasurable_paged_reading_counts_nothing_as_pushed_out(self, monkeypatch):
         r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB}
@@ -144,7 +158,6 @@ class TestTheWorker:
         w._llm._ctx_ptr = 2
         r.update(budget=10 * GIB, usage=10 * GIB, shared=3 * GIB)
         w._observe_budget()
-        assert w._budget_drop_pending() is True
         assert w.live_context["budget_short"] is True
 
     def test_a_drop_found_only_at_a_check_is_still_reported(self, monkeypatch):
@@ -174,49 +187,42 @@ class TestTheWorker:
     def test_the_push_out_is_logged_once_however_far_it_grows(self, monkeypatch, caplog):
         import logging
         caplog.set_level(logging.INFO, logger="localm")
-        r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB}
+        r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB, "others": 1 * GIB}
         w = _worker_with(monkeypatch, r)
-        r.update(budget=7 * GIB)
+        r.update(budget=7 * GIB, others=8 * GIB)
         for shared in (2, 3, 4):
             r.update(shared=shared * GIB)
             w._observe_budget()
         lines = [m for m in caplog.messages if "another program took video memory" in m]
         assert len(lines) == 1 and w._budget_tracker.evicted == 3 * GIB
 
-    def test_a_push_out_while_a_budget_drop_is_pending_learns_nothing(self, monkeypatch,
-                                                                      caplog):
+    def test_a_drop_with_no_other_process_growing_is_not_another_programs(self, monkeypatch,
+                                                                         caplog):
         import logging
-        r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB}
+        r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB, "others": GIB // 2}
         w = _worker_with(monkeypatch, r)
-        r.update(budget=7 * GIB)
-        w._observe_budget()
-        w._llm.pushed_out_events, w._llm.pushed_out_last = 1, 2 * GIB
-        w._llm._ctx_ptr = 2
-        w._last_vram_fit = (14 * GIB, 12 * GIB, GIB)
+        r.update(budget=10 * GIB, usage=10 * GIB, shared=3 * GIB)
         with caplog.at_level(logging.INFO, logger="localm"):
-            w._vram_margin()
-        assert w.vram_margin is None
-        assert [m for m in caplog.messages if "no margin is learned from it" in m]
+            w._observe_budget()
+            live = w.live_context
+        assert w._budget_tracker.by_other is False
+        assert "evicted_by" not in live and "budget_dropped" not in live
+        assert "budget_short" not in live
+        assert not [m for m in caplog.messages if "another program" in m]
+        assert [m for m in caplog.messages if "no other program's video memory use grew" in m]
 
-    def test_a_drop_seen_only_in_the_push_out_reading_learns_nothing(self, monkeypatch):
-        r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB}
+    def test_a_drop_with_another_process_growing_is_another_programs(self, monkeypatch,
+                                                                     caplog):
+        import logging
+        r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB, "others": GIB // 2}
         w = _worker_with(monkeypatch, r)
-        w._llm.pushed_out_events, w._llm.pushed_out_last = 1, 2 * GIB
-        w._llm.pushed_out_reading = (10 * GIB, 10 * GIB)
-        w._llm._ctx_ptr = 2
-        w._last_vram_fit = (14 * GIB, 12 * GIB, GIB)
-        w._vram_margin()
-        assert w.vram_margin is None
-
-    def test_a_push_out_with_the_budget_held_still_learns(self, monkeypatch):
-        r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB}
-        w = _worker_with(monkeypatch, r)
-        w._llm.pushed_out_events, w._llm.pushed_out_last = 1, 2 * GIB
-        w._llm.pushed_out_reading = (14 * GIB, 14 * GIB)
-        w._llm._ctx_ptr = 2
-        w._last_vram_fit = (14 * GIB, 12 * GIB, GIB)
-        w._vram_margin()
-        assert w.vram_margin and w.vram_margin > 0
+        r.update(budget=10 * GIB, usage=10 * GIB, shared=3 * GIB, others=3 * GIB)
+        with caplog.at_level(logging.INFO, logger="localm"):
+            w._observe_budget()
+            live = w.live_context
+        assert w._budget_tracker.by_other is True
+        assert live["evicted_by"] == "budget_drop" and live["budget_dropped"] is True
+        assert [m for m in caplog.messages if "another program took video memory" in m]
 
     def test_close_stops_the_watch(self, monkeypatch):
         r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB}
@@ -287,13 +293,13 @@ class TestTheServer:
         _move(engine, 16000, said)
         assert backend.loads == 0 and said == []
 
-    def test_a_drop_holds_the_placement_with_no_expert_move(self):
+    def test_a_drop_holds_the_placement(self):
         backend = _DropBackend(short=True)
         backend.budget = 8000 * MIB
         engine = _engine(backend, busy=1)
         said = []
         assert _move(engine, 16000, said) is engine
-        assert backend.loads == 0 and backend.moe_cpu_floor == 0
+        assert backend.loads == 0 and backend.effective_n_cpu_moe == 29
         assert said == []
 
     def test_with_no_drop_a_context_push_out_reloads_as_before(self):

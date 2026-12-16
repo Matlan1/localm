@@ -78,7 +78,8 @@ def _short_path(path: str) -> str:
 def runtime_paths(models: server.ModelSet) -> server.ModelSet:
     """*models* with every path the music runtime can open on Windows: a path
     with non-ASCII characters becomes its ASCII short (8.3) form, because
-    KoboldCpp's music loaders read a path in the ANSI code page. Raises
+    KoboldCpp's music loaders read a path in the ANSI code page. A path that is no GGUF
+    (an ACE-Step 1.5 ``.safetensors`` DiT the job converts first) is left as it is. Raises
     :class:`ModelError` naming the file when it has no ASCII short form (for
     example on a drive that keeps no short names). Unchanged on other
     platforms.
@@ -88,7 +89,7 @@ def runtime_paths(models: server.ModelSet) -> server.ModelSet:
     fields = {}
     for name in ("text_encoder", "dit", "vae", "lm"):
         path = getattr(models, name)
-        if not path or path.isascii():
+        if not path or path.isascii() or not path.lower().endswith(".gguf"):
             continue
         short = _short_path(path)
         if not short.isascii():
@@ -144,7 +145,7 @@ def generate_wav(native_cfg: dict, choice: str, request: dict, *, plan: bool = T
     say = on_progress or (lambda _m: None)
     order = backend_order(choice)
     resolved = resolve_models(native_cfg, use_lm=plan, pull_missing=False,
-                              on_progress=say, cancel_check=cancel_check)
+                              on_progress=say, cancel_check=cancel_check, convert=True)
     from localm.debuglog import logger
     for path in (resolved.dit, resolved.lm):
         if path:

@@ -807,3 +807,79 @@ test("Apply whose reload fails leaves the status on the failure, not on loading"
   const status = window.document.getElementById("status-text");
   assert.doesNotMatch(status.textContent, /loading/i, "the status does not stay on loading");
 });
+
+// The readout starts from the server's estimate, then asks for the figure the
+// runtime reports once the sliders have rested.
+function measuringFetch(calls, { measuredFigures = true } = {}) {
+  const base = makeFetch(calls);
+  return async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes("/api/vram-estimate") && u.includes("measure=true") && measuredFigures) {
+      calls.push({ u, method: "GET", body: undefined });
+      return { ok: true, status: 200, json: async () => ({
+        model: "m", model_bytes: 4 * GIB, weights: 4.2 * GIB, kv_cache: 0.4 * GIB,
+        overhead: 2.1 * GIB, needed: 6.7 * GIB, free: 11 * GIB, total: 16 * GIB,
+        fits: true, approximate: false, measured: true }) };
+    }
+    return base(url, opts);
+  };
+}
+
+test("the readout shows the runtime's own figure once the sliders rest", async () => {
+  const calls = [];
+  const { window } = loadApp({ fetchImpl: measuringFetch(calls) });
+  const est = window.document.getElementById("perf-estimate");
+  assert.ok(await waitFor(() => /needed/.test(est.textContent)), "the estimate shows first");
+  assert.match(est.textContent, /^~/, "the first figure is marked approximate");
+  assert.ok(await waitFor(() => /measured/.test(est.textContent), 3000),
+    "the measured figure replaces it");
+  assert.doesNotMatch(est.textContent, /^~/);
+  assert.match(est.textContent, /6\.7 GB needed/);
+  assert.equal(calls.filter((c) => c.u.includes("measure=true")).length, 1);
+});
+
+test("moving a slider restarts the wait before the runtime is asked", async () => {
+  const calls = [];
+  const { window } = loadApp({ fetchImpl: measuringFetch(calls) });
+  const est = window.document.getElementById("perf-estimate");
+  await waitFor(() => /needed/.test(est.textContent));
+  const ctx = window.document.getElementById("perf-ctx");
+  for (const value of ["12288", "16384", "20480"]) {
+    ctx.value = value;
+    ctx.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await settle(300);
+  }
+  assert.equal(calls.filter((c) => c.u.includes("measure=true")).length, 0,
+    "the runtime is not asked while the slider keeps moving");
+  assert.ok(await waitFor(() => calls.some((c) => c.u.includes("measure=true")), 3000));
+  assert.match(calls.filter((c) => c.u.includes("measure=true")).pop().u, /n_ctx=20480/);
+});
+
+test("a runtime that cannot answer is asked once and the estimate stays", async () => {
+  const calls = [];
+  const { window } = loadApp({ fetchImpl: measuringFetch(calls, { measuredFigures: false }) });
+  const est = window.document.getElementById("perf-estimate");
+  await waitFor(() => /needed/.test(est.textContent));
+  assert.ok(await waitFor(() => calls.some((c) => c.u.includes("measure=true")), 3000));
+  await settle(1600);
+  assert.equal(calls.filter((c) => c.u.includes("measure=true")).length, 1);
+  assert.match(est.textContent, /^~/);
+});
+
+test("the readout says where the experts go and what window is kept", async () => {
+  const calls = [];
+  const base = makeFetch(calls);
+  const fetchImpl = async (url, opts = {}) => {
+    if (String(url).includes("/api/vram-estimate"))
+      return { ok: true, status: 200, json: async () => ({
+        model: "m", model_bytes: 4 * GIB, weights: 4 * GIB, kv_cache: 0.4 * GIB,
+        overhead: 2 * GIB, needed: 6.4 * GIB, free: 11 * GIB, total: 16 * GIB,
+        fits: true, approximate: false, measured: true,
+        moe_cpu_layers: 31, room_ctx: 32768 }) };
+    return base(url, opts);
+  };
+  const { window } = loadApp({ fetchImpl });
+  const est = window.document.getElementById("perf-estimate");
+  assert.ok(await waitFor(() => /31 layers/.test(est.textContent)));
+  assert.match(est.textContent, /experts of 31 layers in system RAM, room for 32768 tokens/);
+});

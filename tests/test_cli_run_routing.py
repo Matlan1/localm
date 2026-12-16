@@ -649,3 +649,19 @@ def test_a_single_prompt_names_the_model_it_would_need_to_unload_for(
     assert "seer can answer this" in said, result.output
     assert " ".join(_cr.Fit(_cr.FIT_CPU_ONLY).ask_reason().split()) in said
     assert ("load", "seer") not in log
+
+
+def test_a_routed_model_the_backend_refuses_unloads_nothing(reg):
+    from localm.inference.backends.base import ModelRefusedError
+    router, engines, log = _router()
+    seer = engines.setdefault("seer", _Engine("seer", images=True, log=log))
+    refusal = ModelRefusedError("seer requires custom code")
+
+    def refuse():
+        raise refusal
+
+    seer.preflight = refuse
+    with pytest.raises(ModelRefusedError):
+        router._use("seer", keep_model=False)
+    assert engines["plain"].loaded
+    assert ("unload", "plain") not in log and ("load", "seer") not in log

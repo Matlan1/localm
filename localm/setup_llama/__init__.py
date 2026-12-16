@@ -93,7 +93,7 @@ from localm.setup_llama._common import (
 from localm.setup_llama.pins import (
     DEFAULT_URL, DEFAULT_URL_SHA256, _ROCM_TAG, _ROCM_BUILD, _ROCM_CPU_ASSET, _ROCM_CPU_TAG,
     _AMD_ROCM_ASSET_TAG, _UPSTREAM_REPO,
-    _PINNED_TAG, _PIN_CONFIRMATION, _TRACK_LATEST, _TRACK_DEFAULT, _CUDA_LINUX_REPO,
+    _PINNED_TAG, _MACOS_X64_TAG, _PIN_CONFIRMATION, _TRACK_LATEST, _TRACK_DEFAULT, _CUDA_LINUX_REPO,
     _PINNED_FALLBACK_SHA256, _ASSET_MATCH, _UPSTREAM_BACKENDS, _HIP_SDK_INDEX, _HIP_SDK_WHEELS,
 )
 from localm.setup_llama.download import (
@@ -110,13 +110,13 @@ from localm.setup_llama.library_files import (
     LLAMA_CPP_LICENSE, _license_dest_name, _place_license_file, HIP_LIBRARIES_DIR,
     RUNTIME_SUBDIRS,
 )
-from localm.setup_llama.card_family import moved_card, moved_card_note
+from localm.setup_llama.card_family import moved_card, moved_card_note, replacement_backend
 from localm.setup_llama.runtime_dir import (
     _platform_key, _machine_arch, _lib_name, _BACKEND_MARKER, _record_provisioned_backend,
     _read_marker, _provisioned_backend, _provisioned_build, _provisioned_family,
     installed_backend,
     _CHOICE_MARKER, _record_backend_choice, _read_backend_choice, backend_choice,
-    runtime_in_use, _backend_from_files,
+    runtime_in_use, runtime_in_use_identity, _backend_from_files,
     _KEPT_ON_CLEAR,
     installed_build, installed_runtime_identity, _repo_runtime_lib, _runtime_pkg_dir,
     _install_runtime_wheel, _PRESERVED_TARGET_FILES, RuntimeInUseError, _clearable_files, _files_in_use,
@@ -128,7 +128,7 @@ from localm.setup_llama.runtime_dir import (
 from localm.setup_llama.versions import (
     _RUNTIME_HISTORY_MAX, _TAG_SAFE_RE, TAG_HELP, is_safe_tag, tracks_latest,
     pinned_tag, set_pinned_tag, _record_runtime_history, runtime_history, previous_tag,
-    check_runtime_update, _tag_for, _pin_note_for_backend, _latest_tag, _RELEASE_TAG_RE,
+    check_runtime_update, _tag_for, is_macos_x64, machine_release_tag, _pin_note_for_backend, _latest_tag, _RELEASE_TAG_RE,
     _recent_tags, _validated_tag, _apply_version_request,
 )
 from localm.setup_llama.assets import (
@@ -214,7 +214,7 @@ __all__ = [
     "_interactive", "_confirm", "_choose",
     "_has_vendor_library", "_human_mb", "_informative_error_line",
     "install_rocm_simd_cpu", "_install_runtime_wheel", "installed_backend",
-    "installed_build", "installed_cpu_overlay", "installed_runtime_identity",
+    "installed_build", "installed_cpu_overlay", "installed_runtime_identity", "runtime_in_use_identity",
     "_is_abi_rejection", "is_safe_tag", "_is_supported_archive", "_is_wanted",
     "_KNOWN_SHARED_LIB_PACKAGES", "_latest_tag", "_lib_name", "_LIBGOMP_DEB_MIN_BYTES",
     "_LIBGOMP_DEB_SHA256", "_LIBGOMP_DEB_URL", "_LIBGOMP_LICENSE_NOTICE",
@@ -222,12 +222,13 @@ __all__ = [
     "_LOAD_PROBE_CODE", "main", "_MIN_ARTIFACT_BYTES", "_MIN_DRIVER_CUDA",
     "_MISSING_SO_RE", "_name_missing_shared_lib", "_native_loads_ok",
     "nvidia_preflight", "_nvidia_smi", "NvidiaInfo", "_pick_asset", "_PIN_CONFIRMATION",
-    "_pin_note_for_backend", "_PINNED_FALLBACK_SHA256", "_PINNED_TAG", "pinned_tag",
+    "_pin_note_for_backend", "_PINNED_FALLBACK_SHA256", "_PINNED_TAG", "_MACOS_X64_TAG", "pinned_tag",
+    "is_macos_x64", "machine_release_tag",
     "_platform_key", "_machine_arch", "_PRESERVED_TARGET_FILES", "previous_tag", "_PROBE_ABI_MISMATCH",
     "_PROBE_NO_BACKENDS", "_PROBE_NO_GPU_DEVICE", "_GPU_LOAD_PROBE_CODE",
     "_native_gpu_loads_ok", "_provision_backend", "_provision_lock_holder_pid",
     "_PROVISION_LOCK_OWNER", "_provision_lock_path", "_provision_with_fallback",
-    "moved_card", "moved_card_note", "_provisioned_backend", "_provisioned_build",
+    "moved_card", "moved_card_note", "replacement_backend", "_provisioned_backend", "_provisioned_build",
     "_provisioned_family", "_provisioning_lock",
     "ProvisioningBusyError", "_pypi_wheel_url_and_sha", "_read_ar_archive",
     "_read_marker", "_recent_tags", "_record_provisioned_backend",

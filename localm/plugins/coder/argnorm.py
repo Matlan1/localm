@@ -127,3 +127,26 @@ def bad_args_message(name: str, tool_def, args: dict,
                  "call is not passed to the tool. For example:\n"
                  + fmt.example(name, _example_args(name, tool_def)))
     return "\n".join(lines)
+
+
+def int_args_message(name: str, tool_def, args: dict) -> Optional[str]:
+    """One sentence for a call with a value in an ``int`` parameter that ``int()``
+    cannot read, saying what the parameter takes; ``None`` when every such value
+    is absent, empty or readable."""
+    for param, meta in _params(tool_def).items():
+        if not isinstance(meta, dict) or meta.get("type") != "int":
+            continue
+        value = args.get(param)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        try:
+            int(value)
+        except ValueError:
+            shown = repr(value if len(value) <= 40 else value[:40] + "...")
+            if param in ("offset", "limit"):
+                return (f"{name} was not run: offset takes one whole number (the first "
+                        "line) and limit one whole number (how many lines), so "
+                        f"{param}={shown} is not accepted.")
+            return (f"{name} was not run: {param} takes one whole number, so "
+                    f"{shown} is not accepted.")
+    return None

@@ -19,6 +19,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from localm.inference import embedder as emb
+from tests._stub_gguf import stub_gguf
 
 
 @pytest.fixture(autouse=True)
@@ -214,8 +215,8 @@ def two_models(cli_runner, monkeypatch, tmp_path):
     monkeypatch.setattr(emb, "_maybe_swap_for_embedder", lambda path, ngl: None)
     monkeypatch.setattr(emb, "_choose_embedder_gpu_layers", lambda path, cfg: (0, None))
     a, b = tmp_path / "a.gguf", tmp_path / "b.gguf"
-    a.write_bytes(b"a")
-    b.write_bytes(b"b")
+    a.write_bytes(stub_gguf(tag=b"a"))
+    b.write_bytes(stub_gguf(tag=b"b"))
     update_config(lambda c: c.update({"embedding_model": str(a)}))
 
     def configure(spec):
@@ -374,7 +375,7 @@ def test_a_switch_to_a_model_that_cannot_load_keeps_the_working_one(two_models, 
     a, _b, configure = two_models
     first = emb.get_embedder()
     bad = tmp_path / "bad.gguf"
-    bad.write_bytes(b"junk")
+    bad.write_bytes(stub_gguf(tag=b"bad"))
     made = len(_Loaded.instances)
 
     configure(str(bad))

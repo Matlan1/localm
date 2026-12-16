@@ -830,10 +830,16 @@ def write_call_refusal(cwd: Path, args: dict) -> Optional[str]:
 
 @_reports_in_place_writes
 def tool_write_file(cwd: Path, path: str, content: str,
-                    allow_shrink: bool = False,
+                    allow_shrink: bool = False, start_line: Optional[int] = None,
                     _restricted: bool = True) -> ToolResult:
     """Write *content* as the whole of *path*. *allow_shrink* is read by the
-    session before the call runs (``overwrite_loss_refusal``)."""
+    session before the call runs (``overwrite_loss_refusal``). A *start_line*
+    other than 1 reaches here only when no lines of a cut call are kept for
+    *path* (the session joins and drops it otherwise) and is refused."""
+    if start_line not in (None, 1):
+        return ToolResult.error(
+            f"start_line {start_line} continues a write_file that was cut off, but no "
+            f"lines of {path} are kept: send the whole file without start_line.")
     plan = _plan_write(cwd, path, content)
     if isinstance(plan, str):
         return ToolResult.error(plan)

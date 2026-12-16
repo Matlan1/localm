@@ -4,7 +4,9 @@ backends.
 
 A native workflow names the models of a job (the main model, component slots
 and LoRAs with strengths), each by registered model name and optionally with a
-public download source, plus generation parameters, a name and a description.
+public download source, plus generation parameters, the input images the job
+takes (``inputs``: a video's start and end image, which the page asks for), a
+name and a description.
 User workflows are JSON files under ``home_dir()/workflows/<media>/native/``;
 built-in starter workflows (ids ``builtin:<slug>``) come from this module and
 cannot be renamed or deleted.
@@ -47,6 +49,9 @@ _ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
 
 _TEXT = ("str", MAX_TEXT)
 
+INPUTS = {"image": (), "video": ("start_image", "end_image"), "music": ()}
+LORA_STAGES = ("both", "high", "low")
+
 
 def _num(kind: str, lo: float, hi: float) -> tuple:
     return (kind, lo, hi)
@@ -62,8 +67,11 @@ def is_number(value) -> bool:
         return False
 
 
+MAX_SEED = 2 ** 53 - 1
+
+_SEED = _num("int", 0, MAX_SEED)
 _COMMON = {"steps": _num("int", 1, NATIVE_STEPS_MAX), "cfg": _num("float", 0.0, NATIVE_CFG_MAX),
-           "sample_method": ("sampler",), "scheduler": ("scheduler",)}
+           "sample_method": ("sampler",), "scheduler": ("scheduler",), "seed": _SEED}
 
 PARAMS = {
     "image": dict(_COMMON, prompt=_TEXT, negative_prompt=_TEXT,
@@ -72,10 +80,11 @@ PARAMS = {
     "video": dict(_COMMON, prompt=_TEXT, negative_prompt=_TEXT,
                   width=_num("int", 64, 2048), height=_num("int", 64, 2048),
                   seconds=_num("float", 0.1, 20.0), fps=_num("int", 1, 60),
-                  flow_shift=_num("float", 0.0, NATIVE_FLOW_SHIFT_MAX)),
+                  flow_shift=_num("float", 0.0, NATIVE_FLOW_SHIFT_MAX),
+                  high_noise_steps=_num("int", 1, NATIVE_STEPS_MAX)),
     "music": {"tags": _TEXT, "lyrics": _TEXT, "duration_seconds": _num("float", 1.0, 3600.0),
               "steps": _num("int", 1, NATIVE_STEPS_MAX), "cfg": _num("float", 0.0, NATIVE_CFG_MAX),
-              "shift": _num("float", 0.0, 100.0)},
+              "shift": _num("float", 0.0, 100.0), "seed": _SEED},
 }
 
 _media_locks: dict[str, threading.Lock] = {}
@@ -189,12 +198,13 @@ def _comfy_ref(value, what: str) -> Optional[dict]:
     return out
 
 
-def _model_ref(value, what: str, *, lora: bool = False) -> dict:
+def _model_ref(value, what: str, *, lora: bool = False, staged: bool = False) -> dict:
     if isinstance(value, str):
         value = {"name": value}
     if not isinstance(value, dict):
         raise ValueError(f"{what} must be an object.")
-    allowed = {"name", "file", "source", "comfy"} | ({"strength"} if lora else set())
+    allowed = ({"name", "file", "source", "comfy"} | ({"strength"} if lora else set())
+               | ({"stage"} if lora and staged else set()))
     unknown = set(value) - allowed
     if unknown:
         raise ValueError(f"{what}: unknown field '{sorted(unknown)[0]}'.")
@@ -215,6 +225,11 @@ def _model_ref(value, what: str, *, lora: bool = False) -> dict:
         if not is_number(strength) or not -4.0 <= float(strength) <= 4.0:
             raise ValueError(f"{what}: strength must be a number from -4 to 4.")
         out["strength"] = float(strength)
+        stage = value.get("stage", "both")
+        if stage not in LORA_STAGES:
+            raise ValueError(f"{what}: stage must be one of {', '.join(LORA_STAGES)}.")
+        if stage != "both":
+            out["stage"] = stage
     return out
 
 
@@ -247,8 +262,11 @@ def _param(media: str, key: str, value):
 def parse_workflow(data, media: str) -> dict:
     """*data* checked as a native *media* workflow and normalised:
     ``{"format", "version", "media", "name", "description", "models",
-    "loras", "params"}``. A parameter set to None or ``""`` is dropped.
-    Raises ``ValueError`` with a user-facing reason."""
+    "loras", "params"}``, plus ``"inputs"`` (roles from ``INPUTS[media]`` in
+    that order) when the workflow takes any input image. A video LoRA may carry
+    a ``stage`` (``"high"`` or ``"low"``: one half of a two-model job; ``"both"``
+    is dropped). A parameter set to None or ``""`` is dropped. Raises
+    ``ValueError`` with a user-facing reason."""
     from localm.media.native_models import MAX_LORAS
     if media not in MEDIA_TYPES:
         raise ValueError(f"Unknown media '{media}'.")
@@ -261,7 +279,7 @@ def parse_workflow(data, media: str) -> dict:
     if data.get("media") not in (None, media):
         raise ValueError(f"This is a {data.get('media')} workflow, not a {media} one.")
     unknown = set(data) - {"format", "version", "media", "name", "description", "models",
-                           "loras", "params", "id", "builtin"}
+                           "loras", "params", "inputs", "id", "builtin"}
     if unknown:
         raise ValueError(f"Unknown workflow field '{sorted(unknown)[0]}'.")
     models = data.get("models") or {}
@@ -282,7 +300,17 @@ def parse_workflow(data, media: str) -> dict:
         raise ValueError("Music workflows take no LoRAs.")
     if len(loras) > MAX_LORAS:
         raise ValueError(f"At most {MAX_LORAS} LoRAs per workflow.")
-    out_loras = [_model_ref(x, f"LoRA {i + 1}", lora=True) for i, x in enumerate(loras)]
+    out_loras = [_model_ref(x, f"LoRA {i + 1}", lora=True, staged=media == "video")
+                 for i, x in enumerate(loras)]
+    inputs = data.get("inputs") or []
+    if not isinstance(inputs, list):
+        raise ValueError("'inputs' must be a list.")
+    for role in inputs:
+        if role not in INPUTS[media]:
+            allowed = ", ".join(INPUTS[media]) or "none"
+            raise ValueError(f"Unknown {media} workflow input '{str(role)[:40]}'. "
+                             f"Allowed: {allowed}.")
+    out_inputs = [r for r in INPUTS[media] if r in inputs]
     params = data.get("params") or {}
     if not isinstance(params, dict):
         raise ValueError("'params' must be an object.")
@@ -295,10 +323,13 @@ def parse_workflow(data, media: str) -> dict:
         value = _param(media, key, value)
         if value is not None:
             out_params[key] = value
-    return {"format": FORMAT, "version": VERSION, "media": media,
-            "name": _text(data.get("name"), "The workflow name", MAX_NAME, required=True, strip=True),
-            "description": _text(data.get("description"), "The description", MAX_DESCRIPTION),
-            "models": out_models, "loras": out_loras, "params": out_params}
+    out = {"format": FORMAT, "version": VERSION, "media": media,
+           "name": _text(data.get("name"), "The workflow name", MAX_NAME, required=True, strip=True),
+           "description": _text(data.get("description"), "The description", MAX_DESCRIPTION),
+           "models": out_models, "loras": out_loras, "params": out_params}
+    if out_inputs:
+        out["inputs"] = out_inputs
+    return out
 
 
 def load_json_text(text: str):
@@ -562,9 +593,10 @@ def get_workflow(media: str, wid: str) -> dict:
 
 
 def export_data(wf: dict) -> dict:
-    """*wf* as the JSON a user downloads (no ``id``/``builtin``)."""
+    """*wf* as the JSON a user downloads (no ``id``/``builtin``; ``inputs``
+    only when the workflow takes an input image)."""
     return {k: wf[k] for k in ("format", "version", "media", "name", "description",
-                               "models", "loras", "params")}
+                               "models", "loras", "params", "inputs") if k in wf}
 
 
 def _new_id(media: str, name: str) -> str:
@@ -829,7 +861,10 @@ def _missing_entry(slot: str, ref: dict, reg: dict, known: dict, taken: set) -> 
 
 def resolve(wf: dict, media: str, reg: Optional[dict] = None) -> dict:
     """What workflow *wf* sends with a *media* generate request, and what is
-    missing: ``{"native_models", "loras", "params", "missing", "notes"}``.
+    missing: ``{"native_models", "loras", "params", "inputs", "missing",
+    "notes"}``. ``inputs`` lists the input images the job takes (the page asks
+    for them; the images are not part of a workflow); a LoRA keeps its
+    ``stage`` when it has one.
 
     A model resolves to its registered name when that entry's file exists
     and has the workflow's file name (when the workflow names one), else to
@@ -878,9 +913,10 @@ def resolve(wf: dict, media: str, reg: Optional[dict] = None) -> dict:
     for i, ref in enumerate(wf["loras"]):
         name = _one(f"lora {i + 1}", ref, True)
         if name is not None:
-            loras.append({"name": name, "strength": ref.get("strength", 1.0)})
+            loras.append({"name": name, "strength": ref.get("strength", 1.0),
+                          **({"stage": ref["stage"]} if ref.get("stage") else {})})
     return {"native_models": native_models, "loras": loras, "params": dict(wf["params"]),
-            "missing": missing, "notes": notes}
+            "inputs": list(wf.get("inputs") or ()), "missing": missing, "notes": notes}
 
 
 # ---------------------------------------------------------------------------

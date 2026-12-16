@@ -56,13 +56,14 @@ from localm.media.comfy_client import (
     contain_comfy_artifacts,
     default_api_url,
     ensure_comfy,
-    find_node_by_class,
     inject_device_placement,
     POLL_CANCELLED,
     POLL_EXEC_ERROR,
     POLL_TIMEOUT,
     preflight_models,
     select_output_info,
+    set_video_fps,
+    unfetched_outputs_note,
     set_seed_on_all,
     SUBMIT_ERROR,
     SUBMIT_HTTP_ERROR,
@@ -231,9 +232,7 @@ def _build_video_workflow(
                             "of this workflow runs no step; give more steps to use every stage.")
     if cfg is not None:
         ci.set_chain_value(workflow, chain, "cfg", cfg)
-    _, create_video = find_node_by_class(workflow, "CreateVideo")
-    if create_video is not None and "fps" in create_video.get("inputs", {}):
-        create_video["inputs"]["fps"] = fps
+    set_video_fps(workflow, fps)
     dtype_note = apply_weight_dtype(workflow, float_type)
     if dtype_note:
         warnings.append(dtype_note)
@@ -680,7 +679,9 @@ def generate_video(
         # prompt. The console warning (a real quality issue with THIS clip) is still
         # reported in the message either way - only the sidecar's record of it is
         # what privacy mode suppresses.
-        output_warning = "\n".join(w for w in (contain_warning,) if w)
+        output_warning = "\n".join(w for w in (
+            contain_warning,
+            unfetched_outputs_note(payload, _OUTPUT_KEYS, video_info)) if w)
         if not write_sidecar:
             return True, _with_warning(
                 _with_warning(

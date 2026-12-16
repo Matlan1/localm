@@ -29,6 +29,20 @@ SETUP_COMMAND = (
     "localm setup-llama --backend amd-rocm --force" if sys.platform == "win32"
     else "localm setup-llama --backend hip --force")
 
+
+def setup_command(missing: list) -> str:
+    """The command that installs a runtime with kernels for the chips *missing*:
+    on Windows the backend ``hwdetect.amd_backend_for_chips`` names for them,
+    elsewhere :data:`SETUP_COMMAND`."""
+    if sys.platform != "win32":
+        return SETUP_COMMAND
+    from localm import hwdetect
+    backend = hwdetect.amd_backend_for_chips(missing)
+    if backend == "amd-rocm":
+        return SETUP_COMMAND
+    return f"localm setup-llama --backend {backend} --force"
+
+
 def _cards(binary_dir: Path) -> list:
     """The GPUs (:class:`localm.setup_llama.Card`) the runtime's HIP library
     reports; empty when there is no HIP runtime library to ask (none beside the
@@ -97,4 +111,4 @@ def unsupported_gpu_detail(binary_dir: Optional[Path] = None) -> str:
         return ""
     return (f" Your GPU ({', '.join(missing)}) is not supported by the installed "
             f"runtime, which only has kernels for {', '.join(sorted(have))}. "
-            f"Install the runtime for your card with: {SETUP_COMMAND}.")
+            f"Install the runtime for your card with: {setup_command(missing)}.")

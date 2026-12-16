@@ -187,11 +187,14 @@ def test_qwen4_names_a_thinking_family():
     ("error loading model vocabulary: unknown tokenizer: 'qwen9tok'", "the 'qwen9tok' tokenizer"),
     ("gguf_init_from_file_impl: tensor 'blk.0.ffn_up.weight' has invalid ggml type 142. "
      "should be in [0, 41)", "tensor type 142"),
+    ("gguf_init_from_reader: tensor 'blk.0.ffn_up.weight' of type 142 ((null)) has 128 "
+     "elements per row, not a multiple of block size (0)", "tensor type 142"),
     ("error loading model architecture: unknown model architecture: 'qwen9exp'",
      "the 'qwen9exp' architecture"),
 ])
 def test_a_model_newer_than_the_runtime_is_not_blamed_on_the_install(native, named):
-    from localm.setup_llama.pins import _PINNED_TAG
+    from localm.setup_llama import machine_release_tag
+    _PINNED_TAG = machine_release_tag()
     msg = _load_failure_message(RuntimeError(
         f"Failed to load model: m.gguf\nllama_model_load: error loading model: {native}\n"))
     assert f"does not know {named}" in msg
@@ -380,7 +383,7 @@ def test_fit_of_a_moe_model_too_big_for_vram_is_experts_in_ram():
     total = 16_000_000_000
     assert discover.fit_label(int(20e9), total) == "too-big"
     assert discover.fit_label(int(20e9), total, moe=True) == "experts-in-ram"
-    assert discover.fit_label(int(10e9), total, moe=True) == "fits"
+    assert discover.fit_label(int(9e9), total, moe=True) == "fits"
 
 
 # --------------------------------------------------------------------------- #

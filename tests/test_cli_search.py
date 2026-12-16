@@ -56,6 +56,27 @@ def test_search_files_fit_reflects_combined_split_capacity(cli_runner):
     assert "needs partial CPU offload" not in result.output
 
 
+def test_search_files_fit_is_graded_against_the_budget_windows_offers_the_card(cli_runner):
+    """A file that fits the card's 16 GiB but not the 15 GiB of it Windows lets a
+    process keep resident badges as needing partial offload, and the caption
+    says so and calls the figure an estimate."""
+    from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+    gib = 1024 ** 3
+    files = [{"file": "model.Q8_0.gguf", "quant": "Q8_0",
+              "size_bytes": 11 * gib + gib // 2, "n_parts": 1}]
+    with patch("localm.discover.hf_gguf_files", return_value=files), \
+         patch("localm.discover.list_gpus", return_value=[
+             {"index": 0, "name": "A", "total": 16 * gib, "free": 16 * gib}]), \
+         patch.object(VramSizingMixin, "_idle_vram_cap",
+                      classmethod(lambda cls, total: (15 * gib, "this process"))):
+        result = CliRunner().invoke(main, ["search", "owner/repo", "--files"])
+    assert result.exit_code == 0, result.output
+    shown = " ".join(result.output.split())
+    assert "of which Windows lets a program keep 15 GB resident" in shown
+    assert "an estimate from the file size" in shown
+    assert "needs partial CPU offload" in shown
+
+
 def test_search_files_stale_split_does_not_claim_combined(cli_runner):
     """A 2-entry split that resolves to only ONE detected device (a stale or
     typo'd index, or a GGUF-only box) makes vram_capacity() fall back to the

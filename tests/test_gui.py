@@ -848,6 +848,40 @@ class TestVramEstimate:
         assert data["free"] == 20 * _GB
         assert data["fits"] is True
 
+    def test_estimate_endpoint_shows_the_runtimes_figures_once_they_are_read(
+            self, gui_app, tmp_path):
+        """Without ``measure`` the readout is the estimate unless the figures are
+        already kept; with it the runtime is read and the readout says so."""
+        app, _ = gui_app
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"\0" * 4096)
+        reg = {"m": {"path": str(model), "source": "local"}}
+        measured = {"weights": 5 * _GB, "kv_cache": 1 * _GB, "overhead": 2 * _GB,
+                    "needed": 8 * _GB}
+        calls = []
+
+        def estimate_for_file(path, n_ctx, n_gpu_layers, n_cpu_moe, *, measure,
+                              free=None, total=None):
+            calls.append(measure)
+            return measured if measure else None
+        with patch("localm.config.load_registry", return_value=reg), \
+             patch("localm.model_manager.gguf.gguf_architecture", return_value="llama"), \
+             patch("localm.model_manager.gguf.gguf_kv_bytes_per_token", return_value=1000), \
+             patch("localm.model_manager.gguf.gguf_input_layer_bytes", return_value=0), \
+             patch("localm.model_manager.gguf.gguf_file_bytes", return_value=4096), \
+             patch("localm.inference.backends.llamacpp._measured.estimate_for_file",
+                   estimate_for_file), \
+             patch("localm.discover.list_gpus",
+                   side_effect=_list_gpus_double([_DEVICE_GPU], GPU_PROBE_OK)):
+            with TestClient(app) as client:
+                plain = client.get("/api/vram-estimate", params={"model": "m"}).json()
+                asked = client.get("/api/vram-estimate",
+                                   params={"model": "m", "measure": "true"}).json()
+        assert plain["approximate"] is True and plain["measured"] is False
+        assert asked["approximate"] is False and asked["measured"] is True
+        assert (asked["weights"], asked["needed"]) == (5 * _GB, 8 * _GB)
+        assert calls == [False, True]
+
     def test_estimate_fit_unknown_when_no_vram_reading(self, gui_app):
         app, _ = gui_app
         # A total-known but free-less reading (e.g. the Windows registry tier): fit
@@ -957,6 +991,31 @@ class TestVramEstimate:
                                       self._engine(kv_in_vram=False),
                                       {"n_ctx": 4096, "n_gpu_layers": 99})
         assert data["held"] == estimate_vram(22 * _GB, 0, 32, n_layers=32)["needed"]
+
+    def test_free_video_memory_is_counted_against_the_budget_windows_offers(
+            self, gui_app, tmp_path, monkeypatch):
+        from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+        monkeypatch.setattr(VramSizingMixin, "_idle_vram_cap",
+                            classmethod(lambda cls, total: (total - _GB, "test")))
+        data = self._running_estimate(gui_app, tmp_path, monkeypatch, None,
+                                      {"n_ctx": 4096, "n_gpu_layers": 99})
+        assert data["free"] == 19 * _GB and data["total"] == 24 * _GB
+
+    def test_the_held_share_comes_from_the_runtimes_figures_beside_a_measured_need(
+            self, gui_app, tmp_path, monkeypatch):
+        def estimate_for_file(path, n_ctx, n_gpu_layers, n_cpu_moe, *, measure,
+                              free=None, total=None):
+            needed = 7 * _GB if n_ctx == 8192 else 9 * _GB
+            return {"weights": needed, "kv_cache": 0, "overhead": 0, "needed": needed}
+        monkeypatch.setattr(
+            "localm.inference.backends.llamacpp._measured.estimate_for_file",
+            estimate_for_file)
+        monkeypatch.setattr("localm.model_manager.gguf.gguf_architecture",
+                            lambda p: "llama")
+        data = self._running_estimate(gui_app, tmp_path, monkeypatch, self._engine(),
+                                      {"n_ctx": 4096, "n_gpu_layers": 99})
+        assert data["measured"] is True and data["needed"] == 9 * _GB
+        assert data["held"] == 7 * _GB
 
     def test_only_the_gpu_share_of_a_partial_load_is_held(
             self, gui_app, tmp_path, monkeypatch):

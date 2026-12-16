@@ -1980,14 +1980,15 @@ export function autoGrow(textarea) {
    not exist while everything was visible: a value can be SET and UNSEEN. These
    two helpers are the whole answer to it. */
 
-/** Count the fields inside `fold` that currently hold a value. A checkbox counts
- *  when checked; everything else when its trimmed value is non-empty, so a
- *  <select> resting on its blank "None" option does not count. */
+/** Count the fields inside `fold` that currently hold a value. A checkbox or
+ *  radio counts when it differs from how the page ships it; everything else when
+ *  its trimmed value is non-empty, so a <select> resting on its blank "None"
+ *  option does not count. */
 function foldFilledCount(fold) {
   let n = 0;
   for (const f of fold.querySelectorAll("input, select, textarea")) {
     const set = (f.type === "checkbox" || f.type === "radio")
-      ? f.checked : String(f.value ?? "").trim() !== "";
+      ? f.checked !== f.defaultChecked : String(f.value ?? "").trim() !== "";
     if (set) n++;
   }
   return n;
@@ -2944,3 +2945,25 @@ export async function checkModelsBeforeGenerate(kind, log, overrides = {}) {
   return true;
 }
 
+/** Ask how to convert *model*, whose weight format llama.cpp cannot read, run
+ *  the job (*onPercent* gets how far it is) and return the name of the model to
+ *  load, or null when the user cancels or it fails. */
+export async function askAndConvert(model, detail, onPercent) {
+  const mode = await chooseAsync(t("models.convert.title", { model }), detail, [
+    { key: "copy", label: t("models.convert.copy") },
+    { key: "in_place", label: t("models.convert.inPlace"), danger: true },
+  ]);
+  if (!mode) return null;
+  const r = await fetch("/api/models/convert", {
+    method: "POST", headers: authHeaders(), body: JSON.stringify({ model, mode }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(data.detail || t("models.convert.failed"), true); return null; }
+  let lastLine = "", ready = null;
+  const end = await streamJob(data.job_id, (line) => { lastLine = line; }, (ev) => {
+    if (ev.phase === "done") ready = ev.name;
+    else if (ev.total && onPercent) onPercent(Math.floor(ev.done / ev.total * 100));
+  });
+  if (end.status !== "done") { toast(lastLine || t("models.convert.failed"), true); return null; }
+  return ready;
+}

@@ -67,7 +67,13 @@ Notes:
   page's "Continue last session" can continue it, lessons from past sessions on the
   project (episodic memory, under the data dir), a cached project map, the REPL's
   input history in the project's `.localcoder/repl_history`, and in full mode a
-  markdown transcript in the project's `.localcoder/sessions/`. Outside
+  markdown transcript in the project's `.localcoder/sessions/`. When a reply
+  ends in the middle of a `write_file` call, the lines it finished are kept until
+  the model sends the rest: outside privacy mode in a file under
+  `<data dir>/coder/kept/<session>/`, deleted once the file is written, named
+  at the end of the run when it was not, and deleted by a later run once it is
+  7 days old; in privacy mode in memory only.
+  Outside
   privacy mode the coder may also reach an off-machine model that privacy mode
   refuses: one from `LOCALCODER_URL`, one picked for a Coder page session, or a
   configured cloud reviewer (a provider flag or `--url` typed on the command line
@@ -263,9 +269,12 @@ which models:
 - **Model facts.** `<data dir>/model_meta.json` holds the file name, size, change
   time and layer count of every model file loaded (the newest 256), so a later load
   needs no new measurement. `registry.json` lists the models you added.
+- **Memory needs read from llama.cpp.** `<data dir>/runtime_breakdowns.json` holds, for
+  the load settings asked about, the bytes of video and system memory llama.cpp reported
+  (the newest 512). Each entry is keyed by a hash of the model file's path, size and change
+  time, the runtime and the settings; it holds no names.
 - **Video memory margins.** On Windows, `<data dir>/vram_margins.json` holds, for each model
-  file a growing context pushed out of video memory (or whose process died before a reply
-  with a video memory fault), the GPU's name, the model file's name and size, the video
+  file whose process died before a reply with a video memory fault, the GPU's name, the model file's name and size, the video
   memory localm keeps free for it from then on, what that was learned from, and when.
   Delete it to reset the margins; that applies from the next load of each model.
 - **Running operations.** While a background operation runs (a generation, a model
@@ -282,7 +291,11 @@ which models:
   (`cache/comgr` on AMD ROCm) and package and download caches. On AMD ROCm the driver
   also makes empty `comgr-<pid>-...` folders in the temp folder; localm removes those of
   its own processes when they end, or at its next start (`<data dir>/run/comgr-temp/`
-  lists the running ones by process id and start time).
+  lists the running ones by process id and start time). `cache/acestep15/` holds the
+  native-runtime copy of an ACE-Step 1.5 diffusion model you registered as
+  `.safetensors` (made by its first song, as large as the model) with a note of its
+  source; it is removed with the saved data, and when that model is removed from the list
+  or its file changes.
 
 ### Another localm instance answering for this one
 
@@ -488,10 +501,24 @@ directory yet, or one it cannot parse) it asks before sending, with no as the
 default, and sends nothing without a terminal; `--send-anyway` answers that
 question with yes.
 
+**Files you attach to a report.** In the GUI (pick, drop or paste) and with `localm bug-report --attach` or `localm feedback --attach`, a JSON, YAML, log, text, Markdown or CSV file (UTF-8, or UTF-16 with a byte order mark, which is read and kept as UTF-8) is cleaned and shown to you in the review, kept in a folder beside the saved report, uploaded to the bug-report server with the report when you send it, and linked in the issue (as a line with the file's name and size); its contents are never put into the issue text. A file that cannot be cleaned is refused, never sent as it is. Nothing about a staged file is written to disk until you save the report. A file may be 1 MB as you attach it and 4 MB once cleaned (a JSON file is written indented, so it can grow); a larger one is refused when you attach it, never later. The cleaning recognises exactly this, and nothing else:
+
+- Private key blocks (`BEGIN ... PRIVATE KEY` to its `END`, or to the end of the file when it has none).
+- The value under a secret-named key, in JSON, YAML, log and text lines, `.env` lines and CSV columns. A key is secret-named when its words (split at `-`, `_`, spaces and camelCase) include password, passwd, pwd, pass, passphrase, secret, secrets, token, tokens, apikey, credential, credentials, auth, authorization, cookie, cookies, bearer, signature, sig, jwt or sessionid, or are one of the pairs api key, private key, access key, session id or client id, or end in key (except the primary, foreign, sort, partition, cache, hot, json, dict, map, lookup, row, unique, index, object and state kinds; a bare `key` is secret-named, and it keeps its value only when that is a number or a true/false/none), or end in `pat`, or are written as one word that ends in password, passwd, passphrase, secret, token, apikey, secretkey, accesskey, privatekey, authkey or credential (`PGPASSWORD`, `OPENAIAPIKEY`). The words pin and jwt are included. A plain number or true/false/none under a name that counts tokens (`max_tokens`, `prompt_tokens`, `token count`, `tokens per second`), also in a line of several fields such as `n_tokens=512, n_ctx=4096`, and a number or one plain word under a name that describes a token (`token_type: bearer`, `token_expires_in: 3600`) are kept, because they are figures and not credentials; a number under `password`, `pin`, `secret` or a single `token` is replaced. The replaced value includes a multi-line or block value, the lines nested under the key, a `-` list of the key's own, and a value inside a `{...}` mapping on one line.
+- The value next to a secret name: where a mapping holds `name`, `key`, `variable`, `var`, `env`, `field`, `property`, `setting`, `param`, `parameter`, `id` or `label` with a secret name (such as `DB_PASSWORD`), its `value`, `val`, `default` or `data` is replaced, in either order, in JSON and in YAML.
+- The value of a command-line flag whose name is a secret name by the same words (`--password`, `--api-key`, `--api_key`, `--hf_token`, `--pass` and so on), written `--flag value`, `--flag=value`, as the flag and its value in two elements of a list (JSON or YAML), or as `"--flag", "value"`; and the password of `-u user:password`, `--user` and `--proxy-user`. A short flag such as `-p` is never taken for a secret; a password glued to `-p` is replaced after `mysql`, `mysqldump`, `mysqladmin`, `mariadb`, `7z` and `rar` commands (`-pSECRET`, also quoted, in upper case, with `.exe` or a path, in a list of arguments, or on the line after the command), the word after `-p` of `sshpass` and `docker login`, `-P` of `zip` and `-a` of `redis-cli`, the value of `setx` for a secret name, and the text given to `ConvertTo-SecureString`. A value continued after a backslash on the next line is replaced with its first line.
+- The value of a URL query parameter named by the same words, and `code`.
+- Tokens by their shape: JWT, GitHub (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), GitLab (`glpat-`), AWS access key ids, Slack tokens and webhook URLs, Discord webhook URLs, Google API keys (`AIza`), Stripe (`sk_` and `rk_`, live and test), Hugging Face (`hf_`), npm (`npm_`) and DigitalOcean (`dop_v1_`).
+- What the rest of a bug report is cleaned of: your home folder and user account folders (also written percent-encoded, or as `\\wsl.localhost\<distro>\home\<name>`), email addresses, machine names, the credentials in a URL, bearer tokens, `sk-` API keys, and credential-named headers and query values. File names are cleaned the same way.
+
+Any other secret, such as a password in a sentence or a key of a kind not listed, is not recognised, so read each file before you send it.
+
+A screenshot has its hidden details (location, camera, software) removed and can be blacked out by hand in the GUI; its visible content cannot be scrubbed, so black out anything private before you save. A saved report keeps its files, pictures and text files, in a folder beside it (the report's name ending `.attachments`, in the `bug-reports` folder of the data folder; on Linux and macOS only you can read it (folder 0700, files 0600), on Windows it keeps the rights of the folder it is in and localm changes none), and Send uploads them to the bug-report server before the report; the server stores them and the issue links them (a picture is shown, a text file is a link that opens as plain text, never as a page). The folder and the files in it stay on your disk after the report is sent. To remove them, delete that folder; the report text is a separate file. On the server the files stay while the issue is open and are deleted 7 days after it closes; copies already cached by a browser, by the server's data centre cache (up to a day) or by GitHub's image proxy can outlive that. With Network access on, adding a file to a report asks the bug-report server whether it can store that kind of file, a request that carries no part of the report. With Network access off no connection is made to check: you can attach a file, and it is uploaded only if you choose Send anyway. A file is not part of an email: after a report goes by email or by hand, the command line and the page name the folder to attach from. When the server cannot take a kind of file, the page says so and offers one button that leaves those files out; the contents are never put into the issue instead.
+
 **Feedback and suggestions carry no diagnostics.** Settings > System > Feedback and
 Suggestion, and `localm feedback`, save and send only the text you write, the localm
-version and which of the two it is: no log, model, configuration, environment or
-browser details. The text goes through the same redaction, the same review or prompt
+version, which of the two it is and the files you attach (cleaned and shown to you
+like a bug report's): no log, model, configuration, environment or browser details. The text goes through the same redaction, the same review or prompt
 and the same Network access rule, and becomes a public GitHub issue when sent.
 
 **What is redacted from a report:**

@@ -323,6 +323,14 @@ class ToolFormat:
         written in *pending* (at most 48 characters), or ""."""
         raise NotImplementedError
 
+    def progress_value(self, pending: str, key: str) -> tuple[Optional[str], bool]:
+        """The value of argument *key* of the last call written in *pending*,
+        as far as it was written, and whether it is complete. ``(None, False)``
+        when no such argument was begun. This base reads a JSON string value
+        (``"key": "..."``) with its escapes decoded; an escape cut in the middle
+        is left out. Never raises."""
+        return _json_string_progress(pending, key)
+
     def targets(self, text: str) -> list[str]:
         """Every path, command, pattern, url or task value in *text*, in order,
         each at most 48 characters."""
@@ -585,6 +593,56 @@ _MAX_ALTERNATIVE_SEARCHES = 4 * MAX_SPLIT_RETRIES
 _MAX_LITERAL_CHARS = 65536
 
 
+_JSON_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n",
+                 "r": "\r", "t": "\t"}
+
+
+def _without_partial_closer(text: str, closer: str) -> str:
+    """*text* without the longest start of *closer* it ends with."""
+    for k in range(len(closer), 0, -1):
+        if text.endswith(closer[:k]):
+            return text[:-k]
+    return text
+
+
+def _json_string_progress(pending: str, key: str) -> tuple[Optional[str], bool]:
+    """The JSON string value after the last ``"key":`` in *pending*, decoded as
+    far as it is written, and whether its closing quote came."""
+    found = list(re.finditer(r'"%s"\s*:\s*"' % re.escape(key), pending))
+    if not found:
+        return None, False
+    out: list[str] = []
+    i, n = found[-1].end(), len(pending)
+    while i < n:
+        ch = pending[i]
+        if ch == '"':
+            return "".join(out), True
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        if i + 1 >= n:
+            break
+        esc = pending[i + 1]
+        if esc == "u":
+            digits = pending[i + 2:i + 6]
+            if len(digits) < 4 or not re.fullmatch(r"[0-9a-fA-F]{4}", digits):
+                break
+            code = int(digits, 16)
+            if 0xD800 <= code < 0xDC00:
+                low = pending[i + 6:i + 12]
+                if len(low) < 6 or not re.fullmatch(r"\\u[dD][c-fC-F][0-9a-fA-F]{2}", low):
+                    break
+                code = 0x10000 + ((code - 0xD800) << 10) + (int(low[2:], 16) - 0xDC00)
+                i += 6
+            out.append(chr(code))
+            i += 6
+            continue
+        out.append(_JSON_ESCAPES.get(esc, esc))
+        i += 2
+    return "".join(out), False
+
+
 def _render_value(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
@@ -691,6 +749,23 @@ class QwenXmlFormat(ToolFormat):
     def progress_target(self, pending: str) -> str:
         m = _NATIVE_TARGET_PROGRESS_RE.search(pending)
         return m.group(1) if m else ""
+
+    def progress_value(self, pending: str, key: str) -> tuple[Optional[str], bool]:
+        """The raw text after the last ``<parameter=key>`` (one newline after
+        the tag left out) up to its ``</parameter>``, which makes it complete
+        (with one newline before the closing tag left out)."""
+        head = f"{_PARAM_OPEN}{key}>"
+        start = pending.rfind(head)
+        if start < 0:
+            return None, False
+        body = pending[start + len(head):]
+        if body.startswith("\n"):
+            body = body[1:]
+        end = body.find(_PARAM_CLOSE)
+        if end < 0:
+            return _without_partial_closer(body, "\n" + _PARAM_CLOSE), False
+        value = body[:end]
+        return (value[:-1] if value.endswith("\n") else value), True
 
     def targets(self, text: str) -> list[str]:
         return _NATIVE_TARGET_PROGRESS_RE.findall(text)
@@ -1767,6 +1842,21 @@ class Gemma4Format(ToolFormat):
     def progress_target(self, pending: str) -> str:
         m = _GEMMA4_TARGET_PROGRESS_RE.search(pending)
         return m.group(1) if m else ""
+
+    def progress_value(self, pending: str, key: str) -> tuple[Optional[str], bool]:
+        """The text after the last ``key:<|"|>`` up to its closing ``<|"|>``,
+        which makes it complete; text values have no escaping."""
+        quote = '<|"|>'
+        start = -1
+        for m in re.finditer(r"(?:^|[{,])\s*%s:%s" % (re.escape(key), re.escape(quote)),
+                             pending):
+            start = m.end()
+        if start < 0:
+            return None, False
+        end = pending.find(quote, start)
+        if end < 0:
+            return _without_partial_closer(pending[start:], quote), False
+        return pending[start:end], True
 
     def targets(self, text: str) -> list[str]:
         return _GEMMA4_TARGET_PROGRESS_RE.findall(text)

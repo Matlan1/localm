@@ -19,8 +19,14 @@ import contextlib
 import ctypes
 import sys
 from dataclasses import dataclass, field
+from typing import Optional
 
 PIECE_BYTES = 1 << 30
+# Largest allocation a context's memory module (KV cache, recurrent state) is made of.
+CONTEXT_PIECE_BYTES = 256 << 20
+# The line llama_context logs after its memory module is allocated and before its
+# scheduler reads the buffer types' size limit (llama-context.cpp, b13170 and b13361).
+MEMORY_DONE_LINE = "llama_context: enumerating backends"
 _SIZE_MAX = (1 << (8 * ctypes.sizeof(ctypes.c_size_t))) - 1
 
 _GET_MAX_SIZE = ctypes.CFUNCTYPE(ctypes.c_size_t, ctypes.c_void_p)
@@ -51,10 +57,15 @@ class WeightPieces:
     ``pieces``: byte size of every allocation made through those buffer types
     during the block, in order.
     ``skipped``: ``(device name, reason)`` for each GPU device left as it was.
+    ``lifted``: True once the line the block was told to end its limit at was
+    logged; ``after``: byte size of every allocation made through the patched
+    buffer types after that, in order.
     """
     devices: list = field(default_factory=list)
     pieces: list = field(default_factory=list)
     skipped: list = field(default_factory=list)
+    lifted: bool = False
+    after: list = field(default_factory=list)
 
 
 def _registry():
@@ -89,7 +100,8 @@ def _registry():
 
 
 @contextlib.contextmanager
-def weight_pieces(piece_bytes: int = PIECE_BYTES):
+def weight_pieces(piece_bytes: int = PIECE_BYTES, what: str = "weights",
+                  until_line: Optional[str] = None):
     """Split model weight allocations on unbounded GPU buffer types while active.
 
     Yields a :class:`WeightPieces`. Off Windows, when no llama runtime is loaded
@@ -104,18 +116,34 @@ def weight_pieces(piece_bytes: int = PIECE_BYTES):
     Precondition: no other thread of this process allocates on a GPU buffer type
     while the block runs (one model load per process at a time). ``pieces``
     counts successful allocations; a tensor larger than *piece_bytes* gets an
-    allocation of its own size. Never raises from the patching itself.
+    allocation of its own size. *what* names the buffers in the log lines:
+    ``"weights"`` logs them at INFO, anything else at DEBUG. Never raises from
+    the patching itself.
+
+    With *until_line*, the limit ends for the rest of the block once llama.cpp
+    logs a line containing it (``_logtap.add_listener``): the buffer types then
+    answer SIZE_MAX again and allocations made after it are listed in
+    ``after``, not ``pieces``. When the log tap is not installed nothing is
+    patched and a WARNING says so; when the line never came a WARNING says that
+    every buffer of the block was split.
     """
     from localm.debuglog import logger
     from ._loader import GGML_DEV_TYPE_CPU
+    say = logger.info if what == "weights" else logger.debug
     result = WeightPieces()
     if sys.platform != "win32":
+        yield result
+        return
+    from . import _logtap
+    if until_line is not None and not _logtap.installed():
+        logger.warning("weight pieces: %s left as one allocation each: the llama.cpp log "
+                       "tap is not installed, so the end of the split cannot be seen", what)
         yield result
         return
     try:
         fns = _registry()
     except Exception as e:  # noqa: BLE001 - a missing registry loads as before
-        logger.info("weight pieces: device registry unavailable (%s)", type(e).__name__)
+        say("weight pieces: device registry unavailable (%s)", type(e).__name__)
         fns = None
     if fns is None:
         yield result
@@ -132,11 +160,17 @@ def weight_pieces(piece_bytes: int = PIECE_BYTES):
         def _alloc(buft, size):
             buf = alloc(buft, size)
             if size and buf:
-                result.pieces.append(int(size))
+                (result.after if result.lifted else result.pieces).append(int(size))
             return buf
         return _alloc
-    max_cb = _GET_MAX_SIZE(lambda _buft: piece_bytes)
+
+    def _watch(line: str) -> None:
+        if until_line is not None and until_line in line:
+            result.lifted = True
+    max_cb = _GET_MAX_SIZE(lambda _buft: _SIZE_MAX if result.lifted else piece_bytes)
     keep.append(max_cb)
+    if until_line is not None:
+        _logtap.add_listener(_watch)
     try:
         try:
             for i in range(int(fns["ggml_backend_dev_count"]())):
@@ -172,17 +206,23 @@ def weight_pieces(piece_bytes: int = PIECE_BYTES):
                     continue
                 result.devices.append(name)
         except Exception as e:  # noqa: BLE001 - restore what was patched, load as before
-            logger.info("weight pieces: not applied (%s: %s)", type(e).__name__, e)
+            say("weight pieces: not applied (%s: %s)", type(e).__name__, e)
             _restore()
             result.devices.clear()
         for name, reason in result.skipped:
-            logger.info("weight pieces: %s left as one allocation (%s)", name, reason)
+            say("weight pieces: %s left as one allocation (%s)", name, reason)
         yield result
     finally:
         _restore()
+        if until_line is not None:
+            _logtap.remove_listener(_watch)
+            if result.devices and not result.lifted:
+                logger.warning("weight pieces: llama.cpp did not log %r, so every %s "
+                               "allocation of %s was split", until_line, what,
+                               ", ".join(result.devices))
         if result.devices:
-            logger.info("weight pieces: %s weights in %d allocation(s) (limit %d MiB each, "
+            say("weight pieces: %s %s in %d allocation(s) (limit %d MiB each, "
                         "a larger tensor gets its own; %d MiB in all)",
-                        ", ".join(result.devices), len(result.pieces), piece_bytes >> 20,
+                        ", ".join(result.devices), what, len(result.pieces), piece_bytes >> 20,
                         sum(result.pieces) >> 20)
         del keep

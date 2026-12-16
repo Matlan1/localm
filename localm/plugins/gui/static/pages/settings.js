@@ -1622,6 +1622,29 @@ export function gotoSettingsSection(secId) {
 }
 window.gotoSettingsSection = gotoSettingsSection;
 
+/** Open Settings at the control of setting *key* and mark it. The Settings page builds
+ *  its controls when it is shown, so the control is looked for until it exists. */
+export function gotoSetting(key) {
+  if (typeof window.showView === "function") window.showView("settings");
+  const started = Date.now();
+  const find = () => {
+    const row = document.querySelector(`#view-settings [data-field-key="${key}"]`);
+    if (!row) {
+      if (Date.now() - started < 5000) setTimeout(find, 100);
+      return;
+    }
+    const input = row.querySelector("[data-key]");
+    const sec = row.closest(".settings-section");
+    if (sec && sec.id) gotoSettingsSection(sec.id);
+    if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "center" });
+    row.classList.add("setting-spotlight");
+    setTimeout(() => row.classList.remove("setting-spotlight"), 4000);
+    if (input && typeof input.focus === "function") input.focus();
+  };
+  find();
+}
+window.gotoSetting = gotoSetting;
+
 /** Whether a group has at least one section that is NOT gate-hidden (owner-only
  *  keys card via .sec-hidden, or a proxy-gated Updates/Issues card via [hidden]).
  *  A group with only gated-away sections drops out of the nav until one applies. */
@@ -3930,7 +3953,7 @@ function nativeFieldOptions(name, data) {
   if (name === "music") {
     const c = data.components || {};
     return { native_dit: c.dit, native_text_encoder: c.text_encoder,
-             native_vae: c.vae, native_lm: c.lm };
+             native_vae: c.vae, native_lm: c.lm, native_vocoder: c.vocoder };
   }
   const s = data.slots || {};
   return { native_model: data.models, native_clip_l: s.clip_l, native_clip_g: s.clip_g,
@@ -3947,7 +3970,7 @@ export async function enhanceNativeModelFields(name, controls) {
   if (!route) return;
   const keys = new Set(["native_model", "native_clip_l", "native_clip_g", "native_t5xxl",
     "native_llm", "native_vae", "native_clip_vision", "native_high_noise_model", "native_dit",
-    "native_text_encoder", "native_lm"]);
+    "native_text_encoder", "native_lm", "native_vocoder"]);
   const targets = controls.filter((c) => keys.has(c.field.key));
   if (!targets.length) return;
   let data;
@@ -4147,7 +4170,14 @@ const _DOCTOR_PARTS = {
       couldNotStart: "settings.diagnostics.scanCouldNotStart",
       lostContact: "settings.diagnostics.scanLostContact",
     },
-    running: () => t("settings.diagnostics.scanRunning"),
+    running(body) {
+      // A scan reading a model sends "<check>: <model> (i/n), p%" as its phase.
+      const phase = (body.progress || {}).phase || "";
+      const at = phase.indexOf(": ");
+      return at < 0
+        ? t("settings.diagnostics.scanRunning")
+        : t("settings.diagnostics.scanProgress", { detail: phase.slice(at + 2) });
+    },
     finished: (checks) => (checks.some((c) => c.status === "fail" || c.status === "warn")
       ? t("settings.diagnostics.scanNeedsAttention")
       : t("settings.diagnostics.scanNothingFound")),

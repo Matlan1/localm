@@ -16,6 +16,24 @@ from ..debuglog import native_console_paused
 from ._core import console, err_console, main, _complete_model_name
 
 
+def _capacity_now(engine) -> int:
+    """*engine*'s context capacity in tokens after it recomputed its ceiling
+    from the memory available now (``refresh_context_capacity``, when it has
+    one; a failed refresh is logged at DEBUG), else ``context_capacity()``; 0
+    when neither gives a positive int."""
+    refresh = getattr(engine, "refresh_context_capacity", None)
+    if callable(refresh):
+        try:
+            got = refresh()
+            if isinstance(got, int) and got > 0:
+                return got
+        except Exception as exc:
+            from ..debuglog import logger
+            logger.debug("chat: context ceiling not refreshed (%s)", type(exc).__name__)
+    got = engine.context_capacity()
+    return got if isinstance(got, int) and got > 0 else 0
+
+
 def _detached_stdio_kwargs() -> dict:
     """``subprocess.Popen`` keyword arguments for a server that outlives this
     command: its own session (POSIX) or process group with no console window
@@ -227,10 +245,13 @@ class _TurnRouter:
         return eng
 
     def _use(self, name: str, *, keep_model: bool):
-        """Load *name* (when it is not loaded) and make it current. Every other
-        loaded engine is unloaded first, except MODEL's when *keep_model*."""
+        """Load *name* (when it is not loaded) and make it current. A model the
+        backend refuses (``preflight``) unloads nothing. Every other loaded engine
+        is unloaded first, except MODEL's when *keep_model*."""
         eng = self._engines.get(name) or self._build(name)
         self._engines[name] = eng
+        if not getattr(eng, "loaded", False) and callable(getattr(eng, "preflight", None)):
+            eng.preflight()
         for other, e in self._engines.items():
             if other == name or (keep_model and other == self.model_name):
                 continue
@@ -642,6 +663,8 @@ def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
             sys.exit(1)
 
         model_path, _display_hint = info
+        from .models import offer_conversion
+        model, model_path = offer_conversion(model, model_path)
 
         from ..inference.engine import Engine
         from ..model_manager.registry import chat_load_refusal, get_operator_model_mmproj
@@ -1175,7 +1198,8 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
         # ctx_auto), not the static config n_ctx_max, which both over-compacts a
         # small-window model and under-protects a large one. Fall back to the
         # config only when the engine cannot report a capacity (not loaded).
-        limit = engine.context_capacity() or load_config().get("n_ctx_max", 16384) or 0
+        configured = load_config().get("n_ctx_max", 16384)
+        limit = _capacity_now(engine) or (configured if isinstance(configured, int) else 0)
         if router.min_context and not router.in_process:
             # Attached, a turn routed for context is sent whole, with
             # min_context naming the window it needs.
@@ -1459,7 +1483,7 @@ def _handle_command(
             new_messages, changed = compact_messages(
                 messages,
                 generate=lambda m, max_tok: _collect_summary(engine, m, max_tok),
-                limit_tokens=engine.context_capacity() or 0,
+                limit_tokens=_capacity_now(engine),
                 count_tokens=engine.count_tokens,
             )
             if changed:

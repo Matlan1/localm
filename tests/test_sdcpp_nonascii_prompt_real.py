@@ -50,6 +50,7 @@ def _run_worker(monkeypatch, prompt: str) -> list:
             monkeypatch.setattr(b, "SD_LOG_CB", real)
 
     monkeypatch.setattr(_child, "_make_callbacks", make)
+    monkeypatch.setattr(_child._State, "progress_cb", None)
     monkeypatch.setattr(_child, "_arm_crash_trace", lambda path: None)
     import localm._mp_spawn as spawn
     import localm.debuglog as debuglog

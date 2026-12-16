@@ -9,7 +9,7 @@ While an update of this install is not finished, :func:`_gate` waits for it, or 
 old version back when nobody is updating, or ends this process. Run as a program
 (``<python> -I -S <this file>``) this file does only that and its exit status says whether
 localm may start (0)."""
-__version__ = "0.3.6b2"
+__version__ = "0.3.6"
 
 import os
 import sys
@@ -73,6 +73,8 @@ def _gate(me=None) -> bool:
                     time.sleep(0.2)
                     continue
                 name_at = end
+            elif phase == "repair":
+                _say("A repair of LocaLM was interrupted. Putting the files it moved back...")
             elif phase != "setup":
                 _say("An update of LocaLM was interrupted. Putting the previous version back...")
             waited = True
@@ -245,9 +247,31 @@ def _put_back(root: str, folder: str, update: str, window: bool) -> int:
         stdin=None if _tty(sys.stdin) else subprocess.DEVNULL, stdout=subprocess.DEVNULL).returncode
 
 
+def _release_launcher() -> None:
+    """On Windows, take the command program that started this process (such as
+    ``Scripts\\localm.exe``, which Python reads as a zip) off ``sys.path`` and drop what
+    the import system caches of it and keeps open, so that a repair or an update can
+    replace it while this process runs. Does nothing when no such entry is there."""
+    if os.name != "nt":
+        return
+    scripts = os.path.normcase(os.path.dirname(sys.executable or ""))
+    own = [p for p in sys.path
+           if p.lower().endswith(".exe") and os.path.normcase(os.path.dirname(p)) == scripts]
+    if not own:
+        return
+    import gc
+    import importlib
+    for entry in own:
+        sys.path.remove(entry)
+        sys.path_importer_cache.pop(entry, None)
+    importlib.invalidate_caches()
+    gc.collect()
+
+
 if __name__ == "__main__":
     _gate()
 else:
+    _release_launcher()
     # Without a localm.procs that imports and has enter and current (an update into a
     # release without this gate takes it out, or puts that release's own in place, just
     # before it replaces this file; or the file is damaged), the gate decides without the

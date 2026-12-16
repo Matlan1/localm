@@ -170,15 +170,24 @@ def apply_job_choice(s: dict, choice: dict, full_config: dict) -> dict:
 
 
 def _set_vram_estimate(s: dict, full_config: dict) -> dict:
-    """A native *s*'s ``vram_estimate_bytes`` set from the model files it
-    resolves to; left as is when the plugin sets ``vram_estimate_gb`` or the
-    backend is not native. Returns *s*, updated in place."""
+    """A native *s*'s ``native_engine`` ("koboldcpp" or "acestep_v1") set from its
+    chosen DiT, and its ``vram_estimate_bytes`` set from the model files it
+    resolves to; the estimate is left as is when the plugin sets
+    ``vram_estimate_gb``, and nothing is set when the backend is not native.
+    Returns *s*, updated in place."""
     if s.get("backend") != "native":
         return s
+    from .backends import native
+    s["native_engine"] = native._engine(s)
+    if s["native_engine"] == "acestep_v1" and native.v1_loadable(s):
+        reason = native.cpu_reason(s)
+        s.pop("cpu_reason", None)
+        if reason:
+            s["cpu_reason"] = reason
+            s["swap_policy"] = "never"
     block, _w = media_config.resolve_config("music", full_config)
     if isinstance(block.get("vram_estimate_gb"), (int, float)):
         return s
-    from .backends import native
     s["vram_estimate_bytes"] = native.vram_estimate_bytes(s)
     return s
 
@@ -277,7 +286,26 @@ def _comfy_generate(s: dict, tags: str, out_path: Path, *,
         )
 
 
+def native_choice_refusal(s: dict, choice: dict) -> Optional[str]:
+    """Why a job's native model *choice* cannot apply to settings *s*: it lays over the
+    built-in backend's models only. None when *choice* is empty or *s* is the built-in backend."""
+    if not any(choice.values()) or supports(s, "SUPPORTS_JOB_OPTIONS"):
+        return None
+    return ("A native model choice (the diffusion model, --diffusion-model, native_models) applies "
+            f"to the built-in music backend, but Settings > Media > Music has the backend set to "
+            f"'{s.get('backend')}'. Switch the backend to the built-in one, or leave the model unset.")
+
+
+def _comfy_refusal(*, acestep_v1=None, **_ignored) -> Optional[str]:
+    """Why ComfyUI cannot honour a request: the ACE-Step v1 options apply to the native
+    backend only. None otherwise."""
+    if acestep_v1 is not None:
+        return "The ACE-Step v1 options apply to the native backend only."
+    return None
+
+
 _COMFY_REF = SimpleNamespace(
+    refusal=_comfy_refusal,
     ensure_available=_comfy_ensure_available,
     free_vram=_comfy_free_vram,
     generate=_comfy_generate,

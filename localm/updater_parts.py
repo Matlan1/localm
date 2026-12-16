@@ -14,6 +14,7 @@ or, in a server, during its restart.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -293,44 +294,139 @@ def _last_steps(version: Optional[str], root=None) -> list:
     return out
 
 
+def _move_loaded_aside(root: Path, cmd: list, env: dict, say: Callable, uc) -> list:
+    """Move the native files of the packages ``uv`` would replace or remove, as a dry run
+    of *cmd* run in *env* names them, out of the venv of *root* with *uc*, the module
+    ``updater_components`` (``move_replaced_aside``). Returns the journal. A dry run that fails or cannot be read
+    is said through *say* and moves nothing. Raises OSError when a file cannot be moved."""
+    if os.name != "nt":
+        return []
+    from localm.update_mechanism import packages
+    flags = {"creationflags": subprocess.CREATE_NO_WINDOW}
+    try:
+        done = subprocess.run([*cmd, "--dry-run"], cwd=str(root),
+                              env={**env, "NO_COLOR": "1"},
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=900, **flags)
+        if done.returncode != 0:
+            raise packages.Refused(f"uv exited {done.returncode}: {packages._last(done.stderr)}")
+        removed = packages.changes(done.stderr + "\n" + done.stdout)[0]
+    except (OSError, subprocess.SubprocessError, packages.Refused) as e:
+        say(f"Could not tell which packages uv replaces ({e}); reinstalling without moving "
+            "loaded files aside.")
+        return []
+    return uc.move_replaced_aside(root / ".venv", removed)
+
+
+@contextlib.contextmanager
+def _repair_record(root: Path, uc, copy: Path):
+    """Hold the update lock of *root* and keep the record of an unfinished update, in
+    phase ``repair``, while the body runs: a start of localm that finds the record with
+    nobody holding the lock puts back the files the repair moved aside
+    (``restoring``); it names the kept copy of the venv *copy*. The record is deleted when
+    the body ends with nothing moved aside that is not put back or replaced
+    (``uc.aside_open``). Raises LocalmError when
+    another process updates this install or an update of it is not finished."""
+    from localm.bugreport import LocalmError
+    from localm.update_mechanism import disk, job, restoring
+    record = job.record_path(root)
+    try:
+        with job.Lock(root):
+            if disk.lstat(record) is not None:
+                raise LocalmError("an update of this install is not finished, so nothing was "
+                                  "repaired", reason="start localm again to finish it")
+            disk.write_json(record, {"id": "0" * 32, "phase": restoring.REPAIR, "copy": str(copy)})
+            try:
+                yield
+            finally:
+                try:
+                    pending = uc.aside_open(root / ".venv")
+                except OSError:
+                    pending = True
+                if not pending:
+                    disk.unlink(record)
+    except job.Busy as e:
+        raise LocalmError("another process is updating this install, so nothing was repaired",
+                          reason=str(e)) from None
+    except (OSError, disk.Held, disk.Unsafe) as e:
+        raise LocalmError("the update lock of this install could not be taken, so nothing was "
+                          "repaired", reason=str(e)) from None
+
+
 def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable) -> str:
     """Reinstall localm and its dependencies into the venv of *root* with the
     install's own uv from its ``uv.lock``, keeping a copy of the venv first
-    and putting it back when the step fails. Returns a one-line note. Raises
-    LocalmError."""
+    and putting it back when the step fails. On Windows the files of the packages uv
+    replaces are first moved out of the venv, and put back when the step fails
+    (``uc.move_replaced_aside``); the snapshot stays when any file is not back. Returns a
+    one-line note. Raises LocalmError."""
     from localm import _apply_update as au
     from localm import updater, updater_components as uc
     from localm.bugreport import LocalmError
     cmd = list(au.post_swap_command("deps", uv=updater._uv_for_deps(root)) or [])
     updater._require_runnable(cmd, "deps")
     updater._require_deps_source(root)
+    venv = root / ".venv"
+    left = uc.replay_aside(venv)
+    if left:
+        raise LocalmError("an earlier repair that did not end could not be undone, so "
+                          "nothing was repaired",
+                          reason="; ".join(left[:5]) + f". They are in "
+                          f"{uc._move_aside_dir(venv)}: close the programs that use them, "
+                          "then run the repair again")
     snap = updater._updates_dir() / REPAIR_SNAPSHOT
     try:
         uc.snapshot([uc.DEPS], snap, root=root)
     except OSError as e:
         raise LocalmError("could not keep a copy of the venv, so nothing was repaired",
                           reason=str(e)) from None
+    copy = uc._venv_copy_path(venv, snap, "deps")
     say("Reinstalling localm and its dependencies...")
-    run = runner or (lambda c: subprocess.run(c, cwd=str(root),
-                                              env=updater._deps_env(root)).returncode)
+    env = updater._deps_env(root)
+    if os.name == "nt":
+        env["UV_LINK_MODE"] = "copy"
+    run = runner or (lambda c: subprocess.run(c, cwd=str(root), env=env).returncode)
+    kept = False
     try:
-        try:
-            rc = int(run(cmd))
-            problem = None if rc == 0 else f"{Path(str(cmd[0])).name} exited {rc}"
-        except Exception as e:
-            problem = f"could not run {cmd[0]}: {e}"
-        if problem is None:
-            return "reinstalled localm and its dependencies"
-        errors = uc.restore(snap, root=root, say=say)
-        if errors:
-            raise LocalmError("the dependencies could not be reinstalled AND putting the "
-                              "previous ones back failed", reason=f"{problem}; "
-                              + "; ".join(errors))
-        raise LocalmError("the dependencies could not be reinstalled; the previous ones "
-                          "were put back",
-                          reason=updater.with_retry_hint(problem, root, "update --repair"))
+        with _repair_record(root, uc, copy):
+            try:
+                uc.aside_note(venv, copy, snap)
+                _move_loaded_aside(root, cmd, env, say, uc)
+                rc = int(run(cmd))
+                problem = None if rc == 0 else f"{Path(str(cmd[0])).name} exited {rc}"
+            except Exception as e:
+                problem = f"{type(e).__name__}: {e}"
+            if problem is None:
+                for line in uc.settle_aside(venv):
+                    say(f"The files the repair replaced could not be deleted: {line}")
+                return "reinstalled localm and its dependencies"
+            errors = uc.replay_aside(venv, discard_snapshot=False)
+            try:
+                errors += uc.restore(snap, root=root, say=say)
+            except Exception as e:
+                errors.append(f"the venv could not be restored: {type(e).__name__}: {e}")
+            if errors:
+                kept = True
+                raise LocalmError(
+                    "the dependencies could not be reinstalled AND putting the previous ones "
+                    "back failed",
+                    reason=f"{problem}; " + "; ".join(errors[:5]) + f". The files moved aside "
+                    f"are in {uc._move_aside_dir(venv)} and the copy of the venv in {snap}; "
+                    "keep both and run `localm update --repair` again once the programs that "
+                    "use the files are closed")
+            raise LocalmError("the dependencies could not be reinstalled; the previous ones "
+                              "were put back",
+                              reason=updater.with_retry_hint(problem, root, "update --repair"))
     finally:
-        uc.discard(snap)
+        try:
+            kept = kept or uc.aside_open(venv)
+        except OSError:
+            kept = True
+        if not kept:
+            # The venv copy is discarded before the aside folder is cleared. See
+            # test_a_repair_run_while_its_command_program_runs_leaves_no_copy_of_the_venv.
+            uc.discard(snap)
+            uc._clear_moved_aside(venv)
 
 
 def repair(*, installed=None, defer: bool = False, runner: Optional[Callable] = None,

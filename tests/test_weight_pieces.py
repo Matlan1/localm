@@ -250,3 +250,129 @@ def test_the_draft_model_load_runs_inside_weight_pieces(tmp_path, monkeypatch):
             lambda p, mp: seen.append(state["active"]) or None)
         llm._load_draft_model(path, None, True, on_gpu=False)
     assert seen == [True] and state["active"] is False
+
+
+def test_every_context_creation_allocates_its_buffers_in_256_mib_pieces(monkeypatch):
+    import contextlib
+    import ctypes
+
+    from localm.inference.backends.llamacpp import _alloc_guard, _api
+    from localm.inference.backends.llamacpp import _weight_pieces as W
+
+    class _Params(ctypes.Structure):
+        _fields_ = [("swa_full", ctypes.c_bool)]
+    opened = []
+    state = {"in_guard": False}
+    real_guard = _alloc_guard.alloc_guard
+
+    @contextlib.contextmanager
+    def _guard():
+        with real_guard() as guarded:
+            state["in_guard"] = True
+            try:
+                yield guarded
+            finally:
+                state["in_guard"] = False
+
+    @contextlib.contextmanager
+    def _pieces(piece_bytes, what="weights", until_line=None):
+        opened.append((piece_bytes, what, until_line, state["in_guard"]))
+        yield W.WeightPieces()
+    monkeypatch.setattr(_alloc_guard, "alloc_guard", _guard)
+    monkeypatch.setattr(W, "weight_pieces", _pieces)
+    monkeypatch.setattr(_api, "_context_params_class", lambda: _Params)
+    monkeypatch.setattr(_api, "_bind", lambda *a, **k: (
+        lambda model, params: opened.append("created") or None))
+    _api.llama_init_from_model(1, _Params())
+    assert W.CONTEXT_PIECE_BYTES == 256 * 1024 ** 2
+    assert opened == [(W.CONTEXT_PIECE_BYTES, "context buffers", W.MEMORY_DONE_LINE, True),
+                      "created"]
+
+
+def test_context_buffers_are_logged_at_debug_and_weights_at_info(monkeypatch, caplog):
+    import logging
+
+    from localm.inference.backends.llamacpp import _weight_pieces as W
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(W, "_registry", lambda: (_ for _ in ()).throw(OSError("none")))
+    with caplog.at_level(logging.DEBUG, logger="localm"):
+        with W.weight_pieces(W.CONTEXT_PIECE_BYTES, "context buffers"):
+            pass
+        with W.weight_pieces():
+            pass
+    levels = [r.levelno for r in caplog.records if "device registry unavailable" in r.getMessage()]
+    assert levels == [logging.DEBUG, logging.INFO]
+
+
+def _llama_context(fns, gpu, kv_bytes, compute_bytes, *, log_marker=True):
+    """What llama_init_from_model does on *gpu*: the memory module's tensors split at
+    the buffer type's size limit, the memory-done line, then the scheduler reading
+    the limit once and allocating its compute buffer in chunks of at most that."""
+    from localm.inference.backends.llamacpp import _logtap
+    limit = fns["ggml_backend_buft_get_max_size"](gpu.buft)
+    left = kv_bytes
+    while left:
+        _alloc_through(gpu, min(left, limit))
+        left -= min(left, limit)
+    if log_marker:
+        _logtap._on_log(1, (W.MEMORY_DONE_LINE + "\n").encode(), None)
+    limit = fns["ggml_backend_buft_get_max_size"](gpu.buft)
+    left = compute_bytes
+    while left:
+        _alloc_through(gpu, min(left, limit))
+        left -= min(left, limit)
+
+
+@pytest.fixture
+def tap(monkeypatch):
+    from localm.inference.backends.llamacpp import _logtap
+    monkeypatch.setattr(_logtap, "_installed_lib", object())
+    return _logtap
+
+
+MIB = 1 << 20
+
+
+def test_a_context_splits_its_kv_cache_and_makes_its_compute_buffer_one_allocation(
+        win, monkeypatch, tap):
+    gpu = _Device(0x1000, "ROCm0", GPU)
+    fns = _registry([gpu])
+    monkeypatch.setattr(W, "_registry", lambda: fns)
+    with W.weight_pieces(W.CONTEXT_PIECE_BYTES, "context buffers",
+                         until_line=W.MEMORY_DONE_LINE) as res:
+        _llama_context(fns, gpu, 600 * MIB, 1710 * MIB)
+    assert res.pieces == [256 * MIB, 256 * MIB, 88 * MIB]
+    assert res.lifted and res.after == [1710 * MIB]
+    assert gpu.allocs == [256 * MIB, 256 * MIB, 88 * MIB, 1710 * MIB]
+    assert fns["ggml_backend_buft_get_max_size"](gpu.buft) == W._SIZE_MAX
+    assert tap._listeners == []
+
+
+def test_a_context_whose_memory_done_line_never_comes_is_split_whole_and_warned(
+        win, monkeypatch, tap, caplog):
+    gpu = _Device(0x1000, "ROCm0", GPU)
+    fns = _registry([gpu])
+    monkeypatch.setattr(W, "_registry", lambda: fns)
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        with W.weight_pieces(W.CONTEXT_PIECE_BYTES, "context buffers",
+                             until_line=W.MEMORY_DONE_LINE) as res:
+            _llama_context(fns, gpu, 300 * MIB, 600 * MIB, log_marker=False)
+    assert not res.lifted and res.after == []
+    assert res.pieces == [256 * MIB, 44 * MIB, 256 * MIB, 256 * MIB, 88 * MIB]
+    assert "did not log 'llama_context: enumerating backends'" in caplog.text
+    assert tap._listeners == []
+
+
+def test_without_the_log_tap_a_context_is_left_whole_and_warned(win, monkeypatch, caplog):
+    from localm.inference.backends.llamacpp import _logtap
+    monkeypatch.setattr(_logtap, "_installed_lib", None)
+    gpu = _Device(0x1000, "ROCm0", GPU)
+    before = gpu.snapshot()
+    fns = _registry([gpu])
+    monkeypatch.setattr(W, "_registry", lambda: fns)
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        with W.weight_pieces(W.CONTEXT_PIECE_BYTES, "context buffers",
+                             until_line=W.MEMORY_DONE_LINE) as res:
+            assert fns["ggml_backend_buft_get_max_size"](gpu.buft) == W._SIZE_MAX
+    assert res.devices == [] and gpu.snapshot() == before
+    assert "log tap is not installed" in caplog.text

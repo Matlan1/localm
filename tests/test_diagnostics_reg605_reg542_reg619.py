@@ -264,7 +264,7 @@ def restart_harness(tmp_path, monkeypatch):
 
     seen = {}
     monkeypatch.setattr(
-        os, "execve",
+        os, "execv",
         lambda exe, argv, env=None: (seen.__setitem__("argv", argv),
                            (_ for _ in ()).throw(SystemExit(0)))[1])
     return seen

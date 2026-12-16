@@ -549,3 +549,44 @@ def test_an_unexpected_error_in_a_stored_file_is_listed_not_raised(monkeypatch):
         user = {w["id"]: w for w in r.json()["workflows"] if not w["builtin"]}
         assert "unexpected shape" in user["Broken"]["error"] and "error" not in user["Fine"]
         assert c.get("/api/image/native-workflows/Broken").status_code == 400
+
+
+class TestInputsAndStages:
+    def test_video_inputs_and_lora_stage_round_trip(self):
+        data = _wf(media="video", inputs=["end_image", "start_image"],
+                   loras=[{"name": "hi", "strength": 1.0, "stage": "high"},
+                          {"name": "both", "stage": "both"}])
+        wf = nw.parse_workflow(data, "video")
+        assert wf["inputs"] == ["start_image", "end_image"]
+        assert wf["loras"] == [{"name": "hi", "strength": 1.0, "stage": "high"},
+                               {"name": "both", "strength": 1.0}]
+        assert nw.export_data(wf)["inputs"] == ["start_image", "end_image"]
+        assert "inputs" not in nw.export_data(nw.parse_workflow(_wf(), "image"))
+
+    def test_inputs_and_stage_are_refused_where_they_do_not_apply(self):
+        with pytest.raises(ValueError, match="Unknown image workflow input 'start_image'"):
+            nw.parse_workflow(_wf(inputs=["start_image"]), "image")
+        with pytest.raises(ValueError, match="Unknown video workflow input 'mask'"):
+            nw.parse_workflow(_wf(media="video", inputs=["mask"]), "video")
+        with pytest.raises(ValueError, match="unknown field 'stage'"):
+            nw.parse_workflow(_wf(loras=[{"name": "x", "stage": "high"}]), "image")
+        with pytest.raises(ValueError, match="stage must be one of"):
+            nw.parse_workflow(_wf(media="video", loras=[{"name": "x", "stage": "mid"}]), "video")
+
+    def test_import_route_returns_the_pair_and_resolve_the_inputs(self):
+        import json
+        from pathlib import Path
+        data = json.loads((Path(__file__).parent / "fixtures" / "comfy" /
+                           "wan22_flf_api.json").read_text(encoding="utf-8"))
+        with _client() as c:
+            r = c.post("/api/video/native-workflows/import", json={"data": data, "name": "flf"})
+            assert r.status_code == 200, r.text
+            assert r.json()["report"]["unsupported"] == []
+            wid = r.json()["id"]
+            stored = c.get(f"/api/video/native-workflows/{wid}").json()["workflow"]
+            assert stored["inputs"] == ["start_image", "end_image"]
+            assert stored["models"]["high_noise_model"]["file"] == (
+                "Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf")
+            res = c.post(f"/api/video/native-workflows/{wid}/resolve").json()
+            assert res["inputs"] == ["start_image", "end_image"]
+            assert {m["slot"] for m in res["missing"]} >= {"model", "high_noise_model"}

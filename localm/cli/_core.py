@@ -395,6 +395,9 @@ class _GracefulGroup(click.Group):
                 click.exceptions.Exit, click.ClickException):
             raise
         except OSError as e:
+            from localm.storekit import StoreFileBusy
+            if isinstance(e, StoreFileBusy):
+                raise click.ClickException(e.strerror or str(e)) from e
             # A downstream consumer closing the pipe early (`localm ... | head`,
             # `| findstr`) surfaces as BrokenPipeError, or on Windows as an OSError
             # EPIPE/EINVAL from the stdout flush. Do not report that; exit as if

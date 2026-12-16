@@ -100,6 +100,7 @@ def test_a_gguf_llama_cpp_cannot_read_is_named_as_damaged(tmp_path, monkeypatch)
     text = str(caught.value)
     assert "bad-model.gguf" in text
     assert "alignment 3 is not a power of 2" in text
+    assert "llama.cpp could not read it" in text
     assert "setup-llama" not in text and "runtime" not in text.lower()
 
 
@@ -118,7 +119,7 @@ def test_a_gguf_llama_cpp_cannot_open_is_not_called_damaged(tmp_path, monkeypatc
     text = str(caught.value)
     assert not isinstance(caught.value, ModelFileDamagedError)
     assert text.startswith("bad-model.gguf could not be opened")
-    assert '"Permission denied"' in text
+    assert 'llama.cpp reported "Permission denied"' in text
     assert "damaged" not in text and "Download" not in text
     assert "setup-llama" not in text
 
@@ -166,6 +167,12 @@ def test_a_runtime_failure_without_a_file_reason_keeps_the_runtime_advice(
      "file bounds, model is corrupted or incomplete"),
     ("Failed to load model: m.gguf\ngguf_init_from_reader: tensor 'blk.0.ffn_down.weight' "
      "has invalid ggml type 41 (NONE)", None),
+    ("Failed to load model: m.gguf\ngguf_init_from_reader: tensor 'blk.0.ffn_down.weight' "
+     "of type 142 ((null)) has 128 elements per row, not a multiple of block size (0)", None),
+    ("gguf_init_from_reader: tensor 'x' of type 2 (q4_0) has 33 elements per row, not a "
+     "multiple of block size (32)",
+     "gguf_init_from_reader: tensor 'x' of type 2 (q4_0) has 33 elements per row, not a "
+     "multiple of block size (32)"),
     ("Failed to create llama context", None),
     ("unknown model architecture: 'clip'", None),
     ("could not load the native library", None),

@@ -18,6 +18,7 @@ import localm.vram as vram
 from localm.inference import embedder as emb
 import localm.plugins.mcpserver.server as server
 from localm.plugins.mcpserver.server import EngineCache, ModelEvictedError
+from tests._stub_gguf import stub_gguf
 
 
 class _FakeEngine:
@@ -78,7 +79,7 @@ def _cache_with(*engines):
 
 def _gguf(tmp_path, size=4096):
     p = tmp_path / "embed.gguf"
-    p.write_bytes(b"0" * size)
+    p.write_bytes(stub_gguf(size))
     return p
 
 

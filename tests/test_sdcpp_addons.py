@@ -2,13 +2,12 @@
 """Native image extras: masks (inpaint/outpaint), reference images for edit
 models, ControlNet and textual-inversion embeddings. Classification from file
 headers, the registry types, request validation, the native backend's payload
-and refusals, the worker's ctypes structs, and the routes. Model files are
+and refusals, the options and tensors the worker hands the library, and the routes. Model files are
 synthetic headers (tensor names and shapes only); the worker is a fake."""
 
 from __future__ import annotations
 
 import base64
-import ctypes
 import io
 import json
 from pathlib import Path
@@ -18,6 +17,7 @@ import pytest
 from localm.media import native_models as nm
 from localm.media.sdcpp import families, pairing
 from localm.plugins.builtin.image.backends import native as image_native
+from tests._sdcpp_fake import FakeSdLib
 from tests.test_sdcpp_families import (  # noqa: F401
     FLUX_DEV, QWEN_IMAGE, SD1_UNET, SDXL_UNET, Z_IMAGE, _finish, _register, flux_set, media_app, runner,
     write_gguf, write_safetensors,
@@ -403,99 +403,97 @@ def _px(w, h, c, fill=7):
     return {"width": w, "height": h, "channel": c, "data": bytes([fill]) * (w * h * c)}
 
 
-def test_the_worker_sets_mask_reference_and_control_structs():
-    from localm.media.sdcpp import _binding as b
+@pytest.fixture
+def worker(monkeypatch):
     from localm.media.sdcpp import _child
-    p = b.sd_img_gen_params_t()
-    keep = _child._set_image_inputs(b, p, {
-        "mask_image": _px(8, 4, 1, 255), "ref_images": [_px(4, 4, 3, 1), _px(2, 6, 3, 2)],
-        "control_image": _px(8, 4, 3, 9), "control_strength": 0.4, "control_canny": True})
-    assert (p.mask_image.width, p.mask_image.height, p.mask_image.channel) == (8, 4, 1)
-    assert p.mask_image.data[0] == 255
-    assert p.ref_images_count == 2
-    assert (p.ref_images[1].width, p.ref_images[1].height, p.ref_images[1].data[0]) == (2, 6, 2)
-    assert (p.control_image.channel, p.control_image.data[0]) == (3, 9)
-    assert abs(p.control_strength - 0.4) < 1e-6
-    assert p.image_preprocess.rules == b"target=control,canny=true"
-    assert keep
-    q = b.sd_img_gen_params_t()
-    assert _child._set_image_inputs(b, q, {}) == []
-    assert q.ref_images_count == 0 and not q.mask_image.data and q.image_preprocess.rules is None
+
+    def use(lib):
+        for name, value in (("lib", lib), ("ctx", 1234), ("redact", ()), ("paths", ()),
+                            ("last_errors", []), ("budgeted", False), ("progress_cb", None),
+                            ("header_facts", {}), ("ctx_fields", {}), ("compute_names", ()),
+                            ("flash_auto_by_name", {})):
+            monkeypatch.setattr(_child._State, name, value)
+        return lib
+    return use
 
 
-@pytest.mark.parametrize("img,channels", [({"width": 4, "height": 4, "channel": 3,
-                                            "data": b"\0" * 47}, (3,)),
-                                          (_px(4, 4, 3), (1,))])
-def test_the_worker_refuses_an_image_buffer_that_does_not_match(img, channels):
-    from localm.media.sdcpp import _binding as b
+def _generate(lib, **payload):
+    import threading
+
     from localm.media.sdcpp import _child
+    return _child._do_generate_image(
+        {"prompt": "a fox", "width": 64, "height": 32, **payload}, threading.Event())
+
+
+def test_the_worker_sets_mask_reference_and_control_tensors(worker):
+    lib = worker(FakeSdLib())
+    status, _out = _generate(lib, mask_image=_px(8, 4, 1, 255),
+                             ref_images=[_px(4, 4, 3, 1), _px(2, 6, 3, 2)],
+                             control_image=_px(8, 4, 3, 9), control_strength=0.4)
+    assert status == "ok"
+    sent = lib.last_options
+    assert sent["mask_image"].shape == (1, 8, 4)
+    assert bytes(sent["mask_image"].buf)[0] == 255
+    assert [t.shape for t in sent["ref_images"]] == [(3, 4, 4), (3, 2, 6)]
+    assert [bytes(t.buf)[0] for t in sent["ref_images"]] == [1, 2]
+    assert sent["control_image"].shape == (3, 8, 4)
+    assert bytes(sent["control_image"].buf)[0] == 9
+    assert abs(sent["control_strength"] - 0.4) < 1e-6
+    assert lib.dgl_sources == []
+
+
+def test_a_request_without_image_inputs_sets_none_of_their_options(worker):
+    lib = worker(FakeSdLib())
+    _generate(lib)
+    assert not {"mask_image", "ref_images", "control_image", "control_strength",
+                "init_image"} & set(lib.last_options)
+    assert lib.freed_tensors == []
+
+
+def test_a_canny_control_image_is_the_librarys_edge_map_of_the_given_image(worker):
+    lib = worker(FakeSdLib())
+    _generate(lib, control_image=_px(8, 4, 3, 10), control_strength=0.5, control_canny=True)
+    assert len(lib.dgl_sources) == 1 and b"image::canny" in lib.dgl_sources[0]
+    control = lib.last_options["control_image"]
+    assert control.shape == (3, 8, 4)
+    assert bytes(control.buf)[:control.size] == bytes([245]) * (8 * 4 * 3)
+
+
+def test_a_control_image_is_sent_as_given_when_canny_is_off(worker):
+    lib = worker(FakeSdLib())
+    _generate(lib, control_image=_px(8, 4, 3, 10), control_canny=False)
+    assert lib.dgl_sources == []
+    assert bytes(lib.last_options["control_image"].buf)[0] == 10
+
+
+@pytest.mark.parametrize("field,img", [
+    ("init_image", {"width": 4, "height": 4, "channel": 3, "data": b"\0" * 47}),
+    ("mask_image", _px(4, 4, 3)),
+    ("ref_images", [_px(4, 4, 1)]),
+    ("control_image", _px(4, 4, 1)),
+])
+def test_the_worker_refuses_an_image_buffer_that_does_not_match(worker, field, img):
+    lib = worker(FakeSdLib())
     with pytest.raises(ValueError):
-        _child._image_struct(b, img, channels)
+        _generate(lib, **{field: img})
+    assert lib.generated == []
 
 
-class _FakeLib:
-    """The library functions ``_child._do_load`` calls, recording the ctx
-    params ``new_sd_ctx`` receives."""
-
-    def __init__(self):
-        self.seen = None
-
-    def sd_ctx_params_init(self, ptr):
-        pass
-
-    def sd_list_devices(self, buf, size):
-        text = b"ROCm0\tfake\n"
-        if buf is not None:
-            ctypes.memmove(buf, text, len(text))
-        return len(text)
-
-    def new_sd_ctx(self, ref):
-        params = ref._obj
-        embs = [(params.embeddings[i].name, params.embeddings[i].path)
-                for i in range(params.embedding_count)]
-        self.seen = {"control_net_path": params.control_net_path,
-                     "model_path": params.model_path, "embeddings": embs}
-        return 1234
-
-    def sd_get_model_version_name(self, ctx):
-        return b"SD 1.x"
-
-    def sd_get_default_sample_method(self, ctx):
-        return 0
-
-    def sd_get_default_scheduler(self, ctx, method):
-        return 0
-
-    def sd_ctx_supports_image_generation(self, ctx):
-        return True
-
-    def sd_ctx_supports_video_generation(self, ctx):
-        return False
-
-    def sd_sample_method_name(self, v):
-        return b"euler"
-
-    def sd_scheduler_name(self, v):
-        return b"discrete"
-
-
-def test_the_worker_load_passes_the_controlnet_and_embeddings(monkeypatch):
+def test_the_worker_load_passes_the_controlnet_and_embeddings(worker, monkeypatch):
     from localm.media.sdcpp import _child
-    lib = _FakeLib()
-    monkeypatch.setattr(_child._State, "lib", lib)
+    lib = worker(FakeSdLib())
     monkeypatch.setattr(_child._State, "ctx", None)
     out = _child._do_load({"runtime_dir": "x", "ctx": {
         "model_path": "D:/m/sd15.safetensors", "control_net_path": "D:/m/cn.safetensors",
         "embeddings": (("EasyNegative", "D:/m/EasyNegative.safetensors"),
                        ("Other", "D:/m/o.safetensors"))}})
     assert out["image"] is True and "ref_images" not in out
-    assert lib.seen == {"control_net_path": b"D:/m/cn.safetensors",
-                        "model_path": b"D:/m/sd15.safetensors",
-                        "embeddings": [(b"EasyNegative", b"D:/m/EasyNegative.safetensors"),
-                                       (b"Other", b"D:/m/o.safetensors")]}
+    assert lib.ctx_options == {
+        "control_net_path": "D:/m/cn.safetensors", "model_path": "D:/m/sd15.safetensors",
+        "embeddings": [("EasyNegative", "D:/m/EasyNegative.safetensors"),
+                       ("Other", "D:/m/o.safetensors")]}
     assert "D:/m/o.safetensors" in _child._State.paths
     assert "D:/m" not in _child._redacted("embedding D:/m/o.safetensors failed")
-    monkeypatch.setattr(_child._State, "ctx", None)
 
 
 # --------------------------------------------------------------------------- #

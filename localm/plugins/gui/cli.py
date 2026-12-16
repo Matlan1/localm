@@ -1041,6 +1041,8 @@ def _build_startup_engine(console, engine_for, model, info, *, mmproj,
     try:
         return engine_for(model, info, mmproj or get_operator_model_mmproj(model)), False
     except Exception as e:
+        from localm.inference import load_notices
+        load_notices.record_now(model, e)
         console.print(f"[yellow]Could not load model '{model}': {e}[/yellow]")
         console.print(_engine_load_failed_hint(api_mode))
         return None, True

@@ -123,7 +123,7 @@ class TestPlan:
         fake_reranker.names[:] = ["a", "b"]
         plan = rr.rerank_plan()
         assert plan.fn is None and "several rerankers are installed (a, b)" in plan.note
-        assert "Reranker model" in plan.note
+        assert "Knowledge page" in plan.note and "rag_rerank_model" in plan.note
         _set(home, rag_rerank_model="b")
         assert rr.rerank_plan().model == "b"
 
@@ -270,7 +270,58 @@ class TestStatusRoute:
         with TestClient(rag_app) as c:
             body = c.get("/api/rag/rerank").json()
         assert body == {"enabled": True, "installed": ["qwen"], "model": "qwen",
-                        "candidates": 30, "note": None}
+                        "candidates": 30, "note": None,
+                        "configured": "", "can_change": True}
+
+    def test_it_reports_a_configured_name_that_is_not_installed(
+            self, rag_app, home):
+        from fastapi.testclient import TestClient
+        _set(home, rag_rerank_model="ghost")
+        with TestClient(rag_app) as c:
+            body = c.get("/api/rag/rerank").json()
+        assert body["configured"] == "ghost" and body["model"] is None
+
+    def test_a_key_without_config_write_may_not_change_the_settings(
+            self, rag_app, home, monkeypatch):
+        from fastapi.testclient import TestClient
+        from localm import auth
+        owner = "owner-key-rerank-status-route"
+        monkeypatch.setenv("LOCALM_API_KEY", owner)
+        scoped = auth.create_key("reader", ["rag"], plugin_scopes=["rag"])["key"]
+        with TestClient(rag_app) as c:
+            seen = {key: c.get("/api/rag/rerank",
+                               headers={"Authorization": f"Bearer {key}"})
+                    for key in (owner, scoped)}
+        assert seen[owner].json()["can_change"] is True
+        assert seen[scoped].json()["can_change"] is False
+
+    def test_a_path_the_owner_named_is_withheld_from_a_key_without_owner_rights(
+            self, rag_app, home, monkeypatch, tmp_path):
+        from fastapi.testclient import TestClient
+        from localm import auth
+        owner = "owner-key-rerank-named-path"
+        with TestClient(rag_app) as c:
+            _index(c)
+            _set(home, rag_rerank_model=str(tmp_path / "private-folder" / "r.gguf"))
+            monkeypatch.setenv("LOCALM_API_KEY", owner)
+            scoped = auth.create_key("reader", ["rag"],
+                                     plugin_scopes=["rag"])["key"]
+            seen = {}
+            for key in (owner, scoped):
+                headers = {"Authorization": f"Bearer {key}"}
+                status = c.get("/api/rag/rerank", headers=headers)
+                query = c.post("/api/rag/collections/kb/query", headers=headers,
+                               json={"query": "harbor crane", "k": 2})
+                assert status.status_code == query.status_code == 200
+                seen[key] = (status.json(), query.json()["rerank_note"])
+        status, note = seen[owner]
+        assert "private-folder" in status["configured"]
+        assert "private-folder" in status["note"] and "private-folder" in note
+        status, note = seen[scoped]
+        assert status["configured"] == "(set by the owner)"
+        assert "private-folder" not in status["note"] + note
+        assert "not a registered model" in status["note"]
+        assert "not a registered model" in note
 
     def test_it_explains_an_off_switch_and_a_missing_reranker(
             self, rag_app, home, fake_reranker):

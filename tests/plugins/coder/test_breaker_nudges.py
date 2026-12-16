@@ -307,3 +307,38 @@ def test_rejections_still_stop_at_once(tmp_path):
     agent._abort_no_progress = True
     message = agent._check_post_batch_breakers()
     assert message is not None and "you rejected the last 4 actions" in message
+
+
+def _noticed(agent) -> dict:
+    return {c.args[0]: c.args[1] for c in agent._audit.notice.call_args_list}
+
+
+def test_a_breaker_stop_is_written_to_the_session_log(tmp_path):
+    from unittest.mock import MagicMock
+    agent = _agent(tmp_path, *LLAMA, max_turns=20)
+    agent._audit = MagicMock()
+    assert agent._breaker_trip("repeat", "[loop] try another way", "[stopped]")[0] is False
+    assert "breaker_stop" not in _noticed(agent)
+    assert agent._breaker_trip("repeat", "[loop] try another way", "[stopped]") == (True, "[stopped]")
+    assert _noticed(agent)["breaker_stop"] == "[stopped]"
+
+
+def test_a_stop_after_rejections_is_written_to_the_session_log(tmp_path):
+    from unittest.mock import MagicMock
+    agent = _agent(tmp_path, *LLAMA, max_turns=20)
+    agent._audit = MagicMock()
+    agent._abort_no_progress = True
+    agent._reject_run = agent._global_error_streak = 4
+    message = agent._check_post_batch_breakers()
+    assert "you rejected the last 4" in message
+    assert _noticed(agent)["breaker_stop"] == message[:300]
+
+
+def test_a_plan_mode_refusal_stop_is_written_to_the_session_log(tmp_path):
+    from unittest.mock import MagicMock
+    agent = _agent(tmp_path, *LLAMA, max_turns=20)
+    agent._audit = MagicMock()
+    agent._abort_plan_refused = "write_file"
+    message = agent._check_post_batch_breakers()
+    assert "write_file" in message
+    assert _noticed(agent)["breaker_stop"] == message[:300]

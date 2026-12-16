@@ -8,6 +8,7 @@ import hashlib
 import os
 import queue
 import re
+import stat
 import struct
 import threading
 import time
@@ -25,6 +26,7 @@ from rich.progress import TimeRemainingColumn
 from rich.table import Column
 from ..debuglog import logger
 from ..kv_cache import kv_bytes_for_type
+from . import gguf_dead_bytes as _dead_bytes
 from . import placing
 from ._shared import console
 from .unsupported import GGUF_IMATRIX_REFUSAL, gguf_file_refusal, gguf_header_refusal, gguf_version_supported
@@ -875,6 +877,46 @@ _GGUF_MUSIC_ARCHITECTURES = {
 }
 _GGUF_NON_CHAT_ARCHITECTURES.update(
     {arch: "a music generation model component" for arch in _GGUF_MUSIC_ARCHITECTURES})
+
+
+# llama.cpp's own errors when a GGUF needs something the runtime does not have:
+# an architecture with no model class, a tokenizer or pre-tokenizer the vocab
+# loader does not know, a tensor type the gguf reader does not know (outside the
+# type range, or inside it with no block size: gguf.cpp:725-741 at b13361). Each
+# pairs a pattern with the text naming what is missing.
+_NEWER_RUNTIME_NEEDS = (
+    (re.compile(r"unknown model architecture: '([^'\r\n]{1,64})'"), "the '{}' architecture"),
+    (re.compile(r"unknown pre-tokenizer type: '([^'\r\n]{1,64})'"), "the '{}' pre-tokenizer"),
+    (re.compile(r"unknown tokenizer: '([^'\r\n]{1,64})'"), "the '{}' tokenizer"),
+    (re.compile(r"has invalid ggml type (\d{1,10})"), "tensor type {}"),
+    (re.compile(r"of type (\d{1,10}) \([^\r\n]{0,48}?\) has \d{1,20} elements per row, "
+                r"not a multiple of block size \(0\)"), "tensor type {}"),
+)
+
+
+def newer_runtime_need(reason: str) -> Optional[str]:
+    """What the model needs that this llama.cpp runtime lacks, named for the
+    user ("the 'qwen4' pre-tokenizer"), when *reason* (a load error's text)
+    shows the runtime is too old for the model, else None."""
+    for pattern, what in _NEWER_RUNTIME_NEEDS:
+        match = pattern.search(reason)
+        if match:
+            return what.format(match.group(1))
+    return None
+
+
+def gguf_other_loader(architecture: Optional[str]) -> Optional[str]:
+    """What a GGUF file with this ``general.architecture`` is when another runtime than
+    llama.cpp loads it (stable-diffusion.cpp, ComfyUI, KoboldCpp, acestep.cpp), in words
+    that end "a model for another runtime"; None for an architecture llama.cpp may load.
+    A file with no architecture at all is the format stable-diffusion.cpp reads."""
+    if architecture is None:
+        return "a file with no general.architecture, which stable-diffusion.cpp reads"
+    if architecture in _GGUF_IMAGE_ARCHITECTURES:
+        return "an image or video generation model, which another runtime loads"
+    if architecture in _GGUF_MUSIC_ARCHITECTURES:
+        return "a music generation model component, which another runtime loads"
+    return None
 
 
 def gguf_non_chat_model_type(architecture: Optional[str]) -> Optional[str]:
@@ -2105,14 +2147,16 @@ def _tensor_sizes_by_name(path: Path, _parsed: object = _UNSET) -> Optional[dict
 
 # Tensors the llama.cpp runtime keeps file-mapped (read on demand) whatever the
 # load mode: a tensor an architecture creates with TENSOR_READ_LAZY that is
-# larger than LAZY_TENSOR_MIN_BYTES (lazy_read::add, llama-model-loader.cpp:1185-1194).
-# LAZY_PER_LAYER_EMBD_ARCHES create per_layer_token_embd that way (qwen4exp.cpp:218,
+# larger than LAZY_TENSOR_MIN_BYTES (lazy_read::add, llama-model-loader.cpp:1187-1196).
+# LAZY_PER_LAYER_EMBD_ARCHES create per_layer_token_embd that way (qwen4exp.cpp:222,
 # gemma4.cpp:66, deepseek41.cpp:163, hy-v4-flash.cpp:236 at LAZY_TENSOR_SOURCE_TAG).
 # LAZY_CHECKED_BUILDS are the provisioned runtime builds that rule and list hold
-# for: the upstream tag of that source and the AMD ROCm builds made from the same
-# commit.
-LAZY_TENSOR_SOURCE_TAG = "b13029"
-LAZY_CHECKED_BUILDS = frozenset({"b13029", "b1400", "b1400-cpu-b13029"})
+# for, each read at its own source: b13361, the Intel Mac build b13170 and the
+# AMD ROCm build b1404 made from b13170's commit, and b13029 with the ROCm build
+# b1400 made from it.
+LAZY_TENSOR_SOURCE_TAG = "b13361"
+LAZY_CHECKED_BUILDS = frozenset({"b13361", "b13170", "b1404", "b1404-cpu-b13170",
+                                 "b13029", "b1400", "b1400-cpu-b13029"})
 LAZY_TENSOR_MIN_BYTES = 4 * 1024 ** 3
 LAZY_PER_LAYER_EMBD_ARCHES = frozenset({"qwen4exp", "gemma4", "deepseek41", "hy_v4_flash"})
 
@@ -2474,7 +2518,7 @@ def _gguf_declared_min_size(path: Path) -> Optional[int]:
     own GGUF header declares: the byte offset, from the start of the file, at
     which the LAST tensor's data begins. Tensor-info offsets are relative to
     the start of the tensor-data section (right after the KV+tensor-info
-    block, alignment-padded) - the same layout gguf_moe_pinned_expert_bytes
+    block, padded to the header's ``general.alignment``, else 32) - the same layout gguf_moe_pinned_expert_bytes
     above walks, and this mirrors its parsing.
 
     NOT the full expected file size: that needs each tensor's exact byte
@@ -2483,7 +2527,8 @@ def _gguf_declared_min_size(path: Path) -> Optional[int]:
     but before it ends - still passes this check; only truncation before the
     last tensor's data even starts is caught.
 
-    Returns None - never raises - whenever the header cannot be parsed this
+    Returns None - never raises - for a header that declares no tensor (there is
+    no tensor data to cut) and whenever the header cannot be parsed this
     way (a GGUF v1 file, an implausible tensor/kv count, a truncation inside
     the KV or tensor-info section itself, a corrupt/hostile KV array whose
     declared element count seeks past what Python's file API can address, or
@@ -2499,10 +2544,16 @@ def _gguf_declared_min_size(path: Path) -> Optional[int]:
             tensor_count, kv_count = struct.unpack("<QQ", f.read(16))
             if tensor_count > _GGUF_MAX_TENSOR_COUNT:
                 return None
+            alignment = _GGUF_DEFAULT_ALIGNMENT
             for _ in range(kv_count):
-                _gguf_read_string_stream(f)          # key (value unused here)
+                key = _gguf_read_string_stream(f)
                 (vtype,) = struct.unpack("<I", f.read(4))
-                _gguf_skip_value_stream(f, vtype)
+                if key == "general.alignment" and vtype == _GGUF_TYPE_UINT32:
+                    (declared_alignment,) = struct.unpack("<I", f.read(4))
+                    if declared_alignment > 0:
+                        alignment = declared_alignment
+                else:
+                    _gguf_skip_value_stream(f, vtype)
             max_offset = 0
             for _ in range(tensor_count):
                 _gguf_read_string_stream(f)          # name (unused here)
@@ -2519,9 +2570,11 @@ def _gguf_declared_min_size(path: Path) -> Optional[int]:
     except (OSError, struct.error, IndexError, UnicodeDecodeError, ValueError):
         return None
 
-    remainder = data_start % _GGUF_DEFAULT_ALIGNMENT
+    if tensor_count == 0:
+        return None
+    remainder = data_start % alignment
     if remainder:
-        data_start += _GGUF_DEFAULT_ALIGNMENT - remainder
+        data_start += alignment - remainder
     return data_start + max_offset
 
 
@@ -2697,6 +2750,102 @@ def gguf_general_type(path: Path) -> Optional[str]:
     except (struct.error, IndexError, UnicodeDecodeError):
         pass
     return None
+
+
+# (path, mtime_ns, size) of the files gguf_damaged_reason found complete.
+_COMPLETE: set = set()
+_COMPLETE_LOCK = threading.Lock()
+_COMPLETE_MAX = 256
+
+
+class _PastEndOfFile(Exception):
+    """A GGUF header reaches past the end of its file."""
+
+
+def _gguf_header_damage(path: Path, size: int) -> Optional[str]:
+    """The reason the header of the GGUF file *path* (*size* bytes) is damaged:
+    the file does not start with the GGUF signature, declares GGUF version 0, or
+    ends before its own header does. None for anything else, including a header
+    this cannot follow (an unknown value type) and an unreadable file."""
+    try:
+        with open(path, "rb") as f:
+            def take(n: int) -> bytes:
+                data = f.read(n)
+                if len(data) != n:
+                    raise _PastEndOfFile
+                return data
+
+            def skip(n: int) -> None:
+                if n > size - f.tell():
+                    raise _PastEndOfFile
+                f.seek(n, 1)
+
+            def number(fmt: str) -> int:
+                return struct.unpack(fmt, take(struct.calcsize(fmt)))[0]
+
+            def skip_string() -> None:
+                skip(number("<Q"))
+
+            if size == 0:
+                return "the file is empty"
+            if f.read(4) != b"GGUF":
+                return "it does not start with the GGUF file signature"
+            version = number("<I")
+            if version == 0:
+                return "its header declares GGUF version 0"
+            if not gguf_version_supported(version):
+                return None
+            tensors, pairs = number("<Q"), number("<Q")
+            for _ in range(pairs):
+                skip_string()
+                kind, count = number("<I"), 1
+                if kind == _GGUF_TYPE_ARRAY:
+                    kind, count = number("<I"), number("<Q")
+                if kind == _GGUF_TYPE_STRING:
+                    for _ in range(count):
+                        skip_string()
+                    continue
+                width = _GGUF_FIXED_TYPE_SIZES.get(kind)
+                if width is None:
+                    return None
+                skip(width * count)
+            for _ in range(tensors):
+                skip_string()
+                skip(8 * number("<I") + 4 + 8)
+    except _PastEndOfFile:
+        return f"the file ends after {size} bytes, inside its own header"
+    except OSError:
+        return None
+    return None
+
+
+def gguf_damaged_reason(path: Path) -> Optional[str]:
+    """The reason the GGUF file *path* is damaged, or None when nothing shows it:
+    a damaged header (:func:`_gguf_header_damage`), or a file shorter than the
+    byte its own header says its last tensor starts at. A truncation inside the
+    last tensor's own data gives None, and so does a file whose header declares a
+    version this does not read. A file found complete is not read again while its
+    path, modification time and size stay the same. Never raises."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    with _COMPLETE_LOCK:
+        if key in _COMPLETE:
+            return None
+    size = st.st_size
+    declared = _gguf_declared_min_size(path)
+    if declared is None:
+        return _gguf_header_damage(path, size) if stat.S_ISREG(st.st_mode) else None
+    if size >= declared:
+        with _COMPLETE_LOCK:
+            if len(_COMPLETE) >= _COMPLETE_MAX:
+                _COMPLETE.clear()
+            _COMPLETE.add(key)
+        return None
+    return (f"the file is {size} bytes but its header says its last tensor starts at "
+            f"byte {declared}")
 
 
 def gguf_unusable_reason(path: Path) -> Optional[str]:
@@ -3337,6 +3486,8 @@ def gguf_registry_metadata(path: Path, meta: Optional[dict] = None) -> dict:
 _GGUF_CAPABILITY_PROBE_BYTES = 16 * 1024 * 1024
 
 _GGUF_CONTEXT_LENGTH_SUFFIX = ".context_length"
+_GGUF_EMBEDDING_LENGTH_SUFFIX = ".embedding_length"
+_GGUF_BLOCK_COUNT_SUFFIX = ".block_count"
 
 _GGUF_CHAT_TEMPLATE_KEY = "tokenizer.chat_template"
 
@@ -3395,6 +3546,7 @@ def _gguf_capability_probe(path: Path) -> dict:
         return {"chat_template": None, "context_length": None, "complete": False}
 
     architecture = None
+    general_type = None
     chat_template = None
     ctx_by_key: dict = {}
     complete = False
@@ -3415,10 +3567,14 @@ def _gguf_capability_probe(path: Path) -> dict:
             if key == "general.architecture" and vtype == _GGUF_TYPE_STRING:
                 architecture, off = _gguf_read_string(buf, off)
                 continue
+            if key == "general.type" and vtype == _GGUF_TYPE_STRING:
+                general_type, off = _gguf_read_string(buf, off)
+                continue
             if key == _GGUF_CHAT_TEMPLATE_KEY and vtype == _GGUF_TYPE_STRING:
                 chat_template, off = _gguf_read_string(buf, off)
                 continue
-            if key.endswith(_GGUF_CONTEXT_LENGTH_SUFFIX):
+            if key.endswith((_GGUF_CONTEXT_LENGTH_SUFFIX, _GGUF_EMBEDDING_LENGTH_SUFFIX,
+                             _GGUF_BLOCK_COUNT_SUFFIX)):
                 try:
                     val, off = _gguf_read_scalar(buf, off, vtype)
                     ctx_by_key[key] = val
@@ -3433,13 +3589,17 @@ def _gguf_capability_probe(path: Path) -> dict:
     except (struct.error, IndexError, UnicodeDecodeError):
         pass
 
-    context_length = None
+    context_length = embedding_length = block_count = None
     if architecture is not None:
-        raw = ctx_by_key.get(f"{architecture}{_GGUF_CONTEXT_LENGTH_SUFFIX}")
-        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
-            context_length = raw
+        def _positive(suffix):
+            raw = ctx_by_key.get(f"{architecture}{suffix}")
+            return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else None
+        context_length = _positive(_GGUF_CONTEXT_LENGTH_SUFFIX)
+        embedding_length = _positive(_GGUF_EMBEDDING_LENGTH_SUFFIX)
+        block_count = _positive(_GGUF_BLOCK_COUNT_SUFFIX)
     return {"chat_template": chat_template, "context_length": context_length,
-            "complete": complete, "architecture": architecture}
+            "complete": complete, "architecture": architecture, "general_type": general_type,
+            "embedding_length": embedding_length, "block_count": block_count}
 
 
 # llama.cpp's token types (``llama_token_type``) of the tokens a tokenizer keeps
@@ -3558,6 +3718,46 @@ def gguf_context_length(path: Path, meta: Optional[dict] = None) -> Optional[int
     return meta.get("context_length")
 
 
+# The window each official Qwen (first generation) size was trained on
+# (``seq_length`` in its ``config.json``), by ``(embedding_length, block_count)``.
+# Past it the original code rescales positions and attention per prompt length;
+# llama.cpp cannot, so a GGUF of such a model is only exact up to this window.
+QWEN_V1_WINDOWS: dict[tuple, int] = {(2048, 24): 8192, (4096, 32): 8192, (5120, 40): 2048, (8192, 80): 32768}
+
+
+def gguf_window_limit(path: Path, meta: Optional[dict] = None) -> Optional[tuple]:
+    """``(tokens, plain-words reason)`` when the GGUF model at *path* is only
+    correct up to a window, else None (also None when the header cannot be read).
+    The one case is a Qwen (first generation) model: its GGUF declares the longer
+    ``max_position_embeddings``, but llama.cpp has no per-prompt NTK scaling and
+    log-n attention scaling, so output past ``seq_length`` tokens is wrong.
+    *tokens* is the trained window of an official size smaller than the declared
+    context; it is None for a Qwen file of another shape, whose window the file does
+    not say (the reason then says so and the context is not capped).
+
+    *meta*, when given, is an already-computed ``_gguf_capability_probe(path)``
+    result. Never raises."""
+    if meta is None:
+        meta = _gguf_capability_probe(path)
+    if meta.get("architecture") != "qwen":
+        return None
+    declared = meta.get("context_length")
+    window = QWEN_V1_WINDOWS.get((meta.get("embedding_length"), meta.get("block_count")))
+    if declared and not window:
+        return None, (
+            "This Qwen model's file does not say what length it was trained on. Its original "
+            "code stretches the position scale and attention for longer prompts, which llama.cpp "
+            "does not do, so text past the trained length (often 2048 to 8192 tokens) can be "
+            "wrong. The Hugging Face version of this model handles longer prompts.")
+    if not declared or window >= declared:
+        return None
+    return window, (
+        f"This Qwen model was trained on {window} tokens. Its original code stretches the "
+        f"position scale and attention for longer prompts, which llama.cpp does not do, so "
+        f"localm keeps the context at {window} tokens (the file declares {declared}). "
+        f"The Hugging Face version of this model handles longer prompts.")
+
+
 def gguf_capability_metadata(path: Path) -> dict:
     """``{"tool_use": Optional[bool], "context_length": Optional[int]}`` for a
     GGUF file, to persist on its registry entry at registration time - the same
@@ -3578,8 +3778,9 @@ def gguf_capability_metadata(path: Path) -> dict:
 #  Integrity scan: hidden data and the chat template                  #
 # ------------------------------------------------------------------ #
 
-# ggml tensor types: id -> (name, elements per block, bytes per block). The ids
-# missing from the table are types ggml removed.
+# ggml tensor types: id -> (name, elements per block, bytes per block), for
+# every type a runtime localm loads can hold. Ids 142 to 145 are PrismML's
+# llama.cpp build's; the others missing from the table are types ggml removed.
 GGML_TYPE_BLOCKS = {
     0: ("F32", 1, 4), 1: ("F16", 1, 2), 2: ("Q4_0", 32, 18), 3: ("Q4_1", 32, 20),
     6: ("Q5_0", 32, 22), 7: ("Q5_1", 32, 24), 8: ("Q8_0", 32, 34), 9: ("Q8_1", 32, 36),
@@ -3592,21 +3793,19 @@ GGML_TYPE_BLOCKS = {
     30: ("BF16", 1, 2), 34: ("TQ1_0", 256, 54), 35: ("TQ2_0", 256, 66),
     39: ("MXFP4", 32, 17), 40: ("NVFP4", 64, 36), 41: ("Q1_0", 128, 18),
     42: ("Q2_0", 64, 18), 43: ("F8_E4M3", 1, 1),
+    142: ("PQ2_0", 128, 34), 143: ("PTQ1_0", 128, 28), 144: ("PQ1_0", 64, 10),
+    145: ("PQ2_0M", 128, 36),
 }
+# The ggml types PrismML's llama.cpp build defines; not every llama.cpp runtime reads them.
+PRISMML_TYPES = frozenset({142, 143, 144, 145})
 GGML_TYPE_Q8_0 = 8
 _Q8_0_BLOCK = 34
 
-# ggml's GGML_MAX_DIMS.
-_GGML_MAX_DIMS = 4
+# Most dimensions a tensor may have: stable-diffusion.cpp's ggml (video models such as
+# Wan store 5-D tensors) allows 5, llama.cpp's 4.
+_GGML_MAX_DIMS = 5
 
-# Fast-scan read budgets. Padding up to this many bytes is read in full; past
-# it, this many bytes are read and the check is reported as sampled.
-_SCAN_PADDING_BUDGET = 256 * 1024 * 1024
-# Q8_0 tensor data up to this many bytes is read in full by the fast scan; past
-# it, _SCAN_Q8_SAMPLE_BYTES spread over _SCAN_Q8_WINDOW-byte windows are read.
-_SCAN_Q8_FULL_BELOW = 256 * 1024 * 1024
-_SCAN_Q8_SAMPLE_BYTES = 32 * 1024 * 1024
-_SCAN_Q8_WINDOW = _Q8_0_BLOCK * 1928
+# Bytes read at a time.
 _SCAN_READ_CHUNK = _Q8_0_BLOCK * 64 * 1024
 # Bytes of trailing data read to name what it is.
 _SCAN_TAIL_SNIFF = 64 * 1024
@@ -3760,20 +3959,20 @@ def _align_up(value: int, alignment: int) -> int:
     return value + (-value % alignment)
 
 
-def _read_nonzero(f, start: int, end: int, budget: int) -> "tuple[int, int]":
-    """``(nonzero, read)``: the count of non-zero bytes among the first *budget*
-    bytes of ``[start, end)`` in *f*, and how many bytes were read."""
-    nonzero = read = 0
+def _read_nonzero(f, start: int, end: int, advance) -> int:
+    """The count of non-zero bytes in ``[start, end)`` of *f*. *advance* is
+    called with the number of bytes of each chunk read."""
+    nonzero = 0
     f.seek(start)
-    remaining = min(end - start, budget)
+    remaining = end - start
     while remaining > 0:
         chunk = f.read(min(remaining, _SCAN_READ_CHUNK))
         if not chunk:
-            break
+            raise OSError("the file ended early")
         nonzero += len(chunk) - chunk.count(0)
-        read += len(chunk)
         remaining -= len(chunk)
-    return nonzero, read
+        advance(len(chunk))
+    return nonzero
 
 
 def _q8_0_hidden_offsets(chunk: bytes) -> "list[int]":
@@ -3844,37 +4043,7 @@ def _fmt_bytes(n: int) -> str:
     return f"{n} bytes"
 
 
-def _q8_0_windows(regions: "list[tuple[int, int]]", total: int, deep: bool) -> "tuple[list, bool]":
-    """The ``(start, end)`` file ranges of Q8_0 data to read, and whether they
-    cover all of *regions* (each a block-aligned ``(start, end)`` tensor span)."""
-    if deep or total <= _SCAN_Q8_FULL_BELOW:
-        return list(regions), True
-    n = max(1, _SCAN_Q8_SAMPLE_BYTES // _SCAN_Q8_WINDOW)
-    step = total / n
-    windows = []
-    pos = 0
-    ri = 0
-    base = 0
-    for k in range(n):
-        target = int(k * step)
-        while ri < len(regions) and base + (regions[ri][1] - regions[ri][0]) <= target:
-            base += regions[ri][1] - regions[ri][0]
-            ri += 1
-        if ri >= len(regions):
-            break
-        rs, re_ = regions[ri]
-        off = target - base
-        off -= off % _Q8_0_BLOCK
-        start = rs + off
-        if start < pos:
-            continue
-        end = min(re_, start + _SCAN_Q8_WINDOW)
-        windows.append((start, end))
-        pos = end
-    return windows, False
-
-
-def scan_gguf(path: Path, deep: bool = False):
+def scan_gguf(path: Path, progress=None):
     """Scan the GGUF file *path* (one file; a split model's parts are scanned
     one by one by the caller) for hidden data and a poisoned chat template.
 
@@ -3882,12 +4051,15 @@ def scan_gguf(path: Path, deep: bool = False):
     padding (before the data section, between tensors, after the last one),
     non-zero data in an unreferenced region between tensors, Q8_0 blocks with a
     zero scale and non-zero quants, and a static lint of every
-    ``tokenizer.chat_template*`` string. Reads the header, the padding and the
-    first bytes of any trailing data; never hashes the file. *deep* reads every
-    Q8_0 block and all padding instead of a bounded sample.
+    ``tokenizer.chat_template*`` string. Reads the header, all padding and
+    unreferenced regions, every Q8_0 block and the first bytes of any trailing
+    data; never hashes the file.
 
-    Returns a ``template_lint.ScanReport``. Never raises: a file that cannot be
-    read or parsed gives a report whose ``incomplete`` says why."""
+    *progress*, if given, is called as ``(bytes_read, bytes_to_read)`` while the
+    data is read.
+
+    Returns a ``template_lint.ScanReport``. Never raises for the file: one that
+    cannot be read or parsed gives a report whose ``incomplete`` says why."""
     from .template_lint import (SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport,
                                 exception_reason, lint_all_into)
 
@@ -3907,14 +4079,14 @@ def scan_gguf(path: Path, deep: bool = False):
                     "gguf-metadata-payload", SEVERITY_HIGH,
                     f"the metadata value {key!r} {why}; no loader needs it"))
             report.checked.append(f"metadata values checked: {len(layout.kv_values)}")
-            _scan_gguf_data(f, layout, file_size, deep, report,
+            _scan_gguf_data(f, layout, file_size, progress, report,
                             Finding, SEVERITY_HIGH, SEVERITY_MEDIUM)
     except OSError as exc:
         report.incomplete.append(f"the file could not be read ({exception_reason(exc)})")
     return report
 
 
-def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, deep: bool, report,
+def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, progress, report,
                     Finding, HIGH: str, MEDIUM: str) -> None:
     """The data-section half of ``scan_gguf``: fills *report*."""
     align = layout.alignment
@@ -3991,18 +4163,28 @@ def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, deep: bool, repor
                 f"{_fmt_bytes(extra)} of data follow the last tensor, where no loader reads; "
                 + _sniff_trailing(f, pad_end, file_size),
                 f"bytes {pad_end}-{file_size}"))
-    # Padding and unreferenced regions.
-    budget = None if deep else _SCAN_PADDING_BUDGET
-    pad_total = sum(max(0, e - s) for s, e in padding)
-    pad_nonzero = pad_read = 0
-    pad_gaps_bad = 0
-    left = pad_total + sum(e - s for s, e in holes) if budget is None else budget
+    # Padding, unreferenced regions and tensor data.
+    padding = [(s, e) for s, e in padding if e > s]
+    regions = [(data_start + t.offset, data_start + t.offset + nbytes, t) for t, nbytes in ordered]
+    rules = {t.ggml_type: _dead_bytes.rules_for(t.ggml_type, GGML_TYPE_BLOCKS[t.ggml_type][0],
+                                                GGML_TYPE_BLOCKS[t.ggml_type][2])
+             for _s, _e, t in regions}
+    pad_total = sum(e - s for s, e in padding)
+    hole_total = sum(e - s for s, e in holes)
+    data_total = sum(e - s for s, e, t in regions
+                     if rules[t.ggml_type].high or rules[t.ggml_type].notes)
+    total = pad_total + hole_total + data_total
+    done = 0
+
+    def _advance(n: int) -> None:
+        nonlocal done
+        done += n
+        if progress is not None:
+            progress(done, total)
+
+    pad_nonzero = pad_gaps_bad = 0
     for s, e in padding:
-        if e <= s or left <= 0:
-            continue
-        nz, rd = _read_nonzero(f, s, e, left)
-        left -= rd
-        pad_read += rd
+        nz = _read_nonzero(f, s, e, _advance)
         if nz:
             pad_nonzero += nz
             pad_gaps_bad += 1
@@ -4011,59 +4193,79 @@ def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, deep: bool, repor
             "gguf-nonzero-padding", HIGH,
             f"{_fmt_bytes(pad_nonzero)} of non-zero data hide in the alignment padding "
             f"({pad_gaps_bad} gap(s); alignment {align})"))
-    if pad_read < pad_total:
-        report.sampled.append(
-            f"alignment padding: read {_fmt_bytes(pad_read)} of {_fmt_bytes(pad_total)}")
-    else:
-        report.checked.append(f"alignment padding read in full ({_fmt_bytes(pad_total)})")
-    hole_nonzero = hole_read = 0
-    hole_total = sum(e - s for s, e in holes)
-    for s, e in holes:
-        if left <= 0:
-            break
-        nz, rd = _read_nonzero(f, s, e, left)
-        left -= rd
-        hole_read += rd
-        hole_nonzero += nz
-    if hole_read < hole_total:
-        report.sampled.append(
-            f"unreferenced regions between tensors: read {_fmt_bytes(hole_read)} of "
-            f"{_fmt_bytes(hole_total)}")
+    report.checked.append(f"alignment padding read in full ({_fmt_bytes(pad_total)})")
+    hole_nonzero = sum(_read_nonzero(f, s, e, _advance) for s, e in holes)
     if hole_nonzero:
         report.findings.append(Finding(
             "gguf-unreferenced-data", HIGH,
             f"{_fmt_bytes(hole_nonzero)} of non-zero data sit between tensors where no "
             "tensor points"))
-    # Q8_0 blocks with a zero scale.
-    regions = [(data_start + t.offset, data_start + t.offset + n)
-               for t, n in ordered if t.ggml_type == GGML_TYPE_Q8_0]
-    total = sum(e - s for s, e in regions)
-    if not regions:
-        report.checked.append("Q8_0 blocks: none in this file")
-        return
-    windows, full = _q8_0_windows(regions, total, deep)
-    hidden = read = 0
-    for s, e in windows:
-        f.seek(s)
-        remaining = e - s
+    _scan_tensor_data(f, regions, rules, report, _advance, Finding, HIGH)
+
+
+def _scan_tensor_data(f, regions, rules, report, advance, Finding, HIGH: str) -> None:
+    """Read the tensors of *regions* (``(start, end, info)``) that have a rule in
+    *rules* and add to *report* what the rules find, what was read, and the types
+    that were not judged. *advance* is called with the bytes of each chunk read."""
+    cap = _dead_bytes.MAX_HITS_PER_TENSOR
+    stats: dict = {}
+    for start, end, t in regions:
+        rule = rules[t.ggml_type]
+        entry = stats.setdefault(t.ggml_type, {"bytes": 0, "found": {}, "capped": False,
+                                               "notes": 0})
+        entry["bytes"] += end - start
+        if not (rule.high or rule.notes):
+            continue
+        size = _dead_bytes.chunk_size(GGML_TYPE_BLOCKS[t.ggml_type][2])
+        f.seek(start)
+        remaining = end - start
+        listed = 0
         while remaining > 0:
-            chunk = f.read(min(remaining, _SCAN_READ_CHUNK))
+            chunk = f.read(min(remaining, size))
             if not chunk:
-                break
-            hidden += q8_0_hidden_blocks(chunk)
-            read += len(chunk)
+                raise OSError("the file ended early")
+            at = end - remaining
+            if rule.high and listed < cap:
+                for hit in rule.high(chunk):
+                    listed += 1
+                    count, first = entry["found"].get(hit.severity, (0, None))
+                    entry["found"][hit.severity] = (
+                        count + 1, first or (t.name, at + hit.offset, hit.reason))
+                if listed >= cap:
+                    entry["capped"] = True
+            if rule.notes:
+                entry["notes"] += rule.notes(chunk)
             remaining -= len(chunk)
-    if hidden:
-        report.findings.append(Finding(
-            "gguf-q8-zero-scale-data", HIGH,
-            f"{hidden} Q8_0 block(s) carry data behind a zero scale "
-            f"({_fmt_bytes(hidden * 32)} that dequantize to zero)"))
-    if full:
-        report.checked.append(f"Q8_0 blocks read in full ({_fmt_bytes(total)})")
-    else:
-        report.sampled.append(
-            f"Q8_0 blocks: read {_fmt_bytes(read)} of {_fmt_bytes(total)} "
-            "(run the scan with --deep to read all)")
+            advance(len(chunk))
+    for type_id in sorted(stats):
+        entry, rule = stats[type_id], rules[type_id]
+        label = f"{rule.name} ({_fmt_bytes(entry['bytes'])})"
+        if _dead_bytes.HIGH in entry["found"]:
+            count, (tensor, offset, reason) = entry["found"][_dead_bytes.HIGH]
+            if rule.code == "gguf-q8-zero-scale-data":
+                text = (f"{count} Q8_0 block(s) carry data behind a zero scale "
+                        f"({_fmt_bytes(count * 32)} that dequantize to zero)")
+            else:
+                more = "at least " if entry["capped"] else ""
+                text = (f"{more}{count} {rule.name} block(s) hold {reason}; the first is in "
+                        f"tensor {tensor!r} at byte {offset}")
+            report.findings.append(Finding(rule.code, HIGH, text))
+        if _dead_bytes.MEDIUM in entry["found"]:
+            count = entry["found"][_dead_bytes.MEDIUM][0]
+            more = "at least " if entry["capped"] else ""
+            report.checked.append(
+                f"{label}: {more}{count} block(s) hold content behind a zero scale, as quantizers "
+                "also write for weights too small for their scale; the scan cannot tell that "
+                "from hidden data, so it is counted, not a finding")
+        if rule.high or rule.notes:
+            line = f"{label} read in full: {rule.describe}" if rule.describe else f"{label} read in full"
+            if entry["notes"]:
+                line += f"; {entry['notes']} counted, not a finding"
+            report.checked.append(line)
+        elif rule.every_bit_live:
+            report.checked.append(f"{label}: {rule.describe}")
+        else:
+            report.not_judged.append(f"{label}: {rule.not_judged}")
 
 
 def write_gguf_sanitized(src: Path, dst: Path, *, chat_template: "Optional[str]",

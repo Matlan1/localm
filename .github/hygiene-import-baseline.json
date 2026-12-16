@@ -92,7 +92,7 @@
     "vram -> discover": 11,
     "vram -> gpu_registry": 1,
     "vram -> inference": 1,
-    "vram -> media": 8,
+    "vram -> media": 3,
     "vram -> selfclient": 2
   },
   "builtin_plugin_imports": {}

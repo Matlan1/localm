@@ -626,15 +626,6 @@ def _runner_main(req_q, resp_q, ctrl_q) -> None:
                 resp_q.put(("error", str(e)))
             continue
 
-        if name == "compute_buffers":
-            try:
-                if worker is None:
-                    raise RuntimeError("no model is loaded")
-                resp_q.put(("ok", worker.compute_buffers(payload)))
-            except Exception as e:
-                resp_q.put(("error", str(e)))
-            continue
-
         if name == "live_context":
             try:
                 resp_q.put(("ok", getattr(worker, "live_context", None)))
@@ -1847,10 +1838,6 @@ class ModelRunner:
         the count."""
         return self._simple_request("count_messages_tokens", messages, try_lock=not wait,
                                     lock_wait=COUNT_WAIT_S if wait else None)
-
-    def compute_buffers(self, windows: list) -> dict:
-        # try_lock: the plan that asks never queues behind a live generation.
-        return self._simple_request("compute_buffers", windows, try_lock=True)
 
     def live_context(self) -> Optional[dict]:
         """The worker's ``live_context`` now (``GgufWorker.live_context``).

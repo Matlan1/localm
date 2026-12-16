@@ -29,7 +29,7 @@ SESSIONS = [
     (tf.TOOL_FORMAT_KIMI_K2, "Kimi-Linear-48B-A3B-Instruct"),
     (tf.TOOL_FORMAT_HARMONY, "gpt-oss-20b-MXFP4"),
 ]
-_BODY = '{"path": "big.py", "content": "x = 1\\ny'
+_BODY = '{"path": "big.py", "content": "x = 1; y'
 _KIMI_CALL = K.CB + "functions.write_file:0" + K.AB
 _HARMONY_CALL = "<|channel|>commentary to=functions.write_file <|constrain|>json<|message|>"
 KIMI_HEADS = [K.content_of(K.SB + K.CB + "functions.wri"),
@@ -38,12 +38,12 @@ FRAGMENT_CASES = [(fmt, model, frag) for fmt, model in SESSIONS for frag in FRAG
     (tf.TOOL_FORMAT_KIMI_K2, "Kimi-Linear-48B-A3B-Instruct", frag) for frag in KIMI_HEADS]
 HALF_CALLS = {
     tf.TOOL_FORMAT_JSON: '<tool_call>\n{"name": "write_file", "args": {"path": "big.py", '
-                         '"content": "x = 1\\ny',
+                         '"content": "x = 1; y',
     tf.TOOL_FORMAT_QWEN3_CODER_XML: "<tool_call>\n<function=write_file>\n"
                                     "<parameter=path>\nbig.py\n</parameter>\n"
-                                    "<parameter=content>\nx = 1\ny",
+                                    "<parameter=content>\nx = 1; y",
     tf.TOOL_FORMAT_LLAMA3_JSON: '{"name": "write_file", "parameters": {"path": "big.py", '
-                                '"content": "x = 1\\ny',
+                                '"content": "x = 1; y',
     tf.TOOL_FORMAT_KIMI_K2: K.content_of(K.SB + _KIMI_CALL + _BODY),
     tf.TOOL_FORMAT_HARMONY: H.content_of(H.ANALYSIS + H.NEXT + _HARMONY_CALL + _BODY),
 }
@@ -259,3 +259,51 @@ def test_a_trailing_fragment_never_reaches_the_final_text_a_one_shot_run_returns
                 runner.finish_agent(agent)
             assert '{"nam' not in result.response
             assert result.as_dict()["response"] == result.response
+
+
+@pytest.mark.parametrize("window_short, says, not_says", [
+    (False, "reply length limit", "context window could not grow"),
+    (True, "the context window could not grow to hold it", "reply length limit"),
+])
+def test_a_call_cut_at_the_end_of_the_context_says_so(tmp_path, window_short, says, not_says):
+    fmt, model = tf.TOOL_FORMAT_JSON, "stub-model"
+    agent = _agent(tmp_path, fmt, model, max_turns=20)
+    _replies_were(agent.backend)
+    agent.backend.last_window_short = window_short
+    result = _run(agent, "write big.py", [(HALF_CALLS[fmt], "length")] * 10)
+    assert "kept ending before the call was complete" in result
+    assert says in result and not_says not in result
+
+
+@pytest.mark.parametrize("window_short", [False, True])
+def test_the_note_for_a_cut_call_names_the_window_when_it_could_not_grow(tmp_path, window_short):
+    fmt, model = tf.TOOL_FORMAT_JSON, "stub-model"
+    agent = _agent(tmp_path, fmt, model, max_turns=20)
+    _replies_were(agent.backend)
+    agent.backend.last_window_short = window_short
+    _run(agent, "write big.py", [(HALF_CALLS[fmt], "length"), "Done."])
+    notes = [u for u in _users(agent) if "was NOT run" in u]
+    assert notes
+    if window_short:
+        assert "the context window could not grow to hold it" in notes[0]
+        assert "reply limit" not in notes[0] and "tokens long" not in notes[0]
+    else:
+        assert "context window" not in notes[0]
+
+
+@pytest.mark.parametrize("window_short", [False, True])
+def test_a_cut_answer_names_the_window_when_it_could_not_grow(tmp_path, window_short):
+    fmt, model = tf.TOOL_FORMAT_JSON, "stub-model"
+    agent = _agent(tmp_path, fmt, model, max_turns=20)
+    _replies_were(agent.backend)
+    agent.backend.last_window_short = window_short
+    result = _run(agent, "explain it", [("A long answer that goes on", "length")] * 10)
+    notes = [u for u in _users(agent) if u.startswith("[reply length]")]
+    assert notes
+    if window_short:
+        assert all("the context window could not grow to hold it" in n for n in notes)
+        assert not any("reply length limit" in n for n in notes)
+        assert "[cut off: the context window could not grow" in result
+    else:
+        assert all("reply length limit" in n for n in notes)
+        assert "context window" not in result

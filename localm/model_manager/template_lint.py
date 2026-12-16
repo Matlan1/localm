@@ -22,11 +22,11 @@ SEVERITY_MEDIUM = "medium"
 VERDICT_CLEAN = "clean"
 VERDICT_FINDINGS = "findings"
 VERDICT_INCOMPLETE = "incomplete"
-VERDICT_SAMPLED = "sampled"
+VERDICT_PARTIAL = "partial"
 
 # Bumped when a check or the stored record changes, so a stored result from an
 # older scanner reads as stale.
-SCANNER_VERSION = 2
+SCANNER_VERSION = 5
 
 _EVIDENCE_CHARS = 120
 
@@ -53,17 +53,21 @@ class ScanReport:
     ``findings``   problems found.
     ``incomplete`` checks that could not run or stopped early; any entry here
                    means the scan does not vouch for the file.
-    ``sampled``    checks that read only part of the data they cover.
     ``checked``    one short line per check that ran.
+    ``not_judged`` checks that were not made and why (tensor types whose data no rule
+                   checks, a file or folder no loader was asked about); they do not change
+                   the verdict.
+    ``loader``     what an answer from a loader in the report depends on (the llama.cpp
+                   runtime or the transformers version), or None when none was asked.
 
     ``verdict`` is ``findings`` when anything was found, else ``incomplete``
-    when a check could not run, else ``sampled`` when a check read only a
-    sample, else ``clean``."""
+    when a check could not run, else ``clean``."""
     path: str
     findings: list = field(default_factory=list)
     incomplete: list = field(default_factory=list)
-    sampled: list = field(default_factory=list)
     checked: list = field(default_factory=list)
+    not_judged: list = field(default_factory=list)
+    loader: Optional[str] = None
 
     @property
     def severity(self) -> Optional[str]:
@@ -81,22 +85,25 @@ class ScanReport:
             return VERDICT_FINDINGS
         if self.incomplete:
             return VERDICT_INCOMPLETE
-        if self.sampled:
-            return VERDICT_SAMPLED
+        if self.not_judged:
+            return VERDICT_PARTIAL
         return VERDICT_CLEAN
 
     def merge(self, other: ScanReport) -> None:
         """Add *other*'s findings and notes to this report."""
         self.findings.extend(other.findings)
         self.incomplete.extend(other.incomplete)
-        self.sampled.extend(other.sampled)
         self.checked.extend(other.checked)
+        self.not_judged.extend(other.not_judged)
+        if other.loader:
+            self.loader = other.loader
 
     def to_dict(self) -> dict:
         return {"path": self.path, "verdict": self.verdict,
                 "findings": [f.to_dict() for f in self.findings],
-                "incomplete": list(self.incomplete), "sampled": list(self.sampled),
-                "checked": list(self.checked)}
+                "incomplete": list(self.incomplete),
+                "checked": list(self.checked),
+                "not_judged": list(self.not_judged)}
 
 
 def exception_reason(exc: BaseException) -> str:

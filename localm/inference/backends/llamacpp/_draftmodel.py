@@ -15,6 +15,7 @@ from typing import Any, Callable, Optional
 
 from localm.kv_cache import apply_kv_cache_type, refusal_status, refused_type
 
+from . import _alloc_guard
 from ._drafting import SPEC_DRAFT, CountedSource
 from ._stepcosts import UNBOUNDED_REPLY_TOKENS, expected_tokens
 
@@ -242,6 +243,7 @@ class DraftModelSource(CountedSource):
     def _llm(self) -> Any:
         return self._llm_ref()
 
+    @_alloc_guard.replaces_context
     def create_context(self, n_ctx: int, offload_kqv: bool) -> str:
         """(Re)create the draft context at *n_ctx* tokens with an empty cache.
         The KV cache is offloaded only when *offload_kqv* and ``on_gpu`` are
@@ -262,7 +264,8 @@ class DraftModelSource(CountedSource):
         if self._n_threads is not None:
             cp.n_threads = self._n_threads
             cp.n_threads_batch = self._n_threads
-        ctx = api.llama_init_from_model(model, cp)
+        ctx, _ = _alloc_guard.create_with_ram_retry(
+            lambda params: api.llama_init_from_model(model, params), cp)
         if not ctx:
             return refusal_status("draft-context-refused", llm._kv_cache_type
                                   if llm is not None else None)

@@ -23,6 +23,7 @@ from typing import Callable, Iterator, Optional
 
 from localm.console import console
 from localm.debuglog import logger
+from localm.model_manager import folder_code
 
 from ._hf_runner import (
     EMBED_MAX_CHARS_DEFAULT,
@@ -35,6 +36,7 @@ from ._hf_runner import (
 )
 from .base import (
     BaseBackend,
+    CustomCodeRefusedError,
     EmbedBatchTooLargeError,
     ModelRefusedError,
     UnsupportedInputError,
@@ -64,60 +66,22 @@ def _trust_remote_code_enabled() -> bool:
 
 
 def _declares_custom_code(model_path: str) -> bool:
-    """True when this model directory asks transformers to run its own Python.
-
-    That is what an ``auto_map`` entry means: a class is loaded from a .py inside
-    the directory. Read from the on-disk JSON only - nothing is imported here.
-    """
-    import json
-    p = Path(model_path)
-    if not p.is_dir():
-        return False
-    # Every file transformers consults for auto_map. preprocessor_config.json
-    # (with the pre) is the one AutoProcessor reads.
-    for fname in ("config.json", "tokenizer_config.json",
-                  "preprocessor_config.json", "processor_config.json",
-                  "video_preprocessor_config.json"):
-        f = p / fname
-        if not f.is_file():
-            continue
-        try:
-            # Any non-empty auto_map counts, including the legacy list/tuple form
-            # transformers still accepts.
-            if json.loads(f.read_text(encoding="utf-8")).get("auto_map"):
-                return True
-        except Exception as e:
-            # A malformed or unreadable file is evidence neither of safety nor of
-            # custom code; the real load fails on it later with a better message.
-            # Logged rather than decided silently.
-            logger.debug("hf: could not parse %s while checking for custom "
-                         "code: %s", f, e)
-    return False
+    """True when this model directory asks transformers to run its own Python:
+    an ``auto_map`` entry in a file transformers consults, or a ``custom_generate``
+    folder. Read from the on-disk files only - nothing is imported here."""
+    return folder_code.declares_custom_code(Path(model_path))
 
 
 def _has_transformers_support(model_path: str) -> bool:
-    """True when the installed transformers ships its own classes for the ``model_type``
-    in the folder's ``config.json``. Reads files only; nothing is imported."""
-    import importlib.util
-    import json
-    try:
-        config = json.loads((Path(model_path) / "config.json").read_text(encoding="utf-8"))
-        model_type = config.get("model_type")
-        spec = importlib.util.find_spec("transformers")
-    except (OSError, ValueError, ImportError, AttributeError, RecursionError) as e:
-        logger.debug("hf: could not check for transformers' own support of %s: %s", model_path, e)
-        return False
-    if not isinstance(model_type, str) or not model_type or spec is None or not spec.origin:
-        return False
-    name = model_type.replace("-", "_")
-    if not name.isidentifier():
-        return False
-    return (Path(spec.origin).parent / "models" / name / f"configuration_{name}.py").is_file()
+    """True when the installed transformers, or localm itself (``LOCALM_OWN_TYPES``), has
+    classes for the ``model_type`` in the folder's ``config.json``. Reads files only;
+    nothing is imported."""
+    return folder_code.has_transformers_support(Path(model_path))
 
 
 # Model types whose bundled code targets an older transformers and whose classes in
 # transformers load the same checkpoint: they use those whatever hf_trust_remote_code says.
-_TRANSFORMERS_FIRST = frozenset({"kimi_linear"})
+_TRANSFORMERS_FIRST = folder_code.NATIVE_TYPES
 
 
 def _config_model_type(model_path: str):
@@ -132,7 +96,9 @@ def _config_model_type(model_path: str):
 def uses_transformers_classes(model_path: str) -> bool:
     """True when a folder that ships its own code loads on the classes of the installed
     transformers instead: :func:`runs_without_its_own_code`, or a model type listed in
-    :data:`_TRANSFORMERS_FIRST`."""
+    :data:`_TRANSFORMERS_FIRST`. A model type localm has its own classes for always does."""
+    if _config_model_type(model_path) in folder_code.LOCALM_OWN_TYPES:
+        return True
     if not _declares_custom_code(model_path) or not _has_transformers_support(model_path):
         return False
     return not _trust_remote_code_enabled() or _config_model_type(model_path) in _TRANSFORMERS_FIRST
@@ -152,7 +118,7 @@ BUNDLED_CODE_NOTE = ("This model ships its own code, which did not run because '
 
 
 BUNDLED_CODE_ALWAYS_NOTE = ("This model ships its own code, which localm does not run for this kind of model; it uses "
-                            "transformers' own support for it instead. That may be why this failed.")
+                            "localm's or transformers' own support for it instead. That may be why this failed.")
 
 
 def with_bundled_code_note(model_path: str, err: Exception) -> Exception:
@@ -190,7 +156,7 @@ def _check_custom_code_allowed(model_path: str) -> None:
         return
     if _trust_remote_code_enabled() or _has_transformers_support(model_path):
         return
-    raise RuntimeError(
+    raise CustomCodeRefusedError(
         f"'{Path(model_path).name}' requires custom code: it asks to import and "
         "run Python bundled inside the model directory (auto_map). That is "
         "arbitrary code execution as the user running localm, so it is refused by "
@@ -428,20 +394,23 @@ class HFBackend(BaseBackend):
     #  Load / unload                                                       #
     # ------------------------------------------------------------------ #
 
-    def load(self) -> None:
-        # Four pre-flight refusals, before a child is ever spawned:
-        #   1. Custom code (auto_map) the user has not explicitly trusted.
-        #   2. A folder format this backend cannot load (MLX, EXL2/EXL3, OpenVINO).
-        #   3. A tokenizer.json regex pattern that fails the Oniguruma safety
-        #      probe.
-        #   4. A shard index whose weight_map points outside the model
-        #      directory. See test_hf_shard_index_safety.py.
+    def preflight(self) -> None:
+        """The refusals decided before a worker is spawned: custom code the user has not
+        trusted (auto_map), a folder format this backend cannot load (MLX, EXL2/EXL3,
+        OpenVINO), a tokenizer.json regex pattern that fails the Oniguruma safety probe,
+        a shard index whose weight_map points outside the model directory, and a device
+        override that names no device."""
         _check_custom_code_allowed(self.model_path)
         _check_format_supported(self.model_path)
         from localm.inference.hf_tokenizer_safety import validate_tokenizer_json
         validate_tokenizer_json(self.model_path)
         from localm.inference.hf_shard_index_safety import validate_shard_index
         validate_shard_index(self.model_path)
+        from ._hf_worker import _device_choice
+        _device_choice(self._device)
+
+    def load(self) -> None:
+        self.preflight()
 
         self._runner = HFRunner()
         params = {"model_path": self.model_path, "device": self._device}

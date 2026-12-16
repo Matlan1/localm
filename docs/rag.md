@@ -340,7 +340,8 @@ embedder too rather than quietly returning those vectors.
   logit); blank keeps the measured value, or the floor.
   It is on by default (the `rag_rerank` setting, or the toggle on the Knowledge
   page) but does nothing while no reranker is installed. With several installed,
-  name one in `rag_rerank_model`. Chat, `localm rag query` (`--rerank` or
+  pick one from the list on that card, or name it in
+  `rag_rerank_model`. Chat, `localm rag query` (`--rerank` or
   `--no-rerank` to override the setting) and the query API
   (`"rerank": true` or `false` to override it for one request) all use it. If
   the reranker cannot load or score, the query keeps the unreranked order and

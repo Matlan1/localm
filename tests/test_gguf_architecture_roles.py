@@ -221,9 +221,10 @@ class TestUnknownArchitectureLoadMessage:
         assert "Provision or repair" not in msg
         assert "setup-llama --tag latest" in msg
 
-    def test_other_runtime_errors_keep_the_repair_advice(self):
+    def test_a_model_llama_cpp_refused_is_not_blamed_on_the_runtime(self):
         msg = _load_failure_message(RuntimeError("Failed to load model: m.gguf"))
-        assert "Provision or repair it" in msg
+        assert msg.startswith("llama.cpp could not load this model.")
+        assert "setup-llama" not in msg
 
 
 @pytest.mark.parametrize("plugin_active", [True, False])

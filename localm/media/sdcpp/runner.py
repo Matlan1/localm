@@ -306,9 +306,11 @@ class SdRunner:
         """Generate one image with the loaded model. Returns ``{"width",
         "height", "channel", "data", "seed"}``; raises :class:`SdCancelled` or
         :class:`SdWorkerError` (:class:`SdBudgetRefused` when the load's
-        ``max_vram`` budget was too small)."""
-        return self._request("generate_image", params, timeout,
-                             on_event=on_event, cancel_check=cancel_check)
+        ``max_vram`` budget was too small). The load facts the library's
+        build log reported during the generation (``"facts"``) replace those in
+        :attr:`load_info` (:meth:`_take_facts`)."""
+        return self._take_facts(self._request("generate_image", params, timeout,
+                                              on_event=on_event, cancel_check=cancel_check))
 
     def upscale_image(self, params: dict, runtime_dir, extra_dirs=None, *,
                       timeout: float = GENERATE_TIMEOUT,
@@ -338,9 +340,19 @@ class SdRunner:
         list of raw pixel buffers; ``audio`` None or interleaved float32 samples
         with ``sample_rate``, ``channels`` and ``sample_count``); raises
         :class:`SdCancelled` or :class:`SdWorkerError` (:class:`SdBudgetRefused`
-        when the load's ``max_vram`` budget was too small)."""
-        return self._request("generate_video", params, timeout,
-                             on_event=on_event, cancel_check=cancel_check)
+        when the load's ``max_vram`` budget was too small). The reply's load
+        facts update :attr:`load_info` as for :meth:`generate_image`."""
+        return self._take_facts(self._request("generate_video", params, timeout,
+                                              on_event=on_event, cancel_check=cancel_check))
+
+    def _take_facts(self, result: dict) -> dict:
+        """*result* without its ``"facts"``, which replace the matching keys of
+        :attr:`load_info` where the library reported a value."""
+        facts = result.pop("facts", None) if isinstance(result, dict) else None
+        if facts and self.load_info is not None:
+            self.load_info = {**self.load_info,
+                              **{k: v for k, v in facts.items() if v not in (None, "")}}
+        return result
 
     def _reset(self) -> None:
         for q in (self._req_q, self._resp_q):

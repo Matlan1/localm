@@ -45,7 +45,7 @@ def _cfg(monkeypatch, **overrides):
 
 def test_resolve_explicit_path(tmp_path, monkeypatch):
     f = tmp_path / "my-embed.gguf"
-    f.write_bytes(b"GGUF stub")
+    f.write_bytes(b"GGUF\x03".ljust(24, b"\0"))
     _cfg(monkeypatch, embedding_model=str(f))
     assert emb.resolve_embedding_model_path() == str(f)
 
@@ -153,7 +153,7 @@ def test_resolve_success_clears_prior_last_error(tmp_path, monkeypatch):
     assert emb.last_error() is not None
 
     f = tmp_path / "my-embed.gguf"
-    f.write_bytes(b"GGUF stub")
+    f.write_bytes(b"GGUF\x03".ljust(24, b"\0"))
     _cfg(monkeypatch, embedding_model=str(f))
     assert emb.resolve_embedding_model_path() == str(f)
     assert emb.last_error() is None
@@ -165,7 +165,7 @@ def test_load_failure_survives_a_later_resolve_success_probe(tmp_path, monkeypat
     runs (the status handler's 'installed' check). Only reset_embedder() clears
     a latched load failure."""
     f = tmp_path / "not-an-embedder.gguf"
-    f.write_bytes(b"GGUF stub")
+    f.write_bytes(b"GGUF\x03".ljust(24, b"\0"))
     _cfg(monkeypatch, embedding_model=str(f))
 
     class _Boom:
@@ -793,6 +793,50 @@ def test_get_embedder_on_progress_reports_load_failure(monkeypatch):
     assert emb.get_embedder(on_progress=messages.append) is None
     assert any("load failed" in m.lower() and "embeddings api" in m.lower()
               for m in messages), messages
+
+
+def test_a_failed_embedding_model_load_leaves_a_load_notice(monkeypatch):
+    from localm.inference import load_notices
+    load_notices.reset()
+    set_config(monkeypatch, lambda: {"embedding_model": "x", "n_gpu_layers": 99,
+                                 "net_mode": "off"})
+    monkeypatch.setattr(emb, "resolve_embedding_model_path",
+                        lambda *, allow_download=None, spec=None: "/models/not-an-embedder.gguf")
+
+    class _Boom:
+        def __init__(self, *a, **k):
+            raise RuntimeError("this llama.dll build does not expose the embeddings API")
+
+    monkeypatch.setattr(emb, "IsolatedEmbedder", _Boom)
+    assert emb.get_embedder() is None
+    try:
+        assert "embeddings API" in load_notices._NOTICES["x"].reason
+        assert load_notices._NOTICES["x"].kind == "embedder"
+    finally:
+        load_notices.reset()
+
+
+def test_a_cut_embedding_model_file_is_refused_before_a_chat_model_is_evicted(monkeypatch, tmp_path):
+    from localm.inference import load_notices
+    from tests.test_gguf_magic_floor import _gguf_header
+    load_notices.reset()
+    cut = tmp_path / "cut-embedder.gguf"
+    cut.write_bytes(_gguf_header([("weight.0", 4096), ("weight.1", 1)]))
+    set_config(monkeypatch, lambda: {"embedding_model": "x", "n_gpu_layers": 99,
+                                 "net_mode": "off"})
+    monkeypatch.setattr(emb, "resolve_embedding_model_path",
+                        lambda *, allow_download=None, spec=None: str(cut))
+    swapped, built = [], []
+    monkeypatch.setattr(emb, "_maybe_swap_for_embedder",
+                        lambda *a, **k: swapped.append(a) or None)
+    monkeypatch.setattr(emb, "IsolatedEmbedder", lambda *a, **k: built.append(a))
+
+    assert emb.get_embedder() is None
+    try:
+        assert swapped == [] and built == []
+        assert "damaged or not a valid model file" in load_notices._NOTICES["x"].reason
+    finally:
+        load_notices.reset()
 
 
 def test_get_embedder_recovers_after_the_config_changes_to_a_good_spec(monkeypatch):

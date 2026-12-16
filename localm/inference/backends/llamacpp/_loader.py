@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Optional
@@ -628,8 +629,40 @@ def _settled_binary_dir(explicit: Optional[str]) -> Optional[Path]:
     from localm.update_mechanism import steps
     why = steps.unsettled(bundled.parent, repair="Install it again: localm setup-llama")
     if why:
-        raise RuntimeError(f"the runtime cannot be used now: {why}")
+        raise RuntimeError(f"{_RUNTIME_UNSETTLED_TEXT}: {why}")
     return runtime_binary_dir()
+
+
+# The error text load_lib raises for a runtime that is not installed, and the
+# openings of the two it raises for one that is installed and cannot be started.
+RUNTIME_MISSING_TEXT = "the llama.cpp runtime is not installed"
+_RUNTIME_UNSETTLED_TEXT = "the runtime cannot be used now"
+
+
+# The error texts of a runtime that starts and cannot be used: the ABI check's
+# summary, and ctypes reporting a function the library does not export.
+_RUNTIME_UNUSABLE_RE = re.compile(
+    r"incompatible struct layout \(ABI mismatch\)"
+    r"|^AttributeError: (?:function '\w{1,128}' not found"
+    r"|[^\r\n]{0,1024}undefined symbol: )")
+
+
+def vc_runtime_line(text: str) -> str:
+    """The line of a ``load_lib`` error that says to install the Microsoft Visual
+    C++ runtime, the one cause a runtime repair does not fix, else ""."""
+    return next((line for line in text.splitlines()
+                 if "Visual C++" in line and not line.startswith("Failed to load ")), "")
+
+
+def runtime_failure_kind(text: str) -> Optional[str]:
+    """"missing" or "broken" when *text* is the error of a load whose runtime is
+    not installed, or is installed and cannot be started or used, else None."""
+    if RUNTIME_MISSING_TEXT in text:
+        return "missing"
+    if (_RUNTIME_UNSETTLED_TEXT in text or _RUNTIME_UNUSABLE_RE.search(text)
+            or text.startswith(f"Failed to load {lib_filename()} from ")):
+        return "broken"
+    return None
 
 
 def load_lib() -> ctypes.CDLL:
@@ -650,13 +683,7 @@ def load_lib() -> ctypes.CDLL:
         # layout - still honour it.
         binary_dir = Path(explicit).parent
     if binary_dir is None or not (binary_dir / name).exists():
-        raise RuntimeError(
-            f"Cannot find {name} - the native inference runtime is not "
-            "provisioned.\n"
-            "Run:  localm setup-llama --from <your llama.cpp build dir>\n"
-            "  (Windows: 'localm setup-llama' alone fetches a prebuilt)\n"
-            f"  or set LLAMA_CPP_LIB=/path/to/{name} for a one-off."
-        )
+        raise RuntimeError(f"Cannot find {name} - {RUNTIME_MISSING_TEXT}.")
     lib_path = binary_dir / name
     _warn_if_not_bundled(binary_dir)
     from localm import comgr_temp
@@ -914,6 +941,54 @@ def _compute_device_entries() -> list[tuple]:
             # One unreadable device must not lose the others.
             continue
     return devices
+
+
+def cpu_extra_buffer_type_names() -> Optional[list[str]]:
+    """Names of the extra buffer types the loaded runtime's CPU device offers
+    for weights (``ggml_backend_dev_get_extra_bufts`` of the CPU device's
+    backend registry, read with ``ggml_backend_buft_name``), in the runtime's
+    order: for example ``["AMX", "CPU_REPACK"]``. An empty list when it offers
+    none, None when the runtime, the registry or the function cannot be read.
+    Loads the native library. Never raises; a failed read is logged at DEBUG."""
+    try:
+        load_lib()
+    except Exception as e:  # noqa: BLE001 - no runtime: nothing to read
+        logger.debug("cpu_extra_buffer_type_names(): the runtime did not load (%s)",
+                     type(e).__name__)
+        return None
+    handles = _ggml_dev_handles()
+    reg_fn = _ggml_sym(handles, "ggml_backend_dev_backend_reg")
+    proc_fn = _ggml_sym(handles, "ggml_backend_reg_get_proc_address")
+    name_fn = _ggml_sym(handles, "ggml_backend_buft_name")
+    if not (reg_fn and proc_fn and name_fn):
+        return None
+    reg_fn.restype = ctypes.c_void_p
+    reg_fn.argtypes = [ctypes.c_void_p]
+    proc_fn.restype = ctypes.c_void_p
+    proc_fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    name_fn.restype = ctypes.c_char_p
+    name_fn.argtypes = [ctypes.c_void_p]
+    try:
+        cpu = next((dev for _name, dev_type, dev in _compute_device_entries()
+                    if dev_type == GGML_DEV_TYPE_CPU), None)
+        if cpu is None:
+            return None
+        addr = proc_fn(reg_fn(cpu), b"ggml_backend_dev_get_extra_bufts")
+        if not addr:
+            return []
+        get = ctypes.CFUNCTYPE(ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p)(addr)
+        bufts = get(cpu)
+        names: list[str] = []
+        i = 0
+        while bufts and bufts[i]:
+            raw = name_fn(bufts[i])
+            names.append(raw.decode("utf-8", "replace") if raw else "")
+            i += 1
+        return names
+    except Exception as e:  # noqa: BLE001 - the caller keeps the runtime's default
+        logger.debug("cpu_extra_buffer_type_names(): the CPU extra buffer types could "
+                     "not be read (%s)", type(e).__name__)
+        return None
 
 
 _NON_GPU_BACKENDS = frozenset(
@@ -1373,6 +1448,26 @@ def gpu_devices_isolated() -> Optional[list]:
     return _probe_roundtrip("devices\n", _parse)
 
 
+def adapter_budgets_isolated() -> Optional[list]:
+    """``[(budget, usage, dedicated, name, luid), ...]``, the DXGI video memory reading
+    of each hardware adapter as the probe daemon sees it (the "budgets"
+    request; ``usage`` is the daemon's own), the shape of
+    ``gpu_usage._dxgi_adapters``. ``None`` when it cannot be read this call
+    (off Windows, no daemon, no answer). Never raises."""
+    import json
+
+    def _parse(line: str):
+        rows = json.loads(line)
+        if not isinstance(rows, list) or not all(
+                isinstance(r, list) and len(r) == 5 and isinstance(r[0], int)
+                and isinstance(r[1], int) and isinstance(r[2], int)
+                and isinstance(r[4], str) for r in rows):
+            raise ValueError("budgets reply has the wrong shape")
+        return [tuple(r) for r in rows]
+    answer = _probe_roundtrip("budgets\n", _parse)
+    return answer if isinstance(answer, list) else None
+
+
 def runtime_identity() -> str:
     """The runtime resolved now, by library file and modification time. The probe
     daemon reports the identity it loaded, so an answer is only used for the
@@ -1401,7 +1496,54 @@ def grammar_opaque_tokens_isolated() -> Optional[tuple]:
     return answer if isinstance(answer, tuple) else None
 
 
-def _probe_roundtrip(request: str, parse) -> Optional[object]:
+# The cause the daemon gave in its last ERR reply ("" after any other outcome).
+_PROBE_LAST_ERROR = ""
+
+
+def last_probe_error() -> str:
+    """The cause the probe daemon gave in the ERR reply of the last round-trip,
+    or "" when that round-trip ended any other way. Read right after a call
+    that returned None; not safe to rely on when several threads query."""
+    return _PROBE_LAST_ERROR
+
+
+_BREAKDOWN_TIMEOUT = 90.0         # one "breakdown" request: a model handle load and its contexts
+
+
+def breakdown_isolated(params: dict, n_ctxs: list) -> Optional[dict]:
+    """``{"read": {n_ctx: {buffer type: [model, context, compute]}}, "why": str}``:
+    the memory a main context of each of *n_ctxs* cells would hold for the load
+    described by *params* (the worker parameters ``GgufBackend._load_native``
+    builds), read by the probe daemon from a handle of the model loaded without
+    allocating (the "breakdown" request, ``GgufWorker.measure_breakdowns``).
+    ``read`` holds the contexts that were read, ``why`` the first reason one
+    was not. ``None`` when the daemon cannot answer this call (no daemon, no
+    reply within :data:`_BREAKDOWN_TIMEOUT`, the model does not load). Never
+    raises."""
+    import json
+
+    def _parse(line: str):
+        answer = json.loads(line)
+        read = answer["read"]
+        if (not isinstance(read, dict) or not isinstance(answer["why"], str)
+                or not all(isinstance(v, dict) for v in read.values())):
+            raise ValueError("breakdown reply has the wrong shape")
+        return {"read": {int(k): {str(n): [int(x) for x in f] for n, f in v.items()}
+                         for k, v in read.items()},
+                "why": answer["why"]}
+    from ._measured import _identity
+    try:
+        request = "breakdown " + json.dumps({"params": params,
+                                             "n_ctxs": [int(n) for n in n_ctxs],
+                                             "stamp": _identity(params.get("model_path", ""))}) + "\n"
+    except (TypeError, ValueError) as e:
+        logger.debug("vram-probe: breakdown request not sent (%s)", e)
+        return None
+    answer = _probe_roundtrip(request, _parse, timeout=_BREAKDOWN_TIMEOUT)
+    return answer if isinstance(answer, dict) else None
+
+
+def _probe_roundtrip(request: str, parse, timeout: Optional[float] = None) -> Optional[object]:
     """One request/reply round-trip against the long-lived probe daemon
     (spawning or respawning it as needed), entirely under ``_PROBE_LOCK`` so
     concurrent callers cannot interleave writes/reads on the shared pipe.
@@ -1415,8 +1557,9 @@ def _probe_roundtrip(request: str, parse) -> Optional[object]:
     (daemon crashed/exited), an "ERR" reply (the daemon is alive and answered
     "genuinely unmeasurable" - it is NOT killed), desync, or while
     :class:`probe_daemon_held` is active (nothing is spawned)."""
-    global _PROBE_PROC
+    global _PROBE_PROC, _PROBE_LAST_ERROR
     with _PROBE_LOCK:
+        _PROBE_LAST_ERROR = ""
         if _PROBE_HOLDS > 0:
             return None
         first_spawn = False
@@ -1444,7 +1587,11 @@ def _probe_roundtrip(request: str, parse) -> Optional[object]:
                          "spawns on the next query", e)
             _kill_and_clear_probe()
             return None
-        timeout = _ISOLATED_PROBE_SPAWN_TIMEOUT if first_spawn else _ISOLATED_PROBE_TIMEOUT
+        if timeout is None:
+            timeout = (_ISOLATED_PROBE_SPAWN_TIMEOUT if first_spawn
+                       else _ISOLATED_PROBE_TIMEOUT)
+        elif first_spawn:
+            timeout += _ISOLATED_PROBE_SPAWN_TIMEOUT
         line = _readline_with_timeout(proc.stdout, timeout)
         if line is None:
             logger.debug("vram-probe: no reply (timeout after %.1fs, or EOF - "
@@ -1460,6 +1607,7 @@ def _probe_roundtrip(request: str, parse) -> Optional[object]:
             # its stderr is discarded.
             logger.debug("vram-probe: daemon answered unmeasurable%s",
                          f" ({line[4:]})" if len(line) > 4 else "")
+            _PROBE_LAST_ERROR = line[4:].strip()
             return None
         try:
             return parse(line)

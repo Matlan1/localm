@@ -23,7 +23,7 @@ PROBLEM = {
     "kept": "kept as is",
     "not-finished": "scan not finished",
 }
-QUIET = ["not-scanned", "changed-since", "clean", "partly-checked"]
+QUIET = ["not-scanned", "changed-since", "clean"]
 WARNING = {
     "unsafe-file": "its integrity scan found",
     "check-file": "its integrity scan found",
@@ -35,15 +35,32 @@ WARNING = {
 
 
 @pytest.fixture
-def entries(tmp_path):
+def entries(tmp_path, loader_accepts):
     return build_entries(tmp_path)
+
+
+def _marks(marks: bool, unsafe: bool = True) -> dict:
+    return {"models_show_scan_marks": marks, "models_show_unsafe_flag": unsafe}
 
 
 @pytest.fixture
 def launcher_mod(entries):
     mod = _load_launcher()
-    with patch("localm.config.load_registry", return_value=dict(entries)):
+    with patch("localm.config.load_registry", return_value=dict(entries)), \
+            patch("localm.config.load_config", return_value=_marks(True)):
         yield mod
+
+
+@pytest.mark.parametrize("marks, unsafe, labelled", [
+    (True, True, sorted(PROBLEM)), (False, True, ["unsafe-file"]), (False, False, []),
+])
+def test_the_launcher_labels_what_the_scan_mark_settings_say_and_keeps_every_warning(
+        launcher_mod, marks, unsafe, labelled):
+    with patch("localm.config.load_config", return_value=_marks(marks, unsafe)):
+        states = launcher_mod.load_model_scan()
+    assert sorted(n for n, (label, _w) in states.items() if label) == labelled
+    for state, text in WARNING.items():
+        assert text in states[state][1]
 
 
 def test_every_problem_state_has_a_label_and_no_other_state_does(launcher_mod):

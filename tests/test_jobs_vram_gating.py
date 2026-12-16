@@ -81,6 +81,34 @@ class TestJobsVramGating:
         assert res is new_eng
         assert reused is False, "a freshly loaded engine is owned by the runner"
 
+    @patch("localm.model_manager.get_model_info")
+    @patch("localm.inference.engine.Engine")
+    def test_a_refused_job_model_leaves_the_live_engine_loaded(
+        self, mock_engine_cls, mock_get_model_info, monkeypatch
+    ):
+        mock_get_model_info.return_value = ("/path/to/llama-3b", "llama-3b")
+        refused = MagicMock()
+        refused.preflight.side_effect = RuntimeError("'llama-3b' requires custom code")
+        mock_engine_cls.return_value = refused
+        live = MagicMock()
+        live.loaded = True
+        live.display_name = "gemma-2b"
+        monkeypatch.setattr("localm.inference.http_server._engine", live)
+        from localm import vram
+        monkeypatch.setattr("localm.discover.vram_capacity",
+                            lambda config=None: {"free": 1024})
+        monkeypatch.setattr(vram, "should_swap_for_media", lambda free, est: True)
+        evicted = []
+        monkeypatch.setattr(runner_mod, "_evict_shared_engine_for_media",
+                            lambda live_eng: evicted.append(live_eng) or "unloaded")
+
+        with pytest.raises(RuntimeError, match="requires custom code"):
+            _load_engine("llama-3b")
+
+        assert evicted == []
+        assert live.unload.call_count == 0
+        assert refused.load.call_count == 0
+
     def _install_split_gpu(self, monkeypatch, gpu_split_indices):
         """Overlay just gpu_split_indices onto the REAL (test-isolated)
         config, so unrelated load_config() readers still see a complete

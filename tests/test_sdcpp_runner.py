@@ -113,6 +113,15 @@ def test_real_generation_sizes_progress_and_cancel(sd_runner):
     assert len(res["data"]) == 512 * 512 * 3
 
 
+def _isolate_state(monkeypatch, child):
+    """A worker state holding a library stand-in, with every field a load sets
+    restored afterwards."""
+    for name, value in (("lib", object()), ("ctx", None), ("budgeted", False), ("paths", ()),
+                        ("last_errors", []), ("model_desc", ""), ("ctx_fields", {}),
+                        ("flash_auto_by_name", {})):
+        monkeypatch.setattr(child._State, name, value)
+
+
 def test_a_loaded_runtime_with_no_compute_device_refuses_the_model_load(monkeypatch):
     """A runtime directory that still holds the main library but has lost its
     compute-backend modules loads and lists NO device. install() refuses that at
@@ -120,7 +129,7 @@ def test_a_loaded_runtime_with_no_compute_device_refuses_the_model_load(monkeypa
     on nothing."""
     from localm.media.sdcpp import _binding as b, _child
 
-    monkeypatch.setattr(_child._State, "lib", object(), raising=False)
+    _isolate_state(monkeypatch, _child)
     monkeypatch.setattr(b, "list_devices", lambda lib: [])
     with pytest.raises(RuntimeError, match="no compute device"):
         _child._do_load({"runtime_dir": "X", "ctx": {"model_path": "m.gguf"}})
@@ -131,7 +140,7 @@ def test_the_no_device_refusal_does_not_fire_when_a_device_is_present(monkeypatc
     check and fails later for an unrelated reason."""
     from localm.media.sdcpp import _binding as b, _child
 
-    monkeypatch.setattr(_child._State, "lib", object(), raising=False)
+    _isolate_state(monkeypatch, _child)
     monkeypatch.setattr(b, "list_devices", lambda lib: [("CPU", "a cpu")])
     with pytest.raises(Exception) as excinfo:
         _child._do_load({"runtime_dir": "X", "ctx": {"model_path": "m.gguf"}})
@@ -163,10 +172,7 @@ def test_real_runtime_without_its_backend_modules_refuses_the_load(sd_runner, tm
 # --------------------------------------------------------------------------- #
 
 class _QuietLib:
-    def sd_set_log_callback(self, cb, data):
-        pass
-
-    def sd_set_progress_callback(self, cb, data):
+    def sd_set_log_callback(self, cb, data, use_output_thread):
         pass
 
 
@@ -181,6 +187,7 @@ def _probe_in_process(monkeypatch, load_lib):
     from localm.media.sdcpp import _child
 
     monkeypatch.setattr(_child._State, "lib", None)
+    monkeypatch.setattr(_child._State, "progress_cb", None)
     monkeypatch.setattr(_child, "_arm_crash_trace", lambda path: None)
     monkeypatch.setattr(_child, "_use_c_ctype_locale", lambda: None)
     for name in ("install_parent_death_watchdog", "ignore_interrupt_signals",
@@ -275,3 +282,54 @@ def test_the_parent_reports_the_native_output_of_a_worker_that_died(tmp_path):
     detail = r._crash_detail()
     assert "Native output: GGML_ASSERT(x) failed." in detail
     assert not native.exists()
+
+
+# --------------------------------------------------------------------------- #
+#  load facts reported by a generation                                        #
+# --------------------------------------------------------------------------- #
+
+LOAD_INFO = {"version": "Flux", "vae_decoder_ch": 128, "wan_vae_conv": None, "dit_hidden": 3072,
+             "dit_heads": 24, "dit_patch": None, "desc": "", "flash_attn": None}
+
+
+def test_the_facts_of_a_generation_replace_the_matching_load_info_where_reported():
+    r = SdRunner()
+    r.load_info = dict(LOAD_INFO)
+    result = r._take_facts({"width": 8, "facts": {
+        "vae_decoder_ch": 64, "wan_vae_conv": "3D", "dit_hidden": None, "dit_heads": None,
+        "dit_patch": 2, "desc": "Wan2.1-T2V-1.3B", "flash_attn": False}})
+    assert result == {"width": 8}
+    assert r.load_info == {**LOAD_INFO, "vae_decoder_ch": 64, "wan_vae_conv": "3D",
+                           "dit_patch": 2, "desc": "Wan2.1-T2V-1.3B", "flash_attn": False}
+
+
+def test_a_fact_the_library_did_not_report_keeps_the_load_value():
+    r = SdRunner()
+    r.load_info = dict(LOAD_INFO, desc="from the header")
+    r._take_facts({"facts": {"vae_decoder_ch": None, "desc": ""}})
+    assert r.load_info["vae_decoder_ch"] == 128 and r.load_info["desc"] == "from the header"
+
+
+def test_facts_without_a_loaded_model_are_dropped_from_the_result_only():
+    r = SdRunner()
+    assert r._take_facts({"data": b"x", "facts": {"vae_decoder_ch": 64}}) == {"data": b"x"}
+    assert r.load_info is None
+    assert r._take_facts({"data": b"x"}) == {"data": b"x"}
+
+
+@pytest.mark.parametrize("method,command", [("generate_image", "generate_image"),
+                                            ("generate_video", "generate_video")])
+def test_a_generation_reply_updates_the_load_info_and_returns_no_facts(monkeypatch, method,
+                                                                       command):
+    r = SdRunner()
+    r.load_info = dict(LOAD_INFO)
+    sent = []
+
+    def request(name, payload, timeout, **kw):
+        sent.append(name)
+        return {"seed": 5, "facts": {"vae_decoder_ch": 32}}
+
+    monkeypatch.setattr(r, "_request", request)
+    out = getattr(r, method)({"prompt": "x"})
+    assert out == {"seed": 5} and sent == [command]
+    assert r.load_info["vae_decoder_ch"] == 32 and r.load_info["dit_hidden"] == 3072

@@ -26,7 +26,7 @@ def test_do_restart_marks_fds_non_inheritable(monkeypatch):
     def _fake_execv(exe, argv, env=None):
         raise _Stop()
 
-    monkeypatch.setattr(os, "execve", _fake_execv)
+    monkeypatch.setattr(os, "execv", _fake_execv)
     monkeypatch.setattr(http_server, "_restart_argv",
                         lambda port=None: ["python", "-m", "localm"])
     monkeypatch.setattr(http_server, "_engine", None)
@@ -64,7 +64,7 @@ def test_hang_restart_forced_fallback_marks_fds_non_inheritable(monkeypatch):
 
     def _fake_execv(exe, argv, env=None):
         raise _Stop()
-    monkeypatch.setattr(os, "execve", _fake_execv)
+    monkeypatch.setattr(os, "execv", _fake_execv)
 
     app = SimpleNamespace(state=SimpleNamespace(instance_port=None,
                                                  instance_id=None))

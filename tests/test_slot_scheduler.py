@@ -19,7 +19,7 @@ import time
 
 import pytest
 
-from localm.inference.backends.base import WAITING_FOR_MODEL_STATUS
+from localm.inference.backends.base import WAITING_FOR_MODEL_STATUS, ContextCapacityExceededError
 from localm.inference.backends.llamacpp import _slots
 from localm.inference.backends.llamacpp._slots import (
     RESERVE_PAD, UNLIMITED_STEP, UNLOADED_MESSAGE, ExclusiveCancelled, SlotScheduler)
@@ -92,6 +92,16 @@ class _SimContext:
         self.step_choice = None   # (need, step, others) -> cells, or None for need
         self.step_calls = []
         self.recreate_fail = []
+        self.recreate_keep = []
+        self.ram_fits = None
+        # Cells system RAM holds for a new context plus the host copy of the
+        # caches a growth took (None: no limit); a recreate above it keeps the
+        # context, as the native RAM check does once the copy is in RAM.
+        self.ram_room = None
+        self.copied = 0
+        self.ram_asks = []
+        self.keep_above = None
+        self.by_memory = True
         self.stop = threading.Event()
         self.fail = None          # entries -> rc, or None to decode normally
         self.stops = []           # the stop check of each decode that had one
@@ -116,6 +126,9 @@ class _SimContext:
     def max_capacity(self):
         return self.max
 
+    def ceiling_by_memory(self):
+        return self.by_memory
+
     def target_ctx(self, needed):
         t = -(-needed // self.grow) * self.grow
         t = max(self.base, t)
@@ -123,6 +136,12 @@ class _SimContext:
 
     def vram_fit(self, target):
         return self.vram_fits(target) if callable(self.vram_fits) else self.vram_fits
+
+    def ram_fit(self, target, offload_kqv, carried=0):
+        self.ram_asks.append((target, offload_kqv, carried))
+        if self.ram_room is not None and target + carried > self.ram_room:
+            return False
+        return True if self.ram_fits is None else self.ram_fits(target, offload_kqv)
 
     def step_reserve(self, need, step, others):
         self.step_calls.append((need, step, others))
@@ -151,6 +170,12 @@ class _SimContext:
             self.cap = 0
             self.cells = {}
             raise RuntimeError("Not enough memory")
+        copied, self.copied = self.copied, 0
+        if ((target, offload_kqv) in self.recreate_keep
+                or (self.keep_above is not None and target > self.keep_above)
+                or (self.ram_room is not None and target + copied > self.ram_room)):
+            self.cells = {}
+            raise ContextCapacityExceededError("Not enough memory; the context is kept")
         self.cap = target
         self.cells = {}
 
@@ -236,7 +261,10 @@ class _SimContext:
 
     def state_get_all(self, seq, limit):
         cells = tuple(self.cells.get(seq, []))
-        return cells if 0 < len(cells) <= limit else None
+        if 0 < len(cells) <= limit:
+            self.copied += len(cells)
+            return cells
+        return None
 
     def state_set_all(self, seq, data):
         if self.copy_fail:
@@ -872,20 +900,24 @@ def test_a_failed_context_recreate_ends_the_running_and_the_waiting_reply(made):
     sched = made(ctx, 2)
 
     real_recreate = ctx.recreate
+    refusals = []
 
-    def refuse_once(target, offload_kqv):
-        ctx.recreate = real_recreate
+    def refuse_both_placements(target, offload_kqv):
+        refusals.append((target, offload_kqv))
+        if len(refusals) == 2:
+            ctx.recreate = real_recreate
         ctx.cap = 0
         ctx.cells = {}
         raise RuntimeError("Not enough memory to create a context")
 
-    ctx.recreate = refuse_once
+    ctx.recreate = refuse_both_placements
     running = sched.submit(PROMPTS[0], 150, _Sampler())
     next(running)
     growing = sched.submit(PROMPTS[1], 150, _Sampler())
     for stream in (running, growing):
         with pytest.raises(RuntimeError, match="Not enough memory"):
             _drain(stream)
+    assert [offload for _target, offload in refusals] == [True, False]
     rec = _collect(sched, PROMPTS[2], 5)
     assert rec["out"] == _reference(PROMPTS[2], 5)[0]
 
@@ -1691,6 +1723,184 @@ def test_a_promised_reply_whose_growth_fails_ends_with_the_error(made):
     assert len(out) > UNLIMITED_STEP
 
 
+def test_a_request_whose_growth_ram_cannot_hold_waits_for_the_running_reply(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=True)
+    ctx.ram_fits = lambda target, offload_kqv: target <= 512
+    sched = made(ctx, 2)
+    first = sched.submit(PROMPTS[0], 400, _Sampler())
+    got = [next(first)]
+    second = sched.submit(PROMPTS[1], 400, _Sampler())
+    results = {}
+    _run_threads([lambda: results.__setitem__("a", _drain(first)),
+                  lambda: results.__setitem__("b", _drain(second))], timeout=60)
+    rest, reason = results["a"]
+    assert (got + rest, reason) == _reference(PROMPTS[0], 400)
+    assert results["b"] == _reference(PROMPTS[1], 400)
+    assert ctx.recreated and all(target <= 512 for target, _kqv in ctx.recreated)
+
+
+def test_a_running_reply_grows_as_far_as_ram_holds_beside_the_copy_of_its_cache(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 512)
+    ctx.copy_limit = 1 << 20
+    ctx.ram_room = 2304
+    ctx.step_choice = _take_step
+    rec = _collect(made(ctx, 1), PROMPTS[0], 2000)
+    assert (rec["out"], rec["reason"]) == _reference(PROMPTS[0], 2000)
+    assert ctx.recreated == [(768, False), (1536, False), (2304, False)]
+    assert (2304, False, 581) in ctx.ram_asks and (1536, False, 581) in ctx.ram_asks
+
+
+def test_a_growth_that_fits_only_without_the_copy_decodes_the_cache_again(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=1024, grow=256, vram_fits=False)
+    ctx.copy_limit = 1 << 20
+    ctx.ram_room = 1024
+    rec = _collect(made(ctx, 1), PROMPTS[0], 0)
+    assert ctx.recreated == [(768, False), (1024, False)]
+    assert ctx.ram_asks[-2:] == [(1024, False, 581), (1024, False, 0)]
+    assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
+    assert len(PROMPTS[0]) + len(rec["out"]) == 1025
+    said = [str(s) for s in rec["statuses"]]
+    progress = [i for i, s in enumerate(said) if s.startswith("Processing prompt... (")]
+    assert progress and said[progress[-1]].endswith("(581 of 581 tokens)")
+    assert "Generating response..." in said[progress[-1] + 1:]
+
+
+def test_a_reply_promised_the_whole_window_stays_in_vram_while_it_is_short(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=65536, grow=256, vram_fits=lambda t: t <= 2048)
+
+    def _like_llamacpp(need, step, others):
+        small, full = ctx.target_ctx(step), ctx.target_ctx(need)
+        return step if ctx.vram_fit(small) and not ctx.vram_fit(full) else need
+    ctx.step_choice = _like_llamacpp
+    rec = _collect(made(ctx, 1), PROMPTS[0], 60000, sampler=_Sampler(eog_at=300))
+    assert len(rec["out"]) == 300 and rec["reason"] == "stop"
+    assert ctx.recreated and all(kqv for _target, kqv in ctx.recreated)
+    assert max(target for target, _k in ctx.recreated) <= 2048
+
+
+def test_a_refused_growth_leaves_the_running_reply_going(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=True)
+    ctx.keep_above = 1024
+    ctx.step_choice = _take_step
+    ctx.step_delay = 0.002
+    sched = made(ctx, 2)
+    small = sched.submit(PROMPTS[0], 200, _Sampler())
+    got = [next(small)]
+    big = sched.submit(PROMPTS[1], 1000, _Sampler())
+    results = {}
+
+    def _big():
+        try:
+            _drain(big)
+        except ContextCapacityExceededError as exc:
+            results["big"] = exc
+    _run_threads([lambda: results.__setitem__("small", _drain(small)), _big], timeout=60)
+    rest, reason = results["small"]
+    assert (got + rest, reason) == _reference(PROMPTS[0], 200)
+    assert isinstance(results["big"], ContextCapacityExceededError)
+    assert ctx.cap <= 1024 and any(target > 1024 for target, _k in ctx.recreated)
+
+
+def test_a_growth_vram_cannot_create_is_made_in_system_ram_at_the_same_size(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=1024, grow=256, vram_fits=True)
+    ctx.recreate_fail = [(768, True)]
+    sched = made(ctx, 1)
+    rec = _collect(sched, PROMPTS[0], 0)
+    assert ctx.recreated[:2] == [(768, True), (768, False)]
+    assert rec["reason"] == "length" and len(rec["out"]) > 256
+    assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
+
+
+def test_a_promised_reply_whose_growth_ram_cannot_hold_ends_there_and_the_next_completes(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256,
+                      vram_fits=lambda t: t <= 1536)
+    ctx.ram_fits = lambda target, offload_kqv: target <= 1536
+    ctx.step_choice = _take_step
+    ctx.step_delay = 0.002
+    sched = made(ctx, 2)
+    first = sched.submit(PROMPTS[0], 2000, _Sampler())
+    got = [next(first)]
+    second = sched.submit(PROMPTS[1], 700, _Sampler())
+    results = {}
+    _run_threads([lambda: results.__setitem__("a", _drain(first)),
+                  lambda: results.__setitem__("b", _drain(second))], timeout=90)
+    rest, reason = results["a"]
+    out = got + rest
+    assert reason == "length" and out == _reference(PROMPTS[0], len(out))[0]
+    assert 768 < len(PROMPTS[0]) + len(out) <= 1536
+    assert results["b"] == _reference(PROMPTS[1], 700)
+    assert not [target for target, _k in ctx.recreated if target > 1536]
+
+
+def test_a_growth_refused_with_the_context_kept_ends_the_reply_with_length(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
+    ctx.step_choice = _take_step
+    ctx.recreate_keep = [(1280, False)]
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 1000)
+    assert rec["reason"] == "length"
+    assert 0 < len(rec["out"]) < 1000
+    assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
+    assert ctx.cap == 768
+    assert _window_short(rec) == [{"have": 768, "wanted": 1280}]
+    again = _collect(sched, PROMPTS[1], 8)
+    assert (again["out"], again["reason"]) == _reference(PROMPTS[1], 8)
+    assert _window_short(again) == []
+
+
+def _window_short(rec):
+    return [{k: int(v) for k, v in st.args.items()} for st in rec["statuses"]
+            if getattr(st, "code", None) == "window_short"]
+
+
+def test_a_reply_with_no_budget_whose_growth_is_refused_says_the_window_is_short(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=True)
+    ctx.keep_above = 768
+    sched = made(ctx, 1)
+    rec = _collect(sched, PROMPTS[0], 0)
+    assert rec["reason"] == "length" and 256 < len(rec["out"]) <= 768
+    assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
+    assert ctx.cap == 768
+    assert _window_short(rec) == [{"have": 768, "wanted": 1280}]
+
+
+def test_a_reply_that_fills_the_models_trained_window_says_nothing_of_the_window(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=768, grow=256, vram_fits=True)
+    ctx.by_memory = False
+    sched = made(ctx, 1)
+    full = _collect(sched, PROMPTS[0], 0)
+    assert full["reason"] == "length" and ctx.cap == 768
+    assert full["out"] == _reference(PROMPTS[0], len(full["out"]))[0]
+    assert _window_short(full) == []
+
+
+def test_a_reply_at_a_ceiling_memory_sets_says_the_window_is_short(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=768, grow=256, vram_fits=True)
+    sched = made(ctx, 1)
+    full = _collect(sched, PROMPTS[0], 0)
+    assert full["reason"] == "length" and ctx.cap == 768
+    assert full["out"] == _reference(PROMPTS[0], len(full["out"]))[0]
+    assert _window_short(full) == [{"have": 768, "wanted": 1280}]
+
+
+def test_a_reply_that_reaches_its_budget_says_nothing_of_the_window(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=768, grow=256, vram_fits=True)
+    sched = made(ctx, 1)
+    budget = _collect(sched, PROMPTS[1], 40)
+    assert (budget["out"], budget["reason"]) == _reference(PROMPTS[1], 40)
+    assert _window_short(budget) == []
+
+
+def test_a_reply_cut_because_its_decode_finds_no_cells_says_the_window_is_short(made):
+    ctx = _SimContext(capacity=1024, n_ctx_max=1024, grow=256, vram_fits=True)
+    ctx.fail = lambda entries: 1 if any(seq == 0 and pos >= 40
+                                        for _t, pos, seq, _w in entries) else 0
+    sched = made(ctx, 1)
+    rec = _collect(sched, PROMPTS[0], 200)
+    assert rec["reason"] == "length" and 0 < len(rec["out"]) < 200
+    assert [w["have"] for w in _window_short(rec)] == [1024]
+
+
 def test_a_step_context_that_vram_cannot_hold_is_created_in_system_ram(made):
     ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
     ctx.step_choice = _take_step
@@ -1825,3 +2035,49 @@ def test_a_promised_reply_past_vram_grows_with_its_kv_cache_in_system_ram(made):
     rec = _collect(sched, PROMPTS[0], 1000)
     assert (rec["out"], rec["reason"]) == _reference(PROMPTS[0], 1000)
     assert (1280, False) in ctx.recreated
+
+
+def test_a_promised_reply_ram_cannot_hold_whole_grows_as_far_as_ram_holds(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
+    ctx.ram_fits = lambda target, offload_kqv: offload_kqv or target <= 1024
+    ctx.step_choice = _take_step
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 2000)
+    ref, _ = _reference(PROMPTS[0], 2000)
+    assert (1024, False) in ctx.recreated
+    assert not [r for r in ctx.recreated if r[0] > 1024]
+    assert rec["out"] == ref[:len(rec["out"])]
+    assert len(PROMPTS[0]) + len(rec["out"]) > 768
+    assert rec["reason"] == "length" and _window_short(rec)
+
+
+def test_a_promised_reply_with_no_ram_for_a_larger_context_ends_and_says_why(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
+    ctx.ram_fits = lambda target, offload_kqv: offload_kqv
+    ctx.step_choice = _take_step
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 1000)
+    ref, _ = _reference(PROMPTS[0], 1000)
+    assert not [r for r in ctx.recreated if r[1] is False]
+    assert rec["out"] == ref[:len(rec["out"])]
+    assert rec["reason"] == "length"
+    assert _window_short(rec) and _window_short(rec)[0]["have"] == 768
+
+
+def test_a_promised_reply_whose_promise_is_above_the_ceiling_grows_to_the_ceiling(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256)
+
+    def _vram_then_the_ceiling_falls(target):
+        if target > 512:
+            ctx.max = 1024
+            return False
+        return True
+    ctx.vram_fits = _vram_then_the_ceiling_falls
+    ctx.step_choice = _take_step
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 2000)
+    ref, _ = _reference(PROMPTS[0], 2000)
+    assert (1024, False) in ctx.recreated
+    assert rec["out"] == ref[:len(rec["out"])]
+    assert len(PROMPTS[0]) + len(rec["out"]) > 900
+    assert rec["reason"] == "length"

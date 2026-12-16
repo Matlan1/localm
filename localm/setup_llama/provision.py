@@ -14,10 +14,9 @@ from rich.markup import escape
 
 from localm.debuglog import logger
 from localm.setup_llama._common import console
-from localm.setup_llama.pins import _PINNED_TAG
 from localm.setup_llama.download import _human_mb, ArtifactError
 from localm.setup_llama.runtime_dir import _exit_runtime_in_use, RuntimeInUseError
-from localm.setup_llama.versions import _tag_for, tracks_latest
+from localm.setup_llama.versions import _tag_for, machine_release_tag, tracks_latest
 from localm.setup_llama.cuda import _CUDA_LINE
 from localm.setup_llama.load_probe import _is_abi_rejection, _name_missing_shared_lib
 import localm.setup_llama as _sl
@@ -193,8 +192,9 @@ _FLOOR_TAG_DESCRIPTION = "the confirmed build localm ships"
 
 def _floor_at_pinned_tag(chosen: str, with_cudart: bool, rejected_tag: str,
                          try_fn, detail: str) -> tuple:
-    """After our own ABI gate refused *rejected_tag*, fall back to _PINNED_TAG -
-    the one build we confirmed - and only from an install that had opted OUT of
+    """After our own ABI gate refused *rejected_tag*, fall back to the one build
+    we confirmed for this machine (``machine_release_tag()``: _PINNED_TAG, or
+    _MACOS_X64_TAG on an Intel Mac) - and only from an install that had opted OUT of
     it. Returns ``(ok, tag)``.
 
     LOUD IN EVERY BRANCH, including the ones that do nothing. That is the point:
@@ -220,6 +220,7 @@ def _floor_at_pinned_tag(chosen: str, with_cudart: bool, rejected_tag: str,
         replace a loud localm bug with a quiet unconfirmed runtime.
       * the pin itself then fails to load - reported with both causes."""
     pin = _sl.pinned_tag()
+    floor = machine_release_tag()
     if pin:
         console.print(
             f"[red]The pinned llama.cpp build {pin} does not load on this "
@@ -236,12 +237,12 @@ def _floor_at_pinned_tag(chosen: str, with_cudart: bool, rejected_tag: str,
     console.print("[dim]That is a mismatch between the release and this build of "
                   "localm, not a fault of your machine.[/dim]")
 
-    if rejected_tag == _PINNED_TAG or not tracks_latest():
+    if rejected_tag == floor or not tracks_latest():
         # No floor below the floor. Do not go hunting for some older release that
         # happens to load: that build is one nobody confirmed, and installing it
         # would turn a localm bug we can fix into a runtime we cannot vouch for.
         console.print(
-            f"[red]{_PINNED_TAG} is {_FLOOR_TAG_DESCRIPTION}, so there is no "
+            f"[red]{floor} is {_FLOOR_TAG_DESCRIPTION}, so there is no "
             "more-tested build to fall back to.[/red]")
         console.print("[dim]This means this localm and its own pinned llama.cpp "
                       "build disagree, which is a bug in localm rather than in "
@@ -250,28 +251,28 @@ def _floor_at_pinned_tag(chosen: str, with_cudart: bool, rejected_tag: str,
                       "example --tag b10361).[/dim]")
         return False, None
 
-    console.print(f"[yellow]Falling back to {_PINNED_TAG}, {_FLOOR_TAG_DESCRIPTION}"
+    console.print(f"[yellow]Falling back to {floor}, {_FLOOR_TAG_DESCRIPTION}"
                   f".[/yellow]")
     try:
-        try_fn(chosen, with_cudart, _PINNED_TAG)
+        try_fn(chosen, with_cudart, floor)
     except Exception as e:
-        console.print(f"[red]{_PINNED_TAG} could not be provisioned:[/red] {e}")
+        console.print(f"[red]{floor} could not be provisioned:[/red] {e}")
         return False, None
     ok, why = _chosen_backend_loads(chosen)
     if not ok:
-        console.print(f"[red]{_PINNED_TAG} did not load either:[/red] "
+        console.print(f"[red]{floor} did not load either:[/red] "
                       f"{why or 'unknown'}")
         return False, None
     # State the outcome AND why it is not what was asked for: a user who is not
     # told will report "localm installed an old runtime" as a bug.
-    console.print(f"[green]OK - llama.cpp {_PINNED_TAG} loads on this machine."
+    console.print(f"[green]OK - llama.cpp {floor} loads on this machine."
                   "[/green]")
-    console.print(f"[dim]Installed {_PINNED_TAG} rather than {rejected_tag}: you "
+    console.print(f"[dim]Installed {floor} rather than {rejected_tag}: you "
                   "asked to track upstream's newest (--tag latest) and that "
                   "release does not match this build of localm. Update localm "
                   "and re-run 'localm setup-llama --force' to move forward "
                   "again.[/dim]")
-    return True, _PINNED_TAG
+    return True, floor
 
 
 def _sycl_backend_note() -> str:

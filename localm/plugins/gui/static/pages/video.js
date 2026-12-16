@@ -59,6 +59,7 @@ const videoGallery = createGallery({
     $("video-steps").value = m.steps ?? "";
     $("video-cfg").value = m.cfg ?? "";
     if ($("video-flow-shift")) $("video-flow-shift").value = m.flow_shift ?? "";
+    if ($("video-high-noise-steps")) $("video-high-noise-steps").value = m.high_noise_steps ?? "";
     if (m.backend === "native") {
       // A clip made with the recommended set names the set, not a registered
       // model; that leaves the picker on its default (the recommended set).
@@ -88,6 +89,21 @@ export const videoModelPicker = createNativeModelPicker(
 
 const videoGen = createNativeGenControls({ prefix: "video" });
 
+/* The Start and End image fields by the workflow input role they fill. */
+const VIDEO_IMAGE_FIELDS = { start_image: "video-image", end_image: "video-end-image" };
+
+/* Mark the image fields an applied workflow takes (*inputs*: roles) with a
+   placeholder saying so, and clear the mark on the others. */
+function markWorkflowImages(inputs) {
+  for (const [role, id] of Object.entries(VIDEO_IMAGE_FIELDS)) {
+    const node = $(id);
+    if (!node) continue;
+    const wanted = inputs.includes(role);
+    node.dataset.workflowInput = wanted ? "1" : "";
+    node.placeholder = wanted ? t("video.workflowImagePlaceholder") : t("video.startImagePlaceholder");
+  }
+}
+
 /* The native workflow card: presets of models and the settings below. */
 export const videoWorkflowCard = createNativeWorkflowCard({
   media: "video", mountId: "video-native-workflows", picker: videoModelPicker, logId: "video-log",
@@ -98,14 +114,21 @@ export const videoWorkflowCard = createNativeWorkflowCard({
       width: nwfNumber("video-width"), height: nwfNumber("video-height"),
       steps: nwfNumber("video-steps"), cfg: nwfNumber("video-cfg"),
       flow_shift: nwfNumber("video-flow-shift"),
+      high_noise_steps: nwfNumber("video-high-noise-steps"), seed: nwfNumber("video-seed"),
       sample_method: $("video-sampler")?.value || null, scheduler: $("video-scheduler")?.value || null,
     }),
-    apply: (p) => {
+    inputs: () => Object.entries(VIDEO_IMAGE_FIELDS)
+      .filter(([, id]) => $(id) && ($(id).value.trim() || $(id).dataset.workflowInput === "1"))
+      .map(([role]) => role),
+    apply: (p, inputs = []) => {
+      markWorkflowImages(inputs);
       if (p.prompt) nwfSetField("video-prompt", p.prompt);
       if (p.negative_prompt !== undefined) nwfSetField("video-negative", p.negative_prompt);
       for (const [key, id] of [["width", "video-width"], ["height", "video-height"],
                                ["steps", "video-steps"], ["cfg", "video-cfg"],
-                               ["flow_shift", "video-flow-shift"]]) {
+                               ["flow_shift", "video-flow-shift"],
+                               ["high_noise_steps", "video-high-noise-steps"],
+                               ["seed", "video-seed"]]) {
         nwfSetField(id, p[key]);
       }
       if (p.seconds !== undefined) nwfSetField("video-seconds", p.seconds);
@@ -253,6 +276,8 @@ $("video-generate").onclick = async () => {
     Object.assign(body, videoGen.body());
     const shift = nwfNumber("video-flow-shift");
     if (shift !== null) body.flow_shift = shift;
+    const highSteps = nwfNumber("video-high-noise-steps");
+    if (highSteps !== null) body.high_noise_steps = highSteps;
   }
   await videoJobs.run(() => runVideoJob(async (log) => {
     const proceed = await checkModelsBeforeGenerate("video", log,

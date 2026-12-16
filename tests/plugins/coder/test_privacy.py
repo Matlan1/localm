@@ -391,9 +391,10 @@ class TestRunShellPrivacy:
 
     def test_no_privacy_flag_passes_the_parent_env(self, tmp_path):
         """Without _privacy, the command gets the parent environment (minus
-        the cache locations localm pinned), not the zeroed privacy one."""
-        from localm.config import user_command_env
+        the cache locations localm pinned, plus the output encoding of
+        command_env), not the zeroed privacy one."""
         from localm.plugins.coder.tools import tool_run_shell
+        from localm.plugins.coder.tools.base import command_env
 
         captured_kwargs = {}
 
@@ -408,7 +409,7 @@ class TestRunShellPrivacy:
         with patch_launch(side_effect=fake_run):
             tool_run_shell(tmp_path, "echo hi", _privacy=False)
 
-        assert captured_kwargs.get("env") == user_command_env()
+        assert captured_kwargs.get("env") == command_env()
 
 
 # ---------------------------------------------------------------------------

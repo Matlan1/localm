@@ -18,7 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from localm.inference.backends.gguf import GgufBackend
-from localm.inference.backends.llamacpp._sizing import grow_fits, grow_shortfall
+from localm.inference.backends.llamacpp._sizing import grow_fits
 from tests._bare_llama import make_bare_llama
 from tests.test_context_rightsize import _capacity_api, _generate
 from tests.test_slot_scheduler import (
@@ -68,10 +68,6 @@ class TestTheRule:
     def test_a_charge_that_fits_is_in_vram(self):
         assert grow_fits(100, 100) and grow_fits(0, 0) and grow_fits(-5, 0)
         assert not grow_fits(101, 100)
-
-    def test_the_shortfall_is_what_does_not_fit(self):
-        assert grow_shortfall(150, 100) == 50
-        assert grow_shortfall(100, 100) == 0 and grow_shortfall(-1, 100) == 0
 
 
 class TestTheGate:
@@ -141,6 +137,19 @@ class TestTheGate:
         assert "free=5000" in line and "charge=4096300" in line
         assert "kv=4096000 compute=300" in line
         assert line.endswith("-> KV in system RAM")
+
+    def test_the_debug_line_states_the_budget_and_usage_read_with_it(self, tmp_path, monkeypatch,
+                                                                     caplog):
+        b = _backend(tmp_path, per_token=1000)
+        b._llm = _with_compute(live=700, measured={8192: 1_000})
+        _free(monkeypatch, 5000)
+        monkeypatch.setattr("localm.gpu_usage.process_vram_budget",
+                            lambda: (14_292_000_000, 14_955_000_000))
+        with caplog.at_level(logging.DEBUG, logger="localm"):
+            b._check_context_fit(8192, current_ctx=4096, hint=False)
+        line = next(r.getMessage() for r in caplog.records
+                    if r.getMessage().startswith("ctx-grow fit:"))
+        assert "budget=14292000000 usage=14955000000" in line
 
 
 class TestTheComputeBufferIsCharged:

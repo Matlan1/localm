@@ -484,8 +484,41 @@ def image_cmd(prompt, negative, guidance, cfg, seed, input_image, denoise,
                    ".flac with ComfyUI]")
 @click.option("--seed", type=int, default=None, help="Reproducible seed.")
 @click.option("--steps", type=int, default=None,
-              help="Sampler steps (default 50 with ComfyUI, 8 natively).")
-@click.option("--cfg", type=float, default=None, help="Guidance (default 5.0 with ComfyUI).")
+              help="Sampler steps (default 50 with ComfyUI, 8 natively, 60 with ACE-Step v1).")
+@click.option("--cfg", type=float, default=None, help="Guidance (default 5.0 with ComfyUI, 15 with ACE-Step v1).")
+@click.option("--diffusion-model", default=None,
+              help="Registered model to use as the diffusion model for this song, instead "
+                   "of Settings > Media > Music (an ACE-Step v1 checkpoint or transformer "
+                   "selects the ACE-Step v1 engine; an ACE-Step 1.5 .safetensors model is "
+                   "converted once).")
+@click.option("--variant", type=click.Choice(["turbo", "base"]), default=None,
+              help="For an ACE-Step 1.5 .safetensors diffusion model without its config.json: "
+                   "turbo, or base (also for SFT models).")
+@click.option("--shift", type=float, default=None, help="Sampler shift (default 3.0 for ACE-Step v1).")
+@click.option("--sampler", default=None,
+              help="ACE-Step v1 sampler: euler (default), heun or pingpong.")
+@click.option("--lyrics-strength", type=float, default=None,
+              help="ACE-Step v1: scale of the lyrics conditioning, 0 to 10 (default 1).")
+@click.option("--guidance-type", type=click.Choice(["apg", "cfg", "cfg_star"]), default=None,
+              help="ACE-Step v1 guidance: apg (default), cfg or cfg_star.")
+@click.option("--omega", type=float, default=None, help="ACE-Step v1 omega scale (default 10).")
+@click.option("--guidance-interval", type=float, default=None,
+              help="ACE-Step v1: share of the steps, in the middle, that use guidance (default 0.5).")
+@click.option("--guidance-decay", type=float, default=None,
+              help="ACE-Step v1: how far the guidance scale falls toward the minimum, 0 to 1 (default 0).")
+@click.option("--min-guidance", type=float, default=None,
+              help="ACE-Step v1: lowest guidance scale when the decay is above 0 (default 3).")
+@click.option("--text-guidance", type=float, default=None,
+              help="ACE-Step v1 double-condition guidance: text scale (needs --lyric-guidance, both above 1).")
+@click.option("--lyric-guidance", type=float, default=None,
+              help="ACE-Step v1 double-condition guidance: lyric scale (needs --text-guidance).")
+@click.option("--no-erg-tag", is_flag=True, help="ACE-Step v1: do not weaken the unconditional tag encoding.")
+@click.option("--no-erg-lyric", is_flag=True, help="ACE-Step v1: do not weaken the unconditional lyric encoding.")
+@click.option("--no-erg-diffusion", is_flag=True,
+              help="ACE-Step v1: do not weaken the unconditional attention queries.")
+@click.option("--step-list", default=None,
+              help="ACE-Step v1: comma-separated step numbers to run from a schedule as long "
+                   "as the highest (euler and pingpong).")
 @click.option("--bpm", type=click.IntRange(10, 300), default=None,
               help="Tempo for an ACE-Step 1.5 ComfyUI workflow.")
 @click.option("--key", "keyscale", default=None, help='Key, e.g. "C major" (ACE-Step 1.5, ComfyUI).')
@@ -495,8 +528,11 @@ def image_cmd(prompt, negative, guidance, cfg, seed, input_image, denoise,
 @click.option("--reference-audio", "reference_audio", type=click.Path(exists=True), default=None,
               help="A file for the workflow's audio input (ComfyUI).")
 @_workflow_input_options
-def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, bpm, keyscale, timesignature,
-              language, reference_audio, inputs, sets):
+def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, diffusion_model, variant, shift, sampler,
+              lyrics_strength, guidance_type, omega, guidance_interval, guidance_decay,
+              min_guidance, text_guidance, lyric_guidance, no_erg_tag, no_erg_lyric,
+              no_erg_diffusion, step_list, bpm, keyscale, timesignature, language,
+              reference_audio, inputs, sets):
     """Generate a music track with ACE-Step, through the music plugin's backend:
     the built-in native one (ACE-Step 1.5 on KoboldCpp) or ComfyUI, as set in
     the music settings ('auto' uses ComfyUI when it is set up, else native).
@@ -518,9 +554,34 @@ def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, bpm, keyscale, time
     music_backend = _media_plugin("music", "backend")
     lyr = Path(lyrics).read_text(encoding="utf-8") if lyrics else None
     kwargs = {k: v for k, v in
-              (("seed", seed), ("steps", steps), ("cfg", cfg)) if v is not None}
+              (("seed", seed), ("steps", steps), ("cfg", cfg), ("shift", shift),
+               ("sampler_name", sampler), ("lyrics_strength", lyrics_strength))
+              if v is not None}
+    v1 = {k: v for k, v in
+          (("guidance_type", guidance_type), ("omega", omega),
+           ("guidance_interval", guidance_interval), ("guidance_decay", guidance_decay),
+           ("min_guidance", min_guidance), ("text_guidance", text_guidance),
+           ("lyric_guidance", lyric_guidance), ("oss_steps", step_list),
+           ("erg_tag", False if no_erg_tag else None),
+           ("erg_lyric", False if no_erg_lyric else None),
+           ("erg_diffusion", False if no_erg_diffusion else None)) if v is not None}
+    if v1:
+        kwargs["acestep_v1"] = v1
     _cfg = load_config()
     _s = music_backend.prepare_for_job(music_backend.settings(_cfg), _cfg)
+    if diffusion_model or variant:
+        from ..media.native_models import check_request
+        wanted = {k: v for k, v in (("dit", diffusion_model), ("variant", variant)) if v}
+        try:
+            choice, _ = check_request(wanted, None, "music")
+        except Exception as e:  # noqa: BLE001
+            console.print(f"[red]{escape(str(getattr(e, 'detail', e)))}[/red]")
+            sys.exit(2)
+        refused = music_backend.native_choice_refusal(_s, choice)
+        if refused:
+            console.print(f"[red]{escape(refused)}[/red]")
+            sys.exit(2)
+        _s = music_backend.apply_job_choice(_s, choice, _cfg)
     encoder = {k: v for k, v in (("bpm", bpm), ("keyscale", keyscale),
                                  ("timesignature", timesignature), ("language", language))
                if v is not None}
@@ -548,7 +609,7 @@ def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, bpm, keyscale, time
 @click.option("--negative", default=None,
               help="Negative prompt (default suppresses blur/watermarks).")
 @click.option("-d", "--duration", default=5.0, show_default=True,
-              help="Clip length in seconds, 1 to 20 (snapped to Wan's 4k+1 frame "
+              help="Clip length in seconds, 0.1 to 20 (snapped to Wan's 4k+1 frame "
                    "rule; ~5s is the model's native length).")
 @click.option("--fps", default=24, show_default=True, help="Frame rate.")
 @click.option("--width", type=int, default=None,

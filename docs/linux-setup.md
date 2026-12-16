@@ -6,7 +6,8 @@ native llama.cpp library and a few setup scripts differ from Windows.
 > **macOS is experimental.** On Apple Silicon `setup.sh` defaults to the Metal
 > llama.cpp build (choice 1 in the interactive picker, on Apple
 > Silicon only); Intel Macs default to the `cpu` backend and get the macOS x64
-> build, since no Metal build targets them. On macOS the picker lists only the
+> build, since no Metal build targets them; that build is llama.cpp b13170, the
+> last confirmed release with one. On macOS the picker lists only the
 > backends with a macOS build: `cpu`, `metal` on Apple Silicon, and your own
 > build. A CI job on an Apple Silicon runner (daily, and on changes to
 > detection or provisioning code) installs with `setup.sh --yes`, checks that

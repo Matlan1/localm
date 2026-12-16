@@ -53,8 +53,8 @@ from localm.media.managed_comfy_provision import (
 # A tagged, known-version ComfyUI to fetch fresh. A fixed CONSTANT here; advancing
 # it and carrying localm's own patches on top of it is stage S4's job.
 COMFYUI_REPO = "https://github.com/comfyanonymous/ComfyUI.git"
-COMFYUI_PINNED_COMMIT = "4ff9e8438fef74e5953a852e9ce22b738f0c837a"
-COMFYUI_PINNED_VERSION = "v0.47.0"
+COMFYUI_PINNED_COMMIT = "81ede5430d11d1b4020e8bf0d84fbf990896696e"
+COMFYUI_PINNED_VERSION = "v0.49.0"
 
 # The FIRST upstream release tag carrying comfy_extras/nodes_multigpu.py, i.e. the
 # per-component placement nodes (SelectModelDevice/SelectCLIPDevice/SelectVAEDevice).
@@ -118,7 +118,7 @@ def comfy_torch_spec(det=None) -> ComfyTorchSpec:
         return ComfyTorchSpec("xpu", ("torch", "torchvision"),
                               index_url=hwdetect.pytorch_index_url("xpu"))
     if "amd" in vendors:
-        fam = hwdetect.amd_family(det)
+        fam = hwdetect.amd_torch_family(det)
         index = hwdetect.amd_rocm_index(fam)
         if index:
             return ComfyTorchSpec(

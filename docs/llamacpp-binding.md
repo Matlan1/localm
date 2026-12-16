@@ -30,8 +30,13 @@
 | `_gpu_targets.py` | Checks the installed ROCm runtime's GPU kernels against the card's gfx target after a native fault, so the error can name the unsupported card and the `localm setup-llama` command that fixes it |
 | `_budget_drop.py` | `BudgetDropTracker`: whether another program's video memory use lowered a loaded model's Windows video memory budget, and how much of the model Windows moved to system RAM since |
 | `_weight_pieces.py` | `weight_pieces()`: on Windows, loads a model's GPU weights in allocations of at most 1 GiB on CUDA and ROCm, so Windows can move them to system RAM and back one at a time |
+| `_dry_load.py` | Child process that asks the runtime whether it accepts a GGUF file's tensor table, on the CPU and reading no weights (used by the model scan) |
 | `_logtap.py` | One `llama_log_set` callback that forwards every native log line to stderr and records each device `compute buffer size` line, so the buffer a context reserves is known before and after it is created |
 | `_vram_probe.py` | Standalone daemon entry point that answers the native ggml backend's VRAM-view query out-of-process, so a native abort inside the query cannot take down the caller |
+| `_measured.py` | The video memory a load needs, read from the runtime by the probe daemon and kept per model file, runtime and settings |
+| `_breakdown.py` | Reads `llama_get_memory_breakdown` (per buffer type: weights, KV cache and recurrent state, compute buffers) and refuses a read that fails its checks |
+| `_alloc_guard.py` | Lets a context be created only while its device allocations fit the video memory left under the budget Windows offers the card |
+| `_mapped_pages.py` | Releases the pages a memory-mapped load read from the process's working set on Windows |
 | `__init__.py` | Exports `LlamaCpp` |
 
 ## DLL Loading (`_loader.py`)

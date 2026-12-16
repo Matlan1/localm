@@ -178,6 +178,12 @@ class SharedEngineBackend(BaseLLMBackend):
         return getattr(self._local, "finish", "")
 
     @property
+    def last_window_short(self) -> bool:
+        """True when this thread's most recent generation reported that its
+        context could not grow (a ``window_short`` status)."""
+        return bool(getattr(self._local, "window_short", False))
+
+    @property
     def last_grammar_dropped(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
         """True when this thread's most recent generation ran to its end without
         the grammar it was given (the engine's ``last_grammar_dropped``); False
@@ -287,6 +293,20 @@ class SharedEngineBackend(BaseLLMBackend):
             return None
         return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
 
+    def _status_watch(self, on_status: Optional[Callable[[str, Optional[str]], None]]
+                      ) -> Callable[[str, Optional[str]], None]:
+        """A status sink that notes a ``window_short`` status for
+        :attr:`last_window_short` and passes every status on to *on_status*
+        (when given). Resets the note."""
+        self._local.window_short = False
+
+        def _watch(text: str, code: Optional[str] = None) -> None:
+            if code == "window_short":
+                self._local.window_short = True
+            if on_status is not None:
+                on_status(text, code)
+        return _watch
+
     def chat(self, messages: list[dict], **kwargs) -> str:
         self._local.usage = {}
         self._local.reasoning = ""
@@ -294,6 +314,7 @@ class SharedEngineBackend(BaseLLMBackend):
         self._local.grammar_dropped = False
         self._check_cancelled()
         gen = self._gen(kwargs)
+        gen["on_status"] = engine_status_relay(self._status_watch(None))
         parts: list[str] = []
         with self._lock:
             self._check_cancelled()
@@ -325,8 +346,7 @@ class SharedEngineBackend(BaseLLMBackend):
         self._local.grammar_dropped = False
         self._check_cancelled()
         gen = self._gen(kwargs)
-        if on_status is not None:
-            gen["on_status"] = engine_status_relay(on_status)
+        gen["on_status"] = engine_status_relay(self._status_watch(on_status))
         parts: list[str] = []
         reasoning_parts: list[str] = []
         splitter = ThinkSplitter(exit_marker=_exit_marker(gen))
@@ -374,3 +394,17 @@ class SharedEngineBackend(BaseLLMBackend):
         except Exception:
             return None
         return cap if isinstance(cap, int) and cap > 0 else None
+
+    def refresh_context_capacity(self) -> Optional[int]:
+        """:meth:`context_capacity` after the engine recomputed its context
+        ceiling from the memory available now (``refresh_context_capacity``,
+        when it has one). A failed refresh is logged at DEBUG."""
+        refresh = getattr(self._engine, "refresh_context_capacity", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception as exc:
+                from localm.debuglog import logger
+                logger.debug("coder context: refreshing the window failed (%s)",
+                             type(exc).__name__)
+        return self.context_capacity()

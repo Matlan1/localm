@@ -14,7 +14,9 @@ whatever their results, and passes only when:
     touches a mutation-tested module never merges without that module's
     result. With no shard selected a skipped mutation-test is neutral;
   - without the `full-ci` label: python-pr-gate and python-pr-gate-windows
-    succeeded and the change is not a release (VERSION is unchanged);
+    succeeded and the change is not a release (VERSION is unchanged), or
+    the pull request is tested from a commit whose two-platform matrix
+    finished (``--since``, the file scripts/tests_since.py wrote);
   - with the `full-ci` label: the test matrix and gui-tests succeeded.
 
 The two-platform matrix runs at release, not on an ordinary pull request: a
@@ -38,7 +40,8 @@ The verdict, the results and the matched categories are printed, and appended
 to the file named by GITHUB_STEP_SUMMARY when that variable is set. Exit
 status 0 is a pass, 1 a fail.
 
-Stdlib only; imports scripts/affected_tests.py and scripts/run_affected_tests.py.
+Stdlib only; imports scripts/affected_tests.py, scripts/run_affected_tests.py and
+scripts/tests_since.py.
 """
 
 from __future__ import annotations
@@ -57,6 +60,7 @@ if str(SCRIPTS) not in sys.path:
 
 import affected_tests  # noqa: E402
 import run_affected_tests  # noqa: E402
+import tests_since  # noqa: E402
 
 LABEL = "full-ci"
 JOBS = ("python-pr-gate", "python-pr-gate-windows", "lint", "gui-tests", "test", "mutation-scope", "mutation-test")
@@ -118,6 +122,7 @@ CATEGORIES: dict[str, tuple[str, ...]] = {
         ".github/workflows/**",
         "scripts/affected_tests.py",
         "scripts/run_affected_tests.py",
+        "scripts/tests_since.py",
         "scripts/merge_policy.py",
         "scripts/check_coverage_floors.py",
     ),
@@ -186,9 +191,11 @@ class Verdict:
 
 def decide(full_ci: bool, results: dict[str, str],
            categories: dict[str, list[str]],
-           mutation_modules: list[str] | None = None) -> Verdict:
+           mutation_modules: list[str] | None = None, matrix_at: str = "") -> Verdict:
     """Apply the policy to the label state, the needed jobs' results, the
-    matched categories and the mutation shards mutation-scope selected."""
+    matched categories and the mutation shards mutation-scope selected.
+    *matrix_at* is the commit whose finished matrix the pull request's tests
+    start from, "" when there is none."""
     reasons: list[str] = []
     state = {job: results.get(job, "missing") for job in JOBS}
     for job in JOBS:
@@ -202,7 +209,7 @@ def decide(full_ci: bool, results: dict[str, str],
         reasons.append(
             f"mutation-test: {state['mutation-test']} (must be success: this change "
             f"needs the mutation shards of {', '.join(mutation_modules)})")
-    if not full_ci and RELEASE in categories:
+    if not full_ci and not matrix_at and RELEASE in categories:
         reasons.append(
             f"this is a release ({', '.join(categories[RELEASE])} changed) and a release "
             f"runs the two-platform test matrix, which runs only on a pull request "
@@ -213,11 +220,12 @@ def decide(full_ci: bool, results: dict[str, str],
 
 
 def evaluate(full_ci: bool, results: dict[str, str], base: str,
-             files: list[str] | None, mutation_modules: list[str] | None = None) -> Verdict:
+             files: list[str] | None, mutation_modules: list[str] | None = None,
+             matrix_at: str = "") -> Verdict:
     """The verdict for the change git reports since the merge base with *base*
     (or *files*)."""
     changed = files if files is not None else affected_tests.changed_files(base)[0]
-    return decide(full_ci, results, classify(changed), mutation_modules)
+    return decide(full_ci, results, classify(changed), mutation_modules, matrix_at)
 
 
 def render_summary(verdict: Verdict) -> str:
@@ -274,11 +282,17 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--files", nargs="*", help="use these changed paths instead of git")
     ap.add_argument("--mutation-modules", type=_parse_modules, default=None, metavar="JSON",
                     help="the mutation shards mutation-scope selected, a JSON list of stems")
+    ap.add_argument("--since", type=Path, metavar="FILE",
+                    help="the file scripts/tests_since.py wrote")
     args = ap.parse_args(argv)
     if args.mutation_modules is None:
         ap.error("--mutation-modules is required (mutation-scope's `modules` output)")
+    matrix_at = ""
+    if args.since is not None:
+        base = json.loads(args.since.read_text(encoding="utf-8"))["base"]
+        matrix_at = "" if base == tests_since.MASTER else base
     verdict = evaluate(args.full_ci == "true", dict(args.result), args.base, args.files,
-                       args.mutation_modules)
+                       args.mutation_modules, matrix_at)
     run_affected_tests._publish(render_summary(verdict))
     return 0 if verdict.ok else 1
 

@@ -35,7 +35,8 @@ jobs:
       - name: Run the fuzzers
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1  # v1
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          # Empty: the action looks up no corpus or earlier build in the repository.
+          github-token: ""
           fuzz-seconds: 120
           mode: code-change
           sanitizer: address

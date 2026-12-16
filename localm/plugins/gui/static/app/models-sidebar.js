@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { buildEmptyHint, chat, lsSetScoped } from "./chat.js";
 import { recordGuiError } from "./client-log.js";
-import { $, GIB, SHELL_TOKEN, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, localizeServerNotes, openModal, readSSE, streamJob, toast } from "./helpers.js";
+import { $, GIB, SHELL_TOKEN, askAndConvert, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, localizeServerNotes, openModal, readSSE, streamJob, toast } from "./helpers.js";
 import { applyI18n, onLanguageReload, t, tn } from "./i18n.js";
 import { interruptedCount, loadInterrupted, onInterruptedChange, renderInterrupted } from "./interrupted-pulls.js";
 import { refreshPerfEstimate } from "./settings-perf.js";
@@ -68,6 +68,7 @@ export function setStatus(state, text) {
 // psutil -> no CPU/RAM). VRAM shows used/total when the used figure is known,
 // and an explicitly labelled "N GB total" when it is not.
 export function renderHwStats(data) {
+  noteConversion((data && data.converting) || null);
   const el = $("hw-stats");
   if (!el) return;
   const gib = (b) => (b / GIB).toFixed(1);
@@ -189,7 +190,7 @@ export let _hwStatsTimer = null;
 
 function _startPolling() {
   if (_hwStatsTimer) return;
-  _hwStatsTimer = setInterval(() => { pollHwStats(); pollActivity(); }, _liveIntervalMs);
+  _hwStatsTimer = setInterval(() => { pollHwStats(); pollActivity(); pollLoadNotices(); }, _liveIntervalMs);
 }
 
 function _stopPolling() {
@@ -203,6 +204,7 @@ export function isLiveOpen() {
 function _applyLiveFrame(ev) {
   if (ev.type === "stats") renderHwStats(ev.data);
   else if (ev.type === "activity") _applyActivity(ev);
+  else if (ev.type === "load_notices") applyLoadNotices(ev.notices);
 }
 
 function _noteLiveFallback(why) {
@@ -278,6 +280,7 @@ export function startHwStats(intervalMs = 2500) {
   _liveIntervalMs = intervalMs;
   pollHwStats();
   pollActivity();   // ADR-0008 U4: folded into this existing poll, not a new timer
+  pollLoadNotices();
   loadInterrupted();
   _liveWanted = typeof document === "undefined" || !document.hidden;
   _liveBackoffMs = LIVE_BACKOFF_MIN_MS;
@@ -288,7 +291,7 @@ export function startHwStats(intervalMs = 2500) {
       _closeLive();
       return;
     }
-    pollHwStats(); pollActivity();   // refresh promptly on tab focus
+    pollHwStats(); pollActivity(); pollLoadNotices();   // refresh promptly on tab focus
     if (!_liveWanted) {
       _liveWanted = true;
       _liveBackoffMs = LIVE_BACKOFF_MIN_MS;
@@ -296,6 +299,175 @@ export function startHwStats(intervalMs = 2500) {
       _openLive();
     }
   });
+}
+
+// --------------------------------------------------------------------------- //
+//  Load notices: a model load that failed or was refused, from any path (the   //
+//  launcher's preload, a switch, an API call). The server keeps them; they     //
+//  arrive on the live stream and from GET /api/load-notices.                   //
+// --------------------------------------------------------------------------- //
+
+let _loadNotices = [];
+// model -> the `at` of the notice the person dismissed; a newer notice shows again.
+const _dismissedNotices = new Map();
+
+/** The notices the server last reported. */
+export function loadNotices() {
+  return _loadNotices;
+}
+
+/** Replace the notices shown with *list* (the server's whole list). */
+export function applyLoadNotices(list) {
+  _loadNotices = Array.isArray(list) ? list : [];
+  renderLoadNotices();
+}
+
+/** Read GET /api/load-notices and show it. A read that fails keeps what is shown. */
+export async function pollLoadNotices() {
+  try {
+    const r = await fetch("/api/load-notices", { headers: authHeaders() });
+    if (!r.ok) return;
+    applyLoadNotices((await r.json()).notices);
+  } catch { /* transient - keep the notices shown */ }
+}
+
+function _noticeButton(label, onClick) {
+  const b = el("button", "btn-secondary", label);
+  b.onclick = onClick;
+  return b;
+}
+
+const _openView = (name) => {
+  if (typeof window.showView === "function") window.showView(name);
+};
+
+// notice code -> the one action its card offers: the label key, whether it needs
+// the owner, whether it only applies to a chat model, and what it does.
+const _NOTICE_ACTIONS = {
+  damaged: { label: "remove", owner: true, chat: true,
+    run: (n, b) => window.removeModelWithConfirm?.(n.model, b) },
+  files_missing: { label: "remove", owner: true, chat: true,
+    run: (n, b) => window.removeModelWithConfirm?.(n.model, b) },
+  unreadable: { label: "tryAgain", chat: true, run: (n) => _loadAgain(n.model) },
+  crash: { label: "tryAgain", chat: true, run: (n) => _loadAgain(n.model) },
+  load_failed: { label: "tryAgain", chat: true, run: (n) => _loadAgain(n.model) },
+  unsupported: { label: "chooseModel", chat: true, run: () => _openView("models") },
+  reconvert: { label: "chooseModel", chat: true, run: () => _openView("models") },
+  runtime_missing: { label: "installRuntime", owner: true,
+    run: () => window.installRuntimeFromElsewhere?.() },
+  runtime_broken: { label: "repairRuntime", owner: true,
+    run: () => window.installRuntimeFromElsewhere?.() },
+  needs_conversion: { label: "convert", owner: true, chat: true,
+    run: (n) => _loadAgain(n.model) },
+  newer_runtime: { label: "checkUpdates", owner: true, run: () => {
+    _openView("settings");
+    window.gotoSettingsSection?.("sec-updates");
+  } },
+  no_memory: { label: "contextSize", owner: true, chat: true,
+    run: () => window.gotoSetting?.("n_ctx") },
+};
+
+// Codes whose card shows the server's finding under the translated sentence;
+// these show the whole reason there when the server sent no short finding.
+const _REASON_AS_DETAIL = new Set(["unsupported", "load_failed"]);
+
+/** The card for one notice: why the model was not loaded and the action that fixes it. */
+export function loadNoticeCard(n) {
+  const card = el("div", "load-notice");
+  card.dataset.model = n.model;
+  card.dataset.code = n.code;
+  card.appendChild(el("h4", "", t("loadNotice.title", { model: n.model })));
+  const customCode = n.code === "custom_code";
+  if (customCode) {
+    for (const key of ["ownsCode", "onlyIfAllowed", "whatAllowingMeans"]) {
+      card.appendChild(el("p", "", t(`loadNotice.customCode.${key}`)));
+    }
+    let after = "loadNotice.customCode.askOwner";
+    if (n.owner) after = n.stale ? "loadNotice.staleNote" : "loadNotice.customCode.afterAllowing";
+    card.appendChild(el("p", "sub", t(after)));
+  } else if (n.code === "refused" || !_NOTICE_ACTIONS[n.code]) {
+    card.appendChild(el("p", "load-notice-reason", n.reason));
+  } else {
+    card.appendChild(el("p", "load-notice-reason", t(`loadNotice.text.${n.code}`)));
+    const detail = n.detail || (_REASON_AS_DETAIL.has(n.code) ? n.reason : "");
+    if (detail) card.appendChild(el("p", "sub load-notice-detail", detail));
+    if (_NOTICE_ACTIONS[n.code].owner && !n.owner) {
+      card.appendChild(el("p", "sub", t("loadNotice.askOwner")));
+    }
+  }
+  const actions = el("div", "actions");
+  const fix = customCode ? null : _NOTICE_ACTIONS[n.code];
+  if (fix && (n.owner || !fix.owner) && (!fix.chat || (n.kind || "chat") === "chat")) {
+    const button = _noticeButton(t(`loadNotice.action.${fix.label}`), () => fix.run(n, button));
+    actions.appendChild(button);
+  }
+  if (customCode && n.owner && n.fix && n.fix.kind === "setting") {
+    actions.appendChild(_noticeButton(t("loadNotice.openSetting"), () => {
+      if (typeof window.gotoSetting === "function") window.gotoSetting(n.fix.key);
+    }));
+  }
+  if (customCode && n.owner) {
+    actions.appendChild(_noticeButton(t("loadNotice.loadAgain", { model: n.model }),
+      () => _loadAgain(n.model)));
+  }
+  if (!customCode && n.previous) {
+    actions.appendChild(_noticeButton(t("loadNotice.loadPrevious", { model: n.previous }),
+      () => _loadAgain(n.previous)));
+  }
+  actions.appendChild(_noticeButton(t("loadNotice.dismiss"), () => {
+    _dismissedNotices.set(n.model, n.at);
+    renderLoadNotices();
+    _forgetNoticeOnServer(n.model);
+  }));
+  card.appendChild(actions);
+  return card;
+}
+
+/** Tell the server to forget the notice of *model*, so no other page shows it again. */
+async function _forgetNoticeOnServer(model) {
+  try {
+    await fetch("/api/load-notices/dismiss", {
+      method: "POST",
+      headers: { ...authHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ model }),
+    });
+  } catch { /* the card stays hidden on this page */ }
+}
+
+async function _loadAgain(model) {
+  try {
+    await switchModel(model);
+  } catch (e) {
+    await toastLoadFailure(model, "models.switch.loadFailedToast", e);
+  }
+}
+
+/** Toast the failure *e* of loading *model* with the message *key*, unless the server
+ *  holds a card for the model that is showing: the card carries the reason, so the
+ *  toast would say it a second time. */
+export async function toastLoadFailure(model, key, e) {
+  await pollLoadNotices();
+  if (_loadNotices.some((n) => n.model === model && _dismissedNotices.get(n.model) !== n.at)) return;
+  toast(t(key, { message: e.message }), true);
+}
+
+// container id -> JSON of the notices drawn into it
+const _drawnNotices = new Map();
+
+/** Draw the notices that were not dismissed into the chat view and the Models page.
+ *  A container whose notices did not change is left as it is, so focus stays on a
+ *  card's button and a screen reader does not announce the card again. */
+export function renderLoadNotices() {
+  const shown = _loadNotices.filter((n) => _dismissedNotices.get(n.model) !== n.at);
+  const key = JSON.stringify(shown);
+  for (const id of ["chat-load-notice", "models-load-notice"]) {
+    const box = $(id);
+    if (!box) continue;
+    if (_drawnNotices.get(id) === key && box.isConnected) continue;
+    _drawnNotices.set(id, key);
+    box.replaceChildren(...shown.map(loadNoticeCard));
+    box.hidden = shown.length === 0;
+  }
 }
 
 // --------------------------------------------------------------------------- //
@@ -1106,10 +1278,27 @@ const SCAN_PROBLEM_LABEL = {
   "not-finished": "models.integrity.pending",
 };
 
+// The two scan-mark settings (models_show_scan_marks, models_show_unsafe_flag)
+// as the last /api/models answer sent them.
+let _scanMarks = false;
+let _unsafeFlag = true;
+
+export function setScanMarkSettings(data) {
+  _scanMarks = !!data && data.show_scan_marks === true;
+  _unsafeFlag = !data || data.show_unsafe_flag !== false;
+}
+
+// Whether a model list draws the scan state *key* (a `scan_problem` key; any
+// other string for a state that is no problem): every state with the marks on,
+// with them off only an unsafe file, and that only with its setting on.
+export function scanMarkShown(key) {
+  return _scanMarks || (_unsafeFlag && key === "unsafe-file");
+}
+
 // The scan problem of model row *m* in brackets with a trailing space, "" for a
-// model without one.
+// model without one or whose state the lists do not draw.
 export function scanProblemPrefix(m) {
-  const key = m && SCAN_PROBLEM_LABEL[m.scan_problem];
+  const key = m && scanMarkShown(m.scan_problem) && SCAN_PROBLEM_LABEL[m.scan_problem];
   return key ? `[${t(key)}] ` : "";
 }
 
@@ -1179,13 +1368,36 @@ function _announcedLoading(peerRoute) {
   return loading;
 }
 
+// The model file the server is converting now ({model, pct}), or null.
+let _conversion = null;
+
+/** Announce a running conversion in the status pill and the chat area, and put
+ *  the pill back when it ends. */
+export function noteConversion(conversion) {
+  const was = _conversion;
+  _conversion = conversion;
+  if (conversion) {
+    setStatus("busy", t("sidebar.status.converting",
+      { model: conversion.model, pct: conversion.pct }));
+  } else if (was) {
+    if (_switchingTo) setStatus("busy", t("sidebar.status.loading", { model: _switchingTo }));
+    else setStatus("ok", "");
+  }
+  if (conversion || was) _renderLoadBanner();
+}
+
 /** Show or hide the chat area's loading line to match the load in flight. */
 function _renderLoadBanner() {
   const banner = $("chat-load-banner");
   if (!banner) return;
   const loading = _announcedLoading(_peerSelected !== null);
-  banner.textContent = loading ? t("chat.modelLoadingBanner", { model: loading }) : "";
-  banner.hidden = !loading;
+  if (_conversion) {
+    banner.textContent = t("chat.modelConvertingBanner",
+      { model: _conversion.model, pct: _conversion.pct });
+  } else {
+    banner.textContent = loading ? t("chat.modelLoadingBanner", { model: loading }) : "";
+  }
+  banner.hidden = !loading && !_conversion;
   _releaseLoadWaiters();
 }
 
@@ -1315,6 +1527,7 @@ export async function refreshModels() {
     modelCache = (data && Array.isArray(data.models))
       ? data
       : { models: [], active: (data && data.active) || "" };
+    setScanMarkSettings(data);
     if (publishedMeanwhile) {
       // This reply was asked for before a switch published the active model, so
       // it describes the earlier state: the list is refreshed, the active model
@@ -1891,6 +2104,12 @@ export async function switchModel(model, { local = false, activate = true, selec
       repeatError: (d) => d.detail || t("sidebar.status.loadFailed"),
       beforeRetry: () => setStatus("busy", t("sidebar.status.loading", { model })),
       ask: async (d) => {
+        if (d.reason === "needs_conversion") {
+          // Converting makes its own job; the model it leaves is then loaded.
+          const ready = await askAndConvert(d.model, d.detail);
+          if (ready) setTimeout(() => switchModel(ready, { local, activate, select }), 0);
+          return null;
+        }
         const notChat = d.reason === "not_chat_model";
         const unloadAsk = d.reason === "unload_ask";
         if (d.reason === "unload_choice") {
@@ -1919,6 +2138,7 @@ export async function switchModel(model, { local = false, activate = true, selec
     // A failed load ends the busy pill and re-reads the server's model state.
     _lastLoadFailed = model;
     _endSwitch(model);
+    pollLoadNotices();
     setStatus("err", t("sidebar.status.loadFailed"));
     _holdLoadFailed = true;
     _showServedModel();
@@ -1926,6 +2146,7 @@ export async function switchModel(model, { local = false, activate = true, selec
     throw e;
   }
   _endSwitch(model);
+  pollLoadNotices();
   if (data.status === "superseded" || data.status === "cancelled") return data;
   if (!select) {
     await refreshModels();
@@ -2086,7 +2307,7 @@ modelSelect.onchange = async () => {
       refreshPerfEstimate();
     }
   } catch (e) {
-    toast(t("models.switch.loadFailedToast", { message: e.message }), true);
+    await toastLoadFailure(model, "models.switch.loadFailedToast", e);
   }
 };
 
@@ -2163,6 +2384,8 @@ if (sidebarUnloadBtn) {
 // The model dropdown's placeholder and the status pill are written by
 // refreshModels, so they are redrawn when the interface language changes.
 onLanguageReload(() => {
+  _drawnNotices.clear();
+  renderLoadNotices();
   refreshModels();
   if (_installEnv) applyInstallUI(_installEnv);
 });

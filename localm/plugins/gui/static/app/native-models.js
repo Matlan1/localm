@@ -25,6 +25,7 @@ const NM_MUSIC_KEYS = {
   text_encoder: "nativeModels.music.textEncoder",
   vae: "nativeModels.music.vae",
   lm: "nativeModels.music.lm",
+  vocoder: "nativeModels.music.vocoder",
 };
 const NM_MAX_LORAS = 8;
 
@@ -505,13 +506,17 @@ export function createNativeGenControls({ prefix }) {
 
 /** The music picker: one select per ACE-Step component. A refresh drops a
  *  remembered component the server no longer lists. */
-export function createMusicModelPicker({ mountId }) {
+export function createMusicModelPicker({ mountId, onChange = () => {} }) {
   const storeKey = "localm.nativeModels.music";
   let state = nmLoad(storeKey, {});
   let data = null;
 
   window.addEventListener("localm:model-renamed", (e) => {
-    if (nmRenamed({ models: state }, e.detail.from, e.detail.to)) nmSave(storeKey, state);
+    const slots = Object.fromEntries(Object.entries(state).filter(([k]) => NM_MUSIC_KEYS[k]));
+    if (nmRenamed({ models: slots }, e.detail.from, e.detail.to)) {
+      Object.assign(state, slots);
+      nmSave(storeKey, state);
+    }
   });
 
   async function refresh() {
@@ -526,6 +531,7 @@ export function createMusicModelPicker({ mountId }) {
     if (data.components && typeof data.components === "object") {
       let dropped = false;
       for (const key of Object.keys(state)) {
+        if (key === "variant") continue;
         if (!(comps[key] || []).some((it) => it.name === state[key])) {
           delete state[key];
           dropped = true;
@@ -533,20 +539,119 @@ export function createMusicModelPicker({ mountId }) {
       }
       if (dropped) nmSave(storeKey, state);
     }
+    render();
+  }
+
+  /** The chosen DiT's kind: "checkpoint" (an ACE-Step v1 all-in-one file, which
+   *  carries its own text encoder, VAE and vocoder), "parts" (an ACE-Step v1
+   *  transformer, which takes its UMT5 text encoder, DCAE and vocoder in their slots
+   *  and has no planner) or "" (ACE-Step 1.5, which has no separate vocoder). */
+  function ditKind() {
+    if (!data) return "";
+    if (!state.dit) {
+      if (data.current_kind !== undefined) return data.current_kind;
+      return data.current_engine === "acestep-v1" ? "checkpoint" : "";
+    }
+    const dits = (data.components && data.components.dit) || [];
+    const it = dits.find((x) => x.name === state.dit);
+    if (!it || it.engine !== "acestep-v1") return "";
+    return it.whole ? "checkpoint" : "parts";
+  }
+
+  function v1Chosen() {
+    return ditKind() !== "";
+  }
+
+  /** The models slot *key* offers for the chosen DiT kind *kind*: the v1 parts for an
+   *  ACE-Step v1 model, the ACE-Step 1.5 parts otherwise. */
+  function slotItems(key, kind) {
+    const all = ((data && data.components) || {})[key] || [];
+    if (key === "dit") return all;
+    return all.filter((it) => (it.engine === "acestep-v1") === (kind !== ""));
+  }
+
+  /** The DiT row whose turbo or base variant must be chosen (an ACE-Step 1.5
+   *  .safetensors without its config.json), or null. */
+  function variantRow() {
+    if (!data) return null;
+    const dits = (data.components && data.components.dit) || [];
+    const name = state.dit || (data.current || {}).dit || "";
+    const row = dits.find((x) => x.name === name);
+    return row && row.variant_needed ? row : null;
+  }
+
+  /** Why slot *key* takes no model for the chosen DiT kind *kind*, or "". */
+  function slotOff(key, kind) {
+    if (key === "dit") return "";
+    if (kind === "checkpoint") return t("nativeModels.music.insideCheckpoint");
+    if (kind === "parts" && key === "lm") return t("nativeModels.music.v1NoPlanner");
+    if (kind === "" && key === "vocoder") return t("nativeModels.music.v15NoVocoder");
+    return "";
+  }
+
+  function render() {
+    const mount = document.getElementById(mountId);
+    if (!mount || !data) return;
+    const comps = data.components || {};
     const box = el("div", "native-models");
     const cur = data.current || {};
+    const kind = ditKind();
     for (const key of Object.keys(NM_MUSIC_KEYS)) {
-      const items = comps[key] || [];
+      const items = slotItems(key, kind);
+      if (state[key] && !items.some((it) => it.name === state[key])) {
+        delete state[key];
+        nmSave(storeKey, state);
+      }
       const sel = nativeModelSelect(items, state[key] || "",
         cur[key] ? t("nativeModels.settingsDefault", { name: cur[key] })
           : t("nativeModels.musicDefault"));
       sel.dataset.slot = key;
       sel.onchange = () => {
         if (sel.value) state[key] = sel.value; else delete state[key];
+        if (key === "dit") delete state.variant;
         nmSave(storeKey, state);
+        if (key === "dit") render();
       };
+      const off = slotOff(key, kind);
+      if (off) {
+        sel.disabled = true;
+        sel.title = off;
+      }
       box.appendChild(nmField(t(NM_MUSIC_KEYS[key]), sel));
     }
+    if (kind === "checkpoint") {
+      box.appendChild(el("div", "sub native-models-v1-note", t("nativeModels.music.insideCheckpoint")));
+    }
+    const dits = comps.dit || [];
+    const chosen = state.dit ? dits.find((x) => x.name === state.dit)
+      : { missing: data.current_missing, convert: data.current_convert };
+    if (chosen && chosen.missing && chosen.missing.length) {
+      box.appendChild(el("div", "sub native-models-v1-missing",
+        t("nativeModels.music.v1Missing", { parts: chosen.missing.join(", ") })));
+    }
+    if (chosen && chosen.convert) {
+      box.appendChild(el("div", "sub native-models-convert", t("nativeModels.music.convertNote")));
+    }
+    const needs = variantRow();
+    if (needs) {
+      const sel = document.createElement("select");
+      sel.dataset.slot = "variant";
+      sel.appendChild(nmOption("", t("nativeModels.musicDefault")));
+      sel.appendChild(nmOption("turbo", t("nativeModels.music.variantTurbo")));
+      sel.appendChild(nmOption("base", t("nativeModels.music.variantBase")));
+      if (!state.variant && needs.variant_guess && !data.current_variant) {
+        state.variant = needs.variant_guess;
+        nmSave(storeKey, state);
+      }
+      sel.value = state.variant || "";
+      sel.onchange = () => {
+        if (sel.value) state.variant = sel.value; else delete state.variant;
+        nmSave(storeKey, state);
+      };
+      box.appendChild(nmField(t("nativeModels.music.variant"), sel));
+      box.appendChild(el("div", "sub native-models-variant-note", t("nativeModels.music.variantNeeded")));
+    }
+    onChange(kind !== "");
     const unsupported = data.unsupported || [];
     if (unsupported.length) {
       const list = el("div", "sub native-models-unsupported");
@@ -562,18 +667,25 @@ export function createMusicModelPicker({ mountId }) {
 
   function choice() {
     const models = {};
-    for (const [k, v] of Object.entries(state)) if (v && NM_MUSIC_KEYS[k]) models[k] = v;
+    const kind = ditKind();
+    for (const [k, v] of Object.entries(state)) {
+      if (v && NM_MUSIC_KEYS[k] && !slotOff(k, kind)
+          && (!data || slotItems(k, kind).some((it) => it.name === v))) models[k] = v;
+    }
+    if (state.variant && variantRow()) models.variant = state.variant;
     return Object.keys(models).length ? { native_models: models } : {};
   }
 
   function setModels(models) {
     state = {};
-    for (const [k, v] of Object.entries(models || {})) if (v && NM_MUSIC_KEYS[k]) state[k] = String(v);
+    for (const [k, v] of Object.entries(models || {})) {
+      if (v && (NM_MUSIC_KEYS[k] || k === "variant")) state[k] = String(v);
+    }
     nmSave(storeKey, state);
     return refresh();
   }
 
-  return { refresh, choice, setModels, get state() { return state; } };
+  return { refresh, choice, setModels, isV1: v1Chosen, get state() { return state; } };
 }
 
 /* ================================================================ */

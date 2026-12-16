@@ -177,6 +177,15 @@ _BUILTIN_PLUGINS = ("localm/plugins/builtin/*",)
 _WORKFLOWS = (".github/workflows/*",)
 _RERANK_CORPUS = ("tests/fixtures/rag_rerank_eval/*",)
 _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
+    "tests/test_amx_weights_windows.py": (_LOCALM_PY, "reads every localm/*.py for direct model loads"),
+    "tests/test_measured_sizing.py": (
+        ("localm/inference/backends/llamacpp/*.py",), "parses the llama.cpp binding's modules"),
+    "tests/test_acestep_v1_runner.py": (
+        ("localm/media/acestep_v1/*.py",),
+        "parses every module of the ACE-Step engine for the packages it imports"),
+    "tests/test_gui_link_colours.py": (
+        ("localm/plugins/gui/static/*", "localm/plugins/builtin/*/static/*"),
+        "reads every GUI script and stylesheet for link classes and their colours"),
     "tests/test_update_gate.py": (
         ("localm/update_mechanism/*.py", "*.bat", "*.sh", "launcher.pyw", "installer/gui.py"),
         "builds its install from the update mechanism and reads every launch script"),
@@ -345,6 +354,7 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
 # Test files that walk a folder of the checkout, or load a module that does,
 # while their result does not depend on what that folder holds, with how.
 _NOT_TREE_SCANNERS: dict[str, str] = {
+    "tests/test_acestep_v1_parts.py": "lays the official part files out in a models folder in tmp_path",
     "tests/test_check_hygiene_non_ascii_paths.py": "runs the hygiene file list on a repository in tmp_path",
     "tests/test_check_hygiene_no_child_console_print.py": "reads the fixed module list check_hygiene names",
     "tests/test_conftest_isolation_guards.py": "runs one named test file",

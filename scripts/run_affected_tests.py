@@ -53,6 +53,7 @@ CI runs the gate in three steps, so a wide selection runs as parallel shards
     python scripts/run_affected_tests.py [--depth N] [--base REF] [--files ...]
                                          [--dry-run] [-- pytest args]
     python scripts/run_affected_tests.py --plan-out FILE [--depth N] [--base REF] [--files ...]
+                                         [--since FILE]
     python scripts/run_affected_tests.py --plan FILE --shard I --shard-out DIR [-- pytest args]
     python scripts/run_affected_tests.py --collect DIR --plan FILE --plan-result RESULT
 
@@ -217,6 +218,23 @@ def select(depth: int, base: str, files: list[str] | None) -> Selection:
     selection.retry = "whole"
     selection.detail = (f"{selection.detail}\n\nat --depth 0 up to every test file but the whole "
                         f"suite: {whole.mode}\n{whole.detail}").strip()
+    return selection
+
+
+def with_also(selection: Selection, also: list[str]) -> Selection:
+    """*selection* with the test files *also* added to it; a selection that is
+    neither selected nor nothing, or a path that is no test file, is returned
+    as failed or unchanged and runs nothing."""
+    if not also or selection.mode not in ("selected", "nothing"):
+        return selection
+    bad = [p for p in also if not _TEST_PATH.match(p) or not (REPO / p).is_file()]
+    if bad:
+        return Selection("failed", detail=f"not an existing tests/**/test_*.py file: {bad}", exit_status=1)
+    selection.mode = "selected"
+    for path in also:
+        if path not in selection.paths:
+            selection.paths.append(path)
+            selection.reasons[path] = "failed in the run the selection starts from"
     return selection
 
 
@@ -450,6 +468,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--base", default="origin/master",
                     help="passed to the selector: ref the committed changes are diffed from")
     ap.add_argument("--files", nargs="*", help="passed to the selector: use these changed paths")
+    ap.add_argument("--since", type=Path, metavar="FILE",
+                    help="the file scripts/tests_since.py wrote: its base replaces --base and its "
+                         "test files are added to the selection")
     ap.add_argument("--dry-run", action="store_true",
                     help="print what would run without running pytest")
     mode = ap.add_mutually_exclusive_group()
@@ -486,7 +507,11 @@ def main(argv: list[str]) -> int:
     if args.plan is not None or args.shard_out is not None or args.plan_result is not None:
         ap.error("--plan, --shard-out and --plan-result go with --shard or --collect")
 
-    selection = select(args.depth, args.base, args.files)
+    also: list[str] = []
+    if args.since is not None:
+        since = json.loads(args.since.read_text(encoding="utf-8"))
+        args.base, also = since["base"], since["also"]
+    selection = with_also(select(args.depth, args.base, args.files), also)
     if args.plan_out is not None:
         return write_plan(selection, args.plan_out, args.pytest_args)
     cmd = pytest_args(selection, args.pytest_args)

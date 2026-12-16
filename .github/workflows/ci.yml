@@ -527,6 +527,9 @@ jobs:
     name: Python PR gate, plan (lock, hygiene, ruff, selection)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read   # scripts/tests_since.py reads the named commit's CI run
     if: >-
       github.event_name == 'pull_request' &&
       !contains(github.event.pull_request.labels.*.name, 'full-ci')
@@ -573,9 +576,16 @@ jobs:
       - name: Lint (ruff)
         run: ruff check .
 
+      # origin/master, or the commit the pull request text names with a finished
+      # test matrix; see scripts/tests_since.py.
+      - name: Where the selection starts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/tests_since.py --out "$RUNNER_TEMP/tests-since.json"
+
       - name: Affected tests (plan)
         id: plan
-        run: python scripts/run_affected_tests.py --depth 1 --plan-out "$RUNNER_TEMP/pr-gate-plan/plan.json"
+        run: python scripts/run_affected_tests.py --depth 1 --plan-out "$RUNNER_TEMP/pr-gate-plan/plan.json" --since "$RUNNER_TEMP/tests-since.json"
 
       # A refused or failed selection still uploads its plan.
       - name: Upload the plan
@@ -1294,7 +1304,7 @@ jobs:
 
       - name: Proxy tests
         if: steps.scope.outputs.run == 'true'
-        run: node --test --test-force-exit tools/bugreport-proxy/worker.test.mjs tests-js/bugreport-proxy-worker.test.mjs
+        run: node --test --test-force-exit tools/bugreport-proxy/worker.test.mjs tools/bugreport-proxy/attachments.test.mjs tools/bugreport-proxy/retention.test.mjs tools/bugreport-proxy/quota.test.mjs tests-js/bugreport-proxy-worker.test.mjs
 
   # Speech-to-text against the voice stack a user actually gets. Every other job
   # installs `.[dev,rag]`, which has no PyAV or faster-whisper, so the voice
@@ -1365,6 +1375,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           python - <<'PY'
+          import os
           import platform
           import subprocess
           import sys
@@ -1379,11 +1390,17 @@ jobs:
           print(f"CPU: {cpu or platform.processor() or 'unknown'}")
           load = subprocess.run(
               [sys.executable, "-c",
-               "from localm.inference.backends.llamacpp import _loader; _loader.load_lib()"],
+               "from localm.inference.backends.llamacpp import _loader; _loader.load_lib(); "
+               "print('CPU extra buffer types:', _loader.cpu_extra_buffer_type_names())"],
               capture_output=True, text=True, check=False)
           lines = [line for line in (load.stdout + load.stderr).splitlines()
-                   if "CPU backend" in line]
-          print("ggml-cpu build: " + ("; ".join(lines) or f"no CPU backend line (exit {load.returncode})"))
+                   if "CPU backend" in line or "CPU extra buffer types" in line]
+          build = "; ".join(lines) or f"no CPU backend line (exit {load.returncode})"
+          print("ggml-cpu build: " + build)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as f:
+                  f.write(f"native decode: CPU {cpu or 'unknown'}; {build}\n")
           PY
 
       - name: A real prompt decode survives the abort callback
@@ -1573,6 +1590,9 @@ jobs:
     name: ${{ github.event_name == 'pull_request' && 'merge-policy' || 'merge-policy (pull_request runs only)' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read   # scripts/tests_since.py reads the named commit's CI run
     needs: [python-pr-gate, python-pr-gate-windows, lint, gui-tests, test, mutation-scope, mutation-test]
     # Runs after a needed job failed or was skipped. See
     # test_the_merge_policy_job_cannot_be_skipped_green.
@@ -1591,6 +1611,11 @@ jobs:
           python-version: "3.12"
 
       # Stdlib only: no venv, no install.
+      - name: Where the tests start
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/tests_since.py --out "$RUNNER_TEMP/tests-since.json"
+
       - name: Merge policy
         env:
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
@@ -1604,6 +1629,7 @@ jobs:
           MUTATION_MODULES: ${{ needs.mutation-scope.outputs.modules }}
         run: >-
           python scripts/merge_policy.py --full-ci "$FULL_CI"
+          --since "$RUNNER_TEMP/tests-since.json"
           --mutation-modules "$MUTATION_MODULES"
           --result "python-pr-gate=$RESULT_PYTHON_PR_GATE"
           --result "python-pr-gate-windows=$RESULT_PYTHON_PR_GATE_WINDOWS"

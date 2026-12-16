@@ -27,10 +27,13 @@ import subprocess
 import sys
 import textwrap
 import time
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from localm.media.sdcpp._binding import ABI_MISMATCH_TEXT
 
 _ROOT = Path(__file__).resolve().parent.parent
 _CONFIRM = _ROOT / "scripts" / "confirm_sdcpp_runtime.py"
@@ -67,7 +70,7 @@ NEW_COMMIT = NEW_SHORT + "1" * 33
 # --------------------------------------------------------------------------- #
 
 def _c_type(kind: str, i: int) -> str:
-    base = {"bool": "bool", "float": "float", "u32": "uint32_t", "u64": "size_t",
+    base = {"bool": "bool", "float": "float", "double": "double", "u32": "uint32_t", "u64": "size_t",
             "i64": "int64_t", "u8": "uint8_t", "str": "const char*", "voidp": "void*"}
     if kind == "int":
         return "int" if i % 2 else "enum some_kind_t"
@@ -80,20 +83,37 @@ def _c_type(kind: str, i: int) -> str:
     raise AssertionError(kind)
 
 
+def _render_fields(structs: dict, fields: list, indent: str, out: list) -> None:
+    """Append the member lines of *fields* to *out*; a ``union:<name>`` or
+    ``struct:<name>`` member whose *name* is in *structs* is rendered inline as an
+    anonymous aggregate."""
+    for i, (kind, field) in enumerate(fields):
+        tag, _sep, ref = kind.partition(":")
+        if tag in ("union", "struct") and "." in ref and ref in structs:
+            out.append(f"{indent}{tag} {{")
+            _render_fields(structs, structs[ref], indent + "    ", out)
+            out.append(f"{indent}}} {field};")
+            continue
+        tail = "  // trailing note" if i % 3 == 0 else ""
+        out.append(f"{indent}{_c_type(kind, i)} {field};{tail}")
+        if i % 4 == 0:
+            out.append(f"{indent}/* block comment; with a semicolon */")
+
+
 def render_header(structs: dict, *, edit=None) -> str:
     """C text declaring *structs* ({name: [(kind, field)]}), with comments sprinkled in
-    the way the upstream header has them. *edit* may change the struct dict first."""
+    the way the upstream header has them. A struct named ``<outer>.<member>`` is not
+    declared on its own: it is the anonymous aggregate of that member of *outer*.
+    *edit* may change the struct dict first."""
     structs = {k: list(v) for k, v in structs.items()}
     if edit:
         edit(structs)
     out = ["#ifndef X", "// leading comment", "enum some_kind_t { A, B };", ""]
     for name, fields in structs.items():
+        if "." in name:
+            continue
         out.append("typedef struct {")
-        for i, (kind, field) in enumerate(fields):
-            tail = "  // trailing note" if i % 3 == 0 else ""
-            out.append(f"    {_c_type(kind, i)} {field};{tail}")
-            if i % 4 == 0:
-                out.append("    /* block comment; with a semicolon */")
+        _render_fields(structs, fields, "    ", out)
         out.append(f"}} {name};  // photo maker")
         out.append("")
     out.append("typedef struct opaque_t opaque_t;")
@@ -219,9 +239,20 @@ def _routes_opener(routes: dict, seen: list | None = None):
 
 
 def test_the_binding_declares_the_structs_this_check_covers(bound):
-    for name in ("sd_ctx_params_t", "sd_img_gen_params_t", "sd_vid_gen_params_t",
-                 "sd_sample_params_t", "sd_image_t"):
+    for name in ("sd_lora_t", "sd_embedding_t", "sd_audio_t", "sd_generation_progress_t",
+                 "sd_sampling_progress_t", "sd_progress_options_t", "sd_dgl_input_t"):
         assert name in bound and bound[name]
+
+
+def test_the_binding_names_its_nested_aggregates_by_their_place_in_the_header_struct(
+        binding, bound):
+    assert binding.NESTED_AGGREGATES == {
+        "_SdDglInputBytes": ("sd_dgl_input_t", "value.bytes"),
+        "_SdDglInputValue": ("sd_dgl_input_t", "value")}
+    assert ("union:sd_dgl_input_t.value", "value") in bound["sd_dgl_input_t"]
+    assert ("struct:sd_dgl_input_t.value.bytes", "bytes") in bound["sd_dgl_input_t.value"]
+    assert bound["sd_dgl_input_t.value.bytes"] == [("voidp", "data"), ("u64", "size")]
+    assert "_SdDglInputValue" not in bound and "_SdDglInputBytes" not in bound
 
 
 def test_a_header_rendered_from_the_binding_matches_it(cf, bound):
@@ -247,14 +278,14 @@ def test_comments_and_unrelated_declarations_do_not_disturb_the_parse(cf):
 
 
 def test_an_array_member_is_not_silently_accepted(cf, bound):
-    parsed = cf.parse_header_structs("typedef struct { float x[4]; } sd_image_t;")
-    assert parsed["sd_image_t"][0][0] == "unparsed"
-    diffs = cf.compare_layout(parsed, {"sd_image_t": bound["sd_image_t"]})
+    parsed = cf.parse_header_structs("typedef struct { float x[4]; } sd_audio_t;")
+    assert parsed["sd_audio_t"][0][0] == "unparsed"
+    diffs = cf.compare_layout(parsed, {"sd_audio_t": bound["sd_audio_t"]})
     assert diffs
 
 
 def _first_struct(structs):
-    return next(n for n, f in structs.items() if len(f) > 6)
+    return next(n for n, f in structs.items() if len(f) >= 6 and "." not in n)
 
 
 @pytest.mark.parametrize("label,edit,expect", [
@@ -269,7 +300,12 @@ def _first_struct(structs):
     ("a field retyped",
      lambda s: s[_first_struct(s)].__setitem__(0, ("u64", s[_first_struct(s)][0][1])),
      "field types differ"),
-    ("a struct removed", lambda s: s.pop("sd_image_t"), "sd_image_t: not declared"),
+    ("a struct removed", lambda s: s.pop("sd_audio_t"), "sd_audio_t: not declared"),
+    ("a nested union member retyped",
+     lambda s: s["sd_dgl_input_t.value"].__setitem__(2, ("u64", "string")),
+     "sd_dgl_input_t.value: field types differ"),
+    ("a nested struct member dropped", lambda s: s["sd_dgl_input_t.value.bytes"].pop(),
+     "sd_dgl_input_t.value.bytes: header adds nothing, drops ['size']"),
 ])
 def test_any_change_to_a_bound_struct_is_a_difference(cf, bound, label, edit, expect):
     header = cf.parse_header_structs(render_header(bound, edit=edit))
@@ -370,41 +406,44 @@ def test_ggml_header_spelling_parses_to_the_binding_kinds(cf):
 
 def test_the_binding_declares_the_functions_this_check_covers(cf, binding):
     fns = cf.binding_functions(binding)
-    for name in ("generate_image", "generate_video", "upscale", "new_sd_ctx",
-                 "free_sd_image_generation_result", "free_sd_video_generation_result"):
+    for name in ("sd_generate_image", "sd_generate_video", "sd_upscale", "sd_ctx_create",
+                 "sd_opt_set_loras", "sd_result_free", "sd_dgl_run"):
         assert name in fns
-    assert fns["generate_image"] == (
-        "bool", ["voidp", "ptr:struct:sd_img_gen_params_t",
-                 "ptr:ptr:struct:sd_image_generation_result_t"])
-    assert fns["sd_set_log_callback"] == ("void", ["cb:sd_log_cb_t", "voidp"])
-    assert fns["sd_preview_cb_t"] == (
-        "void", ["int", "int", "ptr:struct:sd_image_t", "bool", "voidp"])
+    assert fns["sd_generate_image"] == ("int", ["voidp", "voidp", "ptr:voidp"])
+    assert fns["sd_set_log_callback"] == ("void", ["cb:sd_log_cb_t", "voidp", "bool"])
+    assert fns["sd_generation_progress_cb_t"] == (
+        "void", ["ptr:struct:sd_generation_progress_t", "voidp"])
+    assert fns["sd_opt_set_float"][1][2] == "double"
+    assert fns["sd_dgl_run"][1] == ["voidp", "str", "ptr:struct:sd_dgl_input_t", "u64",
+                                    "ptr:voidp"]
 
 
 @pytest.mark.parametrize("label,edit,expect", [
     ("an argument added",
-     lambda f: f["generate_image"][1].append("ptr:int"),
-     "generate_image(): takes 4 argument(s) in the header, 3 in the binding"),
+     lambda f: f["sd_generate_image"][1].append("ptr:int"),
+     "sd_generate_image(): takes 4 argument(s) in the header, 3 in the binding"),
     ("an argument retyped",
-     lambda f: f["upscale"][1].__setitem__(3, "ptr:ptr:struct:sd_image_t"),
-     "upscale(): argument 4 is ptr:ptr:struct:sd_image_t in the header, "
-     "ptr:ptr:struct:sd_image_generation_result_t in the binding"),
+     lambda f: f["sd_upscale"][1].__setitem__(2, "ptr:int"),
+     "sd_upscale(): argument 3 is ptr:int in the header, ptr:voidp in the binding"),
     ("a return type changed",
      lambda f: f.__setitem__("sd_commit", ("int", [])),
      "sd_commit(): returns int in the header, str in the binding"),
     ("a function removed",
-     lambda f: f.pop("free_sd_video_generation_result"),
-     "free_sd_video_generation_result(): not declared in the header"),
+     lambda f: f.pop("sd_result_free"),
+     "sd_result_free(): not declared in the header"),
     ("a callback typedef gains an argument",
-     lambda f: f["sd_progress_cb_t"][1].insert(3, "int"),
-     "sd_progress_cb_t(): takes 5 argument(s) in the header, 4 in the binding"),
+     lambda f: f["sd_generation_progress_cb_t"][1].insert(2, "int"),
+     "sd_generation_progress_cb_t(): takes 3 argument(s) in the header, 2 in the binding"),
     ("a callback typedef argument retyped",
-     lambda f: f["sd_preview_cb_t"][1].__setitem__(2, "ptr:float"),
-     "sd_preview_cb_t(): argument 3 is ptr:float in the header"),
+     lambda f: f["sd_generation_progress_cb_t"][1].__setitem__(0, "ptr:float"),
+     "sd_generation_progress_cb_t(): argument 1 is ptr:float in the header"),
     ("a function takes another callback type",
-     lambda f: f["sd_set_log_callback"][1].__setitem__(0, "cb:sd_progress_cb_t"),
-     "sd_set_log_callback(): argument 1 is cb:sd_progress_cb_t in the header, "
+     lambda f: f["sd_set_log_callback"][1].__setitem__(0, "cb:sd_generation_progress_cb_t"),
+     "sd_set_log_callback(): argument 1 is cb:sd_generation_progress_cb_t in the header, "
      "cb:sd_log_cb_t in the binding"),
+    ("a double argument becomes a float",
+     lambda f: f["sd_opt_set_float"][1].__setitem__(2, "float"),
+     "sd_opt_set_float(): argument 3 is float in the header, double in the binding"),
 ])
 def test_any_change_to_a_bound_function_is_a_difference(cf, binding, bound, label, edit,
                                                          expect):
@@ -422,6 +461,31 @@ def test_a_void_pointer_argument_fits_any_typed_pointer_and_nothing_else(cf):
     assert not cf._kind_fits("ptr:struct:sd_ctx_t", "voidp")
 
 
+def test_a_pointer_to_a_void_pointer_fits_a_pointer_to_a_typed_pointer(cf):
+    assert cf._kind_fits("ptr:voidp", "ptr:ptr:struct:sd_tensor_t")
+    assert cf._kind_fits("ptr:voidp", "ptr:voidp")
+    assert cf._kind_fits("ptr:ptr:voidp", "ptr:ptr:ptr:struct:sd_tensor_t")
+    assert not cf._kind_fits("voidp", "ptr:ptr:struct:sd_tensor_t")
+    assert not cf._kind_fits("ptr:voidp", "ptr:ptr:ptr:struct:sd_tensor_t")
+    assert not cf._kind_fits("ptr:voidp", "ptr:int")
+    assert not cf._kind_fits("ptr:voidp", "ptr:str")
+    assert not cf._kind_fits("ptr:struct:sd_tensor_t", "ptr:ptr:struct:sd_tensor_t")
+
+
+def test_a_function_taking_a_pointer_to_an_opaque_pointer_is_bound_as_a_pointer_to_void_pointer(
+        cf):
+    header = cf.parse_header_functions(
+        "typedef enum { SD_STATUS_OK } sd_status_t;\n"
+        "SD_API sd_status_t sd_ctx_create(const sd_ctx_opt_t* opt, sd_ctx_t** ctx_out);")
+    assert header["sd_ctx_create"][1] == ["ptr:struct:sd_ctx_opt_t", "ptr:ptr:struct:sd_ctx_t"]
+    ok = {"sd_ctx_create": ("int", ["voidp", "ptr:voidp"])}
+    assert cf.compare_functions(header, ok) == []
+    flat = {"sd_ctx_create": ("int", ["voidp", "voidp"])}
+    assert cf.compare_functions(header, flat) == [
+        "sd_ctx_create(): argument 2 is ptr:ptr:struct:sd_ctx_t in the header, voidp in the "
+        "binding"]
+
+
 def test_header_function_declarations_parse_over_lines_and_comments(cf):
     src = textwrap.dedent("""
         #if defined(_WIN32)
@@ -436,10 +500,10 @@ def test_header_function_declarations_parse_over_lines_and_comments(cf):
         SD_API const char* sd_commit(void);
         SD_API enum scheduler_t sd_get_default_scheduler(const sd_ctx_t* sd_ctx,
                                                          enum sample_method_t m);
-        SD_API bool upscale(upscaler_ctx_t* upscaler_ctx,
-                            sd_image_t input_image,
-                            uint32_t upscale_factor,
-                            sd_image_generation_result_t** result_out);
+        SD_API bool sd_upscale(sd_upscaler_t* upscaler,
+                               sd_image_t input_image,
+                               uint32_t upscale_factor,
+                               sd_result_t** result_out);
         SD_API sd_preview_info_t sd_get_preview_info();
     """)
     assert cf.parse_header_functions(src) == {
@@ -448,10 +512,204 @@ def test_header_function_declarations_parse_over_lines_and_comments(cf):
         "sd_list_devices": ("u64", ["str", "u64"]),
         "sd_commit": ("str", []),
         "sd_get_default_scheduler": ("int", ["ptr:struct:sd_ctx_t", "int"]),
-        "upscale": ("bool", ["ptr:struct:upscaler_ctx_t", "struct:sd_image_t", "u32",
-                             "ptr:ptr:struct:sd_image_generation_result_t"]),
+        "sd_upscale": ("bool", ["ptr:struct:sd_upscaler_t", "struct:sd_image_t", "u32",
+                                "ptr:ptr:struct:sd_result_t"]),
         "sd_get_preview_info": ("struct:sd_preview_info_t", []),
     }
+
+
+def test_a_typedef_enum_and_a_scalar_typedef_resolve_to_their_kinds(cf):
+    src = textwrap.dedent("""
+        typedef enum {
+            SD_STATUS_OK = 0,   // fine
+            SD_STATUS_FAILED,
+        } sd_status_t;
+        typedef enum sd_kind_tag { A, B } sd_kind_t;
+        typedef int32_t sd_tensor_type_t;
+        typedef size_t sd_count_t;
+        typedef double sd_weight_t;
+        typedef sd_opt_t sd_ctx_opt_t;
+        typedef struct sd_opt sd_opt_t;
+        typedef struct {
+            sd_status_t status;
+            sd_count_t count;
+            sd_weight_t weight;
+            sd_ctx_opt_t* opt;
+        } sd_report_t;
+        SD_API sd_status_t sd_tensor_make(sd_tensor_type_t type, sd_count_t n, sd_weight_t w,
+                                          sd_kind_t* kind_out);
+    """)
+    assert cf.header_aliases(src) == {
+        "sd_status_t": "int", "sd_kind_t": "int", "sd_tensor_type_t": "int",
+        "sd_count_t": "u64", "sd_weight_t": "double"}
+    assert cf.parse_header_structs(src) == {"sd_report_t": [
+        ("int", "status"), ("u64", "count"), ("double", "weight"),
+        ("ptr:struct:sd_ctx_opt_t", "opt")]}
+    assert cf.parse_header_functions(src) == {
+        "sd_tensor_make": ("int", ["int", "u64", "double", "ptr:int"])}
+    assert cf._c_kind("sd_status_t") == "struct:sd_status_t"
+    assert cf._c_kind("sd_status_t", cf.header_aliases(src)) == "int"
+    assert cf._c_kind("sd_status_t*", {"sd_status_t": "int"}) == "ptr:int"
+
+
+def test_const_anywhere_and_const_pointers_to_const_parse_to_the_pointer_kinds(cf):
+    src = textwrap.dedent("""
+        SD_API void sd_batch(const sd_tensor_t* const* images,
+                             const char* const* names,
+                             sd_tensor_t const* first,
+                             char const* label,
+                             const sd_const_t* other,
+                             void* const* slots,
+                             size_t count);
+    """)
+    assert cf.parse_header_functions(src) == {"sd_batch": ("void", [
+        "ptr:ptr:struct:sd_tensor_t", "ptr:str", "ptr:struct:sd_tensor_t", "str",
+        "ptr:struct:sd_const_t", "ptr:voidp", "u64"])}
+    assert cf._c_kind("const char* const*") == "ptr:str"
+    assert cf._c_kind("char const * const *") == "ptr:str"
+    assert cf._c_kind("const void* const*") == "ptr:voidp"
+
+
+NESTED_HEADER = textwrap.dedent("""
+    typedef struct {
+        const char* name;   // the input name
+        int kind;
+        union {
+            const sd_tensor_t* tensor;
+            struct {
+                const void* data;
+                size_t size;
+            } bytes;
+            const char* string;
+        } value;
+    } input_t;
+""")
+
+
+def _binding_module(**classes):
+    """A module named ``nested_binding`` holding the ctypes classes *classes* (and
+    the ``NESTED_AGGREGATES`` of ``input_t``'s union and its byte struct)."""
+    mod = types.ModuleType("nested_binding")
+    for name, cls in classes.items():
+        cls.__module__ = mod.__name__
+        cls.__name__ = name
+        setattr(mod, name, cls)
+    return mod
+
+
+def _input_binding(*, size_type=ctypes.c_size_t, union=True, nested=True):
+    class Bytes(ctypes.Structure):
+        _fields_ = [("data", ctypes.c_void_p), ("size", size_type)]
+
+    class Value(ctypes.Union):
+        _fields_ = [("tensor", ctypes.c_void_p), ("bytes", Bytes), ("string", ctypes.c_char_p)]
+
+    class ValueStruct(ctypes.Structure):
+        _fields_ = [("tensor", ctypes.c_void_p), ("bytes", Bytes), ("string", ctypes.c_char_p)]
+
+    class Input(ctypes.Structure):
+        _fields_ = [("name", ctypes.c_char_p), ("kind", ctypes.c_int),
+                    ("value", Value if union else ValueStruct)]
+
+    mod = _binding_module(_Bytes=Bytes, _Value=Value if union else ValueStruct, input_t=Input)
+    if nested:
+        mod.NESTED_AGGREGATES = {"_Bytes": ("input_t", "value.bytes"),
+                                 "_Value": ("input_t", "value")}
+    return mod
+
+
+def test_a_nested_union_in_a_typedef_struct_parses_to_its_own_entries(cf):
+    assert cf.parse_header_structs(NESTED_HEADER) == {
+        "input_t": [("str", "name"), ("int", "kind"), ("union:input_t.value", "value")],
+        "input_t.value": [("ptr:struct:sd_tensor_t", "tensor"),
+                          ("struct:input_t.value.bytes", "bytes"), ("str", "string")],
+        "input_t.value.bytes": [("voidp", "data"), ("u64", "size")]}
+
+
+def test_a_nested_aggregate_not_closed_by_a_member_name_is_unparsed(cf):
+    parsed = cf.parse_header_structs(
+        "typedef struct { int a; union { int x; float y; }; } anon_t;")
+    assert parsed["anon_t"][1][0] == "unparsed"
+
+
+def test_a_binding_with_nested_aggregates_matches_the_header_that_declares_them(cf):
+    binding = _input_binding()
+    bound = cf.binding_structs(binding)
+    assert set(bound) == {"input_t", "input_t.value", "input_t.value.bytes"}
+    assert bound["input_t"][2] == ("union:input_t.value", "value")
+    assert cf.compare_layout(cf.parse_header_structs(NESTED_HEADER), bound) == []
+
+
+@pytest.mark.parametrize("label,header,binding,expect", [
+    ("a nested member retyped in the header",
+     NESTED_HEADER.replace("size_t size", "int size"), {},
+     "input_t.value.bytes: field types differ: size (u64 in the binding, int in the header)"),
+    ("a nested member retyped in the binding", NESTED_HEADER, {"size_type": ctypes.c_int},
+     "input_t.value.bytes: field types differ: size (int in the binding, u64 in the header)"),
+    ("a union member dropped from the header",
+     NESTED_HEADER.replace("\n        const char* string;", ""), {},
+     "input_t.value: header adds nothing, drops ['string']"),
+    ("a union member added to the header",
+     NESTED_HEADER.replace("const char* string;", "const char* string;\n int extra;"), {},
+     "input_t.value: header adds ['extra'], drops nothing"),
+    ("a union the header declares as a struct",
+     NESTED_HEADER.replace("union {", "struct {"), {},
+     "input_t: field types differ: value (union:input_t.value in the binding, "
+     "struct:input_t.value in the header)"),
+    ("a struct the header declares as a union",
+     NESTED_HEADER.replace("        struct {\n", "        union {\n"), {},
+     "input_t.value: field types differ: bytes (struct:input_t.value.bytes in the binding, "
+     "union:input_t.value.bytes in the header)"),
+    ("a header without the nested aggregate",
+     "typedef struct { const char* name; int kind; } input_t;", {},
+     "input_t: header adds nothing, drops ['value']"),
+])
+def test_a_difference_inside_a_nested_aggregate_is_a_difference(cf, label, header, binding,
+                                                                expect):
+    bound = cf.binding_structs(_input_binding(**binding))
+    diffs = cf.compare_layout(cf.parse_header_structs(header), bound)
+    assert any(expect in d for d in diffs), diffs
+
+
+def test_a_binding_aggregate_not_listed_as_nested_is_not_declared_in_the_header(cf):
+    bound = cf.binding_structs(_input_binding(nested=False))
+    assert set(bound) == {"_Bytes", "_Value", "input_t"}
+    diffs = cf.compare_layout(cf.parse_header_structs(NESTED_HEADER), bound)
+    assert "_Bytes: not declared in the header" in diffs
+    assert "_Value: not declared in the header" in diffs
+
+
+def test_a_struct_field_of_an_opaque_pointer_type_fits_a_void_pointer_binding(cf):
+    header = cf.parse_header_structs(textwrap.dedent("""
+        typedef struct {
+            const sd_tensor_t* tensor;
+            sd_ctx_t* ctx;
+            sd_tensor_t** items;
+            const char* name;
+        } holder_t;
+    """))
+
+    class Fits(ctypes.Structure):
+        _fields_ = [("tensor", ctypes.c_void_p), ("ctx", ctypes.c_void_p),
+                    ("items", ctypes.POINTER(ctypes.c_void_p)), ("name", ctypes.c_char_p)]
+
+    class FlatItems(ctypes.Structure):
+        _fields_ = [("tensor", ctypes.c_void_p), ("ctx", ctypes.c_void_p),
+                    ("items", ctypes.c_void_p), ("name", ctypes.c_char_p)]
+
+    class NameAsVoid(ctypes.Structure):
+        _fields_ = [("tensor", ctypes.c_void_p), ("ctx", ctypes.c_void_p),
+                    ("items", ctypes.POINTER(ctypes.c_void_p)), ("name", ctypes.c_void_p)]
+
+    fits = cf.binding_structs(_binding_module(holder_t=Fits))
+    assert cf.compare_layout(header, fits) == []
+    flat = cf.binding_structs(_binding_module(holder_t=FlatItems))
+    assert cf.compare_layout(header, flat) == [
+        "holder_t: field types differ: items (voidp in the binding, ptr:ptr:struct:sd_tensor_t "
+        "in the header)"]
+    name_void = cf.binding_structs(_binding_module(holder_t=NameAsVoid))
+    assert cf.compare_layout(header, name_void) == [
+        "holder_t: field types differ: name (voidp in the binding, str in the header)"]
 
 
 def test_a_python_keyword_field_compares_under_its_c_name(cf, bound):
@@ -471,6 +729,35 @@ def test_the_binding_matches_the_real_headers_at_the_pinned_commit(cf, binding):
     from localm.media.sdcpp import pins
     status, detail = cf.header_check(pins.COMMIT, None, binding)
     assert status == cf.PASS, detail
+
+
+SHIPPED_HEADER = _ROOT / "tests" / "fixtures" / "sdcpp" / "stable-diffusion.h"
+
+
+def test_the_binding_matches_the_stable_diffusion_header_shipped_with_the_tests(
+        cf, binding, bound):
+    text = SHIPPED_HEADER.read_text(encoding="utf-8")
+    structs = cf.parse_header_structs(text)
+    functions = cf.parse_header_functions(text)
+    sd_bound, _ggml = cf.split_ggml(bound, binding.GGML_STRUCTS)
+    assert {"sd_lora_t", "sd_dgl_input_t", "sd_dgl_input_t.value",
+            "sd_dgl_input_t.value.bytes"} <= set(structs)
+    assert set(sd_bound) <= set(structs)
+    assert cf.compare_layout(structs, sd_bound) == []
+    assert cf.compare_functions(functions, cf.binding_functions(binding)) == []
+    assert set(binding.CALLBACKS) <= set(functions)
+
+
+def test_a_changed_declaration_in_the_shipped_header_is_a_difference(cf, binding, bound):
+    text = SHIPPED_HEADER.read_text(encoding="utf-8")
+    sd_bound, _ggml = cf.split_ggml(bound, binding.GGML_STRUCTS)
+    cut = text.replace("size_t size;", "int size;", 1)
+    assert cut != text
+    assert any("size" in d for d in cf.compare_layout(cf.parse_header_structs(cut), sd_bound))
+    cut = text.replace("sd_status_t sd_generate_image(", "void sd_generate_image(", 1)
+    assert cut != text
+    assert any("sd_generate_image(): returns" in d for d in cf.compare_functions(
+        cf.parse_header_functions(cut), cf.binding_functions(binding)))
 
 
 def test_header_check_is_skip_when_the_header_cannot_be_read(cf, binding):
@@ -493,7 +780,10 @@ def test_the_kind_of_each_ctypes_field_type_agrees_with_the_c_spelling(cf):
              (ctypes.c_uint8, "uint8_t"), (ctypes.c_char_p, "const char*"),
              (ctypes.c_void_p, "void*"), (ctypes.POINTER(ctypes.c_float), "float*"),
              (ctypes.POINTER(ctypes.c_uint8), "uint8_t*"),
-             (ctypes.POINTER(ctypes.c_int), "int*"), (ctypes.c_int, "enum foo_t")]
+             (ctypes.POINTER(ctypes.c_int), "int*"), (ctypes.c_int, "enum foo_t"),
+             (ctypes.c_double, "double"), (ctypes.c_int, "int32_t"),
+             (ctypes.POINTER(ctypes.c_void_p), "void**"),
+             (ctypes.POINTER(ctypes.c_char_p), "const char* const*")]
     for ct, c in pairs:
         assert cf._py_kind(ct) == cf._c_kind(c), (ct, c)
 
@@ -675,8 +965,8 @@ def test_an_install_with_no_recorded_download_is_not_a_pass(cf):
 
 
 def test_a_layout_mismatch_names_the_binding_as_the_thing_to_update(cf):
-    msg = ("stable-diffusion.cpp struct layout does not match localm's binding "
-           "(ctx.n_threads=0). Reinstall it")
+    msg = (f"stable-diffusion.cpp {ABI_MISMATCH_TEXT} "
+           "(ctx.n_threads (status 2)). Reinstall it")
     st, checks = _statuses(cf, probe={"ok": False, "error": msg}, has_backend_device=False,
                            resolved=False)
     assert st["abi_cpu"] == "FAIL"
@@ -1130,7 +1420,7 @@ def test_a_child_failure_is_a_failure_of_the_candidate(cf, bump, bound, tmp_path
         return {"backend": "cpu", "fatal": None,
                 "install": {"error": None, "kind": None,
                             "downloads": [{"name": name, "size": size}]},
-                "probe": {"ok": False, "error": "struct layout does not match (x)"},
+                "probe": {"ok": False, "error": f"localm {ABI_MISMATCH_TEXT} (x)"},
                 "resolved": False, "has_backend_device": False,
                 "generate": {"status": "skip", "detail": ""}}
     rec = _confirm(cf, api, tmp_path, child_runner=runner)

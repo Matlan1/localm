@@ -2083,12 +2083,19 @@ class HFWorker:
         # PARENT, BEFORE this class is ever constructed - see hf.py's load().
         # This method only needs the boolean for the trust_remote_code= kwarg
         # below.
-        from localm.inference.backends.hf import runs_without_its_own_code, uses_transformers_classes
+        from localm.inference.backends.hf import (_config_model_type, runs_without_its_own_code,
+                                                  uses_transformers_classes)
         without_own_code = runs_without_its_own_code(self.model_path)
         transformers_classes = uses_transformers_classes(self.model_path)
         trust_remote_code = _trust_remote_code_enabled() and not transformers_classes
         _apply_gpu_order(self._gpu_order)
         torch = _require_torch()
+        from localm.model_manager import folder_code
+        if transformers_classes:
+            own_module = folder_code.LOCALM_OWN_TYPES.get(_config_model_type(self.model_path) or "")
+            if own_module is not None:
+                import importlib
+                importlib.import_module(own_module).register()
         from localm.inference.backends import _st_plan
         self._st_plan = (_st_plan.load_plan(self.model_path)
                          if self.task == "chat" else None)
@@ -2130,7 +2137,11 @@ class HFWorker:
             self.load_notes.append("this model's own code did not run ('Allow model-bundled custom code' is off); "
                                    "using transformers' own support for it")
         elif transformers_classes:
-            self.load_notes.append("this model's own code does not run; using transformers' own support for it")
+            if _config_model_type(self.model_path) in folder_code.LOCALM_OWN_TYPES:
+                self.load_notes.append("localm runs this model with its own code; the folder's code is not used, "
+                                       "whatever 'Allow model-bundled custom code' says")
+            else:
+                self.load_notes.append("this model's own code does not run; using transformers' own support for it")
         if fp8 is not None:
             from localm.inference.backends._hf_fp8 import describe
             self.load_notes.append(describe(fp8))
@@ -2210,12 +2221,6 @@ class HFWorker:
                    and not _is_compressed_tensors(self.model_path) else dtype),
             trust_remote_code=trust_remote_code,
         )
-        from localm.inference.backends import _hf_remote_compat
-        compat = _hf_remote_compat.for_model(self.model_path, trust_remote_code)
-        if compat is not None:
-            compat_config = compat.config(tr)
-            if compat_config is not None:
-                load_kwargs["config"] = compat_config
         if on_demand_device is not None:
             from localm.inference.backends import _hf_on_demand_experts
             _hf_on_demand_experts.prepare()
@@ -2246,8 +2251,7 @@ class HFWorker:
                 continue
             try:
                 with _filter_docstring_leak(), _suppress_offload_buffer_advisory(), \
-                        _quiet_load_report(on_demand_device is not None), \
-                        (compat.loading() if compat is not None else contextlib.nullcontext()):
+                        _quiet_load_report(on_demand_device is not None):
                     if transformers_classes:
                         model, info = cls.from_pretrained(self.model_path, output_loading_info=True, **load_kwargs)
                         _refuse_missing_weights(info)
@@ -2270,9 +2274,6 @@ class HFWorker:
         if self._model is None:
             detail = "; tried: " + "; ".join(errors) if errors else ""
             raise RuntimeError(f"Could not load model from {self.model_path}{detail}")
-
-        if compat is not None:
-            compat.after_load(self._model)
 
         if on_demand_device is not None:
             from localm.inference.backends import _hf_on_demand_experts

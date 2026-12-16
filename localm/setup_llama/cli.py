@@ -23,7 +23,8 @@ from localm.setup_llama.runtime_dir import (_exit_provisioning_busy, _exit_runti
                                             ProvisioningBusyError, RuntimeInUseError)
 from localm.setup_llama.versions import (_apply_version_request, _pin_note_for_backend,
                                          _record_runtime_history)
-from localm.setup_llama.card_family import current_family, moved_card, moved_card_note
+from localm.setup_llama.card_family import (current_family, moved_card, moved_card_note,
+                                          replacement_backend)
 from localm.setup_llama.cuda import _ARM64_CUDA_LINES, _CUDA_LINE
 from localm.setup_llama.provision import (BUILD_UNUSABLE_EXIT, _provision_with_fallback,
                                           _refuse_other_backend)
@@ -454,7 +455,11 @@ def _keeps_existing_install(target: Path, lib_name: str, backend: str, force: bo
         if moved:
             console.print(f"[yellow]Not keeping it: {moved_card_note(have or "", moved)}. "
                           f"Installing the runtime for this GPU.[/yellow]")
-        if not moved and (want == "auto" or (have is not None and have == want)):
+        replaced = replacement_backend(have) if want == "auto" else ""
+        if replaced:
+            console.print(f"[yellow]Not keeping it: the {have} build has no kernels for this "
+                          f"GPU. Installing the {replaced} build.[/yellow]")
+        if not moved and not replaced and (want == "auto" or (have is not None and have == want)):
             # Name the BUILD as well as the backend when it is recorded, so
             # "which llama.cpp is on this box" is answerable without inspecting
             # library filenames.

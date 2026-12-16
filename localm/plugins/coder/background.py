@@ -65,7 +65,6 @@ Three invariants are load-bearing:
 from __future__ import annotations
 
 import atexit
-import codecs
 import contextlib
 import os
 import signal
@@ -455,8 +454,8 @@ class ShellJob(BackgroundJob):
         self.stdout = RingBuffer(max_chars)
         self.stderr = RingBuffer(max_chars)
 
-        from localm.config import user_command_env
-        env = user_command_env(env)
+        from .tools.base import command_env
+        env = command_env(env)
         kwargs: dict = {
             "cwd": str(cwd),
             "stdout": subprocess.PIPE,
@@ -509,7 +508,8 @@ class ShellJob(BackgroundJob):
         Touches no job state except ``warnings``, and must never take
         ``self._lock``: a bounded join under that lock could deadlock.
         """
-        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        from .tools.base import CommandOutputDecoder
+        decoder = CommandOutputDecoder()
         try:
             while True:
                 chunk = stream.read(_READ_CHUNK)

@@ -5,7 +5,7 @@ by ``runner.SdRunner``; owns the native library and the loaded model.
 Protocol (two ``multiprocessing.Queue``s, tagged tuples). ``req_q``, one
 command at a time:
     ("probe", {"runtime_dir", "extra_dirs"})
-    ("load", {"runtime_dir", "extra_dirs", "ctx": {<sd_ctx_params_t path fields>, ...,
+    ("load", {"runtime_dir", "extra_dirs", "ctx": {<context option fields>, ...,
                                                    "embeddings": ((name, path), ...)}})
     ("generate_image", {"prompt", "negative_prompt", "width", "height", "steps",
                         "cfg_scale", "guidance", "seed", "strength", "sample_method",
@@ -18,7 +18,9 @@ command at a time:
     ("generate_video", {"prompt", "negative_prompt", "width", "height", "video_frames",
                         "fps", "steps", "cfg_scale", "flow_shift", "seed",
                         "sample_method", "scheduler", "init_image", "end_image",
-                        "moe_boundary", "loras"})
+                        "moe_boundary", "high_noise_steps", "loras"})
+    ("generate_video" with "high_noise_steps": the high-noise model runs that many of
+     the "steps" and the low-noise model the rest, on one schedule of "steps")
     ("upscale_image", {"runtime_dir", "extra_dirs", "model_path", "image", "tile_size"})
     ("attention_rate", {"runtime_dir", "head_dim", "devices"})
     ("shutdown", None)
@@ -31,8 +33,12 @@ command at a time:
                                                         in-progress image; only when
                                                         the request sets "preview"
     ("ok", value) | ("cancelled", message) | ("error", message)   final
-    ("budget_refused", message)   final, a generation the runtime refused to run
-                                  within the load's max_vram budget
+    ("budget_refused", message)   final, a generation that ran out of device
+                                  memory on a model loaded with a max_vram budget
+
+A generation's ``ok`` value carries ``"facts"``: the load facts (``vae_decoder_ch``,
+``wan_vae_conv``, ``dit_hidden``, ``dit_heads``, ``dit_patch``, ``desc``) as the
+library's build log of that generation reported them.
 
 A native abort produces no reply; the parent sees the dead process.
 """
@@ -68,37 +74,39 @@ def native_output_path(crash_trace_path) -> Optional[str]:
     return f"{crash_trace_path}.native.log" if crash_trace_path else None
 
 
+
+
 class _State:
     native_path: Optional[str] = None
     lib: Optional[ctypes.CDLL] = None
     ctx: Optional[int] = None
     crash_fh: Optional[TextIO] = None
     generating = False
-    sample_steps = 0
-    trimmed_steps: tuple = ()
-    hires_steps = 0
     upscaling = False
-    decoding = False
+    sampled = False
+    vae_phase: Optional[str] = None
+    previewing = False
     redact: tuple = ()
-    preview_cb: Any = None
+    progress_cb: Any = None
     preview_failed = False
     paths: tuple = ()
+    budgeted = False
     model_desc = ""
     last_errors: list = []
     last_progress = 0.0
-    capacity_short = False
-    budget_refused = False
     vae_decoder_ch: Optional[int] = None
     wan_vae_conv: Optional[str] = None
     dit_hidden: Optional[int] = None
     dit_patch: Optional[int] = None
     flash_auto_by_name: dict = {}
+    header_facts: dict = {}
+    ctx_fields: dict = {}
+    compute_names: tuple = ()
     dit_heads: Optional[int] = None
-    diffusion_backends: Optional[list] = None
 
 
 class _BudgetRefused(RuntimeError):
-    """The runtime could not fit a graph segment into its max_vram budget."""
+    """The runtime ran out of device memory running a model loaded with a max_vram budget."""
 
 
 def _simulate_fault(mode: str) -> None:
@@ -163,18 +171,18 @@ def _set_rocblas_tensile(extra_dirs) -> None:
 
 _MODEL_DESC_RE = re.compile(r"\AWan\d\.[\dx]-[A-Za-z0-9.]+-[A-Za-z0-9.]+\Z")
 
-_CAPACITY_SHORT_TEXT = "cannot make enough memory available"
 _KL_DECODER_CH_RE = re.compile(r"\bvae decoder: ch = (\d+)")
 _WAN_VAE_CONV_RE = re.compile(r"\bWan VAE convolution type: (2D|3D)\b")
 _FLASH_AUTO_RE = re.compile(r"\bflash attention auto: (\S+) -> (on|off)\b")
 _FLUX_SHAPE_RE = re.compile(
     r"\bflux: .*\bhidden_size = (\d+), num_heads = (\d+)")
 _MMDIT_SHAPE_RE = re.compile(r"\bmmdit: num_layers = (\d+),.*\bhidden_size = (\d+)")
-_AUTOFIT_BACKEND_RE = re.compile(r'\bauto-fit: --backend "([^"]*)"')
-_AUTOFIT_CPU_TEXT = "auto-fit: no GPU memory budget available; using CPU"
 _HUNYUAN_SHAPE_RE = re.compile(
     r"\bhunyuan video: .*\bhidden_size = (\d+),.*\bpatch_size = \d+x(\d+)x\d+")
-_SEGMENT_REFUSED_RE = re.compile(r"\bsegment \d+/\d+ \([^)]*\) failed during weight preparation")
+
+# Load facts read from the model files (``modelfacts``) that the library's own
+# build log reports again during a generation: fact -> state attribute.
+_LOGGED_FACTS = ("vae_decoder_ch", "wan_vae_conv", "dit_hidden", "dit_heads", "dit_patch")
 
 
 def _redacted(text: str) -> str:
@@ -210,10 +218,63 @@ def preview_png(width: int, height: int, channel: int, data: bytes) -> bytes:
     return out.getvalue()
 
 
+_STAGE_PHASES = {"sampling": "sampling", "loading": "loading", "vae_decode": "decoding",
+                 "audio_decode": "decoding", "vae_encode": "encoding"}
+
+
+def progress_phase(stage: str) -> Optional[str]:
+    """The phase the worker reports for a library progress event of *stage*:
+    ``sampling`` and ``loading`` as they are, ``vae_decode`` and
+    ``audio_decode`` as ``decoding``, ``vae_encode`` as ``encoding``; a
+    ``tiling`` event as ``upscaling`` during an upscale, else as the phase of
+    the VAE pass it tiles (``_State.vae_phase``, the last ``vae_encode`` or
+    ``vae_decode`` event), else ``decoding`` once the request has sampled and
+    ``encoding`` before. None for a stage the worker does not report."""
+    phase = _STAGE_PHASES.get(stage)
+    if phase is not None:
+        if stage.startswith("vae_"):
+            _State.vae_phase = phase
+        return phase
+    if stage == "tiling":
+        if _State.upscaling:
+            return "upscaling"
+        if _State.vae_phase is not None:
+            return _State.vae_phase
+        return "decoding" if _State.sampled else "encoding"
+    return None
+
+
+def _send_preview(lib, frames, completed: int, total: int, resp_q) -> None:
+    """Send the middle frame of preview *frames* (``sd_progress_frames_t``) as a
+    ``("preview", ...)`` event. A frame that cannot be made is logged once per
+    request."""
+    from . import _binding as b
+    try:
+        count = int(frames.frame_count)
+        if count < 1 or not frames.frames:
+            return
+        img = b.tensor_image(lib, frames.frames[count // 2])
+        if img is None:
+            return
+        png = preview_png(img["width"], img["height"], img["channel"], img["data"])
+        resp_q.put(("preview", {"step": abs(int(completed)), "steps": int(total),
+                                "width": img["width"], "height": img["height"], "png": png}))
+    except Exception as e:  # noqa: BLE001
+        if not _State.preview_failed:
+            _State.preview_failed = True
+            from localm.debuglog import logger
+            logger.warning("sd.cpp worker: a live preview frame could not be made "
+                           "(%s: %s); further failures are not logged",
+                           type(e).__name__, e)
+
+
 def _make_callbacks(resp_q):
-    """The log, progress and preview callbacks of the library. In debug mode
+    """The log and progress callbacks of the library. In debug mode
     (``debuglog.log_file_path``) every library log line below WARN is also written
-    to the debug log, with the prompt and model paths redacted (``_redacted``)."""
+    to the debug log, with the prompt and model paths redacted (``_redacted``).
+    The progress callback reports ``("progress", {"phase", "step", "steps",
+    "secs"})`` (``progress_phase``) and, while a preview is armed, the sampling
+    event's preview frame (``_send_preview``)."""
     from localm.debuglog import log_file_path
 
     from . import _binding as b
@@ -229,9 +290,6 @@ def _make_callbacks(resp_q):
         if debug_lines and level < b.SD_LOG_WARN:
             from localm.debuglog import logger
             logger.debug("sd.cpp: %s", _redacted(msg))
-        low = msg.lower()
-        if "decoding" in low and "latent" in low:
-            _State.decoding = True
         ch = _KL_DECODER_CH_RE.search(msg)
         if ch:
             _State.vae_decoder_ch = int(ch.group(1))
@@ -248,105 +306,115 @@ def _make_callbacks(resp_q):
         mmdit = _MMDIT_SHAPE_RE.search(msg)
         if mmdit:
             _State.dit_heads, _State.dit_hidden = int(mmdit.group(1)), int(mmdit.group(2))
-        plan = _AUTOFIT_BACKEND_RE.search(msg)
-        if plan:
-            _State.diffusion_backends = diffusion_backends(plan.group(1))
-        elif _AUTOFIT_CPU_TEXT in msg:
-            _State.diffusion_backends = ["CPU"]
         hunyuan = _HUNYUAN_SHAPE_RE.search(msg)
         if hunyuan:
             _State.dit_hidden, _State.dit_patch = int(hunyuan.group(1)), int(hunyuan.group(2))
         head = msg.split(" --- ", 1)[0].strip()
-        if not _State.model_desc and _MODEL_DESC_RE.match(head):
+        if _MODEL_DESC_RE.match(head):
             _State.model_desc = head
         if level >= b.SD_LOG_WARN:
-            if _CAPACITY_SHORT_TEXT in low:
-                _State.capacity_short = True
             msg = _redacted(msg)
             if level >= b.SD_LOG_ERROR:
                 _State.last_errors = (_State.last_errors + [msg])[-5:]
-                if _State.capacity_short and _SEGMENT_REFUSED_RE.search(head):
-                    _State.budget_refused = True
             try:
                 resp_q.put(("log", int(level), msg))
             except Exception:
                 pass
 
-    def _progress(step, steps, secs, _data):
-        now = time.monotonic()
-        if step not in (0, 1, steps) and now - _State.last_progress < _PROGRESS_MIN_INTERVAL:
-            return
-        _State.last_progress = now
-        if _State.upscaling:
-            phase = "upscaling"
-        elif steps and (steps in (_State.sample_steps, _State.hires_steps)
-                        or steps in _State.trimmed_steps) and not _State.decoding:
-            phase = "sampling"
-        elif _State.decoding:
-            phase = "decoding"
-        else:
-            phase = "loading"
+    def _progress(event, _data):
         try:
-            resp_q.put(("progress", {"phase": phase, "step": int(step),
-                                     "steps": int(steps), "secs": float(secs)}))
+            ev = event.contents
+            stage = (ev.stage or b"").decode("utf-8", "replace")
+            phase = progress_phase(stage)
+            if phase is None:
+                return
+            step, steps, secs = int(ev.completed), int(ev.total), 0.0
+            if stage == "sampling":
+                _State.sampled = True
+                _State.vae_phase = None
+                if ev.stage_data:
+                    sp = ctypes.cast(ev.stage_data,
+                                     ctypes.POINTER(b.sd_sampling_progress_t)).contents
+                    secs = float(sp.step_seconds)
+                    if _State.previewing and _State.generating and _State.lib is not None:
+                        _send_preview(_State.lib, sp.denoised, step, steps, resp_q)
+            now = time.monotonic()
+            if step not in (0, 1, steps) and now - _State.last_progress < _PROGRESS_MIN_INTERVAL:
+                return
+            _State.last_progress = now
+            resp_q.put(("progress", {"phase": phase, "step": step, "steps": steps,
+                                     "secs": secs}))
         except Exception:
             pass
 
-    def _preview(step, frame_count, frames, _is_noisy, _data):
-        if not _State.generating or frame_count < 1 or not frames:
-            return
-        try:
-            img = frames[frame_count // 2]
-            w, h, c = int(img.width), int(img.height), int(img.channel)
-            if not img.data or w < 1 or h < 1:
-                return
-            png = preview_png(w, h, c, ctypes.string_at(img.data, w * h * c))
-            shown = int(_State.trimmed_steps[-1] if _State.trimmed_steps
-                        else _State.sample_steps)
-            resp_q.put(("preview", {"step": abs(int(step)), "steps": shown,
-                                    "width": w, "height": h, "png": png}))
-        except Exception as e:  # noqa: BLE001
-            if not _State.preview_failed:
-                _State.preview_failed = True
-                from localm.debuglog import logger
-                logger.warning("sd.cpp worker: a live preview frame could not be made "
-                               "(%s: %s); further failures are not logged",
-                               type(e).__name__, e)
-
-    return b.SD_LOG_CB(_log), b.SD_PROGRESS_CB(_progress), b.SD_PREVIEW_CB(_preview)
+    return b.SD_LOG_CB(_log), b.SD_PROGRESS_CB(_progress)
 
 
-def _arm_preview(lib, payload, steps: int) -> bool:
-    """Ask the library for in-progress frames every ``preview_interval(steps)``
-    denoiser steps when the request sets ``"preview"``. True when armed."""
-    if not payload.get("preview") or _State.preview_cb is None:
-        return False
+def _progress_options(preview_steps: Optional[int]):
+    """``sd_progress_options_t`` with the console progress off and, for
+    *preview_steps* sampling steps, a denoised projection preview every
+    ``preview_interval(preview_steps)`` steps; no preview when None."""
     from . import _binding as b
-    _State.preview_failed = False
-    lib.sd_set_preview_callback(_State.preview_cb, b.PREVIEW_PROJ, preview_interval(steps),
-                                True, False, None)
+    opts = b.sd_progress_options_t()
+    opts.console_progress = False
+    if preview_steps:
+        opts.preview.mode = b.PREVIEW_PROJ
+        opts.preview.interval = preview_interval(preview_steps)
+        opts.preview.denoised = True
+        opts.preview.noisy = False
+    return opts
+
+
+def _register_progress(lib, ctx, preview_steps: Optional[int] = None) -> bool:
+    """Register the worker's progress callback on *ctx*, with previews for
+    *preview_steps* sampling steps when given. True when the library accepted
+    it; a refusal is logged."""
+    from . import _binding as b
+    opts = _progress_options(preview_steps)
+    status = lib.sd_ctx_set_progress_callback(ctx, _State.progress_cb, None, ctypes.byref(opts))
+    if status != b.SD_STATUS_OK:
+        from localm.debuglog import logger
+        logger.warning("sd.cpp worker: the runtime refused the progress callback "
+                       "(status %s: %s)", status, b.last_error(lib))
+        return False
     return True
 
 
-def _disarm_preview(lib) -> None:
-    from . import _binding as b
-    lib.sd_set_preview_callback(b.SD_PREVIEW_CB(), b.PREVIEW_NONE, 0, False, False, None)
+def _arm_preview(lib, ctx, payload, steps: int) -> bool:
+    """Ask the library for in-progress frames every ``preview_interval(steps)``
+    denoiser steps when the request sets ``"preview"``. True when armed."""
+    if not payload.get("preview") or _State.progress_cb is None:
+        return False
+    _State.preview_failed = False
+    _State.previewing = _register_progress(lib, ctx, max(1, int(steps)))
+    return _State.previewing
+
+
+def _disarm_preview(lib, ctx) -> None:
+    _State.previewing = False
+    _register_progress(lib, ctx)
+
+
+_CANCEL_RESEND_SECONDS = 0.05
 
 
 def _cancel_watcher(cancel_event) -> None:
-    """Forward a parent cancel request to the running generation, once per
-    request: waits for the event, cancels, then waits for the parent to clear it."""
+    """Forward a parent cancel request to the running generation: while the
+    parent's cancel event is set, cancel the generation every
+    ``_CANCEL_RESEND_SECONDS``. The library ignores a cancel that arrives before
+    its run has started executing, so the request is sent again until the parent
+    clears the event."""
     from . import _binding as b
     while True:
         cancel_event.wait()
-        lib, ctx = _State.lib, _State.ctx
-        if lib is not None and ctx is not None and _State.generating:
-            try:
-                lib.sd_cancel_generation(ctx, b.SD_CANCEL_ALL)
-            except Exception:
-                pass
         while cancel_event.is_set():
-            time.sleep(0.05)
+            lib, ctx = _State.lib, _State.ctx
+            if lib is not None and ctx is not None and _State.generating:
+                try:
+                    lib.sd_cancel_generation(ctx, b.SD_CANCEL_ALL)
+                except Exception:
+                    pass
+            time.sleep(_CANCEL_RESEND_SECONDS)
 
 
 def _load_lib(payload):
@@ -373,37 +441,29 @@ def _load_lib(payload):
             "backend ('localm setup-sdcpp --backend vulkan').") from e
 
 
-def _error_with_native(message: str) -> str:
-    if _State.last_errors:
-        return f"{message}: {' | '.join(_State.last_errors[-3:])}"
-    return message
-
-
-def trimmed_sample_steps(steps: int, strength: Optional[float]) -> tuple:
-    """The step totals the sampler reports for an image-to-image job: the
-    schedule is cut to ``int(steps * strength)`` steps and the library counts
-    one more (a 10 step job at strength 0.6 reports a total of 7). Empty when
-    the job is not image-to-image or the cut leaves nothing to sample."""
-    if strength is None or not 0.0 < strength < 1.0:
-        return ()
-    cut = int(steps * strength)
-    if cut < 1:
-        return ()
-    return (cut, cut + 1)
+def _error_with_native(message: str, detail: str = "") -> str:
+    """*message* with the library's *detail* (``sd_get_last_error``) and the
+    last ERROR lines it logged, each redacted."""
+    parts = [_redacted(detail)] if detail else []
+    parts += [e for e in _State.last_errors[-3:] if e not in parts]
+    return f"{message}: {' | '.join(parts)}" if parts else message
 
 
 def _reset_generation_state() -> None:
     _State.last_errors = []
-    _State.capacity_short = False
-    _State.budget_refused = False
+    _State.sampled = False
+    _State.vae_phase = None
 
 
-def _generation_failed(message: str) -> Exception:
-    """The exception for a failed generation: :class:`_BudgetRefused` when the
-    runtime logged that a segment did not fit its memory budget, else
-    ``RuntimeError``."""
-    text = _error_with_native(message)
-    return _BudgetRefused(text) if _State.budget_refused else RuntimeError(text)
+def _generation_failed(message: str, status: int, detail: str) -> Exception:
+    """The exception for a generation that returned *status*: :class:`_BudgetRefused`
+    for ``SD_STATUS_OUT_OF_MEMORY`` on a model loaded with a ``max_vram`` budget,
+    else ``RuntimeError``."""
+    from . import _binding as b
+    text = _error_with_native(message, detail)
+    if status == b.SD_STATUS_OUT_OF_MEMORY and _State.budgeted:
+        return _BudgetRefused(text)
+    return RuntimeError(text)
 
 
 def _off_the_console(fn, payload):
@@ -444,8 +504,20 @@ _CTX_BOOL_FIELDS = ("flash_attn", "diffusion_flash_attn", "enable_mmap", "vae_co
                     "diffusion_conv_direct", "auto_fit", "batched_cfg")
 
 
+def _free_ctx(lib) -> None:
+    if _State.ctx is not None:
+        lib.sd_ctx_free(_State.ctx)
+        _State.ctx = None
+
+
 def _do_load(payload):
+    """Create the generation context for the model set ``payload["ctx"]`` and
+    probe it. The library reads the model files' metadata here and their
+    weights at the first generation; the planning facts come from the files'
+    tensor headers (``modelfacts.load_facts``). Raises ``RuntimeError`` when
+    the library refuses the options or cannot read the model."""
     from . import _binding as b
+    from . import modelfacts
     lib = _State.lib or _load_lib(payload)
     _State.lib = lib
     if not b.list_devices(lib):
@@ -454,59 +526,58 @@ def _do_load(payload):
             "but reports no compute device, so nothing can run on it. Reinstall it "
             "with 'localm setup-sdcpp --force', or pick another runtime backend "
             "('localm setup-sdcpp --backend vulkan').")
-    if _State.ctx is not None:
-        lib.free_sd_ctx(_State.ctx)
-        _State.ctx = None
-    params = b._init_struct(lib, "sd_ctx_params_init", b.sd_ctx_params_t)
+    _free_ctx(lib)
     ctx_fields = dict(payload.get("ctx") or {})
-    keep = []
-    for name in _CTX_STRING_FIELDS:
-        value = ctx_fields.get(name)
-        if value:
-            enc = str(value).encode("utf-8")
-            keep.append(enc)
-            setattr(params, name, enc)
-    for name in _CTX_BOOL_FIELDS:
-        if name in ctx_fields and ctx_fields[name] is not None:
-            setattr(params, name, bool(ctx_fields[name]))
-    if ctx_fields.get("n_threads"):
-        params.n_threads = int(ctx_fields["n_threads"])
-    embeddings = _set_embeddings(b, params, ctx_fields.get("embeddings"))
     _State.last_errors = []
     _State.model_desc = ""
-    _State.vae_decoder_ch = None
-    _State.wan_vae_conv = None
-    _State.dit_hidden = None
-    _State.dit_patch = None
     _State.flash_auto_by_name = {}
-    _State.dit_heads = None
-    _State.diffusion_backends = None
+    _State.budgeted = bool(ctx_fields.get("max_vram"))
+    _State.ctx_fields = ctx_fields
     _State.paths = tuple(str(v) for k, v in ctx_fields.items()
                          if k.endswith("_path") and isinstance(v, str) and v) + tuple(
         str(path) for _name, path in (ctx_fields.get("embeddings") or ()))
-    ctx = lib.new_sd_ctx(ctypes.byref(params))
-    del keep, embeddings
-    if not ctx:
-        raise RuntimeError(_error_with_native("stable-diffusion.cpp could not load the model"))
-    _State.ctx = ctx
+    out = ctypes.c_void_p()
+    with b.Options(lib, b.CTX) as opts:
+        for name in _CTX_STRING_FIELDS:
+            if ctx_fields.get(name):
+                opts.set(name, str(ctx_fields[name]))
+        for name in _CTX_BOOL_FIELDS:
+            if ctx_fields.get(name) is not None:
+                opts.set(name, bool(ctx_fields[name]))
+        if ctx_fields.get("n_threads"):
+            opts.set("n_threads", int(ctx_fields["n_threads"]))
+        if ctx_fields.get("embeddings"):
+            opts.set("embeddings", [(str(n), str(p)) for n, p in ctx_fields["embeddings"]])
+        status = lib.sd_ctx_create(opts.ptr, ctypes.byref(out))
+        detail = b.last_error(lib)
+    if status != b.SD_STATUS_OK or not out.value:
+        raise RuntimeError(_error_with_native("stable-diffusion.cpp could not load the model",
+                                              detail))
+    _State.ctx = ctx = out.value
     version = (lib.sd_get_model_version_name(ctx) or b"").decode("utf-8", "replace")
-    method = lib.sd_get_default_sample_method(ctx)
+    detail = b.last_error(lib)
+    image = bool(lib.sd_ctx_supports_image_generation(ctx))
+    video = bool(lib.sd_ctx_supports_video_generation(ctx))
+    if version in ("", "Unknown") and not image and not video:
+        _free_ctx(lib)
+        raise RuntimeError(_error_with_native(
+            "stable-diffusion.cpp could not read the model", detail))
+    _register_progress(lib, ctx)
+    facts = modelfacts.load_facts(ctx_fields, version)
+    for name in _LOGGED_FACTS:
+        setattr(_State, name, facts[name])
+    _State.model_desc = facts["desc"]
+    _State.header_facts = dict(facts)
     devices = _compute_devices(lib, payload.get("runtime_dir"))
     names = [str(d["name"]) for d in devices]
-    scheduler = lib.sd_get_default_scheduler(ctx, method)
+    _State.compute_names = tuple(names)
     return {
         "version": version,
         "desc": _State.model_desc,
-        "image": bool(lib.sd_ctx_supports_image_generation(ctx)),
-        "video": bool(lib.sd_ctx_supports_video_generation(ctx)),
-        "default_sample_method": (lib.sd_sample_method_name(method) or b"").decode(),
-        "default_scheduler": (lib.sd_scheduler_name(scheduler) or b"").decode(),
+        "image": image,
+        "video": video,
         "devices": b.list_devices(lib),
-        "vae_decoder_ch": _State.vae_decoder_ch,
-        "wan_vae_conv": _State.wan_vae_conv,
-        "dit_hidden": _State.dit_hidden,
-        "dit_patch": _State.dit_patch,
-        "dit_heads": _State.dit_heads,
+        **{name: facts[name] for name in _LOGGED_FACTS},
         "flash_attn": _module_flash(ctx_fields, "diffusion", names),
         "controlnet_flash_attn": (_module_flash(ctx_fields, "controlnet", names)
                                   if ctx_fields.get("control_net_path") else None),
@@ -515,19 +586,21 @@ def _do_load(payload):
     }
 
 
+def _logged_facts() -> dict:
+    """The load facts as the library's build log of the last generation
+    reported them (``_LOGGED_FACTS`` and ``desc``), and the flash attention
+    state of the diffusion model and ControlNet (``_module_flash`` on the
+    library's logged decision, None while it has not decided)."""
+    ctx_fields, names = _State.ctx_fields, list(_State.compute_names)
+    return {**{name: getattr(_State, name) for name in _LOGGED_FACTS},
+            "desc": _State.model_desc,
+            "flash_attn": _module_flash(ctx_fields, "diffusion", names or None),
+            "controlnet_flash_attn": (_module_flash(ctx_fields, "controlnet", names or None)
+                                      if ctx_fields.get("control_net_path") else None)}
+
+
 _MODULE_ALIASES = {"diffusion": {"diffusion", "model", "unet", "dit"},
                    "controlnet": {"controlnet", "control"}}
-
-
-def diffusion_backends(spec: str) -> Optional[list]:
-    """The device names the ``diffusion=`` part of an auto-fit ``--backend``
-    *spec* (``diffusion=Vulkan1,te=Vulkan1,vae=CPU``) names, split on ``&``;
-    None when it names none (``(default)``)."""
-    for part in spec.split(","):
-        key, _, value = part.strip().partition("=")
-        if key.strip().lower() in _MODULE_ALIASES["diffusion"] and value.strip():
-            return [n.strip() for n in value.split("&") if n.strip()]
-    return None
 
 
 def _module_flash(ctx_fields: dict, module: str,
@@ -535,10 +608,10 @@ def _module_flash(ctx_fields: dict, module: str,
     """Whether the loaded *module* (``"diffusion"`` or ``"controlnet"``) runs
     flash attention: its ``on|off`` part of *ctx_fields*' ``flash_attn_mode``
     (else the mode's ``on|off`` default), else, with no mode, True for the
-    legacy ``flash_attn`` flag and, for the diffusion model, for
-    ``diffusion_flash_attn``, else the library's own decision from its load
-    log (``_auto_flash``) for compute *devices*; None when that was not
-    logged."""
+    ``flash_attn`` flag, and with ``diffusion_flash_attn`` True for the
+    diffusion model and False for any other module, else the library's own
+    decision from its build log (``_auto_flash``) for compute *devices*; None
+    when that was not logged."""
     mode = str(ctx_fields.get("flash_attn_mode") or "").strip()
     default = None
     for part in mode.split(","):
@@ -554,8 +627,8 @@ def _module_flash(ctx_fields: dict, module: str,
     if not mode:
         if ctx_fields.get("flash_attn"):
             return True
-        if module == "diffusion" and ctx_fields.get("diffusion_flash_attn"):
-            return True
+        if ctx_fields.get("diffusion_flash_attn"):
+            return module == "diffusion"
     return _auto_flash(module, devices)
 
 
@@ -578,15 +651,15 @@ def _auto_flash(module: str, devices: Optional[list]) -> Optional[bool]:
 
 def _compute_devices(lib, runtime_dir) -> list[dict]:
     """The ggml devices (``_binding.device_props`` entries) the library
-    computes the diffusion model on: the ones its auto-fit plan names, else
-    ``_binding.default_device``. A device missing from the props gets only
-    its name. Empty when neither is known or the probe fails; a probe error is
+    computes the diffusion model on when no backend is set:
+    ``_binding.default_device``. A device missing from the props gets only its
+    name. Empty when none is known or the probe fails; a probe error is
     logged."""
     from . import _binding as b
     try:
         props = b.device_props(lib, Path(runtime_dir)) if runtime_dir is not None else []
-        names = _State.diffusion_backends
-        if names is None and runtime_dir is not None:
+        names: list = []
+        if runtime_dir is not None:
             device = b.default_device(lib, Path(runtime_dir))
             names = [device] if device else []
     except Exception as e:  # noqa: BLE001
@@ -647,231 +720,175 @@ def _do_attention_rate(payload) -> Optional[float]:
     return min(known)
 
 
-def _set_embeddings(b, params, embeddings):
-    """Fill *params*' ``embeddings``/``embedding_count`` from *embeddings*
-    (``(name, path)`` pairs). Returns the ctypes objects that must stay alive
-    until ``new_sd_ctx`` returns (None without embeddings)."""
-    pairs = list(embeddings or ())
-    if not pairs:
-        return None
-    arr = (b.sd_embedding_t * len(pairs))()
-    keep: list = []
-    for i, pair in enumerate(pairs):
-        name, path = pair[0], pair[1]
-        enc_name, enc_path = str(name).encode("utf-8"), str(path).encode("utf-8")
-        keep += [enc_name, enc_path]
-        arr[i].name = enc_name
-        arr[i].path = enc_path
-    params.embeddings = ctypes.cast(arr, ctypes.POINTER(b.sd_embedding_t))
-    params.embedding_count = len(pairs)
-    return arr, keep
+def _checked_facts() -> dict:
+    """The load facts after a generation: the library's build log values where
+    it logged them, else the header values. A logged value that differs from
+    the header value is logged as a warning."""
+    logged = _logged_facts()
+    differ = {k: (_State.header_facts.get(k), v) for k, v in logged.items()
+              if v not in (None, "") and _State.header_facts.get(k) not in (None, "")
+              and _State.header_facts.get(k) != v}
+    if differ:
+        from localm.debuglog import logger
+        logger.warning("sd.cpp worker: the model facts read from the files differ from the "
+                       "runtime's build log (file, log): %s", differ)
+    return logged
 
 
-def _image_struct(b, img, channels=(1, 3, 4)):
-    """``(sd_image_t, buffer)`` for *img* (``{"width", "height", "channel",
-    "data"}``); the buffer must stay alive while the struct is used. Raises
-    ``ValueError`` when the data does not match the size or the channel count
-    is not one of *channels*."""
-    w, h, c, data = int(img["width"]), int(img["height"]), int(img["channel"]), img["data"]
-    if c not in channels or len(data) != w * h * c:
-        raise ValueError("an input image buffer does not match its size")
-    buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
-    return b.sd_image_t(w, h, c, ctypes.cast(buf, ctypes.POINTER(ctypes.c_uint8))), buf
-
-
-_CANNY_RULE = b"target=control,canny=true"
-
-
-def _set_image_inputs(b, p, payload):
-    """Set *p*'s ``mask_image``, ``ref_images``, ``control_image``,
-    ``control_strength`` and (``control_canny``) the canny preprocessing rule
-    from *payload*. Returns the ctypes objects that must stay alive until
-    generation returns."""
-    keep = []
+def _image_options(b, lib, ctx, opts, payload, tensors: list) -> None:
+    """Fill image generation options *opts* from *payload*. Every tensor it
+    creates is appended to *tensors* for the caller to free."""
+    if payload.get("steps"):
+        opts.set("sample.steps", int(payload["steps"]))
+    if payload.get("cfg_scale") is not None:
+        opts.set("sample.guidance.txt_cfg", float(payload["cfg_scale"]))
+    if payload.get("guidance") is not None:
+        opts.set("sample.guidance.distilled_guidance", float(payload["guidance"]))
+    if payload.get("clip_skip") is not None:
+        opts.set("clip_skip", int(payload["clip_skip"]))
+    hires = payload.get("hires")
+    if hires:
+        opts.set("hires.enabled", True)
+        opts.set("hires.upscaler", str(hires["upscaler"]))
+        if hires.get("model_path"):
+            opts.set("hires.model_path", str(hires["model_path"]))
+            if str(hires["model_path"]) not in _State.paths:
+                _State.paths = _State.paths + (str(hires["model_path"]),)
+        if hires.get("scale") is not None:
+            opts.set("hires.scale", float(hires["scale"]))
+        if hires.get("steps") is not None:
+            opts.set("hires.steps", int(hires["steps"]))
+        if hires.get("denoising_strength") is not None:
+            opts.set("hires.denoising_strength", float(hires["denoising_strength"]))
+        if hires.get("tile_size"):
+            opts.set("hires.upscale_tile_size", int(hires["tile_size"]))
     if payload.get("mask_image"):
-        p.mask_image, buf = _image_struct(b, payload["mask_image"], (1,))
-        keep.append(buf)
+        tensors.append(b.image_tensor(lib, payload["mask_image"], (1,)))
+        opts.set("mask_image", tensors[-1])
     refs = payload.get("ref_images") or []
     if refs:
-        arr = (b.sd_image_t * len(refs))()
-        for i, ref in enumerate(refs):
-            arr[i], buf = _image_struct(b, ref, (3,))
-            keep.append(buf)
-        keep.append(arr)
-        p.ref_images = ctypes.cast(arr, ctypes.POINTER(b.sd_image_t))
-        p.ref_images_count = len(refs)
-    if payload.get("control_image"):
-        p.control_image, buf = _image_struct(b, payload["control_image"], (3,))
-        keep.append(buf)
-        if payload.get("control_strength") is not None:
-            p.control_strength = float(payload["control_strength"])
+        handles = []
+        for ref in refs:
+            tensors.append(b.image_tensor(lib, ref, (3,)))
+            handles.append(tensors[-1])
+        opts.set("ref_images", handles)
+    control = payload.get("control_image")
+    if control:
         if payload.get("control_canny"):
-            p.image_preprocess.rules = _CANNY_RULE
-    return keep
+            control = b.canny(lib, lib.sd_ctx_get_dgl_ctx(ctx), control)
+        tensors.append(b.image_tensor(lib, control, (3,)))
+        opts.set("control_image", tensors[-1])
+        if payload.get("control_strength") is not None:
+            opts.set("control_strength", float(payload["control_strength"]))
 
 
-def _enum_from_name(lib, kind: str, name):
-    from . import _binding as b
-    if not name:
-        return None
-    if kind == "sample_method":
-        value, count = lib.str_to_sample_method(str(name).encode()), b._SAMPLE_METHOD_COUNT
-    else:
-        value, count = lib.str_to_scheduler(str(name).encode()), b._SCHEDULER_COUNT
-    if value < 0 or value >= count:
-        raise ValueError(f"unknown {kind.replace('_', ' ')} {name!r}")
-    return value
-
-
-def _set_hires(lib, b, p, payload):
-    """Enable the hires pass of image params *p* from ``payload["hires"]``.
-    Returns the bytes objects that must stay alive until generation returns
-    (None without a hires request)."""
-    hires = payload.get("hires")
-    if not hires:
-        return None
-    upscaler = lib.str_to_sd_hires_upscaler(str(hires["upscaler"]).encode())
-    if upscaler < 1 or upscaler >= b._SD_HIRES_UPSCALER_COUNT:
-        raise ValueError(f"unknown hires upscaler {hires['upscaler']!r}")
-    h = p.hires
-    h.enabled = True
-    h.upscaler = upscaler
-    keep = []
-    if hires.get("model_path"):
-        enc = str(hires["model_path"]).encode("utf-8")
-        keep.append(enc)
-        h.model_path = enc
-        if str(hires["model_path"]) not in _State.paths:
-            _State.paths = _State.paths + (str(hires["model_path"]),)
-    if hires.get("scale") is not None:
-        h.scale = float(hires["scale"])
-    if hires.get("steps") is not None:
-        h.steps = int(hires["steps"])
-    if hires.get("denoising_strength") is not None:
-        h.denoising_strength = float(hires["denoising_strength"])
-    if hires.get("tile_size"):
-        h.upscale_tile_size = int(hires["tile_size"])
-    return keep
-
-
-def _set_vae_tiling(p, payload) -> None:
-    """Decode image or video params *p* in square tiles of
-    ``payload["vae_tile_size"]`` image pixels when it is set; leave the
-    library's default otherwise."""
-    tile = payload.get("vae_tile_size")
-    if not tile:
-        return
-    p.vae_tiling_params.enabled = True
-    p.vae_tiling_params.tile_size_w = int(tile)
-    p.vae_tiling_params.tile_size_h = int(tile)
-
-
-def _set_loras(b, p, payload):
-    """Fill *p*'s ``loras``/``lora_count`` from ``payload["loras"]`` (each
-    ``{"path", "multiplier", "is_high_noise"}``). Returns the ctypes objects
-    that must stay alive until generation returns."""
+def _common_options(b, lib, opts, payload, tensors: list) -> tuple:
+    """Fill the options image and video generation share from *payload*:
+    prompt, size, seed, sampler, scheduler, LoRAs, VAE tiling and init image.
+    Returns ``(seed, steps)``."""
+    prompt = str(payload.get("prompt") or "")
+    negative = str(payload.get("negative_prompt") or "")
+    _State.redact = tuple(s for s in (prompt, negative) if len(s) >= 4)
+    opts.set("prompt", prompt)
+    opts.set("negative_prompt", negative)
+    opts.set("width", int(payload["width"]))
+    opts.set("height", int(payload["height"]))
+    seed = payload.get("seed")
+    seed = int(seed) if seed is not None else -1
+    opts.set("seed", seed)
+    for key, field in (("sample.method", "sample_method"), ("sample.scheduler", "scheduler")):
+        if payload.get(field):
+            opts.set(key, str(payload[field]))
     loras = payload.get("loras") or []
-    if not loras:
-        return None
-    arr = (b.sd_lora_t * len(loras))()
-    names = []
-    for i, lora in enumerate(loras):
-        enc = str(lora["path"]).encode("utf-8")
-        names.append(enc)
-        arr[i].path = enc
-        arr[i].multiplier = float(lora.get("multiplier", 1.0))
-        arr[i].is_high_noise = bool(lora.get("is_high_noise", False))
-    p.loras = ctypes.cast(arr, ctypes.POINTER(b.sd_lora_t))
-    p.lora_count = len(loras)
-    new = tuple(str(lora["path"]) for lora in loras if str(lora["path"]) not in _State.paths)
-    _State.paths = _State.paths + new
-    return arr, names
+    if loras:
+        opts.set("loras", loras)
+        _State.paths = _State.paths + tuple(
+            str(x["path"]) for x in loras if str(x["path"]) not in _State.paths)
+    tile = payload.get("vae_tile_size")
+    if tile:
+        opts.set("vae_tiling.enabled", True)
+        opts.set("vae_tiling.tile_size_w", int(tile))
+        opts.set("vae_tiling.tile_size_h", int(tile))
+    return seed, int(payload.get("steps") or _DEFAULT_STEPS)
+
+
+_DEFAULT_STEPS = 20
+
+
+def _run_generation(lib, ctx, call, opts, payload, steps: int, cancel_event=None):
+    """Run ``call(ctx, opts.ptr, &result)`` (``sd_generate_image`` or
+    ``sd_generate_video``) with the cancel state reset and the preview armed
+    for *steps*. Returns ``(status, result handle or None, library error text)``;
+    ``SD_STATUS_CANCELLED`` without calling the library when *cancel_event* is
+    already set."""
+    from . import _binding as b
+    if cancel_event is not None and cancel_event.is_set():
+        return b.SD_STATUS_CANCELLED, None, ""
+    result = ctypes.c_void_p()
+    lib.sd_cancel_generation(ctx, b.SD_CANCEL_RESET)
+    _reset_generation_state()
+    previewing = _arm_preview(lib, ctx, payload, steps)
+    _State.generating = True
+    try:
+        status = call(ctx, opts.ptr, ctypes.byref(result))
+        detail = b.last_error(lib)
+    finally:
+        _State.generating = False
+        if previewing:
+            _disarm_preview(lib, ctx)
+    return int(status), result.value, detail
 
 
 def _do_generate_image(payload, cancel_event):
+    """``_generate_image(payload, cancel_event)`` with the prompt redacted from
+    the library's lines and error text until its reply is built."""
+    try:
+        return _generate_image(payload, cancel_event)
+    finally:
+        _State.redact = ()
+
+
+def _generate_image(payload, cancel_event):
     from . import _binding as b
     lib, ctx = _State.lib, _State.ctx
     if lib is None or ctx is None:
         raise RuntimeError("no model is loaded in the media worker")
-    p = b._init_struct(lib, "sd_img_gen_params_init", b.sd_img_gen_params_t)
-    prompt = str(payload.get("prompt") or "")
-    negative = str(payload.get("negative_prompt") or "")
-    _State.redact = tuple(s for s in (prompt, negative) if len(s) >= 4)
-    p.prompt = prompt.encode("utf-8")
-    p.negative_prompt = negative.encode("utf-8")
-    p.width = int(payload["width"])
-    p.height = int(payload["height"])
-    p.batch_count = 1
-    lora_refs = _set_loras(b, p, payload)
-    seed = payload.get("seed")
-    p.seed = int(seed) if seed is not None else -1
-    if payload.get("steps"):
-        p.sample_params.sample_steps = int(payload["steps"])
-    if payload.get("cfg_scale") is not None:
-        p.sample_params.guidance.txt_cfg = float(payload["cfg_scale"])
-    if payload.get("guidance") is not None:
-        p.sample_params.guidance.distilled_guidance = float(payload["guidance"])
-    if payload.get("clip_skip") is not None:
-        p.clip_skip = int(payload["clip_skip"])
-    method = _enum_from_name(lib, "sample_method", payload.get("sample_method"))
-    if method is not None:
-        p.sample_params.sample_method = method
-    sched = _enum_from_name(lib, "scheduler", payload.get("scheduler"))
-    if sched is not None:
-        p.sample_params.scheduler = sched
-    hires_refs = _set_hires(lib, b, p, payload)
-    _set_vae_tiling(p, payload)
-    input_refs = _set_image_inputs(b, p, payload)
-    keep = None
-    init = payload.get("init_image")
-    if init:
-        w, h, c, data = int(init["width"]), int(init["height"]), int(init["channel"]), init["data"]
-        if len(data) != w * h * c:
-            raise ValueError("init image buffer does not match its size")
-        keep = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
-        p.init_image = b.sd_image_t(w, h, c, ctypes.cast(keep, ctypes.POINTER(ctypes.c_uint8)))
-        if payload.get("strength") is not None:
-            p.strength = float(payload["strength"])
-
-    out = ctypes.POINTER(b.sd_image_generation_result_t)()
-    lib.sd_cancel_generation(ctx, b.SD_CANCEL_RESET)
-    _reset_generation_state()
-    _State.sample_steps = int(p.sample_params.sample_steps)
-    _State.trimmed_steps = trimmed_sample_steps(
-        _State.sample_steps, float(p.strength) if init else None)
-    _State.hires_steps = (int(p.hires.steps) or _State.sample_steps) if p.hires.enabled else 0
-    _State.decoding = False
-    previewing = _arm_preview(lib, payload, _State.sample_steps)
-    _State.generating = True
+    tensors: list = []
     try:
-        ok = lib.generate_image(ctx, ctypes.byref(p), ctypes.byref(out))
+        with b.Options(lib, b.IMG) as opts:
+            seed, steps = _common_options(b, lib, opts, payload, tensors)
+            opts.set("batch_count", 1)
+            _image_options(b, lib, ctx, opts, payload, tensors)
+            init = payload.get("init_image")
+            if init:
+                tensors.append(b.image_tensor(lib, init))
+                opts.set("init_image", tensors[-1])
+                if payload.get("strength") is not None:
+                    opts.set("strength", float(payload["strength"]))
+            status, result, detail = _run_generation(lib, ctx, lib.sd_generate_image, opts,
+                                                     payload, steps, cancel_event)
     finally:
-        _State.generating = False
-        if previewing:
-            _disarm_preview(lib)
-        _State.redact = ()
-        del keep, lora_refs, hires_refs, input_refs
-    cancelled = cancel_event.is_set()
+        for t in tensors:
+            lib.sd_tensor_free(t)
+    cancelled = cancel_event.is_set() or status == b.SD_STATUS_CANCELLED
     try:
-        if not ok or not out or out.contents.count < 1 or not out.contents.items:
+        if status != b.SD_STATUS_OK or not result:
             if cancelled:
                 return "cancelled", "Generation cancelled."
-            raise _generation_failed("stable-diffusion.cpp generation failed")
-        img = out.contents.items[0].image
-        if not img.data:
+            raise _generation_failed("stable-diffusion.cpp generation failed", status, detail)
+        img = (b.tensor_image(lib, lib.sd_result_get_image(result, 0))
+               if lib.sd_result_get_image_count(result) >= 1 else None)
+        if img is None:
             if cancelled:
                 return "cancelled", "Generation cancelled."
-            raise RuntimeError(_error_with_native("stable-diffusion.cpp returned no image"))
-        size = int(img.width) * int(img.height) * int(img.channel)
-        data = ctypes.string_at(img.data, size)
-        result = {"width": int(img.width), "height": int(img.height),
-                  "channel": int(img.channel), "data": data, "seed": int(p.seed)}
+            raise RuntimeError(_error_with_native("stable-diffusion.cpp returned no image",
+                                                  b.last_error(lib)))
     finally:
-        if out:
-            lib.free_sd_image_generation_result(out)
+        if result:
+            lib.sd_result_free(result)
     if cancelled:
         return "cancelled", "Generation cancelled."
-    return "ok", result
+    return "ok", {**img, "seed": seed, "facts": _checked_facts()}
 
 
 def _do_upscale_image(payload):
@@ -882,146 +899,148 @@ def _do_upscale_image(payload):
     lib = _State.lib or _load_lib(payload)
     _State.lib = lib
     path = str(payload["model_path"])
-    scale = int(lib.get_upscaler_model_scale(path.encode("utf-8")))
+    scale = int(lib.sd_upscaler_probe_scale(path.encode("utf-8")))
     if scale < 1:
         raise ValueError(f"{Path(path).name} is not an RGB ESRGAN upscaler model")
     img = payload["image"]
-    w, h, c, data = int(img["width"]), int(img["height"]), int(img["channel"]), img["data"]
-    if len(data) != w * h * c:
-        raise ValueError("input image buffer does not match its size")
+    w, h = int(img["width"]), int(img["height"])
     max_side = int(payload.get("max_output_side") or 0)
     if max_side and max(w, h) * scale > max_side:
         raise ValueError(f"upscaling {w}x{h} by {scale}x would make a {w * scale}x{h * scale} "
                          f"image; each side is limited to {max_side} pixels")
     _State.last_errors = []
-    _State.decoding = False
-    _State.sample_steps = _State.hires_steps = 0
-    _State.trimmed_steps = ()
+    _State.sampled = False
     if path not in _State.paths:
         _State.paths = _State.paths + (path,)
-    keep = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
-    src = b.sd_image_t(w, h, c, ctypes.cast(keep, ctypes.POINTER(ctypes.c_uint8)))
-    uctx = lib.new_upscaler_ctx(path.encode("utf-8"), False, 0,
-                                int(payload.get("tile_size") or 128), None, None)
-    if not uctx:
-        raise RuntimeError(_error_with_native("stable-diffusion.cpp could not load the upscaler"))
-    out = ctypes.POINTER(b.sd_image_generation_result_t)()
-    _State.generating = True
-    _State.upscaling = True
+    src = b.image_tensor(lib, img)
+    upscaler = ctypes.c_void_p()
+    result = ctypes.c_void_p()
     try:
-        ok = lib.upscale(uctx, src, scale, ctypes.byref(out))
+        with b.Options(lib, b.UPSCALER) as load:
+            load.set("model_path", path)
+            load.set("tile_size", int(payload.get("tile_size") or 128))
+            status = lib.sd_upscaler_create(load.ptr, ctypes.byref(upscaler))
+            detail = b.last_error(lib)
+        if status != b.SD_STATUS_OK or not upscaler.value:
+            raise RuntimeError(_error_with_native(
+                "stable-diffusion.cpp could not load the upscaler", detail))
+        if _State.progress_cb is not None:
+            registered = lib.sd_upscaler_set_progress_callback(upscaler, _State.progress_cb,
+                                                               None, None)
+            if registered != b.SD_STATUS_OK:
+                from localm.debuglog import logger
+                logger.warning("sd.cpp worker: the runtime refused the upscaler progress "
+                               "callback (status %s: %s)", registered, b.last_error(lib))
+        with b.Options(lib, b.UPSCALE) as opts:
+            opts.set("image", src)
+            _State.generating = True
+            _State.upscaling = True
+            try:
+                status = lib.sd_upscale(upscaler, opts.ptr, ctypes.byref(result))
+                detail = b.last_error(lib)
+            finally:
+                _State.upscaling = False
+                _State.generating = False
     finally:
-        _State.upscaling = False
-        _State.generating = False
-        lib.free_upscaler_ctx(uctx)
-        del keep
+        lib.sd_tensor_free(src)
+        if upscaler.value:
+            lib.sd_upscaler_free(upscaler)
     try:
-        if (not ok or not out or out.contents.count < 1 or not out.contents.items
-                or not out.contents.items[0].image.data):
-            raise RuntimeError(_error_with_native("stable-diffusion.cpp upscaling failed"))
-        res = out.contents.items[0].image
-        size = int(res.width) * int(res.height) * int(res.channel)
-        return {"width": int(res.width), "height": int(res.height),
-                "channel": int(res.channel), "data": ctypes.string_at(res.data, size),
-                "scale": scale}
+        res = (b.tensor_image(lib, lib.sd_result_get_image(result, 0))
+               if status == b.SD_STATUS_OK and result.value
+               and lib.sd_result_get_image_count(result) >= 1 else None)
+        if res is None:
+            raise RuntimeError(_error_with_native("stable-diffusion.cpp upscaling failed",
+                                                  detail))
+        return {**res, "scale": scale}
     finally:
-        if out:
-            lib.free_sd_image_generation_result(out)
+        if result.value:
+            lib.sd_result_free(result)
 
 
 def _do_generate_video(payload, cancel_event):
+    """``_generate_video(payload, cancel_event)`` with the prompt redacted from
+    the library's lines and error text until its reply is built."""
+    try:
+        return _generate_video(payload, cancel_event)
+    finally:
+        _State.redact = ()
+
+
+def _generate_video(payload, cancel_event):
     from . import _binding as b
     lib, ctx = _State.lib, _State.ctx
     if lib is None or ctx is None:
         raise RuntimeError("no model is loaded in the media worker")
-    p = b._init_struct(lib, "sd_vid_gen_params_init", b.sd_vid_gen_params_t)
-    prompt = str(payload.get("prompt") or "")
-    negative = str(payload.get("negative_prompt") or "")
-    _State.redact = tuple(s for s in (prompt, negative) if len(s) >= 4)
-    p.prompt = prompt.encode("utf-8")
-    p.negative_prompt = negative.encode("utf-8")
-    p.width = int(payload["width"])
-    p.height = int(payload["height"])
-    p.video_frames = int(payload["video_frames"])
-    p.fps = int(payload.get("fps") or 16)
-    lora_refs = _set_loras(b, p, payload)
-    seed = payload.get("seed")
-    p.seed = int(seed) if seed is not None else -1
-    if payload.get("steps"):
-        p.sample_params.sample_steps = int(payload["steps"])
-    if payload.get("cfg_scale") is not None:
-        p.sample_params.guidance.txt_cfg = float(payload["cfg_scale"])
-    if payload.get("flow_shift") is not None:
-        p.sample_params.flow_shift = float(payload["flow_shift"])
-    method = _enum_from_name(lib, "sample_method", payload.get("sample_method"))
-    if method is not None:
-        p.sample_params.sample_method = method
-    sched = _enum_from_name(lib, "scheduler", payload.get("scheduler"))
-    if sched is not None:
-        p.sample_params.scheduler = sched
-    _set_vae_tiling(p, payload)
-    if payload.get("moe_boundary") is not None:
-        p.moe_boundary = float(payload["moe_boundary"])
-    keep = []
-    for field in ("init_image", "end_image"):
-        img = payload.get(field)
-        if not img:
-            continue
-        w, h, c, data = int(img["width"]), int(img["height"]), int(img["channel"]), img["data"]
-        if len(data) != w * h * c:
-            raise ValueError(f"{field.replace('_', ' ')} buffer does not match its size")
-        buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
-        keep.append(buf)
-        setattr(p, field, b.sd_image_t(w, h, c, ctypes.cast(buf, ctypes.POINTER(ctypes.c_uint8))))
-    out = ctypes.POINTER(b.sd_video_generation_result_t)()
-    lib.sd_cancel_generation(ctx, b.SD_CANCEL_RESET)
-    _reset_generation_state()
-    _State.sample_steps = int(p.sample_params.sample_steps)
-    _State.trimmed_steps = ()
-    _State.hires_steps = 0
-    _State.decoding = False
-    previewing = _arm_preview(lib, payload, _State.sample_steps)
-    _State.generating = True
+    tensors: list = []
+    fps = int(payload.get("fps") or 16)
     try:
-        ok = lib.generate_video(ctx, ctypes.byref(p), ctypes.byref(out))
+        with b.Options(lib, b.VID) as opts:
+            seed, steps = _common_options(b, lib, opts, payload, tensors)
+            opts.set("video_frames", int(payload["video_frames"]))
+            opts.set("fps", fps)
+            high = payload.get("high_noise_steps")
+            if high is not None:
+                high = int(high)
+                if not 0 < high < steps:
+                    raise ValueError(f"high_noise_steps {high} is not between 1 and {steps - 1}")
+                opts.set("sample.steps", steps - high)
+                opts.set("high_noise_sample.steps", high)
+            elif payload.get("steps"):
+                opts.set("sample.steps", int(payload["steps"]))
+            if payload.get("cfg_scale") is not None:
+                opts.set("sample.guidance.txt_cfg", float(payload["cfg_scale"]))
+            if payload.get("flow_shift") is not None:
+                opts.set("sample.flow_shift", float(payload["flow_shift"]))
+            if payload.get("moe_boundary") is not None:
+                opts.set("moe_boundary", float(payload["moe_boundary"]))
+            for field in ("init_image", "end_image"):
+                if payload.get(field):
+                    try:
+                        tensors.append(b.image_tensor(lib, payload[field]))
+                    except ValueError as e:
+                        raise ValueError(
+                            f"{field.replace('_', ' ')} buffer does not match its size") from e
+                    opts.set(field, tensors[-1])
+            status, result, detail = _run_generation(lib, ctx, lib.sd_generate_video, opts,
+                                                     payload, steps, cancel_event)
     finally:
-        _State.generating = False
-        if previewing:
-            _disarm_preview(lib)
-        _State.redact = ()
-        del keep, lora_refs
-    cancelled = cancel_event.is_set()
+        for t in tensors:
+            lib.sd_tensor_free(t)
+    cancelled = cancel_event.is_set() or status == b.SD_STATUS_CANCELLED
     try:
-        res = out.contents if out else None
-        if not ok or res is None or res.frame_count < 1 or not res.frames:
+        count = int(lib.sd_result_get_image_count(result)) if result else 0
+        if status != b.SD_STATUS_OK or count < 1:
             if cancelled:
                 return "cancelled", "Generation cancelled."
-            raise _generation_failed("stable-diffusion.cpp video generation failed")
-        frames, audio = res.frames, res.audio
-        first = frames[0]
-        w, h, c = int(first.width), int(first.height), int(first.channel)
-        out_frames = []
-        for i in range(res.frame_count):
-            img = frames[i]
-            if not img.data or (int(img.width), int(img.height), int(img.channel)) != (w, h, c):
+            raise _generation_failed("stable-diffusion.cpp video generation failed",
+                                     status, detail)
+        out_frames, shape = [], None
+        for i in range(count):
+            img = b.tensor_image(lib, lib.sd_result_get_image(result, i))
+            if img is None or (shape is not None
+                               and (img["width"], img["height"], img["channel"]) != shape):
                 raise RuntimeError("stable-diffusion.cpp returned an incomplete frame")
-            out_frames.append(ctypes.string_at(img.data, w * h * c))
+            shape = (img["width"], img["height"], img["channel"])
+            out_frames.append(img["data"])
         out_audio = None
-        if audio and audio.contents.data and audio.contents.sample_count:
-            a = audio.contents
-            n = int(a.sample_count) * int(a.channels)
-            out_audio = {"sample_rate": int(a.sample_rate), "channels": int(a.channels),
-                         "sample_count": int(a.sample_count),
-                         "data": ctypes.string_at(a.data, n * 4)}
-        result = {"width": w, "height": h, "channel": c, "frames": out_frames,
-                  "fps": int(res.fps) or int(p.fps), "audio": out_audio,
-                  "seed": int(p.seed)}
+        audio = lib.sd_result_get_audio(result)
+        if audio and audio.contents.data:
+            samples = b.tensor_samples(lib, audio.contents.data)
+            if samples is not None:
+                channels, n, data = samples
+                out_audio = {"sample_rate": int(audio.contents.sample_rate),
+                             "channels": channels, "sample_count": n, "data": data}
+        w, h, c = shape or (0, 0, 0)
+        video = {"width": w, "height": h, "channel": c, "frames": out_frames,
+                 "fps": int(lib.sd_result_get_fps(result)) or fps, "audio": out_audio,
+                 "seed": seed, "facts": _checked_facts()}
     finally:
-        if out:
-            lib.free_sd_video_generation_result(out)
+        if result:
+            lib.sd_result_free(result)
     if cancelled:
         return "cancelled", "Generation cancelled."
-    return "ok", result
+    return "ok", video
 
 
 def worker_main(req_q, resp_q, cancel_event, crash_trace_path=None) -> None:
@@ -1039,7 +1058,7 @@ def worker_main(req_q, resp_q, cancel_event, crash_trace_path=None) -> None:
     suppress_native_error_dialogs()
     _use_c_ctype_locale()
 
-    log_cb, progress_cb, _State.preview_cb = _make_callbacks(resp_q)
+    log_cb, _State.progress_cb = _make_callbacks(resp_q)
     callbacks_set = False
     threading.Thread(target=_cancel_watcher, args=(cancel_event,),
                      name="localm-sdcpp-cancel", daemon=True).start()
@@ -1056,17 +1075,14 @@ def worker_main(req_q, resp_q, cancel_event, crash_trace_path=None) -> None:
         if fault and name != "shutdown":
             _simulate_fault(fault)
         if name == "shutdown":
-            lib, ctx = _State.lib, _State.ctx
-            if lib is not None and ctx is not None:
-                lib.free_sd_ctx(ctx)
-                _State.ctx = None
+            if _State.lib is not None:
+                _free_ctx(_State.lib)
             return
         try:
             if name in ("probe", "load", "upscale_image") and not callbacks_set:
                 lib = _State.lib or _off_the_console(_load_lib, payload)
                 _State.lib = lib
-                lib.sd_set_log_callback(log_cb, None)
-                lib.sd_set_progress_callback(progress_cb, None)
+                lib.sd_set_log_callback(log_cb, None, False)
                 callbacks_set = True
             if name == "probe":
                 resp_q.put(("ok", _off_the_console(_do_probe, payload)))

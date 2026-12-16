@@ -96,12 +96,13 @@ def add_config_read_slow_answer(app: FastAPI) -> None:
 
 
 def register_exception_handlers(app: FastAPI) -> None:
-    """Install the six handlers. The response of each is pinned by
+    """Install the seven handlers. The response of each is pinned by
     tests/test_create_app_characterization.py, the load-busy 503 by
     tests/test_load_lease.py, and the slow-read 503 by
     tests/test_config_reads_off_the_loop.py."""
     from localm.config import ConfigLockTimeout, ConfigReadSlow
     from localm.inference.load_lease import LoadBusyError
+    from localm.storekit import StoreFileBusy
 
     @app.exception_handler(ConfigReadSlow)
     async def _config_read_slow(request, exc):  # noqa: ANN001 - framework signature
@@ -126,6 +127,15 @@ def register_exception_handlers(app: FastAPI) -> None:
                                "localm's settings are busy: another localm "
                                "process is writing them. Nothing was saved; "
                                "try again in a moment."),
+            headers={"Retry-After": "5"})
+
+    @app.exception_handler(StoreFileBusy)
+    async def _store_file_busy(request, exc):  # noqa: ANN001 - framework signature
+        from localm.debuglog import logger as _dbg
+        _dbg.warning("%s %s not saved: %s", request.method, request.url.path, exc.strerror)
+        return JSONResponse(
+            status_code=503,
+            content=error_body(request.url.path, 503, exc.strerror),
             headers={"Retry-After": "5"})
 
     # One backstop so an unexpected error in ANY route returns a consistent

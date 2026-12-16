@@ -200,6 +200,10 @@ _KERNEL_ROUTES = {
     ("api", "POST", "/api/bug-report"): ("scope:config:write",),
     ("api", "POST", "/api/feedback"): ("scope:config:write",),
     ("api", "POST", "/api/bug-report/send"): ("scope:config:write",),
+    ("api", "GET", "/api/bug-report/attachments/capability"): ("scope:config:write",),
+    ("api", "POST", "/api/bug-report/attachments"): ("scope:config:write",),
+    ("api", "GET", "/api/bug-report/attachments"): ("scope:config:write",),
+    ("api", "DELETE", "/api/bug-report/attachments/{attachment_id}"): ("scope:config:write",),
     ("api", "GET", "/api/issues"): ("scope:config:read",),
     ("api", "GET", "/api/update/check"): ("scope:config:read",),
     ("api", "GET", "/api/update/releases"): ("scope:config:read",),
@@ -572,9 +576,10 @@ def test_exception_handler_registry():
     handlers = create_app(None).exception_handlers
     from localm.config import ConfigReadSlow
     from localm.inference.load_lease import LoadBusyError
+    from localm.storekit import StoreFileBusy
     assert set(handlers) == {Exception, ConfigLockTimeout, StarletteHTTPException,
                              RequestValidationError, WebSocketRequestValidationError,
-                             LoadBusyError, ConfigReadSlow}
+                             LoadBusyError, ConfigReadSlow, StoreFileBusy}
     assert handlers[WebSocketRequestValidationError] is (
         websocket_request_validation_exception_handler)
     for exc_type in (Exception, StarletteHTTPException, RequestValidationError):

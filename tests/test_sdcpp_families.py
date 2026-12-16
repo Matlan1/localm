@@ -18,6 +18,7 @@ from localm.media.sdcpp import families, pairing
 from localm.media.sdcpp.files import ModelFileError
 from localm.plugins.builtin.image.backends import native as image_native
 from localm.plugins.builtin.video.backends import native as video_native
+from tests._sdcpp_fake import FakeSdLib
 
 
 @pytest.fixture(autouse=True)
@@ -428,20 +429,78 @@ def test_a_name_that_is_not_a_registered_lora_is_refused(flux_set, name):
         pairing.resolve_loras([{"name": name}], "flux")
 
 
-def test_the_worker_receives_lora_structs():
-    from localm.media.sdcpp import _binding as b
+@pytest.fixture
+def worker(monkeypatch):
     from localm.media.sdcpp import _child
-    p = b.sd_img_gen_params_t()
-    keep = _child._set_loras(b, p, {"loras": [{"path": "C:/x/a.safetensors", "multiplier": 0.5},
-                                             {"path": "/y/b.safetensors"}]})
-    assert p.lora_count == 2
-    assert p.loras[0].path == b"C:/x/a.safetensors" and p.loras[0].multiplier == 0.5
-    assert p.loras[1].multiplier == 1.0 and p.loras[1].is_high_noise is False
+
+    def use(lib):
+        for name, value in (("lib", lib), ("ctx", 1234), ("redact", ()), ("paths", ()),
+                            ("last_errors", []), ("budgeted", False), ("progress_cb", None),
+                            ("header_facts", {}), ("ctx_fields", {}), ("compute_names", ()),
+                            ("flash_auto_by_name", {}), ("sampled", False)):
+            monkeypatch.setattr(_child._State, name, value)
+        return lib
+    return use
+
+
+def test_the_worker_hands_the_library_its_loras_and_hides_their_paths(worker):
+    import threading
+
+    from localm.media.sdcpp import _child
+    lib = worker(FakeSdLib())
+    _child._do_generate_image(
+        {"prompt": "p", "width": 64, "height": 32,
+         "loras": [{"path": "C:/x/a.safetensors", "multiplier": 0.5},
+                   {"path": "/y/b.safetensors"}]}, threading.Event())
+    assert lib.last_options["loras"] == [
+        {"path": "C:/x/a.safetensors", "multiplier": 0.5, "is_high_noise": False},
+        {"path": "/y/b.safetensors", "multiplier": 1.0, "is_high_noise": False}]
     assert "a.safetensors" in _child._redacted("loading C:/x/a.safetensors") \
         and "C:/x" not in _child._redacted("loading C:/x/a.safetensors")
-    assert keep is not None
-    q = b.sd_img_gen_params_t()
-    assert _child._set_loras(b, q, {}) is None and q.lora_count == 0
+
+
+def test_a_generation_without_loras_sets_none(worker):
+    import threading
+
+    from localm.media.sdcpp import _child
+    lib = worker(FakeSdLib())
+    _child._do_generate_image({"prompt": "p", "width": 64, "height": 32}, threading.Event())
+    assert "loras" not in lib.last_options
+
+
+def test_a_logged_flash_attention_decision_reaches_the_generation_facts(worker, monkeypatch):
+    import queue
+    import threading
+
+    from localm.media.sdcpp import _binding as b
+    from localm.media.sdcpp import _child
+    log_cb, _progress = _child._make_callbacks(queue.Queue())
+    worker(FakeSdLib(on_generate=lambda: log_cb(
+        b.SD_LOG_INFO, b"flash attention auto: Vulkan0 -> on (Vulkan NVIDIA RTX)", None)))
+    monkeypatch.setattr(_child._State, "compute_names", ("Vulkan0",))
+    monkeypatch.setattr(_child._State, "ctx_fields", {"model_path": "m.safetensors"})
+    status, out = _child._do_generate_image({"prompt": "p", "width": 64, "height": 32},
+                                            threading.Event())
+    assert status == "ok"
+    assert out["facts"]["flash_attn"] is True
+    assert out["facts"]["controlnet_flash_attn"] is None
+
+
+def test_a_flash_attention_mode_in_the_load_beats_the_librarys_logged_decision(worker,
+                                                                                monkeypatch):
+    import queue
+    import threading
+
+    from localm.media.sdcpp import _binding as b
+    from localm.media.sdcpp import _child
+    log_cb, _progress = _child._make_callbacks(queue.Queue())
+    worker(FakeSdLib(on_generate=lambda: log_cb(
+        b.SD_LOG_INFO, b"flash attention auto: Vulkan0 -> on (Vulkan NVIDIA RTX)", None)))
+    monkeypatch.setattr(_child._State, "compute_names", ("Vulkan0",))
+    monkeypatch.setattr(_child._State, "ctx_fields", {"flash_attn_mode": "diffusion=off"})
+    _status, out = _child._do_generate_image({"prompt": "p", "width": 64, "height": 32},
+                                             threading.Event())
+    assert out["facts"]["flash_attn"] is False
 
 
 # --------------------------------------------------------------------------- #
@@ -535,7 +594,9 @@ def test_the_flux_default_size_is_1024(flux_set, runner, tmp_path):
 
 def test_ctypes_lora_array_matches_the_c_layout():
     from localm.media.sdcpp import _binding as b
-    assert ctypes.sizeof(b.sd_lora_t) == ctypes.sizeof(ctypes.c_void_p) * 2
+    assert b.sd_lora_t.multiplier.offset == 4
+    assert b.sd_lora_t.path.offset == 8
+    assert ctypes.sizeof(b.sd_lora_t) == 8 + ctypes.sizeof(ctypes.c_void_p)
 
 
 # --------------------------------------------------------------------------- #

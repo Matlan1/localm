@@ -138,23 +138,56 @@ def test_the_agent_compacts_before_the_server_would(window, proj, home):
     assert low < high
 
 
-def test_a_codebase_read_file_by_file_is_not_summarised_every_turn(proj, home):
+# Tokens a compaction leaves for the history: the compaction target less the
+# system prompt. It is what decides how often a compaction must summarise.
+_HISTORY_ROOM = 3956
+
+
+def _window_with_history_room(agent, room: int) -> int:
+    """The smallest window, in steps of 16 tokens, whose compaction target
+    (``_compaction_bounds``) leaves *room* tokens beside *agent*'s system prompt
+    as measured now."""
+    from localm.inference.compact import token_meter
+    system = token_meter()(agent._system_prompt)
+    window = system
+    while agent._compaction_bounds(window)[1] - system < room:
+        window += 16
+    return window
+
+
+@pytest.mark.parametrize("longer_prompt", [0, 1200, 8000],
+                         ids=["this-platform", "1200-more-chars", "8000-more-chars"])
+def test_a_codebase_read_file_by_file_is_not_summarised_every_turn(proj, home, longer_prompt):
+    """Thirty reads of a 9000-character file in a window that leaves the
+    history the same room whatever the length of the system prompt (this
+    platform's, and the same with *longer_prompt* characters more): the first
+    two compactions only drop old tool output, compaction happens at most 12
+    times, and at most one compaction in three (one per started group of three)
+    writes a summary."""
+    from localm.plugins.coder.agent import session as session_mod
+    real_build = session_mod.build_system_prompt
+
+    def _longer(*a, **kw):
+        return real_build(*a, **kw) + "\n" + "word " * (longer_prompt // 5)
     backend = _Backend(window=16384)
-    agent = _agent(proj, backend)
-    agent._messages = [{"role": "user", "content": "Read every module and explain it."}]
-    compacted_turns = summarised_turns = 0
-    for i in range(30):
-        _read_turn(agent, i)
-        agent.events.clear()
-        before = len(backend.summary_calls())
-        agent._maybe_compact(interactive=False)
-        compacted_turns += bool(_info(agent))
-        summarised_turns += len(backend.summary_calls()) > before
-        if i < 10:
-            assert len(backend.summary_calls()) == before, f"summarised at read {i}"
-    assert summarised_turns <= 3
+    with patch.object(session_mod, "build_system_prompt", _longer):
+        agent = _agent(proj, backend)
+        window = backend.window = _window_with_history_room(agent, _HISTORY_ROOM)
+        agent._messages = [{"role": "user", "content": "Read every module and explain it."}]
+        compacted_turns = summarised_turns = 0
+        for i in range(30):
+            _read_turn(agent, i)
+            agent.events.clear()
+            before = len(backend.summary_calls())
+            agent._maybe_compact(interactive=False)
+            compacted_turns += bool(_info(agent))
+            summarised_turns += len(backend.summary_calls()) > before
+            if compacted_turns <= 2:
+                assert len(backend.summary_calls()) == before, f"summarised at read {i}"
+    assert compacted_turns > 2
+    assert summarised_turns <= (compacted_turns + 2) // 3
     assert compacted_turns <= 12
-    high, _low = agent._compaction_bounds(16384)
+    high, _low = agent._compaction_bounds(window)
     assert agent._prompt_tokens_estimate() <= high
 
 
@@ -1030,3 +1063,56 @@ def test_the_fallback_notice_goes_to_the_progress_sink_when_there_is_one(proj, h
         agent._prompt_tokens_now()
     said.assert_called_once()
     shown.assert_not_called()
+
+
+class _GrowingBackend(_Backend):
+    """A backend whose window the memory available now grows to *grown*."""
+
+    def __init__(self, window, grown):
+        super().__init__(window=window)
+        self.grown = grown
+        self.refreshes = 0
+
+    def refresh_context_capacity(self):
+        self.refreshes += 1
+        self.window = self.grown
+        return self.grown
+
+
+def test_a_window_that_grew_is_asked_for_before_compacting(proj, home):
+    backend = _GrowingBackend(window=16384, grown=65536)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    _fill_past(agent, 16384)
+    snapshot = [dict(m) for m in agent._messages]
+    agent._maybe_compact(interactive=False)
+    assert backend.refreshes == 1
+    assert agent._messages == snapshot and backend.summary_calls() == []
+
+
+def test_a_window_that_did_not_grow_is_compacted(proj, home):
+    backend = _GrowingBackend(window=16384, grown=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    _fill_past(agent, 16384)
+    agent._maybe_compact(interactive=False)
+    assert backend.refreshes == 1
+    assert agent._prompt_tokens_estimate() <= agent._compaction_bounds(16384)[0]
+
+
+def test_a_prompt_inside_the_window_does_not_ask_for_a_refresh(proj, home):
+    backend = _GrowingBackend(window=65536, grown=131072)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    agent._maybe_compact(interactive=False)
+    assert backend.refreshes == 0
+
+
+def test_a_window_that_shrank_is_compacted_to(proj, home):
+    backend = _GrowingBackend(window=65536, grown=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    _fill_past(agent, agent._compaction_bounds(65536)[0])
+    agent._maybe_compact(interactive=False)
+    assert backend.refreshes == 1
+    assert agent._prompt_tokens_estimate() <= agent._compaction_bounds(16384)[0]

@@ -702,3 +702,32 @@ def test_music_preflight_marks_the_offer_blocked_when_net_mode_is_off(tmp_path, 
         data = c.post("/api/media/music/preflight",
                       headers=_key(["models:write", "music"]), json={}).json()
     assert data["missing"] and all(m["blocked"] == "net_mode_off" for m in data["missing"])
+
+
+def test_the_job_asks_the_backend_for_its_refusal_again_before_it_loads_anything(tmp_path, monkeypatch, no_comfy,
+                                                                                fake_generate):
+    from fastapi.testclient import TestClient
+
+    from localm.plugins.builtin.music import plug
+    monkeypatch.setattr("localm.vram.decide_media_swap", lambda *a, **k: False)
+    monkeypatch.setattr("localm.vram.media_single_device_shortfall", lambda *a, **k: None)
+    answers = iter([None])
+    monkeypatch.setattr(plug, "_request_refusal", lambda s, req, choice: next(answers, "late refusal"))
+    app = _music_app(tmp_path, monkeypatch)
+    h = _key(["music"])
+    with TestClient(app) as c:
+        r = c.post("/api/music", headers=h, json={"tags": "lofi", "duration_seconds": 2, "lyrics": "la"})
+        assert r.status_code == 200
+        end, lines = _wait_job(c, r.json()["job_id"], h)
+    assert "late refusal" in lines and end["status"] != "done" and fake_generate == []
+
+
+def test_request_refusal_covers_a_comfyui_backend(monkeypatch):
+    from localm.plugins.builtin.music import plug
+    from localm.plugins.builtin.music.plug import MusicRequest
+    s = {"backend": "comfy"}
+    refused = plug._request_refusal(s, MusicRequest(tags="x"), {"dit": "ace_step_v1_3.5b"})
+    assert refused and "Settings > Media > Music" in refused
+    refused = plug._request_refusal(s, MusicRequest(tags="x", acestep_v1={"omega": 3}), {})
+    assert refused and "native backend only" in refused
+    assert plug._request_refusal(s, MusicRequest(tags="x"), {}) is None

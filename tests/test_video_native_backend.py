@@ -856,7 +856,7 @@ def test_relayed_native_lines_name_model_files_only(child_state):
     _child = child_state
     _child._State.paths = ("D:\\models\\private\\wan.safetensors", "/srv/private/umt5.gguf")
     q = queue.Queue()
-    log_cb, _progress, _preview = _child._make_callbacks(q)
+    log_cb, _progress = _child._make_callbacks(q)
     log_cb(3, b"loading diffusion model from 'D:\\models\\private\\wan.safetensors' failed"
               b" --- diffusion_engine.cpp:736", None)
     log_cb(4, b"failed to open 'D:/models/private/wan.safetensors' --- safetensors_io.cpp:158",
@@ -869,15 +869,16 @@ def test_relayed_native_lines_name_model_files_only(child_state):
     assert not any("private" in ln for ln in lines + _child._State.last_errors)
 
 
-def test_the_worker_records_the_wan_model_it_loaded(child_state):
+def test_the_worker_records_the_latest_wan_model_the_library_names(child_state):
     import queue
     _child = child_state
     q = queue.Queue()
-    log_cb, _progress, _preview = _child._make_callbacks(q)
+    log_cb, _progress = _child._make_callbacks(q)
     log_cb(2, b"model manager memory on ROCm0: reported free 10018.88 MB", None)
     log_cb(2, b"Wan2.1-T2V-1.3B --- wan.hpp:921", None)
-    log_cb(2, b"Wan2.1-I2V-14B --- wan.hpp:917", None)
     assert _child._State.model_desc == "Wan2.1-T2V-1.3B"
+    log_cb(2, b"Wan2.1-I2V-14B --- wan.hpp:917", None)
+    assert _child._State.model_desc == "Wan2.1-I2V-14B"
     assert q.empty()
 
 
@@ -1503,3 +1504,74 @@ def test_a_job_on_swapped_halves_says_so(fake_video, tmp_path, monkeypatch):
                               height=96, write_sidecar=False, on_progress=lines.append)
     assert ok, msg
     assert any("look swapped" in line for line in lines), lines
+
+
+def test_high_noise_steps_decide_the_switch_and_the_job_output_says_so(fake_video, tmp_path,
+                                                                       monkeypatch):
+    runner, s = fake_video
+    s, _high = _a14b_pair(monkeypatch, tmp_path, s)
+    lines = []
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, steps=20, high_noise_steps=10, write_sidecar=True,
+                              on_progress=lines.append)
+    assert ok, msg
+    (p,) = runner.generates
+    assert (p["steps"], p["high_noise_steps"], p["moe_boundary"]) == (20, 10, None)
+    said = " ".join(lines)
+    assert "The high-noise model runs the first 10 of 20 steps, the low-noise model the other 10" \
+        in said
+    assert "The high-noise boundary in Settings is not used: the step count decides" in said
+    sidecar = json.loads((tmp_path / "clip.mp4.json").read_text(encoding="utf-8"))
+    assert sidecar["high_noise_steps"] == 10
+
+
+def test_without_high_noise_steps_the_boundary_decides_and_is_named(fake_video, tmp_path,
+                                                                    monkeypatch):
+    runner, s = fake_video
+    s, _high = _a14b_pair(monkeypatch, tmp_path, s)
+    lines = []
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, steps=20, write_sidecar=False, on_progress=lines.append)
+    assert ok, msg
+    assert runner.generates[0]["high_noise_steps"] is None
+    assert any("drops under 0.9 (Native high-noise boundary)" in line for line in lines), lines
+
+
+def test_high_noise_steps_that_leave_a_model_no_step_are_refused(fake_video, tmp_path,
+                                                                 monkeypatch):
+    runner, s = fake_video
+    s, _high = _a14b_pair(monkeypatch, tmp_path, s)
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, steps=20, high_noise_steps=20, write_sidecar=False)
+    assert not ok and "High-noise steps 20 must be fewer than the 20 steps" in msg
+    assert runner.generates == []
+
+
+def test_high_noise_steps_without_a_high_noise_model_are_named_and_not_sent(fake_video,
+                                                                            tmp_path):
+    runner, s = fake_video
+    lines = []
+    ok, msg = native.generate(s, "p", tmp_path / "clip.mp4", seconds=1, fps=12, width=128,
+                              height=96, high_noise_steps=5, write_sidecar=False,
+                              on_progress=lines.append)
+    assert ok, msg
+    assert any("High-noise steps apply only with a high-noise model" in x for x in lines), lines
+    assert runner.generates[0]["high_noise_steps"] is None
+
+
+def test_the_default_boundary_line_names_stable_diffusion_cpp():
+    assert "0.875, stable-diffusion.cpp's default" in native._switch_line(True, None, 20, None)
+    assert native._switch_line(False, 5, 20, None) == ""
+
+
+def test_the_video_route_passes_high_noise_steps_to_the_native_backend(video_app):
+    from fastapi.testclient import TestClient
+    app, runner = video_app
+    with TestClient(app) as c:
+        r = c.post("/api/video", json={"prompt": "p", "seconds": 1, "fps": 8, "width": 96,
+                                       "height": 64, "high_noise_steps": 5})
+        assert r.status_code == 200, r.text
+        job = _wait_job(app, r.json()["job_id"])
+        assert c.post("/api/video", json={"prompt": "p", "high_noise_steps": 0}).status_code == 422
+    assert job.status == "done", _lines(job)
+    assert any("High-noise steps apply only with a high-noise model" in ln for ln in _lines(job))
