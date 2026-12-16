@@ -109,6 +109,7 @@ def test_a_test_that_failed_earlier_and_was_never_run_again_is_run_before_done(t
     (tmp_path / "mod.py").write_text("def value():\n    return 2\n", encoding="utf-8")
     (tmp_path / "test_mod.py").write_text(_COUNTING_TEST, encoding="utf-8")
     result, _ = _run(_make_agent(tmp_path), "fix value()", [
+        _call("read_file", path="mod.py"),
         _call("run_shell", command=_pytest("test_mod.py")),
         _call("write_file", path="mod.py", content="def value():\n    return 1\n"),
     ])
@@ -204,11 +205,12 @@ def _covered_project(tmp_path: Path) -> None:
 def test_the_tests_that_cover_a_changed_file_must_pass_before_done(tmp_path):
     _covered_project(tmp_path)
     result, used = _run(_make_agent(tmp_path), "change value()", [
+        _call("read_file", path="mod.py"),
         _call("write_file", path="mod.py", content=_BROKEN_MOD),
         "Done.",
         _call("write_file", path="mod.py", content=_PASSING_MOD),
     ])
-    assert used == 4
+    assert used == 5
     assert _runs(tmp_path) == 2
     assert "FAILED" not in result
 
@@ -360,6 +362,7 @@ def test_a_filtered_green_run_does_not_hide_a_failed_test_from_the_end_check(tmp
     (tmp_path / "test_mod.py").write_text(_COUNTING_TEST, encoding="utf-8")
     (tmp_path / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
     result, _ = _run(_make_agent(tmp_path), "fix value()", [
+        _call("read_file", path="mod.py"),
         _call("run_shell", command=_pytest("test_mod.py")),
         _call("run_shell", command=f'"{_PY}" -m pytest -q -k test_ok'),
         "Done.",
