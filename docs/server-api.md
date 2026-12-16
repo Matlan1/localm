@@ -133,7 +133,7 @@ loaded, `current`, the model that lacks it, and `needs`, what it lacks in words)
 carries `status_args` with `model`, `offloaded` and `total`, the layers on the GPU and in all),
 `window_short` (the context window could not grow to what the request needs; `status_args` `have` and `wanted` are the tokens it holds and the request wanted),
 `kv_in_ram` (the context grew past what VRAM holds, so the KV cache of its `status_args` `tokens` tokens is kept in system RAM and replies run slower),
-`vram_taken` (another program's video memory use made Windows move `mib` MB of the model to system RAM; the model keeps serving, slower, until Windows moves it back) and
+`vram_taken` (another program's video memory use made Windows move `mib` MB of the model to system RAM; the model keeps serving, slower, while that part is in system RAM) and
 `evicted_reload` and `evicted_reload_timed` (Windows moved `mib` MB of the model's GPU memory to system RAM and the model reloads to bring it back; the timed form also carries `seconds`). A streaming request that is compacted
 carries `X-Localm-Context-Compacted: 1`; if the conversation still does not fit
 after compaction, the refusal arrives in the stream as the reply text with

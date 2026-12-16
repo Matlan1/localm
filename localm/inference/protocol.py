@@ -548,8 +548,8 @@ def evicted_reload_status(mib: int, seconds: Optional[float] = None) -> StatusTe
 
 
 VRAM_TAKEN_STATUS = ("Another program is using video memory this model was using, so Windows "
-                     "moved {mib} MB of the model to system RAM and replies run slower until "
-                     "Windows moves it back")
+                     "moved {mib} MB of the model to system RAM and replies run slower "
+                     "while it is there")
 
 
 def vram_taken_status(mib: int) -> StatusText:

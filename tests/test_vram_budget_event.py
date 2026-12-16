@@ -66,6 +66,21 @@ class TestTheTracker:
         t.rebase((10 * GIB, 10 * GIB), 3 * GIB)
         assert (t.base_shared, t.evicted, t.dropped) == (1 * GIB, 2 * GIB, True)
 
+    def test_a_drop_is_another_programs_only_when_other_processes_grew(self):
+        t = BudgetDropTracker(SPILL)
+        t.rebase((14 * GIB, 12 * GIB), 1 * GIB, GIB)
+        assert t.by_other is False
+        t.observe((10 * GIB, 10 * GIB), 3 * GIB, GIB + SPILL)
+        assert t.dropped and t.by_other is False
+        t.observe((10 * GIB, 10 * GIB), 3 * GIB, 3 * GIB)
+        assert t.by_other is True
+
+    def test_unread_other_processes_leave_the_cause_open(self):
+        t = BudgetDropTracker(SPILL)
+        t.rebase((14 * GIB, 12 * GIB), 1 * GIB, None)
+        t.observe((10 * GIB, 10 * GIB), 3 * GIB, 3 * GIB)
+        assert t.dropped and t.by_other is None
+
     def test_a_rebase_follows_a_small_drift_and_a_rise(self):
         t = BudgetDropTracker(SPILL)
         t.rebase((14 * GIB, 12 * GIB), 1 * GIB)
@@ -91,9 +106,12 @@ def _worker_with(monkeypatch, readings):
     monkeypatch.setattr(gpu_usage, "process_vram_budget",
                         lambda: (readings["budget"], readings["usage"]))
     monkeypatch.setattr("localm.inference.backends.llamacpp.llama._paged_gpu_bytes",
-                        lambda: gpu_usage.PagedVram(readings["shared"], 0, 0, 0, ""))
+                        lambda *a: gpu_usage.PagedVram(readings["shared"], 0, 0, 0, ""))
+    monkeypatch.setattr("localm.inference.backends.llamacpp.llama._other_processes_vram",
+                        lambda *a: readings.get("others"))
     monkeypatch.setattr(gpu_usage.BudgetWatch, "start", lambda self: False)
     w = object.__new__(_worker.GgufWorker)
+    w._READING_TTL_S = 0
     w._llm = _Llm()
     w.effective_gpu_layers = 0
     w.n_gpu_layers = 0
@@ -213,6 +231,48 @@ class TestTheWorker:
         w = _worker_with(monkeypatch, r)
         w._llm.pushed_out_events, w._llm.pushed_out_last = 1, 2 * GIB
         w._llm.pushed_out_reading = (14 * GIB, 14 * GIB)
+        w._llm._ctx_ptr = 2
+        w._last_vram_fit = (14 * GIB, 12 * GIB, GIB)
+        w._vram_margin()
+        assert w.vram_margin and w.vram_margin > 0
+
+    def test_a_drop_with_no_other_process_growing_is_not_another_programs(self, monkeypatch,
+                                                                         caplog):
+        import logging
+        r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB, "others": GIB // 2}
+        w = _worker_with(monkeypatch, r)
+        r.update(budget=10 * GIB, usage=10 * GIB, shared=3 * GIB)
+        with caplog.at_level(logging.INFO, logger="localm"):
+            w._observe_budget()
+            live = w.live_context
+        assert w._budget_tracker.by_other is False
+        assert "evicted_by" not in live and "budget_dropped" not in live
+        assert "budget_short" not in live
+        assert not [m for m in caplog.messages if "another program" in m]
+        assert [m for m in caplog.messages if "no other program's video memory use grew" in m]
+        assert w._budget_drop_pending() is False
+
+    def test_a_drop_with_another_process_growing_is_another_programs(self, monkeypatch,
+                                                                     caplog):
+        import logging
+        r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB, "others": GIB // 2}
+        w = _worker_with(monkeypatch, r)
+        r.update(budget=10 * GIB, usage=10 * GIB, shared=3 * GIB, others=3 * GIB)
+        with caplog.at_level(logging.INFO, logger="localm"):
+            w._observe_budget()
+            live = w.live_context
+        assert w._budget_tracker.by_other is True
+        assert live["evicted_by"] == "budget_drop" and live["budget_dropped"] is True
+        assert [m for m in caplog.messages if "another program took video memory" in m]
+        assert w._budget_drop_pending() is True
+
+    def test_a_push_out_by_its_own_context_with_the_budget_fallen_learns_a_margin(
+            self, monkeypatch):
+        r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB, "others": GIB // 2}
+        w = _worker_with(monkeypatch, r)
+        r.update(budget=10 * GIB)
+        w._observe_budget()
+        w._llm.pushed_out_events, w._llm.pushed_out_last = 1, 2 * GIB
         w._llm._ctx_ptr = 2
         w._last_vram_fit = (14 * GIB, 12 * GIB, GIB)
         w._vram_margin()

@@ -205,7 +205,7 @@
   "chat.status.kvInRam": "La caché KV de este contexto de {tokens} tokens está en la RAM del sistema: no cabe en la memoria de GPU libre para localm, así que las respuestas van más lentas, a menudo a la mitad de velocidad o menos. Una conversación más corta o cerrar otros programas que usen la GPU devuelve la velocidad completa",
   "chat.status.evictedReload": "Windows movió {mib} MB de la memoria de GPU del modelo a la RAM del sistema, lo que ralentiza las respuestas; recargando el modelo para recuperarla, dejando desde ahora más memoria de vídeo libre",
   "chat.status.evictedReloadTimed": "Windows movió {mib} MB de la memoria de GPU del modelo a la RAM del sistema, lo que ralentiza las respuestas; recargando el modelo para recuperarla, dejando desde ahora más memoria de vídeo libre. La última carga de este modelo tardó {seconds} s",
-  "chat.status.vramTaken": "Otro programa está usando memoria de vídeo que usaba este modelo, así que Windows movió {mib} MB del modelo a la RAM del sistema y las respuestas son más lentas hasta que Windows lo devuelva",
+  "chat.status.vramTaken": "Otro programa está usando memoria de vídeo que usaba este modelo, así que Windows movió {mib} MB del modelo a la RAM del sistema y las respuestas son más lentas mientras esté allí",
   "chat.status.windowShort": "La ventana de contexto no pudo crecer: contiene {have} tokens y esta solicitud necesitaba {wanted}; libere memoria o elija un modelo más pequeño para una ventana más larga",
   "chat.status.loadingModel": "Cargando modelo…",
   "chat.status.processing": "Procesando el prompt…",

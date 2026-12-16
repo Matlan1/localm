@@ -312,7 +312,9 @@ class GgufWorker(VramSizingMixin):
         context), still holds it after, or the budget read right after the
         push-out (``LlamaCpp.pushed_out_reading``) is more than
         ``_KV_SPILL_BYTES`` below the tracker's base. False with no tracker
-        (off Windows, a CPU-only load)."""
+        (off Windows, a CPU-only load), and while a drop is under way that
+        came with no growth of other processes' VRAM
+        (``BudgetDropTracker.by_other`` False)."""
         tracker = getattr(self, "_budget_tracker", None)
         if tracker is None:
             return False
@@ -322,6 +324,8 @@ class GgufWorker(VramSizingMixin):
         reading = getattr(self._llm, "pushed_out_reading", None)
         fell = (isinstance(reading, tuple) and base is not None
                 and reading[0] < base - LlamaCpp._KV_SPILL_BYTES)
+        if tracker.dropped and tracker.by_other is False:
+            return False
         return bool(was or tracker.dropped or fell)
 
     @property
@@ -347,6 +351,8 @@ class GgufWorker(VramSizingMixin):
         While such a fall is pending since the last context creation,
         ``budget_dropped`` is True, and while the budget is still that low,
         ``budget_short`` is True (``BudgetDropTracker.dropped`` and ``low``).
+        None of these three is set for a fall that came with no growth of
+        other processes' VRAM (``BudgetDropTracker.by_other`` False).
         And, when it is a
         positive int, ``ctx_grow``, the step the context grows in. When the model's KV bytes per token are
         known it carries them as ``kv_ram_per_token`` (what a KV cache in
@@ -370,13 +376,14 @@ class GgufWorker(VramSizingMixin):
         tracker = getattr(self, "_budget_tracker", None)
         if tracker is not None:
             self._observe_budget()
-            if tracker.dropped:
-                live["budget_dropped"] = True
-            if tracker.low:
-                live["budget_short"] = True
-            if tracker.evicted > 0 and live["evicted"] == 0:
-                live["evicted"] = tracker.evicted
-                live["evicted_by"] = "budget_drop"
+            if tracker.by_other is not False:
+                if tracker.dropped:
+                    live["budget_dropped"] = True
+                if tracker.low:
+                    live["budget_short"] = True
+                if tracker.evicted > 0 and live["evicted"] == 0:
+                    live["evicted"] = tracker.evicted
+                    live["evicted_by"] = "budget_drop"
         grow = getattr(self, "n_ctx_grow", None)
         if isinstance(grow, int) and grow > 0:
             live["ctx_grow"] = grow
@@ -695,16 +702,38 @@ class GgufWorker(VramSizingMixin):
             _dbg.debug("gguf worker: no video memory budget notifications; the budget is "
                        "checked at each request instead")
 
-    @staticmethod
-    def _shared_gpu_bytes() -> Optional[int]:
-        """This process's video memory in shared system memory now
-        (``llama._paged_gpu_bytes``, without pinned host memory), or None
-        when it cannot be read. Never raises."""
+    # Seconds a _video_memory_now reading is reused while the live context stays the same.
+    _READING_TTL_S = 1.0
+
+    def _video_memory_now(self) -> tuple:
+        """``(paged, others)``: this process's video memory in shared system
+        memory (``llama._paged_gpu_bytes``, a ``PagedVram`` or None) and the
+        VRAM every other process holds (``llama._other_processes_vram``, bytes
+        or None), both read settled, the larger reading taken when they do
+        not settle. Reused for ``_READING_TTL_S`` while the live context is
+        the same. Never raises."""
+        import time
+        ctx = getattr(self._llm, "_ctx_ptr", None) if self._llm is not None else None
+        kept = getattr(self, "_video_memory_kept", None)
+        now = time.monotonic()
+        if kept is not None and kept[0] == ctx and now - kept[1] < self._READING_TTL_S:
+            return kept[2]
         try:
-            from localm.inference.backends.llamacpp.llama import _paged_gpu_bytes
-            paged = _paged_gpu_bytes()
-        except Exception:
-            return None
+            from localm.inference.backends.llamacpp.llama import (
+                _other_processes_vram, _paged_gpu_bytes)
+            got = (_paged_gpu_bytes(max), _other_processes_vram(max))
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("gguf worker: video memory reading failed (%s)", type(exc).__name__)
+            got = (None, None)
+        self._video_memory_kept = (ctx, now, got)
+        return got
+
+    def _shared_gpu_bytes(self) -> Optional[int]:
+        """This process's video memory in shared system memory now
+        (:meth:`_video_memory_now`), or None when it cannot be read. Never
+        raises."""
+        paged = self._video_memory_now()[0]
         return int(paged.paged) if paged is not None and paged.paged is not None else None
 
     def _vram_pushed_out(self) -> int:
@@ -734,26 +763,38 @@ class GgufWorker(VramSizingMixin):
         from localm.debuglog import logger as _dbg
         try:
             from localm.gpu_usage import process_vram_budget
-            from localm.inference.backends.llamacpp.llama import _paged_gpu_bytes
-            reading, paged = process_vram_budget(), _paged_gpu_bytes()
-            shared = paged.paged if paged is not None else None
+            reading = process_vram_budget()
         except Exception as exc:
             _dbg.debug("gguf worker: video memory reading failed (%s)", type(exc).__name__)
             return
+        paged, others = self._video_memory_now()
+        shared = paged.paged if paged is not None else None
         ctx = getattr(llm, "_ctx_ptr", None)
         if ctx != getattr(self, "_budget_ctx", None):
             self._budget_ctx = ctx
-            tracker.rebase(reading, shared)
+            tracker.rebase(reading, shared, others)
             return
         before = tracker.base_budget
         had = tracker.evicted
-        grew = tracker.observe(reading, shared)
+        grew = tracker.observe(reading, shared, others)
         if grew and not had:
-            _dbg.info("gguf worker: another program took video memory: this process's "
-                      "Windows video memory budget fell from %.2f GB to %.2f GB and %d MiB "
-                      "of the model moved to system RAM; replies run slower until Windows "
-                      "moves it back", (before or 0) / 1024 ** 3, (tracker.budget or 0) / 1024 ** 3,
-                      tracker.evicted // 1024 ** 2)
+            by_other = tracker.by_other
+            fell = ("this process's Windows video memory budget fell from %.2f GB to %.2f GB"
+                    % ((before or 0) / 1024 ** 3, (tracker.budget or 0) / 1024 ** 3))
+            if by_other:
+                _dbg.info("gguf worker: another program took video memory: %s and %d MiB "
+                          "of the model moved to system RAM; replies run slower while it "
+                          "is there", fell, tracker.evicted // 1024 ** 2)
+            elif by_other is None:
+                _dbg.info("gguf worker: %s and %d MiB of the model moved to system RAM; "
+                          "whether another program's video memory use grew could not be "
+                          "read; replies run slower while it is there", fell,
+                          tracker.evicted // 1024 ** 2)
+            else:
+                _dbg.info("gguf worker: %s and %d MiB of the model moved to system RAM "
+                          "while no other program's video memory use grew: this model "
+                          "uses more video memory than Windows gives it", fell,
+                          tracker.evicted // 1024 ** 2)
 
     def close(self) -> None:
         watch = getattr(self, "_budget_watch", None)

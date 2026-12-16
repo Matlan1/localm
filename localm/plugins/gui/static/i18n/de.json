@@ -213,7 +213,7 @@
   "chat.status.kvInRam": "Der KV-Cache dieses Kontexts mit {tokens} Tokens liegt im Arbeitsspeicher: Er passt nicht in den GPU-Speicher, der localm frei bleibt, daher laufen Antworten langsamer, oft mit halber Geschwindigkeit oder weniger. Ein kürzeres Gespräch oder das Schließen anderer Programme, die die GPU nutzen, bringt die volle Geschwindigkeit zurück",
   "chat.status.evictedReload": "Windows hat {mib} MB des GPU-Speichers des Modells in den Arbeitsspeicher verschoben, was Antworten verlangsamt; das Modell wird neu geladen, um ihn zurückzuholen, und künftig bleibt mehr Grafikspeicher frei",
   "chat.status.evictedReloadTimed": "Windows hat {mib} MB des GPU-Speichers des Modells in den Arbeitsspeicher verschoben, was Antworten verlangsamt; das Modell wird neu geladen, um ihn zurückzuholen, und künftig bleibt mehr Grafikspeicher frei. Das letzte Laden dieses Modells dauerte {seconds} s",
-  "chat.status.vramTaken": "Ein anderes Programm nutzt Grafikspeicher, den dieses Modell genutzt hat, daher hat Windows {mib} MB des Modells in den Arbeitsspeicher verschoben und Antworten sind langsamer, bis Windows es zurückverschiebt",
+  "chat.status.vramTaken": "Ein anderes Programm nutzt Grafikspeicher, den dieses Modell genutzt hat, daher hat Windows {mib} MB des Modells in den Arbeitsspeicher verschoben und Antworten sind langsamer, solange es dort liegt",
   "chat.status.windowShort": "Das Kontextfenster konnte nicht wachsen: Es fasst {have} Tokens, diese Anfrage brauchte {wanted}; geben Sie Speicher frei oder wählen Sie ein kleineres Modell für ein längeres Fenster",
   "chat.status.processing": "Prompt wird verarbeitet…",
   "chat.status.processingLayers": "Prompt wird verarbeitet… (Schicht {done} von {total})",

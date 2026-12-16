@@ -1336,16 +1336,63 @@ class _GrammarSampler:
             api.llama_sampler_free(self.grammar)
 
 
-def _paged_gpu_bytes():
+# Settled video memory readings: readings this far apart until the last
+# _SETTLE_AGREE are within _SETTLE_BYTES of each other, at most _SETTLE_TRIES.
+_SETTLE_AGREE = 3
+_SETTLE_TRIES = 8
+_SETTLE_GAP_S = 0.15
+_SETTLE_BYTES = 64 * 1024 ** 2
+
+
+def _settled(read, value, unsettled=min):
+    """The latest of ``_SETTLE_AGREE`` readings in a row of *read* () whose
+    *value* (reading -> int or None) are all within ``_SETTLE_BYTES`` of each
+    other, reading ``_SETTLE_GAP_S`` apart, at most ``_SETTLE_TRIES`` times.
+    A reading whose value is None is returned at once. When none settle, the
+    reading *unsettled* (``min`` or ``max``) picks by value, logged at
+    DEBUG."""
+    import time
+    seen = []
+    while True:
+        got = read()
+        v = value(got)
+        if v is None:
+            return got
+        seen.append((v, got))
+        last = [s[0] for s in seen[-_SETTLE_AGREE:]]
+        if len(last) == _SETTLE_AGREE and max(last) - min(last) <= _SETTLE_BYTES:
+            return got
+        if len(seen) >= _SETTLE_TRIES:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("video memory reading did not settle in %d readings (%s); taking "
+                       "the %s", len(seen), ", ".join(str(s[0]) for s in seen),
+                       unsettled.__name__)
+            return unsettled(seen, key=lambda s: s[0])[1]
+        time.sleep(_SETTLE_GAP_S)
+
+
+def _paged_gpu_bytes(unsettled=min):
     """This process's video memory in shared system memory, without pinned
     host memory (``gpu_usage.process_paged_vram``, a ``PagedVram`` whose
-    ``paged`` is None with the reason in ``why`` when it cannot be read), or
-    None on platforms other than Windows."""
+    ``paged`` is None with the reason in ``why`` when it cannot be read),
+    read settled (:func:`_settled` on ``paged``, *unsettled* choosing when
+    it does not settle), or None on platforms other than Windows. Takes
+    ``(_SETTLE_AGREE - 1) * _SETTLE_GAP_S`` or more when ``paged`` is read."""
     import sys
     if sys.platform != "win32":
         return None
     from localm.gpu_usage import process_paged_vram
-    return process_paged_vram()
+    return _settled(process_paged_vram, lambda r: r.paged, unsettled)
+
+
+def _other_processes_vram(unsettled=min) -> Optional[int]:
+    """VRAM every other process holds on this process's adapters
+    (``gpu_usage.other_processes_vram``), read settled (:func:`_settled`,
+    *unsettled* choosing when it does not settle), or None when it cannot be
+    read."""
+    from localm.gpu_usage import other_processes_vram
+    return _settled(other_processes_vram, lambda r: r, unsettled)
+
 
 
 def _sample_token(sampler: Any, ctx: Any, idx: int) -> int:

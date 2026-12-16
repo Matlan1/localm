@@ -9510,9 +9510,8 @@ def _budget_held_elsewhere(live) -> bool:
 
 def _vram_taken(engine, name: str, on_status) -> bool:
     """Whether a drop of *engine*'s video memory budget by another program's
-    video memory use is under way (:func:`_budget_held_elsewhere`). The model then keeps serving as it is,
-    and Windows moves what it moved out back into VRAM on its own: no reload
-    and no expert move changes its placement. The first time in each such
+    video memory use is under way (:func:`_budget_held_elsewhere`). The model then keeps serving as it is:
+    no reload and no expert move changes its placement. The first time in each such
     drop that Windows moved memory out (``evicted_by`` ``"budget_drop"``) this
     is logged at INFO and *on_status* gets ``protocol.vram_taken_status``
     (``vram_taken_said`` on *engine*, cleared by a call that finds no drop)."""
@@ -9526,8 +9525,8 @@ def _vram_taken(engine, name: str, on_status) -> bool:
         from localm.inference import protocol
         mib = int(live.get("evicted", 0) or 0) // 1024 ** 2
         _dbg.info("context: another program took video memory '%s' was using; Windows "
-                  "moved %d MiB of it to system RAM, so replies run slower until Windows "
-                  "moves it back; localm keeps serving and does not reload it", name, mib)
+                  "moved %d MiB of it to system RAM, so replies run slower while it is "
+                  "there; localm keeps serving and does not reload it", name, mib)
         if on_status is not None:
             on_status(protocol.vram_taken_status(mib))
     return True

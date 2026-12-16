@@ -166,6 +166,23 @@ class TestLiveCeiling:
         monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda: now))
         assert w._vram_pushed_out() == out
 
+    def test_the_gate_takes_the_larger_side_of_an_unsettled_reading_and_reuses_it(
+            self, tmp_path, monkeypatch):
+        from localm.gpu_usage import PagedVram
+        from localm.inference.backends.llamacpp import llama
+        asked = []
+
+        def _paged(unsettled=min):
+            asked.append(unsettled)
+            return PagedVram(3 * GIB, 0, 0, 0, "")
+        monkeypatch.setattr(llama, "_paged_gpu_bytes", _paged)
+        monkeypatch.setattr(llama, "_other_processes_vram", lambda unsettled=min: None)
+        w = _worker(tmp_path)
+        w._shared_at_load = GIB
+        assert w._vram_pushed_out() == 2 * GIB
+        assert w._vram_pushed_out() == 2 * GIB
+        assert asked == [max]
+
     def test_the_shared_gpu_memory_at_load_is_read_when_the_budget_watch_starts(
             self, tmp_path, monkeypatch):
         import sys

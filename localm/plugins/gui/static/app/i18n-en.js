@@ -356,7 +356,7 @@ export const I18N_EN = {
   "chat.status.kvInRam": "The KV cache of this {tokens}-token context is kept in system RAM: it does not fit the GPU memory free for localm, so replies run slower, often at half speed or less. A shorter conversation or closing other programs that use the GPU brings full speed back",
   "chat.status.evictedReload": "Windows moved {mib} MB of the model's GPU memory to system RAM, which slows replies; reloading the model to bring it back, with more video memory kept free from now on",
   "chat.status.evictedReloadTimed": "Windows moved {mib} MB of the model's GPU memory to system RAM, which slows replies; reloading the model to bring it back, with more video memory kept free from now on. The last load of this model took {seconds} s",
-  "chat.status.vramTaken": "Another program is using video memory this model was using, so Windows moved {mib} MB of the model to system RAM and replies run slower until Windows moves it back",
+  "chat.status.vramTaken": "Another program is using video memory this model was using, so Windows moved {mib} MB of the model to system RAM and replies run slower while it is there",
   "chat.status.windowShort": "The context window could not grow: it holds {have} tokens and this request wanted {wanted}; free memory or pick a smaller model for a longer one",
   "chat.status.processing": "Processing prompt…",
   "chat.status.processingProgress": "Processing prompt… ({done} of {total} tokens)",
