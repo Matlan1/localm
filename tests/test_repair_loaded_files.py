@@ -359,7 +359,7 @@ def test_the_installs_own_package_and_path_files_and_pyvenv_cfg_are_never_moved(
     assert uc.put_back_aside(venv) == []
 
 
-ORIGINAL = b"MZ" + bytes(range(256)) * 40
+ORIGINAL = (Path(os.environ["SystemRoot"]) / "System32" / "ping.exe").read_bytes()
 
 
 class Killed(BaseException):
@@ -418,6 +418,54 @@ def test_the_replacement_of_a_command_program_ends_whole_at_every_step(
     assert not list(program.parent.glob("*.localm-new"))
     assert not uc.aside_open(venv)
     assert not (venv.parent / ".venv.localm-replaced").exists()
+
+
+def _run(program):
+    return subprocess.Popen([str(program), "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+@pytest.mark.parametrize("kept_copy", [True, False])
+@pytest.mark.parametrize("present", ["same bytes", "other bytes"])
+def test_a_start_through_the_copy_does_not_stop_the_put_back(own_program, present, kept_copy):
+    venv, program = own_program
+    uc.move_replaced_aside(venv, [("localm", "0.0", False)])
+    if present == "other bytes":
+        program.unlink()
+        program.write_bytes(ORIGINAL + b"\0")
+    running = _run(program)
+    try:
+        if not kept_copy:
+            shutil.rmtree(uc.aside_state(venv)["copy"])
+        said = uc.replay_aside(venv)
+        assert [e for e in said if "kept copy" not in e] == [], said
+        assert uc.aside_pending(venv) == []
+        assert program.read_bytes() == ORIGINAL
+        assert not uc.aside_open(venv)
+        assert not list(program.parent.glob("*.localm-new"))
+    finally:
+        running.kill()
+        running.wait()
+
+
+def test_a_temporary_copy_that_cannot_be_deleted_does_not_keep_the_journal_open(own_program, monkeypatch):
+    venv, program = own_program
+    uc.move_replaced_aside(venv, [("localm", "0.0", False)])
+    tmp = program.with_name(program.name + uc._TMP_SUFFIX)
+    tmp.write_bytes(b"left")
+    uc._journal_write(venv, {"tmp": str(tmp)})
+    real = os.unlink
+
+    def unlink(path, *a, **k):
+        if str(path).endswith(uc._TMP_SUFFIX) or str(path).endswith(uc._TMP_SUFFIX + "\\"):
+            raise PermissionError(5, "held by a scanner")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(uc.os, "unlink", unlink)
+    assert uc.put_back_aside(venv) == []
+    monkeypatch.undo()
+    assert not uc.aside_open(venv)
+    assert program.read_bytes() == ORIGINAL
 
 
 def test_the_running_image_left_in_the_aside_folder_is_deleted_by_a_later_start(own_program):

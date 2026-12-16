@@ -48,6 +48,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
+import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -1278,7 +1280,6 @@ def _restore_venv(copy: Path, venv: Path, *, own: bool = False, only=None,
     its installed version differs or not (a half-made install of the same
     version included), and the files that a newer version left in folders only
     that distribution owns are removed. Returns the failures."""
-    import uuid
     shown, shown_copy = venv, copy
     venv, copy = _long(venv), _long(copy)
     site_now, site_was = site_packages(venv), site_packages(copy)
@@ -1444,8 +1445,8 @@ def aside_state(venv: Path) -> dict:
     last ``back`` or ``synced`` line): ``{"moves": [(original, where it was moved to)],
     "dists": [canonical names of the distributions a reinstall replaces], "copy": the
     kept copy of the venv, "snapshot": the snapshot that holds it, "tmps": the temporary
-    copies of command programs that may be left beside them, "cut": the last line was cut
-    off}``. A last line that is cut off is read as far as it goes: a move whose two paths
+    copies of command programs that may be left beside them, "displaced": files a put
+    back moved aside to make room, "cut": the last line was cut off}``. A last line that is cut off is read as far as it goes: a move whose two paths
     are there is listed, one whose paths are not leaves the files of the aside folder that
     no line names to :func:`_orphans`. Raises OSError when the journal cannot be read or has a damaged line
     before the last."""
@@ -1453,10 +1454,12 @@ def aside_state(venv: Path) -> dict:
         with open(_long(_journal_path(venv)), encoding="utf-8") as fh:
             lines = fh.read().splitlines()
     except FileNotFoundError:
-        return {"moves": [], "dists": [], "copy": "", "snapshot": "", "tmps": [], "cut": False}
+        return {"moves": [], "dists": [], "copy": "", "snapshot": "", "tmps": [], "cut": False,
+                "displaced": []}
     except (OSError, ValueError) as e:
         raise OSError(f"the journal {_journal_path(venv)} cannot be read: {e}") from e
-    state = {"moves": [], "dists": [], "copy": "", "snapshot": "", "tmps": [], "cut": False}
+    state = {"moves": [], "dists": [], "copy": "", "snapshot": "", "tmps": [], "cut": False,
+             "displaced": []}
     for n, line in enumerate(lines):
         try:
             entry = json.loads(line)
@@ -1477,6 +1480,11 @@ def aside_state(venv: Path) -> dict:
         if isinstance(move, list) and len(move) == 2 and all(isinstance(m, str) for m in move):
             _confine_move(venv, move[0], move[1])
             state["moves"].append((move[0], move[1]))
+        elif isinstance(entry.get("displaced"), str):
+            if not _inside(Path(entry["displaced"]), _move_aside_dir(venv)):
+                raise OSError(f"the journal {_journal_path(venv)} names a file outside the aside "
+                              f"folder: {entry['displaced'][:200]}")
+            state["displaced"].append(entry["displaced"])
         elif isinstance(entry.get("tmp"), str):
             _confine_tmp(venv, entry["tmp"])
             state["tmps"].append(entry["tmp"])
@@ -1489,6 +1497,7 @@ def aside_state(venv: Path) -> dict:
             state["moves"].clear()
             state["dists"].clear()
             state["tmps"].clear()
+            state["displaced"].clear()
     return state
 
 
@@ -1606,7 +1615,6 @@ def move_replaced_aside(venv: Path, removed: list) -> list:
     the message; nothing is moved when a RECORD cannot be read or names a file outside
     *venv*."""
     import csv
-    import uuid
     if os.name != "nt" or not removed:
         return []
     site = site_packages(venv)
@@ -1659,18 +1667,42 @@ def move_replaced_aside(venv: Path, removed: list) -> list:
     return journal
 
 
-def _remove_tmps(venv: Path, tmps: list) -> list:
-    """Delete the temporary copies of command programs named in *tmps*. Returns one line
-    for each that could not be deleted."""
-    errors = []
+def _put_original_back(venv: Path, original: Path, aside: Path) -> None:
+    """Move *aside* back to *original*. A file at *original* with the same bytes stays (it
+    may be running); another one (a new, half-written or loaded file, or the copy of a
+    command program) is moved aside first, which Windows allows for a program that runs,
+    and the journal names it. Raises OSError."""
+    if os.path.lexists(_long(original)):
+        if _same_file(original, aside):
+            return
+        gone = aside.parent / f"displaced-{uuid.uuid4().hex}-{original.name}"
+        _journal_write(venv, {"displaced": str(gone)})
+        os.replace(_long(original), _long(gone))
+    _long(original.parent).mkdir(parents=True, exist_ok=True)
+    os.replace(_long(aside), _long(original))
+
+
+def _remove_tmps(venv: Path, tmps: list) -> None:
+    """Delete the temporary copies of command programs named in *tmps*. One that is held
+    (by a scanner, say) is tried again, then moved into the aside folder, then left and
+    logged: it harms nothing."""
     for tmp in tmps:
-        try:
-            os.unlink(_long(Path(tmp)))
-        except FileNotFoundError:
-            pass
-        except OSError as e:
-            errors.append(f"{tmp}: {e}")
-    return errors
+        for attempt in range(2):
+            try:
+                os.unlink(_long(Path(tmp)))
+                break
+            except FileNotFoundError:
+                break
+            except OSError as e:
+                if attempt == 0:
+                    time.sleep(0.2)
+                    continue
+                try:
+                    folder = _move_aside_dir(venv)
+                    _long(folder).mkdir(parents=True, exist_ok=True)
+                    os.replace(_long(Path(tmp)), _long(folder / f"leftover-{uuid.uuid4().hex}"))
+                except OSError:
+                    _warn("update: could not delete the temporary copy %s: %s", tmp, e)
 
 
 def put_back_aside(venv: Path) -> list:
@@ -1693,13 +1725,13 @@ def put_back_aside(venv: Path) -> list:
                 errors.append(f"{original}: the moved file {aside} is not there")
             continue
         try:
-            _long(Path(original).parent).mkdir(parents=True, exist_ok=True)
-            os.replace(_long(Path(aside)), _long(Path(original)))
+            _put_original_back(venv, Path(original), Path(aside))
         except OSError as e:
             errors.append(f"{original}: {e}")
-    errors += _remove_tmps(venv, tmps)
+    _remove_tmps(venv, tmps)
     if cut:
-        for stray in _orphans(venv, {a for _o, a in pending}):
+        known = {a for _o, a in pending} | set(state["displaced"])
+        for stray in _orphans(venv, known):
             errors.append(f"{stray}: a file moved aside that the journal does not name")
     if (pending or tmps) and not errors:
         try:
