@@ -1159,7 +1159,7 @@ def search_cmd(query, limit, list_files, source, nsfw, legacy_formats):
                 sys.exit(1)
             total = vram_capacity().get("total")
             from localm.inference.backends.llamacpp._sizing import VramSizingMixin
-            card_total, total = total, VramSizingMixin.fit_ceiling(total)
+            card_total, total = total or 0, VramSizingMixin.fit_ceiling(total)
             if total:
                 # vram_capacity() sums across a configured 2+ GPU split;
                 # otherwise it is the single main GPU's ceiling, so a one-GPU

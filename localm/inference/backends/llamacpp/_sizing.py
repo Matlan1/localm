@@ -27,7 +27,7 @@ import re
 import sys
 import threading
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 from localm.console import console
 from localm.vram import VRAM_OVERHEAD_BYTES
@@ -683,7 +683,9 @@ class VramSizingMixin:
         badge that grades a file against the card. *total* unchanged where that
         budget is not readable, off Windows, and for a combined total of
         several GPUs. Never raises."""
-        found = cls._idle_vram_cap(total) if isinstance(total, int) else None
+        if not isinstance(total, int):
+            return total
+        found = cls._idle_vram_cap(total)
         return min(total, found[0]) if found is not None else total
 
     def _idle_cap_for_worker(self, gpu_layers: int,
@@ -714,7 +716,7 @@ class VramSizingMixin:
         cls._idle_cap_note = None
         cls._idle_cap_thread.note = None
         found = cls._idle_vram_cap(total)
-        if found is None:
+        if found is None or total is None:
             _dbg.debug("free-vram read: no idle video memory budget, sized against the "
                        "driver's free figure")
             return free
@@ -2486,15 +2488,15 @@ class VramSizingMixin:
         model cannot be asked, a read fails, or the model keeps no KV cache on
         the device; the caller then charges its estimate. Never raises."""
         llm = getattr(self, "_llm", None)
-        measure = getattr(llm, "measure_breakdown", None)
+        measure: Any = getattr(llm, "measure_breakdown", None)
         if not callable(measure):
             return None
         from . import _measured
         kv_in_ram = getattr(llm, "_offload_kqv", True) is False
         current = max(int(current_ctx), self.n_ctx)
         try:
-            target = measure(int(n_ctx))
-            live = None if kv_in_ram else measure(current)
+            target: Any = measure(int(n_ctx))
+            live: Any = None if kv_in_ram else measure(current)
             if target.figures is None or (live is not None and live.figures is None):
                 return None
             target_bytes = _measured.device_figures(target.figures).context
@@ -2763,8 +2765,8 @@ class VramSizingMixin:
         its excess over those bytes, at most four times, and *live_n_ctx* is
         answered when none fits. None with no layer on a GPU, when free VRAM
         cannot be read or when the model keeps no per-token KV on the GPU."""
-        gpu_layers = (self.effective_gpu_layers if self.effective_gpu_layers is not None
-                      else self.n_gpu_layers)
+        effective = getattr(self, "effective_gpu_layers", None)
+        gpu_layers = effective if effective is not None else self.n_gpu_layers
         if gpu_layers == 0:
             return None
         free = self._free_vram_to_grow()

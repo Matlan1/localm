@@ -744,11 +744,12 @@ class GgufWorker(VramSizingMixin):
         :meth:`load` does."""
         if self._llm is None:
             self.load(metadata_only=True)
+        llm: Any = self._llm
         read: dict = {}
         why = ""
         try:
             for n_ctx in n_ctxs:
-                result = self._llm.measure_breakdown(int(n_ctx))
+                result = llm.measure_breakdown(int(n_ctx))
                 if result.figures is None:
                     why = why or result.why
                     continue

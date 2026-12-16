@@ -317,6 +317,11 @@ def _finish(result: GuardRead, logger) -> None:
         logger.debug("video memory guard: result not logged (%s)", type(e).__name__)
 
 
+def _last_read() -> Optional[GuardRead]:
+    """The last guard block's result, None when none ran since it was cleared."""
+    return last
+
+
 def create_with_ram_retry(create, params, ram_holds_kv=None):
     """``(ctx, in_ram)``: ``create(params)``; when it returns NULL because the
     guard refused a device allocation, and the context asked for its KV cache in
@@ -335,7 +340,7 @@ def create_with_ram_retry(create, params, ram_holds_kv=None):
     from localm.debuglog import logger
     last = None
     ctx = create(params)
-    refusal = last
+    refusal = _last_read()
     if ctx or refusal is None or not refusal.refused:
         return ctx, False
     in_ram = not params.offload_kqv
@@ -349,7 +354,7 @@ def create_with_ram_retry(create, params, ram_holds_kv=None):
         in_ram = True
         last = None
         ctx = create(params)
-        refusal = last
+        refusal = _last_read()
         if ctx or refusal is None or not refusal.refused:
             return ctx, in_ram
     logger.warning("gguf context: %s even with the KV cache in system RAM; creating it "

@@ -108,7 +108,7 @@ def recall_entry(model_path: str, gpu: Optional[str]) -> Optional[tuple[int, str
     source = entry.get("source") if isinstance(entry, dict) else None
     if not _applies(source):
         return None
-    return margin, source
+    return margin, str(source)
 
 
 def recall(model_path: str, gpu: Optional[str]) -> Optional[int]:

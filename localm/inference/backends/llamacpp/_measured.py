@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Callable, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 # Reads :func:`fit_layers` makes before it settles.
 MAX_PROBES = 4
@@ -248,8 +248,8 @@ def estimate_for_file(path: str, n_ctx: int, n_gpu_layers: int, n_cpu_moe: int, 
     from localm.inference.engine import create_backend
     layers = 99 if n_gpu_layers is None or n_gpu_layers < 0 else min(int(n_gpu_layers), 99)
     configured = load_config().get("n_ctx") == int(n_ctx)
-    backend = create_backend(str(path), n_ctx=None if configured else int(n_ctx),
-                             n_gpu_layers=layers)
+    backend: Any = create_backend(str(path), n_ctx=None if configured else int(n_ctx),
+                                  n_gpu_layers=layers)
     planned = {}
     if measure and backend._trades_experts_for_context():
         reading = None if free is None else (int(free), total)
@@ -373,7 +373,7 @@ def fit_layers(free: int, total_layers: int, probe: Callable[[int], Optional[Mea
             layers = min(int(total_layers), max(
                 lo[0] + 1, lo[0] + step if step is not None
                 else int(lo[0] * (free - extra) / max(1, lo[1].device))))
-        else:
+        elif hi is not None:
             step = _layers_within(hi[1].device + extra - free, hi, adds, total_layers, up=False)
             layers = max(1, min(hi[0] - 1, hi[0] - step if step is not None
                                 else int(hi[0] * (free - extra) / max(1, hi[1].device))))

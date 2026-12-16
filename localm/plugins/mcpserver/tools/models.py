@@ -97,7 +97,8 @@ def build(engines: EngineCache) -> dict[str, dict]:
         except DiscoverError as e:
             return _text_result(str(e), is_error=True)
         from localm.inference.backends.llamacpp._sizing import VramSizingMixin
-        total_vram = VramSizingMixin.fit_ceiling(vram_capacity().get("total"))
+        total_vram = vram_capacity().get("total")
+        total_vram = VramSizingMixin.fit_ceiling(total_vram)
         for f in files:
             f["fit"] = fit_label(f.get("vram_bytes", f["size_bytes"]), total_vram,
                                  f.get("moe", False))

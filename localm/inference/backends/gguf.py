@@ -27,7 +27,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterator, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional, Sequence
 
 from localm.console import console
 
@@ -1032,7 +1032,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         GPUs, which the placement plan sizes per device."""
         if gpu_layers == 0 or self.is_diffusion or getattr(self, "_gpu_placement", None):
             return None
-        params = dict(
+        params: dict[str, Any] = dict(
             model_path=self._load_path or self.model_path,
             mmproj_path=None,
             n_ctx=n_ctx,
@@ -1051,7 +1051,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         if source is not None and source != ("mtp" if self.mtp_enabled else "off"):
             params["spec_source"] = source
         if getattr(self, "spec_draft_tokens", None) is not None:
-            params["spec_draft_tokens"] = int(self.spec_draft_tokens)
+            params["spec_draft_tokens"] = int(self.spec_draft_tokens or 0)
         if self.parallel_copies > 1:
             params["n_parallel"] = self.parallel_copies
         if self.kv_cache_type != "f16":
@@ -1263,7 +1263,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             load_index = resolve_load_gpu_index(gpus=vram_before, quiet=True)
             load_gpu_total = next((g.get("total") for g in vram_before
                                    if g.get("index") == load_index), None)
-        params = dict(
+        params: dict[str, Any] = dict(
             model_path=self._load_path or self.model_path,
             mmproj_path=self.mmproj_path,       # vision via mtmd, in the child
             n_ctx=self.n_ctx,
@@ -1296,7 +1296,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             params["spec_draft_model"] = getattr(self, "spec_draft_model", None)
             params["spec_draft_gpu"] = bool(getattr(self, "draft_model_on_gpu", True))
         if getattr(self, "spec_draft_tokens", None) is not None:
-            params["spec_draft_tokens"] = int(self.spec_draft_tokens)
+            params["spec_draft_tokens"] = int(self.spec_draft_tokens or 0)
         if main_gpu is not None:
             params["main_gpu"] = main_gpu
         if gpu_devices is not None:

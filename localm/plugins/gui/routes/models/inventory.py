@@ -755,7 +755,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 if held is not None:
                     held_measured = await loop.run_in_executor(
                         get_plugin_executor(),
-                        lambda: estimate_for_file(epath, live_ctx or 512, offloaded,
+                        lambda: estimate_for_file(epath, live_ctx or 512, int(offloaded or 0),
                                                   held_cpu_moe, measure=False))
                     if held_measured is not None:
                         held = held_measured["needed"]

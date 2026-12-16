@@ -1389,7 +1389,8 @@ def adapter_budgets_isolated() -> Optional[list]:
                 and isinstance(r[4], str) for r in rows):
             raise ValueError("budgets reply has the wrong shape")
         return [tuple(r) for r in rows]
-    return _probe_roundtrip("budgets\n", _parse)
+    answer = _probe_roundtrip("budgets\n", _parse)
+    return answer if isinstance(answer, list) else None
 
 
 def runtime_identity() -> str:
@@ -1461,7 +1462,8 @@ def breakdown_isolated(params: dict, n_ctxs: list) -> Optional[dict]:
     except (TypeError, ValueError) as e:
         logger.debug("vram-probe: breakdown request not sent (%s)", e)
         return None
-    return _probe_roundtrip(request, _parse, timeout=_BREAKDOWN_TIMEOUT)
+    answer = _probe_roundtrip(request, _parse, timeout=_BREAKDOWN_TIMEOUT)
+    return answer if isinstance(answer, dict) else None
 
 
 def _probe_roundtrip(request: str, parse, timeout: Optional[float] = None) -> Optional[object]:

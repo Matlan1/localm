@@ -239,7 +239,7 @@ def read_breakdown(ctx, *, logged_compute: list, lib=None) -> BreakdownRead:
         lib = lib or api.load_lib()
         image = getattr(lib, "_name", None)
         symbol = _symbols.mangled_name(Path(image), SYMBOL) if image else None
-        if symbol is None:
+        if not image or symbol is None:
             return BreakdownRead(None, "this runtime does not export %s" % SYMBOL)
         layout = layout_for(symbol, _symbols.exported_names(Path(image))) if symbol != SYMBOL else None
         if layout is None:
