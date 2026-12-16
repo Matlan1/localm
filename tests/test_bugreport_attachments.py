@@ -279,7 +279,7 @@ def test_home_paths_and_emails_scrubbed_in_logs():
 
 def test_text_must_be_utf8_and_not_binary():
     with pytest.raises(att.AttachmentRefused):
-        att.sanitize("a.txt", b"\xff\xfe\x00bad")
+        att.sanitize("a.txt", b"\xc3\x28bad")
     with pytest.raises(att.AttachmentRefused):
         att.sanitize("a.json", b"PK\x03\x04binary")
 

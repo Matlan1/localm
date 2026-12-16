@@ -608,6 +608,8 @@ def _sanitize_image(name: str, data: bytes) -> Attachment:
         raise AttachmentRefused(f"{name} is not a picture that can be read") from None
     try:
         return _rebuild_image(name, src, fmt)
+    except AttachmentRefused:
+        raise
     except (OSError, ValueError, SyntaxError, EOFError, MemoryError, TypeError, KeyError) as e:
         raise AttachmentRefused(f"{name} could not be cleaned as a picture: {type(e).__name__}") from e
 
