@@ -189,7 +189,7 @@ def test_the_wait_is_a_deadline_with_spread_pauses(tmp_path, monkeypatch):
     assert sum(pauses) == pytest.approx(3.0, abs=1e-6)
     assert len(attempts) == len(pauses) + 1
     assert max(pauses) <= storekit._REPLACE_PAUSE_CAP
-    assert len(set(pauses)) > len(pauses) // 2
+    assert len(set(pauses)) == len(pauses)
     assert "b.json could not be replaced (Access is denied)" in str(info.value)
 
 
