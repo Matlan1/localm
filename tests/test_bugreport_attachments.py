@@ -737,12 +737,12 @@ def test_a_value_continued_after_a_backslash_is_replaced_in_full():
     out = _clean("a.txt", "password = abc\\\n  continued\\\n  last\nafter: kept\n")
     assert "continued" not in out and "last" not in out and "abc" not in out
     assert "after: kept" in out
-    flag = _clean("a.sh", "docker run \\\n  --password \\\n  hunter2 \\\n  img\n")
+    flag = _clean("a.log", "docker run \\\n  --password \\\n  hunter2 \\\n  img\n")
     assert "hunter2" not in flag and "img" in flag and flag.count("\\") == 3
 
 
 def test_a_secret_flag_with_no_value_does_not_take_the_backslash_for_one():
-    assert _clean("a.sh", "run --token \\\n  other\n").splitlines()[0].rstrip().endswith("\\")
+    assert _clean("a.log", "run --token \\\n  other\n").splitlines()[0].rstrip().endswith("\\")
 
 
 # --------------------------- staged files belong to the caller ---------------------------
