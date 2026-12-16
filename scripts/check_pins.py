@@ -1150,6 +1150,9 @@ _NOT_CHECKABLE = (
      "pinned by sha256 against an immutable snapshot URL"),
     ("managed Python 3.12", "pyproject.toml",
      "uv installs the newest 3.12 patch; the floor is requires-python"),
+    ("ACE-Step 1.5 silence latent", "localm/media/koboldcpp/convert15.py",
+     "one constant of the model, the same file in every ACE-Step 1.5 release; fetched from an "
+     "immutable commit and checked by sha256, no version to keep current"),
 )
 
 

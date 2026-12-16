@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import struct
+import sys
 import threading
 import zipfile
 from pathlib import Path
@@ -126,7 +127,10 @@ def _read_safetensors_header(path: Path) -> tuple[dict, int]:
         (size,) = struct.unpack("<Q", head)
         if size > 100 * 1024 * 1024:
             raise ValueError("the safetensors header is implausibly large")
-        header = json.loads(f.read(size))
+        try:
+            header = json.loads(f.read(size))
+        except RecursionError as e:
+            raise ValueError("the safetensors header is nested too deeply") from e
     if not isinstance(header, dict):
         raise ValueError("the header is not a table of tensors")
     header.pop("__metadata__", None)
@@ -138,7 +142,8 @@ def _read_safetensors_header(path: Path) -> tuple[dict, int]:
 def shard_files(path) -> list:
     """The safetensors files that make up *path*: the file itself; or for a folder, its
     ``model.safetensors``, the shards its ``model.safetensors.index.json`` names, or its
-    ``diffusion_pytorch_model.safetensors``. Empty when there are none."""
+    ``diffusion_pytorch_model.safetensors``. Empty when there are none or the index cannot
+    be read."""
     p = Path(path)
     try:
         if p.is_file():
@@ -155,7 +160,7 @@ def shard_files(path) -> list:
             return files if files and all(f.is_file() for f in files) else []
         if (p / "diffusion_pytorch_model.safetensors").is_file():
             return [p / "diffusion_pytorch_model.safetensors"]
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError, AttributeError, TypeError):
         return []
     return []
 
@@ -246,7 +251,7 @@ def config_for(path, name_hint: str, tensors: dict, prefix: str,
     if cfg_path.is_file():
         try:
             cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RecursionError) as e:
             raise ConvertError(f"{cfg_path} cannot be read: {e}") from e
         if isinstance(cfg, dict) and cfg.get("model_type") == "acestep" and cfg.get("hidden_size"):
             return cfg, str(cfg_path)
@@ -361,7 +366,6 @@ def _silence_from_pt(pt: Path) -> bytes:
     The file's tensor record is read without running its pickle, and must be one float32
     tensor of shape [1, 64, 15000] or [64, 15000], contiguous, at offset 0, in the file's
     own storage."""
-    import numpy as np
     try:
         with zipfile.ZipFile(pt) as z:
             names = z.namelist()
@@ -388,8 +392,23 @@ def _silence_from_pt(pt: Path) -> bytes:
         raise ConvertError(f"{pt} cannot be read: {e}") from e
     if len(raw) != SILENCE_BYTES:
         raise ConvertError(f"{pt} holds {len(raw)} bytes, not the 64 x 15000 float32 latent")
-    src = np.frombuffer(raw, dtype="<f4").reshape(SILENCE_SHAPE[1], SILENCE_SHAPE[0])
-    return np.ascontiguousarray(src.T).tobytes()
+    return _transpose_f32(raw, SILENCE_SHAPE[1], SILENCE_SHAPE[0])
+
+
+def _transpose_f32(raw: bytes, rows: int, cols: int) -> bytes:
+    """The little-endian float32 matrix *raw* ([rows, cols], row-major) transposed to
+    [cols, rows], as little-endian float32 bytes."""
+    import array
+    src = array.array("f")
+    src.frombytes(raw)
+    if sys.byteorder == "big":
+        src.byteswap()
+    out = array.array("f", bytes(len(raw)))
+    for r in range(rows):
+        out[r::rows] = src[r * cols:(r + 1) * cols]
+    if sys.byteorder == "big":
+        out.byteswap()
+    return out.tobytes()
 
 
 def _silence_from_gguf(path: Path) -> Optional[bytes]:
@@ -478,10 +497,10 @@ def _registered_dit_ggufs() -> list:
     return out
 
 
-def _fp8_table(kind: str):
-    """float16 value of each of the 256 FP8 codes of *kind* (E4M3FN or E5M2)."""
-    import numpy as np
-    out = np.zeros(256, dtype=np.float16)
+def _fp8_table(kind: str) -> list:
+    """The float16 value (a Python float, exact in float16) of each of the 256 FP8 codes
+    of *kind* (E4M3FN or E5M2)."""
+    out = [0.0] * 256
     exp_bits, man_bits, bias = (4, 3, 7) if kind == "F8_E4M3" else (5, 2, 15)
     for code in range(256):
         sign = -1.0 if code & 0x80 else 1.0
@@ -497,6 +516,21 @@ def _fp8_table(kind: str):
             value = sign * (1 + m / (1 << man_bits)) * 2.0 ** (e - bias)
         out[code] = value
     return out
+
+
+def _fp8_widener(kind: str):
+    """A function turning the FP8 bytes of *kind* into the little-endian float16 bytes of
+    the same values, two output bytes per input byte."""
+    halves = [struct.pack("<e", v) for v in _fp8_table(kind)]
+    low = bytes(h[0] for h in halves)
+    high = bytes(h[1] for h in halves)
+
+    def widen(raw: bytes) -> bytes:
+        out = bytearray(2 * len(raw))
+        out[0::2] = raw.translate(low)
+        out[1::2] = raw.translate(high)
+        return bytes(out)
+    return widen
 
 
 def _kv_bytes(key: str, vtype: int, value) -> bytes:
@@ -679,7 +713,7 @@ def prune(registered: list) -> list:
             current = output_path(source, data.get("variant"))
             keep = (os.path.normcase(source) in sources
                     and os.path.normcase(str(current)) == os.path.normcase(str(gguf)))
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             keep = False
         if not keep:
             drop(gguf)
@@ -699,7 +733,6 @@ def prune(registered: list) -> list:
 
 def _write(target: Path, tensors: dict, cfg: dict, name: str, silence: bytes,
            say: Progress, cancelled: CancelCheck) -> None:
-    import numpy as np
     names = sorted(tensors)
     infos, offset = [], 0
     for n in names:
@@ -723,7 +756,7 @@ def _write(target: Path, tensors: dict, cfg: dict, name: str, silence: bytes,
         head += b"".join(struct.pack("<Q", int(d)) for d in reversed(shape))
         head += struct.pack("<IQ", gtype, off)
     head += b"\0" * _pad(len(head))
-    tables = {k: _fp8_table(k) for k in _FP8}
+    tables = {k: _fp8_widener(k) for k in _FP8}
     total = sum(i[4] for i in infos)
     written, shown = 0, -1
     handles: dict = {}
@@ -743,7 +776,7 @@ def _write(target: Path, tensors: dict, cfg: dict, name: str, silence: bytes,
                 if len(raw) != end - start:
                     raise ConvertError(f"{src} ends before tensor {n} does")
                 if info["dtype"] in _FP8:
-                    raw = tables[info["dtype"]][np.frombuffer(raw, dtype=np.uint8)].astype("<f2").tobytes()
+                    raw = tables[info["dtype"]](raw)
                 out.write(raw)
                 out.write(b"\0" * _pad(size))
                 written += size

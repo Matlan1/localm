@@ -303,6 +303,7 @@ def test_a_vocoder_chosen_for_an_acestep_15_job_is_refused(registry):
 
 
 def test_the_loader_reads_each_part_from_its_own_file_under_its_prefix(tmp_path, monkeypatch):
+    pytest.importorskip("torch")
     half = _aio(tmp_path / "half.safetensors", ("dit", "umt5", "dcae"))
     voc = _write(tmp_path / "voc.safetensors", VOCODER)
     source = parts.resolve(half, {}, {"voc": _entry(voc)}).parts
@@ -343,6 +344,7 @@ def test_the_header_checks_and_sizes_cover_every_part_file(tmp_path):
 
 
 def test_the_tokenizer_json_truncates_like_the_checkpoint_tokenizer(tmp_path):
+    pytest.importorskip("tokenizers")
     from tokenizers import Tokenizer, models, pre_tokenizers, processors
     tok = Tokenizer(models.WordLevel({"<pad>": 0, "</s>": 1, "<unk>": 2, "a": 3}, unk_token="<unk>"))
     tok.pre_tokenizer = pre_tokenizers.Whitespace()

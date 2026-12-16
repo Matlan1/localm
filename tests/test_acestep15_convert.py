@@ -8,11 +8,11 @@ from __future__ import annotations
 import io
 import json
 import math
+import random
 import struct
 import zipfile
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from localm.media.koboldcpp import convert15, models
@@ -35,12 +35,12 @@ SIZED = dict(TENSORS, **FACTS)
 def _write(path: Path, tensors: dict, prefix: str = "", extra: dict | None = None) -> dict:
     """Write a safetensors file; returns ``{name: bytes}`` of every tensor."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    rng = np.random.default_rng(len(tensors))
+    rng = random.Random(len(tensors))
     header, blobs, offset = {}, {}, 0
     for name, (shape, dtype) in {**{prefix + k: v for k, v in tensors.items()},
                                  **(extra or {})}.items():
         size = math.prod(shape) * SIZES[dtype]
-        blobs[name] = rng.integers(0, 256, size, dtype=np.uint8).tobytes()
+        blobs[name] = rng.randbytes(size)
         header[name] = {"dtype": dtype, "shape": shape, "data_offsets": [offset, offset + size]}
         offset += size
     raw = json.dumps(header).encode()
@@ -57,14 +57,24 @@ OFFICIAL_PKL = (
     b"ct\nq\x08)Rq\ttq\nRq\x0b.")
 
 
-def _silence_pt(path: Path, pkl: bytes = OFFICIAL_PKL) -> np.ndarray:
-    latent = np.arange(64 * 15000, dtype="<f4").reshape(64, 15000) / 7.0
+def _latent() -> tuple[bytes, bytes]:
+    """``(stored, transposed)``: a [64, 15000] float32 latent as stored in the torch file,
+    and the same values as [15000, 64], built element by element."""
+    values = [i / 7.0 for i in range(64 * 15000)]
+    stored = struct.pack(f"<{len(values)}f", *values)
+    flipped = [values[c * 15000 + f] for f in range(15000) for c in range(64)]
+    return stored, struct.pack(f"<{len(flipped)}f", *flipped)
+
+
+def _silence_pt(path: Path, pkl: bytes = OFFICIAL_PKL) -> bytes:
+    """Write a torch file holding the test latent; returns its [15000, 64] bytes."""
+    stored, transposed = _latent()
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("silence_latent/data.pkl", pkl)
-        z.writestr("silence_latent/data/0", latent.tobytes())
+        z.writestr("silence_latent/data/0", stored)
     path.write_bytes(buf.getvalue())
-    return latent
+    return transposed
 
 
 def _official(folder: Path, cfg: dict | None = None) -> dict:
@@ -110,8 +120,7 @@ def test_the_official_folder_converts_to_the_dit_gguf_with_every_tensor_unchange
         assert info["shape"] == shape and info["type"] == types[dtype]
         assert raw == blobs[name], name
     info, raw = _tensor_bytes(out, "silence_latent")
-    latent = np.arange(64 * 15000, dtype="<f4").reshape(64, 15000) / 7.0
-    assert info["shape"] == [15000, 64] and raw == np.ascontiguousarray(latent.T).tobytes()
+    assert info["shape"] == [15000, 64] and raw == _latent()[1]
     assert any(line.startswith("Converting the ACE-Step 1.5 diffusion model") for line in lines)
     record = out.with_name(out.name[:-5] + ".source.json")
     assert sorted(out.parent.iterdir()) == sorted([out, record])
@@ -362,7 +371,7 @@ def test_the_job_converts_while_generating_and_the_preparation_only_checks(monke
 def test_the_latent_file_is_read_without_running_its_pickle_and_its_layout_is_checked(tmp_path):
     good = tmp_path / "good.pt"
     latent = _silence_pt(good)
-    assert convert15._silence_from_pt(good) == np.ascontiguousarray(latent.T).tobytes()
+    assert convert15._silence_from_pt(good) == latent
     hostile = tmp_path / "hostile.pt"
     _silence_pt(hostile, b"\x80\x02cos\nsystem\nq\x00X\x04\x00\x00\x00exitq\x01\x85q\x02Rq\x03.")
     with pytest.raises(convert15.ConvertError, match="refers to os.system"):
@@ -418,3 +427,19 @@ def test_localm_rm_removes_the_conversion_of_the_model(tmp_path, out_dir, cli_ru
     result = cli_runner.invoke(main, ["rm", "dit15", "--yes"])
     assert result.exit_code == 0, result.output
     assert not out.exists() and "converted copy" in result.output
+
+
+def test_the_conversion_needs_no_numpy(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    folder = tmp_path / "acestep-v15-turbo"
+    blobs = _official(folder)
+    _write(folder / "model.safetensors",
+           dict(TENSORS, **{"decoder.layers.0.self_attn.q_proj.weight": ([4, 8], "F8_E4M3")}))
+    out = convert15.convert(folder)
+    _info, raw = _tensor_bytes(out, "decoder.norm.weight")
+    assert raw != b"" and len(raw) == 8 * 4
+    _info, widened = _tensor_bytes(out, "decoder.layers.0.self_attn.q_proj.weight")
+    assert len(widened) == 4 * 8 * 2
+    assert _tensor_bytes(out, "silence_latent")[1] == _latent()[1]
+    assert blobs

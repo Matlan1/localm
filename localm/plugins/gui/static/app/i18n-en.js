@@ -2502,7 +2502,7 @@ export const I18N_EN = {
   "settings.field.media.nativeLm.label": "Native planner",
   "settings.field.media.nativeLm.help": "ACE-Step planner LM (registered name or file path). Blank uses the default.",
   "settings.field.media.nativeVocoder.label": "Native vocoder",
-  "settings.field.media.nativeVocoder.help": "ACE-Step v1 vocoder for an ACE-Step v1 transformer (registered name or file path). Blank finds it beside the transformer or among the registered models.",
+  "settings.field.media.nativeVocoder.help": "ACE-Step v1 vocoder for an ACE-Step v1 transformer (registered name or file path). Blank finds it in the transformer's folder or among the registered models.",
   "settings.field.media.nativeVariant.label": "Native 1.5 variant",
   "settings.field.media.nativeVariant.help": "For an ACE-Step 1.5 .safetensors diffusion model without its config.json: turbo, or base (also for SFT models). config uses the model's own config.json.",
   "settings.field.media.workdir.label": "ComfyUI folder",
