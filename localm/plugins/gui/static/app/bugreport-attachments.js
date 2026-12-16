@@ -141,6 +141,7 @@ function _openBlackoutEditor(item, onApply) {
 export function createAttachmentArea(prefix, cardId) {
   let staged = [];
   let reviewed = [];
+  let restoring = null;
   const at = (part) => $(`${prefix}-${part}`);
 
   const area = {
@@ -201,6 +202,7 @@ export function createAttachmentArea(prefix, cardId) {
 
     /** Stage one File (or Blob with a name): the server cleans it, the list shows it. */
     async stageFile(file) {
+      await area.ensureRestored();
       const name = file.name || "pasted-image.png";
       if (staged.length >= MAX_FILES) {
         toast(t("settings.bug.attach.failed",
@@ -319,7 +321,14 @@ export function createAttachmentArea(prefix, cardId) {
     },
 
     /** Show again the files this card's group still has staged on the server, after a page
-     *  reload. A local request only; the bug-report server is not contacted. */
+     *  reload, once: when the person first points at or focuses the card or adds a file, so
+     *  nothing is requested while the page loads. A local request only; the bug-report
+     *  server is not contacted. */
+    ensureRestored() {
+      if (!restoring) restoring = area.restore();
+      return restoring;
+    },
+
     async restore() {
       try {
         const r = await fetch("/api/bug-report/attachments?group=" + encodeURIComponent(prefix),
@@ -333,8 +342,8 @@ export function createAttachmentArea(prefix, cardId) {
       area.render();
     },
 
-    /** Wire the picker, the drop area and paste on the card, and show the files already
-     *  staged for it. No request leaves this machine until a picture is filed. */
+    /** Wire the picker, the drop area and paste on the card. Nothing is requested until the
+     *  person points at or focuses the card or adds a file. */
     async init() {
       const pick = at("attach-pick"), input = at("attach-input"), card = $(cardId);
       if (!pick || !input || !card) return;
@@ -362,7 +371,8 @@ export function createAttachmentArea(prefix, cardId) {
       const hint = at("attach-hint");
       if (hint) hint.textContent = t("settings.bug.attach.hint", { max: MAX_FILES });
       area.render();
-      await area.restore();
+      card.addEventListener("focusin", () => area.ensureRestored());
+      card.addEventListener("pointerenter", () => area.ensureRestored());
     },
   };
   return area;

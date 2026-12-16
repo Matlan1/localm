@@ -268,6 +268,9 @@ test("after a page reload the files still staged on the server are listed again 
     note: "nothing needed replacing", sendable: true, reason: "", preview: "hello", sha256: "1".repeat(64) }];
   const { window, doc, log } = load({ listed });
   await flush();
+  assert.deepEqual(Array.from(window.bugAttachmentIds()), [], "nothing is asked while the page loads");
+  doc.getElementById("sec-bugreport").dispatchEvent(new window.Event("focusin", { bubbles: true }));
+  await flush();
   assert.deepEqual(Array.from(window.bugAttachmentIds()), ["kept1"]);
   assert.match(doc.querySelector("#bug-attach-list").textContent, /old\.txt/);
   assert.equal(log.filter((c) => c.url === "/api/bug-report/attachments?group=bug").length, 1);
@@ -302,13 +305,10 @@ test("nothing about a file reaches the console", async () => {
   assert.deepEqual(seen.filter((s) => /SECRET-FILE-CONTENT|base64|iVBOR|U0VDUkVU/.test(s)), []);
 });
 
-test("loading the card asks only the local server which files are staged, never the bug-report server", async () => {
+test("loading the card makes no request at all; the staged files are asked for when the card is first used", async () => {
   const { log } = load();
   await flush();
-  const urls = log.map((c) => c.url).filter((u) => /bug-?report|attachment/i.test(u));
-  assert.ok(urls.includes("/api/bug-report/attachments?group=bug"));
-  assert.ok(urls.every((u) => /^\/api\/bug-report\/attachments\?group=[a-z]+$/.test(u)), urls.join(" "));
-  assert.ok(log.filter((c) => /bug-?report|attachment/i.test(c.url)).every((c) => c.method === "GET"));
+  assert.deepEqual(log.map((c) => c.url).filter((u) => /bug-?report|attachment/i.test(u)), []);
 });
 
 test("the hint names the limit of 5 files", async () => {

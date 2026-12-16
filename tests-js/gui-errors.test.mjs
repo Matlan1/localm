@@ -203,7 +203,8 @@ test("Report this error fills the bug report form and sends nothing", async () =
   assert.equal(doc.getElementById("bug-happened").value, "Model load failed: out of memory");
   assert.match(doc.getElementById("bug-desc").value, /The GUI showed this error/);
   assert.equal(doc.getElementById("bug-review").hidden, true, "no review opened");
-  assert.deepEqual(log.filter((c) => c.url.startsWith("/api/bug-report")), [], "nothing sent");
+  assert.deepEqual(log.filter((c) => c.url.startsWith("/api/bug-report") && !c.url.includes("?group=")), [],
+    "nothing sent");
 });
 
 test("a toast error, an uncaught error and a rejection each POST exactly once", async () => {
