@@ -332,6 +332,9 @@ export async function refreshRerankPanel() {
   } else if (st.model) {
     text = t("knowledge.rerank.status.on", { model: st.model, n: st.candidates });
     color = "var(--green)";
+  } else if (!st.configured && (st.installed || []).length > 1) {
+    text = t("knowledge.rerank.status.chooseOne");
+    color = "var(--yellow)";
   } else if (st.note) {
     text = t("knowledge.rerank.status.unusable", { note: st.note });
     color = "var(--yellow)";

@@ -1071,6 +1071,7 @@
   "knowledge.rerank.download": "Reranker herunterladen",
   "knowledge.rerank.modelLabel": "Reranker-Modell",
   "knowledge.rerank.choose": "Reranker auswählen",
+  "knowledge.rerank.status.chooseOne": "Mehrere Reranker sind installiert. Wählen Sie einen in der Liste aus; bis dahin werden Ergebnisse so zurückgegeben, wie sie gesucht wurden.",
   "knowledge.rerank.optionNotInstalled": "{name} (kein installierter Reranker)",
   "knowledge.rerank.skipped": "Wissens-Ergebnisse wurden nicht neu bewertet: {note}",
   "knowledge.embed.status.lastError": "  Letzter Fehler: {error}",

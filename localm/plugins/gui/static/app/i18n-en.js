@@ -1190,6 +1190,7 @@ export const I18N_EN = {
   "knowledge.rerank.download": "Download the reranker",
   "knowledge.rerank.modelLabel": "Reranker model",
   "knowledge.rerank.choose": "Choose a reranker",
+  "knowledge.rerank.status.chooseOne": "Several rerankers are installed. Choose one in the list; until then results are returned as searched.",
   "knowledge.rerank.optionNotInstalled": "{name} (not an installed reranker)",
   "knowledge.rerank.skipped": "Knowledge results were not reranked: {note}",
   "knowledge.embed.status.lastError": "  Last error: {error}",

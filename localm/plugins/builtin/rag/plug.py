@@ -1260,6 +1260,27 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     return {"job_id": job.id}
 
 
+def _rerank_disclosure(request: Request, cfg: dict,
+                       note: Optional[str]) -> tuple[str, Optional[str]]:
+    """``(configured reranker, note)`` as the caller of *request* may see them.
+
+    The first is the ``rag_rerank_model`` setting, "" when no reranker is named.
+    A caller other than the local operator gets "(set by the owner)" for a value
+    that is not a registered model name (it can be a filesystem path), and a
+    *note* that does not repeat it."""
+    from localm.config import load_registry
+    from localm.inference import http_server as _hs
+
+    named = str(cfg.get("rag_rerank_model") or "").strip()
+    if named == "localm":
+        named = ""
+    if not named or _hs.caller_is_operator(request) or named in load_registry():
+        return named, note
+    if note:
+        note = "the reranker the owner named is not a registered model"
+    return "(set by the owner)", note
+
+
 @_router.post("/api/rag/collections/{name}/query")
 async def rag_query(name: str, req: RagQueryRequest, request: Request):
     from localm.rag import check_collection_name
@@ -1287,14 +1308,17 @@ async def rag_query(name: str, req: RagQueryRequest, request: Request):
         # test_confinement_is_decided_on_the_chunks_that_would_be_served.
         if key_roots and not coll.is_confined_to(key_roots):
             raise HTTPException(403, _CONFINED_DETAIL)
+        from localm.config import load_config
         from localm.rag.rerank import rerank_plan
-        plan = rerank_plan(enabled=req.rerank)
+        cfg = load_config()
+        plan = rerank_plan(cfg, enabled=req.rerank)
+        note = _rerank_disclosure(request, cfg, plan.note)[1]
         hits = coll.query(req.query, k=k, embed_fn=self_embed,
                           relevant_only=req.relevant_only, **plan.query_kwargs(),
                           context=(req.context or "")[:_QUERY_CONTEXT_CHARS])
         reranked = any("rerank_score" in h for h in hits)
         return (_neutralise_hits(hits), plan.model if reranked else None,
-                coll.rerank_degrade_reason or plan.note, coll.context_applied)
+                coll.rerank_degrade_reason or note, coll.context_applied)
 
     # Defang control/frame tokens in the untrusted chunk text before it can be
     # spliced into a chat prompt. Runs inside the executor, with the query and
@@ -1315,8 +1339,8 @@ async def rag_rerank_status(request: Request):
     the ``rag_rerank`` setting, ``installed`` the registered reranker names,
     ``model`` the one a query would use (None when it would not rerank) and
     ``note`` why a wanted rerank cannot run. ``configured`` is the
-    ``rag_rerank_model`` setting ("" when no reranker is named) and
-    ``can_change`` whether the caller may write these settings."""
+    ``rag_rerank_model`` setting as :func:`_rerank_disclosure` gives it to this
+    caller and ``can_change`` whether the caller may write these settings."""
     from localm import scopes
     from localm.inference import http_server as _hs
 
@@ -1329,12 +1353,12 @@ async def rag_rerank_status(request: Request):
         from localm.rag.rerank import rerank_plan
         cfg = load_config()
         plan = rerank_plan(cfg)
-        named = str(cfg.get("rag_rerank_model") or "").strip()
+        configured, note = _rerank_disclosure(request, cfg, plan.note)
         return {"enabled": bool(cfg.get("rag_rerank", True)),
                 "installed": reranker.registered_rerankers(),
                 "model": plan.model, "candidates": plan.candidates,
-                "note": plan.note,
-                "configured": "" if named == "localm" else named,
+                "note": note,
+                "configured": configured,
                 "can_change": can_change}
 
     return await loop.run_in_executor(get_plugin_executor(), _state)
