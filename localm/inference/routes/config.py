@@ -17,18 +17,21 @@ from fastapi.concurrency import run_in_threadpool
 
 import localm.inference.http_server as _hs
 from localm import scopes
+from localm.storekit import _CROSS_LOCK_TIMEOUT, REPLACE_WAIT_S
 from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
 
 # Budgets for run_in_threadpool_bounded() below. Each bounds only the
 # client-visible wait; the wrapped call keeps running.
-#   _CONFIG_RMW_TIMEOUT_S: sits just above update_config()'s own cross-process
-#     lock timeout (localm.storekit._CROSS_LOCK_TIMEOUT, 10s), so that more
-#     specific TimeoutError surfaces first.
+#   _CONFIG_RMW_TIMEOUT_S: above update_config()'s own longest wait, its
+#     cross-process lock timeout (localm.storekit._CROSS_LOCK_TIMEOUT) plus the
+#     waits of its two file replaces (the .bak and config.json, each up to
+#     localm.storekit.REPLACE_WAIT_S), so update_config's own more specific
+#     error surfaces first.
 #   _COMFY_STATUS_TIMEOUT_S: _comfy_alive()'s own urlopen timeout is 1.0s.
 #   _COMFY_STOP_TIMEOUT_S: stop_comfy()'s worst case is interrupt_comfy (two
 #     sequential 10s urlopens) plus free_comfy_vram (one 30s urlopen) plus a
 #     process-tree kill (a 15s taskkill on the Windows branch), so 65s.
-_CONFIG_RMW_TIMEOUT_S = 20.0
+_CONFIG_RMW_TIMEOUT_S = _CROSS_LOCK_TIMEOUT + 2 * REPLACE_WAIT_S + 5.0
 _COMFY_STATUS_TIMEOUT_S = 15.0
 _COMFY_STOP_TIMEOUT_S = 90.0
 

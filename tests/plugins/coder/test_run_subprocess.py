@@ -46,11 +46,14 @@ class TestArgvMode:
             tmp_path, timeout=30)
         assert r.stdout == "a\nb\nc\n"
 
-    def test_undecodable_bytes_are_replaced(self, tmp_path):
+    def test_bytes_that_are_not_utf8_are_read_in_the_fallback_code_page(self, tmp_path):
         r = run_subprocess(
             [_PY, "-c", r"import sys; sys.stdout.buffer.write(b'ok\xff')"],
             tmp_path, timeout=30)
-        assert r.stdout == "ok\ufffd"
+        from localm.plugins.coder.tools.base import COMMAND_OUTPUT_FALLBACK
+        assert r.stdout == b"ok\xff".decode(COMMAND_OUTPUT_FALLBACK, "replace")
+        if COMMAND_OUTPUT_FALLBACK == "utf-8":
+            assert r.stdout == "ok\ufffd"
 
     def test_argv_is_passed_through_unwrapped(self, tmp_path):
         r = run_subprocess(
