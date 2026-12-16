@@ -57,6 +57,7 @@ def test_the_run_is_asked_once_about_a_scratch_file_and_may_delete_it(tmp_path):
     agent = _make_agent(tmp_path)
     removal = f'"{_PY}" -c "import os; os.remove(\'debug_it.py\')"'
     result, _ = _run(agent, "set VALUE to 2", [
+        _call("read_file", path="app.py"),
         _call("write_file", path="app.py", content="VALUE = 2\n"),
         _call("write_file", path="debug_it.py", content="print(1)\n"),
         "Done.",
@@ -73,6 +74,7 @@ def test_a_scratch_file_the_run_keeps_is_not_asked_about_twice(tmp_path):
     _git_repo(tmp_path, {"app.py": "VALUE = 1\n"})
     agent = _make_agent(tmp_path)
     _run(agent, "set VALUE to 2", [
+        _call("read_file", path="app.py"),
         _call("write_file", path="app.py", content="VALUE = 2\n"),
         _call("write_file", path="debug_it.py", content="print(1)\n"),
         "Done.",
@@ -269,6 +271,7 @@ def test_a_done_that_misses_a_stated_name_is_sent_back_and_then_accepted(tmp_pat
     inside = "def commit():\n    PRIVATE_PATHS = ('a', 'b')\n    return PRIVATE_PATHS\n"
     outside = "PRIVATE_PATHS = ('a', 'b')\n"
     result, _ = _run(agent, _TASK_RUN, [
+        _call("read_file", path="pkg/tools/git.py"),
         _call("write_file", path="pkg/tools/git.py", content=inside),
         "Done.",
         _call("write_file", path="pkg/tools/git.py", content=outside),
@@ -288,6 +291,7 @@ def test_a_stated_name_still_missing_at_the_end_is_advice_and_does_not_fail_the_
     agent.backend.chat.return_value = ""
     inside = "def commit():\n    PRIVATE_PATHS = ('a', 'b')\n    return PRIVATE_PATHS\n"
     result, _ = _run(agent, _TASK_RUN, [
+        _call("read_file", path="pkg/tools/git.py"),
         _call("write_file", path="pkg/tools/git.py", content=inside),
     ])
     assert "[requirements not met]" not in result
@@ -503,6 +507,7 @@ def test_a_removal_task_that_is_done_is_not_failed_by_the_export_check(tmp_path)
     agent.backend.chat.return_value = ""
     task = "Remove `legacy_helper` from `pkg.mod`. It must not be imported anywhere."
     result, _ = _run(agent, task, [
+        _call("read_file", path="pkg/mod.py"),
         _call("write_file", path="pkg/mod.py", content="KEEP = 1\n"),
     ])
     assert "[requirements not met]" not in result
@@ -517,6 +522,7 @@ def test_the_gates_read_the_current_request_of_a_session(tmp_path):
     first = "The tests import `FIRST_NAME` from `pkg.git`: a tuple of one string."
     second = "Say hello in notes.txt."
     with patch.object(agent, "_call_llm", side_effect=iter([
+            _call("read_file", path="pkg/git.py"),
             _call("write_file", path="pkg/git.py", content="FIRST_NAME = ('a',)\n"),
             "Done."])):
         agent.chat(first)
@@ -538,6 +544,7 @@ def test_the_scratch_check_looks_at_this_requests_files_only(tmp_path):
         agent.chat("first request")
     first_asks = [m for m in agent._messages if "[scratch files]" in str(m.get("content", ""))]
     with patch.object(agent, "_call_llm", side_effect=iter([
+            _call("read_file", path="app.py"),
             _call("write_file", path="app.py", content="V = 2\n"), "Done."])):
         agent.chat("second request")
     second_asks = [m for m in agent._messages if "[scratch files]" in str(m.get("content", ""))]
@@ -555,6 +562,7 @@ def test_advice_given_with_a_checked_finding_is_not_given_again(tmp_path):
             "- `NAMES` must be a tuple in pkg/mod.py.\n")
     dash = chr(0x2014)
     result, _ = _run(agent, task, [
+        _call("read_file", path="pkg/mod.py"),
         _call("write_file", path="pkg/mod.py",
               content=f"# note {dash} here\ndef f():\n    NAMES = ('a',)\n"),
         "Done.",
@@ -590,6 +598,7 @@ def test_a_wipe_task_that_is_done_ends_ok(tmp_path):
     agent.backend.chat.return_value = ""
     task = "Wipe `legacy_helper` from `pkg.mod` so nothing defines it."
     result, _ = _run(agent, task, [
+        _call("read_file", path="pkg/mod.py"),
         _call("write_file", path="pkg/mod.py", content="KEEP = 1\n"),
     ])
     assert "[requirements not met]" not in result

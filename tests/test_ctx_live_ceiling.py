@@ -356,40 +356,40 @@ class TestWeightsStillToLoad:
         assert w._weights_to_bring_in() == 0
         assert "weights_to_load" not in w.live_context
 
-    @pytest.mark.parametrize("arch, charged", [("gemma4", 6144), ("qwen4exp", 6144),
-                                               ("llama", 6144 + 5120)])
-    def test_the_table_read_by_rows_is_not_charged(self, tmp_path, ram, monkeypatch,
-                                                   arch, charged):
-        monkeypatch.setattr("localm.model_manager.gguf.gguf_architecture",
-                            lambda path, meta=None: arch)
+    def _lazy(self, monkeypatch, lazy, gates=True):
+        calls = []
+
+        def _count(path, _parsed=None):
+            calls.append(path)
+            return lazy
+        monkeypatch.setattr("localm.model_manager.gguf.gguf_lazy_mapped_bytes", _count)
+        monkeypatch.setattr(_sizing, "runtime_maps_lazy_tensors", lambda build=None: gates)
+        monkeypatch.setattr(_sizing.VramSizingMixin, "_devices_read_lazily",
+                            staticmethod(lambda: gates))
+        return calls
+
+    @pytest.mark.parametrize("gates, charged", [(True, 6144), (False, 6144 + 5120)])
+    def test_the_weights_read_on_demand_are_not_charged(self, tmp_path, ram, monkeypatch,
+                                                        gates, charged):
+        self._lazy(monkeypatch, 5120 * MIB, gates)
         w = _worker(tmp_path, mmap_mapped=True, weight_placement=[
             {"backend": "CPU_Mapped", "mib": 6144.0 + 5120.0, "is_ram": True}])
-        lazy = 5120 * MIB
-        w._gguf_parsed_entries_cache = (
-            [("token_embd.weight", 0), ("per_layer_token_embd.weight", 4096),
-             ("blk.0.attn_q.weight", 4096 + lazy)], 50 * GIB, 0)
+        w._gguf_parsed_entries_cache = ([("token_embd.weight", 0)], 50 * GIB, 0)
         _resident(monkeypatch, 0)
         w._resident_before_load = 0
-        assert w._lazy_mapped_bytes() == (lazy if charged == 6144 else 0)
         assert w._weights_to_bring_in() == charged * MIB
+        assert w.live_context["lazy"] == (5120 * MIB if gates else 0)
 
-    def test_a_small_row_table_is_read_whole_and_charged(self, tmp_path, ram, monkeypatch):
-        monkeypatch.setattr("localm.model_manager.gguf.gguf_architecture",
-                            lambda path, meta=None: "gemma4")
+    def test_the_weights_read_on_demand_are_counted_once_per_load(self, tmp_path, ram,
+                                                                  monkeypatch):
+        calls = self._lazy(monkeypatch, 5120 * MIB)
         w = _worker(tmp_path, mmap_mapped=True, weight_placement=_MAPPED)
-        w._gguf_parsed_entries_cache = (
-            [("per_layer_token_embd.weight", 0), ("blk.0.attn_q.weight", 1024 * MIB)],
-            10 * GIB, 0)
-        assert w._lazy_mapped_bytes() == 0
-
-    def test_a_table_past_the_file_is_not_trusted(self, tmp_path, ram, monkeypatch):
-        monkeypatch.setattr("localm.model_manager.gguf.gguf_architecture",
-                            lambda path, meta=None: "gemma4")
-        w = _worker(tmp_path, mmap_mapped=True, weight_placement=_MAPPED)
-        w._gguf_parsed_entries_cache = (
-            [("token_embd.weight", 0), ("per_layer_token_embd.weight", 4096),
-             ("blk.0.attn_q.weight", 400 * GIB)], 8 * GIB, 0)
-        assert w._lazy_mapped_bytes() == 0
+        w._gguf_parsed_entries_cache = ([("token_embd.weight", 0)], 50 * GIB, 0)
+        _resident(monkeypatch, 0)
+        for _ in range(3):
+            assert w.live_context is not None
+            w._weights_to_bring_in()
+        assert len(calls) == 1
 
     def test_the_ram_gate_charges_them_too(self, tmp_path, monkeypatch):
         monkeypatch.setattr(_sizing, "embedder_ctx_reservation_bytes", lambda: 0)

@@ -504,8 +504,8 @@ def load_degraded_status(model: str, offloaded, total,
             "total": "?" if total is None else str(total)}
     text = LOAD_DEGRADED_STATUS.format(**args)
     if read_gb is not None and free_gb is not None:
-        text += (f" (it reads {read_gb:.1f} GB from disk with {free_gb:.1f} GB "
-                 "of memory free)")
+        text += (f" (the CPU reads {read_gb:.1f} GB of weights with {free_gb:.1f} GB "
+                 "of memory free, so they are read from disk until they are in memory)")
     return StatusText(text, "load_degraded", args)
 
 

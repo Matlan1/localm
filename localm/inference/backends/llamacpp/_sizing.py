@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 from typing import NamedTuple, Optional
@@ -78,6 +79,12 @@ def _sysstats():
     return sysstats
 
 
+def _discover_module():
+    """The ``localm.discover`` module."""
+    from localm import discover
+    return discover
+
+
 def ram_reading() -> tuple[Optional[int], Optional[int]]:
     """``(total, available)`` system RAM bytes (``sysstats.system_ram``), each
     None when it cannot be read."""
@@ -92,12 +99,58 @@ def commit_charge_reading() -> tuple[Optional[int], Optional[int]]:
 
 
 def commit_reading() -> Optional[int]:
-    """On Windows, bytes the machine can still commit
-    (``sysstats.commit_available``); None elsewhere (no hard commit limit) and
-    when it cannot be read."""
-    if sys.platform != "win32":
+    """Bytes the machine can still commit (``sysstats.commit_available``): on
+    Windows the commit limit less the commit charge, on Linux ``MemAvailable``
+    plus free swap. None on macOS and other platforms (swap grows on demand, no
+    fixed limit) and when it cannot be read."""
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
         return None
     return _sysstats().commit_available()
+
+
+def oom_kill_reading() -> Optional[int]:
+    """How many processes the kernel's out-of-memory killer has killed in this
+    process's cgroup (``sysstats.oom_kill_count``); None off Linux and when it
+    cannot be read."""
+    return _sysstats().oom_kill_count()
+
+
+def loaded_runtime_build() -> Optional[str]:
+    """The build recorded in the marker of the directory the llama library loads
+    from (``LLAMA_CPP_LIB``, the ``binary_dir`` setting or the provisioned
+    runtime), or None when that directory has none. Never loads the library."""
+    from localm.inference.backends.llamacpp import _loader
+    from localm import setup_llama
+    target = _loader.runtime_binary_dir()
+    return setup_llama._provisioned_build(target) if target else None
+
+
+_unchecked_builds_noted: set = set()
+
+
+def _note_unchecked_runtime_build() -> None:
+    """Log once per build, at INFO, that the loaded runtime's build is not one
+    whose lazy-tensor rule was read, so a model's on-demand table is counted as
+    weights a plain load reads into memory."""
+    build = loaded_runtime_build() or "unrecorded"
+    if build in _unchecked_builds_noted:
+        return
+    _unchecked_builds_noted.add(build)
+    from localm.debuglog import logger as _dbg
+    _dbg.info("mmap: the runtime build %s is not one whose on-demand tensor rule was checked, "
+              "so the model's on-demand table is counted as weights read into memory", build)
+
+
+def runtime_maps_lazy_tensors(build: Optional[str] = None) -> bool:
+    """True when the runtime's build (*build*, default
+    :func:`loaded_runtime_build`) is one of
+    :data:`localm.model_manager.gguf.LAZY_CHECKED_BUILDS`, the builds whose
+    lazy rule and architecture list are known. False for any other build, one
+    with no recorded build and a self-built runtime."""
+    from localm.model_manager.gguf import LAZY_CHECKED_BUILDS
+    if build is None:
+        build = loaded_runtime_build()
+    return isinstance(build, str) and build.strip() in LAZY_CHECKED_BUILDS
 
 
 
@@ -121,7 +174,12 @@ class MmapDecision(NamedTuple):
     ``host_bytes`` the CPU reads while generating (without the row-lookup
     embedding tables, of which a token reads one row), None when not counted
     separately. ``commit_available`` is the commit room the decision read
-    (:func:`commit_reading`), None when it read none."""
+    (:func:`commit_reading`), None when it read none. ``plain_bytes`` is the part
+    of ``host_bytes`` a load that reads the model into memory really allocates
+    (``host_bytes`` less the tensors the runtime keeps file-mapped whatever the
+    load mode, :func:`localm.model_manager.gguf.gguf_lazy_mapped_bytes`); None
+    when the decision did not count it, in which case ``host_bytes`` is the
+    figure."""
     use_mmap: Optional[bool]
     reason: str
     host_bytes: Optional[int] = None
@@ -129,12 +187,14 @@ class MmapDecision(NamedTuple):
     ram_available: Optional[int] = None
     cpu_read_bytes: Optional[int] = None
     commit_available: Optional[int] = None
+    plain_bytes: Optional[int] = None
 
 
 def decide_use_mmap(setting, full_offload: bool, host_bytes: Optional[int],
                     ram_total: Optional[int], ram_available: Optional[int],
                     cpu_read_bytes: Optional[int] = None,
-                    commit_available: Optional[int] = None) -> MmapDecision:
+                    commit_available: Optional[int] = None,
+                    plain_bytes: Optional[int] = None) -> MmapDecision:
     """The mmap mode for one load.
 
     *setting* is the configured ``use_mmap``: ``"on"`` or ``"off"`` (any case)
@@ -146,36 +206,40 @@ def decide_use_mmap(setting, full_offload: bool, host_bytes: Optional[int],
       :data:`HOST_RAM_HEADROOM_BYTES` exceeds *ram_available* and
       ``partial_offload`` otherwise;
     - a full-offload load reads its host-resident weights into memory (mmap
-      off) when *host_bytes* plus :data:`HOST_RAM_HEADROOM_BYTES` fits
-      *ram_available* (``fits_ram``), or else fits *commit_available*, the
-      RAM plus page file room the machine can still commit (``fits_commit``);
-      it keeps the runtime default when neither fits, when *ram_available* is
-      None, or when *host_bytes* is None.
+      off) when *plain_bytes* (*host_bytes* when None) plus
+      :data:`HOST_RAM_HEADROOM_BYTES` fits *ram_available* (``fits_ram``), or
+      else fits *commit_available*, the RAM plus page file room the machine can
+      still commit, and also fits *ram_total* when that is known
+      (``fits_commit``); it keeps the runtime default when neither fits, when
+      *ram_available* is None, or when *host_bytes* is None.
 
-    ``"off"`` keeps *host_bytes*, *cpu_read_bytes* and the RAM reading in the
-    decision.
+    ``"off"`` keeps *host_bytes*, *cpu_read_bytes*, *plain_bytes* and the RAM
+    reading in the decision.
     """
     mode = setting.strip().lower() if isinstance(setting, str) else ""
     if mode == "on":
         return MmapDecision(True, "user_on")
     reading = (host_bytes, ram_total, ram_available, cpu_read_bytes)
     if mode == "off":
-        return MmapDecision(False, "user_off", *reading)
+        return MmapDecision(False, "user_off", *reading, None, plain_bytes)
     if not full_offload:
         read = cpu_read_bytes if cpu_read_bytes is not None else host_bytes
         if (read is not None and ram_available is not None
                 and read + HOST_RAM_HEADROOM_BYTES > ram_available):
-            return MmapDecision(None, "cpu_exceeds_ram", *reading)
-        return MmapDecision(None, "partial_offload", *reading)
+            return MmapDecision(None, "cpu_exceeds_ram", *reading, None, plain_bytes)
+        return MmapDecision(None, "partial_offload", *reading, None, plain_bytes)
     if host_bytes is None:
         return MmapDecision(None, "host_unknown", None, ram_total, ram_available)
     if ram_available is None:
-        return MmapDecision(None, "ram_unknown", host_bytes, ram_total, None, cpu_read_bytes)
-    if host_bytes + HOST_RAM_HEADROOM_BYTES <= ram_available:
-        return MmapDecision(False, "fits_ram", *reading)
-    if commit_available is not None and host_bytes + HOST_RAM_HEADROOM_BYTES <= commit_available:
-        return MmapDecision(False, "fits_commit", *reading, commit_available)
-    return MmapDecision(None, "exceeds_ram", *reading, commit_available)
+        return MmapDecision(None, "ram_unknown", host_bytes, ram_total, None, cpu_read_bytes,
+                            None, plain_bytes)
+    need = (plain_bytes if plain_bytes is not None else host_bytes) + HOST_RAM_HEADROOM_BYTES
+    if need <= ram_available:
+        return MmapDecision(False, "fits_ram", *reading, None, plain_bytes)
+    if (commit_available is not None and need <= commit_available
+            and (ram_total is None or need <= ram_total)):
+        return MmapDecision(False, "fits_commit", *reading, commit_available, plain_bytes)
+    return MmapDecision(None, "exceeds_ram", *reading, commit_available, plain_bytes)
 
 
 # Bytes a load keeps free below the commit limit without page files when it
@@ -256,6 +320,10 @@ def describe_mmap_decision(setting, decision: MmapDecision) -> str:
 
     ram = f"{gb(decision.ram_available)} of {gb(decision.ram_total)} RAM available"
     host = f"{gb(decision.host_bytes)} of weights kept in system RAM"
+    fit_host = host
+    if decision.plain_bytes is not None and decision.plain_bytes != decision.host_bytes:
+        fit_host = (f"{gb(decision.plain_bytes)} of weights read into memory "
+                    f"({host}; the rest stays mapped whatever the load mode)")
     read = decision.cpu_read_bytes
     if read is None:
         read = decision.host_bytes
@@ -269,14 +337,16 @@ def describe_mmap_decision(setting, decision: MmapDecision) -> str:
     why = {
         "user_on": "use_mmap is on",
         "user_off": f"use_mmap is off; {host} are read into memory, {ram}",
-        "fits_ram": f"every layer is on the GPU and the {host} fit {ram}, "
+        "fits_ram": f"every layer is on the GPU and the {fit_host} fit {ram}, "
                     f"so they are read into memory",
-        "fits_commit": f"every layer is on the GPU and the {host} do not fit {ram} "
+        "fits_commit": f"every layer is on the GPU and the {fit_host} do not fit {ram} "
                        f"but fit the {gb(decision.commit_available)} the machine can still "
                        f"commit, so they are read into plain memory instead of mapping "
                        f"the model file",
-        "exceeds_ram": f"every layer is on the GPU but the {host} do not fit {ram}, "
-                       f"so they stay mapped from the model file (first tokens slower)",
+        "read_failed": f"reading the {fit_host} into memory failed, so the model file is "
+                       f"mapped instead",
+        "exceeds_ram": f"every layer is on the GPU but the {fit_host} do not fit {ram}, "
+                       f"so they stay mapped from the model file",
         "cpu_exceeds_ram": f"the {cpu} do not fit {ram}, so it reads them from the "
                            f"model file on disk while generating",
         "partial_offload": f"not every layer is on the GPU; {cpu_fit}",
@@ -2455,44 +2525,6 @@ class VramSizingMixin:
         vram, _ram = self._kv_shares(gpu_layers)
         return int(n_ctx) * (per_token - int(per_token * vram)) + draft_ram
 
-    # The tensor llama.cpp reads by rows on demand, and the size above which it
-    # does so (its lazy_read AUTO mode).
-    _LAZY_TENSOR = "per_layer_token_embd.weight"
-    _LAZY_MIN_BYTES = 4 * 1024 ** 3
-    # The architectures whose loader marks that tensor for reading on demand.
-    _LAZY_ARCHES = frozenset({"qwen4exp", "gemma4", "deepseek41", "hy_v4_flash"})
-
-    def _lazy_mapped_bytes(self) -> int:
-        """Bytes of the weights llama.cpp keeps file-mapped and reads by rows
-        on demand: ``per_layer_token_embd.weight`` of a model whose
-        architecture marks it (:attr:`_LAZY_ARCHES`) when it is larger than
-        4 GiB and lies inside the file's data section, read from this load's
-        file header (``_gguf_parsed_tensor_entries``); 0 otherwise and when the
-        header cannot be read."""
-        parsed = self._gguf_parsed_tensor_entries()
-        if not parsed:
-            return 0
-        try:
-            from localm.model_manager.gguf import gguf_architecture
-            arch = gguf_architecture(Path(self.model_path))
-        except Exception as exc:
-            from localm.debuglog import logger as _dbg
-            _dbg.debug("lazy table: architecture unreadable (%s)", type(exc).__name__)
-            return 0
-        if arch not in self._LAZY_ARCHES:
-            return 0
-        entries, file_size, data_start = parsed
-        data = max(0, int(file_size) - int(data_start))
-        for i, (name, offset) in enumerate(entries):
-            if name != self._LAZY_TENSOR:
-                continue
-            end = entries[i + 1][1] if i + 1 < len(entries) else data
-            if not 0 <= int(offset) <= int(end) <= data:
-                return 0
-            size = int(end) - int(offset)
-            return size if self._LAZY_MIN_BYTES < size < data else 0
-        return 0
-
     def _weights_to_bring_in(self) -> int:
         """Bytes of memory-mapped weights computed in system RAM that are not
         resident yet and take RAM once they are read: as the worker last
@@ -3242,7 +3274,7 @@ class VramSizingMixin:
         space list_gpus cannot see (Vulkan, SYCL), whether the native device
         registry lists a device; else whether *gpu_readings* (this load's
         list_gpus reading) is non-empty."""
-        from localm import discover
+        discover = _discover_module()
         if discover.native_backend_has_gpu() is False:
             return False
         if discover._native_gpu_index_space_is_opaque():
@@ -3260,13 +3292,61 @@ class VramSizingMixin:
         return commit_reading()
 
 
+    @staticmethod
+    def _devices_read_lazily() -> bool:
+        """Whether every device llama.cpp will place layers on keeps its
+        file-mapped tensors mapped: the runtime's own registry
+        (``_loader.gpu_devices_isolated``, crash-isolated) lists at least one
+        discrete GPU (``GGML_DEV_TYPE_GPU``; integrated GPUs are dropped beside
+        a discrete one) and each is a CUDA, ROCm, Vulkan or SYCL device, the
+        backends whose discrete devices report mmap support. False when the
+        registry cannot answer, lists no such device, or lists another kind.
+        Never raises."""
+        try:
+            from localm.inference.backends.llamacpp import _loader
+            inventory = _loader.gpu_devices_isolated()
+            visible = [d for d in inventory or []
+                       if d.get("type") == _loader.GGML_DEV_TYPE_GPU]
+            return bool(visible) and all(
+                re.fullmatch(r"(CUDA|ROCm|HIP|Vulkan|SYCL)\d*", str(d.get("name", "")))
+                for d in visible)
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("mmap: device registry read failed (%s)", type(exc).__name__)
+            return False
+
+    def _lazy_mapped_bytes(self) -> int:
+        """Bytes of this model's weights the runtime keeps file-mapped even when
+        the load reads the model into memory: 0 unless the provisioned runtime
+        reads marked tensors on demand (:func:`runtime_maps_lazy_tensors`),
+        every device it places layers on supports that
+        (:meth:`_devices_read_lazily`), and the header names the tensors
+        (:func:`localm.model_manager.gguf.gguf_lazy_mapped_bytes`). Never
+        raises; a count that fails is 0."""
+        try:
+            from localm.model_manager.gguf import gguf_lazy_mapped_bytes
+            lazy = gguf_lazy_mapped_bytes(
+                Path(self.model_path), _parsed=self._gguf_parsed_tensor_entries()) or 0
+            if lazy <= 0:
+                return 0
+            if not runtime_maps_lazy_tensors():
+                _note_unchecked_runtime_build()
+                return 0
+            return lazy if self._devices_read_lazily() else 0
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("mmap: lazy-mapped byte count failed (%s)", type(exc).__name__)
+            return 0
+
     def _mmap_byte_counts(self, gpu_layers: int, on_gpu: bool, n_cpu_moe: int
                           ) -> tuple[Optional[int], Optional[int], bool]:
-        """``(host, read, per_token)`` for a load with *gpu_layers* (reaching a
-        GPU when *on_gpu*) and *n_cpu_moe*: the weight bytes it keeps in system
-        RAM (with a projector on the CPU, :meth:`_cpu_projector_bytes`), the
-        part of them the CPU reads while generating, and whether those are read
-        on every token (pinned routed experts or a draft model on the CPU). ``(None, None, False)`` when a byte count fails. Changes nothing."""
+        """``(host, read, per_token)`` for a load with *gpu_layers*
+        (reaching a GPU when *on_gpu*) and *n_cpu_moe*: the weight bytes it
+        keeps in system RAM (with a projector on the CPU,
+        :meth:`_cpu_projector_bytes`), the part of them the CPU reads while
+        generating, and whether those are read on every token (pinned routed
+        experts or a draft model on the CPU). ``(None, None, False)`` when a
+        byte count fails. Changes nothing."""
         full = gpu_layers >= self._DEFAULT_GPU_LAYERS
         per_token = False
         try:
@@ -3287,16 +3367,32 @@ class VramSizingMixin:
             _dbg.debug("mmap: host-resident byte count failed (%s)", type(exc).__name__)
             return None, None, False
 
+    def _mmap_plain_bytes(self, host: Optional[int], on_gpu: bool) -> Optional[int]:
+        """The part of *host* a load that reads the model into memory really
+        allocates: *host* less :meth:`_lazy_mapped_bytes`. None when *host* is
+        unknown, nothing is subtracted, or the mapped part is not smaller than
+        *host* (a header that disagrees with the file). Never raises."""
+        if host is None or not on_gpu:
+            return None
+        try:
+            lazy = self._lazy_mapped_bytes()
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("mmap: lazy-mapped byte count failed (%s)", type(exc).__name__)
+            return None
+        return host - lazy if 0 < lazy < host else None
+
     def _mmap_decision_for(self, setting, gpu_layers: int, on_gpu: bool,
                            host: Optional[int], read: Optional[int], per_token: bool,
                            total: Optional[int], available: Optional[int],
-                           commit: Optional[int] = None) -> MmapDecision:
+                           commit: Optional[int] = None,
+                           plain: Optional[int] = None) -> MmapDecision:
         """The :class:`MmapDecision` for the byte counts of
         :meth:`_mmap_byte_counts`, a RAM reading and a commit reading. Changes
         nothing."""
         full = gpu_layers >= self._DEFAULT_GPU_LAYERS
         decision = decide_use_mmap(setting, full and on_gpu, host, total, available, read,
-                                   commit)
+                                   commit, plain)
         if not on_gpu and gpu_layers > 0 and decision.reason == "partial_offload":
             decision = decision._replace(reason="no_gpu")
         if (per_token and decision.reason == "exceeds_ram" and read is not None
@@ -3357,13 +3453,14 @@ class VramSizingMixin:
             n_cpu_moe = budget.moe_cpu_layers if budget.moe_cpu_layers > 0 else configured_moe
         on_gpu = layers > 0
         host, read, per_token = self._mmap_byte_counts(layers, on_gpu, n_cpu_moe)
+        plain = self._mmap_plain_bytes(host, on_gpu)
         if host is None:
             return None
         if ram_available is None:
             ram_total, ram_available = self._ram_reading()
         decision = self._mmap_decision_for(getattr(self, "use_mmap", "auto"), layers, on_gpu,
                                            host, read, per_token, ram_total, ram_available,
-                                           self._commit_reading())
+                                           self._commit_reading(), plain)
         full = layers >= self._DEFAULT_GPU_LAYERS
         from_disk = ((not full or per_token) and read is not None and read > 0
                      and ram_available is not None
@@ -3410,18 +3507,19 @@ class VramSizingMixin:
                     on_gpu = False
             host, read, per_token = self._mmap_byte_counts(
                 gpu_layers, on_gpu, self._load_n_cpu_moe())
+            plain = self._mmap_plain_bytes(host, on_gpu)
             total = available = commit = None
             if host is not None:
                 total, available = self._ram_reading()
                 commit = self._commit_reading()
             decision = self._mmap_decision_for(setting, gpu_layers, on_gpu, host, read,
-                                               per_token, total, available, commit)
+                                               per_token, total, available, commit, plain)
         self.last_mmap_decision = decision
-        _dbg.debug("%s (host %s bytes, CPU read %s bytes, RAM available %s of %s bytes, "
-                   "commit available %s bytes)",
+        _dbg.debug("%s (host %s bytes, plain %s bytes, CPU read %s bytes, RAM available %s of "
+                   "%s bytes, commit available %s bytes)",
                    describe_mmap_decision(setting, decision), decision.host_bytes,
-                   decision.cpu_read_bytes, decision.ram_available, decision.ram_total,
-                   decision.commit_available)
+                   decision.plain_bytes, decision.cpu_read_bytes, decision.ram_available,
+                   decision.ram_total, decision.commit_available)
         return decision
 
     def _effective_gpu_layers(self) -> int:

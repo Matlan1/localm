@@ -423,6 +423,9 @@ class GgufWorker(VramSizingMixin):
         weights = self._mapped_weights()
         return weights["weights_to_load"] if weights is not None else 0
 
+    # The loaded model's lazy_mapped_bytes, read once per load; None before.
+    _lazy_bytes_of_load: Optional[int] = None
+
     def _mapped_weights(self) -> Optional[dict]:
         """For a memory-mapped load, ``{"mapped_cpu": bytes, "lazy": bytes,
         "resident": bytes or None, "other_files": bytes, "baseline": bytes,
@@ -442,7 +445,9 @@ class GgufWorker(VramSizingMixin):
         mib = 1024 ** 2
         mapped = sum(int(p.get("mib", 0) * mib) for p in placement
                      if p.get("is_ram") and str(p.get("backend", "")).startswith("CPU_Mapped"))
-        lazy = self._lazy_mapped_bytes()
+        lazy = self._lazy_bytes_of_load
+        if lazy is None:
+            lazy = self._lazy_bytes_of_load = int(self._lazy_mapped_bytes())
         charged = max(0, mapped - lazy)
         from ._mapped_pages import file_backed_resident_bytes, model_file_names, resident_bytes_of
         baseline = getattr(llm, "resident_before_weights", None)
@@ -614,6 +619,7 @@ class GgufWorker(VramSizingMixin):
             optional["pin_host_bytes"] = self.pin_host_bytes
         from ._mapped_pages import file_backed_resident_bytes
         self._resident_before_load = file_backed_resident_bytes() or 0
+        self._lazy_bytes_of_load = None
         self._llm = LlamaCpp(
             model_path=self.model_path,
             n_ctx=self.n_ctx,
