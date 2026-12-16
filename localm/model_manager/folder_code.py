@@ -31,6 +31,27 @@ LOCALM_OWN_TYPES = {
 LOCALM_OWN_ALWAYS = frozenset({"qwen"})
 # Model types that always load on classes localm or transformers provide.
 NATIVE_TYPES = TRANSFORMERS_FIRST | LOCALM_OWN_ALWAYS
+def has_transformers_support(folder: Path) -> bool:
+    """True when the installed transformers, or localm itself (``LOCALM_OWN_TYPES``), has
+    classes for the ``model_type`` in the ``config.json`` of *folder*. Reads files only;
+    nothing is imported."""
+    import importlib.util
+    try:
+        model_type = json.loads((folder / "config.json").read_text(encoding="utf-8")).get("model_type")
+        spec = importlib.util.find_spec("transformers")
+    except (OSError, ValueError, ImportError, AttributeError, RecursionError) as e:
+        logger.debug("could not check for transformers' own support of %s: %s", folder, e)
+        return False
+    if not isinstance(model_type, str) or not model_type or spec is None or not spec.origin:
+        return False
+    name = model_type.replace("-", "_")
+    if not name.isidentifier():
+        return False
+    if model_type in LOCALM_OWN_TYPES:
+        return True
+    return (Path(spec.origin).parent / "models" / name / f"configuration_{name}.py").is_file()
+
+
 # Files that are code or compiled code.
 CODE_SUFFIXES = (".py", ".c", ".cc", ".cpp", ".cu", ".cuh", ".h", ".hpp", ".so", ".dll",
                  ".dylib", ".pyd")

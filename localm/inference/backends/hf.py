@@ -75,23 +75,7 @@ def _has_transformers_support(model_path: str) -> bool:
     """True when the installed transformers, or localm itself (``LOCALM_OWN_TYPES``), has
     classes for the ``model_type`` in the folder's ``config.json``. Reads files only;
     nothing is imported."""
-    import importlib.util
-    import json
-    try:
-        config = json.loads((Path(model_path) / "config.json").read_text(encoding="utf-8"))
-        model_type = config.get("model_type")
-        spec = importlib.util.find_spec("transformers")
-    except (OSError, ValueError, ImportError, AttributeError, RecursionError) as e:
-        logger.debug("hf: could not check for transformers' own support of %s: %s", model_path, e)
-        return False
-    if not isinstance(model_type, str) or not model_type or spec is None or not spec.origin:
-        return False
-    name = model_type.replace("-", "_")
-    if not name.isidentifier():
-        return False
-    if model_type in folder_code.LOCALM_OWN_TYPES:
-        return True
-    return (Path(spec.origin).parent / "models" / name / f"configuration_{name}.py").is_file()
+    return folder_code.has_transformers_support(Path(model_path))
 
 
 # Model types whose bundled code targets an older transformers and whose classes in

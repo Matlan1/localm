@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import struct
 import time
 from datetime import datetime, UTC
 from pathlib import Path
@@ -235,6 +236,39 @@ def _missing_shards(folder: Path, report: ScanReport) -> None:
             report.incomplete.append(f"the weight file {name} named by {index.name} is missing")
 
 
+def _check_unread_tensors(first_part: Path, report: ScanReport) -> None:
+    """Add to *report* what llama.cpp says about tensors the GGUF model starting at
+    *first_part* holds that it does not read. A projector, an adapter and a file of an
+    architecture llama.cpp does not load are named as not judged."""
+    from .gguf import _gguf_capability_probe, _gguf_scan_layout
+    from . import unread_tensors
+    meta = _gguf_capability_probe(first_part)
+    arch, kind = meta.get("architecture"), meta.get("general_type")
+    if arch == "clip" or kind in ("mmproj", "adapter"):
+        what = "a projector" if arch == "clip" or kind == "mmproj" else "an adapter"
+        report.not_judged.append(f"{first_part.name}: this file is {what}; the tensors its loader "
+                                 "reads are not compared with the file's")
+        return
+    try:
+        with open(first_part, "rb") as f:
+            names = [t.name for t in _gguf_scan_layout(f).tensors]
+    except (OSError, ValueError, struct.error, UnicodeDecodeError, OverflowError):
+        names = []
+    unread_tensors.check_gguf(first_part, names, arch, report, Finding, SEVERITY_MEDIUM)
+
+
+def _check_unread_weights(folder: Path, report: ScanReport) -> None:
+    """Add to *report* what transformers says about weights in the model *folder* that its
+    model class does not read. A folder whose own code would have to run to say is named as
+    not judged."""
+    from . import unread_tensors
+    found = folder_code.inspect_folder(folder)
+    native = found.model_type in folder_code.NATIVE_TYPES or (
+        not _trust_setting() and folder_code.has_transformers_support(folder))
+    unread_tensors.check_hf_folder(folder, bool(found.auto_map_files) and not native, report, Finding,
+                                   SEVERITY_MEDIUM)
+
+
 def _scan_file(path: Path, progress) -> ScanReport:
     kind = _weight_kind(path)
     if kind == "safetensors":
@@ -283,6 +317,10 @@ def scan_model_path(path: Path, progress=None) -> ScanReport:
             before += size
             if progress is not None:
                 progress(before, total)
+        if path.is_file() and _weight_kind(path) == "gguf" and parts and parts[0].is_file():
+            _check_unread_tensors(parts[0], report)
+        elif path.is_dir() and any(p.is_file() for p in parts):
+            _check_unread_weights(path, report)
     except OSError as exc:
         report.incomplete.append(f"the model could not be read ({exc})")
     return report

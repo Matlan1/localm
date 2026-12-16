@@ -3352,6 +3352,7 @@ def _gguf_capability_probe(path: Path) -> dict:
         return {"chat_template": None, "context_length": None, "complete": False}
 
     architecture = None
+    general_type = None
     chat_template = None
     ctx_by_key: dict = {}
     complete = False
@@ -3371,6 +3372,9 @@ def _gguf_capability_probe(path: Path) -> dict:
             off += 4
             if key == "general.architecture" and vtype == _GGUF_TYPE_STRING:
                 architecture, off = _gguf_read_string(buf, off)
+                continue
+            if key == "general.type" and vtype == _GGUF_TYPE_STRING:
+                general_type, off = _gguf_read_string(buf, off)
                 continue
             if key == _GGUF_CHAT_TEMPLATE_KEY and vtype == _GGUF_TYPE_STRING:
                 chat_template, off = _gguf_read_string(buf, off)
@@ -3400,7 +3404,7 @@ def _gguf_capability_probe(path: Path) -> dict:
         embedding_length = _positive(_GGUF_EMBEDDING_LENGTH_SUFFIX)
         block_count = _positive(_GGUF_BLOCK_COUNT_SUFFIX)
     return {"chat_template": chat_template, "context_length": context_length,
-            "complete": complete, "architecture": architecture,
+            "complete": complete, "architecture": architecture, "general_type": general_type,
             "embedding_length": embedding_length, "block_count": block_count}
 
 
