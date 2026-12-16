@@ -70,8 +70,9 @@ Notes:
   markdown transcript in the project's `.localcoder/sessions/`. When a reply
   ends in the middle of a `write_file` call, the lines it finished are kept until
   the model sends the rest: outside privacy mode in a file under
-  `<data dir>/coder-kept/<session>/`, deleted once the file is written, and
-  named at the end of the run when it was not; in privacy mode in memory only.
+  `<data dir>/coder/kept/<session>/`, deleted once the file is written, named
+  at the end of the run when it was not, and deleted by a later run once it is
+  7 days old; in privacy mode in memory only.
   Outside
   privacy mode the coder may also reach an off-machine model that privacy mode
   refuses: one from `LOCALCODER_URL`, one picked for a Coder page session, or a
