@@ -190,13 +190,15 @@ export const imageWorkflowCard = createNativeWorkflowCard({
         guidance: nwfNumber("img-guidance"), clip_skip: nwfNumber("img-clip-skip"),
         width: size ? Number(size[1]) : null, height: size ? Number(size[2]) : null,
         sample_method: $("img-sampler")?.value || null, scheduler: $("img-scheduler")?.value || null,
+        seed: nwfNumber("img-seed"),
       };
     },
     apply: (p) => {
       if (p.prompt) nwfSetField("img-prompt", p.prompt);
       if (p.negative_prompt !== undefined) nwfSetField("img-negative", p.negative_prompt);
       for (const [key, id] of [["steps", "img-steps"], ["cfg", "img-cfg"],
-                               ["guidance", "img-guidance"], ["clip_skip", "img-clip-skip"]]) {
+                               ["guidance", "img-guidance"], ["clip_skip", "img-clip-skip"],
+                               ["seed", "img-seed"]]) {
         nwfSetField(id, p[key]);
       }
       nwfSetField("img-size", p.width && p.height ? `${p.width}x${p.height}` : "");

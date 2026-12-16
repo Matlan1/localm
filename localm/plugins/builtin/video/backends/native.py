@@ -741,6 +741,34 @@ def _attention_refusal(runner, rt, info: dict, label: str, width: int, height: i
             f"{fit}{attention.runtime_hint(RUNTIME_PLACE, runtimes)}.")
 
 
+SDCPP_MOE_BOUNDARY = 0.875
+
+
+def _switch_line(two_models: bool, high_noise_steps: Optional[int], steps: Optional[int],
+                 boundary) -> str:
+    """The job-output line saying what switches a two-model job from the
+    high-noise to the low-noise model: the step count *high_noise_steps* of
+    *steps*, else the noise-level *boundary* (None: stable-diffusion.cpp's
+    ``SDCPP_MOE_BOUNDARY``). ``""`` for a one-model job; ``"refuse:<reason>"``
+    when *high_noise_steps* does not leave each model at least one step."""
+    if not two_models:
+        return ""
+    if high_noise_steps is not None:
+        if not steps or not 0 < high_noise_steps < steps:
+            total = f"the {steps} steps" if steps else "the steps (set Steps)"
+            return (f"refuse:High-noise steps {high_noise_steps} must be fewer than {total} "
+                    "and at least 1, so each model runs at least one step.")
+        line = (f"The high-noise model runs the first {high_noise_steps} of {steps} steps, the "
+                f"low-noise model the other {steps - high_noise_steps} (High-noise steps).")
+        if boundary is not None:
+            line += " The high-noise boundary in Settings is not used: the step count decides."
+        return line
+    level = f"{float(boundary):g}" if boundary is not None else (
+        f"{SDCPP_MOE_BOUNDARY:g}, stable-diffusion.cpp's default")
+    return (f"The high-noise model runs until the noise level drops under {level} "
+            "(Native high-noise boundary), then the low-noise model takes over.")
+
+
 def generate(s: dict, prompt: str, out_path: Path, **kwargs) -> tuple[bool, str]:
     """Generate one clip of *prompt* into *out_path*; see ``_generate``.
     Never raises: an unexpected error becomes ``(False, message)``."""
@@ -775,6 +803,7 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
               loras: Optional[list] = None,
               sample_method: Optional[str] = None,
               scheduler: Optional[str] = None,
+              high_noise_steps: Optional[int] = None,
               on_preview=None,
               on_queue_state: Optional[Callable[[str], None]] = None,
               **unsupported) -> tuple[bool, str]:
@@ -792,7 +821,11 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
     in-progress frame the worker makes. *on_queue_state* is called while the
     job waits for another image or video job (``shared.held``). *end_image* is
     the clip's last frame; a model that does not use one (:func:`takes_end_image`)
-    is refused by name."""
+    is refused by name. *high_noise_steps* is how many of the steps the
+    high-noise model of a two-model job runs (the rest go to the low-noise
+    model, on one schedule of *steps*); it decides the switch instead of the
+    Settings noise-level boundary, says so in the job output, and is not used
+    without a high-noise model. Without it the boundary decides, also said."""
     say = _say(on_progress)
     refused = refusal(model_overrides=model_overrides, placement=placement,
                       width=width, height=height, seconds=seconds, fps=fps,
@@ -828,6 +861,10 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
     if blk.get("moe_boundary") is not None and not two_models:
         say("The high-noise boundary in Settings applies only with a high-noise model, so it "
             "is not used for this job.")
+    if high_noise_steps is not None and not two_models:
+        say("High-noise steps apply only with a high-noise model, so they are not used for "
+            "this job.")
+        high_noise_steps = None
     lora_entries = []
     for x in lora_files:
         stage = x.get("stage") or "both"
@@ -864,6 +901,11 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
         rec.flow_shift if rec else (defaults.flow_shift if defaults else None))
     negative = negative_prompt if negative_prompt is not None else (
         rec.negative_prompt if rec else "")
+    switch = _switch_line(two_models, high_noise_steps, steps, blk.get("moe_boundary"))
+    if switch.startswith("refuse:"):
+        return False, switch[len("refuse:"):]
+    if switch:
+        say(switch)
     with shared.held(say, cancel_check, on_queue_state) as acquired:
         if not acquired:
             return False, "Cancelled."
@@ -906,7 +948,9 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
                                "Native runtime.")
             params = {
                 "moe_boundary": (blk.get("moe_boundary")
-                                 if "high_noise_diffusion_model_path" in ctx else None),
+                                 if "high_noise_diffusion_model_path" in ctx
+                                 and high_noise_steps is None else None),
+                "high_noise_steps": high_noise_steps,
                 "prompt": prompt, "negative_prompt": negative,
                 "width": width, "height": height, "seed": int(seed),
                 "video_frames": frames, "fps": int(fps),
@@ -957,6 +1001,7 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
                     "prompt": prompt, "negative_prompt": negative or None, "seed": int(seed),
                     "cfg": cfg_scale, "steps": steps, "flow_shift": flow_shift,
                     "moe_boundary": params["moe_boundary"],
+                    "high_noise_steps": high_noise_steps,
                     "sample_method": params["sample_method"],
                     "scheduler": params["scheduler"],
                     "width": result["width"], "height": result["height"],

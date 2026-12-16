@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A denoise outside 0 to 1, a music track outside 1 to 3600 seconds and a video
-clip outside 1 to 20 seconds are refused by the one generation path every
+clip outside 0.1 to 20 seconds are refused by the one generation path every
 caller shares (CLI, chat REPL, coder tool, MCP tool), before a backend loads."""
 
 from __future__ import annotations
@@ -51,13 +51,13 @@ OUT_OF_RANGE = [
     ("denoise", 1.5), ("denoise", -0.1), ("denoise", math.nan), ("denoise", math.inf),
     ("denoise", True), ("denoise", "much"), ("denoise", [0.5]),
     ("duration_seconds", 0.5), ("duration_seconds", 0), ("duration_seconds", 3600.5),
-    ("seconds", 0.5), ("seconds", 20.01), ("seconds", -1),
+    ("seconds", 0.05), ("seconds", 20.01), ("seconds", -1),
 ]
 
 IN_RANGE = [
     ("denoise", 0), ("denoise", 0.6), ("denoise", 1), ("denoise", "0.6"),
     ("duration_seconds", 1), ("duration_seconds", 3600),
-    ("seconds", 1.0), ("seconds", 20),
+    ("seconds", 0.1), ("seconds", 0.39), ("seconds", 1.0), ("seconds", 20),
 ]
 
 
@@ -119,10 +119,12 @@ def test_the_mcp_tool_refuses_a_denoise_above_1(monkeypatch):
     assert backend.loads == 0
 
 
-@pytest.mark.parametrize("command,limit", [("music", 3600), ("video", 20)])
-@pytest.mark.parametrize("duration", ["0.5", "4000"])
-def test_the_cli_refuses_a_duration_out_of_range(tmp_path, monkeypatch, command, limit,
-                                                duration):
+@pytest.mark.parametrize("command,low,limit,short", [("music", "1", 3600, "0.5"),
+                                                     ("video", "0.1", 20, "0.05")])
+@pytest.mark.parametrize("too", ["short", "long"])
+def test_the_cli_refuses_a_duration_out_of_range(tmp_path, monkeypatch, command, low, limit,
+                                                short, too):
+    duration = short if too == "short" else "4000"
     import localm.cli.media as cli_media
     from localm.cli import main
     backend = _Backend()
@@ -131,6 +133,6 @@ def test_the_cli_refuses_a_duration_out_of_range(tmp_path, monkeypatch, command,
     result = CliRunner().invoke(main, [command, "x", "-d", duration, "-o",
                                        str(tmp_path / f"{command}_out.bin")])
     assert result.exit_code == 1, result.output
-    assert f"Duration must be between 1 and {limit} seconds" in result.output
+    assert f"Duration must be between {low} and {limit} seconds" in result.output
     assert backend.loads == 0 and backend.generated == []
     assert list(tmp_path.glob(f"{command}_*")) == []

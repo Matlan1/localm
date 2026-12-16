@@ -736,7 +736,7 @@
           <label data-i18n="video.negativePromptLabel">Negative prompt (optional - default suppresses blur/distortion/watermarks)</label>
           <textarea id="video-negative" rows="1" placeholder="default" data-i18n-placeholder="mediaGallery.defaultPlaceholder"></textarea>
           <div class="grid2">
-            <div><label data-i18n="mediaGallery.durationLabel">Duration (seconds)</label><input type="number" id="video-seconds" value="5" min="1" max="20" step="1"></div>
+            <div><label data-i18n="mediaGallery.durationLabel">Duration (seconds)</label><input type="number" id="video-seconds" value="5" min="0.1" max="20" step="any"></div>
             <div><label data-i18n="video.fpsLabel">FPS</label><input type="number" id="video-fps" value="24" min="8" max="60" step="1"></div>
             <div><label data-i18n="video.startImageLabel">Start image (optional, image-to-video)</label><input type="text" id="video-image" placeholder="a generated image or an uploaded file" spellcheck="false" data-i18n-placeholder="video.startImagePlaceholder"></div>
             <div><label data-i18n="video.endImageLabel">End image (optional, last frame)</label><input type="text" id="video-end-image" placeholder="a generated image or an uploaded file" spellcheck="false" data-i18n-placeholder="video.startImagePlaceholder"><div class="sub" id="video-end-image-hint" hidden></div></div>
@@ -758,6 +758,7 @@
               <div class="video-native-only" hidden><label data-i18n="nativeModels.sampler">Sampler</label><select id="video-sampler"><option value="" data-i18n="nativeModels.samplerDefault">Model default</option></select></div>
               <div class="video-native-only" hidden><label data-i18n="nativeModels.scheduler">Scheduler</label><select id="video-scheduler"><option value="" data-i18n="nativeModels.schedulerDefault">Model default</option></select></div>
               <div class="video-native-only" hidden><label data-i18n="nativeWorkflows.flowShift">Flow shift</label><input type="number" id="video-flow-shift" step="0.5" min="0" max="100" placeholder="model default" data-i18n-placeholder="nativeWorkflows.modelDefault"></div>
+              <div class="video-native-only" hidden><label data-i18n="video.highNoiseStepsLabel">High-noise steps</label><input type="number" id="video-high-noise-steps" step="1" min="1" placeholder="the high-noise boundary in Settings" data-i18n-placeholder="video.highNoiseStepsPlaceholder" title="With a high-noise model: how many of the steps it runs before the low-noise model takes over" data-i18n-title="video.highNoiseStepsTitle"></div>
             </div>
           </details>
           <div class="actions">

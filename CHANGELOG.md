@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- Importing a Wan 2.2 A14B ComfyUI workflow into the built-in video backend sets the low-noise half as the model and the high-noise half as the high-noise model (read from which sampler runs first), takes the text encoder from a GGUF CLIP loader, keeps the size and length of a first-last-frame or image-to-video node, the step at which the workflow switches halves (the new High-noise steps field on the Video page, `high_noise_steps` in the API), the seed and a LoRA's half, and marks the Start and End image fields the workflow takes.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added

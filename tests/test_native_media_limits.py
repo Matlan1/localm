@@ -47,3 +47,20 @@ def test_the_image_route_and_the_backends_take_the_same_steps_maximum():
 def test_steps_that_are_not_a_whole_number_in_range_are_refused(value):
     with pytest.raises(ValueError):
         sampling.check_steps(value)
+
+
+def test_high_noise_steps_take_the_steps_range_in_the_workflow_and_the_route():
+    from localm.plugins.builtin.video.plug import VideoRequest
+    assert nw._param("video", "high_noise_steps", ss.NATIVE_STEPS_MAX) == ss.NATIVE_STEPS_MAX
+    with pytest.raises(ValueError):
+        nw._param("video", "high_noise_steps", 0)
+    with pytest.raises(ValueError, match="Unknown image workflow parameter 'high_noise_steps'"):
+        nw._param("image", "high_noise_steps", 5)
+    le = [m.le for m in VideoRequest.model_fields["high_noise_steps"].metadata if hasattr(m, "le")]
+    assert le == [ss.NATIVE_STEPS_MAX]
+
+
+def test_a_saved_video_workflow_and_the_route_take_the_same_clip_length():
+    from localm.plugins.media_config import REQUEST_RANGES
+    low, high, _text = REQUEST_RANGES["seconds"]
+    assert nw.PARAMS["video"]["seconds"][1:] == (low, high)

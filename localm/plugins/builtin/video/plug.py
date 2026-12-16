@@ -78,6 +78,9 @@ class VideoRequest(BaseModel):
     sample_method: str | None = None
     scheduler: str | None = None
     flow_shift: float | None = Field(None, ge=0.0, le=NATIVE_FLOW_SHIFT_MAX, allow_inf_nan=False)
+    # Native backend only: of the steps, how many the high-noise model of a
+    # two-model job runs (None: Settings > Media > Video > Native high-noise boundary decides).
+    high_noise_steps: int | None = Field(None, ge=1, le=NATIVE_STEPS_MAX)
 
 
 class MoveFileRequest(BaseModel):
@@ -214,6 +217,12 @@ async def video(req: VideoRequest, request: Request):
             if req.flow_shift is not None:
                 s = dict(s)
                 s["native"] = dict(s.get("native") or {}, flow_shift=req.flow_shift)
+        elif req.high_noise_steps is not None:
+            job.push({"type": "line", "text":
+                      "High-noise steps apply to the native backend; with ComfyUI set the "
+                      "workflow's own sampler steps (Add field on the Video page, "
+                      "workflow_inputs in the API, --set on the command line)."})
+            return False
         elif req.flow_shift is not None:
             job.push({"type": "line", "text":
                       "Flow shift applies to the native backend; with ComfyUI set the "
@@ -289,6 +298,8 @@ async def video(req: VideoRequest, request: Request):
             if native_loras:
                 kwargs["loras"] = native_loras
             kwargs.update(native_extras)
+            if req.high_noise_steps is not None:
+                kwargs["high_noise_steps"] = req.high_noise_steps
             if not _backend.supports(s, "SUPPORTS_JOB_OPTIONS"):
                 if files:
                     kwargs["images"] = files

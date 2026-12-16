@@ -287,6 +287,7 @@ KEYS: dict[str, tuple[str, tuple[str, ...]]] = {
     "fps": ("int", (VID,)),
     "sample.flow_shift": ("float", (VID,)),
     "moe_boundary": ("float", (VID,)),
+    "high_noise_sample.steps": ("int", (VID,)),
     "end_image": ("tensor", (VID,)),
     "tile_size": ("int", (UPSCALER,)),
     "image": ("tensor", (UPSCALE,)),

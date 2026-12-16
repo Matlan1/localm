@@ -18,7 +18,9 @@ command at a time:
     ("generate_video", {"prompt", "negative_prompt", "width", "height", "video_frames",
                         "fps", "steps", "cfg_scale", "flow_shift", "seed",
                         "sample_method", "scheduler", "init_image", "end_image",
-                        "moe_boundary", "loras"})
+                        "moe_boundary", "high_noise_steps", "loras"})
+    ("generate_video" with "high_noise_steps": the high-noise model runs that many of
+     the "steps" and the low-noise model the rest, on one schedule of "steps")
     ("upscale_image", {"runtime_dir", "extra_dirs", "model_path", "image", "tile_size"})
     ("attention_rate", {"runtime_dir", "head_dim", "devices"})
     ("shutdown", None)
@@ -977,7 +979,14 @@ def _generate_video(payload, cancel_event):
             seed, steps = _common_options(b, lib, opts, payload, tensors)
             opts.set("video_frames", int(payload["video_frames"]))
             opts.set("fps", fps)
-            if payload.get("steps"):
+            high = payload.get("high_noise_steps")
+            if high is not None:
+                high = int(high)
+                if not 0 < high < steps:
+                    raise ValueError(f"high_noise_steps {high} is not between 1 and {steps - 1}")
+                opts.set("sample.steps", steps - high)
+                opts.set("high_noise_sample.steps", high)
+            elif payload.get("steps"):
                 opts.set("sample.steps", int(payload["steps"]))
             if payload.get("cfg_scale") is not None:
                 opts.set("sample.guidance.txt_cfg", float(payload["cfg_scale"]))
