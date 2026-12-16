@@ -513,6 +513,7 @@ async def _pick_while_an_older_one_is_checked(older, factory, newer_name, older_
 
 
 def test_an_older_slow_pick_does_not_override_a_newer_one(tight_box):
+    tight_box["free"] = 14 * 1024 ** 3
     engines = {"older": _SlowPreflight("older"), "newer": _Passing("newer")}
 
     result, newer = asyncio.run(_pick_while_an_older_one_is_checked(
@@ -524,6 +525,7 @@ def test_an_older_slow_pick_does_not_override_a_newer_one(tight_box):
 
 
 def test_a_refused_newer_pick_leaves_the_older_one_to_load(tight_box):
+    tight_box["free"] = 14 * 1024 ** 3
     engines = {"older": _SlowPreflight("older"),
                "newer": _Refusing("newer", RuntimeError("'newer' requires custom code"))}
 
@@ -535,6 +537,7 @@ def test_a_refused_newer_pick_leaves_the_older_one_to_load(tight_box):
 
 
 def test_two_picks_of_one_model_are_both_answered(tight_box):
+    tight_box["free"] = 14 * 1024 ** 3
     older = _SlowPreflight("same")
     built = [older, _Passing("same")]
 
