@@ -941,7 +941,8 @@ def test_run_advertised_serves_with_registration_questions_off(monkeypatch, tmp_
 
 def test_a_restart_without_drive_entries_starts_the_server_again(tmp_path):
     """``_execv_restart`` in a process whose environment holds no ``=X:`` entry
-    starts ``python -m localm`` with this process's arguments."""
+    starts ``python -m localm`` with this process's arguments, in each of ten
+    starts."""
     PARENT = ('import sys\n'
               'sys.argv = ["localm", "--version"]\n'
               'from localm.inference import http_server\n'
@@ -949,12 +950,16 @@ def test_a_restart_without_drive_entries_starts_the_server_again(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("=")}
     env["LOCALM_HOME"] = str(tmp_path / "home")
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    expected = f"version {_version.read_version()}"
 
-    r = subprocess.run([sys.executable, "-P", "-c", PARENT], env=env, cwd=str(tmp_path),
-                       capture_output=True, text=True, timeout=120)
+    lost = []
+    for _ in range(10):
+        r = subprocess.run([sys.executable, "-P", "-c", PARENT], env=env, cwd=str(tmp_path),
+                           capture_output=True, text=True, timeout=120)
+        if expected not in r.stdout:
+            lost.append((hex(r.returncode & 0xffffffff), r.stderr[-600:]))
 
-    assert f"version {_version.read_version()}" in r.stdout, (
-        f"exit {r.returncode & 0xffffffff:#x}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}")
+    assert not lost, f"{len(lost)} of 10 restarts started nothing: {lost[:2]}"
 
 
 def test_a_restart_sets_both_variables_and_a_failed_exec_puts_the_environment_back(monkeypatch):
