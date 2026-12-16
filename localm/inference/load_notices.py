@@ -30,7 +30,9 @@ class Notice:
     "setting", "key": ...}`` or None), when it happened (``at``, epoch seconds) and the
     ``fingerprint`` the load was made under. ``stale`` is set by :func:`snapshot` on a
     notice whose fingerprint no longer matches. ``kind`` is "chat" for a model the
-    sidebar can switch to, "embedder" or "reranker" for a retrieval model's own load."""
+    sidebar can switch to, "embedder" for the configured embedding model (recorded under its
+    spec), "reranker" for a reranker or named embedding model loaded for one request
+    (recorded under its file name)."""
 
     model: str
     code: str
@@ -88,6 +90,12 @@ def clear(model: str) -> bool:
     if had:
         livefeed.kick("load notice cleared")
     return had
+
+
+def models() -> list[str]:
+    """The model name of every notice held."""
+    with _LOCK:
+        return list(_NOTICES)
 
 
 def has_any() -> bool:

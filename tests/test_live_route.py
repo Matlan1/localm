@@ -588,6 +588,16 @@ def test_dismissing_a_notice_forgets_it_for_every_page(app, notice):
     assert set(load_notices._NOTICES) == {"other"}
 
 
+def test_dismissing_by_the_name_the_caller_was_shown_forgets_the_notice(app, notice, monkeypatch):
+    from localm.inference import load_notices
+    from localm.inference import http_server as hs
+    notice(model="/secret/dir/m.gguf")
+    monkeypatch.setattr(hs, "path_formatter", lambda request: (lambda text: text.replace("/secret/dir/", "")))
+    with TestClient(app) as c:
+        assert c.post("/api/load-notices/dismiss", json={"model": "m.gguf"}).json() == {"dismissed": True}
+    assert load_notices._NOTICES == {}
+
+
 def test_an_embedder_notice_is_listed_only_while_that_embedding_model_is_configured(
         app, monkeypatch):
     from localm.inference import load_notices
@@ -602,6 +612,8 @@ def test_an_embedder_notice_is_listed_only_while_that_embedding_model_is_configu
     monkeypatch.setattr(config, "load_config", lambda: {**real(), **cfg})
     try:
         with TestClient(app) as c:
+            assert [n["model"] for n in c.get("/api/load-notices").json()["notices"]] == ["old-embedder"]
+            cfg["embedding_model"] = " old-embedder "
             assert [n["model"] for n in c.get("/api/load-notices").json()["notices"]] == ["old-embedder"]
             cfg["embedding_model"] = "new-embedder"
             assert c.get("/api/load-notices").json()["notices"] == []

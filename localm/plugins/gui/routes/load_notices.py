@@ -34,7 +34,8 @@ def notices_for(request: Request) -> list[dict]:
         return []
     owner = hs.caller_is_operator(request)
     from localm.config import load_config
-    embedding_model = load_config().get("embedding_model")
+    from localm.inference.embedder import _current_spec
+    embedding_model = _current_spec()
     show = hs.path_formatter(request)
     previous = hs._last_active_model_name
     previous_gone = bool(previous) and not hs._is_reusable(hs._engines.get(previous))
@@ -42,7 +43,7 @@ def notices_for(request: Request) -> list[dict]:
     for notice in load_notices.snapshot(load_fingerprint):
         if notice.stale and get_model_info(notice.model) is None:
             continue
-        if notice.kind == "embedder" and notice.model != str(embedding_model):
+        if notice.kind == "embedder" and notice.model != embedding_model:
             continue
         item = notice.as_dict()
         item["reason"] = show(item["reason"])
@@ -65,6 +66,9 @@ def register(app: FastAPI, ctx) -> None:
         return {"notices": notices}
 
     @app.post("/api/load-notices/dismiss", dependencies=[Depends(hs.require_scope(scopes.MODELS_WRITE))])
-    async def gui_dismiss_load_notice(body: _Dismiss):
-        """Forget the notice of one model, for every open page."""
-        return {"dismissed": load_notices.clear(body.model)}
+    async def gui_dismiss_load_notice(request: Request, body: _Dismiss):
+        """Forget the notice of one model, for every open page. *model* is the name the
+        list showed, which for a caller without the host paths is the scrubbed name."""
+        show = hs.path_formatter(request)
+        shown = [m for m in load_notices.models() if body.model in (m, show(m))]
+        return {"dismissed": any([load_notices.clear(m) for m in shown])}

@@ -988,7 +988,7 @@ async def _switch_preflight(loop, name: str, engine, *, record: bool = True) -> 
     """Run ``engine.preflight()`` on an executor thread: the refusals decided from
     the model's files and the config alone. A refusal (``RuntimeError`` or
     ``OSError``) is recorded as a failed load and raised as the 503 a failed load
-    raises. With *record* False (a model that is loaded already) a refusal is
+    raises. With *record* False (a model that is loaded already) any exception is
     raised as that 503 and recorded nowhere. An engine without ``preflight`` is
     skipped. Reads no VRAM and takes no lease, so nothing is evicted, cancelled or
     held for a refused model."""
@@ -1005,9 +1005,10 @@ async def _switch_preflight(loop, name: str, engine, *, record: bool = True) -> 
             raise HTTPException(503, f"Failed to load '{name}': {exc}") from exc
         raise _load_failure_http(name, exc, fingerprint) from exc
     except Exception as exc:
-        if record:
-            _routing_latch.record_failure(name, f"{type(exc).__name__}: {exc}",
-                                          fingerprint=fingerprint)
+        if not record:
+            raise HTTPException(503, f"Failed to load '{name}': {type(exc).__name__}: {exc}") from exc
+        _routing_latch.record_failure(name, f"{type(exc).__name__}: {exc}",
+                                      fingerprint=fingerprint)
         raise
 
 

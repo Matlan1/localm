@@ -2018,14 +2018,22 @@ _SWAP_DEGRADED = {
 }
 
 
-def _embedder_file_refusal(path: str) -> Optional[str]:
-    """The sentence refusing the embedding model file *path* because the file is cut
-    short (``gguf_truncated_reason``), or None when nothing shows it. Reads only the
-    header; never raises."""
+def _embedder_file_refusal(path: str) -> Optional[Exception]:
+    """The refusal of the embedding model file *path* decided from its header alone, to
+    raise before any resident model is evicted: a ``ModelFileDamagedError`` when the file
+    is cut short (``gguf_truncated_reason``), a ``PretokenizerUnusableModelError`` when
+    its pre-tokenizer cannot be used. None when the header shows neither; never raises."""
+    from localm.inference.backends.base import ModelFileDamagedError
     from localm.inference.backends.gguf import _damaged_message
+    from localm.model_manager import gguf_pretokenizer
     from localm.model_manager.gguf import gguf_truncated_reason
     cut = gguf_truncated_reason(Path(path))
-    return None if cut is None else _damaged_message(Path(path).name, cut)
+    if cut is not None:
+        return ModelFileDamagedError(_damaged_message(Path(path).name, cut))
+    refusal = pretokenizer_guard.load_refusal(gguf_pretokenizer(Path(path)))
+    if refusal is not None:
+        return pretokenizer_guard.PretokenizerUnusableModelError(refusal)
+    return None
 
 
 def _maybe_swap_for_embedder(path: str, n_gpu_layers: int) -> Optional[str]:
@@ -2265,7 +2273,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                         _emit_stage(on_progress,
                                    "Loading into memory (this can take up to five minutes)...")
                         if file_refusal is not None:
-                            raise RuntimeError(file_refusal)
+                            raise file_refusal
                         new = IsolatedEmbedder(
                             path, n_gpu_layers=ngl, pooling_type=pooling,
                             gpu_fallback_reason=placement_reason)

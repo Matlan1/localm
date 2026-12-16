@@ -591,7 +591,6 @@ def _load_engine(model: Optional[str]) -> tuple[Optional[object], bool]:
         raise RuntimeError(f"model not found: {name}")
     model_path, display_hint = info
     eng = Engine(str(model_path), display_name=(name if model else display_hint))
-    # A refusal decided from the model's files raises here, before the live engine is unloaded.
     eng.preflight()
 
     try:

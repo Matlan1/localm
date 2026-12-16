@@ -222,6 +222,17 @@ def test_a_resident_that_would_now_be_refused_is_kept_as_loaded(tight_box):
     assert resident.loaded
 
 
+def test_a_resident_whose_preflight_raises_anything_is_kept_as_loaded(tight_box):
+    resident = _seat_resident()
+    resident.preflight = lambda: (_ for _ in ()).throw(ValueError("unknown backend"))
+
+    async def ask():
+        return await hs._switch_reload_allowed(asyncio.get_running_loop(), "resident", resident)
+
+    assert asyncio.run(ask()) is False
+    assert resident.loaded
+
+
 def test_no_await_separates_a_due_check_from_the_detach_that_follows_it():
     import inspect
     lines = inspect.getsource(hs._switch_engine_leased).splitlines()
