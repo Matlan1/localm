@@ -1242,7 +1242,8 @@ class SlotScheduler:
         context (``ops.ram_fit``) and no other reply runs, it grows to the
         largest smaller context RAM holds (:meth:`_ram_target_down`) and
         reserves what that gives. False when the ceiling has no room for one
-        more step, RAM holds no larger context or a growth failed; ``_WAIT``
+        more cell (a step the ceiling cuts grows to the ceiling), RAM holds no
+        larger context or a growth failed; ``_WAIT``
         when system RAM does not hold the larger context beside other running
         replies."""
         want = min(slot.reserve + UNLIMITED_STEP, slot.promise)
@@ -1255,8 +1256,11 @@ class SlotScheduler:
             total = committed + want - slot.reserve
             target = self._ops.target_ctx(total)
             if target < total:
-                self._short_at_ceiling(slot, total)
-                return False
+                if target <= cap:
+                    self._short_at_ceiling(slot, total)
+                    return False
+                want = slot.reserve + target - committed
+                total = target
             decision = self._ops.vram_fit(target)
             if decision is False and want < slot.promise:
                 whole = self._ops.target_ctx(committed + slot.promise - slot.reserve)

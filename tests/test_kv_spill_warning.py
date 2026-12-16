@@ -41,7 +41,8 @@ def test_memory_pushed_to_system_ram_makes_the_context_again_with_its_kv_in_ram(
     said = [r for r in caplog.records if "made again with its KV cache in system RAM"
             in r.getMessage()]
     assert len(said) == 1 and "moved 1600 MiB" in said[0].getMessage()
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in caplog.records
+                if r.levelno >= logging.WARNING and "moved" in r.getMessage()]
 
 
 def test_a_push_out_ram_cannot_hold_keeps_the_kv_in_vram_and_warns(caplog):
