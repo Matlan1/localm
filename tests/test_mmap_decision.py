@@ -1094,9 +1094,14 @@ class TestRuntimeLazyGate:
         ("b13361", True), ("b13170", True), ("b1404", True), ("b1404-cpu-b13170", True),
         ("b13360", False), ("b1404-cpu-b13361", False), ("b13030", False), ("b20000", False), ("b10653", False), ("b1399", False),
         ("b1288", False), ("b1400-cpu-b13030", False), ("latest", False),
-        ("garbage", False), ("", False), (None, False)])
+        ("garbage", False), ("", False)])
     def test_only_a_build_whose_source_was_read_switches_the_rule_on(self, build, expected):
         assert runtime_maps_lazy_tensors(build) is expected
+
+    def test_a_runtime_with_no_recorded_build_keeps_the_old_rule(self):
+        with patch("localm.inference.backends.llamacpp._sizing.loaded_runtime_build",
+                   return_value=None):
+            assert runtime_maps_lazy_tensors() is False
 
     @pytest.mark.parametrize("backend,build", [
         ("cpu", "b13361"), ("vulkan", "b13361"), ("cuda", "b13361"), ("hip", "b13361"),
