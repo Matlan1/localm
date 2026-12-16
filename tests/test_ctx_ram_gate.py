@@ -190,6 +190,40 @@ class TestMidReplyStatus:
         assert short[0].args["have"] == "4096"
 
 
+class TestBudgetCutByTheCeiling:
+    @pytest.mark.parametrize("by_memory", [True, False])
+    def test_a_reply_ending_at_a_budget_the_ceiling_lowered_says_so_only_for_memory(
+            self, by_memory):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: True, cached=[])
+        llm._n_ctx_max = 4096
+        llm._ctx_ceiling_by_memory = by_memory
+        api, _cp, _created = _capacity_api(llm)
+        said = []
+        with patch(API, api), \
+                patch("localm.inference.backends.llamacpp.llama._build_sampler", return_value=999):
+            out = list(llm._generate(prompt_tokens=list(range(1, 301)), max_new_tokens=8192,
+                                     temperature=0.0, top_k=1, top_p=1.0, repeat_penalty=1.0,
+                                     on_status=said.append))
+        assert llm.last_finish_reason == "length"
+        assert len(out) == 4096 - 300 - 64
+        short = [s.args for s in said if getattr(s, "code", None) == "window_short"]
+        assert short == ([{"have": "4096", "wanted": str(300 + 8192 + 64)}] if by_memory else [])
+
+    def test_a_budget_the_ceiling_did_not_lower_says_nothing(self):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: True, cached=[])
+        llm._n_ctx_max = 4096
+        llm._ctx_ceiling_by_memory = True
+        api, _cp, _created = _capacity_api(llm)
+        said = []
+        with patch(API, api), \
+                patch("localm.inference.backends.llamacpp.llama._build_sampler", return_value=999):
+            out = list(llm._generate(prompt_tokens=list(range(1, 301)), max_new_tokens=40,
+                                     temperature=0.0, top_k=1, top_p=1.0, repeat_penalty=1.0,
+                                     on_status=said.append))
+        assert llm.last_finish_reason == "length" and len(out) == 40
+        assert [s for s in said if getattr(s, "code", None) == "window_short"] == []
+
+
 class TestSlots:
     def test_slots_recreate_is_gated(self):
         llm = _llm(4096, vram_check=lambda t, c: False)

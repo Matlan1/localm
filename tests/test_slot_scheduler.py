@@ -95,6 +95,7 @@ class _SimContext:
         self.recreate_keep = []
         self.ram_fits = None
         self.keep_above = None
+        self.by_memory = True
         self.stop = threading.Event()
         self.fail = None          # entries -> rc, or None to decode normally
         self.stops = []           # the stop check of each decode that had one
@@ -118,6 +119,9 @@ class _SimContext:
 
     def max_capacity(self):
         return self.max
+
+    def ceiling_by_memory(self):
+        return self.by_memory
 
     def target_ctx(self, needed):
         t = -(-needed // self.grow) * self.grow
@@ -1805,14 +1809,31 @@ def test_a_reply_with_no_budget_whose_growth_is_refused_says_the_window_is_short
     assert _window_short(rec) == [{"have": 768, "wanted": 1024}]
 
 
-def test_a_reply_that_fills_the_models_window_or_its_budget_says_nothing_of_the_window(made):
+def test_a_reply_that_fills_the_models_trained_window_says_nothing_of_the_window(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=768, grow=256, vram_fits=True)
+    ctx.by_memory = False
+    sched = made(ctx, 1)
+    full = _collect(sched, PROMPTS[0], 0)
+    assert full["reason"] == "length" and ctx.cap == 768
+    assert full["out"] == _reference(PROMPTS[0], len(full["out"]))[0]
+    assert _window_short(full) == []
+
+
+def test_a_reply_at_a_ceiling_memory_sets_says_the_window_is_short(made):
     ctx = _SimContext(capacity=256, n_ctx_max=768, grow=256, vram_fits=True)
     sched = made(ctx, 1)
     full = _collect(sched, PROMPTS[0], 0)
     assert full["reason"] == "length" and ctx.cap == 768
+    assert full["out"] == _reference(PROMPTS[0], len(full["out"]))[0]
+    assert _window_short(full) == [{"have": 768, "wanted": 1280}]
+
+
+def test_a_reply_that_reaches_its_budget_says_nothing_of_the_window(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=768, grow=256, vram_fits=True)
+    sched = made(ctx, 1)
     budget = _collect(sched, PROMPTS[1], 40)
     assert (budget["out"], budget["reason"]) == _reference(PROMPTS[1], 40)
-    assert _window_short(full) == [] and _window_short(budget) == []
+    assert _window_short(budget) == []
 
 
 def test_a_reply_cut_because_its_decode_finds_no_cells_says_the_window_is_short(made):

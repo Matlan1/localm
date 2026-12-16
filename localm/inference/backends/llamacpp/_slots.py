@@ -222,6 +222,7 @@ class SlotScheduler:
 
     *ops* is the native seam (:class:`LlamaSlotOps` for a loaded model):
     ``lock()``, ``stopped()``, ``capacity()``, ``max_capacity()``,
+    ``ceiling_by_memory()``,
     ``target_ctx(n)``, ``vram_fit(n)``, ``recreate(n, offload_kqv)``,
     ``rightsize(need, others)``, ``step_reserve(need, step, others)``,
     ``note_decode(steps, seconds, depth)``,
@@ -1126,6 +1127,14 @@ class SlotScheduler:
             self._say_window_short(slot)
             self._end(slot, "length")
 
+    def _short_at_ceiling(self, slot: _Slot, wanted: int) -> None:
+        """Record on *slot* that its context could not grow to *wanted* cells
+        because the ceiling had no room, when memory sets that ceiling
+        (``ops.ceiling_by_memory``); a ceiling that is the model's trained
+        window or a fixed ``n_ctx_max`` records nothing."""
+        if self._ops.ceiling_by_memory():
+            slot.short_want = int(wanted)
+
     def _say_window_short(self, slot: _Slot, wanted: int = 0) -> None:
         """Put ``protocol.window_short_status`` (the live context size and
         *wanted*, else the size the slot's refused growth wanted) on *slot*'s
@@ -1165,6 +1174,7 @@ class SlotScheduler:
         if ceiling:
             want = min(want, ceiling)
         if want <= slot.reserve:
+            self._short_at_ceiling(slot, slot.reserve + UNLIMITED_STEP)
             return False
         extra = want - slot.reserve
         cap = self._ops.capacity()
@@ -1180,7 +1190,10 @@ class SlotScheduler:
             target = self._ops.target_ctx(total)
             others = sum(1 for s in self._slots if s.stream is not None) > 1
             if target < total:
-                return _WAIT if others else False
+                if others:
+                    return _WAIT
+                self._short_at_ceiling(slot, total)
+                return False
             decision = self._ops.vram_fit(target)
             if others and decision is False:
                 return _WAIT
@@ -1220,6 +1233,7 @@ class SlotScheduler:
             total = committed + want - slot.reserve
             target = self._ops.target_ctx(total)
             if target < total:
+                self._short_at_ceiling(slot, total)
                 return False
             decision = self._ops.vram_fit(target)
             if decision is False and want < slot.promise:
@@ -1227,6 +1241,7 @@ class SlotScheduler:
                 total = committed + want - slot.reserve
                 target = self._ops.target_ctx(total)
                 if target < total:
+                    self._short_at_ceiling(slot, total)
                     return False
             ram_target = None
             if decision is not False:
@@ -1353,6 +1368,9 @@ class LlamaSlotOps:
 
     def max_capacity(self) -> Optional[int]:
         return self._llm._n_ctx_max or None
+
+    def ceiling_by_memory(self) -> bool:
+        return bool(getattr(self._llm, "_ctx_ceiling_by_memory", False))
 
     def target_ctx(self, needed: int) -> int:
         return self._llm._target_ctx(needed)

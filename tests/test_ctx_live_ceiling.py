@@ -122,6 +122,19 @@ class TestLiveCeiling:
         w._trained_ctx_cache = 32768
         assert w.live_context["ctx_ceiling"] == 32768
 
+    def test_the_model_records_whether_memory_sets_the_ceiling(self, tmp_path, ram):
+        w = _worker(tmp_path)
+        w._trained_ctx_cache = 32768
+        w._refresh_ctx_ceiling()
+        assert w._llm._ctx_ceiling_by_memory is False
+        w._trained_ctx_cache = 10 ** 7
+        w._refresh_ctx_ceiling()
+        assert w._llm._ctx_ceiling_by_memory is True
+        off = _worker(tmp_path, ctx_auto=False)
+        off._llm._ctx_ceiling_by_memory = True
+        off._refresh_ctx_ceiling()
+        assert off._llm._ctx_ceiling_by_memory is False
+
     def test_ctx_auto_off_never_recomputes(self, tmp_path, ram):
         w = _worker(tmp_path, ctx_auto=False)
         live = w.live_context

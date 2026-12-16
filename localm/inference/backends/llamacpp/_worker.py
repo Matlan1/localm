@@ -481,7 +481,10 @@ class GgufWorker(VramSizingMixin):
     def _refresh_ctx_ceiling(self) -> Optional[int]:
         """Recompute the live model's context ceiling for its live context now
         (:meth:`live_ctx_ceiling`) and let the model grow up to it
-        (``_n_ctx_max``). Returns it, or None when there is none: no model, no
+        (``_n_ctx_max``), recording on the model whether memory sets it
+        (``_ctx_ceiling_by_memory``: the ceiling is below the model's trained
+        window, or that window is unknown; False with no ceiling). Returns it,
+        or None when there is none: no model, no
         ``ctx_auto``, an encoder-decoder or diffusion model (no KV cache to
         size), RAM unreadable, or a failure (logged at WARNING)."""
         llm = self._llm
@@ -498,6 +501,10 @@ class GgufWorker(VramSizingMixin):
             return None
         if ceiling is not None:
             llm._n_ctx_max = ceiling
+            trained = self._trained_ctx()
+            llm._ctx_ceiling_by_memory = not trained or ceiling < int(trained)
+        else:
+            llm._ctx_ceiling_by_memory = False
         return ceiling
 
     @property

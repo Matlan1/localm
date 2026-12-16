@@ -2895,6 +2895,7 @@ class LlamaCpp:
                             # is set here too. Callers read it to tell a reply that ran
                             # out of budget from one the model chose to end.
                             self.last_finish_reason = "length"
+                            self._say_budget_cut(on_status, tokens_generated, max_new_tokens)
                             # Final token budget reached, update KV cache bookkeeping
                             with self._gen_lock:
                                 if not (self._stop.is_set() or self._ctx_ptr is None):
@@ -3081,6 +3082,8 @@ class LlamaCpp:
                                                 # Retry decode on the newly grown context.
                                                 batch = self._create_batch([token], pos, logits_at_last_only=True)
                                                 ret = api.llama_decode(self._ctx_ptr, batch)
+                                        elif self._ctx_ceiling_by_memory:
+                                            self._say_window_short(on_status, current_needed)
 
                                         if ret != 0:
                                             # The reply was cut short and we cannot grow further.
@@ -3110,6 +3113,7 @@ class LlamaCpp:
                     else:
                         # Budget exhausted without the model finishing its turn
                         self.last_finish_reason = "length"
+                        self._say_budget_cut(on_status, tokens_generated, max_new_tokens)
                     with self._gen_lock:
                         if not (self._stop.is_set() or self._ctx_ptr is None):
                             source.finish()
@@ -3946,10 +3950,14 @@ class LlamaCpp:
     def _fit_generation_budget(self, n_prompt: int, max_new_tokens: int) -> int:
         """
         Clamp the generation budget so prompt + reply fits under n_ctx_max.
+        A budget it lowers records the context the whole budget wanted in
+        ``_budget_cut_by_ceiling`` (0 when it lowers none), for
+        :meth:`_say_budget_cut`.
 
         Raises ContextCapacityExceededError when the prompt alone leaves no usable room -
         the conversation has genuinely outgrown the configured ceiling.
         """
+        self._budget_cut_by_ceiling = 0
         if not self._n_ctx_max:
             return max_new_tokens
         room = self._n_ctx_max - n_prompt - 64
@@ -3960,7 +3968,21 @@ class LlamaCpp:
                 f"{self._n_ctx_max}-token context window. Start a new chat or "
                 f"shorten the conversation."
             )
+        if 0 < room < max_new_tokens:
+            self._budget_cut_by_ceiling = n_prompt + max_new_tokens + 64
         return min(max_new_tokens, room)
+
+    _budget_cut_by_ceiling = 0
+
+    def _say_budget_cut(self, on_status: Optional[Callable[[Any], None]],
+                        generated: int, budget: int) -> None:
+        """Send *on_status* ``protocol.window_short_status`` when a reply ends
+        having made *generated* >= *budget* > 0 tokens of a budget
+        :meth:`_fit_generation_budget` lowered to a ceiling memory sets
+        (``_ctx_ceiling_by_memory``), with the context the whole budget wanted."""
+        if (budget > 0 and generated >= budget and self._budget_cut_by_ceiling
+                and self._ctx_ceiling_by_memory):
+            self._say_window_short(on_status, self._budget_cut_by_ceiling)
 
     def _target_ctx(self, needed: int) -> int:
         """
@@ -3975,6 +3997,10 @@ class LlamaCpp:
             # _fit_generation_budget guarantees needed <= n_ctx_max here
             target = min(target, self._n_ctx_max)
         return target
+
+    # Whether the context ceiling (_n_ctx_max) is set by the memory available
+    # rather than by the model's trained window or a fixed n_ctx_max.
+    _ctx_ceiling_by_memory = False
 
     # Seconds after a failed check before a KV cache kept in system RAM is
     # checked against free VRAM again.
@@ -4604,7 +4630,8 @@ class LlamaCpp:
                           wanted: int) -> None:
         """Send *on_status* ``protocol.window_short_status`` for the live
         context's size and *wanted* tokens, when a reply ends because its
-        context cannot grow."""
+        context cannot grow: a growth was refused, or the ceiling it reached is
+        set by memory (``_ctx_ceiling_by_memory``)."""
         if on_status is not None:
             from localm.inference import protocol
             on_status(protocol.window_short_status(int(self._ctx_capacity), int(wanted)))
@@ -4678,6 +4705,8 @@ class LlamaCpp:
                 yield token
                 tokens_generated += 1
             self.last_finish_reason = stream.finish_reason
+            if stream.finish_reason == "length":
+                self._say_budget_cut(on_status, tokens_generated, max_new_tokens)
             logger.info("gguf generate (slots): complete, %d token(s) in %.2fs, "
                         "finish_reason=%s", tokens_generated, time.monotonic() - _t0,
                         stream.finish_reason)
