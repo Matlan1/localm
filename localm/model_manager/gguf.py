@@ -3529,11 +3529,13 @@ QWEN_V1_WINDOWS = {(2048, 24): 8192, (4096, 32): 8192, (5120, 40): 2048, (8192, 
 
 def gguf_window_limit(path: Path, meta: Optional[dict] = None) -> Optional[tuple]:
     """``(tokens, plain-words reason)`` when the GGUF model at *path* is only
-    correct up to a window smaller than the ``context_length`` it declares, else
-    None (also None when the header cannot be read). The one case is a Qwen
-    (first generation) model of an official size: its GGUF declares the longer
+    correct up to a window, else None (also None when the header cannot be read).
+    The one case is a Qwen (first generation) model: its GGUF declares the longer
     ``max_position_embeddings``, but llama.cpp has no per-prompt NTK scaling and
     log-n attention scaling, so output past ``seq_length`` tokens is wrong.
+    *tokens* is the trained window of an official size smaller than the declared
+    context; it is None for a Qwen file of another shape, whose window the file does
+    not say (the reason then says so and the context is not capped).
 
     *meta*, when given, is an already-computed ``_gguf_capability_probe(path)``
     result. Never raises."""
@@ -3543,7 +3545,13 @@ def gguf_window_limit(path: Path, meta: Optional[dict] = None) -> Optional[tuple
         return None
     declared = meta.get("context_length")
     window = QWEN_V1_WINDOWS.get((meta.get("embedding_length"), meta.get("block_count")))
-    if not declared or not window or window >= declared:
+    if declared and not window:
+        return None, (
+            "This Qwen model's file does not say what length it was trained on. Its original "
+            "code stretches the position scale and attention for longer prompts, which llama.cpp "
+            "does not do, so text past the trained length (often 2048 to 8192 tokens) can be "
+            "wrong. The Hugging Face version of this model handles longer prompts.")
+    if not declared or window >= declared:
         return None
     return window, (
         f"This Qwen model was trained on {window} tokens. Its original code stretches the "

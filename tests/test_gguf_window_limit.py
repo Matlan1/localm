@@ -36,9 +36,14 @@ def test_a_file_whose_window_equals_its_declared_context_is_not_limited(tmp_path
                                    ctx=ctx)) is None
 
 
-def test_other_architectures_and_unknown_qwen_shapes_are_not_limited(tmp_path):
+def test_other_architectures_are_not_limited(tmp_path):
     assert gguf_window_limit(_qwen(tmp_path / "a.gguf", arch="qwen2")) is None
-    assert gguf_window_limit(_qwen(tmp_path / "b.gguf", embedding=1234, blocks=7)) is None
+
+
+def test_a_qwen_file_of_another_shape_is_warned_not_capped(tmp_path):
+    window, reason = gguf_window_limit(_qwen(tmp_path / "b.gguf", embedding=1234, blocks=7))
+    assert window is None
+    assert "does not say" in reason and "Hugging Face" in reason
 
 
 def test_an_unreadable_file_is_not_limited(tmp_path):

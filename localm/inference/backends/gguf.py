@@ -1162,8 +1162,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         limit = gguf_window_limit(Path(self.model_path))
         if limit is not None:
             window, self.window_limit_note = limit
-            ctx_max = min(ctx_max, window) if ctx_max else window
-            n_ctx_load = min(n_ctx_load, window)
+            if window:
+                ctx_max = min(ctx_max, window) if ctx_max else window
+                n_ctx_load = min(n_ctx_load, window)
             console.print(f"[yellow]  context:[/yellow] {self.window_limit_note}")
             from localm.debuglog import logger as _dbg
             _dbg.warning("context window limited: %s", self.window_limit_note)
