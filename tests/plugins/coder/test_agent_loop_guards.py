@@ -812,6 +812,39 @@ class TestTurnBudgetEscalation:
         ]
         assert len(budget_msgs) == 1
 
+    def test_the_budget_message_names_the_turn_limit_too(self, tmp_path):
+        # --max-turns 8 gives a soft budget of 5; the message names both, so
+        # "budget: 5" never reads as contradicting --max-turns 8.
+        agent = _make_agent(tmp_path, max_turns=8)
+        assert agent.turn_budget == 5
+        call = _make_call("read_file", path="x.py")
+        infos = []
+        emit = agent._emit
+
+        def _record(kind, **kw):
+            if kind == "info":
+                infos.append(str(kw.get("text", "")))
+            return emit(kind, **kw)
+
+        with patch.object(agent, "_call_llm", return_value="<tool/>"), \
+             patch("localm.plugins.coder.agent.parse_tool_calls", return_value=[call]), \
+             patch.object(agent, "_execute_tools", return_value=["<result>ok</result>"]), \
+             patch.object(agent, "_emit", _record), \
+             patch("localm.plugins.coder.agent.print_warning"):
+            agent.run_task("endless task")
+        budget_msgs = [str(m.get("content", "")) for m in agent._messages
+                       if m["role"] == "user"
+                       and str(m.get("content", "")).startswith("[turn budget] You have used")]
+        assert len(budget_msgs) == 1
+        assert "(soft budget: 5 of the 8-turn limit)" in budget_msgs[0]
+        assert any("soft budget: 5 of the 8-turn limit" in t for t in infos), infos
+        assert not any("/5)" in t for t in infos), infos
+
+    def test_without_a_turn_limit_the_budget_message_names_the_budget(self, tmp_path):
+        agent = _make_agent(tmp_path, max_turns=8)
+        agent._task_turn_cap = None
+        assert agent._budget_text() == "soft budget: 5"
+
     def test_no_escalation_under_budget(self, tmp_path):
         agent = _make_agent(tmp_path, max_turns=10, turn_budget=5)
         with patch.object(agent, "_call_llm", return_value="done"), \

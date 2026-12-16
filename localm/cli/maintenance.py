@@ -896,7 +896,7 @@ def update_cmd(check_only: bool, yes: bool, do_rollback: bool, list_only: bool,
     if not updater.available():
         console.print("[yellow]The updater is not configured.[/yellow] Ask the maintainer "
                       "for an updated build, or set the update endpoint in config.")
-        return
+        sys.exit(1)
     try:
         info = updater.check()
     except LocalmError as e:
@@ -962,7 +962,7 @@ def issues_cmd(number) -> None:
 
     if not issue_tracker.available():
         console.print("[yellow]The issues tracker is not configured.[/yellow]")
-        return
+        sys.exit(1)
     try:
         if number is not None:
             it = issue_tracker.get_issue(number)

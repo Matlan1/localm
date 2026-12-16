@@ -115,10 +115,44 @@ def test_linux_probe_that_could_not_run_is_unknown(monkeypatch):
     "no display controllers" would be fabricated rather than measured."""
     monkeypatch.setattr(hwdetect.sys, "platform", "linux")
     monkeypatch.setattr(hwdetect, "_linux_gpu_names", lambda: ("", False))
+    monkeypatch.setattr(hwdetect.sysprog, "find", lambda name: None)
     monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
     monkeypatch.setattr(hwdetect.Path, "is_dir", lambda self: False)
     d = hwdetect.detect()
     assert d.gpu_state == "unknown"
+
+
+def test_a_linux_box_without_lspci_names_lspci_and_its_package(monkeypatch):
+    monkeypatch.setattr(hwdetect.sys, "platform", "linux")
+    monkeypatch.setattr(hwdetect.sysprog, "find", lambda name: None)
+    monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
+    monkeypatch.setattr(hwdetect.Path, "is_dir", lambda self: False)
+    d = hwdetect.detect()
+    assert d.gpu_state == "unknown"
+    assert "lspci is not installed" in d.probe_error
+    assert "pciutils" in d.probe_error
+
+
+def test_a_linux_lspci_that_fails_is_named(monkeypatch, tmp_path):
+    lspci = tmp_path / "lspci"
+    lspci.write_text("#!/bin/sh\nexit 1\n")
+    lspci.chmod(0o755)
+    monkeypatch.setattr(hwdetect.sys, "platform", "linux")
+    monkeypatch.setattr(hwdetect.sysprog, "find",
+                        lambda name: str(lspci) if name == "lspci" else None)
+    monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
+    monkeypatch.setattr(hwdetect.Path, "is_dir", lambda self: False)
+    d = hwdetect.detect()
+    assert d.gpu_state == "unknown"
+    assert d.probe_error.startswith("lspci did not list the display adapters")
+
+
+def test_a_windows_enumeration_that_did_not_answer_names_both_tools(monkeypatch):
+    monkeypatch.setattr(hwdetect.sys, "platform", "win32")
+    monkeypatch.setattr(hwdetect, "_win_gpu_names", lambda: ("", False))
+    monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
+    d = hwdetect.detect()
+    assert "PowerShell" in d.probe_error and "wmic" in d.probe_error
 
 
 def test_vendor_found_by_smi_stays_found_despite_a_failed_enumeration(monkeypatch):

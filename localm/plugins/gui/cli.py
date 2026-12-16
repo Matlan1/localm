@@ -797,8 +797,10 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
     registry: model unchanged and model_less True. No MODEL argument otherwise:
     the first of auto_chat_candidates (by name, speech-to-text models last) that
     get_model_info resolves, or None with model_less True when none does.
-    A MODEL argument is returned unchanged with model_less False. Each
-    model-less outcome prints its console hint."""
+    A MODEL argument is returned with model_less False, a ``localm pull``
+    shortcut as the name of the model its pull registered
+    (registry.operator_model_name). Each model-less outcome prints its console
+    hint."""
     from localm.config import load_registry
     from localm.model_manager import auto_chat_candidates, get_model_info
     registry = load_registry()
@@ -816,6 +818,9 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
             if model is None:
                 model_less = True
                 console.print(_no_loadable_model_hint(api_mode))
+    else:
+        from localm.model_manager.registry import operator_model_name
+        model = operator_model_name(model, reg=registry)
     return registry, model, model_less
 
 
