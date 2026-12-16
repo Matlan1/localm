@@ -28,6 +28,7 @@ import pytest
 from localm.inference import embedder as emb
 import localm.inference.http_server as hs
 from localm.vram import evict_chat_for_embedder
+from tests._stub_gguf import stub_gguf
 
 GB = 1024 ** 3
 
@@ -187,7 +188,7 @@ def test_evict_reports_error_on_timeout(hsclean, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 def _touch(path, size=1024):
-    path.write_bytes(b"0" * size)
+    path.write_bytes(stub_gguf(size))
     return path
 
 
@@ -363,7 +364,7 @@ class TestChooseEmbedderGpuLayers:
     @staticmethod
     def _gguf(tmp_path, size=4096):
         f = tmp_path / "emb.gguf"
-        f.write_bytes(b"\0" * size)
+        f.write_bytes(stub_gguf(size))
         return str(f)
 
     def test_explicit_embedding_gpu_layers_cpu_wins(self, tmp_path):
@@ -492,7 +493,7 @@ class TestGetEmbedderPlacementWiring:
     def test_cpu_choice_reaches_the_constructor_with_reason(
             self, monkeypatch, tmp_path):
         f = tmp_path / "emb.gguf"
-        f.write_bytes(b"\0" * 4096)
+        f.write_bytes(stub_gguf())
         calls = []
         monkeypatch.setattr(emb, "resolve_embedding_model_path",
                             lambda **kw: str(f))
@@ -515,7 +516,7 @@ class TestGetEmbedderPlacementWiring:
 
     def test_gpu_choice_constructs_without_reason(self, monkeypatch, tmp_path):
         f = tmp_path / "emb.gguf"
-        f.write_bytes(b"\0" * 4096)
+        f.write_bytes(stub_gguf())
         monkeypatch.setattr(emb, "resolve_embedding_model_path",
                             lambda **kw: str(f))
         monkeypatch.setattr(emb, "_maybe_swap_for_embedder", lambda p, n: None)

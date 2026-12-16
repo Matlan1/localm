@@ -10,9 +10,10 @@ import pytest
 
 from localm.inference import load_notices
 from localm.inference.backends import gguf as gguf_backend
-from localm.inference.backends.base import (ModelFileDamagedError, ModelRefusedError,
-                                            NotEnoughMemoryError, RuntimeBrokenError,
-                                            RuntimeCrashError, RuntimeMissingError)
+from localm.inference.backends.base import (LoadFailedError, ModelFileDamagedError,
+                                            ModelRefusedError, NotEnoughMemoryError,
+                                            RuntimeBrokenError, RuntimeCrashError,
+                                            RuntimeMissingError)
 from localm.inference.backends.llamacpp import _loader
 from localm.inference.backends.llamacpp._runner import (NativeLoadCrashError,
                                                      UnexpectedLoadError)
@@ -75,7 +76,7 @@ def test_a_runtime_that_cannot_be_used_offers_a_repair(raised):
 
 def test_an_error_in_localm_is_not_blamed_on_the_runtime():
     raised = UnexpectedLoadError("AttributeError: 'NoneType' object has no attribute 'x'")
-    assert type(gguf_backend._load_failure_error(raised)) is RuntimeError
+    assert type(gguf_backend._load_failure_error(raised)) is LoadFailedError
 
 
 def test_the_visual_cpp_instruction_reaches_the_notice_of_any_load():
@@ -147,14 +148,14 @@ def test_each_load_failure_has_its_reason(raised, hint, error):
 
 def test_a_model_llama_cpp_refused_is_not_blamed_on_the_runtime():
     err = gguf_backend._load_failure_error(RuntimeError("Failed to load model: m.gguf"))
-    assert type(err) is RuntimeError
+    assert type(err) is LoadFailedError
     assert "runtime" not in str(err).lower() and "setup-llama" not in str(err)
 
 
 def test_a_load_that_timed_out_is_not_blamed_on_the_runtime():
     err = gguf_backend._load_failure_error(
         RuntimeError("Model load timed out after 600s - the worker process may be hung."))
-    assert type(err) is RuntimeError
+    assert type(err) is LoadFailedError
     assert "setup-llama" not in str(err) and "runtime failed" not in str(err)
 
 

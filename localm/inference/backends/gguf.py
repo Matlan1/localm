@@ -34,7 +34,8 @@ from localm.console import console
 from .base import (AdapterLoadError, BaseBackend, ModelFileDamagedError,
                    ModelFileNeedsReconversionError,
                    ModelFileUnreadableError, ModelLoadCancelled,
-                   ModelNeedsConversionError, ModelNeedsNewerRuntimeError,
+                   LoadFailedError, ModelNeedsConversionError,
+                   ModelNeedsNewerRuntimeError,
                    ModelRefusedError, NotEnoughMemoryError, PerThread,
                    RuntimeBrokenError, RuntimeCrashError, RuntimeMissingError,
                    SplitModelIncompleteError,
@@ -277,9 +278,8 @@ def _load_failure_error(exc: BaseException, hint: str = "") -> RuntimeError:
     message = _load_failure_message(exc, hint)
     reason = str(exc).strip()
     first = reason.splitlines()[0] if reason else type(exc).__name__
-    other = RuntimeError(message)
     # A load notice shows the reason alone, without the commands of the message.
-    other.notice_detail = first
+    other = LoadFailedError(message, detail=first)
     kind = runtime_failure_kind(reason)
     if isinstance(exc, UnexpectedLoadError) and kind is None:
         return other
