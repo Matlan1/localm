@@ -205,6 +205,12 @@ def test_a_journal_that_names_files_outside_the_venv_or_a_copy_elsewhere_is_refu
         with pytest.raises(OSError, match="names a file outside the venv"):
             uc.aside_pending(venv)
         assert uc.put_back_aside(venv) and uc._clear_moved_aside(venv) is False
+    for line, said in (({"displaced": str(tmp_path / "elsewhere")}, "outside the aside folder"),
+                       ({"tmp": str(tmp_path / "outside.localm-new")}, "not one of the venv"),
+                       ({"tmp": str(venv / "python.exe")}, "not one of the venv")):
+        journal.write_text(json.dumps(line) + "\n", encoding="utf-8")
+        with pytest.raises(OSError, match=said):
+            uc.aside_state(venv)
     journal.write_text(json.dumps({"copy": str(tmp_path / "somewhere" / ".venv-x-deps"), "snapshot": ""}) + "\n",
                        encoding="utf-8")
     with pytest.raises(OSError, match="not beside it"):
@@ -435,6 +441,7 @@ def test_a_start_through_the_copy_does_not_stop_the_put_back(own_program, presen
         program.unlink()
         program.write_bytes(ORIGINAL + b"\0")
     running = _run(program)
+    at_the_name = os.stat(program).st_ino
     try:
         if not kept_copy:
             shutil.rmtree(uc.aside_state(venv)["copy"])
@@ -442,6 +449,8 @@ def test_a_start_through_the_copy_does_not_stop_the_put_back(own_program, presen
         assert [e for e in said if "kept copy" not in e] == [], said
         assert uc.aside_pending(venv) == []
         assert program.read_bytes() == ORIGINAL
+        if present == "same bytes" and not kept_copy:
+            assert os.stat(program).st_ino == at_the_name, "a file with the original's bytes stays"
         assert not uc.aside_open(venv)
         assert not list(program.parent.glob("*.localm-new"))
     finally:
