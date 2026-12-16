@@ -214,15 +214,33 @@ def _pull(spec: str, name: Optional[str], on_progress: Progress,
                                                             f"exit code {proc.returncode}"))
 
 
+def safetensors_dit(value: str) -> Optional[Path]:
+    """The file or folder a configured DiT *value* (a registry name or a path) names
+    when it holds an ACE-Step 1.5 DiT as ``.safetensors`` (``convert15.dit_prefix``),
+    else None. A network or device path is never read."""
+    from . import convert15
+    value = (value or "").strip()
+    if not value or is_network_or_device(value):
+        return None
+    p = Path(_raw_path(value)).expanduser()
+    return p if convert15.dit_prefix(p) is not None else None
+
+
 def resolve_models(native_cfg: dict, *, use_lm: bool = True, pull_missing: bool = True,
                    on_progress: Optional[Progress] = None,
-                   cancel_check: Optional[CancelCheck] = None) -> ModelSet:
+                   cancel_check: Optional[CancelCheck] = None,
+                   convert: bool = False) -> ModelSet:
     """The model set for *native_cfg* (``plugins.music.native``).
 
     A configured component must resolve to a file with that component's
     architecture, or :class:`ModelError` says why; it is never replaced by the
-    default. An unset component uses the default, pulled first when
-    *pull_missing* is true. The LM is skipped when *use_lm* is false."""
+    default. A configured DiT that is ACE-Step 1.5 as ``.safetensors`` resolves to its
+    GGUF conversion (``convert15``), made now when *convert* is true; without
+    *convert* a DiT not converted yet is checked to be convertible (else
+    :class:`ModelError` says why) and resolves to the source itself. An unset component uses
+    the default, pulled first when *pull_missing* is true. The LM is skipped when
+    *use_lm* is false. Raises :class:`Cancelled` when *cancel_check* stops a
+    conversion."""
     say = on_progress or (lambda _m: None)
     cancelled = cancel_check or (lambda: False)
     paths: dict = {}
@@ -231,6 +249,10 @@ def resolve_models(native_cfg: dict, *, use_lm: bool = True, pull_missing: bool 
         if comp == "lm" and not use_lm:
             continue
         configured = str(native_cfg.get(comp) or "").strip()
+        source = safetensors_dit(configured) if comp == "dit" else None
+        if source is not None:
+            paths[comp] = _converted_dit(source, configured, convert, say, cancelled)
+            continue
         if configured:
             shown = shown_name(configured)
             if is_network_or_device(configured):
@@ -278,6 +300,27 @@ def resolve_models(native_cfg: dict, *, use_lm: bool = True, pull_missing: bool 
     return ModelSet(text_encoder=str(paths["text_encoder"]), dit=str(paths["dit"]),
                     vae=str(paths["vae"]),
                     lm=str(paths["lm"]) if "lm" in paths else None)
+
+
+def _converted_dit(source: Path, configured: str, convert: bool, say: Progress,
+                   cancelled: CancelCheck) -> Path:
+    from . import convert15
+    try:
+        if not convert:
+            done = convert15.converted(source)
+            if done is not None:
+                return done
+            tensors, prefix = convert15.plan(source)
+            convert15.config_for(source, configured,
+                                 {prefix + k: v for k, v in tensors.items()}, prefix)
+            return source
+        return convert15.convert(source, name_hint=configured, on_progress=say,
+                                 cancel_check=cancelled)
+    except convert15.ConvertCancelled as e:
+        raise Cancelled("the conversion was cancelled") from e
+    except (convert15.ConvertError, OSError) as e:
+        raise ModelError(f"the music diffusion model '{shown_name(configured)}' could not be "
+                         f"converted: {e}") from e
 
 
 def estimate_bytes(models: ModelSet) -> int:

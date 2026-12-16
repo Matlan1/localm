@@ -27,15 +27,28 @@ def _native(s: dict) -> dict:
     return blk if isinstance(blk, dict) else {}
 
 
-def _v1_checkpoint(s: dict) -> Optional[Path]:
-    """The ACE-Step v1 checkpoint the job's chosen DiT names, or None."""
+def _v1_source(s: dict):
+    """The ``choice.JobSource`` of the job's chosen DiT when it is ACE-Step v1 (an
+    all-in-one checkpoint, or a transformer with its parts), else None. Raises
+    ``ValueError`` when a part slot names a file of another part."""
     from localm.media.acestep_v1 import choice
-    return choice.checkpoint_for(str(_native(s).get("dit") or ""))
+    return choice.job_source(_native(s))
+
+
+def v1_loadable(s: dict) -> bool:
+    """Whether the job's chosen DiT is ACE-Step v1 with every part found."""
+    try:
+        found = _v1_source(s)
+    except ValueError:
+        return False
+    return found is not None and found.source is not None
 
 
 def _engine(s: dict) -> str:
-    """"acestep_v1" when the job's chosen DiT is an ACE-Step v1 checkpoint, else "koboldcpp"."""
-    return "acestep_v1" if _v1_checkpoint(s) is not None else "koboldcpp"
+    """"acestep_v1" when the job's chosen DiT is an ACE-Step v1 checkpoint or transformer,
+    else "koboldcpp"."""
+    from localm.media.acestep_v1 import choice
+    return "acestep_v1" if choice.is_v1(str(_native(s).get("dit") or "")) else "koboldcpp"
 
 
 def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
@@ -52,7 +65,7 @@ def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
                 "the models set in Settings > Media > Music.")
     v1 = s is not None and _engine(s) == "acestep_v1"
     if acestep_v1 is not None and not v1:
-        return ("The ACE-Step v1 options apply when an ACE-Step v1 checkpoint is chosen as "
+        return ("The ACE-Step v1 options apply when an ACE-Step v1 model is chosen as "
                 "the diffusion model.")
     if v1:
         from localm.media.acestep_v1 import V1Error, options
@@ -74,13 +87,18 @@ def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
             from localm.media.acestep_v1 import runner, text
             runner.check_dependencies(lyrics=lyrics)
             text.check_lyrics(lyrics or "")
-            checkpoint = None if s is None else _v1_checkpoint(s)
-            if checkpoint is not None:
+            found = None if s is None else _v1_source(s)
+            if found is not None and found.source is not None:
                 from localm.media.acestep_v1 import weights
-                weights.check_checkpoint(checkpoint)
+                weights.check_checkpoint(found.source)
         except V1Error as e:
             return str(e)
+        except ValueError as e:
+            return str(e)
         return None
+    if s is not None and str(_native(s).get("vocoder") or "").strip():
+        return ("The vocoder slot applies to an ACE-Step v1 transformer; ACE-Step 1.5 decodes "
+                "with its VAE. Clear the vocoder choice.")
     named = [n for n, v in (("sampler", sampler_name), ("scheduler", scheduler),
                             ("lyrics strength", lyrics_strength)) if v is not None]
     if named:
@@ -100,11 +118,17 @@ def ensure_available(s: dict, on_progress=None) -> tuple[bool, str]:
     from localm.media.koboldcpp import music, pins
     say = on_progress or (lambda _m: None)
     if _engine(s) == "acestep_v1":
-        from localm.media.acestep_v1 import V1Error, runner
+        from localm.media.acestep_v1 import V1Error, parts, runner
         try:
             runner.check_dependencies()
+            found = _v1_source(s)
         except V1Error as e:
             return False, f"Native music generation is not available: {e}"
+        except ValueError as e:
+            return False, f"Native music generation is not available: {e}"
+        if found is not None and found.source is None:
+            return False, ("Native music generation is not available: "
+                           + parts.missing_text(found.missing))
         reason = s.get("cpu_reason")
         if reason:
             say(f"ACE-Step v1 will run on the CPU because {reason}: expect a song to take many "
@@ -132,15 +156,24 @@ def free_vram(s: dict) -> bool:
 
 def _model_paths(s: dict) -> dict:
     """component -> file for every component the job would load, without
-    pulling; a component that is not available yet is absent."""
-    from localm.media.koboldcpp.models import COMPONENTS, find_default, resolve_path
+    pulling; a component that is not available yet is absent. An ACE-Step 1.5 DiT
+    as ``.safetensors`` stands as its GGUF conversion, or before that as its largest
+    safetensors file."""
+    from localm.media.koboldcpp import convert15
+    from localm.media.koboldcpp.models import (COMPONENTS, find_default, resolve_path,
+                                               safetensors_dit)
     blk = _native(s)
     found = {}
     for comp in COMPONENTS:
         if comp == "lm" and not s.get("plan", True):
             continue
         configured = str(blk.get(comp) or "").strip()
-        p = resolve_path(configured) if configured else find_default(comp)
+        source = safetensors_dit(configured) if comp == "dit" else None
+        if source is not None:
+            p = convert15.converted(source) or max(convert15.shard_files(source),
+                                                   key=lambda f: f.stat().st_size)
+        else:
+            p = resolve_path(configured) if configured else find_default(comp)
         if p is not None:
             found[comp] = p
     return found
@@ -168,12 +201,15 @@ def cpu_reason(s: dict) -> Optional[str]:
 def vram_estimate_bytes(s: dict) -> int:
     """Peak VRAM estimate for the model files the job would load, or for the
     default set when they are not downloaded yet."""
-    checkpoint = _v1_checkpoint(s)
-    if checkpoint is not None:
+    try:
+        found = _v1_source(s)
+    except ValueError:
+        found = None
+    if found is not None and found.source is not None:
         if cpu_reason(s):
             return 0
-        from localm.media.acestep_v1 import engine
-        return engine.estimate_bytes(checkpoint.stat().st_size)
+        from localm.media.acestep_v1 import engine, parts
+        return engine.estimate_bytes(parts.source_bytes(found.source))
     from localm.media.koboldcpp.models import _OVERHEAD_WITH_LM, _OVERHEAD_WITHOUT_LM
     from localm.media.koboldcpp.models import estimate_bytes
     from localm.media.koboldcpp.server import ModelSet
@@ -195,18 +231,24 @@ def status(s: dict) -> dict:
     build, if any), ``models`` (component -> registry name or file name, or
     None when not downloaded) and ``missing`` (the components a job would pull
     first, each with its download spec)."""
-    checkpoint = _v1_checkpoint(s)
-    if checkpoint is not None:
-        from localm.media.acestep_v1 import runner
-        from localm.media.acestep_v1 import V1Error
+    if _engine(s) == "acestep_v1":
+        from localm.media.acestep_v1 import V1Error, parts, runner
         try:
             runner.check_dependencies()
             installed = True
         except V1Error:
             installed = False
-        return {"runtime": {"engine": "acestep-v1", "installed": installed},
-                "models": {"dit": str(_native(s).get("dit") or checkpoint.name)},
-                "missing": []}
+        try:
+            found = _v1_source(s)
+        except ValueError:
+            found = None
+        missing = [parts.offer_entry()] if found is not None and found.missing else []
+        shown = str(_native(s).get("dit") or "")
+        out = {"runtime": {"engine": "acestep-v1", "installed": installed},
+               "models": {"dit": shown}, "missing": missing}
+        if found is not None and found.missing:
+            out["missing_parts"] = [parts.LABELS[m] for m in found.missing]
+        return out
     from localm.media.koboldcpp import models, runtime
     from localm.media.koboldcpp.music import NativeMusicError, backend_order
     choice = s.get("native_runtime") or "auto"
@@ -362,9 +404,19 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
     from localm.discover import resolve_preferred_device
     from localm.media.acestep_v1 import V1BudgetRefused, V1Cancelled, V1Error, shared
     from localm.media.acestep_v1.options import SamplerOptions
-    checkpoint = _v1_checkpoint(s)
-    if checkpoint is None:
-        return False, "The ACE-Step v1 checkpoint is no longer registered or readable."
+    from localm.media.acestep_v1 import parts as v1_parts
+    try:
+        found = _v1_source(s)
+    except ValueError as e:
+        return False, f"Native music generation failed: {e}"
+    if found is None:
+        return False, "The ACE-Step v1 model is no longer registered or readable."
+    if found.source is None:
+        return False, "Native music generation failed: " + v1_parts.missing_text(found.missing)
+    if isinstance(found.source, dict):
+        on_progress("ACE-Step v1 from its parts: " + ", ".join(
+            f"{v1_parts.LABELS[role]} {found.source[role]}"
+            for role in ("dit", "umt5", "tokenizer", "dcae", "vocoder")))
     instrumental = not (lyrics or "").strip()
     if _native(s).get("plan") is True:
         on_progress("ACE-Step v1 has no planner; the song is made from the tags and lyrics alone.")
@@ -401,7 +453,7 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
             cancelled = False
             try:
                 info = shared.runner.generate(
-                    str(checkpoint), request, str(out_path), on_event=on_event,
+                    found.source, request, str(out_path), on_event=on_event,
                     cancel_check=cancel_check, device_index=device_index,
                     commit_bytes=commit_bytes)
             except V1Cancelled:

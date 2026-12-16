@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The Music picker lists registered music checkpoints the native backend cannot
-run (an ACE-Step v1 transformer without its other parts, ACE-Step 1.5 safetensors)
-with a reason, instead of hiding them."""
+"""The Music picker offers every registered ACE-Step file the native backend runs (an
+ACE-Step v1 transformer names the parts it still lacks, an ACE-Step 1.5 safetensors DiT is
+converted), and lists only a file it cannot convert, with the exact reason."""
 
 import json
 import struct
@@ -60,13 +60,12 @@ def test_the_acestep_v1_checkpoint_is_runnable_so_it_is_not_listed_as_unsupporte
     assert native_models.unsupported_music(_reg(tmp_path)) == []
 
 
-def test_a_v1_transformer_without_the_other_parts_names_what_is_missing(tmp_path):
+def test_a_v1_transformer_without_the_other_parts_is_offered_not_listed_as_unrunnable(tmp_path):
     p = _safetensors(tmp_path / "dit_only.safetensors", V1_DIT_ONLY)
     reg = {"dit_only": {"path": str(p), "model_type": "diffusion-unet"}}
-    out = native_models.unsupported_music(reg)
-    assert out == [{"name": "dit_only", "file": "dit_only.safetensors",
-                    "reason": native_models.ACESTEP_V1_REASON}]
-    assert "text encoder" in out[0]["reason"] and "ComfyUI" not in out[0]["reason"]
+    assert native_models.unsupported_music(reg) == []
+    (row,) = native_models.music_options(reg)["dit"]
+    assert row["engine"] == "acestep-v1" and "vocoder" in row["missing"]
 
 
 def _music(path):
@@ -153,13 +152,19 @@ def test_the_official_acestep_15_checkpoint_is_music_15(tmp_path):
     assert info.detail == {"acestep": "1.5"}
 
 
-def test_a_registered_acestep_15_safetensors_is_listed_with_what_runs_instead(tmp_path):
+def test_a_registered_acestep_15_safetensors_is_offered_for_conversion(tmp_path):
     p = _shaped(tmp_path / "model.safetensors", ACESTEP_15_OFFICIAL)
     reg = {"acestep-v15-turbo-st": {"path": str(p), "model_type": "diffusion-unet"}}
-    out = native_models.unsupported_music(reg)
-    assert out == [{"name": "acestep-v15-turbo-st", "file": "model.safetensors",
-                    "reason": native_models.ACESTEP_15_SAFETENSORS_REASON}]
-    reason = out[0]["reason"]
-    assert "GGUF parts" in reason and "localm setup-music" in reason
-    assert "ComfyUI may run" in reason
+    assert native_models.unsupported_music(reg) == []
+    assert native_models.music_options(reg)["dit"] == [
+        {"name": "acestep-v15-turbo-st", "file": "model.safetensors", "convert": True}]
+
+
+def test_an_acestep_15_safetensors_that_cannot_be_converted_says_exactly_why(tmp_path):
+    shapes = dict(ACESTEP_15_OFFICIAL, null_condition_emb=(1, 1, 1536))
+    p = _shaped(tmp_path / "model.safetensors", shapes)
+    reg = {"odd-size": {"path": str(p), "model_type": "diffusion-unet"}}
+    (row,) = native_models.unsupported_music(reg)
+    assert row["name"] == "odd-size" and "hidden size (1536)" in row["reason"]
+    assert "config.json" in row["reason"]
     assert native_models.music_options(reg)["dit"] == []

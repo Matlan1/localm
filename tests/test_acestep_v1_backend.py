@@ -93,7 +93,7 @@ def calls(monkeypatch):
 def test_v1_file_is_offered_as_runnable(reg):
     rows = native_models.music_options(reg)["dit"]
     assert rows == [{"name": "ace_step_v1_3.5b", "file": "ace_step_v1_3.5b.safetensors",
-                     "engine": "acestep-v1"}]
+                     "engine": "acestep-v1", "whole": True}]
     assert native_models.unsupported_music(reg) == []
 
 
@@ -159,7 +159,7 @@ def test_v1_accepts_lyrics_strength_but_a_1_5_job_still_refuses_it_and_both_refu
     assert "samplers are euler, heun, pingpong" in native.refusal(sampler_name="euler_ancestral", s=v1)
     assert "no separate sigma scheduler" in native.refusal(scheduler="karras", s=v1)
     assert "sampler" in native.refusal(sampler_name="euler", s={"native": {}})
-    assert "apply when an ACE-Step v1 checkpoint" in native.refusal(acestep_v1={"omega": 5}, s={"native": {}})
+    assert "apply when an ACE-Step v1 model" in native.refusal(acestep_v1={"omega": 5}, s={"native": {}})
     assert native.refusal(acestep_v1={"omega": 5}, s=v1) is None
 
 
@@ -335,11 +335,13 @@ def test_v1_planner_note_is_announced(reg, calls, tmp_path):
     assert ok and any("no planner" in line for line in lines)
 
 
-def test_incomplete_v1_names_the_missing_parts(tmp_path):
+def test_incomplete_v1_is_offered_and_names_the_missing_parts(tmp_path):
     p = _safetensors(tmp_path / "dit_only.safetensors", V1_DIT_ONLY)
-    out = native_models.unsupported_music({"dit_only": _entry(p)})
-    assert len(out) == 1 and "text encoder" in out[0]["reason"] and "vocoder" in out[0]["reason"]
-    assert "works in ComfyUI only" not in out[0]["reason"]
+    reg = {"dit_only": _entry(p)}
+    assert native_models.unsupported_music(reg) == []
+    row = native_models.music_options(reg)["dit"]
+    assert row == [{"name": "dit_only", "file": "dit_only.safetensors", "engine": "acestep-v1",
+                    "missing": ["UMT5 text encoder", "DCAE autoencoder", "vocoder"]}]
 
 
 def test_v1_sidecar_has_no_planner_key(reg, calls, tmp_path):

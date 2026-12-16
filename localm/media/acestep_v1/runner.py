@@ -228,13 +228,14 @@ class V1Runner:
                 raise V1BudgetRefused(str(msg[1]))
             raise V1Error(f"Unexpected reply from the ACE-Step v1 worker: {msg!r}")
 
-    def generate(self, model_path: str, request: dict, out_path: str, *,
+    def generate(self, model_path, request: dict, out_path: str, *,
                  on_event: Optional[Callable[[tuple], None]] = None,
                  cancel_check: Optional[Callable[[], bool]] = None,
                  device_index: Optional[int] = None,
                  commit_bytes: Optional[int] = None,
                  timeout: float = STALL_TIMEOUT) -> dict:
-        """Generate one song with the checkpoint at *model_path* into the WAV *out_path*.
+        """Generate one song with *model_path* (the path of an all-in-one checkpoint, or a part
+        set dict, ``parts.PartSet.as_dict``) into the WAV *out_path*.
 
         *request* carries ``tags``, ``lyrics``, ``duration`` (3 to 240 s), ``seed`` and
         ``options`` (the fields of :class:`SamplerOptions`; unset ones take their defaults).
@@ -246,8 +247,13 @@ class V1Runner:
         check_request(request)
         check_dependencies(lyrics=request.get("lyrics"))
         from .engine import estimate_bytes
-        needed = estimate_bytes(Path(model_path).stat().st_size) if os.path.exists(model_path) else 0
-        payload = dict(request, model_path=str(model_path), out_path=str(out_path),
+        from .parts import source_bytes
+        source = dict(model_path) if isinstance(model_path, dict) else str(model_path)
+        try:
+            needed = estimate_bytes(source_bytes(source))
+        except OSError:
+            needed = 0
+        payload = dict(request, model_path=source, out_path=str(out_path),
                        device_index=device_index, needed_bytes=needed,
                        commit_bytes=commit_bytes)
         existed = os.path.exists(out_path)

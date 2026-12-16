@@ -23,7 +23,7 @@ MAX_LORAS = 8
 MAX_BATCH = 16
 UPSCALER_TYPE = "upscaler"
 
-MUSIC_KEYS = ("dit", "text_encoder", "vae", "lm")
+MUSIC_KEYS = ("dit", "text_encoder", "vae", "lm", "vocoder")
 
 
 def media_keys(media: str) -> tuple:
@@ -287,16 +287,31 @@ def validate_choice(native_models: Optional[dict], media: str,
 
 
 def _check_v1_pairing(choice: dict, reg: dict) -> None:
-    """Raise ``ValueError`` when *choice* picks an ACE-Step v1 checkpoint together with
-    a separate text encoder, VAE or planner, which the checkpoint carries itself."""
+    """Raise ``ValueError`` when *choice* pairs its DiT with slots that model cannot
+    take: an ACE-Step v1 checkpoint holds its own text encoder, VAE and vocoder; an
+    ACE-Step v1 transformer takes its UMT5 text encoder, DCAE and vocoder in those slots
+    and has no planner; an ACE-Step 1.5 DiT has no separate vocoder."""
     from localm.media.acestep_v1 import choice as v1
-    if v1.checkpoint_for(choice.get("dit", ""), reg) is None:
+    from localm.media.acestep_v1 import parts as v1_parts
+    dit = choice.get("dit", "")
+    if v1.checkpoint_for(dit, reg) is not None:
+        extra = [k for k in ("text_encoder", "vae", "vocoder", "lm") if choice.get(k)]
+        if extra:
+            raise ValueError("An ACE-Step v1 checkpoint holds its own text encoder, VAE and "
+                             "vocoder and has no planner; clear the "
+                             + ", ".join(extra) + " choice to use it.")
         return
-    extra = [k for k in ("text_encoder", "vae", "lm") if choice.get(k)]
-    if extra:
-        raise ValueError("An ACE-Step v1 checkpoint holds its own text encoder, VAE and "
-                         "vocoder and has no planner; clear the "
-                         + ", ".join(extra) + " choice to use it.")
+    if v1.transformer_for(dit, reg) is not None:
+        if choice.get("lm"):
+            raise ValueError("ACE-Step v1 has no planner; clear the lm choice to use an "
+                             "ACE-Step v1 transformer.")
+        for slot, role in v1_parts.SLOT_ROLES.items():
+            if choice.get(slot):
+                v1_parts.slot_part(choice[slot], role, reg)
+        return
+    if dit and choice.get("vocoder"):
+        raise ValueError("The vocoder slot applies to an ACE-Step v1 transformer; ACE-Step 1.5 "
+                         "decodes with its VAE. Clear the vocoder choice.")
 
 
 def validate_loras(loras: Optional[list], reg: Optional[dict] = None) -> list:
@@ -326,7 +341,9 @@ def apply_choice(s: dict, choice: dict) -> dict:
     """Settings *s* with *choice* laid over its ``native`` block (a copy).
     When *choice* names a different main ``model`` than the settings, the
     settings' component slots are dropped, so only the choice's own slots and
-    the automatic pick apply to that model."""
+    the automatic pick apply to that model; for music the same holds when the
+    choice's ``dit`` runs on the other engine (ACE-Step v1 or 1.5) than the
+    settings' ``dit``."""
     if not choice:
         return s
     out = dict(s)
@@ -334,9 +351,18 @@ def apply_choice(s: dict, choice: dict) -> dict:
     if "model" in choice and choice["model"] != str(blk.get("model") or "").strip():
         for slot in set(MEDIA_SLOTS["image"]) | set(MEDIA_SLOTS["video"]) | {"high_noise_model"}:
             blk.pop(slot, None)
+    if "dit" in choice and _music_engine_changes(str(blk.get("dit") or ""), choice["dit"]):
+        for slot in MUSIC_KEYS[1:]:
+            blk.pop(slot, None)
     blk.update(choice)
     out["native"] = blk
     return out
+
+
+def _music_engine_changes(configured: str, chosen: str) -> bool:
+    """Whether the music DiT *chosen* runs on another engine than *configured*."""
+    from localm.media.acestep_v1 import choice as v1
+    return configured.strip() != chosen.strip() and v1.is_v1(configured) != v1.is_v1(chosen)
 
 
 def check_request(native_models: Optional[dict], loras: Optional[list],
@@ -353,74 +379,109 @@ def check_request(native_models: Optional[dict], loras: Optional[list],
 
 
 def music_options(reg: Optional[dict] = None) -> dict:
-    """``{component: [{"name", "file"}]}``: the registered GGUFs whose
-    recorded architecture is that ACE-Step component's."""
+    """``{component: [{"name", "file"}]}``: the registered GGUFs whose recorded
+    architecture is that ACE-Step 1.5 component's, plus the ACE-Step v1 models with
+    ``"engine": "acestep-v1"``: all-in-one checkpoints (``"whole": True``) and transformers
+    under ``dit`` (a transformer whose other parts are not all found carries
+    ``missing``, their labels),
+    the UMT5 text encoders, DCAE autoencoders and vocoders under ``text_encoder``,
+    ``vae`` and ``vocoder``."""
     from localm.media.koboldcpp.models import ARCHITECTURES
     if reg is None:
         from localm.config import load_registry
         reg = load_registry()
     from localm.media.acestep_v1 import choice as v1
+    from localm.media.acestep_v1 import parts as v1_parts
     out: dict = {c: [] for c in MUSIC_KEYS}
-    out["dit"].extend({"name": row["name"], "file": row["file"], "engine": v1.PICKER_ENGINE}
+    out["dit"].extend({"name": row["name"], "file": row["file"], "engine": v1.PICKER_ENGINE,
+                       "whole": True}
                       for row in v1.listed_checkpoints(reg))
+    checkpoints = {row["name"] for row in out["dit"]}
+    for row in v1.listed_transformers(reg):
+        if row["name"] in checkpoints:
+            continue
+        item = {"name": row["name"], "file": row["file"], "engine": v1.PICKER_ENGINE}
+        try:
+            found = v1_parts.resolve(Path(row["path"]), {}, reg)
+        except ValueError:
+            found = None
+        if found is not None and found.missing:
+            item["missing"] = [v1_parts.LABELS[m] for m in found.missing]
+        out["dit"].append(item)
+    for slot, role in v1_parts.SLOT_ROLES.items():
+        out[slot].extend({"name": name, "file": _file_name(str(path)), "engine": v1.PICKER_ENGINE}
+                         for name, path in v1_parts.registered_parts(reg, role)
+                         if v1.checkpoint_path(reg.get(name)) is None)
     for name, entry in sorted(reg.items()):
         if not isinstance(entry, dict):
             continue
         arch = entry.get("architecture")
         for comp, want in ARCHITECTURES.items():
             if arch == want:
-                raw = str(entry.get("path") or "")
-                out[comp].append({"name": name,
-                                  "file": raw.replace("\\", "/").rsplit("/", 1)[-1]})
+                out[comp].append({"name": name, "file": _file_name(str(entry.get("path") or ""))})
+    for name, path, reason in _safetensors_15(reg):
+        if reason is None:
+            out["dit"].append({"name": name, "file": _file_name(str(path)), "convert": True})
     return out
 
 
-ACESTEP_V1_REASON = ("ACE-Step v1 transformer alone: the native music backend runs the "
-                     "all-in-one v1 checkpoint, which also holds the text encoder, DCAE and "
-                     "vocoder this file lacks")
-ACESTEP_15_SAFETENSORS_REASON = (
-    "ACE-Step 1.5 as .safetensors: the native music backend runs the ACE-Step 1.5 GGUF "
-    "parts (localm setup-music, or the download offer on the Music page, fetches them); "
-    "ComfyUI may run this file with an ACE-Step 1.5 workflow")
-
-def unsupported_music(reg: Optional[dict] = None) -> list:
-    """``[{"name", "file", "reason"}]``: registered music files the native
-    music backend cannot run, as ``families.music_entry`` classifies them:
-    an ACE-Step v1 transformer without the other parts and an
-    ACE-Step 1.5 transformer as ``.safetensors``, so the picker can say why
-    they are not offered and what runs instead. LoRAs and GGUF files are not
-    read."""
-    from pathlib import Path
-
+def _safetensors_15(reg: dict) -> list:
+    """``[(name, path, reason)]``: the registered ACE-Step 1.5 DiTs stored as
+    ``.safetensors`` (a file or an official folder), *reason* None when the native
+    backend converts them to its GGUF, else why it cannot. LoRAs, GGUF files and network
+    paths are not read."""
+    from localm.media.koboldcpp import convert15
     from localm.media.sdcpp import families
-    if reg is None:
-        from localm.config import load_registry
-        reg = load_registry()
+    from localm.pathsafe import is_unc_or_device_path
     out = []
     for name, entry in sorted(reg.items()):
         if not isinstance(entry, dict) or entry.get("model_type") == "lora":
             continue
-        raw = str(entry.get("path") or "")
-        if Path(raw).suffix.lower() == ".gguf":
+        raw = families.entry_path(entry) or ""
+        if not raw or Path(raw).suffix.lower() == ".gguf" or is_unc_or_device_path(raw):
             continue
-        info = families.music_entry(entry)
-        version = info.detail.get("acestep") if info is not None else None
-        if info is not None and version == "v1" and info.detail.get("checkpoint"):
+        if convert15.dit_prefix(raw) is None:
+            info = families.music_entry(entry)
+            if info is not None and info.detail.get("acestep") == "1.5":
+                out.append((name, Path(raw), "its ACE-Step 1.5 diffusion model tensors cannot "
+                                             "be read from the file"))
             continue
-        reason = {"v1": ACESTEP_V1_REASON, "1.5": ACESTEP_15_SAFETENSORS_REASON}.get(str(version))
-        if reason:
-            out.append({"name": name, "file": raw.replace("\\", "/").rsplit("/", 1)[-1],
-                        "reason": reason})
+        try:
+            tensors, prefix = convert15.plan(raw)
+            if convert15.converted(raw) is None:
+                convert15.config_for(raw, name, {prefix + k: v for k, v in tensors.items()},
+                                     prefix)
+            out.append((name, Path(raw), None))
+        except convert15.ConvertError as e:
+            out.append((name, Path(raw), str(e)))
     return out
+
+
+def _file_name(raw: str) -> str:
+    return raw.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
+def unsupported_music(reg: Optional[dict] = None) -> list:
+    """``[{"name", "file", "reason"}]``: registered ACE-Step 1.5 DiTs stored as
+    ``.safetensors`` that the native backend cannot convert to its GGUF, each with the
+    exact reason, so the picker can say why they are not offered. Every other ACE-Step
+    file is offered (``music_options``)."""
+    if reg is None:
+        from localm.config import load_registry
+        reg = load_registry()
+    return [{"name": name, "file": _file_name(str(path)), "reason": reason}
+            for name, path, reason in _safetensors_15(reg) if reason is not None]
 
 
 def make_music_router(plugin_backend) -> APIRouter:
     """``GET /api/music/native-models``: ``{"components", "unsupported",
-    "current", "current_engine"}`` - the registered files for each
+    "current", "current_engine", "current_kind"}`` - the registered files for each
     ACE-Step component (``music_options``), the registered music checkpoints the
     native backend cannot run with a reason (``unsupported_music``), the settings'
     current choice (file names only), the engine that choice runs on
-    (``"acestep-v1"`` or ``""``, whatever way the setting names the file)."""
+    (``"acestep-v1"`` or ``""``, whatever way the setting names the file) and its kind
+    (``"checkpoint"``, ``"parts"`` or ``""``); ``current_missing`` lists the parts an
+    ACE-Step v1 transformer in the settings lacks."""
     router = APIRouter()
 
     @router.get("/api/music/native-models")
@@ -437,11 +498,23 @@ def make_music_router(plugin_backend) -> APIRouter:
             from localm.config import load_registry
             from localm.media.acestep_v1 import choice as v1
             reg = load_registry()
-            return {"components": music_options(reg),
-                    "unsupported": unsupported_music(reg),
-                    "current": {k: shown_name(str(blk.get(k) or "")) for k in MUSIC_KEYS},
-                    "current_engine": (v1.PICKER_ENGINE
-                                       if v1.checkpoint_for(str(blk.get("dit") or ""), reg) else "")}
+            dit = str(blk.get("dit") or "")
+            kind = ("checkpoint" if v1.checkpoint_for(dit, reg) is not None
+                    else "parts" if v1.transformer_for(dit, reg) is not None else "")
+            out = {"components": music_options(reg),
+                   "unsupported": unsupported_music(reg),
+                   "current": {k: shown_name(str(blk.get(k) or "")) for k in MUSIC_KEYS},
+                   "current_engine": v1.PICKER_ENGINE if kind else "",
+                   "current_kind": kind}
+            if kind == "parts":
+                from localm.media.acestep_v1 import parts as v1_parts
+                try:
+                    found = v1.job_source(blk, reg)
+                except ValueError:
+                    found = None
+                if found is not None and found.missing:
+                    out["current_missing"] = [v1_parts.LABELS[m] for m in found.missing]
+            return out
         try:
             return await run_in_threadpool_bounded(_read, timeout=30.0)
         except ThreadCallTimeout as e:

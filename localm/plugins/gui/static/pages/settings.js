@@ -3953,7 +3953,7 @@ function nativeFieldOptions(name, data) {
   if (name === "music") {
     const c = data.components || {};
     return { native_dit: c.dit, native_text_encoder: c.text_encoder,
-             native_vae: c.vae, native_lm: c.lm };
+             native_vae: c.vae, native_lm: c.lm, native_vocoder: c.vocoder };
   }
   const s = data.slots || {};
   return { native_model: data.models, native_clip_l: s.clip_l, native_clip_g: s.clip_g,
@@ -3970,7 +3970,7 @@ export async function enhanceNativeModelFields(name, controls) {
   if (!route) return;
   const keys = new Set(["native_model", "native_clip_l", "native_clip_g", "native_t5xxl",
     "native_llm", "native_vae", "native_clip_vision", "native_high_noise_model", "native_dit",
-    "native_text_encoder", "native_lm"]);
+    "native_text_encoder", "native_lm", "native_vocoder"]);
   const targets = controls.filter((c) => keys.has(c.field.key));
   if (!targets.length) return;
   let data;

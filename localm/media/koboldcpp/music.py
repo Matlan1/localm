@@ -144,7 +144,7 @@ def generate_wav(native_cfg: dict, choice: str, request: dict, *, plan: bool = T
     say = on_progress or (lambda _m: None)
     order = backend_order(choice)
     resolved = resolve_models(native_cfg, use_lm=plan, pull_missing=False,
-                              on_progress=say, cancel_check=cancel_check)
+                              on_progress=say, cancel_check=cancel_check, convert=True)
     from localm.debuglog import logger
     for path in (resolved.dit, resolved.lm):
         if path:

@@ -488,8 +488,9 @@ def image_cmd(prompt, negative, guidance, cfg, seed, input_image, denoise,
 @click.option("--cfg", type=float, default=None, help="Guidance (default 5.0 with ComfyUI, 15 with ACE-Step v1).")
 @click.option("--diffusion-model", default=None,
               help="Registered model to use as the diffusion model for this song, instead "
-                   "of Settings > Media > Music (an ACE-Step v1 checkpoint selects the "
-                   "ACE-Step v1 engine).")
+                   "of Settings > Media > Music (an ACE-Step v1 checkpoint or transformer "
+                   "selects the ACE-Step v1 engine; an ACE-Step 1.5 .safetensors model is "
+                   "converted once).")
 @click.option("--shift", type=float, default=None, help="Sampler shift (default 3.0 for ACE-Step v1).")
 @click.option("--sampler", default=None,
               help="ACE-Step v1 sampler: euler (default), heun or pingpong.")

@@ -62,7 +62,18 @@ Paths and model names are owner-only settings. Network (UNC) and device paths ar
 ## What it does and does not do
 
 - Two engines. ACE-Step 1.5 runs from its four GGUF parts (planner, text encoder, diffusion
-  model, VAE) on the pinned KoboldCpp. An ACE-Step v1 all-in-one checkpoint such as
+  model, VAE) on the pinned KoboldCpp. An ACE-Step 1.5 diffusion model stored as
+  `.safetensors` (the official `acestep-v15-*` folder with its `model.safetensors`, ComfyUI's
+  split diffusion model, or the diffusion part of ComfyUI's all-in-one file) is offered too:
+  the first song converts it once into the GGUF the runtime loads, with every tensor kept in
+  its stored precision, and later songs reuse the file in `<data dir>/media/acestep15/`. The
+  conversion is announced in the job's log, stops on Stop, checks the free disk space first
+  and leaves nothing behind when it fails. Its configuration is the `config.json` beside the
+  file, else the official one of that model size (turbo when the name says so); the silence
+  latent it needs is the `silence_latent.pt` beside the file, else the one in a registered
+  ACE-Step 1.5 diffusion model GGUF, else the official 3.8 MB file, downloaded. The text
+  encoder, VAE and planner stay the GGUF parts. A file that cannot be converted is listed on
+  the Music page with the exact reason. An ACE-Step v1 all-in-one checkpoint such as
   `ace_step_v1_3.5b.safetensors` (the single-file ComfyUI checkpoint) runs on localm's own
   PyTorch worker, with no ComfyUI: pick it as the diffusion model on the Music page (it holds
   its own text encoder, DCAE and vocoder, so those slots grey out), with `--diffusion-model`
@@ -70,8 +81,14 @@ Paths and model names are owner-only settings. Network (UNC) and device paths ar
   Hugging Face packages, as [gpu-setup.md](gpu-setup.md) describes under "HuggingFace
   Transformers (PyTorch)"; a missing package (protobuf always, py3langid when the lyrics
   have words, pypinyin for Chinese lyrics) is named before anything loads and before a chat
-  model is unloaded. A v1 file that holds only the transformer is listed on the page with
-  what it lacks. Lyrics longer than 4096 tokens and values the model cannot take (a
+  model is unloaded. ACE-Step v1 also runs from its separate parts as the
+  `ACE-Step/ACE-Step-v1-3.5B` repository lays them out: pick the transformer
+  (`ace_step_transformer`, as a folder or its file) as the diffusion model, and its UMT5 text
+  encoder (`umt5-base` with its `tokenizer.json`), DCAE (`music_dcae_f8c8`) and vocoder
+  (`music_vocoder`) are taken from the Text encoder, VAE and Vocoder slots, else from the
+  folder the transformer sits in, else from the registered models. The weights load as they
+  are stored. A part that is not found is named on the page and in the job, which offers the
+  official repository as a download. Lyrics longer than 4096 tokens and values the model cannot take (a
   non-finite or out-of-range guidance scale, more than 200 steps) are refused at the start
   too. Tags beyond 256 tokens are cut, and the job and the track's details say so.
 - ACE-Step v1 songs run from 3 to 240 seconds, with no planner. Leave the lyrics empty for an

@@ -11,6 +11,9 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Added
+- The built-in music backend now runs ACE-Step v1 from its separate parts (transformer, UMT5 text encoder, DCAE and vocoder, as the official repository lays them out) and ACE-Step 1.5 diffusion models stored as `.safetensors`, which are converted once to the native runtime's format; neither is listed as not runnable on the Music page any more, and a v1 transformer whose parts are missing names them and offers the official download.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added

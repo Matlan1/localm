@@ -81,7 +81,7 @@ class MusicRequest(BaseModel):
     model_overrides: dict[str, dict[str, str]] | None = None
     # Native backend only: {component: registered name or "" for the default}
     # laid over Settings > Media > Music for this job (components: dit, text_encoder,
-    # vae, lm).
+    # vae, lm, vocoder).
     native_models: dict[str, str] | None = None
     # Native backend with an ACE-Step v1 checkpoint only; see AceStepV1Options.
     acestep_v1: AceStepV1Options | None = None
