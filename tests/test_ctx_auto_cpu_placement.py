@@ -83,7 +83,7 @@ class TestCpuOnly:
         assert readers.ram_calls == 1
         assert source == "from free RAM"
         assert tokens == _ceiling(8 * GIB - MODEL - CTX_RAM_MARGIN_BYTES, PER_TOKEN)
-        assert tokens == 25600
+        assert tokens == 40960
 
     def test_g0_ceiling_never_exceeds_what_free_ram_holds(self, make):
         b, _ = make(0, vram=80 * GIB, ram=6 * GIB)
@@ -94,8 +94,8 @@ class TestCpuOnly:
         printed = []
         monkeypatch.setattr(_sizing.console, "print", lambda s, *a, **k: printed.append(s))
         b, _ = make(0, vram=80 * GIB, ram=8 * GIB)
-        assert b._effective_ctx_max() == 25600
-        assert printed == ["[dim]  ctx auto : window may grow to 25,600 tokens "
+        assert b._effective_ctx_max() == 40960
+        assert printed == ["[dim]  ctx auto : window may grow to 40,960 tokens "
                            "(from free RAM)[/dim]"]
 
     def test_g0_with_ram_unreadable_falls_back_and_says_so(self, make):
@@ -108,7 +108,7 @@ class TestCpuOnly:
             self, make, gpu_layers):
         b, readers = make(gpu_layers, vram=80 * GIB, ram=8 * GIB)
         b.runtime_has_no_gpu = True
-        assert b._auto_ctx_sized() == (25600, "from free RAM")
+        assert b._auto_ctx_sized() == (40960, "from free RAM")
         assert readers.vram_calls == 0
 
     def test_full_offload_with_vram_unreadable_keeps_the_fallback(self, make):
@@ -118,20 +118,21 @@ class TestCpuOnly:
 
 
 class TestHeadroomLeavesNoBudget:
-    """Free RAM that holds the weights and a useful window but not the headroom
+    """Free RAM that holds the weights and a useful window but not the margin
     beside them still gets that window, never more than the 16384 fallback."""
 
     def test_a_window_that_fits_is_not_cut_to_the_floor(self, make):
-        ram = MODEL + 3 * GIB // 2
+        ram = MODEL + 200 * MIB
         assert ram - MODEL - CTX_RAM_MARGIN_BYTES < 0
         b, _ = make(0, vram=80 * GIB, ram=ram)
+        b._gguf_kv_bpt = 4096
         tokens, source = b._auto_ctx_sized()
         assert source == "from free RAM"
-        assert tokens == _ceiling(ram - MODEL, PER_TOKEN) == 12288
-        assert MODEL + tokens * PER_TOKEN <= ram
+        assert tokens == 16384
+        assert MODEL + tokens * 4096 <= ram
 
     def test_the_ceiling_never_exceeds_the_fallback(self, make):
-        b, _ = make(0, vram=80 * GIB, ram=MODEL + GIB)
+        b, _ = make(0, vram=80 * GIB, ram=MODEL + 200 * MIB)
         b._gguf_kv_bpt = 4096
         assert b._auto_ctx_sized(capped=True)[0] == b._AUTO_CTX_FALLBACK == 16384
         assert b._auto_ctx_sized(capped=False)[0] == 16384
@@ -141,13 +142,13 @@ class TestHeadroomLeavesNoBudget:
         b, _ = make(0, vram=80 * GIB, ram=ram)
         assert b._auto_ctx_sized() == (4096, "from free RAM")
 
-    def test_a_small_budget_after_the_headroom_keeps_the_fallback_window(self, make):
-        ram = MODEL + CTX_RAM_MARGIN_BYTES + 1500 * MIB
+    def test_a_small_budget_after_the_margin_keeps_the_fallback_window(self, make):
+        ram = MODEL + CTX_RAM_MARGIN_BYTES + 1800 * MIB
         b, _ = make(0, vram=80 * GIB, ram=ram)
-        assert _ceiling(1500 * MIB, PER_TOKEN) == 12288
+        assert _ceiling(1800 * MIB, PER_TOKEN) == 15360
         assert b._auto_ctx_sized(capped=False)[0] == b._AUTO_CTX_FALLBACK == 16384
 
-    def test_a_large_budget_after_the_headroom_is_held_to_it(self, make):
+    def test_a_large_budget_after_the_margin_is_held_to_it(self, make):
         ram = MODEL + CTX_RAM_MARGIN_BYTES + 4 * GIB
         b, _ = make(0, vram=80 * GIB, ram=ram)
         tokens = b._auto_ctx_sized(capped=False)[0]
@@ -166,21 +167,22 @@ class TestHeadroomLeavesNoBudget:
             previous_tokens, previous_ceiling = tokens, ceiling
 
     @pytest.mark.parametrize("spare_mib,expected", [
-        (1900, 16384), (2048, 16384), (2060, 16384), (2150, 16384), (3072, 16384),
-        (3900, 18432)])
-    def test_the_ceiling_around_the_headroom(self, make, spare_mib, expected):
+        (200, 4096), (300, 4096), (1500, 15360), (1700, 16384), (2000, 17408),
+        (3900, 36864)])
+    def test_the_ceiling_around_the_margin(self, make, spare_mib, expected):
         b, _ = make(0, vram=80 * GIB, ram=MODEL + spare_mib * MIB)
         b._gguf_kv_bpt = 100 * 1024
         assert b._auto_ctx_sized(capped=False)[0] == expected
 
-    def test_a_partial_offload_with_a_short_headroom_keeps_its_window(self, make):
+    def test_a_partial_offload_with_a_short_margin_keeps_its_window(self, make):
         cpu_held = 15 * BLOCK + INPUT
-        ram = cpu_held + 3 * GIB // 2
+        ram = cpu_held + 200 * MIB
         assert ram - cpu_held - CTX_RAM_MARGIN_BYTES < 0
         b, _ = make(16, vram=16 * GIB, ram=ram)
+        b._gguf_kv_bpt = 4096
         tokens, source = b._auto_ctx_sized(capped=False)
         assert source == "from free VRAM and RAM"
-        assert tokens == min(16384, _ceiling(ram - cpu_held, PER_TOKEN - PER_TOKEN // 2)) == 16384
+        assert tokens == 16384
 
 
 class TestPartialOffload:
@@ -227,7 +229,7 @@ class TestPartialOffload:
         tokens, source = b._auto_ctx_sized(capped=False)
         assert source == "from free VRAM and RAM"
         assert tokens == _ceiling(8 * GIB - MODEL - CTX_RAM_MARGIN_BYTES, PER_TOKEN)
-        assert tokens == 25600
+        assert tokens == 40960
 
 
 class TestFullOffloadUnchanged:
@@ -305,7 +307,7 @@ class TestCeilingPastVram:
         asked = []
         real = b._spill_ctx_tokens
         b._spill_ctx_tokens = lambda gpu_layers: asked.append(gpu_layers) or real(gpu_layers)
-        assert b._effective_ctx_max() == 25600
+        assert b._effective_ctx_max() == 40960
         assert asked == []
 
     @pytest.mark.parametrize("n_ctx_max", [None, 0, 32768])

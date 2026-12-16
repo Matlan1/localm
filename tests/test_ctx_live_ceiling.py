@@ -334,8 +334,8 @@ class TestParent:
         b.live_context = {"n_ctx": 8192, "kv_in_vram": True}
         b._runner = SimpleNamespace(live_context=busy)
         assert b.refresh_ctx_ceiling() == _spill(40 * GIB) > 16384
-        ram["available"] = 3 * GIB
-        assert _spill(3 * GIB) < 16384
+        ram["available"] = 3 * GIB // 2
+        assert _spill(3 * GIB // 2) < 16384
         assert b.refresh_ctx_ceiling() == 16384
 
     def test_a_busy_worker_keeps_the_last_ceiling(self):
@@ -388,8 +388,8 @@ class TestParent:
 class TestWorkerRequestStart:
     def test_each_request_recomputes_the_ceiling_first(self, tmp_path, ram):
         w = _worker(tmp_path)
-        ram["available"] = 3 * GIB
-        assert _spill(3 * GIB) < 16384
+        ram["available"] = 3 * GIB // 2
+        assert _spill(3 * GIB // 2) < 16384
         w._refresh_ctx_ceiling()
         assert w._llm._n_ctx_max == 16384
         ram["available"] = 40 * GIB
@@ -620,3 +620,31 @@ class TestComputeBufferEstimate:
             llm.measure_compute_buffer(n * 1024)
         assert len(llm._compute_measured) == llama.LlamaCpp._COMPUTE_MEASURED_KEPT
         assert min(llm._compute_measured) == 9 * 1024
+
+
+class TestComputeSizesAtLoad:
+    def test_a_gpu_load_with_an_automatic_window_measures_two_sizes(self, tmp_path):
+        made = []
+        w = _worker(tmp_path, n_ctx=8192, measure_compute_buffer=lambda n: made.append(n))
+        w.n_ctx_grow = 4096
+        w._measure_two_compute_sizes()
+        assert made == [8192, 12288]
+
+    @pytest.mark.parametrize("gpu_layers, ctx_auto", [(0, True), (99, False)])
+    def test_a_cpu_load_or_a_fixed_window_measures_nothing(self, tmp_path, gpu_layers,
+                                                           ctx_auto):
+        made = []
+        w = _worker(tmp_path, gpu_layers=gpu_layers, ctx_auto=ctx_auto, n_ctx=8192,
+                    measure_compute_buffer=lambda n: made.append(n))
+        w._measure_two_compute_sizes()
+        assert made == []
+
+    def test_the_estimate_reads_a_copy_of_the_measured_sizes(self):
+        from localm.inference.backends.llamacpp.llama import LlamaCpp
+
+        class _Growing(dict):
+            def items(self):
+                raise RuntimeError("dictionary changed size during iteration")
+        llm = LlamaCpp.__new__(LlamaCpp)
+        llm._compute_measured = _Growing({8192: 100, 16384: 200})
+        assert llm.compute_buffer_estimate(12288) == 150

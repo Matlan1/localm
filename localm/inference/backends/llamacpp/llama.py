@@ -4572,7 +4572,7 @@ class LlamaCpp:
         line through the two measured sizes nearest to *n_ctx*, rounded up and
         at least the larger of the two when *n_ctx* lies above both. None
         with fewer than two measured sizes."""
-        measured = self._compute_measured or {}
+        measured = dict(self._compute_measured or {})
         n_ctx = int(n_ctx)
         if n_ctx in measured:
             return measured[n_ctx]
