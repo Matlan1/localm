@@ -20,7 +20,7 @@ function boot({ saved = SAVED, saves = [], sends = [], saveStatus = 200, gate = 
       if (gate) await gate;
       return reply(saveStatus < 400 ? (saves.shift() || saved) : { detail: "disk full" }, saveStatus);
     }
-    if (u.startsWith("/api/bug-report")) {
+    if (u.startsWith("/api/bug-report") && !u.includes("?group=")) {
       calls.push({ url: u, body: JSON.parse(opts.body) });
       return reply(sends.shift() || { uploaded: true });
     }
@@ -46,7 +46,7 @@ for (const kind of ["feedback", "suggestion"]) {
   test(`${kind}: the text is saved, reviewed, and sent only when confirmed`, async () => {
     const { $, calls } = boot({ sends: [{ uploaded: true, issue_url: "https://example.invalid/7" }] });
     await review($, kind, "  hello there ");
-    assert.deepEqual(calls, [{ url: "/api/feedback", body: { kind, text: "hello there" } }]);
+    assert.deepEqual(calls, [{ url: "/api/feedback", body: { kind, text: "hello there", attachment_ids: [] } }]);
     assert.equal($(`${kind}-review`).hidden, false);
     assert.equal($(`${kind}-preview`).value, SAVED.report_markdown);
     assert.equal($(`${kind}-upload`).hidden, true, "one primary button at a time");

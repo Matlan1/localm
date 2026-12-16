@@ -5,6 +5,7 @@ A report is uploaded only on the user's menu choice or an explicit send flag.
 
 from __future__ import annotations
 
+import re
 import webbrowser
 from pathlib import Path
 from typing import Optional
@@ -13,6 +14,7 @@ from localm.bugreport._common import console, MAINTAINER_EMAIL
 from localm.console import markup_safe
 from localm.bugreport.errors import LocalmError, RateLimitedError
 from localm.bugreport.assembly import build_report
+from localm.bugreport.attachments import AttachmentRefused, load_files, file_lines, sidecar_dir
 from localm.bugreport.transport import SEND_ANYWAY_EFFECT, SEND_ANYWAY_FLAG, mailto_url
 import localm.bugreport as _br
 
@@ -147,9 +149,11 @@ def offer_to_send(summary: str, path: Optional[Path], text: str, *,
     # upload endpoint is configured does not renumber the always-present channels
     # (email is [2], self [3] regardless of the upload option).
     actions = {}
+    listed = _listed_files(path, text)
     if can_upload:
+        extra = f" and its {_file_count(listed)}: {_file_list(listed)}" if listed else ""
         console.print("  [1] Send to the maintainer now  "
-                      "[dim](uploads the report - no GitHub account needed)[/dim]")
+                      f"[dim](uploads the report{markup_safe(extra)} - no GitHub account needed)[/dim]")
         actions["1"] = "upload"
     console.print("  [2] Email the maintainer  [dim](opens your mail app, works anywhere)[/dim]")
     console.print(f"  [3] I'll send it myself   [dim](Discord / email to {MAINTAINER_EMAIL})[/dim]")
@@ -180,14 +184,63 @@ def offer_to_send(summary: str, path: Optional[Path], text: str, *,
             from localm import procs
             procs.open_for_user(open_browser, mailto_url(*report, kind=kind))
             console.print(f"[green]Opened your mail app to {MAINTAINER_EMAIL}.[/green]")
+            _say_files_stay(path)
         elif action == "self":
             console.print(f"[dim]Thanks. Send {markup_safe(where)} to {MAINTAINER_EMAIL} or on "
                           "Discord when you can.[/dim]", soft_wrap=True)
+            _say_files_stay(path)
         else:
             console.print("[dim]No report sent. It is saved if you change your mind.[/dim]")
     except Exception:
         console.print("[yellow]Could not open that automatically - the report is at "
                       f"{markup_safe(where)}.[/yellow]", soft_wrap=True)
+
+
+_FILE_ENTRY = re.compile(r"^- (.+?) \([^,()]+, (\d+) bytes,")
+
+
+def _listed_files(path: Optional[Path], text: str = "") -> list:
+    """``(name, bytes)`` of each file the report at *path* lists (*text* when no file
+    was saved), in report order."""
+    try:
+        body = path.read_text(encoding="utf-8") if path is not None else text
+    except (OSError, UnicodeDecodeError):
+        return []
+    out = []
+    for line in file_lines(body):
+        m = _FILE_ENTRY.match(line)
+        if m:
+            out.append((m.group(1), int(m.group(2))))
+    return out
+
+
+def _file_count(listed: list) -> str:
+    return f"{len(listed)} file" + ("" if len(listed) == 1 else "s")
+
+
+def _file_list(listed: list) -> str:
+    return ", ".join(f"{name} ({size // 1024 or 1} KB)" for name, size in listed)
+
+
+def _say_files_sent(path: Optional[Path], body: str) -> None:
+    """Before an upload: name the files that go with the report and where they are."""
+    listed = _listed_files(None, body)
+    if not listed:
+        return
+    where = f" from {sidecar_dir(path)}" if path is not None else ""
+    console.print(f"[yellow]Uploading {_file_count(listed)} with the report{markup_safe(where)}: "
+                  f"{markup_safe(_file_list(listed))}[/yellow]", soft_wrap=True)
+
+
+def _say_files_stay(path: Optional[Path]) -> None:
+    """After a report goes by email or by hand: say where its files are, which an email
+    does not carry, when it has any."""
+    if path is None:
+        return
+    folder = sidecar_dir(path)
+    if folder.is_dir():
+        console.print("[yellow]The files of this report are not part of an email. Attach the files "
+                      f"in {markup_safe(str(folder))} yourself.[/yellow]", soft_wrap=True)
 
 
 def _send_anyway_offer(command: str = "localm bug-report") -> str:
@@ -212,16 +265,20 @@ def _auto_send(summary: str, path: Optional[Path], text: str,
                       f"saved at {markup_safe(where)}; email it to {MAINTAINER_EMAIL} "
                       "instead.[/yellow]", soft_wrap=True)
         return False
+    files = _saved_files(path, body)
+    if files is None:
+        return False
+    _say_files_sent(path, body)
     try:
         res = _br.upload_report(summary, body, url=up_url, token=up_token,
-                                send_anyway=send_anyway, kind=kind)
+                                send_anyway=send_anyway, kind=kind, attachments=files)
     except RateLimitedError as e:
         import time as _time
         console.print(f"[yellow]Rate limited. Retrying in {e.retry_after}s...[/yellow]")
         _time.sleep(e.retry_after)
         try:
             res = _br.upload_report(summary, body, url=up_url, token=up_token,
-                                    send_anyway=send_anyway, kind=kind)
+                                    send_anyway=send_anyway, kind=kind, attachments=files)
         except LocalmError as e2:
             console.print(f"[yellow]Still could not send it.[/yellow] "
                           f"{e2.hint or e2.reason}")
@@ -237,6 +294,23 @@ def _auto_send(summary: str, path: Optional[Path], text: str,
         return False
     _print_sent(res)
     return True
+
+
+def _saved_files(path: Optional[Path], body: str):
+    """The files saved beside the report *path* that *body* still lists, or None after
+    saying so when they cannot be read or the report lists one that is not saved, so
+    nothing is sent. Empty when no file was saved and the text lists no file."""
+    try:
+        if path is None:
+            if file_lines(body):
+                raise AttachmentRefused(
+                    "The report could not be saved with its files, so it cannot upload them. "
+                    "Attach them again.")
+            return []
+        return load_files(path, body, require_all=True)
+    except AttachmentRefused as e:
+        console.print(f"[yellow]Nothing was sent. {markup_safe(e.reason)}[/yellow]", soft_wrap=True)
+        return None
 
 
 def _print_sent(res) -> None:
@@ -275,9 +349,13 @@ def _upload_with_retries(summary: str, path: Optional[Path], text: str, up_url, 
         report = _read_report(summary, path, text, where)
         if report is None:
             return
+        files = _saved_files(path, report[1])
+        if files is None:
+            return
+        _say_files_sent(path, report[1])
         try:
             res = _br.upload_report(report[0], report[1], url=up_url, token=up_token,
-                                    send_anyway=send_anyway, kind=kind)
+                                    send_anyway=send_anyway, kind=kind, attachments=files)
             _print_sent(res)
             break
         except RateLimitedError as e:

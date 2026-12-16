@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Added
+
+- **Bug reports, feedback and suggestions can carry files.** In Settings > Report a bug, Feedback and Suggestion, and with `localm bug-report --attach FILE` or `localm feedback --attach FILE`, you can attach screenshots (PNG, JPEG, GIF or WebP) and JSON, YAML, log, text, Markdown and CSV files (up to 5, 4 MB each once cleaned). localm replaces secret-named values, personal paths and email addresses in text files and removes the hidden details (location, camera) of a screenshot, which you can also black out by hand; the review step shows every file that will be uploaded, a text file in its cleaned form. The files are uploaded with the report when you send it and the issue links them: a screenshot is shown, a text file is one line with its name and size that opens as plain text, and the contents of a file are never put into the issue text. Only obvious secrets are removed, so read each file first. The files are deleted from the server 7 days after the issue closes. A file cannot be attached when the bug-report server cannot take that kind of file yet or has reached its storage limit, and the page says so and offers one button that leaves those files out and sends the text; with Network access off it is checked when you choose Send anyway. If you send a report by email instead, localm tells you where its files are so you can attach them yourself. The saved files stay in a folder beside the report until you delete the folder; on Linux and macOS only you can read it, on Windows it keeps the rights of the folder it is in.
+
 ### Changed
 
 - **The managed ComfyUI moved from v0.47.0 to v0.49.0.** A new managed install gets it; for one you already have, run `localm comfy update --reinstall-requirements` so ComfyUI's own Python packages (its frontend and workflow templates) move with it.

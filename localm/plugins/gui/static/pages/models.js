@@ -8,6 +8,7 @@ import { pickDirectory } from "../app/picker.js";
 import { $, GIB, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
+import { bugAttachmentIds, bugAttachmentsBlocked, offerBugLeaveOut, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewFiles, stagedFiles } from "../app/bugreport-attachments.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
 import { refreshModels, showKeyGate, switchModel, toastLoadResult } from "../app/models-sidebar.js";
@@ -2134,6 +2135,7 @@ function _showBugReview(markdown) {
   } else {
     _showBugSendAnyway(false);
     if (panel) panel.hidden = true;
+    showReviewFiles(null);
     if (preview) preview.value = "";
     if (upBtn && _bugUploadWasHidden !== null) upBtn.hidden = _bugUploadWasHidden;
     _bugUploadWasHidden = null;
@@ -2148,6 +2150,7 @@ function _showBugSendAnyway(show) {
 }
 
 function _clearBugFields() {
+  clearBugAttachments();
   $("bug-desc").value = "";
   if ($("bug-expected")) $("bug-expected").value = "";
   if ($("bug-happened")) $("bug-happened").value = "";
@@ -2176,6 +2179,8 @@ export async function submitBugReport(review) {
   // Either "what were you doing" or "what happened" alone is enough to save,
   // mirroring the server's own "description or what_happened" check.
   if (!desc && !happened) { toast(t("settings.bug.describeFirst"), true); return; }
+  const blocked = bugAttachmentsBlocked();
+  if (blocked) { toast(blocked, true); offerBugLeaveOut(() => submitBugReport(review)); return; }
   const includeLog = !!($("bug-include-log") && $("bug-include-log").checked);
   const saveBtn = $("bug-send"), upBtn = $("bug-upload");
   if (saveBtn) saveBtn.disabled = true;
@@ -2197,11 +2202,16 @@ export async function submitBugReport(review) {
       method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaders() },
       body: JSON.stringify({ description: desc, what_i_expected: expected,
-        what_happened: happened, include_log: includeLog, client }),
+        what_happened: happened, include_log: includeLog, client,
+        attachment_ids: bugAttachmentIds() }),
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.detail || r.statusText);
     const where = data.path || data.filename || t("settings.bug.unnamedReport");
+    const sentFiles = stagedFiles();
+    const filesNote = data.files_folder
+      ? " " + t("settings.bug.filesFolder", { folder: data.files_folder }) : "";
+    clearBugAttachments();
     // Stash the saved report so "Download report" can hand it to the tester.
     _lastBugReport = data.report_markdown
       ? { markdown: data.report_markdown, filename: data.filename || "bug-report.md" }
@@ -2210,9 +2220,10 @@ export async function submitBugReport(review) {
     if (review && data.report_markdown && data.report_sha256 && data.filename) {
       _reviewedBugReport = { filename: data.filename, sha256: data.report_sha256, where };
       _showBugReview(data.report_markdown);
+      showReviewFiles(sentFiles);
       if (out) {
         out.hidden = false;
-        out.textContent = t("settings.bug.reviewPrompt", { where });
+        out.textContent = t("settings.bug.reviewPrompt", { where }) + filesNote;
       }
       return;
     }
@@ -2223,7 +2234,7 @@ export async function submitBugReport(review) {
       } else {
         const maintainerSuffix = data.maintainer
           ? t("settings.bug.maintainerSuffix", { maintainer: data.maintainer }) : "";
-        out.textContent = t("settings.bug.saved", { where }) + maintainerSuffix;
+        out.textContent = t("settings.bug.saved", { where }) + maintainerSuffix + filesNote;
       }
     }
     if (!review && data.saved) _clearBugFields();
@@ -2429,6 +2440,7 @@ renderRecentErrors();
 document.addEventListener("localm:language", () => renderRecentErrors());
 if ($("recent-errors-clear")) $("recent-errors-clear").onclick = () => clearRecentGuiErrors();
 
+initBugAttachments();
 if ($("bug-send")) $("bug-send").onclick = () => submitBugReport(false);
 if ($("bug-upload")) $("bug-upload").onclick = () => submitBugReport(true);
 if ($("bug-confirm-send")) $("bug-confirm-send").onclick = () => sendReviewedBugReport();
@@ -3535,6 +3547,8 @@ function initFeedbackCard(kind) {
   const at = (part) => $(`${kind}-${part}`);
   const text = at("text"), result = at("result"), save = at("save"), upload = at("upload");
   if (!text) return;
+  const files = createAttachmentArea(kind, `sec-${kind}`);
+  files.init();
   // The saved text on review ({ filename, sha256, where, shown }) and whether
   // sending is offered. ``shown`` is the text the review box was filled with.
   let reviewed = null;
@@ -3546,6 +3560,7 @@ function initFeedbackCard(kind) {
     for (const b of buttons) b.disabled = on;
     text.readOnly = on || !!reviewed;
     at("preview").readOnly = on;
+    if (at("attach-pick")) at("attach-pick").disabled = on || !!reviewed;
   };
   const say = (message) => { result.hidden = false; result.textContent = message; };
   const layout = () => {
@@ -3553,9 +3568,11 @@ function initFeedbackCard(kind) {
     save.hidden = canUpload || !!reviewed;
     upload.hidden = !canUpload || !!reviewed;
     text.readOnly = working || !!reviewed;
+    if (at("attach-pick")) at("attach-pick").disabled = working || !!reviewed;
   };
   const close = () => {
     reviewed = null;
+    files.showReview(null);
     at("preview").value = "";
     at("anyway").hidden = true;
     layout();
@@ -3565,27 +3582,34 @@ function initFeedbackCard(kind) {
     const body = text.value.trim();
     if (reviewed) return;
     if (!body) { toast(t("settings.feedback.empty"), true); return; }
+    const blocked = files.blocked();
+    if (blocked) { toast(blocked, true); files.offerLeaveOut(() => submit(review)); return; }
     busy(true);
     try {
       const r = await fetch("/api/feedback", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders() },
-        body: JSON.stringify({ kind, text: body }),
+        body: JSON.stringify({ kind, text: body, attachment_ids: files.ids() }),
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.detail || r.statusText);
       const where = data.path || data.filename || t("settings.bug.unnamedReport");
+      const sentFiles = files.files();
+      const filesNote = data.files_folder
+        ? " " + t("settings.bug.filesFolder", { folder: data.files_folder }) : "";
+      files.clear();
       if (review && data.report_markdown && data.report_sha256 && data.filename) {
         reviewed = { filename: data.filename, sha256: data.report_sha256, where,
           shown: data.report_markdown };
         at("preview").value = data.report_markdown;
-        say(t("settings.feedback.reviewPrompt", { where }));
+        files.showReview(sentFiles);
+        say(t("settings.feedback.reviewPrompt", { where }) + filesNote);
       } else if (review) {
         result.hidden = false;
         showInlineError(result, t("settings.bug.reviewUnavailable", { where }));
       } else {
         say(t("settings.bug.saved", { where }) + (data.maintainer
-          ? t("settings.bug.maintainerSuffix", { maintainer: data.maintainer }) : ""));
+          ? t("settings.bug.maintainerSuffix", { maintainer: data.maintainer }) : "") + filesNote);
         text.value = "";
       }
     } catch (e) {
@@ -3622,6 +3646,7 @@ function initFeedbackCard(kind) {
     reviewed = { filename: data.filename, sha256: data.report_sha256, where,
       shown: data.report_markdown };
     at("preview").value = data.report_markdown;
+    files.refreshReview(data.report_markdown);
     if (data.text_changed !== false) {
       say(t("settings.feedback.editChanged", { where }));
       return false;
