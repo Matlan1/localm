@@ -11,6 +11,7 @@ import wave
 
 from . import V1BudgetRefused, V1Error, constants, decode, sampler, text
 from .options import SamplerOptions
+from .parts import source_key
 from .weights import TAG_MAX_TOKENS
 
 GIB = 1024 ** 3
@@ -135,6 +136,9 @@ def write_wav(pcm, out_path: str) -> None:
 def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
     """Generate one song for *payload* and write it to ``payload["out_path"]``.
 
+    ``payload["model_path"]`` is the path of an all-in-one checkpoint or a part set dict
+    (``parts.PartSet.as_dict``).
+
     *cache* holds the loaded components between jobs (keys ``key`` and ``components``).
     ``payload["commit_bytes"]``, when set, is the memory the machine could still commit when
     the job was sent (None or absent: unknown); a CPU run is refused when it cannot hold the
@@ -160,7 +164,7 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
     else:
         dtype = torch.float32
         from .weights import float32_bytes, import_runtime
-        if cache.get("key") != (payload["model_path"], "cpu", str(dtype)):
+        if cache.get("key") != (source_key(payload["model_path"]), "cpu", str(dtype)):
             cache.clear()
             gc.collect()
         import_runtime()
@@ -195,7 +199,7 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
 
     if cuda:
         torch.cuda.reset_peak_memory_stats(torch.device(device))
-    key = (payload["model_path"], device, str(dtype))
+    key = (source_key(payload["model_path"]), device, str(dtype))
     if cache.get("key") != key:
         cache.clear()
         if cuda:

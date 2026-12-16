@@ -9,7 +9,7 @@ import { loadAppWithPages, runScript } from "./harness.mjs";
 
 const CASES = JSON.parse(readFileSync(
   fileURLToPath(new URL("./fixtures/acestep-v1-inert-cases.json", import.meta.url)), "utf8"));
-const V1 = { name: "ace_step_v1_3.5b", file: "ace_step_v1_3.5b.safetensors", engine: "acestep-v1" };
+const V1 = { name: "ace_step_v1_3.5b", file: "ace_step_v1_3.5b.safetensors", engine: "acestep-v1", whole: true };
 const DIT15 = { name: "dit15", file: "dit15.gguf" };
 
 function setup({ current = {}, currentEngine = "" } = {}) {

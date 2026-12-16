@@ -285,7 +285,11 @@ which models:
   (`cache/comgr` on AMD ROCm) and package and download caches. On AMD ROCm the driver
   also makes empty `comgr-<pid>-...` folders in the temp folder; localm removes those of
   its own processes when they end, or at its next start (`<data dir>/run/comgr-temp/`
-  lists the running ones by process id and start time).
+  lists the running ones by process id and start time). `cache/acestep15/` holds the
+  native-runtime copy of an ACE-Step 1.5 diffusion model you registered as
+  `.safetensors` (made by its first song, as large as the model) with a note of its
+  source; it is removed with the saved data, and when that model is removed from the list
+  or its file changes.
 
 ### Another localm instance answering for this one
 

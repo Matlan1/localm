@@ -22,6 +22,7 @@ DCAE_PREFIX = "vae.dcae."
 VOCODER_PREFIX = "vae.vocoder."
 VOCODER_UNUSED = ("mel_transform.",)
 TAG_MAX_TOKENS = 256
+HEADER_MAX_BYTES = 100 * 1024 * 1024
 
 _PARTS = (
     ("DiT transformer", lambda k: k.startswith(DIT_PREFIX)),
@@ -57,6 +58,8 @@ class CheckpointFile:
         self._file = open(path, "rb")
         try:
             (size,) = struct.unpack("<Q", self._file.read(8))
+            if size > HEADER_MAX_BYTES:
+                raise ValueError(f"the header claims {size} bytes")
             header = json.loads(self._file.read(size))
             if isinstance(header, dict):
                 header.pop("__metadata__", None)
@@ -111,18 +114,29 @@ def _unreadable(name: str, dtype_name: str) -> str:
             "cannot read; use another ACE-Step v1 all-in-one checkpoint")
 
 
-def check_checkpoint(path) -> None:
-    """Raise :class:`V1Error` when the header of the checkpoint at *path* cannot be read, or
-    stores a tensor of a model part in a dtype the engine does not read. Reads the header
-    only and does not import torch."""
-    prefixes = (DIT_PREFIX, UMT5_PREFIX, DCAE_PREFIX, VOCODER_PREFIX, SPIECE_KEY)
-    try:
-        with CheckpointFile(path) as handle:
-            for name in _names(handle):
-                if name.startswith(prefixes) and handle.dtype_name(name) not in _DTYPES:
-                    raise V1Error(_unreadable(name, handle.dtype_name(name)))
-    except (OSError, ValueError, struct.error) as e:
-        raise V1Error(f"The checkpoint header cannot be read: {e}") from e
+def check_checkpoint(source) -> None:
+    """Raise :class:`V1Error` when a header of *source* (an all-in-one checkpoint path or
+    a part set dict, ``parts.PartSet.as_dict``) cannot be read, or stores a tensor of a
+    model part in a dtype the engine does not read. Reads the headers only and does not
+    import torch."""
+    for path, prefixes in _files(source):
+        try:
+            with CheckpointFile(path) as handle:
+                for name in names_of(handle):
+                    if name.startswith(prefixes) and handle.dtype_name(name) not in _DTYPES:
+                        raise V1Error(_unreadable(name, handle.dtype_name(name)))
+        except (OSError, ValueError, struct.error) as e:
+            raise V1Error(f"The checkpoint header cannot be read ({Path(path).name}): {e}") from e
+
+
+def _files(source) -> list:
+    """``[(path, prefixes)]``: the files of *source* and the tensor-name prefixes of the
+    model parts each holds."""
+    if isinstance(source, dict):
+        prefixes = source.get("prefixes") or {}
+        return [(source[role], (prefixes.get(role, ""),))
+                for role in ("dit", "umt5", "dcae", "vocoder")]
+    return [(source, (DIT_PREFIX, UMT5_PREFIX, DCAE_PREFIX, VOCODER_PREFIX, SPIECE_KEY))]
 
 
 ARENA_MIN_BYTES = 1 << 20
@@ -164,7 +178,7 @@ class _CpuArena:
         return Arena()
 
 
-def _names(handle) -> list:
+def names_of(handle) -> list:
     """The tensor names of *handle* (a :class:`CheckpointFile` or a safetensors handle)."""
     return list(handle.keys())
 
@@ -173,7 +187,7 @@ def part_bytes(handle, prefix, itemsize: int) -> int:
     """Bytes the tensors of *handle* under *prefix* take stored with *itemsize*-byte
     elements, each padded for placement in an arena."""
     return sum(-(-math.prod(handle.shape(k)) * itemsize // _ARENA_ALIGN) * _ARENA_ALIGN
-               for k in _names(handle) if k.startswith(prefix))
+               for k in names_of(handle) if k.startswith(prefix))
 
 
 def missing_parts(keys) -> list:
@@ -208,7 +222,7 @@ def load_into(module, handle, prefix: str, tolerated=()) -> None:
     prefixes are ignored; any other unexpected, missing or mis-shaped key raises
     :class:`V1Error`. Tied tensors count as present when their twin is."""
     own = module.state_dict()
-    stored = {k[len(prefix):]: k for k in _names(handle) if k.startswith(prefix)}
+    stored = {k[len(prefix):]: k for k in names_of(handle) if k.startswith(prefix)}
     unexpected = sorted(k for k in stored if k not in own and not k.startswith(tuple(tolerated)))
     if unexpected:
         raise V1Error(f"The checkpoint has tensors this model does not use: "
@@ -233,13 +247,17 @@ def _config(name: str) -> dict:
     return {k: v for k, v in data.items() if not k.startswith("_")}
 
 
-def float32_bytes(path: str) -> int:
-    """Bytes the transformer, UMT5 encoder, autoencoder and vocoder of the checkpoint at
-    *path* take as float32 weights, from the file's header alone."""
-    prefixes = (DIT_PREFIX, UMT5_PREFIX, DCAE_PREFIX, VOCODER_PREFIX)
-    with CheckpointFile(path) as handle:
-        return sum(math.prod(handle.shape(key)) * 4
-                   for key in _names(handle) if key.startswith(prefixes))
+def float32_bytes(source) -> int:
+    """Bytes the transformer, UMT5 encoder, autoencoder and vocoder of *source* (an
+    all-in-one checkpoint path or a part set dict) take as float32 weights, from the
+    headers alone."""
+    total = 0
+    for path, prefixes in _files(source):
+        prefixes = tuple(p for p in prefixes if p != SPIECE_KEY)
+        with CheckpointFile(path) as handle:
+            total += sum(math.prod(handle.shape(key)) * 4 for key in names_of(handle)
+                         if key.startswith(prefixes) and key != SPIECE_KEY)
+    return total
 
 
 @contextlib.contextmanager
@@ -277,38 +295,94 @@ def import_runtime() -> None:
     from .vendor import ace_step_transformer, music_vocoder  # noqa: F401
 
 
-def load_components(path: str, device: str, dtype) -> Components:
+def load_components(source, device: str, dtype) -> Components:
     """Build the transformer, UMT5 encoder (both in *dtype*), autoencoder and vocoder
-    (float32), the prompt tokenizer and the lyric tokenizer from the all-in-one
-    checkpoint at *path*, on *device*. Raises :class:`V1Error` naming any missing part."""
+    (float32), the prompt tokenizer and the lyric tokenizer on *device* from *source*:
+    the path of an all-in-one checkpoint, or a part set dict (``parts.PartSet.as_dict``:
+    one weights file per part and the UMT5 ``tokenizer.json``). Raises :class:`V1Error`
+    naming any missing part."""
+    if isinstance(source, dict):
+        prefixes = source.get("prefixes") or {}
+        with contextlib.ExitStack() as stack:
+            opened: dict = {}
+            loads = {}
+            for role in ("dit", "umt5", "dcae", "vocoder"):
+                path = source[role]
+                if path not in opened:
+                    opened[path] = stack.enter_context(CheckpointFile(path))
+                loads[role] = (opened[path], prefixes.get(role, ""))
+            modules = _build_and_load(loads, device, dtype)
+            tokenizer = _tokenizer_from_source(source["tokenizer"], opened)
+        return _finish(modules, tokenizer)
+    with CheckpointFile(source) as handle:
+        missing = missing_parts(handle.keys())
+        if missing:
+            raise V1Error("This file is not a complete ACE-Step v1 checkpoint; it lacks: "
+                          + ", ".join(missing))
+        modules = _build_and_load({"dit": (handle, DIT_PREFIX), "umt5": (handle, UMT5_PREFIX),
+                                   "dcae": (handle, DCAE_PREFIX),
+                                   "vocoder": (handle, VOCODER_PREFIX)}, device, dtype)
+        spiece = bytes(handle.get_tensor(SPIECE_KEY).cpu().numpy().tobytes())
+    return _finish(modules, build_tokenizer(spiece))
+
+
+def _tokenizer_from_source(path: str, opened: dict):
+    """The UMT5 prompt tokenizer at *path*: a ``tokenizer.json``, or a checkpoint file
+    that stores the sentencepiece model (open in *opened*, path -> handle, or opened
+    here). Truncates at 256 tokens like :func:`build_tokenizer`."""
+    from tokenizers import Tokenizer
+
+    if Path(path).suffix.lower() == ".safetensors":
+        handle = opened.get(path)
+        if handle is None:
+            with CheckpointFile(path) as own:
+                spiece = bytes(own.get_tensor(SPIECE_KEY).cpu().numpy().tobytes())
+        else:
+            spiece = bytes(handle.get_tensor(SPIECE_KEY).cpu().numpy().tobytes())
+        return build_tokenizer(spiece)
+    try:
+        tokenizer = Tokenizer.from_file(str(path))
+    except Exception as e:  # noqa: BLE001
+        raise V1Error(f"The UMT5 tokenizer {path} cannot be read: {e}") from e
+    tokenizer.enable_truncation(TAG_MAX_TOKENS)
+    return tokenizer
+
+
+def _build_and_load(sources: dict, device: str, dtype) -> tuple:
+    """``(dit, umt5, dcae, vocoder)`` built from the vendored configs on *device* and
+    loaded from *sources* (role -> ``(open file, tensor-name prefix)``)."""
     import torch
     from diffusers.models.autoencoders.autoencoder_dc import AutoencoderDC
-    from tokenizers import Tokenizer
     from transformers import UMT5Config, UMT5EncoderModel
 
     from .vendor.ace_step_transformer import ACEStepTransformer2DModel
     from .vendor.music_vocoder import ADaMoSHiFiGANV1
 
-    with CheckpointFile(path) as handle:
-        missing = missing_parts(handle.keys())
-        if missing:
-            raise V1Error("This file is not a complete ACE-Step v1 checkpoint; it lacks: "
-                          + ", ".join(missing))
-        size = torch.empty((), dtype=dtype).element_size()
-        dit = build_on(lambda: ACEStepTransformer2DModel(**_config("dit.json")), device, dtype,
-                       part_bytes(handle, DIT_PREFIX, size))
-        umt5 = build_on(lambda: UMT5EncoderModel(UMT5Config.from_dict(_config("umt5.json"))),
-                        device, dtype, part_bytes(handle, UMT5_PREFIX, size))
-        dcae = build_on(lambda: AutoencoderDC.from_config(_config("dcae.json")), device,
-                        torch.float32, part_bytes(handle, DCAE_PREFIX, 4))
-        vocoder = build_on(lambda: ADaMoSHiFiGANV1(**_config("vocoder.json")), device,
-                           torch.float32, part_bytes(handle, VOCODER_PREFIX, 4))
-        load_into(dit, handle, DIT_PREFIX)
-        load_into(umt5, handle, UMT5_PREFIX)
-        load_into(dcae, handle, DCAE_PREFIX)
-        load_into(vocoder, handle, VOCODER_PREFIX, tolerated=VOCODER_UNUSED)
-        spiece = bytes(handle.get_tensor(SPIECE_KEY).cpu().numpy().tobytes())
+    size = torch.empty((), dtype=dtype).element_size()
+    dit_h, dit_p = sources["dit"]
+    umt5_h, umt5_p = sources["umt5"]
+    dcae_h, dcae_p = sources["dcae"]
+    voc_h, voc_p = sources["vocoder"]
+    dit = build_on(lambda: ACEStepTransformer2DModel(**_config("dit.json")), device, dtype,
+                   part_bytes(dit_h, dit_p, size))
+    umt5 = build_on(lambda: UMT5EncoderModel(UMT5Config.from_dict(_config("umt5.json"))),
+                    device, dtype, part_bytes(umt5_h, umt5_p, size))
+    dcae = build_on(lambda: AutoencoderDC.from_config(_config("dcae.json")), device,
+                    torch.float32, part_bytes(dcae_h, dcae_p, 4))
+    vocoder = build_on(lambda: ADaMoSHiFiGANV1(**_config("vocoder.json")), device,
+                       torch.float32, part_bytes(voc_h, voc_p, 4))
+    load_into(dit, dit_h, dit_p)
+    load_into(umt5, umt5_h, umt5_p)
+    load_into(dcae, dcae_h, dcae_p)
+    load_into(vocoder, voc_h, voc_p, tolerated=VOCODER_UNUSED)
+    return dit, umt5, dcae, vocoder
+
+
+def _finish(modules: tuple, tokenizer) -> Components:
+    from tokenizers import Tokenizer
+
+    dit, umt5, dcae, vocoder = modules
     lyric_tokenizer = Tokenizer.from_file(str(VENDOR / "vocab.json"))
     if lyric_tokenizer.get_vocab_size() != dit.lyric_embs.num_embeddings:
         raise V1Error("The lyric vocabulary does not match this checkpoint's transformer")
-    return Components(dit, umt5, dcae, vocoder, build_tokenizer(spiece), lyric_tokenizer)
+    return Components(dit, umt5, dcae, vocoder, tokenizer, lyric_tokenizer)

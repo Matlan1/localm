@@ -808,7 +808,8 @@ def _acestep_info(tensors: dict, arch: Optional[str]) -> Optional[FileInfo]:
     without the ``model.diffusion_model.`` prefix (``detail["acestep"]`` is
     ``"v1"``, ``detail["checkpoint"]`` True when its UMT5 text encoder is in the
     same file), or an ACE-Step 1.5 transformer under the tensor names its GGUF
-    carries (``detail["acestep"]`` is ``"1.5"``)."""
+    carries, bare or under ``model.diffusion_model.`` (``detail["acestep"]`` is
+    ``"1.5"``)."""
     from localm.model_manager.gguf import gguf_is_music_architecture
     if gguf_is_music_architecture(arch):
         return FileInfo("music", detail={"arch": arch})
@@ -817,8 +818,9 @@ def _acestep_info(tensors: dict, arch: Optional[str]) -> Optional[FileInfo]:
     if all(any(n.startswith(p) for n in dit) for p in _ACESTEP_V1_DIT):
         whole = any(n.startswith(_ACESTEP_V1_TEXT_ENCODER) for n in tensors)
         return FileInfo("music", detail={"acestep": "v1", "checkpoint": whole})
-    if all(any(n.startswith(p) for n in tensors) for p in _ACESTEP_15_DIT):
-        return FileInfo("music", detail={"acestep": "1.5"})
+    for prefix in ("", DIFFUSION_PREFIX):
+        if all(any(n.startswith(prefix + p) for n in tensors) for p in _ACESTEP_15_DIT):
+            return FileInfo("music", detail={"acestep": "1.5"})
     return None
 
 
@@ -925,6 +927,13 @@ def inspect_file(path) -> FileInfo:
     return info
 
 
+def entry_path(entry) -> Optional[str]:
+    """The stored path of registry *entry* by the registry's own rule: None for a
+    malformed entry or a path with a ``..`` part. Never raises."""
+    from localm.model_manager.registry import _entry_path
+    return _entry_path(entry)
+
+
 def music_entry(entry) -> Optional[FileInfo]:
     """The ``music`` ``FileInfo`` of registry *entry* when it is an ACE-Step
     music file, else None. Reads the entry's recorded GGUF ``architecture``
@@ -936,9 +945,8 @@ def music_entry(entry) -> Optional[FileInfo]:
     recorded = _acestep_info({}, entry.get("architecture"))
     if recorded is not None:
         return recorded
-    from localm.model_manager.registry import _entry_path
     from localm.pathsafe import is_unc_or_device_path
-    raw = _entry_path(entry)
+    raw = entry_path(entry)
     if not raw or is_unc_or_device_path(raw):
         return None
     info = inspect_file(Path(raw))

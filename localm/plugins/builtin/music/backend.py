@@ -179,7 +179,7 @@ def _set_vram_estimate(s: dict, full_config: dict) -> dict:
         return s
     from .backends import native
     s["native_engine"] = native._engine(s)
-    if s["native_engine"] == "acestep_v1" and native._v1_checkpoint(s) is not None:
+    if s["native_engine"] == "acestep_v1" and native.v1_loadable(s):
         reason = native.cpu_reason(s)
         s.pop("cpu_reason", None)
         if reason:
