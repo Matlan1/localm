@@ -191,8 +191,9 @@ def _probe_file(path: Path, ggml_type: int) -> None:
 
 def runtime_reads_type(ggml_type: int) -> bool:
     """Whether the llama.cpp runtime localm loads right now reads the tensor type *ggml_type*,
-    asked with a file of one such block (``unread_tensors.ask_loader``) and remembered until the
-    runtime changes. False when the runtime cannot be identified or asked. Never raises."""
+    asked with a file of one such block (``unread_tensors.ask_loader``). The answer is remembered
+    until the runtime changes. False when the runtime cannot be identified or asked, and that is
+    not remembered. Never raises."""
     from . import unread_tensors
     try:
         key = (unread_tensors.loader_identity(), ggml_type)
@@ -201,9 +202,11 @@ def runtime_reads_type(ggml_type: int) -> bool:
                 probe = Path(folder, "probe.gguf")
                 _probe_file(probe, ggml_type)
                 answer = unread_tensors.ask_loader(probe)
+            if answer.status == "unavailable":
+                return False
             refused = (f"tensor type {ggml_type}" in answer.reason
                        or f"invalid ggml type {ggml_type}" in answer.reason)
-            _runtime_reads[key] = answer.status != "unavailable" and not refused
+            _runtime_reads[key] = not refused
     except OSError as exc:
         logger.debug("could not ask the runtime about tensor type %s: %s", ggml_type, type(exc).__name__)
         return False

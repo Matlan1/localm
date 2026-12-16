@@ -3685,7 +3685,7 @@ GGML_TYPE_BLOCKS = {
     142: ("PQ2_0", 128, 34), 143: ("PTQ1_0", 128, 28), 144: ("PQ1_0", 64, 10),
     145: ("PQ2_0M", 128, 36),
 }
-# The ggml types only PrismML's llama.cpp build reads.
+# The ggml types PrismML's llama.cpp build defines; not every llama.cpp runtime reads them.
 PRISMML_TYPES = frozenset({142, 143, 144, 145})
 GGML_TYPE_Q8_0 = 8
 _Q8_0_BLOCK = 34

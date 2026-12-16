@@ -416,6 +416,14 @@ def test_the_runtime_is_asked_once_per_type_until_it_changes(monkeypatch):
     assert gguf_repack.runtime_reads_type(143) and asked == [143, 143]
 
 
+def test_a_runtime_that_could_not_be_asked_is_asked_again(monkeypatch):
+    answers = {143: _answer("unavailable", "the check did not finish")}
+    asked = _runtime(monkeypatch, answers)
+    assert gguf_repack.runtime_reads_type(143) is False
+    answers[143] = _answer("accepted")
+    assert gguf_repack.runtime_reads_type(143) is True and asked == [143, 143]
+
+
 def test_a_type_the_runtime_reads_needs_no_conversion_and_the_others_still_do(tmp_path, monkeypatch):
     block = bytes(28)
     only = write_gguf(tmp_path / "ptq.gguf", [*basic_tensors(), ("blk.0.ffn_up.weight", (128, 2), 143, block * 2)])
