@@ -296,7 +296,9 @@ class TestCheckContextFitIgnoresTheBudget:
 
     GB = 1024 ** 3
 
-    def test_a_process_over_its_budget_grows_in_vram_when_the_free_vram_holds_it(self, tmp_path):
+    def test_a_process_over_its_budget_grows_in_vram_when_the_free_vram_holds_it(
+            self, tmp_path, caplog):
+        caplog.set_level(logging.INFO, logger="localm")
         b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
         with patch.object(GgufBackend, "_free_vram_bytes", return_value=4 * self.GB), \
              patch("localm.gpu_usage.process_vram_budget",

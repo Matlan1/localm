@@ -3949,7 +3949,15 @@ class VramSizingMixin:
         if configured_layers is not None:
             layers, n_cpu_moe = configured_layers, configured_moe
         else:
-            budget = self._auto_gpu_layers_budget(reading=(int(free_vram), total_vram))
+            unset = object()
+            kept = vars(self).get("context_room_tokens_kept", unset)
+            try:
+                budget = self._auto_gpu_layers_budget(reading=(int(free_vram), total_vram))
+            finally:
+                if kept is unset:
+                    vars(self).pop("context_room_tokens_kept", None)
+                else:
+                    self.context_room_tokens_kept = kept
             if budget is None:
                 return None
             layers = budget.layers

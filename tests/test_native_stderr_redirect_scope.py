@@ -22,7 +22,8 @@ _ALLOWED_REDIRECT_USERS = {
 # embedder runner's child loop.
 _ALLOWED_CONSTRUCTORS = {
     "LlamaCpp": {"inference/backends/llamacpp/_worker.py"},
-    "GgufWorker": {"inference/backends/llamacpp/_runner.py"},
+    "GgufWorker": {"inference/backends/llamacpp/_runner.py",
+                   "inference/backends/llamacpp/_vram_probe.py"},
     "GGUFEmbedder": {"inference/_embedder_runner.py"},
 }
 
