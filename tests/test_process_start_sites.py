@@ -49,7 +49,7 @@ LOCALM = frozenset({
 LOCALM_ELSEWHERE = {
     "installer/gui.py:Wizard._launch:Popen": "LocaLM.exe gui",
     "localm/diagnostics.py:run_report_isolated:Popen": "python -c, imports localm.diagnostics",
-    "localm/inference/http_server.py:_execv_restart:execve": "python -m localm gui, same process",
+    "localm/inference/http_server.py:_execv_restart:execv": "python -m localm gui, same process",
     "localm/model_manager/unread_tensors.py:run_bounded:Popen":
         "python -m localm.inference.backends._hf_dry_load or llamacpp._dry_load, waited for",
     "localm/plugins/mcpserver/tools/diagnostics.py:_run_until_quiet:Popen":
