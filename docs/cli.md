@@ -765,20 +765,25 @@ count is treated as a partial offload even when it covers every layer), localm r
 system RAM (the token embeddings, and any MoE experts kept off the GPU) into
 memory when they fit available RAM with 2 GiB to spare (inside a container,
 its memory limit counts). When they do not fit available RAM but fit what the
-machine can still commit (RAM plus free page file) with 2 GiB to spare, they are
+machine can still commit with 2 GiB to spare (on Windows RAM plus free page file,
+on Linux available memory plus free swap, inside a container only its own memory
+limit and the swap it may use; macOS has no such figure) and fit physical RAM, they are
 read into plain memory instead of mapping the file, so loading does not stall
-the desktop. How much of what is read is pinned is described in
+the desktop. A read beyond the RAM that is free says so before the load starts
+(the system moves other programs' memory to disk to make room), and a read that
+fails for lack of memory is run again with the file memory-mapped and the load
+says that too. A table the runtime keeps mapped either way is not counted. How much of what is read is pinned is described in
 [docs/gpu-setup.md](gpu-setup.md#unpinned-host-weights-when-loading-a-large-model-freezes-the-desktop).
 When even the page file cannot hold them, the model is memory-mapped as before; the
 desktop may stall for several seconds while such a load reads the file, the
 debug log says so, and the load output says:
 
 ```
-  mmap on: model may not fit in available RAM, running from disk-backed memory, first tokens slower
+  mmap on: the model may not fit in available RAM, so llama.cpp memory-maps the model file: the weights are read from disk when first used and can be dropped again while memory is short, so generation is slower than with the weights in memory
 ```
 
-Reads then come from disk until the pages are cached, which is why the first
-tokens are slower. (When MoE experts kept in system RAM or a draft model on the
+Reads then come from disk until the pages are cached, and a page can be dropped
+again while memory is short. (When MoE experts kept in system RAM or a draft model on the
 CPU are part of it and the weights the CPU reads while generating do not fit
 either, the warning described below is printed before the load instead of this
 line.) A model split between GPU and CPU, a load on a machine with

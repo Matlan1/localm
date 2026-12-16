@@ -182,10 +182,11 @@ def test_describe_mmap_for_cpu_layers(setting, effective, forced, expected):
     assert describe_mmap(setting, effective, forced, cpu_layers=True) == expected
 
 
-def test_the_cpu_layer_hint_says_every_token_is_slower():
-    assert "may not fit in available RAM" in MMAP_CPU_FROM_DISK_NOTE
-    assert "disk-backed memory" in MMAP_CPU_FROM_DISK_NOTE
-    assert "every token slower" in MMAP_CPU_FROM_DISK_NOTE
+def test_the_cpu_layer_hint_names_the_weights_kept_in_ram_and_the_cost():
+    assert "weights kept in system RAM may not fit in available RAM" in MMAP_CPU_FROM_DISK_NOTE
+    assert "memory-maps the model file" in MMAP_CPU_FROM_DISK_NOTE
+    assert "slower than with the weights in memory" in MMAP_CPU_FROM_DISK_NOTE
+    assert "every token slower" not in MMAP_CPU_FROM_DISK_NOTE
     assert "first tokens" not in MMAP_CPU_FROM_DISK_NOTE
 
 
@@ -197,8 +198,8 @@ def test_the_unmapped_warning_names_both_sizes_and_the_way_out():
 
 def test_the_hint_names_what_happened_and_what_it_costs():
     assert "may not fit in available RAM" in MMAP_FROM_DISK_NOTE
-    assert "disk-backed memory" in MMAP_FROM_DISK_NOTE
-    assert "first tokens slower" in MMAP_FROM_DISK_NOTE
+    assert "memory-maps the model file" in MMAP_FROM_DISK_NOTE
+    assert "first tokens slower" not in MMAP_FROM_DISK_NOTE
 
 
 def _backend(setting="auto", effective=None, forced=False):
@@ -213,7 +214,8 @@ def test_the_load_output_prints_the_hint_when_ram_forced_mmap():
     with patch("localm.inference.backends.gguf.console") as console:
         b._print_mmap_note()
     printed = " ".join(str(c.args[0]) for c in console.print.call_args_list)
-    assert "disk-backed memory" in printed and "first tokens slower" in printed
+    assert "memory-maps the model file" in printed
+    assert "slower than with the weights in memory" in printed
 
 
 def test_the_load_output_does_not_repeat_the_disk_speed_warning():
@@ -238,7 +240,8 @@ def test_the_disk_speed_warning_names_both_sizes_the_headroom_and_the_levers():
     note = cpu_reads_from_disk_note(20 * 1024 ** 3, 8 * 1024 ** 3, 2 * 1024 ** 3)
     assert note.startswith("the 20.0 GB of weights the CPU reads while generating")
     assert "8.0 GB of available RAM with 2 GB to spare" in note
-    assert "limited by the disk" in note
+    assert "limited by the disk" not in note
+    assert "slower than with the weights in memory" in note
     assert "smaller quant" in note
 
 
@@ -370,3 +373,30 @@ def test_the_load_log_line_includes_the_note_only_when_there_is_one():
     assert "mmap on: x" in hs._describe_load_placement("m", with_note)
     assert "mmap" not in hs._describe_load_placement("m", without)
     assert "mmap" not in hs._describe_load_placement("m", SimpleNamespace(**base))
+
+
+def test_the_app_strings_carry_the_same_text_as_the_terminal_notes():
+    import json
+    import pathlib
+    import re
+
+    from localm.inference.mmap_setting import cpu_reads_from_disk_note
+    root = pathlib.Path(__file__).resolve().parents[1] / "localm" / "plugins" / "gui" / "static"
+    en = (root / "app" / "i18n-en.js").read_text(encoding="utf-8")
+
+    def en_value(key):
+        found = re.search(r'"' + re.escape(key) + r'": ("(?:[^"\\]|\\.)*")', en)
+        assert found, key
+        return json.loads(found.group(1))
+
+    gib = 1024 ** 3
+    assert en_value("models.switch.mmapFromDisk") == MMAP_FROM_DISK_NOTE
+    assert en_value("models.switch.mmapCpuFromDisk") == MMAP_CPU_FROM_DISK_NOTE
+    sized = (en_value("models.switch.mmapCpuFromDiskSized")
+             .replace("{read}", "20.0").replace("{avail}", "8.0").replace("{headroom}", "2"))
+    assert sized == cpu_reads_from_disk_note(20 * gib, 8 * gib, 2 * gib)
+    for lang in ("de", "es", "fr"):
+        data = json.loads((root / "i18n" / f"{lang}.json").read_text(encoding="utf-8"))
+        text = data["models.switch.mmapCpuFromDiskSized"]
+        assert all(token in text for token in ("{read}", "{avail}", "{headroom}")), lang
+

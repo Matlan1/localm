@@ -2072,6 +2072,19 @@ def gguf_row_lookup_bytes(path: Path, output_on_cpu: bool,
 
     ``None`` - never raises - when any part does not parse or a part of a
     split model is missing."""
+    sizes = _tensor_sizes_by_name(Path(path), _parsed)
+    if sizes is None:
+        return None
+    names = [n for n in _ROW_LOOKUP_TENSOR_NAMES
+             if not (n == "token_embd" and output_on_cpu and "output.weight" not in sizes)]
+    return sum(sizes.get(f"{n}.weight", 0) for n in names)
+
+
+def _tensor_sizes_by_name(path: Path, _parsed: object = _UNSET) -> Optional[dict]:
+    """Bytes of every tensor of *path* by tensor name, summed over every part of
+    a split GGUF. *_parsed* is used for a single-file model instead of reading
+    *path* again. ``None`` - never raises - when any part does not parse or a
+    part of a split model is missing."""
     if split_gguf_parts(Path(path).name):
         all_parts = _gguf_all_parts_entries(Path(path))
     else:
@@ -2082,12 +2095,45 @@ def gguf_row_lookup_bytes(path: Path, output_on_cpu: bool,
         return None
     sizes: dict[str, int] = {}
     for entries, file_size, data_start in all_parts:
+        data_size = max(0, file_size - data_start)
         for idx, (name, offset) in enumerate(entries):
-            nxt = entries[idx + 1][1] if idx + 1 < len(entries) else (file_size - data_start)
-            sizes[name] = sizes.get(name, 0) + max(0, nxt - offset)
-    names = [n for n in _ROW_LOOKUP_TENSOR_NAMES
-             if not (n == "token_embd" and output_on_cpu and "output.weight" not in sizes)]
-    return sum(sizes.get(f"{n}.weight", 0) for n in names)
+            nxt = entries[idx + 1][1] if idx + 1 < len(entries) else data_size
+            start, end = min(offset, data_size), min(nxt, data_size)
+            sizes[name] = sizes.get(name, 0) + max(0, end - start)
+    return sizes
+
+
+# Tensors the llama.cpp runtime keeps file-mapped (read on demand) whatever the
+# load mode: a tensor an architecture creates with TENSOR_READ_LAZY that is
+# larger than LAZY_TENSOR_MIN_BYTES (lazy_read::add, llama-model-loader.cpp:1185-1194).
+# LAZY_PER_LAYER_EMBD_ARCHES create per_layer_token_embd that way (qwen4exp.cpp:218,
+# gemma4.cpp:66, deepseek41.cpp:163, hy-v4-flash.cpp:236 at LAZY_TENSOR_SOURCE_TAG).
+# LAZY_CHECKED_BUILDS are the provisioned runtime builds that rule and list hold
+# for: the upstream tag of that source and the AMD ROCm builds made from the same
+# commit.
+LAZY_TENSOR_SOURCE_TAG = "b13029"
+LAZY_CHECKED_BUILDS = frozenset({"b13029", "b1400", "b1400-cpu-b13029"})
+LAZY_TENSOR_MIN_BYTES = 4 * 1024 ** 3
+LAZY_PER_LAYER_EMBD_ARCHES = frozenset({"qwen4exp", "gemma4", "deepseek41", "hy_v4_flash"})
+
+
+def gguf_lazy_mapped_bytes(path: Path, *, min_bytes: int = LAZY_TENSOR_MIN_BYTES,
+                           _parsed: object = _UNSET) -> Optional[int]:
+    """Bytes of *path*'s tensors the runtime keeps file-mapped whatever the load
+    mode: ``per_layer_token_embd.weight`` (summed over every part of a split
+    GGUF) when ``general.architecture`` is in ``LAZY_PER_LAYER_EMBD_ARCHES`` and
+    the tensor is larger than *min_bytes*, else 0.
+
+    Offsets are clamped to the file's data section, so a damaged or crafted file
+    cannot name a tensor larger than the file. ``None`` - never raises - when any
+    part does not parse or a part of a split model is missing."""
+    sizes = _tensor_sizes_by_name(Path(path), _parsed)
+    if sizes is None:
+        return None
+    if gguf_architecture(Path(path)) not in LAZY_PER_LAYER_EMBD_ARCHES:
+        return 0
+    size = sizes.get("per_layer_token_embd.weight", 0)
+    return size if size > min_bytes else 0
 
 
 def gguf_head_input_layer_bytes(head: bytes, file_size: int) -> Optional[int]:
