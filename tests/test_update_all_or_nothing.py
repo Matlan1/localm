@@ -722,11 +722,10 @@ def test_this_versions_restart_marks_the_update_steps_done_with_its_version(monk
     monkeypatch.setattr(instances, "restore_own", lambda removed: None)
     seen = []
 
-    def execv(exe, argv, env=None):
-        assert "LOCALM_UPDATE_STEPS_DONE" not in os.environ
-        seen.append(env.get("LOCALM_UPDATE_STEPS_DONE"))
+    def execv(exe, argv):
+        seen.append(os.environ.get("LOCALM_UPDATE_STEPS_DONE"))
         raise OSError("not in a test")
-    monkeypatch.setattr(os, "execve", execv)
+    monkeypatch.setattr(os, "execv", execv)
     with pytest.raises(OSError):
         hs._execv_restart(None, None, update_steps_done=True)
     with pytest.raises(OSError):
