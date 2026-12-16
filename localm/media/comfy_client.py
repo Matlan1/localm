@@ -3834,9 +3834,12 @@ def select_output_info(entry: dict, output_keys) -> Optional[dict]:
     return found[0] if found else None
 
 
-def unfetched_outputs_note(entry: dict, output_keys, chosen: dict) -> str:
+def unfetched_outputs_note(entry: dict, output_keys, chosen: Optional[dict]) -> str:
     """A sentence for the user when the workflow made more files of *chosen*'s
-    type (saved, or ``temp`` preview) than the one fetched, else ""."""
+    type (saved, or ``temp`` preview) than the one fetched, else "" (also when
+    nothing was fetched)."""
+    if chosen is None:
+        return ""
     same = [info for info in _output_infos(entry, output_keys)
             if info.get("type") == chosen.get("type")]
     if len(same) < 2:
