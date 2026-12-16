@@ -4,6 +4,8 @@ its family's amd-rocm build, else the hip build, else vulkan."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from localm import _version, hwdetect, updater_runtime
@@ -12,8 +14,8 @@ from localm.cli import update_prepare
 from localm.hwdetect import Detection
 from localm.inference.backends.llamacpp import _gpu_targets as gt
 from localm.setup_llama import assets as sl_assets
-from localm.setup_llama import card_family
-from localm.update_mechanism import job
+from localm.setup_llama import card_family, cli
+from localm.update_mechanism import job, steps
 from tests.test_setup_llama_vulkan_cpu_recovery import _wire
 from tests.test_update_runtime_reprovision import (_PINS_032, _fake_setup_llama, _lib,  # noqa: F401
                                                    _provision, _tree, cfg)
@@ -38,6 +40,7 @@ def windows(monkeypatch):
     def _set(*archs, **kw):
         det = _card(*archs, **kw)
         monkeypatch.setattr(hwdetect, "detect", lambda: det)
+        monkeypatch.setattr(hwdetect, "amd_gpu_archs", lambda: list(archs))
         return det
     return _set
 
@@ -103,7 +106,8 @@ def test_an_automatic_hip_pick_that_does_not_load_ends_on_vulkan(monkeypatch, tm
     backend, _tag = sl._provision_with_fallback("hip", tmp_path, None, False, assume_yes=True,
                                                 explicit=False)
     assert backend == "vulkan" and provisioned == ["hip", "vulkan"]
-    assert "'hip' was provisioned but did not load" in " ".join(capsys.readouterr().out.split())
+    out = " ".join(capsys.readouterr().out.split())
+    assert "'hip' backend provisioned but failed to load" in out
 
 
 @pytest.mark.parametrize("arch, have, want", [
@@ -172,6 +176,10 @@ def test_a_replacement_that_does_not_work_does_not_block_the_update(monkeypatch,
     monkeypatch.setattr(update_prepare, "_run_localm",
                         lambda args, say: (sl.BUILD_UNUSABLE_EXIT, "did not load"))
     monkeypatch.setattr(job, "own_part", lambda *a: None)
+    monkeypatch.setattr(steps, "unsettled", lambda *a, **kw: None)
+    monkeypatch.setattr(steps, "sweep", lambda folder: None)
+    monkeypatch.setattr(steps, "Place", lambda folder, update_id: SimpleNamespace(
+        beside=lambda name: folder / name))
     monkeypatch.setattr(job, "discard", lambda *a: None)
     plan = {"backend": "hip", "current": "b1", "target": "b2", "pins": {},
             **({"replaces": replaces} if replaces else {})}
@@ -186,3 +194,17 @@ def test_a_replacement_that_does_not_work_does_not_block_the_update(monkeypatch,
     else:
         with pytest.raises(update_prepare.PrepareFailed):
             prepare()
+
+
+@pytest.mark.parametrize("arch, kept", [("gfx1035", False), ("gfx1030", True)])
+def test_a_plain_setup_llama_does_not_keep_a_build_without_the_chip(windows, monkeypatch,
+                                                                    tmp_path, arch, kept):
+    windows(arch)
+    monkeypatch.setattr(card_family.sys, "platform", "win32")
+    (tmp_path / ".localm-backend").write_text("amd-rocm b1 for=gfx103x", encoding="utf-8")
+    (tmp_path / "llama.dll").write_bytes(b"x")
+    monkeypatch.setattr(cli, "_refuse_when_net_off", lambda: None)
+    monkeypatch.setattr(cli, "_release_build_when_stale", lambda *a: None)
+    monkeypatch.setattr(sl, "_ensure_importable", lambda: None)
+    monkeypatch.setattr(cli, "_vc_runtime_for_kept_install", lambda *a: None)
+    assert cli._keeps_existing_install(tmp_path, "llama.dll", "auto", False, True) is kept
