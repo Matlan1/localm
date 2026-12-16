@@ -103,13 +103,13 @@ test("switched off: the line says results are returned as searched", async () =>
 
 test("a configured reranker that cannot be used shows the server's reason", async () => {
   const state = { current: { enabled: true, installed: ["a", "b"], model: null,
-                             candidates: 20,
-                             note: "Several rerankers are registered (a, b); name one." } };
+                             configured: "ghost", candidates: 20,
+                             note: "Model 'ghost' is not registered." } };
   const { window } = setup(state);
   runScript(window, "refreshRerankPanel();");
   await tick(); await tick();
   assert.match(panel(window).status.textContent,
-    /Reranking cannot run: Several rerankers are registered/);
+    /Reranking cannot run: Model 'ghost' is not registered/);
 });
 
 test("a failed status read disables the box and says why", async () => {
@@ -189,6 +189,8 @@ test("several rerankers and none chosen: the card lists them after a placeholder
     [["", window.t("knowledge.rerank.choose")], ["bge", "bge"], ["qwen", "qwen"]]);
   assert.equal(sel.value, "");
   assert.equal(sel.getAttribute("aria-label"), "Reranker model");
+  assert.equal(panel(window).status.textContent, window.t("knowledge.rerank.status.chooseOne"));
+  assert.match(panel(window).status.textContent, /Choose one in the list/);
 });
 
 test("choosing a reranker PATCHes rag_rerank_model and repaints the card", async () => {
