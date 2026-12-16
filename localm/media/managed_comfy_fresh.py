@@ -118,7 +118,7 @@ def comfy_torch_spec(det=None) -> ComfyTorchSpec:
         return ComfyTorchSpec("xpu", ("torch", "torchvision"),
                               index_url=hwdetect.pytorch_index_url("xpu"))
     if "amd" in vendors:
-        fam = hwdetect.amd_family(det)
+        fam = hwdetect.amd_torch_family(det)
         index = hwdetect.amd_rocm_index(fam)
         if index:
             return ComfyTorchSpec(

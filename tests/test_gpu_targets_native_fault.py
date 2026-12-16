@@ -118,7 +118,7 @@ class TestWorkerDeathReport:
         assert "setup-llama" not in message
 
 
-@pytest.mark.parametrize("arch, backend", [("gfx1035", "vulkan"), ("gfx1010", "vulkan"),
+@pytest.mark.parametrize("arch, backend", [("gfx1035", "hip"), ("gfx900", "vulkan"),
                                            ("gfx1201", "amd-rocm")])
 def test_the_hint_on_windows_names_a_runtime_that_has_the_chip(tmp_path, monkeypatch, arch, backend):
     d = _runtime_dir(tmp_path, ["gfx1030", "gfx1031"])

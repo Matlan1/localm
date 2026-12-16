@@ -110,7 +110,7 @@ from localm.setup_llama.library_files import (
     LLAMA_CPP_LICENSE, _license_dest_name, _place_license_file, HIP_LIBRARIES_DIR,
     RUNTIME_SUBDIRS,
 )
-from localm.setup_llama.card_family import moved_card, moved_card_note
+from localm.setup_llama.card_family import moved_card, moved_card_note, replacement_backend
 from localm.setup_llama.runtime_dir import (
     _platform_key, _machine_arch, _lib_name, _BACKEND_MARKER, _record_provisioned_backend,
     _read_marker, _provisioned_backend, _provisioned_build, _provisioned_family,
@@ -228,7 +228,7 @@ __all__ = [
     "_PROBE_NO_BACKENDS", "_PROBE_NO_GPU_DEVICE", "_GPU_LOAD_PROBE_CODE",
     "_native_gpu_loads_ok", "_provision_backend", "_provision_lock_holder_pid",
     "_PROVISION_LOCK_OWNER", "_provision_lock_path", "_provision_with_fallback",
-    "moved_card", "moved_card_note", "_provisioned_backend", "_provisioned_build",
+    "moved_card", "moved_card_note", "replacement_backend", "_provisioned_backend", "_provisioned_build",
     "_provisioned_family", "_provisioning_lock",
     "ProvisioningBusyError", "_pypi_wheel_url_and_sha", "_read_ar_archive",
     "_read_marker", "_recent_tags", "_record_provisioned_backend",

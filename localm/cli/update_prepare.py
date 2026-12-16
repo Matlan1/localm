@@ -134,7 +134,7 @@ def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say
     if code != sl.BUILD_UNUSABLE_EXIT:
         raise PrepareFailed(f"the {backend} runtime {plan['target']} could not be fetched: {last}")
     loads, why_not = ur._runtime_loads(live, backend, sl)
-    if not loads:
+    if not loads and not plan.get("replaces"):
         raise PrepareFailed(f"the {backend} runtime {plan['target']} does not work here ({last}), "
                             f"and the installed one does not work with the new version "
                             f"({why_not})")

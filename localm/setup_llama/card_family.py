@@ -14,6 +14,7 @@ from __future__ import annotations
 import glob
 import mmap
 import re
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -60,6 +61,20 @@ def current_family(backend: str) -> str:
         logger.warning("could not read the %s card family: %s: %s", backend,
                        type(e).__name__, e)
     return ""
+
+
+def replacement_backend(backend: Optional[str]) -> str:
+    """"hip" when *backend* is "amd-rocm" and, on Windows, this machine's GPU has
+    no amd-rocm build while the hip build serves it
+    (``hwdetect.amd_windows_backend``), else ""."""
+    if backend != "amd-rocm" or sys.platform != "win32":
+        return ""
+    try:
+        from localm import hwdetect
+        return "hip" if hwdetect.amd_windows_backend() == "hip" else ""
+    except Exception as e:  # noqa: BLE001 - a failed card read keeps the install
+        logger.warning("could not read the AMD card: %s: %s", type(e).__name__, e)
+        return ""
 
 
 def _family_from_files(target: Path, backend: str, now: str) -> str:

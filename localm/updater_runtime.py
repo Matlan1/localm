@@ -222,11 +222,27 @@ def plan(staged_root, installed_root) -> dict:
                 out["note"] = ("kept the llama.cpp build you installed yourself (--from or "
                                f"--url); this release ships {release_build}")
             return out
+        replaced, installed = sl.replacement_backend(backend), backend
+        if replaced:
+            backend, release_build = replaced, release_tag_here(pins, sl)
         pin = sl.pinned_tag()
         target, source = runtime_target(backend, pin=pin, tracking=sl.tracks_latest(),
                                         release_tag=release_tag_here(pins, sl),
                                         rocm_build_id=pins["rocm_build"])
         out.update(backend=backend, current=current, target=target, source=source, pins=pins)
+        if replaced and target:
+            kept = kept_runtime(lib)
+            if (kept is not None and kept["backend"] == backend and kept["target"] == target
+                    and kept["kept"] == current):
+                out["note"] = (f"kept the {installed} runtime {current}, which has no kernels "
+                               f"for this GPU: the {backend} build {target} did not work here "
+                               f"({kept['why']}); to use the GPU: localm setup-llama "
+                               "--backend vulkan --force")
+                return out
+            out.update(reprovision=True, replaces=installed,
+                       note=(f"moves the runtime from {installed} to {backend}: the "
+                             f"{installed} build has no kernels for this GPU"))
+            return out
         moved = sl.moved_card(lib, backend)
         if moved and source == "release" and target:
             out["reprovision"] = True
@@ -1006,9 +1022,10 @@ def finish_pending(*, root=None, runner: Optional[Callable] = None,
     status = {"state": None, "backend": backend, "from": pending.get("from"), "to": target,
               "holders": [], "error": None, "note": None, "version": installed_version}
     installed = sl._provisioned_backend(lib)
-    if source != "release" or installed != backend or (_is_current(
+    replacing = installed != backend and sl.replacement_backend(installed) == backend
+    if not replacing and (source != "release" or installed != backend or (_is_current(
             lib, backend, sl._provisioned_build(lib), target, pins)
-            and not sl.moved_card(lib, backend)):
+            and not sl.moved_card(lib, backend))):
         clear_pending()
         status.update(state="current", note=f"the {installed or backend} runtime was left as "
                                             "it is (it is current or was changed since)")

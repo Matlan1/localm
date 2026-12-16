@@ -203,11 +203,14 @@ def _resolve_amd_rocm_asset() -> tuple[str, Optional[str], None]:
     if asset_tag is None:
         card = det.gpu_names.strip().replace("\n", ", ") or "none found"
         chips = ", ".join(det.gpu_archs) or "not readable"
+        use = ("Use --backend hip, which serves this chip (setup fetches the ROCm "
+               "libraries it needs), or --backend vulkan."
+               if hwdetect.amd_windows_backend(det) == "hip"
+               else "Use --backend vulkan, which runs on any AMD GPU.")
         raise click.ClickException(
             f"The amd-rocm build is made per AMD GPU family, and this machine's AMD GPU "
             f"(adapter: {card}; chip: {chips}) is not one it is built for "
-            f"({hwdetect.amd_rocm_label('')}). Use --backend vulkan, which runs on any "
-            "AMD GPU, or --backend hip with AMD's HIP SDK installed.")
+            f"({hwdetect.amd_rocm_label('')}). {use}")
     if asset_tag == "gfx103X":
         fallback_url, fallback_sha = DEFAULT_URL, DEFAULT_URL_SHA256
     else:

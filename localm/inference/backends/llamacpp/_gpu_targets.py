@@ -32,16 +32,15 @@ SETUP_COMMAND = (
 
 def setup_command(missing: list) -> str:
     """The command that installs a runtime with kernels for the chips *missing*:
-    :data:`SETUP_COMMAND`, or on Windows the vulkan one when a chip of
-    *missing* has no ``amd-rocm`` build."""
+    on Windows the backend ``hwdetect.amd_backend_for_chips`` names for them,
+    elsewhere :data:`SETUP_COMMAND`."""
     if sys.platform != "win32":
         return SETUP_COMMAND
     from localm import hwdetect
-    for arch in missing:
-        family = hwdetect.AMD_ROCM_FAMILIES.get(hwdetect.family_of_arch(arch))
-        if family is None or arch in family.rocm_gaps:
-            return "localm setup-llama --backend vulkan --force"
-    return SETUP_COMMAND
+    backend = hwdetect.amd_backend_for_chips(missing)
+    if backend == "amd-rocm":
+        return SETUP_COMMAND
+    return f"localm setup-llama --backend {backend} --force"
 
 
 def _cards(binary_dir: Path) -> list:
