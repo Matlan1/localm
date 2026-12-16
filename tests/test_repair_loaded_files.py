@@ -301,9 +301,10 @@ def test_without_the_kept_copy_the_files_are_only_moved_back_and_that_is_said(re
     uc._journal_write(venv, {"copy": str(root / ".venv-gone-deps"), "snapshot": ""})
     moved = uc.move_replaced_aside(venv, [("alpha", "1.0", False)])
     assert moved and not (site(root) / LIBRARY).exists()
+    (site(root) / LIBRARY).write_bytes(b"half of a new library")
     said = uc.replay_aside(venv)
     assert len(said) == 1 and "kept copy of the environment" in said[0]
-    assert (site(root) / LIBRARY).is_file()
+    assert (site(root) / LIBRARY).stat().st_size > 100, "a half-written file is replaced by the original"
 
 
 def test_the_replay_can_be_ended_halfway_and_run_again(repair, monkeypatch):
@@ -356,6 +357,88 @@ def test_the_installs_own_package_and_path_files_and_pyvenv_cfg_are_never_moved(
         assert kept.is_file(), kept
     assert (venv / "Scripts" / "localm.exe").read_bytes() == b"MZ"
     assert uc.put_back_aside(venv) == []
+
+
+ORIGINAL = b"MZ" + bytes(range(256)) * 40
+
+
+class Killed(BaseException):
+    """What a process that is ended at that point leaves behind: nothing runs after it."""
+
+
+@pytest.fixture
+def own_program(repair):
+    """The install's own command program with a kept copy of the venv and the journal
+    that names it, as a repair has them before it moves anything."""
+    root, _run = repair
+    venv = root / ".venv"
+    info = site(root) / "localm-0.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Name: localm\nVersion: 0.0\n", encoding="utf-8")
+    (info / "RECORD").write_text("../../Scripts/localm.exe,,\n", encoding="utf-8")
+    program = venv / "Scripts" / "localm.exe"
+    program.write_bytes(ORIGINAL)
+    snap = updater._updates_dir() / updater_parts.REPAIR_SNAPSHOT
+    uc.snapshot([uc.DEPS], snap, root=root)
+    uc.aside_note(venv, uc._venv_copy_path(venv, snap, "deps"), snap)
+    return venv, program
+
+
+@pytest.mark.parametrize("ended", ["killed", "failing"])
+@pytest.mark.parametrize("at", ["during the copy", "after the copy", "after the move", "after the replace"])
+def test_the_replacement_of_a_command_program_ends_whole_at_every_step(
+        own_program, monkeypatch, at, ended):
+    venv, program = own_program
+    real_replace, replaces = os.replace, []
+
+    def replace(src, dst):
+        replaces.append(src)
+        if len(replaces) == 1 and at == "after the copy":
+            raise Killed
+        if len(replaces) == 2 and at == "after the move":
+            raise Killed
+        real_replace(src, dst)
+        if len(replaces) == 2 and at == "after the replace":
+            raise Killed
+
+    def copyfileobj(a, b, *args):
+        b.write(a.read(100))
+        raise Killed
+
+    monkeypatch.setattr(uc.os, "replace", replace)
+    if at == "during the copy":
+        monkeypatch.setattr(uc.shutil, "copyfileobj", copyfileobj)
+    if ended == "killed":
+        monkeypatch.setattr(uc, "put_back_aside", lambda _venv: [])
+    with pytest.raises(Killed):
+        uc.move_replaced_aside(venv, [("localm", "0.0", False)])
+    monkeypatch.undo()
+    assert uc.replay_aside(venv) == []
+    assert program.read_bytes() == ORIGINAL
+    assert not list(program.parent.glob("*.localm-new"))
+    assert not uc.aside_open(venv)
+    assert not (venv.parent / ".venv.localm-replaced").exists()
+
+
+def test_the_running_image_left_in_the_aside_folder_is_deleted_by_a_later_start(own_program):
+    venv, program = own_program
+    shutil.copy2(Path(os.environ["SystemRoot"]) / "System32" / "ping.exe", program)
+    running = subprocess.Popen([str(program), "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        uc.move_replaced_aside(venv, [("localm", "0.0", False)])
+        program.unlink()
+        program.write_bytes(b"new program")
+        assert uc.settle_aside(venv) == []
+        folder = venv.parent / ".venv.localm-replaced"
+        assert folder.is_dir(), "the running image cannot be deleted while it runs"
+        assert not uc.aside_open(venv)
+    finally:
+        running.kill()
+        running.wait()
+    assert uc.replay_aside(venv) == []
+    assert not folder.exists()
+    assert program.read_bytes() == b"new program"
 
 
 def test_a_command_program_that_is_running_can_be_deleted_by_uv_after_the_move(repair):
