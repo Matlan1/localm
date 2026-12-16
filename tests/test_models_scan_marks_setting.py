@@ -29,22 +29,22 @@ def client(tmp_path, monkeypatch):
         yield c
 
 
-def test_the_setting_is_on_by_default_and_in_the_models_group():
-    assert cfg.DEFAULT_CONFIG["models_show_scan_marks"] is True
-    field = next(f for f in ss.CORE_FIELDS if f.key == "models_show_scan_marks")
-    assert field.group == "Models"
-    assert field.label == "Show model scan marks"
+def test_the_marks_start_off_and_the_unsafe_flag_on_in_the_models_group():
+    assert cfg.DEFAULT_CONFIG["models_show_scan_marks"] is False
+    assert cfg.DEFAULT_CONFIG["models_show_unsafe_flag"] is True
+    fields = {f.key: f for f in ss.CORE_FIELDS}
+    assert fields["models_show_scan_marks"].label == "Show model scan marks"
+    assert fields["models_show_unsafe_flag"].label == "Show models flagged unsafe"
+    assert {fields[k].group for k in ("models_show_scan_marks", "models_show_unsafe_flag")} == {"Models"}
 
 
-def test_the_model_list_says_the_marks_are_shown_by_default(client):
-    assert client.get("/api/models").json()["show_scan_marks"] is True
-
-
-def test_the_model_list_says_when_the_marks_are_switched_off(client, monkeypatch):
-    c = cfg.load_config()
-    c["models_show_scan_marks"] = False
-    cfg.save_config(c)
+def test_the_model_list_says_the_defaults(client):
     body = client.get("/api/models").json()
-    assert body["show_scan_marks"] is False
-    cfg.save_config({**cfg.load_config(), "models_show_scan_marks": True})
-    assert client.get("/api/models").json()["show_scan_marks"] is True
+    assert body["show_scan_marks"] is False and body["show_unsafe_flag"] is True
+
+
+@pytest.mark.parametrize("marks, unsafe", [(True, True), (False, True), (False, False)])
+def test_the_model_list_says_what_is_switched(client, marks, unsafe):
+    cfg.save_config({**cfg.load_config(), "models_show_scan_marks": marks, "models_show_unsafe_flag": unsafe})
+    body = client.get("/api/models").json()
+    assert (body["show_scan_marks"], body["show_unsafe_flag"]) == (marks, unsafe)

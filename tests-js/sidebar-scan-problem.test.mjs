@@ -15,7 +15,7 @@ const PROBLEMS = {
   "not-finished": /^\[scan not finished\] m/,
 };
 
-function makeFetch(models, loads) {
+function makeFetch(models, loads, settings) {
   return async (url, opts = {}) => {
     const u = String(url);
     if (u.startsWith("/api/models/load")) {
@@ -23,7 +23,7 @@ function makeFetch(models, loads) {
       return { ok: true, status: 200, json: async () => ({ status: "loaded", model: loads[loads.length - 1] }), text: async () => "" };
     }
     if (u.startsWith("/api/models?type=llm")) {
-      return { ok: true, status: 200, json: async () => ({ models, active: "" }), text: async () => "" };
+      return { ok: true, status: 200, json: async () => ({ models, active: "", ...settings }), text: async () => "" };
     }
     return { ok: true, status: 200, json: async () => ({}), text: async () => "" };
   };
@@ -31,8 +31,8 @@ function makeFetch(models, loads) {
 
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 0)); };
 
-async function open(models, loads = []) {
-  const { window } = loadApp({ fetchImpl: makeFetch(models, loads) });
+async function open(models, loads = [], settings = { show_scan_marks: true }) {
+  const { window } = loadApp({ fetchImpl: makeFetch(models, loads, settings) });
   runScript(window, "refreshModels();");
   await settle();
   return window;
@@ -86,4 +86,16 @@ test("sidebar dropdown: picking a model without a warning shows no scan notice",
   await w.__onchange();
   await settle();
   assert.ok(w.document.getElementById("model-scan-warn").hidden);
+});
+
+const BOTH = [{ name: "bad", size_bytes: 0, scan_problem: "unsafe-file" }, { name: "odd", size_bytes: 0, scan_problem: "check-file" }];
+
+test("sidebar dropdown: with the scan marks off only an unsafe file is named", async () => {
+  const w = await open(BOTH, [], { show_scan_marks: false, show_unsafe_flag: true });
+  assert.deepEqual(options(w), ["[unsafe file] bad", "odd"]);
+});
+
+test("sidebar dropdown: with both switches off no scan state is named", async () => {
+  const w = await open(BOTH, [], { show_scan_marks: false, show_unsafe_flag: false });
+  assert.deepEqual(options(w), ["bad", "odd"]);
 });

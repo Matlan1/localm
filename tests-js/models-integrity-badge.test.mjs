@@ -5,8 +5,8 @@
 // something different has its own look (shape and colour): green shield with a
 // check for checked with nothing found, dim plain shield for not scanned / not
 // finished / kept as is, amber alert shield for an incomplete scan or an
-// unreadable record (never clean). The "Show model scan marks" setting hides ONLY
-// the marks that say "no issue" (clean, not scanned); a warning always shows.
+// unreadable record (never clean). With "Show model scan marks" off a list draws only
+// the unsafe file button, and that only with "Show models flagged unsafe" on.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -21,6 +21,7 @@ const okFetch = async () => ({ ok: true, status: 200, json: async () => ({}), te
 
 function load() {
   const { window } = loadAppWithPages({ fetchImpl: okFetch });
+  window.setShowScanMarks(true);
   return window;
 }
 
@@ -143,31 +144,27 @@ test("integrityBadgeFor: a verdict the page does not know is never drawn as clea
   const b = w.integrityBadgeFor({ name: "m", integrity: fresh({ verdict: "something-new" }) });
   assert.equal(b.dataset.scanState, "unreadable");
   assert.ok(!classes(b).includes("scan-mark-clean"));
-  w.setShowScanMarks(false);
-  assert.ok(w.integrityBadgeFor({ name: "m", integrity: fresh({ verdict: "something-new" }) }), "and it still shows with the marks off");
-  w.setShowScanMarks(true);
 });
 
-test("Show model scan marks off: only the marks that say no issue go; a warning and a finding stay", () => {
-  const w = load();
-  w.setShowScanMarks(false);
-  for (const name of ["missing", "stale", "clean"]) {
-    assert.equal(w.integrityBadgeFor({ name: "m", integrity: SUBTLE[name] }), null, `${name} is hidden`);
-  }
-  for (const name of ["pending", "incomplete", "unreadable", "kept"]) {
-    const b = w.integrityBadgeFor({ name: "m", integrity: SUBTLE[name] });
-    assert.ok(b && isMark(b), `${name} still shows with the marks off`);
-    assert.match(b.title, TEXT[name], name);
-  }
-  const high = w.integrityBadgeFor({ name: "m", integrity: fresh({ verdict: "findings", severity: "high", findings: ["x"] }) });
-  assert.ok(high && /unsafe file/i.test(high.textContent));
-  const medium = w.integrityBadgeFor({ name: "m", integrity: fresh({ verdict: "findings", severity: "medium", findings: ["y"] }) });
-  assert.ok(medium && /check file/i.test(medium.textContent));
-  w.setShowScanMarks(true);
-  for (const name of Object.keys(SUBTLE)) {
-    assert.ok(w.integrityBadgeFor({ name: "m", integrity: SUBTLE[name] }), `${name} is back with the marks on`);
-  }
-});
+const HIGH = fresh({ verdict: "findings", severity: "high", findings: ["x"] });
+const MEDIUM = fresh({ verdict: "findings", severity: "medium", findings: ["y"] });
+
+// What a list draws under each setting of the two scan-mark switches.
+for (const [marks, unsafeFlag, drawn] of [
+  [true, true, [...Object.keys(SUBTLE), "high", "medium"]],
+  [false, true, ["high"]],
+  [false, false, []],
+]) {
+  test(`scan marks ${marks ? "on" : "off"}, unsafe flag ${unsafeFlag ? "on" : "off"}: a list draws ${drawn.length ? drawn.join(", ") : "nothing"}`, () => {
+    const w = load();
+    w.setShowScanMarks(marks, unsafeFlag);
+    for (const [name, integrity] of Object.entries({ ...SUBTLE, high: HIGH, medium: MEDIUM })) {
+      const badge = w.integrityBadgeFor({ name: "m", integrity });
+      assert.equal(!!badge, drawn.includes(name), name);
+      assert.ok(w.integrityBadgeFor({ name: "m", integrity }, true), `${name} stays in the details`);
+    }
+  });
+}
 
 test("scan mark colours come from the theme tokens, so light and dark are both readable", () => {
   const css = readFileSync(join(STATIC, "style.css"), "utf-8");

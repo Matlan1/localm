@@ -1107,10 +1107,27 @@ const SCAN_PROBLEM_LABEL = {
   "not-finished": "models.integrity.pending",
 };
 
+// The two scan-mark settings (models_show_scan_marks, models_show_unsafe_flag)
+// as the last /api/models answer sent them.
+let _scanMarks = false;
+let _unsafeFlag = true;
+
+export function setScanMarkSettings(data) {
+  _scanMarks = !!data && data.show_scan_marks === true;
+  _unsafeFlag = !data || data.show_unsafe_flag !== false;
+}
+
+// Whether a model list draws the scan state *key* (a `scan_problem` key; any
+// other string for a state that is no problem): every state with the marks on,
+// with them off only an unsafe file, and that only with its setting on.
+export function scanMarkShown(key) {
+  return _scanMarks || (_unsafeFlag && key === "unsafe-file");
+}
+
 // The scan problem of model row *m* in brackets with a trailing space, "" for a
-// model without one.
+// model without one or whose state the lists do not draw.
 export function scanProblemPrefix(m) {
-  const key = m && SCAN_PROBLEM_LABEL[m.scan_problem];
+  const key = m && scanMarkShown(m.scan_problem) && SCAN_PROBLEM_LABEL[m.scan_problem];
   return key ? `[${t(key)}] ` : "";
 }
 

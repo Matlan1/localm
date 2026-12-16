@@ -904,6 +904,16 @@ _PROBLEM_KEYS = {
 }
 
 
+def list_mark_shown(key: str, config: dict) -> bool:
+    """Whether a model list draws the scan state *key* (a ``problem_state`` key) under *config*:
+    every state with ``models_show_scan_marks`` on; with it off only ``unsafe-file``, and that
+    only while ``models_show_unsafe_flag`` is on. A list's rule only: warnings and refusals at a
+    load or pull do not depend on it."""
+    if config.get("models_show_scan_marks") is True:
+        return True
+    return key == "unsafe-file" and config.get("models_show_unsafe_flag", True) is not False
+
+
 def problem_state(summary: Optional[dict]) -> Optional[tuple[str, str]]:
     """``(key, label)`` of the scan state in *summary* (an ``integrity_summary``
     result) when it is a problem a model pick-list must show: key

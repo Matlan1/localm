@@ -342,14 +342,17 @@ def load_model_scan() -> dict:
     ``unsafe file``, ``check file``, ``scan incomplete``, ``scan record
     unreadable``, ``kept as is`` or ``scan not finished``. The warning is the
     text to show before loading it (``model_scan.pick_warning``), "" when there
-    is none. A model that was checked clean, was not scanned or was partly
+    is none. The state word is "" when the scan-mark settings keep it off the list
+    (``model_scan.list_mark_shown``). A model that was checked clean, was not scanned or was partly
     checked has no entry. Reads the registry and stats each model's files, so
     call it off the UI thread. Never raises."""
     try:
         _repo_on_path()
-        from localm.config import load_registry
+        from localm.config import load_config, load_registry
         from localm.model_manager import _entry_path
-        from localm.model_manager.model_scan import integrity_summary, pick_warning, problem_state
+        from localm.model_manager.model_scan import (integrity_summary, list_mark_shown, pick_warning,
+                                                     problem_state)
+        config = load_config()
         out = {}
         for name, entry in load_registry().items():
             ep = _entry_path(entry)
@@ -362,7 +365,8 @@ def load_model_scan() -> dict:
                 problem = ("unreadable", "scan record unreadable")
                 warning = f"{name}: scan record unreadable; details: localm scan {name}"
             if problem is not None:
-                out[name] = (problem[1], warning or "")
+                label = problem[1] if list_mark_shown(problem[0], config) else ""
+                out[name] = (label, warning or "")
         return out
     except Exception:
         return {}

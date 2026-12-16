@@ -351,8 +351,10 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                     row_out["applied_adapters"] = applied
             models.append(row_out)
         from localm.config import load_config as _load_cfg
+        cfg = _load_cfg()
         out = {"models": models, "active": current,
-               "show_scan_marks": _load_cfg().get("models_show_scan_marks", True) is not False}
+               "show_scan_marks": cfg.get("models_show_scan_marks") is True,
+               "show_unsafe_flag": cfg.get("models_show_unsafe_flag", True) is not False}
         loading = _hs._switch_loading
         if not loading and current:
             engine_now = _hs._engines.get(current)

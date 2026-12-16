@@ -10,7 +10,7 @@ import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
-import { refreshModels, showKeyGate, switchModel, toastLoadResult } from "../app/models-sidebar.js";
+import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
 
@@ -465,7 +465,7 @@ export async function refreshModelsPage() {
     const data = await r.json();
     models = (data && Array.isArray(data.models)) ? data.models : [];
     _modelsSnapshot = models;
-    _showScanMarks = data.show_scan_marks !== false;
+    setScanMarkSettings(data);
   } catch (e) {
     if (myGen !== _modelsRenderGen) return;
     box.replaceChildren(el("div", "sub", t("models.loadException", { message: e.message })));
@@ -1083,36 +1083,29 @@ const MOE_LABEL = { confirmed: "models.moe.confirmed", likely: "models.moe.likel
 const CAP_LABEL = { vision: "models.cap.vision" };
 const CAP_TITLE = { vision: "models.cap.visionTitle" };
 
-// Whether the quiet scan marks are drawn (the "Show model scan marks" setting,
-// models_show_scan_marks, sent with every /api/models answer). It hides only the
-// marks of a model checked clean, not scanned and partly checked. A finding, a scan
-// that did not finish or could not check everything, an unreadable scan result and
-// a model kept as is always show: the states the load warns about.
-let _showScanMarks = true;
-
-// How each scan state that is not a finding looks: the icon shape, the colour
-// class, and whether the mark shows with the setting off. A plain grey shield is
-// not scanned or not finished; green with a check is checked with nothing found;
-// a half-filled shield is partly checked; an amber alert shield is a scan that
-// could not vouch for the model or a result that cannot be read; a dimmed alert
-// shield is a finding the user kept.
+// How each scan state that is not a finding looks: the icon shape and the colour
+// class. A plain grey shield is not scanned or not finished; green with a check is
+// checked with nothing found; a half-filled shield is partly checked; an amber
+// alert shield is a scan that could not vouch for the model or a result that cannot
+// be read; a dimmed alert shield is a finding the user kept. Which of them a list
+// draws is scanMarkShown's (models-sidebar.js).
 const SCAN_MARK_LOOK = {
-  clean: { icon: "shieldCheck", cls: "scan-mark-clean", always: false },
-  partial: { icon: "shieldHalf", cls: "scan-mark-partial", always: false },
-  missing: { icon: "shield", cls: "", always: false },
-  stale: { icon: "shield", cls: "", always: false },
-  pending: { icon: "shield", cls: "", always: true },
-  incomplete: { icon: "shieldAlert", cls: "scan-mark-warn", always: true },
-  unreadable: { icon: "shieldAlert", cls: "scan-mark-warn", always: true },
-  kept: { icon: "shieldAlert", cls: "scan-mark-kept", always: true },
+  clean: { icon: "shieldCheck", cls: "scan-mark-clean" },
+  partial: { icon: "shieldHalf", cls: "scan-mark-partial" },
+  missing: { icon: "shield", cls: "" },
+  stale: { icon: "shield", cls: "" },
+  pending: { icon: "shield", cls: "" },
+  incomplete: { icon: "shieldAlert", cls: "scan-mark-warn" },
+  unreadable: { icon: "shieldAlert", cls: "scan-mark-warn" },
+  kept: { icon: "shieldAlert", cls: "scan-mark-kept" },
 };
 
 // The small icon for a scan state that is not a finding. Its tooltip and its
-// accessible name are the state's label, detail lines and hint. Null while the
-// marks are switched off, unless the state always shows or *always* is set.
+// accessible name are the state's label, detail lines and hint. Null when lists
+// do not draw it, unless *always* is set.
 function integrityMark(state, labelKey, lines, hintKey, vars, always) {
   const look = SCAN_MARK_LOOK[state];
-  if (!_showScanMarks && !look.always && !always) return null;
+  if (!always && !scanMarkShown(state)) return null;
   const label = t(labelKey);
   const text = label + "\n" + (lines.length ? lines.join("\n") + "\n" : "") + "\n" + t(hintKey, vars);
   const mark = iconEl(look.icon, look.cls ? "scan-mark " + look.cls : "scan-mark");
@@ -1182,6 +1175,7 @@ function integrityBadgeFor(m, always) {
   if (d.state !== "unsafe" && d.state !== "check") {
     return integrityMark(d.state, d.labelKey, d.lines, d.hintKey, d.vars, always);
   }
+  if (!always && !scanMarkShown(d.state === "unsafe" ? "unsafe-file" : "check-file")) return null;
   const badge = el("button", "job-state " + (d.state === "unsafe" ? "st-error" : "st-warn"), t(d.labelKey));
   badge.type = "button";
   badge.title = d.lines.join("\n") + "\n\n" + t(d.hintKey, d.vars);
@@ -2119,7 +2113,7 @@ export async function refreshInstancesCard() {
   fitTable(box);
 }
 window.refreshInstancesCard = refreshInstancesCard;
-window.setShowScanMarks = (on) => { _showScanMarks = on !== false; };
+window.setShowScanMarks = (on, unsafe) => setScanMarkSettings({ show_scan_marks: on, show_unsafe_flag: unsafe });
 
 // File a bug report from Settings. "Save report" writes an editable markdown
 // report to the data folder (safe snapshot, optional log tail - never secrets or

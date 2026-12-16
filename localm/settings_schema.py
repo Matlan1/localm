@@ -861,7 +861,13 @@ CORE_FIELDS: list = [
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("models_show_scan_marks", Widget.TOGGLE,
                  "Show model scan marks",
-                 "Shield by each model: green checked clean, grey not scanned, blue partly checked. Off hides those three. A finding, an unfinished or incomplete scan, an unreadable result or kept model always shows.",
+                 "Scan shields and the check file button in model lists. Off, only unsafe files are flagged. "
+                 "Scanning, details, localm list, the API and load warnings or refusals stay as they are.",
+                 group="Models", tier=Tier.CONFIG_WRITE),
+    SettingField("models_show_unsafe_flag", Widget.TOGGLE,
+                 "Show models flagged unsafe",
+                 "With Show model scan marks off, still flag unsafe files in model lists. Off shows nothing "
+                 "about the scan in any list. Load warnings and refusals stay as they are.",
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("autoprune_missing_models", Widget.TOGGLE,
                  "Auto-remove entries for missing files",
