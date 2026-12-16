@@ -1388,7 +1388,7 @@ def test_generation_stops_at_the_invented_result(tmp_path):
 
 # --- a call that was cut off ----------------------------------------------
 
-HALF_XML = '<tool_call>\n{"name": "write_file", "args": {"path": "big.py", "content": "x = 1\\ny'
+HALF_XML = '<tool_call>\n{"name": "write_file", "args": {"path": "big.py", "content": "x = 1; y'
 HALF_COMMENTED = (FENCE + 'python\n# write it\n{"name": "write_file", "args": '
                   '{"path": "big.py", "content": "x = 1')
 HALF_FENCE = FENCE + 'json\n{"name": "write_file", "args": {"path": "big.py", "content": "x = 1'

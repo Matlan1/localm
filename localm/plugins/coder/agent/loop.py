@@ -28,6 +28,7 @@ from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
 from ..audit import SessionMode
 from .persistence import drop_created_and_deleted
+from . import cut_writes
 from .. import run_baseline as _run_baseline
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
@@ -927,6 +928,7 @@ class _LoopMixin:
         def _prompt_tokens_estimate(self) -> int: ...
         def _prompt_tokens_now(self) -> int: ...
         def _known_ctx_window(self) -> int | None: ...
+        def _reply_fits_window(self) -> bool: ...
         def _compact_to(self, target_tokens: int, window: int, *,
                         summarise: bool = True) -> bool: ...
 
@@ -964,6 +966,8 @@ class _LoopMixin:
         def _settle_native_calls(self, calls: list, reply: str) -> tuple[list, list[str]]: ...
 
         _reply_limit: int | None
+        _kept_stalled: str
+        mode: SessionMode
         _cut_raised_limit: bool
         _reply_limit_before: int | None
         _reply_limit_hit: int
@@ -1078,7 +1082,7 @@ class _LoopMixin:
             self._typed_now = task
         note = "" if interactive else self._unconfirmable_note()
         self._add_user_with_plan_note(compose(message, note) if note else message)
-        return self._loop(interactive=interactive)
+        return self._with_kept_report(self._loop(interactive=interactive))
 
     def _always_denied(self) -> list[str]:
         """The tools this run can only deny: they need a confirmation even under
@@ -1113,7 +1117,7 @@ class _LoopMixin:
         """
         self._last_user_request = message
         self._add_user_with_plan_note(message)
-        return self._loop(interactive=interactive)
+        return self._with_kept_report(self._loop(interactive=interactive))
 
     def chat(self, user_input: str, attachments: str = "", *,
              record_request: bool = True) -> str:
@@ -1576,9 +1580,13 @@ class _LoopMixin:
                 as_command = (demands_action(request)
                               and names_a_tool_as_command(leftover, tool_names))
                 if cut_off and st.partial_notice_count < _MAX_TOOL_REPAIRS:
+                    self._kept_stalled = ""
                     result_blocks.append(self._cut_off_note(cut_off, interactive, leftover))
                     # A cut that grew the limit within a known window does not count toward the cap.
-                    if not self._cut_raised_limit:
+                    if self._kept_stalled:
+                        self._kept_stalled = ""
+                        st.partial_notice_count = _MAX_TOOL_REPAIRS
+                    elif not self._cut_raised_limit:
                         st.partial_notice_count += 1
                 elif as_command or looks_like_tool_attempt(leftover, tool_names):
                     if st.partial_notice_count < _MAX_TOOL_REPAIRS:
@@ -2043,9 +2051,10 @@ class _LoopMixin:
 
     def _raise_reply_limit(self) -> tuple[int, str, bool]:
         """Raise this run's reply limit after a reply the limit cut in the
-        middle of a call: to all the room the context window leaves for a
-        reply on a server that fits a reply limit to it
-        (``clamps_reply_limit``), else to double the limit, up to that room.
+        middle of a call: on a server that fits a reply limit to its window
+        (``_reply_fits_window``) no fixed limit is kept, every request asks
+        for the whole window (``_llm_kwargs``), and the room the window leaves
+        now is returned; elsewhere to double the limit, up to that room.
         When the window leaves too little room for double, the history is first
         compacted to make it (``_compact_to``). The window is the backend's
         reported one (``_known_ctx_window``), else the one a reply that
@@ -2071,12 +2080,13 @@ class _LoopMixin:
             window = prompt + used
         if window is not None and not prompt:
             prompt = self._prompt_tokens_estimate()
+        fits = False
         if window is not None and prompt:
             if prompt + want > window:
                 if self._compact_to(max(1, window - want), window):
                     prompt = min(prompt, self._prompt_tokens_now())
             room = window - prompt
-            fits = getattr(self.backend, "clamps_reply_limit", False) is True
+            fits = self._reply_fits_window()
             want = room if fits else min(want, room)
             if want <= before:
                 return 0, (f"this model's {window}-token context window holds "
@@ -2084,7 +2094,8 @@ class _LoopMixin:
                            "room for a longer reply"), True
         self._reply_limit_before = self._reply_limit
         self._reply_limit_hit = before
-        self._reply_limit = want
+        if not fits:
+            self._reply_limit = want
         return want, "", window is not None and bool(prompt)
 
     def _cut_by_window(self) -> bool:
@@ -2218,6 +2229,22 @@ class _LoopMixin:
                     "that call was NOT run. The reply limit is unchanged. Write the "
                     "call whole, with no turn marker or role name inside it, and "
                     "end the reply right after it.")
+        kept = self._keep_cut_write(text) if name == "write_file" else ""
+        if kept:
+            if not self._cut_by_window():
+                self._raise_reply_limit()
+            self._cut_raised_limit = True
+            self._audit.notice("call_cut_off_kept",
+                               "the reply ended in the middle of a write_file call; "
+                               "its finished lines are kept")
+            self._emit("info", text=(
+                "the reply ended in the middle of a write_file call; its finished "
+                "lines are kept and the model continues after them"))
+            if interactive:
+                _agent.print_warning(
+                    "  The reply ended in the middle of a write_file call. Its "
+                    "finished lines are kept and the model continues after them.")
+            return kept
         if self._cut_by_window():
             self._audit.notice("call_cut_off",
                                f"the context window could not grow to hold a {name} call")
@@ -2275,6 +2302,149 @@ class _LoopMixin:
         return (f"{head}{limit} Do not send the same long call again, and do not "
                 "shorten what you meant to write to make it fit: do it in smaller "
                 "steps, each one a complete call. " + _SPLIT_ADVICE)
+
+    def _keep_cut_write(self, text: str) -> str:
+        """Keep the complete lines of the ``write_file`` call *text* ends in the
+        middle of, joined to what an earlier cut of the same path kept
+        (``cut_writes.keep_more``), in ``_kept_writes`` and, outside privacy
+        mode, in a file of this session's folder in localm's data dir
+        (:meth:`_kept_folder`); replace that call in the last assistant message
+        of the history with a stand-in (:meth:`_shorten_cut_call`). Returns the
+        note for the model: what is kept, the next line number, and that only
+        the rest is to be sent; once ``cut_writes.MAX_STALLS`` cuts in a row
+        added no line, the note that the call is not asked for again, and
+        ``_kept_stalled`` names the path. "" when the call names no complete
+        path or nothing is kept."""
+        fmt = self.tool_format
+        path, done = fmt.progress_value(text, "path")
+        if not path or not done:
+            return ""
+        content, _complete = fmt.progress_value(text, "content")
+        kept_writes = self.__dict__.setdefault("_kept_writes", {})
+        key = cut_writes.path_key(path)
+        before = kept_writes.get(key) or cut_writes.Kept()
+        kept = cut_writes.keep_more(before, content or "")
+        if not kept.text:
+            return ""
+        folder = self._kept_folder()
+        if folder is not None:
+            kept.stored = cut_writes.store(folder, path, kept.text)
+            if kept.stored is None:
+                from localm.debuglog import logger
+                logger.warning("coder: the kept lines of %s could not be written to %s; "
+                               "they are kept in memory only", path, folder)
+        kept_writes[key] = kept
+        count = kept.lines
+        tail = cut_writes.tail_lines(kept.text)
+        self._shorten_cut_call(path, count, tail)
+        if kept.stalls >= cut_writes.MAX_STALLS:
+            self._kept_stalled = path
+            where = f" They are saved in {kept.stored}." if kept.stored else ""
+            return (f"[tool-call format] Your write_file call for {path} was cut off "
+                    f"again without one new complete line, {kept.stalls} times in a "
+                    f"row, so it is not asked for again. Its first {count} line(s) are "
+                    f"kept and {path} is NOT written.{where}")
+        cut = (f" The cut line {count + 1} began with {kept.fragment!r}; send it whole."
+               if kept.fragment.strip() else "")
+        return (f"[tool-call format] Your reply ended in the middle of the write_file "
+                f"call for {path}, so the file is NOT written yet. Its first {count} "
+                "line(s) are kept; the last of them are:\n"
+                f"{tail}\n"
+                f"Send write_file for {path} again with start_line {count + 1} and ONLY "
+                f"the lines from line {count + 1} on, as one complete call: they are "
+                "added to the kept lines and the whole file is written then. Do not "
+                f"send the kept lines again.{cut}")
+
+    def _kept_folder(self):
+        """The folder of this session's kept lines in localm's data dir
+        (``coder-kept/<session id>``), or None in privacy mode or when the data
+        dir cannot be named."""
+        if self.mode == SessionMode.PRIVACY:
+            return None
+        try:
+            from localm.config import home_dir
+            return home_dir() / "coder-kept" / str(getattr(self, "_checkpoint_id", "") or "run")
+        except Exception as exc:
+            from localm.debuglog import logger
+            logger.warning("coder: kept lines stay in memory only: %r", exc)
+            return None
+
+    def _shorten_cut_call(self, path: str, count: int, tail: str) -> None:
+        """Replace the cut call at the end of the last assistant message in the
+        history with a stand-in naming *path*, the *count* lines kept of it and
+        their last lines *tail*, so the cut text does not stay in the context.
+        Nothing when that message holds no call opener of the tool format."""
+        msgs = getattr(self, "_messages", None)
+        if not isinstance(msgs, list):
+            return
+        for msg in reversed(msgs):
+            if msg.get("role") != "assistant" or not isinstance(msg.get("content"), str):
+                continue
+            body = msg["content"]
+            found = [body.rfind(o) for o in self.tool_format.openers if o in body]
+            if found:
+                last = max(found)
+                start = min(p for p in found if last - 32 <= p <= last)
+                msg["content"] = (body[:start] + f"[a write_file call for {path} was cut "
+                                  f"off here; its first {count} line(s) are kept, ending "
+                                  f"with:\n{tail}]")
+            return
+
+    def _join_kept_write(self, call):
+        """*call* with the lines kept of an earlier cut ``write_file`` of its path
+        put in front of its content (``cut_writes.join``, its ``start_line``
+        consumed) and that kept part dropped; when the join cannot tell where
+        the content goes, *call* with ``refused`` set to a request for
+        ``start_line`` and the kept part left. *call* unchanged for any other
+        call or a path with nothing kept."""
+        if getattr(call, "name", "") != "write_file":
+            return call
+        args = getattr(call, "args", None)
+        if not isinstance(args, dict) or not isinstance(args.get("path"), str):
+            return call
+        kept_writes = self.__dict__.get("_kept_writes") or {}
+        key = cut_writes.path_key(args["path"])
+        kept = kept_writes.get(key)
+        content = args.get("content")
+        if kept is None or not isinstance(content, str):
+            return call
+        start = args.get("start_line")
+        joined, why = cut_writes.join(kept, content, start if isinstance(start, int) else None)
+        if joined is None:
+            call.refused = (
+                f"write_file for {args['path']} was not run: {kept.lines} line(s) of it "
+                f"are kept from the cut call, and {why}. Send it again with start_line, "
+                "the number of the line its content starts at "
+                f"({kept.lines + 1} for the line after the kept ones).")
+            return call
+        call.args = {k: v for k, v in args.items() if k != "start_line"}
+        call.args["content"] = joined
+        del kept_writes[key]
+        if kept.stored is not None:
+            try:
+                kept.stored.unlink(missing_ok=True)
+            except OSError as exc:
+                from localm.debuglog import logger
+                logger.warning("coder: the kept lines file %s was not deleted: %r",
+                               kept.stored, exc)
+        return call
+
+    def _with_kept_report(self, answer: str) -> str:
+        """*answer* followed by a line for every ``write_file`` still cut off at
+        the end of the run: its path, the lines kept and where (the file, or
+        this session's memory in privacy mode); *answer* unchanged when none."""
+        kept_writes = self.__dict__.get("_kept_writes") or {}
+        if not kept_writes:
+            return answer
+        notes = []
+        for key, kept in kept_writes.items():
+            where = (f"saved in {kept.stored}" if kept.stored is not None
+                     else "kept in this session's memory only")
+            notes.append(f"{key} is NOT written: its write_file was cut off; the first "
+                         f"{kept.lines} line(s) are {where}.")
+        text = " ".join(notes)
+        self._emit("info", text=text)
+        return f"{answer}\n\n{text}" if answer else text
 
     def _task_turns_left(self) -> bool:
         """True while the running task has used fewer turns than its turn
@@ -2466,7 +2636,12 @@ class _LoopMixin:
         cut_off = self._unfinished_call(response, tool_names) if attempt else ""
         if cut_off and st.cut_off_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
             self._add_assistant(response)
-            self._add_user(self._cut_off_note(cut_off, interactive, response))
+            self._kept_stalled = ""
+            note = self._cut_off_note(cut_off, interactive, response)
+            if self._kept_stalled:
+                self._kept_stalled = ""
+                return (True, note.replace("[tool-call format] Your ", "The model's ", 1))
+            self._add_user(note)
             # A cut that grew the limit within a known window does not count toward the cap.
             if not self._cut_raised_limit:
                 st.cut_off_count += 1
@@ -4069,6 +4244,7 @@ class _LoopMixin:
         """
         TOOL_REGISTRY = _agent.TOOL_REGISTRY  # live: honour a patched agent.TOOL_REGISTRY
         result_blocks: list[str] = []
+        calls = [self._join_kept_write(c) for c in calls]
 
         # Split into segments: each segment is (is_destructive, [calls]).
         #
@@ -4143,6 +4319,10 @@ class _LoopMixin:
                             "retrying immediately, this turn or the next, is "
                             "refused again for the same reason."
                         )
+                        if interactive:
+                            print_tool_error(call.name, result.output)
+                    elif getattr(call, "refused", ""):
+                        result = ToolResult.error(call.refused)
                         if interactive:
                             print_tool_error(call.name, result.output)
                     else:

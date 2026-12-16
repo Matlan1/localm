@@ -1034,7 +1034,7 @@ terminal offers; its plan-mode tools work through the plan card (see [gui.md](gu
 | `exit_plan_mode` | Present the plan for approval and leave plan mode when approved | no | no |
 | `search_tools` | Return the full usage of tools the prompt lists by name only | no | no |
 | `read_output` | Read back a tool output that was too long to show in full, by line range or regex | no | yes |
-| `write_file` | Write a new file or replace a whole one. It does not run when it would drop lines the model does not have in its context, or would leave a much shorter file without `allow_shrink` | yes | yes |
+| `write_file` | Write a new file or replace a whole one. It does not run when it would drop lines the model does not have in its context, or would leave a much shorter file without `allow_shrink`. When a reply ends in the middle of it, the finished lines are kept and the model sends only the rest, with `start_line` where it is not clear which line it continues | yes | yes |
 | `edit_file` | Replace the first occurrence of exact text | yes | yes |
 | `edit_files` | Apply the same exact-string edit across several files, all-or-nothing | yes | yes |
 | `edit_notebook_cell` | Replace one cell's source in a `.ipynb` | yes | yes |

@@ -87,6 +87,8 @@ class ToolCall:
     # True for the call that starts the reply and names a tool that does not
     # exist (invented_opening): read as a call so it is answered as one.
     invented: bool = False
+    # The error the call is answered with instead of being run ("" to run it).
+    refused: str = ""
 
 
 # ---------------------------------------------------------------------------

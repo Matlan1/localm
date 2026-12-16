@@ -29,7 +29,7 @@ SESSIONS = [
     (tf.TOOL_FORMAT_KIMI_K2, "Kimi-Linear-48B-A3B-Instruct"),
     (tf.TOOL_FORMAT_HARMONY, "gpt-oss-20b-MXFP4"),
 ]
-_BODY = '{"path": "big.py", "content": "x = 1\\ny'
+_BODY = '{"path": "big.py", "content": "x = 1; y'
 _KIMI_CALL = K.CB + "functions.write_file:0" + K.AB
 _HARMONY_CALL = "<|channel|>commentary to=functions.write_file <|constrain|>json<|message|>"
 KIMI_HEADS = [K.content_of(K.SB + K.CB + "functions.wri"),
@@ -38,12 +38,12 @@ FRAGMENT_CASES = [(fmt, model, frag) for fmt, model in SESSIONS for frag in FRAG
     (tf.TOOL_FORMAT_KIMI_K2, "Kimi-Linear-48B-A3B-Instruct", frag) for frag in KIMI_HEADS]
 HALF_CALLS = {
     tf.TOOL_FORMAT_JSON: '<tool_call>\n{"name": "write_file", "args": {"path": "big.py", '
-                         '"content": "x = 1\\ny',
+                         '"content": "x = 1; y',
     tf.TOOL_FORMAT_QWEN3_CODER_XML: "<tool_call>\n<function=write_file>\n"
                                     "<parameter=path>\nbig.py\n</parameter>\n"
-                                    "<parameter=content>\nx = 1\ny",
+                                    "<parameter=content>\nx = 1; y",
     tf.TOOL_FORMAT_LLAMA3_JSON: '{"name": "write_file", "parameters": {"path": "big.py", '
-                                '"content": "x = 1\\ny',
+                                '"content": "x = 1; y',
     tf.TOOL_FORMAT_KIMI_K2: K.content_of(K.SB + _KIMI_CALL + _BODY),
     tf.TOOL_FORMAT_HARMONY: H.content_of(H.ANALYSIS + H.NEXT + _HARMONY_CALL + _BODY),
 }

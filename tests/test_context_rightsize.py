@@ -353,6 +353,12 @@ class TestStepReservePastTheOsBudget:
             4460, 876) == 876
         assert calls == [(4096, 4096, False), (8192, 4096, False)]
 
+    def test_a_reply_promised_the_whole_window_reserves_one_step_in_vram(self):
+        calls = []
+        assert _llm(4096, vram_check=_vram_upto(8192, calls), cached=[])._step_reserve(
+            60000 + 300, 876) == 876
+        assert calls == [(4096, 4096, False), (61440, 4096, False)]
+
     def test_neither_size_within_the_budget_reserves_the_whole_reply(self):
         calls = []
         assert _llm(0, vram_check=_vram_upto(0, calls), cached=[])._step_reserve(
