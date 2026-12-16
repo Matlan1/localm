@@ -13,7 +13,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ### Fixed
 
-- Knowledge search with "relevant only" (the excerpts the GUI adds to a chat, `localm rag query --relevant-only`, `relevant_only` on the query route) no longer drops the document that answers the question when chunks that only share some of its words rank above it: the relevance check now runs over every chunk before the best ones are picked, so an answer that clears it is returned instead of nothing.
+- Knowledge search with "relevant only" (the excerpts the GUI adds to a chat, `localm rag query --relevant-only`, `relevant_only` on the query route) no longer drops the document that answers the question when chunks that only share some of its words rank above it: the relevance check now runs over every chunk before the best ones are picked, so an answer that clears it is returned instead of nothing. The bge-small-en-v1.5 floors are raised to match (strong cosine 0.69, coverage 0.55), so no more off-topic questions get excerpts than before.
 
 ## [0.3.6] - 2026-12-16
 

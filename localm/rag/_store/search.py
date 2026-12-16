@@ -32,7 +32,7 @@ _WARNED_UNCALIBRATED: set = set()
 #: reaches *strong*, or reaches *weak* while the hit holds at least *coverage*
 #: of the query's IDF-weighted terms (``BM25.coverage``).
 RELEVANCE_FLOORS: dict[str, tuple[float, float, float]] = {
-    "bge-small-en-v1.5": (0.67, 0.60, 0.65),
+    "bge-small-en-v1.5": (0.69, 0.60, 0.55),
     "nomic-embed-text-v1.5": (0.72, 0.56, 0.55),
 }
 
