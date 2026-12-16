@@ -63,7 +63,8 @@ def _map_file(path: Path):
 @pytest.fixture
 def repair(world, tmp_path, monkeypatch):
     """An install made of copies with alpha 1.0 whose lock wants alpha 2.0, and a way to
-    run the repair against it with the real uv."""
+    run the repair against it with the real uv. Until ``run.release()`` this process has
+    alpha's library loaded and its data file mapped."""
     world.env["UV_LINK_MODE"] = "copy"
     root = world.install(tmp_path / "inst", ["alpha==1.0"])
     world.env.pop("UV_LINK_MODE")
@@ -79,10 +80,16 @@ def repair(world, tmp_path, monkeypatch):
                               capture_output=True, text=True).returncode
 
     held = ctypes.WinDLL(str(site(root) / LIBRARY))
-    unmap = _map_file(site(root) / "alpha" / "data.txt")
+    holds = [_map_file(site(root) / "alpha" / "data.txt"),
+             lambda: ctypes.windll.kernel32.FreeLibrary(ctypes.c_void_p(held._handle))]
+
+    def release() -> None:
+        while holds:
+            holds.pop()()
+
+    run.release = release
     yield root, run
-    unmap()
-    ctypes.windll.kernel32.FreeLibrary(ctypes.c_void_p(held._handle))
+    release()
 
 
 @pytest.mark.parametrize("snapshot", ["hard links", "copies"])
@@ -543,15 +550,9 @@ def test_a_repair_run_while_its_command_program_runs_leaves_no_copy_of_the_venv(
     finally:
         running.kill()
         running.wait()
-    # Windows can hold the program of an ended process for a moment; a file still
-    # in use is left for the next call.
-    deadline = time.monotonic() + 30
-    while True:
-        assert uc.replay_aside(venv) == []
-        if not folder.exists() or time.monotonic() > deadline:
-            break
-        time.sleep(0.2)
-    assert not folder.exists()
+    run.release()
+    assert uc.replay_aside(venv) == []
+    assert not folder.exists(), sorted(p.name for p in folder.rglob("*"))
 
 
 def test_the_command_program_a_process_started_from_can_be_replaced_while_it_runs(tmp_path, monkeypatch):
