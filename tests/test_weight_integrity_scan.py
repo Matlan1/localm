@@ -484,7 +484,8 @@ def test_what_a_trainer_saves_beside_the_weights_is_not_checked_and_not_flagged(
         write_ckpt(folder / weights, members=(("archive/data/0", bytes(8)),))
     _trainer_leftovers(folder)
     report = model_scan.scan_model_path(folder)
-    assert report.verdict == "clean", (report.findings, report.incomplete)
+    assert report.findings == [] and report.incomplete == [], (report.findings, report.incomplete)
+    assert not any("training_args" in n or "optimizer" in n for n in report.not_judged), report.not_judged
     line = next(c for c in report.checked if c.startswith("files localm never loads and did not check"))
     assert all(n in line for n in ("training_args.bin", "optimizer.pt", "rng_state.pth"))
 
