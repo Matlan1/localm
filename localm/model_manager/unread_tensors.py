@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import NamedTuple, Optional, Sequence
 
 from ..debuglog import logger
+from .gguf import newer_runtime_need
 
 # Seconds a metadata-only load of a GGUF file may take before it is abandoned.
 DRY_LOAD_TIMEOUT = 120
@@ -118,7 +119,11 @@ class LoaderAnswer(NamedTuple):
     ``accepted``      it loads the file;
     ``extra``         it refuses the file for holding more tensors than its architecture reads
                       (``expected`` is the file's count, ``built`` the loader's);
-    ``unknown_model`` it does not know this model type, which says nothing about the file;
+    ``unknown_model`` it needs something newer (an architecture, tokenizer or tensor type it does
+                      not know), which says nothing about the file;
+    ``scale``         it refuses a weight stored without, or unusable with, a weight scale
+                      (``scale`` is ``(tensor, type, missing)``), which localm repairs when it loads
+                      the file when ``missing`` is true;
     ``unreadable``    it cannot read the file (a refusal for another reason, a crash, a timeout);
     ``unavailable``   it could not be asked (no runtime, or one that cannot load without weights).
 
@@ -127,6 +132,7 @@ class LoaderAnswer(NamedTuple):
     expected: Optional[int] = None
     built: Optional[int] = None
     reason: str = ""
+    scale: Optional[tuple] = None
 
 
 def ask_loader(path) -> LoaderAnswer:
@@ -147,8 +153,13 @@ def ask_loader(path) -> LoaderAnswer:
     match = _WRONG_COUNT.search(ran.err)
     if match and int(match.group(1)) > int(match.group(2)):
         return LoaderAnswer("extra", int(match.group(1)), int(match.group(2)), reason)
-    if "unknown model architecture" in ran.err:
-        return LoaderAnswer("unknown_model", reason=reason)
+    from .weight_scale import weight_scale_refusal
+    needs = newer_runtime_need(ran.err)
+    if needs is not None:
+        return LoaderAnswer("unknown_model", reason=f"it needs {needs}")
+    scale = weight_scale_refusal(ran.err)
+    if scale is not None:
+        return LoaderAnswer("scale", reason=reason, scale=(scale.tensor, scale.tensor_type, scale.missing))
     return LoaderAnswer("unreadable", reason=reason)
 
 
@@ -208,14 +219,16 @@ def _listed(names: Sequence[str]) -> str:
     return shown + (f" and {len(names) - MAX_LISTED} more" if len(names) > MAX_LISTED else "")
 
 
-def check_gguf(path, names: Sequence[str], architecture: Optional[str], report, Finding, severity: str) -> None:
+def check_gguf(path, names: Sequence[str], architecture: Optional[str], report, Finding, severity: str,
+               label: Optional[str] = None) -> None:
     """Add to *report* what the runtime says about the tensors of the GGUF file *path* (tensor
     *names* from its header). Four answers are kept apart: tensors the loader does not use
     (``gguf-unread-tensors`` finding, naming those that look unused); a model type the installed
     runtime does not know (``not_judged``: it says nothing about the file); a file the runtime
     cannot read (``incomplete``: the scan does not vouch for it); and a file it accepts
-    (``checked``). Sets ``report.loader`` to the runtime's identity."""
-    label = path.name
+    (``checked``). *label* names the model in the report when *path* is a repaired copy of it. Sets
+    ``report.loader`` to the runtime's identity."""
+    label = label or path.name
     report.loader = loader_identity()
     answer = ask_loader(path)
     if answer.status == "accepted":
@@ -234,11 +247,41 @@ def check_gguf(path, names: Sequence[str], architecture: Optional[str], report, 
         report.not_judged.append(f"{label}: the installed llama.cpp does not know this model type yet "
                                  f"({answer.reason}), so which tensors it uses could not be compared; this says "
                                  "nothing about the file")
+    elif answer.status == "scale":
+        _scale_refusal(path, answer, report)
     elif answer.status == "unavailable":
         report.not_judged.append(f"{label}: tensors the loader does not use were not checked ({answer.reason})")
     else:
         logger.debug("unread tensors: %s could not be read: %s", label, answer.reason)
         report.incomplete.append(f"{label}: the loader could not read this file ({answer.reason})")
+
+
+def _scale_refusal(path, answer: LoaderAnswer, report) -> None:
+    """Add to *report* what a refusal for a missing or unusable weight scale means. localm adds
+    the missing scale values itself when it loads the file (``gguf_scale_repair``), so a file the
+    repair can fix loads and is not incomplete: the check of its tensors was not made, and the
+    record says so. A refusal the repair cannot fix gets the sentence the load shows."""
+    from .weight_scale import ScaleRefusal, refusal_message
+    from . import gguf_scale_repair
+    from .gguf import split_gguf_parts
+    tensor, tensor_type, missing = answer.scale
+    note = None
+    if missing:
+        if split_gguf_parts(path.name) is not None:
+            note = "localm cannot repair one part of a split model"
+        else:
+            try:
+                lacking = gguf_scale_repair.weights_missing_scale(path)
+            except (gguf_scale_repair.ScaleRepairImpossible, OSError) as exc:
+                lacking, note = [], f"localm tried to repair it, but {exc}"
+            if lacking:
+                report.not_judged.append(
+                    f"{path.name}: llama.cpp refuses this file because {len(lacking)} weights have no scale "
+                    "tensor; localm adds the missing scale values when it loads the file, so the tensors it "
+                    "uses were not compared for this file (they are once a repaired copy exists)")
+                return
+    report.incomplete.append(refusal_message(path.name, ScaleRefusal(tensor, tensor_type, missing),
+                                             "the installed llama.cpp", note))
 
 
 class FolderAnswer(NamedTuple):

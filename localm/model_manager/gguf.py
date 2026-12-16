@@ -878,6 +878,29 @@ _GGUF_NON_CHAT_ARCHITECTURES.update(
     {arch: "a music generation model component" for arch in _GGUF_MUSIC_ARCHITECTURES})
 
 
+# llama.cpp's own errors when a GGUF needs something the runtime does not have:
+# an architecture with no model class, a tokenizer or pre-tokenizer the vocab
+# loader does not know, a tensor type the gguf reader does not know. Each pairs
+# a pattern with the text naming what is missing.
+_NEWER_RUNTIME_NEEDS = (
+    (re.compile(r"unknown model architecture: '([^'\r\n]{1,64})'"), "the '{}' architecture"),
+    (re.compile(r"unknown pre-tokenizer type: '([^'\r\n]{1,64})'"), "the '{}' pre-tokenizer"),
+    (re.compile(r"unknown tokenizer: '([^'\r\n]{1,64})'"), "the '{}' tokenizer"),
+    (re.compile(r"has invalid ggml type (\d{1,10})"), "tensor type {}"),
+)
+
+
+def newer_runtime_need(reason: str) -> Optional[str]:
+    """What the model needs that this llama.cpp runtime lacks, named for the
+    user ("the 'qwen4' pre-tokenizer"), when *reason* (a load error's text)
+    shows the runtime is too old for the model, else None."""
+    for pattern, what in _NEWER_RUNTIME_NEEDS:
+        match = pattern.search(reason)
+        if match:
+            return what.format(match.group(1))
+    return None
+
+
 def gguf_other_loader(architecture: Optional[str]) -> Optional[str]:
     """What a GGUF file with this ``general.architecture`` is when another runtime than
     llama.cpp loads it (stable-diffusion.cpp, ComfyUI, KoboldCpp, acestep.cpp), in words

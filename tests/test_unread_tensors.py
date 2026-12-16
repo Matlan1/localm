@@ -295,3 +295,78 @@ def test_a_prismml_file_is_named_as_read_after_conversion_and_never_given_to_lla
     report = model_scan.scan_model_path(path)
     assert report.findings == [] and report.incomplete == []
     assert "after localm converts" in report.not_judged[-1]
+
+
+# ------------------------------------------------------------------ #
+#  Refusals localm repairs itself                                    #
+# ------------------------------------------------------------------ #
+
+SCALE_ERR = ("llama_model_load: error loading model: tensor 'blk.0.attn_q.weight' of type nvfp4 requires a weight "
+             "scale, but 'blk.0.attn_q.scale' is missing; re-convert the model")
+
+
+def _ran(err, out='RESULT {"loaded": false}'):
+    return unread_tensors.Ran(0, "", out, err)
+
+
+@pytest.mark.parametrize("err, status", [
+    ("llama_model_load: error loading model: unknown pre-tokenizer type: 'newtok'", "unknown_model"),
+    ("llama_model_load: error loading model: unknown model architecture: 'newarch'", "unknown_model"),
+    (SCALE_ERR, "scale"),
+    ("llama_model_load: error loading model: key general.file_type has wrong type str", "unreadable"),
+])
+def test_a_refusal_is_sorted_by_what_localm_does_about_it_on_the_load_path(monkeypatch, tmp_path, err, status):
+    monkeypatch.setattr(unread_tensors, "run_bounded", lambda *a, **k: _ran(err))
+    assert unread_tensors.ask_loader(tmp_path / "x.gguf").status == status
+
+
+def test_a_file_the_repair_can_fix_is_not_incomplete_and_the_record_says_the_check_was_not_made(tmp_path, monkeypatch):
+    monkeypatch.setattr(unread_tensors, "run_bounded", lambda *a, **k: _ran(SCALE_ERR))
+    path = write_tiny_llama(tmp_path / "nvfp4.gguf", nvfp4=True)
+    report = model_scan.scan_model_path(path)
+    assert report.findings == [] and report.incomplete == [] and report.verdict == "clean"
+    note = report.not_judged[-1]
+    assert "localm adds the missing scale values when it loads the file" in note
+    assert "not compared for this file" in note
+
+
+def test_a_refusal_the_repair_cannot_fix_gets_the_sentence_the_load_shows(tmp_path, monkeypatch):
+    def refuse(path, scale):
+        _answer(monkeypatch, LoaderAnswer("scale", reason="r", scale=scale))
+        report = ScanReport(path=str(path))
+        unread_tensors.check_gguf(path, [], "llama", report, Finding, "medium")
+        return report
+
+    split = refuse(tmp_path / "m-00001-of-00002.gguf", ("blk.0.attn_q.weight", "nvfp4", True))
+    assert split.verdict == "incomplete" and "cannot be loaded by the installed llama.cpp" in split.incomplete[0]
+    assert "one part of a split model" in split.incomplete[0]
+    unusable = refuse(tmp_path / "m.gguf", ("blk.0.attn_q.weight", "Q4_K", False))
+    assert unusable.verdict == "incomplete" and "cannot use for that tensor" in unusable.incomplete[0]
+    nothing = refuse(write_tiny_llama(tmp_path / "plain.gguf"), ("blk.0.attn_q.weight", "nvfp4", True))
+    assert nothing.verdict == "incomplete" and "localm cannot repair this" in nothing.incomplete[0]
+
+
+def test_the_real_runtime_refuses_the_unrepaired_file_and_accepts_the_repaired_one_with_no_unused_tensor(tmp_path):
+    from localm.model_manager import gguf_scale_repair
+    honest = write_tiny_llama(tmp_path / "ok.gguf")
+    _needs_runtime(honest)
+    path = write_tiny_llama(tmp_path / "nvfp4.gguf", nvfp4=True)
+    refused = unread_tensors.ask_loader(path)
+    assert refused.status == "scale" and refused.scale[2] is True
+    repaired = tmp_path / "repaired.gguf"
+    assert gguf_scale_repair.write_scale_repaired_gguf(path, repaired) == 14
+    assert unread_tensors.ask_loader(repaired).status == "accepted"
+
+
+def test_the_scan_asks_about_the_repaired_copy_when_one_exists(tmp_path, monkeypatch):
+    from localm.model_manager import gguf_scale_repair
+    honest = write_tiny_llama(tmp_path / "ok.gguf")
+    _needs_runtime(honest)
+    path = write_tiny_llama(tmp_path / "nvfp4.gguf", nvfp4=True)
+    repaired = tmp_path / "repaired.gguf"
+    gguf_scale_repair.write_scale_repaired_gguf(path, repaired)
+    monkeypatch.setattr(gguf_scale_repair, "existing_repaired_copy",
+                        lambda src: gguf_scale_repair.RepairedCopy(repaired, 14, False))
+    report = model_scan.scan_model_path(path)
+    assert report.findings == [] and report.incomplete == [] and report.not_judged == []
+    assert any("accepts the tensor table" in line for line in report.checked)

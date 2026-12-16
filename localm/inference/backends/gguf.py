@@ -38,6 +38,7 @@ from .base import (AdapterLoadError, BaseBackend, ModelFileDamagedError,
                    PretokenizerUnsafeInputError, PretokenizerUnusableModelError,
                    UnsupportedModelRoleError, WorkerDiedError)
 from .llamacpp._runner import RunnerBusy
+from localm.model_manager.gguf import newer_runtime_need as _newer_runtime_need
 from .weight_scale import refusal_message, weight_scale_refusal
 
 if TYPE_CHECKING:
@@ -74,28 +75,6 @@ def _count(value) -> int:
 # The worker's message when llama_init_from_model returned NULL: the runtime
 # loaded the weights, then could not create the context.
 _CONTEXT_FAILED_MSG = "Failed to create llama context"
-
-# llama.cpp's own errors when a GGUF needs something the runtime does not have:
-# an architecture with no model class, a tokenizer or pre-tokenizer the vocab
-# loader does not know, a tensor type the gguf reader does not know. Each pairs
-# a pattern with the text naming what is missing.
-_NEWER_RUNTIME_NEEDS = (
-    (re.compile(r"unknown model architecture: '([^'\r\n]{1,64})'"), "the '{}' architecture"),
-    (re.compile(r"unknown pre-tokenizer type: '([^'\r\n]{1,64})'"), "the '{}' pre-tokenizer"),
-    (re.compile(r"unknown tokenizer: '([^'\r\n]{1,64})'"), "the '{}' tokenizer"),
-    (re.compile(r"has invalid ggml type (\d{1,10})"), "tensor type {}"),
-)
-
-
-def _newer_runtime_need(reason: str) -> Optional[str]:
-    """What the model needs that this llama.cpp runtime lacks, named for the
-    user ("the 'qwen4' pre-tokenizer"), when *reason* (a load error's text)
-    shows the runtime is too old for the model, else None."""
-    for pattern, what in _NEWER_RUNTIME_NEEDS:
-        match = pattern.search(reason)
-        if match:
-            return what.format(match.group(1))
-    return None
 
 
 def _is_newer_runtime_refusal(exc: BaseException) -> bool:

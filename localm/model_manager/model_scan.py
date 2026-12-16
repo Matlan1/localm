@@ -271,7 +271,22 @@ def _check_unread_tensors(first_part: Path, report: ScanReport) -> None:
         report.not_judged.append(f"{first_part.name}: this file is {other}; llama.cpp is not its loader, so "
                                  "the tensors it uses are not compared with the file's")
         return
-    unread_tensors.check_gguf(first_part, names, arch, report, Finding, SEVERITY_MEDIUM)
+    from . import gguf_scale_repair
+    repaired = gguf_scale_repair.existing_repaired_copy(first_part)
+    ask = first_part if repaired is None else repaired.path
+    if repaired is not None:
+        names = _tensor_names(ask)
+    unread_tensors.check_gguf(ask, names, arch, report, Finding, SEVERITY_MEDIUM, label=first_part.name)
+
+
+def _tensor_names(path: Path) -> list:
+    """The tensor names in the header of the GGUF file *path*; none when it cannot be read."""
+    from .gguf import _gguf_scan_layout
+    try:
+        with open(path, "rb") as f:
+            return [t.name for t in _gguf_scan_layout(f).tensors]
+    except (OSError, ValueError, struct.error, UnicodeDecodeError, OverflowError):
+        return []
 
 
 def _check_unread_weights(folder: Path, report: ScanReport) -> None:
