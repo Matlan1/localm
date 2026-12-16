@@ -302,3 +302,77 @@ def test_a_file_whose_header_cannot_be_read_gives_no_facts(tmp_path):
     bad = tmp_path / "bad.safetensors"
     bad.write_bytes(b"not a safetensors file")
     assert mf.load_facts({"model_path": str(bad)}, "Flux") == NONE_FACTS
+
+
+# --------------------------------------------------------------------------- #
+#  the worker's load reply and the build log                                  #
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def worker(monkeypatch):
+    import queue
+
+    from localm.media.sdcpp import _child
+    from tests._sdcpp_fake import FakeSdLib
+
+    def use(**kw):
+        lib = FakeSdLib(**kw)
+        for name, value in (("lib", lib), ("ctx", None), ("redact", ()), ("paths", ()),
+                            ("last_errors", []), ("budgeted", False), ("header_facts", {}),
+                            ("ctx_fields", {}), ("compute_names", ()), ("model_desc", ""),
+                            ("flash_auto_by_name", {}), ("vae_decoder_ch", None),
+                            ("wan_vae_conv", None), ("dit_hidden", None), ("dit_heads", None),
+                            ("dit_patch", None)):
+            monkeypatch.setattr(_child._State, name, value)
+        log_cb, progress_cb = _child._make_callbacks(queue.Queue())
+        monkeypatch.setattr(_child._State, "progress_cb", progress_cb)
+        return lib, log_cb
+    return use
+
+
+def _wan_files(tmp_path):
+    dit = _write(tmp_path / "wan.safetensors",
+                 {f"blocks.{i}.self_attn.q.weight": (1536, 1536) for i in range(30)})
+    vae = _write(tmp_path / "vae.safetensors", {"decoder.conv1.weight": (384, 16, 3, 3, 3)})
+    return dit, vae
+
+
+def test_the_load_reply_carries_the_facts_read_from_the_model_files(worker, tmp_path):
+    from localm.media.sdcpp import _child
+    worker(version="Wan 2.x", image=False, video=True)
+    dit, vae = _wan_files(tmp_path)
+    info = _child._do_load({"runtime_dir": "x", "ctx": {
+        "diffusion_model_path": str(dit), "vae_path": str(vae)}})
+    assert info["desc"] == "Wan2.1-T2V-1.3B" and info["wan_vae_conv"] == "3D"
+    assert info["vae_decoder_ch"] is None and info["video"] is True
+
+
+def test_a_build_log_value_that_differs_from_the_file_is_warned_and_wins(worker, tmp_path,
+                                                                        monkeypatch):
+    from localm.media.sdcpp import _binding as b
+    from localm.media.sdcpp import _child
+    _lib, log_cb = worker(version="Wan 2.x", image=False, video=True)
+    dit, vae = _wan_files(tmp_path)
+    _child._do_load({"runtime_dir": "x", "ctx": {"diffusion_model_path": str(dit),
+                                                  "vae_path": str(vae)}})
+    warned: list = []
+    from localm.debuglog import logger
+    monkeypatch.setattr(logger, "warning", lambda msg, *a: warned.append(msg % a))
+    log_cb(b.SD_LOG_VERBOSE, b"Wan VAE convolution type: 2D --- wan_vae.hpp:1328", None)
+    facts = _child._checked_facts()
+    assert facts["wan_vae_conv"] == "2D"
+    assert any("differ" in w and "wan_vae_conv" in w for w in warned)
+
+
+def test_a_build_log_that_agrees_with_the_file_warns_nothing(worker, tmp_path, monkeypatch):
+    from localm.media.sdcpp import _binding as b
+    from localm.media.sdcpp import _child
+    _lib, log_cb = worker(version="Wan 2.x", image=False, video=True)
+    dit, vae = _wan_files(tmp_path)
+    _child._do_load({"runtime_dir": "x", "ctx": {"diffusion_model_path": str(dit),
+                                                  "vae_path": str(vae)}})
+    warned: list = []
+    from localm.debuglog import logger
+    monkeypatch.setattr(logger, "warning", lambda msg, *a: warned.append(msg % a))
+    log_cb(b.SD_LOG_INFO, b"Wan2.1-T2V-1.3B --- wan.hpp:957", None)
+    assert _child._checked_facts()["desc"] == "Wan2.1-T2V-1.3B" and warned == []
