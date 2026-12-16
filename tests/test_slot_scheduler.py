@@ -882,20 +882,24 @@ def test_a_failed_context_recreate_ends_the_running_and_the_waiting_reply(made):
     sched = made(ctx, 2)
 
     real_recreate = ctx.recreate
+    refusals = []
 
-    def refuse_once(target, offload_kqv):
-        ctx.recreate = real_recreate
+    def refuse_both_placements(target, offload_kqv):
+        refusals.append((target, offload_kqv))
+        if len(refusals) == 2:
+            ctx.recreate = real_recreate
         ctx.cap = 0
         ctx.cells = {}
         raise RuntimeError("Not enough memory to create a context")
 
-    ctx.recreate = refuse_once
+    ctx.recreate = refuse_both_placements
     running = sched.submit(PROMPTS[0], 150, _Sampler())
     next(running)
     growing = sched.submit(PROMPTS[1], 150, _Sampler())
     for stream in (running, growing):
         with pytest.raises(RuntimeError, match="Not enough memory"):
             _drain(stream)
+    assert [offload for _target, offload in refusals] == [True, False]
     rec = _collect(sched, PROMPTS[2], 5)
     assert rec["out"] == _reference(PROMPTS[2], 5)[0]
 
@@ -1717,30 +1721,35 @@ def test_a_request_whose_growth_ram_cannot_hold_waits_for_the_running_reply(made
     assert ctx.recreated and all(target <= 512 for target, _kqv in ctx.recreated)
 
 
-def test_a_refused_growth_ends_only_the_reply_that_needed_it(made):
+def test_a_refused_growth_leaves_the_running_reply_going(made):
     ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=True)
-    ctx.keep_above = 768
-    ctx.step_delay = 0.001
+    ctx.keep_above = 1024
+    ctx.step_choice = _take_step
+    ctx.step_delay = 0.002
     sched = made(ctx, 2)
-    small = sched.submit(PROMPTS[0], 300, _Sampler())
+    small = sched.submit(PROMPTS[0], 200, _Sampler())
     got = [next(small)]
     big = sched.submit(PROMPTS[1], 1000, _Sampler())
     results = {}
-    _run_threads([lambda: results.__setitem__("small", _drain(small)),
-                  lambda: results.__setitem__("big", _drain(big))], timeout=60)
+
+    def _big():
+        try:
+            _drain(big)
+        except ContextCapacityExceededError as exc:
+            results["big"] = exc
+    _run_threads([lambda: results.__setitem__("small", _drain(small)), _big], timeout=60)
     rest, reason = results["small"]
-    assert (got + rest, reason) == _reference(PROMPTS[0], 300)
-    out, reason = results["big"]
-    assert reason == "length" and 0 < len(out) < 1000
-    assert out == _reference(PROMPTS[1], len(out))[0]
+    assert (got + rest, reason) == _reference(PROMPTS[0], 200)
+    assert isinstance(results["big"], ContextCapacityExceededError)
+    assert ctx.cap <= 1024 and any(target > 1024 for target, _k in ctx.recreated)
 
 
 def test_a_growth_vram_cannot_create_is_made_in_system_ram_at_the_same_size(made):
     ctx = _SimContext(capacity=256, n_ctx_max=1024, grow=256, vram_fits=True)
-    ctx.recreate_fail = [(512, True)]
+    ctx.recreate_fail = [(768, True)]
     sched = made(ctx, 1)
     rec = _collect(sched, PROMPTS[0], 0)
-    assert (512, True) in ctx.recreated and (512, False) in ctx.recreated
+    assert ctx.recreated[:2] == [(768, True), (768, False)]
     assert rec["reason"] == "length" and len(rec["out"]) > 256
     assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
 
