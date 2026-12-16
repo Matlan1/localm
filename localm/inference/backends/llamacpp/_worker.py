@@ -591,6 +591,7 @@ class GgufWorker(VramSizingMixin):
             return {}
         self._report_released_pages()
         self._start_budget_watch()
+        self._measure_two_compute_sizes()
         meta = {
             "n_layers": getattr(self._llm, "n_layers", None),
             "kv_bytes_per_token": getattr(self._llm, "kv_bytes_per_token", 0),
@@ -615,6 +616,33 @@ class GgufWorker(VramSizingMixin):
                 getattr(self._llm, "_diffusion_max_tokens", None)
                 or _diffusion_default_reply_tokens())
         return meta
+
+    def _measure_two_compute_sizes(self) -> None:
+        """For a load with layers on the GPU and an automatic context window,
+        measure the compute buffer of the live context and of one growth step
+        above it (``LlamaCpp.measure_compute_buffer``), and their memory
+        breakdowns (``LlamaCpp.measure_breakdown``), so a request's ceiling
+        has estimates (``LlamaCpp.compute_buffer_estimate``,
+        ``LlamaCpp.context_bytes_estimate``) without creating a measuring
+        context. Never raises; a failure is logged at DEBUG."""
+        llm = self._llm
+        measure = getattr(llm, "measure_compute_buffer", None)
+        if (not callable(measure) or not self.effective_gpu_layers
+                or not getattr(self, "ctx_auto", False)):
+            return
+        live = int(getattr(llm, "_ctx_capacity", 0) or 0)
+        step = int(getattr(self, "n_ctx_grow", 0) or 0) or 4096
+        try:
+            for n_ctx in (live, live + step):
+                if n_ctx > 0:
+                    measure(n_ctx)
+                    breakdown = getattr(llm, "measure_breakdown", None)
+                    if callable(breakdown):
+                        breakdown(n_ctx)
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("gguf worker: compute buffer sizes not measured at load (%s)",
+                       type(exc).__name__)
 
     def _start_budget_watch(self) -> None:
         """On Windows, for a load with layers on the GPU: track whether

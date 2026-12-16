@@ -1140,3 +1140,20 @@ def test_context_bytes_are_estimated_from_two_read_sizes():
     assert llm.context_bytes_estimate(8192) is None
     llm._breakdown_measured = {4096: read, 4097: wider}
     assert llm.context_bytes_estimate(4608) == 5000
+
+
+def test_a_load_reads_both_figures_at_two_sizes(monkeypatch):
+    from localm.inference.backends.llamacpp._worker import GgufWorker
+    asked = []
+    llm = SimpleNamespace(
+        _ctx_capacity=8192,
+        measure_compute_buffer=lambda n: asked.append(("compute", n)),
+        measure_breakdown=lambda n: asked.append(("breakdown", n)))
+    worker = GgufWorker.__new__(GgufWorker)
+    worker._llm = llm
+    worker.effective_gpu_layers = 99
+    worker.ctx_auto = True
+    worker.n_ctx_grow = 4096
+    worker._measure_two_compute_sizes()
+    assert asked == [("compute", 8192), ("breakdown", 8192),
+                     ("compute", 12288), ("breakdown", 12288)]

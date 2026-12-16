@@ -4631,7 +4631,7 @@ class LlamaCpp:
         """The compute buffer bytes for a main context of *n_ctx* cells from
         the sizes :meth:`measure_compute_buffer` measured so far, without
         creating a context (:meth:`_along_measured`)."""
-        return self._along_measured(self._compute_measured or {}, n_ctx)
+        return self._along_measured(dict(self._compute_measured or {}), n_ctx)
 
     def context_bytes_estimate(self, n_ctx: int) -> Optional[int]:
         """The device KV cache and recurrent state bytes of a main context of
@@ -4639,7 +4639,7 @@ class LlamaCpp:
         far, without creating a context (:meth:`_along_measured`)."""
         from . import _measured
         sizes = {n: _measured.device_figures(read.figures).context
-                 for n, read in (self._breakdown_measured or {}).items()
+                 for n, read in dict(self._breakdown_measured or {}).items()
                  if read.figures is not None}
         return self._along_measured(sizes, n_ctx)
 
