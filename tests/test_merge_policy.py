@@ -202,6 +202,22 @@ def test_a_release_without_the_label_fails_naming_version_and_the_label(mp):
     assert v.is_release is True
 
 
+def test_a_release_tested_from_a_finished_matrix_needs_no_label(mp):
+    changed = mp.classify(["VERSION", "CHANGELOG.md"])
+    assert mp.decide(False, GREEN_UNLABELLED, changed, matrix_at="a" * 40).ok
+    for job in ("python-pr-gate", "python-pr-gate-windows"):
+        assert not mp.decide(False, {**GREEN_UNLABELLED, job: "failure"}, changed, matrix_at="a" * 40).ok
+
+
+@pytest.mark.parametrize("base, code", [("a" * 40, 0), ("origin/master", 1)])
+def test_only_a_named_commit_lifts_the_label_for_a_release(mp, tmp_path, base, code):
+    since = tmp_path / "since.json"
+    since.write_text(json.dumps({"base": base, "also": []}), encoding="utf-8")
+    results = [a for job, res in GREEN_UNLABELLED.items() for a in ("--result", f"{job}={res}")]
+    assert mp.main(["--full-ci", "false", "--mutation-modules", "[]", "--files", "VERSION",
+                    "--since", str(since), *results]) == code
+
+
 def test_a_release_with_the_label_and_a_green_matrix_passes(mp):
     v = mp.decide(True, GREEN_LABELLED, mp.classify(["VERSION", "CHANGELOG.md"]))
     assert v.ok, v.reasons
