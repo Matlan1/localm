@@ -350,6 +350,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self.mmap_cpu_from_disk = False
         self.mmap_ram_short_note = ""
         self.mmap_disk_note = ""
+        self.window_limit_note = ""
         # Element type of the KV cache (localm.kv_cache.KV_CACHE_TYPES).
         from localm.kv_cache import KV_CACHE_TYPES, coerce_kv_cache_type
         kv_type = coerce_kv_cache_type(kv_cache_type)
@@ -1156,6 +1157,16 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 used = [c for c in plan.default if c.index in plan.tensor_split]
                 ctx_budget = (sum(c.free for c in used), len(used))
             ctx_max = self._effective_ctx_max(split_budget=ctx_budget)
+        n_ctx_load = self.n_ctx
+        from localm.model_manager.gguf import gguf_window_limit
+        limit = gguf_window_limit(Path(self.model_path))
+        if limit is not None:
+            window, self.window_limit_note = limit
+            ctx_max = min(ctx_max, window) if ctx_max else window
+            n_ctx_load = min(n_ctx_load, window)
+            console.print(f"[yellow]  context:[/yellow] {self.window_limit_note}")
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("context window limited: %s", self.window_limit_note)
         self.effective_ctx_max = ctx_max
 
         # Whether the worker memory-maps the model file (VramSizingMixin.
@@ -1207,7 +1218,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         params = dict(
             model_path=self._load_path or self.model_path,
             mmproj_path=self.mmproj_path,       # vision via mtmd, in the child
-            n_ctx=self.n_ctx,
+            n_ctx=n_ctx_load,
             n_gpu_layers=gpu_layers,
             n_ctx_max=ctx_max,
             n_ctx_grow=self.n_ctx_grow,

@@ -3292,6 +3292,8 @@ def gguf_registry_metadata(path: Path, meta: Optional[dict] = None) -> dict:
 _GGUF_CAPABILITY_PROBE_BYTES = 16 * 1024 * 1024
 
 _GGUF_CONTEXT_LENGTH_SUFFIX = ".context_length"
+_GGUF_EMBEDDING_LENGTH_SUFFIX = ".embedding_length"
+_GGUF_BLOCK_COUNT_SUFFIX = ".block_count"
 
 _GGUF_CHAT_TEMPLATE_KEY = "tokenizer.chat_template"
 
@@ -3373,7 +3375,8 @@ def _gguf_capability_probe(path: Path) -> dict:
             if key == _GGUF_CHAT_TEMPLATE_KEY and vtype == _GGUF_TYPE_STRING:
                 chat_template, off = _gguf_read_string(buf, off)
                 continue
-            if key.endswith(_GGUF_CONTEXT_LENGTH_SUFFIX):
+            if key.endswith((_GGUF_CONTEXT_LENGTH_SUFFIX, _GGUF_EMBEDDING_LENGTH_SUFFIX,
+                             _GGUF_BLOCK_COUNT_SUFFIX)):
                 try:
                     val, off = _gguf_read_scalar(buf, off, vtype)
                     ctx_by_key[key] = val
@@ -3388,13 +3391,17 @@ def _gguf_capability_probe(path: Path) -> dict:
     except (struct.error, IndexError, UnicodeDecodeError):
         pass
 
-    context_length = None
+    context_length = embedding_length = block_count = None
     if architecture is not None:
-        raw = ctx_by_key.get(f"{architecture}{_GGUF_CONTEXT_LENGTH_SUFFIX}")
-        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
-            context_length = raw
+        def _positive(suffix):
+            raw = ctx_by_key.get(f"{architecture}{suffix}")
+            return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else None
+        context_length = _positive(_GGUF_CONTEXT_LENGTH_SUFFIX)
+        embedding_length = _positive(_GGUF_EMBEDDING_LENGTH_SUFFIX)
+        block_count = _positive(_GGUF_BLOCK_COUNT_SUFFIX)
     return {"chat_template": chat_template, "context_length": context_length,
-            "complete": complete, "architecture": architecture}
+            "complete": complete, "architecture": architecture,
+            "embedding_length": embedding_length, "block_count": block_count}
 
 
 # llama.cpp's token types (``llama_token_type``) of the tokens a tokenizer keeps
@@ -3511,6 +3518,38 @@ def gguf_context_length(path: Path, meta: Optional[dict] = None) -> Optional[int
     if meta is None:
         meta = _gguf_capability_probe(path)
     return meta.get("context_length")
+
+
+# The window each official Qwen (first generation) size was trained on
+# (``seq_length`` in its ``config.json``), by ``(embedding_length, block_count)``.
+# Past it the original code rescales positions and attention per prompt length;
+# llama.cpp cannot, so a GGUF of such a model is only exact up to this window.
+QWEN_V1_WINDOWS = {(2048, 24): 8192, (4096, 32): 8192, (5120, 40): 2048, (8192, 80): 32768}
+
+
+def gguf_window_limit(path: Path, meta: Optional[dict] = None) -> Optional[tuple]:
+    """``(tokens, plain-words reason)`` when the GGUF model at *path* is only
+    correct up to a window smaller than the ``context_length`` it declares, else
+    None (also None when the header cannot be read). The one case is a Qwen
+    (first generation) model of an official size: its GGUF declares the longer
+    ``max_position_embeddings``, but llama.cpp has no per-prompt NTK scaling and
+    log-n attention scaling, so output past ``seq_length`` tokens is wrong.
+
+    *meta*, when given, is an already-computed ``_gguf_capability_probe(path)``
+    result. Never raises."""
+    if meta is None:
+        meta = _gguf_capability_probe(path)
+    if meta.get("architecture") != "qwen":
+        return None
+    declared = meta.get("context_length")
+    window = QWEN_V1_WINDOWS.get((meta.get("embedding_length"), meta.get("block_count")))
+    if not declared or not window or window >= declared:
+        return None
+    return window, (
+        f"This Qwen model was trained on {window} tokens. Its original code stretches the "
+        f"position scale and attention for longer prompts, which llama.cpp does not do, so "
+        f"localm keeps the context at {window} tokens (the file declares {declared}). "
+        f"The Hugging Face version of this model handles longer prompts.")
 
 
 def gguf_capability_metadata(path: Path) -> dict:
