@@ -156,3 +156,37 @@ class TestLoadReleaser:
         monkeypatch.setattr(_mapped_pages.sys, "platform", "linux")
         rel.step(0.5)
         assert listed == [] and unlocked == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the private working set is Windows-only")
+class TestFileBackedResident:
+    def test_committed_memory_never_touched_does_not_hide_resident_file_pages(self, tmp_path):
+        import ctypes
+        from ctypes import wintypes
+        path = tmp_path / "resident-probe.gguf"
+        path.write_bytes(bytes(range(256)) * (64 * MIB // 256))
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.VirtualAlloc.restype = ctypes.c_void_p
+        k32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD,
+                                     wintypes.DWORD]
+        k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD]
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            sum(m[i] for i in range(0, len(m), 4096))
+            read = _mapped_pages.file_backed_resident_bytes()
+            block = k32.VirtualAlloc(None, 512 * MIB, 0x3000, 0x04)
+            try:
+                committed = _mapped_pages.file_backed_resident_bytes()
+                ctypes.memset(block, 1, 128 * MIB)
+                touched = _mapped_pages.file_backed_resident_bytes()
+            finally:
+                k32.VirtualFree(block, 0, 0x8000)
+        assert read >= 60 * MIB
+        assert committed >= 60 * MIB and touched >= 60 * MIB
+        assert abs(committed - read) < 16 * MIB and abs(touched - read) < 16 * MIB
+
+    def test_without_the_private_working_set_the_unique_set_is_used(self, monkeypatch):
+        import psutil
+        monkeypatch.setattr(_mapped_pages, "_private_working_set", lambda: None)
+        monkeypatch.setattr(psutil.Process, "memory_full_info",
+                            lambda self: SimpleNamespace(rss=900 * MIB, uss=300 * MIB))
+        assert _mapped_pages.file_backed_resident_bytes() == 600 * MIB

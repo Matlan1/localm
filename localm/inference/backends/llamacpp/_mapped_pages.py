@@ -12,16 +12,54 @@ from typing import Iterable, Optional
 _SPLIT_RE = re.compile(r"^(?P<stem>.+)-(?P<part>\d{5})-of-(?P<count>\d{5})\.gguf$", re.IGNORECASE)
 
 
+def _private_working_set() -> Optional[tuple[int, int]]:
+    """``(working set, private working set)`` of this process in bytes from
+    ``K32GetProcessMemoryInfo`` with ``PROCESS_MEMORY_COUNTERS_EX2``; None when
+    the call fails or leaves the private working set at 0 (a Windows that does
+    not fill that structure)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+                    ("PrivateUsage", ctypes.c_size_t), ("PrivateWorkingSetSize", ctypes.c_size_t),
+                    ("SharedCommitUsage", ctypes.c_ulonglong)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+    k32.K32GetProcessMemoryInfo.restype = wintypes.BOOL
+    counters = _Counters()
+    counters.cb = ctypes.sizeof(counters)
+    if not k32.K32GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(counters),
+                                       counters.cb):
+        return None
+    if counters.PrivateWorkingSetSize <= 0:
+        return None
+    return int(counters.WorkingSetSize), int(counters.PrivateWorkingSetSize)
+
+
 def file_backed_resident_bytes() -> Optional[int]:
-    """Bytes of this process's working set that map files: on Windows the
-    working set less the private bytes (``psutil.Process().memory_info``), on
-    Linux ``RssFile`` of ``/proc/self/status``; None on other platforms and
-    when it cannot be read (logged at DEBUG)."""
+    """Bytes of this process's working set that are not private, the pages of
+    mapped files: on Windows the working set less the private working set
+    (``K32GetProcessMemoryInfo``, else the unique set size of
+    ``psutil.Process().memory_full_info``), on Linux ``RssFile`` of
+    ``/proc/self/status``; None on other platforms and when it cannot be read
+    (logged at DEBUG)."""
     try:
         if sys.platform == "win32":
+            sets = _private_working_set()
+            if sets is not None:
+                return max(0, sets[0] - sets[1])
             import psutil
-            info = psutil.Process().memory_info()
-            return max(0, int(info.rss) - int(info.private))
+            info = psutil.Process().memory_full_info()
+            return max(0, int(info.rss) - int(info.uss))
         if sys.platform.startswith("linux"):
             with open("/proc/self/status", encoding="ascii") as status:
                 for line in status:

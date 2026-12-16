@@ -354,7 +354,9 @@ class GgufWorker(VramSizingMixin):
         VRAM). With ``ctx_auto``, for a model that is neither a diffusion nor
         an encoder-decoder model, it carries ``ctx_ceiling``, the context
         ceiling recomputed now (:meth:`live_ctx_ceiling`), and the live model
-        grows up to it."""
+        grows up to it. For a memory-mapped load it carries
+        ``mapped_cpu``, ``lazy``, ``resident`` and ``weights_to_load``
+        (:meth:`_mapped_weights`)."""
         llm = self._llm
         if llm is None or not getattr(llm, "_ctx_ptr", None):
             return None
@@ -403,9 +405,9 @@ class GgufWorker(VramSizingMixin):
         ceiling = self._refresh_ctx_ceiling()
         if ceiling is not None:
             live["ctx_ceiling"] = ceiling
-        to_load = self._weights_to_bring_in()
-        if to_load:
-            live["weights_to_load"] = to_load
+        weights = self._mapped_weights()
+        if weights is not None:
+            live.update(weights)
         return live
 
     def _weights_to_bring_in(self) -> int:
@@ -418,20 +420,32 @@ class GgufWorker(VramSizingMixin):
         (``_mapped_pages.file_backed_resident_bytes``), never below 0; all of
         them when the working set cannot be read. 0 for a load that is not
         memory-mapped."""
+        weights = self._mapped_weights()
+        return weights["weights_to_load"] if weights is not None else 0
+
+    def _mapped_weights(self) -> Optional[dict]:
+        """For a memory-mapped load, ``{"mapped_cpu": bytes, "lazy": bytes,
+        "resident": bytes or None, "weights_to_load": bytes}``: the mapped
+        weight bytes placed in system RAM, those read on demand, this
+        process's file-backed working set above its reading before the load
+        (None when it cannot be read) and what :meth:`_weights_to_bring_in`
+        charges from them. None for a load that is not memory-mapped."""
         llm = self._llm
         if llm is None or getattr(llm, "mmap_mapped", None) is not True:
-            return 0
+            return None
         placement = getattr(llm, "weight_placement", None) or []
         mib = 1024 ** 2
         mapped = sum(int(p.get("mib", 0) * mib) for p in placement
                      if p.get("is_ram") and str(p.get("backend", "")).startswith("CPU_Mapped"))
-        mapped = max(0, mapped - self._lazy_mapped_bytes())
+        lazy = self._lazy_mapped_bytes()
+        charged = max(0, mapped - lazy)
         from ._mapped_pages import file_backed_resident_bytes
         resident = file_backed_resident_bytes()
-        if resident is None:
-            return mapped
-        resident = max(0, resident - int(getattr(self, "_resident_before_load", 0) or 0))
-        return max(0, mapped - resident)
+        if resident is not None:
+            resident = max(0, resident - int(getattr(self, "_resident_before_load", 0) or 0))
+            charged = max(0, charged - resident)
+        return {"mapped_cpu": mapped, "lazy": lazy, "resident": resident,
+                "weights_to_load": charged}
 
     def _report_released_pages(self) -> None:
         """Log at INFO the bytes of memory-mapped model views whose pages the
