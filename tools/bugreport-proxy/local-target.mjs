@@ -79,6 +79,7 @@ http.createServer(async (req, res) => {
     res.end(Buffer.from(await out.arrayBuffer()));
   } catch (e) {
     res.statusCode = 500;
-    res.end(String(e && e.stack));
+    console.error(e);
+    res.end("The worker failed; the error is on this program's console.");
   }
 }).listen(port, "127.0.0.1", () => console.log(`local target on ${origin}  token ${secret}`));

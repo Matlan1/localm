@@ -71,9 +71,10 @@ def test_search_files_fit_is_graded_against_the_budget_windows_offers_the_card(c
                       classmethod(lambda cls, total: (15 * gib, "this process"))):
         result = CliRunner().invoke(main, ["search", "owner/repo", "--files"])
     assert result.exit_code == 0, result.output
-    assert "of which Windows lets a program keep 15 GB resident" in result.output
-    assert "an estimate from the file size" in result.output
-    assert "needs partial CPU offload" in result.output
+    shown = " ".join(result.output.split())
+    assert "of which Windows lets a program keep 15 GB resident" in shown
+    assert "an estimate from the file size" in shown
+    assert "needs partial CPU offload" in shown
 
 
 def test_search_files_stale_split_does_not_claim_combined(cli_runner):

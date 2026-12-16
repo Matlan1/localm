@@ -11,8 +11,12 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+from localm import _version
 
 from localm.inference import http_server
 
@@ -119,7 +123,7 @@ def test_do_restart_unloads_before_relaunch(monkeypatch):
         raise SystemExit(0)   # stop _do_restart here instead of replacing pytest
 
     monkeypatch.setattr(http_server, "_engine", _FakeEngine())
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
 
     try:
         http_server._do_restart()
@@ -149,7 +153,7 @@ def test_do_restart_sets_restart_in_progress_flag_before_relaunch(monkeypatch):
         seen["flag"] = os.environ.get("LOCALM_RESTART_IN_PROGRESS")
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
     os.environ.pop("LOCALM_RESTART_IN_PROGRESS", None)
     try:
         try:
@@ -185,7 +189,7 @@ def test_do_restart_hands_the_recorded_gui_surface_to_the_relaunch(
         seen["flag"] = os.environ.get("LOCALM_RESTART_IN_PROGRESS")
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
     try:
         http_server._do_restart()
     except SystemExit:
@@ -197,8 +201,6 @@ def test_hang_restart_forced_fallback_hands_the_recorded_gui_surface_over(
         monkeypatch):
     """The hang alarm's forced re-exec (graceful _do_restart failed) sets the
     same restart environment as _do_restart."""
-    from types import SimpleNamespace
-
     monkeypatch.setattr(http_server, "_restart_ui", None)
     _clear_restart_env(monkeypatch)
     http_server.set_restart_ui("window")
@@ -216,7 +218,7 @@ def test_hang_restart_forced_fallback_hands_the_recorded_gui_surface_over(
         seen["flag"] = os.environ.get("LOCALM_RESTART_IN_PROGRESS")
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_execv)
+    monkeypatch.setattr(os, "execv", _fake_execv)
     app = SimpleNamespace(state=SimpleNamespace(instance_port=None,
                                                 instance_id=None))
     try:
@@ -296,7 +298,7 @@ def test_do_restart_hands_a_live_gui_mount_to_the_relaunch(monkeypatch, tmp_path
         seen["gui_flag"] = os.environ.get(GUI_MOUNTED_ENV)
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
     try:
         http_server._do_restart()
     except SystemExit:
@@ -317,7 +319,7 @@ def test_do_restart_without_a_live_gui_mount_hands_no_flag_over(monkeypatch):
         seen["gui_flag"] = os.environ.get(GUI_MOUNTED_ENV)
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
     try:
         http_server._do_restart()
     except SystemExit:
@@ -348,7 +350,7 @@ def test_hang_restart_forced_fallback_hands_a_live_gui_mount_over(
         seen["gui_flag"] = os.environ.get(GUI_MOUNTED_ENV)
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_execv)
+    monkeypatch.setattr(os, "execv", _fake_execv)
     app = SimpleNamespace(state=SimpleNamespace(instance_port=None,
                                                 instance_id=None))
     try:
@@ -443,7 +445,7 @@ def test_a_restarted_api_instance_comes_back_with_its_live_gui(monkeypatch, tmp_
                        if k.startswith("LOCALM_RESTART_")})
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
     try:
         http_server._do_restart()
     except SystemExit:
@@ -466,7 +468,7 @@ def test_a_restarted_api_instance_comes_back_with_its_live_gui(monkeypatch, tmp_
         handed_again["gui_flag"] = os.environ.get(GUI_MOUNTED_ENV)
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_relaunch_again)
+    monkeypatch.setattr(os, "execv", _fake_relaunch_again)
     try:
         http_server._do_restart()
     except SystemExit:
@@ -490,7 +492,7 @@ def test_do_restart_releases_embedder(monkeypatch):
     calls = []
     monkeypatch.setattr(emb, "release_for_exit", lambda: (calls.append(1), True)[1])
     monkeypatch.setattr(http_server, "_engine", None)
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
     # release_for_exit() returning True makes _do_restart's own VRAM-release wait
     # fire - unmeasurable here so it skips immediately instead of hitting the
     # real GPU probe.
@@ -516,7 +518,7 @@ def test_do_restart_disarms_crash_guard_before_relaunch(monkeypatch):
     import localm.bugreport as bugreport
     monkeypatch.setattr(bugreport, "disarm_crash_guard",
                         lambda instance_id=None: disarmed.append(True))
-    monkeypatch.setattr(os, "execve", _boom)
+    monkeypatch.setattr(os, "execv", _boom)
     try:
         http_server._do_restart()
     except SystemExit:
@@ -546,7 +548,7 @@ def test_do_restart_waits_for_vram_release_when_engines_present(monkeypatch):
 
     monkeypatch.setattr(http_server, "_engines", {"model-a": _FakeEngine()})
     monkeypatch.setattr(http_server, "_engine", None)
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
 
     import localm.discover as discover
     import localm.vram as vram
@@ -599,7 +601,7 @@ def test_do_restart_skips_vram_wait_when_nothing_was_loaded(monkeypatch):
     def _fake_relaunch(exe, argv, env=None):
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
 
     import localm.discover as discover
     import localm.vram as vram
@@ -642,7 +644,7 @@ def test_do_restart_skips_vram_wait_for_a_stale_unloaded_engine_entry(monkeypatc
     def _fake_relaunch(exe, argv, env=None):
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
 
     import localm.discover as discover
     import localm.vram as vram
@@ -682,7 +684,7 @@ def test_do_restart_skips_vram_wait_when_unmeasurable(monkeypatch):
     def _fake_relaunch(exe, argv, env=None):
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
 
     import localm.discover as discover
     import localm.vram as vram
@@ -721,7 +723,7 @@ def test_do_restart_vram_wait_failure_does_not_block_restart(monkeypatch):
         reached.append(True)
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
 
     import localm.discover as discover
     import localm.vram as vram
@@ -755,7 +757,7 @@ def test_do_restart_waits_for_vram_release_when_only_embedder_was_loaded(monkeyp
     def _fake_relaunch(exe, argv, env=None):
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
 
     from localm.inference import embedder as emb
     monkeypatch.setattr(emb, "loaded_path", lambda: "fake-embedder-model")
@@ -800,7 +802,7 @@ def test_do_restart_probes_free_vram_when_engines_present(monkeypatch):
     def _fake_relaunch(exe, argv, env=None):
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
 
     import localm.discover as discover
     import localm.vram as vram
@@ -835,7 +837,7 @@ def test_do_restart_probes_free_vram_when_only_embedder_present(monkeypatch):
     def _fake_relaunch(exe, argv, env=None):
         raise SystemExit(0)
 
-    monkeypatch.setattr(os, "execve", _fake_relaunch)
+    monkeypatch.setattr(os, "execv", _fake_relaunch)
 
     import localm.discover as discover
     import localm.vram as vram
@@ -935,3 +937,52 @@ def test_run_advertised_serves_with_registration_questions_off(monkeypatch, tmp_
     http_server.run_advertised(app, "127.0.0.1", 8642, mode="api")
     assert seen["can_prompt_while_serving"] is False
     assert mm.can_prompt() is True
+
+
+def test_a_restart_without_drive_entries_starts_the_server_again(tmp_path):
+    """``_execv_restart`` in a process whose environment holds no ``=X:`` entry
+    starts ``python -m localm`` with this process's arguments, in each of ten
+    starts."""
+    PARENT = ('import sys\n'
+              'sys.argv = ["localm", "--version"]\n'
+              'from localm.inference import http_server\n'
+              'http_server._execv_restart(None, None)\n')
+    env = {k: v for k, v in os.environ.items() if not k.startswith("=")}
+    env["LOCALM_HOME"] = str(tmp_path / "home")
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    expected = f"version {_version.read_version()}"
+
+    lost = []
+    for _ in range(10):
+        r = subprocess.run([sys.executable, "-P", "-c", PARENT], env=env, cwd=str(tmp_path),
+                           capture_output=True, text=True, timeout=120)
+        if expected not in r.stdout:
+            lost.append((hex(r.returncode & 0xffffffff), r.stderr[-600:]))
+
+    assert not lost, f"{len(lost)} of 10 restarts started nothing: {lost[:2]}"
+
+
+def test_a_restart_sets_both_variables_and_a_failed_exec_puts_the_environment_back(monkeypatch):
+    from localm import instances, procs
+    monkeypatch.setattr(instances, "unregister_own", lambda iid: None)
+    monkeypatch.setattr(instances, "restore_own", lambda removed: None)
+    monkeypatch.setattr(procs, "current", lambda: SimpleNamespace(pid=11, start="22"))
+    monkeypatch.setenv("LOCALM_RESTARTED_FROM", "kept")
+    monkeypatch.setenv("LOCALM_UPDATE_STEPS_DONE", "")
+    monkeypatch.delenv("LOCALM_UPDATE_STEPS_DONE")
+    before = dict(os.environ)
+    seen = {}
+
+    def execv(exe, argv):
+        for name in ("LOCALM_RESTARTED_FROM", "LOCALM_UPDATE_STEPS_DONE"):
+            seen[name] = os.environ.get(name)
+        raise OSError("not in a test")
+    monkeypatch.setattr(os, "execv", execv)
+
+    with pytest.raises(OSError):
+        http_server._execv_restart(None, None, update_steps_done=True)
+
+    assert seen == {"LOCALM_RESTARTED_FROM": "11-22",
+                    "LOCALM_UPDATE_STEPS_DONE": _version.read_version()}
+    assert dict(os.environ) == before
+

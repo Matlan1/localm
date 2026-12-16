@@ -44,7 +44,9 @@ from localm.media.comfy_client import (
     contain_comfy_artifacts,
     default_api_url,
     ensure_comfy,
-    find_node_by_class,
+    find_nodes_by_class,
+    select_output_info,
+    unfetched_outputs_note,
     inject_device_placement,
     POLL_CANCELLED,
     POLL_EXEC_ERROR,
@@ -207,14 +209,14 @@ def _build_music_workflow(
     if scheduler:
         ci.set_chain_value(workflow, chain, "scheduler", scheduler)
     if shift is not None:
-        _, model_sampling = find_node_by_class(workflow, "ModelSamplingSD3")
-        if model_sampling is not None and "shift" in model_sampling.get("inputs", {}):
-            model_sampling["inputs"]["shift"] = shift
+        for _, model_sampling in find_nodes_by_class(workflow, "ModelSamplingSD3"):
+            if "shift" in model_sampling.get("inputs", {}):
+                model_sampling["inputs"]["shift"] = shift
     if ckpt_name:
-        _, ckpt_loader = find_node_by_class(
-            workflow, "CheckpointLoaderSimple", "CheckpointLoader")
-        if ckpt_loader is not None and "ckpt_name" in ckpt_loader.get("inputs", {}):
-            ckpt_loader["inputs"]["ckpt_name"] = ckpt_name
+        for _, ckpt_loader in find_nodes_by_class(
+                workflow, "CheckpointLoaderSimple", "CheckpointLoader"):
+            if "ckpt_name" in ckpt_loader.get("inputs", {}):
+                ckpt_loader["inputs"]["ckpt_name"] = ckpt_name
 
     dtype_note = apply_weight_dtype(workflow, float_type)
     if dtype_note:
@@ -526,13 +528,8 @@ def _music_job(workflow: dict, prepared, input_copy, *, api_url, say, on_progres
           "may not have fully applied - see comfy-launch.log."
     ) if comfy_console_warning_text else ""
 
-    # status == POLL_FINISHED: find the rendered track (presence-based - the
-    # first node carrying an "audio" entry wins).
-    audio_info = None
-    for node_output in payload.get("outputs", {}).values():
-        if "audio" in node_output:
-            audio_info = node_output["audio"][0]
-            break
+    # status == POLL_FINISHED: the saved track, else a preview.
+    audio_info = select_output_info(payload, ("audio",))
 
     if not audio_info:
         return False, (
@@ -569,7 +566,9 @@ def _music_job(workflow: dict, prepared, input_copy, *, api_url, say, on_progres
     # metadata stripped by the backend facade, the sidecar is the only file that records the
     # tags and lyrics. The console warning is still reported in the message
     # either way; only the sidecar's record of it is suppressed.
-    output_warning = "\n".join(w for w in (contain_warning,) if w)
+    output_warning = "\n".join(w for w in (
+        contain_warning,
+        unfetched_outputs_note(payload, ("audio",), audio_info)) if w)
     if not write_sidecar:
         return True, _with_warning(
             _with_warning(

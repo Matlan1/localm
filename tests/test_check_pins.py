@@ -784,6 +784,7 @@ def _asset_router(monkeypatch, *, change=None, drop=None, undigested=None):
     tag = cp._read_const("localm/setup_llama/pins.py", r'^_PINNED_TAG = "([^"]+)"')
     rocm = cp._read_const("localm/setup_llama/pins.py", r'^_ROCM_TAG = "([^"]+)"')
     cpu = cp._read_const("localm/setup_llama/pins.py", r'^_ROCM_CPU_TAG = "([^"]+)"')
+    mac = cp._read_const("localm/setup_llama/pins.py", r'^_MACOS_X64_TAG = "([^"]+)"')
 
     cuda_table = _cuda_linux_table()
     digests = {**table, **cuda_table}
@@ -795,10 +796,15 @@ def _asset_router(monkeypatch, *, change=None, drop=None, undigested=None):
                            for n in names if n != drop]}
     rocm_names = [n for n in table if n.startswith(f"llama-{rocm}-")]
     cpu_names = [n for n in table if n.startswith(f"llama-{cpu}-")]
-    upstream_names = [n for n in table if n not in rocm_names and n not in cpu_names]
+    mac_names = [n for n in table if n.startswith(f"llama-{mac}-") and n not in cpu_names]
+    upstream_names = [n for n in table
+                      if n not in rocm_names and n not in cpu_names and n not in mac_names]
     if cpu == tag:
         upstream_names += cpu_names
+    if mac == cpu:
+        cpu_names += mac_names
     routes = {
+        f"ggml-org/llama.cpp/releases/tags/{mac}": published(mac_names),
         f"ggml-org/llama.cpp/releases/tags/{cpu}": published(cpu_names),
         f"llamacpp-rocm/releases/tags/{rocm}": published(rocm_names),
         f"ggml-org/llama.cpp/releases/tags/{tag}": published(upstream_names),
@@ -886,6 +892,7 @@ def test_an_unreadable_release_listing_is_unknown_for_the_checksums(monkeypatch)
 def test_an_empty_or_missing_checksum_table_is_inconsistent_not_current(monkeypatch, tmp_path):
     (tmp_path / "localm" / "setup_llama").mkdir(parents=True)
     head = "\n".join(['_PINNED_TAG = "b1"', '_ROCM_TAG = "b2"', '_ROCM_CPU_TAG = "b3"',
+                      '_MACOS_X64_TAG = "b4"',
                       '_UPSTREAM_REPO = "o/r"', ''])
     monkeypatch.setattr(cp, "REPO", tmp_path)
     for body in ("_PINNED_FALLBACK_SHA256 = {\n}\n", "# no table here\n"):

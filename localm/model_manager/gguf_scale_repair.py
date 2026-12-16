@@ -422,13 +422,54 @@ def _prune_stale_in_place_tmp(directory: Path) -> None:
             logger.warning("gguf scale repair: could not check or remove %s (%s)", tmp, exc)
 
 
+def _checked_entries(src: Path) -> dict:
+    """``{name: acknowledged finding codes, or None}`` of each registered entry
+    of *src* whose stored integrity result is current for the file as it is."""
+    from . import model_scan, registry
+    reg = registry._mm.load_registry()
+    out = {}
+    for name in registry.find_aliases_by_path(src, reg):
+        state, record = model_scan.integrity_state(reg.get(name), src)
+        if state == model_scan.STATE_FRESH:
+            ack = model_scan.acknowledgement(reg.get(name), src, record)
+            out[name] = set(ack["codes"]) if ack else None
+    return out
+
+
+def _scan_rewritten(src: Path, checked: dict,
+                    announce: Optional[Callable[[str], None]]) -> None:
+    """Scan the rewritten *src* for the entries *checked* (:func:`_checked_entries`)
+    and keep an entry's acknowledgement when the new scan finds nothing beyond
+    the codes it covered. A failure is logged and leaves the stored result of
+    the old file, which reads as out of date."""
+    if not checked:
+        return
+    from . import model_scan
+    if announce is not None:
+        announce(f"checking the rewritten {src.name}")
+    try:
+        for names, path, record in model_scan.scan_registered(checked, use_stored=False):
+            for name in names:
+                codes = checked.get(name)
+                found = {f["code"] for f in record.get("findings") or []}
+                found.update(record.get("codes") or [])
+                if (codes and record.get("verdict") == model_scan.VERDICT_FINDINGS
+                        and found <= codes):
+                    model_scan.acknowledge([name], path, record)
+    except Exception as exc:  # noqa: BLE001 - the repair succeeded; the load goes on.
+        logger.warning("gguf scale repair: could not scan the rewritten %s (%s: %s)",
+                       src.name, type(exc).__name__, exc)
+
+
 def repair_in_place(src: Path, cancel=None,
                     announce: Optional[Callable[[str], None]] = None) -> RepairedCopy:
     """Replace the GGUF *src* with its repaired version, so one file stays on
     disk. The repaired file is written beside *src*, verified (header, tensor
     descriptions, offsets, size, scale values), and then moved over *src*
     atomically; the registry digests of the entries that name *src* are dropped
-    because the file's bytes changed. *src* is unchanged when this raises.
+    because the file's bytes changed. Entries whose integrity result was current
+    get the rewritten file scanned (:func:`_scan_rewritten`). *src* is unchanged
+    when this raises.
 
     Raises ScaleRepairImpossible (message ready to show a user) when *src* is a
     split model, unreadable, has nothing to repair, there is no room beside it
@@ -454,6 +495,7 @@ def repair_in_place(src: Path, cancel=None,
             announce(f"{src.name} has {count} weights stored without the scale tensor current "
                      f"llama.cpp requires; rewriting the file once with those scales added "
                      f"({size >> 20} MiB, needs that much free space while it is written)")
+        checked = _checked_entries(src)
         tmp = src.with_name(f"{src.name}.{os.getpid()}.{threading.get_ident()}{_IN_PLACE_TMP_SUFFIX}")
         try:
             scales = write_scale_repaired_gguf(
@@ -474,6 +516,7 @@ def repair_in_place(src: Path, cancel=None,
     logger.info("gguf scale repair: %s had %d %s weights without a weight scale; rewrote the "
                 "file with a scalar F32 scale of 1.0 for each (no requantisation)",
                 src.name, scales, "/".join(sorted(_TYPES_NEEDING_SCALE.values())))
+    _scan_rewritten(src, checked, announce)
     return RepairedCopy(src, scales, True, True, src.stat().st_size)
 
 

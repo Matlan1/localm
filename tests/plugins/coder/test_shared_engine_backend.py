@@ -50,6 +50,7 @@ def test_forwards_the_lazy_grammar_pair_to_the_engine():
     backend.chat(MSG, max_tokens=5, grammar="root ::= x", grammar_lazy=True,
                  grammar_triggers=["<tool_call>"], bogus="dropped", seed=None)
     _, kwargs = engine.chat_stream.call_args
+    assert callable(kwargs.pop("on_status"))
     assert kwargs == {"max_tokens": 5, "grammar": "root ::= x",
                       "grammar_lazy": True, "grammar_triggers": ["<tool_call>"]}
     engine.validate_grammar.assert_called_once_with("root ::= x", lazy=True)
@@ -69,6 +70,7 @@ def test_lazy_fields_are_dropped_without_a_grammar():
     backend = SharedEngineBackend(engine, "m")
     backend.chat(MSG, grammar_lazy=True, grammar_triggers=["t"], temperature=0.1)
     _, kwargs = engine.chat_stream.call_args
+    assert callable(kwargs.pop("on_status"))
     assert kwargs == {"temperature": 0.1}
     engine.validate_grammar.assert_not_called()
 

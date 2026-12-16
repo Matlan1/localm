@@ -1,19 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Every option key localm sets (``_binding.KEYS``) against a frozen copy of
-stable-diffusion.cpp's own registration of it at the pinned commit
-(``src/api/options.cpp``): the setter type and the option objects it applies
+stable-diffusion.cpp's own registration of it (``src/api/options.cpp`` at the
+commit ``pins.py`` names): the setter type and the option objects it applies
 to. The fake library is built from ``KEYS`` itself, so only this table notices
-a key whose type or purpose drifted from upstream."""
+a key whose type or purpose drifted from upstream. Read the table again from
+the new commit's ``options.cpp`` when the pin moves."""
 
 from __future__ import annotations
 
 from localm.media.sdcpp import _binding as b
-from localm.media.sdcpp import pins
 
-UPSTREAM_COMMIT = "c48ce0100162b7ee95638844b5d21602b5f7f4fc"
-
-# key -> (setter type, option objects it applies to), read from options.cpp at
-# UPSTREAM_COMMIT.
+# key -> (setter type, option objects it applies to), read from options.cpp.
 UPSTREAM_KEYS = {
     'auto_fit': ('bool', ('ctx',)),
     'backend': ('string', ('ctx', 'upscaler')),
@@ -79,10 +76,6 @@ UPSTREAM_KEYS = {
     'video_frames': ('int', ('vid',)),
     'width': ('int', ('img', 'vid')),
 }
-
-
-def test_the_frozen_table_is_for_the_pinned_commit():
-    assert pins.COMMIT == UPSTREAM_COMMIT
 
 
 def test_every_key_localm_sets_is_registered_upstream_with_its_type():

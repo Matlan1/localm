@@ -661,3 +661,52 @@ def test_a_cache_copy_stays_while_another_name_uses_the_file(store, tmp_path, mo
     assert copy.path.exists()
     assert registry.remove_model("b") is True
     assert not copy.path.exists()
+
+
+def _scanned_entry(tmp_path, monkeypatch, *, finding=None):
+    from localm.model_manager.template_lint import Finding
+    from localm.config import load_registry, update_registry
+    from localm.model_manager import model_scan, registry
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setattr(registry._mm, "MODELS_DIR", models)
+    src = models / "m.gguf"
+    _build(src, _TENSORS)
+    update_registry(lambda reg: reg.__setitem__("m", {"path": str(src)}))
+    if finding:
+        real = model_scan.scan_model_path
+
+        def _with_finding(path, progress=None):
+            report = real(path, progress=progress)
+            report.findings.append(Finding(finding, "medium", "a finding"))
+            return report
+        monkeypatch.setattr(model_scan, "scan_model_path", _with_finding)
+    [(_, _, record)] = model_scan.scan_registered(["m"])
+    return src, record, lambda: load_registry()["m"]
+
+
+@pytest.mark.parametrize("finding", [None, "template-suspicious"])
+def test_an_in_place_repair_leaves_a_current_scan_of_the_new_file(home, tmp_path, monkeypatch,
+                                                                  finding):
+    from localm.model_manager import model_scan
+    src, record, entry = _scanned_entry(tmp_path, monkeypatch, finding=finding)
+    if finding:
+        model_scan.acknowledge(["m"], src, record)
+
+    repair.repair_in_place(src)
+
+    state, after = model_scan.integrity_state(entry(), src)
+    assert state == model_scan.STATE_FRESH
+    assert after["stamp"] == model_scan.file_stamp(src) != record["stamp"]
+    assert bool(model_scan.acknowledgement(entry(), src, after)) is bool(finding)
+
+
+def test_a_model_without_a_current_scan_is_not_scanned_by_its_repair(home, tmp_path, monkeypatch):
+    from localm.model_manager import model_scan
+    src, record, entry = _scanned_entry(tmp_path, monkeypatch)
+    os.utime(src, ns=(1, 1))
+
+    repair.repair_in_place(src)
+
+    assert entry()["integrity"]["stamp"] == record["stamp"]
+    assert model_scan.integrity_state(entry(), src)[0] == model_scan.STATE_STALE

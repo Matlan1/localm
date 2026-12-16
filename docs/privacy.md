@@ -263,6 +263,10 @@ which models:
 - **Model facts.** `<data dir>/model_meta.json` holds the file name, size, change
   time and layer count of every model file loaded (the newest 256), so a later load
   needs no new measurement. `registry.json` lists the models you added.
+- **Memory needs read from llama.cpp.** `<data dir>/runtime_breakdowns.json` holds, for
+  the load settings asked about, the bytes of video and system memory llama.cpp reported
+  (the newest 512). Each entry is keyed by a hash of the model file's path, size and change
+  time, the runtime and the settings; it holds no names.
 - **Video memory margins.** On Windows, `<data dir>/vram_margins.json` holds, for each model
   file whose process died before a reply with a video memory fault, the GPU's name, the model file's name and size, the video
   memory localm keeps free for it from then on, what that was learned from, and when.

@@ -7028,28 +7028,30 @@ def _restart_for_pending_update_steps(app) -> None:
 def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                    update_steps_done: bool = False) -> None:
     """Remove this instance's own registry entry, then re-exec this server with
-    os.execve. The re-exec'd process registers under a new instance id. When
-    os.execve raises, the entry is written back and the error re-raised.
+    os.execv. The re-exec'd process registers under a new instance id.
 
-    The re-exec'd process gets a copy of this process's environment with two more
-    variables; ``os.environ`` itself is not changed, so a child another thread starts
-    meanwhile gets neither. With *update_steps_done* (this restart carried out the
-    pending update steps, :func:`_finish_pending_runtime_update`),
-    ``LOCALM_UPDATE_STEPS_DONE`` is the installed version, and its start-up then does
-    not repeat them. ``LOCALM_RESTARTED_FROM`` is ``<pid>-<start>`` of this process:
-    the re-exec'd one writes it into its file at the gate of ``localm/__init__.py``,
-    which removes the variable, so that an update matches it to the server it
-    restarted from."""
+    The re-exec'd process inherits this process's environment with two more
+    variables, which are set in ``os.environ`` for the exec. With
+    *update_steps_done* (this restart carried out the pending update steps,
+    :func:`_finish_pending_runtime_update`), ``LOCALM_UPDATE_STEPS_DONE`` is the
+    installed version, and its start-up then does not repeat them.
+    ``LOCALM_RESTARTED_FROM`` is ``<pid>-<start>`` of this process: the re-exec'd
+    one writes it into its file at the gate of ``localm/__init__.py``, which removes
+    the variable, so that an update matches it to the server it restarted from.
+
+    When os.execv raises, ``os.environ`` is put back as it was, the entry is written
+    back and the error re-raised."""
     import os
     import sys
 
     from localm import _version, instances, procs
-    env = dict(os.environ)
+    added = {}
     if update_steps_done:
-        env["LOCALM_UPDATE_STEPS_DONE"] = _version.read_version()
+        added["LOCALM_UPDATE_STEPS_DONE"] = _version.read_version()
     me = procs.current()
     if me is not None:
-        env["LOCALM_RESTARTED_FROM"] = f"{me.pid}-{me.start}"
+        added["LOCALM_RESTARTED_FROM"] = f"{me.pid}-{me.start}"
+    before = {name: os.environ.get(name) for name in added}
     removed = None
     try:
         removed = instances.unregister_own(instance_id)
@@ -7058,8 +7060,17 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                      "failed (non-fatal); `localm ps` may list it until it is "
                      "reaped", level="warning")
     try:
-        os.execve(sys.executable, _execv_argv(_restart_argv(port)), env)
+        os.environ.update(added)
+        # os.execv, not os.execve: on Windows the C runtime's execve crashes this
+        # process when its environment has no "=X:" drive entry.
+        # See test_a_restart_without_drive_entries_starts_the_server_again.
+        os.execv(sys.executable, _execv_argv(_restart_argv(port)))
     except BaseException:
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
         try:
             instances.restore_own(removed)
         except Exception:
