@@ -107,6 +107,10 @@ def cpu_run(monkeypatch, tmp_path):
         raise RuntimeError("stop after the load")
 
     monkeypatch.setattr(weights, "load_components", load)
+    monkeypatch.setattr(weights, "import_runtime", lambda: None)
+    monkeypatch.setattr(engine, "warm_math", lambda torch: None)
+    monkeypatch.setattr(engine, "process_bytes", lambda: 3 * GIB)
+    monkeypatch.setattr(engine, "ram_available", lambda: None)
     events = []
     payload = {"model_path": str(tmp_path / "v1.safetensors"), "tags": "x", "lyrics": "", "duration": 3.0,
                "seed": 1, "out_path": str(tmp_path / "o.wav"), "options": {}, "needed_bytes": 0}
@@ -124,6 +128,52 @@ def test_a_cpu_run_the_machine_cannot_hold_is_refused_before_the_weights_load(cp
     with pytest.raises(V1BudgetRefused, match="system memory"):
         run(commit=2 * GIB, weights_bytes=14 * GIB)
     assert loaded == [] and events == []
+
+
+def test_a_cpu_run_counts_what_the_worker_already_holds_against_the_commit_room(cpu_run):
+    run, events, loaded = cpu_run
+    needed = engine.estimate_bytes(14 * GIB + 3 * GIB)
+    with pytest.raises(V1BudgetRefused, match=f"{needed / GIB:.1f} GB"):
+        run(commit=needed - 1, weights_bytes=14 * GIB)
+    assert loaded == []
+    with pytest.raises(RuntimeError, match="stop after the load"):
+        run(commit=needed, weights_bytes=14 * GIB)
+
+
+def test_a_cpu_run_that_needs_more_than_the_free_ram_says_both_figures(cpu_run, monkeypatch):
+    run, events, loaded = cpu_run
+    monkeypatch.setattr(engine, "ram_available", lambda: 5 * GIB)
+    with pytest.raises(RuntimeError, match="stop after the load"):
+        run(commit=64 * GIB, weights_bytes=14 * GIB)
+    notes = [data for kind, data in events if kind == "log"]
+    needed = engine.estimate_bytes(14 * GIB + 3 * GIB)
+    assert any("Only 5.0 GB" in n and f"{needed / GIB:.1f} GB" in n and "page file" in n for n in notes), notes
+
+
+def test_a_cpu_run_with_enough_free_ram_adds_no_paging_note(cpu_run, monkeypatch):
+    run, events, loaded = cpu_run
+    monkeypatch.setattr(engine, "ram_available", lambda: 64 * GIB)
+    with pytest.raises(RuntimeError, match="stop after the load"):
+        run(commit=64 * GIB, weights_bytes=14 * GIB)
+    assert not any("page file" in data for kind, data in events if kind == "log")
+
+
+def test_process_bytes_reads_the_memory_this_process_holds():
+    assert engine.process_bytes() > 10 * 1024 * 1024
+
+
+def test_warm_math_runs_a_matrix_multiply_and_an_attention_call():
+    torch = pytest.importorskip("torch")
+    calls = []
+    real_matmul, real_sdpa = torch.matmul, torch.nn.functional.scaled_dot_product_attention
+    torch.matmul = lambda *a, **k: calls.append("matmul") or real_matmul(*a, **k)
+    torch.nn.functional.scaled_dot_product_attention = \
+        lambda *a, **k: calls.append("attention") or real_sdpa(*a, **k)
+    try:
+        engine.warm_math(torch)
+    finally:
+        torch.matmul, torch.nn.functional.scaled_dot_product_attention = real_matmul, real_sdpa
+    assert calls == ["matmul", "attention"]
 
 
 def test_a_cpu_run_announces_the_fallback_and_the_memory_it_needs(cpu_run):

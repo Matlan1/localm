@@ -104,7 +104,8 @@ def ensure_available(s: dict, on_progress=None) -> tuple[bool, str]:
         reason = s.get("cpu_reason")
         if reason:
             say(f"ACE-Step v1 will run on the CPU because {reason}: expect a song to take many "
-                "minutes and about 16 GB of system memory; a loaded chat model stays loaded.")
+                "minutes and a large amount of system memory (the job log gives the figure before "
+                "the model loads); a loaded chat model stays loaded.")
         return True, "Native music runtime ready (ACE-Step v1, torch)."
     try:
         backend, _models = music.prepare(_native(s), s.get("native_runtime") or "auto",

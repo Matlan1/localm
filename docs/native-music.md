@@ -92,10 +92,13 @@ Paths and model names are owner-only settings. Network (UNC) and device paths ar
   its control with the reason, and the job's log, its answer and the track's details name
   each one.
 - Without a usable GPU (an installed PyTorch built without GPU support, or no GPU) ACE-Step
-  v1 runs on the CPU in float32: it needs about 16 GB of free memory the machine can still
-  commit, is far slower, keeps a loaded chat model loaded, and says which of the two cases
-  it is before it starts. It is refused up front when the machine cannot hold it, and a job
-  is stopped only after an hour without any progress report.
+  v1 runs on the CPU in float32: it needs about 21 GB of memory the machine can still
+  commit (the weights, the libraries and the math library's working memory, counted before
+  anything loads), is far slower, keeps a loaded chat model loaded, and says which of the
+  two cases it is before it starts. It is refused up front, naming both figures, when the
+  machine cannot hold it. When the free RAM is less than it needs, the job log says so
+  with both figures: the rest goes through the page file and the song takes longer still.
+  A job is stopped only after an hour without any progress report.
 - Style tags, optional lyrics, duration, seed, steps, CFG and shift. ComfyUI-only inputs
   (workflow model picks, sampler and scheduler for ACE-Step 1.5, lyrics strength for 1.5)
   are refused with a reason rather than ignored. Per-component GPU placement applies to ComfyUI only; with it turned

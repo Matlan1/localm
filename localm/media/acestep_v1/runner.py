@@ -24,7 +24,7 @@ STALL_TIMEOUT = 3600.0
 CANCEL_GRACE = 15.0
 
 REQUIRED_MODULES = ("torch", "transformers", "diffusers", "tokenizers", "sentencepiece",
-                    "safetensors", "scipy", "numpy", "google.protobuf")
+                    "safetensors", "scipy", "numpy", "psutil", "google.protobuf")
 _PACKAGE_NAMES = {"google.protobuf": "protobuf"}
 
 

@@ -3,6 +3,8 @@
 
 import contextlib
 import json
+import math
+import struct
 import tempfile
 import warnings
 from dataclasses import dataclass
@@ -37,6 +39,105 @@ class Components:
     vocoder: object
     tokenizer: object
     lyric_tokenizer: object
+
+_DTYPES = {"F64": "float64", "F32": "float32", "F16": "float16", "BF16": "bfloat16",
+           "I64": "int64", "I32": "int32", "I16": "int16", "I8": "int8", "U8": "uint8",
+           "BOOL": "bool"}
+
+
+class CheckpointFile:
+    """A safetensors file read tensor by tensor with ordinary file reads. Opening it
+    takes only the header; no mapping of the file is held, so the system memory a load
+    takes is the tensors built, not the size of the file. Use as a context manager."""
+
+    def __init__(self, path):
+        self._file = open(path, "rb")
+        try:
+            (size,) = struct.unpack("<Q", self._file.read(8))
+            header = json.loads(self._file.read(size))
+        except Exception:
+            self._file.close()
+            raise
+        header.pop("__metadata__", None)
+        self._header = header
+        self._base = 8 + size
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self) -> None:
+        self._file.close()
+
+    def keys(self) -> list:
+        return list(self._header)
+
+    def shape(self, name: str) -> tuple:
+        return tuple(self._header[name]["shape"])
+
+    def get_tensor(self, name: str):
+        """The tensor *name* as a CPU tensor of its stored dtype."""
+        import torch
+
+        entry = self._header[name]
+        dtype = getattr(torch, _DTYPES[entry["dtype"]])
+        start, end = entry["data_offsets"]
+        shape = tuple(entry["shape"])
+        if end == start:
+            return torch.empty(shape, dtype=dtype)
+        buffer = bytearray(end - start)
+        self._file.seek(self._base + start)
+        if self._file.readinto(buffer) != len(buffer):
+            raise V1Error(f"The checkpoint ends before tensor {name} does")
+        return torch.frombuffer(buffer, dtype=dtype).reshape(shape)
+
+
+ARENA_MIN_BYTES = 1 << 20
+_ARENA_ALIGN = 64
+
+
+class _CpuArena:
+    """A torch function mode that serves the large tensors a module creates with
+    ``torch.empty`` as slices of one allocation of *capacity* bytes. One allocation
+    takes its own size from system memory; the many large allocations of a module's
+    weights each take more than their size. A request that does not fit takes an
+    ordinary allocation."""
+
+    def __new__(cls, capacity: int):
+        import torch
+        from torch.overrides import TorchFunctionMode
+
+        class Arena(TorchFunctionMode):
+            def __init__(self):
+                super().__init__()
+                self.buffer = torch.empty(capacity, dtype=torch.uint8)
+                self.used = 0
+
+            def __torch_function__(self, func, types, args=(), kwargs=None):
+                kwargs = kwargs or {}
+                if func is torch.empty and kwargs.get("device") in (None, "cpu", torch.device("cpu")) \
+                        and not kwargs.get("pin_memory"):
+                    size = args[0] if len(args) == 1 and isinstance(args[0], (tuple, list, torch.Size)) \
+                        else args
+                    dtype = kwargs.get("dtype") or torch.get_default_dtype()
+                    nbytes = math.prod(size) * torch.empty((), dtype=dtype).element_size()
+                    start = self.used
+                    if nbytes >= ARENA_MIN_BYTES and start + nbytes <= capacity:
+                        self.used = start + -(-nbytes // _ARENA_ALIGN) * _ARENA_ALIGN
+                        view = self.buffer[start:start + nbytes].view(dtype).reshape(tuple(size))
+                        return view.requires_grad_(bool(kwargs.get("requires_grad")))
+                return func(*args, **kwargs)
+
+        return Arena()
+
+
+def part_bytes(handle, prefix, itemsize: int) -> int:
+    """Bytes the tensors of *handle* under *prefix* take stored with *itemsize*-byte
+    elements, each padded for placement in an arena."""
+    return sum(-(-math.prod(handle.shape(k)) * itemsize // _ARENA_ALIGN) * _ARENA_ALIGN
+               for k in handle.keys() if k.startswith(prefix))
 
 
 def missing_parts(keys) -> list:
@@ -99,13 +200,9 @@ def _config(name: str) -> dict:
 def float32_bytes(path: str) -> int:
     """Bytes the transformer, UMT5 encoder, autoencoder and vocoder of the checkpoint at
     *path* take as float32 weights, from the file's header alone."""
-    import math
-
-    from safetensors import safe_open
-
     prefixes = (DIT_PREFIX, UMT5_PREFIX, DCAE_PREFIX, VOCODER_PREFIX)
-    with safe_open(path, "pt") as handle:
-        return sum(math.prod(handle.get_slice(key).get_shape()) * 4
+    with CheckpointFile(path) as handle:
+        return sum(math.prod(handle.shape(key)) * 4
                    for key in handle.keys() if key.startswith(prefixes))
 
 
@@ -122,12 +219,26 @@ def _built_on(device: str, dtype):
         torch.set_default_dtype(previous)
 
 
-def build_on(factory, device: str, dtype):
+def build_on(factory, device: str, dtype, arena_bytes: int = 0):
     """``factory()`` built with *dtype* on *device*, with every parameter and buffer,
-    including those created through legacy tensor constructors, moved there."""
-    with _built_on(device, dtype):
+    including those created through legacy tensor constructors, moved there. On the CPU
+    with *arena_bytes* above zero the module's large tensors are placed in one
+    allocation of that size."""
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(_built_on(device, dtype))
+        if device == "cpu" and arena_bytes > 0:
+            stack.enter_context(_CpuArena(arena_bytes))
         module = factory()
     return module.eval().to(device=device, dtype=dtype)
+
+
+def import_runtime() -> None:
+    """Import the libraries a load needs, so they take their memory before it starts."""
+    import diffusers  # noqa: F401
+    import tokenizers  # noqa: F401
+    import transformers  # noqa: F401
+
+    from .vendor import ace_step_transformer, music_vocoder  # noqa: F401
 
 
 def load_components(path: str, device: str, dtype) -> Components:
@@ -136,25 +247,26 @@ def load_components(path: str, device: str, dtype) -> Components:
     checkpoint at *path*, on *device*. Raises :class:`V1Error` naming any missing part."""
     import torch
     from diffusers import AutoencoderDC
-    from safetensors import safe_open
     from tokenizers import Tokenizer
     from transformers import UMT5Config, UMT5EncoderModel
 
     from .vendor.ace_step_transformer import ACEStepTransformer2DModel
     from .vendor.music_vocoder import ADaMoSHiFiGANV1
 
-    with safe_open(path, "pt", device=device) as handle:
+    with CheckpointFile(path) as handle:
         missing = missing_parts(handle.keys())
         if missing:
             raise V1Error("This file is not a complete ACE-Step v1 checkpoint; it lacks: "
                           + ", ".join(missing))
-        dit = build_on(lambda: ACEStepTransformer2DModel(**_config("dit.json")), device, dtype)
+        size = torch.empty((), dtype=dtype).element_size()
+        dit = build_on(lambda: ACEStepTransformer2DModel(**_config("dit.json")), device, dtype,
+                       part_bytes(handle, DIT_PREFIX, size))
         umt5 = build_on(lambda: UMT5EncoderModel(UMT5Config.from_dict(_config("umt5.json"))),
-                        device, dtype)
+                        device, dtype, part_bytes(handle, UMT5_PREFIX, size))
         dcae = build_on(lambda: AutoencoderDC.from_config(_config("dcae.json")), device,
-                        torch.float32)
+                        torch.float32, part_bytes(handle, DCAE_PREFIX, 4))
         vocoder = build_on(lambda: ADaMoSHiFiGANV1(**_config("vocoder.json")), device,
-                           torch.float32)
+                           torch.float32, part_bytes(handle, VOCODER_PREFIX, 4))
         load_into(dit, handle, DIT_PREFIX)
         load_into(umt5, handle, UMT5_PREFIX)
         load_into(dcae, handle, DCAE_PREFIX)

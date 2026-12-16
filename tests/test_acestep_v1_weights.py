@@ -26,6 +26,83 @@ def _tiny_file(tmp_path, tensors):
     return safe_open(str(path), "pt")
 
 
+def test_the_checkpoint_file_reads_every_stored_dtype_without_mapping_the_file(tmp_path, monkeypatch):
+    tensors = {"a": torch.arange(6, dtype=torch.float32).reshape(2, 3),
+               "b": torch.tensor([1.5, -2.0], dtype=torch.bfloat16),
+               "c": torch.tensor([7, 8, 9], dtype=torch.int64),
+               "d": torch.zeros(0, 4), "e": torch.tensor([True, False])}
+    path = tmp_path / "t.safetensors"
+    safetensors_torch.save_file(tensors, str(path))
+    monkeypatch.setattr("safetensors.safe_open", None)
+    with weights.CheckpointFile(str(path)) as handle:
+        assert sorted(handle.keys()) == sorted(tensors)
+        assert handle.shape("a") == (2, 3)
+        for name, expected in tensors.items():
+            got = handle.get_tensor(name)
+            assert got.dtype == expected.dtype and got.shape == expected.shape
+            assert torch.equal(got, expected), name
+
+
+def test_a_checkpoint_file_cut_short_names_the_tensor(tmp_path):
+    path = tmp_path / "t.safetensors"
+    safetensors_torch.save_file({"a": torch.ones(64)}, str(path))
+    path.write_bytes(path.read_bytes()[:-16])
+    with weights.CheckpointFile(str(path)) as handle:
+        with pytest.raises(V1Error, match="ends before tensor a"):
+            handle.get_tensor("a")
+
+
+def test_load_into_reads_from_the_checkpoint_file(tmp_path):
+    path = tmp_path / "t.safetensors"
+    safetensors_torch.save_file({"p.weight": torch.ones(2, 2), "p.bias": torch.full((2,), 3.0)}, str(path))
+    module = torch.nn.Linear(2, 2)
+    with weights.CheckpointFile(str(path)) as handle:
+        weights.load_into(module, handle, "p.")
+    assert module.weight.tolist() == [[1.0, 1.0], [1.0, 1.0]] and module.bias.tolist() == [3.0, 3.0]
+
+
+def _storage(parameter):
+    return parameter.untyped_storage().data_ptr()
+
+
+def test_a_cpu_part_places_its_large_tensors_in_one_allocation():
+    def two_layers():
+        return torch.nn.Sequential(torch.nn.Linear(1024, 1024), torch.nn.Linear(1024, 1024))
+
+    size = weights.ARENA_MIN_BYTES * 16
+    module = weights.build_on(two_layers, "cpu", torch.float32, arena_bytes=size)
+    first, second = module[0].weight, module[1].weight
+    assert _storage(first) == _storage(second)
+    assert first.requires_grad and second.requires_grad
+    assert first.dtype == torch.float32 and tuple(first.shape) == (1024, 1024)
+    first.data.fill_(2.0)
+    second.data.fill_(3.0)
+    assert float(first.detach().mean()) == 2.0 and float(second.detach().mean()) == 3.0
+
+
+def test_without_an_arena_every_large_tensor_has_its_own_allocation():
+    def two_layers():
+        return torch.nn.Sequential(torch.nn.Linear(1024, 1024), torch.nn.Linear(1024, 1024))
+
+    module = weights.build_on(two_layers, "cpu", torch.float32)
+    assert _storage(module[0].weight) != _storage(module[1].weight)
+
+
+def test_a_part_that_outgrows_its_arena_still_builds():
+    module = weights.build_on(lambda: torch.nn.Linear(1024, 1024), "cpu", torch.float32,
+                              arena_bytes=weights.ARENA_MIN_BYTES)
+    assert tuple(module.weight.shape) == (1024, 1024) and module.weight.is_contiguous()
+
+
+def test_part_bytes_pads_each_tensor_for_placement(tmp_path):
+    path = tmp_path / "t.safetensors"
+    safetensors_torch.save_file({"p.a": torch.zeros(10), "p.b": torch.zeros(3), "q.c": torch.zeros(5)},
+                                str(path))
+    with weights.CheckpointFile(str(path)) as handle:
+        assert weights.part_bytes(handle, "p.", 4) == 64 + 64
+        assert weights.part_bytes(handle, "p.", 2) == 64 + 64
+
+
 def test_load_into_copies_matching_tensors_in_place(tmp_path):
     module = torch.nn.Linear(2, 2)
     handle = _tiny_file(tmp_path, {"p.weight": torch.ones(2, 2), "p.bias": torch.full((2,), 3.0)})

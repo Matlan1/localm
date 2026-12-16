@@ -24,6 +24,34 @@ def estimate_bytes(checkpoint_bytes: int) -> int:
     return checkpoint_bytes + call * constants.DCAE_BYTES_PER_FRAME + SAMPLING_ACTIVATIONS_BYTES
 
 
+def process_bytes() -> int:
+    """Memory this process holds that no other process can use: its private bytes on
+    Windows, its unique set size elsewhere."""
+    import psutil
+
+    info = psutil.Process().memory_full_info()
+    return int(getattr(info, "private", None) or info.uss)
+
+
+def ram_available():
+    """Bytes of RAM free now, or None when it cannot be read."""
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available)
+    except (ImportError, OSError):
+        return None
+
+
+def warm_math(torch) -> None:
+    """Run one matrix multiply and one attention call on the CPU, so the math libraries
+    take their working memory (about 2 GB, once per process) before a job measures it."""
+    with torch.inference_mode():
+        a = torch.zeros(256, 1024)
+        torch.matmul(a, torch.zeros(1024, 1024))
+        q = torch.zeros(1, 8, 256, 64)
+        torch.nn.functional.scaled_dot_product_attention(q, q, q)
+
+
 def check_budget(free_bytes: int, needed_bytes: int) -> None:
     """Raise :class:`V1BudgetRefused` naming both sizes when *free_bytes* is below *needed_bytes*."""
     if free_bytes < needed_bytes:
@@ -123,16 +151,26 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
         dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     else:
         dtype = torch.float32
-        from .weights import float32_bytes
+        from .weights import float32_bytes, import_runtime
         held = _cached_bytes(cache) if cache.get("key") == (payload["model_path"], "cpu",
                                                             str(dtype)) else 0
-        to_load = max(0, float32_bytes(payload["model_path"]) - held)
+        base = 0
+        if cache.get("components") is None:
+            import_runtime()
+            warm_math(torch)
+            base = process_bytes()
+        to_load = base + max(0, float32_bytes(payload["model_path"]) - held)
         needed = estimate_bytes(to_load)
         commit = payload.get("commit_bytes")
         check_host_memory(commit, needed)
         commit_after_load = None if commit is None else max(0, commit - to_load)
         on_event("log", f"ACE-Step v1 runs on the CPU because {cpu_reason(torch)}: it needs about "
                         f"{needed / GIB:.1f} GB of system memory and is far slower than a GPU.")
+        ram_free = ram_available()
+        if ram_free is not None and ram_free < needed:
+            on_event("log", f"Only {ram_free / GIB:.1f} GB of the system memory is free in RAM; the "
+                            f"rest of the {needed / GIB:.1f} GB goes through the page file, which "
+                            "makes the song slower still.")
     low_free = [None]
 
     def note_free() -> None:
