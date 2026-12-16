@@ -1091,16 +1091,18 @@ class TestPlainBytesDecideTheMode:
 class TestRuntimeLazyGate:
     @pytest.mark.parametrize("build,expected", [
         ("b13029", True), ("b1400", True), ("b1400-cpu-b13029", True),
-        ("b13030", False), ("b20000", False), ("b10653", False), ("b1399", False),
+        ("b13361", True), ("b13170", True), ("b1404", True), ("b1404-cpu-b13170", True),
+        ("b13360", False), ("b1404-cpu-b13361", False), ("b13030", False), ("b20000", False), ("b10653", False), ("b1399", False),
         ("b1288", False), ("b1400-cpu-b13030", False), ("latest", False),
         ("garbage", False), ("", False), (None, False)])
     def test_only_a_build_whose_source_was_read_switches_the_rule_on(self, build, expected):
         assert runtime_maps_lazy_tensors(build) is expected
 
     @pytest.mark.parametrize("backend,build", [
-        ("cpu", "b13029"), ("vulkan", "b13029"), ("cuda", "b13029"), ("hip", "b13029"),
-        ("sycl", "b13029"), ("metal", "b13029"),
-        ("amd-rocm", "b1400"), ("amd-rocm", "b1400-cpu-b13029")])
+        ("cpu", "b13361"), ("vulkan", "b13361"), ("cuda", "b13361"), ("hip", "b13361"),
+        ("sycl", "b13361"), ("metal", "b13361"), ("cpu", "b13170"),
+        ("amd-rocm", "b1404"), ("amd-rocm", "b1404-cpu-b13170"),
+        ("vulkan", "b13029"), ("amd-rocm", "b1400-cpu-b13029")])
     def test_the_marker_every_pinned_backend_writes_is_read_back(self, tmp_path, backend, build):
         from localm.setup_llama import _record_provisioned_backend
         _record_provisioned_backend(tmp_path, backend, build,
@@ -1115,6 +1117,7 @@ class TestRuntimeLazyGate:
         assert runtime_maps_lazy_tensors(pins._ROCM_BUILD) is True
         assert runtime_maps_lazy_tensors(pins._ROCM_TAG) is True
         assert runtime_maps_lazy_tensors(pins._PINNED_TAG) is True
+        assert runtime_maps_lazy_tensors(pins._MACOS_X64_TAG) is True
 
     @pytest.mark.parametrize("marker", [None, "cpu\n", "vulkan b99999\n"])
     def test_an_unrecorded_or_unchecked_build_keeps_the_old_rule(self, tmp_path, marker):
