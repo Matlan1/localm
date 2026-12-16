@@ -200,7 +200,7 @@ test("a report that cannot be loaded for review is not offered for sending", asy
   const unreadable = { saved: true, filename: "bug-n.md", path: "/p/bug-n.md",
     maintainer: "owner@example.com" };
   const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
-    if (String(url).startsWith("/api/bug-report")) {
+    if (String(url).startsWith("/api/bug-report") && !String(url).includes("?group=")) {
       calls.push(String(url));
       return { ok: true, status: 200, text: async () => "", json: async () => unreadable };
     }
