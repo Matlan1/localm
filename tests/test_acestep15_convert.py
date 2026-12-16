@@ -279,3 +279,22 @@ def test_a_failed_or_wrong_latent_download_names_the_way_out_and_leaves_nothing(
         convert15.silence_latent(lonely, lambda m: None)
     assert "silence_latent.pt" in str(e.value) and "expected 3841215" in str(e.value)
     assert list(out_dir.iterdir()) == []
+
+
+def test_the_job_converts_while_generating_and_the_preparation_only_checks(monkeypatch):
+    from localm.media.koboldcpp import music
+    seen: list = []
+
+    class Stop(Exception):
+        pass
+
+    def fake_resolve(native_cfg, **kw):
+        seen.append(kw.get("convert", False))
+        raise Stop()
+
+    monkeypatch.setattr(music, "resolve_models", fake_resolve)
+    with pytest.raises(Stop):
+        music.prepare({}, "vulkan")
+    with pytest.raises(Stop):
+        music.generate_wav({}, "vulkan", {}, cancel_check=lambda: False)
+    assert seen == [False, True]
