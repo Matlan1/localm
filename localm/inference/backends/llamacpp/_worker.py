@@ -408,34 +408,12 @@ class GgufWorker(VramSizingMixin):
             live["weights_to_load"] = to_load
         return live
 
-    # The tensor llama.cpp reads by rows on demand, and the size above which it
-    # does so (its lazy_read AUTO mode).
-    _LAZY_TENSOR = "per_layer_token_embd.weight"
-    _LAZY_MIN_BYTES = 4 * 1024 ** 3
-
-    def _lazy_weight_bytes(self) -> int:
-        """Bytes of the weights llama.cpp reads by rows on demand instead of
-        whole: ``per_layer_token_embd.weight`` when it is larger than 4 GiB,
-        read from this load's file header (``_gguf_parsed_tensor_entries``); 0
-        when the file has no such tensor or the header cannot be read."""
-        parsed = self._gguf_parsed_tensor_entries()
-        if not parsed:
-            return 0
-        entries, file_size, data_start = parsed
-        for i, (name, offset) in enumerate(entries):
-            if name != self._LAZY_TENSOR:
-                continue
-            end = entries[i + 1][1] if i + 1 < len(entries) else file_size - data_start
-            size = max(0, int(end) - int(offset))
-            return size if size > self._LAZY_MIN_BYTES else 0
-        return 0
-
     def _weights_to_bring_in(self) -> int:
         """Bytes of a memory-mapped load's weights computed in system RAM that
         are not resident now and take RAM once a reply reads them: the mapped
         weight bytes llama.cpp placed in system RAM (the load's
         ``weight_placement``) less those read on demand
-        (:meth:`_lazy_weight_bytes`), less this process's file-backed working
+        (:meth:`_lazy_mapped_bytes`), less this process's file-backed working
         set above its reading before the load
         (``_mapped_pages.file_backed_resident_bytes``), never below 0; all of
         them when the working set cannot be read. 0 for a load that is not
@@ -447,7 +425,7 @@ class GgufWorker(VramSizingMixin):
         mib = 1024 ** 2
         mapped = sum(int(p.get("mib", 0) * mib) for p in placement
                      if p.get("is_ram") and str(p.get("backend", "")).startswith("CPU_Mapped"))
-        mapped = max(0, mapped - self._lazy_weight_bytes())
+        mapped = max(0, mapped - self._lazy_mapped_bytes())
         from ._mapped_pages import file_backed_resident_bytes
         resident = file_backed_resident_bytes()
         if resident is None:

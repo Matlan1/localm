@@ -274,7 +274,7 @@ class TestWeightsStillToLoad:
              ("blk.0.attn_q.weight", 4096 + lazy)], 50 * GIB, 0)
         _resident(monkeypatch, 0)
         w._resident_before_load = 0
-        assert w._lazy_weight_bytes() == lazy
+        assert w._lazy_mapped_bytes() == lazy
         assert w._weights_to_bring_in() == 6144 * MIB
 
     def test_a_small_row_table_is_read_whole_and_charged(self, tmp_path, ram, monkeypatch):
@@ -282,7 +282,7 @@ class TestWeightsStillToLoad:
         w._gguf_parsed_entries_cache = (
             [("per_layer_token_embd.weight", 0), ("blk.0.attn_q.weight", 1024 * MIB)],
             10 * GIB, 0)
-        assert w._lazy_weight_bytes() == 0
+        assert w._lazy_mapped_bytes() == 0
 
     def test_the_ram_gate_charges_them_too(self, tmp_path, monkeypatch):
         monkeypatch.setattr(_sizing, "embedder_ctx_reservation_bytes", lambda: 0)

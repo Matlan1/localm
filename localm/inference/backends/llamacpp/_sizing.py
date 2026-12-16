@@ -2439,6 +2439,28 @@ class VramSizingMixin:
         vram, _ram = self._kv_shares(gpu_layers)
         return int(n_ctx) * (per_token - int(per_token * vram))
 
+    # The tensor llama.cpp reads by rows on demand, and the size above which it
+    # does so (its lazy_read AUTO mode).
+    _LAZY_TENSOR = "per_layer_token_embd.weight"
+    _LAZY_MIN_BYTES = 4 * 1024 ** 3
+
+    def _lazy_mapped_bytes(self) -> int:
+        """Bytes of the weights llama.cpp keeps file-mapped and reads by rows
+        on demand: ``per_layer_token_embd.weight`` when it is larger than 4 GiB,
+        read from this load's file header (``_gguf_parsed_tensor_entries``); 0
+        when the file has no such tensor or the header cannot be read."""
+        parsed = self._gguf_parsed_tensor_entries()
+        if not parsed:
+            return 0
+        entries, file_size, data_start = parsed
+        for i, (name, offset) in enumerate(entries):
+            if name != self._LAZY_TENSOR:
+                continue
+            end = entries[i + 1][1] if i + 1 < len(entries) else file_size - data_start
+            size = max(0, int(end) - int(offset))
+            return size if size > self._LAZY_MIN_BYTES else 0
+        return 0
+
     def _weights_to_bring_in(self) -> int:
         """Bytes of memory-mapped weights computed in system RAM that are not
         resident yet and take RAM once they are read: as the worker last
