@@ -543,7 +543,14 @@ def test_a_repair_run_while_its_command_program_runs_leaves_no_copy_of_the_venv(
     finally:
         running.kill()
         running.wait()
-    assert uc.replay_aside(venv) == []
+    # Windows can hold the program of an ended process for a moment; a file still
+    # in use is left for the next call.
+    deadline = time.monotonic() + 30
+    while True:
+        assert uc.replay_aside(venv) == []
+        if not folder.exists() or time.monotonic() > deadline:
+            break
+        time.sleep(0.2)
     assert not folder.exists()
 
 

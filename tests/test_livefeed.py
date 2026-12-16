@@ -495,6 +495,8 @@ def test_loading_an_embedder_kicks_the_feed(recorder, monkeypatch, tmp_path):
 
     monkeypatch.setattr(emb, "IsolatedEmbedder", Fake)
     emb.reset_embedder()
+    from localm.inference import load_notices
+    load_notices.reset()
     recorder.reasons.clear()
     try:
         assert emb.get_embedder() is not None
