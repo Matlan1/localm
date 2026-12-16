@@ -21,7 +21,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
   also keeps its own Python folder). On Windows it installs its own copies of the files instead of links into the cache.
   This also applies to the update that brings you to this version.
 - Repair (`localm update --repair`) replaces a package whose library LocaLM itself has loaded, also
-  on a drive without hard links (for example exFAT). It puts every file back when the reinstall
+  on a drive without hard links (for example exFAT), and replaces LocaLM's own command programs
+  while LocaLM is running. It puts every file back when the reinstall
   fails, and when the repair itself is interrupted (the computer is switched off, the process is
   ended) the next start of LocaLM puts every package it was replacing back whole, from a copy of
   the environment kept for that. What cannot be put back stays where it is, with that copy, and

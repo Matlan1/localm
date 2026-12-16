@@ -6,16 +6,19 @@ when the reinstall fails."""
 from __future__ import annotations
 
 import ctypes
+import importlib.metadata
 import json
 import os
 import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
 
+import localm
 from localm import _apply_update as au
 from localm import updater, updater_components as uc, updater_parts
 from localm.bugreport import LocalmError
@@ -541,6 +544,22 @@ def test_a_repair_run_while_its_command_program_runs_leaves_no_copy_of_the_venv(
         running.wait()
     assert uc.replay_aside(venv) == []
     assert not folder.exists()
+
+
+def test_the_command_program_a_process_started_from_can_be_replaced_while_it_runs(tmp_path, monkeypatch):
+    scripts = tmp_path / "Scripts"
+    scripts.mkdir()
+    program = scripts / "localm.exe"
+    with zipfile.ZipFile(program, "w") as z:
+        z.writestr("__main__.py", "")
+    monkeypatch.setattr(sys, "executable", str(scripts / "python.exe"))
+    monkeypatch.setattr(sys, "path", [str(program), *sys.path])
+    list(importlib.metadata.distributions())
+    with pytest.raises(PermissionError):
+        os.replace(program, scripts / "moved.exe")
+    localm._release_launcher()
+    assert str(program) not in sys.path
+    os.replace(program, scripts / "moved.exe")
 
 
 def test_a_command_program_that_is_running_can_be_deleted_by_uv_after_the_move(repair):
