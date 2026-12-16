@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- **Coder: the turn-budget note names the turn limit too.** Past two thirds of its turns a task gets a note that read "You have used 6 turns on this task (budget: 5)", which looked like a contradiction of `--max-turns 8`. It now reads "(soft budget: 5 of the 8-turn limit)", in the terminal warning, the progress line and the session transcript.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added
