@@ -275,3 +275,23 @@ def test_a_record_with_no_loader_answer_stays_fresh_whatever_the_runtime(tmp_pat
     assert record["loader"] is None
     monkeypatch.setattr(unread_tensors, "loader_identity", lambda: "anything else")
     assert model_scan.integrity_state({model_scan.INTEGRITY_KEY: record}, path)[0] == model_scan.STATE_FRESH
+
+
+@pytest.mark.parametrize("arch", ["flux", "wan", "acestep-dit"])
+def test_a_model_for_another_runtime_is_named_and_never_given_to_llama_cpp(tmp_path, monkeypatch, arch):
+    monkeypatch.setattr(unread_tensors, "ask_loader",
+                        lambda path: pytest.fail("llama.cpp is not the loader of this file"))
+    path = write_gguf(tmp_path / "m.gguf", [], extra_kvs=(_s("general.architecture") + struct.pack("<I", _STR)
+                                                          + _s(arch),))
+    report = model_scan.scan_model_path(path)
+    assert report.findings == [] and report.incomplete == []
+    assert "llama.cpp is not its loader" in report.not_judged[0]
+
+
+def test_a_prismml_file_is_named_as_read_after_conversion_and_never_given_to_llama_cpp(tmp_path, monkeypatch):
+    monkeypatch.setattr(unread_tensors, "ask_loader",
+                        lambda path: pytest.fail("llama.cpp cannot read this file before conversion"))
+    path = write_gguf(tmp_path / "bonsai.gguf", [("token_embd.weight", (128,), 142, bytes(34))])
+    report = model_scan.scan_model_path(path)
+    assert report.findings == [] and report.incomplete == []
+    assert "after localm converts" in report.not_judged[-1]

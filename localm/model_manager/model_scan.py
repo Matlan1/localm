@@ -24,7 +24,7 @@ from typing import Callable, Iterable, Optional
 
 from ..debuglog import logger
 from . import folder_code
-from .gguf import _starts_with_gguf_magic, scan_gguf, split_gguf_parts
+from .gguf import PRISMML_TYPES, _starts_with_gguf_magic, scan_gguf, split_gguf_parts
 from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
                             VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
                             Finding, ScanReport, lint_all_into)
@@ -256,9 +256,21 @@ def _check_unread_tensors(first_part: Path, report: ScanReport) -> None:
         return
     try:
         with open(first_part, "rb") as f:
-            names = [t.name for t in _gguf_scan_layout(f).tensors]
+            tensors = _gguf_scan_layout(f).tensors
+        names = [t.name for t in tensors]
     except (OSError, ValueError, struct.error, UnicodeDecodeError, OverflowError):
-        names = []
+        tensors, names = (), []
+    if any(t.ggml_type in PRISMML_TYPES for t in tensors):
+        report.not_judged.append(f"{first_part.name}: this file holds PrismML tensor types, which llama.cpp reads "
+                                 "only after localm converts them, so the tensors it uses are not compared "
+                                 "with the file's")
+        return
+    from .gguf import gguf_other_loader
+    other = gguf_other_loader(arch) if meta.get("complete") else None
+    if other is not None:
+        report.not_judged.append(f"{first_part.name}: this file is {other}; llama.cpp is not its loader, so "
+                                 "the tensors it uses are not compared with the file's")
+        return
     unread_tensors.check_gguf(first_part, names, arch, report, Finding, SEVERITY_MEDIUM)
 
 

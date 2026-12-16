@@ -878,6 +878,20 @@ _GGUF_NON_CHAT_ARCHITECTURES.update(
     {arch: "a music generation model component" for arch in _GGUF_MUSIC_ARCHITECTURES})
 
 
+def gguf_other_loader(architecture: Optional[str]) -> Optional[str]:
+    """What a GGUF file with this ``general.architecture`` is when another runtime than
+    llama.cpp loads it (stable-diffusion.cpp, ComfyUI, KoboldCpp, acestep.cpp), in words
+    that end "a model for another runtime"; None for an architecture llama.cpp may load.
+    A file with no architecture at all is the format stable-diffusion.cpp reads."""
+    if architecture is None:
+        return "a file with no general.architecture, which stable-diffusion.cpp reads"
+    if architecture in _GGUF_IMAGE_ARCHITECTURES:
+        return "an image or video generation model, which another runtime loads"
+    if architecture in _GGUF_MUSIC_ARCHITECTURES:
+        return "a music generation model component, which another runtime loads"
+    return None
+
+
 def gguf_non_chat_model_type(architecture: Optional[str]) -> Optional[str]:
     """The registry type for a GGUF whose ``general.architecture`` is not a chat
     model (``diffusion-unet`` for image/video checkpoints, the component's type
@@ -3602,6 +3616,8 @@ GGML_TYPE_BLOCKS = {
     142: ("PQ2_0", 128, 34), 143: ("PTQ1_0", 128, 28), 144: ("PQ1_0", 64, 10),
     145: ("PQ2_0M", 128, 36),
 }
+# The ggml types only PrismML's llama.cpp build reads.
+PRISMML_TYPES = frozenset({142, 143, 144, 145})
 GGML_TYPE_Q8_0 = 8
 _Q8_0_BLOCK = 34
 
