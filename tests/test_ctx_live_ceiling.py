@@ -117,17 +117,19 @@ class TestLiveCeiling:
         ram["available"] = 0
         ram["vram"] = GIB
         w = _worker(tmp_path, n_ctx=8192, window=16384)
-        asked = []
+        asked, created = [], []
         state = 200 * MIB
 
         def _charge(self, n_ctx, current_ctx, gpu_layers, measure=True):
             asked.append((n_ctx, current_ctx))
+            created.append(measure)
             return (n_ctx - current_ctx) * PER_TOKEN + state, PER_TOKEN, False
         monkeypatch.setattr(_sizing.VramSizingMixin, "_ctx_grow_charge", _charge)
         got = w.live_context["ctx_ceiling"]
         assert (got - 8192) * PER_TOKEN + state <= GIB
         assert (got + 1024 - 8192) * PER_TOKEN + state > GIB
         assert (16384, 8192) in asked and (got, 8192) in asked
+        assert created and not any(created)
 
     def test_vram_this_model_was_pushed_out_of_is_not_room(self, tmp_path, ram, monkeypatch):
         from localm.inference.backends.llamacpp._worker import GgufWorker
