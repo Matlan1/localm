@@ -80,7 +80,7 @@ test("capability: limits and no sweep yet", async () => {
   const body = await res.json();
   assert.equal(body.max_bytes, 4194304);
   assert.equal(body.max_files, 5);
-  assert.deepEqual(body.types, ["image/png", "image/jpeg"]);
+  assert.deepEqual(body.types, ["image/png", "image/jpeg", "text/plain"]);
   assert.equal(body.last_sweep, null);
   assert.equal(body.sweep_age_hours, null);
   assert.equal(body.accepting, true);
@@ -259,7 +259,7 @@ test("report: a hostile picture name cannot change the markdown", async () => {
   const block = seen[0].body.body.split("## Attached files")[1];
   const lines = block.split("\n").filter(Boolean);
   assert.equal(lines.length, 1);
-  assert.match(lines[0], /^!\[[A-Za-z0-9._-]{1,64}\]\(https:\/\/proxy\.example\/a\/[0-9a-f]{32}\.png\)$/);
+  assert.match(lines[0], /^!\[(?:[A-Za-z0-9.-]|\\_){1,64}\]\(https:\/\/proxy\.example\/a\/[0-9a-f]{32}\.png\)$/);
 });
 
 test("report: an unknown, mismatching, duplicated, malformed or excess picture files nothing", async () => {
@@ -1264,7 +1264,7 @@ test("report: the size of a large file is shown in MB and a name is escaped for 
   const seen = [];
   const { res } = await postWithPictures(env, [big], seen);
   assert.equal(res.status, 201);
-  assert.match(seen[0].body.body, /^- \[\\_big\\_\\\[1\\\]\.log\]\(https:\/\/proxy\.example\/a\/[0-9a-f]{32}\.txt\) \(1\.5 MB\)$/m);
+  assert.match(seen[0].body.body, /^- \[\\_big\\_\\_1\\_\.log\]\(https:\/\/proxy\.example\/a\/[0-9a-f]{32}\.txt\) \(1\.5 MB\)$/m);
 });
 
 test("serve: a text file comes back as text/plain, never as a page, whatever its name or content", async () => {
