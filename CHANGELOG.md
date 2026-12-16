@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- **No Windows GPU probes on Linux and macOS.** The AMD ADL and Windows performance-counter GPU readers ran on every platform and wrote "ADL unavailable: module 'ctypes' has no attribute 'WinDLL'" and "win32pdh unavailable" to the debug log, which looked like a fault. They now run on Windows only.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added

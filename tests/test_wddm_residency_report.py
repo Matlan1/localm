@@ -530,11 +530,55 @@ class TestPdhImportSites:
     def test_every_pdh_reader_imports_through_the_bootstrap(self, call, monkeypatch):
         state = {"_pdh_adapter_used": "_pdh_state", "adapter_utilisation": "_pdh_util_state"}[call]
         monkeypatch.setattr(gpu_usage, state, None)
+        monkeypatch.setattr(gpu_usage.sys, "platform", "win32")
         imported = MagicMock(side_effect=ImportError("blocked"))
         with patch.object(gpu_usage, "_import_win32pdh", imported):
             getattr(gpu_usage, call)()
         imported.assert_called_once_with()
         assert getattr(gpu_usage, state) == {}
+
+
+class TestWindowsOnlySourcesOffWindows:
+    @pytest.mark.parametrize("platform", ["linux", "darwin"])
+    @pytest.mark.parametrize("call, state, empty", [
+        ("_pdh_adapter_used", "_pdh_state", []),
+        ("adapter_utilisation", "_pdh_util_state", {}),
+    ])
+    def test_a_pdh_reader_does_not_try_win32pdh(self, call, state, empty, platform,
+                                                monkeypatch, caplog):
+        monkeypatch.setattr(gpu_usage, state, None)
+        monkeypatch.setattr(gpu_usage.sys, "platform", platform)
+        imported = MagicMock(side_effect=ImportError("blocked"))
+        with caplog.at_level(logging.DEBUG, logger="localm"), \
+                patch.object(gpu_usage, "_import_win32pdh", imported):
+            assert getattr(gpu_usage, call)() == empty
+            assert getattr(gpu_usage, call)() == empty
+        imported.assert_not_called()
+        assert getattr(gpu_usage, state) == {}
+        assert not [r for r in caplog.records if "win32pdh" in r.getMessage()]
+
+    @pytest.mark.parametrize("platform", ["linux", "darwin"])
+    def test_adl_is_not_loaded(self, platform, monkeypatch, caplog):
+        monkeypatch.setattr(gpu_usage, "_adl_state", None)
+        monkeypatch.setattr(gpu_usage.sys, "platform", platform)
+        win_dll = MagicMock(side_effect=OSError("no atiadlxx.dll"))
+        monkeypatch.setattr(gpu_usage.ctypes, "WinDLL", win_dll, raising=False)
+        with caplog.at_level(logging.DEBUG, logger="localm"):
+            assert gpu_usage._adl_open() == {}
+            assert gpu_usage.amd_whole_gpu_activity() is None
+        win_dll.assert_not_called()
+        assert gpu_usage._adl_state == {}
+        assert not [r for r in caplog.records if "ADL unavailable" in r.getMessage()]
+
+    def test_adl_is_still_tried_on_windows(self, monkeypatch, caplog):
+        monkeypatch.setattr(gpu_usage, "_adl_state", None)
+        monkeypatch.setattr(gpu_usage.sys, "platform", "win32")
+        win_dll = MagicMock(side_effect=OSError("no atiadlxx.dll"))
+        monkeypatch.setattr(gpu_usage.ctypes, "WinDLL", win_dll, raising=False)
+        with caplog.at_level(logging.DEBUG, logger="localm"):
+            assert gpu_usage._adl_open() == {}
+        win_dll.assert_called_once_with("atiadlxx.dll")
+        assert any("ADL unavailable" in r.getMessage() for r in caplog.records)
 
 
 class TestPrime:

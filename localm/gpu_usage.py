@@ -233,6 +233,10 @@ def _adl_open() -> dict:
     global _adl_state
     if _adl_state is not None:
         return _adl_state
+    if sys.platform != "win32":
+        # ADL is the Windows AMD driver library; no other platform has it.
+        _adl_state = {}
+        return _adl_state
     try:
         dll = ctypes.WinDLL("atiadlxx.dll")
     except Exception as e:
@@ -471,6 +475,9 @@ def _pdh_adapter_used() -> list:
     global _pdh_state
     if _pdh_state is not None and not _pdh_state:
         return []
+    if sys.platform != "win32":
+        _pdh_state = {}
+        return []
     try:
         win32pdh = _import_win32pdh()
     except Exception as e:
@@ -620,6 +627,9 @@ def adapter_utilisation() -> dict[str, float]:
     """
     global _pdh_util_state
     if _pdh_util_state is not None and not _pdh_util_state:
+        return {}
+    if sys.platform != "win32":
+        _pdh_util_state = {}
         return {}
     try:
         win32pdh = _import_win32pdh()

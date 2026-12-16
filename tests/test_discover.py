@@ -3947,6 +3947,7 @@ class TestGpuUsageSourceRobustness:
 
         fake_pdh.CollectQueryData = _collect_raises
         monkeypatch.setitem(__import__("sys").modules, "win32pdh", fake_pdh)
+        monkeypatch.setattr(gu.sys, "platform", "win32")
 
         assert gu._pdh_adapter_used() == []
         # state is NOT the sticky-disabled {}: the open query survives for a retry.
