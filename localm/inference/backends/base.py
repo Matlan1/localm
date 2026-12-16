@@ -225,6 +225,15 @@ class CustomCodeRefusedError(ModelRefusedError):
     setting = "hf_trust_remote_code"
 
 
+class LoadFailedError(RuntimeError):
+    """A load failed for a reason no other load error class names. ``notice_detail``
+    is the reason alone, for a load notice."""
+
+    def __init__(self, message: str, *, detail: str = "") -> None:
+        super().__init__(message)
+        self.notice_detail = detail
+
+
 class RuntimeMissingError(RuntimeError):
     """A load failed because no llama.cpp runtime is installed."""
 
