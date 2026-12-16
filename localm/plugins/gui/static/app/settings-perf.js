@@ -1333,17 +1333,16 @@ export function canonicalToolCall(call) {
 
 /** An assistant reply as re-sent to the model on later requests: reasoning
  *  removed, every tool call and copied display marker removed (stripWebCallText),
- *  and, when *answered* (a web tool event follows the reply), the first web call
- *  of the reply appended in canonical form: the first call of the visible text,
+ *  and, when *answered* (a web tool event follows the reply), every web call
+ *  of the reply appended in canonical form: the calls of the visible text,
  *  or of the reasoning when the visible text has none. Holds no UI-language text. */
 export function assistantHistoryText(content, answered) {
   const clean = stripThink(content);
   const prose = stripWebCallText(clean);
-  const call = answered
-    ? (parseWebCall(clean) || parseWebCall(splitThink(content || "").think || ""))
-    : null;
-  if (!call) return prose;
-  return (prose ? prose + "\n" : "") + canonicalToolCall(call);
+  let calls = answered ? parseWebCalls(clean) : [];
+  if (answered && !calls.length) calls = parseWebCalls(splitThink(content || "").think || "");
+  if (!calls.length) return prose;
+  return (prose ? prose + "\n" : "") + calls.map(canonicalToolCall).join("\n");
 }
 
 /** Index just past the first closed tool-call wrapper in *text* that lies
@@ -1682,8 +1681,8 @@ async function readWebEvents(response, onEvent) {
  *  not-run note as it ends (so the model can adapt), while chat.webCall
  *  holds them so nothing else can send or edit meanwhile. Sources are
  *  numbered from *opts.firstSource* on; *opts.seen* (keys already run this
- *  message) and *opts.limit* (lookups that may still start, or null) go to
- *  the server. Aborting *opts.signal* (Stop) ends the request, which stops
+ *  message), *opts.putOff* (keys deferred earlier) and *opts.limit* (lookups
+ *  that may still start, or null) go to the server. Aborting *opts.signal* (Stop) ends the request, which stops
  *  every lookup; the ones that had not finished are stored "cancelled".
  *  Returns `{ events, stopped }`. */
 export async function runWebLookups(conv, calls, opts = {}) {
@@ -1701,7 +1700,8 @@ export async function runWebLookups(conv, calls, opts = {}) {
     const r = await fetch("/api/web/lookups", {
       method: "POST", headers: authHeaders(), signal: opts.signal,
       body: JSON.stringify({ calls, first_source: opts.firstSource || 1,
-                             seen: opts.seen || [], limit: opts.limit ?? null }),
+                             seen: opts.seen || [], put_off: opts.putOff || [],
+                             limit: opts.limit ?? null }),
     });
     if (!r.ok) {
       let detail = "";
@@ -1739,10 +1739,15 @@ export async function runWebLookups(conv, calls, opts = {}) {
     }
     if (!stopped) toast(t("web.requestFailedToast", { message: e.message }), true);
     if (!events.length && !stopped) {
-      const ev = newToolEvent({ tool: "search", status: "failed", started_at: Date.now() });
-      finish(ev, { error: e.message });
-      events.push(ev);
-      conv.messages.push(ev);
+      for (const lk of expandWebCalls(calls)) {
+        const ev = newToolEvent({ tool: lk.name === "fetch_url" ? "fetch" : "search",
+                                  status: "failed", started_at: Date.now() });
+        if (ev.tool === "search") ev.query = lk.target;
+        else ev.url = lk.target;
+        finish(ev, { error: e.message });
+        events.push(ev);
+        conv.messages.push(ev);
+      }
     }
   } finally {
     chat.webCall = null;
@@ -3061,7 +3066,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // completion is the tool-free last one of this send.
   if (!web) {
     if ($("p-web").checked) await refreshWebPolicy();
-    web = { seen: new Set(), found: new Set(), lookups: 0, stale: 0,
+    web = { seen: new Set(), putOff: new Set(), found: new Set(), lookups: 0, stale: 0,
             formatRepairs: 0, ask: null, repaired: false, final: false,
             evidence: false, max: webMaxLookups() };
   }
@@ -3756,13 +3761,16 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       web.formatRepairs = 0;
       const { events, stopped } = await runWebLookups(conv, webCalls, {
         signal, firstSource: nextSourceId(conv), seen: [...web.seen],
+        putOff: [...web.putOff],
         limit: web.max > 0 ? web.max - web.lookups : null, max: web.max,
       });
       for (const ev of events) {
+        const key = lookupKey({ name: ev.tool === "fetch" ? "fetch_url" : "web_search",
+                                target: ev.tool === "fetch" ? ev.url : ev.query });
+        if (ev.status === "deferred") web.putOff.add(key);
         if (ev.attempts > 0) {
           web.lookups += 1;
-          web.seen.add(lookupKey({ name: ev.tool === "fetch" ? "fetch_url" : "web_search",
-                                   target: ev.tool === "fetch" ? ev.url : ev.query }));
+          web.seen.add(key);
         }
       }
       if (stopped || signal.aborted) return { stopped: true, liveRow: null };
@@ -3770,7 +3778,10 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       let addedNew = false;
       for (const ev of events) if (webEventAddsNew(ev, web.found)) addedNew = true;
       web.stale = addedNew ? 0 : web.stale + 1;
-      if (web.stale >= WEB_MAX_STALE_ROUNDS ||
+      // A round that put a lookup off gets one more round to ask for it.
+      const putOffNow = events.some((ev) => ev.status === "deferred");
+      if (web.stale > WEB_MAX_STALE_ROUNDS ||
+          (web.stale >= WEB_MAX_STALE_ROUNDS && !putOffNow) ||
           !events.some((ev) => ev.attempts > 0)) web.final = true;
       return runCompletion(conv, webDepth + 1, web);
     }

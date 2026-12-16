@@ -189,6 +189,31 @@ class TestFailures:
         assert "HTTP 500 on try 1" in by["broken"].error
         assert "HTTP 500 on try 2" in by["broken"].error
 
+    def test_a_lookup_that_fails_after_stop_is_not_run_again(self):
+        started, release, finished = (threading.Event() for _ in range(3))
+        cancel = threading.Event()
+        calls = []
+
+        def retrieve(q):
+            calls.append(q)
+            started.set()
+            release.wait(5)
+            finished.set()
+            raise RuntimeError("HTTP 500")
+
+        def stop():
+            started.wait(5)
+            cancel.set()
+
+        stopper = threading.Thread(target=stop)
+        stopper.start()
+        batch.run_lookups(_searches("a"), cancel=cancel, retrieve_fn=retrieve)
+        stopper.join()
+        release.set()
+        assert finished.wait(5)
+        time.sleep(0.3)
+        assert calls == ["a"]
+
     def test_a_policy_refusal_is_not_run_again(self):
         from localm.netpolicy import NetworkPolicyError
         calls = []
@@ -235,9 +260,68 @@ class TestDependentLookups:
 
     @pytest.mark.parametrize("target", [
         "Galaxy S24 price", "std::vector<int> erase", "what does <html> do",
-        "C++ templates {T} explained", "[Vienna] weather"])
+        "C++ templates {T} explained", "[Vienna] weather",
+        "$AAPL stock price today", "Bash $HOME variable", "$NAME",
+        "best [first] camera", "what does [that] mean in English",
+        "https://example.com/page?id=$id", "https://api.example.com/users/{id}",
+        "what does <link> do in HTML", "HTML <output> element of a form",
+        "<first> and <last> name fields",
+        "https://api.example.com/posts?filter[url]=abc",
+        "https://api.example.com/posts?fields[links]=self",
+        "https://api.example.com/posts?page[results]=10"])
     def test_ordinary_questions_are_not_mistaken_for_dependent_ones(self, target):
-        assert batch.refers_to_other_result(batch.Lookup(batch.SEARCH, target)) is None
+        name = batch.FETCH if target.startswith("http") else batch.SEARCH
+        assert batch.refers_to_other_result(batch.Lookup(name, target)) is None
+
+    @pytest.mark.parametrize("name, target", [
+        (batch.FETCH, "{url}"), (batch.FETCH, "https://{url}/docs"),
+        (batch.FETCH, "[S1]"), (batch.SEARCH, "<first result>"),
+        (batch.SEARCH, "changelog of {result_of_search_1}"),
+        (batch.SEARCH, "weather in {{answer from the first search}}"),
+        (batch.SEARCH, "population of [capital from S1]"),
+        (batch.SEARCH, "weather in {city from S1}"),
+        (batch.SEARCH, "population of [the capital from the first search]"),
+        (batch.SEARCH, "founder of <company from the previous lookup>"),
+        (batch.FETCH, "https://example.com/[url from S1]")])
+    def test_other_forms_of_a_reference_are_recognised(self, name, target):
+        assert batch.refers_to_other_result(batch.Lookup(name, target)) is not None
+
+    def test_an_ordinary_question_runs_beside_others(self):
+        ran = []
+        outs, _ = batch.run_lookups(
+            _searches("$AAPL stock price today", "best [first] camera"),
+            retrieve_fn=lambda q: ran.append(q) or _bundle(q))
+        assert [o.status for o in outs] == ["done", "done"]
+        assert sorted(ran) == ["$AAPL stock price today", "best [first] camera"]
+
+    def test_a_lookup_put_off_once_runs_when_it_is_asked_again(self):
+        put_off: set = set()
+        asked = _searches("python latest version", "notes for <first result>")
+        first, _ = batch.run_lookups(asked, put_off=put_off, retrieve_fn=_bundle)
+        assert [o.status for o in first] == ["done", "deferred"]
+        again, _ = batch.run_lookups(
+            _searches("rust latest version", "notes for <first result>"),
+            put_off=put_off, retrieve_fn=_bundle)
+        assert [o.status for o in again] == ["done", "done"]
+
+    def test_a_reference_with_no_other_lookup_beside_it_runs(self):
+        outs, _ = batch.run_lookups(_searches("<first result>"), retrieve_fn=_bundle)
+        assert outs[0].status == "done"
+
+    def test_references_beside_only_a_repeat_run(self):
+        outs, _ = batch.run_lookups(
+            _searches("a", "<first result>"), seen={"web_search:a"},
+            retrieve_fn=_bundle)
+        assert [o.status for o in outs] == ["duplicate", "done"]
+
+    def test_an_over_long_question_fails_without_running(self):
+        ran = []
+        outs, _ = batch.run_lookups(
+            _searches("x" * (batch.MAX_TARGET_CHARS + 1), "ok"),
+            retrieve_fn=lambda q: ran.append(q) or _bundle(q))
+        assert ran == ["ok"]
+        assert outs[0].status == "failed" and outs[0].attempts == 0
+        assert "longer than" in outs[0].error
 
 
 class TestDuplicatesAndLimit:
@@ -431,6 +515,38 @@ class TestJobs:
         second = eng.seen[2][-1]["content"]
         assert "[S3]" in second and "[S1]" not in second
 
+    def test_two_rounds_that_find_nothing_new_end_the_lookups(self, home, monkeypatch):
+        # Every question finds the same two pages: round one is new, the next
+        # two add nothing, so the fourth reply is the forced final answer.
+        searched = stub_retrieval(monkeypatch, _ROWS, _PAGES)
+        one = '<tool_call>{"name": "web_search", "args": {"query": "%s"}}</tool_call>'
+        eng = _Engine([one % "a", one % "b", one % "c", "final", "never"])
+
+        out = webtool.run_chat_with_web(eng, "q", max_rounds=8)
+
+        assert out == "final"
+        assert searched == ["a", "b", "c"]
+        assert "Use the information already gathered" in eng.seen[3][-1]["content"]
+
+    def test_a_reply_that_only_repeats_lookups_ends_them(self, home, monkeypatch):
+        searched = stub_retrieval(monkeypatch, _ROWS, _PAGES)
+        one = '<tool_call>{"name": "web_search", "args": {"query": "a"}}</tool_call>'
+        eng = _Engine([one, one, "final", "never"])
+
+        assert webtool.run_chat_with_web(eng, "q", max_rounds=8) == "final"
+        assert searched == ["a"]
+        assert len(eng.seen) == 3
+
+    def test_a_put_off_lookup_runs_when_the_job_asks_again(self, home, monkeypatch):
+        searched = stub_retrieval(monkeypatch, _ROWS, _PAGES)
+        both = ('<tool_call>{"name": "web_search", "args": {"queries": '
+                '["%s", "notes for <first result>"]}}</tool_call>')
+        eng = _Engine([both % "a", both % "b", "final"])
+
+        webtool.run_chat_with_web(eng, "q")
+
+        assert sorted(searched) == ["a", "b", "notes for <first result>"]
+
     def test_a_revoked_job_stops_its_running_lookups(self, home, monkeypatch):
         class Revoked(Exception):
             pass
@@ -519,6 +635,61 @@ class TestLookupsRoute:
         assert "<|im_end|>" not in results[3]["page"]["text"]
         starts = [e["index"] for e in evs if e["type"] == "start"]
         assert sorted(starts) == [0, 3]
+
+    def test_network_access_off_is_403_like_the_other_web_routes(
+            self, web_client, monkeypatch):
+        client, auth = web_client
+        monkeypatch.setenv("LOCALM_NET_MODE", "off")
+        ran = []
+        monkeypatch.setattr("localm.web_retrieval.retrieve",
+                            lambda q, **kw: ran.append(q) or _bundle(q))
+        r = client.post("/api/web/lookups", headers=auth, json={
+            "calls": [{"name": "web_search", "args": {"query": "a"}}]})
+        other = client.post("/api/web/retrieve", headers=auth, json={"query": "a"})
+        assert (r.status_code, other.status_code) == (403, 403)
+        assert "net_mode" in r.json()["detail"]
+        assert ran == []
+
+    def test_the_batch_runs_on_the_shared_plugin_pool(self, web_client, monkeypatch):
+        client, auth = web_client
+        monkeypatch.setenv("LOCALM_NET_MODE", "allow")
+        threads = []
+        real = batch.run_lookups
+
+        def spy(*a, **kw):
+            threads.append(threading.current_thread().name)
+            return real(*a, **kw)
+
+        monkeypatch.setattr(batch, "run_lookups", spy)
+        monkeypatch.setattr("localm.web_retrieval.retrieve", lambda q, **kw: _bundle(q))
+        r = client.post("/api/web/lookups", headers=auth, json={
+            "calls": [{"name": "web_search", "args": {"query": "a"}}]})
+        assert _events(r.text)[-1]["type"] == "end"
+        assert threads and threads[0].startswith("localm-plugin")
+
+    def test_too_many_calls_questions_or_keys_are_refused(self, web_client, monkeypatch):
+        client, auth = web_client
+        monkeypatch.setenv("LOCALM_NET_MODE", "allow")
+        one = {"name": "web_search", "args": {"query": "a"}}
+        many = {"name": "web_search", "args": {
+            "queries": [f"q{i}" for i in range(batch.MAX_LOOKUPS + 1)]}}
+        for body, status in (({"calls": [one] * 101}, 422),
+                             ({"calls": [many]}, 400),
+                             ({"calls": [one], "seen": ["k"] * 1001}, 422),
+                             ({"calls": [one], "put_off": ["k"] * 1001}, 422)):
+            r = client.post("/api/web/lookups", headers=auth, json=body)
+            assert r.status_code == status, (list(body), r.status_code)
+
+    def test_the_route_takes_the_keys_put_off_earlier(self, web_client, monkeypatch):
+        client, auth = web_client
+        monkeypatch.setenv("LOCALM_NET_MODE", "allow")
+        monkeypatch.setattr("localm.web_retrieval.retrieve", lambda q, **kw: _bundle(q))
+        r = client.post("/api/web/lookups", headers=auth, json={
+            "calls": [{"name": "web_search", "args": {
+                "queries": ["a", "notes for <first result>"]}}],
+            "put_off": ["web_search:notes for <first result>"]})
+        statuses = [e["result"]["status"] for e in _events(r.text) if e["type"] == "result"]
+        assert statuses == ["done", "done"]
 
     def test_a_call_with_no_question_is_refused(self, web_client):
         client, auth = web_client

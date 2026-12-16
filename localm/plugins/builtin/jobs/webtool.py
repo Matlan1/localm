@@ -45,6 +45,9 @@ from localm.textguard import compose, untrusted_span
 # How many search/fetch rounds a single job run may take before it must answer.
 _MAX_ROUNDS = 4
 
+# Rounds in a row that add nothing new before the job stops looking things up.
+_MAX_STALE_ROUNDS = 2
+
 _WEB_TOOLS = {"web_search", "fetch_url"}
 
 # Web lookups one job run may make in all (the chat_web_max_lookups default).
@@ -419,12 +422,13 @@ def outcome_text(outcome):
 
 
 def run_web_calls(calls: list, *, first_source: int = 1, seen=None,
-                  limit=None, check=None):
+                  put_off=None, limit=None, check=None, results=None):
     """Run every lookup *calls* ask for (``batch.expand_calls``) at the same
     time and return ``(text, next_source)``: the result message, every
     outcome's ``outcome_text`` in call order separated by blank lines, and
     the next free source number. See ``batch.run_lookups`` for *seen*,
-    *limit* and *check*."""
+    *put_off*, *limit* and *check*. The outcomes are appended to the list
+    *results* when one is given."""
     from localm.web_retrieval import batch
 
     lookups = batch.expand_calls(calls)
@@ -432,8 +436,10 @@ def run_web_calls(calls: list, *, first_source: int = 1, seen=None,
         return (compose("[web request not run] The tool call named no question "
                         "or URL, so nothing was looked up."), first_source)
     outcomes, next_source = batch.run_lookups(
-        lookups, first_source=first_source, seen=seen, limit=limit,
-        check=check)
+        lookups, first_source=first_source, seen=seen, put_off=put_off,
+        limit=limit, check=check)
+    if results is not None:
+        results.extend(outcomes)
     parts: list = []
     for out in outcomes:
         if parts:
@@ -524,8 +530,11 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds: int = _MAX_ROUNDS,
     network access is on. Returns the model's final answer.
 
     Mirrors the GUI: a system prompt teaches the tool protocol, the model emits a
-    tool call, we run it and feed the result back, and the model answers. Capped at
-    *max_rounds* search rounds so a job can never spin on the web forever."""
+    tool call, we run it and feed the result back, and the model answers. Lookups
+    end after a reply none of whose lookups could run (all repeats, or over the
+    limit), after ``_MAX_STALE_ROUNDS`` rounds in a row that add nothing new
+    (one more when the last of them put a lookup off), or after *max_rounds*
+    rounds."""
     if not web_enabled():
         messages = [{"role": "system", "content": OFFLINE_SYSTEM},
                     {"role": "user", "content": prompt}]
@@ -557,7 +566,12 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds: int = _MAX_ROUNDS,
             grammar_unsupported = True
             return _complete(engine, messages)
 
+    from localm.web_retrieval import batch
+
     seen: set = set()
+    put_off: set = set()
+    found: set = set()
+    stale = 0
     next_source = 1
     lookups_left = _max_lookups()
     for _ in range(max_rounds):
@@ -578,14 +592,24 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds: int = _MAX_ROUNDS,
             logger.debug("jobs web tools: %s", [c.get("name") for c in calls])
         messages.append({"role": "assistant", "content": reply})
         before = len(seen)
+        results: list = []
         text, next_source = run_web_calls(
-            calls, first_source=next_source, seen=seen,
-            limit=lookups_left, check=check)
+            calls, first_source=next_source, seen=seen, put_off=put_off,
+            limit=lookups_left, check=check, results=results)
         if lookups_left is not None:
             lookups_left = max(0, lookups_left - (len(seen) - before))
         messages.append({"role": "user", "content": text})
+        if not results:
+            continue
+        added = [batch.adds_new(o, found) for o in results]
+        stale = 0 if any(added) else stale + 1
+        deferred = any(o.status == batch.DEFERRED for o in results)
+        if (not any(o.attempts for o in results)
+                or stale > _MAX_STALE_ROUNDS
+                or (stale >= _MAX_STALE_ROUNDS and not deferred)):
+            break
 
-    # Round cap reached: force an answer from what was gathered, no more searching.
+    # Lookups ended: force an answer from what was gathered, no more searching.
     messages.append({"role": "user", "content":
                      "Use the information already gathered to answer now. "
                      "Do not search again."})
@@ -593,6 +617,6 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds: int = _MAX_ROUNDS,
     if parse_web_call(final) is not None:
         # The model kept trying to call a tool instead of answering - don't return a
         # raw tool-call block as the job's "answer".
-        return ("(Could not complete the web lookup within the "
-                f"{max_rounds}-round limit.)")
+        return ("(Could not complete the web lookup: the model kept asking to "
+                "look things up instead of answering.)")
     return _final_answer(final)

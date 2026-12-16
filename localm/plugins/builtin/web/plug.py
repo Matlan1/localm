@@ -152,10 +152,15 @@ class WebRetrieveRequest(BaseModel):
     first_source: int = Field(1, ge=1)
 
 
+#: Lookup keys a request may list as already run or put off.
+_MAX_KEYS = 1000
+
+
 class WebLookupsRequest(BaseModel):
-    calls: list[dict]
+    calls: list[dict] = Field(max_length=100)
     first_source: int = Field(1, ge=1)
-    seen: list[str] = Field(default_factory=list)
+    seen: list[str] = Field(default_factory=list, max_length=_MAX_KEYS)
+    put_off: list[str] = Field(default_factory=list, max_length=_MAX_KEYS)
     limit: Optional[int] = Field(None, ge=0)
 
 
@@ -231,14 +236,22 @@ async def web_lookups_endpoint(req: WebLookupsRequest):
     (a lookup ended: its tool-event fields, see ``_outcome_event``) and
     finally ``end`` with the next free source number, or ``error``. Sources
     are numbered from *first_source* on; *seen* holds the keys
-    (``Lookup.key``) of lookups already run for this message and *limit*
-    the lookups this request may still start. Closing the stream stops the
-    batch: lookups that have not started never start."""
+    (``Lookup.key``) of lookups already run for this message, *put_off*
+    those deferred earlier and *limit* the lookups this request may still
+    start. Closing the stream stops the batch: lookups that have not started
+    never start. 403 with network access off, 400 with no question or URL or
+    with more than ``batch.MAX_LOOKUPS``."""
+    from localm import netpolicy
     from localm.debuglog import logger
     from localm.web_retrieval import batch
+    if netpolicy.network_mode() == "off":
+        raise HTTPException(403, netpolicy.off_refusal())
     lookups = batch.expand_calls(req.calls)
     if not lookups:
         raise HTTPException(400, "No search question or URL in the calls")
+    if len(lookups) > batch.MAX_LOOKUPS:
+        raise HTTPException(
+            400, f"More than {batch.MAX_LOOKUPS} lookups in one request")
     logger.info("web lookups: %d lookup(s)", len(lookups))
     loop = asyncio.get_running_loop()
     events: asyncio.Queue = asyncio.Queue()
@@ -251,7 +264,7 @@ async def web_lookups_endpoint(req: WebLookupsRequest):
         try:
             _, next_source = batch.run_lookups(
                 lookups, first_source=req.first_source, seen=set(req.seen),
-                limit=req.limit, cancel=cancel,
+                put_off=set(req.put_off), limit=req.limit, cancel=cancel,
                 on_start=lambda i, _lk: put({"type": "start", "index": i,
                                              "started_at": int(time.time() * 1000)}),
                 on_done=lambda i, out: put({"type": "result", "index": i,
@@ -261,7 +274,7 @@ async def web_lookups_endpoint(req: WebLookupsRequest):
             logger.warning("web lookups: the batch failed (%s)", type(exc).__name__)
             put({"type": "error", "detail": neutralise(str(exc)) or type(exc).__name__})
 
-    threading.Thread(target=work, name="web-lookups", daemon=True).start()
+    loop.run_in_executor(get_plugin_executor(), work)
 
     async def _stream():
         try:

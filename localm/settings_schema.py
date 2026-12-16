@@ -521,7 +521,8 @@ CORE_FIELDS: list = [
                  "With web access on, the most searches and page reads the model "
                  "may run for one message or one scheduled chat job run. They "
                  "also stop when it repeats them, or two rounds find nothing "
-                 "new. 0 = no limit.",
+                 "new. 0 = no limit. A scheduled job also stops after 4 "
+                 "rounds of lookups.",
                  group="Chat", owner="chat", min=0, max=100, step=1,
                  applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
     SettingField("chat_style_note", Widget.TOGGLE,

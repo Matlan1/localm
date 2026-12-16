@@ -14,14 +14,15 @@ in the same order.
   the rest wait for a free slot, none is dropped;
 - runs every lookup on its own: one that fails does not stop the others. A
   failed lookup (a search that failed, or a page read that raised) is run
-  once more on its own; when that fails too its outcome names the lookup,
+  once more on its own (not after *cancel* is set); when that fails too its outcome names the lookup,
   both attempts and the reason. A policy refusal is never run again;
 - numbers the sources of every search ``S<n>`` from *first_source* on, in
   the order the searches finish, so ids are unique over all results of the
   batch and of earlier batches that passed the next free number on;
 - does not run a lookup that refers to the result of another lookup
-  (``refers_to_other_result``): its outcome is ``deferred`` and says to ask
-  for it in a later reply, once that result has been read;
+  (``refers_to_other_result``) while other lookups of the batch run: its
+  outcome is ``deferred`` and says to ask for it in a later reply, once that
+  result has been read. It runs when it is asked again;
 - does not run a repeat of an earlier lookup of the same batch, or one whose
   key is in *seen* (``duplicate``), and runs at most *limit* lookups
   (``skipped`` for the rest, when *limit* is given);
@@ -54,6 +55,10 @@ from .providers import is_policy_refusal
 
 #: Lookups one batch runs at the same time.
 MAX_PARALLEL = 4
+#: Lookups one request to run several may ask for.
+MAX_LOOKUPS = 100
+#: Characters the question or URL of one lookup may have.
+MAX_TARGET_CHARS = 4000
 #: Characters of page text a ``fetch_url`` lookup returns.
 FETCH_MAX_CHARS = 6000
 #: Seconds between two checks of *cancel* / *check* while lookups run.
@@ -70,18 +75,26 @@ DUPLICATE = "duplicate"
 SKIPPED = "skipped"
 CANCELLED = "cancelled"
 
-# A placeholder that points at another lookup's result: a bracketed span
-# ({...}, <...>, [...]) naming a result, an answer, a URL or link, an output,
-# a source id (S3), or "previous"/"above"/"first"/"second"/"that". Bounded,
-# linear-time pattern: the text is model output.
-_REF_WORDS = (r"(?:results?|answers?|url|urls|link|links|output|previous|above"
-              r"|first|second|third|that|S\d{1,4})")
-_PLACEHOLDER_RE = re.compile(
-    r"\{[^{}\n]{0,60}?\b" + _REF_WORDS + r"\b[^{}\n]{0,60}\}"
-    r"|<[^<>\n]{0,60}?\b" + _REF_WORDS + r"\b[^<>\n]{0,60}>"
-    r"|\[[^\[\]\n]{0,60}?\b" + _REF_WORDS + r"\b[^\[\]\n]{0,60}\]"
-    r"|\$\{?[A-Za-z_]\w{0,40}",
-    re.IGNORECASE)
+# A bracketed span: {...}, ${...}, <...> or [...]. Bounded, linear-time
+# patterns: the text is model output.
+_BRACKETED_RE = re.compile(
+    r"\$?\{\{?([^{}\n]{0,80})\}?\}"
+    r"|<([^<>\n]{0,80})>"
+    r"|\[([^\[\]\n]{0,80})\]")
+# What another lookup gives.
+_RESULT_RE = re.compile(r"\b(?:results?|answers?|urls?|links?|output)\b",
+                        re.IGNORECASE)
+# A source id of an earlier result.
+_SOURCE_ID_RE = re.compile(r"\bS\d{1,4}\b", re.IGNORECASE)
+# "from S1", "from the first search", "of the previous lookup".
+_FROM_LOOKUP_RE = re.compile(
+    r"\bfrom\b.{0,30}\b(?:S\d{1,4}|search|lookup|query|step|results?)\b"
+    r"|\b(?:first|second|third|previous|prior|above)\s+"
+    r"(?:search|lookup|query|result)\b", re.IGNORECASE)
+# Which lookup it comes from.
+_WHICH_RE = re.compile(
+    r"\b(?:from|of|first|second|third|previous|prior|above|last|that|search"
+    r"|lookup|step)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -159,11 +172,53 @@ def expand_calls(calls: list) -> list[Lookup]:
 
 
 def refers_to_other_result(lookup: Lookup) -> Optional[str]:
-    """The placeholder in *lookup*'s target that points at another lookup's
-    result (``{url from S1}``, ``<first result>``, ``[the answer above]``,
-    ``${url}``), or None when it has none."""
-    m = _PLACEHOLDER_RE.search(lookup.target)
-    return m.group(0) if m else None
+    """The placeholder in *lookup*'s target that stands for another lookup's
+    result, or None when it has none.
+
+    A placeholder is a bracketed span that names a result, answer, URL, link
+    or output and also which one (``{url from S1}``, ``[the answer above]``),
+    or is the whole target (``${url}``, ``<first result>``), or sits in
+    braces or angle brackets in the URL of a page read (``https://{url}``). A
+    source id (``[S1]``) counts as such a name when it is the whole target or
+    part of such a URL. A bracketed span that says which lookup it comes from
+    (``{city from S1}``, ``<name from the previous lookup>``) is a
+    placeholder whatever it names. A ``$name`` without braces, a bracketed
+    ordinary word and a square-bracketed URL parameter (``?filter[url]=a``)
+    are not placeholders."""
+    target = lookup.target.strip()
+    for m in _BRACKETED_RE.finditer(target):
+        inner = next((g for g in m.groups() if g is not None), "")
+        words = re.sub(r"[_.\-]+", " ", inner)
+        alone = m.group(0) == target or (
+            lookup.name == FETCH and not m.group(0).startswith("["))
+        if _FROM_LOOKUP_RE.search(words):
+            return m.group(0)
+        named = _RESULT_RE.search(words) or (alone and _SOURCE_ID_RE.search(words))
+        if named and (alone or _WHICH_RE.search(words)):
+            return m.group(0)
+    return None
+
+
+def adds_new(outcome: "LookupOutcome", seen: set) -> bool:
+    """True when the finished *outcome* gave something not seen yet: a search
+    source URL not returned before, or the text of a page not read before.
+    Records what it saw in *seen*. A lookup that did not finish and an empty
+    result give nothing new."""
+    if outcome.status != DONE:
+        return False
+    fresh = False
+    if outcome.lookup.name == SEARCH:
+        for source in (outcome.bundle.sources if outcome.bundle else []):
+            url = (source.final_url or source.url or "").strip().lower()
+            if url and "src:" + url not in seen:
+                seen.add("src:" + url)
+                fresh = True
+    elif outcome.text.strip():
+        url = (outcome.final_url or outcome.lookup.target).strip().lower()
+        if "page:" + url not in seen:
+            seen.add("page:" + url)
+            fresh = True
+    return fresh
 
 
 def _search(lookup: Lookup, retrieve_fn) -> LookupOutcome:
@@ -209,13 +264,14 @@ def _attempt(lookup: Lookup, retrieve_fn, fetch_fn) -> LookupOutcome:
                              error=describe_failure(exc, lookup.target))
 
 
-def _run_one(lookup: Lookup, retrieve_fn, fetch_fn) -> LookupOutcome:
+def _run_one(lookup: Lookup, retrieve_fn, fetch_fn,
+             cancel: threading.Event) -> LookupOutcome:
     """Run *lookup*, and once more on its own when the first run failed for
-    any reason but a policy refusal."""
+    any reason but a policy refusal and *cancel* is not set."""
     started = time.time()
     out = _attempt(lookup, retrieve_fn, fetch_fn)
     out.attempts = 1
-    if out.status == FAILED and not out.refused:
+    if out.status == FAILED and not out.refused and not cancel.is_set():
         logger.debug("web lookup: %s failed once, running it again",
                      lookup.name)
         first_error = out.error
@@ -245,6 +301,7 @@ def run_lookups(
     first_source: int = 1,
     max_parallel: int = MAX_PARALLEL,
     seen: Optional[set] = None,
+    put_off: Optional[set] = None,
     limit: Optional[int] = None,
     cancel: Optional[threading.Event] = None,
     check: Optional[Callable[[], None]] = None,
@@ -257,7 +314,11 @@ def run_lookups(
     *lookups* order and the next free source number.
 
     *seen* holds the keys of lookups already run before this batch; the key
-    of every lookup this batch starts is added to it. *on_start* is called
+    of every lookup this batch starts is added to it. *put_off* holds the keys
+    of lookups an earlier batch deferred; such a lookup runs when asked again,
+    and the key of every lookup this batch defers is added to it. A lookup
+    whose target is longer than ``MAX_TARGET_CHARS`` fails without running.
+    *on_start* is called
     with the index of a lookup as it starts, *on_done* with the index and
     outcome of every lookup as it ends (also for one that did not run), both
     from the calling thread. *retrieve_fn* defaults to ``retrieve``,
@@ -266,6 +327,7 @@ def run_lookups(
     retrieve_fn = retrieve_fn or _default_retrieve
     fetch_fn = fetch_fn or _default_fetch
     seen = seen if seen is not None else set()
+    put_off = put_off if put_off is not None else set()
     cancel = cancel or threading.Event()
     next_id = max(1, int(first_source))
     outcomes: list[Optional[LookupOutcome]] = [None] * len(lookups)
@@ -277,25 +339,45 @@ def run_lookups(
 
     to_run: list[int] = []
     batch_keys: set = set()
-    for i, lookup in enumerate(lookups):
-        placeholder = refers_to_other_result(lookup)
-        if placeholder is not None:
-            finish(i, LookupOutcome(
-                lookup, status=DEFERRED,
-                error=(f"it refers to the result of another lookup "
-                       f"({placeholder}), so it cannot run at the same time")))
-            continue
+
+    def admit(i: int) -> None:
+        lookup = lookups[i]
         if lookup.key in seen or lookup.key in batch_keys:
             finish(i, LookupOutcome(lookup, status=DUPLICATE,
                                     error="the same lookup already ran"))
-            continue
-        if limit is not None and len(to_run) >= limit:
+        elif limit is not None and len(to_run) >= limit:
             finish(i, LookupOutcome(
                 lookup, status=SKIPPED,
                 error=f"the limit of {limit} web lookups was reached"))
+        else:
+            batch_keys.add(lookup.key)
+            to_run.append(i)
+
+    held: list = []
+    for i, lookup in enumerate(lookups):
+        if len(lookup.target) > MAX_TARGET_CHARS:
+            finish(i, LookupOutcome(
+                lookup, status=FAILED,
+                error=("its question or URL is longer than "
+                       f"{MAX_TARGET_CHARS} characters")))
             continue
-        batch_keys.add(lookup.key)
-        to_run.append(i)
+        placeholder = (None if lookup.key in put_off
+                       else refers_to_other_result(lookup))
+        if placeholder is None:
+            admit(i)
+        else:
+            held.append((i, placeholder))
+    # A lookup is held back only when another one of the batch runs.
+    others_run = bool(to_run)
+    for i, placeholder in held:
+        if not others_run:
+            admit(i)
+            continue
+        put_off.add(lookups[i].key)
+        finish(i, LookupOutcome(
+            lookups[i], status=DEFERRED,
+            error=(f"it refers to the result of another lookup "
+                   f"({placeholder}), so it cannot run at the same time")))
 
     if not to_run:
         return [o for o in outcomes if o is not None], next_id
@@ -321,7 +403,7 @@ def run_lookups(
                 if on_start is not None:
                     on_start(i, lookups[i])
                 pending[pool.submit(_run_one, lookups[i], retrieve_fn,
-                                    fetch_fn)] = i
+                                    fetch_fn, cancel)] = i
             done, _ = concurrent.futures.wait(
                 pending, timeout=_POLL_S,
                 return_when=concurrent.futures.FIRST_COMPLETED)

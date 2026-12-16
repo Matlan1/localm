@@ -2421,7 +2421,7 @@
   "settings.field.chatStyleNote.label": "Ajouter la note de style du chat",
   "settings.field.chatToolGrammar.help": "Dès que le modèle commence un <tool_call> (l'outil de recherche/lecture web), l'oblige à produire un JSON d'appel d'outil valide (grammaire GBNF paresseuse ; backends locaux compatibles grammaire uniquement). Le texte libre et la réflexion ne sont pas affectés.",
   "settings.field.chatToolGrammar.label": "Contraindre les appels d'outils du chat par grammaire",
-  "settings.field.chatWebMaxLookups.help": "Avec l'accès web activé, nombre maximal de recherches et de lectures de pages que le modèle peut lancer pour un message ou une exécution de tâche de chat planifiée. Elles s'arrêtent aussi s'il répète une recherche ou une page, ou si deux d'affilée n'apportent rien de nouveau. 0 = aucune limite.",
+  "settings.field.chatWebMaxLookups.help": "Avec l'accès web activé, nombre maximal de recherches et de lectures de pages que le modèle peut lancer pour un message ou une exécution de tâche de chat planifiée. Elles s'arrêtent aussi s'il répète une recherche ou une page, ou si deux tours n'apportent rien de nouveau. 0 = aucune limite. Une tâche planifiée s'arrête aussi après 4 tours de recherche.",
   "settings.field.chatWebMaxLookups.label": "Recherches web par message",
   "settings.field.civitaiApiKey.help": "Facultatif : relève les limites de débit et débloque les modèles CivitAI restreints ou nécessitant une connexion. Vide = accès anonyme. Se rabat sur la variable d'environnement CIVITAI_API_KEY.",
   "settings.field.civitaiApiKey.label": "Clé API CivitAI",

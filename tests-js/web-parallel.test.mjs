@@ -287,3 +287,75 @@ test("Stop ends every running lookup: the request is aborted and no further comp
   assert.equal(r.completions().length, 1, "no completion after Stop");
   assert.match(r.window.toolEventNotice(toolEvents(r.conv)[0]), /Stopped before it finished/);
 });
+
+test("a reply with several calls is re-sent with every call, one per result", async () => {
+  const reply = call("web_search", { query: "a" }) + "\n" + call("fetch_url", { url: "https://c.example/" });
+  const r = await run({ rounds: [content(reply), content("ok")] });
+  await r.done;
+  const sent = r.completions()[1].body.messages.find((m) => m.role === "assistant").content;
+  assert.equal(sent, reply);
+});
+
+test("a lookup put off is named to the server when the next reply's lookups are sent", async () => {
+  let round = 0;
+  const r = await run({
+    lookups: (body) => {
+      round += 1;
+      const q = body.calls[0].args.queries;
+      return sseResponse([
+        { type: "lookups", lookups: q.map((query, index) => ({ index, tool: "search", query })) },
+        { type: "start", index: 0, started_at: 1 },
+        { type: "result", index: 0, result: { ...bundleOf(q[0], ROWS), tool: "search", query: q[0],
+          status: "done", attempts: 1 } },
+        round === 1
+          ? { type: "result", index: 1, result: { tool: "search", query: q[1], status: "deferred",
+              attempts: 0, error: "it refers to the result of another lookup" } }
+          : { type: "result", index: 1, result: { ...bundleOf(q[1], ROWS), tool: "search", query: q[1],
+              status: "done", attempts: 1 } },
+        { type: "end", next_source: 3 },
+      ]);
+    },
+    rounds: [content(call("web_search", { queries: ["a", "notes for <first result>"] })),
+             content(call("web_search", { queries: ["b", "notes for <first result>"] })),
+             content("ok")],
+  });
+  await r.done;
+  const batches = r.calls.filter((c) => c.url === "/api/web/lookups");
+  assert.equal(JSON.stringify(batches.map((c) => c.body.put_off)),
+    JSON.stringify([[], ["web_search:notes for <first result>"]]));
+});
+
+test("a round that put a lookup off leaves one more round to ask for it", async () => {
+  const same = bundleOf("x", ROWS);
+  const r = await run({
+    lookups: (body) => {
+      const q = body.calls[0].args.queries;
+      return sseResponse([
+        { type: "lookups", lookups: q.map((query, index) => ({ index, tool: "search", query })) },
+        ...q.map((query, index) => (query.includes("<")
+          ? { type: "result", index, result: { tool: "search", query, status: "deferred", attempts: 0,
+              error: "it refers to the result of another lookup" } }
+          : { type: "result", index, result: { ...same, tool: "search", query, status: "done", attempts: 1 } })),
+        { type: "end", next_source: 3 },
+      ]);
+    },
+    rounds: [content(call("web_search", { queries: ["a"] })),
+             content(call("web_search", { queries: ["b"] })),
+             content(call("web_search", { queries: ["c", "about <first result>"] })),
+             content(call("web_search", { queries: ["about <first result>"] })),
+             content("ok")],
+  });
+  await r.done;
+  assert.equal(r.calls.filter((c) => c.url === "/api/web/lookups").length, 4);
+});
+
+test("a refused batch request stores one failed result per lookup, naming each", async () => {
+  const r = await run({
+    lookups: () => ({ ok: false, status: 403, statusText: "Forbidden",
+                      json: async () => ({ detail: "network access is off" }) }),
+    rounds: [content(call("web_search", { queries: ["a", "b"] })), content("ok")],
+  });
+  await r.done;
+  assert.deepEqual(toolEvents(r.conv).map((e) => [e.query, e.status, e.error]),
+    [["a", "failed", "network access is off"], ["b", "failed", "network access is off"]]);
+});

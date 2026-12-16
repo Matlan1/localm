@@ -161,14 +161,21 @@ that fails does not stop the others: it is run once more on its own (a policy
 refusal is not), and when that fails too its result names the lookup and both
 reasons. A lookup whose question or URL refers to another lookup's result (a
 placeholder such as `{url from S1}` or `<first result>`) is not run with it;
-the model is told to ask for it after reading that result. With `net_mode`
+the model is told to ask for it after reading that result, and it runs when
+asked again. A `$name` or a bracketed ordinary word is not a placeholder. A
+question or URL longer than 4000 characters fails without running. The chat
+and a job stop looking things up when a reply only repeats earlier lookups,
+when two rounds in a row find nothing new (one more round when the second put
+a lookup off), or at the `chat_web_max_lookups` ceiling; a job also stops after 4
+rounds. With `net_mode`
 `ask`, the chat asks once, listing every lookup of the reply. Stop in the
 chat, or a job being stopped, ends them all: lookups that have not started do
 not start. The chat runs them through `POST /api/web/lookups`
 (`{"calls": [{"name": "web_search", "args": {"queries": [...]}}],
-"first_source": 1, "seen": [], "limit": null}`), which streams server-sent
+"first_source": 1, "seen": [], "put_off": [], "limit": null}`), which streams server-sent
 events: `lookups` (each lookup's index, tool and question or URL), `start`,
-`result` (a lookup's outcome) and `end` (the next free source number).
+`result` (a lookup's outcome) and `end` (the next free source number). One request takes at
+most 100 calls and 100 questions or URLs, and is answered 403 with network access off.
 Requests to one search service share one rate limit, whoever sends them:
 they are spaced at least a second apart (a SearXNG instance included), and a
 bot check or rate-limit answer from a service holds every next request to it
@@ -241,7 +248,7 @@ itself).
 2. **The "Web access" toggle** (parameters drawer) - lets the *model* decide.
    The model can emit a `web_search` or `fetch_url` request mid-conversation;
    the GUI executes it through the policy, injects the evidence, and the model
-   continues (at most 3 web rounds per send). Every request and result is
+   continues until it answers or the lookups end. Every request and result is
    visible in the conversation - nothing happens silently. With no saved
    choice the toggle follows the policy: on under `allow` and `ask` (under
    `ask` each request is approved first), off under `off`. When the toggle is
