@@ -115,6 +115,48 @@ class TestCosineFloor:
         assert _texts(coll.query(q, k=4, embed_fn=embed, relevant_only=True)) == [SYNC]
 
 
+class TestFloorBeforeTopK:
+    """The floor is applied to every scored chunk before the top *k* are taken,
+    so chunks that fail it but outrank the answer on the blend do not push the
+    answer out of the result."""
+
+    Q = "which web search result pages are quoted"
+
+    def _embed(self):
+        return _embedder({self.Q: _query_vec(cos_gpu=BGE_STRONG + 0.03,
+                                             cos_web=BGE_WEAK - 0.2)})
+
+    def test_answer_ranked_below_a_dropped_hit_is_returned(self, tmp_path):
+        embed = self._embed()
+        coll = _collection(tmp_path)
+        assert _texts(coll.query(self.Q, k=1, embed_fn=embed)) == [WEB], \
+            "the shared words rank the off-topic chunk first on the blend"
+        assert _texts(coll.query(self.Q, k=1, embed_fn=embed,
+                                 relevant_only=True)) == [GPU]
+        assert _texts(coll.query(self.Q, k=4, embed_fn=embed,
+                                 relevant_only=True)) == [GPU]
+
+    def test_rerank_pool_is_taken_after_the_floor(self, tmp_path):
+        embed = self._embed()
+        coll = _collection(tmp_path)
+        hits = coll.query(self.Q, k=1, embed_fn=embed, relevant_only=True,
+                          rerank_fn=lambda q, texts: [1.0] * len(texts),
+                          rerank_candidates=1)
+        assert _texts(hits) == [GPU]
+
+    def test_degraded_rerank_gate_floors_the_whole_ranking(self, tmp_path):
+        def broken(q, texts):
+            raise RuntimeError("reranker down")
+
+        embed = self._embed()
+        coll = _collection(tmp_path)
+        hits = coll.query(self.Q, k=1, embed_fn=embed, relevant_only=True,
+                          rerank_fn=broken, rerank_candidates=1,
+                          rerank_min_score=0.5)
+        assert coll.rerank_degrade_reason
+        assert _texts(hits) == [GPU]
+
+
 class TestKeywordCoverageBasis:
     def test_one_matching_word_in_a_sentence_is_not_enough(self, tmp_path):
         coll = _collection(tmp_path)

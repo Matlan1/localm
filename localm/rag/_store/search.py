@@ -114,8 +114,10 @@ class _CollectionSearch:
         query can be embedded. ``score`` is that blend, relative to the best
         chunk for this query, so the top hit scores near 1.0 however weak it is.
 
-        With *relevant_only*, each of the top-*k* hits is also checked against
-        an absolute floor and dropped when it falls below it: the raw cosine
+        With *relevant_only*, every scored chunk is also checked against an
+        absolute floor before the top *k* are taken, and dropped when it falls
+        below it, so a chunk that clears the floor is returned even when chunks
+        that fail it rank above it by the blend: the raw cosine
         floors in ``RELEVANCE_FLOORS`` for the collection's embedding model, or
         ``LEXICAL_RELEVANCE_COVERAGE`` of the query's words (``BM25.coverage``)
         for a chunk with no calibrated cosine. A query that ``refers_to_conversation``
@@ -178,14 +180,14 @@ class _CollectionSearch:
 
         k = max(1, k)
         pool = k if rerank_fn is None else max(k, rerank_candidates)
-        order = sorted(range(len(scores)), key=lambda i: scores[i],
-                       reverse=True)[:pool]
-        order = [i for i in order if scores[i] > 0]
+        ranked = [i for i in sorted(range(len(scores)), key=lambda i: scores[i],
+                                    reverse=True) if scores[i] > 0]
         gate_min = None
         if relevant_only and rerank_fn is not None and not conversational:
             gate_min = rerank_min_score
         if relevant_only and gate_min is None:
-            order = self._relevant(text, order, index, cosines, conversational)
+            ranked = self._relevant(text, ranked, index, cosines, conversational)
+        order = ranked[:pool]
         reranked: dict[int, float] = {}
         if rerank_fn is not None and (len(order) > 1
                                       or (gate_min is not None and order)):
@@ -200,7 +202,7 @@ class _CollectionSearch:
                     order = [i for i in order
                              if reranked[i] >= gate_min or i in agreed]
             elif gate_min is not None:
-                order = self._relevant(text, order, index, cosines, conversational)
+                order = self._relevant(text, ranked, index, cosines, conversational)
         order = order[:k]
         return [
             {**self._chunks[i], "score": round(scores[i], 4),

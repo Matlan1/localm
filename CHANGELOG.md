@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- Knowledge search with "relevant only" (the excerpts the GUI adds to a chat, `localm rag query --relevant-only`, `relevant_only` on the query route) no longer drops the document that answers the question when chunks that only share some of its words rank above it: the relevance check now runs over every chunk before the best ones are picked, so an answer that clears it is returned instead of nothing.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added
