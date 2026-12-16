@@ -14,30 +14,92 @@ const WF_PREFIX = { image: "imagine", music: "music", video: "video" };
 /* The last /comfy-inputs answer per media, and the page's own role keys. */
 export const workflowFieldsState = { image: null, music: null, video: null };
 
-/* Per-media callbacks the Workflow card runs after it refreshed (the active
+/* Per-media callbacks the Workflow card runs whenever it refreshes (the active
    workflow may have changed): each page re-reads that workflow's own inputs. */
 export const workflowPanelHooks = { image: null, music: null, video: null };
 
-/** Fetch the active workflow's inputs for *media* and render them into the
- *  element *mountId*. *covered(loader)* says whether a page field already
- *  covers a loader (start and end image fields). Returns the answer, or null. */
-export async function refreshWorkflowFields(media, mountId, covered = () => false) {
-  const mount = $(mountId);
-  if (!mount || !WF_PREFIX[media]) return null;
-  let data = null;
+/* Per-media count of /comfy-inputs reads started (and panels cleared): only the
+   latest one's answer is painted, whatever order the answers arrive in. */
+const fieldsRead = { image: 0, music: 0, video: 0 };
+
+async function askInputs(url) {
   try {
-    const r = await fetch(`/api/${WF_PREFIX[media]}/comfy-inputs`, { headers: authHeaders() });
-    if (r.ok) data = await r.json();
-  } catch (_) {
-    data = null;
+    const r = await fetch(url, { headers: authHeaders() });
+    if (r.ok) return { data: await r.json() };
+    const d = await r.json().catch(() => ({}));
+    return { data: null, failure: d.detail || r.statusText || `HTTP ${r.status}` };
+  } catch (e) {
+    return { data: null, failure: e.message };
   }
-  workflowFieldsState[media] = data ? { ...data, covered } : null;
+}
+
+/* Render *data* as the panel of *media*. With *keepTyped*, what was typed into
+   the loader fields already there stays. */
+function paintFields(media, mount, data, keepTyped = false) {
+  const typed = keepTyped
+    ? [...mount.querySelectorAll("[data-wf-loader]")].map((i) => [i.dataset.wfLoader, i.value])
+    : [];
+  workflowFieldsState[media] = data;
   renderWorkflowFields(media, mount);
-  return data;
+  const loaders = [...mount.querySelectorAll("[data-wf-loader]")];
+  for (const [node, value] of typed) {
+    const input = loaders.find((i) => i.dataset.wfLoader === node);
+    if (input) input.value = value;
+  }
+}
+
+function sayReadFailed(mount, failure) {
+  mount.querySelector(".wf-read-failed")?.remove();
+  mount.hidden = false;
+  mount.appendChild(el("div", "sub wf-read-failed", t("workflowFields.readFailed", { message: failure })));
+}
+
+/** Fetch the active workflow's inputs for *media* and render them into the
+ *  element *mountId*: first as the workflow file alone names them, then with
+ *  what ComfyUI says about them; a panel that already shows ComfyUI's answer for
+ *  the same workflow keeps it until the new one. *covered(loader)* says whether a page field
+ *  already covers a loader (start and end image fields); *painted()* runs after
+ *  the first of those renders. Returns the answer rendered last; null when both
+ *  reads failed; undefined, having changed nothing further, when a later read
+ *  or clear of *media* has replaced this one. A failed read is said on the
+ *  panel. */
+export async function refreshWorkflowFields(media, mountId, covered = () => false,
+                                            painted = () => {}) {
+  const mount = $(mountId);
+  if (!mount || !WF_PREFIX[media]) return undefined;
+  const read = ++fieldsRead[media];
+  const url = `/api/${WF_PREFIX[media]}/comfy-inputs`;
+  let fromFile = null;
+  let kept = false;
+  let answered = false;
+  const first = askInputs(`${url}?live=0`).then(({ data }) => {
+    if (!data || answered || read !== fieldsRead[media]) return;
+    const now = workflowFieldsState[media];
+    if (now && !now.pending && now.workflow === data.workflow && now.revision === data.revision) {
+      kept = true;
+      return;
+    }
+    fromFile = data;
+    paintFields(media, mount, { ...data, covered, pending: true });
+    painted();
+  });
+  const { data, failure } = await askInputs(url);
+  answered = Boolean(data);
+  if (!data) await first;
+  if (read !== fieldsRead[media]) return undefined;
+  if (!data && kept) {
+    sayReadFailed(mount, failure);
+    return workflowFieldsState[media];
+  }
+  const shown = data || fromFile;
+  paintFields(media, mount, shown ? { ...shown, covered } : null, Boolean(fromFile) || kept);
+  if (!data) sayReadFailed(mount, failure);
+  return shown;
 }
 
 /** Hide the panel of *media* (another backend runs). */
 export function clearWorkflowFields(media, mountId) {
+  if (media in fieldsRead) fieldsRead[media] += 1;
   workflowFieldsState[media] = null;
   const mount = $(mountId);
   if (mount) { mount.replaceChildren(); mount.hidden = true; }
@@ -152,7 +214,8 @@ export function renderWorkflowFields(media, mount) {
   mount.appendChild(grid);
 
   if (st.fields === null || st.fields === undefined) {
-    mount.appendChild(el("div", "sub", t("workflowFields.unreachable")));
+    // Not said while ComfyUI has not answered yet.
+    if (!st.pending) mount.appendChild(el("div", "sub", t("workflowFields.unreachable")));
     return;
   }
   const rest = fields.filter((f) => !shown.includes(f.key));

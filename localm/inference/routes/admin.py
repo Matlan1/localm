@@ -967,7 +967,7 @@ def register(app: FastAPI, ctx) -> None:
     async def update_rollback_info_ep(request: Request):
         """Whether a rollback is possible and which build it would restore.
         Read-only: it never rolls anything back, and never creates the updates dir.
-        Returns ``{available, backup, version, current}``; ``backup`` is
+        Returns ``{available, backup, version, current, reinstall}``; ``backup`` is
         path-scrubbed for a caller other than the local operator. Requires the
         config-read scope; performing the rollback is ``POST /api/update/rollback``."""
         from localm import updater
@@ -979,8 +979,8 @@ def register(app: FastAPI, ctx) -> None:
     @app.post("/api/update/rollback",
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
     async def update_rollback_ep(request: Request):
-        """Restore the previous build from the last update backup, then restart in
-        place so the restored code loads. Without a backup, after an update the program of
+        """Go back to the version the last update replaced, then restart in place
+        so its code loads: from the update backup when there is one. Without a backup, after an update the program of
         its build carried out, the version it replaced is installed again as a chosen
         release (``updater.rollback_info``'s ``reinstall``), answered as ``/api/update/apply``
         with a version answers (``needs_confirmation`` "processes" or "unverified"); the

@@ -3830,6 +3830,28 @@ export async function renderManagedComfyPanel(host, toggleFields) {
 export let _mediaSubs = {};        // name -> { sub: <div.media-subsection>, label, fields }
 export let _mediaControls = {};    // name -> controls[] (each {field,node,read,write,orig})
 
+// media subsection name -> {badge, paint}: paint(d) sets that card's ComfyUI
+// badge and Stop/Restart from one /v1/comfy/status answer (null when the
+// status could not be read).
+const _comfyStatusViews = {};
+let _comfyStatusRead = 0;
+
+/** Read /v1/comfy/status once and repaint the ComfyUI badge of every media
+ *  card on the Settings page: they all show the same ComfyUI. */
+export function checkComfyStatus() {
+  const read = ++_comfyStatusRead;
+  return fetch("/v1/comfy/status", { headers: authHeaders() })
+    .then(r => (r.ok ? r.json() : null))
+    .catch(() => null)
+    .then(d => {
+      if (read !== _comfyStatusRead) return;
+      for (const [name, view] of Object.entries(_comfyStatusViews)) {
+        if (_mediaSubs[name]?.sub.contains(view.badge)) view.paint(d);
+        else delete _comfyStatusViews[name];
+      }
+    });
+}
+
 /** (Re)build one media subsection's body in place (head + grid + Copy-from + Save)
  *  from its registered fields. Used for the initial build and the R12 single-
  *  subsection re-render after a save. */
@@ -3848,7 +3870,7 @@ export function renderMediaSubsection(name) {
   if (["image", "music", "video"].includes(name)) {
     // docs/gui-design.md rule 6: state renders as a .job-state pill, not an
     // inline-JS-styled span. checking -> base pill (neutral, matches the old
-    // no-color-set look); Running/Stopped/Unknown are set in checkComfy() below.
+    // no-color-set look); Running/Stopped/Unknown are set by checkComfyStatus().
     const badge = el("span", "comfy-status-badge job-state", t("settings.comfy.checking"));
     head.appendChild(badge);
     
@@ -3868,25 +3890,21 @@ export function renderMediaSubsection(name) {
     // ComfyUI status is checked here (Settings page opened), on app start, on
     // the Image/Music/Video page being opened, before the first task
     // submission, and after Stop/Restart below - not on a recurring timer.
-    // A 5-second setInterval used to poll this badge continuously for as
-    // long as Settings stayed open; ComfyUI does not appear/disappear on its
-    // own between requests, so that was pure unnecessary traffic (see
-    // comfy_client.py's readiness-cache docstring for the backend half).
-    const checkComfy = () => {
-      fetch("/v1/comfy/status", { headers: authHeaders() })
-        .then(r => r.json())
-        .then(d => {
-          badge.textContent = d.alive ? t("settings.comfy.running") : t("settings.comfy.stopped");
-          badge.className = "comfy-status-badge job-state " + (d.alive ? "st-ok" : "st-error");
-          stopBtn.style.display = d.alive ? "" : "none";
-          restartBtn.style.display = d.launched_by_localm ? "" : "none";
-        }).catch(() => {
-          badge.textContent = t("settings.comfy.unknown");
-          badge.className = "comfy-status-badge job-state st-unknown";
-          stopBtn.style.display = "none";
-          restartBtn.style.display = "none";
-        });
-    };
+    // /v1/comfy/status answers for the one ComfyUI every media card shows, so
+    // each card registers its badge and every check repaints all of them.
+    _comfyStatusViews[name] = { badge, paint: (d) => {
+      if (!d) {
+        badge.textContent = t("settings.comfy.unknown");
+        badge.className = "comfy-status-badge job-state st-unknown";
+        stopBtn.style.display = "none";
+        restartBtn.style.display = "none";
+        return;
+      }
+      badge.textContent = d.alive ? t("settings.comfy.running") : t("settings.comfy.stopped");
+      badge.className = "comfy-status-badge job-state " + (d.alive ? "st-ok" : "st-error");
+      stopBtn.style.display = d.alive ? "" : "none";
+      restartBtn.style.display = d.launched_by_localm ? "" : "none";
+    } };
 
     const comfyAction = (path, btn, busyLabel) => {
       const prev = btn.textContent;
@@ -3895,12 +3913,12 @@ export function renderMediaSubsection(name) {
         .then(r => r.json())
         .then(d => { if (d && d.message) toast(d.message, !d.ok); })
         .catch(() => toast(t("settings.comfy.controlFailed"), true))
-        .finally(() => { btn.disabled = false; btn.textContent = prev; checkComfy(); });
+        .finally(() => { btn.disabled = false; btn.textContent = prev; checkComfyStatus(); });
     };
     stopBtn.onclick = () => comfyAction("/v1/comfy/stop", stopBtn, t("settings.comfy.stopping"));
     restartBtn.onclick = () => comfyAction("/v1/comfy/restart", restartBtn, t("settings.comfy.restarting"));
 
-    checkComfy();
+    checkComfyStatus();
   }
   
   const grid = el("div", "settings-fields");

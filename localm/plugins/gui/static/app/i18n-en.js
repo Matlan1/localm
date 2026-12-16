@@ -3190,11 +3190,11 @@ export const I18N_EN = {
   // ---- Settings > Updates > Roll back ----
   "settings.rollback.subHead": "Roll back",
   "settings.rollback.help":
-    "Restore the build you were running before the last update, then restart. This is for an update that applied cleanly but turned out worse. It restores that build's files, its dependencies, its native runtime and its components.",
+    "Go back to the version the last update replaced, then restart. This is for an update that applied cleanly but turned out worse. An update keeps no backup once it is done, so that version is downloaded and installed again, which needs a connection to the update server. A backup left by an update from LocaLM 0.3.2 to 0.3.4b4 is restored from disk instead.",
   "settings.rollback.rollbackButton": "Roll back",
   "settings.rollback.confirmTitle": "Roll back to the previous build?",
   "settings.rollback.confirmBody":
-    "This replaces the running LocaLM code with the build from before the last update, then restarts the server. Anything the newer build fixed comes back.",
+    "This replaces the running LocaLM code with the version from before the last update, then restarts the server. That version is downloaded again, so you need a connection (except where a backup from LocaLM 0.3.2 to 0.3.4b4 is restored from disk). Anything the newer version fixed comes back.",
   "settings.rollback.confirmLabel": "Roll back",
   "settings.rollback.availableBase": "This restores {version}",
   "settings.rollback.runningSuffix": " (you are running {current})",
@@ -3743,6 +3743,7 @@ export const I18N_EN = {
   "video.endImageLabel": "End image (optional, last frame)",
   "video.endImageNative": "Used by first-last-frame and image-to-video models (Wan FLF2V and I2V, Wan 2.2 I2V A14B, Wan 2.2 TI2V 5B with a start image, Hunyuan Video, LTX-AV); other models refuse it.",
   "video.endImageNoInput": "The active workflow has no end image input.",
+  "video.endImageReadFailed": "Could not check whether the active workflow takes an end image.",
   "workflowFields.title": "Workflow inputs",
   "workflowFields.keepsWorkflowFile": "keeps the workflow's own file",
   "workflowFields.imagePlaceholder": "a generated image or an uploaded file",
@@ -3750,6 +3751,7 @@ export const I18N_EN = {
   "workflowFields.videoPlaceholder": "an uploaded video file",
   "workflowFields.remove": "Remove this field",
   "workflowFields.unreachable": "Start ComfyUI to see and add this workflow's other fields.",
+  "workflowFields.readFailed": "Could not read the active workflow's inputs: {message}",
   "workflowFields.add": "Add field",
   "workflowFields.search": "Search the workflow's fields",
   "workflowFields.missing": "This workflow needs a file for {title}.",

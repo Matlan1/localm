@@ -1548,7 +1548,7 @@ See [docs/gpu-setup.md](gpu-setup.md) for the full GPU setup guide.
 localm update                   # check for and apply a newer localm build (you always initiate it)
 localm update --check           # only report whether an update is available; do not apply
 localm update -y                # apply without the confirmation prompt
-localm update --rollback        # restore the previous build from the last update backup
+localm update --rollback        # go back to the version the last update replaced (installs it again)
 localm update --list            # list every release you can install
 localm update --to 0.3.0        # install that release, older or newer than yours
 localm update --to 0.3.0 -y --allow-unverified   # non-interactive, even if its signature does not verify

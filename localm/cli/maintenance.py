@@ -816,7 +816,10 @@ def _say_step(text: str) -> None:
               help="Only report whether an update is available; do not apply.")
 @click.option("-y", "--yes", is_flag=True, help="Apply without the confirmation prompt.")
 @click.option("--rollback", "do_rollback", is_flag=True,
-              help="Restore the previous build from the last update backup.")
+              help="Go back to the version the last update replaced. An update keeps "
+                   "no backup, so that version is downloaded and installed again, as "
+                   "with --to; the backup an update by localm 0.3.2 to 0.3.4b4 left is "
+                   "restored from disk instead.")
 @click.option("--list", "list_only", is_flag=True,
               help="List the releases you can install with --to.")
 @click.option("--to", "to_version", metavar="VERSION", default=None,
@@ -845,6 +848,11 @@ def update_cmd(check_only: bool, yes: bool, do_rollback: bool, list_only: bool,
     settings, model registry, coder sessions, memory and plugins to a dated folder
     under the data dir's updates/. A release whose signature does not verify is
     installed only after you confirm a warning that says why.
+
+    --rollback goes back to the version the last update replaced. An update keeps no
+    backup once it is done, so that version is downloaded, checked and installed again
+    as with --to, and needs the update channel. The backup an update carried out by
+    localm 0.3.2 to 0.3.4b4 left is restored from disk, with no download.
 
     --repair shows which parts of the install differ from the installed version
     (its dependencies, the native runtime, the components) and brings them to it."""

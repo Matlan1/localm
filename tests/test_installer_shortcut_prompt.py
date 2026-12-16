@@ -967,6 +967,10 @@ class TestDataFolderSubroutinesThroughCmd:
             encoding="utf-8")
         env = dict(os.environ)
         env["PYTHONPATH"] = str(ROOT)
+        # Setup run from a shell without LOCALM_HOME, the case these tests
+        # read the data-folder lines of. With it set, prepare-data names the
+        # LOCALM_HOME folder (test_install_manifest covers that).
+        env.pop("LOCALM_HOME", None)
         answers = clone / "answers.txt"
         answers.write_text(stdin_text, encoding="utf-8", newline="")
         with open(answers, "rb") as fh:
