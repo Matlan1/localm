@@ -283,7 +283,8 @@ def test_extract_archive_accepts_clean_zip(tmp_path):
 
 def test_resolve_offline_falls_back_to_pinned_tag(monkeypatch):
     """With the release API unreachable, resolution must still produce a sane
-    upstream URL built from the pinned fallback tag and the right backend."""
+    upstream URL built from this machine's pinned tag (``machine_release_tag``:
+    _MACOS_X64_TAG on an Intel Mac, else _PINNED_TAG) and the right backend."""
     def _boom(*a, **k):
         raise OSError("offline")
     patch_https_transport(monkeypatch, _boom)
@@ -292,7 +293,7 @@ def test_resolve_offline_falls_back_to_pinned_tag(monkeypatch):
     # 'vulkan' exists on win/linux; on darwin use 'cpu'.
     backend = "vulkan" if plat in ("win32", "linux") else "cpu"
     url = sl._resolve_backend_url(backend)
-    assert sl._PINNED_TAG in url
+    assert f"/{sl.machine_release_tag()}/" in url
     assert backend.replace("amd-rocm", "rocm") in url or "macos" in url
     assert url.startswith(f"https://github.com/{sl._UPSTREAM_REPO}/releases/download/")
 
@@ -432,10 +433,12 @@ def test_offline_resolution_names_a_real_pinned_asset_for_every_backend(
     url, sha, tag = sl._resolve_backend_asset(backend)
 
     fname = url.rsplit("/", 1)[-1]
-    assert tag == sl._PINNED_TAG
+    want = sl._MACOS_X64_TAG if (plat, arch) == ("darwin", "x64") else sl._PINNED_TAG
+    assert sl.machine_release_tag() == want
+    assert tag == want
     assert fname in sl._PINNED_FALLBACK_SHA256, (
         f"{plat}/{backend} offline resolved to {fname!r}, which is not an asset "
-        f"of the pinned release {sl._PINNED_TAG}")
+        f"of the pinned release {want}")
     assert sha == sl._PINNED_FALLBACK_SHA256[fname]
     assert f"-{arch}." in fname or f"-{arch}-" in fname, (
         f"{plat}/{backend} on {arch} resolved to another architecture's {fname!r}")
