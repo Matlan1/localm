@@ -632,17 +632,30 @@ def test_macos_metal_provision(world):
     assert world.marker() == f"metal {PIN}\n"
 
 
-def test_intel_mac_cpu_provision_fetches_the_x64_build(world):
+def test_intel_mac_cpu_provision_fetches_the_x64_build_of_its_own_release(world):
     world.platform("darwin")
     world.arch = "x64"
-    arm, x64 = f"llama-{PIN}-bin-macos-arm64.tar.gz", f"llama-{PIN}-bin-macos-x64.tar.gz"
-    urls = world.release(UPSTREAM, PIN, [(arm, _targz({"x/libllama.dylib": b"arm"}), "ok"),
+    mac = sl._MACOS_X64_TAG
+    assert mac != PIN
+    world.release(UPSTREAM, PIN, [(f"llama-{PIN}-bin-macos-arm64.tar.gz",
+                                   _targz({"x/libllama.dylib": b"arm"}), "ok")])
+    arm, x64 = f"llama-{mac}-bin-macos-arm64.tar.gz", f"llama-{mac}-bin-macos-x64.tar.gz"
+    urls = world.release(UPSTREAM, mac, [(arm, _targz({"x/libllama.dylib": b"arm"}), "ok"),
                                          (x64, _targz(MAC_METAL), "ok")])
     r = world.invoke("--backend", "cpu", "--yes")
     assert r.exit_code == 0, r.output
     assert f"Downloading {urls[x64]}" in r.text
     assert urls[arm] not in world.requests
-    assert world.marker() == f"cpu {PIN}\n"
+    assert not any(f"/{PIN}" in u for u in world.requests), world.requests
+    assert world.marker() == f"cpu {mac}\n"
+
+
+def test_an_apple_silicon_mac_installs_the_pinned_release(world):
+    world.platform("darwin")
+    world.arch = "arm64"
+    assert sl.machine_release_tag() == PIN
+    url, sha, tag = sl._resolve_backend_asset("cpu")
+    assert url.endswith(f"/{PIN}/llama-{PIN}-bin-macos-arm64.tar.gz") and tag == PIN
 
 
 @pytest.mark.parametrize("plat, arch, backend, available", [
@@ -1831,12 +1844,14 @@ def test_a_held_provisioning_lock_leaves_the_install_untouched(world, owner, mes
 ])
 def test_offline_resolution_reads_the_pinned_asset_table(world, plat, backend, line, fragment):
     world.platform(plat)
+    want = sl._MACOS_X64_TAG if plat == "darwin" else PIN
+    assert sl.machine_release_tag() == want
     url, sha, tag = sl._resolve_backend_asset(backend, line)
     name = url.rsplit("/", 1)[1]
-    assert url == f"https://github.com/{UPSTREAM}/releases/download/{PIN}/{name}"
-    assert name.startswith(f"llama-{PIN}-") and fragment in name and "cudart" not in name
+    assert url == f"https://github.com/{UPSTREAM}/releases/download/{want}/{name}"
+    assert name.startswith(f"llama-{want}-") and fragment in name and "cudart" not in name
     assert sha == sl._PINNED_FALLBACK_SHA256[name]
-    assert tag == PIN
+    assert tag == want
 
 
 @pytest.mark.parametrize("plat, backend, message", [

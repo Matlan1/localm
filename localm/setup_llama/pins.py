@@ -88,6 +88,12 @@ _UPSTREAM_REPO = "ggml-org/llama.cpp"
 _PINNED_TAG = "b13361"
 
 
+# The upstream release an Intel Mac (macOS x64) installs in place of _PINNED_TAG:
+# a confirmed release that publishes a macOS x64 build (upstream publishes none
+# after b13171). versions.machine_release_tag() is where it replaces _PINNED_TAG.
+_MACOS_X64_TAG = "b13170"
+
+
 # WHAT THE PIN RESTS ON, PER BACKEND. Not a boolean and not a single "confirmed"
 # flag: a confirmation job that is green because it SILENTLY SKIPPED the backends
 # it could not test would carry the word "confirmed" without the evidence.
@@ -238,6 +244,8 @@ _PINNED_FALLBACK_SHA256 = {
     # tag b13170 upstream Windows CPU archive (_ROCM_CPU_ASSET), the amd-rocm
     # build's SIMD CPU backend
     "llama-b13170-bin-win-cpu-x64.zip": "a4b0fa83f3cea21eec1239c8739ec1494fcfcbf3e5d5a6f62942146d0bf4e780",
+    # tag b13170 upstream macOS x64 archive (_MACOS_X64_TAG), the Intel Mac build
+    "llama-b13170-bin-macos-x64.tar.gz": "4cf88a6ee9c217901d6e7c574f6299acb85839a81bb8ea35678387f8bae35ddb",
 }
 
 

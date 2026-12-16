@@ -17,8 +17,8 @@ import click
 from localm import config
 from localm.debuglog import logger
 from localm.setup_llama._common import console
-from localm.setup_llama.pins import (_PINNED_TAG, _ROCM_BUILD, _ROCM_TAG, _TRACK_DEFAULT,
-                                     _TRACK_LATEST, _UPSTREAM_REPO)
+from localm.setup_llama.pins import (_MACOS_X64_TAG, _PINNED_TAG, _ROCM_BUILD, _ROCM_TAG,
+                                     _TRACK_DEFAULT, _TRACK_LATEST, _UPSTREAM_REPO)
 import localm.setup_llama as _sl
 from localm.http_ssl import read_bounded
 
@@ -208,6 +208,22 @@ def previous_tag(backend: str) -> Optional[str]:
     return None
 
 
+def is_macos_x64() -> bool:
+    """True on an Intel Mac: macOS with an x64 Python process."""
+    return _sl._platform_key() == "darwin" and _sl._machine_arch() == "x64"
+
+
+def machine_release_tag(pinned: Optional[str] = None, macos_x64: Optional[str] = None) -> str:
+    """The upstream release a release of localm installs on this machine: on an
+    Intel Mac *macos_x64* (default ``_MACOS_X64_TAG``), elsewhere *pinned*
+    (default ``_PINNED_TAG``). A caller describing another release passes both
+    of that release's values; one from before ``_MACOS_X64_TAG`` passes its
+    ``_PINNED_TAG`` as *macos_x64* too."""
+    if is_macos_x64():
+        return macos_x64 or _MACOS_X64_TAG
+    return pinned or _PINNED_TAG
+
+
 def runtime_target(backend: str, *, pin: Optional[str] = None, tracking: bool = False,
                    release_tag: Optional[str] = None, rocm_build_id: Optional[str] = None,
                    latest=None) -> tuple:
@@ -221,8 +237,9 @@ def runtime_target(backend: str, *, pin: Optional[str] = None, tracking: bool = 
     when *latest* is None, so a caller that only needs the source makes no
     network call.
 
-    *release_tag* and *rocm_build_id* default to this release's ``_PINNED_TAG``
-    and ``_ROCM_BUILD``; the updater passes the values a staged release pins.
+    *release_tag* and *rocm_build_id* default to this release's
+    ``machine_release_tag()`` and ``_ROCM_BUILD``; the updater passes the values
+    a staged release pins for this machine.
     The one place that maps the user's choice to a target, shared by
     :func:`check_runtime_update` and the updater."""
     if backend == "amd-rocm":
@@ -231,7 +248,7 @@ def runtime_target(backend: str, *, pin: Optional[str] = None, tracking: bool = 
         return pin, "pin"
     if tracking:
         return (latest() if latest is not None else None), "latest"
-    return (release_tag or _PINNED_TAG), "release"
+    return (release_tag or machine_release_tag()), "release"
 
 
 def check_runtime_update() -> dict:
@@ -246,7 +263,7 @@ def check_runtime_update() -> dict:
     set (an install that pinned away from a broken release must not be told a
     newer build is "available" - that newer build is exactly what it pinned away
     from), else upstream's newest when the user opted into tracking, else the
-    shipped ``_PINNED_TAG``. ``amd-rocm`` compares against its fixed
+    shipped ``machine_release_tag()``. ``amd-rocm`` compares against its fixed
     ``_ROCM_BUILD`` (the lemonade-sdk build plus its SIMD CPU backend), since
     that build is never resolved from an upstream tag at all.
 
@@ -292,7 +309,8 @@ def check_runtime_update() -> dict:
 def _tag_for(backend: str) -> str:
     """The upstream llama.cpp release tag to provision for *backend*: the user's
     exact pin when one is set, else upstream's newest if they opted into tracking
-    it, else the confirmed build localm ships (_PINNED_TAG).
+    it, else the confirmed build localm ships for this machine
+    (machine_release_tag(): _PINNED_TAG, or _MACOS_X64_TAG on an Intel Mac).
 
     THE ONLY PLACE THAT DECIDES A TAG for the upstream-resolved backends, so a
     choice cannot be honoured on one code path and ignored on another. Note it is
@@ -312,7 +330,7 @@ def _tag_for(backend: str) -> str:
         return pin
     if tracks_latest():
         return _sl._latest_tag()
-    return _PINNED_TAG
+    return machine_release_tag()
 
 
 def _pin_note_for_backend(backend: str) -> None:
@@ -368,11 +386,12 @@ def _latest_tag() -> str:
     # Surface it: the user asked to track upstream and is not getting upstream's
     # newest, which they would otherwise discover much later as "localm installed
     # an old build". Name what they got.
+    floor = machine_release_tag()
     console.print(f"[yellow]No ggml-org/llama.cpp release with an uploaded build "
                   f"was found among the most recent releases. Installing localm's "
-                  f"confirmed build {_PINNED_TAG} instead - rerun later for "
+                  f"confirmed build {floor} instead - rerun later for "
                   "upstream's newest.[/yellow]")
-    return _PINNED_TAG
+    return floor
 
 
 # Upstream build tags are "b" plus a monotonically increasing build number.
@@ -482,7 +501,7 @@ def _apply_version_request(tag: Optional[str], rollback: bool, backend: str,
         if tag.strip().lower() == _TRACK_DEFAULT:
             set_pinned_tag(None)
             console.print(f"[green]Back to localm's confirmed build[/green] "
-                          f"({_PINNED_TAG}) - the one this release was tested "
+                          f"({machine_release_tag()}) - the one this release was tested "
                           "with. Installing it now.")
             return
         if tag.strip().lower() == _TRACK_LATEST:
@@ -492,14 +511,14 @@ def _apply_version_request(tag: Optional[str], rollback: bool, backend: str,
                           "published most recently and localm has NOT tested it; "
                           "upstream has shipped releases this code cannot load. "
                           f"Go back with: [bold]localm setup-llama --tag "
-                          f"{_TRACK_DEFAULT}[/bold] ({_PINNED_TAG}).")
+                          f"{_TRACK_DEFAULT}[/bold] ({machine_release_tag()}).")
             return
         wanted = _validated_tag(tag)
         set_pinned_tag(wanted)
         console.print(f"[green]Pinned[/green] llama.cpp {wanted} - setup-llama "
                       "and localm update will keep this build until you run "
                       f"[bold]localm setup-llama --tag {_TRACK_DEFAULT}[/bold] "
-                      f"(back to localm's confirmed {_PINNED_TAG}).")
+                      f"(back to localm's confirmed {machine_release_tag()}).")
         return
 
     # --rollback. The backend is the one the user named, else whatever is

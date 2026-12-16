@@ -93,7 +93,7 @@ from localm.setup_llama._common import (
 from localm.setup_llama.pins import (
     DEFAULT_URL, DEFAULT_URL_SHA256, _ROCM_TAG, _ROCM_BUILD, _ROCM_CPU_ASSET, _ROCM_CPU_TAG,
     _AMD_ROCM_ASSET_TAG, _UPSTREAM_REPO,
-    _PINNED_TAG, _PIN_CONFIRMATION, _TRACK_LATEST, _TRACK_DEFAULT, _CUDA_LINUX_REPO,
+    _PINNED_TAG, _MACOS_X64_TAG, _PIN_CONFIRMATION, _TRACK_LATEST, _TRACK_DEFAULT, _CUDA_LINUX_REPO,
     _PINNED_FALLBACK_SHA256, _ASSET_MATCH, _UPSTREAM_BACKENDS, _HIP_SDK_INDEX, _HIP_SDK_WHEELS,
 )
 from localm.setup_llama.download import (
@@ -128,7 +128,7 @@ from localm.setup_llama.runtime_dir import (
 from localm.setup_llama.versions import (
     _RUNTIME_HISTORY_MAX, _TAG_SAFE_RE, TAG_HELP, is_safe_tag, tracks_latest,
     pinned_tag, set_pinned_tag, _record_runtime_history, runtime_history, previous_tag,
-    check_runtime_update, _tag_for, _pin_note_for_backend, _latest_tag, _RELEASE_TAG_RE,
+    check_runtime_update, _tag_for, is_macos_x64, machine_release_tag, _pin_note_for_backend, _latest_tag, _RELEASE_TAG_RE,
     _recent_tags, _validated_tag, _apply_version_request,
 )
 from localm.setup_llama.assets import (
@@ -222,7 +222,8 @@ __all__ = [
     "_LOAD_PROBE_CODE", "main", "_MIN_ARTIFACT_BYTES", "_MIN_DRIVER_CUDA",
     "_MISSING_SO_RE", "_name_missing_shared_lib", "_native_loads_ok",
     "nvidia_preflight", "_nvidia_smi", "NvidiaInfo", "_pick_asset", "_PIN_CONFIRMATION",
-    "_pin_note_for_backend", "_PINNED_FALLBACK_SHA256", "_PINNED_TAG", "pinned_tag",
+    "_pin_note_for_backend", "_PINNED_FALLBACK_SHA256", "_PINNED_TAG", "_MACOS_X64_TAG", "pinned_tag",
+    "is_macos_x64", "machine_release_tag",
     "_platform_key", "_machine_arch", "_PRESERVED_TARGET_FILES", "previous_tag", "_PROBE_ABI_MISMATCH",
     "_PROBE_NO_BACKENDS", "_PROBE_NO_GPU_DEVICE", "_GPU_LOAD_PROBE_CODE",
     "_native_gpu_loads_ok", "_provision_backend", "_provision_lock_holder_pid",

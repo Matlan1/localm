@@ -574,17 +574,20 @@ def _check_llama_asset_checksums(now):
         tag = _read_const(pins, r'^_PINNED_TAG = "([^"]+)"')
         rocm_tag = _read_const(pins, r'^_ROCM_TAG = "([^"]+)"')
         cpu_tag = _read_const(pins, r'^_ROCM_CPU_TAG = "([^"]+)"')
+        mac_tag = _read_const(pins, r'^_MACOS_X64_TAG = "([^"]+)"')
         upstream = _read_const(pins, r'^_UPSTREAM_REPO = "([^"]+)"')
         table = _pinned_table(pins, _ASSET_TABLE_RE, "_PINNED_FALLBACK_SHA256")
         cuda_repo = _read_const(pins, r'^_CUDA_LINUX_REPO = "([^"]+)"')
         cuda_table = _pinned_table(pins, _CUDA_LINUX_TABLE_RE, "_CUDA_LINUX_PINNED_SHA256")
-        sources = {(upstream, tag): {}, (upstream, cpu_tag): {}, (_LEMONADE_REPO, rocm_tag): {},
-                   (cuda_repo, tag): dict(cuda_table)}
+        sources = {(upstream, tag): {}, (upstream, cpu_tag): {}, (upstream, mac_tag): {},
+                   (_LEMONADE_REPO, rocm_tag): {}, (cuda_repo, tag): dict(cuda_table)}
         for asset, sha in table.items():
             if asset.startswith(f"llama-{rocm_tag}-"):
                 sources[(_LEMONADE_REPO, rocm_tag)][asset] = sha
             elif asset.startswith(f"llama-{cpu_tag}-"):
                 sources[(upstream, cpu_tag)][asset] = sha
+            elif asset.startswith(f"llama-{mac_tag}-"):
+                sources[(upstream, mac_tag)][asset] = sha
             else:
                 sources[(upstream, tag)][asset] = sha
         wrong, missing, undigested, checked = [], [], [], 0
@@ -604,7 +607,7 @@ def _check_llama_asset_checksums(now):
                     wrong.append(asset)
     except FetchError as e:
         return _unknown(name, group, advancer, e)
-    pinned_label = f"{tag}, {cpu_tag}, {rocm_tag}"
+    pinned_label = f"{tag}, {cpu_tag}, {mac_tag}, {rocm_tag}"
     if undigested and not (wrong or missing):
         return _unknown(name, group, advancer,
                         FetchError(f"GitHub publishes no digest for {len(undigested)} pinned "
