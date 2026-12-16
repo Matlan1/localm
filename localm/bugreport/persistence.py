@@ -220,10 +220,10 @@ def save_user_report(description: str = "", *, summary: str = "",
     holds exactly the scrubbed text. *log_pid*, when given, names the process
     whose own debug log *include_log* attaches (the CLI passes the live
     server's, see live_server_log_pid); else this process's own log.
-    *attachments* are the sanitised files the report carries, each text file inside
-    the report text under ``## Attachments``. Raises AttachmentRefused, before
-    anything is written, when they cannot be sent or when the report with them is
-    longer than ``REPORT_MAX_CHARS``."""
+    *attachments* are the sanitised files the report carries: each is listed by one line
+    under ``## Attachments`` and saved in the folder beside the report. Raises
+    AttachmentRefused, before anything is written, when they cannot be sent or when the
+    report with those lines is longer than ``REPORT_MAX_CHARS``."""
     with _SAVE_REPORT_LOCK:
         description = (description or "").strip()
         what_i_expected = (what_i_expected or "").strip()

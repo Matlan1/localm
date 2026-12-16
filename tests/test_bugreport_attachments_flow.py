@@ -193,8 +193,8 @@ def test_a_report_over_the_server_cut_is_refused_before_anything_is_written(
     monkeypatch.setattr("localm.bugreport.persistence.REPORT_MAX_CHARS", 600)
     before = sorted((home_dir() / "bug-reports").glob("*")) if (home_dir() / "bug-reports").is_dir() else []
     with pytest.raises(att.AttachmentRefused) as e:
-        bugreport.save_user_report("chatting", what_happened="it froze",
-                                   attachments=[att.sanitize("a.txt", b"y" * 400)])
+        bugreport.save_user_report("chatting", what_happened="it froze " * 80,
+                                   attachments=[att.sanitize("a.txt", b"y")])
     assert "600" in e.value.reason
     after = sorted((home_dir() / "bug-reports").glob("*")) if (home_dir() / "bug-reports").is_dir() else []
     assert before == after

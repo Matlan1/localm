@@ -594,7 +594,7 @@ test("the staged files for the review are a picture with its data URL and a text
   await flush();
   await window.stageFiles([file("shot.png"), file("run.log", "x")]);
   const files = window.stagedFiles();
-  assert.deepEqual(files.map((f) => [f.name, f.kind]), [["shot.png", "image"], ["run.log", "text"]]);
+  assert.deepEqual(Array.from(files, (f) => [f.name, f.kind]), [["shot.png", "image"], ["run.log", "text"]]);
   assert.equal(files[0].src, PNG_URL);
   assert.equal(files[1].text, '{"note": "hello"}');
 });

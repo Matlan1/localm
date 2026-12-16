@@ -712,6 +712,8 @@ def _sanitize_text(name: str, data: bytes, scrub) -> Attachment:
                 cleaned = _dump_json(value, name, ensure_ascii=False)
             except UnicodeEncodeError:
                 cleaned = _dump_json(value, name, ensure_ascii=True)
+            except AttachmentRefused:
+                raise
             except (ValueError, RecursionError):
                 raise AttachmentRefused(f"{name} could not be cleaned as JSON") from None
     if cleaned is None:

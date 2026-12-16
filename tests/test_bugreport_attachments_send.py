@@ -565,7 +565,8 @@ def test_a_server_not_accepting_pictures_is_not_support_with_the_limit_in_the_re
     assert ok2 is False and "right now" in reason2
     transport._CAPABILITY.clear()
     assert transport.attachments_supported(
-        URL, "tok", opener=Server(caps=(200, {"ok": True, "accepting": True})))[0] is True
+        URL, "tok", opener=Server(caps=(200, {"ok": True, "accepting": True,
+                                              "types": ["image/png", "image/jpeg"]})))[0] is True
 
 
 # ------------------------- every way a report with pictures leaves -------------------------
@@ -726,7 +727,10 @@ def test_the_feedback_route_saves_staged_files_and_names_the_files_folder(kind, 
     body = r.json()
     assert body["files_folder"].endswith(".attachments")
     assert f"sha256 {pic['sha256']}, uploaded when the report is sent)" in body["report_markdown"]
-    assert '"a": 1' in body["report_markdown"]
+    assert '"a": 1' not in body["report_markdown"]
+    assert f"sha256 {doc['sha256']}, uploaded when the report is sent)" in body["report_markdown"]
+    saved = next(home_dir().glob("bug-reports/*.attachments/*flow.json"))
+    assert '"a": 1' in saved.read_text(encoding="utf-8")
     again = client.post("/api/feedback", json={"kind": kind, "text": "again", "attachment_ids": [pic["id"]]})
     assert again.status_code == 400, "a staged file is used once"
 
@@ -808,7 +812,10 @@ def test_the_cli_feedback_takes_attach_and_saves_the_files(cli_runner, tmp_path,
     assert result.exit_code == 0, result.output
     saved = sorted((home_dir() / "bug-reports").glob("suggestion-*.md"))[-1]
     text = saved.read_text(encoding="utf-8")
-    assert '"x": 1' in text and len(att.load_files(saved, text)) == 1
+    assert '"x": 1' not in text
+    loaded = att.load_files(saved, text)
+    assert sorted(f.name for f in loaded) == ["flow.json", "shot.png"]
+    assert any(b'"x": 1' in f.data for f in loaded)
 
 
 def test_the_cli_feedback_refuses_a_file_that_cannot_be_attached_and_saves_nothing(cli_runner, tmp_path):
@@ -839,9 +846,12 @@ def test_an_edit_of_a_suggestion_with_a_cleaned_json_file_is_not_reported_as_cha
     doc = client.post("/api/bug-report/attachments", json={
         "name": "flow.json",
         "data_b64": base64.b64encode(b'{"api_key": "sk-test-0123456789abcdef", "steps": 20}').decode()}).json()
-    first = client.post("/api/feedback", json={"kind": "suggestion", "text": "Idea",
-                                               "attachment_ids": [doc["id"]]}).json()
+    first = client.post("/api/feedback", json={
+        "kind": "suggestion", "text": 'Idea\n\n{"api_key": "sk-test-0123456789abcdef"}',
+        "attachment_ids": [doc["id"]]}).json()
     assert '"api_key": "<redacted>"' in first["report_markdown"]
+    saved = next(home_dir().glob("bug-reports/*.attachments/*flow.json"))
+    assert '"api_key": "<redacted>"' in saved.read_text(encoding="utf-8")
     edited = client.post("/api/feedback", json={
         "kind": "suggestion", "text": first["report_markdown"].replace("Idea", "Idea, with more", 1),
         "edited": True, "replaces": {"filename": first["filename"], "sha256": first["report_sha256"]}})
@@ -972,8 +982,8 @@ def test_the_menu_names_the_pictures_the_send_choice_uploads(monkeypatch, capsys
     monkeypatch.setattr(bugreport, "upload_report", lambda *a, **k: sent.append(k["attachments"]) or {"url": None})
     consent.offer_to_send("froze", path, "", prompt=lambda _t: "1")
     shown = " ".join(capsys.readouterr().out.split())
-    assert "uploads the report and its 1 picture: shot.png" in shown
-    assert "Uploading 1 picture with the report" in shown and "shot.png" in shown
+    assert "uploads the report and its 1 file: shot.png" in shown
+    assert "Uploading 1 file with the report" in shown and "shot.png" in shown
     assert len(sent) == 1 and len(sent[0]) == 1
 
 
@@ -983,10 +993,10 @@ def test_send_names_the_pictures_before_it_uploads_them(monkeypatch, capsys):
     monkeypatch.setattr(bugreport, "upload_config", lambda: (URL, "tok"))
     monkeypatch.setattr(bugreport, "upload_report", lambda *a, **k: {"url": None})
     assert consent.offer_to_send("froze", path, "", auto_send=True) is True
-    assert "Uploading 1 picture with the report" in " ".join(capsys.readouterr().out.split())
+    assert "Uploading 1 file with the report" in " ".join(capsys.readouterr().out.split())
 
 
-def test_the_cli_says_text_files_are_in_the_report_and_pictures_are_in_a_folder(cli_runner, tmp_path, stores_pictures):
+def test_the_cli_says_where_text_files_and_pictures_are_kept(cli_runner, tmp_path, stores_pictures):
     from localm.cli import main
     pic = tmp_path / "shot.png"
     pic.write_bytes(_png(3))
@@ -994,7 +1004,7 @@ def test_the_cli_says_text_files_are_in_the_report_and_pictures_are_in_a_folder(
     note.write_text('{"a": 1}', encoding="utf-8")
     result = cli_runner.invoke(main, ["feedback", "-m", "Idea", "--attach", str(pic), "--attach", str(note)])
     out = " ".join(result.output.split())
-    assert "Text files (flow.json) are inside the saved text" in out
+    assert "Text files (flow.json) are kept in" in out
     assert "Pictures (shot.png) are kept in" in out and ".attachments" in out
     assert "uploaded with the text only when you send it" in out
 
