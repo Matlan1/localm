@@ -191,7 +191,7 @@ def register(app: FastAPI, ctx) -> None:
         # markdown code fence, never executed.
         client = _sanitize_client_context(body.get("client"))
         show = _hs.path_formatter(request)
-        ids, attached = _take_staged(body)
+        ids, attached = _take_staged(body, request)
         # Off the event loop and bounded: a synchronous log read, scrub and file write
         # on the loop stalls every concurrent request. See _BUG_REPORT_SAVE_TIMEOUT_S.
         def _save():
@@ -256,14 +256,18 @@ def register(app: FastAPI, ctx) -> None:
         group = body.get("group", "")
         if not isinstance(group, str) or not re.fullmatch(r"[a-z]{0,16}", group):
             raise HTTPException(400, "group must be the name of the card the file is for.")
+        owner = _hs.principal_id(request)
+
+        def mine(file_owner):
+            return _hs.job_owner_ok(request, file_owner)
         replaces = body.get("replaces")
         if replaces is not None and not isinstance(replaces, str):
             raise HTTPException(400, "replaces must be the id of the staged file it replaces.")
 
         def _stage():
             item = bugreport.sanitize(name, data, scrub=None if show is str else show)
-            key, item = bugreport.STAGED.stage(item, group, replaces)
-            others = [a for k, a in bugreport.STAGED.items(group) if k != key]
+            key, item = bugreport.STAGED.stage(item, group, replaces, owner, mine)
+            others = [a for k, a in bugreport.STAGED.items(group, mine) if k != key]
             return key, item, _a.unsendable_reason(item, others)
 
         try:
@@ -286,31 +290,37 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.get("/api/bug-report/attachments",
              dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
-    async def list_bug_attachments_ep(group: str = ""):
-        """The files staged for the card *group* (0 to 16 lowercase letters), oldest first,
-        as ``{"files": [...]}`` in the shape the staging route returns each file in, so a
-        page that was reloaded can show them again and clear or send them. Nothing is
-        written. 400 for a malformed group."""
+    async def list_bug_attachments_ep(request: Request, group: str = ""):
+        """The files this caller staged for the card *group* (0 to 16 lowercase letters;
+        an owner or admin key sees every caller's), oldest first, as ``{"files": [...]}`` in
+        the shape the staging route returns each file in, so a page that was reloaded can
+        show them again and clear or send them. Pictures are listed as sendable without
+        asking the bug-report server: it is asked when a picture is attached and when the
+        report is saved. Nothing is written. 400 for a malformed group."""
         from localm import bugreport
         from localm.bugreport import attachments as _a
         if not re.fullmatch(r"[a-z]{0,16}", group):
             raise HTTPException(400, "group must be the name of the card the files are for.")
-        held = bugreport.STAGED.items(group)
+        held = bugreport.STAGED.items(
+            group, lambda file_owner: _hs.job_owner_ok(request, file_owner))
         return {"files": [
-            _staged_json(k, a, _a.unsendable_reason(a, [o for j, o in held if j != k]))
+            _staged_json(k, a, _a.unsendable_reason(
+                a, [o for j, o in held if j != k], ask_server=False))
             for k, a in held]}
 
     @app.delete("/api/bug-report/attachments/{attachment_id}",
                 dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
-    async def drop_bug_attachment_ep(attachment_id: str):
-        """Forget a file staged for a bug report. Always ``{"dropped": true}``."""
+    async def drop_bug_attachment_ep(attachment_id: str, request: Request):
+        """Forget a file staged for a bug report by this caller (an owner or admin key may
+        forget any). Always ``{"dropped": true}``."""
         from localm import bugreport
-        bugreport.STAGED.drop(attachment_id)
+        bugreport.STAGED.drop(
+            attachment_id, lambda file_owner: _hs.job_owner_ok(request, file_owner))
         return {"dropped": True}
 
-    def _take_staged(body: dict):
+    def _take_staged(body: dict, request: Request):
         """The staged files named by ``attachment_ids`` in *body* as (ids, files); 400 for
-        a malformed list or an id that is not staged."""
+        a malformed list or an id that is not staged or not this caller's."""
         from localm import bugreport
         from localm.bugreport.attachments import MAX_FILES
         ids = body.get("attachment_ids") or []
@@ -318,7 +328,8 @@ def register(app: FastAPI, ctx) -> None:
                 or not all(isinstance(i, str) for i in ids)):
             raise HTTPException(400, "attachment_ids must be a list of the ids staged for this report.")
         try:
-            return ids, bugreport.STAGED.take(ids)
+            return ids, bugreport.STAGED.take(
+                ids, lambda file_owner: _hs.job_owner_ok(request, file_owner))
         except bugreport.AttachmentRefused as e:
             raise HTTPException(400, e.reason) from e
 
@@ -366,7 +377,7 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(400, 'replaces must be {"filename", "sha256"}.')
         show = _hs.path_formatter(request)
         removal: dict = {}
-        ids, attached = _take_staged(body)
+        ids, attached = _take_staged(body, request)
         if edited and ids:
             raise HTTPException(400, "An edited text cannot take new files.")
         carried: list = []

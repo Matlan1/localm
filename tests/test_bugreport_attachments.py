@@ -624,6 +624,8 @@ shapes = {
     "braces": "{" * n, "json pairs": rep('"a": "b", '), "flags": rep("--a "), "short flags": rep("-p "),
     "bearer": rep("Bearer "), "authorization": rep("authorization:"), "urls": rep("http://"),
     "queries": rep("?a=b&"), "percent": rep("%3A%5C"), "emails": rep("a@b."), "paths": rep("C:\\Users\\x\\"),
+    "names": rep("name: DB_PASSWORD\n"), "items": rep("- name: DB_PASSWORD\n  value: x\n"),
+    "client": rep("mysql -u a "), "continued": rep("a = b\\\n"),
 }
 worst = 0.0
 for name, text in shapes.items():
@@ -683,3 +685,100 @@ def test_a_replacement_that_passes_a_limit_leaves_the_old_file(monkeypatch):
     with pytest.raises(att.AttachmentRefused):
         st.stage(att.sanitize("b.png", _png_bytes()), "bug", replaces=first_id)
     assert [k for k, _ in st.items("bug")] == [first_id]
+
+
+# --------------------- client passwords, token counts, continuation lines ---------------------
+
+@pytest.mark.parametrize("line,secret,kept", [
+    ("mysql -u root -pSECRET db1 -e 'select 1'", "SECRET", "db1"),
+    ("mysqldump -uroot -pS3cr3t db > x.sql", "S3cr3t", "db >"),
+    ("7z a -pHunter2 out.7z f.txt", "Hunter2", "out.7z"),
+    ("sshpass -p hunter2 ssh host", "hunter2", "ssh host"),
+])
+def test_a_password_given_to_a_known_client_command_is_replaced_and_the_next_word_stays(line, secret, kept):
+    out = _clean("a.log", line + "\n")
+    assert secret not in out and kept in out
+    assert "-p<redacted>" in out or "-p <redacted>" in out
+
+
+@pytest.mark.parametrize("line", [
+    "mysql -u root -p db1", "run --port 80 -p 8080", "psql -p 5432 -h host db", "tool -pSECRET db",
+])
+def test_a_port_or_an_unknown_command_or_a_bare_p_is_left_alone(line):
+    assert _clean("a.log", line + "\n") == line + "\n"
+
+
+@pytest.mark.parametrize("line", [
+    "token count: 512", "max_tokens=4096", "prompt_tokens: 900", "tokens per second: 21.4",
+    "--token-count 5", "key = gpt-4", "completion_tokens: 7", "token_limit = 8192", "n_tokens: 12",
+])
+def test_the_figures_a_report_is_about_are_kept(line):
+    assert _clean("a.log", line + "\n") == line + "\n"
+
+
+@pytest.mark.parametrize("line,secret", [
+    ("password: 12345", "12345"), ("pin: 9999", "9999"), ("secret = 42", "42"), ("token: 123456", "123456"),
+    ("token count: abc123xyz", "abc123xyz"), ("tokens: sk-abc-123456", "abc-123456"),
+    ("api_key: 7", "7"), ("--password 4242", "4242"),
+])
+def test_a_number_under_a_secret_name_and_a_non_figure_under_a_count_name_still_go(line, secret):
+    out = _clean("a.log", line + "\n")
+    assert secret not in out and "<redacted>" in out
+
+
+def test_json_counts_are_kept_and_credentials_are_not():
+    out = json.loads(_clean("a.json", json.dumps(
+        {"max_tokens": 4096, "token_count": 5, "usage": {"prompt_tokens": 9}, "token": 123, "password": 5})))
+    assert out["max_tokens"] == 4096 and out["token_count"] == 5 and out["usage"] == {"prompt_tokens": 9}
+    assert out["token"] == "<redacted>" and out["password"] == "<redacted>"
+
+
+def test_a_value_continued_after_a_backslash_is_replaced_in_full():
+    out = _clean("a.txt", "password = abc\\\n  continued\\\n  last\nafter: kept\n")
+    assert "continued" not in out and "last" not in out and "abc" not in out
+    assert "after: kept" in out
+    flag = _clean("a.sh", "docker run \\\n  --password \\\n  hunter2 \\\n  img\n")
+    assert "hunter2" not in flag and "img" in flag and flag.count("\\") == 3
+
+
+def test_a_secret_flag_with_no_value_does_not_take_the_backslash_for_one():
+    assert _clean("a.sh", "run --token \\\n  other\n").splitlines()[0].rstrip().endswith("\\")
+
+
+# --------------------------- staged files belong to the caller ---------------------------
+
+def test_a_staged_file_can_only_be_used_by_the_caller_that_staged_it():
+    st = att.Staging()
+    mine = lambda who: (lambda owner: owner is None or owner == who)  # noqa: E731
+    a_id, _ = st.stage(att.sanitize("a.png", _png_bytes()), "bug", owner="alice")
+    b_id, _ = st.stage(att.sanitize("b.png", _png_bytes()), "bug", owner="bob")
+    assert [k for k, _ in st.items("bug", mine("alice"))] == [a_id]
+    assert [k for k, _ in st.items("bug", lambda owner: True)] == [a_id, b_id]
+    with pytest.raises(att.AttachmentRefused):
+        st.get(a_id, mine("bob"))
+    with pytest.raises(att.AttachmentRefused):
+        st.take([a_id], mine("bob"))
+    st.drop(a_id, mine("bob"))
+    assert st.get(a_id, mine("alice"))
+
+
+def test_the_limits_of_a_group_count_each_callers_own_files_and_a_replace_must_be_allowed():
+    st = att.Staging()
+    for i in range(att.MAX_FILES):
+        st.stage(att.sanitize(f"a{i}.png", _png_bytes()), "bug", owner="alice")
+    st.stage(att.sanitize("b.png", _png_bytes()), "bug", owner="bob")
+    a_first = st.items("bug")[0][0]
+    with pytest.raises(att.AttachmentRefused):
+        st.stage(att.sanitize("x.png", _png_bytes()), "bug", replaces=a_first, owner="bob",
+                 allowed=lambda owner: owner == "bob")
+    assert a_first in [k for k, _ in st.items("bug")]
+
+
+# -------------------------------- more time shapes -----------------------------------
+
+def test_repeated_name_lines_are_cleaned_in_linear_time():
+    import time
+    text = "name: DB_PASSWORD\n" * 8000 + "- name: DB_PASSWORD\n  value: x\n" * 4000
+    start = time.perf_counter()
+    att.sanitize("a.yaml", text.encode())
+    assert time.perf_counter() - start < 10.0

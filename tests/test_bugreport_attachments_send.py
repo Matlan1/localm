@@ -1053,6 +1053,8 @@ def test_the_page_can_list_the_staged_files_of_its_group_after_a_reload(client):
 
 
 def test_the_pictures_folder_and_its_files_are_made_readable_by_the_owner_only(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.setattr(sys, "platform", "linux")
     modes = {}
     real = Path.chmod
 
@@ -1066,3 +1068,47 @@ def test_the_pictures_folder_and_its_files_are_made_readable_by_the_owner_only(t
     assert modes["bug-1.attachments"] == 0o700
     files = [n for n in modes if n != "bug-1.attachments"]
     assert len(files) == 2 and all(modes[n] == 0o600 for n in files)
+
+
+def test_on_windows_no_rights_of_the_pictures_folder_are_changed(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.setattr(sys, "platform", "win32")
+    calls = []
+    monkeypatch.setattr(Path, "chmod", lambda self, *a, **k: calls.append(self.name))
+    report = tmp_path / "bug-2.md"
+    report.write_text("# r\n", encoding="utf-8")
+    att.save_sidecar(report, [_pic()])
+    assert calls == []
+    assert (tmp_path / "bug-2.attachments" / "manifest.json").exists()
+
+
+def test_listing_the_staged_files_does_not_ask_the_bug_report_server(client, monkeypatch):
+    asked = []
+    monkeypatch.setattr(transport, "attachments_supported", lambda *a, **k: asked.append(1) or (True, ""))
+    _stage_in(client, "bug", name="a.png")
+    asked.clear()
+    listed = client.get("/api/bug-report/attachments", params={"group": "bug"})
+    assert listed.status_code == 200 and len(listed.json()["files"]) == 1
+    assert asked == [], "the list made no request to the bug-report server"
+
+
+def test_a_staged_file_is_listed_attached_and_forgotten_only_by_the_caller_that_staged_it(client, monkeypatch):
+    from localm.inference import http_server as hs
+    monkeypatch.setattr(hs, "principal_id", lambda request: request.headers.get("x-test-who"))
+    monkeypatch.setattr(hs, "job_owner_ok",
+                        lambda request, owner: owner is None or owner == request.headers.get("x-test-who"))
+    monkeypatch.setattr(transport, "attachments_supported", lambda *a, **k: (True, ""))
+    alice, bob = {"x-test-who": "alice"}, {"x-test-who": "bob"}
+    made = client.post("/api/bug-report/attachments", headers=alice,
+                       json={"name": "a.png", "data_b64": _b64_png(), "group": "bug"}).json()
+    seen = client.get("/api/bug-report/attachments", params={"group": "bug"}, headers=bob).json()["files"]
+    assert seen == []
+    assert [f["id"] for f in client.get("/api/bug-report/attachments", params={"group": "bug"},
+                                        headers=alice).json()["files"]] == [made["id"]]
+    taken = client.post("/api/bug-report", headers=bob, json={"description": "x", "attachment_ids": [made["id"]]})
+    assert taken.status_code == 400
+    client.delete(f"/api/bug-report/attachments/{made['id']}", headers=bob)
+    assert len(client.get("/api/bug-report/attachments", params={"group": "bug"}, headers=alice).json()["files"]) == 1
+    stolen = client.post("/api/bug-report/attachments", headers=bob, json={
+        "name": "b.png", "data_b64": _b64_png(), "group": "bug", "replaces": made["id"]})
+    assert stolen.status_code == 400

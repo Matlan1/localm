@@ -10,7 +10,7 @@ function reply(body, status = 200) {
 }
 
 // A fetch stub that plays the server's side of the attachment routes.
-function makeFetch(log, { capability, imageSendable = false, review = null, listed = [], refuseReplace = false } = {}) {
+function makeFetch(log, { capability, imageSendable = false, review = null, listed = [], refuseReplace = false, listGate = null } = {}) {
   let n = 0;
   return async (url, opts = {}) => {
     const u = String(url);
@@ -22,6 +22,7 @@ function makeFetch(log, { capability, imageSendable = false, review = null, list
         max_files: 5 });
     }
     if (u.startsWith("/api/bug-report/attachments?group=") && method === "GET") {
+      if (listGate) await listGate;
       return reply({ files: listed });
     }
     if (u === "/api/bug-report/attachments" && method === "POST") {
@@ -474,4 +475,20 @@ test("black out: a picture removed while its blackout is being saved does not co
   assert.equal(out, null);
   assert.deepEqual(Array.from(window.bugAttachmentIds()), []);
   assert.ok(log.some((c) => c.method === "DELETE" && c.url.endsWith("/id2")), "the copy made for the removed picture is dropped");
+});
+
+test("a file removed while the staged list is still loading does not come back", async () => {
+  let open;
+  const listGate = new Promise((resolve) => { open = resolve; });
+  const listed = [{ id: "kept1", name: "old.txt", kind: "text", mime: "text/plain", bytes: 5, redactions: 0,
+    note: "", sendable: true, reason: "", preview: "hello", sha256: "1".repeat(64) }];
+  const { window, doc } = load({ listed, listGate });
+  await flush();
+  doc.getElementById("sec-bugreport").dispatchEvent(new window.Event("focusin", { bubbles: true }));
+  await flush();
+  await window.removeBugAttachment("kept1");
+  open();
+  await flush();
+  assert.deepEqual(Array.from(window.bugAttachmentIds()), []);
+  assert.equal(doc.querySelectorAll("#bug-attach-list .bug-attach-row").length, 0);
 });

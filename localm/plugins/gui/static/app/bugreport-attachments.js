@@ -142,6 +142,7 @@ export function createAttachmentArea(prefix, cardId) {
   let staged = [];
   let reviewed = [];
   let restoring = null;
+  const removed = new Set();
   const at = (part) => $(`${prefix}-${part}`);
 
   const area = {
@@ -225,6 +226,7 @@ export function createAttachmentArea(prefix, cardId) {
     },
 
     async remove(id) {
+      removed.add(id);
       staged = staged.filter((f) => f.id !== id);
       area.render();
       try {
@@ -322,8 +324,8 @@ export function createAttachmentArea(prefix, cardId) {
 
     /** Show again the files this card's group still has staged on the server, after a page
      *  reload, once: when the person first points at or focuses the card or adds a file, so
-     *  nothing is requested while the page loads. A local request only; the bug-report
-     *  server is not contacted. */
+     *  nothing is requested while the page loads. A request to this localm server only that
+     *  does not contact the bug-report server. */
     ensureRestored() {
       if (!restoring) restoring = area.restore();
       return restoring;
@@ -335,7 +337,10 @@ export function createAttachmentArea(prefix, cardId) {
           { headers: authHeaders() });
         if (!r.ok) return;
         const data = await r.json().catch(() => ({}));
-        if (Array.isArray(data.files)) staged = data.files;
+        if (Array.isArray(data.files)) {
+          const here = new Set(staged.map((f) => f.id));
+          staged = [...data.files.filter((f) => !removed.has(f.id) && !here.has(f.id)), ...staged];
+        }
       } catch (e) {
         console.warn("staged files could not be listed", e.message);
       }

@@ -15,6 +15,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 import unicodedata
@@ -108,7 +109,7 @@ def _digest(data: bytes) -> str:
 _SECRET_WORDS = frozenset({
     "password", "passwd", "pwd", "pass", "passphrase", "secret", "secrets", "token", "tokens",
     "apikey", "credential", "credentials", "auth", "authorization", "cookie", "cookies",
-    "bearer", "signature", "sig", "jwt", "sessionid"})
+    "bearer", "signature", "sig", "jwt", "sessionid", "pin"})
 #: Names that are secret only as the name of a URL query parameter.
 _QUERY_ONLY_WORDS = frozenset({"code"})
 _SECRET_PAIRS = frozenset({("api", "key"), ("private", "key"), ("access", "key"),
@@ -157,6 +158,23 @@ _NAME_LIKE = re.compile(r"[A-Za-z0-9_.\-/ ]{1,80}")
 _FLAG_IN_KEY = re.compile(r"(?:^|\s)--?[A-Za-z]")
 _FLAG_VALUES = frozenset({"true", "false", "none", "null", "nil", "yes", "no", "on", "off",
                           "enabled", "disabled", "0", "1", ""})
+#: Words that, beside ``token``, make a name a count or a rate (``token count``, ``token
+#: limit``), not a credential.
+_COUNT_WORDS = frozenset({
+    "count", "counts", "limit", "limits", "max", "min", "per", "usage", "used", "total",
+    "remaining", "budget", "left", "length", "len", "num", "number", "size", "rate", "sec",
+    "second", "seconds", "ms", "avg", "mean", "cached", "prompt", "completion", "input", "output",
+    "eval", "generated", "batch", "context", "ctx"})
+_FIGURE = re.compile(r"[+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?%?|true|false|none|null|nil",
+                     re.IGNORECASE)
+_CLIENT_PASSWORD = re.compile(
+    r"(?P<cmd>(?<![\w.-])(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlcheck|mysqlpump|mariadb"
+    r"|mariadb-dump|mariadb-admin|7z|7za|7zr|rar|unrar)(?:\.exe)?)"
+    r"(?P<mid>(?:[ \t]+(?:\"[^\"\n]{0,200}\"|'[^'\n]{0,200}'|[^\s\"']{1,200})){0,12}?[ \t]+)"
+    r"-p(?P<password>[^\s\"'-][^\s\"']{0,200})")
+_SPACED_PASSWORD = re.compile(
+    r"(?P<cmd>(?<![\w.-])(?:sshpass(?:\.exe)?(?:[ \t]+-[A-Za-z])*[ \t]+-p|(?:zip|unzip)(?:\.exe)?"
+    r"(?:[ \t]+-[A-Za-z])*[ \t]+-P)[ \t]+)(?P<password>[^\s\"'-][^\s\"']{0,200})")
 
 
 def _key_words(key: str) -> list:
@@ -170,39 +188,71 @@ def _is_secret_key(key: str) -> bool:
     words = _key_words(key)
     if any(w in _SECRET_WORDS for w in words):
         return True
-    if words and words[-1] == "key" and (len(words) == 1 or words[-2] not in _BENIGN_KEY_PREFIXES):
+    if len(words) > 1 and words[-1] == "key" and words[-2] not in _BENIGN_KEY_PREFIXES:
         return True
     return any(pair in _SECRET_PAIRS for pair in zip(words, words[1:], strict=False))
+
+
+def _is_count_name(key: str) -> bool:
+    """True when *key* names a count or a rate of tokens (``max_tokens``, ``prompt_tokens``,
+    ``token count``, ``tokens per second``), not a credential, and holds no other secret word."""
+    words = _key_words(key)
+    if any(w in _SECRET_WORDS and w not in ("token", "tokens") for w in words):
+        return False
+    if any(pair in _SECRET_PAIRS for pair in zip(words, words[1:], strict=False)):
+        return False
+    if "tokens" in words:
+        return True
+    return "token" in words and any(w in _COUNT_WORDS for w in words)
+
+
+def _is_figure(value) -> bool:
+    """True when *value* is a plain number or a true/false/none literal."""
+    return bool(_FIGURE.fullmatch(str(value).strip().strip("\"',")))
+
+
+def _redacts(key: str, value) -> bool:
+    """True when the value of *key* is to be replaced: *key* is secret-named, unless it names
+    a count of tokens and the value is a plain number or literal."""
+    return _is_secret_key(key) and not (_is_count_name(key) and _is_figure(value))
+
+
+def _flag_core(flag: str) -> str:
+    """The name of a command-line flag: the camelCase of a ``--`` flag splits into words, a
+    single-dash flag such as ``-pSECRET`` does not."""
+    core = flag.lstrip("-")
+    return core if flag.startswith("--") else core.lower()
 
 
 def _redactable_value(value: str) -> bool:
     """True when *value* (a flag's or a sibling's value) is something to replace: not empty,
     not already replaced, not a flag literal and not another flag."""
     v = value.strip().strip("\"'")
-    return bool(v) and v != REDACTED and v.lower() not in _FLAG_VALUES and not (len(v) > 1 and v[0] == "-")
+    return (bool(v) and v != REDACTED and v != "\\" and v.lower() not in _FLAG_VALUES
+            and not (len(v) > 1 and v[0] == "-"))
 
 
 def _is_secret_flag(token: str) -> bool:
     """True when *token* is one command-line flag whose name is a secret name."""
     t = token.strip().strip("\"'")
-    return bool(_FLAG_ONLY.fullmatch(t)) and _is_secret_key(t.lstrip("-"))
+    return bool(_FLAG_ONLY.fullmatch(t)) and _is_secret_key(_flag_core(t))
 
 
 def _flag_sub(m) -> str:
-    if _is_secret_key(m.group("flag").lstrip("-")) and _redactable_value(m.group("value")):
+    if _redacts(_flag_core(m.group("flag")), m.group("value")) and _redactable_value(m.group("value")):
         return m.group("flag") + m.group("sep") + REDACTED
     return m.group(0)
 
 
 def _quoted_flag_sub(m) -> str:
-    if _is_secret_key(m.group("flag").lstrip("-")) and _redactable_value(m.group("value")):
+    if _redacts(_flag_core(m.group("flag")), m.group("value")) and _redactable_value(m.group("value")):
         return m.string[m.start():m.start("value")] + REDACTED + m.string[m.end("value"):m.end()]
     return m.group(0)
 
 
 def _query_sub(m) -> str:
     name = m.group("name")
-    if ((_is_secret_key(name) or name.lower() in _QUERY_ONLY_WORDS)
+    if ((_redacts(name, m.group("value")) or name.lower() in _QUERY_ONLY_WORDS)
             and _redactable_value(m.group("value"))):
         return f"{m.group('lead')}{name}={REDACTED}"
     return m.group(0)
@@ -237,6 +287,11 @@ def _scrub_string(text: str, scrub: Optional[Callable[[str], str]]) -> str:
     text = _CURL_USER.sub(
         lambda m: f"{m.group('flag')}{m.group('sep')}{m.group('user')}:{REDACTED}"
         if m.group("password") != REDACTED else m.group(0), text)
+    text = _CLIENT_PASSWORD.sub(
+        lambda m: m.group(0)[:m.start("password") - m.start()] + REDACTED
+        if m.group("password") != REDACTED and not m.group("password").startswith("<") else m.group(0), text)
+    text = _SPACED_PASSWORD.sub(
+        lambda m: m.group("cmd") + REDACTED if not m.group("password").startswith("<") else m.group(0), text)
     text = _QUOTED_FLAG_PAIR.sub(_quoted_flag_sub, text)
     text = _SECRET_FLAG.sub(_flag_sub, text)
     text = _QUERY_PARAM.sub(_query_sub, text)
@@ -257,47 +312,35 @@ _KV_LINE = re.compile(
 def _sibling_value_lines(lines: list) -> set:
     """Indexes of the lines whose key is a value key (``value``, ``default``, ...) inside a
     YAML mapping that also holds a name key (``name``, ``key``, ...) whose value is a secret
-    name, in either order: the shape of a Kubernetes, Compose or Actions variable."""
-    info = []
-    for line in lines:
+    name, in either order: the shape of a Kubernetes, Compose or Actions variable. One pass
+    over the lines."""
+    marked: set = set()
+    open_maps: dict = {}
+    for number, line in enumerate(lines):
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" \t"))
+        for col in [c for c in open_maps if c > indent]:
+            del open_maps[col]
         m = _KV_LINE.match(line)
         if m is None:
-            info.append(None)
-        else:
-            lead = m.group("lead")
-            col = len(m.group("indent")) + len(lead)
-            info.append((len(m.group("indent")), col, bool(lead),
-                         m.group("key").strip("\"'").lower(), m.group("value").strip().strip("\"'")))
-    marked: set = set()
-    for i, here in enumerate(info):
-        if here is None or here[3] not in _NAME_KEYS:
             continue
-        _, col, is_item, _, value = here
-        if not (_NAME_LIKE.fullmatch(value) and _is_secret_key(value)):
-            continue
-        if not is_item:
-            for j in range(i - 1, -1, -1):
-                if not lines[j].strip():
-                    continue
-                other = info[j]
-                indent = len(lines[j]) - len(lines[j].lstrip(" \t"))
-                if other is not None and other[1] == col and other[2] and other[0] < col:
-                    if other[3] in _VALUE_KEYS:
-                        marked.add(j)
-                    break
-                if indent < col:
-                    break
-                if other is not None and indent == col and not other[2] and other[3] in _VALUE_KEYS:
-                    marked.add(j)
-        for j in range(i + 1, len(lines)):
-            if not lines[j].strip():
-                continue
-            indent = len(lines[j]) - len(lines[j].lstrip(" \t"))
-            if indent < col:
-                break
-            other = info[j]
-            if other is not None and indent == col and not other[2] and other[3] in _VALUE_KEYS:
-                marked.add(j)
+        lead = m.group("lead")
+        col = indent + len(lead)
+        if lead or col not in open_maps:
+            open_maps[col] = {"secret": False, "values": []}
+        group = open_maps[col]
+        key = m.group("key").strip("\"'").lower()
+        value = m.group("value").strip().strip("\"'")
+        if key in _NAME_KEYS and _NAME_LIKE.fullmatch(value) and _is_secret_key(value):
+            group["secret"] = True
+            marked.update(group["values"])
+            group["values"] = []
+        elif key in _VALUE_KEYS:
+            if group["secret"]:
+                marked.add(number)
+            else:
+                group["values"].append(number)
     return marked
 
 
@@ -315,7 +358,7 @@ def _redact_flow_pairs(line: str) -> tuple:
     def sub(m):
         nonlocal count
         value = m.group("value").strip()
-        if (_is_secret_key(m.group("key").strip("\"'")) and value != REDACTED
+        if (_redacts(m.group("key").strip("\"'"), value.rstrip(",")) and value != REDACTED
                 and value.rstrip(",").strip("\"'").lower() not in _FLAG_VALUES):
             count += 1
             return f"{m.group('key')}{m.group('sep')}{REDACTED}"
@@ -358,9 +401,27 @@ def _scrub_lines(text: str, scrub: Optional[Callable[[str], str]]) -> tuple[str,
     all_lines = text.split("\n")
     marked = _sibling_value_lines(all_lines)
     value_follows_flag = False
+    continued = False
+    flag_ends_line = False
     for number, line in enumerate(all_lines):
         stripped = line.strip()
         indent = len(line) - len(line.lstrip(" \t"))
+        if continued:
+            continued = stripped.endswith("\\")
+            if stripped:
+                out.append(" " * indent + REDACTED)
+                replaced += 1
+                continue
+        if flag_ends_line and stripped:
+            flag_ends_line = False
+            first, _, rest = stripped.partition(" ")
+            if _redactable_value(first):
+                out.append(line[:indent] + REDACTED + (" " + rest if rest else ""))
+                replaced += 1
+                continue
+        if stripped.endswith("\\"):
+            last = stripped[:-1].rstrip().rpartition(" ")[2]
+            flag_ends_line = _is_secret_flag(last)
         if open_quote is not None:
             out.append(" " * indent + REDACTED if stripped else line)
             if open_quote in line:
@@ -387,7 +448,7 @@ def _scrub_lines(text: str, scrub: Optional[Callable[[str], str]]) -> tuple[str,
         if stripped.startswith("- ") and _is_secret_flag(stripped[2:]):
             value_follows_flag = True
         m = _KV_LINE.match(line)
-        if (m and (_is_secret_key(m.group("key")) or number in marked)
+        if (m and (_redacts(m.group("key"), m.group("value").strip()) or number in marked)
                 and not _FLAG_IN_KEY.search(m.group("key"))):
             value = m.group("value").strip()
             if _BLOCK_INDICATOR.match(value):
@@ -400,6 +461,7 @@ def _scrub_lines(text: str, scrub: Optional[Callable[[str], str]]) -> tuple[str,
                 out.append(line)
                 continue
             open_quote = _quote_is_open(value)
+            continued = value.endswith("\\")
             out.append(f"{m.group('indent')}{m.group('lead')}{m.group('key')}"
                        f"{m.group('sep')}{REDACTED}")
             replaced += 1
@@ -438,7 +500,8 @@ def _scrub_csv(text: str) -> Optional[tuple]:
                 row[i + 1] = REDACTED
                 replaced += 1
         for i in secret_columns:
-            if i < len(row) and row[i].strip().lower() not in _FLAG_VALUES and row[i] != REDACTED:
+            if (i < len(row) and row[i].strip().lower() not in _FLAG_VALUES and row[i] != REDACTED
+                    and _redacts(rows[0][i], row[i])):
                 row[i] = REDACTED
                 replaced += 1
     if not replaced:
@@ -485,7 +548,7 @@ def _scrub_json(value, scrub: Optional[Callable[[str], str]]) -> tuple:
                     raise AttachmentRefused(
                         "two keys in this JSON file become the same key once personal "
                         "details are removed, so the file cannot be cleaned without losing data")
-                if ((_is_secret_key(key) or (names_a_secret and str(key).lower() in _VALUE_KEYS))
+                if ((_redacts(key, child) or (names_a_secret and str(key).lower() in _VALUE_KEYS))
                         and child is not None and not isinstance(child, bool)):
                     fresh[new_key] = REDACTED
                     replaced += 1
@@ -707,11 +770,16 @@ def _over_budget_reason() -> str:
             "between them.")
 
 
-def unsendable_reason(item: Attachment, staged: Sequence[Attachment] = ()) -> Optional[str]:
+def unsendable_reason(item: Attachment, staged: Sequence[Attachment] = (), *,
+                      ask_server: bool = True) -> Optional[str]:
     """Why *item* cannot be sent in a report that also carries the *staged* files, or
     None when it can: a picture while pictures cannot be sent, or file text that
-    passes ``INLINE_BUDGET_CHARS`` with the text of *staged*."""
+    passes ``INLINE_BUDGET_CHARS`` with the text of *staged*. A picture is checked by
+    asking the bug-report server (a blocking request, so call this off the event loop);
+    with *ask_server* False no request is made and only the local limits are checked."""
     if item.kind == "image":
+        if not ask_server:
+            return None
         sendable, reason = image_capability()
         return None if sendable else reason
     if text_chars([item, *staged]) > INLINE_BUDGET_CHARS:
@@ -750,25 +818,30 @@ class Staging:
 
     def _purge(self) -> None:
         now = self._clock()
-        for key in [k for k, (_, until, _g) in self._items.items() if until <= now]:
+        for key in [k for k, (_, until, _g, _o) in self._items.items() if until <= now]:
             del self._items[key]
 
-    def stage(self, item: Attachment, group: str = "", replaces: Optional[str] = None) -> tuple:
+    def stage(self, item: Attachment, group: str = "", replaces: Optional[str] = None,
+              owner: Optional[str] = None, allowed: Optional[Callable] = None) -> tuple:
         """``(id, item)``: *item* staged under a new 128-bit random id in *group* (the
         files of one report; each card has its own), with a numeral added to its name when
         a file of the group already has it, the name staying within 64 characters. With
         *replaces*, the id of a file staged in the same group, that file is dropped in the
         same step and does not count against the limits or the names; when the new file is
         refused the old one stays staged. Raises AttachmentRefused when it would pass a
-        limit of the group or *replaces* is not staged in the group."""
+        limit of the group or *replaces* is not staged in the group. *owner* is who stages the
+        file (the caller's principal, None in open mode); the limits count the files of that
+        owner in the group, and *replaces* must be a file *allowed* (a callable on a file's
+        owner) accepts."""
         with self._lock:
             self._purge()
             if replaces is not None:
                 old = self._items.get(replaces)
-                if old is None or old[2] != group:
+                if old is None or old[2] != group or (allowed is not None and not allowed(old[3])):
                     raise AttachmentRefused(
                         "The file you are replacing is no longer here; add it again.")
-            held = [a for k, (a, _, g) in self._items.items() if g == group and k != replaces]
+            held = [a for k, (a, _, g, o) in self._items.items()
+                    if g == group and o == owner and k != replaces]
             names = {a.name for a in held}
             name, n = item.name, 1
             while name in names:
@@ -781,38 +854,44 @@ class Staging:
             key = secrets.token_hex(16)
             if replaces is not None:
                 del self._items[replaces]
-            self._items[key] = (item, self._clock() + self._ttl, group)
+            self._items[key] = (item, self._clock() + self._ttl, group, owner)
             return key, item
 
-    def get(self, key: str) -> Attachment:
-        """The staged file *key*; raises AttachmentRefused when it is unknown or expired."""
+    def get(self, key: str, allowed: Optional[Callable] = None) -> Attachment:
+        """The staged file *key*; raises AttachmentRefused when it is unknown, expired or
+        its owner is not *allowed* (a callable on the owner)."""
         with self._lock:
             self._purge()
             entry = self._items.get(key) if isinstance(key, str) else None
-            if entry is None:
+            if entry is None or (allowed is not None and not allowed(entry[3])):
                 raise AttachmentRefused("A file you attached is no longer here; add it again.")
             return entry[0]
 
-    def items(self, group: Optional[str] = None) -> list:
+    def items(self, group: Optional[str] = None, allowed: Optional[Callable] = None) -> list:
         """``(id, file)`` of every staged file, oldest first; only those of *group* when
-        it is given."""
+        it is given, and only those whose owner *allowed* (a callable on the owner) accepts
+        when it is given."""
         with self._lock:
             self._purge()
-            return [(k, a) for k, (a, _, g) in self._items.items() if group is None or g == group]
+            return [(k, a) for k, (a, _, g, o) in self._items.items()
+                    if (group is None or g == group) and (allowed is None or allowed(o))]
 
-    def take(self, keys: Sequence[str]) -> list:
+    def take(self, keys: Sequence[str], allowed: Optional[Callable] = None) -> list:
         """The staged files *keys* in order, left staged; AttachmentRefused when one is
-        unknown, expired, repeated, or the set passes a limit."""
+        unknown, expired, not *allowed*, repeated, or the set passes a limit."""
         if len(set(keys)) != len(keys):
             raise AttachmentRefused("The same file is attached twice.")
-        items = [self.get(k) for k in keys]
+        items = [self.get(k, allowed) for k in keys]
         check_batch(items)
         return items
 
-    def drop(self, key: str) -> None:
-        """Forget the staged file *key*; nothing happens when it is not staged."""
+    def drop(self, key: str, allowed: Optional[Callable] = None) -> None:
+        """Forget the staged file *key*; nothing happens when it is not staged or its owner
+        is not *allowed*."""
         with self._lock:
-            self._items.pop(key, None)
+            entry = self._items.get(key)
+            if entry is not None and (allowed is None or allowed(entry[3])):
+                del self._items[key]
 
     def release(self, keys: Sequence[str]) -> None:
         """Forget the staged files *keys*, once their report is saved."""
@@ -892,9 +971,12 @@ def sidecar_dir(report_path) -> Path:
 
 
 def _restrict(path: Path, mode: int) -> None:
-    """Give *path* the permissions *mode*, as the saved report has its own. A filesystem
-    without per-file permissions (Windows, a FAT or network mount) keeps the folder's own;
+    """Give *path* the permissions *mode*, as the saved report has its own, on Linux and
+    macOS. On Windows nothing is changed and the path keeps the rights of the folder it is in.
+    A filesystem without per-file permissions (a FAT or network mount) keeps the folder's own;
     the failure is logged at debug level."""
+    if sys.platform == "win32":
+        return
     try:
         path.chmod(mode)
     except OSError as e:
@@ -905,7 +987,7 @@ def _restrict(path: Path, mode: int) -> None:
 def save_sidecar(report_path, items: Sequence[Attachment]) -> None:
     """Write the pictures among *items* into ``sidecar_dir(report_path)``, one file each
     and a manifest last, the folder readable by its owner only (0700) and each file 0600
-    like the report. Does nothing when there is no picture. Raises OSError when a file
+    like the report (on Linux and macOS; on Windows they keep the rights of the folder). Does nothing when there is no picture. Raises OSError when a file
     cannot be written; the folder is removed first in that case."""
     pictures = [i for i in items if i.kind == "image"]
     if not pictures:
