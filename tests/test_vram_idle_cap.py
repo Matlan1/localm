@@ -326,3 +326,21 @@ def test_a_reading_summed_over_several_gpus_is_not_lowered(windows, monkeypatch)
     _dxgi(monkeypatch, _adapter(15419, 0))
     _implicit_split(monkeypatch, 2, 12720)
     assert GgufBackend._split_free_total_bytes() == (12720 * MIB, TOTAL, 2)
+
+
+@pytest.mark.parametrize("pushed_out, charge, fits", [
+    (0, 800 * MIB, False), (0, 5 * MIB, True), (0, 5 * MIB + 1, False),
+    (1286 * MIB, 1, False),
+])
+def test_a_grow_fits_only_in_what_the_budget_leaves_and_windows_did_not_move_out(
+        windows, monkeypatch, tmp_path, pushed_out, charge, fits):
+    """890 MiB free by the driver on a 16304 MiB card whose budget is 15419 MiB:
+    5 MiB are left for a context to grow into, none with memory pushed out."""
+    _dxgi(monkeypatch, _adapter(15419, 0))
+    _free_reading(monkeypatch, 890)
+    b = _backend(tmp_path)
+    monkeypatch.setattr(b, "_split_free_total_bytes", lambda: (None, None, 0))
+    monkeypatch.setattr(b, "_vram_pushed_out", lambda: pushed_out)
+    free = b._free_vram_to_grow()
+    assert sizing.grow_fits(charge, free) is fits
+
