@@ -209,7 +209,7 @@ def runtime_in_use_identity() -> Optional[list]:
     modification time of its library. None when no runtime resolves. Raises OSError when the
     library file of the resolved runtime cannot be read, so an identity that could not be read is
     never taken for an unchanged one."""
-    folder = runtime_in_use()["dir"]
+    folder = _sl.runtime_in_use()["dir"]
     if folder is None:
         return None
     folder = Path(folder)

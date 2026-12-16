@@ -40,8 +40,11 @@ def _file_shapes(folder: Path, torch) -> dict:
     *folder*: every shape any of the files declares under that name."""
     shapes: dict = {}
     for path in sorted(folder.rglob("*.safetensors")):
-        with open(path, "rb") as f:
-            header = json.loads(f.read(struct.unpack("<Q", f.read(8))[0]))
+        try:
+            with open(path, "rb") as f:
+                header = json.loads(f.read(struct.unpack("<Q", f.read(8))[0]))
+        except (ValueError, RecursionError, struct.error):
+            continue  # A file with no readable header declares no shape, so its names are left over.
         for name, entry in header.items():
             if name != "__metadata__":
                 shapes.setdefault(name, set()).add(tuple(entry["shape"]))

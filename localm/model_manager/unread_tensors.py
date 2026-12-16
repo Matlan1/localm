@@ -328,7 +328,7 @@ def ask_transformers(folder) -> FolderAnswer:
                 said = _json.loads(line[7:])
                 return FolderAnswer("answered", tuple(said.get("unexpected_keys", [])),
                                     auxiliary=tuple(said.get("auxiliary_keys", [])))
-            except ValueError:
+            except (ValueError, RecursionError):
                 break
         if line.startswith("ERROR "):
             return FolderAnswer("failed", reason=line[6:])

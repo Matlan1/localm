@@ -289,6 +289,8 @@ def test_a_model_for_another_runtime_is_named_and_never_given_to_llama_cpp(tmp_p
 
 
 def test_a_prismml_file_is_named_as_read_after_conversion_and_never_given_to_llama_cpp(tmp_path, monkeypatch):
+    from localm.model_manager import gguf_repack
+    monkeypatch.setattr(gguf_repack, "runtime_reads_type", lambda ggml_type: False)
     monkeypatch.setattr(unread_tensors, "ask_loader",
                         lambda path: pytest.fail("llama.cpp cannot read this file before conversion"))
     path = write_gguf(tmp_path / "bonsai.gguf", [("token_embd.weight", (128,), 142, bytes(34))])
@@ -435,9 +437,6 @@ def _runtime_folder(tmp_path, monkeypatch, size=10):
     lib = folder / sl._lib_name()
     lib.write_bytes(b"x" * size)
     monkeypatch.setattr(sl, "runtime_in_use", lambda: {"dir": str(folder), "source": "LLAMA_CPP_LIB", "backend": None})
-    from localm.setup_llama import runtime_dir
-    monkeypatch.setattr(runtime_dir, "runtime_in_use", lambda: {"dir": str(folder), "source": "LLAMA_CPP_LIB",
-                                                                "backend": None})
     return lib
 
 
@@ -450,8 +449,8 @@ def test_the_identity_is_the_runtime_in_use_and_changes_when_its_library_changes
 
 
 def test_no_runtime_has_its_own_identity_and_a_new_runtime_makes_the_record_old(tmp_path, monkeypatch):
-    from localm.setup_llama import runtime_dir
-    monkeypatch.setattr(runtime_dir, "runtime_in_use", lambda: {"dir": None, "source": None, "backend": None})
+    from localm import setup_llama as sl
+    monkeypatch.setattr(sl, "runtime_in_use", lambda: {"dir": None, "source": None, "backend": None})
     assert unread_tensors.loader_identity() == "llama.cpp none"
     path = write_tiny_llama(tmp_path / "ok.gguf")
     record = model_scan.result_record(model_scan.scan_model_path(path), model_scan.file_stamp(path))
@@ -463,9 +462,9 @@ def test_no_runtime_has_its_own_identity_and_a_new_runtime_makes_the_record_old(
 
 
 def test_a_runtime_whose_library_cannot_be_read_is_not_asked_and_never_counts_as_unchanged(tmp_path, monkeypatch):
-    from localm.setup_llama import runtime_dir
-    monkeypatch.setattr(runtime_dir, "runtime_in_use", lambda: {"dir": str(tmp_path / "gone"), "source": None,
-                                                                "backend": None})
+    from localm import setup_llama as sl
+    monkeypatch.setattr(sl, "runtime_in_use", lambda: {"dir": str(tmp_path / "gone"), "source": None,
+                                                       "backend": None})
     asked = []
     monkeypatch.setattr(unread_tensors, "ask_loader", lambda p: asked.append(p) or LoaderAnswer("accepted"))
     report = ScanReport(path="m.gguf")
