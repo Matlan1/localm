@@ -167,6 +167,12 @@ def test_a_runtime_failure_without_a_file_reason_keeps_the_runtime_advice(
      "file bounds, model is corrupted or incomplete"),
     ("Failed to load model: m.gguf\ngguf_init_from_reader: tensor 'blk.0.ffn_down.weight' "
      "has invalid ggml type 41 (NONE)", None),
+    ("Failed to load model: m.gguf\ngguf_init_from_reader: tensor 'blk.0.ffn_down.weight' "
+     "of type 142 ((null)) has 128 elements per row, not a multiple of block size (0)", None),
+    ("gguf_init_from_reader: tensor 'x' of type 2 (q4_0) has 33 elements per row, not a "
+     "multiple of block size (32)",
+     "gguf_init_from_reader: tensor 'x' of type 2 (q4_0) has 33 elements per row, not a "
+     "multiple of block size (32)"),
     ("Failed to create llama context", None),
     ("unknown model architecture: 'clip'", None),
     ("could not load the native library", None),

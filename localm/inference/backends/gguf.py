@@ -130,11 +130,13 @@ _OPEN_FAILED_RE = re.compile(
 def _damaged_file_reason(exc: BaseException) -> Optional[str]:
     """The native reader's one-line reason when *exc*'s text shows llama.cpp
     refused to read the model file because its contents are malformed or
-    incomplete, else None. A tensor type this runtime does not know ("invalid
-    ggml type") is a file newer than the runtime, and a file the reader could
-    not open (``_unopenable_file_reason``) is not known to be damaged."""
+    incomplete, else None. A file that needs something this runtime does not
+    know (:func:`_newer_runtime_need`, a tensor type among them) is a file newer
+    than the runtime, and a file the reader could not open
+    (``_unopenable_file_reason``) is not known to be damaged."""
     match = _DAMAGED_FILE_RE.search(str(exc))
     if (match is None or "ggml type" in match.group(1)
+            or _newer_runtime_need(match.group(1)) is not None
             or "failed to open" in match.group(1)):
         return None
     return match.group(1).strip()

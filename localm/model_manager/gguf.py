@@ -880,13 +880,16 @@ _GGUF_NON_CHAT_ARCHITECTURES.update(
 
 # llama.cpp's own errors when a GGUF needs something the runtime does not have:
 # an architecture with no model class, a tokenizer or pre-tokenizer the vocab
-# loader does not know, a tensor type the gguf reader does not know. Each pairs
-# a pattern with the text naming what is missing.
+# loader does not know, a tensor type the gguf reader does not know (outside the
+# type range, or inside it with no block size: gguf.cpp:725-741 at b13361). Each
+# pairs a pattern with the text naming what is missing.
 _NEWER_RUNTIME_NEEDS = (
     (re.compile(r"unknown model architecture: '([^'\r\n]{1,64})'"), "the '{}' architecture"),
     (re.compile(r"unknown pre-tokenizer type: '([^'\r\n]{1,64})'"), "the '{}' pre-tokenizer"),
     (re.compile(r"unknown tokenizer: '([^'\r\n]{1,64})'"), "the '{}' tokenizer"),
     (re.compile(r"has invalid ggml type (\d{1,10})"), "tensor type {}"),
+    (re.compile(r"of type (\d{1,10}) \([^\r\n]{0,48}?\) has \d{1,20} elements per row, "
+                r"not a multiple of block size \(0\)"), "tensor type {}"),
 )
 
 
