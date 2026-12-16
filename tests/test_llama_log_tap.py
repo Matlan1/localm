@@ -13,6 +13,7 @@ from tests._bare_llama import make_bare_llama
 MIB = 1024 * 1024
 DEVICE_LINE = b"sched_reserve:      ROCm0 compute buffer size =  1693.09 MiB\n"
 HOST_LINE = b"sched_reserve:  ROCm_Host compute buffer size =   122.11 MiB\n"
+CPU_LINE = b"sched_reserve:        CPU compute buffer size =  1098.08 MiB\n"
 MEMORY_DONE = b"llama_context: enumerating backends\n"
 DESTRUCTOR_LINE = (b"~llama_context:      ROCm0 compute buffer size is 1395.0234 MiB, "
                    b"matches expectation of 1395.0234 MiB\n")
@@ -100,9 +101,34 @@ class TestTheLoadsFigures:
             llm._record_compute(_logtap.mark())
             llm._record_compute(_logtap.mark())
         warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-        assert len(warned) == 1 and "no device compute buffer size" in warned[0]
+        assert len(warned) == 1 and "no compute buffer size" in warned[0]
         assert "llama.cpp (" in warned[0]
         assert llm.compute_buffer_bytes() is None
+
+
+    def test_a_host_only_creation_does_not_warn(self, caplog):
+        # A CPU-only runtime logs only the CPU compute buffer: there is no
+        # device buffer to predict, and nothing is missing.
+        llm = self._llm()
+        with caplog.at_level(logging.DEBUG, logger="localm"):
+            for _ in range(3):
+                position = _logtap.mark()
+                _logtap.record(CPU_LINE)
+                llm._record_compute(position)
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert any("host memory" in r.getMessage() for r in caplog.records
+                   if r.levelno == logging.DEBUG)
+        assert llm.compute_buffer_bytes() is None
+
+    def test_a_fresh_load_on_a_cpu_runtime_does_not_warn(self, caplog):
+        # One load per model: each fresh instance on a CPU-only runtime.
+        with caplog.at_level(logging.WARNING, logger="localm"):
+            for _ in range(4):
+                llm = self._llm()
+                position = _logtap.mark()
+                _logtap.record(CPU_LINE)
+                llm._record_compute(position)
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 class TestTheMainContextPathsRecordTheBuffer:

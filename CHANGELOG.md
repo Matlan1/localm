@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- **No false compute-buffer warning on every model load with the CPU llama.cpp runtime.** Each GGUF load on a CPU-only runtime logged "llama.cpp (lib) logged no device compute buffer size ..." at WARNING, although llama.cpp had logged its CPU compute buffer and nothing was missing. A context whose compute buffers are all in system memory is now noted in the debug log only; the warning stays for a load that logged no compute buffer at all.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added
