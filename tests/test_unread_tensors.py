@@ -143,7 +143,7 @@ def test_weights_with_no_place_in_the_model_are_a_finding_naming_them(folder, mo
 def test_a_folder_whose_weights_are_all_read_says_so(folder, monkeypatch):
     report = _folder_check(folder, monkeypatch, unread_tensors.FolderAnswer("answered"))
     assert report.findings == [] and report.not_judged == []
-    assert any("none is left unused" in line for line in report.checked)
+    assert any("none is left over" in line for line in report.checked)
 
 
 def test_a_folder_transformers_cannot_build_is_incomplete_with_the_reason(folder, monkeypatch):
@@ -195,7 +195,7 @@ def test_the_real_model_build_names_an_extra_weight_and_leaves_an_honest_folder_
     honest = _tiny_llama_folder(tmp_path / "ok")
     clean = model_scan.scan_model_path(honest)
     assert clean.findings == [] and clean.not_judged == []
-    assert any("none is left unused" in line for line in clean.checked)
+    assert any("none is left over" in line for line in clean.checked)
     flagged = model_scan.scan_model_path(_tiny_llama_folder(tmp_path / "extra", "model.layers.0.hidden.weight"))
     assert [f.code for f in flagged.findings] == ["hf-unread-tensors"]
     assert "model.layers.0.hidden.weight" in flagged.findings[0].message
@@ -370,3 +370,39 @@ def test_the_scan_asks_about_the_repaired_copy_when_one_exists(tmp_path, monkeyp
     report = model_scan.scan_model_path(path)
     assert report.findings == [] and report.incomplete == [] and report.not_judged == []
     assert any("accepts the tensor table" in line for line in report.checked)
+
+
+def _quantized_folder(tmp_path, method="awq"):
+    import json
+    folder = _tiny_llama_folder(tmp_path / "q")
+    config = json.loads((folder / "config.json").read_text())
+    config["quantization_config"] = {"quant_method": method, "bits": 4}
+    (folder / "config.json").write_text(json.dumps(config))
+    return folder
+
+
+def test_a_quantized_folder_the_check_cannot_build_is_not_judged_and_not_incomplete(tmp_path, monkeypatch):
+    folder = _quantized_folder(tmp_path)
+    monkeypatch.setattr(unread_tensors, "ask_transformers", lambda f: unread_tensors.FolderAnswer(
+        "failed", reason="ImportError: Loading an AWQ quantized model requires gptqmodel"))
+    report = ScanReport(path=str(folder))
+    unread_tensors.check_hf_folder(folder, False, report, Finding, "medium")
+    assert report.incomplete == [] and "stored quantized (awq)" in report.not_judged[0]
+    plain = _tiny_llama_folder(tmp_path / "plain")
+    other = ScanReport(path=str(plain))
+    unread_tensors.check_hf_folder(plain, False, other, Finding, "medium")
+    assert other.incomplete and "could not build" in other.incomplete[0]
+
+
+def test_the_real_build_of_an_awq_folder_does_not_call_it_incomplete(tmp_path):
+    report = model_scan.scan_model_path(_quantized_folder(tmp_path))
+    assert report.incomplete == []
+
+
+def test_the_model_list_summary_carries_the_checks_that_were_not_made(tmp_path, monkeypatch):
+    monkeypatch.setattr(unread_tensors, "run_bounded", lambda *a, **k: _ran(SCALE_ERR))
+    path = write_tiny_llama(tmp_path / "nvfp4.gguf", nvfp4=True)
+    record = model_scan.result_record(model_scan.scan_model_path(path), model_scan.file_stamp(path))
+    summary = model_scan.integrity_summary({model_scan.INTEGRITY_KEY: record}, path)
+    assert summary["verdict"] == "clean"
+    assert "localm adds the missing scale values" in summary["not_judged"][-1]

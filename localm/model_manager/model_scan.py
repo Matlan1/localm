@@ -498,7 +498,7 @@ def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
     """What the model list shows for the registry *entry* of the model at
     *path*: ``{"state": ...}`` from ``integrity_state``, plus for a fresh record
     its ``verdict``, ``severity``, finding messages, ``incomplete`` notes,
-    ``scanned_at`` and ``acknowledged`` (when the user kept it, else None). None for a model the scan does not cover that has no
+    ``not_judged`` notes (checks that were not made for this model), ``scanned_at`` and ``acknowledged`` (when the user kept it, else None). None for a model the scan does not cover that has no
     record."""
     state, rec = integrity_state(entry, path)
     # A folder is not listed here: it is shown as not scanned until a scan reads it.
@@ -512,6 +512,7 @@ def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
             "severity": rec.get("severity"),
             "findings": [f["message"] for f in rec["findings"]],
             "incomplete": list(rec["incomplete"]),
+            "not_judged": [str(line) for line in rec.get("not_judged") or []],
             "scanned_at": rec.get("scanned_at"),
             "acknowledged": ack.get("at") if ack else None,
         })

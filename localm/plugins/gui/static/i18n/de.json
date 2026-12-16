@@ -1235,6 +1235,7 @@
   "models.action.reload": "neu laden",
   "models.integrity.clean": "geprüft, nichts gefunden",
   "models.integrity.cleanHint": "Die Integritätsprüfung hat dieses Modell vollständig geprüft und nichts gefunden.",
+  "models.integrity.cleanPartHint": "Die Integritätsprüfung hat nichts gefunden. Die oben genannten Prüfungen wurden für dieses Modell nicht durchgeführt; das spricht nicht gegen das Modell.",
   "models.reload.loading": "lädt neu…",
   "models.reload.title": "Dieses Modell entladen und erneut laden, damit es gespeicherte Einstellungen und Adapter-Änderungen übernimmt",
   "models.reload.reloadingToast": "{model} wird neu geladen…",

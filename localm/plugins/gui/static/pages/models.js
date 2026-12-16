@@ -1127,7 +1127,11 @@ function integrityBadgeFor(m) {
   if (res.state === "pending") return integrityMark("pending", "models.integrity.pending", [], "models.integrity.pendingHint", vars);
   if (res.state !== "fresh") return integrityMark("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint", vars);
   if (res.verdict === "incomplete") return integrityMark("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint", vars, true);
-  if (res.verdict !== "findings") return integrityMark("clean", "models.integrity.clean", [], "models.integrity.cleanHint", vars);
+  if (res.verdict !== "findings") {
+    const skipped = res.not_judged || [];
+    return integrityMark("clean", "models.integrity.clean", skipped,
+      skipped.length ? "models.integrity.cleanPartHint" : "models.integrity.cleanHint", vars);
+  }
   const lines = res.findings || [];
   if (res.acknowledged) return integrityMark("kept", "models.integrity.kept", lines, "models.integrity.keptHint", vars);
   const high = res.severity !== "medium";

@@ -102,3 +102,15 @@ test("Show model scan marks off: only the small icons go, findings stay", () => 
   w.setShowScanMarks(true);
   assert.ok(w.integrityBadgeFor({ name: "m", integrity: SUBTLE.clean }));
 });
+
+test("integrityBadgeFor: a clean scan that skipped a check lists it and does not claim a full check", () => {
+  const w = load();
+  const part = w.integrityBadgeFor({ name: "m", integrity: fresh({ not_judged: ["m.gguf: the tensors it uses were not compared"] }) });
+  assert.ok(isMark(part));
+  assert.match(part.title, /nothing found/i);
+  assert.match(part.title, /the tensors it uses were not compared/);
+  assert.match(part.title, /were not made for this model/i);
+  assert.doesNotMatch(part.title, /checked this model fully/i);
+  const full = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.clean });
+  assert.match(full.title, /checked this model fully/i);
+});

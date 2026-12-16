@@ -1427,6 +1427,7 @@
   "models.importComfy.useManagedButton": "Usar el ComfyUI propio de localm",
   "models.integrity.clean": "comprobado, sin hallazgos",
   "models.integrity.cleanHint": "El análisis de integridad comprobó este modelo por completo y no encontró nada.",
+  "models.integrity.cleanPartHint": "El análisis de integridad no encontró nada. Las comprobaciones indicadas arriba no se hicieron para este modelo; eso no va en contra del modelo.",
   "models.interrupted.asName": "como {name}",
   "models.interrupted.busy": "Hay otra descarga en curso en la tarjeta Añadir un modelo; espera a que termine o detenla primero.",
   "models.interrupted.changedBody": "{spec} {detail}. Los datos guardados no se pueden continuar. ¿Descargarlo de nuevo desde el principio? Los datos guardados se eliminarán.",

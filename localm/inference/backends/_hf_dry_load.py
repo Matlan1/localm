@@ -40,6 +40,8 @@ def main(argv: list[str]) -> int:
         module = folder_code.LOCALM_OWN_TYPES.get(config.get("model_type"))
         if module is not None:
             importlib.import_module(module).register()
+        from localm.inference.backends.awq import register_native_awq_quantizer
+        register_native_awq_quantizer()
         _model, info = _model_class(transformers, config).from_pretrained(
             str(folder), device_map="meta", output_loading_info=True, trust_remote_code=False)
     except Exception as exc:  # noqa: BLE001 - the parent reports it as a model that could not be built.

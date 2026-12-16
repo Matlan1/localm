@@ -1685,6 +1685,7 @@ export const I18N_EN = {
   "models.integrity.unreadableHint": "The stored integrity scan result of this model cannot be read. Run localm scan {name} to scan it again.",
   "models.integrity.clean": "checked, nothing found",
   "models.integrity.cleanHint": "The integrity scan checked this model fully and found nothing.",
+  "models.integrity.cleanPartHint": "The integrity scan found nothing. The checks listed above were not made for this model; that says nothing against it.",
   "models.ownCodeOffHint": "This model ships its own code, which does not run: it uses transformers' own support. If it fails, the failure message says what to try.",
   "models.packages.confirmLabel": "Install",
   "models.packages.failed": "Installing packages failed: {message}",

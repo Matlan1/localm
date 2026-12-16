@@ -1427,6 +1427,7 @@
   "models.importComfy.useManagedButton": "Utiliser le ComfyUI de localm",
   "models.integrity.clean": "vérifié, rien trouvé",
   "models.integrity.cleanHint": "L'analyse d'intégrité a vérifié ce modèle en entier et n'a rien trouvé.",
+  "models.integrity.cleanPartHint": "L'analyse d'intégrité n'a rien trouvé. Les vérifications indiquées ci-dessus n'ont pas été faites pour ce modèle ; cela ne dit rien contre le modèle.",
   "models.interrupted.asName": "sous le nom {name}",
   "models.interrupted.busy": "Un autre téléchargement est en cours dans la carte Ajouter un modèle ; attendez qu'il se termine ou arrêtez-le d'abord.",
   "models.interrupted.changedBody": "{spec} {detail}. Les données enregistrées ne peuvent pas être reprises. Le télécharger à nouveau depuis le début ? Les données enregistrées seront supprimées.",

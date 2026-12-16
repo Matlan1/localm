@@ -316,12 +316,29 @@ def ask_transformers(folder) -> FolderAnswer:
     return FolderAnswer("failed", reason=f"transformers ended without an answer (exit code {ran.code})")
 
 
+def _quantization_method(folder) -> str:
+    """The ``quant_method`` the ``config.json`` of *folder* declares in a ``quantization_config``
+    (its own or its ``text_config``'s), the text ``quantized`` when it declares one without a
+    method, else an empty string."""
+    import json as _json
+    try:
+        config = _json.loads((folder / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return ""
+    for owner in (config, config.get("text_config")):
+        section = owner.get("quantization_config") if isinstance(owner, dict) else None
+        if isinstance(section, dict):
+            return str(section.get("quant_method") or "quantized")
+    return ""
+
+
 def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: str) -> None:
     """Add to *report* what transformers says about the weights of the model folder *folder*: a
     ``hf-unread-tensors`` finding naming the weights its model class has no parameter for, a
     ``checked`` line when there are none, ``not_judged`` when it cannot be asked (no ``config.json``,
-    the folder's own code would have to run, or transformers is not installed) and ``incomplete``
-    when transformers fails on it. Sets ``report.loader`` to the transformers version."""
+    the folder's own code would have to run, transformers is not installed, or a quantized model
+    needs hardware or packages the check does not have) and ``incomplete`` when transformers
+    fails on another model. Sets ``report.loader`` to the transformers version."""
     name = folder.name
     if not (folder / "config.json").is_file():
         report.not_judged.append(f"{name}: no config.json, so the weights its loader uses cannot be named")
@@ -338,6 +355,11 @@ def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: s
         report.not_judged.append(f"{name}: the installed transformers does not know this model type yet "
                                  f"({answer.reason}), so which weights it uses could not be compared; this says "
                                  "nothing about the files")
+    elif answer.status == "failed" and (method := _quantization_method(folder)):
+        report.not_judged.append(f"{name}: this model is stored quantized ({method}) and the installed "
+                                 "transformers could not build it here without that quantizer's own hardware or "
+                                 f"packages ({answer.reason}), so which weights it uses could not be compared; "
+                                 "this says nothing about the files")
     elif answer.status == "failed":
         report.incomplete.append(f"{name}: transformers could not build this model ({answer.reason})")
     elif answer.unexpected:
