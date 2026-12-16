@@ -3600,5 +3600,12 @@
   "settings.bug.attach.blackoutUndo": "Annuler la dernière",
   "settings.bug.attach.blackoutCancel": "Annuler",
   "settings.bug.reviewFiles": "Ces fichiers sont envoyés avec le rapport quand vous l'envoyez et liés dans le ticket :",
-  "settings.bug.filesFolder": "Les fichiers sont enregistrés dans {folder}. Si vous envoyez le rapport par e-mail, joignez-les vous-même."
+  "settings.bug.filesFolder": "Les fichiers sont enregistrés dans {folder}. Si vous envoyez le rapport par e-mail, joignez-les vous-même.",
+  "chat.tool.status.queued": "en attente",
+  "chat.tool.status.deferred": "non exécutée : dépend d'un autre résultat",
+  "chat.tool.status.cancelled": "arrêtée",
+  "chat.tool.notice.deferred": "Non exécutée avec les autres : elle a besoin du résultat d'une autre recherche, le modèle a donc été invité à la demander plus tard.",
+  "chat.tool.notice.cancelled": "Arrêtée avant la fin.",
+  "chat.tool.notice.retried": "La première tentative a échoué ({error}) ; cette seconde tentative a réussi.",
+  "web.ask.many": "Le modèle veut lancer ces {count} recherches web en même temps :"
 }

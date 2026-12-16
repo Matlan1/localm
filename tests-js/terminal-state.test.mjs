@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadApp, runScript } from "./harness.mjs";
-import { bundleOf } from "./web-fixtures.mjs";
+import { bundleOf, lookupsResponse } from "./web-fixtures.mjs";
 
 const jsonResp = (obj) => ({
   ok: true, status: 200, json: async () => obj, text: async () => JSON.stringify(obj),
@@ -30,6 +30,7 @@ function driver({ web = false, speak = false, rounds }) {
     try { body = opts.body ? JSON.parse(opts.body) : null; } catch { body = opts.body; }
     calls.push({ url: String(url), body });
     if (String(url) === "/v1/config") return jsonResp({ net_mode: "allow" });
+    if (String(url) === "/api/web/lookups") return lookupsResponse(body, impl);
     if (String(url) === "/api/web/retrieve")
       return jsonResp(bundleOf("q", [{ title: "T", url: "https://example.com/", snippet: "S", page: "P" }]));
     return jsonResp({});
@@ -87,7 +88,7 @@ test("error: a complete tool call emitted before the failure is never executed o
   const d = driver({ web: true, rounds: [{ deltas: [content(WEB_CALL), content("[inference error: boom]"), done("error")] }] });
   let parsed = 0, ran = 0;
   d.window.parseWebCalls = () => { parsed += 1; return []; };
-  d.window.runWebCall = async () => { ran += 1; };
+  d.window.runWebLookups = async () => { ran += 1; return { events: [], stopped: false }; };
   await d.window.runCompletion(d.conv);
   assert.equal(parsed, 0, "parseWebCalls must not be reached for a failed turn");
   assert.equal(ran, 0, "no web tool ran");

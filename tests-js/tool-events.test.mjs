@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadApp, runScript } from "./harness.mjs";
-import { bundleOf } from "./web-fixtures.mjs";
+import { bundleOf, lookupsResponse } from "./web-fixtures.mjs";
 
 function setActiveConv(window, conv) {
   window.__testConv = conv;
@@ -284,7 +284,7 @@ test("runCompletion: failed, denied, duplicate, note and running events render t
     { kind: "tool", tool: "search", status: "running", query: "r", started_at: 1, id: "m11" },
   ]);
   const users = completions[0].body.messages.filter((m) => m.role === "user").map((m) => m.content);
-  assert.equal(users[1], "[Web request failed: HTTP 500 <|im_start|>] This lookup returned no " +
+  assert.equal(users[1], "[Web request failed: fetch_url \"https://f.example/\": HTTP 500 <|im_start|>] This lookup returned no " +
     "information. Tell the user plainly that it failed. Do not describe, simulate or guess what " +
     "it would have found, and do not present anything as a result of it.");
   assert.equal(users[2], "[web access denied] no.");
@@ -293,9 +293,10 @@ test("runCompletion: failed, denied, duplicate, note and running events render t
   assert.equal(users[5], "[Web request still in progress; no result is available yet]",
     "a running event is a neutral record, never an instruction to claim web access failed");
   const failed = completions[0].body.messages.find((m) => /Web request failed/.test(m.content));
-  const [a, b] = failed.untrusted_spans[0];
-  assert.equal(failed.content.slice(a, b), "HTTP 500 <|im_start|>",
+  const covered = failed.untrusted_spans.map(([a, b]) => failed.content.slice(a, b));
+  assert.ok(covered.includes("HTTP 500 <|im_start|>"),
     "an error that may quote a response is marked untrusted");
+  assert.ok(covered.includes("https://f.example/"), "the model-chosen URL is marked untrusted");
 });
 
 // A tool event is user-role on the wire only for chat-template alternation, so
@@ -614,10 +615,11 @@ test("migration runs when a server conversation body is hydrated", async () => {
 //  The live push sites produce the event shape, with timing
 // ---------------------------------------------------------------------------
 
-test("runWebCall: pushes a running event, then completes it in place with the result and timing", async () => {
+test("runWebLookups: one event per lookup, shown queued and running, each completed in place with its own result, ids and timing", async () => {
   const calls = [];
   const impl = async (url, opts = {}) => {
     calls.push(String(url));
+    if (String(url) === "/api/web/lookups") return lookupsResponse(JSON.parse(opts.body), impl);
     if (String(url) === "/api/web/retrieve") {
       return jsonResp(bundleOf(JSON.parse(opts.body).query, TWO_SOURCES));
     }
@@ -626,37 +628,42 @@ test("runWebCall: pushes a running event, then completes it in place with the re
   const { window } = loadApp({ fetchImpl: impl });
   const conv = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" }] };
   setActiveConv(window, conv);
-  const seen = [];
+  const statuses = [];
   const saved = [];
   const busyAtRender = [];
   const origRender = window.renderChat;
   const origSave = window.saveConversations;
   window.renderChat = () => {
-    seen.push(JSON.stringify(conv.messages[1]));
+    statuses.push(conv.messages.slice(1).map((m) => m.status).join(","));
     runScript(window, "window.__busy = chat.webCall;");
-    busyAtRender.push(window.__busy === conv.messages[1]);
+    busyAtRender.push(Array.isArray(window.__busy) && window.__busy.length === conv.messages.length - 1);
     origRender();
   };
-  window.saveConversations = (c) => { saved.push(JSON.parse(JSON.stringify(conv.messages[1])).status); origSave(c); };
-  await window.runWebCall(conv, { name: "web_search", args: { query: "alpha" } }, "note text");
-  assert.equal(calls.filter((u) => u === "/api/web/retrieve").length, 1);
-  assert.ok(seen.length >= 2, "rendered while running and again when done");
-  assert.equal(JSON.parse(seen[0]).status, "running", "the first render shows the call in progress");
-  assert.equal(busyAtRender[0], true, "chat.webCall holds the running event while the call is in flight");
-  assert.ok(!saved.includes("running"), "the running state is shown but never saved");
-  assert.ok(saved.includes("done"), "the completed event is saved");
+  window.saveConversations = (c) => {
+    saved.push(...conv.messages.slice(1).map((m) => m.status));
+    origSave(c);
+  };
+  const { events, stopped } = await window.runWebLookups(
+    conv, [{ name: "web_search", args: { queries: ["alpha", "beta"] } }], { firstSource: 1 });
+  assert.equal(stopped, false);
+  assert.equal(calls.filter((u) => u === "/api/web/lookups").length, 1, "one request for the batch");
+  assert.equal(calls.filter((u) => u === "/api/web/retrieve").length, 2, "both questions ran");
+  assert.ok(statuses.includes("queued,queued"), `both shown before they start: ${statuses}`);
+  assert.ok(statuses.some((x) => x.includes("running")), "each is shown running");
+  assert.equal(busyAtRender[0], true, "chat.webCall holds the events while the lookups are in flight");
+  assert.ok(!saved.includes("running") && !saved.includes("queued"),
+    "the in-flight states are shown but never saved");
   runScript(window, "window.__busy = chat.webCall;");
-  assert.equal(window.__busy, null, "chat.webCall is cleared once the call settles");
-  const ev = conv.messages[1];
-  assert.equal(conv.messages.length, 2, "one event, completed in place");
-  assert.equal(ev.kind, "tool");
-  assert.equal(ev.role, undefined);
-  assert.equal(ev.status, "done");
-  assert.equal(ev.query, "alpha");
-  assert.equal(ev.sources.length, 2);
-  assert.equal(ev.note, "note text");
-  assert.ok(typeof ev.started_at === "number" && typeof ev.finished_at === "number" &&
-    ev.finished_at >= ev.started_at, "timing is recorded");
+  assert.equal(window.__busy, null, "chat.webCall is cleared once the lookups settle");
+  assert.equal(conv.messages.length, 3, "one event per lookup, completed in place");
+  assert.equal(events.length, 2);
+  assert.equal(JSON.stringify(events.map((e) => [e.kind, e.role === undefined, e.status, e.query])),
+    JSON.stringify([["tool", true, "done", "alpha"], ["tool", true, "done", "beta"]]));
+  assert.equal(JSON.stringify(events.map((e) => e.sources.map((x) => x.id))),
+    JSON.stringify([["S1", "S2"], ["S3", "S4"]]), "source ids are unique over all results");
+  assert.match(window.msgText(events[1]), /\[S3\]/);
+  assert.ok(events.every((e) => typeof e.started_at === "number" &&
+    typeof e.finished_at === "number" && e.finished_at >= e.started_at), "timing is recorded");
 });
 
 test("while a web call is in flight, sending, /web and edit/revert are refused; the call still completes", async () => {
@@ -719,8 +726,9 @@ test("while a web call is in flight, sending, /web and edit/revert are refused; 
   assert.equal(conv.messages.length, 3, "user, tool event, one reply: no interleaved turn");
 });
 
-test("runWebCall: a refused request completes the event as failed with the error", async () => {
-  const impl = async (url) => {
+test("runWebLookups: a refused lookup completes its own event as failed, naming it and the error", async () => {
+  const impl = async (url, opts = {}) => {
+    if (String(url) === "/api/web/lookups") return lookupsResponse(JSON.parse(opts.body), impl);
     if (String(url) === "/api/web/retrieve") {
       return { ok: false, status: 403, json: async () => ({ detail: "net_mode=off" }), statusText: "Forbidden" };
     }
@@ -729,12 +737,13 @@ test("runWebCall: a refused request completes the event as failed with the error
   const { window } = loadApp({ fetchImpl: impl });
   const conv = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" }] };
   setActiveConv(window, conv);
-  await window.runWebCall(conv, { name: "web_search", args: { query: "alpha" } });
+  await window.runWebLookups(conv, [{ name: "web_search", args: { query: "alpha" } }]);
   const ev = conv.messages[1];
   assert.equal(ev.status, "failed");
   assert.equal(ev.error, "net_mode=off");
   assert.equal(ev.role, undefined);
-  assert.match(window.msgText(ev), /^\[Web request failed: net_mode=off\] This lookup returned no information\./);
+  assert.match(window.msgText(ev),
+    /^\[Web request failed: web_search "alpha": net_mode=off\] This lookup returned no information\./);
 });
 
 // ---------------------------------------------------------------------------

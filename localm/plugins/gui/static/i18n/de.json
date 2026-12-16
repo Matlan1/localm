@@ -3600,5 +3600,12 @@
   "settings.bug.attach.blackoutUndo": "Letzte zurücknehmen",
   "settings.bug.attach.blackoutCancel": "Abbrechen",
   "settings.bug.reviewFiles": "Diese Dateien werden beim Senden mit dem Bericht hochgeladen und im Issue verlinkt:",
-  "settings.bug.filesFolder": "Die Dateien sind in {folder} gespeichert. Wenn Sie den Bericht stattdessen per E-Mail senden, hängen Sie sie selbst an."
+  "settings.bug.filesFolder": "Die Dateien sind in {folder} gespeichert. Wenn Sie den Bericht stattdessen per E-Mail senden, hängen Sie sie selbst an.",
+  "chat.tool.status.queued": "wartet",
+  "chat.tool.status.deferred": "nicht ausgeführt: braucht ein anderes Ergebnis",
+  "chat.tool.status.cancelled": "gestoppt",
+  "chat.tool.notice.deferred": "Nicht zusammen mit den anderen ausgeführt: Sie braucht das Ergebnis einer anderen Abfrage, daher wurde das Modell gebeten, sie später anzufordern.",
+  "chat.tool.notice.cancelled": "Gestoppt, bevor sie fertig war.",
+  "chat.tool.notice.retried": "Der erste Versuch ist fehlgeschlagen ({error}); dieser zweite Versuch hat funktioniert.",
+  "web.ask.many": "Das Modell möchte diese {count} Web-Abfragen gleichzeitig ausführen:"
 }

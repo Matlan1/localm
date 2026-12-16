@@ -188,8 +188,9 @@ class TestRunChatWithWeb:
     def test_round_cap_stops_the_loop(self, home, monkeypatch):
         monkeypatch.setenv("LOCALM_NET_MODE", "allow")
         calls = stub_retrieval(monkeypatch, [("t", "https://x", "s")], {})
-        # The model never stops calling the tool.
-        eng = ScriptedEngine([_TOOL_CALL] * 10)
+        # The model never stops calling the tool, with a new question each time.
+        eng = ScriptedEngine([_TOOL_CALL.replace("Paris", f"city {i}")
+                              for i in range(10)])
 
         out = webtool.run_chat_with_web(eng, "loop forever", max_rounds=2)
 
@@ -258,7 +259,7 @@ class TestGrammarWiring:
         out = webtool.run_chat_with_web(eng, "what is 2+2?")
 
         assert out == _ANSWER
-        assert eng.kw_seen[0]["grammar"] == gbnf.TOOL_CALL_SINGLE
+        assert eng.kw_seen[0]["grammar"] == gbnf.TOOL_CALL_MULTI
         assert eng.kw_seen[0]["grammar_lazy"] is True
         assert eng.kw_seen[0]["grammar_triggers"] == [gbnf.TOOL_CALL_TRIGGER]
 
@@ -328,11 +329,14 @@ class TestEvidenceGroundingRules:
         assert "Use fetch_url only to read a specific page the evidence did not cover" \
             in webtool.WEB_TOOL_SYSTEM
 
-    def test_system_prompt_asks_for_exactly_one_call(self):
-        # The loop runs one call per round; the prompt is what enforces that
-        # COUNT - the grammar constrains a started call's shape, not how many
-        # appear in one reply.
-        assert "ONLY ONE tool call block" in webtool.WEB_TOOL_SYSTEM
+    def test_system_prompt_teaches_a_list_of_questions(self):
+        # A model that writes one call per reply (Llama 3.1 to 3.3) still asks
+        # several questions at once through the list.
+        sys = webtool.WEB_TOOL_SYSTEM
+        assert '"queries": [' in sys
+        assert "web_search takes a list of questions" in sys
+        assert "is not run together with it" in sys
+        assert "ONLY ONE" not in sys
 
     # Bound to the REAL shipped GUI file: the two prompts are hand-maintained
     # textual mirrors of each other in different languages.
@@ -341,7 +345,10 @@ class TestEvidenceGroundingRules:
         "labelled snippet-only or failed, no page could be read",
         "say so plainly instead of implying you read the pages",
         "Use fetch_url only to read a specific page the evidence did not cover",
-        "ONLY ONE tool call",
+        "web_search takes a list of questions and runs them all at the same time",
+        "is not run together with it",
+        "You may write several tool call blocks in one reply; all of them run.",
+        "A lookup that failed names what failed and why; the others still ran.",
     ])
     def test_the_gui_surface_carries_the_same_rules(self, phrase):
         # The JS prompt is one string literal split over lines with " + "; join
@@ -355,15 +362,15 @@ class TestEvidenceGroundingRules:
 
 class TestGrammarMirroredInGuiSurface:
     """The GUI's interactive web-tool loop (settings-perf.js) carries its own
-    JS copy of gbnf.TOOL_CALL_SINGLE/TOOL_CALL_TRIGGER (String.raw, so no
+    JS copy of gbnf.TOOL_CALL_MULTI/TOOL_CALL_TRIGGER (String.raw, so no
     character needs re-escaping to mirror the Python raw string). Bound to the
     REAL shipped file."""
 
-    def test_tool_call_single_grammar_is_mirrored_byte_for_byte(self):
+    def test_tool_call_multi_grammar_is_mirrored_byte_for_byte(self):
         from localm.inference import gbnf
         js = _JS_WEB_SURFACE.read_text(encoding="utf-8")
-        assert gbnf.TOOL_CALL_SINGLE in js, (
-            "settings-perf.js's TOOL_CALL_SINGLE has drifted from "
+        assert gbnf.TOOL_CALL_MULTI in js, (
+            "settings-perf.js's TOOL_CALL_MULTI has drifted from "
             "localm/inference/gbnf.py's - update the JS copy to match")
 
     def test_failed_lookup_wording_is_mirrored(self):
@@ -380,8 +387,7 @@ class TestGrammarMirroredInGuiSurface:
 
 
 # --------------------------------------------------------------------------- #
-#  One call per round: any extra call in the same reply is reported back       #
-#  to the model rather than dropped in silence.                                #
+#  Several calls in one reply: every one of them runs.                         #
 # --------------------------------------------------------------------------- #
 
 _TWO_CALLS = (
@@ -406,48 +412,26 @@ class TestMultipleToolCalls:
         assert webtool.parse_web_call(_TWO_CALLS)["name"] == "web_search"
         assert len(webtool.parse_web_calls(_TWO_CALLS, limit=1)) == 1
 
-    def test_no_note_when_there_is_nothing_to_report(self):
-        assert webtool.ignored_calls_note([]) == ""
-        assert webtool.ignored_calls_note([{"name": "web_search", "args": {}}]) == ""
-
-    def test_second_call_is_reported_to_the_model_not_silently_dropped(self, home, monkeypatch):
+    def test_every_call_of_a_reply_runs_and_its_result_is_injected(self, home, monkeypatch):
         monkeypatch.setenv("LOCALM_NET_MODE", "allow")
         fetched = []
         searched = stub_retrieval(monkeypatch, [("t", "https://x", "s")], {})
         monkeypatch.setattr(
             "localm.netpolicy.fetch_text",
-            lambda u: fetched.append(u) or ("https://x", "page"))
+            lambda u: fetched.append(u) or ("https://example.com/b", "page b"))
         eng = ScriptedEngine([_TWO_CALLS, _ANSWER])
 
         out = webtool.run_chat_with_web(eng, "What's the weather in Paris?")
 
         assert out == _ANSWER
-        assert searched == ["weather in Paris"]      # the first call ran
-        assert fetched == [], "the second call must NOT run - one call per round"
+        assert searched == ["weather in Paris"]
+        assert fetched == ["https://example.com/b"], "the second call of the reply never ran"
         injected = eng.seen[1][-1]["content"]
-        assert "only the first tool call ran" in injected, \
-            "the model was never told its second call was ignored"
-        assert "fetch_url" in injected, \
-            "the notice must name what was ignored, not just that something was"
-        assert "Results of web_search" in injected, \
-            "the notice rides on the result message, keeping role alternation intact"
-        # Everything inside the fence is DATA the model is told not to obey, so
-        # the notice sits outside it.
-        assert (injected.index("only the first tool call ran")
-                > injected.rindex("</untrusted_content>")), \
-            "the notice must sit OUTSIDE the untrusted-content fence"
-
-    def test_an_ordinary_single_call_run_gets_no_notice(self, home, monkeypatch):
-        monkeypatch.setenv("LOCALM_NET_MODE", "allow")
-        stub_retrieval(monkeypatch, [("t", "https://x", "s")], {})
-        eng = ScriptedEngine([_TOOL_CALL, _ANSWER])
-
-        webtool.run_chat_with_web(eng, "What's the weather in Paris?")
-
-        injected = eng.seen[1][-1]["content"]
-        assert "only the first tool call ran" not in injected, \
-            "a single call must never be reported as though a second was dropped"
-
+        assert "Results of web_search" in injected and "[Content of https://example.com/b]" in injected
+        assert injected.index("Results of web_search") < injected.index("[Content of"), \
+            "results come in call order"
+        assert len([m for m in eng.seen[1] if m["role"] == "user"]) == 2, \
+            "all results ride on ONE user message, keeping role alternation intact"
 
 # --------------------------------------------------------------------------- #
 #  End-to-end through run_job                                                  #

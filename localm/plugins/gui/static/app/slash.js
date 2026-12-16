@@ -7,7 +7,7 @@ import { addMessageRow, chat, chatBusy, chatSurfaceHeaders, currentConv, newConv
 import { activeSession, exportCoderSession, openFilesModal, switchActiveSessionModel } from "./coder.js";
 import { $, authHeaders, autoGrow, checkModelsBeforeGenerate, createMissingModelOffer, el, jobStatusWord, nearBottom, openModal, streamJob, toast } from "./helpers.js";
 import { t } from "./i18n.js";
-import { GROUNDING_PAGE_BACKED, applyPersona, exportConversation, openMemoryModal, personaCache, pluginSuggestion, refuseWithoutModel, rememberFact, requestWebTool, runCompletion } from "./settings-perf.js";
+import { GROUNDING_PAGE_BACKED, applyPersona, exportConversation, nextSourceId, openMemoryModal, personaCache, pluginSuggestion, refuseWithoutModel, rememberFact, requestWebTool, runCompletion } from "./settings-perf.js";
 
 /* ================================================================ */
 /*  Slash commands                                                   */
@@ -182,13 +182,14 @@ export async function runWebInChat(query) {
   }
   saveConversations(conv);
   renderChat();
+  const firstSource = nextSourceId(conv);
   const ev = newToolEvent({ tool: "search", status: "running", query,
                             started_at: Date.now() });
   conv.messages.push(ev);
   chat.webCall = ev;
   renderChat();
   try {
-    Object.assign(ev, await requestWebTool({ name: "web_search", args: { query } }));
+    Object.assign(ev, await requestWebTool({ name: "web_search", args: { query } }, firstSource));
     // Model-directed text, appended to the result the model reads next; left untranslated.
     ev.note = `Using this evidence, answer: ${query}\n` +
               "Cite the source IDs (S1, S2, ...) you relied on; never cite a URL " +

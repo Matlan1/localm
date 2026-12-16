@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadApp, runScript } from "./harness.mjs";
-import { bundleOf } from "./web-fixtures.mjs";
+import { bundleOf, lookupsResponse } from "./web-fixtures.mjs";
 import { readFile } from "node:fs/promises";
 
 const jsonResp = (obj) => ({
@@ -29,10 +29,12 @@ function recordingFetch(webResults) {
     }
     if (String(url) === "/api/web/fetch")
       return jsonResp({ url: "https://example.com/", text: "page text", truncated: false });
+    if (String(url) === "/api/web/lookups") return lookupsResponse(body, rec.outer || impl);
     if (String(url) === "/v1/config") return jsonResp({ net_mode: "allow" });
     return jsonResp({});   // /v1/chat/completions and everything else
   };
-  return { impl, calls };
+  const rec = { impl, calls, outer: null };
+  return rec;
 }
 
 /** One streamed turn: content tokens then a stop chunk. */
@@ -47,6 +49,7 @@ async function runChat({ web, rounds, webResults = [{ title: "T", url: "https://
   const rec = recordingFetch(webResults);
   const calls = rec.calls;
   const impl = fetchImpl ? fetchImpl(rec) : rec.impl;
+  rec.outer = impl;
   const { window } = loadApp({ fetchImpl: impl });
   window.maybeCompactConversation = async () => {};
   const queue = rounds.slice();
@@ -413,19 +416,19 @@ test("web ON: the model is taught the tools and the honesty rule", async () => {
 
 test("web ON: the request is grammar-constrained for tool calls", async () => {
   const { completions, window } = await runChat({ web: true, rounds: [content("hello")] });
-  // TOOL_CALL_SINGLE/TOOL_CALL_TRIGGER are top-level const in the injected
+  // TOOL_CALL_MULTI/TOOL_CALL_TRIGGER are top-level const in the injected
   // settings-perf.js classic script - part of the jsdom realm's shared global
   // lexical environment, not a window property and not reachable from this
   // Node module scope directly. Bridge them out the same way the harness's
   // own runScript doc prescribes for reading realm-local state.
-  runScript(window, "window.__gbnf = { TOOL_CALL_SINGLE, TOOL_CALL_TRIGGER };");
-  const { TOOL_CALL_SINGLE, TOOL_CALL_TRIGGER } = window.__gbnf;
+  runScript(window, "window.__gbnf = { TOOL_CALL_MULTI, TOOL_CALL_TRIGGER };");
+  const { TOOL_CALL_MULTI, TOOL_CALL_TRIGGER } = window.__gbnf;
   assert.ok(completions[0].body.grammar, "no grammar was sent");
   assert.equal(completions[0].body.grammar_lazy, true);
   assert.deepEqual(completions[0].body.grammar_triggers, [TOOL_CALL_TRIGGER]);
-  assert.equal(completions[0].body.grammar, TOOL_CALL_SINGLE);
-  assert.match(TOOL_CALL_SINGLE, /^root\s+::= opt-ws tool-block opt-ws$/m,
-    "one tool-call block per reply, never tool-block+");
+  assert.equal(completions[0].body.grammar, TOOL_CALL_MULTI);
+  assert.match(TOOL_CALL_MULTI, /^root\s+::= opt-ws tool-block \(opt-ws tool-block\)\* opt-ws$/m,
+    "one or more tool-call blocks per reply, then the end");
 });
 
 test("web OFF: no grammar is sent (nothing taught, nothing to enforce)", async () => {
@@ -641,7 +644,7 @@ test("/web: a provider failure is reported as a failed search, not as results", 
   }));
   assert.equal(webMsg.status, "failed");
   assert.equal(webMsg.error, "Search failed: RuntimeError: backend rate-limited");
-  assert.match(webText, /^\[Web request failed: Search failed: RuntimeError: backend rate-limited\] This lookup returned no information\./);
+  assert.match(webText, /^\[Web request failed: web_search "price of bitcoin today": Search failed: RuntimeError: backend rate-limited\] This lookup returned no information\./);
   assert.doesNotMatch(webText, /Answer without the web/,
     "a failed lookup must not invite an answer from the model's own knowledge");
   assert.match(webText, /Do not describe, simulate or guess what it would have found/);
@@ -802,14 +805,14 @@ test("failed page reads are reported to the model as failures and two in a row e
   });
   assert.equal(conv.messages.filter((m) => m.kind === "tool" && m.status === "failed").length, 2);
   const sent = completions[2].body.messages.map((m) => m.content).join("\n");
-  assert.match(sent, /\[Web request failed: HTTP 403 from example\.org\] This lookup returned no information\. Tell the user plainly that it failed\./);
+  assert.match(sent, /\[Web request failed: fetch_url "https:\/\/example\.org\/a": HTTP 403 from example\.org\] This lookup returned no information\. Tell the user plainly that it failed\./);
   assert.doesNotMatch(sent, /Answer without the web/);
   assert.ok(isFinalRequest(completions[2]));
   assert.match(systemOf(completions[2]),
     /never describe, simulate or guess what it would have found/);
 });
 
-test("a reply that keeps emitting <tool_call> blocks is cut after the first; that call runs and the request is aborted", async () => {
+test("a reply that keeps emitting <tool_call> blocks is cut once it asks for every lookup the message may run; those run and the request is aborted", async () => {
   const block = (q) => `<tool_call>{"name": "web_search", "args": {"query": "${q}"}}</tool_call>`;
   const runaway = [];
   for (let i = 0; i < 170; i++) {
@@ -818,16 +821,18 @@ test("a reply that keeps emitting <tool_call> blocks is cut after the first; tha
   runaway.push({ choices: [{ delta: { content: '<tool_call>{"name": "web_search", "args": {"query": "Ma' } }] });
   const { conv, calls, completions } = await runChat({
     web: true, webResults: freshResults,
+    setup: (w) => runScript(w, "chat.webMaxLookups = 5;"),
     rounds: [runaway, content("Here is what I found [S1].")],
   });
   const first = conv.messages.find((m) => m.role === "assistant");
-  assert.equal((first.content.match(/<tool_call>/g) || []).length, 1, "only the first block is kept");
+  assert.equal((first.content.match(/<tool_call>/g) || []).length, 5,
+    "the reply is kept up to the block that reaches the ceiling");
   assert.ok(!first.stopped, "the turn did not need Stop");
-  assert.equal(retrieves(calls), 1);
-  assert.equal(calls.find((c) => c.url === "/api/web/retrieve").body.query, "Matlan1 LocalM 0");
+  assert.equal(retrieves(calls), 5);
+  assert.deepEqual(calls.filter((c) => c.url === "/api/web/retrieve").map((c) => c.body.query),
+    [0, 1, 2, 3, 4].map((i) => "Matlan1 LocalM " + i));
   assert.equal(completions[0].signal.aborted, true, "the runaway request was aborted at the cut");
   assert.equal(completions[1].signal.aborted, false);
-  assert.equal(conv.messages[conv.messages.length - 1].content, "Here is what I found [S1].");
 });
 
 // ---------------------------------------------------------------------------
@@ -1099,14 +1104,16 @@ test("web ON: the model is told web_search read the pages, to cite source IDs, a
     "the old snippets-only description would contradict what web_search now returns");
 });
 
-test("web ON: the model is told to emit exactly ONE tool call per reply", async () => {
-  // The one-call-per-message design is enforced ONLY by this sentence - there is
-  // no grammar constraint on this surface - so the wording is the mechanism, not
-  // documentation of it. Added after a fires-control found the JS suite had no
-  // test for it at all: only the Python cross-surface drift guard did, which
-  // would have let a GUI-side deletion through if that guard were ever removed.
+test("web ON: the model is told to ask several questions at once and that every call runs", async () => {
+  // A model that writes one call per reply (Llama 3.1 to 3.3) asks several
+  // questions through the list; one that writes several blocks gets them all run.
   const { completions } = await runChat({ web: true, rounds: [content("hello")] });
-  assert.match(systemOf(completions[0]), /ONLY ONE tool call/);
+  const sys = systemOf(completions[0]);
+  assert.match(sys, /"queries": \[/);
+  assert.match(sys, /web_search takes a list of questions and runs them all at the same time/);
+  assert.match(sys, /You may write several tool call blocks in one reply; all of them run\./);
+  assert.match(sys, /is not run together with it/);
+  assert.doesNotMatch(sys, /ONLY ONE tool call/);
 });
 
 // ---------------------------------------------------------------------------
@@ -1144,49 +1151,37 @@ test("parseWebCalls: two calls are both reported, and parseWebCall still returns
   assert.equal(w.parseWebCalls(text, 1).length, 1);
 });
 
-test("web ON: a reply is cut at its first <tool_call> block, so only that call is stored and run", async () => {
-  const { conv, calls } = await runChat({
+test("web ON: every <tool_call> block of a reply runs, and the stored reply keeps them all", async () => {
+  const { conv, calls, completions } = await runChat({
     web: true,
     rounds: [twoCalls, content("It is sunny. Source: https://example.com/")],
   });
-  assert.equal(calls.filter((c) => c.url === "/api/web/retrieve").length, 1, "the first call ran");
-  assert.equal(calls.filter((c) => c.url === "/api/web/fetch").length, 0, "the second never ran");
+  assert.equal(calls.filter((c) => c.url === "/api/web/lookups").length, 1, "one batch request");
+  assert.equal(calls.filter((c) => c.url === "/api/web/retrieve").length, 1, "the search ran");
+  assert.equal(calls.filter((c) => c.url === "/api/web/fetch").length, 1, "the page read ran too");
   const first = conv.messages.find((m) => m.role === "assistant");
-  assert.equal((first.content.match(/<tool_call>/g) || []).length, 1,
-    "the stored reply holds only the call that ran, so the user sees one lookup");
-  assert.doesNotMatch(first.content, /fetch_url/);
+  assert.equal((first.content.match(/<tool_call>/g) || []).length, 2);
+  assert.equal(completions[0].signal.aborted, false, "a run of blocks alone is not cut");
 });
 
 const twoFencedCalls = content(
   '```json\n{"name": "web_search", "args": {"query": "weather"}}\n```\n' +
   '```json\n{"name": "fetch_url", "args": {"url": "https://example.com/b"}}\n```');
 
-test("web ON: a second tool call in one reply is reported as ignored, not silently dropped", async () => {
-  const { window, conv, calls } = await runChat({
+test("web ON: every call of a reply runs, each result is its own event, in call order, outside the fence of the others", async () => {
+  const { window, conv, calls, completions } = await runChat({
     web: true,
     rounds: [twoFencedCalls, content("It is sunny. Source: https://example.com/")],
   });
-  assert.equal(calls.filter((c) => c.url === "/api/web/retrieve").length, 1,
-    "the first call ran");
-  assert.equal(calls.filter((c) => c.url === "/api/web/fetch").length, 0,
-    "the second call did NOT run - one call per message is the retained design");
-  const note = conv.messages.find(
-    (m) => m.kind === "tool" && /only the first tool call ran/.test(m.note || ""));
-  assert.ok(note, "the model was never told its second call was ignored");
-  assert.match(note.note, /fetch_url/,
-    "the notice must name what was ignored, not just that something was");
-  assert.equal(note.tool, "search");
-  assert.equal(note.status, "done");
-  assert.equal(note.reason, "ignored");
-  assert.match(window.toolEventNotice(note), /Only the first web request in that reply ran/);
-  const body = window.msgText(note);
-  assert.match(body, /Results of web_search/,
-    "the notice rides on the result event, keeping user/assistant alternation");
-  // LM-DA-014: everything inside the fence is DATA the model is told not to obey.
-  // A notice that landed in there would be self-defeating - it is our instruction,
-  // not fetched content - and "present in the message" cannot tell the two apart.
-  assert.ok(body.indexOf("only the first tool call ran") > body.lastIndexOf("</untrusted_content>"),
-    "the notice must sit OUTSIDE the untrusted-content fence");
+  assert.equal(calls.filter((c) => c.url === "/api/web/retrieve").length, 1);
+  assert.equal(calls.filter((c) => c.url === "/api/web/fetch").length, 1);
+  const events = conv.messages.filter((m) => m.kind === "tool");
+  assert.deepEqual(events.map((m) => [m.tool, m.status]), [["search", "done"], ["fetch", "done"]]);
+  assert.ok(!events.some((m) => /only the first tool call ran/.test(m.note || "")));
+  assert.ok(!events.some((m) => window.toolEventNotice(m)), "no notice on a finished lookup");
+  const sent = completions[1].body.messages.map((m) => m.content).join("\n");
+  assert.ok(sent.indexOf("Results of web_search") < sent.indexOf("[Content of"),
+    "results reach the model in call order");
 });
 
 test("web ON: an ordinary ONE-call reply gets no ignored-call notice", async () => {
@@ -1209,6 +1204,7 @@ function askFetch(netMode, webResults = [{ title: "T", url: "https://example.com
     try { body = opts.body ? JSON.parse(opts.body) : null; } catch { body = opts.body; }
     calls.push({ url: String(url), body });
     if (String(url) === "/v1/config") return jsonResp({ net_mode: netMode });
+    if (String(url) === "/api/web/lookups") return lookupsResponse(body, impl);
     if (String(url) === "/api/web/retrieve") return jsonResp(bundleOf("q", webResults));
     if (String(url) === "/api/web/fetch")
       return jsonResp({ url: "https://example.com/", text: "page text", truncated: false });
@@ -1612,7 +1608,7 @@ test("web ON: a bracket-tag call runs once and the next completion answers from 
   assert.equal(conv.messages[conv.messages.length - 1].content, "Answer from the lookup.");
 });
 
-test("a reply that keeps emitting bracket tags is cut after the first and the request is aborted", async () => {
+test("a reply that keeps emitting bracket tags is cut at the lookup ceiling and the request is aborted", async () => {
   const block = (q) => `[tool_call]{"name": "web_search", "args": {"query": "${q}"}}[/tool_call]`;
   const runaway = [];
   for (let i = 0; i < 40; i++) {
@@ -1620,11 +1616,12 @@ test("a reply that keeps emitting bracket tags is cut after the first and the re
   }
   const { conv, calls, completions } = await runChat({
     web: true, webResults: freshResults,
+    setup: (w) => runScript(w, "chat.webMaxLookups = 3;"),
     rounds: [runaway, content("Here is what I found [S1].")],
   });
   const first = conv.messages.find((m) => m.role === "assistant");
-  assert.equal((first.content.match(/\[tool_call\]/g) || []).length, 1, "only the first block is kept");
-  assert.equal(retrieves(calls), 1);
+  assert.equal((first.content.match(/\[tool_call\]/g) || []).length, 3);
+  assert.equal(retrieves(calls), 3);
   assert.equal(completions[0].signal.aborted, true);
 });
 

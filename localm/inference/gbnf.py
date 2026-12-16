@@ -182,12 +182,12 @@ ws         ::= ([ \t\n\r])*
 opt-ws     ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?
 """.strip()
 
-# TOOL_CALLS_ONLY limited to exactly one <tool_call> block: once that block
-# closes, only trailing whitespace and end of generation are legal. For callers
-# that run one call per reply (the chat web loop), used lazily with
-# TOOL_CALL_TRIGGER.
-TOOL_CALL_SINGLE = r"""
-root       ::= opt-ws tool-block opt-ws
+# One or more closed <tool_call> blocks separated by optional whitespace; after
+# the last one closes, only trailing whitespace and end of generation are
+# legal. For the chat and jobs web loops, which run every call of a reply,
+# used lazily with TOOL_CALL_TRIGGER.
+TOOL_CALL_MULTI = r"""
+root       ::= opt-ws tool-block (opt-ws tool-block)* opt-ws
 tool-block ::= "<tool_call>" opt-ws json-obj opt-ws "</tool_call>"
 json-obj   ::= "{" ws "\"name\"" ws ":" ws string ws "," ws "\"args\"" ws ":" ws object ws "}"
 object     ::= "{" ws (member ws ("," ws member ws)*)? "}"

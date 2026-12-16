@@ -3600,5 +3600,12 @@
   "settings.bug.attach.blackoutUndo": "Deshacer la última",
   "settings.bug.attach.blackoutCancel": "Cancelar",
   "settings.bug.reviewFiles": "Estos archivos se suben con el informe cuando lo envías y se enlazan en la incidencia:",
-  "settings.bug.filesFolder": "Los archivos están guardados en {folder}. Si envías el informe por correo, adjúntalos tú."
+  "settings.bug.filesFolder": "Los archivos están guardados en {folder}. Si envías el informe por correo, adjúntalos tú.",
+  "chat.tool.status.queued": "en espera",
+  "chat.tool.status.deferred": "no ejecutada: necesita otro resultado",
+  "chat.tool.status.cancelled": "detenida",
+  "chat.tool.notice.deferred": "No se ejecutó junto con las demás: necesita el resultado de otra consulta, así que se pidió al modelo que la solicite después.",
+  "chat.tool.notice.cancelled": "Detenida antes de terminar.",
+  "chat.tool.notice.retried": "El primer intento falló ({error}); este segundo intento funcionó.",
+  "web.ask.many": "El modelo quiere ejecutar estas {count} consultas web a la vez:"
 }

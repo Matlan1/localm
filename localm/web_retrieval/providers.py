@@ -12,9 +12,11 @@ failure, timeout, incomplete body) is sent again on a fresh pinned
 connection, at most ``_SEARCH_ATTEMPTS`` times in all and at most twice when
 the failure is a timeout, with ``_RETRY_BACKOFF`` seconds between attempts.
 A policy refusal, an HTTP status and a TLS verification failure are never
-retried. Requests to one search service from this process are spaced at
-least ``_MIN_INTERVAL`` seconds apart; requests to other services are not
-held up by that spacing. A redirect is refused (``RedirectRefusedError``,
+retried. Requests to one search service from this process (a SearXNG
+instance included), from every caller and thread, are spaced at least
+``_MIN_INTERVAL`` seconds apart, and a bot-check or rate-limit answer from a
+service holds every next request to it back for ``_BOT_CHECK_WAIT`` seconds;
+requests to other services are not held up by that spacing. A redirect is refused (``RedirectRefusedError``,
 a ``NetworkPolicyError``), never followed.
 
 ``DefaultSearchProvider`` (no ``net_search_url`` configured) tries, in order,
@@ -160,6 +162,14 @@ def _pace(service: str) -> None:
         _last_request[service] = start
     if start > now:
         _sleep(start - now)
+
+
+def _hold_off(service: str, seconds: float) -> None:
+    """Make the next request to *service* from this process, whoever sends
+    it, wait until *seconds* from now (see ``_pace``)."""
+    with _pace_lock:
+        until = _clock() + seconds - _MIN_INTERVAL
+        _last_request[service] = max(_last_request.get(service, 0.0), until)
 
 
 def _with_retries(send: Callable[[], object], *,
@@ -439,6 +449,7 @@ def _request(method: str, url: str, *, service: str, label: str,
         method, url, max_bytes=_MAX_RESPONSE_BYTES, **kwargs)
     _refuse_redirect(resp, f"The {label} search backend")
     if getattr(resp, "status_code", None) in bot_statuses:
+        _hold_off(service, _BOT_CHECK_WAIT)
         raise BotCheckError(
             f"{label} answered with a bot check instead of results")
     resp.raise_for_status()
@@ -654,6 +665,8 @@ class SearXNGProvider:
 
     def _get(self, url: str, accept: str, finish_by: float):
         netpolicy.check_url(url, search_backend=True)
+        service = "searxng:" + self.base_url
+        _pace(service)
         _notify(url)
         timeout = min(_SEARCH_TIMEOUT, max(finish_by - _clock(), 1.0))
         resp = netpolicy.pinned_request(
@@ -661,6 +674,8 @@ class SearXNGProvider:
             allow_redirects=False, search_backend=True,
             headers={"User-Agent": netpolicy._USER_AGENT, "Accept": accept})
         _refuse_redirect(resp, "The SearXNG search backend")
+        if getattr(resp, "status_code", None) == 429:
+            _hold_off(service, _BOT_CHECK_WAIT)
         resp.raise_for_status()
         return resp
 
