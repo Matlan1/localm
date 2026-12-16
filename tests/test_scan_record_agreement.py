@@ -109,3 +109,17 @@ def test_a_record_written_before_checks_that_were_not_made_were_stored_still_rea
     assert model_scan._record_valid(rec)
     pending = model_scan.pending_record(None)
     assert pending["not_judged"] == [] and model_scan._record_valid(pending)
+
+
+def test_a_record_an_older_scanner_stored_with_the_sampled_verdict_reads_as_not_scanned(tmp_path):
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors(), template="{{ messages }}")
+    older = {"scanner": 2, "verdict": "sampled", "severity": None, "findings": [], "finding_count": 0,
+             "codes": [], "incomplete": [], "sampled": ["32 MiB of the weight data was read"],
+             "stamp": model_scan.file_stamp(path), "scanned_at": "2026-12-10T10:20:30Z"}
+    entry = {"path": str(path), model_scan.INTEGRITY_KEY: older}
+    state, _ = model_scan.integrity_state(entry, path)
+    assert state == model_scan.STATE_STALE
+    summary = model_scan.integrity_summary(entry, path)
+    assert summary == {"state": "stale"}
+    assert model_scan.state_words(summary) == ("not scanned", "dim")
+    assert model_scan.problem_state(summary) is None
