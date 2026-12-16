@@ -111,6 +111,19 @@ def test_an_adapter_probe_that_did_not_run_is_reported(monkeypatch, capsys):
     assert "the display-adapter enumeration did not run" in out
 
 
+def test_doctor_on_linux_without_lspci_says_what_to_install(monkeypatch, capsys):
+    monkeypatch.setattr(hwdetect.sys, "platform", "linux")
+    monkeypatch.setattr(hwdetect.sysprog, "find", lambda name: None)
+    monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
+    monkeypatch.setattr(hwdetect.Path, "is_dir", lambda self: False)
+
+    doctor_mod._check_adapter_probe()
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert "graphics adapters could not be listed: lspci is not installed" in out
+    assert "pciutils" in out
+
+
 def test_an_adapter_probe_that_answered_prints_nothing(monkeypatch, capsys):
     monkeypatch.setattr(hwdetect, "detect", lambda: hwdetect.Detection(probe_ok=True))
     doctor_mod._check_adapter_probe()
