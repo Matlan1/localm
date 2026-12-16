@@ -271,3 +271,16 @@ def test_a_chip_takes_only_an_amd_rocm_build_that_contains_it(monkeypatch, arch,
 def test_an_integrated_rdna2_gpu_is_not_given_the_gfx103x_build(names, archs, served):
     det = Detection(vendors=["amd"], gpu_names=names, gpu_archs=archs)
     assert hwdetect.amd_rocm_family(det) == ("gfx103x" if served else "")
+
+
+def test_a_recorded_amd_rocm_still_resolves_for_a_chip_setup_would_not_pick_it_for(monkeypatch):
+    det = Detection(vendors=["amd"], gpu_names="amd radeon(tm) graphics", gpu_archs=["gfx1035"])
+    monkeypatch.setattr(sl_assets.sys, "platform", "win32")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+    monkeypatch.setattr(hwdetect, "_rocm_toolkit_present", lambda: False)
+    monkeypatch.setattr(sl_assets, "_require_prebuilt", lambda *a: None)
+    monkeypatch.setattr(sl_assets._sl, "_release_assets", lambda tag, repo=None: [])
+    monkeypatch.setattr(hwdetect, "detect", lambda: det)
+    assert hwdetect.recommended_install_backend(det) != "amd-rocm"
+    url, _sha, _ = sl_assets._resolve_amd_rocm_asset()
+    assert url.endswith("-windows-rocm-gfx103X-x64.zip")

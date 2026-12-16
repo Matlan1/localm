@@ -118,11 +118,12 @@ gfx103X for RX 6000 and Radeon PRO W6000, gfx110X for RX 7000, Radeon PRO W7000
 and the Radeon 780M/760M/740M, gfx120X for RX 9000 and Radeon AI PRO R9700,
 gfx1151, gfx1150 and gfx1152 for the Radeon 8060S, 890M and 860M, and the
 gfx1153, gfx117X (gfx1170 and gfx1171), gfx908 and gfx90a builds for those chips. Setup recommends it for those
-cards. An AMD card of another family (RX 5000 and older), and the integrated
-RDNA2 graphics such as the Radeon 680M, 660M and 610M (gfx1033, gfx1035,
-gfx1036), which the gfx103X build does not contain, are not given this
+cards. An AMD card of another family (RX 5000 and older) is not given this
 build: setup recommends vulkan, and an explicit `--backend amd-rocm` stops with
-a message naming the backends that run on it. This is Windows only; on Linux use `--backend hip` (needs a system
+a message naming the backends that run on it. For the integrated RDNA2 graphics
+such as the Radeon 680M, 660M and 610M (gfx1033, gfx1035, gfx1036), which the
+gfx103X build does not contain, setup also recommends vulkan; an explicit
+`--backend amd-rocm` still installs that build. This is Windows only; on Linux use `--backend hip` (needs a system
 ROCm/HIP toolkit) instead.
 
 That build's own CPU backend uses no SIMD instructions, so setup also installs
