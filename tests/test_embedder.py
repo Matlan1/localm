@@ -45,7 +45,7 @@ def _cfg(monkeypatch, **overrides):
 
 def test_resolve_explicit_path(tmp_path, monkeypatch):
     f = tmp_path / "my-embed.gguf"
-    f.write_bytes(b"GGUF stub")
+    f.write_bytes(b"GGUF\x03".ljust(24, b"\0"))
     _cfg(monkeypatch, embedding_model=str(f))
     assert emb.resolve_embedding_model_path() == str(f)
 
@@ -153,7 +153,7 @@ def test_resolve_success_clears_prior_last_error(tmp_path, monkeypatch):
     assert emb.last_error() is not None
 
     f = tmp_path / "my-embed.gguf"
-    f.write_bytes(b"GGUF stub")
+    f.write_bytes(b"GGUF\x03".ljust(24, b"\0"))
     _cfg(monkeypatch, embedding_model=str(f))
     assert emb.resolve_embedding_model_path() == str(f)
     assert emb.last_error() is None
@@ -165,7 +165,7 @@ def test_load_failure_survives_a_later_resolve_success_probe(tmp_path, monkeypat
     runs (the status handler's 'installed' check). Only reset_embedder() clears
     a latched load failure."""
     f = tmp_path / "not-an-embedder.gguf"
-    f.write_bytes(b"GGUF stub")
+    f.write_bytes(b"GGUF\x03".ljust(24, b"\0"))
     _cfg(monkeypatch, embedding_model=str(f))
 
     class _Boom:

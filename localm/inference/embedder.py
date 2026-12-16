@@ -2027,15 +2027,14 @@ _SWAP_DEGRADED = {
 def _embedder_file_refusal(path: str) -> Optional[Exception]:
     """The refusal of the embedding model file *path* decided from its header alone, to
     raise before any resident model is evicted: a ``ModelFileDamagedError`` when the file
-    is cut short (``gguf_truncated_reason``), a ``PretokenizerUnusableModelError`` when
+    is damaged (``gguf_damaged_reason``), a ``PretokenizerUnusableModelError`` when
     its pre-tokenizer cannot be used. None when the header shows neither; never raises."""
-    from localm.inference.backends.base import ModelFileDamagedError
-    from localm.inference.backends.gguf import _damaged_message
+    from localm.inference.backends.gguf import _damaged_error
     from localm.model_manager import gguf_pretokenizer
-    from localm.model_manager.gguf import gguf_truncated_reason
-    cut = gguf_truncated_reason(Path(path))
-    if cut is not None:
-        return ModelFileDamagedError(_damaged_message(Path(path).name, cut))
+    from localm.model_manager.gguf import gguf_damaged_reason
+    damaged = gguf_damaged_reason(Path(path))
+    if damaged is not None:
+        return _damaged_error(Path(path).name, damaged)
     refusal = pretokenizer_guard.load_refusal(gguf_pretokenizer(Path(path)))
     if refusal is not None:
         return pretokenizer_guard.PretokenizerUnusableModelError(refusal)

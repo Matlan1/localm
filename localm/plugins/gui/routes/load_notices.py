@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """GET /api/load-notices: the model loads that failed or were refused.
 
-The body is ``{"notices": [{model, code, reason, fix, at, stale, owner, previous}]}``. The same
+The body is ``{"notices": [{model, code, reason, detail, fix, at, stale, owner, previous}]}``. The same
 list is pushed as ``{"type": "load_notices", "notices": [...]}`` on ``/api/live``.
-``reason`` is path-scrubbed for a caller other than the local operator; ``owner`` says
+``reason`` and ``detail`` are path-scrubbed for a caller other than the local operator; ``owner`` says
 whether the caller may change the setting a ``fix`` names; ``stale`` marks a notice whose
 load settings or model files changed since it was recorded; ``previous`` names the model
 the failed switch unloaded, when it is not loaded now (only for a ``kind`` "chat" notice).
@@ -46,6 +46,7 @@ def notices_for(request: Request) -> list[dict]:
             continue
         item = notice.as_dict()
         item["reason"] = show(item["reason"])
+        item["detail"] = show(item["detail"]) if item["detail"] else ""
         item["model"] = show(item["model"])
         item["owner"] = owner
         shown_previous = (previous if previous_gone and previous != notice.model

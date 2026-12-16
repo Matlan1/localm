@@ -90,7 +90,7 @@ class TestGgufBackendSplitCheck:
     def test_load_proceeds_when_all_parts_present(self, tmp_path):
         from localm.inference.backends.gguf import GgufBackend
         for i in (1, 2):
-            (tmp_path / f"m-0000{i}-of-00002.gguf").write_bytes(b"GGUF")
+            (tmp_path / f"m-0000{i}-of-00002.gguf").write_bytes(b"GGUF\x03".ljust(24, b"\0"))
         backend = GgufBackend(str(tmp_path / "m-00001-of-00002.gguf"))
         # The split check must pass; the native load itself is mocked out.
         # _check_vram is mocked too: load() calls it unconditionally, which

@@ -337,6 +337,38 @@ function _noticeButton(label, onClick) {
   return b;
 }
 
+const _openView = (name) => {
+  if (typeof window.showView === "function") window.showView(name);
+};
+
+// notice code -> the one action its card offers: the label key, whether it needs
+// the owner, whether it only applies to a chat model, and what it does.
+const _NOTICE_ACTIONS = {
+  damaged: { label: "remove", owner: true, chat: true,
+    run: (n, b) => window.removeModelWithConfirm?.(n.model, b) },
+  files_missing: { label: "remove", owner: true, chat: true,
+    run: (n, b) => window.removeModelWithConfirm?.(n.model, b) },
+  unreadable: { label: "tryAgain", chat: true, run: (n) => _loadAgain(n.model) },
+  crash: { label: "tryAgain", chat: true, run: (n) => _loadAgain(n.model) },
+  load_failed: { label: "tryAgain", chat: true, run: (n) => _loadAgain(n.model) },
+  unsupported: { label: "chooseModel", chat: true, run: () => _openView("models") },
+  reconvert: { label: "chooseModel", chat: true, run: () => _openView("models") },
+  runtime_missing: { label: "installRuntime", owner: true,
+    run: () => window.installRuntimeFromElsewhere?.() },
+  runtime_broken: { label: "repairRuntime", owner: true,
+    run: () => window.installRuntimeFromElsewhere?.() },
+  newer_runtime: { label: "checkUpdates", owner: true, run: () => {
+    _openView("settings");
+    window.gotoSettingsSection?.("sec-updates");
+  } },
+  no_memory: { label: "contextSize", owner: true,
+    run: () => window.gotoSetting?.("n_ctx") },
+};
+
+// Codes whose card shows the server's finding under the translated sentence;
+// these show the whole reason there when the server sent no short finding.
+const _REASON_AS_DETAIL = new Set(["unsupported", "load_failed"]);
+
 /** The card for one notice: why the model was not loaded and the action that fixes it. */
 export function loadNoticeCard(n) {
   const card = el("div", "load-notice");
@@ -351,10 +383,22 @@ export function loadNoticeCard(n) {
     let after = "loadNotice.customCode.askOwner";
     if (n.owner) after = n.stale ? "loadNotice.staleNote" : "loadNotice.customCode.afterAllowing";
     card.appendChild(el("p", "sub", t(after)));
-  } else {
+  } else if (n.code === "refused" || !_NOTICE_ACTIONS[n.code]) {
     card.appendChild(el("p", "load-notice-reason", n.reason));
+  } else {
+    card.appendChild(el("p", "load-notice-reason", t(`loadNotice.text.${n.code}`)));
+    const detail = n.detail || (_REASON_AS_DETAIL.has(n.code) ? n.reason : "");
+    if (detail) card.appendChild(el("p", "sub load-notice-detail", detail));
+    if (_NOTICE_ACTIONS[n.code].owner && !n.owner) {
+      card.appendChild(el("p", "sub", t("loadNotice.askOwner")));
+    }
   }
   const actions = el("div", "actions");
+  const fix = customCode ? null : _NOTICE_ACTIONS[n.code];
+  if (fix && (n.owner || !fix.owner) && (!fix.chat || (n.kind || "chat") === "chat")) {
+    const button = _noticeButton(t(`loadNotice.action.${fix.label}`), () => fix.run(n, button));
+    actions.appendChild(button);
+  }
   if (customCode && n.owner && n.fix && n.fix.kind === "setting") {
     actions.appendChild(_noticeButton(t("loadNotice.openSetting"), () => {
       if (typeof window.gotoSetting === "function") window.gotoSetting(n.fix.key);

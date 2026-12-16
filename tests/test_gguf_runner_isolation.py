@@ -542,7 +542,7 @@ class TestExecutorPoolReclaim:
         # the way, so _effective_gpu_layers/_check_vram resolve with zero VRAM
         # probing and nothing touches the abort-prone native call.
         model_path = tmp_path / "model.gguf"
-        model_path.write_bytes(b"\0" * 4096)
+        model_path.write_bytes(b"GGUF\x03".ljust(4096, b"\0"))
 
         async def scenario():
             pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="test-pool")

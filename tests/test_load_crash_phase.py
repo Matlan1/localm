@@ -125,14 +125,10 @@ class TestLoadFailureMessage:
                    ).with_name("llama.py").read_text(encoding="utf-8")
         assert f'raise RuntimeError("{gguf_mod._CONTEXT_FAILED_MSG}")' in src
 
-    @pytest.mark.parametrize("platform,lib", [
-        ("linux", "libllama.so"), ("darwin", "libllama.dylib"), ("win32", "llama.dll")])
-    def test_runtime_error_names_this_platforms_library(self, monkeypatch,
-                                                        platform, lib):
-        monkeypatch.setattr(sys, "platform", platform)
+    def test_a_runtime_error_gives_one_repair_command(self):
         msg = gguf_mod._load_failure_message(
             RuntimeError("could not load the native library"), " Extra hint.")
-        assert f"working {lib})" in msg
+        assert "LLAMA_CPP_LIB" not in msg
         assert msg.count("setup-llama") == 1
         assert "library. Extra hint." in msg
 

@@ -22,12 +22,17 @@ from typing import Callable, Optional
 from localm import livefeed
 from localm.debuglog import logger
 from localm.inference.backends.base import CustomCodeRefusedError, ModelRefusedError
+from localm.inference.backends.llamacpp._loader import runtime_failure_kind
 
 
 @dataclass(frozen=True)
 class Notice:
-    """One failed or refused load: the model, a ``code`` ("custom_code", "refused" or
-    "load_failed"), the full ``reason`` text, the ``fix`` the GUI offers (``{"kind":
+    """One failed or refused load: the model, a ``code`` naming the reason
+    ("custom_code", "damaged", "unreadable", "files_missing", "unsupported",
+    "reconvert", "newer_runtime", "runtime_missing", "runtime_broken", "no_memory",
+    "crash", "refused" for any other refusal or "load_failed" for any other
+    failure), the full ``reason`` text, the short technical ``detail`` shown with
+    the reason ("" for none), the ``fix`` the GUI offers (``{"kind":
     "setting", "key": ...}`` or None), when it happened (``at``, epoch seconds) and the
     ``fingerprint`` the load was made under. ``stale`` is set by :func:`snapshot` on a
     notice whose fingerprint no longer matches. ``kind`` is "chat" for a model the
@@ -46,6 +51,7 @@ class Notice:
     stale: bool = False
     kind: str = "chat"
     momentary: bool = False
+    detail: str = ""
 
     def as_dict(self) -> dict:
         out = asdict(self)
@@ -58,12 +64,21 @@ _NOTICES: dict[str, Notice] = {}
 
 
 def classify(exc: BaseException) -> tuple[str, Optional[dict]]:
-    """``(code, fix)`` for *exc*: a custom-code refusal names the setting that
-    allows it, any other model refusal is "refused", anything else "load_failed"."""
+    """``(code, fix)`` for *exc*: its ``notice_code`` (a custom-code refusal also
+    names the setting that allows it), else "runtime_missing" or "runtime_broken"
+    for a runtime error text of ``load_lib``, else "no_memory" for an out of memory
+    error, else "load_failed"."""
     if isinstance(exc, CustomCodeRefusedError):
         return exc.code, {"kind": "setting", "key": exc.setting}
-    if isinstance(exc, ModelRefusedError):
-        return "refused", None
+    code = getattr(exc, "notice_code", None)
+    if code:
+        return code, None
+    text = str(exc)
+    kind = runtime_failure_kind(text)
+    if kind:
+        return f"runtime_{kind}", None
+    if "out of memory" in text.lower():
+        return "no_memory", None
     return "load_failed", None
 
 
@@ -95,9 +110,10 @@ def record(model: str, exc: BaseException, *, fingerprint: str, kind: str = "cha
     True for a failure that is not a model refusal."""
     code, fix = classify(exc)
     if momentary is None:
-        momentary = code == "load_failed"
+        momentary = not isinstance(exc, (ModelRefusedError, FileNotFoundError))
     notice = Notice(model=model, code=code, reason=str(exc), fix=fix, at=time.time(),
-                    fingerprint=fingerprint, kind=kind, momentary=momentary)
+                    fingerprint=fingerprint, kind=kind, momentary=momentary,
+                    detail=str(getattr(exc, "notice_detail", "") or ""))
     with _LOCK:
         _NOTICES[model] = notice
     livefeed.kick("load notice")

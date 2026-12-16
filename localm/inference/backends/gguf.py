@@ -34,7 +34,9 @@ from localm.console import console
 from .base import (AdapterLoadError, BaseBackend, ModelFileDamagedError,
                    ModelFileNeedsReconversionError,
                    ModelFileUnreadableError, ModelLoadCancelled,
-                   ModelNeedsNewerRuntimeError, PerThread,
+                   ModelNeedsNewerRuntimeError, NotEnoughMemoryError, PerThread,
+                   RuntimeBrokenError, RuntimeCrashError, RuntimeMissingError,
+                   SplitModelIncompleteError,
                    PretokenizerUnsafeInputError, PretokenizerUnusableModelError,
                    UnsupportedModelRoleError, WorkerDiedError)
 from .llamacpp._runner import RunnerBusy
@@ -92,6 +94,12 @@ def _is_newer_runtime_refusal(exc: BaseException) -> bool:
 # name, which is "CPU" for plain memory; "CPU_Mapped", a GPU or a pinned host
 # buffer name a different thing).
 _CPU_BUFFER_FAILURE_RE = re.compile(r"unable to allocate CPU buffer(?![\w])")
+# The same failure for any buffer type.
+_BUFFER_FAILURE_RE = re.compile(r"unable to allocate \S{1,40} buffer|out of memory", re.IGNORECASE)
+# The opening of the binding's error for a model llama.cpp itself refused to load.
+_MODEL_REFUSED_MSG = "Failed to load model: "
+# The opening of the runner's error for a load that passed its time limit.
+_TIMED_OUT_MSG = "Model load timed out"
 
 
 def _read_failed_for_memory(exc: BaseException, oom_killed: bool = False) -> bool:
@@ -162,7 +170,12 @@ def _damaged_message(name: str, reason: str, *, reader: str = "localm") -> str:
     """The refusal text for a model file that is damaged or incomplete, with the
     *reason* *reader* found."""
     return (f"{name} is damaged or not a valid model file: {reader} could not read it "
-            f"({reason}). Download it again, or use a different file.")
+            f"({reason}). Download it again, or remove it from your models.")
+
+
+def _damaged_error(name: str, reason: str, *, reader: str = "localm") -> ModelFileDamagedError:
+    """The :class:`ModelFileDamagedError` of :func:`_damaged_message`."""
+    return ModelFileDamagedError(_damaged_message(name, reason, reader=reader), detail=reason)
 
 
 _REPAIRED_COPY_REFUSED = (
@@ -205,13 +218,13 @@ def _load_failure_message(exc: BaseException, hint: str = "") -> str:
     """The user-facing text for a failed native load, from the worker's error
     *exc*, plus *hint* (extra sentences, may be empty).
 
-    Advice to provision or repair the runtime is added only when nothing shows
-    the runtime works: a crash the runner placed in context creation or in the
-    draft-model load, or a
-    context the runtime created as NULL after loading the weights, is about the
-    model's context size, split or memory instead. A crash report from the
-    runner already carries its own advice, so none is appended to it."""
-    from .llamacpp._loader import lib_filename
+    Advice to install or repair the runtime is added only when nothing shows
+    the runtime works: not for a crash the runner placed in context creation or
+    in the draft-model load, for a context the runtime created as NULL after
+    loading the weights, or for a model llama.cpp itself refused to load. A
+    crash report from the runner already carries its own advice, so none is
+    appended to it."""
+    from .llamacpp._loader import runtime_failure_kind
     from .llamacpp._runner import NativeLoadCrashError, UnexpectedLoadError
     reason = str(exc).strip() or type(exc).__name__
     if reason and reason[-1] not in ".!?":
@@ -225,6 +238,15 @@ def _load_failure_message(exc: BaseException, hint: str = "") -> str:
         prefix = ("The model failed to load" if exc.phase in ("context", "draft")
                   else "Native llama runtime failed to load")
         return f"{prefix}: {reason}{hint}"
+    kind = runtime_failure_kind(reason)
+    if kind == "missing":
+        return ("The llama.cpp runtime is not installed, so no model can run."
+                f"{hint}\nInstall it with:  localm setup-llama")
+    if kind == "broken":
+        # load_lib's own text already gives the command for a wrong or partial build.
+        repair = ("" if "setup-llama" in reason
+                  else "\nRepair it with:  localm setup-llama --force")
+        return f"The llama.cpp runtime could not be started: {reason}{hint}{repair}"
     need = _newer_runtime_need(reason)
     if need:
         return (f"The model failed to load: this llama.cpp runtime does not know "
@@ -237,9 +259,42 @@ def _load_failure_message(exc: BaseException, hint: str = "") -> str:
                 f"runtime itself works; the context did not fit - try a smaller "
                 f"context (n_ctx), fewer GPUs (gpu_split_indices) or fewer GPU "
                 f"layers (n_gpu_layers).{hint}")
+    if reason.startswith(_TIMED_OUT_MSG):
+        return f"The model failed to load: {reason}{hint}"
+    if reason.startswith(_MODEL_REFUSED_MSG):
+        return f"llama.cpp could not load this model. {reason}{hint}"
     return (f"Native llama runtime failed to load: {reason}{hint}\n"
-            f"Provision or repair it with  localm setup-llama  "
-            f"(or set LLAMA_CPP_LIB to a working {lib_filename()}).")
+            f"Repair it with:  localm setup-llama --force")
+
+
+def _load_failure_error(exc: BaseException, hint: str = "") -> RuntimeError:
+    """:func:`_load_failure_message` of a failed native load as the error class
+    that names its reason. *hint*, when given, is the VRAM sentence, and makes
+    a load llama.cpp refused a lack of memory."""
+    from .llamacpp._loader import runtime_failure_kind
+    from .llamacpp._runner import NativeLoadCrashError, UnexpectedLoadError
+    message = _load_failure_message(exc, hint)
+    reason = str(exc).strip()
+    first = reason.splitlines()[0] if reason else type(exc).__name__
+    other = RuntimeError(message)
+    # A load notice shows the reason alone, without the commands of the message.
+    other.notice_detail = first
+    if isinstance(exc, UnexpectedLoadError):
+        return other
+    if isinstance(exc, NativeLoadCrashError):
+        return RuntimeCrashError(message, detail=first)
+    kind = runtime_failure_kind(reason)
+    if kind == "missing":
+        return RuntimeMissingError(message)
+    if kind == "broken":
+        # The one cause a repair does not fix keeps its own instruction.
+        return RuntimeBrokenError(message, detail=next(
+            (line for line in reason.splitlines() if "Visual C++" in line
+             and not line.startswith("Failed to load ")), ""))
+    if (hint.strip() or reason.startswith(_CONTEXT_FAILED_MSG)
+            or _CPU_BUFFER_FAILURE_RE.search(reason) or _BUFFER_FAILURE_RE.search(reason)):
+        return NotEnoughMemoryError(message, detail=hint.strip())
+    return other
 
 
 # Whether a load on this thread prints its after-load VRAM line from a thread
@@ -761,9 +816,10 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         missing = missing_split_parts(Path(self.model_path))
         if missing:
             names = ", ".join(p.name for p in missing)
-            raise FileNotFoundError(
+            raise SplitModelIncompleteError(
                 f"Split GGUF is incomplete - missing part(s): {names}. "
-                f"Re-run 'localm pull' to download all parts."
+                f"Re-run 'localm pull' to download all parts.",
+                detail=f"missing: {names}"
             )
         # A GGUF the loader cannot read (unsupported version, byte-swapped file)
         # or that is not a model (importance matrix) is refused here, before any
@@ -783,7 +839,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             raise UnsupportedModelRoleError(
                 f"{Path(self.model_path).name} is a vision projector (mmproj), "
                 f"not a model, so localm cannot chat with it. Load the model it "
-                f"belongs to; the projector is attached with --mmproj.")
+                f"belongs to; a projector is not loaded by itself.")
         from localm.model_manager import gguf_adapter_chat_refusal
         adapter_refusal = gguf_adapter_chat_refusal(Path(self.model_path))
         if adapter_refusal is not None:
@@ -804,13 +860,13 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         except FileNotFoundError:
             pass
         except OSError as exc:
+            why = exc.strerror or type(exc).__name__
             raise ModelFileUnreadableError(
-                _unreadable_message(Path(self.model_path).name,
-                                    exc.strerror or type(exc).__name__)) from exc
-        from localm.model_manager.gguf import gguf_truncated_reason
-        cut = gguf_truncated_reason(Path(self.model_path))
-        if cut is not None:
-            raise ModelFileDamagedError(_damaged_message(Path(self.model_path).name, cut))
+                _unreadable_message(Path(self.model_path).name, why), detail=why) from exc
+        from localm.model_manager.gguf import gguf_damaged_reason
+        damaged = gguf_damaged_reason(Path(self.model_path))
+        if damaged is not None:
+            raise _damaged_error(Path(self.model_path).name, damaged)
         # Weight types llama.cpp cannot read are refused; converting is the
         # user's choice.
         from localm.model_manager import gguf_repack
@@ -862,24 +918,26 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 if unreadable is not None:
                     raise ModelFileUnreadableError(
                         _unreadable_message(Path(self.model_path).name, unreadable,
-                                            reporter="llama.cpp")) from exc
+                                            reporter="llama.cpp"),
+                        detail=unreadable) from exc
                 damaged = _damaged_file_reason(exc)
                 if damaged is not None:
-                    raise ModelFileDamagedError(
-                        _damaged_message(Path(self.model_path).name, damaged,
-                                         reader="llama.cpp")) from exc
+                    raise _damaged_error(Path(self.model_path).name, damaged,
+                                         reader="llama.cpp") from exc
                 scale = weight_scale_refusal(str(exc))
                 if scale is not None:
                     raise ModelFileNeedsReconversionError(refusal_message(
                         Path(self.model_path).name, scale, _runtime_label(),
                         self._scale_repair_note)) from exc
                 if _is_newer_runtime_refusal(exc):
-                    raise ModelNeedsNewerRuntimeError(_load_failure_message(exc)) from exc
+                    raise ModelNeedsNewerRuntimeError(
+                        _load_failure_message(exc),
+                        detail=_newer_runtime_need(str(exc)) or "") from exc
                 vram_hint = self._load_failure_vram_hint()
                 split_note = getattr(self, "_split_fit_note", "")
                 if split_note:
                     vram_hint += f" {split_note}"
-                raise RuntimeError(_load_failure_message(exc, vram_hint)) from exc
+                raise _load_failure_error(exc, vram_hint) from exc
         finally:
             end_shared_gpu_reading()
 

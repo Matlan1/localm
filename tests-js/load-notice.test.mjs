@@ -20,7 +20,7 @@ const customCode = (extra) => ({
 });
 
 const failed = (extra) => ({
-  model: "Big", code: "load_failed", reason: "ran out of memory", fix: null, at: 200,
+  model: "Big", code: "refused", reason: "ran out of memory", fix: null, at: 200,
   owner: true, previous: "Small", ...extra,
 });
 
@@ -161,4 +161,59 @@ test("a stale notice for a person who may not change the setting still says who 
   const text = card(w).textContent;
   assert.match(text, /Only the person who runs this localm can allow it/);
   assert.doesNotMatch(text, /settings changed since/);
+});
+
+const reason = (code, extra) => failed({ code, reason: "DEVELOPER TEXT", detail: "", previous: null, kind: "chat", ...extra });
+
+test("each failure shows a plain sentence and offers one action", () => {
+  const expected = {
+    damaged: [/damaged, or it is not a model/, "Remove the model"],
+    files_missing: [/Files of this model are missing/, "Remove the model"],
+    unreadable: [/cannot open this model's file/, "Try again"],
+    unsupported: [/cannot chat with this file/, "Choose another model"],
+    reconvert: [/Download a newer conversion/, "Choose another model"],
+    newer_runtime: [/newer than the model runtime/, "Check for updates"],
+    runtime_missing: [/runtime that runs models is not installed/, "Install the runtime"],
+    runtime_broken: [/runtime that runs models did not start/, "Repair the runtime"],
+    no_memory: [/not enough free memory/, "Change the context size"],
+    crash: [/crashed while loading/, "Try again"],
+    load_failed: [/could not be loaded/, "Try again"],
+  };
+  for (const [code, [sentence, label]] of Object.entries(expected)) {
+    const w = load();
+    w.applyLoadNotices([reason(code)]);
+    assert.match(card(w).textContent, sentence, code);
+    assert.deepEqual(buttons(card(w)), [label, "Dismiss"], code);
+  }
+});
+
+test("a finding is shown under the sentence, and the developer text of a runtime failure is not", () => {
+  const w = load();
+  w.applyLoadNotices([reason("damaged", { detail: "the file ends early" })]);
+  assert.match(card(w).textContent, /the file ends early/);
+  assert.doesNotMatch(card(w).textContent, /DEVELOPER TEXT/);
+  w.applyLoadNotices([reason("runtime_missing", { at: 201 })]);
+  assert.doesNotMatch(card(w).textContent, /DEVELOPER TEXT/);
+});
+
+test("an action only the owner may take is not offered to anyone else", () => {
+  const w = load();
+  w.applyLoadNotices([reason("runtime_missing", { owner: false })]);
+  assert.deepEqual(buttons(card(w)), ["Dismiss"]);
+  assert.match(card(w).textContent, /Only the person who runs this localm can fix this/);
+});
+
+test("the runtime button starts the runtime setup", () => {
+  const w = load();
+  let started = 0;
+  w.installRuntimeFromElsewhere = () => { started += 1; };
+  w.applyLoadNotices([reason("runtime_missing")]);
+  card(w).querySelector("button").click();
+  assert.equal(started, 1);
+});
+
+test("a failed embedding model is not offered as a chat model to load", () => {
+  const w = load();
+  w.applyLoadNotices([reason("load_failed", { kind: "embedder" })]);
+  assert.deepEqual(buttons(card(w)), ["Dismiss"]);
 });

@@ -23,7 +23,7 @@ from localm.model_manager.gguf import (
     _GGUF_MIN_BYTES,
     _GGUF_SETTLE_SECONDS,
     _gguf_declared_min_size,
-    gguf_truncated_reason,
+    gguf_damaged_reason,
     _gguf_recently_written,
     _has_gguf_magic,
 )
@@ -150,7 +150,7 @@ class TestDeclaredSizeCheck:
         f.write_bytes(head + b"\0" * 4)
         assert f.stat().st_size == len(head) + 4
         assert _gguf_declared_min_size(f) == len(head)
-        assert gguf_truncated_reason(f) is None
+        assert gguf_damaged_reason(f) is None
 
     def test_a_file_found_complete_is_not_read_again_until_it_changes(self, tmp_path, monkeypatch):
         import localm.model_manager.gguf as gguf_mod
@@ -167,14 +167,14 @@ class TestDeclaredSizeCheck:
         data = _gguf_header([("weight.0", 2000)]) + b"\xAB" * 2000
         f.write_bytes(data)
 
-        assert gguf_truncated_reason(f) is None and gguf_truncated_reason(f) is None
+        assert gguf_damaged_reason(f) is None and gguf_damaged_reason(f) is None
         assert len(reads) == 1
 
         f.write_bytes(data[:-1500])
-        assert gguf_truncated_reason(f) is None, "cut inside the last tensor gives no signal"
+        assert gguf_damaged_reason(f) is None, "cut inside the last tensor gives no signal"
         assert len(reads) == 2
         os.utime(f, (1_000_000, 1_000_000))
-        assert gguf_truncated_reason(f) is None
+        assert gguf_damaged_reason(f) is None
         assert len(reads) == 3
 
     def test_complete_small_file_is_still_accepted(self, tmp_path):

@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- The card shown when a model cannot be loaded now says why in plain words, in all four languages, with one button for the fix: remove a damaged or missing model, install or repair the model runtime, try again, change the context size or check for updates. A damaged model file is reported as damaged even when no runtime is installed.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added

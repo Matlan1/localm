@@ -314,7 +314,10 @@ def test_unloading_an_engine_kicks_the_feed_even_when_the_backend_raises(recorde
 
 
 def test_loading_an_engine_kicks_the_feed_after_the_load_ends_either_way(recorder):
+    from localm.inference import load_notices
     from localm.inference.engine import Engine
+
+    load_notices.reset()
 
     def fake(fail):
         e = types.SimpleNamespace(
@@ -477,7 +480,7 @@ def test_loading_an_embedder_kicks_the_feed(recorder, monkeypatch, tmp_path):
     from localm.inference import embedder as emb
 
     p = tmp_path / "e.gguf"
-    p.write_bytes(b"0" * 1024)
+    p.write_bytes(b"GGUF\x03".ljust(1024, b"\0"))
     from tests._net_config import set_config
     set_config(monkeypatch, lambda: {"embedding_model": str(p), "n_gpu_layers": 0,
                                      "net_mode": "off"})
@@ -528,7 +531,7 @@ def test_loading_a_speech_model_kicks_the_feed(recorder, monkeypatch, tmp_path):
     monkeypatch.setattr(speech, "SpeechEngine", FakeEngine)
     monkeypatch.setattr(speech, "_choose_gpu_layers", lambda model, n_ctx: (0, None))
     gguf = tmp_path / "m.gguf"
-    gguf.write_bytes(b"GGUF" + b"m")
+    gguf.write_bytes(b"GGUF\x03".ljust(24, b"\0"))
     proj = tmp_path / "mmproj-m.gguf"
     proj.write_bytes(b"GGUF")
     model = speech.SpeechModel("m", str(gguf), str(proj))
@@ -548,7 +551,7 @@ def test_loading_a_reranker_kicks_the_feed(recorder, monkeypatch, tmp_path):
     from localm.inference import reranker as rr
 
     path = tmp_path / "r.gguf"
-    path.write_bytes(b"GGUF" + b"0" * 1024)
+    path.write_bytes(b"GGUF\x03".ljust(1028, b"\0"))
     monkeypatch.setattr(rr, "_check_head", lambda p: None)
     monkeypatch.setattr(emb, "_maybe_swap_for_embedder", lambda *a, **k: None)
     monkeypatch.setattr(emb, "_choose_embedder_gpu_layers", lambda p, cfg: (0, None))

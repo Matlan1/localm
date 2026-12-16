@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
 from localm.console import console
+from localm.inference.backends.base import NotEnoughMemoryError
 from localm.vram import VRAM_OVERHEAD_BYTES
 
 
@@ -2167,7 +2168,7 @@ class VramSizingMixin:
                 f"    - {label}:  {command}\n"
                 for label, command in self._vram_fit_options(
                     total, need, kv_cache, overhead, gpu_layers))
-            raise RuntimeError(
+            raise NotEnoughMemoryError(
                 f"Context too large for available VRAM: this load needs "
                 f"roughly {need / 1024**3:.1f} GB ({ctx_hint}) but "
                 f"{ceiling}.\n"
@@ -2177,7 +2178,9 @@ class VramSizingMixin:
                 f"localm config n_gpu_layers_auto true\n"
                 f"    - Let localm auto-size the context:  "
                 f"localm config ctx_auto true\n"
-                f"  {_GUI_PLACES_NOTE}"
+                f"  {_GUI_PLACES_NOTE}",
+                detail=f"needs about {need / 1024**3:.1f} GB, the GPU has "
+                       f"{total / 1024**3:.1f} GB"
             )
         if free >= need:
             return
