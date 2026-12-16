@@ -296,13 +296,13 @@ class TestStatusRoute:
         assert seen[scoped].json()["can_change"] is False
 
     def test_a_path_the_owner_named_is_withheld_from_a_key_without_owner_rights(
-            self, rag_app, home, monkeypatch):
+            self, rag_app, home, monkeypatch, tmp_path):
         from fastapi.testclient import TestClient
         from localm import auth
         owner = "owner-key-rerank-named-path"
         with TestClient(rag_app) as c:
             _index(c)
-            _set(home, rag_rerank_model=str(home / "private-folder" / "r.gguf"))
+            _set(home, rag_rerank_model=str(tmp_path / "private-folder" / "r.gguf"))
             monkeypatch.setenv("LOCALM_API_KEY", owner)
             scoped = auth.create_key("reader", ["rag"],
                                      plugin_scopes=["rag"])["key"]
