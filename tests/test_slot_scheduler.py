@@ -1756,8 +1756,8 @@ def test_a_growth_vram_cannot_create_is_made_in_system_ram_at_the_same_size(made
 
 def test_a_promised_reply_whose_growth_ram_cannot_hold_waits_and_then_completes(made):
     ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=True)
-    ctx.ram_fits = lambda target, offload_kqv: target <= 768
-    ctx.step_choice = _take_step
+    ctx.ram_fits = lambda target, offload_kqv: target <= 256
+    ctx.step_choice = lambda need, step, others: 64
     ctx.step_delay = 0.002
     sched = made(ctx, 2)
     first = sched.submit(PROMPTS[0], 1000, _Sampler())
@@ -1768,7 +1768,7 @@ def test_a_promised_reply_whose_growth_ram_cannot_hold_waits_and_then_completes(
                   lambda: results.__setitem__("b", _drain(second))], timeout=60)
     rest, reason = results["a"]
     assert (got + rest, reason) == _reference(PROMPTS[0], 1000)
-    assert any(target > 768 for target, _k in ctx.recreated)
+    assert any(target > 256 for target, _k in ctx.recreated)
     assert results["b"] == _reference(PROMPTS[1], 200)
 
 
