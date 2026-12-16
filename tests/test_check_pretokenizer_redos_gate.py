@@ -164,7 +164,7 @@ def test_a_new_name_for_a_measured_or_a_handled_list_passes(problems):
 def test_a_guarded_list_that_changed_fails(problems):
     found = problems(_vocab(gpt4o=GPT4O + "|x"))
     assert [p.split(" ", 1)[0] for p in found] == ["'gpt-4o'", "'llama4'", "'minimax-m2'"]
-    assert all("no longer uses the pattern list" in p for p in found)
+    assert all("no longer uses a pattern list" in p for p in found)
 
 
 def test_a_guarded_name_on_either_of_its_measured_lists_passes(redos):

@@ -392,8 +392,9 @@ def _runtime(monkeypatch, answers, identity="llama.cpp one"):
 
 
 def _answer(status, reason=""):
+    """An answer as ask_loader gives it: one that could not be asked is not answered."""
     from localm.model_manager.unread_tensors import LoaderAnswer
-    return LoaderAnswer(status, reason=reason)
+    return LoaderAnswer(status, reason=reason, answered=status != "unavailable")
 
 
 @pytest.mark.parametrize("status, reason, reads", [

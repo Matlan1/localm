@@ -177,6 +177,9 @@ _BUILTIN_PLUGINS = ("localm/plugins/builtin/*",)
 _WORKFLOWS = (".github/workflows/*",)
 _RERANK_CORPUS = ("tests/fixtures/rag_rerank_eval/*",)
 _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
+    "tests/test_amx_weights_windows.py": (_LOCALM_PY, "reads every localm/*.py for direct model loads"),
+    "tests/test_measured_sizing.py": (
+        ("localm/inference/backends/llamacpp/*.py",), "parses the llama.cpp binding's modules"),
     "tests/test_acestep_v1_runner.py": (
         ("localm/media/acestep_v1/*.py",),
         "parses every module of the ACE-Step engine for the packages it imports"),

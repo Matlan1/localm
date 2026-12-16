@@ -4,6 +4,7 @@ toolchain paths, the version-aware syntax check, and the build-tool test runners
 
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -108,6 +109,20 @@ def test_each_build_file_gives_its_language_and_version(tmp_path, files, expecte
     for name, text in files.items():
         (tmp_path / name).write_text(text)
     assert [(lang.name, lang.version) for lang in detect_languages(tmp_path)] == expected
+
+
+@pytest.mark.parametrize("name, text", [
+    (".python-version", "1" * 60_000),
+    ("setup.cfg", "\n" * 100_000),
+    ("CMakeLists.txt", "project(" * 25_000),
+    ("meson.build", "project(" * 25_000),
+    ("app.csproj", "<LangVersion>" + " " * 3_000),
+])
+def test_a_hostile_build_file_does_not_hold_the_detection_up(tmp_path, name, text):
+    (tmp_path / name).write_text(text, encoding="utf-8")
+    start = time.perf_counter()
+    detect_languages(tmp_path)
+    assert time.perf_counter() - start < 3
 
 
 def test_no_signal_gives_no_language(tmp_path):

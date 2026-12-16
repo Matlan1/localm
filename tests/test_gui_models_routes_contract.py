@@ -678,7 +678,7 @@ class TestVramEstimate:
         data = r.json()
         assert set(data) == {"model", "model_bytes", "weights", "kv_cache", "overhead",
                              "needed", "free", "held", "available", "total", "fits",
-                             "loading", "approximate"}
+                             "loading", "approximate", "measured"}
         assert data["model"] == "m-b" and data["model_bytes"] == 0
         assert data["free"] == 6 * _GB and data["total"] == 8 * _GB
         assert data["fits"] is True and data["approximate"] is True

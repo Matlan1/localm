@@ -109,7 +109,12 @@ class TestHostileOffsets:
 
 
 class TestLazyBuildsArePinned:
-    def test_the_checked_builds_are_the_pinned_upstream_tag_and_its_rocm_builds(self):
+    def test_every_build_this_release_installs_is_a_checked_build(self):
         from localm.setup_llama import pins
-        assert gguf_mod.LAZY_CHECKED_BUILDS == {pins._PINNED_TAG, pins._ROCM_TAG,
-                                                pins._ROCM_BUILD}
+        assert {pins._PINNED_TAG, pins._MACOS_X64_TAG, pins._ROCM_TAG,
+                pins._ROCM_BUILD} <= gguf_mod.LAZY_CHECKED_BUILDS
+
+    def test_the_checked_builds_are_exactly_the_ones_whose_source_was_read(self):
+        assert gguf_mod.LAZY_CHECKED_BUILDS == {
+            "b13361", "b13170", "b1404", "b1404-cpu-b13170",
+            "b13029", "b1400", "b1400-cpu-b13029"}

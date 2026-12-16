@@ -203,7 +203,7 @@ def _first_line(path: Path) -> str:
 
 def _minor(version: str) -> str:
     """``3.13`` from ``3.13.1``, ``cpython-3.13``, ``pypy3.10``; "" when none."""
-    m = re.search(r"(\d+)\.(\d+)", version)
+    m = re.search(r"(\d{1,9})\.(\d{1,9})", version)
     return f"{m.group(1)}.{m.group(2)}" if m else ""
 
 
@@ -281,7 +281,7 @@ def _python(root: Path, names: set[str]) -> Optional[ProjectLanguage]:
             if isinstance(deps, dict) and isinstance(deps.get("python"), str):
                 spec, where = deps["python"], "pyproject.toml Poetry python"
     if not spec and "setup.cfg" in names:
-        m = re.search(r"^\s*python_requires\s*=\s*(.+)$", _read(root / "setup.cfg"), re.M)
+        m = re.search(r"^[ \t]*python_requires\s*=\s*(.+)$", _read(root / "setup.cfg"), re.M)
         if m:
             spec, where = m.group(1), "setup.cfg python_requires"
     if not spec and "setup.py" in names:
@@ -350,7 +350,16 @@ def _jvm(root: Path, names: set[str]) -> list[ProjectLanguage]:
     return found
 
 
-_CMAKE_LANG_RE = re.compile(r"project\s*\(([^)]*)\)", re.I | re.S)
+_PROJECT_OPEN_RE = re.compile(r"project\s*\(")
+_PROJECT_OPEN_FOLDED_RE = re.compile(r"project\s*\(", re.I)
+
+
+def _project_args(text: str, ignore_case: bool) -> Optional[str]:
+    """The text between the parentheses of the first ``project(`` call in
+    *text*, None when there is none or it is never closed."""
+    m = (_PROJECT_OPEN_FOLDED_RE if ignore_case else _PROJECT_OPEN_RE).search(text)
+    end = text.find(")", m.end()) if m else -1
+    return text[m.end():end] if end >= 0 else None
 
 
 def _c_family(root: Path, names: set[str]) -> list[ProjectLanguage]:
@@ -360,9 +369,9 @@ def _c_family(root: Path, names: set[str]) -> list[ProjectLanguage]:
     if "CMakeLists.txt" in names:
         text = _read(root / "CMakeLists.txt")
         sources.append("CMakeLists.txt")
-        m = _CMAKE_LANG_RE.search(text)
-        if m:
-            words = m.group(1).upper().split()
+        args = _project_args(text, True)
+        if args is not None:
+            words = args.upper().split()
             if "CXX" in words:
                 langs.add("cpp")
             if "C" in words:
@@ -377,11 +386,11 @@ def _c_family(root: Path, names: set[str]) -> list[ProjectLanguage]:
     if "meson.build" in names:
         text = _read(root / "meson.build")
         sources.append("meson.build")
-        head = re.search(r"project\s*\(([^)]*)\)", text, re.S)
-        if head:
-            if "'cpp'" in head.group(1) or '"cpp"' in head.group(1):
+        head = _project_args(text, False)
+        if head is not None:
+            if "'cpp'" in head or '"cpp"' in head:
                 langs.add("cpp")
-            if re.search(r"['\"]c['\"]", head.group(1)):
+            if re.search(r"['\"]c['\"]", head):
                 langs.add("c")
         for lang, pattern in (("cpp", r"cpp_std\s*=\s*(?:c|gnu)\+\+(\d+)"),
                               ("c", r"\bc_std\s*=\s*(?:c|gnu)(\d+)")):
@@ -426,8 +435,8 @@ def _dotnet(root: Path, entries: list[Path]) -> list[ProjectLanguage]:
         if any(f.name == lang for f in found):
             continue
         text = _read(proj)
-        m = re.search(r"<LangVersion>\s*([^<]+?)\s*</LangVersion>", text)
-        version = m.group(1) if m else ""
+        values = (v.strip() for v in re.findall(r"<LangVersion>([^<]*)</LangVersion>", text))
+        version = next((v for v in values if v), "")
         if not version:
             mm = re.search(r"<TargetFrameworks?>\s*([^<;]+)", text)
             version = mm.group(1).strip() if mm else ""

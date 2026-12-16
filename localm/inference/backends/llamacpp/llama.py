@@ -6294,10 +6294,12 @@ class LlamaCpp:
                     raise ContextCapacityExceededError(
                         f"A {target:,}-token context could not be created "
                         f"({type(failure).__name__}: {failure}); the {previous:,}-token "
-                        f"context is kept.") from failure
+                        f"context is kept."
+                        + context_refused_note(self._kv_cache_type)) from failure
                 raise ContextCapacityExceededError(
                     f"Not enough memory to create a {target:,}-token context, {where}; "
-                    f"the {previous:,}-token context is kept.")
+                    f"the {previous:,}-token context is kept."
+                    + context_refused_note(self._kv_cache_type))
             if had_draft_context:
                 self._disable_mtp("context-refused",
                                   "the main context could not be recreated at %d tokens" % target)

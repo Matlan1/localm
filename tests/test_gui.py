@@ -860,7 +860,8 @@ class TestVramEstimate:
                     "needed": 8 * _GB}
         calls = []
 
-        def estimate_for_file(path, n_ctx, n_gpu_layers, n_cpu_moe, *, measure):
+        def estimate_for_file(path, n_ctx, n_gpu_layers, n_cpu_moe, *, measure,
+                              free=None, total=None):
             calls.append(measure)
             return measured if measure else None
         with patch("localm.config.load_registry", return_value=reg), \
@@ -1002,7 +1003,8 @@ class TestVramEstimate:
 
     def test_the_held_share_comes_from_the_runtimes_figures_beside_a_measured_need(
             self, gui_app, tmp_path, monkeypatch):
-        def estimate_for_file(path, n_ctx, n_gpu_layers, n_cpu_moe, *, measure):
+        def estimate_for_file(path, n_ctx, n_gpu_layers, n_cpu_moe, *, measure,
+                              free=None, total=None):
             needed = 7 * _GB if n_ctx == 8192 else 9 * _GB
             return {"weights": needed, "kv_cache": 0, "overhead": 0, "needed": needed}
         monkeypatch.setattr(

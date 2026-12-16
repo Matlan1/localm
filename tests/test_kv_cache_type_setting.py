@@ -15,6 +15,7 @@ import pytest
 
 from localm import kv_cache
 from localm import settings_schema as ss
+from localm.inference.backends.base import ContextCapacityExceededError
 from localm.config import DEFAULT_CONFIG
 from localm.inference.backends.gguf import GgufBackend
 from localm.inference.backends.llamacpp import _draftmodel, _structs
@@ -327,7 +328,7 @@ class TestRefusalNamesTheSetting:
         llm = make_bare_llama(_model_ptr=111, _ctx_ptr=222, _ctx_capacity=512,
                               _kv_cache_type="q8_0")
         api, _seen = _recording_api(init_results=[None])
-        with patch(API, api), pytest.raises(RuntimeError) as err:
+        with patch(API, api), pytest.raises(ContextCapacityExceededError) as err:
             llm._prefill_fresh_context([1, 2, 3], needed=4096)
         assert "kv_cache_type" in str(err.value)
 

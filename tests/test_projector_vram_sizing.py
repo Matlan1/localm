@@ -81,7 +81,7 @@ def test_a_cpu_load_counts_the_projector_in_system_ram(tmp_path):
     assert v_read == read
     available = 10**7
     with patch("localm.sysstats.system_ram", return_value=(2 * available, available)), \
-            patch("localm.inference.backends.llamacpp._sizing.HOST_RAM_HEADROOM_BYTES", 0):
+            patch("localm.inference.backends.llamacpp._sizing.CTX_RAM_MARGIN_BYTES", 0):
         assert (vision._ram_ctx_tokens(0, 1)
                 == plain._ram_ctx_tokens(0, 1) - os.path.getsize(projector))
 

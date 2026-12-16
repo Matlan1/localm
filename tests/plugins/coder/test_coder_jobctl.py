@@ -171,7 +171,7 @@ def test_an_execv_restart_stops_a_kept_job(trees, monkeypatch):
     monkeypatch.setattr(hs, "_engine", None)
     job, tree = trees.start("run-a")
     jobctl.set_disposition(job.id, "keep")
-    monkeypatch.setattr(os, "execve",
+    monkeypatch.setattr(os, "execv",
                         lambda exe, argv, env=None: (_ for _ in ()).throw(SystemExit(0)))
     with pytest.raises(SystemExit):
         hs._do_restart()
