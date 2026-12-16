@@ -27,7 +27,7 @@ def _card(family: str) -> str:
 def _detection(family: str) -> Detection:
     fam = hwdetect.AMD_ROCM_FAMILIES[family]
     return Detection(vendors=["amd"], gpu_names="amd radeon(tm) graphics",
-                     gpu_archs=[fam.archs[-1]])
+                     gpu_archs=[[a for a in fam.archs if a not in fam.rocm_gaps][-1]])
 
 
 def _windows(monkeypatch, toolkit: bool = False) -> None:
@@ -59,6 +59,13 @@ def test_every_pinned_family_is_recognised_from_its_chip(family):
 def test_every_pinned_family_is_recommended_amd_rocm_on_windows(monkeypatch, family, toolkit):
     _windows(monkeypatch, toolkit)
     assert hwdetect.recommended_install_backend(_detection(family)) == "amd-rocm"
+
+
+@pytest.mark.parametrize("arch", [a for f in FAMILIES for a in hwdetect.AMD_ROCM_FAMILIES[f].rocm_gaps])
+def test_a_chip_its_family_build_leaves_out_is_recommended_hip_on_windows(monkeypatch, arch):
+    _windows(monkeypatch)
+    det = Detection(vendors=["amd"], gpu_names="amd radeon(tm) graphics", gpu_archs=[arch])
+    assert hwdetect.recommended_install_backend(det) == "hip"
 
 
 @pytest.mark.parametrize("family", FAMILIES)

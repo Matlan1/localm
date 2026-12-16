@@ -707,9 +707,9 @@ rem  `python -m localm.hwdetect` prints "<vendor> <install-backend>" - the same
 rem  arch-aware policy setup.sh uses, so the two installers can never drift. On
 rem  Windows NVIDIA gets cuda (the release ships a self-contained cudart bundle,
 rem  so it is out-of-the-box with no Toolkit and setup-llama falls back to vulkan
-rem  if the driver is too old). It also knows the self-contained gfx103X ROCm
-rem  build only fits AMD RX 6000 / unknown on Windows; a clearly newer/older AMD
-rem  card is steered to vulkan instead.
+rem  if the driver is too old). An AMD card gets the self-contained amd-rocm
+rem  build of its family, hip when no such build has its chip and the hip build
+rem  does, and vulkan when neither has it.
 echo.
 echo  Detecting graphics hardware ...
 set "VENDOR=none"

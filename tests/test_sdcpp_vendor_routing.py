@@ -45,10 +45,22 @@ def test_the_kernel_tables_were_read_from_the_pinned_release():
     assert pins.KERNELS_VERIFIED_TAG == pins.TAG
 
 
+#: Chips localm knows that no stable-diffusion.cpp ROCm archive has kernels for.
+NO_SDCPP_ROCM = ("gfx1170", "gfx1171")
+
+
+@pytest.mark.parametrize("plat", ["windows", "linux"])
+@pytest.mark.parametrize("arch", NO_SDCPP_ROCM)
+def test_a_chip_without_sdcpp_rocm_kernels_takes_vulkan(monkeypatch, plat, arch):
+    assert arch not in pins.ROCM_ARCHS.get(plat, ())
+    out = _route(monkeypatch, plat, ["amd"], archs=[arch])
+    assert out.backend == "vulkan" and out.note
+
+
 def test_the_rocm_archives_cover_every_amd_family_localm_knows():
     windows_only_missing = {"gfx90a", "gfx908"}
     for fam in hwdetect.AMD_ROCM_FAMILIES.values():
-        for arch in fam.archs:
+        for arch in (a for a in fam.archs if a not in NO_SDCPP_ROCM):
             assert arch in pins.ROCM_ARCHS["linux"], arch
             if arch not in windows_only_missing:
                 assert arch in pins.ROCM_ARCHS["windows"], arch

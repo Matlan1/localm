@@ -994,8 +994,8 @@ uv pip install -p .venv -e ./runtime >/dev/null 2>&1 || true
 # The RECOMMENDED backend comes from the SAME tested policy the Windows installer
 # uses (`python -m localm.hwdetect` -> "<vendor> <backend>"), so the two installers
 # can never drift: NVIDIA -> cuda (self-contained on both OSes), AMD -> hip when a
-# system ROCm/HIP toolkit is detected present (else vulkan; gfx103X on Windows
-# always gets the self-contained amd-rocm build regardless), Intel -> sycl on
+# system ROCm/HIP toolkit is detected present, else vulkan (on Windows: amd-rocm,
+# hip or vulkan by the card's chip, no toolkit needed), Intel -> sycl on
 # Windows (self-contained) or vulkan on Linux (sycl there needs a separate
 # oneAPI install), Apple Silicon -> metal, no GPU -> cpu.
 # setup-llama fetches the matching upstream build, so a tester never compiles by hand.

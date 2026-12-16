@@ -75,6 +75,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **The coder says what a number argument takes.** A call such as reading a file with the offset "465,510" is answered with one sentence instead of a Python error.
 - **A repaired NVFP4 or FP8 model keeps its integrity scan.** After localm rewrites the file to add the missing scales, a model that had a current scan result is scanned again, and findings you had accepted stay accepted when the new scan finds nothing else.
 - **The coder's session log records why a run was stopped.** A circuit-breaker stop, including a stop after you rejected several actions, is written to the log, not only shown on screen.
+- **On Windows each AMD chip gets a GPU runtime that contains it.** The RX 5000 series (gfx1010 to gfx1012), the Radeon 680M, 660M and 610M and the Steam Deck chip (gfx1033, gfx1035, gfx1036) now get the upstream ROCm (hip) build with AMD's libraries for that chip, instead of Vulkan or an RX 6000 build with no code for them; no toolkit is needed, and setup falls back to Vulkan if it cannot be completed. An update moves an existing amd-rocm install on such a chip to hip. gfx1170 and gfx1171 chips get their own ROCm build. The crash report, localm doctor and setup-llama name the same build. This rests on the GPU targets of the published builds, not on a run on those chips.
 
 ### Security
 

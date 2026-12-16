@@ -257,7 +257,8 @@ def test_a_chip_takes_only_an_amd_rocm_build_that_contains_it(monkeypatch, arch,
     det = Detection(vendors=["amd"], gpu_names="amd radeon(tm) graphics", gpu_archs=[arch])
     family = hwdetect.amd_rocm_family(det)
     assert (hwdetect.AMD_ROCM_FAMILIES[family].tag if family else None) == build
-    assert hwdetect.recommended_install_backend(det) == ("amd-rocm" if build else "vulkan")
+    pick = hwdetect.recommended_install_backend(det)
+    assert (pick == "amd-rocm") is bool(build), pick
     if build:
         assert arch in _ARCHIVE_TARGETS[build]
 

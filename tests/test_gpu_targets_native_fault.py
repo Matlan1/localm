@@ -6,6 +6,7 @@ is asserted on the real worker-death report."""
 
 import pytest
 
+from localm import diagnostics
 from localm.inference.backends.llamacpp import _gpu_targets as gt
 from localm.inference.backends.llamacpp import _loader
 from localm.inference.backends.llamacpp import _runner as runner_mod
@@ -115,3 +116,15 @@ class TestWorkerDeathReport:
         message = self._abort_message(monkeypatch, d)
         assert "Native inference fault" in message
         assert "setup-llama" not in message
+
+
+@pytest.mark.parametrize("arch, backend", [("gfx1035", "hip"), ("gfx900", "vulkan"),
+                                           ("gfx1201", "amd-rocm")])
+def test_the_hint_on_windows_names_a_runtime_that_has_the_chip(tmp_path, monkeypatch, arch, backend):
+    d = _runtime_dir(tmp_path, ["gfx1030", "gfx1031"])
+    monkeypatch.setattr(gt, "_cards", lambda _d: [Card(arch, False)])
+    monkeypatch.setattr(gt.sys, "platform", "win32")
+    monkeypatch.setattr(gt, "SETUP_COMMAND", "localm setup-llama --backend amd-rocm --force")
+    command = f"localm setup-llama --backend {backend} --force"
+    assert command in gt.unsupported_gpu_detail(d)
+    assert command in diagnostics.check_gpu_kernels(lambda: d).findings[0].text
