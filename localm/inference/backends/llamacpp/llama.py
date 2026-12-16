@@ -4449,8 +4449,10 @@ class LlamaCpp:
         is logged at WARNING: Windows moved part of the model's memory to
         system RAM, and replies run slower. Bytes of the new context the video
         memory guard let be created outside video memory are not counted as
-        moved. The bytes moved are kept as
-        ``memory_pushed_out`` until the model is reloaded."""
+        moved. The context is then made again at once with its KV cache in
+        system RAM (:meth:`_kv_to_ram_in_place`); only when that cannot be done
+        are the bytes moved kept as ``memory_pushed_out`` until the model is
+        reloaded."""
         model = self._model_ptr
         if not model:
             raise RuntimeError("Model not loaded")
@@ -4486,14 +4488,48 @@ class LlamaCpp:
         after = _paged_gpu_bytes() if before is not None else None
         moved = max(0, self._spill_moved(target, before, after) - self._born_outside)
         if moved > self._KV_SPILL_BYTES:
-            self.memory_pushed_out = max(self.memory_pushed_out, moved)
             from localm.debuglog import logger as _dbg
+            if self._kv_to_ram_in_place(model, target, moved):
+                return
+            self.memory_pushed_out = max(self.memory_pushed_out, moved)
             _dbg.warning("gguf slots: creating the %d-token context moved %d MiB of this "
                          "process's GPU memory to system RAM (shared GPU memory); replies "
                          "run slower until the model is reloaded", target,
                          moved // 1024 ** 2)
         self._ctx_capacity = target
         self._place_kv(target, offload_kqv)
+
+    def _kv_to_ram_in_place(self, model, target: int, moved: int) -> bool:
+        """After creating the *target*-cell context with its KV cache in VRAM
+        moved *moved* bytes of this process's video memory out of VRAM: create
+        it again, the same size, with the KV cache in system RAM, which leaves
+        the VRAM the KV cache took for what was moved out. Asks ``_ram_check``
+        first. True, with the context recorded (``_ctx_capacity``,
+        :meth:`_place_kv`) and logged at INFO, when that context was made;
+        False, with a context of *target* cells and the KV cache in VRAM made
+        again, when RAM does not hold it or it could not be created (logged at
+        INFO). Raises RuntimeError when neither can be created. Caller holds
+        ``_gen_lock``."""
+        from localm.debuglog import logger as _dbg
+        ram_check = getattr(self, "_ram_check", None)
+        if ram_check is not None and ram_check(target, False, 0, target, True) == "no":
+            _dbg.info("gguf slots: the %d-token context keeps its KV cache in VRAM: system "
+                      "RAM does not hold it either", target)
+            return False
+        try:
+            self._new_slots_context(model, target, False)
+        except Exception as exc:
+            _dbg.info("gguf slots: the %d-token context with its KV cache in system RAM "
+                      "could not be created (%s); it is made again in VRAM", target, exc)
+            self._new_slots_context(model, target, True)
+            return False
+        self._ctx_capacity = target
+        self._place_kv(target, False)
+        _dbg.info("gguf slots: creating the %d-token context moved %d MiB of this process's "
+                  "GPU memory to system RAM; it is made again with its KV cache in system "
+                  "RAM, so that memory comes back to VRAM, and replies run slower than with "
+                  "the KV cache in VRAM", target, moved // 1024 ** 2)
+        return True
 
     def _spill_moved(self, target: int, before, after) -> int:
         """Bytes the creation of the *target*-cell context moved to shared

@@ -32,13 +32,29 @@ def _rebuild(readings, offload_kqv=True, llm=None):
     return llm, len(seen)
 
 
-def test_memory_pushed_to_system_ram_is_warned_once_and_the_context_kept(caplog):
-    with caplog.at_level(logging.WARNING, logger="localm"):
+def test_memory_pushed_to_system_ram_makes_the_context_again_with_its_kv_in_ram(caplog):
+    with caplog.at_level(logging.INFO, logger="localm"):
         llm, created = _rebuild([300 * MIB, 300 * MIB + 1600 * MIB])
+    assert created == 2
+    assert llm._ctx_capacity == 24576 and llm._offload_kqv is False
+    assert llm.memory_pushed_out == 0
+    said = [r for r in caplog.records if "made again with its KV cache in system RAM"
+            in r.getMessage()]
+    assert len(said) == 1 and "moved 1600 MiB" in said[0].getMessage()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_a_push_out_ram_cannot_hold_keeps_the_kv_in_vram_and_warns(caplog):
+    llm = make_bare_llama(_model_ptr=111, _ctx_ptr=None, n_parallel=2)
+    llm._ram_check = lambda target, kqv, carried, current, current_kqv: (
+        "fits" if kqv else "no")
+    with caplog.at_level(logging.INFO, logger="localm"):
+        llm, created = _rebuild([300 * MIB, 300 * MIB + 1600 * MIB], llm=llm)
     assert created == 1
-    warned = [r for r in caplog.records if "moved 1600 MiB" in r.getMessage()]
+    assert llm._offload_kqv is True and llm.memory_pushed_out == 1600 * MIB
+    warned = [r for r in caplog.records if "moved 1600 MiB" in r.getMessage()
+              and r.levelno == logging.WARNING]
     assert len(warned) == 1
-    assert llm._ctx_capacity == 24576 and llm._offload_kqv is True
 
 
 def test_a_context_within_vram_is_not_warned(caplog):
@@ -48,15 +64,16 @@ def test_a_context_within_vram_is_not_warned(caplog):
     assert not [r for r in caplog.records if "system RAM" in r.getMessage()]
 
 
-@pytest.mark.parametrize("delta_mib, moved_mib", [(1600, 0), (1800, 600)])
+@pytest.mark.parametrize("delta_mib, made_again", [(1600, False), (1800, True)])
 def test_bytes_the_guard_let_be_created_outside_are_not_counted_as_moved(
-        monkeypatch, delta_mib, moved_mib):
+        monkeypatch, delta_mib, made_again):
     def create(create_params, params, ram_holds_kv=None):
         monkeypatch.setattr(llama_mod._alloc_guard, "born_outside", 1200 * MIB)
         return create_params(params), False
     monkeypatch.setattr(llama_mod._alloc_guard, "create_with_ram_retry", create)
-    llm, _created = _rebuild([300 * MIB, (300 + delta_mib) * MIB])
-    assert llm.memory_pushed_out == moved_mib * MIB
+    llm, created = _rebuild([300 * MIB, (300 + delta_mib) * MIB])
+    assert created == (2 if made_again else 1)
+    assert llm._offload_kqv is (not made_again)
 
 
 @pytest.mark.parametrize("offload_kqv,readings", [(False, []), (True, [None])])
