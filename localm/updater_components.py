@@ -1772,7 +1772,8 @@ def replay_aside(venv: Path, *, discard_snapshot: bool = True) -> list:
         return errors
     if state["snapshot"] and discard_snapshot and _holds_copy(Path(state["snapshot"]), copy):
         discard(Path(state["snapshot"]))
-    _clear_moved_aside(venv)
+    if discard_snapshot:
+        _clear_moved_aside(venv)
     return []
 
 
@@ -1784,15 +1785,14 @@ def _holds_copy(snapshot: Path, copy: Path) -> bool:
 
 
 def settle_aside(venv: Path) -> list:
-    """The files moved aside out of *venv* are replaced: the journal says so and the
-    folder is deleted. Returns one line when the journal could not be written, in which
-    case nothing is deleted."""
+    """The files moved aside out of *venv* are replaced: the journal says so. The folder
+    is left for :func:`_clear_moved_aside`, which the caller runs after it discarded the
+    snapshot. Returns one line when the journal could not be written."""
     try:
         if aside_open(venv):
             _journal_write(venv, {"end": "synced"})
     except OSError as e:
         return [f"{_journal_path(venv)}: {e}"]
-    _clear_moved_aside(venv)
     return []
 
 

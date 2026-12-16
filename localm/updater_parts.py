@@ -423,7 +423,10 @@ def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable) ->
         except OSError:
             kept = True
         if not kept:
+            # The venv copy is discarded before the aside folder is cleared. See
+            # test_a_repair_run_while_its_command_program_runs_leaves_no_copy_of_the_venv.
             uc.discard(snap)
+            uc._clear_moved_aside(venv)
 
 
 def repair(*, installed=None, defer: bool = False, runner: Optional[Callable] = None,

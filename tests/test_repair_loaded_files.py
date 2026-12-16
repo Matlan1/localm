@@ -160,7 +160,8 @@ def test_put_back_aside_moves_back_only_what_is_missing_and_says_what_is_gone(tm
     for original, moved in ((kept, aside_kept), (gone, aside_gone), (lost, aside_lost)):
         uc._journal_write(venv, {"move": [str(original), str(moved)]})
     errors = uc.put_back_aside(venv)
-    assert kept.read_text() == "new" and gone.read_text() == "old"
+    assert kept.read_text() == "old" and gone.read_text() == "old"
+    assert [p.read_text() for p in aside.glob("displaced-*-kept.pyd")] == ["new"]
     assert len(errors) == 1 and "lost.pyd" in errors[0] and "is not there" in errors[0]
     assert len(uc.aside_pending(venv)) == 3
     assert uc._clear_moved_aside(venv) is False and aside.is_dir()
@@ -468,25 +469,29 @@ def test_a_temporary_copy_that_cannot_be_deleted_does_not_keep_the_journal_open(
     assert program.read_bytes() == ORIGINAL
 
 
-def test_the_running_image_left_in_the_aside_folder_is_deleted_by_a_later_start(own_program):
-    venv, program = own_program
-    shutil.copy2(Path(os.environ["SystemRoot"]) / "System32" / "ping.exe", program)
-    running = subprocess.Popen([str(program), "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL,
-                               creationflags=subprocess.CREATE_NO_WINDOW)
+def test_a_repair_run_while_its_command_program_runs_leaves_no_copy_of_the_venv(repair):
+    root, run = repair
+    venv = root / ".venv"
+    info = site(root) / "localm-0.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Name: localm\nVersion: 0.0\n", encoding="utf-8")
+    (info / "RECORD").write_text("localm-0.0.dist-info/METADATA,,\nlocalm-0.0.dist-info/RECORD,,\n"
+                                 "../../Scripts/localm.exe,,\n", encoding="utf-8")
+    program = venv / "Scripts" / "localm.exe"
+    program.write_bytes(ORIGINAL)
+    folder = venv.parent / ".venv.localm-replaced"
+    running = _run(program)
     try:
-        uc.move_replaced_aside(venv, [("localm", "0.0", False)])
-        program.unlink()
-        program.write_bytes(b"new program")
-        assert uc.settle_aside(venv) == []
-        folder = venv.parent / ".venv.localm-replaced"
-        assert folder.is_dir(), "the running image cannot be deleted while it runs"
+        note = updater_parts._reinstall_deps(root, runner=run, say=lambda _line: None)
+        assert note == "reinstalled localm and its dependencies"
+        assert not list(root.glob(".venv-*")), "the copy of the venv is deleted whole"
+        assert folder.is_dir(), "the running program's file waits in the aside folder"
         assert not uc.aside_open(venv)
     finally:
         running.kill()
         running.wait()
     assert uc.replay_aside(venv) == []
     assert not folder.exists()
-    assert program.read_bytes() == b"new program"
 
 
 def test_a_command_program_that_is_running_can_be_deleted_by_uv_after_the_move(repair):
