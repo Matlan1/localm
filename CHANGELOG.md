@@ -11,10 +11,6 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
-### Fixed
-
-- The card shown when a model cannot be loaded now says why in plain words, in all four languages, with one button for the fix: remove a damaged or missing model, install or repair the model runtime, try again, change the context size or check for updates. A damaged model file is reported as damaged even when no runtime is installed.
-
 ## [0.3.6] - 2026-12-16
 
 ### Added
@@ -177,6 +173,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **A stall notice and the stall part of a bug report now name what stalled.** The "server was blocked" notice used to say "Python was busy" even when the sampled frame was the event loop waiting for work, which proved nothing; it now tells apart a thread that held the Python interpreter (with its stack), the event loop busy in a call, a call into native code, and a stall of the whole process or the PC (the process was not scheduled, as with heavy paging while a model loads). The stall part of a report carries what the server was doing (model load and its last status, jobs, requests in flight), the stacks of all threads, free memory, commit charge, paging file use and GPU memory, whether the desktop's windows answered, and the log lines around the stall; every bug report also carries the PC's memory and GPU memory and what the server is doing when it is made. A stall text that cannot be collected or redacted is reported as "not collected" with the reason, never left out silently.
 - **A download no longer overwrites another file of the same name.** `localm pull` of two files with the same name from two folders of a repository (for example two `config.json` or two `diffusion_pytorch_model.safetensors`) no longer replaces the first file under its registry entry: each keeps its repository folder and gets its own entry.
 - **A reply that runs out of room is no longer thrown away.** When a coder reply ends in the middle of writing a file, the lines it finished are kept and the model is asked for only the rest, which is joined to them; where it is not clear which line the rest starts at, the model is asked for that line instead of a guess; the file is written once it is whole, a call that makes no progress twice in a row ends the run with what was kept, and a file left unfinished is named at the end of the run. On a localm server the coder no longer works under a fixed reply limit (4096 tokens at first): every request may use all the room the context window has. A running reply whose context had to grow no longer ends because the copy of its cache did not fit in RAM beside the larger context: the context grows as far as both fit, and where only the larger context fits, the cache is read in again with the prompt progress shown.
+- The card shown when a model cannot be loaded now says why in plain words, in all four languages, with one button for the fix: remove a damaged or missing model, install or repair the model runtime, try again, change the context size or check for updates. A damaged model file is reported as damaged even when no runtime is installed.
 
 ### Security
 
