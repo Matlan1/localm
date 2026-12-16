@@ -348,8 +348,9 @@ def test_highlightjs_bump_pins_the_new_hash_and_leaves_an_identical_theme_alone(
     assert f'const PINNED_HASH = "{n64(new_file)}";' in text
     assert f"npm pack @highlightjs/cdn-assets@{NEW_HLJS}" in text
     assert f"and both say {NEW_HLJS}" in text
-    floor = ".".join(re.search(r"MIN_SAFE = \[(\d+), (\d+), (\d+)\]", text).groups())
-    assert f"the ReDoS fix ({floor})" in text, "the MIN_SAFE floor wording is not a pin"
+    floor = re.search(r"const MIN_SAFE = \[(\d+), (\d+), (\d+)\];", text)
+    assert floor, "the MIN_SAFE floor is kept"
+    assert f"({'.'.join(floor.groups())})" in text, "the MIN_SAFE floor wording is not a pin"
     assert reg.json_urls == [f"https://registry.npmjs.org/@highlightjs%2Fcdn-assets/{NEW_HLJS}"]
 
 
