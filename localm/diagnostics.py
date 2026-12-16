@@ -328,9 +328,9 @@ def check_gpu_kernels(find_binary_dir: Optional[Callable] = None) -> Optional[Ch
         binary_dir = override[0]
     if not binary_dir:
         return None
-    from localm.inference.backends.llamacpp._gpu_targets import (SETUP_COMMAND,
-                                                                 cards_and_kernels,
+    from localm.inference.backends.llamacpp._gpu_targets import (cards_and_kernels,
                                                                  is_integrated,
+                                                                 setup_command,
                                                                  used_cards)
     from localm.setup_llama import HipLibrariesError
     try:
@@ -364,7 +364,7 @@ def check_gpu_kernels(find_binary_dir: Optional[Callable] = None) -> Optional[Ch
     return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
         FAIL, f"the ROCm runtime has no GPU kernels for your GPU ({', '.join(missing)}); "
               f"it was built for {', '.join(sorted(have))}, so a model load on this GPU "
-              f"aborts. Install the runtime for your card with: {SETUP_COMMAND}",
+              f"aborts. Install the runtime for your card with: {setup_command(missing)}",
         hints=tuple(hints[len(unused):]))])
 
 
