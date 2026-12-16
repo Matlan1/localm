@@ -3611,7 +3611,7 @@ def gguf_context_length(path: Path, meta: Optional[dict] = None) -> Optional[int
 # (``seq_length`` in its ``config.json``), by ``(embedding_length, block_count)``.
 # Past it the original code rescales positions and attention per prompt length;
 # llama.cpp cannot, so a GGUF of such a model is only exact up to this window.
-QWEN_V1_WINDOWS = {(2048, 24): 8192, (4096, 32): 8192, (5120, 40): 2048, (8192, 80): 32768}
+QWEN_V1_WINDOWS: dict[tuple, int] = {(2048, 24): 8192, (4096, 32): 8192, (5120, 40): 2048, (8192, 80): 32768}
 
 
 def gguf_window_limit(path: Path, meta: Optional[dict] = None) -> Optional[tuple]:

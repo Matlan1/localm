@@ -15,6 +15,7 @@ import importlib
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 
 def _model_class(transformers, config: dict):
@@ -42,8 +43,9 @@ def main(argv: list[str]) -> int:
             importlib.import_module(module).register()
         from localm.inference.backends.awq import register_native_awq_quantizer
         register_native_awq_quantizer()
-        _model, info = _model_class(transformers, config).from_pretrained(
+        loaded: Any = _model_class(transformers, config).from_pretrained(
             str(folder), device_map="meta", output_loading_info=True, trust_remote_code=False)
+        _model, info = loaded
     except Exception as exc:  # noqa: BLE001 - the parent reports it as a model that could not be built.
         print("ERROR " + " ".join(f"{type(exc).__name__}: {exc}".split())[:300], flush=True)
         return 0

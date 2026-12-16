@@ -30,7 +30,7 @@ import base64
 import math
 import os
 import unicodedata
-from typing import Collection, Optional, Union
+from typing import Any, Collection, Literal, Optional, Union, cast
 
 import torch
 import torch.nn.functional as F
@@ -77,7 +77,8 @@ class QwenV1Config(PretrainedConfig):
         self.use_cache_quantization = use_cache_quantization
         self.softmax_in_fp32 = softmax_in_fp32
         self.seq_length = seq_length
-        super().__init__(tie_word_embeddings=tie_word_embeddings, **kwargs)
+        kwargs["tie_word_embeddings"] = tie_word_embeddings
+        super().__init__(**kwargs)
         if not isinstance(seq_length, int) or seq_length < 2:
             raise ValueError("Qwen v1 config.json has no usable seq_length")
         if use_cache_quantization:
@@ -171,7 +172,7 @@ def _apply_rotary(t: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torc
 class QwenV1Attention(nn.Module):
     def __init__(self, config: QwenV1Config):
         super().__init__()
-        self.seq_length = config.seq_length
+        self.seq_length = cast(int, config.seq_length)
         self.hidden_size = config.hidden_size
         self.num_heads = config.num_attention_heads
         self.head_dim = config.hidden_size // config.num_attention_heads
@@ -272,8 +273,8 @@ class QwenV1Model(QwenV1PreTrainedModel):
     def get_input_embeddings(self):
         return self.wte
 
-    def set_input_embeddings(self, new_embeddings):
-        self.wte = new_embeddings
+    def set_input_embeddings(self, value):
+        self.wte = value
 
     def _rotary(self, length: int, alpha: float, device) -> tuple:
         """``cos`` and ``sin`` ``(1, length, 1, rotary_dim)`` at NTK *alpha*, computed on
@@ -462,7 +463,7 @@ class QWenTokenizer(PreTrainedTokenizer):
     def get_vocab(self) -> dict:
         return self.mergeable_ranks
 
-    def convert_tokens_to_ids(self, tokens):
+    def convert_tokens_to_ids(self, tokens) -> Any:
         if isinstance(tokens, (str, bytes)):
             return self._id_of(tokens)
         return [self._id_of(token) for token in tokens]
@@ -481,14 +482,15 @@ class QWenTokenizer(PreTrainedTokenizer):
                 raise ValueError("Adding unknown special tokens is not supported")
         return 0
 
-    def save_vocabulary(self, save_directory: str, **kwargs) -> tuple:
-        path = os.path.join(save_directory, "qwen.tiktoken")
+    def save_vocabulary(self, save_directory: str, filename_prefix: Optional[str] = None) -> tuple[str]:
+        prefix = f"{filename_prefix}-" if filename_prefix else ""
+        path = os.path.join(save_directory, prefix + "qwen.tiktoken")
         with open(path, "w", encoding="utf8") as out:
             for token, rank in self.mergeable_ranks.items():
                 out.write(base64.b64encode(token).decode("utf8") + " " + str(rank) + "\n")
         return (path,)
 
-    def tokenize(self, text: str, allowed_special: Union[set, str] = "all",
+    def tokenize(self, text: str, allowed_special: Union[set, Literal["all"]] = "all",
                  disallowed_special: Union[Collection, str] = (), **kwargs) -> list:
         text = unicodedata.normalize("NFC", text)
         return [self.decoder[t] for t in self._encoding.encode(
@@ -525,13 +527,13 @@ class QWenTokenizer(PreTrainedTokenizer):
     def _tokenize(self, text: str, **kwargs):
         raise NotImplementedError
 
-    def _decode(self, token_ids, skip_special_tokens: bool = False, errors: str = None,
-                **kwargs) -> str:
+    def _decode(self, token_ids, skip_special_tokens: bool = False,
+                clean_up_tokenization_spaces: Optional[bool] = None, **kwargs) -> str:
         if isinstance(token_ids, int):
             token_ids = [token_ids]
         if skip_special_tokens:
             token_ids = [i for i in token_ids if i < self.eod_id]
-        return self._encoding.decode(token_ids, errors=errors or self.errors)
+        return self._encoding.decode(token_ids, errors=kwargs.get("errors") or self.errors)
 
 
 def register() -> bool:

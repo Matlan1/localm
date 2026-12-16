@@ -246,7 +246,7 @@ def check_gguf(path, names: Sequence[str], architecture: Optional[str], report, 
     answer = ask_loader(path)
     if answer.status == "accepted":
         report.checked.append("llama.cpp accepts the tensor table (it uses every tensor in the file)")
-    elif answer.status == "extra":
+    elif answer.status == "extra" and answer.expected is not None and answer.built is not None:
         extra = answer.expected - answer.built
         found = unused_candidates(names)
         hint = (f"; the tensors that look unused: {_listed(found)}" if found
@@ -260,8 +260,8 @@ def check_gguf(path, names: Sequence[str], architecture: Optional[str], report, 
         report.not_judged.append(f"{label}: the installed llama.cpp does not know this model type yet "
                                  f"({answer.reason}), so which tensors it uses could not be compared; this says "
                                  "nothing about the file")
-    elif answer.status == "scale":
-        _scale_refusal(path, answer, report)
+    elif answer.status == "scale" and answer.scale is not None:
+        _scale_refusal(path, answer.scale, report)
     elif answer.status == "unavailable":
         report.not_judged.append(f"{label}: tensors the loader does not use were not checked ({answer.reason})")
     else:
@@ -269,7 +269,7 @@ def check_gguf(path, names: Sequence[str], architecture: Optional[str], report, 
         report.incomplete.append(f"{label}: the loader could not read this file ({answer.reason})")
 
 
-def _scale_refusal(path, answer: LoaderAnswer, report) -> None:
+def _scale_refusal(path, scale: tuple, report) -> None:
     """Add to *report* what a refusal for a missing or unusable weight scale means. localm adds
     the missing scale values itself when it loads the file (``gguf_scale_repair``), so a file the
     repair can fix loads and is not incomplete: the check of its tensors was not made, and the
@@ -277,7 +277,7 @@ def _scale_refusal(path, answer: LoaderAnswer, report) -> None:
     from .weight_scale import ScaleRefusal, refusal_message
     from . import gguf_scale_repair
     from .gguf import split_gguf_parts
-    tensor, tensor_type, missing = answer.scale
+    tensor, tensor_type, missing = scale
     note = None
     if missing:
         if split_gguf_parts(path.name) is not None:

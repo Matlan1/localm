@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import itertools
 import json
+from pathlib import Path
 
 import pytest
 
@@ -136,3 +137,10 @@ def test_auto_tokenizer_loads_the_folder_without_trust_and_chat_uses_chatml(tmp_
 
 def test_a_processor_lookup_of_the_tokenizer_finds_the_tokenizer_itself(tokenizer):
     assert getattr(tokenizer, "tokenizer", tokenizer) is tokenizer
+
+
+def test_the_vocabulary_is_saved_under_the_prefix_it_was_asked_for(tmp_path, tokenizer):
+    plain = tokenizer.save_vocabulary(str(tmp_path))
+    named = tokenizer.save_vocabulary(str(tmp_path), filename_prefix="copy")
+    assert [Path(p).name for p in (*plain, *named)] == ["qwen.tiktoken", "copy-qwen.tiktoken"]
+    assert Path(named[0]).read_bytes() == Path(plain[0]).read_bytes()

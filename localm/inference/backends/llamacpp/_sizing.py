@@ -408,6 +408,7 @@ class VramSizingMixin:
     model_path: str
     n_ctx: int
     n_gpu_layers: int
+    n_ctx_max: Optional[int]
 
     # Rough VRAM headroom for KV cache + compute buffers beyond model weights,
     # single-sourced from localm.vram.

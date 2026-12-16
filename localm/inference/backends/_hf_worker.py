@@ -2092,7 +2092,7 @@ class HFWorker:
         torch = _require_torch()
         from localm.model_manager import folder_code
         if transformers_classes:
-            own_module = folder_code.LOCALM_OWN_TYPES.get(_config_model_type(self.model_path))
+            own_module = folder_code.LOCALM_OWN_TYPES.get(_config_model_type(self.model_path) or "")
             if own_module is not None:
                 import importlib
                 importlib.import_module(own_module).register()
