@@ -44,7 +44,7 @@ def ram_available():
 
 def warm_math(torch) -> None:
     """Run one matrix multiply and one attention call on the CPU, so the math libraries
-    take their working memory (about 2 GB, once per process) before a job measures it."""
+    have taken their working memory when the process size is read."""
     with torch.inference_mode():
         a = torch.zeros(256, 1024)
         torch.matmul(a, torch.zeros(1024, 1024))
