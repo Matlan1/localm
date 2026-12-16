@@ -123,7 +123,7 @@ class TestPlan:
         fake_reranker.names[:] = ["a", "b"]
         plan = rr.rerank_plan()
         assert plan.fn is None and "several rerankers are installed (a, b)" in plan.note
-        assert "Reranker model" in plan.note
+        assert "Knowledge page" in plan.note and "rag_rerank_model" in plan.note
         _set(home, rag_rerank_model="b")
         assert rr.rerank_plan().model == "b"
 

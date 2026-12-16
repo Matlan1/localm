@@ -177,6 +177,12 @@ _BUILTIN_PLUGINS = ("localm/plugins/builtin/*",)
 _WORKFLOWS = (".github/workflows/*",)
 _RERANK_CORPUS = ("tests/fixtures/rag_rerank_eval/*",)
 _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
+    "tests/test_acestep_v1_runner.py": (
+        ("localm/media/acestep_v1/*.py",),
+        "parses every module of the ACE-Step engine for the packages it imports"),
+    "tests/test_gui_link_colours.py": (
+        ("localm/plugins/gui/static/*", "localm/plugins/builtin/*/static/*"),
+        "reads every GUI script and stylesheet for link classes and their colours"),
     "tests/test_update_gate.py": (
         ("localm/update_mechanism/*.py", "*.bat", "*.sh", "launcher.pyw", "installer/gui.py"),
         "builds its install from the update mechanism and reads every launch script"),
