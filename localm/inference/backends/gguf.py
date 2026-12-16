@@ -1561,7 +1561,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         (``fits_ram`` or ``fits_commit``) and fails for lack of memory
         (:func:`_read_failed_for_memory`) is run once more with the model file
         memory-mapped: the user is told, and *decision* is returned as
-        ``read_failed``. The first failure is raised when that load fails too."""
+        ``read_failed``. When that load fails too, its failure is raised with the first
+        failure as its cause."""
         import time
         eligible = decision.use_mmap is False and decision.reason in ("fits_ram", "fits_commit")
         started = time.monotonic()
