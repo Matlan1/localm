@@ -11,10 +11,10 @@ from __future__ import annotations
 
 REPO = "LostRuins/koboldcpp"
 
-TAG = "v1.124.2"
+TAG = "v1.126.2"
 
 # What ``koboldcpp-launcher --version`` prints for this tag.
-VERSION = "1.124.2"
+VERSION = "1.126.2"
 
 _BASE_URL = f"https://github.com/{REPO}/releases/download/{TAG}/"
 
@@ -24,20 +24,20 @@ _BASE_URL = f"https://github.com/{REPO}/releases/download/{TAG}/"
 # Silicon build.
 ASSETS: dict[tuple[str, str], tuple[str, int, str]] = {
     ("windows", "cuda"): (
-        "koboldcpp.exe", 622841516,
-        "e306b58f9770fbca5265c7a0a6cc1c096d1bc3535a6d7e1f8e78c6810564faf7"),
+        "koboldcpp.exe", 660626255,
+        "2307290b5dd7d8a2c37975344627a10af892393c8dcf9a565ebe49b3e4406847"),
     ("windows", "nocuda"): (
-        "koboldcpp-nocuda.exe", 89911337,
-        "c66550f4852a03ba992132a55bc0b1bb401851967005f10a3b7b7434484aed14"),
+        "koboldcpp-nocuda.exe", 91750726,
+        "6943814a54ffdbf7b28d9097882cce866bbca237c35598ba91881932bf2234ac"),
     ("linux", "cuda"): (
-        "koboldcpp-linux-x64", 628981944,
-        "c66ae0106673c7d9c41bafcc92c95bc5a6256709e9d853e5e2255bf536c1b069"),
+        "koboldcpp-linux-x64", 668218528,
+        "13c5fc9bb3b389a1b6faf390a08c8c6eb7447e161b02b00161919dbfebdd654d"),
     ("linux", "nocuda"): (
-        "koboldcpp-linux-x64-nocuda", 107362352,
-        "e7bc9457030fbbc454248d801d9f6971fc4b2d3fd16e0aec71f064eed26a05f4"),
+        "koboldcpp-linux-x64-nocuda", 109352008,
+        "cbb0007d7b96ae6dc030af947601cf30f3ac1128f1c08eea9f6f96e80b1ea269"),
     ("macos-arm64", "metal"): (
-        "koboldcpp-mac-arm64", 68408816,
-        "f6424d36081a22ba8d3e6c89413dde39bc3b0c46c3d435cbd6118d49263e5973"),
+        "koboldcpp-mac-arm64", 71515536,
+        "46fdb957b6fd4313c8c4286229814f6339d1d6e3cf76ab2c369bafea88560472"),
 }
 
 

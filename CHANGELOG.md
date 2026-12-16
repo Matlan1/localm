@@ -11,6 +11,14 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Changed
+
+- **The managed ComfyUI moved from v0.47.0 to v0.49.0.** A new managed install gets it; for one you already have, run `localm comfy update --reinstall-requirements` so ComfyUI's own Python packages (its frontend and workflow templates) move with it.
+- **Native music runs KoboldCpp 1.126.2 (was 1.124.2).** Updating localm installs it on the next music generation.
+- **Setup and the Docker image install uv 0.13.16 (was 0.13.9)**, and the Docker image builds on the current Ubuntu 24.04 base.
+- **The CUDA 13 runtime fetched for Linux moved to CUDA 13.5.1** (cudart 13.5.76, cuBLAS 13.11.0.59), the matched pair of one CUDA release.
+- **The GUI bundles DOMPurify 3.5.1 and highlight.js 11.13.0** (were 3.4.18 and 11.12.0).
+
 ### Fixed
 
 - **Windows: a model no longer crashes its process when it is freed on Intel Xeons with AMX.** On Xeons whose llama.cpp CPU build uses AMX (Sapphire Rapids and newer), that build released the model's weight memory the wrong way, which corrupted the model process's memory: the process crashed whenever a model was freed, for example at an unload or a model switch. localm now loads weights on such a CPU without llama.cpp's extra CPU weight formats; other CPUs and Linux are unchanged.
