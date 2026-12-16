@@ -12,6 +12,7 @@ import pytest
 from localm.gpu_usage import PagedVram
 from localm.inference.backends.llamacpp import llama as llama_mod
 from tests._bare_llama import make_bare_llama
+from tests._thread_sleep import own_thread_only
 from tests.test_kv_cache_type_setting import API, _recording_api
 
 MIB = 1024 ** 2
@@ -148,7 +149,7 @@ def test_a_settled_reading_needs_three_in_a_row(monkeypatch):
     import sys
     slept = []
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr("time.sleep", lambda s: slept.append(s))
+    monkeypatch.setattr("time.sleep", own_thread_only(lambda s: slept.append(s)))
     monkeypatch.setattr("localm.gpu_usage.process_paged_vram",
                         _read_in_turn([500 * MIB, 500 * MIB, 2000 * MIB, 2010 * MIB, 2020 * MIB]))
     assert llama_mod._paged_gpu_bytes().paged == 2020 * MIB

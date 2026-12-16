@@ -112,8 +112,8 @@ class TestBackendRecordsGpuPlacement:
         b.effective_gpu_layers = 0
         _load(b, n_layers=32)
         assert [p for p in printed if "ctx auto" in p] == [
-            "[dim]  ctx auto : window may grow to 65,536 tokens (from free RAM)[/dim]"]
-        assert b.effective_ctx_max == 65536
+            "[dim]  ctx auto : window may grow to 2,129,920 tokens (from free RAM)[/dim]"]
+        assert b.effective_ctx_max == 2129920
 
     def test_offloaded_never_exceeds_true_total(self, tmp_path):
         # An effective_gpu_layers larger than the model's real layer count (e.g.

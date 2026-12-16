@@ -1758,7 +1758,7 @@ def test_a_growth_vram_cannot_create_is_made_in_system_ram_at_the_same_size(made
     assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
 
 
-def test_a_promised_reply_whose_growth_ram_cannot_hold_waits_and_then_completes(made):
+def test_a_promised_reply_whose_growth_ram_cannot_hold_ends_there_and_the_next_completes(made):
     ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256,
                       vram_fits=lambda t: t <= 1536)
     ctx.ram_fits = lambda target, offload_kqv: target <= 1536
@@ -1772,9 +1772,11 @@ def test_a_promised_reply_whose_growth_ram_cannot_hold_waits_and_then_completes(
     _run_threads([lambda: results.__setitem__("a", _drain(first)),
                   lambda: results.__setitem__("b", _drain(second))], timeout=90)
     rest, reason = results["a"]
-    assert (got + rest, reason) == _reference(PROMPTS[0], 2000)
+    out = got + rest
+    assert reason == "length" and out == _reference(PROMPTS[0], len(out))[0]
+    assert 768 < len(PROMPTS[0]) + len(out) <= 1536
     assert results["b"] == _reference(PROMPTS[1], 700)
-    assert any(target > 1536 for target, _k in ctx.recreated)
+    assert not [target for target, _k in ctx.recreated if target > 1536]
 
 
 def test_a_growth_refused_with_the_context_kept_ends_the_reply_with_length(made):
@@ -1987,8 +1989,8 @@ def test_a_promised_reply_ram_cannot_hold_whole_grows_as_far_as_ram_holds(made):
     ctx.ram_fits = lambda target, offload_kqv: offload_kqv or target <= 1024
     ctx.step_choice = _take_step
     sched = made(ctx, 2)
-    rec = _collect(sched, PROMPTS[0], 1000)
-    ref, _ = _reference(PROMPTS[0], 1000)
+    rec = _collect(sched, PROMPTS[0], 2000)
+    ref, _ = _reference(PROMPTS[0], 2000)
     assert (1024, False) in ctx.recreated
     assert not [r for r in ctx.recreated if r[0] > 1024]
     assert rec["out"] == ref[:len(rec["out"])]

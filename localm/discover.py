@@ -3105,7 +3105,8 @@ def native_gpu_devices() -> Optional[list]:
     return _llama_visible_devices(out)
 
 
-def resolve_main_gpu_index(configured, *, gpus: Optional[list] = None) -> int:
+def resolve_main_gpu_index(configured, *, gpus: Optional[list] = None,
+                           quiet: bool = False) -> int:
     """The GPU device index to actually use, given the user's ``main_gpu_index``
     config value.
 
@@ -3160,7 +3161,7 @@ def resolve_main_gpu_index(configured, *, gpus: Optional[list] = None) -> int:
     # THIS backend's index space.
     if gpus and not _native_gpu_index_space_is_opaque() and not any(
             g.get("index") == idx for g in gpus):
-        logger.warning(
+        (logger.debug if quiet else logger.warning)(
             "main_gpu_index=%d does not match any of the %d GPU(s) detected "
             "right now; falling back to device 0", idx, len(gpus))
         return 0
@@ -3401,7 +3402,7 @@ def resolve_load_gpu_index(config: Optional[dict] = None, *,
     the numbering of :func:`list_gpus`:
 
     1. the one device a 1-entry ``gpu_split_indices`` names
-       (:func:`single_gpu_index`, warnings at debug with *quiet*);
+       (:func:`single_gpu_index`);
     2. with neither ``gpu_split_indices`` nor ``main_gpu_index`` configured,
        the only discrete GPU of a reading whose other GPUs are integrated
        ones llama.cpp leaves out
@@ -3409,7 +3410,8 @@ def resolve_load_gpu_index(config: Optional[dict] = None, *,
        :func:`last_gpu_reading`, so this step never probes);
     3. :func:`resolve_main_gpu_index` of the configured ``main_gpu_index``.
 
-    *gpus*, when given, is the reading every step validates against."""
+    *gpus*, when given, is the reading every step validates against. With
+    *quiet* the warnings of steps 1 and 3 are logged at DEBUG."""
     from localm.config import load_config
     cfg = config if config is not None else load_config()
     configured = cfg.get("gpu_split_indices")
@@ -3420,7 +3422,7 @@ def resolve_load_gpu_index(config: Optional[dict] = None, *,
         lone = _lone_discrete_gpu_index(gpus if gpus is not None else last_gpu_reading())
         if lone is not None and not _native_gpu_index_space_is_opaque():
             return lone
-    return resolve_main_gpu_index(cfg.get("main_gpu_index"), gpus=gpus)
+    return resolve_main_gpu_index(cfg.get("main_gpu_index"), gpus=gpus, quiet=quiet)
 
 
 class GpuSplitConfigError(RuntimeError):

@@ -15,6 +15,7 @@ from localm.inference.http_server import create_app
 from tests._bare_llama import make_bare_llama
 from tests.test_context_capacity_guard import _EngineWithBackend
 from tests.test_context_window_growth import _GrowableBackend, _post_chat
+from localm.inference.backends.base import ContextCapacityExceededError
 from tests.test_kv_cache_type_setting import API, _recording_api
 
 PER = 1000
@@ -70,9 +71,7 @@ class TestTheWorkerGrowsIntoRam:
         llm = _llm(4096, vram_check=lambda t, c: True)
         llm.kv_bytes_per_token = PER
         api, seen = _recording_api(init_results=[None, None])
-        with patch(API, api), _no_ram():
-            try:
-                llm._prefill_fresh_context(list(range(100)), needed=5000, ram_fallback=True)
-            except RuntimeError:
-                pass
-        assert len(seen) == 2
+        with patch(API, api), _no_ram(), pytest.raises(ContextCapacityExceededError):
+            llm._prefill_fresh_context(list(range(100)), needed=5000, ram_fallback=True)
+        # VRAM, then system RAM, then the previous context again.
+        assert len(seen) == 3

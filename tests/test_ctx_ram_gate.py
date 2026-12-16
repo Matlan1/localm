@@ -275,7 +275,8 @@ class TestCreateFailureKeepsTheContext:
         assert created == [(8192, True), (4096, True)]
         restore.assert_called_once_with(carried)
         assert (llm._ctx_capacity, llm._offload_kqv) == (4096, True)
-        assert llm._ctx_ptr and llm._tokenizer._ctx == llm._ctx_ptr
+        assert llm._ctx_ptr
+        llm._tokenizer.use_context.assert_called_with(llm._ctx_ptr)
         assert "4,096-token context is kept" in str(caught.value)
         out = _generate(llm, api, prompt=list(range(1, 31)), max_new_tokens=2)
         assert out == [42, 42]
