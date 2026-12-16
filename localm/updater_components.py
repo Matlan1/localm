@@ -1491,7 +1491,7 @@ def aside_state(venv: Path) -> dict:
         elif isinstance(entry.get("dist"), str):
             state["dists"].append(entry["dist"])
         elif isinstance(entry.get("copy"), str):
-            _confine_copy(venv, entry["copy"])
+            _confine_copy(venv, entry["copy"], str(entry.get("snapshot") or ""))
             state["copy"], state["snapshot"] = entry["copy"], str(entry.get("snapshot") or "")
         elif entry.get("end") in ("back", "synced"):
             state["moves"].clear()
@@ -1505,7 +1505,9 @@ def _confine_move(venv: Path, original: str, aside: str) -> None:
     """Raise OSError unless the journal's *original* is in *venv* and *aside* in the
     folder of :func:`move_replaced_aside`: a journal that names anything else is not one
     this module wrote."""
-    if not (_inside(Path(original), venv) and _inside(Path(aside), _move_aside_dir(venv))):
+    aside_dir = _move_aside_dir(venv)
+    if not (_inside(Path(original), venv) and Path(original).resolve() != venv.resolve()
+            and _inside(Path(aside), aside_dir) and Path(aside).resolve() != aside_dir.resolve()):
         raise OSError(f"the journal {_journal_path(venv)} names a file outside the venv: "
                       f"{original[:200]} -> {aside[:200]}")
 
@@ -1517,13 +1519,17 @@ def _confine_tmp(venv: Path, tmp: str) -> None:
                       f"one of the venv: {tmp[:200]}")
 
 
-def _confine_copy(venv: Path, copy: str) -> None:
+def _confine_copy(venv: Path, copy: str, snapshot: str) -> None:
     """Raise OSError unless the journal's *copy* of the venv is the folder beside *venv*
-    that :func:`_venv_copy_path` makes."""
+    that :func:`_venv_copy_path` makes, and its *snapshot* (empty for none) the one that
+    folder is named for."""
     path = Path(copy)
     if path.parent != venv.parent or not path.name.startswith(f".{venv.name}-"):
         raise OSError(f"the journal {_journal_path(venv)} names a copy of the venv that is "
                       f"not beside it: {copy[:200]}")
+    if snapshot and _venv_copy_path(venv, Path(snapshot), "deps") != path:
+        raise OSError(f"the journal {_journal_path(venv)} names a snapshot that the copy of "
+                      f"the venv was not made for: {snapshot[:200]}")
 
 
 def aside_pending(venv: Path) -> list:
@@ -1778,10 +1784,11 @@ def replay_aside(venv: Path, *, discard_snapshot: bool = True) -> list:
 
 
 def _holds_copy(snapshot: Path, copy: Path) -> bool:
-    """Whether the snapshot folder *snapshot* is the one that keeps the venv copy *copy*
-    (its state file names it)."""
+    """Whether the snapshot folder *snapshot* is the one that keeps the venv copy *copy*:
+    its state file names it, and the copy's marker names *snapshot*."""
     state = _read_json(snapshot / STATE_FILE) or {}
-    return str(((state.get("components") or {}).get(DEPS) or {}).get("venv_copy")) == str(copy)
+    own = _own_copy((state.get("components") or {}).get(DEPS), snapshot)
+    return own is not None and str(own) == str(copy)
 
 
 def settle_aside(venv: Path) -> list:

@@ -215,6 +215,27 @@ def test_a_journal_that_names_files_outside_the_venv_or_a_copy_elsewhere_is_refu
                        encoding="utf-8")
     with pytest.raises(OSError, match="not beside it"):
         uc.aside_state(venv)
+    journal.write_text(json.dumps({"copy": str(tmp_path / ".venv-repair-venv-deps"),
+                                   "snapshot": str(tmp_path / "someone-elses-folder")}) + "\n", encoding="utf-8")
+    with pytest.raises(OSError, match="was not made for"):
+        uc.aside_state(venv)
+    for original, moved in ((venv, aside / "0-x"), (venv / "a", tmp_path / ".venv.localm-replaced")):
+        journal.write_text(json.dumps({"move": [str(original), str(moved)]}) + "\n", encoding="utf-8")
+        with pytest.raises(OSError, match="names a file outside the venv"):
+            uc.aside_state(venv)
+
+
+def test_a_snapshot_is_only_discarded_when_its_copy_names_it_back(repair, tmp_path):
+    root, _run = repair
+    venv = root / ".venv"
+    snap = updater._updates_dir() / updater_parts.REPAIR_SNAPSHOT
+    uc.snapshot([uc.DEPS], snap, root=root)
+    copy = uc._venv_copy_path(venv, snap, "deps")
+    assert uc._holds_copy(snap, copy)
+    forged = tmp_path / "elsewhere" / updater_parts.REPAIR_SNAPSHOT
+    forged.mkdir(parents=True)
+    shutil.copy2(snap / uc.STATE_FILE, forged / uc.STATE_FILE)
+    assert not uc._holds_copy(forged, copy)
 
 
 def test_an_undecodable_record_moves_nothing_and_is_named(repair):
