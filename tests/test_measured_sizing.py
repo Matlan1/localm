@@ -543,7 +543,7 @@ def test_a_different_load_frees_the_kept_handle_first(monkeypatch, model_file):
     assert len(workers) == 2 and workers[0].closed and not workers[1].closed
 
 
-def test_a_changed_model_file_frees_the_kept_handle(monkeypatch, model_file):
+def test_a_changed_file_stamp_frees_the_kept_handle(monkeypatch, model_file):
     from localm.inference.backends.llamacpp import _vram_probe, _worker
     made = []
 
@@ -560,12 +560,22 @@ def test_a_changed_model_file_frees_the_kept_handle(monkeypatch, model_file):
     monkeypatch.setattr(_worker, "GgufWorker", FakeWorker)
     monkeypatch.setattr(_vram_probe, "_held", None)
     params = {"model_path": str(model_file), "n_ctx": 4096}
-    _vram_probe._measure_breakdowns(params, [4096])
-    _vram_probe._measure_breakdowns(params, [8192])
+    _vram_probe._measure_breakdowns(params, [4096], ["m", 64, 1])
+    _vram_probe._measure_breakdowns(params, [8192], ["m", 64, 1])
     assert len(made) == 1
-    model_file.write_bytes(b"\0" * 200)
-    _vram_probe._measure_breakdowns(params, [8192])
+    _vram_probe._measure_breakdowns(params, [8192], ["m", 200, 2])
     assert len(made) == 2 and made[0].closed and not made[1].closed
+
+
+def test_a_breakdown_request_carries_the_model_files_stamp(monkeypatch, model_file):
+    sent = []
+    monkeypatch.setattr(_loader, "_probe_roundtrip",
+                        lambda request, parse, timeout=None: sent.append(request))
+    _loader.breakdown_isolated({"model_path": str(model_file)}, [4096])
+    model_file.write_bytes(b"\0" * 200)
+    _loader.breakdown_isolated({"model_path": str(model_file)}, [4096])
+    stamps = [json.loads(line[len("breakdown "):])["stamp"] for line in sent]
+    assert stamps[0][1] != stamps[1][1] == 200
 
 
 def test_a_breakdown_reply_is_parsed_into_figures_by_buffer_type(monkeypatch):

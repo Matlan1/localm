@@ -2765,8 +2765,7 @@ class VramSizingMixin:
         its excess over those bytes, at most four times, and *live_n_ctx* is
         answered when none fits. None with no layer on a GPU, when free VRAM
         cannot be read or when the model keeps no per-token KV on the GPU."""
-        effective = getattr(self, "effective_gpu_layers", None)
-        gpu_layers = effective if effective is not None else self.n_gpu_layers
+        gpu_layers = self._ctx_gpu_layers()
         if gpu_layers == 0:
             return None
         free = self._free_vram_to_grow()

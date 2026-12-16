@@ -111,18 +111,17 @@ def _release_held() -> None:
         held[1].close()
 
 
-def _measure_breakdowns(params: dict, n_ctxs: list) -> dict:
+def _measure_breakdowns(params: dict, n_ctxs: list, stamp=None) -> dict:
     """``GgufWorker.measure_breakdowns`` for *params* on a handle of the model
-    kept from the last request when its model file and every setting but the
-    context size are the same, else on a new one (the old one is freed first)."""
+    kept from the last request when *stamp* (the model file's identity, as the
+    caller read it) and every setting but the context size are the same, else
+    on a new one (the old one is freed first)."""
     global _held
     import json
-    from pathlib import Path
 
     from localm.inference.backends.llamacpp._worker import GgufWorker
-    stat = Path(params["model_path"]).stat()
     shape = {k: v for k, v in params.items() if k not in ("n_ctx", "n_ctx_max")}
-    key = json.dumps([shape, stat.st_size, stat.st_mtime_ns], sort_keys=True)
+    key = json.dumps([shape, stamp], sort_keys=True)
     if _held is None or _held[0] != key:
         _release_held()
         _held = (key, GgufWorker(**params))
@@ -198,7 +197,8 @@ def main() -> int:
                 continue
             try:
                 request = json.loads(line[len("breakdown "):])
-                reply = json.dumps(_measure_breakdowns(request["params"], request["n_ctxs"]))
+                reply = json.dumps(_measure_breakdowns(request["params"], request["n_ctxs"],
+                                                       request.get("stamp")))
             except Exception as e:
                 reply = "ERR " + " ".join(f"breakdown failed: {type(e).__name__}: {e}".split())[:900]
             print(reply, flush=True)

@@ -1456,9 +1456,11 @@ def breakdown_isolated(params: dict, n_ctxs: list) -> Optional[dict]:
         return {"read": {int(k): {str(n): [int(x) for x in f] for n, f in v.items()}
                          for k, v in read.items()},
                 "why": answer["why"]}
+    from ._measured import _identity
     try:
         request = "breakdown " + json.dumps({"params": params,
-                                             "n_ctxs": [int(n) for n in n_ctxs]}) + "\n"
+                                             "n_ctxs": [int(n) for n in n_ctxs],
+                                             "stamp": _identity(params.get("model_path", ""))}) + "\n"
     except (TypeError, ValueError) as e:
         logger.debug("vram-probe: breakdown request not sent (%s)", e)
         return None
