@@ -2230,7 +2230,7 @@ class VramSizingMixin:
         if split_devices == 1 and gpu_layers > 0:
             figures = self._measured_read(gpu_layers, self._load_n_cpu_moe(), int(self.n_ctx))
             if figures is not None:
-                extra = self._measured_extra_bytes()
+                extra = self._measured_extra_bytes(figures.compute)
                 return (figures.device + extra, free, total, split_devices,
                         figures.context, figures.compute + extra)
         model_bytes = self._effective_model_bytes_for_vram()
@@ -3129,14 +3129,21 @@ class VramSizingMixin:
                    "runtime, so it is sized from estimates: %s", why)
         return figures
 
-    def _measured_extra_bytes(self) -> int:
-        """Video memory a load takes that no breakdown of the main context
-        shows: the draft source (:meth:`_spec_extra_vram_bytes`), the
-        projector (:meth:`_projector_vram_bytes`), LoRA adapters and the GPU
-        runtime's own context (``_measured.runtime_context_bytes``)."""
+    def _measured_extra_bytes(self, compute: int) -> int:
+        """Video memory a load on one GPU is charged beside the weights, KV
+        cache and compute buffers of its breakdown, whose compute buffers are
+        *compute* bytes: the draft source (:meth:`_spec_extra_vram_bytes`), the
+        projector (:meth:`_projector_vram_bytes`), LoRA adapters and the
+        reserve for the GPU runtime. The reserve is
+        ``_measured.runtime_context_bytes`` where that is not 0; else whatever
+        brings *compute* up to ``_VRAM_OVERHEAD_BYTES``, and at least
+        ``_measured.RUNTIME_CONTEXT_BYTES``."""
         from . import _measured
+        reserve = (_measured.runtime_context_bytes()
+                   or max(int(self._VRAM_OVERHEAD_BYTES) - int(compute),
+                          _measured.RUNTIME_CONTEXT_BYTES))
         return (self._spec_extra_vram_bytes() + self._projector_vram_bytes()
-                + self._adapter_bytes() + _measured.runtime_context_bytes())
+                + self._adapter_bytes() + reserve)
 
     def _full_offload_parts(self, split_devices: int,
                             free: Optional[int] = None) -> tuple[int, int, int]:
@@ -3159,7 +3166,7 @@ class VramSizingMixin:
             figures = self._measured_read(self._DEFAULT_GPU_LAYERS, n_cpu_moe, tokens)
             if figures is not None:
                 return (figures.model, figures.context,
-                        figures.compute + self._measured_extra_bytes())
+                        figures.compute + self._measured_extra_bytes(figures.compute))
         model = self._vram_model_bytes(n_cpu_moe)
         kv = tokens * self._kv_bytes_per_token()
         return model, kv, self._gpu_fixed_bytes(split_devices)
@@ -3243,7 +3250,7 @@ class VramSizingMixin:
         figures = self._measured_read(self._DEFAULT_GPU_LAYERS, n_cpu_moe, tokens)
         if figures is not None:
             return (figures.model, figures.context,
-                    figures.compute + self._measured_extra_bytes())
+                    figures.compute + self._measured_extra_bytes(figures.compute))
         return (self._vram_model_bytes(n_cpu_moe), tokens * self._kv_bytes_per_token(),
                 overhead)
 
@@ -3413,7 +3420,7 @@ class VramSizingMixin:
                     fitting, figures = self._measured_moe_fit(free, fitting, all_layers)
                     if figures is not None:
                         model, kv = figures.model, figures.context
-                        overhead = figures.compute + self._measured_extra_bytes()
+                        overhead = figures.compute + self._measured_extra_bytes(figures.compute)
             elif (not split_checked
                   and free >= self._vram_model_bytes(all_layers) + kv + overhead):
                 fitting = all_layers
@@ -3446,7 +3453,7 @@ class VramSizingMixin:
                 layers, figures = found
                 if figures is not None:
                     model, kv = figures.model, figures.context
-                    overhead = figures.compute + self._measured_extra_bytes()
+                    overhead = figures.compute + self._measured_extra_bytes(figures.compute)
         if layers == 0:
             moe_cpu_layers = 0
         return _AutoLayerBudget(layers, free, total, model, kv, overhead, split_devices,
@@ -3466,13 +3473,12 @@ class VramSizingMixin:
         by_layer = self._moe_expert_bytes_by_layer()
         per_layer = max(1, sum(by_layer.values()) // max(1, len(by_layer)))
         tokens = self._plan_kv_tokens()
-        extra = self._measured_extra_bytes()
         figures = None
         for _ in range(_measured.MAX_PROBES):
             figures = self._measured_read(self._DEFAULT_GPU_LAYERS, n_cpu_moe, tokens)
             if figures is None:
                 return n_cpu_moe, None
-            short = figures.device + extra - free
+            short = figures.device + self._measured_extra_bytes(figures.compute) - free
             if short <= 0:
                 return n_cpu_moe, figures
             if n_cpu_moe >= all_layers:
@@ -3503,7 +3509,9 @@ class VramSizingMixin:
             after = self._cpu_held_weight_bytes(layers + 1, n_cpu_moe)
             return 0 if held is None or after is None else max(0, held - after)
         found = _measured.fit_layers(free, total_layers, probe, guess,
-                                     extra=self._measured_extra_bytes(), adds=adds)
+                                     extra=lambda figures: self._measured_extra_bytes(
+                                         figures.compute),
+                                     adds=adds)
         if found is not None and found[0] >= total_layers:
             return self._DEFAULT_GPU_LAYERS, found[1]
         return found

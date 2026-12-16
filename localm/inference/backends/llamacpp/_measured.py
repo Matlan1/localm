@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional, Union
 
 # Reads :func:`fit_layers` makes before it settles.
 MAX_PROBES = 4
@@ -273,7 +273,7 @@ def estimate_for_file(path: str, n_ctx: int, n_gpu_layers: int, n_cpu_moe: int, 
         figures = cached(params, int(n_ctx))
     if figures is None:
         return None
-    extra = backend._measured_extra_bytes()
+    extra = backend._measured_extra_bytes(figures.compute)
     return {"weights": figures.model, "kv_cache": figures.context,
             "overhead": figures.compute + extra, "needed": figures.device + extra,
             **planned}
@@ -318,12 +318,13 @@ def _layers_within(room: int, read_at: tuple, adds: Optional[Callable[[int], int
 
 
 def fit_layers(free: int, total_layers: int, probe: Callable[[int], Optional[Measured]],
-               guess: int, *, extra: int = 0,
+               guess: int, *, extra: Union[int, Callable[[Measured], int]] = 0,
                adds: Optional[Callable[[int], int]] = None
                ) -> Optional[tuple[int, Optional[Measured]]]:
     """``(layers, figures)``: the most layers of *total_layers* whose measured
     video memory (``probe(layers).device`` plus *extra*, the bytes no probe
-    sees: a draft model, a projector) fits *free*, read within
+    sees: a draft model, a projector; a number, or a function of the figures
+    read) fits *free*, read within
     :data:`MAX_PROBES` reads; ``(0, None)`` when a single layer does not fit, and
     None when a probe fails or the reads end without an answer.
 
@@ -343,6 +344,12 @@ def fit_layers(free: int, total_layers: int, probe: Callable[[int], Optional[Mea
     lo: Optional[tuple[int, Measured]] = None       # largest count that fits
     hi: Optional[tuple[int, Measured]] = None       # smallest count that does not
     seen = set()
+
+    def beside(figures: Measured) -> int:
+        return extra(figures) if callable(extra) else extra
+
+    def need(figures: Measured) -> int:
+        return figures.device + beside(figures)
     layers = max(1, min(int(guess), int(total_layers)))
     for _ in range(MAX_PROBES):
         if layers in seen:
@@ -351,7 +358,7 @@ def fit_layers(free: int, total_layers: int, probe: Callable[[int], Optional[Mea
         figures = probe(layers)
         if figures is None:
             return None
-        if figures.device + extra <= free:
+        if need(figures) <= free:
             if lo is None or layers > lo[0]:
                 lo = (layers, figures)
         elif hi is None or layers < hi[0]:
@@ -362,21 +369,21 @@ def fit_layers(free: int, total_layers: int, probe: Callable[[int], Optional[Mea
             break
         if hi is not None and hi[0] <= 1:
             break
-        if lo is not None and adds is not None and 0 <= free - extra - lo[1].device < adds(lo[0]):
+        if lo is not None and adds is not None and 0 <= free - need(lo[1]) < adds(lo[0]):
             break
         if lo is not None and hi is not None:
-            span = (hi[1].device - lo[1].device) / (hi[0] - lo[0])
-            step = int((free - extra - lo[1].device) / span) if span > 0 else 1
+            span = (need(hi[1]) - need(lo[1])) / (hi[0] - lo[0])
+            step = int((free - need(lo[1])) / span) if span > 0 else 1
             layers = min(max(lo[0] + step, lo[0] + 1), hi[0] - 1)
         elif lo is not None:
-            step = _layers_within(free - extra - lo[1].device, lo, adds, total_layers, up=True)
+            step = _layers_within(free - need(lo[1]), lo, adds, total_layers, up=True)
             layers = min(int(total_layers), max(
                 lo[0] + 1, lo[0] + step if step is not None
-                else int(lo[0] * (free - extra) / max(1, lo[1].device))))
+                else int(lo[0] * (free - beside(lo[1])) / max(1, lo[1].device))))
         elif hi is not None:
-            step = _layers_within(hi[1].device + extra - free, hi, adds, total_layers, up=False)
+            step = _layers_within(need(hi[1]) - free, hi, adds, total_layers, up=False)
             layers = max(1, min(hi[0] - 1, hi[0] - step if step is not None
-                                else int(hi[0] * (free - extra) / max(1, hi[1].device))))
+                                else int(hi[0] * (free - beside(hi[1])) / max(1, hi[1].device))))
     if lo is not None:
         return lo
     if hi is not None and hi[0] <= 1:

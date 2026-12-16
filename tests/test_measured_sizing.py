@@ -219,7 +219,7 @@ def sized(tmp_path, monkeypatch):
     monkeypatch.setattr(b, "_vram_model_bytes", lambda n: 250 * LAYERS * MIB)
     monkeypatch.setattr(b, "_cached_layer_count", lambda: LAYERS)
     monkeypatch.setattr(b, "_kv_bytes_per_token", lambda: 20 * LAYERS * MIB // 4096)
-    monkeypatch.setattr(b, "_measured_extra_bytes", lambda: 0)
+    monkeypatch.setattr(b, "_measured_extra_bytes", lambda compute: 0)
     monkeypatch.setattr(b, "_free_vram_bytes", lambda: 9000 * MIB)
     monkeypatch.setattr(b, "_free_within_budget", lambda free, total=None: free)
     return b
@@ -232,7 +232,7 @@ def test_the_full_offload_is_charged_as_the_runtime_reports_it(sized):
 
 
 def test_what_no_breakdown_shows_is_added_to_the_overhead(sized, monkeypatch):
-    monkeypatch.setattr(sized, "_measured_extra_bytes", lambda: 700 * MIB)
+    monkeypatch.setattr(sized, "_measured_extra_bytes", lambda compute: 700 * MIB)
     assert sized._full_offload_parts(1)[2] == 1200 * MIB
 
 
@@ -245,7 +245,7 @@ def test_the_gpu_runtimes_own_context_is_charged_beside_what_no_breakdown_shows(
     monkeypatch.setattr(b, "_projector_vram_bytes", lambda: 50 * MIB)
     monkeypatch.setattr(b, "_adapter_bytes", lambda: 5 * MIB)
     monkeypatch.setattr(_measured, "runtime_context_bytes", lambda: 300 * MIB)
-    assert b._measured_extra_bytes() == (755 + 300) * MIB
+    assert b._measured_extra_bytes(500 * MIB) == (755 + 300) * MIB
 
 
 @pytest.mark.parametrize("platform, libraries, expected", [
@@ -702,7 +702,7 @@ def test_a_readout_takes_the_figures_already_read_and_never_reads_for_them(
     f.write_bytes(b"\0" * 64)
     monkeypatch.setattr(_measured, "_KEPT", {})
     monkeypatch.setattr(_loader, "runtime_identity", lambda: "runtime-1")
-    monkeypatch.setattr(GgufBackend, "_measured_extra_bytes", lambda self: 100 * MIB)
+    monkeypatch.setattr(GgufBackend, "_measured_extra_bytes", lambda self, compute: 100 * MIB)
     monkeypatch.setattr(_loader, "breakdown_isolated",
                         lambda params, n: pytest.fail("a readout read the runtime"))
     assert _measured.estimate_for_file(str(f), 4096, 99, 0, measure=False) is None
@@ -720,7 +720,7 @@ def test_a_readout_that_asks_to_measure_reads_once_per_load_shape(tmp_path, monk
     f.write_bytes(b"\0" * 64)
     monkeypatch.setattr(_measured, "_KEPT", {})
     monkeypatch.setattr(_loader, "runtime_identity", lambda: "runtime-1")
-    monkeypatch.setattr(GgufBackend, "_measured_extra_bytes", lambda self: 0)
+    monkeypatch.setattr(GgufBackend, "_measured_extra_bytes", lambda self, compute: 0)
     fetch = _Fetch()
     monkeypatch.setattr(_loader, "breakdown_isolated", fetch)
     first = _measured.estimate_for_file(str(f), 4096, 99, 0, measure=True)
@@ -736,7 +736,7 @@ def test_every_layer_is_the_same_load_shape_whatever_count_the_slider_holds(
     f.write_bytes(b"\0" * 64)
     monkeypatch.setattr(_measured, "_KEPT", {})
     monkeypatch.setattr(_loader, "runtime_identity", lambda: "runtime-1")
-    monkeypatch.setattr(GgufBackend, "_measured_extra_bytes", lambda self: 0)
+    monkeypatch.setattr(GgufBackend, "_measured_extra_bytes", lambda self, compute: 0)
     fetch = _Fetch()
     monkeypatch.setattr(_loader, "breakdown_isolated", fetch)
     for count in (99, 999, -1, 120):
@@ -975,7 +975,7 @@ def coder30(tmp_path, monkeypatch):
     def read(self, layers, moe, tokens):
         return Measured(23680 * MIB - moe * _EXPERT, tokens * 96 * _KIB, _COMPUTE, 0)
     monkeypatch.setattr(VramSizingMixin, "_measured_read", read)
-    monkeypatch.setattr(b, "_measured_extra_bytes", lambda: b.extra)
+    monkeypatch.setattr(b, "_measured_extra_bytes", lambda compute: b.extra)
     monkeypatch.setattr(b, "_trades_experts_for_context", lambda: True)
     monkeypatch.setattr(b, "_moe_expert_bytes_by_layer", lambda: {i: _EXPERT for i in range(48)})
     monkeypatch.setattr(b, "_kv_bytes_per_token", lambda: 96 * _KIB)
@@ -1083,7 +1083,7 @@ def test_the_readout_of_a_moe_load_reads_the_placement_the_loader_makes(
         return _AutoLayerBudget(99, 1, 2, 3, 4, 5, 1, moe_cpu_layers=31)
     monkeypatch.setattr(GgufBackend, "_trades_experts_for_context", lambda self: True)
     monkeypatch.setattr(GgufBackend, "_auto_gpu_layers_budget", budget)
-    monkeypatch.setattr(GgufBackend, "_measured_extra_bytes", lambda self: 0)
+    monkeypatch.setattr(GgufBackend, "_measured_extra_bytes", lambda self, compute: 0)
 
     def read(params, n):
         seen["moe"] = params["n_cpu_moe"]
@@ -1100,7 +1100,7 @@ def test_the_readout_of_a_moe_load_reads_the_placement_the_loader_makes(
 def test_a_count_of_every_layer_is_answered_as_the_full_offload(sized, monkeypatch):
     monkeypatch.setattr(sized, "_cached_layer_count", lambda: 48)
     monkeypatch.setattr(sized, "_plan_kv_tokens", lambda: 4096)
-    monkeypatch.setattr(sized, "_measured_extra_bytes", lambda: 0)
+    monkeypatch.setattr(sized, "_measured_extra_bytes", lambda compute: 0)
     monkeypatch.setattr(sized, "_cpu_held_weight_bytes", lambda layers, moe: None)
     monkeypatch.setattr(sized, "_measured_read", lambda count, moe, tokens: Measured(1, 1, 1, 0))
     layers, _figures = sized._measured_layer_fit(10 ** 12, 40, 0)
@@ -1157,3 +1157,45 @@ def test_a_load_reads_both_figures_at_two_sizes(monkeypatch):
     worker._measure_two_compute_sizes()
     assert asked == [("compute", 8192), ("breakdown", 8192),
                      ("compute", 12288), ("breakdown", 12288)]
+
+
+_PLATFORMS = [("win32", "ggml-hip.dll", True), ("win32", "ggml-vulkan.dll", False),
+              ("win32", "ggml-cuda.dll", False), ("linux", "libggml-hip.so", False),
+              ("linux", "libggml-vulkan.so", False), ("linux", "libggml-cuda.so", False),
+              ("darwin", "libggml-metal.dylib", False)]
+
+
+@pytest.mark.parametrize("platform, library, measured", _PLATFORMS)
+@pytest.mark.parametrize("compute", [500 * MIB, 3000 * MIB])
+def test_a_load_never_reserves_less_than_the_flat_overhead_where_nothing_was_measured(
+        tmp_path, monkeypatch, platform, library, measured, compute):
+    (tmp_path / library).write_bytes(b"")
+    monkeypatch.setattr(_measured.sys, "platform", platform)
+    monkeypatch.setattr(_loader, "runtime_binary_dir", lambda: tmp_path)
+    f = tmp_path / "m.gguf"
+    f.write_bytes(b"\0" * 64)
+    b = GgufBackend(str(f), n_ctx=4096, n_gpu_layers=99)
+    for name in ("_spec_extra_vram_bytes", "_projector_vram_bytes", "_adapter_bytes"):
+        monkeypatch.setattr(b, name, lambda: 0)
+    flat = int(b._VRAM_OVERHEAD_BYTES)
+    overhead = compute + b._measured_extra_bytes(compute)
+    if measured:
+        assert overhead == compute + 300 * MIB
+    else:
+        assert overhead == max(flat, compute + 300 * MIB)
+
+
+@pytest.mark.parametrize("compute_mib", [500, 3000])
+def test_the_layer_search_fits_the_reserve_the_compute_buffer_leaves(sized, monkeypatch,
+                                                                     compute_mib):
+    flat_mib = 1430
+
+    def read(self, layers, moe, ctx):
+        n = LAYERS if layers >= 99 else layers
+        return _figures(250 * n, 20 * n, compute_mib)
+    monkeypatch.setattr(VramSizingMixin, "_measured_read", read)
+    monkeypatch.setattr(sized, "_measured_extra_bytes",
+                        lambda compute: max(flat_mib * MIB - compute, 300 * MIB))
+    layers, _figures_read = sized._measured_layer_fit(9000 * MIB, 40, 0)
+    overhead_mib = max(flat_mib, compute_mib + 300)
+    assert layers == (9000 - overhead_mib) // 270
