@@ -135,6 +135,8 @@ class TestThePushOutReload:
         assert backend.loads == 1
         said = [r for r in caplog.records if "which is a defect" in r.getMessage()]
         assert len(said) == 1 and said[0].levelno == logging.WARNING
+        assert "localm used more video memory than Windows gives" in said[0].getMessage()
+        assert "pushed 1600 MiB of it out of VRAM" in said[0].getMessage()
 
     def test_a_model_held_by_another_request_is_not_reloaded_for_a_push_out(self):
         backend = _MoeBackend(budget=20000 * MIB)

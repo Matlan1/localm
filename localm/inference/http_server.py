@@ -9447,9 +9447,9 @@ async def reload_after_eviction(engine, *,
     if on_status is not None:
         on_status(protocol.evicted_reload_status(evicted // 1024 ** 2,
                                                  _last_load_seconds(engine)))
-    _dbg.warning("context: a context creation pushed %d MiB of '%s' out of VRAM; reloading "
-                 "it, which is a defect: a context is sized to what VRAM holds",
-                 evicted // 1024 ** 2, name)
+    _dbg.warning("context: localm used more video memory than Windows gives '%s': a context "
+                 "creation pushed %d MiB of it out of VRAM; reloading it, which is a defect: "
+                 "a context is sized to what VRAM holds", name, evicted // 1024 ** 2)
     was_active = _active_model_name == name
     live_n_ctx = engine.live_context.get("n_ctx")
     reserve = live_n_ctx if isinstance(live_n_ctx, int) and live_n_ctx > 0 else None
