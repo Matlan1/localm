@@ -36,6 +36,16 @@ def build(engines: EngineCache) -> dict[str, dict]:
     ``setup_embeddings`` and ``remove_model``. *engines* is this server's
     engine cache: ``pull_model`` loads into it and ``remove_model`` refuses to
     delete a file one of its residents holds."""
+    def _scan_suffix(info: dict, path: Path) -> str:
+        """``  scan: <state>`` for a model the integrity scan covers, else an
+        empty string. A record that cannot be read reads as unreadable."""
+        from localm.model_manager import model_scan
+        try:
+            words = model_scan.state_words(model_scan.integrity_summary(info, path))
+        except Exception:  # noqa: BLE001 - a record that cannot be read lists as unreadable.
+            words = ("scan record unreadable", "warn")
+        return f"  scan: {words[0]}" if words else ""
+
     def list_models(args: dict) -> dict:
         from localm.config import load_registry
         from localm.model_manager import _entry_path
@@ -65,7 +75,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
                 size = f"{b/1024**3:.2f} GB" if b >= 1024**3 else f"{b/1024**2:.0f} MB"
             else:
                 size = "missing"
-            lines.append(f"{name}  [{size}]  {info.get('source', 'local')}")
+            lines.append(f"{name}  [{size}]  {info.get('source', 'local')}{_scan_suffix(info, p)}")
         return _text_result("\n".join(lines))
 
     def search_models(args: dict) -> dict:
@@ -325,7 +335,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
 
     return {
         "list_models": {
-            "description": "List locally registered models with size and source.",
+            "description": "List locally registered models with size, source and the state of their integrity scan.",
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": True, "title": "List models"},
             "handler": list_models,

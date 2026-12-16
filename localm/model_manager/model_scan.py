@@ -27,7 +27,7 @@ from . import folder_code
 from .gguf import PRISMML_TYPES, _starts_with_gguf_magic, scan_gguf, split_gguf_parts
 from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
                             VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
-                            Finding, ScanReport, lint_all_into)
+                            Finding, ScanReport, exception_reason, lint_all_into)
 from .weight_scan import (PICKLE_SUFFIXES, SAFETENSORS_SUFFIXES, scan_checkpoint,
                           scan_safetensors)
 
@@ -130,7 +130,7 @@ def _hf_templates(folder: Path, report: ScanReport) -> list[tuple[str, str]]:
                 continue
             text = p.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            report.incomplete.append(f"{name} could not be read ({exc})")
+            report.incomplete.append(f"{name} could not be read ({exception_reason(exc)})")
             continue
         if name.endswith(".jinja"):
             out.append((name, text))
@@ -163,7 +163,7 @@ def _hf_templates(folder: Path, report: ScanReport) -> list[tuple[str, str]]:
                 continue
             out.append((f"additional_chat_templates/{p.name}", p.read_text(encoding="utf-8")))
         except (OSError, UnicodeDecodeError) as exc:
-            report.incomplete.append(f"{p.name} could not be read ({exc})")
+            report.incomplete.append(f"{p.name} could not be read ({exception_reason(exc)})")
     return out
 
 
@@ -354,7 +354,7 @@ def scan_model_path(path: Path, progress=None) -> ScanReport:
         elif path.is_dir() and any(p.is_file() for p in parts) and not (report.findings or report.incomplete):
             _check_unread_weights(path, report)
     except OSError as exc:
-        report.incomplete.append(f"the model could not be read ({exc})")
+        report.incomplete.append(f"the model could not be read ({exception_reason(exc)})")
     return report
 
 
@@ -429,7 +429,7 @@ def pending_record(stamp: Optional[list]) -> dict:
     return {"scanner": SCANNER_VERSION, "verdict": VERDICT_PENDING, "severity": None,
             "stamp": stamp,
             "scanned_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "findings": [], "finding_count": 0, "codes": [], "incomplete": []}
+            "findings": [], "finding_count": 0, "codes": [], "incomplete": [], "not_judged": []}
 
 
 def _str_list(value) -> bool:
@@ -437,8 +437,14 @@ def _str_list(value) -> bool:
 
 
 def _record_valid(rec) -> bool:
-    """True when *rec* has the shape ``result_record`` writes."""
-    if not isinstance(rec, dict) or rec.get("verdict") not in _VERDICTS:
+    """True when *rec* has the shape ``result_record`` writes and its parts
+    agree with its verdict: ``clean`` and ``pending`` carry no findings, notes
+    or severity and a count of 0; ``findings`` carries at least one stored
+    finding, a severity, and a count that equals the stored findings or, when
+    the stored list was cut at its maximum, exceeds them; ``incomplete`` carries
+    a note, with no findings."""
+    verdict = rec.get("verdict") if isinstance(rec, dict) else None
+    if not isinstance(verdict, str) or verdict not in _VERDICTS:
         return False
     findings = rec.get("findings")
     if not isinstance(findings, list) or not all(
@@ -446,10 +452,24 @@ def _record_valid(rec) -> bool:
             and isinstance(f.get("code"), str) for f in findings):
         return False
     stamp = rec.get("stamp")
-    return (_str_list(rec.get("incomplete")) and isinstance(rec.get("loader"), (str, type(None)))
-            and _str_list(rec.get("codes")) and isinstance(rec.get("finding_count"), int)
-            and rec.get("severity") in (None, SEVERITY_HIGH, SEVERITY_MEDIUM)
-            and (stamp is None or isinstance(stamp, list)))
+    count = rec.get("finding_count")
+    severity = rec.get("severity")
+    if not (_str_list(rec.get("incomplete")) and _str_list(rec.get("codes"))
+            and _str_list(rec.get("not_judged", []))
+            and isinstance(rec.get("loader"), (str, type(None)))
+            and isinstance(count, int) and not isinstance(count, bool)
+            and severity in (None, SEVERITY_HIGH, SEVERITY_MEDIUM)
+            and (stamp is None or isinstance(stamp, list))):
+        return False
+    incomplete = rec["incomplete"]
+    if verdict == VERDICT_FINDINGS:
+        cut = len(findings) == _STORED_FINDINGS and count > len(findings)
+        return bool(findings) and severity is not None and (count == len(findings) or cut)
+    if findings or count != 0 or severity is not None:
+        return False
+    if verdict == VERDICT_INCOMPLETE:
+        return bool(incomplete)
+    return not incomplete
 
 
 def _loader_now(recorded: Optional[str]) -> Optional[str]:
@@ -519,6 +539,47 @@ def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
     return out
 
 
+def scrub_summary(summary: Optional[dict], show: Callable[[object], str]) -> Optional[dict]:
+    """A copy of an ``integrity_summary`` result with every finding, incomplete
+    and not-judged note passed through *show* (the caller's path formatter), so a
+    note stored with a host path in it reaches a caller without that path. None
+    for None."""
+    if not isinstance(summary, dict):
+        return summary
+    out = dict(summary)
+    for key in ("findings", "incomplete", "not_judged"):
+        if isinstance(out.get(key), list):
+            out[key] = [show(note) for note in out[key]]
+    return out
+
+
+def state_words(summary: Optional[dict]) -> Optional[tuple[str, str]]:
+    """``(label, tone)`` naming the scan state in *summary* (an
+    ``integrity_summary`` result) for a text display. *tone* is ``bad``,
+    ``warn``, ``ok`` or ``dim``. A fresh record whose verdict is not one this
+    localm writes reads as an unreadable record, never as clean. None when
+    *summary* is None."""
+    if summary is None:
+        return None
+    state = summary.get("state")
+    if state in (STATE_MISSING, STATE_STALE):
+        return "not scanned", "dim"
+    if state == STATE_PENDING:
+        return "scan not finished", "dim"
+    verdict = summary.get("verdict")
+    if state != STATE_FRESH or not isinstance(verdict, str) or verdict not in _VERDICTS:
+        return "scan record unreadable", "warn"
+    if verdict == VERDICT_INCOMPLETE:
+        return "scan incomplete", "warn"
+    if verdict == VERDICT_CLEAN:
+        return "checked, nothing found", "ok"
+    if verdict == VERDICT_FINDINGS:
+        if summary.get("acknowledged"):
+            return "kept as is", "warn"
+        return ("check file", "warn") if summary.get("severity") == SEVERITY_MEDIUM else ("unsafe file", "bad")
+    return "scan record unreadable", "warn"
+
+
 def stored_result(entry: Optional[dict], path: Optional[Path] = None) -> Optional[dict]:
     """The integrity result stored on registry *entry* when ``integrity_state``
     calls it fresh; else None."""
@@ -565,7 +626,7 @@ def acknowledge(names: Iterable[str], path: Path, record: dict) -> dict:
         raise ValueError("there is no finding to acknowledge")
     stamp = record.get("stamp")
     if not stamp_current(path, stamp):
-        raise OSError(f"{path} cannot be read, or changed since its scan")
+        raise OSError("the model's files cannot be read, or changed since their scan")
     ack = {"stamp": stamp, "codes": sorted(_record_codes(record)),
            "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
     wanted = set(names)
@@ -713,7 +774,7 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
         results = scan_registered([name])
     except Exception as e:  # noqa: BLE001 - reported as a refusal to load.
         logger.warning("the integrity scan of %s failed", name, exc_info=True)
-        return (f"its integrity scan failed ({e}); run 'localm scan {name}' on the host"), None
+        return (f"its integrity scan failed ({exception_reason(e)}); run 'localm scan {name}' on the host"), None
     if not results:
         return None, None
     names, path, rec = results[0]
@@ -726,7 +787,7 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
                 when = acknowledge(names, path, rec).get("at")
             except (OSError, ValueError) as e:
                 return (f"the integrity scan found {rec['finding_count']} problem(s) ({listed}) "
-                        f"and keeping it failed: {e}"), None
+                        f"and keeping it failed: {exception_reason(e)}"), None
         if when:
             return None, (f"kept as it is despite {rec['finding_count']} integrity finding(s) "
                           f"acknowledged {when}: {listed}")
@@ -747,7 +808,69 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
     return None, None
 
 
-def unchecked_load_warning(path, name: Optional[str] = None) -> Optional[str]:
+def load_warning_for(entry: dict, path: Path, name: str) -> Optional[str]:
+    """The text of the warning printed when the model *name* (registry *entry*,
+    file or folder *path*) loads while its stored integrity scan did not finish,
+    could not check everything, or found something the user did not acknowledge;
+    None when there is nothing to warn about. Reads only the stored record and
+    the file's size and time; never scans or logs. Never raises."""
+    try:
+        state, rec = integrity_state(entry, path)
+        why = None
+        if state == STATE_PENDING:
+            why = "its integrity scan did not finish"
+        elif state == STATE_FRESH and rec is not None:
+            if rec["verdict"] == VERDICT_INCOMPLETE:
+                why = ("its integrity scan could not check everything ("
+                       + "; ".join(rec["incomplete"]) + ")")
+            elif (rec["verdict"] == VERDICT_FINDINGS
+                  and acknowledgement(entry, path, rec) is None):
+                why = (f"its integrity scan found {rec['finding_count']} problem(s): "
+                       + "; ".join(f["message"] for f in rec["findings"][:3]))
+        if why is None:
+            return None
+        return f"loading model {name} although {why}; details: localm scan {name}"
+    except Exception as e:  # noqa: BLE001 - reported as the warning text.
+        return f"could not read the integrity record of {name} ({exception_reason(e)})"
+
+
+_PROBLEM_KEYS = {
+    "unsafe file": "unsafe-file",
+    "check file": "check-file",
+    "scan incomplete": "incomplete",
+    "scan record unreadable": "unreadable",
+    "kept as is": "kept",
+    "scan not finished": "not-finished",
+}
+
+
+def problem_state(summary: Optional[dict]) -> Optional[tuple[str, str]]:
+    """``(key, label)`` of the scan state in *summary* (an ``integrity_summary``
+    result) when it is a problem a model pick-list must show: key
+    ``unsafe-file``, ``check-file``, ``incomplete``, ``unreadable``, ``kept`` or
+    ``not-finished``, with its ``state_words`` label. None for a model that was
+    checked clean or was not scanned, and for None."""
+    words = state_words(summary)
+    if words is None:
+        return None
+    key = _PROBLEM_KEYS.get(words[0])
+    return (key, words[0]) if key is not None else None
+
+
+def pick_warning(entry: dict, path: Path, name: str) -> Optional[str]:
+    """The warning to show where the user picks the model *name*: the text
+    ``load_warning_for`` gives, else for a scan result that is unreadable or kept
+    as is a line naming that state. None when there is nothing to warn about."""
+    text = load_warning_for(entry, path, name)
+    if text:
+        return text
+    problem = problem_state(integrity_summary(entry, path))
+    if problem is not None and problem[0] in ("unreadable", "kept"):
+        return f"{name}: {problem[1]}; details: localm scan {name}"
+    return None
+
+
+def unchecked_load_warning(path, name: Optional[str] = None, log: bool = True) -> Optional[str]:
     """Log a WARNING, and return its text, when the model file or folder *path*
     is about to load while the stored integrity scan of its registry entry did
     not finish, could not check everything, or found something the user did
@@ -755,8 +878,9 @@ def unchecked_load_warning(path, name: Optional[str] = None) -> Optional[str]:
     as its file, else every registered name whose file *path* is. Returns None
     when there is nothing to warn about, including a model that is not
     registered, was never scanned or *path* is not a path. Reads only the stored record and the
-    file's size and time; never scans. Never raises: a failure to read the
-    record is itself logged as a WARNING and returned."""
+    file's size and time; never scans. *log* False returns the text without
+    logging it. Never raises: a failure to read the record is itself logged as a
+    WARNING (when *log*) and returned."""
     if not isinstance(path, (str, os.PathLike)):
         return None
     try:
@@ -780,27 +904,17 @@ def unchecked_load_warning(path, name: Optional[str] = None) -> Optional[str]:
             except OSError:
                 if Path(ep) != target:
                     continue
-            state, rec = integrity_state(entry, target)
-            why = None
-            if state == STATE_PENDING:
-                why = "its integrity scan did not finish"
-            elif state == STATE_FRESH and rec is not None:
-                if rec["verdict"] == VERDICT_INCOMPLETE:
-                    why = ("its integrity scan could not check everything ("
-                           + "; ".join(rec["incomplete"]) + ")")
-                elif (rec["verdict"] == VERDICT_FINDINGS
-                      and acknowledgement(entry, target, rec) is None):
-                    why = (f"its integrity scan found {rec['finding_count']} problem(s): "
-                           + "; ".join(f["message"] for f in rec["findings"][:3]))
-            if why is not None:
-                msg = f"loading model {n} although {why}; details: localm scan {n}"
-                logger.warning(msg)
+            msg = load_warning_for(entry, target, n)
+            if msg is not None:
+                if log:
+                    logger.warning(msg)
                 return msg
         return None
     except Exception as e:  # noqa: BLE001 - reported as a warning; the load goes on.
-        logger.warning("could not read the integrity record of %s", name or path,
-                       exc_info=True)
-        return f"could not read the integrity record of {name or path} ({e})"
+        if log:
+            logger.warning("could not read the integrity record of %s", name or path,
+                           exc_info=True)
+        return f"could not read the integrity record of {name or path} ({exception_reason(e)})"
 
 
 # A scan that reads less than this many bytes shows no progress of its own.

@@ -166,6 +166,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             # absent for a model the scan does not cover.
             integrity: dict = {}
             conversion: dict = {}
+            scan_problem: dict = {}
+            load_warnings: dict = {}
             # The per-row resolve() has exactly one consumer, the resident-model
             # identity comparison below, so it is skipped entirely when neither an
             # embedder nor a reranker is loaded.
@@ -191,12 +193,18 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                     rerankers.add(_n)
                 try:
                     summary = _model_scan.integrity_summary(_e, p)
-                except Exception:  # noqa: BLE001 - one bad record must not fail the whole list.
+                except Exception:  # noqa: BLE001 - a record that cannot be read lists as unreadable.
                     logger.warning("could not read the integrity record of %s", _n,
                                    exc_info=True)
                     summary = {"state": _model_scan.STATE_UNREADABLE}
                 if summary is not None:
                     integrity[_n] = summary
+                    problem = _model_scan.problem_state(summary)
+                    if problem is not None:
+                        scan_problem[_n] = problem[0]
+                        warning = _model_scan.pick_warning(_e, p, _n)
+                        if warning:
+                            load_warnings[_n] = warning
                 if p.suffix.lower() == ".gguf" and _repack.needs_conversion(p):
                     conversion[_n] = "needed"
                 if p.is_dir():
@@ -227,18 +235,20 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 except (OSError, ValueError):
                     resolved[ep] = None
             return (sizes, mtimes, missing, resolved, resident_resolved, vision,
-                    context_len, tool_use, audio, packages, rerankers, integrity, conversion)
+                    context_len, tool_use, audio, packages, rerankers, integrity,
+                    scan_problem, load_warnings, conversion)
 
         (sizes, mtimes, missing_flags, resolved_paths, resident_resolved, vision_caps,
          context_lens, tool_caps, audio_caps, package_needs,
-         reranker_names, integrity_results, conversions) = await loop.run_in_executor(
+         reranker_names, integrity_results, scan_problems,
+         load_warnings, conversions) = await loop.run_in_executor(
             get_plugin_executor(), _probe_rows)
 
         adapter_info, attached_to, resident = await loop.run_in_executor(
             get_plugin_executor(), _adapter_maps, registry,
             [name for name, _e, _m, _p in rows])
 
-        show_path = None
+        show_path = _hs.path_formatter(request)
         models = []
         for name, entry, mtype, epath in rows:
             size = sizes.get(epath)
@@ -300,7 +310,12 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 row_out["own_code_off"] = True
             # Present for every model the integrity scan covers.
             if name in integrity_results:
-                row_out["integrity"] = integrity_results[name]
+                row_out["integrity"] = _model_scan.scrub_summary(
+                    integrity_results[name], show_path)
+            if name in scan_problems:
+                row_out["scan_problem"] = scan_problems[name]
+            if name in load_warnings:
+                row_out["load_warning"] = show_path(load_warnings[name])
             # "needed" for a model llama.cpp cannot read until it is converted.
             if name in conversions:
                 row_out["conversion"] = conversions[name]
@@ -319,8 +334,6 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             # path-scrubbed for a caller other than the local operator.
             if missing_flags.get(epath):
                 row_out["missing"] = True
-                if show_path is None:
-                    show_path = _hs.path_formatter(request)
                 row_out["last_path"] = show_path(epath)
             if name in adapter_info:
                 row_out.update(adapter_info[name])

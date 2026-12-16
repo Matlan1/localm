@@ -3903,7 +3903,8 @@ def scan_gguf(path: Path, progress=None):
 
     Returns a ``template_lint.ScanReport``. Never raises for the file: one that
     cannot be read or parsed gives a report whose ``incomplete`` says why."""
-    from .template_lint import SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport, lint_all_into
+    from .template_lint import (SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport,
+                                exception_reason, lint_all_into)
 
     report = ScanReport(path=str(path))
     try:
@@ -3924,7 +3925,7 @@ def scan_gguf(path: Path, progress=None):
             _scan_gguf_data(f, layout, file_size, progress, report,
                             Finding, SEVERITY_HIGH, SEVERITY_MEDIUM)
     except OSError as exc:
-        report.incomplete.append(f"the file could not be read ({exc})")
+        report.incomplete.append(f"the file could not be read ({exception_reason(exc)})")
     return report
 
 

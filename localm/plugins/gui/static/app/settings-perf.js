@@ -11,7 +11,7 @@ import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, cha
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, localizeServerNotes, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { onLanguageReload, t, tn } from "./i18n.js";
-import { announcedLoadingModel, isPeerSelected, modelCache, modelSelect, refreshModels, reloadModel, toastLoadResult, waitForModelLoad } from "./models-sidebar.js";
+import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, toastLoadResult, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
 import { pickPath, saveTextFs } from "./picker.js";
 import { execChatCommand, handleSlashSubmit } from "./slash.js";
 import { CORE_VIEWS, VIEWS, _applyActiveClasses, closeNav, showView } from "./tabs.js";
@@ -1928,7 +1928,8 @@ export async function loadClientPlugins(plugins) {
       return; // server unreachable; the built-in browser voice still works
     }
   }
-  const ctx = { registerTTS, toast, authHeaders, voicesChanged: populateVoicePicker, fitTable };
+  const ctx = { registerTTS, toast, authHeaders, voicesChanged: populateVoicePicker, fitTable,
+                modelOptionText, warnOnModelPick };
   for (const p of plugins) {
     if (!p.active || !p.client_entry) continue;
     await _loadClientPlugin(p, ctx);

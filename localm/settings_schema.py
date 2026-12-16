@@ -861,9 +861,7 @@ CORE_FIELDS: list = [
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("models_show_scan_marks", Widget.TOGGLE,
                  "Show model scan marks",
-                 "Show small scan icons on models in the Models list (not scanned, partly "
-                 "checked, incomplete, kept as is, clean). Off hides them; unsafe file and "
-                 "check file always show.",
+                 "Shield by each model: green checked clean, grey not scanned. Off hides those two. A finding, an unfinished or incomplete scan, an unreadable result or kept model always shows.",
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("autoprune_missing_models", Widget.TOGGLE,
                  "Auto-remove entries for missing files",
