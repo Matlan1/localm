@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Added
+
+- **Several web searches and page reads at once in chat and scheduled chat jobs.** `web_search` now takes a list of questions, which works with every tool-calling model, also those that write one tool call per reply (such as Llama 3.1 to 3.3), and a model that writes several tool calls in one reply gets all of them run. The lookups of a reply run at the same time, at most four at once, and each result keeps its own sources, numbered S1, S2, ... uniquely over the conversation (or job run). With Network access set to ask, one question lists every lookup of the reply. A lookup that fails does not stop the others: only it is run once more, and if it fails again its result names it and why. A lookup that needs another one's result is not run with it; the model is told to ask for it once it has that result. All requests to one search service, a SearXNG instance included, share one rate limit. The chat shows each lookup while it waits and runs, and Stop ends all of them. The Web lookups per message setting also caps one run of a scheduled chat job. The HTTP API adds `POST /api/web/lookups`, and `POST /api/web/retrieve` takes `first_source`.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added

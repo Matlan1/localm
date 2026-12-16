@@ -519,8 +519,9 @@ CORE_FIELDS: list = [
     SettingField("chat_web_max_lookups", Widget.NUMBER,
                  "Web lookups per message",
                  "With web access on, the most searches and page reads the model "
-                 "may run for one message. They also stop when it repeats a search "
-                 "or page, or two in a row find nothing new. 0 = no limit.",
+                 "may run for one message or one scheduled chat job run. They "
+                 "also stop when it repeats them, or two rounds find nothing "
+                 "new. 0 = no limit.",
                  group="Chat", owner="chat", min=0, max=100, step=1,
                  applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
     SettingField("chat_style_note", Widget.TOGGLE,

@@ -147,8 +147,32 @@ bundle's own grounding is `page-backed` when at least one page was read,
 there is no evidence at all; the chat, the coder and scheduled jobs all show
 that label rather than presenting snippets as read pages. `fetch_url` reads a
 single page on request. The same retrieval is exposed to API clients as
-`POST /api/web/retrieve` (`{"query": "..."}`); `/api/web/search` and
-`/api/web/fetch` remain for explicit low-level use.
+`POST /api/web/retrieve` (`{"query": "...", "first_source": 1}`, the sources
+numbered from `first_source` on); `/api/web/search` and `/api/web/fetch`
+remain for explicit low-level use.
+
+In the chat and in scheduled chat jobs, `web_search` takes a list of questions
+(`{"queries": ["...", "..."]}`, or one `query`) and `fetch_url` a list of
+URLs (`urls`, or one `url`), and a model that writes several tool calls in one
+reply gets all of them run. The lookups of one reply run at the same time, at
+most four at once (the rest wait their turn), and each result keeps its own
+sources, numbered uniquely over the whole conversation or job run. A lookup
+that fails does not stop the others: it is run once more on its own (a policy
+refusal is not), and when that fails too its result names the lookup and both
+reasons. A lookup whose question or URL refers to another lookup's result (a
+placeholder such as `{url from S1}` or `<first result>`) is not run with it;
+the model is told to ask for it after reading that result. With `net_mode`
+`ask`, the chat asks once, listing every lookup of the reply. Stop in the
+chat, or a job being stopped, ends them all: lookups that have not started do
+not start. The chat runs them through `POST /api/web/lookups`
+(`{"calls": [{"name": "web_search", "args": {"queries": [...]}}],
+"first_source": 1, "seen": [], "limit": null}`), which streams server-sent
+events: `lookups` (each lookup's index, tool and question or URL), `start`,
+`result` (a lookup's outcome) and `end` (the next free source number).
+Requests to one search service share one rate limit, whoever sends them:
+they are spaced at least a second apart (a SearXNG instance included), and a
+bot check or rate-limit answer from a service holds every next request to it
+back for three seconds.
 
 Once the results are in, localm waits at most 15 seconds for all of the
 page reads together, and a page that keeps trickling in is cut off; a

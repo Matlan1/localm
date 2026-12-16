@@ -4,6 +4,9 @@
 Routes (mounted by the engine, auto-scoped to the ``web`` capability):
   POST /api/web/retrieve - search, read the top result pages and return an
                            evidence bundle (``localm.web_retrieval``)
+  POST /api/web/lookups  - run several searches and page reads at the same
+                           time (``localm.web_retrieval.batch``), streaming
+                           each one's start and result as server-sent events
   POST /api/web/search   - run a web search, return ranked results
   POST /api/web/fetch    - fetch a URL and return readable text
 
@@ -38,13 +41,18 @@ and does not depend on a caller reading this field.
 from __future__ import annotations
 
 import asyncio
+import json
+import threading
+import time
+from typing import Optional
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from localm.inference.errors import route_errors
 from localm.netpolicy import NetworkPolicyError, UnresolvableHost
 from localm.executor import get_plugin_executor
+from localm.streaming_response import StreamingResponse
 from localm.textguard import neutralise
 
 _router = APIRouter()
@@ -141,6 +149,14 @@ class WebFetchRequest(BaseModel):
 
 class WebRetrieveRequest(BaseModel):
     query: str
+    first_source: int = Field(1, ge=1)
+
+
+class WebLookupsRequest(BaseModel):
+    calls: list[dict]
+    first_source: int = Field(1, ge=1)
+    seen: list[str] = Field(default_factory=list)
+    limit: Optional[int] = Field(None, ge=0)
 
 
 @_router.post("/api/web/retrieve")
@@ -161,15 +177,108 @@ async def web_retrieve_endpoint(req: WebRetrieveRequest):
         raise HTTPException(400, "Empty query")
     logger.info("web retrieve: %d-char query", len(req.query))
     loop = asyncio.get_running_loop()
+
+    def _retrieve() -> dict:
+        bundle = retrieve(req.query)
+        bundle.renumber(req.first_source)
+        return _neutralise_bundle(bundle)
+
     # The retrieval and the defanging of its text both run in the executor.
-    bundle_dict = await loop.run_in_executor(
-        get_plugin_executor(),
-        lambda: _neutralise_bundle(retrieve(req.query)))
+    bundle_dict = await loop.run_in_executor(get_plugin_executor(), _retrieve)
     logger.info("web retrieve: status=%s, sources=%d, chunks=%d",
                 bundle_dict.get("search_status"),
                 len(bundle_dict.get("sources", [])),
                 len(bundle_dict.get("chunks", [])))
     return bundle_dict
+
+
+def _outcome_event(outcome) -> dict:
+    """The tool-event fields for one lookup outcome (``batch.LookupOutcome``),
+    in the shape the GUI stores (``chat.js``, Tool events): every prose field
+    from the network defanged, times in milliseconds."""
+    from localm.web_retrieval import batch
+    lk = outcome.lookup
+    ev: dict = {"tool": "search" if lk.name == batch.SEARCH else "fetch",
+                "status": outcome.status, "attempts": outcome.attempts}
+    if lk.name == batch.SEARCH:
+        ev["query"] = lk.target
+    else:
+        ev["url"] = lk.target
+    if outcome.started_at:
+        ev["started_at"] = int(outcome.started_at * 1000)
+        ev["finished_at"] = int(outcome.finished_at * 1000)
+    if outcome.first_error:
+        ev["first_error"] = neutralise(outcome.first_error)
+    if outcome.status == batch.DONE and outcome.bundle is not None:
+        data = _neutralise_bundle(outcome.bundle)
+        data.pop("query", None)
+        data.pop("untrusted_fields", None)
+        ev.update(data)
+    elif outcome.status == batch.DONE:
+        ev["page"] = {"url": outcome.final_url, "text": neutralise(outcome.text),
+                      "truncated": outcome.truncated}
+    else:
+        ev["error"] = neutralise(outcome.error)
+        ev["refused"] = outcome.refused
+    return ev
+
+
+@_router.post("/api/web/lookups")
+async def web_lookups_endpoint(req: WebLookupsRequest):
+    """Run every lookup *calls* ask for (``batch.expand_calls``) at the same
+    time and stream server-sent events: ``lookups`` (index, tool and query
+    or URL of each, in call order), ``start`` (a lookup began), ``result``
+    (a lookup ended: its tool-event fields, see ``_outcome_event``) and
+    finally ``end`` with the next free source number, or ``error``. Sources
+    are numbered from *first_source* on; *seen* holds the keys
+    (``Lookup.key``) of lookups already run for this message and *limit*
+    the lookups this request may still start. Closing the stream stops the
+    batch: lookups that have not started never start."""
+    from localm.debuglog import logger
+    from localm.web_retrieval import batch
+    lookups = batch.expand_calls(req.calls)
+    if not lookups:
+        raise HTTPException(400, "No search question or URL in the calls")
+    logger.info("web lookups: %d lookup(s)", len(lookups))
+    loop = asyncio.get_running_loop()
+    events: asyncio.Queue = asyncio.Queue()
+    cancel = threading.Event()
+
+    def put(ev: dict) -> None:
+        loop.call_soon_threadsafe(events.put_nowait, ev)
+
+    def work() -> None:
+        try:
+            _, next_source = batch.run_lookups(
+                lookups, first_source=req.first_source, seen=set(req.seen),
+                limit=req.limit, cancel=cancel,
+                on_start=lambda i, _lk: put({"type": "start", "index": i,
+                                             "started_at": int(time.time() * 1000)}),
+                on_done=lambda i, out: put({"type": "result", "index": i,
+                                            "result": _outcome_event(out)}))
+            put({"type": "end", "next_source": next_source})
+        except Exception as exc:
+            logger.warning("web lookups: the batch failed (%s)", type(exc).__name__)
+            put({"type": "error", "detail": neutralise(str(exc)) or type(exc).__name__})
+
+    threading.Thread(target=work, name="web-lookups", daemon=True).start()
+
+    async def _stream():
+        try:
+            listed = [{"index": i, "tool": "search" if lk.name == batch.SEARCH else "fetch",
+                       ("query" if lk.name == batch.SEARCH else "url"): lk.target}
+                      for i, lk in enumerate(lookups)]
+            yield f"data: {json.dumps({'type': 'lookups', 'lookups': listed})}\n\n"
+            while True:
+                ev = await events.get()
+                yield f"data: {json.dumps(ev)}\n\n"
+                if ev["type"] in ("end", "error"):
+                    return
+        finally:
+            cancel.set()
+
+    return StreamingResponse(_stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
 
 
 @_router.post("/api/web/search")

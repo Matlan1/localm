@@ -2211,7 +2211,7 @@
   "settings.field.chatStyleNote.label": "Stilhinweis im Chat hinzufügen",
   "settings.field.chatToolGrammar.help": "Sobald das Modell einen <tool_call> beginnt (das Websuche-/Abruf-Tool), wird gültiges Tool-Call-JSON erzwungen (lazy GBNF-Grammatik; nur lokale grammatikfähige Backends). Freier Text und Denken bleiben unbeeinflusst.",
   "settings.field.chatToolGrammar.label": "Chat-Tool-Aufrufe grammatikbeschränken",
-  "settings.field.chatWebMaxLookups.help": "Bei Web-Zugriff die Höchstzahl an Suchen und Seitenabrufen pro Nachricht. Sie enden auch bei einer wiederholten Suche oder Seite oder wenn zwei in Folge nichts Neues finden. 0 = kein Limit.",
+  "settings.field.chatWebMaxLookups.help": "Bei Web-Zugriff die Höchstzahl an Suchen und Seitenabrufen pro Nachricht oder Lauf eines geplanten Chat-Jobs. Sie enden auch bei einer wiederholten Suche oder Seite oder wenn zwei in Folge nichts Neues finden. 0 = kein Limit.",
   "settings.field.chatWebMaxLookups.label": "Web-Abfragen pro Nachricht",
   "settings.field.civitaiApiKey.help": "Optional: erhöht Ratenlimits und schaltet gesperrte/anmeldepflichtige CivitAI-Modelle frei. Leer = anonymer Zugriff. Fällt auf die Umgebungsvariable CIVITAI_API_KEY zurück.",
   "settings.field.civitaiApiKey.label": "CivitAI-API-Schlüssel",
@@ -3600,5 +3600,12 @@
   "settings.bug.attach.blackoutUndo": "Letzte zurücknehmen",
   "settings.bug.attach.blackoutCancel": "Abbrechen",
   "settings.bug.reviewFiles": "Diese Dateien werden beim Senden mit dem Bericht hochgeladen und im Issue verlinkt:",
-  "settings.bug.filesFolder": "Die Dateien sind in {folder} gespeichert. Wenn Sie den Bericht stattdessen per E-Mail senden, hängen Sie sie selbst an."
+  "settings.bug.filesFolder": "Die Dateien sind in {folder} gespeichert. Wenn Sie den Bericht stattdessen per E-Mail senden, hängen Sie sie selbst an.",
+  "chat.tool.status.queued": "wartet",
+  "chat.tool.status.deferred": "nicht ausgeführt: braucht ein anderes Ergebnis",
+  "chat.tool.status.cancelled": "gestoppt",
+  "chat.tool.notice.deferred": "Nicht zusammen mit den anderen ausgeführt: Sie braucht das Ergebnis einer anderen Abfrage, daher wurde das Modell gebeten, sie später anzufordern.",
+  "chat.tool.notice.cancelled": "Gestoppt, bevor sie fertig war.",
+  "chat.tool.notice.retried": "Der erste Versuch ist fehlgeschlagen ({error}); dieser zweite Versuch hat funktioniert.",
+  "web.ask.many": "Das Modell möchte diese {count} Web-Abfragen gleichzeitig ausführen:"
 }

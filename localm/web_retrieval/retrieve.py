@@ -47,6 +47,7 @@ from .contracts import (
     STATUS_DUPLICATE,
     STATUS_FETCHED,
     STATUS_SKIPPED,
+    SAME_PAGE_PREFIX,
     EvidenceBundle,
     PageDocument,
     SearchProvider,
@@ -211,7 +212,7 @@ def _drop_duplicate_pages(fetched: list[Source],
             source.retrieval_status = STATUS_DUPLICATE
             source.grounding = (GROUNDING_SNIPPET_ONLY if source.snippet.strip()
                                 else GROUNDING_FAILED)
-            source.error = f"same page as {first}"
+            source.error = f"{SAME_PAGE_PREFIX}{first}"
         else:
             for k in keys:
                 seen[k] = source.id
