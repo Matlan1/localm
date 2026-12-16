@@ -562,6 +562,9 @@ def build_system_prompt(
 
     if language_line:
         identity += "\n" + language_line
+    if "run_shell" not in disabled_tools:
+        from .tools.base import shell_facts
+        identity += "\n" + shell_facts()
     extra_section = (compose("\n", extra_tool_docs, "\n")
                      if extra_tool_docs else "")
 

@@ -268,10 +268,10 @@ def test_windows_replace_sharing_violation_is_still_retried(home, monkeypatch, n
         raise err
 
     monkeypatch.setattr(cfg.os, "replace", denied)
-    with pytest.raises(PermissionError):
+    with pytest.raises(storekit.StoreFileBusy):
         cfg._replace_atomic(home / "a", home / "b")
-    assert len(attempts) == storekit._REPLACE_RETRIES, "the transient retry was lost"
-    assert no_sleep
+    assert len(attempts) > 1, "the transient retry was lost"
+    assert sum(no_sleep) == pytest.approx(storekit.REPLACE_WAIT_S)
 
 
 # --------------------------------------------------------------------------- #

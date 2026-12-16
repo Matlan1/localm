@@ -344,7 +344,7 @@ def test_a_tree_move_refused_every_time_names_the_folder(monkeypatch, tmp_path,
     from localm import storekit
     from localm.media import source_archive as sa
     from tests._source_archives import FakeGitHub
-    monkeypatch.setattr(storekit, "_transient_backoff", lambda attempt: None)
+    monkeypatch.setattr(storekit, "REPLACE_WAIT_S", 0.05)
     hub = FakeGitHub(tmp_path / "hub").install(monkeypatch)
     repo, commit = hub.add("o", "R", {"a.py": "1\n"})
     refused_tree_moves["times"] = None
@@ -353,7 +353,7 @@ def test_a_tree_move_refused_every_time_names_the_folder(monkeypatch, tmp_path,
         sa.fetch_tree(repo, commit, dest)
     assert f"could not be moved into {dest}" in str(info.value)
     assert "Access is denied" in str(info.value)
-    assert refused_tree_moves["refused"] == storekit._REPLACE_RETRIES
+    assert refused_tree_moves["refused"] > 1
     assert not dest.exists()
     assert not [p for p in dest.parent.iterdir() if p.name.startswith(".localm-src-")]
 
