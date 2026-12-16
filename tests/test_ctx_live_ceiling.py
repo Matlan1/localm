@@ -138,7 +138,7 @@ class TestLiveCeiling:
         w = _worker(tmp_path, n_ctx=8192, window=16384)
         w._shared_at_load = 100 * 1024 ** 2
         shared = {"now": 100 * 1024 ** 2}
-        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda *a: shared["now"]))
+        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda *a, **k: shared["now"]))
         assert w.live_context["ctx_ceiling"] == _kib(8192 + 3 * GIB // PER_TOKEN)
         shared["now"] += 2 * GIB
         assert w.live_context["ctx_ceiling"] == _kib(8192 + GIB // PER_TOKEN)
@@ -152,7 +152,7 @@ class TestLiveCeiling:
         w = _worker(tmp_path, n_ctx=8192, window=65536)
         w._shared_at_load = 0
         shared = {"now": 0}
-        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda *a: shared["now"]))
+        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda *a, **k: shared["now"]))
         target = 8192 + (3 * GIB // 2) // PER_TOKEN
         assert w._check_context_fit(target, 8192, hint=False) is True
         shared["now"] = 2 * GIB
@@ -165,7 +165,7 @@ class TestLiveCeiling:
         from localm.inference.backends.llamacpp._worker import GgufWorker
         w = _worker(tmp_path)
         w._shared_at_load = base
-        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda *a: now))
+        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda *a, **k: now))
         assert w._vram_pushed_out() == out
 
     def test_the_gate_takes_the_larger_side_of_an_unsettled_reading_and_a_request_reuses_it(
@@ -247,7 +247,7 @@ class TestLiveCeiling:
         monkeypatch.setattr("localm.gpu_usage.BudgetWatch",
                             lambda cb: SimpleNamespace(start=lambda: False))
         monkeypatch.setattr(GgufWorker, "_observe_budget", lambda self: None)
-        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda *a: 7 * GIB))
+        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda *a, **k: 7 * GIB))
         w = _worker(tmp_path)
         w._start_budget_watch()
         assert w._shared_at_load == 7 * GIB
@@ -611,7 +611,7 @@ class TestComputeBufferEstimate:
         from localm.inference.backends.llamacpp import llama
         llm = self._llm({})
         llm._probe_model = lambda: 1
-        llm._main_context_params = lambda n, kqv: None
+        llm._main_context_params = lambda n, kqv, rollback=False: None
         llm._verbose = True
         monkeypatch.setattr(llama.api, "llama_init_from_model", lambda probe, cp: 1)
         monkeypatch.setattr(llama.api, "llama_free", lambda ctx: None)

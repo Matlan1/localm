@@ -340,7 +340,7 @@ def test_a_grow_fits_only_in_what_the_budget_leaves_and_windows_did_not_move_out
     _free_reading(monkeypatch, 890)
     b = _backend(tmp_path)
     monkeypatch.setattr(b, "_split_free_total_bytes", lambda: (None, None, 0))
-    monkeypatch.setattr(b, "_vram_pushed_out", lambda: pushed_out)
+    monkeypatch.setattr(b, "_vram_pushed_out", lambda settle=False: pushed_out)
     free = b._free_vram_to_grow()
     assert sizing.grow_fits(charge, free) is fits
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 import struct
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -248,3 +249,20 @@ def test_a_shared_compute_buffer_is_counted_once(logged, compute):
     got = bd.count_shared_compute_once(figures, logged)
     assert got["CPU"] == bd.BufferFigures(5, 6, compute)
     assert got["MTL0"] == figures["MTL0"]
+
+
+def test_the_read_counts_a_shared_compute_buffer_once(monkeypatch):
+    from localm.inference.backends.llamacpp import _symbols
+    compute = 10 * 1024 ** 2
+    monkeypatch.setattr(_symbols, "mangled_name", lambda path, name: "?mangled")
+    monkeypatch.setattr(_symbols, "exported_names", lambda path: [])
+    monkeypatch.setattr(bd, "layout_for", lambda symbol, names: "msvc")
+    monkeypatch.setattr(bd, "_buft_name_fn", lambda: lambda key: b"CPU")
+    monkeypatch.setattr(bd, "_bind", lambda lib, symbol, layout:
+                        lambda ctx: SimpleNamespace(raw=b""))
+    monkeypatch.setattr(bd, "parse_map", lambda raw, layout: ([(1, 5, 6, 2 * compute)], ""))
+    monkeypatch.setattr(bd, "safe_read", lambda address, size: b"")
+    lib = SimpleNamespace(_name="llama.dll")
+    out = bd.read_breakdown(1, logged_compute=[("CPU", compute)] * 2, lib=lib)
+    assert out.why == ""
+    assert out.figures["CPU"] == bd.BufferFigures(5, 6, compute)
