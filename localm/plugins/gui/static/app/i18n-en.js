@@ -936,10 +936,10 @@ export const I18N_EN = {
   "coder.setup.title": "Coder session",
   "coder.setup.verifyLabel": "Verification command (exit 0 = done)",
   "coder.setup.verifyPlaceholder": "detected automatically",
-  "coder.setup.verifyRetriesLabel": "Verification fix attempts",
-  "coder.setup.verifyRetriesPlaceholder": "default (2)",
+  "coder.setup.verifyRetriesLabel": "Fix rounds without progress",
+  "coder.setup.verifyRetriesPlaceholder": "default (2 in a row)",
   "coder.setup.verifyRetriesTitle":
-    "How many times the agent is asked to fix a failing check before the task is reported as not verified.",
+    "How many times in a row the project check may fail with the same failing tests before the agent stops asking for fixes and the task is reported as not verified. While the failing tests change, the agent keeps fixing, up to 8 rounds (or this number, when it is higher) or 20 minutes.",
   "coder.setup.verifyTitle":
     "The harness runs this command and reads its exit code before a turn that changed files may finish, so the agent cannot declare success the check does not agree with. Leave blank to use the project's detected check.",
   "coder.state.error": "error",
