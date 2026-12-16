@@ -191,6 +191,68 @@ def test_a_chat_that_has_to_reload_the_model_keeps_and_clears_its_notice(monkeyp
     assert load_notices._NOTICES == {}
 
 
+class _MappedRetryBackend(_FakeBackend):
+    """A backend whose ``load`` runs the real read-then-memory-mapped retry of
+    ``GgufBackend._spawn_and_load`` over runners the test supplies."""
+
+    def __init__(self, first, second):
+        super().__init__()
+        from unittest.mock import MagicMock
+        from localm.inference.backends.gguf import GgufBackend
+        self.real = GgufBackend("m.gguf", use_mmap="auto")
+        self.real._runner = MagicMock()
+        self.real._runner.spawn_and_load.side_effect = first
+        self.second = second
+
+    def load(self):
+        from unittest.mock import patch
+        from localm.inference.backends.llamacpp._sizing import MmapDecision
+        gib = 1024 ** 3
+        decision = MmapDecision(False, "fits_commit", 18 * gib, 32 * gib, 12 * gib, None,
+                                40 * gib, 17 * gib)
+        with patch("localm.inference.backends.llamacpp._runner.ModelRunner",
+                   return_value=self.second), \
+                patch("localm.inference.backends.gguf.console"):
+            self.real._spawn_and_load({"use_mmap": False}, decision, 60.0)
+        self.loaded = True
+
+
+def _runner(result):
+    from unittest.mock import MagicMock
+    runner = MagicMock()
+    if isinstance(result, BaseException):
+        runner.spawn_and_load.side_effect = result
+    else:
+        runner.spawn_and_load.return_value = result
+    return runner
+
+
+def test_a_load_rescued_by_the_memory_mapped_retry_leaves_no_notice(engine):
+    seen = []
+
+    def second_load(params, **kwargs):
+        seen.append(dict(load_notices._NOTICES))
+        return {"n_layers": 8}
+
+    from unittest.mock import MagicMock
+    second = MagicMock()
+    second.spawn_and_load.side_effect = second_load
+    engine._backend = _MappedRetryBackend(RuntimeError("unable to allocate CPU buffer"), second)
+    engine.load()
+    assert seen == [{}]
+    assert load_notices._NOTICES == {}
+
+
+def test_a_load_that_fails_both_times_leaves_one_notice_with_the_mapped_failure(engine):
+    engine._backend = _MappedRetryBackend(
+        RuntimeError("unable to allocate CPU buffer"),
+        _runner(RuntimeError("the mapped load ran out of address space")))
+    with pytest.raises(RuntimeError, match="address space"):
+        engine.load()
+    assert list(load_notices._NOTICES) == ["m"]
+    assert load_notices._NOTICES["m"].reason == "the mapped load ran out of address space"
+
+
 def test_a_model_refusal_has_its_own_code(engine):
     engine._backend.error = ModelRefusedError("not a chat model")
     with pytest.raises(ModelRefusedError):
