@@ -370,6 +370,10 @@ class _Tokenizer:
     # Whether a text may be tokenised in chunks; False until a load decides.
     _chunkable: bool = False
 
+    def use_context(self, ctx_ptr: Any) -> None:
+        """Tokenise against the context *ctx_ptr* from now on."""
+        self._ctx = ctx_ptr
+
     def __init__(self, model_ptr: int, ctx_ptr: int) -> None:
         self._vocab = api.llama_model_get_vocab(model_ptr)
         self._ctx   = ctx_ptr
@@ -6236,7 +6240,8 @@ class LlamaCpp:
         self._ctx_ptr = ctx
         self._ctx_capacity = cp.n_ctx
         self._place_kv(cp.n_ctx, offload_kqv)
-        self._tokenizer._ctx = ctx
+        if self._tokenizer is not None:
+            self._tokenizer.use_context(self._ctx_ptr)
         if draft and self._mtp_usable:
             self._rebuild_mtp_context(cp.n_ctx, offload_kqv)
         if carried is not None:

@@ -14,9 +14,11 @@ _SPLIT_RE = re.compile(r"^(?P<stem>.+)-(?P<part>\d{5})-of-(?P<count>\d{5})\.gguf
 
 def _private_working_set() -> Optional[tuple[int, int]]:
     """``(working set, private working set)`` of this process in bytes from
-    ``K32GetProcessMemoryInfo`` with ``PROCESS_MEMORY_COUNTERS_EX2``; None when
-    the call fails or leaves the private working set at 0 (a Windows that does
+    ``K32GetProcessMemoryInfo`` with ``PROCESS_MEMORY_COUNTERS_EX2``; None on
+    other platforms than Windows, when the call fails or leaves the private working set at 0 (a Windows that does
     not fill that structure)."""
+    if sys.platform != "win32":
+        return None
     import ctypes
     from ctypes import wintypes
 
@@ -110,7 +112,9 @@ def resident_bytes_of(names: Iterable[str]) -> Optional[int]:
 def _resident_in_views(views: list[tuple[int, int]]) -> Optional[int]:
     """Bytes of the pages of *views* (``(base, size)``) in this process's
     working set, from ``QueryWorkingSetEx`` 65,536 pages at a time; None when
-    the call fails."""
+    the call fails and on other platforms than Windows."""
+    if sys.platform != "win32":
+        return None
     import ctypes
     from array import array
     from ctypes import wintypes
@@ -215,7 +219,10 @@ class LoadReleaser:
 
 def _unlock(views: list[tuple[int, int]]) -> int:
     """``VirtualUnlock`` every ``(base, size)`` of *views*; the bytes of the
-    views whose pages left the working set. A failure is logged at DEBUG."""
+    views whose pages left the working set, 0 on other platforms than Windows.
+    A failure is logged at DEBUG."""
+    if sys.platform != "win32":
+        return 0
     import ctypes
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.VirtualUnlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
@@ -238,7 +245,9 @@ def _unlock(views: list[tuple[int, int]]) -> int:
 
 def _mapped_views(names: set[str]) -> list[tuple[int, int]]:
     """``(base, size)`` of every committed mapped region of this process whose
-    file's base name is in *names*."""
+    file's base name is in *names*; empty on other platforms than Windows."""
+    if sys.platform != "win32":
+        return []
     import ctypes
     from ctypes import wintypes
 
