@@ -48,7 +48,12 @@ last: Optional[GuardRead] = None
 # outside video memory, 0 when it did not.
 born_outside = 0
 
-# Open :func:`suspended` blocks; the guard is off while any is open.
+# Held by a thread while it creates a context under the guard or with the guard
+# suspended, so two such creations never run at once.
+_lock = threading.RLock()
+
+# Open :func:`suspended` blocks of the thread holding _lock; the guard is off
+# while any is open.
 _suspended = 0
 
 
@@ -130,14 +135,17 @@ def _pointer(ctx) -> Optional[int]:
 @contextlib.contextmanager
 def suspended():
     """Keep :func:`alloc_guard` off while active, for a context of a model
-    loaded without allocating its weights (it allocates no device memory).
-    Not thread-safe."""
+    loaded without allocating its weights (it allocates no device memory), or
+    for a creation that goes on without the guard. Thread-safe: it waits for a
+    guarded creation on another thread to end and holds back the next one, so
+    the guard is off for the calling thread only."""
     global _suspended
-    _suspended += 1
-    try:
-        yield
-    finally:
-        _suspended -= 1
+    with _lock:
+        _suspended += 1
+        try:
+            yield
+        finally:
+            _suspended -= 1
 
 
 def _free_and_cap():
@@ -196,6 +204,14 @@ def _live_reading():
 
 @contextlib.contextmanager
 def alloc_guard():
+    """:func:`_guarded` with the creation lock held, so no other thread creates a
+    context or opens :func:`suspended` while the allocator is wrapped."""
+    with _lock, _guarded() as result:
+        yield result
+
+
+@contextlib.contextmanager
+def _guarded():
     """Refuse device allocations past the room the card has while active.
 
     Yields a :class:`GuardRead`, kept as :data:`last`. Does nothing, and says
@@ -322,6 +338,16 @@ def _last_read() -> Optional[GuardRead]:
     return last
 
 
+def _locked(fn):
+    """Decorator: run *fn* with the creation lock held."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _lock:
+            return fn(*args, **kwargs)
+    return wrapper
+
+
+@_locked
 def create_with_ram_retry(create, params, ram_holds_kv=None):
     """``(ctx, in_ram)``: ``create(params)``; when it returns NULL because the
     guard refused a device allocation, and the context asked for its KV cache in

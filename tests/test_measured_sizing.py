@@ -1093,3 +1093,13 @@ def test_the_readout_of_a_moe_load_reads_the_placement_the_loader_makes(
                                       free=13579, total=16304)
     assert seen == {"reading": (13579, 16304), "moe": 31}
     assert got["moe_cpu_layers"] == 31 and got["room_ctx"] == 32768
+
+
+def test_a_count_of_every_layer_is_answered_as_the_full_offload(sized, monkeypatch):
+    monkeypatch.setattr(sized, "_cached_layer_count", lambda: 48)
+    monkeypatch.setattr(sized, "_plan_kv_tokens", lambda: 4096)
+    monkeypatch.setattr(sized, "_measured_extra_bytes", lambda: 0)
+    monkeypatch.setattr(sized, "_cpu_held_weight_bytes", lambda layers, moe: None)
+    monkeypatch.setattr(sized, "_measured_read", lambda count, moe, tokens: Measured(1, 1, 1, 0))
+    layers, _figures = sized._measured_layer_fit(10 ** 12, 40, 0)
+    assert layers == sized._DEFAULT_GPU_LAYERS

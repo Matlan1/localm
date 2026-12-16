@@ -3354,7 +3354,7 @@ class VramSizingMixin:
         self._sizing_margin_held = 0
         self._sizing_cap_held = 0
         if reading is None and split_devices == 1:
-            note = type(self)._idle_cap_note
+            note = getattr(type(self)._idle_cap_thread, "note", None)
             if note is not None:
                 self._sizing_cap_held = int(note[1])
         if split_devices == 1 and reading is None:
@@ -3465,7 +3465,7 @@ class VramSizingMixin:
         starting from the estimate *guess*; ``(0, None)`` when none fits. None
         when the runtime cannot be read or the model's layer count is unknown,
         and the caller keeps its estimate. A count of every layer is read as the
-        full offload (``_DEFAULT_GPU_LAYERS``)."""
+        full offload (``_DEFAULT_GPU_LAYERS``), and answered as it."""
         total_layers = self._cached_layer_count()
         if not total_layers:
             return None
@@ -3480,8 +3480,11 @@ class VramSizingMixin:
             held = self._cpu_held_weight_bytes(layers, n_cpu_moe)
             after = self._cpu_held_weight_bytes(layers + 1, n_cpu_moe)
             return 0 if held is None or after is None else max(0, held - after)
-        return _measured.fit_layers(free, total_layers, probe, guess,
-                                    extra=self._measured_extra_bytes(), adds=adds)
+        found = _measured.fit_layers(free, total_layers, probe, guess,
+                                     extra=self._measured_extra_bytes(), adds=adds)
+        if found is not None and found[0] >= total_layers:
+            return self._DEFAULT_GPU_LAYERS, found[1]
+        return found
 
     def _auto_gpu_layers(self) -> Optional[int]:
         """Pick how many layers to offload to the GPU from free VRAM, or None when

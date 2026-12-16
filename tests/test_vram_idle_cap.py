@@ -344,3 +344,17 @@ def test_a_grow_fits_only_in_what_the_budget_leaves_and_windows_did_not_move_out
     free = b._free_vram_to_grow()
     assert sizing.grow_fits(charge, free) is fits
 
+
+
+def test_a_load_names_the_budget_its_own_thread_read(tmp_path, monkeypatch):
+    b = _backend(tmp_path)
+
+    def reading(cls):
+        cls._idle_cap_thread.note = (1, 100 * MIB, "own")
+        cls._idle_cap_note = (1, 999 * MIB, "another thread's")
+        return 8000 * MIB, TOTAL, 1
+    monkeypatch.setattr(GgufBackend, "_split_free_total_bytes", classmethod(reading))
+    monkeypatch.setattr(b, "_free_within_budget", lambda free, total=None: free)
+    monkeypatch.setattr(b, "_model_bytes", lambda: 0)
+    b._layers_budget()
+    assert b._sizing_cap_held == 100 * MIB

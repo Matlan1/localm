@@ -13,6 +13,8 @@ import logging
 import sys
 from unittest.mock import MagicMock, patch
 
+import threading
+
 import pytest
 
 from localm.inference.backends.llamacpp import _alloc_guard as G
@@ -672,3 +674,41 @@ def test_the_kv_cache_moves_to_system_ram_only_when_ram_holds_it(
         return 0xC0DE if ok else None
     assert G.create_with_ram_retry(create, _params(True), lambda: ram_holds) == expected
     assert seen == offloads
+
+
+def _in_thread(fn):
+    done = threading.Event()
+
+    def run():
+        fn()
+        done.set()
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, done
+
+
+def test_a_suspension_on_one_thread_never_switches_the_guard_off_for_another(gpu):
+    seen = []
+
+    def guarded():
+        with G.alloc_guard() as result:
+            seen.append(result.why)
+    with G.suspended():
+        thread, done = _in_thread(guarded)
+        assert not done.wait(0.2)
+    thread.join(5)
+    assert done.is_set() and seen == [""]
+
+
+def test_a_suspension_waits_for_a_guarded_creation_on_another_thread(gpu):
+    order = []
+
+    def measuring():
+        with G.suspended():
+            order.append("measured")
+    with G.alloc_guard():
+        thread, done = _in_thread(measuring)
+        assert not done.wait(0.2)
+        order.append("created")
+    thread.join(5)
+    assert order == ["created", "measured"]
