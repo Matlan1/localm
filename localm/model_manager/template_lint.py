@@ -99,6 +99,17 @@ class ScanReport:
                 "checked": list(self.checked)}
 
 
+def exception_reason(exc: BaseException) -> str:
+    """The text of *exc* for a scan note, with no file path in it: the system's
+    description for an ``OSError`` (``No such file or directory``), the message
+    of a ``ValueError`` and the class name of any other exception."""
+    if isinstance(exc, OSError):
+        return exc.strerror or type(exc).__name__
+    if isinstance(exc, ValueError):
+        return str(exc)
+    return type(exc).__name__
+
+
 def evidence_excerpt(text: str, start: int = 0, end: Optional[int] = None) -> str:
     """At most ``_EVIDENCE_CHARS`` characters of *text* around ``[start, end)``,
     with control, invisible and non-ASCII-space characters written as
