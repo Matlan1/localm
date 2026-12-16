@@ -20,6 +20,7 @@ from typing import Callable, Optional
 
 _PRECURSORS = tuple(re.compile(p, re.IGNORECASE) for p in (
     r"\bgraph allocation failed\b",
+    r"\bsegment \d+/\d+ \([^)]*\) failed during\b",
     r"\bcompute failed: ",
     r"\bvae (?:en|de)code compute failed",
     r"\breducing vae (?:decode )?tiles from",
