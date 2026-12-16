@@ -94,6 +94,12 @@ class _SimContext:
         self.recreate_fail = []
         self.recreate_keep = []
         self.ram_fits = None
+        # Cells system RAM holds for a new context plus the host copy of the
+        # caches a growth took (None: no limit); a recreate above it keeps the
+        # context, as the native RAM check does once the copy is in RAM.
+        self.ram_room = None
+        self.copied = 0
+        self.ram_asks = []
         self.keep_above = None
         self.by_memory = True
         self.stop = threading.Event()
@@ -131,7 +137,10 @@ class _SimContext:
     def vram_fit(self, target):
         return self.vram_fits(target) if callable(self.vram_fits) else self.vram_fits
 
-    def ram_fit(self, target, offload_kqv):
+    def ram_fit(self, target, offload_kqv, carried=0):
+        self.ram_asks.append((target, offload_kqv, carried))
+        if self.ram_room is not None and target + carried > self.ram_room:
+            return False
         return True if self.ram_fits is None else self.ram_fits(target, offload_kqv)
 
     def step_reserve(self, need, step, others):
@@ -161,8 +170,10 @@ class _SimContext:
             self.cap = 0
             self.cells = {}
             raise RuntimeError("Not enough memory")
+        copied, self.copied = self.copied, 0
         if ((target, offload_kqv) in self.recreate_keep
-                or (self.keep_above is not None and target > self.keep_above)):
+                or (self.keep_above is not None and target > self.keep_above)
+                or (self.ram_room is not None and target + copied > self.ram_room)):
             self.cells = {}
             raise ContextCapacityExceededError("Not enough memory; the context is kept")
         self.cap = target
@@ -250,7 +261,10 @@ class _SimContext:
 
     def state_get_all(self, seq, limit):
         cells = tuple(self.cells.get(seq, []))
-        return cells if 0 < len(cells) <= limit else None
+        if 0 < len(cells) <= limit:
+            self.copied += len(cells)
+            return cells
+        return None
 
     def state_set_all(self, seq, data):
         if self.copy_fail:
@@ -1723,6 +1737,45 @@ def test_a_request_whose_growth_ram_cannot_hold_waits_for_the_running_reply(made
     assert (got + rest, reason) == _reference(PROMPTS[0], 400)
     assert results["b"] == _reference(PROMPTS[1], 400)
     assert ctx.recreated and all(target <= 512 for target, _kqv in ctx.recreated)
+
+
+def test_a_running_reply_grows_as_far_as_ram_holds_beside_the_copy_of_its_cache(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 512)
+    ctx.copy_limit = 1 << 20
+    ctx.ram_room = 2304
+    ctx.step_choice = _take_step
+    rec = _collect(made(ctx, 1), PROMPTS[0], 2000)
+    assert (rec["out"], rec["reason"]) == _reference(PROMPTS[0], 2000)
+    assert ctx.recreated == [(768, False), (1536, False), (2304, False)]
+    assert (2304, False, 581) in ctx.ram_asks and (1536, False, 581) in ctx.ram_asks
+
+
+def test_a_growth_that_fits_only_without_the_copy_decodes_the_cache_again(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=1024, grow=256, vram_fits=False)
+    ctx.copy_limit = 1 << 20
+    ctx.ram_room = 1024
+    rec = _collect(made(ctx, 1), PROMPTS[0], 0)
+    assert ctx.recreated == [(768, False), (1024, False)]
+    assert ctx.ram_asks[-2:] == [(1024, False, 581), (1024, False, 0)]
+    assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
+    assert len(PROMPTS[0]) + len(rec["out"]) == 1025
+    said = [str(s) for s in rec["statuses"]]
+    progress = [i for i, s in enumerate(said) if s.startswith("Processing prompt... (")]
+    assert progress and said[progress[-1]].endswith("(581 of 581 tokens)")
+    assert "Generating response..." in said[progress[-1] + 1:]
+
+
+def test_a_reply_promised_the_whole_window_stays_in_vram_while_it_is_short(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=65536, grow=256, vram_fits=lambda t: t <= 2048)
+
+    def _like_llamacpp(need, step, others):
+        small, full = ctx.target_ctx(step), ctx.target_ctx(need)
+        return step if ctx.vram_fit(small) and not ctx.vram_fit(full) else need
+    ctx.step_choice = _like_llamacpp
+    rec = _collect(made(ctx, 1), PROMPTS[0], 60000, sampler=_Sampler(eog_at=300))
+    assert len(rec["out"]) == 300 and rec["reason"] == "stop"
+    assert ctx.recreated and all(kqv for _target, kqv in ctx.recreated)
+    assert max(target for target, _k in ctx.recreated) <= 2048
 
 
 def test_a_refused_growth_leaves_the_running_reply_going(made):

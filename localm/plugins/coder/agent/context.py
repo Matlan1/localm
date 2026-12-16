@@ -986,6 +986,14 @@ class _ContextMixin:
             return cap
         return None
 
+    def _reply_fits_window(self) -> bool:
+        """True when a request may ask for the whole context window as its reply
+        limit: the backend is a localm server, which fits a reply limit to the
+        room its window leaves for every request (``clamps_reply_limit``), and
+        no refusal of a raised limit set ``_reply_ceiling``."""
+        return (getattr(self.backend, "clamps_reply_limit", False) is True
+                and not getattr(self, "_reply_ceiling", ""))
+
     def _ctx_window_pending(self) -> bool:
         """True while the backend is a localm server whose context window is
         not known yet (the model has not loaded and no reply has reported
@@ -3137,7 +3145,10 @@ ws     ::= [ \t\n\r]*
         owns the one-shot semantics. Records in ``_reply_grammar`` the format of
         the grammar the request carries and whether a second trigger (the native
         opener) was armed, or None for a request without a grammar
-        (see :meth:`_parse_options`)."""
+        (see :meth:`_parse_options`). ``max_tokens`` is this run's raised reply
+        limit (``_reply_limit``) when one is set, else, on a server that fits a
+        reply limit to its window (:meth:`_reply_fits_window`) and with no
+        max_tokens of the caller, the whole known window."""
         kw = self._call_gen_kwargs()
         pair = self._tool_call_grammar(
             forced=bool(getattr(self, "_force_tool_grammar", False)))
@@ -3156,6 +3167,10 @@ ws     ::= [ \t\n\r]*
                 kw["max_tokens"] = max(current, limit)
             else:
                 kw["max_tokens"] = limit
+        elif "max_tokens" not in kw and self._reply_fits_window():
+            window = self._known_ctx_window()
+            if window is not None:
+                kw["max_tokens"] = window
         native = getattr(getattr(self, "backend", None), "native_tools", False) is True
         defs = getattr(self, "_native_tool_defs", None)
         if native and defs is not None and "tool_defs" not in kw:

@@ -837,18 +837,28 @@ class SlotScheduler:
             logger.info("gguf slots: %d cached token(s) restored into the new context",
                         restored)
 
-    def _ram_fits(self, target: int, offload_kqv: bool) -> bool:
+    def _carried(self) -> int:
+        """Cells of the running replies' caches that a growth copies to host
+        RAM while it replaces the context (:meth:`_grow`)."""
+        return sum(len(s.kv) for s in self._slots if s.stream is not None)
+
+    def _ram_fits(self, target: int, offload_kqv: bool,
+                  carried: Optional[int] = None) -> bool:
         """Whether system RAM holds a context of *target* cells with the KV
-        cache placed by *offload_kqv* (``ops.ram_fit``; True for ops without
-        one)."""
+        cache placed by *offload_kqv* beside a host copy of *carried* cells
+        (:meth:`_carried` when None) taken while it is created
+        (``ops.ram_fit``; True for ops without one)."""
         fit = getattr(self._ops, "ram_fit", None)
-        return True if fit is None else bool(fit(target, offload_kqv))
+        if fit is None:
+            return True
+        return bool(fit(target, offload_kqv, self._carried() if carried is None else carried))
 
     def _grow(self, target: int, offload_kqv: bool,
-              ram_target: Optional[int] = None) -> None:
+              ram_target: Optional[int] = None, copy: bool = True) -> None:
         """Recreate the context with *target* cells and put the cache of every
         active reply into it: from a host copy (``_copy_caches``) when it loads,
-        else decoded again. Idle caches are dropped. When the context cannot
+        else decoded again; with *copy* False no copy is taken and every one is
+        decoded again. Idle caches are dropped. When the context cannot
         be created with the KV cache in VRAM, one of *ram_target* cells
         (*target* when None) is created with it in system RAM instead. A failed
         recreate re-raises: when the context of the previous size was kept
@@ -862,7 +872,8 @@ class SlotScheduler:
             slot.rate_ok = False
         logger.info("gguf slots: growing the context to %d tokens (%d active)",
                     target, len(active))
-        copies = self._copy_caches([(slot, list(slot.kv)) for slot in active])
+        copies = (self._copy_caches([(slot, list(slot.kv)) for slot in active])
+                  if copy else {})
         try:
             try:
                 self._ops.recreate(target, offload_kqv)
@@ -892,7 +903,9 @@ class SlotScheduler:
         """After the context was recreated, drop the idle caches and put the
         cache of every reply of *active* into it: from its host copy in
         *copies* when it loads, else decoded again (a failed decode ends that
-        reply with the error)."""
+        reply with the error). A reply whose cache is decoded again gets
+        ``protocol.prefill_progress_status`` after each batch and
+        ``GENERATING_STATUS`` when it is done."""
         self._touched = True
         for slot in self._slots:
             if slot.stream is None:
@@ -912,9 +925,16 @@ class SlotScheduler:
                         f"llama_decode failed while rebuilding the cache (code {rc})"))
                     break
                 slot.kv.extend(chunk)
+                if slot.stream is not None:
+                    from localm.inference import protocol
+                    slot.stream._put(_Status(protocol.prefill_progress_status(
+                        len(slot.kv), len(tokens))))
                 for other in active:
-                    if other.stream is not None:
+                    if other is not slot and other.stream is not None:
                         other.stream._put(_HEARTBEAT)
+            else:
+                if slot.stream is not None and tokens:
+                    slot.stream._put(_Status(GENERATING_STATUS))
 
     def _assign(self, slot: _Slot, stream: SlotStream, reserve: int) -> None:
         """Set up *slot*, already claimed for *stream* with *reserve* cells, to
@@ -1197,10 +1217,16 @@ class SlotScheduler:
             decision = self._ops.vram_fit(target)
             if others and decision is False:
                 return _WAIT
-            if others and not self._ram_fits(target, decision is not False):
-                return _WAIT
+            copy = True
+            if not self._ram_fits(target, decision is not False):
+                if others:
+                    return _WAIT
+                if not self._ram_fits(target, decision is not False, 0):
+                    slot.short_want = target
+                    return False
+                copy = False
             try:
-                self._grow(target, decision is not False)
+                self._grow(target, decision is not False, copy=copy)
             except Exception:
                 slot.short_want = target
                 return False
@@ -1271,17 +1297,21 @@ class SlotScheduler:
             if decision is not False:
                 ram_target = self._ops.target_ctx(committed + slot.promise - slot.reserve)
             others = sum(1 for s in self._slots if s.stream is not None) > 1
+            copy = True
             if not self._ram_fits(target, decision is not False):
                 if others:
                     return _WAIT
                 smaller = self._ram_target_down(cap, target, decision is not False)
-                if smaller is None:
+                if smaller is not None:
+                    target, ram_target = smaller, None
+                elif self._ram_fits(target, decision is not False, 0):
+                    copy, ram_target = False, None
+                else:
                     slot.short_want = target
                     return False
-                target, ram_target = smaller, None
                 want = min(slot.promise, slot.reserve + target - committed)
             try:
-                self._grow(target, decision is not False, ram_target)
+                self._grow(target, decision is not False, ram_target, copy)
             except Exception:
                 slot.short_want = target
                 return False
@@ -1415,16 +1445,18 @@ class LlamaSlotOps:
     def recreate(self, target: int, offload_kqv: bool) -> None:
         self._llm._recreate_slots_context(target, offload_kqv)
 
-    def ram_fit(self, target: int, offload_kqv: bool) -> bool:
+    def ram_fit(self, target: int, offload_kqv: bool, carried: int = 0) -> bool:
         """False when ``_ram_check`` answers that system RAM cannot hold a
-        context of *target* cells with the KV cache placed by *offload_kqv*;
-        True otherwise or without a check. Changes nothing."""
+        context of *target* cells with the KV cache placed by *offload_kqv*
+        beside a host copy of *carried* cells of KV state (``"no"``, or
+        ``"fits_without_carry"`` with a copy); True otherwise or without a
+        check. Changes nothing."""
         llm = self._llm
         check = getattr(llm, "_ram_check", None)
         if check is None:
             return True
-        return check(target, offload_kqv, 0, self.capacity(),
-                     llm._offload_kqv is not False) != "no"
+        return check(target, offload_kqv, int(carried), self.capacity(),
+                     llm._offload_kqv is not False) == "fits"
 
     def take_kv_ram_notice(self) -> Optional[int]:
         return self._llm.take_kv_ram_notice()
