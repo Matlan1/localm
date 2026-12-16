@@ -64,6 +64,8 @@ from localm.media.comfy_client import (
     discover_launch_cmd,
     ensure_comfy,
     find_node_by_class,
+    find_component_producer,
+    upload_input,
     find_nodes_by_class,
     free_comfy_vram,
     history_execution_error,
@@ -88,6 +90,8 @@ from localm.media.comfy_client import (
     UploadedInputCopy,
     workflow_model_slots,
 )
+from localm.media import comfy_client as _comfy_client
+from localm.media import comfy_inputs as ci
 
 # load_config is referenced by some tests as a module attribute (a soft,
 # raising=False patch); the real resolution still happens via localm.config
@@ -212,11 +216,21 @@ def apply_output_size(workflow: dict, width: int, height: int) -> bool:
     return True
 
 
+def _reroute(workflow: dict, src: tuple, new_src: list) -> None:
+    """Repoint every input linked to ``[src_id, src_slot]`` onto *new_src*."""
+    for node in workflow.values():
+        if not isinstance(node, dict):
+            continue
+        for name, val in node.get("inputs", {}).items():
+            if _is_link(val) and str(val[0]) == str(src[0]) and val[1] == src[1]:
+                node["inputs"][name] = list(new_src)
+
+
 def _build_image_workflow(
     workflow: dict,
     *,
     prompt: str,
-    api_url: str,
+    api_url: Optional[str] = None,
     guidance: Optional[float],
     negative_prompt: Optional[str],
     cfg: Optional[float],
@@ -232,17 +246,36 @@ def _build_image_workflow(
     say,
     width: Optional[int] = None,
     height: Optional[int] = None,
-) -> tuple[bool, str, Optional[str]]:
-    """Shape the FLUX workflow in place from the call's parameters.
+    files: Optional[dict] = None,
+    info: Optional[dict] = None,
+    workflow_inputs: Optional[dict] = None,
+    owner: bool = True,
+    check_only: bool = False,
+) -> tuple[bool, str, Optional[ci.PreparedInputs]]:
+    """Shape the image workflow in place from the call's parameters. Uploads nothing.
 
-    Returns ``(ok, message, uploaded_name)``: ``ok=False`` with an error message
-    when the workflow cannot be driven (bad input image, no text-prompt node, an
-    output size the workflow has no latent-size node to carry, or a size given
-    together with an input image); ``uploaded_name`` is the ComfyUI-side
-    filename of an uploaded img2img source (for later containment) or None. Pure
-    workflow shaping; the only network I/O is the img2img upload."""
+    Returns ``(ok, message, prepared)``: ``ok=False`` with an error message when
+    the workflow cannot be driven (a missing input file, an output size the
+    workflow has no latent-size node to carry, a size given together with an
+    input image, an img2img or LoRA request the graph has no loader for, a
+    refused file key or workflow field, or a media loader the run needs with no
+    file). ``prepared`` holds where each input file goes once uploaded (the
+    img2img source and every file of *files*) and notes to show; None when
+    ``ok`` is False. Nodes are found by class and by following links from the
+    first sampler, never by node id. *check_only* shapes the graph for a model
+    check: files and workflow fields are neither bound nor refused. *workflow_inputs*
+    go first, so the call's own values win where both set an input (each such
+    field is a note). *api_url* is not used."""
+    warnings: list = []
     if (width is None) != (height is None):
         return False, "width and height must be given together.", None
+    written: dict = {}
+    if not check_only:
+        try:
+            ci.apply_workflow_inputs(workflow, workflow_inputs, info, owner=owner, media="image")
+        except ci.WorkflowInputError as e:
+            return False, str(e), None
+        written = ci.workflow_field_values(workflow, workflow_inputs)
     if width is not None and height is not None:
         if input_image is not None:
             return False, ("An output size cannot be combined with an input image: "
@@ -253,172 +286,139 @@ def _build_image_workflow(
                 f"({', '.join(LATENT_SIZE_CLASSES)}), so the requested size "
                 f"{width}x{height} cannot be applied. Request the workflow's own "
                 "size, or add one of those nodes to the workflow."), None
+    for path in [input_image, *(files or {}).values()]:
+        if path is not None and not Path(path).is_file():
+            return False, f"Input image not found: {path}", None
 
-    # 2a. Rewrite a float32 GGUF dequant to the loader's fast default unless the
-    # caller opted out.
     if fast_dequant:
         if apply_fast_dequant(workflow):
             say("Using fast fp16 GGUF dequant (was float32) for speed; turn off "
                 "'Fast GGUF dequant (fp16)' in Settings > Media > Image (or run: "
                 "localm config comfy_fast_dequant false) to keep your workflow's value.")
 
-    # 3. Override text encoder models if requested
     if clip_name1 is not None or clip_name2 is not None:
-        loader_node = None
-        if "31" in workflow:
-            loader_node = workflow["31"]
-        else:
-            for node in workflow.values():
-                if node.get("class_type") in ("DualCLIPLoader", "DualCLIPLoaderGGUF"):
-                    loader_node = node
-                    break
+        _, loader_node = find_node_by_class(workflow, "DualCLIPLoader", "DualCLIPLoaderGGUF")
         if loader_node is not None:
             if clip_name1 is not None:
                 loader_node["inputs"]["clip_name1"] = clip_name1
             if clip_name2 is not None:
                 loader_node["inputs"]["clip_name2"] = clip_name2
-                # GGUF T5 needs a different loader node
                 if clip_name2.lower().endswith(".gguf"):
                     loader_node["class_type"] = "DualCLIPLoaderGGUF"
                 else:
                     loader_node["class_type"] = "DualCLIPLoader"
 
-    # 4. img2img: add LoadImage + VAEEncode, redirect latent (the upload is step 10)
-    load_id: Optional[str] = None
+    chain = ci.sampler_chain(workflow, info)
+    head_id = chain[0] if chain else None
+    files = dict(files or {})
+    extra_bindings: list = []
     if input_image is not None:
-        if not input_image.is_file():
-            return False, f"Input image not found: {input_image}", None
-
         w, h = _image_dimensions(input_image)
-
-        # LoadImage node - ComfyUI loads from its own input/ dir by filename.
-        # Fresh ids, so an injected node cannot clobber one a user's own
-        # exported graph already uses.
-        load_id = next_node_id(workflow)
-        workflow[load_id] = {
-            "inputs": {"upload": "image"},
-            "class_type": "LoadImage",
-        }
-        # VAEEncode - encode the loaded image into latent space
-        enc_id = next_node_id(workflow)
-        workflow[enc_id] = {
-            "inputs": {"pixels": [load_id, 0], "vae": ["10", 0]},
-            "class_type": "VAEEncode",
-        }
-        # Redirect SamplerCustomAdvanced latent input from EmptyLatentImage to encoded image
-        workflow["13"]["inputs"]["latent_image"] = [enc_id, 0]
-
-        # Update ModelSamplingFlux dimensions so RoPE embeddings match the image
-        workflow["28"]["inputs"]["width"]  = w
-        workflow["28"]["inputs"]["height"] = h
-
-        # Set denoise on the scheduler
-        workflow["17"]["inputs"]["denoise"] = denoise if denoise is not None else 0.75
-
-    # 5. Inject prompt - node "6" first (default template), then scan
-    injected = False
-    if "6" in workflow and workflow["6"].get("inputs", {}).get("text") is not None:
-        workflow["6"]["inputs"]["text"] = prompt
-        injected = True
-    if not injected:
-        for node in workflow.values():
-            if node.get("class_type") == "CLIPTextEncode":
-                node["inputs"]["text"] = prompt
-                injected = True
-                break
-    if not injected:
-        return False, (
-            "Could not find a text-prompt node in the workflow template.\n"
-            "Export a fresh workflow from ComfyUI (Save → API format) and replace\n"
-            f"{_WORKFLOW_PATH}"
-        ), None
-
-    # 6. Inject guidance
-    if guidance is not None:
-        if "26" in workflow and workflow["26"].get("class_type") == "FluxGuidance":
-            workflow["26"]["inputs"]["guidance"] = guidance
+        own = ci.img2img_loader(workflow, info)
+        if own is not None:
+            if own in files:
+                return False, (f"Two files were given for \"{ci.node_title(workflow, own)}\": "
+                               "the input image and an input file."), None
+            files[own] = input_image
         else:
-            for node in workflow.values():
-                if node.get("class_type") == "FluxGuidance":
-                    node["inputs"]["guidance"] = guidance
-                    break
+            vae = find_component_producer(workflow, "vae")
+            if head_id is None or vae is None or not _is_link(
+                    workflow[head_id].get("inputs", {}).get("latent_image")):
+                return False, ("This image workflow has no image input, and no sampler "
+                               "latent and VAE loader to encode an input image with."), None
+            enc_id = next_node_id(workflow)
+            workflow[enc_id] = {"inputs": {"vae": [vae[0], vae[1]]},
+                                "class_type": "VAEEncode"}
+            workflow[head_id]["inputs"]["latent_image"] = [enc_id, 0]
+            extra_bindings.append({"key": "input_image", "path": input_image,
+                                   "kind": "image", "node_id": enc_id,
+                                   "input_name": "pixels", "title": "Input image",
+                                   "new_loader": True})
+            if denoise is None:
+                denoise = 0.75
+        for _, node in find_nodes_by_class(workflow, "ModelSamplingFlux"):
+            node["inputs"]["width"], node["inputs"]["height"] = w, h
+        if denoise is not None:
+            set_on = [n for _, n in find_nodes_by_class(workflow, "BasicScheduler")
+                      if "denoise" in n.get("inputs", {})]
+            if not set_on and head_id is not None and "denoise" in workflow[head_id]["inputs"]:
+                set_on = [workflow[head_id]]
+            for node in set_on:
+                node["inputs"]["denoise"] = denoise
 
-    # 7. Inject LoRA (fresh id so it cannot collide with a user's own graph)
-    lora_id: Optional[str] = None
+    pos, neg = ci.sampler_text_nodes(workflow, head_id, info) if head_id else ([], [])
+    if not ci.write_prompt(workflow, pos, prompt, info):
+        warnings.append(ci.NO_PROMPT_WARNING)
+    for ids, which in ((pos, "prompt"), (neg if negative_prompt else [], "negative prompt")):
+        note = ci.prompt_spread_note(workflow, ids, info, which)
+        if note:
+            warnings.append(note)
+
+    if guidance is not None:
+        for _, node in find_nodes_by_class(workflow, "FluxGuidance"):
+            node["inputs"]["guidance"] = guidance
+
     if lora_name:
         if not is_safe_lora_name(lora_name):
             return False, f"Invalid LoRA name: {lora_name!r}", None
+        model_src = find_component_producer(workflow, "model")
+        clip_src = find_component_producer(workflow, "clip")
+        if model_src is None or clip_src is None:
+            return False, ("A LoRA needs a model loader and a text encoder loader in the "
+                           "workflow, and this one has no such pair."), None
         lora_id = next_node_id(workflow)
+        _reroute(workflow, model_src, [lora_id, 0])
+        _reroute(workflow, clip_src, [lora_id, 1])
         workflow[lora_id] = {
-            "inputs": {
-                "model": ["30", 0],
-                "clip": ["31", 0],
-                "lora_name": lora_name,
-                "strength_model": lora_strength_model,
-                "strength_clip": lora_strength_clip,
-            },
+            "inputs": {"model": [model_src[0], model_src[1]],
+                       "clip": [clip_src[0], clip_src[1]],
+                       "lora_name": lora_name,
+                       "strength_model": lora_strength_model,
+                       "strength_clip": lora_strength_clip},
             "class_type": "LoraLoader",
         }
-        if "28" in workflow:
-            workflow["28"]["inputs"]["model"] = [lora_id, 0]
-        if "6" in workflow:
-            workflow["6"]["inputs"]["clip"] = [lora_id, 1]
 
-    # 8. Inject negative prompt via real classifier-free guidance: the default
-    #    workflow's BasicGuider has only a positive `conditioning` input and
-    #    runs at an implicit cfg of 1, so it is swapped for a CFGGuider
-    #    (model, positive, negative, cfg) with a dedicated negative branch.
+    if cfg is not None:
+        ci.set_chain_value(workflow, chain, "cfg", cfg)
     if negative_prompt:
-        neg_cfg = cfg if cfg is not None else 3.5
-        guide_scale = guidance if guidance is not None else 3.5
-        # Use the LoRA-patched CLIP if a LoRA was injected, otherwise raw DualCLIPLoader
-        clip_source = [lora_id, 1] if lora_id else ["31", 0]
+        if neg:
+            ci.write_prompt(workflow, neg, negative_prompt, info)
+        else:
+            guider_link = workflow[head_id]["inputs"].get("guider") if head_id else None
+            guider = (workflow.get(str(guider_link[0]))
+                      if guider_link is not None and _is_link(guider_link) else None)
+            clip_link = (workflow[pos[0]].get("inputs", {}).get("clip") if pos else None)
+            if (isinstance(guider, dict) and guider.get("class_type") == "BasicGuider"
+                    and _is_link(clip_link)):
+                neg_text_id = next_node_id(workflow)
+                workflow[neg_text_id] = {"inputs": {"text": negative_prompt, "clip": clip_link},
+                                         "class_type": "CLIPTextEncode"}
+                negative_link = [neg_text_id, 0]
+                if find_nodes_by_class(workflow, "FluxGuidance"):
+                    neg_guid_id = next_node_id(workflow)
+                    workflow[neg_guid_id] = {
+                        "inputs": {"guidance": guidance if guidance is not None else 3.5,
+                                   "conditioning": [neg_text_id, 0]},
+                        "class_type": "FluxGuidance"}
+                    negative_link = [neg_guid_id, 0]
+                guider["class_type"] = "CFGGuider"
+                guider["inputs"] = {"model": guider["inputs"]["model"],
+                                    "positive": guider["inputs"]["conditioning"],
+                                    "negative": negative_link,
+                                    "cfg": cfg if cfg is not None else 3.5}
+            else:
+                warnings.append(ci.NO_NEGATIVE_WARNING)
 
-        # Encode the negative prompt on its own branch and give it the same
-        # FLUX guidance embedding as the positive side, so both live in the
-        # same conditioned space when the sampler compares them. Fresh ids again.
-        neg_text_id = next_node_id(workflow)
-        workflow[neg_text_id] = {
-            "inputs": {"text": negative_prompt, "clip": clip_source},
-            "class_type": "CLIPTextEncode",
-        }
-        neg_guid_id = next_node_id(workflow)
-        workflow[neg_guid_id] = {
-            "inputs": {"guidance": guide_scale, "conditioning": [neg_text_id, 0]},
-            "class_type": "FluxGuidance",
-        }
-
-        # Convert the guider into a CFGGuider wired to both branches.
-        guider_id, guider = find_node_by_class(workflow, "BasicGuider", "CFGGuider")
-        if guider is not None:
-            g = guider
-            # BasicGuider's positive lives under "conditioning"; a CFGGuider
-            # we built on a previous override carries it under "positive".
-            positive = g["inputs"].get("positive") or g["inputs"].get("conditioning", ["26", 0])
-            g["class_type"] = "CFGGuider"
-            g["inputs"] = {
-                "model": g["inputs"]["model"],
-                "positive": positive,
-                "negative": [neg_guid_id, 0],
-                "cfg": neg_cfg,
-            }
-
-    # 9. Set seed (use provided value or randomise) - on every noise/sampler
-    # node, so workflows with more than one of them stay reproducible
     set_seed_on_all(workflow, seed)
-
-    # 10. img2img: upload the source. No failure return may follow this: the
-    # caller removes only a copy it was handed. See
-    # test_a_refused_image_workflow_uploads_nothing.
-    uploaded_name: Optional[str] = None
-    if input_image is not None and load_id is not None:
-        try:
-            uploaded_name = _upload_image(input_image, api_url)
-        except Exception as e:
-            return False, f"Failed to upload input image to ComfyUI: {e}", None
-        workflow[load_id]["inputs"]["image"] = uploaded_name
-
-    return True, "", uploaded_name
+    if check_only:
+        return True, "", ci.PreparedInputs([], warnings)
+    warnings.extend(ci.overridden_fields(workflow, written))
+    try:
+        bindings = ci.bind_media_inputs(workflow, files, info)
+    except ci.MediaInputError as e:
+        return False, str(e), None
+    return True, "", ci.PreparedInputs(extra_bindings + bindings, warnings,
+                                      ci.sent_fields(workflow, workflow_inputs))
 
 
 def _write_image_sidecar(
@@ -439,6 +439,7 @@ def _write_image_sidecar(
     start_time: float,
     comfy_console_warning: Optional[str] = None,
     comfy_console_checked: bool = False,
+    record: Optional[dict] = None,
 ) -> str:
     """Write the ``<output>.json`` reproducibility sidecar next to the image.
 
@@ -475,6 +476,7 @@ def _write_image_sidecar(
                        if input_image else None,
             "clip_name1": clip_name1,
             "clip_name2": clip_name2,
+            **(record or {}),
             "elapsed_seconds": round(time.time() - start_time, 1),
             "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
@@ -505,6 +507,9 @@ def generate_image(
     lora_strength_model: float = 1.0,
     lora_strength_clip: float = 0.5,
     input_image: Optional[Path] = None,
+    images: Optional[dict] = None,
+    workflow_inputs: Optional[dict] = None,
+    owner: bool = True,
     denoise: Optional[float] = None,
     localm_url: Optional[str] = None,
     instance_token: Optional[str] = None,
@@ -582,6 +587,14 @@ def generate_image(
         How strongly the LoRA patches the text encoder (default 0.5).
         Lower than model strength is usually correct for unlock LoRAs -
         the base CLIP already understands the vocabulary.
+    images
+        ``{key: path}`` files for the workflow's own image loaders: a loader's
+        node id, its title or a role (``start_image``, ``end_image``).
+    workflow_inputs
+        ``{node_id: {input_name: value}}`` values for the workflow's own fields,
+        checked against ComfyUI's node list.
+    owner
+        Whether the caller may set single-line text fields.
     input_image
         Path to an existing image to use as the starting point (img2img mode).
         When provided, FLUX refines this image guided by *prompt* instead of
@@ -640,6 +653,9 @@ def generate_image(
         else:
             _con.print(f"[dim]{escape(text)}[/dim]")
 
+    if lora_name and not is_safe_lora_name(lora_name):
+        return False, f"Invalid LoRA name: {lora_name!r}"
+
     # 0. Make sure ComfyUI is up (auto-launching when configured), before the
     # LLM unload below.
     ok, msg = ensure_comfy(api_url, on_progress=_say,
@@ -663,7 +679,8 @@ def generate_image(
     # encoder overrides, img2img, prompt / guidance / LoRA / negative injection,
     # seed). Seed is resolved (or randomised) up front so it lands in the sidecar.
     seed = seed if seed is not None else random.randint(1, 10 ** 12)
-    ok, msg, uploaded_name = _build_image_workflow(
+    node_info = _comfy_client.comfy_object_info(api_url)
+    ok, msg, prepared = _build_image_workflow(
         workflow,
         prompt=prompt,
         api_url=api_url,
@@ -682,11 +699,18 @@ def generate_image(
         say=_say,
         width=width,
         height=height,
+        files=images,
+        info=node_info,
+        workflow_inputs=workflow_inputs,
+        owner=owner,
     )
     if not ok:
         return False, msg
+    warnings = prepared.warnings if prepared is not None else []
+    for note in warnings:
+        _say(note)
 
-    input_copy = UploadedInputCopy(uploaded_name, api_url, delete_outputs=delete_outputs,
+    input_copy = UploadedInputCopy(None, api_url, delete_outputs=delete_outputs,
                                    comfy_output_dir=comfy_output_dir,
                                    comfy_workdir=workdir)
 
@@ -695,9 +719,16 @@ def generate_image(
         # loader's model file exists (auto-substituting an unambiguous precision
         # variant) and fail with the exact missing filename, before the LLM unload
         # below. Best-effort: a no-op when /object_info is unreachable.
-        pf_ok, pf_msg = preflight_models(workflow, api_url, on_progress=_say)
+        pf_ok, pf_msg = preflight_models(workflow, api_url, on_progress=_say, info=node_info)
         if not pf_ok:
             return False, pf_msg
+
+        up_ok, up_msg = ci.upload_bindings(
+            workflow, prepared, lambda path, kind: _upload_image(Path(path), api_url)
+            if kind == "image" else upload_input(Path(path), api_url, kind),
+            input_copy.add)
+        if not up_ok:
+            return False, up_msg
 
         # 8c. Per-component GPU placement (opt-in, multi-GPU only): apply the plan
         # from comfy_client.resolve_media_placement() to the built graph by
@@ -857,6 +888,7 @@ def generate_image(
                     start_time=start_time,
                     comfy_console_warning=comfy_console_warning_text,
                     comfy_console_checked=console_checked,
+                    record=prepared.record() if prepared is not None else None,
                 )
 
             comfy_warning = (
@@ -875,4 +907,7 @@ def generate_image(
         except Exception as e:
             return False, f"Failed to download generated image from ComfyUI: {e}"
 
-    return input_copy.run(_run_job)
+    ok, message = input_copy.run(_run_job)
+    if ok and warnings:
+        message = _with_warning(message, "\n".join(warnings))
+    return ok, message

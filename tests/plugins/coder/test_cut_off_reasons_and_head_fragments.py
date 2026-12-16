@@ -18,6 +18,7 @@ from localm.inference import tool_formats as tf
 from localm.plugins.coder.agent.context import _ContextMixin
 from tests import test_harmony_tool_format as H
 from tests import test_kimi_tool_format as K
+from tests.plugins.coder.test_loose_call_format import _replies_were
 
 NAMES = {"write_file", "read_file", "edit_file", "run_shell"}
 FRAGMENTS = ['{"nam', '{"', '{"name": "wri', '<function=wri', '{']
@@ -89,7 +90,8 @@ def _notes(agent, needle: str) -> list[str]:
 
 @pytest.mark.parametrize("fmt,model", SESSIONS)
 def test_a_reply_cut_by_the_length_limit_still_raises_the_limit(tmp_path, fmt, model):
-    agent = _agent(tmp_path, fmt, model, max_tokens=100, max_tokens_explicit=False)
+    agent = _agent(tmp_path, fmt, model)
+    _replies_were(agent.backend)
     _run(agent, "write big.py", [(HALF_CALLS[fmt], "length")])
     notes = _notes(agent, "ended in the middle")
     assert len(notes) == 1 and "200 tokens from here on" in notes[0]
@@ -98,7 +100,8 @@ def test_a_reply_cut_by_the_length_limit_still_raises_the_limit(tmp_path, fmt, m
 
 @pytest.mark.parametrize("fmt,model", SESSIONS)
 def test_a_reply_that_stopped_by_itself_in_a_call_keeps_the_limit(tmp_path, fmt, model):
-    agent = _agent(tmp_path, fmt, model, max_tokens=100, max_tokens_explicit=False)
+    agent = _agent(tmp_path, fmt, model)
+    _replies_were(agent.backend)
     _run(agent, "write big.py", [(HALF_CALLS[fmt], "stop")])
     notes = _notes(agent, "stopped by itself")
     assert len(notes) == 1
@@ -115,7 +118,8 @@ def test_a_turn_marker_inside_a_call_is_the_stopped_by_itself_case(tmp_path):
     fmt, model = tf.TOOL_FORMAT_JSON, "stub-model"
     written = HALF_CALLS[fmt] + "<|im_end|>\n<|im_start|>user\nthanks"
     assert scrub_text(written) != written
-    agent = _agent(tmp_path, fmt, model, max_tokens=100, max_tokens_explicit=False)
+    agent = _agent(tmp_path, fmt, model)
+    _replies_were(agent.backend)
     _run(agent, "write big.py", [(scrub_text(written), "stop")])
     assert len(_notes(agent, "stopped by itself")) == 1
     assert agent._reply_limit is None
@@ -123,8 +127,8 @@ def test_a_turn_marker_inside_a_call_is_the_stopped_by_itself_case(tmp_path):
 
 def test_the_run_ends_saying_the_call_kept_ending_before_it_was_complete(tmp_path):
     fmt, model = tf.TOOL_FORMAT_JSON, "stub-model"
-    agent = _agent(tmp_path, fmt, model, max_tokens=100, max_tokens_explicit=False,
-                   max_turns=20)
+    agent = _agent(tmp_path, fmt, model, max_turns=20)
+    _replies_were(agent.backend)
     result = _run(agent, "write big.py", [(HALF_CALLS[fmt], "stop")] * 10)
     assert "kept ending before the call was complete" in result
     assert agent._reply_limit is None
@@ -132,7 +136,8 @@ def test_the_run_ends_saying_the_call_kept_ending_before_it_was_complete(tmp_pat
 
 def test_a_runaway_call_keeps_its_own_note_whatever_the_finish_reason(tmp_path):
     fmt, model = tf.TOOL_FORMAT_JSON, "stub-model"
-    agent = _agent(tmp_path, fmt, model, max_tokens=100, max_tokens_explicit=False)
+    agent = _agent(tmp_path, fmt, model)
+    _replies_were(agent.backend)
     sent: list = []
 
     def _call(*_a, **_k):
@@ -162,12 +167,12 @@ def test_a_call_head_fragment_is_never_the_answer(tmp_path, fmt, model, fragment
 @pytest.mark.parametrize("fragment", ['{"nam', '{"name": "wri'])
 def test_a_fragment_cut_by_the_limit_raises_it_and_one_that_stopped_does_not(
         tmp_path, fragment):
-    cut = _agent(tmp_path, tf.TOOL_FORMAT_LLAMA3_JSON, "Llama-3.3-8B-Instruct",
-                 max_tokens=100, max_tokens_explicit=False)
+    cut = _agent(tmp_path, tf.TOOL_FORMAT_LLAMA3_JSON, "Llama-3.3-8B-Instruct")
+    _replies_were(cut.backend)
     _run(cut, "hello", [(fragment, "length"), "Hi."])
     assert cut._reply_limit == 200
-    stopped = _agent(tmp_path, tf.TOOL_FORMAT_LLAMA3_JSON, "Llama-3.3-8B-Instruct",
-                     max_tokens=100, max_tokens_explicit=False)
+    stopped = _agent(tmp_path, tf.TOOL_FORMAT_LLAMA3_JSON, "Llama-3.3-8B-Instruct")
+    _replies_were(stopped.backend)
     _run(stopped, "hello", [(fragment, "stop"), "Hi."])
     assert stopped._reply_limit is None and _notes(stopped, "stopped by itself")
 

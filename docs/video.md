@@ -34,7 +34,23 @@ encoder** (or the page's dropdowns) override the pick, and a missing part is off
 download. These part fields also replace the matching part of the recommended set when
 **Native model** is blank. Registered LoRAs can be added with a strength each.
 A start image needs an image-to-video model (Wan I2V, FLF2V or TI2V); a text-to-video model
-such as the recommended one refuses it with a reason rather than ignoring it.
+such as the recommended one refuses it with a reason rather than ignoring it. An end image
+(the clip's last frame: the End image field, `end_image` in the API, `--end-image` on the
+command line) is used by Wan 2.1 FLF2V and I2V, Wan 2.2 I2V A14B, Hunyuan Video, LTX-AV and
+MiniMax-H3, and by Wan 2.2 TI2V 5B together with a start image; any other model refuses it
+by name.
+
+A Wan 2.2 A14B model comes as two halves, high noise and low noise. Set the low-noise half
+as **Native model** and the high-noise half as **Native high-noise model**: the high-noise
+half runs the first steps and the low-noise half takes over below the noise level set in
+**Native high-noise boundary** (blank uses stable-diffusion.cpp's 0.875). Both files must be
+halves of the same model, or the job is refused with both names; a single half runs alone
+with a note. The two halves look alike to localm, so the slot decides which runs first; when
+their file names say the opposite halves, the model preview and the job output note that they
+look swapped. stable-diffusion.cpp loads the high-noise half only from a file with plain
+weight names, such as the Wan 2.2 A14B GGUF files; a ComfyUI-style file whose weights are
+named `model.diffusion_model....` is refused with that reason (it works with the ComfyUI
+backend).
 
 Measured on a 16 GB RX 6900 XT with the ROCm runtime: Wan2.1 T2V 1.3B at 832x480, 33
 frames (2 s at 16 fps) and 30 steps took about 9 s per step and 7 minutes in total,
@@ -103,7 +119,7 @@ The fp16 encoder (`umt5_xxl_fp16.safetensors`, ~11 GB) also works but uses more 
 
 ### GUI
 
-The **Video** page has the full form (prompt, negative, duration, fps, resolution, seed, steps, CFG, optional start image), a streamed job log, an inline player, and a history with play, move-to-folder, and delete actions.
+The **Video** page has the full form (prompt, negative, duration, fps, resolution, seed, steps, CFG, optional start and end image), a streamed job log, an inline player, and a history with play, move-to-folder, and delete actions. The End image field is for first-last-frame workflows; it is disabled with a note when the active workflow has no end image input, and on the native backend until it supports one. With ComfyUI, a **Workflow inputs** panel lists every other image, audio or video input of the active workflow by its title and what it feeds, and **Add field** picks any other setting of the workflow (a shift, a sampler, a frame count) to show and change; the fields you add are kept for that workflow.
 
 ### Chat
 
@@ -114,6 +130,8 @@ The **Video** page has the full form (prompt, negative, duration, fps, resolutio
 ```bash
 localm video "a red fox running through fresh snow, low tracking shot"
 localm video "waves rolling in at dusk" --image beach.png        # image-to-video
+localm video "day turns to night" --image day.png --end-image night.png   # first and last frame
+localm video "a dancer" --input "Pose ref=pose.png" --set 6.shift=8      # a workflow's own input and field
 localm video "city timelapse" -d 1 --steps 20 --seed 7   # quick iteration (~7 min)
 localm video "gentle ocean waves" --width 1280 --height 704      # explicit resolution
 localm video "a fox running, camera tracking low" --cfg 6.0      # follow the prompt harder
@@ -123,7 +141,7 @@ See the [CLI Reference](cli.md) for the full command syntax and options.
 
 ### API
 
-`POST /api/video` accepts prompt, seconds, fps, width, height, seed, steps, cfg, and input_image, and returns a job id.
+`POST /api/video` accepts prompt, negative_prompt, seconds, fps, width, height, seed, steps, cfg, input_image and end_image, and returns a job id. `loras` (`[{"name", "strength", "stage"}]`, registered LoRAs) work on both backends: with ComfyUI each gets a LoRA loader after the workflow's diffusion model loader, and ComfyUI must list the LoRA file (the managed ComfyUI lists every registered LoRA). `stage` (`both`, the default, `high` or `low`) picks the model of a two-model Wan 2.2 A14B job a LoRA goes to: in a ComfyUI workflow the first sampler's model is the high-noise one and the last sampler's the low-noise one, natively the Native high-noise model and the native model; a one-model job refuses `high` and `low`. The Video page shows the LoRA rows, each with its stage, on both backends. With ComfyUI it also takes `images` (a file for any of the workflow's own inputs, keyed by the input's title, its node id, or `start_image` / `end_image`) and `workflow_inputs` (`{"<node id>": {"<input>": value}}`, checked against ComfyUI's own node list). Where a request option and a workflow field set the same input (the frame count, steps, the seed), the request option wins and the job output names the field it replaced; the workflow's prompt fields are set with prompt and negative_prompt, not as fields. A key without owner rights may set only these fields: a width, height, frame count, batch, step count, duration or frame rate within the request's own limits (or the workflow's own larger value); a seed, CFG, denoise, shift, guidance or strength; a sampler or scheduler choice; and a text encoder's prompt text. Every other field is the owner's. File paths must be in the uploads folder or a media gallery. `GET /api/video/comfy-inputs` lists the active workflow's inputs and fields.
 
 ```bash
 # Start a generation (returns job_id)
@@ -181,7 +199,7 @@ localm comfy workflow use video --clear             # back to the built-in defau
 
 Either way, uploaded workflows are stored per-plugin under the localm data directory (`workflows/video/`), which models you run stays private, and the choice survives a self-update (the `localm/` package directory is whole-tree-replaced on update; the data directory is not). Whatever is selected governs `localm video` too, not just the GUI.
 
-Parameters are injected by role, so node ids do not matter: the graph just needs a `KSampler` wired with `positive` / `negative` / `latent_image` inputs and a `CreateVideo` node for fps.
+Parameters are injected by role, so node ids do not matter. The graph needs a sampler (`KSampler`, `KSamplerAdvanced` or `SamplerCustom*`). localm follows it back to the text encoders through conditioning nodes such as `WanFirstLastFrameToVideo`, `WanImageToVideo`, ControlNet and guider nodes, and writes the prompt and negative prompt there; steps, CFG and seed go to every sampler of a multi-stage chain (a two-stage Wan 2.2 workflow keeps its hand-over step, scaled to the new step count); frames, width and height go to the latent node; fps to `CreateVideo`. Each image, audio or video loader of the workflow gets its own file: the start and end images go to the loaders that feed `start_image` and `end_image`, directly or through a resize node, and any other loader is filled by its title from the Workflow inputs panel, `images` or `--input`. A loader left on ComfyUI's sample file (`example.png`) is refused with its name instead of running on the sample picture. The Settings model weight dtype applies to a `UNETLoader`; a workflow that loads its model another way (a GGUF loader) keeps its own precision, and the job says so.
 
 The older `wan_workflow_local.json` file dropped next to `localm/video_gen/wan_workflow.json` still works for a from-source checkout (it is gitignored) but is superseded by the Workflow card above: on first load, any existing override there is migrated into the new per-plugin store automatically, keeping it selected and preserving your current setup. There is no equivalent path inside a `pip install localm` (no reachable `localm/video_gen/` folder to write into) - use the Workflow card above instead.
 

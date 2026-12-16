@@ -163,3 +163,77 @@ class TestVideoCmdPrivacy:
         assert len(calls) == 1
         assert calls[0].get("write_sidecar") is True
         assert not calls[0].get("delete_outputs")
+
+
+class TestVideoCmdWorkflowInputs:
+    def test_end_image_inputs_and_fields_reach_the_generator(self, tmp_path):
+        start, end, style = (tmp_path / n for n in ("s.png", "e.png", "st.png"))
+        for f in (start, end, style):
+            f.write_bytes(b"\x89PNG\r\n\x1a\n")
+        calls, result = _invoke(
+            ["video", "a fox", "--image", str(start), "--end-image", str(end),
+             "--input", f"Style ref={style}", "--set", "6.shift=7.5", "--set", "8.text=hi there"],
+            "localm.video_gen.generate_video",
+            mode=SessionMode.LOG,
+            default_api_url_target="localm.media.comfy_client.default_api_url",
+        )
+        assert result.exit_code == 0, result.output
+        (kw,) = calls
+        assert kw["input_image"] == start
+        assert kw["images"] == {"Style ref": style, "end_image": end}
+        assert kw["workflow_inputs"] == {"6": {"shift": 7.5}, "8": {"text": "hi there"}}
+        assert kw["owner"] is True
+
+    def test_a_named_file_and_an_input_for_the_same_key_exit_2(self, tmp_path):
+        end = tmp_path / "e.png"
+        end.write_bytes(b"\x89PNG\r\n\x1a\n")
+        calls, result = _invoke(
+            ["video", "a fox", "--end-image", str(end), "--input", f"end_image={end}"],
+            "localm.video_gen.generate_video",
+            mode=SessionMode.LOG,
+            default_api_url_target="localm.media.comfy_client.default_api_url",
+        )
+        assert result.exit_code == 2, result.output
+        assert "Two files" in result.output and calls == []
+
+    @pytest.mark.parametrize("args, word", [
+        (["--input", "no-equals"], "KEY=FILE"),
+        (["--input", "x=missing.png"], "file not found"),
+        (["--set", "6shift=1"], "NODE.INPUT=VALUE"),
+    ])
+    def test_malformed_options_exit_2(self, args, word):
+        calls, result = _invoke(
+            ["video", "a fox", *args],
+            "localm.video_gen.generate_video",
+            mode=SessionMode.LOG,
+            default_api_url_target="localm.media.comfy_client.default_api_url",
+        )
+        assert result.exit_code == 2
+        assert word in result.output
+        assert calls == []
+
+
+class TestNativeVideoEndImage:
+    @staticmethod
+    def _native():
+        from types import SimpleNamespace
+        return SimpleNamespace(supports=lambda s, name: name == "SUPPORTS_JOB_OPTIONS")
+
+    def test_the_end_image_goes_to_the_native_backend(self, tmp_path):
+        from localm.cli.media import _workflow_kwargs
+        end = tmp_path / "e.png"
+        end.write_bytes(b"\x89PNG\r\n\x1a\n")
+        out = _workflow_kwargs(self._native(), {}, (), (), {"end_image": str(end)},
+                               native_keys=("end_image",))
+        assert out == {"end_image": end}
+
+    @pytest.mark.parametrize("inputs, sets", [(("Style=__F__",), ()), ((), ("6.shift=8",))])
+    def test_other_inputs_and_fields_are_refused_natively(self, tmp_path, inputs, sets):
+        from localm.cli.media import _workflow_kwargs
+        f = tmp_path / "st.png"
+        f.write_bytes(b"\x89PNG\r\n\x1a\n")
+        inputs = tuple(i.replace("__F__", str(f)) for i in inputs)
+        with pytest.raises(SystemExit) as exc:
+            _workflow_kwargs(self._native(), {}, inputs, sets, {"end_image": None},
+                             native_keys=("end_image",))
+        assert exc.value.code == 2

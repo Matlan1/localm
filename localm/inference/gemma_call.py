@@ -155,6 +155,8 @@ def _object(text: str, i: int, depth: int) -> tuple[dict, int]:
         i = _skip(text, i)
         if i >= len(text) or text[i] != ":":
             raise GemmaSyntaxError(f"no ':' after the key {key!r}")
+        if key in out:
+            raise GemmaSyntaxError(f"the key {key!r} is written twice")
         out[key], i = _value(text, i + 1, depth)
         i = _skip(text, i)
         if i < len(text) and text[i] == ",":

@@ -131,11 +131,11 @@ class TestCallsAreMessages:
         assert unfinished_call(text, NAMES, cut=True) == "write_file"
 
     @pytest.mark.parametrize("marker", ["[TOOL_CALLS]", "<unused7>", "<|message|>"])
-    def test_a_marker_that_ends_no_call_is_removed_and_the_call_runs(self, marker):
+    def test_a_marker_that_ends_no_call_is_text_of_the_call(self, marker):
         content = f"doc = 'a {marker} b'\n"
         raw = ANALYSIS + NEXT + call("write_file", {"path": "a.py", "content": content})
         [c] = calls_of(raw)
-        assert c.args["content"] == content.replace(marker, "")
+        assert c.args["content"] == content
 
     def test_a_message_boundary_inside_a_string_never_runs_the_call(self):
         raw = (ANALYSIS + NEXT + '<|channel|>commentary to=functions.run_shell <|constrain|>json'

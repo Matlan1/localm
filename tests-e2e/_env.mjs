@@ -54,7 +54,7 @@ export const BASE_URL = `http://127.0.0.1:${PORT}`;
 // reproduces the #357 condition (plugin tabs blank): a kernel-only boot would not
 // have caught it. chat is the baseline (always-on) plugin and jobs `requires` it,
 // so install it FIRST or jobs will not fully load in a fresh home.
-export const PLUGINS = ["chat", "coder", "image", "music", "video", "jobs", "rag"];
+export const PLUGINS = ["chat", "coder", "image", "music", "video", "jobs", "rag", "browser"];
 
 // Every tab that must build, activate, and render after a real boot.
 export const EXPECTED_TABS = [

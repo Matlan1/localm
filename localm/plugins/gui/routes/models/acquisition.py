@@ -406,7 +406,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 cfg=None, seed=0, clip_name1=overrides.clip_name1,
                 clip_name2=overrides.clip_name2, lora_name=overrides.lora_name,
                 lora_strength_model=1.0, lora_strength_clip=0.5, input_image=None,
-                denoise=None, fast_dequant=True, say=_discard_note)
+                denoise=None, fast_dequant=True, say=_discard_note, check_only=True)
             return workflow
         if kind == "video":
             from localm.video_gen.comfy import _build_video_workflow
@@ -417,7 +417,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             _build_video_workflow(
                 workflow, prompt="", negative_prompt=None, frames=1, fps=8,
                 width=None, height=None, steps=1, cfg=None, seed=0,
-                float_type=None, input_image=None, api_url="")
+                float_type=None, check_only=True)
             return workflow
         if kind == "music":
             from localm.music_gen.comfy import _build_music_workflow
@@ -428,7 +428,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             _build_music_workflow(
                 workflow, tags="", lyrics_text="", duration_seconds=1.0, seed=0,
                 steps=1, cfg=1.0, lyrics_strength=1.0,
-                ckpt_name=overrides.ckpt_name, float_type=None)
+                ckpt_name=overrides.ckpt_name, float_type=None, check_only=True)
             return workflow
         raise ValueError(f"Unknown media kind: {kind}")
 

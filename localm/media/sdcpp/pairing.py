@@ -515,8 +515,9 @@ def _lora_by_name(loras: dict, want: str, entry_path) -> Optional[dict]:
 
 def resolve_loras(entries: list, family: Optional[str],
                   reg: Optional[dict] = None) -> tuple[list, list]:
-    """``(loras, notes)`` for *entries* (``[{"name", "strength"}]``): each
-    LoRA as ``{"name", "path", "multiplier", "checked"}`` for the sd.cpp worker
+    """``(loras, notes)`` for *entries* (``[{"name", "strength", "stage"?}]``): each
+    LoRA as ``{"name", "path", "multiplier", "checked"}`` (plus the entry's
+    ``stage`` when it has one) for the sd.cpp worker
     (``checked`` False when the LoRA's family or *family* is unknown, or the
     LoRA's layer names are shared with *family* (``_LORA_LAYOUT_SHARED``), so
     the fit was not checked), and a user-facing note for each LoRA not checked. A
@@ -571,7 +572,8 @@ def resolve_loras(entries: list, family: Optional[str],
         strength = item.get("strength")
         out.append({"name": want, "path": str(path),
                     "multiplier": 1.0 if strength is None else float(strength),
-                    "checked": checked})
+                    "checked": checked,
+                    **({"stage": item["stage"]} if item.get("stage") else {})})
     return out, notes
 
 

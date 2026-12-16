@@ -3309,6 +3309,8 @@ ws     ::= [ \t\n\r]*
         overflow_retried = False
         self._streamed_to_terminal = False
         while True:
+            # What the model is shown for the reply now being made.
+            self._shown_messages = list(messages)
             try:
                 if self.on_event is not None:
                     # Event-sink mode (GUI/web session): stream tokens to the

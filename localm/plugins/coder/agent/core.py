@@ -128,11 +128,6 @@ class Agent(
         file writes but still gate shell execution.
     parent:
         Parent Agent when this instance is a sub-agent.
-    max_tokens_explicit:
-        None: max_tokens in gen_kwargs (if any) is left untouched by set_model.
-        False: max_tokens was filled from harness_profiles.cli_max_tokens and
-        set_model recomputes it for the new model. True: max_tokens was an
-        explicit caller/project-config value and set_model leaves it alone.
     interactive_tools:
         Offer ask_user and the plan-mode tools; otherwise they are disabled. A
         terminal session sets it, and a GUI session sets it with ask_user in
@@ -172,7 +167,6 @@ class Agent(
         on_event=None,
         confirm_handler=None,
         custom_instructions: Optional[str] = None,
-        max_tokens_explicit: Optional[bool] = None,
         interactive_tools: bool = False,
         server_side: bool = False,
         language_context=None,
@@ -571,6 +565,8 @@ class Agent(
         # (see loop._reply_limit_step_back), and the token counts of the reply
         # the loop read last.
         self._reply_limit_before: Optional[int] = None
+        # The limit the cut reply was made under, at the last raise.
+        self._reply_limit_hit: int = 0
         self._reply_ceiling: str = ""
         self._reply_usage: dict = {}
         # Mid-task steering: messages queued (possibly from another thread)
@@ -603,11 +599,9 @@ class Agent(
                 self._family_id = f"{self._model_name} {_src}"
         except Exception:
             pass
-        # Caller-supplied gen kwargs, excluding max_tokens (tracked separately
-        # below), kept for set_model to reapply across a later switch.
-        self._explicit_gen_kwargs: frozenset = frozenset(
-            k for k in self.gen_kwargs if k != "max_tokens")
-        self._max_tokens_explicit: Optional[bool] = max_tokens_explicit
+        # Caller-supplied gen kwargs, kept for set_model to reapply across a
+        # later switch.
+        self._explicit_gen_kwargs: frozenset = frozenset(self.gen_kwargs)
         # Per-model harness profile: fill gen-kwarg defaults the caller did not set
         # (e.g. a steadier temperature for a small model); explicit caller values win.
         # max_tokens is handled in the CLI, not here (see harness_profiles).
