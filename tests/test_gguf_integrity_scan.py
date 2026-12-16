@@ -823,6 +823,7 @@ def test_a_medium_finding_is_a_doctor_warning_not_a_failure(tmp_path, capsys, mo
     assert model_scan.integrity_summary(load_registry()["md"], p)["severity"] == "medium"
 
 
+@pytest.mark.usefixtures("loader_accepts")
 def test_doctor_names_a_registered_model_the_scan_does_not_cover(tmp_path, capsys, monkeypatch):
     import importlib
     from tests.conftest import make_console_wide_and_plain

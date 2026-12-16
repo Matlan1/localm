@@ -1080,7 +1080,7 @@ class _ExecutionMixin:
 
         # Rename argument aliases (old_str -> old, file_path -> path) to the
         # tool's own names.
-        from ..argnorm import bad_args_message, normalize_args
+        from ..argnorm import bad_args_message, int_args_message, normalize_args
         beside = call.beside if isinstance(call, ToolCall) else None
         call.args, _renamed = normalize_args(tool_def, call.args or {}, beside)
 
@@ -1104,6 +1104,16 @@ class _ExecutionMixin:
                 print_tool_error(call.name, result.output)
             self._emit("tool_result", tool=call.name, ok=False,
                        summary="not run: wrong arguments")
+            return result
+
+        # Refuse a call with text in a whole-number parameter.
+        bad_number = int_args_message(call.name, tool_def, call.args)
+        if bad_number is not None:
+            result = self._track_tool_failure(call, ToolResult.error(bad_number))
+            if interactive:
+                print_tool_error(call.name, result.output)
+            self._emit("tool_result", tool=call.name, ok=False,
+                       summary="not run: not a whole number")
             return result
 
         # A call whose value only stands for one is answered, whether it would

@@ -3830,6 +3830,7 @@ class _LoopMixin:
                 print_info(f"(loop noticed - asking the model to change its approach: "
                            f"{first[:200]})")
             return False, nudge
+        self._audit.notice("breaker_stop", stop[:300])
         _agent.print_warning(stop)
         self._emit("info", text=stop)
         self._last_run_ok = False
@@ -3905,6 +3906,7 @@ class _LoopMixin:
             self._abort_plan_refused = None
             from .planmode import plan_refusal_stop_message
             final_response = plan_refusal_stop_message(tool, self._plan_refusals.get(tool, 0))
+            self._audit.notice("breaker_stop", final_response[:300])
             print_warning(final_response)
             self._emit("info", text=final_response)
             self._last_run_ok = False
@@ -3970,6 +3972,7 @@ class _LoopMixin:
                     "of the agent trying more. The conversation is intact; "
                     "tell it what to do and continue.]"
                 )
+                self._audit.notice("breaker_stop", final_response[:300])
                 print_warning(final_response)
                 self._emit("info", text=final_response)
                 self._last_run_ok = False
