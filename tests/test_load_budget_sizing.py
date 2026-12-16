@@ -24,7 +24,7 @@ _REAL_ADAPTER_BUDGET = gpu_usage.adapter_vram_budget
 
 def _backend(tmp_path, **kw):
     f = tmp_path / "m.gguf"
-    f.write_bytes(b"\0" * 4096)
+    f.write_bytes(b"GGUF\x03".ljust(4096, b"\0"))
     kw.setdefault("n_gpu_layers", 99)
     return GgufBackend(str(f), n_ctx=4096, **kw)
 
@@ -272,7 +272,7 @@ def test_a_recalled_margin_is_capped_at_a_quarter_of_the_gpu_with_a_warning(tmp_
                                                                              caplog):
     _gpu(monkeypatch, tmp_path, total=16 * GIB)
     model = tmp_path / "m.gguf"
-    model.write_bytes(b"\0" * 4096)
+    model.write_bytes(b"GGUF\x03".ljust(4096, b"\0"))
     vram_margins.remember(str(model), "Card A", 6 * GIB)
     b = _backend(tmp_path)
     with caplog.at_level(logging.INFO, logger="localm"):
@@ -419,7 +419,7 @@ def test_a_corrupt_file_is_kept_aside_with_a_warning_and_not_overwritten(tmp_pat
     path = tmp_path / "vram_margins.json"
     monkeypatch.setattr(vram_margins, "margins_path", lambda: path)
     model = tmp_path / "m.gguf"
-    model.write_bytes(b"\0" * 4096)
+    model.write_bytes(b"GGUF\x03".ljust(4096, b"\0"))
     bad = '{"Card|other.gguf|1": {"margin": 1},}'
     path.write_text(bad, encoding="utf-8")
     with caplog.at_level(logging.INFO, logger="localm"):
@@ -438,7 +438,7 @@ def test_a_corrupt_file_is_kept_aside_with_a_warning_and_not_overwritten(tmp_pat
 def test_a_file_that_is_not_an_object_is_kept_aside(tmp_path, monkeypatch, text):
     path = tmp_path / "vram_margins.json"
     monkeypatch.setattr(vram_margins, "margins_path", lambda: path)
-    (tmp_path / "m.gguf").write_bytes(b"\0" * 4096)
+    (tmp_path / "m.gguf").write_bytes(b"GGUF\x03".ljust(4096, b"\0"))
     path.write_text(text, encoding="utf-8")
     assert vram_margins.recall(str(tmp_path / "m.gguf"), "Card") is None
     assert len(list(tmp_path.glob("vram_margins.json.corrupt-*"))) == 1
@@ -448,7 +448,7 @@ def test_an_unreadable_file_is_neither_applied_nor_overwritten(tmp_path, monkeyp
     path = tmp_path / "vram_margins.json"
     monkeypatch.setattr(vram_margins, "margins_path", lambda: path)
     model = tmp_path / "m.gguf"
-    model.write_bytes(b"\0" * 4096)
+    model.write_bytes(b"GGUF\x03".ljust(4096, b"\0"))
     path.write_text("{}", encoding="utf-8")
     real = type(path).read_text
 
@@ -470,7 +470,7 @@ def test_a_hand_edited_margin_that_is_not_a_positive_int_is_ignored(tmp_path, mo
     path = tmp_path / "vram_margins.json"
     monkeypatch.setattr(vram_margins, "margins_path", lambda: path)
     model = tmp_path / "m.gguf"
-    model.write_bytes(b"\0" * 4096)
+    model.write_bytes(b"GGUF\x03".ljust(4096, b"\0"))
     key = vram_margins.margin_key(str(model), "Card")
     path.write_text(json.dumps({key: {"margin": margin}}), encoding="utf-8")
     assert vram_margins.recall(str(model), "Card") is None
@@ -481,7 +481,7 @@ def test_a_smaller_margin_does_not_replace_a_kept_one_and_deleting_the_file_rese
     path = tmp_path / "vram_margins.json"
     monkeypatch.setattr(vram_margins, "margins_path", lambda: path)
     model = tmp_path / "m.gguf"
-    model.write_bytes(b"\0" * 4096)
+    model.write_bytes(b"GGUF\x03".ljust(4096, b"\0"))
     assert vram_margins.remember(str(model), "Card", 2 * GIB) is True
     assert vram_margins.remember(str(model), "Card", GIB) is False
     assert vram_margins.recall(str(model), "Card") == 2 * GIB

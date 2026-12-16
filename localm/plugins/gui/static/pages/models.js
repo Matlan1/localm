@@ -860,31 +860,7 @@ export async function refreshModelsPage() {
     }
     if (!m.active) {
       const rm = el("button", "danger", t("models.action.remove"));
-      rm.onclick = () => {
-        confirmDanger(t("models.remove.confirmTitle", { name: m.name }),
-          t("models.remove.confirmBody"), t("models.remove.confirmLabel"),
-          () => whileBusy(rm, t("models.remove.working"), async () => {
-            const r = await fetch("/api/models/remove", {
-              method: "POST", headers: authHeaders(),
-              body: JSON.stringify({ model: m.name }),
-            });
-            const data = await r.json().catch(() => ({}));
-            if (!r.ok) { toast(data.detail || t("models.remove.failed"), true); return; }
-            const end = await streamJob(data.job_id, null);
-            // "disconnected" (streamJob gave up reconnecting, or the job was
-            // already gone) is not the same outcome as the remove having
-            // failed. refreshModelsPage() below shows the current state either
-            // way.
-            if (end.status === "done") {
-              toast(t("models.remove.toast", { name: m.name }));
-            } else if (end.status === "disconnected") {
-              toast(t("models.remove.disconnected"), true);
-            } else {
-              toast(t("models.remove.failed"), true);
-            }
-            refreshModelsPage();
-          }));
-      };
+      rm.onclick = () => removeModelWithConfirm(m.name, rm);
       actions.appendChild(rm);
     }
     tr.appendChild(actions);
@@ -4738,3 +4714,45 @@ onLanguageReload(() => {
   runtimeUpdateCheck();
 });
 
+
+/** Confirm, then remove the model *name* as the Models page's Remove button does.
+ *  *btn* shows the progress. */
+export function removeModelWithConfirm(name, btn) {
+  confirmDanger(t("models.remove.confirmTitle", { name }),
+    t("models.remove.confirmBody"), t("models.remove.confirmLabel"),
+    () => whileBusy(btn, t("models.remove.working"), async () => {
+      const r = await fetch("/api/models/remove", {
+        method: "POST", headers: authHeaders(),
+        body: JSON.stringify({ model: name }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { toast(data.detail || t("models.remove.failed"), true); return; }
+      const end = await streamJob(data.job_id, null);
+      // "disconnected" (streamJob gave up reconnecting, or the job was already
+      // gone) is not the same outcome as the remove having failed.
+      // refreshModelsPage() below shows the current state either way.
+      if (end.status === "done") {
+        toast(t("models.remove.toast", { name }));
+      } else if (end.status === "disconnected") {
+        toast(t("models.remove.disconnected"), true);
+      } else {
+        toast(t("models.remove.failed"), true);
+      }
+      refreshModelsPage();
+    }));
+}
+window.removeModelWithConfirm = removeModelWithConfirm;
+
+/** Open Settings at the inference runtime card and install the runtime, or
+ *  repair the installed one. */
+export function installRuntimeFromElsewhere() {
+  if (typeof window.showView === "function") window.showView("settings");
+  if (typeof window.gotoSettingsSection === "function") window.gotoSettingsSection("sec-updates");
+  const status = $("runtime-update-status");
+  if (status && typeof status.scrollIntoView === "function") {
+    status.hidden = false;
+    status.scrollIntoView({ block: "center" });
+  }
+  return runtimeProvision("", "");
+}
+window.installRuntimeFromElsewhere = installRuntimeFromElsewhere;

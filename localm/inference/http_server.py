@@ -97,9 +97,12 @@ class SwitchRefused(HTTPException):
     VRAM, the VRAM probe stays inconclusive, a backend plugin was disabled while the
     load ran). ``switch_engine`` keeps one as the model's load notice unless the load
     was capability-routed. ``momentary`` is False on one whose cause the model's
-    files and settings hold (the notice is then not forgotten when another model loads)."""
+    files and settings hold (the notice is then not forgotten when another model loads).
+    ``notice_code`` and ``notice_detail`` name the reason the notice shows."""
 
     momentary = True
+    notice_code = "refused"
+    notice_detail = ""
 
 
 class LoadSkipped(HTTPException):
@@ -876,8 +879,9 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
     except SwitchRefused as exc:
         if not routed:
             from localm.inference.backends.base import ModelRefusedError
-            load_notices.record_now(name, ModelRefusedError(str(exc.detail)),
-                                    momentary=exc.momentary)
+            refused = ModelRefusedError(str(exc.detail), detail=exc.notice_detail)
+            refused.notice_code = exc.notice_code
+            load_notices.record_now(name, refused, momentary=exc.momentary)
         raise
     finally:
         _forget_routing_reading()
@@ -1082,6 +1086,7 @@ def _missing_files_refusal(name: str, registry: dict) -> HTTPException:
         404, f"Model files not found: {name}")
     if isinstance(exc, SwitchRefused):
         exc.momentary = False
+        exc.notice_code = "files_missing"
     return exc
 
 
@@ -1970,8 +1975,11 @@ async def _switch_exhaustion_ladder(loop, probe: switch_admission.VramProbe,
 
     final = switch_admission.final_exhaustion_verdict(probe, preempt=preempt, force=force)
     if final == switch_admission.REFUSE_SPLIT_SHORTFALL:
-        raise SwitchRefused(
+        refused = SwitchRefused(
             503, switch_admission.split_shortfall_refusal(budget.name, probe.shortfall))
+        refused.notice_code = "no_memory"
+        refused.notice_detail = str(refused.detail)
+        raise refused
     if final == switch_admission.CONFIRM_DEGRADED_LOAD:
         return step(switch_admission.RETURN_RESULT,
                     result=switch_admission.degraded_load_confirm(

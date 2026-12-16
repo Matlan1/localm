@@ -8,6 +8,7 @@ import hashlib
 import os
 import queue
 import re
+import stat
 import struct
 import threading
 import time
@@ -2751,18 +2752,80 @@ def gguf_general_type(path: Path) -> Optional[str]:
     return None
 
 
-# (path, mtime_ns, size) of the files gguf_truncated_reason found complete.
+# (path, mtime_ns, size) of the files gguf_damaged_reason found complete.
 _COMPLETE: set = set()
 _COMPLETE_LOCK = threading.Lock()
 _COMPLETE_MAX = 256
 
 
-def gguf_truncated_reason(path: Path) -> Optional[str]:
-    """The reason the GGUF file *path* is cut short, or None when nothing shows it:
-    the file is shorter than the byte its own header says its last tensor starts at.
-    A truncation inside the last tensor's own data, and a header that cannot be
-    parsed, give None (no signal). A file found complete is not read again while
-    its path, modification time and size stay the same. Never raises."""
+class _PastEndOfFile(Exception):
+    """A GGUF header reaches past the end of its file."""
+
+
+def _gguf_header_damage(path: Path, size: int) -> Optional[str]:
+    """The reason the header of the GGUF file *path* (*size* bytes) is damaged:
+    the file does not start with the GGUF signature, declares GGUF version 0, or
+    ends before its own header does. None for anything else, including a header
+    this cannot follow (an unknown value type) and an unreadable file."""
+    try:
+        with open(path, "rb") as f:
+            def take(n: int) -> bytes:
+                data = f.read(n)
+                if len(data) != n:
+                    raise _PastEndOfFile
+                return data
+
+            def skip(n: int) -> None:
+                if n > size - f.tell():
+                    raise _PastEndOfFile
+                f.seek(n, 1)
+
+            def number(fmt: str) -> int:
+                return struct.unpack(fmt, take(struct.calcsize(fmt)))[0]
+
+            def skip_string() -> None:
+                skip(number("<Q"))
+
+            if size == 0:
+                return "the file is empty"
+            if f.read(4) != b"GGUF":
+                return "it does not start with the GGUF file signature"
+            version = number("<I")
+            if version == 0:
+                return "its header declares GGUF version 0"
+            if not gguf_version_supported(version):
+                return None
+            tensors, pairs = number("<Q"), number("<Q")
+            for _ in range(pairs):
+                skip_string()
+                kind, count = number("<I"), 1
+                if kind == _GGUF_TYPE_ARRAY:
+                    kind, count = number("<I"), number("<Q")
+                if kind == _GGUF_TYPE_STRING:
+                    for _ in range(count):
+                        skip_string()
+                    continue
+                width = _GGUF_FIXED_TYPE_SIZES.get(kind)
+                if width is None:
+                    return None
+                skip(width * count)
+            for _ in range(tensors):
+                skip_string()
+                skip(8 * number("<I") + 4 + 8)
+    except _PastEndOfFile:
+        return f"the file ends after {size} bytes, inside its own header"
+    except OSError:
+        return None
+    return None
+
+
+def gguf_damaged_reason(path: Path) -> Optional[str]:
+    """The reason the GGUF file *path* is damaged, or None when nothing shows it:
+    a damaged header (:func:`_gguf_header_damage`), or a file shorter than the
+    byte its own header says its last tensor starts at. A truncation inside the
+    last tensor's own data gives None, and so does a file whose header declares a
+    version this does not read. A file found complete is not read again while its
+    path, modification time and size stay the same. Never raises."""
     try:
         st = path.stat()
     except OSError:
@@ -2771,10 +2834,10 @@ def gguf_truncated_reason(path: Path) -> Optional[str]:
     with _COMPLETE_LOCK:
         if key in _COMPLETE:
             return None
+    size = st.st_size
     declared = _gguf_declared_min_size(path)
     if declared is None:
-        return None
-    size = st.st_size
+        return _gguf_header_damage(path, size) if stat.S_ISREG(st.st_mode) else None
     if size >= declared:
         with _COMPLETE_LOCK:
             if len(_COMPLETE) >= _COMPLETE_MAX:

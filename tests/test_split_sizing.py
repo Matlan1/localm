@@ -38,7 +38,7 @@ def _model(tmp_path, size_bytes, *, n_gpu_layers=99, auto=True, n_ctx=4096,
     # faked via _model_bytes. NEVER truncate() to GB sizes here: Windows
     # truncate() is not sparse and allocates real disk.
     f = tmp_path / "model.gguf"
-    f.write_bytes(b"\0" * 4096)
+    f.write_bytes(b"GGUF\x03".ljust(4096, b"\0"))
     b = GgufBackend(str(f), n_gpu_layers=n_gpu_layers, n_gpu_layers_auto=auto,
                     n_ctx=n_ctx, ctx_auto=ctx_auto)
     b._model_bytes = lambda: size_bytes

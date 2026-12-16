@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Optional
@@ -628,8 +629,40 @@ def _settled_binary_dir(explicit: Optional[str]) -> Optional[Path]:
     from localm.update_mechanism import steps
     why = steps.unsettled(bundled.parent, repair="Install it again: localm setup-llama")
     if why:
-        raise RuntimeError(f"the runtime cannot be used now: {why}")
+        raise RuntimeError(f"{_RUNTIME_UNSETTLED_TEXT}: {why}")
     return runtime_binary_dir()
+
+
+# The error text load_lib raises for a runtime that is not installed, and the
+# openings of the two it raises for one that is installed and cannot be started.
+RUNTIME_MISSING_TEXT = "the llama.cpp runtime is not installed"
+_RUNTIME_UNSETTLED_TEXT = "the runtime cannot be used now"
+
+
+# The error texts of a runtime that starts and cannot be used: the ABI check's
+# summary, and ctypes reporting a function the library does not export.
+_RUNTIME_UNUSABLE_RE = re.compile(
+    r"incompatible struct layout \(ABI mismatch\)"
+    r"|^AttributeError: (?:function '\w{1,128}' not found"
+    r"|[^\r\n]{0,1024}undefined symbol: )")
+
+
+def vc_runtime_line(text: str) -> str:
+    """The line of a ``load_lib`` error that says to install the Microsoft Visual
+    C++ runtime, the one cause a runtime repair does not fix, else ""."""
+    return next((line for line in text.splitlines()
+                 if "Visual C++" in line and not line.startswith("Failed to load ")), "")
+
+
+def runtime_failure_kind(text: str) -> Optional[str]:
+    """"missing" or "broken" when *text* is the error of a load whose runtime is
+    not installed, or is installed and cannot be started or used, else None."""
+    if RUNTIME_MISSING_TEXT in text:
+        return "missing"
+    if (_RUNTIME_UNSETTLED_TEXT in text or _RUNTIME_UNUSABLE_RE.search(text)
+            or text.startswith(f"Failed to load {lib_filename()} from ")):
+        return "broken"
+    return None
 
 
 def load_lib() -> ctypes.CDLL:
@@ -650,13 +683,7 @@ def load_lib() -> ctypes.CDLL:
         # layout - still honour it.
         binary_dir = Path(explicit).parent
     if binary_dir is None or not (binary_dir / name).exists():
-        raise RuntimeError(
-            f"Cannot find {name} - the native inference runtime is not "
-            "provisioned.\n"
-            "Run:  localm setup-llama --from <your llama.cpp build dir>\n"
-            "  (Windows: 'localm setup-llama' alone fetches a prebuilt)\n"
-            f"  or set LLAMA_CPP_LIB=/path/to/{name} for a one-off."
-        )
+        raise RuntimeError(f"Cannot find {name} - {RUNTIME_MISSING_TEXT}.")
     lib_path = binary_dir / name
     _warn_if_not_bundled(binary_dir)
     from localm import comgr_temp

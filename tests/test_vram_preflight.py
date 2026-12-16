@@ -14,7 +14,7 @@ def _backend(tmp_path, size_bytes=80_000_000, n_gpu_layers=99, n_ctx=4096):
     # A tiny REAL file (so is_file()/stat work) with the on-disk size FAKED via
     # _model_bytes(), which is what the preflight decision reads.
     f = tmp_path / "model.gguf"
-    f.write_bytes(b"\0" * 4096)
+    f.write_bytes(b"GGUF\x03".ljust(4096, b"\0"))
     b = GgufBackend(str(f), n_gpu_layers=n_gpu_layers, n_ctx=n_ctx)
     b._model_bytes = lambda: size_bytes
     return b

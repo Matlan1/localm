@@ -202,7 +202,17 @@ class ModelRefusedError(RuntimeError):
     """A load refusal that is the expected answer for the file or folder it was
     given (an unsupported format, a model that is not a chat model, a damaged
     file), not a defect in localm. The message is final and is shown as-is;
-    the CLI prints it as a refusal and exits 1 without offering a bug report."""
+    the CLI prints it as a refusal and exits 1 without offering a bug report.
+
+    A load error class with a ``notice_code`` names the reason a GUI load notice
+    shows for it; its ``notice_detail`` is the short technical finding shown with
+    that reason ("" for none)."""
+
+    notice_code = "refused"
+
+    def __init__(self, message: str = "", *, detail: str = "") -> None:
+        super().__init__(message)
+        self.notice_detail = detail
 
 
 class CustomCodeRefusedError(ModelRefusedError):
@@ -211,7 +221,54 @@ class CustomCodeRefusedError(ModelRefusedError):
     shows the fix; ``setting`` is the config key that allows it."""
 
     code = "custom_code"
+    notice_code = "custom_code"
     setting = "hf_trust_remote_code"
+
+
+class RuntimeMissingError(RuntimeError):
+    """A load failed because no llama.cpp runtime is installed."""
+
+    notice_code = "runtime_missing"
+
+
+class RuntimeBrokenError(RuntimeError):
+    """A load failed because the installed llama.cpp runtime could not be started."""
+
+    notice_code = "runtime_broken"
+
+    def __init__(self, message: str, *, detail: str = "") -> None:
+        super().__init__(message)
+        self.notice_detail = detail
+
+
+class NotEnoughMemoryError(RuntimeError):
+    """A load failed, or was refused, for lack of graphics or system memory."""
+
+    notice_code = "no_memory"
+
+    def __init__(self, message: str, *, detail: str = "") -> None:
+        super().__init__(message)
+        self.notice_detail = detail
+
+
+class RuntimeCrashError(RuntimeError):
+    """The model worker process died while loading a model."""
+
+    notice_code = "crash"
+
+    def __init__(self, message: str, *, detail: str = "") -> None:
+        super().__init__(message)
+        self.notice_detail = detail
+
+
+class SplitModelIncompleteError(FileNotFoundError):
+    """A load refused because a part of a split GGUF is missing."""
+
+    notice_code = "files_missing"
+
+    def __init__(self, message: str, *, detail: str = "") -> None:
+        super().__init__(message)
+        self.notice_detail = detail
 
 
 class WorkerDiedError(RuntimeError):
@@ -235,11 +292,15 @@ class ModelFileDamagedError(ModelRefusedError):
     because its contents are malformed or incomplete. The message names the
     file and quotes the native reader's reason."""
 
+    notice_code = "damaged"
+
 
 class ModelFileUnreadableError(ModelRefusedError):
     """Raised by a load when llama.cpp could not open the model file at all
     (no read permission for this account, or another program holds it open).
     The message names the file and the operating system's reason."""
+
+    notice_code = "unreadable"
 
 
 class ModelNeedsNewerRuntimeError(ModelRefusedError):
@@ -248,12 +309,16 @@ class ModelNeedsNewerRuntimeError(ModelRefusedError):
     tensor type newer than the runtime). The message names what is missing,
     the runtime in use and the one this localm ships."""
 
+    notice_code = "newer_runtime"
+
 
 class ModelFileNeedsReconversionError(ModelRefusedError):
     """Raised by a load when llama.cpp refused a tensor of the model file for its
     weight scale (a quantised tensor stored without the scale this runtime
     requires, or in a type that cannot take one). Only a re-converted file
     loads. The message names the file and the tensor."""
+
+    notice_code = "reconvert"
 
 
 class PretokenizerUnusableModelError(ModelRefusedError):
@@ -269,6 +334,8 @@ class PretokenizerUnusableModelError(ModelRefusedError):
     A RuntimeError subclass, so every load path reports it the way it reports
     any other load failure, with this message and no repair advice appended.
     """
+
+    notice_code = "unsupported"
 
 
 _STREAM_STOP: contextvars.ContextVar[Optional[Callable[[], bool]]] = (
@@ -542,6 +609,15 @@ class UnsupportedModelRoleError(ModelRefusedError):
     speculative-decoding draft head, an encoder-decoder model, an audio codec,
     a text-to-speech model, an image or video checkpoint). The message says
     which and is reported as-is, with no runtime-repair advice appended."""
+
+    notice_code = "unsupported"
+
+
+class ModelNeedsConversionError(UnsupportedModelRoleError):
+    """A load refused because the model file holds weight types that have to be
+    converted before llama.cpp can read them."""
+
+    notice_code = "needs_conversion"
 
 
 class AdapterLoadError(ModelRefusedError):
