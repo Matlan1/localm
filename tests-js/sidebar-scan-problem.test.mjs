@@ -92,10 +92,10 @@ const BOTH = [{ name: "bad", size_bytes: 0, scan_problem: "unsafe-file" }, { nam
 
 test("sidebar dropdown: with the scan marks off only an unsafe file is named", async () => {
   const w = await open(BOTH, [], { show_scan_marks: false, show_unsafe_flag: true });
-  assert.deepEqual(options(w), ["[unsafe file] bad", "odd"]);
+  assert.deepEqual(options(w), ["No model loaded", "[unsafe file] bad", "odd"]);
 });
 
 test("sidebar dropdown: with both switches off no scan state is named", async () => {
   const w = await open(BOTH, [], { show_scan_marks: false, show_unsafe_flag: false });
-  assert.deepEqual(options(w), ["bad", "odd"]);
+  assert.deepEqual(options(w), ["No model loaded", "bad", "odd"]);
 });
