@@ -491,6 +491,9 @@ def image_cmd(prompt, negative, guidance, cfg, seed, input_image, denoise,
                    "of Settings > Media > Music (an ACE-Step v1 checkpoint or transformer "
                    "selects the ACE-Step v1 engine; an ACE-Step 1.5 .safetensors model is "
                    "converted once).")
+@click.option("--variant", type=click.Choice(["turbo", "base"]), default=None,
+              help="For an ACE-Step 1.5 .safetensors diffusion model without its config.json: "
+                   "turbo, or base (also for SFT models).")
 @click.option("--shift", type=float, default=None, help="Sampler shift (default 3.0 for ACE-Step v1).")
 @click.option("--sampler", default=None,
               help="ACE-Step v1 sampler: euler (default), heun or pingpong.")
@@ -525,7 +528,7 @@ def image_cmd(prompt, negative, guidance, cfg, seed, input_image, denoise,
 @click.option("--reference-audio", "reference_audio", type=click.Path(exists=True), default=None,
               help="A file for the workflow's audio input (ComfyUI).")
 @_workflow_input_options
-def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, diffusion_model, shift, sampler,
+def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, diffusion_model, variant, shift, sampler,
               lyrics_strength, guidance_type, omega, guidance_interval, guidance_decay,
               min_guidance, text_guidance, lyric_guidance, no_erg_tag, no_erg_lyric,
               no_erg_diffusion, step_list, bpm, keyscale, timesignature, language,
@@ -566,10 +569,11 @@ def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, diffusion_model, sh
         kwargs["acestep_v1"] = v1
     _cfg = load_config()
     _s = music_backend.prepare_for_job(music_backend.settings(_cfg), _cfg)
-    if diffusion_model:
+    if diffusion_model or variant:
         from ..media.native_models import check_request
+        wanted = {k: v for k, v in (("dit", diffusion_model), ("variant", variant)) if v}
         try:
-            choice, _ = check_request({"dit": diffusion_model}, None, "music")
+            choice, _ = check_request(wanted, None, "music")
         except Exception as e:  # noqa: BLE001
             console.print(f"[red]{escape(str(getattr(e, 'detail', e)))}[/red]")
             sys.exit(2)

@@ -24,12 +24,16 @@ MAX_BATCH = 16
 UPSCALER_TYPE = "upscaler"
 
 MUSIC_KEYS = ("dit", "text_encoder", "vae", "lm", "vocoder")
+# Music choice keys that name no model: the ACE-Step 1.5 variant ("turbo" or "base") of a
+# .safetensors DiT without its config.json.
+MUSIC_OPTION_KEYS = ("variant",)
+MUSIC_VARIANTS = ("turbo", "base")
 
 
 def media_keys(media: str) -> tuple:
     """The choice keys a *media* request may set."""
     if media == "music":
-        return MUSIC_KEYS
+        return MUSIC_KEYS + MUSIC_OPTION_KEYS
     return ("model",) + MEDIA_SLOTS[media] + (("high_noise_model",) if media == "video" else ())
 
 
@@ -278,7 +282,11 @@ def validate_choice(native_models: Optional[dict], media: str,
             raise ValueError(f"Unknown native {media} model slot '{key}'. Allowed: "
                              + ", ".join(allowed) + ".")
         value = str(value or "").strip()
-        if value and value not in reg:
+        if key in MUSIC_OPTION_KEYS and media == "music":
+            if value and value not in MUSIC_VARIANTS:
+                raise ValueError(f"The ACE-Step 1.5 variant is one of {', '.join(MUSIC_VARIANTS)}; "
+                                 f"'{value}' is not.")
+        elif value and value not in reg:
             raise ValueError(f"'{value}' is not a registered model.")
         out[key] = value
     if media == "music":
@@ -343,7 +351,7 @@ def apply_choice(s: dict, choice: dict) -> dict:
     settings' component slots are dropped, so only the choice's own slots and
     the automatic pick apply to that model; for music the same holds when the
     choice's ``dit`` runs on the other engine (ACE-Step v1 or 1.5) than the
-    settings' ``dit``."""
+    settings' ``dit``, and a choice of another ``dit`` drops the settings' ``variant``."""
     if not choice:
         return s
     out = dict(s)
@@ -354,6 +362,8 @@ def apply_choice(s: dict, choice: dict) -> dict:
     if "dit" in choice and _music_engine_changes(str(blk.get("dit") or ""), choice["dit"]):
         for slot in MUSIC_KEYS[1:]:
             blk.pop(slot, None)
+    if "dit" in choice and choice["dit"] != str(blk.get("dit") or "").strip():
+        blk.pop("variant", None)
     blk.update(choice)
     out["native"] = blk
     return out
@@ -378,7 +388,7 @@ def check_request(native_models: Optional[dict], loras: Optional[list],
         raise HTTPException(400, str(e)) from e
 
 
-def music_options(reg: Optional[dict] = None) -> dict:
+def music_options(reg: Optional[dict] = None, st15: Optional[list] = None) -> dict:
     """``{component: [{"name", "file"}]}``: the registered GGUFs whose recorded
     architecture is that ACE-Step 1.5 component's, plus the ACE-Step v1 models with
     ``"engine": "acestep-v1"``: all-in-one checkpoints (``"whole": True``) and transformers
@@ -419,16 +429,19 @@ def music_options(reg: Optional[dict] = None) -> dict:
         for comp, want in ARCHITECTURES.items():
             if arch == want:
                 out[comp].append({"name": name, "file": _file_name(str(entry.get("path") or ""))})
-    for name, path, reason in _safetensors_15(reg):
+    for name, path, reason, extra in (_safetensors_15(reg) if st15 is None else st15):
         if reason is None:
-            out["dit"].append({"name": name, "file": _file_name(str(path)), "convert": True})
+            out["dit"].append({"name": name, "file": _file_name(str(path)), "convert": True,
+                               **extra})
     return out
 
 
 def _safetensors_15(reg: dict) -> list:
-    """``[(name, path, reason)]``: the registered ACE-Step 1.5 DiTs stored as
+    """``[(name, path, reason, extra)]``: the registered ACE-Step 1.5 DiTs stored as
     ``.safetensors`` (a file or an official folder), *reason* None when the native
-    backend converts them to its GGUF, else why it cannot. LoRAs, GGUF files and network
+    backend converts them to its GGUF, else why it cannot; *extra* is
+    ``{"variant_needed": True, "variant_guess": ...}`` when no config.json says turbo or
+    base (the guess from the names, or None), else empty. LoRAs, GGUF files and network
     paths are not read."""
     from localm.media.koboldcpp import convert15
     from localm.media.sdcpp import families
@@ -444,16 +457,17 @@ def _safetensors_15(reg: dict) -> list:
             info = families.music_entry(entry)
             if info is not None and info.detail.get("acestep") == "1.5":
                 out.append((name, Path(raw), "its ACE-Step 1.5 diffusion model tensors cannot "
-                                             "be read from the file"))
+                                             "be read from the file", {}))
             continue
         try:
             tensors, prefix = convert15.plan(raw)
-            if convert15.converted(raw) is None:
-                convert15.config_for(raw, name, {prefix + k: v for k, v in tensors.items()},
-                                     prefix)
-            out.append((name, Path(raw), None))
+            convert15.config_for(raw, name, {prefix + k: v for k, v in tensors.items()}, prefix)
+            out.append((name, Path(raw), None, {}))
+        except convert15.VariantNeeded as e:
+            out.append((name, Path(raw), None,
+                        {"variant_needed": True, "variant_guess": e.guess}))
         except convert15.ConvertError as e:
-            out.append((name, Path(raw), str(e)))
+            out.append((name, Path(raw), str(e), {}))
     return out
 
 
@@ -461,7 +475,7 @@ def _file_name(raw: str) -> str:
     return raw.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
 
 
-def unsupported_music(reg: Optional[dict] = None) -> list:
+def unsupported_music(reg: Optional[dict] = None, st15: Optional[list] = None) -> list:
     """``[{"name", "file", "reason"}]``: registered ACE-Step 1.5 DiTs stored as
     ``.safetensors`` that the native backend cannot convert to its GGUF, each with the
     exact reason, so the picker can say why they are not offered. Every other ACE-Step
@@ -470,7 +484,8 @@ def unsupported_music(reg: Optional[dict] = None) -> list:
         from localm.config import load_registry
         reg = load_registry()
     return [{"name": name, "file": _file_name(str(path)), "reason": reason}
-            for name, path, reason in _safetensors_15(reg) if reason is not None]
+            for name, path, reason, _extra in (_safetensors_15(reg) if st15 is None else st15)
+            if reason is not None]
 
 
 def make_music_router(plugin_backend) -> APIRouter:
@@ -481,7 +496,9 @@ def make_music_router(plugin_backend) -> APIRouter:
     current choice (file names only), the engine that choice runs on
     (``"acestep-v1"`` or ``""``, whatever way the setting names the file) and its kind
     (``"checkpoint"``, ``"parts"`` or ``""``); ``current_missing`` lists the parts an
-    ACE-Step v1 transformer in the settings lacks."""
+    ACE-Step v1 transformer in the settings lacks, ``current_convert`` is set when the
+    settings name an ACE-Step 1.5 DiT stored as ``.safetensors``, ``current_variant`` is
+    the settings' turbo or base choice for one without its config.json."""
     router = APIRouter()
 
     @router.get("/api/music/native-models")
@@ -501,11 +518,14 @@ def make_music_router(plugin_backend) -> APIRouter:
             dit = str(blk.get("dit") or "")
             kind = ("checkpoint" if v1.checkpoint_for(dit, reg) is not None
                     else "parts" if v1.transformer_for(dit, reg) is not None else "")
-            out = {"components": music_options(reg),
-                   "unsupported": unsupported_music(reg),
+            st15 = _safetensors_15(reg)
+            out = {"components": music_options(reg, st15),
+                   "unsupported": unsupported_music(reg, st15),
                    "current": {k: shown_name(str(blk.get(k) or "")) for k in MUSIC_KEYS},
                    "current_engine": v1.PICKER_ENGINE if kind else "",
                    "current_kind": kind}
+            if str(blk.get("variant") or "") in MUSIC_VARIANTS:
+                out["current_variant"] = str(blk["variant"])
             if kind == "parts":
                 from localm.media.acestep_v1 import parts as v1_parts
                 try:
@@ -514,6 +534,9 @@ def make_music_router(plugin_backend) -> APIRouter:
                     found = None
                 if found is not None and found.missing:
                     out["current_missing"] = [v1_parts.LABELS[m] for m in found.missing]
+            elif dit and any(row.get("convert") and row["name"] == dit
+                             for row in out["components"]["dit"]):
+                out["current_convert"] = True
             return out
         try:
             return await run_in_threadpool_bounded(_read, timeout=30.0)

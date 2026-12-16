@@ -67,11 +67,20 @@ Paths and model names are owner-only settings. Network (UNC) and device paths ar
   split diffusion model, or the diffusion part of ComfyUI's all-in-one file) is offered too:
   the first song converts it once into the GGUF the runtime loads, with every tensor kept in
   its stored precision, and later songs reuse the file in `<data dir>/media/acestep15/`. The
-  conversion is announced in the job's log, stops on Stop, checks the free disk space first
-  and leaves nothing behind when it fails. Its configuration is the `config.json` beside the
-  file, else the official one of that model size (turbo when the name says so); the silence
-  latent it needs is the `silence_latent.pt` beside the file, else the one in a registered
-  ACE-Step 1.5 diffusion model GGUF, else the official 3.8 MB file, downloaded. The text
+  conversion is announced in the job's log, stops on Stop, checks first that the disk has
+  room for a second copy of the weights, and removes what it wrote when it fails. The
+  converted file is localm's: it lives in `<data dir>/cache/acestep15/`, is removed with
+  the saved data, and is removed when its model is removed from the list (`localm rm`, the
+  Models page) or its file changes. Its configuration is the `config.json` beside the
+  file; without one, the tensors must match an official model size (hidden size, decoder
+  layers, attention heads, MLP width; a file that matches none is named on the page with
+  the facts that differ), and you choose whether it is a turbo or a base (or SFT) model,
+  since the steps and guidance depend on it: the Music page shows a Variant field
+  preselected from the file name, `localm music` takes `--variant turbo|base`, the API
+  `native_models.variant`, and Settings > Media > Music a default. The silence latent it
+  needs is the `silence_latent.pt` beside the file (read as data, never run), else the one
+  in a registered ACE-Step 1.5 diffusion model GGUF, else the official 3.8 MB file from
+  `ACE-Music/Ace-Step1.5` (pinned revision and sha256), downloaded. The text
   encoder, VAE and planner stay the GGUF parts. A file that cannot be converted is listed on
   the Music page with the exact reason. An ACE-Step v1 all-in-one checkpoint such as
   `ace_step_v1_3.5b.safetensors` (the single-file ComfyUI checkpoint) runs on localm's own
@@ -87,8 +96,9 @@ Paths and model names are owner-only settings. Network (UNC) and device paths ar
   encoder (`umt5-base` with its `tokenizer.json`), DCAE (`music_dcae_f8c8`) and vocoder
   (`music_vocoder`) are taken from the Text encoder, VAE and Vocoder slots, else from the
   folder the transformer sits in, else from the registered models. The weights load as they
-  are stored. A part that is not found is named on the page and in the job, which offers the
-  official repository as a download. Lyrics longer than 4096 tokens and values the model cannot take (a
+  are stored. A part that is not found is named on the page and in the job, which offers
+  that part's official files from `ACE-Music/ACE-Step-v1-3.5B` (pinned revision and sha256)
+  as a download; they land together in the models folder, where the transformer finds them. Lyrics longer than 4096 tokens and values the model cannot take (a
   non-finite or out-of-range guidance scale, more than 200 steps) are refused at the start
   too. Tags beyond 256 tokens are cut, and the job and the track's details say so.
 - ACE-Step v1 songs run from 3 to 240 seconds, with no planner. Leave the lyrics empty for an

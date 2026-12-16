@@ -527,6 +527,7 @@ export function createMusicModelPicker({ mountId, onChange = () => {} }) {
     if (data.components && typeof data.components === "object") {
       let dropped = false;
       for (const key of Object.keys(state)) {
+        if (key === "variant") continue;
         if (!(comps[key] || []).some((it) => it.name === state[key])) {
           delete state[key];
           dropped = true;
@@ -557,6 +558,24 @@ export function createMusicModelPicker({ mountId, onChange = () => {} }) {
     return ditKind() !== "";
   }
 
+  /** The models slot *key* offers for the chosen DiT kind *kind*: the v1 parts for an
+   *  ACE-Step v1 model, the ACE-Step 1.5 parts otherwise. */
+  function slotItems(key, kind) {
+    const all = ((data && data.components) || {})[key] || [];
+    if (key === "dit") return all;
+    return all.filter((it) => (it.engine === "acestep-v1") === (kind !== ""));
+  }
+
+  /** The DiT row whose turbo or base variant must be chosen (an ACE-Step 1.5
+   *  .safetensors without its config.json), or null. */
+  function variantRow() {
+    if (!data) return null;
+    const dits = (data.components && data.components.dit) || [];
+    const name = state.dit || (data.current || {}).dit || "";
+    const row = dits.find((x) => x.name === name);
+    return row && row.variant_needed ? row : null;
+  }
+
   /** Why slot *key* takes no model for the chosen DiT kind *kind*, or "". */
   function slotOff(key, kind) {
     if (key === "dit") return "";
@@ -574,15 +593,18 @@ export function createMusicModelPicker({ mountId, onChange = () => {} }) {
     const cur = data.current || {};
     const kind = ditKind();
     for (const key of Object.keys(NM_MUSIC_KEYS)) {
-      const all = comps[key] || [];
-      const items = key === "dit" ? all
-        : all.filter((it) => (it.engine === "acestep-v1") === (kind !== ""));
+      const items = slotItems(key, kind);
+      if (state[key] && !items.some((it) => it.name === state[key])) {
+        delete state[key];
+        nmSave(storeKey, state);
+      }
       const sel = nativeModelSelect(items, state[key] || "",
         cur[key] ? t("nativeModels.settingsDefault", { name: cur[key] })
           : t("nativeModels.musicDefault"));
       sel.dataset.slot = key;
       sel.onchange = () => {
         if (sel.value) state[key] = sel.value; else delete state[key];
+        if (key === "dit") delete state.variant;
         nmSave(storeKey, state);
         if (key === "dit") render();
       };
@@ -598,13 +620,32 @@ export function createMusicModelPicker({ mountId, onChange = () => {} }) {
     }
     const dits = comps.dit || [];
     const chosen = state.dit ? dits.find((x) => x.name === state.dit)
-      : { missing: data.current_missing };
+      : { missing: data.current_missing, convert: data.current_convert };
     if (chosen && chosen.missing && chosen.missing.length) {
       box.appendChild(el("div", "sub native-models-v1-missing",
         t("nativeModels.music.v1Missing", { parts: chosen.missing.join(", ") })));
     }
     if (chosen && chosen.convert) {
       box.appendChild(el("div", "sub native-models-convert", t("nativeModels.music.convertNote")));
+    }
+    const needs = variantRow();
+    if (needs) {
+      const sel = document.createElement("select");
+      sel.dataset.slot = "variant";
+      sel.appendChild(nmOption("", t("nativeModels.musicDefault")));
+      sel.appendChild(nmOption("turbo", t("nativeModels.music.variantTurbo")));
+      sel.appendChild(nmOption("base", t("nativeModels.music.variantBase")));
+      if (!state.variant && needs.variant_guess && !data.current_variant) {
+        state.variant = needs.variant_guess;
+        nmSave(storeKey, state);
+      }
+      sel.value = state.variant || "";
+      sel.onchange = () => {
+        if (sel.value) state.variant = sel.value; else delete state.variant;
+        nmSave(storeKey, state);
+      };
+      box.appendChild(nmField(t("nativeModels.music.variant"), sel));
+      box.appendChild(el("div", "sub native-models-variant-note", t("nativeModels.music.variantNeeded")));
     }
     onChange(kind !== "");
     const unsupported = data.unsupported || [];
@@ -624,14 +665,18 @@ export function createMusicModelPicker({ mountId, onChange = () => {} }) {
     const models = {};
     const kind = ditKind();
     for (const [k, v] of Object.entries(state)) {
-      if (v && NM_MUSIC_KEYS[k] && !slotOff(k, kind)) models[k] = v;
+      if (v && NM_MUSIC_KEYS[k] && !slotOff(k, kind)
+          && slotItems(k, kind).some((it) => it.name === v)) models[k] = v;
     }
+    if (state.variant && variantRow()) models.variant = state.variant;
     return Object.keys(models).length ? { native_models: models } : {};
   }
 
   function setModels(models) {
     state = {};
-    for (const [k, v] of Object.entries(models || {})) if (v && NM_MUSIC_KEYS[k]) state[k] = String(v);
+    for (const [k, v] of Object.entries(models || {})) {
+      if (v && (NM_MUSIC_KEYS[k] || k === "variant")) state[k] = String(v);
+    }
     nmSave(storeKey, state);
     return refresh();
   }

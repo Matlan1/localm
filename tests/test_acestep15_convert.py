@@ -23,6 +23,13 @@ TENSORS = {"decoder.layers.0.self_attn.q_proj.weight": ([4, 8], "BF16"),
            "encoder.lyric_encoder.embed_tokens.weight": ([8, 2], "BF16"),
            "null_condition_emb": ([1, 1, 2048], "BF16")}
 SIZES = {"BF16": 2, "F16": 2, "F32": 4, "F8_E4M3": 1, "F8_E5M2": 1, "I64": 8}
+# The tensors that show the official 2048-wide model's size (24 decoder layers, 16 and 8
+# heads of 128, MLP width 6144), stored as FP8 to keep the files small.
+FACTS = {"decoder.layers.0.self_attn.q_proj.weight": ([2048, 2048], "F8_E4M3"),
+         "decoder.layers.0.self_attn.k_proj.weight": ([1024, 2048], "F8_E4M3"),
+         "decoder.layers.0.mlp.gate_proj.weight": ([6144, 2048], "F8_E4M3"),
+         **{f"decoder.layers.{i}.input_layernorm.weight": ([4], "BF16") for i in range(1, 24)}}
+SIZED = dict(TENSORS, **FACTS)
 
 
 def _write(path: Path, tensors: dict, prefix: str = "", extra: dict | None = None) -> dict:
@@ -41,12 +48,21 @@ def _write(path: Path, tensors: dict, prefix: str = "", extra: dict | None = Non
     return blobs
 
 
-def _silence_pt(path: Path) -> np.ndarray:
+# The data.pkl of the official acestep-v15-turbo/silence_latent.pt (ACE-Music/Ace-Step1.5):
+# one float32 tensor [1, 64, 15000] in storage "0".
+OFFICIAL_PKL = (
+    b"\x80\x02ctorch._utils\n_rebuild_tensor_v2\nq\x00((X\x07\x00\x00\x00storageq\x01ctorch\n"
+    b"FloatStorage\nq\x02X\x01\x00\x00\x000q\x03X\x03\x00\x00\x00cpuq\x04J\x00\xa6\x0e\x00tq\x05QK"
+    b"\x00K\x01K@M\x98:\x87q\x06J\x00\xa6\x0e\x00M\x98:K\x01\x87q\x07\x89ccollections\nOrderedDi"
+    b"ct\nq\x08)Rq\ttq\nRq\x0b.")
+
+
+def _silence_pt(path: Path, pkl: bytes = OFFICIAL_PKL) -> np.ndarray:
     latent = np.arange(64 * 15000, dtype="<f4").reshape(64, 15000) / 7.0
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("archive/data.pkl", b"x")
-        z.writestr("archive/data/0", latent.tobytes())
+        z.writestr("silence_latent/data.pkl", pkl)
+        z.writestr("silence_latent/data/0", latent.tobytes())
     path.write_bytes(buf.getvalue())
     return latent
 
@@ -97,7 +113,10 @@ def test_the_official_folder_converts_to_the_dit_gguf_with_every_tensor_unchange
     latent = np.arange(64 * 15000, dtype="<f4").reshape(64, 15000) / 7.0
     assert info["shape"] == [15000, 64] and raw == np.ascontiguousarray(latent.T).tobytes()
     assert any(line.startswith("Converting the ACE-Step 1.5 diffusion model") for line in lines)
-    assert list(out.parent.iterdir()) == [out]
+    record = out.with_name(out.name[:-5] + ".source.json")
+    assert sorted(out.parent.iterdir()) == sorted([out, record])
+    assert json.loads(record.read_text(encoding="utf-8")) == {
+        "source": str(folder.resolve()), "variant": None}
 
 
 def test_the_metadata_matches_what_the_reference_converter_writes():
@@ -125,36 +144,57 @@ def test_a_second_song_reuses_the_conversion(tmp_path, monkeypatch):
 
 def test_the_comfyui_all_in_one_converts_its_dit_part_only(tmp_path):
     path = tmp_path / "ace_step_1.5_turbo_aio.safetensors"
-    blobs = _write(path, TENSORS, "model.diffusion_model.",
+    blobs = _write(path, SIZED, "model.diffusion_model.",
                    {"vae.decoder.conv.weight": ([4], "F32"),
                     "text_encoders.qwen3_06b.model.norm.weight": ([4], "BF16")})
     _silence_pt(tmp_path / "silence_latent.pt")
-    out = convert15.convert(path, name_hint="ace_step_1.5_turbo_aio")
+    out = convert15.convert(path, name_hint="ace_step_1.5_turbo_aio", variant="turbo")
     kv, tensors, _ = convert15.read_gguf(out)
-    assert set(tensors) == set(TENSORS) | {"silence_latent"}
+    assert set(tensors) == set(SIZED) | {"silence_latent"}
     _info, raw = _tensor_bytes(out, "decoder.norm.weight")
     assert raw == blobs["model.diffusion_model.decoder.norm.weight"]
     assert kv["acestep.is_turbo"] is True
 
 
-def test_without_a_config_the_official_one_of_that_size_is_used_and_turbo_follows_the_name(tmp_path):
+def test_without_a_config_the_variant_is_chosen_never_taken_from_the_name(tmp_path):
     path = tmp_path / "acestep_v1.5_base.safetensors"
-    _write(path, TENSORS)
+    _write(path, SIZED)
     _silence_pt(tmp_path / "silence_latent.pt")
-    kv, _t, _s = convert15.read_gguf(convert15.convert(path, name_hint="acestep_v1.5_base"))
-    assert "acestep.is_turbo" not in kv and kv["acestep-dit.block_count"] == 24
-    odd = dict(TENSORS, null_condition_emb=([1, 1, 1536], "BF16"))
-    other = tmp_path / "o" / "odd.safetensors"
-    _write(other, odd)
-    with pytest.raises(convert15.ConvertError, match="hidden size \\(1536\\)"):
-        convert15.convert(other)
+    with pytest.raises(convert15.VariantNeeded) as e:
+        convert15.convert(path, name_hint="acestep_v1.5_base")
+    assert e.value.guess == "base" and "suggests base" in str(e.value)
+    assert not convert15.output_dir().exists() or not list(convert15.output_dir().iterdir())
+    base = convert15.convert(path, variant="base")
+    turbo = convert15.convert(path, variant="turbo")
+    assert base != turbo
+    kv_base, _t, _s = convert15.read_gguf(base)
+    kv_turbo, _t, _s = convert15.read_gguf(turbo)
+    assert "acestep.is_turbo" not in kv_base and kv_turbo["acestep.is_turbo"] is True
+    assert kv_base["acestep-dit.block_count"] == 24
+    plain = tmp_path / "p" / "dit.safetensors"
+    _write(plain, SIZED)
+    with pytest.raises(convert15.VariantNeeded) as e:
+        convert15.config_for(plain, "", {k: (plain, 0, {"shape": v[0]}) for k, v in SIZED.items()}, "")
+    assert e.value.guess is None
+
+
+def test_a_file_matching_no_official_size_names_the_facts_that_differ(tmp_path):
+    odd = dict(SIZED, null_condition_emb=([1, 1, 1536], "BF16"))
+    del odd["decoder.layers.23.input_layernorm.weight"]
+    shapes = {k: (tmp_path, 0, {"shape": v[0]}) for k, v in odd.items()}
+    with pytest.raises(convert15.ConvertError) as e:
+        convert15.config_for(tmp_path / "odd.safetensors", "", shapes, "", "turbo")
+    text = str(e.value)
+    assert "hidden size 1536 (official 2048)" in text and "decoder layers 23 (official 24)" in text
+    assert "the 2560-wide model" in text and "config.json" in text
 
 
 def test_fp8_tensors_widen_to_f16_exactly_and_other_types_are_refused(tmp_path):
-    path = tmp_path / "fp8.safetensors"
-    _write(path, dict(TENSORS, **{"decoder.layers.0.self_attn.q_proj.weight": ([4, 8], "F8_E4M3")}))
-    _silence_pt(tmp_path / "silence_latent.pt")
-    out = convert15.convert(path)
+    folder = tmp_path / "fp8"
+    _official(folder)
+    _write(folder / "model.safetensors",
+           dict(TENSORS, **{"decoder.layers.0.self_attn.q_proj.weight": ([4, 8], "F8_E4M3")}))
+    out = convert15.convert(folder)
     info, raw = _tensor_bytes(out, "decoder.layers.0.self_attn.q_proj.weight")
     assert info["type"] == 1
     table = convert15._fp8_table("F8_E4M3")
@@ -165,6 +205,25 @@ def test_fp8_tensors_widen_to_f16_exactly_and_other_types_are_refused(tmp_path):
     _write(bad, dict(TENSORS, **{"decoder.norm.weight": ([8], "I64")}))
     with pytest.raises(convert15.ConvertError, match="decoder.norm.weight is stored as I64"):
         convert15.convert(bad)
+
+
+def test_prune_keeps_the_conversion_of_a_registered_unchanged_source_only(tmp_path, out_dir):
+    import os
+    folder = tmp_path / "acestep-v15-turbo"
+    _official(folder)
+    out = convert15.convert(folder)
+    assert convert15.prune([str(folder)]) == [] and out.exists()
+    dead = out_dir / f"{out.name}.999999999.abcd1234.part"
+    live = out_dir / f"{out.name}.{os.getpid()}.abcd1234.part"
+    dead.write_bytes(b"x")
+    live.write_bytes(b"x")
+    assert convert15.prune([str(folder)]) == [dead] and live.exists()
+    (folder / "model.safetensors").write_bytes((folder / "model.safetensors").read_bytes())
+    os.utime(folder / "model.safetensors", ns=(1, 1))
+    gone = convert15.prune([str(folder)])
+    assert out in gone and not out.exists()
+    again = convert15.convert(folder)
+    assert convert15.prune([]) == [again, again.with_name(again.name[:-5] + ".source.json")]
 
 
 def test_a_cancelled_or_failed_conversion_leaves_nothing_behind(tmp_path, out_dir):
@@ -298,3 +357,64 @@ def test_the_job_converts_while_generating_and_the_preparation_only_checks(monke
     with pytest.raises(Stop):
         music.generate_wav({}, "vulkan", {}, cancel_check=lambda: False)
     assert seen == [False, True]
+
+
+def test_the_latent_file_is_read_without_running_its_pickle_and_its_layout_is_checked(tmp_path):
+    good = tmp_path / "good.pt"
+    latent = _silence_pt(good)
+    assert convert15._silence_from_pt(good) == np.ascontiguousarray(latent.T).tobytes()
+    hostile = tmp_path / "hostile.pt"
+    _silence_pt(hostile, b"\x80\x02cos\nsystem\nq\x00X\x04\x00\x00\x00exitq\x01\x85q\x02Rq\x03.")
+    with pytest.raises(convert15.ConvertError, match="refers to os.system"):
+        convert15._silence_from_pt(hostile)
+    wide = tmp_path / "wide.pt"
+    _silence_pt(wide, OFFICIAL_PKL.replace(b"K@M\x98:", b"K M\x98:"))
+    with pytest.raises(convert15.ConvertError, match="shape \\[1, 32, 15000\\]"):
+        convert15._silence_from_pt(wide)
+
+
+def test_the_variant_is_a_music_choice_and_a_missing_one_stops_the_job_naming_every_surface(
+        tmp_path, monkeypatch):
+    from localm.media import native_models
+    assert native_models.validate_choice({"variant": "base"}, "music", {}) == {"variant": "base"}
+    with pytest.raises(ValueError, match="turbo, base"):
+        native_models.validate_choice({"variant": "sft"}, "music", {})
+    s = {"native": {"dit": "a", "variant": "turbo", "text_encoder": "q"}}
+    assert native_models.apply_choice(s, {"dit": "b"})["native"] == {"dit": "b", "text_encoder": "q"}
+    assert native_models.apply_choice(s, {"variant": "base"})["native"]["variant"] == "base"
+    path = tmp_path / "acestep_v1.5_turbo.safetensors"
+    _write(path, SIZED)
+    with pytest.raises(models.ModelError) as e:
+        models._converted_dit(path, "mine", False, lambda m: None, lambda: False, None)
+    for where in ("Variant field", "--variant", "native_models.variant", "Settings"):
+        assert where in str(e.value)
+    assert models._converted_dit(path, "mine", False, lambda m: None, lambda: False,
+                                 "turbo") == path
+
+
+def test_the_runtime_path_check_leaves_a_source_that_is_converted_later(monkeypatch):
+    import sys
+    from localm.media.koboldcpp import music
+    from localm.media.koboldcpp.server import ModelSet
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(music, "_short_path", lambda p: p)
+    source = "D:/modèles/acestep-v15-turbo"
+    out = music.runtime_paths(ModelSet(text_encoder="a.gguf", dit=source, vae="v.gguf", lm=None))
+    assert out.dit == source
+    with pytest.raises(models.ModelError):
+        music.runtime_paths(ModelSet(text_encoder="a.gguf", dit=source + ".gguf", vae="v.gguf",
+                                     lm=None))
+
+
+def test_localm_rm_removes_the_conversion_of_the_model(tmp_path, out_dir, cli_runner, monkeypatch):
+    folder = tmp_path / "acestep-v15-turbo"
+    _official(folder)
+    out = convert15.convert(folder)
+    import localm.config as cfgmod
+    from localm import model_manager as mm
+    from localm.cli import main
+    monkeypatch.setattr(cfgmod, "load_registry", mm.load_registry)
+    mm._register("dit15", folder, "local", model_type="diffusion-unet")
+    result = cli_runner.invoke(main, ["rm", "dit15", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert not out.exists() and "converted copy" in result.output

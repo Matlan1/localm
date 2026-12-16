@@ -68,7 +68,11 @@ ACESTEP_15_DIT = {"decoder.condition_embedder.weight": (2048, 2048),
                   "decoder.layers.0.self_attn.q_proj.weight": (2048, 2048),
                   "encoder.lyric_encoder.embed_tokens.weight": (2048, 1024),
                   "detokenizer.embed_tokens.weight": (2048, 64),
-                  "null_condition_emb": (1, 1, 2048)}
+                  "null_condition_emb": (1, 1, 2048),
+                  "decoder.layers.0.self_attn.k_proj.weight": (1024, 2048),
+                  "decoder.layers.0.mlp.gate_proj.weight": (6144, 2048),
+                  **{f"decoder.layers.{i}.input_layernorm.weight": (2048,)
+                     for i in range(1, 24)}}
 SDXL_UNET = {"model.diffusion_model.input_blocks.0.0.weight": (320, 4, 3, 3),
              "model.diffusion_model.label_emb.0.0.weight": (1280, 2816)}
 WAN21_T2V = {"model.diffusion_model.patch_embedding.weight": (1536, 16, 1, 2, 2),

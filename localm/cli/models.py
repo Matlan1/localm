@@ -1428,6 +1428,19 @@ def rm(model, yes):
             click.confirm(f"Remove '{model}'?", abort=True)
     if not remove_model(model):
         sys.exit(1)
+    _prune_music_conversions()
+
+
+def _prune_music_conversions() -> None:
+    """Remove the ACE-Step 1.5 conversions whose source is no longer registered."""
+    from rich.markup import escape
+    from localm.config import load_registry
+    from localm.media.koboldcpp import convert15
+    registered = [str(e.get("path")) for e in load_registry().values()
+                  if isinstance(e, dict) and e.get("path")]
+    for path in convert15.prune(registered):
+        if path.suffix == ".gguf":
+            console.print(f"[dim]Removed its converted copy {escape(path.name)}.[/dim]")
 
 
 

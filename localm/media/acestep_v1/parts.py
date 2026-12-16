@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import struct
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,13 +44,22 @@ SPIECE_KEY = "text_encoders.spiece_model"
 WEIGHT_NAMES = ("diffusion_pytorch_model.safetensors", "model.safetensors")
 TOKENIZER_NAME = "tokenizer.json"
 
-OFFICIAL_REPO = "ACE-Step/ACE-Step-v1-3.5B"
+OFFICIAL_REPO = "ACE-Music/ACE-Step-v1-3.5B"
 OFFICIAL_REVISION = "82cd0d7b6322bd28cd4e830fe675ddb6180ce36c"
-OFFICIAL_SPEC = f"{OFFICIAL_REPO}@{OFFICIAL_REVISION}"
-OFFICIAL_NAME = "ace-step-v1-3.5b-parts"
-# Bytes of the official repository at OFFICIAL_REVISION: its four weights files, the
-# tokenizer and the small configuration files.
-OFFICIAL_SIZE = 8_275_795_939
+# Part (``LABELS`` key) -> [(file in OFFICIAL_REPO, bytes, sha256, registry type)] at
+# OFFICIAL_REVISION. A pull keeps each in its repository folder.
+OFFICIAL_FILES = {
+    "dit": [("ace_step_transformer/diffusion_pytorch_model.safetensors", 6611422728,
+             "e810f16728d8a2e0d1b9c3a907aac8c9a427ce38edbd890cb3dce5ff92da5aad", "diffusion-unet")],
+    "umt5": [("umt5-base/model.safetensors", 1127460248,
+              "779cec0d210b2123e21d0a9cd8128f02b4d412627355028965a8be0b241cc3b6", "text-encoder")],
+    "tokenizer": [("umt5-base/tokenizer.json", 16837459,
+                   "20a46ac256746594ed7e1e3ef733b83fbc5a6f0922aa7480eda961743de080ef", "unknown")],
+    "dcae": [("music_dcae_f8c8/diffusion_pytorch_model.safetensors", 313646516,
+              "2b0cb469307ac50659d1880db2a99bae47d0df335cbb36853964662d4b80e8ee", "vae")],
+    "vocoder": [("music_vocoder/diffusion_pytorch_model.safetensors", 206350988,
+                 "c92c9b46e28ab7b37b777780cf4308ad7ddac869636bb77aa61599358c4bc1c0", "vocoder")],
+}
 
 _UMT5_WIDTH = 768
 _DCAE_AUDIO_CHANNELS = 2
@@ -101,7 +111,7 @@ def _header(path: Path) -> Optional[dict]:
     try:
         with CheckpointFile(path) as handle:
             shapes = {k: handle.shape(k) for k in names_of(handle)}
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, struct.error, OverflowError, MemoryError):
         shapes = None
     with _CACHE_LOCK:
         if len(_CACHE) >= _CACHE_MAX:
@@ -341,8 +351,16 @@ _ITEMSIZE = {"F64": 8, "I64": 8, "U64": 8, "C64": 8, "F32": 4, "I32": 4, "U32": 
              "F8_E4M3": 1, "F8_E4M3FNUZ": 1, "F8_E5M2": 1, "F8_E5M2FNUZ": 1}
 
 
-def offer_entry() -> dict:
-    """The download offer of the official part set (``native_offer`` source fields)."""
-    return {"component": "dit", "file": OFFICIAL_REPO, "repo": OFFICIAL_REPO,
-            "spec": OFFICIAL_SPEC, "name": OFFICIAL_NAME, "size_bytes": OFFICIAL_SIZE,
-            "sha256": None, "model_type": "diffusion-unet"}
+def offer_entries(missing) -> list:
+    """The download offers (``native_offer`` source fields) of the official files of the
+    *missing* parts (``LABELS`` keys): a missing UMT5 text encoder brings its tokenizer."""
+    roles = list(missing)
+    if "umt5" in roles and "tokenizer" not in roles:
+        roles.append("tokenizer")
+    out = []
+    for role in roles:
+        for file, size, sha256, model_type in OFFICIAL_FILES[role]:
+            out.append({"component": role, "file": file, "repo": OFFICIAL_REPO,
+                        "spec": f"{OFFICIAL_REPO}@{OFFICIAL_REVISION}:{file}", "name": None,
+                        "size_bytes": size, "sha256": sha256, "model_type": model_type})
+    return out

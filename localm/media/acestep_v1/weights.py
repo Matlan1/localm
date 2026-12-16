@@ -22,6 +22,7 @@ DCAE_PREFIX = "vae.dcae."
 VOCODER_PREFIX = "vae.vocoder."
 VOCODER_UNUSED = ("mel_transform.",)
 TAG_MAX_TOKENS = 256
+HEADER_MAX_BYTES = 100 * 1024 * 1024
 
 _PARTS = (
     ("DiT transformer", lambda k: k.startswith(DIT_PREFIX)),
@@ -57,6 +58,8 @@ class CheckpointFile:
         self._file = open(path, "rb")
         try:
             (size,) = struct.unpack("<Q", self._file.read(8))
+            if size > HEADER_MAX_BYTES:
+                raise ValueError(f"the header claims {size} bytes")
             header = json.loads(self._file.read(size))
             if isinstance(header, dict):
                 header.pop("__metadata__", None)
@@ -252,8 +255,8 @@ def float32_bytes(source) -> int:
     for path, prefixes in _files(source):
         prefixes = tuple(p for p in prefixes if p != SPIECE_KEY)
         with CheckpointFile(path) as handle:
-            total += sum(math.prod(handle.shape(key)) * 4
-                         for key in names_of(handle) if key.startswith(prefixes))
+            total += sum(math.prod(handle.shape(key)) * 4 for key in names_of(handle)
+                         if key.startswith(prefixes) and key != SPIECE_KEY)
     return total
 
 

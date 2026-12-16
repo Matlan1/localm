@@ -258,10 +258,43 @@ def test_a_job_with_a_missing_part_offers_the_official_part_set(tmp_path, regist
     ok, msg = native.ensure_available(s)
     assert not ok and "UMT5 text encoder, DCAE autoencoder, vocoder" in msg
     st = native.status(s)
-    assert st["missing"] == [parts.offer_entry()]
+    assert [m["file"] for m in st["missing"]] == [
+        "umt5-base/model.safetensors", "music_dcae_f8c8/diffusion_pytorch_model.safetensors",
+        "music_vocoder/diffusion_pytorch_model.safetensors", "umt5-base/tokenizer.json"]
+    assert all(m["spec"] == f"{parts.OFFICIAL_REPO}@{parts.OFFICIAL_REVISION}:{m['file']}"
+               and len(m["sha256"]) == 64 and m["size_bytes"] > 0 for m in st["missing"])
     assert st["missing_parts"] == ["UMT5 text encoder", "DCAE autoencoder", "vocoder"]
-    assert parts.offer_entry()["spec"] == f"{parts.OFFICIAL_REPO}@{parts.OFFICIAL_REVISION}"
+    from localm.media import native_offer
+    offered = native_offer.from_music_status(s, st)["missing"]
+    assert [o["source"]["spec"] for o in offered] == [m["spec"] for m in st["missing"]]
     assert "model_path" not in engine_calls
+
+
+def test_only_the_missing_part_is_offered(tmp_path, registry):
+    root = _upstream(tmp_path / "up", skip=("vocoder",))
+    registry["transformer"] = _entry(root / "ace_step_transformer")
+    st = native.status({"backend": "native", "native": {"dit": "transformer"}, "plan": True})
+    assert [(m["file"], m["model_type"]) for m in st["missing"]] == [
+        ("music_vocoder/diffusion_pytorch_model.safetensors", "vocoder")]
+    assert st["missing"][0]["size_bytes"] == 206350988
+
+
+def test_the_offered_files_land_where_the_transformer_finds_them(tmp_path):
+    from localm.model_manager import pull
+    models = tmp_path / "models"
+    for role in ("dit", "umt5", "tokenizer", "dcae", "vocoder"):
+        for file, _size, _sha, _t in parts.OFFICIAL_FILES[role]:
+            folder, _, name = file.rpartition("/")
+            target = pull.repo_folder_dir(models, parts.OFFICIAL_REPO, folder) / name
+            shapes = {"dit": DIT, "umt5": UMT5, "dcae": DCAE, "vocoder": VOCODER}.get(role)
+            if shapes is None:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("{}", encoding="utf-8")
+            else:
+                _write(target, shapes)
+    transformer = models / "ACE-Music__ACE-Step-v1-3.5B" / "ace_step_transformer"
+    found = parts.resolve(transformer / "diffusion_pytorch_model.safetensors", {}, {})
+    assert found.missing == () and found.parts["tokenizer"].endswith("tokenizer.json")
 
 
 def test_a_vocoder_chosen_for_an_acestep_15_job_is_refused(registry):

@@ -135,6 +135,10 @@ ACESTEP_15_OFFICIAL = {
     "tokenizer.attention_pooler.embed_tokens.bias": (2048,),
     "tokenizer.audio_acoustic_proj.bias": (2048,),
     "tokenizer.quantizer.project_in.bias": (6,),
+    "decoder.layers.0.self_attn.q_proj.weight": (2048, 2048),
+    "decoder.layers.0.self_attn.k_proj.weight": (1024, 2048),
+    "decoder.layers.0.mlp.gate_proj.weight": (6144, 2048),
+    **{f"decoder.layers.{i}.input_layernorm.weight": (2048,) for i in range(1, 24)},
 }
 
 
@@ -157,7 +161,8 @@ def test_a_registered_acestep_15_safetensors_is_offered_for_conversion(tmp_path)
     reg = {"acestep-v15-turbo-st": {"path": str(p), "model_type": "diffusion-unet"}}
     assert native_models.unsupported_music(reg) == []
     assert native_models.music_options(reg)["dit"] == [
-        {"name": "acestep-v15-turbo-st", "file": "model.safetensors", "convert": True}]
+        {"name": "acestep-v15-turbo-st", "file": "model.safetensors", "convert": True,
+         "variant_needed": True, "variant_guess": "turbo"}]
 
 
 def test_an_acestep_15_safetensors_that_cannot_be_converted_says_exactly_why(tmp_path):
@@ -165,6 +170,6 @@ def test_an_acestep_15_safetensors_that_cannot_be_converted_says_exactly_why(tmp
     p = _shaped(tmp_path / "model.safetensors", shapes)
     reg = {"odd-size": {"path": str(p), "model_type": "diffusion-unet"}}
     (row,) = native_models.unsupported_music(reg)
-    assert row["name"] == "odd-size" and "hidden size (1536)" in row["reason"]
+    assert row["name"] == "odd-size" and "hidden size 1536 (official 2048)" in row["reason"]
     assert "config.json" in row["reason"]
     assert native_models.music_options(reg)["dit"] == []

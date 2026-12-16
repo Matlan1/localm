@@ -2213,6 +2213,10 @@ MEDIA_PLUGIN_FIELDS: list = [
     MediaField("native_lm", ("native", "lm"), "", Widget.TEXT, "Native planner",
                "ACE-Step planner LM (registered name or file path). Blank uses the default.",
                plugins=_MUSIC_ONLY, admin_only=True),
+    MediaField("native_variant", ("native", "variant"), "", Widget.SELECT, "Native 1.5 variant",
+               "For an ACE-Step 1.5 .safetensors diffusion model without its config.json: "
+               "turbo, or base (also for SFT models). config uses the model's own config.json.",
+               options=["config", "turbo", "base"], plugins=_MUSIC_ONLY, default="config"),
     MediaField("native_vocoder", ("native", "vocoder"), "", Widget.TEXT, "Native vocoder",
                "ACE-Step v1 vocoder for an ACE-Step v1 transformer (registered name or file "
                "path). Blank finds it beside the transformer or among the registered models.",

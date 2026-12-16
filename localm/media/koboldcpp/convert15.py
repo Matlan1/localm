@@ -5,23 +5,27 @@ runtime loads.
 The GGUF holds what acestep.cpp's ``convert.py`` writes for a DiT: every tensor of the
 DiT under its own name, the model's configuration as ``acestep-dit.*`` and ``acestep.*``
 keys plus the whole configuration as ``acestep.config_json``, and the ``silence_latent``
-tensor ([15000, 64], float32). Unlike that script, tensors keep their stored type
-(BF16, F16 or F32, all of which the runtime loads); FP8 tensors are widened to F16,
-which holds every FP8 value exactly.
+tensor ([15000, 64], float32). Tensors keep their stored type (BF16, F16 or F32, all of
+which the runtime loads); FP8 tensors are widened to F16, which holds every FP8 value
+exactly.
 
 Accepted layouts: the DiT under bare names (the official ``acestep-v15-*`` folders,
 ComfyUI's split diffusion model) or under ``model.diffusion_model.`` (ComfyUI's
 all-in-one file, whose DiT part is converted), in one file or as the shards an official
 folder's ``model.safetensors.index.json`` names. The configuration is the
-``config.json`` beside the file, else the official configuration of that model size,
-turbo when the file or registry name says so. The silence latent is the
+``config.json`` beside the file, else the official configuration of the model size the
+tensors match (hidden size, decoder layers, attention heads, MLP width), with the turbo
+or base variant the caller chooses (:class:`VariantNeeded` when it chose none). The
+silence latent is the
 ``silence_latent.pt`` beside the file, else the one in a registered ACE-Step 1.5 DiT
 GGUF, else the official file, downloaded (3.8 MB, pinned revision and sha256).
 
-A converted file sits in ``<data dir>/media/acestep15/``, named after the source's
-path, size and modification time, so a second job reuses it. It is written beside its
-final name and renamed once complete and checked; a failed or cancelled conversion
-leaves nothing behind.
+A converted file sits in ``<data dir>/cache/acestep15/``, named after the source's
+path, size, modification time and variant, with a ``.source.json`` beside it naming the
+source, so a second job reuses it. It is written beside its final name and renamed once
+complete and checked; a failed or cancelled conversion removes what it wrote.
+:func:`prune` removes conversions whose source is no longer registered or has changed,
+and partial files of processes that are gone.
 """
 
 from __future__ import annotations
@@ -94,6 +98,19 @@ class ConvertError(RuntimeError):
 
 class ConvertCancelled(Exception):
     """The conversion was cancelled; nothing was left behind."""
+
+
+class VariantNeeded(ConvertError):
+    """No config.json says whether the DiT is turbo or base: the caller chooses.
+    ``guess`` is what the file or registry name suggests (``"turbo"``, ``"base"`` or
+    None)."""
+
+    def __init__(self, message: str, guess: Optional[str]):
+        super().__init__(message)
+        self.guess = guess
+
+
+VARIANTS = ("turbo", "base")
 
 
 _LOCK = threading.Lock()
@@ -170,7 +187,7 @@ def dit_prefix(path) -> Optional[str]:
     try:
         names = list(_tensors(files))
     except (OSError, ValueError, json.JSONDecodeError):
-        names = []
+        return None
     found = None
     for prefix in PREFIXES:
         if all(any(n.startswith(prefix + m) for n in names) for m in DIT_MARKERS):
@@ -184,15 +201,16 @@ def dit_prefix(path) -> Optional[str]:
 
 
 def output_dir() -> Path:
-    from localm.config import home_dir
-    return home_dir() / "media" / "acestep15"
+    from localm.config import cache_dir
+    return cache_dir() / "acestep15"
 
 
-def output_path(path) -> Path:
+def output_path(path, variant: Optional[str] = None) -> Path:
     """Where the conversion of *path* is kept: named after the source's resolved path,
-    size and modification time and this converter's format version."""
+    size and modification time, the chosen *variant* and this converter's format
+    version."""
     files = shard_files(path)
-    stamp = [FORMAT_VERSION, str(Path(path).resolve())]
+    stamp = [FORMAT_VERSION, str(Path(path).resolve()), variant]
     for f in files:
         st = f.stat()
         stamp += [f.name, st.st_size, st.st_mtime_ns]
@@ -202,11 +220,11 @@ def output_path(path) -> Path:
     return output_dir() / f"{safe}-{digest}.gguf"
 
 
-def converted(path) -> Optional[Path]:
-    """The finished conversion of *path* when it exists and its header checks out, else
-    None. Never raises."""
+def converted(path, variant: Optional[str] = None) -> Optional[Path]:
+    """The finished conversion of *path* (with *variant*) when it exists and its header
+    checks out, else None. Never raises."""
     try:
-        out = output_path(path)
+        out = output_path(path, variant)
         if out.is_file():
             check_gguf(out)
             return out
@@ -215,10 +233,13 @@ def converted(path) -> Optional[Path]:
     return None
 
 
-def config_for(path, name_hint: str, tensors: dict, prefix: str) -> tuple[dict, str]:
-    """``(config, where it came from)`` for the DiT at *path*: the ``config.json`` in
-    its folder (or beside its file), else the official configuration of its size with
-    the turbo marks when *name_hint* or the file name says turbo."""
+def config_for(path, name_hint: str, tensors: dict, prefix: str,
+               variant: Optional[str] = None) -> tuple[dict, str]:
+    """``(config, where it came from)`` for the DiT at *path*: the ``config.json`` in its
+    folder (or beside its file), else the official configuration of the size its tensors
+    match, as the *variant* (``VARIANTS``) chosen. Raises :class:`ConvertError` naming the
+    facts that match no official size, and :class:`VariantNeeded` (with what *name_hint*
+    and the file name suggest) when no variant is chosen."""
     p = Path(path)
     folder = p if p.is_dir() else p.parent
     cfg_path = folder / "config.json"
@@ -229,36 +250,139 @@ def config_for(path, name_hint: str, tensors: dict, prefix: str) -> tuple[dict, 
             raise ConvertError(f"{cfg_path} cannot be read: {e}") from e
         if isinstance(cfg, dict) and cfg.get("model_type") == "acestep" and cfg.get("hidden_size"):
             return cfg, str(cfg_path)
-    hidden = _hidden_size(tensors, prefix)
-    base = None if hidden is None else BUILTIN_CONFIGS.get(hidden)
+    facts = model_facts(tensors, prefix)
+    base, mismatched = None, []
+    for hidden, known in BUILTIN_CONFIGS.items():
+        wrong = [f"{label} {facts.get(key)} (official {known[key]})"
+                 for key, label in _FACT_LABELS.items() if facts.get(key) != known[key]]
+        if not wrong:
+            base = known
+            break
+        mismatched.append(f"the {hidden}-wide model: " + ", ".join(wrong))
     if base is None:
         raise ConvertError(
-            f"No config.json is beside this ACE-Step 1.5 DiT and its hidden size ({hidden}) "
-            "is not one of the official ones (2048, 2560); put the model's config.json beside it")
+            "No config.json is beside this ACE-Step 1.5 DiT and its tensors match no official "
+            "model size; " + "; ".join(mismatched) + ". Put the model's config.json beside it")
+    if variant not in VARIANTS:
+        words = f"{name_hint} {p.name}".lower()
+        guess = "turbo" if "turbo" in words else "base" if ("base" in words or "sft" in words) else None
+        raise VariantNeeded(
+            "No config.json is beside this ACE-Step 1.5 DiT, and turbo and base models hold the "
+            "same tensors: choose the variant (turbo, or base for base and SFT models)"
+            + (f"; its name suggests {guess}" if guess else ""), guess)
     cfg: dict[str, Any] = dict(base)
-    words = f"{name_hint} {p.name}".lower()
-    if "turbo" in words:
+    if variant == "turbo":
         cfg.update(is_turbo=True, model_version="turbo")
     else:
         cfg["is_turbo"] = False
-    kind = "turbo" if cfg["is_turbo"] else "base/sft"
-    return cfg, f"the official {hidden}-wide {kind} configuration"
+    return cfg, f"the official {base['hidden_size']}-wide {variant} configuration (chosen)"
 
 
-def _hidden_size(tensors: dict, prefix: str) -> Optional[int]:
-    info = tensors.get(prefix + "null_condition_emb")
-    shape = info[2].get("shape") if info else None
-    return int(shape[-1]) if shape else None
+_FACT_LABELS = {"hidden_size": "hidden size", "num_hidden_layers": "decoder layers",
+                "num_attention_heads": "attention heads", "num_key_value_heads": "key/value heads",
+                "intermediate_size": "MLP width"}
+
+
+def model_facts(tensors: dict, prefix: str) -> dict:
+    """The configuration values the DiT's tensors (``{name: (file, offset, info)}``, names
+    under *prefix*) show: hidden size, decoder layers, attention and key/value heads,
+    MLP width. A value no tensor shows is absent."""
+    def shape(name):
+        info = tensors.get(prefix + name)
+        return info[2].get("shape") if info else None
+
+    out: dict = {}
+    emb = shape("null_condition_emb")
+    if emb:
+        out["hidden_size"] = int(emb[-1])
+    layers = {n[len(prefix):].split(".")[2] for n in tensors
+              if n.startswith(prefix + "decoder.layers.")}
+    if layers:
+        out["num_hidden_layers"] = len(layers)
+    head_dim = _COMMON["head_dim"]
+    for key, name, per in (("num_attention_heads", "self_attn.q_proj.weight", head_dim),
+                           ("num_key_value_heads", "self_attn.k_proj.weight", head_dim),
+                           ("intermediate_size", "mlp.gate_proj.weight", 1)):
+        rows = shape("decoder.layers.0." + name)
+        if rows:
+            out[key] = int(rows[0]) // per
+    return out
+
+
+class _TensorRecord:
+    """What ``torch._utils._rebuild_tensor_v2`` would receive, kept as data."""
+
+    def __init__(self, storage, offset, size, stride, *_rest):
+        self.storage, self.offset = storage, offset
+        self.size, self.stride = tuple(size), tuple(stride)
+
+
+class _OrderedDict(dict):
+    pass
+
+
+_PT_GLOBALS = {("torch._utils", "_rebuild_tensor_v2"): _TensorRecord,
+               ("torch", "FloatStorage"): "FloatStorage",
+               ("collections", "OrderedDict"): _OrderedDict}
+
+
+def _pt_tensor(raw_pickle: bytes) -> _TensorRecord:
+    """The single tensor record of a torch file's ``data.pkl``, read by an unpickler that
+    builds nothing but the names in ``_PT_GLOBALS`` (any other global refuses the file)."""
+    import io
+    import pickle
+
+    class Reader(pickle.Unpickler):
+        def find_class(self, module, name):
+            found = _PT_GLOBALS.get((module, name))
+            if found is None:
+                raise ConvertError(f"silence_latent.pt refers to {module}.{name}, which a "
+                                   "silence latent does not hold; it was not read")
+            return found
+
+        def persistent_load(self, pid):
+            if not (isinstance(pid, tuple) and len(pid) == 5 and pid[0] == "storage"):
+                raise ConvertError("silence_latent.pt holds an unexpected storage record")
+            return {"type": pid[1], "key": str(pid[2]), "numel": pid[4]}
+
+    try:
+        record = Reader(io.BytesIO(raw_pickle)).load()
+    except ConvertError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise ConvertError(f"silence_latent.pt cannot be read: {type(e).__name__}: {e}") from e
+    if not isinstance(record, _TensorRecord):
+        raise ConvertError("silence_latent.pt holds no single tensor")
+    return record
 
 
 def _silence_from_pt(pt: Path) -> bytes:
-    """The silence latent of the torch file *pt* as float32 bytes of shape [15000, 64]."""
+    """The silence latent of the torch file *pt* as float32 bytes of shape [15000, 64].
+    The file's tensor record is read without running its pickle, and must be one float32
+    tensor of shape [1, 64, 15000] or [64, 15000], contiguous, at offset 0, in the file's
+    own storage."""
     import numpy as np
     try:
         with zipfile.ZipFile(pt) as z:
-            entry = next((n for n in z.namelist() if n.endswith("/data/0")), None)
-            if entry is None:
-                raise ConvertError(f"{pt} holds no tensor data")
+            names = z.namelist()
+            pkl = next((n for n in names if n.endswith("/data.pkl")), None)
+            if pkl is None:
+                raise ConvertError(f"{pt} is not a torch tensor file")
+            record = _pt_tensor(z.read(pkl))
+            storage = record.storage
+            frames, channels = SILENCE_SHAPE
+            layouts = {(1, channels, frames): (channels * frames, frames, 1),
+                       (channels, frames): (frames, 1)}
+            if (storage.get("type") != "FloatStorage"
+                    or layouts.get(record.size) != record.stride or record.offset != 0
+                    or storage.get("numel") != SILENCE_SHAPE[0] * SILENCE_SHAPE[1]):
+                raise ConvertError(
+                    f"{pt} holds a {storage.get('type')} tensor of shape {list(record.size)}, "
+                    f"stride {list(record.stride)}, not the float32 [1, 64, 15000] silence "
+                    "latent")
+            entry = pkl[:-len("data.pkl")] + "data/" + storage["key"]
+            if entry not in names:
+                raise ConvertError(f"{pt} lacks the data of its tensor")
             raw = z.read(entry)
     except (OSError, zipfile.BadZipFile) as e:
         raise ConvertError(f"{pt} cannot be read: {e}") from e
@@ -466,21 +590,26 @@ def output_bytes(tensors: dict) -> int:
     return total + SILENCE_BYTES + _ALIGN
 
 
-def convert(path, *, name_hint: str = "", on_progress: Optional[Progress] = None,
+def convert(path, *, name_hint: str = "", variant: Optional[str] = None,
+            on_progress: Optional[Progress] = None,
             cancel_check: Optional[CancelCheck] = None) -> Path:
-    """The GGUF of the ACE-Step 1.5 DiT at *path* (a file or an official folder):
-    the existing conversion, or a new one written now. Announces itself through
-    *on_progress*, stops when *cancel_check* returns true (raises
-    :class:`ConvertCancelled`), refuses when the disk lacks the room, and leaves no file
-    behind when it fails. Raises :class:`ConvertError` saying why it cannot convert."""
+    """The GGUF of the ACE-Step 1.5 DiT at *path* (a file or an official folder), as the
+    *variant* chosen when no config.json says it: the existing conversion, or a new one
+    written now. Announces itself through *on_progress*, stops when *cancel_check* returns
+    true (raises :class:`ConvertCancelled`), refuses when the disk lacks the room for a
+    second copy of the weights, and removes what it wrote when it fails. Raises
+    :class:`ConvertError` (:class:`VariantNeeded` among them) saying why it cannot
+    convert."""
     say = on_progress or (lambda _m: None)
     cancelled = cancel_check or (lambda: False)
-    done = converted(path)
+    tensors, prefix = plan(path)
+    cfg, cfg_from = config_for(path, name_hint, {prefix + k: v for k, v in tensors.items()},
+                               prefix, variant)
+    key = variant if cfg_from.endswith("(chosen)") else None
+    done = converted(path, key)
     if done is not None:
         return done
-    tensors, prefix = plan(path)
-    cfg, cfg_from = config_for(path, name_hint, {prefix + k: v for k, v in tensors.items()}, prefix)
-    out = output_path(path)
+    out = output_path(path, key)
     out.parent.mkdir(parents=True, exist_ok=True)
     import shutil
     need = output_bytes(tensors) + (1 << 20)
@@ -493,16 +622,79 @@ def convert(path, *, name_hint: str = "", on_progress: Optional[Progress] = None
     say(f"Converting the ACE-Step 1.5 diffusion model {Path(path).name} for the native runtime "
         f"once ({need / 1024 ** 3:.1f} GB, configuration from {cfg_from}, silence latent from "
         f"{silence_from}); later songs reuse it.")
-    part = out.with_name(f"{out.name}.{os.getpid()}.part")
+    import uuid
+    part = out.with_name(f"{out.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part")
+    record = _sidecar(out)
     try:
         _write(part, tensors, cfg, Path(path).stem, silence, say, cancelled)
         check_gguf(part, expect_tensors=len(tensors) + 1)
+        record_part = record.with_name(f"{record.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part")
+        record_part.write_text(json.dumps({"source": str(Path(path).resolve()), "variant": key}),
+                               encoding="utf-8")
+        os.replace(record_part, record)
         os.replace(part, out)
     except BaseException:
         part.unlink(missing_ok=True)
+        if not out.exists():
+            record.unlink(missing_ok=True)
         raise
     say(f"Converted: {out.name}.")
     return out
+
+
+def _sidecar(out: Path) -> Path:
+    return out.with_name(out.name[:-len(".gguf")] + ".source.json")
+
+
+def prune(registered: list) -> list:
+    """Remove the conversions in ``output_dir()`` whose source is not among the
+    *registered* paths (registry entry paths), or has changed since (its current
+    conversion name differs), or whose record is missing; and the partial files of
+    processes that have ended. Returns the files removed. Never raises; a file that
+    cannot be removed is logged and kept."""
+    from localm.debuglog import logger
+    folder = output_dir()
+    if not folder.is_dir():
+        return []
+    sources = set()
+    for raw in registered:
+        try:
+            sources.add(os.path.normcase(str(Path(raw).resolve())))
+        except (OSError, ValueError):
+            continue
+    removed: list = []
+
+    def drop(p: Path) -> None:
+        try:
+            p.unlink(missing_ok=True)
+            removed.append(p)
+        except OSError as e:
+            logger.warning("acestep15: could not remove %s: %s", p, e)
+
+    for gguf in folder.glob("*.gguf"):
+        record = _sidecar(gguf)
+        try:
+            data = json.loads(record.read_text(encoding="utf-8"))
+            source = str(data["source"])
+            current = output_path(source, data.get("variant"))
+            keep = (os.path.normcase(source) in sources
+                    and os.path.normcase(str(current)) == os.path.normcase(str(gguf)))
+        except (OSError, ValueError, KeyError, TypeError):
+            keep = False
+        if not keep:
+            drop(gguf)
+            if record.exists():
+                drop(record)
+    from localm.instances import pid_alive
+    for part in folder.glob("*.part"):
+        pieces = part.name.split(".")
+        try:
+            pid = int(pieces[-3])
+        except (IndexError, ValueError):
+            pid = None
+        if pid is None or not pid_alive(pid):
+            drop(part)
+    return removed
 
 
 def _write(target: Path, tensors: dict, cfg: dict, name: str, silence: bytes,

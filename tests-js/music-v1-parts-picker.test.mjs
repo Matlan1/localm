@@ -12,8 +12,12 @@ const LONELY = { name: "lonely", file: "t.safetensors", engine: "acestep-v1",
   missing: ["DCAE autoencoder", "vocoder"] };
 const DIT15 = { name: "dit15", file: "dit15.gguf" };
 const ST15 = { name: "st15", file: "acestep-v15-turbo", convert: true };
+const NOCFG = { name: "nocfg", file: "acestep_v1.5_turbo.safetensors", convert: true,
+  variant_needed: true, variant_guess: "turbo" };
+const BLANK = { name: "blank", file: "dit.safetensors", convert: true, variant_needed: true,
+  variant_guess: null };
 const COMPONENTS = {
-  dit: [AIO, PARTS, LONELY, DIT15, ST15],
+  dit: [AIO, PARTS, LONELY, DIT15, ST15, NOCFG, BLANK],
   text_encoder: [{ name: "umt5", file: "umt5-base", engine: "acestep-v1" }, { name: "qwen", file: "qwen.gguf" }],
   vae: [{ name: "dcae", file: "music_dcae_f8c8", engine: "acestep-v1" }, { name: "vae15", file: "vae.gguf" }],
   lm: [{ name: "planner", file: "lm.gguf" }],
@@ -110,4 +114,51 @@ test("a v1 transformer saved in the settings is a part set without a pick, and i
   assert.equal(slots(win).vocoder.disabled, false);
   assert.equal(slots(win).lm.disabled, true);
   assert.match(text(win, "native-models-v1-missing"), /needs: vocoder/);
+});
+
+test("a slot value of the other engine is dropped when the diffusion model changes engine", async () => {
+  const win = setup();
+  await pick(win, { dit: "dit15", text_encoder: "qwen", vae: "vae15" });
+  runScript(win, `globalThis.__p = (async () => { const s = document.querySelector('#music-native-models select[data-slot="dit"]'); s.value = "transformer"; s.dispatchEvent(new Event("change")); })();`);
+  await win.__p;
+  runScript(win, "globalThis.__c = musicModelPicker.choice();");
+  assert.deepEqual(JSON.parse(JSON.stringify(win.__c)), { native_models: { dit: "transformer" } });
+  const s = slots(win);
+  assert.deepEqual(s.text_encoder.options, ["umt5"]);
+});
+
+test("a 1.5 safetensors saved in the settings shows the conversion note without a pick", async () => {
+  const win = setup({ current: { dit: "st15" }, current_convert: true });
+  await pick(win, {});
+  assert.match(text(win, "native-models-convert"), /converts it once/);
+});
+
+test("a 1.5 safetensors without its config asks for the variant, preselected from its name", async () => {
+  const win = setup();
+  await pick(win, { dit: "nocfg" });
+  const sel = win.document.querySelector('#music-native-models select[data-slot="variant"]');
+  assert.ok(sel, "the variant field is shown");
+  assert.equal(sel.value, "turbo");
+  runScript(win, "globalThis.__c = musicModelPicker.choice();");
+  assert.deepEqual(JSON.parse(JSON.stringify(win.__c)), { native_models: { dit: "nocfg", variant: "turbo" } });
+  sel.value = "base";
+  sel.dispatchEvent(new win.Event("change"));
+  runScript(win, "globalThis.__c = musicModelPicker.choice();");
+  assert.equal(win.__c.native_models.variant, "base");
+  await pick(win, { dit: "st15" });
+  assert.equal(win.document.querySelector('#music-native-models select[data-slot="variant"]'), null);
+  runScript(win, "globalThis.__c = musicModelPicker.choice();");
+  assert.deepEqual(JSON.parse(JSON.stringify(win.__c)), { native_models: { dit: "st15" } });
+});
+
+test("a name that says nothing leaves the variant to the user, and a saved variant is not overridden", async () => {
+  const win = setup();
+  await pick(win, { dit: "blank" });
+  const sel = win.document.querySelector('#music-native-models select[data-slot="variant"]');
+  assert.equal(sel.value, "");
+  runScript(win, "globalThis.__c = musicModelPicker.choice();");
+  assert.deepEqual(JSON.parse(JSON.stringify(win.__c)), { native_models: { dit: "blank" } });
+  const saved = setup({ current: { dit: "nocfg" }, current_variant: "base" });
+  await pick(saved, {});
+  assert.equal(saved.document.querySelector('#music-native-models select[data-slot="variant"]').value, "");
 });

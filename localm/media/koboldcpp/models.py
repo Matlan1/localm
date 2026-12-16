@@ -251,7 +251,9 @@ def resolve_models(native_cfg: dict, *, use_lm: bool = True, pull_missing: bool 
         configured = str(native_cfg.get(comp) or "").strip()
         source = safetensors_dit(configured) if comp == "dit" else None
         if source is not None:
-            paths[comp] = _converted_dit(source, configured, convert, say, cancelled)
+            variant = str(native_cfg.get("variant") or "")
+            paths[comp] = _converted_dit(source, configured, convert, say, cancelled,
+                                         variant if variant in ("turbo", "base") else None)
             continue
         if configured:
             shown = shown_name(configured)
@@ -303,21 +305,29 @@ def resolve_models(native_cfg: dict, *, use_lm: bool = True, pull_missing: bool 
 
 
 def _converted_dit(source: Path, configured: str, convert: bool, say: Progress,
-                   cancelled: CancelCheck) -> Path:
+                   cancelled: CancelCheck, variant: Optional[str] = None) -> Path:
     from . import convert15
     try:
         if not convert:
-            done = convert15.converted(source)
-            if done is not None:
-                return done
             tensors, prefix = convert15.plan(source)
-            convert15.config_for(source, configured,
-                                 {prefix + k: v for k, v in tensors.items()}, prefix)
-            return source
-        return convert15.convert(source, name_hint=configured, on_progress=say,
-                                 cancel_check=cancelled)
+            cfg, cfg_from = convert15.config_for(
+                source, configured, {prefix + k: v for k, v in tensors.items()}, prefix, variant)
+            done = convert15.converted(source, variant if cfg_from.endswith("(chosen)") else None)
+            return done if done is not None else source
+        from localm.config import load_registry
+        registered = [str(e.get("path")) for e in load_registry().values()
+                      if isinstance(e, dict) and e.get("path")]
+        convert15.prune(registered + [str(source)])
+        return convert15.convert(source, name_hint=configured, variant=variant,
+                                 on_progress=say, cancel_check=cancelled)
     except convert15.ConvertCancelled as e:
         raise Cancelled("the conversion was cancelled") from e
+    except convert15.VariantNeeded as e:
+        raise ModelError(
+            f"the music diffusion model '{shown_name(configured)}' is ACE-Step 1.5 without a "
+            f"config.json: {e}. Choose it in the Variant field on the Music page, with "
+            "--variant on localm music, as native_models.variant in the API, or in Settings "
+            "> Media > Music") from e
     except (convert15.ConvertError, OSError) as e:
         raise ModelError(f"the music diffusion model '{shown_name(configured)}' could not be "
                          f"converted: {e}") from e

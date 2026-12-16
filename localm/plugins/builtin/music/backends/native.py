@@ -242,7 +242,7 @@ def status(s: dict) -> dict:
             found = _v1_source(s)
         except ValueError:
             found = None
-        missing = [parts.offer_entry()] if found is not None and found.missing else []
+        missing = parts.offer_entries(found.missing) if found is not None and found.missing else []
         shown = str(_native(s).get("dit") or "")
         out = {"runtime": {"engine": "acestep-v1", "installed": installed},
                "models": {"dit": shown}, "missing": missing}

@@ -12,6 +12,7 @@ import importlib.util
 import multiprocessing as mp
 import os
 import queue as _queue
+import struct
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -253,6 +254,8 @@ class V1Runner:
             needed = estimate_bytes(source_bytes(source))
         except OSError:
             needed = 0
+        except (ValueError, KeyError, TypeError, struct.error) as e:
+            raise V1Error(f"The checkpoint header cannot be read: {e}") from e
         payload = dict(request, model_path=source, out_path=str(out_path),
                        device_index=device_index, needed_bytes=needed,
                        commit_bytes=commit_bytes)
