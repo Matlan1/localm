@@ -1157,17 +1157,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 used = [c for c in plan.default if c.index in plan.tensor_split]
                 ctx_budget = (sum(c.free for c in used), len(used))
             ctx_max = self._effective_ctx_max(split_budget=ctx_budget)
-        n_ctx_load = self.n_ctx
-        from localm.model_manager.gguf import gguf_window_limit
-        limit = gguf_window_limit(Path(self.model_path))
-        if limit is not None:
-            window, self.window_limit_note = limit
-            if window:
-                ctx_max = min(ctx_max, window) if ctx_max else window
-                n_ctx_load = min(n_ctx_load, window)
-            console.print(f"[yellow]  context:[/yellow] {self.window_limit_note}")
-            from localm.debuglog import logger as _dbg
-            _dbg.warning("context window limited: %s", self.window_limit_note)
         self.effective_ctx_max = ctx_max
 
         # Whether the worker memory-maps the model file (VramSizingMixin.
@@ -1215,6 +1204,16 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             }
         else:
             self.applied_gpu_split = None
+
+        n_ctx_load = self.n_ctx
+        limit = self._window_limit()
+        if limit is not None:
+            window, self.window_limit_note = limit
+            if window:
+                n_ctx_load = min(n_ctx_load, window)
+            console.print(f"[yellow]  context:[/yellow] {self.window_limit_note}")
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("context window limited: %s", self.window_limit_note)
 
         params = dict(
             model_path=self._load_path or self.model_path,

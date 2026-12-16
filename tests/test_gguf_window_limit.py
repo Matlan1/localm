@@ -49,3 +49,26 @@ def test_a_qwen_file_of_another_shape_is_warned_not_capped(tmp_path):
 def test_an_unreadable_file_is_not_limited(tmp_path):
     (tmp_path / "c.gguf").write_bytes(b"not a gguf")
     assert gguf_window_limit(tmp_path / "c.gguf") is None
+
+
+def _backend(path, *, n_ctx_max, ctx_auto, free=int(80e9)):
+    from localm.inference.backends.gguf import GgufBackend
+    b = GgufBackend.__new__(GgufBackend)
+    b.model_path = str(path)
+    b.n_ctx, b.n_ctx_max, b.ctx_auto = 4096, n_ctx_max, ctx_auto
+    b._free_vram_bytes = lambda: free
+    b._model_bytes = lambda: int(2e9)
+    return b
+
+
+@pytest.mark.parametrize("ctx_auto,n_ctx_max", [(False, 0), (False, 100000), (True, 0), (True, 100000)])
+def test_the_backends_context_ceiling_never_passes_the_window(tmp_path, ctx_auto, n_ctx_max):
+    backend = _backend(_qwen(tmp_path / "m.gguf"), n_ctx_max=n_ctx_max, ctx_auto=ctx_auto)
+    assert backend._effective_ctx_max() == 2048
+    assert backend._trained_ctx() == 2048
+
+
+def test_a_model_without_a_window_limit_keeps_its_ceiling(tmp_path):
+    backend = _backend(_qwen(tmp_path / "m.gguf", arch="qwen2"), n_ctx_max=100000, ctx_auto=False)
+    assert backend._effective_ctx_max() == 100000
+    assert backend._trained_ctx() == 8192
