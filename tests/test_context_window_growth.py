@@ -814,7 +814,7 @@ class TestRefusedBeforeTheReplyIsTriedOnceMore:
         if stream:
             codes, errored = _stream_statuses(resp)
             assert not errored and "compacting" in codes
-            assert "Hello world!" in resp.text
+            assert '"content":"Hello "' in resp.text and '"content":"world!"' in resp.text
         else:
             assert resp.json()["choices"][0]["message"]["content"] == "Hello world!"
 

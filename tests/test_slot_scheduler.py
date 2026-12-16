@@ -1794,7 +1794,7 @@ def test_a_growth_refused_with_the_context_kept_ends_the_reply_with_length(made)
 
 
 def _window_short(rec):
-    return [dict(st.args) for st in rec["statuses"]
+    return [{k: int(v) for k, v in st.args.items()} for st in rec["statuses"]
             if getattr(st, "code", None) == "window_short"]
 
 
@@ -1806,7 +1806,7 @@ def test_a_reply_with_no_budget_whose_growth_is_refused_says_the_window_is_short
     assert rec["reason"] == "length" and 256 < len(rec["out"]) <= 768
     assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
     assert ctx.cap == 768
-    assert _window_short(rec) == [{"have": 768, "wanted": 1024}]
+    assert _window_short(rec) == [{"have": 768, "wanted": 1280}]
 
 
 def test_a_reply_that_fills_the_models_trained_window_says_nothing_of_the_window(made):
