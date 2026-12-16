@@ -519,6 +519,9 @@ def test_the_weights_another_class_of_the_same_model_takes_are_not_named(tmp_pat
     _rewrite_weights(folder, extra)
     report = model_scan.scan_model_path(folder)
     assert report.findings == [] and report.not_judged == []
+    line = next(c for c in report.checked if "belong to other parts of this model type" in c)
+    assert line.startswith("4 weights, ") and "bert.pooler.dense.weight" in line
+    assert not any("none is left over" in c for c in report.checked)
 
 
 @pytest.mark.parametrize("stored, found", [("mask", False), ("noise", True)])

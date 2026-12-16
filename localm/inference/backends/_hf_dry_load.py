@@ -4,8 +4,10 @@ Run as ``python -m localm.inference.backends._hf_dry_load <folder>``. The model 
 on the ``meta`` device (no weight is read or allocated) with the classes localm loads
 the folder with and no folder code is run. The last line printed on stdout is
 ``RESULT <json>`` with ``unexpected_keys`` (weights in the files the model has no
-parameter for) and ``auxiliary_keys`` (weights of the extra next-token prediction layers the
-config declares), or ``ERROR <text>`` when the model cannot be built.
+parameter for), ``auxiliary_keys`` (weights of the extra next-token prediction layers the
+config declares) and ``unused_keys`` with their ``unused_bytes`` (weights of other parts of
+this model type, and older stored buffers, that the built model does not read), or
+``ERROR <text>`` when the model cannot be built.
 
 The weights the model takes no part of are compared before transformers drops any name by
 its own patterns. A leftover counts as read only when it is one of these, with that name and
@@ -35,9 +37,10 @@ def _model_class(transformers, config: dict):
 _PICKLED_WEIGHTS = ("pytorch_model", "adapter_model", "diffusion_pytorch_model")
 
 
-def _file_shapes(folder: Path, torch) -> dict:
+def _file_shapes(folder: Path, torch, sizes: dict) -> dict:
     """``{weight name: {shape, ...}}`` of every safetensors header and pickled ``.bin`` under
-    *folder*: every shape any of the files declares under that name."""
+    *folder*: every shape any of the files declares under that name. *sizes* is filled with
+    ``{weight name: bytes}``, the largest any file gives it."""
     shapes: dict = {}
     for path in sorted(folder.rglob("*.safetensors")):
         try:
@@ -48,6 +51,8 @@ def _file_shapes(folder: Path, torch) -> dict:
         for name, entry in header.items():
             if name != "__metadata__":
                 shapes.setdefault(name, set()).add(tuple(entry["shape"]))
+                begin, end = entry["data_offsets"]
+                sizes[name] = max(sizes.get(name, 0), end - begin)
     for path in sorted(folder.rglob("*.bin")):
         if not path.name.startswith(_PICKLED_WEIGHTS):
             continue
@@ -55,12 +60,13 @@ def _file_shapes(folder: Path, torch) -> dict:
         for name, value in state.items():
             if hasattr(value, "shape"):
                 shapes.setdefault(name, set()).add(tuple(value.shape))
+                sizes[name] = max(sizes.get(name, 0), value.numel() * value.element_size())
     return shapes
 
 
-def _renamed_shapes(transformers, model, shapes: dict) -> dict:
+def _renamed_shapes(transformers, model, shapes: dict, sizes: dict) -> dict:
     """:func:`_file_shapes` *shapes* also under the name transformers gives each weight when it
-    loads it into *model*."""
+    loads it into *model*; *sizes* gains the same names."""
     from transformers.conversion_mapping import get_model_conversion_mapping
     from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
     mapping = get_model_conversion_mapping(model)
@@ -75,6 +81,7 @@ def _renamed_shapes(transformers, model, shapes: dict) -> dict:
             renamed, _ = rename_source_key(name, [], [], prefix, state)
         if renamed != name:
             out.setdefault(renamed, set()).update(found)
+            sizes[renamed] = max(sizes.get(renamed, 0), sizes.get(name, 0))
     return out
 
 
@@ -186,27 +193,34 @@ def _layer_shapes(config, takes: dict) -> dict:
     return shapes
 
 
-def _sort_leftovers(torch, transformers, model, folder: Path, leftovers) -> tuple[list, list]:
-    """``(unread, auxiliary)`` of the weight names *leftovers* the built *model* takes no part
-    of: *unread* no loader uses; *auxiliary* belong to the next-token prediction layers the
-    config declares beyond its hidden layers, with the names and sizes of a layer."""
+def _sort_leftovers(torch, transformers, model, folder: Path, leftovers) -> tuple[list, list, list]:
+    """``(unread, auxiliary, unused)`` of the weight names *leftovers* the built *model* takes
+    no part of: *unread* no loader uses; *auxiliary* belong to the next-token prediction layers
+    the config declares beyond its hidden layers, with the names and sizes of a layer; *unused*
+    are ``(name, bytes)`` of weights another class of this model type takes, and of buffers
+    older versions stored, which *model* does not read."""
     if not leftovers:
-        return [], []
+        return [], [], []
     prefix = getattr(model, "base_model_prefix", "")
     takes = _family_takes(torch, transformers, model)
     modules = set(_prefixed(prefix, dict(model.named_modules())))
     rotary = {tuple(t.shape) for name, t in model.named_buffers() if name.endswith("rotary_emb.inv_freq")}
-    shapes = _renamed_shapes(transformers, model, _file_shapes(folder, torch))
+    own = _prefixed(prefix, _taken_by(model))
+    sizes: dict = {}
+    shapes = _renamed_shapes(transformers, model, _file_shapes(folder, torch, sizes), sizes)
     config = getattr(model.config, "text_config", None) or model.config
     layers = getattr(config, "num_hidden_layers", None)
     extra = min(getattr(config, "num_nextn_predict_layers", 0) or 0, _MAX_EXTRA_LAYERS)
     layer_shapes = _layer_shapes(config, takes) if extra else {}
-    unread, auxiliary = [], []
+    unread, auxiliary, unused = [], [], []
     for key in sorted(leftovers):
-        found = shapes.get(key) or shapes.get(key.removeprefix(prefix + ".")) or set()
+        bare = key.removeprefix(prefix + ".")
+        found = shapes.get(key) or shapes.get(bare) or set()
         if found and all(takes.get(key) == shape
                          or _legacy_buffer(torch, config, modules, rotary, folder, key, shape)
                          for shape in found):
+            if not all(own.get(key) == shape for shape in found):
+                unused.append((key, sizes.get(key, sizes.get(bare, 0))))
             continue
         layer = _LAYER.fullmatch(key)
         if (layer and layers and found and layers <= int(layer.group(1)) < layers + extra
@@ -214,7 +228,7 @@ def _sort_leftovers(torch, transformers, model, folder: Path, leftovers) -> tupl
             auxiliary.append(key)
             continue
         unread.append(key)
-    return unread, auxiliary
+    return unread, auxiliary, unused
 
 
 def main(argv: list[str]) -> int:
@@ -248,11 +262,13 @@ def main(argv: list[str]) -> int:
             str(folder), device_map="meta", trust_remote_code=False)
         if "unexpected" not in seen:
             raise RuntimeError("this transformers does not report the weight names before filtering them")
-        unread, auxiliary = _sort_leftovers(torch, transformers, model, folder, seen["unexpected"])
+        unread, auxiliary, unused = _sort_leftovers(torch, transformers, model, folder, seen["unexpected"])
     except Exception as exc:  # noqa: BLE001 - the parent reports it as a model that could not be built.
         print("ERROR " + " ".join(f"{type(exc).__name__}: {exc}".split())[:300], flush=True)
         return 0
-    print("RESULT " + json.dumps({"unexpected_keys": unread, "auxiliary_keys": auxiliary}), flush=True)
+    print("RESULT " + json.dumps({"unexpected_keys": unread, "auxiliary_keys": auxiliary,
+                                  "unused_keys": [name for name, _size in unused],
+                                  "unused_bytes": sum(size for _name, size in unused)}), flush=True)
     return 0
 
 

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import NamedTuple, Optional, Sequence
 
 from ..debuglog import logger
-from .gguf import newer_runtime_need
+from .gguf import _fmt_bytes, newer_runtime_need
 
 # Seconds a metadata-only load of a GGUF file may take before it is abandoned.
 DRY_LOAD_TIMEOUT = 120
@@ -309,6 +309,8 @@ class FolderAnswer(NamedTuple):
     unexpected: tuple = ()
     reason: str = ""
     auxiliary: tuple = ()
+    unused: tuple = ()
+    unused_bytes: int = 0
 
 
 def ask_transformers(folder) -> FolderAnswer:
@@ -327,7 +329,9 @@ def ask_transformers(folder) -> FolderAnswer:
             try:
                 said = _json.loads(line[7:])
                 return FolderAnswer("answered", tuple(said.get("unexpected_keys", [])),
-                                    auxiliary=tuple(said.get("auxiliary_keys", [])))
+                                    auxiliary=tuple(said.get("auxiliary_keys", [])),
+                                    unused=tuple(said.get("unused_keys", [])),
+                                    unused_bytes=int(said.get("unused_bytes", 0)))
             except (ValueError, RecursionError):
                 break
         if line.startswith("ERROR "):
@@ -389,8 +393,13 @@ def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: s
             "hf-unread-tensors", severity,
             f"the weight files hold {count} weight{'s' if count != 1 else ''} the model has no place for, so no "
             f"loader uses {'them' if count != 1 else 'it'}: {_listed(answer.unexpected)}"))
-    elif not answer.auxiliary:
+    elif not (answer.auxiliary or answer.unused):
         report.checked.append("transformers uses every weight in the files (none is left over)")
+    if answer.unused:
+        count = len(answer.unused)
+        report.checked.append(
+            f"{count} weight{'s' if count != 1 else ''}, {_fmt_bytes(answer.unused_bytes)}, belong to other "
+            f"parts of this model type or are older stored buffers and are not used here: {_listed(answer.unused)}")
     if answer.auxiliary:
         report.not_judged.append(f"{name}: {len(answer.auxiliary)} weights belong to the extra next-token "
                                  "prediction layers the config declares; transformers does not read them, so they "
