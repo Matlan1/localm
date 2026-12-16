@@ -35,6 +35,7 @@ UPSTREAM_KEYS = {
     'fps': ('int', ('vid',)),
     'height': ('int', ('img', 'vid')),
     'high_noise_diffusion_model_path': ('string', ('ctx',)),
+    'high_noise_sample.steps': ('int', ('vid',)),
     'hires.denoising_strength': ('float', ('img', 'vid')),
     'hires.enabled': ('bool', ('img', 'vid')),
     'hires.model_path': ('string', ('img', 'vid')),

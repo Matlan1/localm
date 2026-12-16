@@ -91,7 +91,7 @@ def _check_flux(wf, report):
     (lora,) = wf["loras"]
     assert lora["file"] == "inkwash-style.safetensors" and lora["strength"] == 0.8
     assert lora["comfy"] == {"class_type": "LoraLoaderModelOnly", "input_name": "lora_name"}
-    assert wf["params"] == {"steps": 24, "cfg": 1.0, "sample_method": "euler",
+    assert wf["params"] == {"steps": 24, "cfg": 1.0, "seed": 42, "sample_method": "euler",
                             "scheduler": "simple", "prompt": "a red fox",
                             "negative_prompt": "blurry", "guidance": 3.0,
                             "width": 1024, "height": 768}
@@ -99,7 +99,7 @@ def _check_flux(wf, report):
     assert report["unsupported"] == [{"node": "40", "class_type": "UpscaleModelLoader",
                                       "title": "Upscaler"}]
     assert "UpscaleModelLoader" in wf["description"]
-    assert any("seed" in n for n in report["notes"])
+    assert not any("seed" in n for n in report["notes"])
 
 
 def test_api_format_flux_graph():
@@ -164,7 +164,7 @@ def test_wan_video_graph():
         assert set(wf["models"]) == {"model", "t5xxl", "vae"}
         assert wf["models"]["model"]["source"]["sha256"].startswith("be531024")
         assert wf["models"]["t5xxl"]["source"]["repo"] == "Comfy-Org/Wan-2.2"
-        assert wf["params"] == {"steps": 30, "cfg": 6.0, "prompt": "a cat",
+        assert wf["params"] == {"steps": 30, "cfg": 6.0, "seed": 1, "prompt": "a cat",
                                 "negative_prompt": "static", "flow_shift": 8.0,
                                 "width": 832, "height": 480, "fps": 16, "seconds": 2.06}
         notes = " ".join(report["notes"])
@@ -198,7 +198,7 @@ def test_music_graph_keeps_params_and_explains_the_checkpoint():
     }
     wf, report = ci.convert(api, "music", reg={})
     assert wf["models"] == {}
-    assert wf["params"] == {"steps": 50, "cfg": 5.0, "shift": 5.0, "duration_seconds": 95.0,
+    assert wf["params"] == {"steps": 50, "cfg": 5.0, "seed": 3, "shift": 5.0, "duration_seconds": 95.0,
                             "tags": "lofi, piano", "lyrics": "[verse]\nla"}
     notes = " ".join(report["notes"])
     assert "ACE-Step 1.5" in notes and "lyrics strength 0.9" in notes
@@ -423,6 +423,8 @@ def test_wan22_first_last_frame_imports_as_the_native_pair(name, tmp_path):
     assert wf["models"]["vae"]["file"] == "wan_2.1_vae.safetensors"
     assert wf["inputs"] == ["start_image", "end_image"]
     assert wf["params"]["steps"] == 20 and wf["params"]["flow_shift"] == 5.0
+    assert wf["params"]["high_noise_steps"] == 10
+    assert wf["params"]["seed"] == 301371747828270
     assert (wf["params"]["width"], wf["params"]["height"]) == (832, 480)
     assert report["unsupported"] == []
     to = {m["node"]: m["to"] for m in report["mapped"]}
@@ -431,9 +433,9 @@ def test_wan22_first_last_frame_imports_as_the_native_pair(name, tmp_path):
     assert to["17"].startswith("end image: pick it in the End image field")
     assert to["10"].endswith("start image conditioning; end image conditioning")
     assert to["12"] == "low-noise stage, steps 10-20"
-    notes = " ".join(report["notes"])
-    assert "after step 10 of 20" in notes and "Native high-noise boundary" in notes
-    assert "second model loader" not in notes and "were not kept" not in notes
+    assert to["11"] == ("steps, CFG, sampler, scheduler, seed "
+                        "(high-noise stage; high-noise steps: 10 of 20)")
+    assert report["notes"] == []
     assert "Nodes without a native equivalent" not in wf["description"]
     res = nw.resolve(wf, "video", reg)
     assert res["native_models"] == {"model": "wan-low", "high_noise_model": "wan-high",
@@ -480,8 +482,45 @@ def test_wan22_pair_that_does_not_hand_over_at_one_step_says_why():
     assert wf["models"]["high_noise_model"]["file"] == _HIGH
     notes = " ".join(report["notes"])
     assert "runs steps 0-10 and the low-noise one 12-20 of 20" in notes
-    assert "KSamplerAdvanced #12: CFG 1 differs from KSamplerAdvanced #11's 3.5" in notes
+    assert ("KSamplerAdvanced #12: CFG 1 differs from KSamplerAdvanced #11's 3.5; "
+            "stable-diffusion.cpp samples both halves of a two-model job on one schedule with "
+            "one CFG, so 3.5 was kept for both.") in notes
     assert "start/end steps 0-10 were not kept" in notes
+    assert "high_noise_steps" not in wf["params"]
+
+
+def test_wan22_pair_with_different_shifts_keeps_the_high_noise_one_and_says_why():
+    data = _flf()
+    data["7"]["inputs"]["shift"] = 8
+    wf, report = ci.convert(data, "video", reg={})
+    assert wf["params"]["flow_shift"] == 5.0
+    assert report["notes"] == [
+        "ModelSamplingSD3 #7: shift 8 differs from ModelSamplingSD3 #6's 5; stable-diffusion.cpp "
+        "samples both halves of a two-model job on one schedule with one flow shift, so 5 was "
+        "kept for both."]
+
+
+@pytest.mark.parametrize("media", ["image", "music"])
+def test_the_seed_is_kept_for_every_media(media):
+    api = _flux_api()
+    wf, _report = ci.convert(api, media, reg={})
+    assert wf["params"]["seed"] == 42
+
+
+def test_a_seed_from_random_noise_and_a_seed_out_of_range():
+    graph = {
+        "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": "sd3.gguf"}},
+        "7": {"class_type": "RandomNoise", "inputs": {"noise_seed": 7}},
+        "9": {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["7", 0]}},
+    }
+    wf, report = ci.convert(graph, "image", reg={})
+    assert wf["params"]["seed"] == 7
+    assert {"node": "7", "class_type": "RandomNoise", "to": "sampling settings"} in report["mapped"]
+    graph["7"]["inputs"]["noise_seed"] = 2 ** 64 - 1
+    wf, report = ci.convert(graph, "image", reg={})
+    assert "seed" not in wf["params"]
+    assert any(f"seed {2 ** 64 - 1} is not a whole number from 0 to {nw.MAX_SEED}" in n
+               for n in report["notes"])
 
 
 def test_two_samplers_on_one_loader_stay_a_single_model():

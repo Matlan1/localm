@@ -254,14 +254,14 @@ export const musicWorkflowCard = createNativeWorkflowCard({
   fields: {
     read: () => ({
       duration_seconds: nwfNumber("music-duration"), steps: nwfNumber("music-steps"),
-      cfg: nwfNumber("music-cfg"), shift: nwfNumber("music-shift"),
+      cfg: nwfNumber("music-cfg"), shift: nwfNumber("music-shift"), seed: nwfNumber("music-seed"),
     }),
     apply: (p) => {
       if (p.tags) nwfSetField("music-tags", p.tags);
       if (p.lyrics !== undefined) nwfSetField("music-lyrics", p.lyrics);
       if (p.duration_seconds !== undefined) nwfSetField("music-duration", p.duration_seconds);
       for (const [key, id] of [["steps", "music-steps"], ["cfg", "music-cfg"],
-                               ["shift", "music-shift"]]) {
+                               ["shift", "music-shift"], ["seed", "music-seed"]]) {
         nwfSetField(id, p[key]);
       }
       revealFilledAdvanced($("view-music"));

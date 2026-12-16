@@ -98,6 +98,8 @@ CUSTOM_SAMPLERS = ("SamplerCustom", "SamplerCustomAdvanced")
 VIDEO_CONDITIONERS = ("WanImageToVideo", "WanFirstLastFrameToVideo", "Wan22ImageToVideoLatent")
 LATENTS = ("EmptyLatentImage", "EmptySD3LatentImage", "EmptyHunyuanLatentVideo") + VIDEO_CONDITIONERS
 IMAGE_LOADERS = ("LoadImage", "LoadImageOutput")
+SHARED_STAGES = ("stable-diffusion.cpp samples both halves of a two-model job on one schedule "
+                 "with")
 ROLE_WORDS = {"start_image": "start image", "end_image": "end image"}
 
 SAMPLER_NAMES = {
@@ -295,8 +297,8 @@ class _Graph:
 
 def _sampler_view(g: _Graph, sampler: str, notes: list) -> dict:
     """The sampling settings of the sampler node *sampler* wherever the graph
-    keeps them: ``{"steps", "cfg", "sampler_name", "scheduler", "denoise"}`` as
-    ``(node id, value)`` pairs (node id None when absent), ``"positive"`` and
+    keeps them: ``{"steps", "cfg", "sampler_name", "scheduler", "denoise",
+    "seed"}`` as ``(node id, value)`` pairs (node id None when absent), ``"positive"`` and
     ``"negative"`` (the conditioning links or None) and ``"parts"`` (the helper
     nodes read). A ``KSampler`` holds them itself; a ``SamplerCustom`` or
     ``SamplerCustomAdvanced`` reads the steps, scheduler and denoise from its
@@ -304,13 +306,15 @@ def _sampler_view(g: _Graph, sampler: str, notes: list) -> dict:
     prompts from its ``CFGGuider`` or ``BasicGuider`` (no CFG)."""
     node = g.nodes[sampler]
     inp = node["inputs"]
-    view: dict[str, Any] = {k: (None, None)
-                            for k in ("steps", "cfg", "sampler_name", "scheduler", "denoise")}
+    view: dict[str, Any] = {k: (None, None) for k in ("steps", "cfg", "sampler_name",
+                                                      "scheduler", "denoise", "seed")}
     view.update(positive=inp.get("positive"), negative=inp.get("negative"), parts=[])
     if node["class_type"] not in CUSTOM_SAMPLERS:
         for key in ("steps", "cfg", "sampler_name", "scheduler"):
             view[key] = (sampler, g.value(sampler, key, notes))
         view["denoise"] = (sampler, inp.get("denoise"))
+        seed_name = "seed" if node["class_type"] == "KSampler" else "noise_seed"
+        view["seed"] = (sampler, g.value(sampler, seed_name, notes))
         return view
 
     def _linked(name: str, classes: tuple) -> Optional[str]:
@@ -320,6 +324,12 @@ def _sampler_view(g: _Graph, sampler: str, notes: list) -> dict:
             return v.node
         return None
 
+    if node["class_type"] == "SamplerCustom":
+        view["seed"] = (sampler, g.value(sampler, "noise_seed", notes))
+    else:
+        noise = _linked("noise", ("RandomNoise",))
+        if noise is not None:
+            view["seed"] = (noise, g.value(noise, "noise_seed", notes))
     sched = _linked("sigmas", ("BasicScheduler",))
     if sched is not None:
         for key in ("steps", "scheduler", "denoise"):
@@ -637,6 +647,14 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
             src, value = view[key]
             if src is not None:
                 _set_param(key, _number(value), src)
+        seed_src, seed = view["seed"]
+        if seed_src is not None and _number(seed) is not None:
+            if isinstance(seed, int) and 0 <= seed <= nw.MAX_SEED:
+                params["seed"] = seed
+            else:
+                notes.append(f"{g.label(seed_src)}: seed {seed} is not a whole number from 0 to "
+                             f"{nw.MAX_SEED} (the largest seed the page keeps exactly), so it was "
+                             "not kept; each run picks one unless the page sets it.")
         sname = view["sampler_name"][1]
         sched = view["scheduler"][1]
         if media == "music":
@@ -667,19 +685,15 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
                 mine, theirs = view[key][1], low_view[key][1]
                 if theirs is not None and mine is not None and theirs != mine:
                     notes.append(f"{g.label(pair.low)}: {what} {theirs} differs from "
-                                 f"{g.label(sampler)}'s {mine}; one {what} applies to both "
-                                 f"halves natively, {mine} was kept.")
+                                 f"{g.label(sampler)}'s {mine}; {SHARED_STAGES} one {what}, "
+                                 f"so {mine} was kept for both.")
             switch, why = _pair_switch(g, pair, params.get("steps"))
             if switch is None:
                 notes.append(f"{g.label(sampler)} and {g.label(pair.low)}: {why}; the native "
                              "backend switches halves at the Native high-noise boundary in "
                              "Settings.")
             else:
-                notes.append(f"{g.label(sampler)} hands over to {g.label(pair.low)} after step "
-                             f"{switch} of {params['steps']}. The native backend switches "
-                             "halves at a noise level (Settings > Media > Video > Native "
-                             "high-noise boundary, 0.875 when blank), not at a step, so the "
-                             "switch step was not kept.")
+                params["high_noise_steps"] = switch
         if node["class_type"] == "KSamplerAdvanced" and switch is None:
             start = _number(node["inputs"].get("start_at_step"))
             end = _number(node["inputs"].get("end_at_step"))
@@ -690,14 +704,15 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
                 value = node["inputs"].get(field)
                 if isinstance(value, str) and value != default:
                     notes.append(f"{g.label(sampler)}: {field} '{value}' was not kept.")
-        notes.append("The seed was not kept; each run picks one unless the page sets it.")
+        seed_word = ", seed" if "seed" in params else ""
         if pair is not None:
-            span = (f", steps 0-{switch}" if switch is not None else "")
-            _map(sampler, f"steps, CFG, sampler, scheduler (high-noise stage{span})")
+            span = (f"; high-noise steps: {switch} of {params['steps']}"
+                    if switch is not None else "")
+            _map(sampler, f"steps, CFG, sampler, scheduler{seed_word} (high-noise stage{span})")
             _map(pair.low, "low-noise stage"
                  + (f", steps {switch}-{params['steps']}" if switch is not None else ""))
         else:
-            _map(sampler, "steps, CFG, sampler, scheduler")
+            _map(sampler, f"steps, CFG, sampler, scheduler{seed_word}")
         for part in view["parts"]:
             _map(part, "sampling settings")
         for noise in g.of(("RandomNoise",)):
@@ -742,7 +757,7 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
 
     shifts = g.of(("ModelSamplingSD3",))
     if pair is not None:
-        shifts.sort(key=lambda nid: nid not in pair.low_path)
+        shifts.sort(key=lambda nid: nid not in pair.high_path)
     for nid in shifts[1:]:
         used.add(nid)
         if pair is not None and nid in pair.high_path | pair.low_path:
@@ -752,8 +767,8 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
                 _map(nid, "flow shift (the same for both halves)")
             else:
                 notes.append(f"{g.label(nid)}: shift {mine} differs from "
-                             f"{g.label(shifts[0])}'s {first}; one flow shift applies to both "
-                             f"halves natively, {first} was kept.")
+                             f"{g.label(shifts[0])}'s {first}; {SHARED_STAGES} one flow "
+                             f"shift, so {first} was kept for both.")
             continue
         notes.append(f"{g.label(nid)}: a second sampling shift was not used.")
     for nid in shifts[:1]:

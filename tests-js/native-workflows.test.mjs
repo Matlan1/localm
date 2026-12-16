@@ -388,3 +388,32 @@ test("video: a workflow's start and end image inputs mark the image fields and a
   assert.equal(second.$("video-image").placeholder, "a generated image or an uploaded file");
   assert.equal(second.$("video-image").dataset.workflowInput, "");
 });
+
+test("video: a workflow's high-noise steps and seed fill the page and the high-noise steps are sent", async () => {
+  const resolved = { ...RESOLVED, params: { steps: 20, high_noise_steps: 10, seed: 301371747828270 } };
+  const { win, $, calls } = app({ resolves: [resolved] });
+  await settle(win, "await refreshVideoBackend();");
+  assert.equal($("video-high-noise-steps").closest(".video-native-only").hidden, false);
+  await settle(win, "await videoWorkflowCard.apply('builtin:sd-turbo');");
+  assert.equal($("video-high-noise-steps").value, "10");
+  assert.equal($("video-seed").value, "301371747828270");
+  $("video-prompt").value = "a cat";
+  $("video-generate").click();
+  for (let i = 0; i < 100 && !calls.some((c) => c.url.endsWith("/api/video")); i++) await tick(5);
+  const gen = calls.find((c) => c.url.endsWith("/api/video"));
+  assert.equal(gen.body.high_noise_steps, 10);
+  assert.equal(gen.body.seed, 301371747828270);
+  assert.equal(gen.body.steps, 20);
+});
+
+test("image and music: a workflow's seed fills the page's seed field", async () => {
+  const image = app({ resolves: [{ ...RESOLVED, params: { steps: 2, seed: 42 } }] });
+  await settle(image.win, "await refreshImageBackend(); await imageWorkflowCard.refresh();");
+  await settle(image.win, "await imageWorkflowCard.apply('builtin:sd-turbo');");
+  assert.equal(image.$("img-seed").value, "42");
+  const music = app({ resolves: [{ ...RESOLVED, native_models: { dit: "acestep-dit" }, loras: [],
+    params: { steps: 8, seed: 3 } }] });
+  await settle(music.win, "await refreshMusicBackend();");
+  await settle(music.win, "await musicWorkflowCard.apply('builtin:ace');");
+  assert.equal(music.$("music-seed").value, "3");
+});

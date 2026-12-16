@@ -45,16 +45,17 @@ A video workflow with two samplers chained one after the other, each fed by its 
 (the Wan 2.2 A14B high-noise and low-noise halves), imports as the native pair: the loader of the
 sampler that runs first becomes the **high-noise model** and the other one the **model** (the
 low-noise half), read from the graph, not from the file names. A LoRA on only one half keeps that
-half as its stage. The native backend switches halves at the noise level set in **Native
-high-noise boundary**, not at a step, so the report names the step at which the workflow
-switches and says it was not kept. A `LoadImage` that feeds the start or end image of the video
+half as its stage. The step at which the first sampler hands over becomes **High-noise steps**.
+stable-diffusion.cpp samples both halves on one schedule with one CFG, sampler, scheduler and
+flow shift, so where the two samplers differ in those the first one's value is kept and the
+report says so. A `LoadImage` that feeds the start or end image of the video
 becomes a workflow input: applying the workflow marks the page's **Start image** and **End
 image** fields; the images themselves are not part of a workflow, so pick them there.
 
 After an import the card shows a report: which nodes were mapped, every node with no native
-equivalent (the result can differ from ComfyUI), and every value that was not kept (the seed,
-a sampler or scheduler name stable-diffusion.cpp does not have, a denoise below 1, a second
-sampler, a LoRA's separate CLIP strength). A model file gets its download from localm's own
+equivalent (the result can differ from ComfyUI), and every value that was not kept (a sampler
+or scheduler name stable-diffusion.cpp does not have, a denoise below 1, a second sampler, a
+LoRA's separate CLIP strength). The sampler's seed is kept. A model file gets its download from localm's own
 list of files when it is on it; any other one can be searched for on Hugging Face by its exact
 file name when you apply the workflow (nothing is searched until you click Search).
 
@@ -92,9 +93,9 @@ takes) and a LoRA `"stage": "high"` or `"low"` (one half of a two-model job).
 - `source` is optional: a Hugging Face repository and a `.safetensors`, `.sft` or `.gguf` file
   in it, an optional lowercase `sha256` and size, and the registry type the download gets.
 - `params`: `steps`, `cfg`, `sample_method`, `scheduler`, `width`, `height`, `prompt`,
-  `negative_prompt` for image and video; plus `guidance` and `clip_skip` (image), `seconds`,
-  `fps` and `flow_shift` (video). Music takes `steps`, `cfg`, `shift`, `duration_seconds`, `tags`
-  and `lyrics`.
+  `negative_prompt` and `seed` for image and video; plus `guidance` and `clip_skip` (image),
+  `seconds`, `fps`, `flow_shift` and `high_noise_steps` (video). Music takes `steps`, `cfg`,
+  `shift`, `seed`, `duration_seconds`, `tags` and `lyrics`.
 
 ## API
 
@@ -105,4 +106,4 @@ a native or ComfyUI workflow and returns the report, and `POST /{id}/resolve` re
 `native_models`, `loras` and `params` a generate request sends, the `inputs` the job takes,
 plus the `missing` models with their downloads. `POST /api/media/<kind>/preflight {"native_workflow": "<id>"}` lists the
 workflow's missing models the way the generate pre-check does. `POST /api/video` takes
-`flow_shift` for the native backend.
+`flow_shift` and `high_noise_steps` for the native backend.

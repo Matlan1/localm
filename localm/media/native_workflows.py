@@ -67,8 +67,11 @@ def is_number(value) -> bool:
         return False
 
 
+MAX_SEED = 2 ** 53 - 1
+
+_SEED = _num("int", 0, MAX_SEED)
 _COMMON = {"steps": _num("int", 1, NATIVE_STEPS_MAX), "cfg": _num("float", 0.0, NATIVE_CFG_MAX),
-           "sample_method": ("sampler",), "scheduler": ("scheduler",)}
+           "sample_method": ("sampler",), "scheduler": ("scheduler",), "seed": _SEED}
 
 PARAMS = {
     "image": dict(_COMMON, prompt=_TEXT, negative_prompt=_TEXT,
@@ -77,10 +80,11 @@ PARAMS = {
     "video": dict(_COMMON, prompt=_TEXT, negative_prompt=_TEXT,
                   width=_num("int", 64, 2048), height=_num("int", 64, 2048),
                   seconds=_num("float", 0.1, 20.0), fps=_num("int", 1, 60),
-                  flow_shift=_num("float", 0.0, NATIVE_FLOW_SHIFT_MAX)),
+                  flow_shift=_num("float", 0.0, NATIVE_FLOW_SHIFT_MAX),
+                  high_noise_steps=_num("int", 1, NATIVE_STEPS_MAX)),
     "music": {"tags": _TEXT, "lyrics": _TEXT, "duration_seconds": _num("float", 1.0, 3600.0),
               "steps": _num("int", 1, NATIVE_STEPS_MAX), "cfg": _num("float", 0.0, NATIVE_CFG_MAX),
-              "shift": _num("float", 0.0, 100.0)},
+              "shift": _num("float", 0.0, 100.0), "seed": _SEED},
 }
 
 _media_locks: dict[str, threading.Lock] = {}

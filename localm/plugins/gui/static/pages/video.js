@@ -59,6 +59,7 @@ const videoGallery = createGallery({
     $("video-steps").value = m.steps ?? "";
     $("video-cfg").value = m.cfg ?? "";
     if ($("video-flow-shift")) $("video-flow-shift").value = m.flow_shift ?? "";
+    if ($("video-high-noise-steps")) $("video-high-noise-steps").value = m.high_noise_steps ?? "";
     if (m.backend === "native") {
       // A clip made with the recommended set names the set, not a registered
       // model; that leaves the picker on its default (the recommended set).
@@ -113,6 +114,7 @@ export const videoWorkflowCard = createNativeWorkflowCard({
       width: nwfNumber("video-width"), height: nwfNumber("video-height"),
       steps: nwfNumber("video-steps"), cfg: nwfNumber("video-cfg"),
       flow_shift: nwfNumber("video-flow-shift"),
+      high_noise_steps: nwfNumber("video-high-noise-steps"), seed: nwfNumber("video-seed"),
       sample_method: $("video-sampler")?.value || null, scheduler: $("video-scheduler")?.value || null,
     }),
     inputs: () => Object.entries(VIDEO_IMAGE_FIELDS)
@@ -124,7 +126,9 @@ export const videoWorkflowCard = createNativeWorkflowCard({
       if (p.negative_prompt !== undefined) nwfSetField("video-negative", p.negative_prompt);
       for (const [key, id] of [["width", "video-width"], ["height", "video-height"],
                                ["steps", "video-steps"], ["cfg", "video-cfg"],
-                               ["flow_shift", "video-flow-shift"]]) {
+                               ["flow_shift", "video-flow-shift"],
+                               ["high_noise_steps", "video-high-noise-steps"],
+                               ["seed", "video-seed"]]) {
         nwfSetField(id, p[key]);
       }
       if (p.seconds !== undefined) nwfSetField("video-seconds", p.seconds);
@@ -272,6 +276,8 @@ $("video-generate").onclick = async () => {
     Object.assign(body, videoGen.body());
     const shift = nwfNumber("video-flow-shift");
     if (shift !== null) body.flow_shift = shift;
+    const highSteps = nwfNumber("video-high-noise-steps");
+    if (highSteps !== null) body.high_noise_steps = highSteps;
   }
   await videoJobs.run(() => runVideoJob(async (log) => {
     const proceed = await checkModelsBeforeGenerate("video", log,

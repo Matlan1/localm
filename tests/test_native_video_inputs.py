@@ -27,7 +27,7 @@ def worker(monkeypatch):
 PAYLOAD = {"prompt": "NATIVE PROMPT", "negative_prompt": "NATIVE NEG", "width": 480,
            "height": 272, "video_frames": 33, "fps": 12, "seed": 4242, "steps": 9,
            "cfg_scale": 4.5, "flow_shift": 3.25, "sample_method": "euler",
-           "scheduler": "simple", "moe_boundary": 0.9,
+           "scheduler": "simple", "moe_boundary": 0.9, "high_noise_steps": 4,
            "loras": [{"path": "style.safetensors", "multiplier": 0.6},
                      {"path": "hi.safetensors", "multiplier": 0.5, "is_high_noise": True}],
            "init_image": {"width": 4, "height": 2, "channel": 3, "data": b"\x01" * 24},
@@ -52,10 +52,23 @@ def test_every_native_video_input_reaches_the_library(worker):
     assert loras == [("style.safetensors", 0.6, False), ("hi.safetensors", 0.5, True)]
     assert sent == {
         "prompt": "NATIVE PROMPT", "negative_prompt": "NATIVE NEG", "width": 480, "height": 272,
-        "video_frames": 33, "fps": 12, "seed": 4242, "sample.steps": 9,
+        "video_frames": 33, "fps": 12, "seed": 4242, "sample.steps": 5,
+        "high_noise_sample.steps": 4,
         "sample.guidance.txt_cfg": 4.5, "sample.flow_shift": 3.25, "sample.method": "euler",
         "sample.scheduler": "simple", "moe_boundary": 0.9,
     }
+
+
+def test_high_noise_steps_split_the_steps_and_must_leave_each_model_one(worker):
+    status, _video = _child._do_generate_video(dict(PAYLOAD, steps=20, high_noise_steps=10),
+                                               threading.Event())
+    assert status == "ok"
+    assert (worker.last_options["sample.steps"], worker.last_options["high_noise_sample.steps"]) \
+        == (10, 10)
+    for bad in (0, 20):
+        with pytest.raises(ValueError, match=f"high_noise_steps {bad} is not between 1 and 19"):
+            _child._do_generate_video(dict(PAYLOAD, steps=20, high_noise_steps=bad),
+                                      threading.Event())
 
 
 def test_a_video_without_the_optional_inputs_sets_only_what_it_has(worker):
