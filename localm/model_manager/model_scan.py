@@ -260,7 +260,9 @@ def _check_unread_tensors(first_part: Path, report: ScanReport) -> None:
         names = [t.name for t in tensors]
     except (OSError, ValueError, struct.error, UnicodeDecodeError, OverflowError):
         tensors, names = (), []
-    if any(t.ggml_type in PRISMML_TYPES for t in tensors):
+    from . import gguf_repack
+    prismml = {t.ggml_type for t in tensors if t.ggml_type in PRISMML_TYPES}
+    if any(not gguf_repack.runtime_reads_type(t) for t in prismml):
         report.not_judged.append(f"{first_part.name}: this file holds PrismML tensor types, which llama.cpp reads "
                                  "only after localm converts them, so the tensors it uses are not compared "
                                  "with the file's")

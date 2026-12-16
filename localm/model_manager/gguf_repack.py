@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Conversion of PrismML's GGUF weight types into llama.cpp's Q2_0.
 
-llama.cpp does not read tensor types 142 (PQ2_0), 143 (PTQ1_0) and 144
+llama.cpp does not read, in every build, tensor types 142 (PQ2_0), 143 (PTQ1_0) and 144
 (PQ1_0). Each holds, per group of 128 or 64 weights, one f16 scale and a value
 of at most four levels per weight, all of which a Q2_0 group of 64 holds
 exactly. A converted file stores those tensors as Q2_0: every weight
@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import struct
+import tempfile
 import threading
 from pathlib import Path
 from typing import Callable, Optional
@@ -171,6 +172,44 @@ def _file_growth(path: Path) -> int:
 _growth: dict = {}
 
 
+# {(loader identity, ggml type): whether that llama.cpp runtime reads the type}
+_runtime_reads: dict = {}
+
+
+def _probe_file(path: Path, ggml_type: int) -> None:
+    """Write a GGUF file at *path* that holds one zeroed block of the type *ggml_type*."""
+    _name, weights, block = GGML_TYPE_BLOCKS[ggml_type]
+
+    def _string(value: str) -> bytes:
+        return struct.pack("<Q", len(value)) + value.encode()
+
+    header = (b"GGUF" + struct.pack("<IQQ", 3, 1, 1)
+              + _string("general.architecture") + struct.pack("<I", 8) + _string("llama")
+              + _string("probe") + struct.pack("<IQIQ", 1, weights, ggml_type, 0))
+    path.write_bytes(header + bytes(-len(header) % 32) + bytes(block))
+
+
+def runtime_reads_type(ggml_type: int) -> bool:
+    """Whether the llama.cpp runtime localm loads right now reads the tensor type *ggml_type*,
+    asked with a file of one such block (``unread_tensors.ask_loader``) and remembered until the
+    runtime changes. False when the runtime cannot be identified or asked. Never raises."""
+    from . import unread_tensors
+    try:
+        key = (unread_tensors.loader_identity(), ggml_type)
+        if key not in _runtime_reads:
+            with tempfile.TemporaryDirectory(prefix="localm-type-probe-") as folder:
+                probe = Path(folder, "probe.gguf")
+                _probe_file(probe, ggml_type)
+                answer = unread_tensors.ask_loader(probe)
+            refused = (f"tensor type {ggml_type}" in answer.reason
+                       or f"invalid ggml type {ggml_type}" in answer.reason)
+            _runtime_reads[key] = answer.status != "unavailable" and not refused
+    except OSError as exc:
+        logger.debug("could not ask the runtime about tensor type %s: %s", ggml_type, type(exc).__name__)
+        return False
+    return _runtime_reads[key]
+
+
 def conversion_growth(path: Path) -> int:
     """How many bytes larger the converted form of the GGUF model at *path* (any
     part of a split one) is than the model: 0 when nothing needs converting, and
@@ -193,11 +232,24 @@ def conversion_growth(path: Path) -> int:
     return known
 
 
+def _convertible_types(path: Path) -> set:
+    """The types of ``CONVERTIBLE_TYPES`` the model at *path* holds; empty for a file that
+    cannot be read."""
+    try:
+        return {t.ggml_type for part in _parts(Path(path)) for t in _layout(part).tensors
+                if t.ggml_type in CONVERTIBLE_TYPES}
+    except (ConversionImpossible, OSError, ValueError):
+        return set()
+
+
 def needs_conversion(path: Path) -> bool:
     """Whether the GGUF model at *path* (any part of a split one) holds a tensor
-    of a type in ``CONVERTIBLE_TYPES``. False for a file that cannot be read.
-    Never raises."""
-    return conversion_growth(path) > 0
+    of a type in ``CONVERTIBLE_TYPES`` that the llama.cpp runtime in use does not
+    read (``runtime_reads_type``). False for a file that cannot be read. Never
+    raises."""
+    if conversion_growth(path) <= 0:
+        return False
+    return not all(runtime_reads_type(t) for t in _convertible_types(path))
 
 
 def _is_converted(path: Path) -> bool:

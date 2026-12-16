@@ -367,3 +367,91 @@ def test_the_conversion_matches_blocks_made_by_the_reference_quantizer(kind):
     got = [struct.unpack("<e", scale)[0] * value for scale, value in _weights(converted, 18, _q2)]
     want = list(struct.unpack(f"<{len(weights) // 4}f", weights))
     assert got == want and len(want) >= 192
+
+
+# ------------------------------------------------------------------ #
+#  A runtime that reads a PrismML type itself                        #
+# ------------------------------------------------------------------ #
+
+def _runtime(monkeypatch, answers, identity="llama.cpp one"):
+    """Stand in for the runtime: *answers* maps a ggml type to the loader's answer."""
+    from localm.model_manager import unread_tensors
+    asked = []
+
+    def ask(path):
+        with open(path, "rb") as f:
+            kind = _gguf_scan_layout(f).tensors[0].ggml_type
+        asked.append(kind)
+        return answers[kind]
+
+    gguf_repack._runtime_reads.clear()
+    monkeypatch.setattr(unread_tensors, "loader_identity", lambda: identity)
+    monkeypatch.setattr(unread_tensors, "ask_loader", ask)
+    return asked
+
+
+def _answer(status, reason=""):
+    from localm.model_manager.unread_tensors import LoaderAnswer
+    return LoaderAnswer(status, reason=reason)
+
+
+@pytest.mark.parametrize("status, reason, reads", [
+    ("unknown_model", "it needs tensor type 143", False),
+    ("unreadable", "tensor 'probe' has invalid ggml type 143. should be in [0, 43)", False),
+    ("unavailable", "no runtime", False),
+    ("accepted", "", True),
+    ("unreadable", "key llama.context_length not found", True),
+])
+def test_what_the_runtime_answers_says_whether_it_reads_a_type(monkeypatch, status, reason, reads):
+    _runtime(monkeypatch, {143: _answer(status, reason)})
+    assert gguf_repack.runtime_reads_type(143) is reads
+
+
+def test_the_runtime_is_asked_once_per_type_until_it_changes(monkeypatch):
+    from localm.model_manager import unread_tensors
+    asked = _runtime(monkeypatch, {143: _answer("accepted")})
+    assert gguf_repack.runtime_reads_type(143) and gguf_repack.runtime_reads_type(143)
+    assert asked == [143]
+    monkeypatch.setattr(unread_tensors, "loader_identity", lambda: "llama.cpp two")
+    assert gguf_repack.runtime_reads_type(143) and asked == [143, 143]
+
+
+def test_a_type_the_runtime_reads_needs_no_conversion_and_the_others_still_do(tmp_path, monkeypatch):
+    block = bytes(28)
+    only = write_gguf(tmp_path / "ptq.gguf", [*basic_tensors(), ("blk.0.ffn_up.weight", (128, 2), 143, block * 2)])
+    mixed = write_gguf(tmp_path / "mixed.gguf", [*basic_tensors(), ("blk.0.ffn_up.weight", (128, 2), 143, block * 2),
+                                                 ("blk.0.ffn_down.weight", (64, 1), 144, bytes(10))])
+    _runtime(monkeypatch, {143: _answer("accepted"), 144: _answer("unknown_model", "it needs tensor type 144")})
+    assert gguf_repack.conversion_growth(only) > 0
+    assert gguf_repack.needs_conversion(only) is False
+    assert gguf_repack.needs_conversion(mixed) is True
+
+
+def test_the_scan_asks_llama_cpp_about_a_file_whose_prismml_types_the_runtime_reads(tmp_path, monkeypatch):
+    from localm.model_manager import model_scan
+    path = write_gguf(tmp_path / "ptq.gguf", [*basic_tensors(), ("blk.0.ffn_up.weight", (128, 2), 143, bytes(56))])
+    _runtime(monkeypatch, {143: _answer("accepted")})
+    from localm.model_manager import unread_tensors
+    asked_files = []
+    real = unread_tensors.ask_loader
+
+    def ask(p):
+        if Path(p).name == "probe.gguf":
+            return real(p)
+        asked_files.append(Path(p).name)
+        return _answer("accepted")
+
+    monkeypatch.setattr(unread_tensors, "ask_loader", ask)
+    report = model_scan.scan_model_path(path)
+    assert asked_files == ["ptq.gguf"] and not any("PrismML" in line for line in report.not_judged)
+
+
+def test_the_real_runtime_answers_for_a_type_it_reads_and_one_no_build_has(tmp_path):
+    from localm.model_manager import unread_tensors
+    probe = tmp_path / "probe.gguf"
+    gguf_repack._probe_file(probe, 8)
+    if unread_tensors.ask_loader(probe).status == "unavailable":
+        pytest.skip("the llama.cpp runtime is not provisioned here")
+    gguf_repack._runtime_reads.clear()
+    assert gguf_repack.runtime_reads_type(8) is True
+    assert gguf_repack.runtime_reads_type(144) is False
