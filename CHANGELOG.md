@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- **Setup names the data folder localm really uses when `LOCALM_HOME` is set.** `setup.sh` and `setup.bat` reported the install's own `./home` (or the chosen folder) as the data directory while every localm command then used the folder `LOCALM_HOME` names. Setup now prints the `LOCALM_HOME` folder as the data directory and says the install's own folder is used once `LOCALM_HOME` is unset.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added

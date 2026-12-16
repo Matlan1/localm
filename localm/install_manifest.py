@@ -713,6 +713,17 @@ def check_data_dir(root, data_dir) -> Path:
     return target
 
 
+def env_data_dir() -> Optional[Path]:
+    """The data folder the ``LOCALM_HOME`` environment variable names, made
+    absolute the way localm.config.home_dir does; None when it is unset or
+    blank. While it is set, localm uses it instead of the install's own data
+    folder."""
+    env = os.environ.get("LOCALM_HOME", "").strip()
+    if not env:
+        return None
+    return Path(env).expanduser().absolute()
+
+
 def prepare_data(root, *, data_dir="", portable=False) -> Path:
     """Create the data folder, point the clone at it, and record ownership.
 
@@ -2693,7 +2704,13 @@ def main(argv=None) -> int:
         except (OSError, ValueError) as e:
             print(f"  [!] Cannot use that data folder: {e}")
             return 1
-        print(f"  Data directory: {target}")
+        env_home = env_data_dir()
+        if env_home is not None and not _same(env_home, target):
+            print(f"  Data directory: {env_home} (set by LOCALM_HOME)")
+            print(f"  This install's own data folder, {target}, is used when "
+                  "LOCALM_HOME is not set.")
+        else:
+            print(f"  Data directory: {target}")
         return 0
     if args.cmd == "journal":
         if args.action == "reset":

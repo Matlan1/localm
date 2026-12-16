@@ -1059,6 +1059,35 @@ def test_cli_prepare_and_finish(tmp_path, capsys):
     assert im.main(["finish", "--root", str(tmp_path)]) == 0
 
 
+def test_cli_prepare_names_the_folder_localm_home_points_at(tmp_path, monkeypatch, capsys):
+    env_home = tmp_path / "elsewhere"
+    root = tmp_path / "install"
+    root.mkdir()
+    monkeypatch.setenv("LOCALM_HOME", str(env_home))
+    assert im.main(["prepare-data", "--root", str(root), "--portable"]) == 0
+    out = capsys.readouterr().out
+    assert f"Data directory: {env_home} (set by LOCALM_HOME)" in out
+    assert f"{root.resolve() / 'home'}, is used when LOCALM_HOME is not set" in out
+
+
+def test_cli_prepare_without_localm_home_names_the_prepared_folder(tmp_path, monkeypatch,
+                                                                   capsys):
+    monkeypatch.delenv("LOCALM_HOME", raising=False)
+    assert im.main(["prepare-data", "--root", str(tmp_path), "--portable"]) == 0
+    out = capsys.readouterr().out
+    assert f"Data directory: {tmp_path.resolve() / 'home'}\n" in out
+    assert "LOCALM_HOME" not in out
+
+
+def test_cli_prepare_with_localm_home_on_the_prepared_folder_says_it_once(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "home"))
+    assert im.main(["prepare-data", "--root", str(tmp_path), "--portable"]) == 0
+    out = capsys.readouterr().out
+    assert f"Data directory: {tmp_path.resolve() / 'home'}\n" in out
+    assert "LOCALM_HOME" not in out
+
+
 # ------------------------------ the data layout --------------------------- #
 
 def _is_data_dir_expr(node) -> bool:
