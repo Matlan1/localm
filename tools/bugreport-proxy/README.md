@@ -229,11 +229,14 @@ touches D1 or R2).
 2. Create the database: `wrangler d1 create localm-bugreport-quota`, then uncomment the
    `[[d1_databases]]` block in `wrangler.toml` and put the id it printed in it.
 3. Create the three tables: `wrangler d1 execute localm-bugreport-quota --remote --file=schema.sql`
-   (the file is in this folder; without the tables every picture route answers 503).
+   (the file is in this folder; without the tables every picture route answers 503). On a
+   deployment that already runs an older Worker, run it again before the deploy: it only adds the
+   tables that are missing (`daily` is new), and every statement is safe to repeat.
 4. Set the secret: `wrangler secret put PICTURE_KEY_SECRET` (any random string of 16 or more
    characters). It signs the keys of uploads and of filed pictures, so a key this Worker did not make
    costs no storage call and no counter. Changing it later makes every filed picture link a 404.
-5. Deploy: `wrangler deploy`.
+5. Deploy: `wrangler deploy` (the bucket, the database and the secret must exist first; the deploy
+   also creates the two rate-limit bindings of `wrangler.toml`).
 
 ### Routes
 
@@ -259,8 +262,11 @@ touches D1 or R2).
   `pending/` is never served. A key this Worker did not sign is a 404 with no storage or counter call;
   a key found missing is remembered for 10 minutes by the isolate; one caller asking for one picture
   more than the rate limit allows (the `view:<ip>:<key>` key, so many readers behind one proxy
-  address are not throttled together) gets a 429. A plain GET is first looked up in the data centre's
-  cache (`caches.default`): a hit costs no R2 read and no view. Cloudflare documents the Cache API as
+  address are not throttled together) gets a 429, and so does one address asking for pictures more
+  than 300 times a minute over all of them (the `VIEW_RATE_LIMIT` binding, key `viewall:<ip>`). A GET
+  without `Range` is first looked up in the data centre's cache (`caches.default`): a hit, and a 304
+  when its ETag matches `If-None-Match`, costs no R2 read and no view. A picture deleted from the
+  bucket can stay in that cache for up to a day. Cloudflare documents the Cache API as
   working on custom domains; on a `workers.dev` address it may do nothing, so nothing here depends on
   it: the day's share of views below is what bounds the reads.
 
@@ -268,10 +274,16 @@ touches D1 or R2).
 
 A daily cron (`scheduled`) first does the cleanup that needs no GitHub call: every upload in
 `pending/` older than a day, every `a/` object no record names older than 2 days, and every expired
-claim, is deleted in the run (R2 deletes up to 1000 keys per call); each step has its own error
-handling and a step that fails is named in the status `error`, and a missing GitHub token does not
-stop it. The orphan step is skipped, with an error in the status, when the bucket listing was not read
-completely or any record names no pictures (so a listing without metadata deletes nothing).
+claim, is deleted (R2 deletes up to 1000 keys per call); each step has its own error handling and a
+step that fails is named in the status `error`, and a missing GitHub token does not stop it. The
+bucket is listed by prefix and page by page (R2 may return fewer than 1000 objects a page when
+metadata is asked for, so every loop follows `truncated`): `pending/` first, so abandoned uploads are
+cleared whatever else the bucket holds, then the records `i/`, then `a/` from where the last run
+stopped. A run reads at most 10 pages; the position in `a/` is kept in `sweep/state.json`, so a large
+bucket is finished over several runs (`pass` in the status says `continues` or `complete`) and the
+byte counters are reconciled when a pass completes. The orphan step judges an `a/` object only
+against a complete record list, and is skipped, with an error in the status, when the records were not
+read completely or any record names no pictures (so a listing without metadata deletes nothing).
 
 Then it deletes a picture `GRACE_DAYS` (7) days after its issue closed. A reopened issue within the
 grace keeps its pictures. A deleted issue ages out after 7 days of consecutive 404s; a run that cannot
@@ -303,9 +315,11 @@ a cap is refused: `POST /attachments` and a report that names pictures answer 50
 `{reason: "quota"}`; a report without pictures is not touched. A month's caps (Worker variables
 `QUOTA_CAP_*`, never accepted above the free tier): 4 GB stored, 1 GB of unfiled uploads, 400,000
 Class A, 1,000,000 Class B for uploads and reports, 3,000,000 Class B for views (a lease of 20 reads at
-a time). A day's share (`QUOTA_CAP_DAILY_CLASS_A`, `QUOTA_CAP_DAILY_VIEWS`, never above the month's
-cap): a fifteenth of the Class A cap (26,667 operations) and a thirtieth of the view cap (100,000
-views), so one day of misuse cannot spend a month and the rest of the month is still served.
+a time). A day's share (`QUOTA_CAP_DAILY_CLASS_A`, `QUOTA_CAP_DAILY_CLASS_B_WRITES`,
+`QUOTA_CAP_DAILY_VIEWS`, never above the month's cap): a fiftieth of the Class A cap (8,000
+operations), a sixtieth of the Class B write cap (16,667 reads and writes) and a thirtieth of the view
+cap (100,000 views), so one day of misuse, a replayed upload key included, cannot spend a month and
+the rest of the month is still served.
 Without the `QUOTA` binding, or when D1 fails, the picture routes answer 503 and store nothing.
 `GET /attachments` reports `accepting` (false from 90% of the month's or the day's share) and the
 sweep reconciles the stored bytes to what the bucket holds once a day. What the quota cannot stop:
@@ -325,12 +339,13 @@ The Worker is built for the free plans; the paid plan only raises the limits.
 | D1 rows written | 100,000 a day | 50 million a month included |
 | D1 queries per invocation (a batch counts as one) | 50 | 1,000 |
 
-- D1 rows written, worst case: at most 3 rows per Class A operation (uploads 2 rows, a filing 3 per
-  picture plus 3, a failed upload 3), so a day at its share is at most 26,667 x 3 = 80,001 rows, plus
-  at most 10,000 for 5,000 view leases of 20 (a lease writes the month's and the day's row) and a few
-  for the sweep: under the 100,000 rows a day of D1 Free. A month at its caps is at most 1,200,000 +
-  300,000 = 1,500,000 rows, 3.0% of the 50 million the paid plan includes. A refused reserve writes no
-  row.
+- D1 rows written, worst case: every reserve writes the month's row and the day's, and the three
+  tables are `WITHOUT ROWID`, so a row write is one row and no index is written. A report with 5
+  pictures writes at most 3 rows per Class A operation, a counter read 2, a view lease of 20 views 2.
+  A day at its three shares is at most 8,000 x 3 + 16,667 x 2 + 5,000 x 2 rows plus those of the
+  sweep, 67,350 rows: under 70% of the 100,000 rows a day of D1 Free (a test adds this up from the
+  statements). A month of days at their shares is at most 2.02 million rows, 4.0% of the 50 million
+  the paid plan includes. A refused reserve writes no row.
 - When D1 refuses (the free daily limit is passed; queries fail until 00:00 UTC): text reports are
   filed as always (they never touch D1); an upload or a report with pictures answers 503 and says it
   was not filed, so the app shows the problem and the person can send without the picture; a picture
@@ -339,7 +354,8 @@ The Worker is built for the free plans; the paid plan only raises the limits.
   until 00:00 UTC, for every route of this Worker, bug reports and the update check included. The
   quota cannot prevent that because it counts R2 operations, not requests; on the free plan keep
   `QUOTA_CAP_DAILY_VIEWS` low (20,000 is plenty) and put a Cloudflare rate-limiting rule on the
-  `/a/` path if the Worker has a zone.
+  `/a/` path if the Worker has a zone. Someone who takes the shared secret out of the app can use up
+  a day's uploads; text reports still arrive and it ends at 00:00 UTC.
 - On Workers Paid, past the included requests the charge is $0.30 per million; a Workers spending
   limit (Cloudflare dashboard, Workers spend management) blocks new invocations at a threshold you
   set, and an email alert warns without blocking.

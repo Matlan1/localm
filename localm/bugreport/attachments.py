@@ -167,14 +167,43 @@ _COUNT_WORDS = frozenset({
     "eval", "generated", "batch", "context", "ctx"})
 _FIGURE = re.compile(r"[+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?%?|true|false|none|null|nil",
                      re.IGNORECASE)
+_CLIENTS = (r"(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlcheck|mysqlpump|mariadb|mariadb-dump"
+            r"|mariadb-admin|7z|7za|7zr|rar|unrar)")
+_PATH_PREFIX = r"(?:[A-Za-z]:)?(?:[\w.~-]*[\\/])*"
+_QUOTED_OR_WORD = r"(?:\"[^\"\n]{0,200}\"|'[^'\n]{0,200}'|[^\s\"'-][^\s\"']{0,200})"
 _CLIENT_PASSWORD = re.compile(
-    r"(?P<cmd>(?<![\w.-])(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlcheck|mysqlpump|mariadb"
-    r"|mariadb-dump|mariadb-admin|7z|7za|7zr|rar|unrar)(?:\.exe)?)"
+    r"(?P<cmd>(?<![\w.~\\/-])" + _PATH_PREFIX + _CLIENTS + r"(?:\.exe)?(?![\w.-]))"
     r"(?P<mid>(?:[ \t]+(?:\"[^\"\n]{0,200}\"|'[^'\n]{0,200}'|[^\s\"']{1,200})){0,12}?[ \t]+)"
-    r"-p(?P<password>[^\s\"'-][^\s\"']{0,200})")
-_SPACED_PASSWORD = re.compile(
-    r"(?P<cmd>(?<![\w.-])(?:sshpass(?:\.exe)?(?:[ \t]+-[A-Za-z])*[ \t]+-p|(?:zip|unzip)(?:\.exe)?"
-    r"(?:[ \t]+-[A-Za-z])*[ \t]+-P)[ \t]+)(?P<password>[^\s\"'-][^\s\"']{0,200})")
+    r"-p(?P<pw>" + _QUOTED_OR_WORD + r")", re.IGNORECASE)
+_ARGV_PASSWORD = re.compile(
+    r"(?P<head>[\"'](?:[^\"'\n]*[\\/])?" + _CLIENTS + r"(?:\.exe)?[\"']"
+    r"(?:[ \t]*,[ \t]*[\"'][^\"'\n]{0,200}[\"']){0,12}?[ \t]*,[ \t]*[\"']-p)"
+    r"(?P<pw>[^\"'\s-][^\"'\n]{0,200})(?=[\"'])", re.IGNORECASE)
+_SPACED_PASSWORDS = tuple(re.compile(p, re.IGNORECASE) for p in (
+    r"(?P<head>(?<![\w.~\\/-])" + _PATH_PREFIX + r"sshpass(?:\.exe)?(?:[ \t]+-[A-Za-z])*[ \t]+-p[ \t]+)"
+    r"(?P<pw>" + _QUOTED_OR_WORD + r")",
+    r"(?P<head>(?<![\w.~\\/-])" + _PATH_PREFIX + r"(?:zip|unzip)(?:\.exe)?(?:[ \t]+-[A-Za-z])*[ \t]+-P[ \t]+)"
+    r"(?P<pw>" + _QUOTED_OR_WORD + r")",
+    r"(?P<head>(?<![\w.~\\/-])" + _PATH_PREFIX + r"docker(?:\.exe)?[ \t]+login\b[^\n]{0,300}?[ \t]-p[ \t]+)"
+    r"(?P<pw>" + _QUOTED_OR_WORD + r")",
+    r"(?P<head>(?<![\w.~\\/-])" + _PATH_PREFIX + r"redis-cli(?:\.exe)?\b[^\n]{0,300}?[ \t]-a[ \t]+)"
+    r"(?P<pw>" + _QUOTED_OR_WORD + r")",
+))
+_SETX = re.compile(
+    r"(?P<head>(?<![\w.-])setx(?:\.exe)?[ \t]+(?:/[A-Za-z][ \t]+)*(?P<name>[A-Za-z0-9_.-]+)[ \t]+)"
+    r"(?P<pw>\"[^\"\n]{0,300}\"|'[^'\n]{0,300}'|[^\s\"']+)", re.IGNORECASE)
+_SECURE_STRING = re.compile(
+    r"(?P<head>ConvertTo-SecureString[ \t]+(?:-String[ \t]+)?)(?P<pw>\"[^\"\n]{0,300}\"|'[^'\n]{0,300}')",
+    re.IGNORECASE)
+_CLIENT_NAME = re.compile(
+    r"(?<![\w.~\\/-])" + _PATH_PREFIX + _CLIENTS + r"(?:\.exe)?(?![\w.-])", re.IGNORECASE)
+_FIELD_SPLIT = re.compile(r",[ \t]*(?=[A-Za-z_][\w.-]{0,40}[ \t]*[:=])")
+_FIELD_PAIR = re.compile(r"(?P<name>[A-Za-z_][\w.-]{0,40})(?P<sep>[ \t]*[:=][ \t]*)(?P<value>.*)", re.DOTALL)
+_MODEL_LIKE = re.compile(r"[a-z][a-z0-9]{0,15}(?:[-.][a-z0-9]{1,10}){1,3}", re.IGNORECASE)
+_DESCRIPTOR_WORDS = frozenset({"type", "expires", "expiry", "ttl", "lifetime", "kind", "scheme"})
+#: Suffixes of a name written as one word (``PGPASSWORD``, ``OPENAIAPIKEY``) that make it secret.
+_JOINED_SUFFIXES = ("password", "passwd", "passphrase", "secret", "token", "apikey", "secretkey",
+                    "accesskey", "privatekey", "authkey", "credential", "credentials")
 
 
 def _key_words(key: str) -> list:
@@ -183,12 +212,17 @@ def _key_words(key: str) -> list:
 
 
 def _is_secret_key(key: str) -> bool:
-    """True when *key* names a secret: a secret word, a secret word pair, or any name
-    ending in ``key`` other than the database and cache kinds."""
+    """True when *key* names a secret: a secret word, a secret word pair, a name ending in
+    ``key`` other than the database and cache kinds (a bare ``key`` too), ``pat`` as the last
+    word, or a name written as one word that ends in a secret word (``PGPASSWORD``)."""
     words = _key_words(key)
     if any(w in _SECRET_WORDS for w in words):
         return True
-    if len(words) > 1 and words[-1] == "key" and words[-2] not in _BENIGN_KEY_PREFIXES:
+    if words and words[-1] == "key" and (len(words) == 1 or words[-2] not in _BENIGN_KEY_PREFIXES):
+        return True
+    if len(words) > 1 and words[-1] == "pat":
+        return True
+    if any(w.endswith(_JOINED_SUFFIXES) for w in words):
         return True
     return any(pair in _SECRET_PAIRS for pair in zip(words, words[1:], strict=False))
 
@@ -211,10 +245,55 @@ def _is_figure(value) -> bool:
     return bool(_FIGURE.fullmatch(str(value).strip().strip("\"',")))
 
 
+def _is_descriptor_name(key: str) -> bool:
+    """True when *key* describes a token (``token_type``, ``token_expires_in``), not holds one."""
+    words = _key_words(key)
+    if any(w in _SECRET_WORDS and w not in ("token", "tokens") for w in words):
+        return False
+    return "token" in words and any(w in _DESCRIPTOR_WORDS for w in words)
+
+
+def _plain_model_value(value) -> bool:
+    """True when *value* is a plain number or literal, or a short model-like name that has a
+    digit and a separator (``gpt-4``, ``llama-3.1-8b``): no credential."""
+    v = str(value).strip().strip("\"',")
+    return _is_figure(v) or (len(v) <= 24 and bool(_MODEL_LIKE.fullmatch(v)) and any(c.isdigit() for c in v))
+
+
 def _redacts(key: str, value) -> bool:
     """True when the value of *key* is to be replaced: *key* is secret-named, unless it names
-    a count of tokens and the value is a plain number or literal."""
-    return _is_secret_key(key) and not (_is_count_name(key) and _is_figure(value))
+    a count of tokens and the value is a plain number or literal, it describes a token and the
+    value is a number or one plain word, or it is a bare ``key`` and the value is plainly no
+    credential."""
+    if not _is_secret_key(key):
+        return False
+    if _is_count_name(key) and _is_figure(value):
+        return False
+    if _is_descriptor_name(key) and (_is_figure(value) or re.fullmatch(r"[A-Za-z]{1,16}", str(value).strip().strip("\"',"))):
+        return False
+    return not (_key_words(key) == ["key"] and _plain_model_value(value))
+
+
+def _redact_fields(key: str, value: str) -> tuple:
+    """(value, replaced) for a line ``key: a, name: b, ...`` that holds several fields: each
+    field is judged by its own name, the first by *key*."""
+    parts = _FIELD_SPLIT.split(value)
+    out = []
+    count = 0
+    for i, part in enumerate(parts):
+        if i == 0:
+            name, sep, val = key, "", part
+        else:
+            m = _FIELD_PAIR.fullmatch(part)
+            if m is None:
+                out.append(part)
+                continue
+            name, sep, val = m.group("name"), m.group("sep"), m.group("value")
+        if _redacts(name, val) and _redactable_value(val):
+            count += 1
+            val = REDACTED
+        out.append(val if i == 0 else f"{name}{sep}{val}")
+    return ", ".join(out), count
 
 
 def _flag_core(flag: str) -> str:
@@ -287,11 +366,17 @@ def _scrub_string(text: str, scrub: Optional[Callable[[str], str]]) -> str:
     text = _CURL_USER.sub(
         lambda m: f"{m.group('flag')}{m.group('sep')}{m.group('user')}:{REDACTED}"
         if m.group("password") != REDACTED else m.group(0), text)
+    text = _SECURE_STRING.sub(lambda m: m.group("head") + REDACTED, text)
+    text = _SETX.sub(lambda m: m.group("head") + REDACTED
+                     if _is_secret_key(m.group("name")) and _redactable_value(m.group("pw")) else m.group(0), text)
+    text = _ARGV_PASSWORD.sub(
+        lambda m: m.group("head") + REDACTED if not m.group("pw").startswith("<") else m.group(0), text)
     text = _CLIENT_PASSWORD.sub(
-        lambda m: m.group(0)[:m.start("password") - m.start()] + REDACTED
-        if m.group("password") != REDACTED and not m.group("password").startswith("<") else m.group(0), text)
-    text = _SPACED_PASSWORD.sub(
-        lambda m: m.group("cmd") + REDACTED if not m.group("password").startswith("<") else m.group(0), text)
+        lambda m: m.group(0)[:m.start("pw") - m.start()] + REDACTED
+        if not m.group("pw").startswith("<") else m.group(0), text)
+    for pattern in _SPACED_PASSWORDS:
+        text = pattern.sub(
+            lambda m: m.group("head") + REDACTED if not m.group("pw").startswith("<") else m.group(0), text)
     text = _QUOTED_FLAG_PAIR.sub(_quoted_flag_sub, text)
     text = _SECRET_FLAG.sub(_flag_sub, text)
     text = _QUERY_PARAM.sub(_query_sub, text)
@@ -403,9 +488,18 @@ def _scrub_lines(text: str, scrub: Optional[Callable[[str], str]]) -> tuple[str,
     value_follows_flag = False
     continued = False
     flag_ends_line = False
+    client_continues = False
     for number, line in enumerate(all_lines):
         stripped = line.strip()
         indent = len(line) - len(line.lstrip(" \t"))
+        after_client = client_continues
+        client_continues = stripped.endswith("\\") and (after_client or bool(_CLIENT_NAME.search(stripped)))
+        if after_client and stripped:
+            first, _, rest = stripped.partition(" ")
+            if first[:2].lower() == "-p" and len(first) > 2 and first[2] not in "-<":
+                out.append(line[:indent] + "-p" + REDACTED + (" " + rest if rest else ""))
+                replaced += 1
+                continue
         if continued:
             continued = stripped.endswith("\\")
             if stripped:
@@ -448,6 +542,12 @@ def _scrub_lines(text: str, scrub: Optional[Callable[[str], str]]) -> tuple[str,
         if stripped.startswith("- ") and _is_secret_flag(stripped[2:]):
             value_follows_flag = True
         m = _KV_LINE.match(line)
+        if (m and number not in marked and _is_count_name(m.group("key"))
+                and _FIELD_SPLIT.search(m.group("value"))):
+            fields, count = _redact_fields(m.group("key"), m.group("value").strip())
+            out.append(f"{m.group('indent')}{m.group('lead')}{m.group('key')}{m.group('sep')}{fields}")
+            replaced += count
+            continue
         if (m and (_redacts(m.group("key"), m.group("value").strip()) or number in marked)
                 and not _FLAG_IN_KEY.search(m.group("key"))):
             value = m.group("value").strip()

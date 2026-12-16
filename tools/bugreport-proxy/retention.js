@@ -207,6 +207,7 @@ export async function retentionSweep(env, token, now = Date.now()) {
   const status = {
     at: new Date(now).toISOString(), examined: 0, deleted_issues: 0, deleted_files: 0,
     skipped: 0, orphans_deleted: 0, pending_deleted: 0, healed: 0, unlinked_deleted: 0, reconciled: false, error: null,
+    pass: "continues",
   };
   const note = (message) => {
     status.error = [status.error, message].filter(Boolean).join("; ").slice(0, 200);
@@ -215,7 +216,7 @@ export async function retentionSweep(env, token, now = Date.now()) {
   const before = await readCounters(env);
   const held = { bytes: 0, pending: 0, complete: false };
   try {
-    await sweep(work, getAuth, now, status, budget, held, note);
+    await sweep(work, getAuth, now, status, budget, held, note, before);
   } catch (e) {
     if (e instanceof OutOfBudget) {
       note("run budget used up, the rest continues in the next run");
@@ -226,7 +227,8 @@ export async function retentionSweep(env, token, now = Date.now()) {
   }
   if (before && held.complete) {
     budget.take();
-    status.reconciled = await reconcile(env, { bytes: held.bytes, pending: held.pending }, before, now);
+    status.reconciled = await reconcile(env, { bytes: held.bytes, pending: held.pending },
+      { bytes: held.b0, pending: before.pending }, now);
   }
   try {
     budget.take();
@@ -239,34 +241,78 @@ export async function retentionSweep(env, token, now = Date.now()) {
   return status;
 }
 
-// Lists the whole bucket page by page, at most MAX_LIST_PAGES pages, keeping only what the
-// cleanup needs: the records, the keys and sizes of the a/ objects, the overdue uploads under
-// pending/, the bytes held. complete is false when the bucket has more pages than a run reads.
-async function scanBucket(bucket, now) {
-  const scan = {
-    records: [], aSizes: new Map(), overdue: new Map(), named: new Set(), keyless: 0,
-    bytes: 0, pending: 0, complete: false, pages: 0,
-  };
-  let cursor;
+const STATE_KEY = "sweep/state.json";
+
+// Lists *prefix* page by page from *start*, calling visit(objects) for each page, while
+// pages.left allows. Returns { complete, cursor }: complete is false (and cursor says where to
+// go on) when the pages of this run ran out first.
+async function listPrefix(bucket, prefix, options, pages, start, visit) {
+  let cursor = start;
   do {
-    if (scan.pages >= MAX_LIST_PAGES) return scan;
-    const page = await bucket.list({ cursor, limit: LIST_PAGE, include: ["customMetadata"] });
-    scan.pages += 1;
-    for (const o of page.objects) {
-      const size = o.size || 0;
-      scan.bytes += size;
-      const old = (days) => o.uploaded && now - new Date(o.uploaded).getTime() >= days * DAY;
-      if (o.key.startsWith("pending/")) {
-        scan.pending += size;
-        if (old(PENDING_AGE_DAYS)) scan.overdue.set(o.key, size);
-      } else if (o.key.startsWith("a/")) {
-        scan.aSizes.set(o.key.slice(2), { size, old: old(ORPHAN_AGE_DAYS) });
-      } else if (o.key.startsWith("i/")) {
+    if (pages.left <= 0) return { complete: false, cursor };
+    pages.left -= 1;
+    const page = await bucket.list({ prefix, cursor, limit: LIST_PAGE, ...options });
+    visit(page.objects);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return { complete: true, cursor: undefined };
+}
+
+// The progress of the pass over a/ that the last run left: { cursor, bytes, b0 } (the next
+// listing cursor, the bytes of the a/ objects listed so far, and the byte counter when the pass
+// began), or null when there is none or it cannot be read.
+async function readState(bucket) {
+  try {
+    const obj = await bucket.get(STATE_KEY);
+    if (!obj || !obj.body) return null;
+    const state = JSON.parse(await new Response(obj.body).text());
+    return state && typeof state.cursor === "string" && Number.isFinite(state.bytes) && Number.isFinite(state.b0)
+      ? state : null;
+  } catch (e) {
+    if (e instanceof OutOfBudget) throw e;
+    console.error("sweep state unreadable, the pass starts again", (e && e.message) || String(e));
+    return null;
+  }
+}
+
+async function sweep(env, getAuth, now, status, budget, held, note, before) {
+  const bucket = env.ATTACHMENTS;
+  const failed = [];
+  const pages = { left: MAX_LIST_PAGES };
+  const old = (o, days) => o.uploaded && now - new Date(o.uploaded).getTime() >= days * DAY;
+
+  const state = await readState(bucket);
+
+  // pending/ first, so abandoned uploads are cleared whatever else the bucket holds.
+  const overdue = new Map();
+  let pendingBytes = 0;
+  let pendingDone = false;
+  try {
+    pendingDone = (await listPrefix(bucket, "pending/", {}, pages, undefined, (objects) => {
+      for (const o of objects) {
+        pendingBytes += o.size || 0;
+        if (old(o, PENDING_AGE_DAYS)) overdue.set(o.key, o.size || 0);
+      }
+    })).complete;
+  } catch (e) {
+    if (e instanceof OutOfBudget) throw e;
+    failed.push("pending listing");
+    console.error("pending listing failed", (e && e.message) || String(e));
+  }
+
+  // the records, which say which a/ objects are named.
+  const records = [];
+  const named = new Set();
+  let keyless = 0;
+  let recordsDone = false;
+  try {
+    recordsDone = (await listPrefix(bucket, "i/", { include: ["customMetadata"] }, pages, undefined, (objects) => {
+      for (const o of objects) {
         const meta = o.customMetadata || {};
         const keys = String(meta.keys || "").split(",").filter((k) => /^[0-9a-f]{32}$/.test(k));
-        if (keys.length === 0) scan.keyless += 1;
-        for (const k of keys) scan.named.add(k);
-        scan.records.push({
+        if (keys.length === 0) keyless += 1;
+        for (const k of keys) named.add(k);
+        records.push({
           name: o.key, keys,
           issue: /^\d+$/.test(meta.issue || "") ? Number(meta.issue) : null,
           created: meta.created || "",
@@ -274,57 +320,77 @@ async function scanBucket(bucket, now) {
           meta,
         });
       }
-    }
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
-  scan.complete = true;
-  return scan;
-}
-
-async function sweep(env, getAuth, now, status, budget, held, note) {
-  const bucket = env.ATTACHMENTS;
-  const failed = [];
-  let scan;
-  try {
-    scan = await scanBucket(bucket, now);
+    })).complete;
   } catch (e) {
     if (e instanceof OutOfBudget) throw e;
-    failed.push("listing");
-    console.error("bucket listing failed", (e && e.message) || String(e));
+    failed.push("record listing");
+    console.error("record listing failed", (e && e.message) || String(e));
   }
+  if (recordsDone && keyless > 0) failed.push("orphans skipped, a record names no pictures");
+
+  // a/ from where the last run stopped; an object is judged only against a complete record list.
+  const judge = recordsDone && keyless === 0;
+  const aSizes = new Map();
+  const stale = [];
+  let aBytes = state ? state.bytes : 0;
+  const b0 = state ? state.b0 : (before ? before.bytes : 0);
+  let aDone = false;
+  let aCursor;
+  try {
+    const listed = await listPrefix(bucket, "a/", {}, pages, state ? state.cursor : undefined, (objects) => {
+      for (const o of objects) {
+        const key = o.key.slice(2);
+        aBytes += o.size || 0;
+        aSizes.set(key, { size: o.size || 0 });
+        if (judge && old(o, ORPHAN_AGE_DAYS) && !named.has(key)) stale.push(`a/${key}`);
+      }
+    });
+    aDone = listed.complete;
+    aCursor = listed.cursor;
+  } catch (e) {
+    if (e instanceof OutOfBudget) throw e;
+    failed.push("picture listing");
+    console.error("picture listing failed", (e && e.message) || String(e));
+  }
+
   let freed = 0;
   let freedPending = 0;
-  if (scan) {
-    const records = scan.records;
-    try {
-      const gone = await deleteKeys(bucket, [...scan.overdue.keys()], "pending", failed);
-      status.pending_deleted = gone.length;
-      for (const key of gone) { freed += scan.overdue.get(key); freedPending += scan.overdue.get(key); }
-    } catch (e) {
-      if (e instanceof OutOfBudget) throw e;
-      failed.push("pending");
-    }
-    if (!scan.complete) {
-      failed.push("listing incomplete");
-    } else if (scan.keyless > 0) {
-      failed.push("orphans skipped, a record names no pictures");
-    } else {
-      const stale = [...scan.aSizes].filter(([key, v]) => v.old && !scan.named.has(key)).map(([key]) => `a/${key}`);
-      const gone = await deleteKeys(bucket, stale, "orphan", failed);
-      status.orphans_deleted = gone.length;
-      for (const name of gone) freed += scan.aSizes.get(name.slice(2)).size;
-    }
-    if (budget.take()) await pruneClaims(env, now);
-    if (failed.length) note(`cleanup failed: ${[...new Set(failed)].join(", ")}`);
-    if (scan.complete) {
-      held.bytes = Math.max(0, scan.bytes - freed);
-      held.pending = Math.max(0, scan.pending - freedPending);
-      held.complete = true;
-    }
-    await githubSteps(env, getAuth, bucket, records, scan, now, status, budget, held, note);
-  } else if (failed.length) {
-    note(`cleanup failed: ${[...new Set(failed)].join(", ")}`);
+  try {
+    const gone = await deleteKeys(bucket, [...overdue.keys()], "pending", failed);
+    status.pending_deleted = gone.length;
+    for (const key of gone) { freed += overdue.get(key); freedPending += overdue.get(key); }
+  } catch (e) {
+    if (e instanceof OutOfBudget) throw e;
+    failed.push("pending");
   }
+  try {
+    const gone = await deleteKeys(bucket, stale, "orphan", failed);
+    status.orphans_deleted = gone.length;
+    for (const name of gone) freed += aSizes.get(name.slice(2)).size;
+  } catch (e) {
+    if (e instanceof OutOfBudget) throw e;
+    failed.push("orphan");
+  }
+  if (budget.take()) await pruneClaims(env, now);
+  if (failed.length) note(`cleanup failed: ${[...new Set(failed)].join(", ")}`);
+  status.pass = pendingDone && recordsDone && aDone ? "complete" : "continues";
+
+  // where the pass over a/ goes on in the next run, or that it finished.
+  if (aDone && state) {
+    await bucket.put(STATE_KEY, JSON.stringify({ cursor: null }), { httpMetadata: { contentType: "application/json" } });
+  } else if (!aDone && aCursor !== undefined) {
+    await bucket.put(STATE_KEY, JSON.stringify({ cursor: aCursor, bytes: aBytes, b0 }),
+      { httpMetadata: { contentType: "application/json" } });
+  }
+
+  if (pendingDone && aDone) {
+    held.bytes = Math.max(0, pendingBytes + aBytes - freed);
+    held.pending = Math.max(0, pendingBytes - freedPending);
+    held.b0 = b0;
+    held.complete = true;
+  }
+  const scan = { records, aSizes };
+  await githubSteps(env, getAuth, bucket, records, scan, now, status, budget, held, note);
 }
 
 // The steps that need GitHub: closed issues, unnumbered records, lookups of open ones. The

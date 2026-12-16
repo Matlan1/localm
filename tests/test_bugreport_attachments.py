@@ -626,6 +626,9 @@ shapes = {
     "queries": rep("?a=b&"), "percent": rep("%3A%5C"), "emails": rep("a@b."), "paths": rep("C:\\Users\\x\\"),
     "names": rep("name: DB_PASSWORD\n"), "items": rep("- name: DB_PASSWORD\n  value: x\n"),
     "client": rep("mysql -u a "), "continued": rep("a = b\\\n"),
+    "slash runs": rep("a/"), "backslash runs": rep("a\\"), "docker": rep("docker login x "),
+    "redis": rep("redis-cli x "), "setx": rep("setx a "), "argv": rep("['mysql',"),
+    "secure string": rep("ConvertTo-SecureString "), "fields": rep("n_tokens=1, "),
 }
 worst = 0.0
 for name, text in shapes.items():
@@ -782,3 +785,45 @@ def test_repeated_name_lines_are_cleaned_in_linear_time():
     start = time.perf_counter()
     att.sanitize("a.yaml", text.encode())
     assert time.perf_counter() - start < 10.0
+
+
+# ---------- secrets in every shape the cleaning recognises, and the figures it keeps ----------
+
+_SHAPES = [
+    # (file, text, values that must be gone, text that must stay)
+    ("a.ini", "[openai]\nkey = Zq9SECRETvalue123456789\nmodel = gpt-4\n",
+     ["Zq9SECRETvalue123456789"], ["model = gpt-4"]),
+    ("a.json", '{"openai": {"key": "abcSECRETvalue99"}, "model": "gpt-4"}', ["abcSECRETvalue99"], ['"gpt-4"']),
+    ("a.yaml", "openai:\n  key: abcSECRETvalue99\n  model: gpt-4\n", ["abcSECRETvalue99"], ["model: gpt-4"]),
+    ("a.log", "key = gpt-4\nkey: 42\nkey: llama-3.1-8b\n", [], ["key = gpt-4", "key: 42", "key: llama-3.1-8b"]),
+    ("a.log", "PGPASSWORD=hunter2 psql\nDBPASSWORD=dbpw1\nOPENAIAPIKEY=oaikey9\nSECRETKEY=seckey8\nGITHUB_PAT=ghpat7\n",
+     ["hunter2", "dbpw1", "oaikey9", "seckey8", "ghpat7"], ["psql"]),
+    ("a.log", 'mysql -p"x y z" db\n7z a -p"quotedpw" o.7z f\nsshpass -p \'spacedpw one\' ssh h\n',
+     ["x y z", "quotedpw", "spacedpw"], ["db", "o.7z", "ssh h"]),
+    ("a.log", "MYSQL.EXE -u root -pUPPERPW db\nC:\\Program Files\\MySQL\\bin\\mysql.exe -u r -pWINPW db\n/usr/bin/mysql -u r -pNIXPW db\n",
+     ["UPPERPW", "WINPW", "NIXPW"], ["-u root", "db"]),
+    ("a.log", "['mysql','-u','root','-pARGVPW']\n[\"7z\", \"a\", \"-pARGVPW2\", \"f\"]\n",
+     ["ARGVPW"], ["'-u'"]),
+    ("a.log", "mysql -u root \\\n  -pPREVLINEPW db\n", ["PREVLINEPW"], ["mysql -u root", "db"]),
+    ("a.log", "Connect -Password (ConvertTo-SecureString 'PSsecretpw' -AsPlainText -Force)\n",
+     ["PSsecretpw"], ["-AsPlainText -Force"]),
+    ("a.log", "setx OPENAI_API_KEY sk-abc123\nsetx PATH C:\\bin\n", ["sk-abc123"], ["setx PATH C:\\bin"]),
+    ("a.log", "docker login -u me -p dockerpw reg.example\nredis-cli -a redispw ping\n",
+     ["dockerpw", "redispw"], ["reg.example", "ping"]),
+    ("a.log", "n_tokens=512, n_ctx=4096, n_batch=512\nprompt_tokens: 12, completion_tokens: 30\n"
+              "token_type: bearer\ntoken_expires_in: 3600\ntokens per second: 21.4, load time: 3 ms\n",
+     [], ["n_tokens=512, n_ctx=4096, n_batch=512", "prompt_tokens: 12, completion_tokens: 30",
+          "token_type: bearer", "token_expires_in: 3600", "tokens per second: 21.4"]),
+    ("a.log", "n_tokens=512, password=hunter9\n", ["hunter9"], ["n_tokens=512"]),
+]
+
+
+@pytest.mark.parametrize("name,text,gone,stays", _SHAPES)
+def test_every_recognised_shape_loses_its_secret_and_keeps_its_figures(name, text, gone, stays):
+    out = _clean(name, text)
+    for secret in gone:
+        assert secret not in out, (secret, out)
+    for kept in stays:
+        assert kept in out, (kept, out)
+    if gone:
+        assert "<redacted>" in out

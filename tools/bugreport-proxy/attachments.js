@@ -391,9 +391,11 @@ function rememberGone(key, now) {
 // matches the extension; pending/ and every other prefix are unreachable. A key this Worker
 // did not sign is a 404 with no storage or counter call; a key found missing is remembered
 // for ten minutes in this isolate; one caller asking for one picture more often than the
-// rate limit allows gets a 429. A plain GET (no Range, no conditional header) is first looked up
-// in the Cloudflare cache of the data centre, where a hit costs no read and no view; a full
-// 200 answer from the bucket is stored there through *ctx*.waitUntil. 503 while the quota (the
+// rate limit allows gets a 429, and so does one address asking for pictures more often than the
+// VIEW_RATE_LIMIT binding allows over all pictures. A GET without a Range header is first looked
+// up in the Cloudflare cache of the data centre, where a hit (a 304 when its ETag matches
+// If-None-Match) costs no read and no view; a full 200 answer from the bucket is stored there
+// through *ctx*.waitUntil. 503 while the quota (the
 // month's views and the day's share of them) does not allow the read.
 export async function servePicture(request, env, file, now = Date.now(), ctx = null) {
   const m = /^([0-9a-f]{32})\.(png|jpg)$/.exec(file);
@@ -406,20 +408,20 @@ export async function servePicture(request, env, file, now = Date.now(), ctx = n
     if (until > now) return missing();
     gone.delete(m[1]);
   }
-  const cache = request.method === "GET" && !request.headers.has("range") && !request.headers.has("if-none-match")
-    && !request.headers.has("if-modified-since") ? edgeCache() : null;
+  const cache = request.method === "GET" && !request.headers.has("range") ? edgeCache() : null;
   const cacheKey = cache ? new Request(new URL(`/a/${file}`, request.url).toString(), { method: "GET" }) : null;
   if (cache) {
     try {
       const hit = await cache.match(cacheKey);
-      if (hit) return hit;
+      if (hit) return notModified(request, hit) || hit;
     } catch (e) {
       console.error("picture cache read failed", (e && e.message) || String(e));
     }
   }
-  if (env.RATE_LIMIT) {
-    const ip = request.headers.get("cf-connecting-ip") || "unknown";
-    const { success } = await env.RATE_LIMIT.limit({ key: `view:${ip}:${m[1]}` });
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  for (const [limiter, key] of [[env.RATE_LIMIT, `view:${ip}:${m[1]}`], [env.VIEW_RATE_LIMIT, `viewall:${ip}`]]) {
+    if (!limiter) continue;
+    const { success } = await limiter.limit({ key });
     if (!success) {
       return new Response("too many requests", { status: 429, headers: { "Retry-After": "60" } });
     }
@@ -464,7 +466,7 @@ export async function servePicture(request, env, file, now = Date.now(), ctx = n
   }
   headers.set("Content-Length", String(length));
   const out = new Response(request.method === "HEAD" ? null : obj.body, { status, headers });
-  if (cache && status === 200 && ctx && typeof ctx.waitUntil === "function") {
+  if (cache && status === 200 && !request.headers.has("if-none-match") && ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil(cache.put(cacheKey, out.clone()).catch((e) => {
       console.error("picture cache write failed", (e && e.message) || String(e));
     }));
@@ -473,6 +475,18 @@ export async function servePicture(request, env, file, now = Date.now(), ctx = n
 }
 
 export const PICTURE_MAX_AGE_S = 86400;
+
+// A 304 for a request whose If-None-Match names the ETag of the cached *hit*, else null.
+function notModified(request, hit) {
+  const wanted = request.headers.get("if-none-match");
+  const etag = hit.headers.get("etag");
+  if (!wanted || !etag) return null;
+  const same = wanted.split(",").some((t) => t.trim() === "*" || t.trim().replace(/^W\//, "") === etag.replace(/^W\//, ""));
+  if (!same) return null;
+  const headers = new Headers(hit.headers);
+  headers.delete("content-length");
+  return new Response(null, { status: 304, headers });
+}
 
 // The data centre's cache, or null where the runtime has none.
 function edgeCache() {

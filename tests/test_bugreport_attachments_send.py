@@ -1089,6 +1089,7 @@ def test_listing_the_staged_files_does_not_ask_the_bug_report_server(client, mon
     asked.clear()
     listed = client.get("/api/bug-report/attachments", params={"group": "bug"})
     assert listed.status_code == 200 and len(listed.json()["files"]) == 1
+    assert listed.json()["files"][0]["checked"] is False, "a picture is listed as not checked"
     assert asked == [], "the list made no request to the bug-report server"
 
 

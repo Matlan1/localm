@@ -201,7 +201,7 @@ test("a listing failure deletes nothing, orphans included, and the status says w
   b.failList = true;
   const { status } = await sweep(b, { closed: [{ number: 2, closed_at: iso(NOW - 30 * DAY) }] });
   assert.ok(has(b, `a/${key(1)}`) && has(b, `a/${key(9)}`));
-  assert.match(status.error, /cleanup failed: listing/);
+  assert.match(status.error, /listing/);
 });
 
 test("a picture no record names is deleted after 2 days and kept before; a recorded one is kept", async () => {
@@ -627,16 +627,52 @@ test("closed issues' pictures are deleted in one call, before any lookup, and th
   assert.equal(again.status.deleted_issues, 10, "the rest is carried over to the next run");
 });
 
-test("a bucket with more pages than a run reads is not cleaned of orphans or reconciled, and says so", async () => {
+test("a bucket with more pages than a run reads is finished over several runs from a stored cursor", async () => {
   const { MAX_LIST_PAGES } = await import("./retention.js");
   const b = makeBucket({ pageSize: 5 });
   const d1 = makeD1();
   for (let i = 0; i < 40; i++) seed(b, { rid: `r${i}`, issue: 10 + i, keys: [key(i + 1)] });
   seedLoose(b, `a/${key(900)}`, { uploadedAgo: 9 });
   assert.ok(b.store.size > MAX_LIST_PAGES * 5);
-  const { status } = await sweepWith(b, { issues: {} }, "tok", { extra: { QUOTA: d1 } });
-  assert.ok(has(b, `a/${key(900)}`));
-  assert.equal(status.reconciled, false);
-  assert.match(status.error, /listing incomplete/);
-  assert.equal(b.calls.filter((c) => c[0] === "list").length, MAX_LIST_PAGES);
+  const first = await sweepWith(b, { issues: {} }, "tok", { extra: { QUOTA: d1 } });
+  assert.equal(first.status.pass, "continues");
+  assert.equal(first.status.reconciled, false);
+  assert.ok(b.calls.filter((c) => c[0] === "list").length <= MAX_LIST_PAGES);
+  assert.ok(has(b, "sweep/state.json"), "the cursor is stored");
+  let last = first;
+  for (let run = 0; run < 12 && last.status.pass !== "complete"; run++) {
+    last = await sweepWith(b, { issues: {} }, "tok", { extra: { QUOTA: d1 } });
+  }
+  assert.equal(last.status.pass, "complete");
+  assert.equal(last.status.reconciled, true, "the counters are set when the pass ends");
+  assert.ok(!has(b, `a/${key(900)}`), "the unnamed picture is deleted once the pass reaches it");
+  assert.ok(has(b, `a/${key(1)}`), "a named picture stays");
+});
+
+test("with 12,000 objects in the bucket the old uploads are still cleared, in the first run", async () => {
+  const b = makeBucket();
+  const d1 = makeD1();
+  for (let i = 0; i < 12000; i++) b.store.set(`a/${key(100000 + i)}`, {
+    bytes: new Uint8Array([1]), httpMetadata: {}, customMetadata: {}, uploaded: new Date(NOW - 3600000),
+  });
+  for (let i = 0; i < 30; i++) seedLoose(b, `pending/${key(i + 1)}`, { uploadedAgo: 3 });
+  const first = await sweepWith(b, {}, "tok", { extra: { QUOTA: d1 } });
+  assert.equal(first.status.pending_deleted, 30, "the old uploads are listed first and deleted");
+  assert.equal(first.status.pass, "continues");
+  assert.equal(first.status.reconciled, false);
+  let last = first;
+  for (let run = 0; run < 4 && last.status.pass !== "complete"; run++) {
+    last = await sweepWith(b, {}, "tok", { extra: { QUOTA: d1 } });
+  }
+  assert.equal(last.status.pass, "complete");
+  assert.equal(last.status.reconciled, true);
+  assert.equal(d1.row("2026-12").bytes >= 12000, true);
+});
+
+test("a stored cursor that cannot be read starts the pass again", async () => {
+  const b = makeBucket();
+  b.store.set("sweep/state.json", { bytes: new TextEncoder().encode("{not json"), httpMetadata: {}, customMetadata: {}, uploaded: new Date(NOW) });
+  seed(b, { rid: "r1", issue: 5, keys: [key(1)] });
+  const { status } = await sweep(b, { issues: { 5: { state: "open" } } });
+  assert.equal(status.pass, "complete");
 });

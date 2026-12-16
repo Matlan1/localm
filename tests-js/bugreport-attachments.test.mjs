@@ -492,3 +492,77 @@ test("a file removed while the staged list is still loading does not come back",
   assert.deepEqual(Array.from(window.bugAttachmentIds()), []);
   assert.equal(doc.querySelectorAll("#bug-attach-list .bug-attach-row").length, 0);
 });
+
+const piclines = (digest, name = "a.png") =>
+  `- ${name} (image/png, 10 bytes, sha256 ${digest}, picture uploaded when the report is sent)`;
+
+test("the review keeps a picture only when its whole line is still in the text, the rule the server applies", async () => {
+  const { window, doc } = load();
+  await flush();
+  const area = window.createAttachmentArea("bug", "sec-bugreport");
+  const a = "a".repeat(64);
+  const b = "b".repeat(64);
+  const c = "c".repeat(64);
+  area.showReview([{ name: "a.png", src: PNG_URL, sha256: a }, { name: "b.png", src: PNG_URL, sha256: b },
+    { name: "c.png", src: PNG_URL, sha256: c }]);
+  const text = [piclines(a), `- b.png (image/png, 10 bytes, sha256 ${b}, edited by hand)`,
+    `note: sha256 ${c} was here`].join("\n");
+  area.refreshReview(text);
+  assert.deepEqual(Array.from(doc.getElementById("bug-review-pictures").querySelectorAll("img")).map((i) => i.alt), ["a.png"]);
+});
+
+test("the blackout editor closes on Escape and gives the focus back", async () => {
+  const { window, doc } = load({ imageSendable: true, capability: { text: true, images: true, max_files: 5 } });
+  await flush();
+  await window.stageFiles([file("shot.png")]);
+  const opener = doc.querySelector("#bug-attach-list .actions button");
+  opener.focus();
+  opener.click();
+  const overlay = doc.querySelector(".bug-attach-editor");
+  assert.ok(overlay, "the editor opened");
+  assert.equal(doc.activeElement, overlay.querySelector(".btn-primary"), "focus went in");
+  doc.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(doc.querySelector(".bug-attach-editor"), null, "Escape closed it");
+  assert.equal(doc.activeElement, opener, "focus came back");
+  opener.click();
+  doc.querySelector(".bug-attach-editor .btn-secondary:last-child").click();
+  assert.equal(doc.querySelector(".bug-attach-editor"), null);
+  assert.equal(doc.activeElement, opener);
+});
+
+test("a picture listed after a reload says it was not checked yet", async () => {
+  const listed = [{ id: "p1", name: "shot.png", kind: "image", mime: "image/png", bytes: 5, redactions: 0,
+    note: "", sendable: true, checked: false, reason: "", preview: PNG_URL, sha256: "d".repeat(64) }];
+  const { window, doc } = load({ listed });
+  await flush();
+  doc.getElementById("sec-bugreport").dispatchEvent(new window.Event("focusin", { bubbles: true }));
+  await flush();
+  assert.match(doc.querySelector("#bug-attach-list .bug-attach-row").textContent, /Not checked yet/);
+});
+
+test("when a picture cannot be sent one button leaves it out and carries on with what the person pressed", async () => {
+  const { window, doc } = load();
+  await flush();
+  await window.stageFiles([file("shot.png"), file("notes.txt", "hello")]);
+  assert.ok(window.bugAttachmentsBlocked());
+  let again = 0;
+  window.offerBugLeaveOut(() => { again += 1; });
+  const go = doc.querySelector("#bug-attach-list .actions .btn-primary");
+  assert.ok(go, "the button is offered");
+  assert.match(go.textContent, /Leave out/);
+  go.click();
+  await flush();
+  assert.deepEqual(Array.from(window.bugAttachmentIds()), ["id2"], "only the file that cannot be sent is gone");
+  assert.equal(again, 1, "the action is run again");
+  assert.equal(doc.querySelector("#bug-attach-list .actions .btn-primary"), null);
+});
+
+test("pressing save with a picture that cannot be sent offers the button on the card", async () => {
+  const { window, doc } = load();
+  await flush();
+  await window.stageFiles([file("shot.png")]);
+  doc.getElementById("bug-desc").value = "x";
+  doc.getElementById("bug-upload").click();
+  await flush();
+  assert.ok(doc.querySelector("#bug-attach-list .actions .btn-primary"), "the button is on the card");
+});

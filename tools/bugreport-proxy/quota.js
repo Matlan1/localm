@@ -14,10 +14,12 @@ export const DEFAULT_CAPS = {
   classBWrites: 1000000,
   classBViews: 3000000,
 };
-// A day may use at most 1/DAILY_OPS_DIVISOR of the month's Class A cap and
-// 1/DAILY_VIEWS_DIVISOR of the month's view cap, so one day of misuse cannot spend a month's
-// budget, and one day's D1 writes stay inside the 100,000 rows a day of the D1 free plan.
-export const DAILY_OPS_DIVISOR = 15;
+// A day may use at most 1/DAILY_OPS_DIVISOR of the month's Class A cap, 1/DAILY_WRITES_DIVISOR
+// of its Class B write cap and 1/DAILY_VIEWS_DIVISOR of the month's view cap, so one day of
+// misuse cannot spend a month's budget, and one day's D1 row writes (every reserve writes the
+// month's row and the day's) stay under 70% of the 100,000 rows a day of the D1 free plan.
+export const DAILY_OPS_DIVISOR = 50;
+export const DAILY_WRITES_DIVISOR = 60;
 export const DAILY_VIEWS_DIVISOR = 30;
 export const LEASE_SIZE = 20;
 export const ACCEPTING_FRACTION = 0.9;
@@ -30,9 +32,9 @@ export const CLAIM_KEEP_MS = 4 * 86400000;
 
 export const SCHEMA_SQL =
   "CREATE TABLE IF NOT EXISTS quota (period TEXT PRIMARY KEY, bytes INTEGER NOT NULL, " +
-  "pending INTEGER NOT NULL, a INTEGER NOT NULL, bw INTEGER NOT NULL, bv INTEGER NOT NULL); " +
-  "CREATE TABLE IF NOT EXISTS claims (key TEXT PRIMARY KEY, until INTEGER NOT NULL, owner TEXT NOT NULL); " +
-  "CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, a INTEGER NOT NULL, bv INTEGER NOT NULL)";
+  "pending INTEGER NOT NULL, a INTEGER NOT NULL, bw INTEGER NOT NULL, bv INTEGER NOT NULL) WITHOUT ROWID; " +
+  "CREATE TABLE IF NOT EXISTS claims (key TEXT PRIMARY KEY, until INTEGER NOT NULL, owner TEXT NOT NULL) WITHOUT ROWID; " +
+  "CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, a INTEGER NOT NULL, bv INTEGER NOT NULL, bw INTEGER NOT NULL) WITHOUT ROWID";
 
 export const SQL_CLAIM =
   "INSERT INTO claims (key, until, owner) VALUES (?1, ?2, ?3) " +
@@ -46,14 +48,16 @@ export const SQL_INHERIT =
   "INSERT OR IGNORE INTO quota (period, bytes, pending, a, bw, bv) " +
   "SELECT ?1, bytes, pending, 0, 0, 0 FROM quota ORDER BY period DESC LIMIT 1";
 export const SQL_SEED = "INSERT OR IGNORE INTO quota (period, bytes, pending, a, bw, bv) VALUES (?1, 0, 0, 0, 0, 0)";
-export const SQL_SEED_DAY = "INSERT OR IGNORE INTO daily (day, a, bv) VALUES (?1, 0, 0)";
+export const SQL_SEED_DAY = "INSERT OR IGNORE INTO daily (day, a, bv, bw) VALUES (?1, 0, 0, 0)";
 export const SQL_RESERVE =
   "UPDATE quota SET bytes = bytes + ?2, pending = pending + ?3, a = a + ?4, bw = bw + ?5, bv = bv + ?6 " +
   "WHERE period = ?1 AND bytes + ?2 <= ?7 AND pending + ?3 <= ?8 AND a + ?4 <= ?9 " +
   "AND bw + ?5 <= ?10 AND bv + ?6 <= ?11 " +
-  "AND COALESCE((SELECT a + ?4 <= ?12 AND bv + ?6 <= ?13 FROM daily WHERE day = ?14), 1) RETURNING bytes";
-export const SQL_DAY_ADD = "UPDATE daily SET a = a + ?2, bv = bv + ?3 WHERE day = ?1 AND changes() = 1";
-export const SQL_DAY_ROW = "SELECT a, bv FROM daily WHERE day = ?1";
+  "AND COALESCE((SELECT a + ?4 <= ?12 AND bv + ?6 <= ?13 AND bw + ?5 <= ?15 FROM daily WHERE day = ?14), 1) " +
+  "RETURNING bytes";
+export const SQL_DAY_ADD =
+  "UPDATE daily SET a = a + ?2, bv = bv + ?3, bw = bw + ?4 WHERE day = ?1 AND changes() = 1";
+export const SQL_DAY_ROW = "SELECT a, bv, bw FROM daily WHERE day = ?1";
 export const SQL_PRUNE_DAILY = "DELETE FROM daily WHERE day < ?1";
 export const SQL_SPEND = "UPDATE quota SET a = a + ?2, bw = bw + ?3, bv = bv + ?4 WHERE period = ?1";
 export const SQL_RELEASE =
@@ -72,16 +76,17 @@ export function dayOf(now = Date.now()) {
   return new Date(now).toISOString().slice(0, 10);
 }
 
-// The most one day may reserve under *caps*: { a, bv }.
+// The most one day may reserve under *caps*: { a, bw, bv }.
 export function dailyCaps(caps) {
-  return { a: caps.dayA, bv: caps.dayBv };
+  return { a: caps.dayA, bw: caps.dayBw, bv: caps.dayBv };
 }
 
 // The caps in force: each Worker variable, when it is a positive integer inside the free
 // tier, else the default. The classB budgets together stay inside the free tier too. The
 // day's share of Class A operations (QUOTA_CAP_DAILY_CLASS_A) and of views
-// (QUOTA_CAP_DAILY_VIEWS) defaults to the month's cap divided by DAILY_OPS_DIVISOR and
-// DAILY_VIEWS_DIVISOR and is never above the month's cap.
+// (QUOTA_CAP_DAILY_VIEWS) and of Class B writes (QUOTA_CAP_DAILY_CLASS_B_WRITES) defaults to the
+// month's cap divided by DAILY_OPS_DIVISOR, DAILY_VIEWS_DIVISOR and DAILY_WRITES_DIVISOR and is
+// never above the month's cap.
 export function capsFrom(env) {
   const caps = { ...DEFAULT_CAPS };
   const read = (name, key, max) => {
@@ -103,8 +108,10 @@ export function capsFrom(env) {
     caps.classBViews = DEFAULT_CAPS.classBViews;
   }
   caps.dayA = Math.ceil(caps.classA / DAILY_OPS_DIVISOR);
+  caps.dayBw = Math.ceil(caps.classBWrites / DAILY_WRITES_DIVISOR);
   caps.dayBv = Math.min(caps.classBViews, Math.max(LEASE_SIZE, Math.ceil(caps.classBViews / DAILY_VIEWS_DIVISOR)));
   read("QUOTA_CAP_DAILY_CLASS_A", "dayA", caps.classA);
+  read("QUOTA_CAP_DAILY_CLASS_B_WRITES", "dayBw", caps.classBWrites);
   read("QUOTA_CAP_DAILY_VIEWS", "dayBv", caps.classBViews);
   return caps;
 }
@@ -122,14 +129,14 @@ export async function reserve(env, want, now = Date.now()) {
   const p = periodOf(now);
   const d = dayOf(now);
   const dc = dailyCaps(c);
-  const daily = w.a > 0 || w.bv > 0;
+  const daily = w.a > 0 || w.bv > 0 || w.bw > 0;
   try {
     const statements = [db.prepare(SQL_INHERIT).bind(p), db.prepare(SQL_SEED).bind(p)];
     if (daily) statements.push(db.prepare(SQL_SEED_DAY).bind(d));
     const at = statements.length;
     statements.push(db.prepare(SQL_RESERVE).bind(p, w.bytes, w.pending, w.a, w.bw, w.bv,
-      c.bytes, c.pending, c.classA, c.classBWrites, c.classBViews, dc.a, dc.bv, d));
-    if (daily) statements.push(db.prepare(SQL_DAY_ADD).bind(d, w.a, w.bv));
+      c.bytes, c.pending, c.classA, c.classBWrites, c.classBViews, dc.a, dc.bv, d, dc.bw));
+    if (daily) statements.push(db.prepare(SQL_DAY_ADD).bind(d, w.a, w.bv, w.bw));
     const res = await db.batch(statements);
     const rows = res[at] && res[at].results;
     return Array.isArray(rows) && rows.length === 1 ? { ok: true } : { ok: false, reason: "quota" };
@@ -281,7 +288,8 @@ export async function status(env, now = Date.now()) {
         || used.a >= c.classA * ACCEPTING_FRACTION
         || used.bw >= c.classBWrites * ACCEPTING_FRACTION
         || used.bv >= c.classBViews * ACCEPTING_FRACTION
-        || (today && (today.a >= dc.a * ACCEPTING_FRACTION || today.bv >= dc.bv * ACCEPTING_FRACTION));
+        || (today && (today.a >= dc.a * ACCEPTING_FRACTION || today.bv >= dc.bv * ACCEPTING_FRACTION
+          || today.bw >= dc.bw * ACCEPTING_FRACTION));
       value = full ? { accepting: false, reason: "quota" } : { accepting: true, reason: "" };
     } catch (e) {
       console.error("quota status failed", (e && e.message) || String(e));

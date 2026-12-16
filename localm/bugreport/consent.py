@@ -14,6 +14,7 @@ from localm.bugreport._common import console, MAINTAINER_EMAIL
 from localm.console import markup_safe
 from localm.bugreport.errors import LocalmError, RateLimitedError
 from localm.bugreport.assembly import build_report
+from localm.bugreport.attachments import AttachmentRefused, load_pictures, picture_lines, sidecar_dir
 from localm.bugreport.transport import SEND_ANYWAY_EFFECT, SEND_ANYWAY_FLAG, mailto_url
 import localm.bugreport as _br
 
@@ -206,7 +207,7 @@ def _listed_pictures(path: Optional[Path], text: str = "") -> list:
     except (OSError, UnicodeDecodeError):
         return []
     out = []
-    for line in _br.picture_lines(body):
+    for line in picture_lines(body):
         m = _PICTURE_ENTRY.match(line)
         if m:
             out.append((m.group(1), int(m.group(2))))
@@ -226,7 +227,7 @@ def _say_pictures_sent(path: Optional[Path], body: str) -> None:
     listed = _listed_pictures(None, body)
     if not listed:
         return
-    where = f" from {_br.sidecar_dir(path)}" if path is not None else ""
+    where = f" from {sidecar_dir(path)}" if path is not None else ""
     console.print(f"[yellow]Uploading {_picture_count(listed)} with the report{markup_safe(where)}: "
                   f"{markup_safe(_picture_list(listed))}[/yellow]", soft_wrap=True)
 
@@ -236,7 +237,7 @@ def _say_pictures_stay(path: Optional[Path]) -> None:
     does not carry, when it has any."""
     if path is None:
         return
-    folder = _br.sidecar_dir(path)
+    folder = sidecar_dir(path)
     if folder.is_dir():
         console.print("[yellow]The pictures of this report are not part of an email. Attach the files "
                       f"in {markup_safe(str(folder))} yourself.[/yellow]", soft_wrap=True)
@@ -301,13 +302,13 @@ def _saved_pictures(path: Optional[Path], body: str):
     nothing is sent. Empty when no file was saved and the text lists no picture."""
     try:
         if path is None:
-            if _br.picture_lines(body):
-                raise _br.AttachmentRefused(
+            if picture_lines(body):
+                raise AttachmentRefused(
                     "The report could not be saved with its pictures, so it cannot upload them. "
                     "Attach them again.")
             return []
-        return _br.load_pictures(path, body, require_all=True)
-    except _br.AttachmentRefused as e:
+        return load_pictures(path, body, require_all=True)
+    except AttachmentRefused as e:
         console.print(f"[yellow]Nothing was sent. {markup_safe(e.reason)}[/yellow]", soft_wrap=True)
         return None
 

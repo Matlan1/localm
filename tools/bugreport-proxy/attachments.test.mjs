@@ -999,3 +999,122 @@ test("D1 writes stay at 3 rows or fewer per Class A operation, as the README sta
   } finally { console.error = origError; }
   assert.ok((total() - rowsBefore) / (counters(env).a - aBefore) <= 3, "a failed upload too");
 });
+
+test("one day at every share written out stays under 70% of the 100,000 rows a day of D1 Free", async () => {
+  const { capsFrom, dailyCaps, LEASE_SIZE, reserve } = await import("./quota.js");
+  const { retentionSweep } = await import("./retention.js");
+  const env = envWith(makeBucket());
+  const total = () => env.QUOTA.db.prepare("SELECT total_changes() AS n").get().n;
+  const rowsOf = async (fn) => { const before = total(); await fn(); return total() - before; };
+  const filing = async (n) => {
+    const entries = [];
+    for (let i = 0; i < n; i++) entries.push(await uploaded(env, makePng(60 + i), { name: `q${i}.png` }));
+    return postWithPictures(env, entries);
+  };
+  await filing(1);
+  let perOp = 0;
+  for (const n of [1, 3, 5]) {
+    const a0 = counters(env).a;
+    const rows = await rowsOf(() => filing(n));
+    perOp = Math.max(perOp, rows / (counters(env).a - a0));
+  }
+  await reserve(env, { bw: 1 });
+  const perRead = await rowsOf(() => reserve(env, { bw: 1 }));
+  await reserve(env, { bv: LEASE_SIZE });
+  const perLease = await rowsOf(() => reserve(env, { bv: LEASE_SIZE }));
+  const sweepRows = await rowsOf(() => retentionSweep({ ...env, TARGET_REPO: "Matlan1/localm" }, async () => ({ error: { status: 500 } })));
+  const day = dailyCaps(capsFrom(env));
+  const worst = day.a * perOp + day.bw * perRead + (day.bv / LEASE_SIZE) * perLease + sweepRows;
+  assert.ok(worst <= 70000, `${worst} rows in one day (${perOp} per operation, ${perRead} per read, ${perLease} per lease, ${sweepRows} for the sweep)`);
+  assert.ok(worst > 30000, "the figures are the real ones, not zero");
+});
+
+// ------------------- replays, one address over every picture, conditional views -------------------
+
+test("report: replaying one upload key cannot write a counter row per request all day", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket, { QUOTA_CAP_DAILY_CLASS_B_WRITES: "20" });
+  const good = await uploaded(env);
+  const first = await postWithPictures(env, [good]);
+  assert.equal(first.res.status, 201);
+  const codes = [];
+  for (let i = 0; i < 30; i++) codes.push((await postWithPictures(env, [good])).res.status);
+  assert.ok(codes.includes(507), "the day's share of reads ran out");
+  assert.ok(codes.indexOf(507) > 0 && codes.slice(0, codes.indexOf(507)).every((c) => c === 422));
+  const day = env.QUOTA.db.prepare("SELECT bw FROM daily").get();
+  assert.ok(day.bw <= 20, `the day counted ${day.bw} reads`);
+});
+
+test("serve: one address asking for many pictures is limited over all of them", async () => {
+  const { resetServeCache } = await import("./attachments.js");
+  const { resetLease } = await import("./quota.js");
+  resetLease();
+  resetServeCache();
+  const { env, aKey } = await filedPicture();
+  const asked = [];
+  let allow = 3;
+  const limited = { ...env, VIEW_RATE_LIMIT: { limit: async ({ key }) => { asked.push(key); return { success: allow-- > 0 }; } } };
+  const ip = { headers: { "cf-connecting-ip": "9.9.9.9" } };
+  const codes = [];
+  for (let i = 0; i < 5; i++) codes.push((await worker.fetch(new Request(`${BASE}/a/${aKey}.png`, ip), limited)).status);
+  assert.deepEqual(codes, [200, 200, 200, 429, 429]);
+  assert.equal(new Set(asked).size, 1);
+  assert.equal(asked[0], "viewall:9.9.9.9");
+  resetLease();
+});
+
+test("serve: a conditional GET is answered from the data centre cache with a 304 and no read", async () => {
+  const { resetServeCache } = await import("./attachments.js");
+  const { resetLease } = await import("./quota.js");
+  resetLease();
+  resetServeCache();
+  const { bucket, env, aKey } = await filedPicture();
+  const stored = new Map();
+  globalThis.caches = { default: {
+    match: async (req) => { const hit = stored.get(req.url); return hit ? hit.clone() : undefined; },
+    put: async (req, res) => { stored.set(req.url, res); },
+  } };
+  try {
+    const waits = [];
+    const ctx = { waitUntil: (p) => waits.push(p) };
+    const first = await worker.fetch(new Request(`${BASE}/a/${aKey}.png`), env, ctx);
+    const etag = first.headers.get("etag");
+    assert.ok(etag);
+    await first.arrayBuffer();
+    await Promise.all(waits);
+    bucket.calls.length = 0;
+    const views = counters(env).bv;
+    const same = await worker.fetch(new Request(`${BASE}/a/${aKey}.png`, { headers: { "if-none-match": etag } }), env, ctx);
+    assert.equal(same.status, 304);
+    const later = await worker.fetch(new Request(`${BASE}/a/${aKey}.png`, { headers: { "if-modified-since": new Date().toUTCString() } }), env, ctx);
+    assert.equal(later.status, 200);
+    assert.equal(bucket.calls.length, 0, "no storage call");
+    assert.equal(counters(env).bv, views, "no view counted");
+  } finally { delete globalThis.caches; resetLease(); }
+});
+
+test("report: the commit and the rollback of a report's pictures are handed to waitUntil", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const good = await uploaded(env);
+  const waits = [];
+  const ctx = { waitUntil: (p) => waits.push(p) };
+  const restore = stubFetch(githubOk());
+  try {
+    const res = await worker.fetch(reportRequest({ title: "t", body: SKELETON, attachments: [good] }), env, ctx);
+    assert.equal(res.status, 201);
+    assert.equal(waits.length, 1, "the commit");
+    await Promise.all(waits);
+    waits.length = 0;
+    const text = await worker.fetch(reportRequest({ title: "t", body: SKELETON }), env, ctx);
+    assert.equal(text.status, 201);
+    assert.equal(waits.length, 0, "a text report has nothing to finish");
+  } finally { restore(); }
+  const other = await uploaded(env, makePng(77), { name: "o.png" });
+  const restoreFail = stubFetch(async () => new Response("no", { status: 422 }));
+  try {
+    const res = await worker.fetch(reportRequest({ title: "t", body: SKELETON, attachments: [other] }), env, ctx);
+    assert.equal(res.status, 502);
+    assert.equal(waits.length, 1, "the rollback");
+  } finally { restoreFail(); }
+});

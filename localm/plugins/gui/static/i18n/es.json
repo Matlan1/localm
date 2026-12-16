@@ -3479,6 +3479,8 @@
   "settings.bug.attach.failed": "No se pudo adjuntar {name}: {message}",
   "settings.bug.attach.tooMany": "un informe admite como máximo {max} archivos",
   "settings.bug.attach.blockedToast": "Quita los archivos que aún no se pueden enviar: {name}",
+  "settings.bug.attach.leaveOut": "Omitir los archivos que no se pueden enviar y continuar",
+  "settings.bug.attach.notChecked": "Aún no se ha comprobado si esta imagen se puede enviar; se comprueba al guardar el informe.",
   "settings.bug.attach.imageUnreadable": "No se pudo abrir la imagen",
   "settings.bug.attach.blackout": "Tapar partes en negro",
   "settings.bug.attach.blackoutTitle": "Tapar partes de {name} en negro",

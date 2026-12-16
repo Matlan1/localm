@@ -58,6 +58,20 @@ function _loadImage(src) {
   });
 }
 
+const PICTURE_LINE = /^- .+ \(image\/(?:png|jpeg), \d+ bytes, sha256 ([0-9a-f]{64}), picture uploaded when the report is sent\)$/;
+const LINE_BREAK = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/;
+
+/** The digests of the pictures a report text still lists, by the rule the server applies: a
+ *  whole line of the exact picture-line shape. */
+export function listedPictureDigests(markdown) {
+  const out = new Set();
+  for (const line of String(markdown || "").split(LINE_BREAK)) {
+    const m = PICTURE_LINE.exec(line);
+    if (m) out.add(m[1]);
+  }
+  return out;
+}
+
 /** The hand-drawn blackout editor for the picture *item*; *onApply* gets the drawn rects. */
 function _openBlackoutEditor(item, onApply) {
   if (!item || !SAFE_IMAGE_SRC.test(item.preview)) return;
@@ -119,17 +133,25 @@ function _openBlackoutEditor(item, onApply) {
   const undo = el("button", "btn-secondary", t("settings.bug.attach.blackoutUndo"));
   const cancel = el("button", "btn-secondary", t("settings.bug.attach.blackoutCancel"));
   for (const b of [apply, undo, cancel]) b.type = "button";
+  const opener = document.activeElement;
+  const onKey = (ev) => { if (ev.key === "Escape") close(); };
+  const close = () => {
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+    if (opener && typeof opener.focus === "function" && document.contains(opener)) opener.focus();
+  };
   undo.onclick = () => { rects.pop(); const m = marks.pop(); if (m) m.remove(); };
-  cancel.onclick = () => overlay.remove();
+  cancel.onclick = close;
   apply.onclick = async () => {
     apply.disabled = true;
     const done = rects.length ? await onApply(rects) : true;
-    if (done) overlay.remove();
+    if (done) close();
     else apply.disabled = false;
   };
   buttons.append(apply, undo, cancel);
   overlay.append(help, stage, buttons);
   document.body.append(overlay);
+  document.addEventListener("keydown", onKey, true);
   apply.focus();
 }
 
@@ -142,6 +164,7 @@ export function createAttachmentArea(prefix, cardId) {
   let staged = [];
   let reviewed = [];
   let restoring = null;
+  let leaveOutRetry = null;
   const removed = new Set();
   const at = (part) => $(`${prefix}-${part}`);
 
@@ -160,6 +183,13 @@ export function createAttachmentArea(prefix, cardId) {
       return staged.slice();
     },
 
+    /** After a send was refused because a file cannot be sent: show one button that leaves
+     *  those files out and runs *retry* (the action the person pressed) again. */
+    offerLeaveOut(retry) {
+      leaveOutRetry = retry;
+      area.render();
+    },
+
     /** The staged pictures as { name, src }, for the review panel; only safe data URLs. */
     pictures() {
       return staged.filter((f) => f.kind === "image" && SAFE_IMAGE_SRC.test(f.preview || ""))
@@ -175,8 +205,8 @@ export function createAttachmentArea(prefix, cardId) {
     /** Show only the pictures of the review box whose digest is still named in *markdown*,
      *  the report text as it now stands, since a picture whose line was removed is not sent. */
     refreshReview(markdown) {
-      const text = String(markdown || "");
-      reviewed = reviewed.filter((p) => p.sha256 && text.includes("sha256 " + p.sha256));
+      const listed = listedPictureDigests(markdown);
+      reviewed = reviewed.filter((p) => p.sha256 && listed.has(p.sha256));
       area.drawReview(reviewed);
     },
 
@@ -298,6 +328,8 @@ export function createAttachmentArea(prefix, cardId) {
         const why = el("div", "sub warn", t("settings.bug.attach.notSendable", { reason: f.reason }));
         why.setAttribute("role", "alert");
         row.append(why);
+      } else if (f.kind === "image" && f.checked === false) {
+        row.append(el("div", "sub", t("settings.bug.attach.notChecked")));
       }
       const actions = el("div", "actions");
       if (f.kind === "image") {
@@ -320,6 +352,22 @@ export function createAttachmentArea(prefix, cardId) {
       if (list) list.replaceChildren(...staged.map(area.row));
       const warn = at("attach-warning");
       if (warn) warn.hidden = staged.length === 0;
+      const list2 = at("attach-list");
+      const unsendable = staged.filter((f) => !f.sendable);
+      if (!unsendable.length) leaveOutRetry = null;
+      if (list2 && leaveOutRetry) {
+        const bar = el("div", "actions");
+        const go = el("button", "btn-primary", t("settings.bug.attach.leaveOut"));
+        go.type = "button";
+        go.onclick = async () => {
+          const retry = leaveOutRetry;
+          leaveOutRetry = null;
+          for (const f of unsendable) await area.remove(f.id);
+          if (retry) await retry();
+        };
+        bar.append(go);
+        list2.append(bar);
+      }
     },
 
     /** Show again the files this card's group still has staged on the server, after a page
@@ -387,6 +435,7 @@ const _bugArea = createAttachmentArea("bug", "sec-bugreport");
 
 export function bugAttachmentIds() { return _bugArea.ids(); }
 export function bugAttachmentsBlocked() { return _bugArea.blocked(); }
+export function offerBugLeaveOut(retry) { return _bugArea.offerLeaveOut(retry); }
 export function stagedBugAttachments() { return _bugArea.staged(); }
 export function stagedPictures() { return _bugArea.pictures(); }
 export function showReviewPictures(pictures) { return _bugArea.showReview(pictures); }

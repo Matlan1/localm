@@ -15,6 +15,13 @@ name = "RATE_LIMIT"
 namespace_id = "400"
 simple = { limit = 20, period = 60 }
 
+# One address viewing pictures over all pictures (servePicture): 300 a minute, so one address
+# cannot take a day's share of views over many pictures. Readers behind one proxy address share it.
+[[ratelimits]]
+name = "VIEW_RATE_LIMIT"
+namespace_id = "401"
+simple = { limit = 300, period = 60 }
+
 # Workers Logs: captures per-request metadata (status, colo, errors) for up to 7
 # days, queryable from the dashboard or the Observability API. Off by default -
 # without this, a failed/blocked client request leaves literally no trace to

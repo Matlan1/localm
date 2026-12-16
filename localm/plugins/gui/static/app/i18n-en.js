@@ -3070,6 +3070,8 @@ export const I18N_EN = {
   "settings.bug.attach.failed": "Could not attach {name}: {message}",
   "settings.bug.attach.tooMany": "a report can carry at most {max} files",
   "settings.bug.attach.blockedToast": "Remove the files that cannot be sent yet: {name}",
+  "settings.bug.attach.leaveOut": "Leave out the files that cannot be sent and continue",
+  "settings.bug.attach.notChecked": "Not checked yet whether this picture can be sent; it is checked when you save the report.",
   "settings.bug.attach.imageUnreadable": "The picture could not be opened",
   "settings.bug.attach.blackout": "Black out parts",
   "settings.bug.attach.blackoutTitle": "Black out parts of {name}",

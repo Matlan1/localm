@@ -3479,6 +3479,8 @@
   "settings.bug.attach.failed": "{name} konnte nicht angehängt werden: {message}",
   "settings.bug.attach.tooMany": "ein Bericht kann höchstens {max} Dateien enthalten",
   "settings.bug.attach.blockedToast": "Entfernen Sie die Dateien, die noch nicht gesendet werden können: {name}",
+  "settings.bug.attach.leaveOut": "Dateien weglassen, die nicht gesendet werden können, und fortfahren",
+  "settings.bug.attach.notChecked": "Noch nicht geprüft, ob dieses Bild gesendet werden kann; das wird beim Speichern des Berichts geprüft.",
   "settings.bug.attach.imageUnreadable": "Das Bild konnte nicht geöffnet werden",
   "settings.bug.attach.blackout": "Teile schwärzen",
   "settings.bug.attach.blackoutTitle": "Teile von {name} schwärzen",

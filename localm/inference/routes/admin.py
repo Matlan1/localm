@@ -279,14 +279,14 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(504, f"Cleaning the file timed out: {e}") from e
         return _staged_json(key, item, reason)
 
-    def _staged_json(key: str, item, reason):
+    def _staged_json(key: str, item, reason, checked: bool = True):
         import base64
         preview = (item.data.decode("utf-8") if item.kind == "text" else
                    f"data:{item.mime};base64," + base64.b64encode(item.data).decode("ascii"))
         return {"id": key, "name": item.name, "kind": item.kind, "mime": item.mime,
                 "bytes": len(item.data), "sha256": item.sha256, "redactions": item.redactions,
                 "note": item.note, "sendable": reason is None, "reason": reason or "",
-                "preview": preview}
+                "checked": checked, "preview": preview}
 
     @app.get("/api/bug-report/attachments",
              dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
@@ -294,9 +294,9 @@ def register(app: FastAPI, ctx) -> None:
         """The files this caller staged for the card *group* (0 to 16 lowercase letters;
         an owner or admin key sees every caller's), oldest first, as ``{"files": [...]}`` in
         the shape the staging route returns each file in, so a page that was reloaded can
-        show them again and clear or send them. Pictures are listed as sendable without
-        asking the bug-report server: it is asked when a picture is attached and when the
-        report is saved. Nothing is written. 400 for a malformed group."""
+        show them again and clear or send them. A picture is listed with ``checked: false``
+        and as sendable, because the bug-report server is not asked here: it is asked when a
+        picture is attached and when the report is saved. Nothing is written. 400 for a malformed group."""
         from localm import bugreport
         from localm.bugreport import attachments as _a
         if not re.fullmatch(r"[a-z]{0,16}", group):
@@ -305,7 +305,7 @@ def register(app: FastAPI, ctx) -> None:
             group, lambda file_owner: _hs.job_owner_ok(request, file_owner))
         return {"files": [
             _staged_json(k, a, _a.unsendable_reason(
-                a, [o for j, o in held if j != k], ask_server=False))
+                a, [o for j, o in held if j != k], ask_server=False), checked=a.kind != "image")
             for k, a in held]}
 
     @app.delete("/api/bug-report/attachments/{attachment_id}",

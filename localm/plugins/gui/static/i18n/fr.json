@@ -3479,6 +3479,8 @@
   "settings.bug.attach.failed": "Impossible de joindre {name} : {message}",
   "settings.bug.attach.tooMany": "un rapport peut contenir au plus {max} fichiers",
   "settings.bug.attach.blockedToast": "Retirez les fichiers qui ne peuvent pas encore être envoyés : {name}",
+  "settings.bug.attach.leaveOut": "Laisser de côté les fichiers qui ne peuvent pas être envoyés et continuer",
+  "settings.bug.attach.notChecked": "On n'a pas encore vérifié si cette image peut être envoyée ; c'est vérifié à l'enregistrement du rapport.",
   "settings.bug.attach.imageUnreadable": "L'image n'a pas pu être ouverte",
   "settings.bug.attach.blackout": "Masquer des zones",
   "settings.bug.attach.blackoutTitle": "Masquer des zones de {name}",

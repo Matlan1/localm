@@ -30,7 +30,7 @@ export default {
     const path = url.pathname.replace(/\/+$/, "") || "/";
     try {
       if (request.method === "POST" && (path === "/" || path === "/report")) {
-        return await fileReport(request, env);
+        return await fileReport(request, env, ctx);
       }
       if (request.method === "GET" && path === "/issues") {
         return await listIssues(request, env, url);
@@ -214,7 +214,7 @@ function base64url(bytes) {
 
 // --------------------------- bug report ---------------------------------
 
-async function fileReport(request, env) {
+async function fileReport(request, env, ctx) {
   if (!secretOk(request, env)) return json({ error: "unauthorized" }, 401);
   // Spam control: the report endpoint ships ENABLED in every localm install and its
   // client token is public, so throttle issue creation PER CLIENT IP. The binding is
@@ -271,11 +271,11 @@ async function fileReport(request, env) {
       method: "POST", body: JSON.stringify(issue),
     });
   } catch (e) {
-    if (pictures) await pictures.rollback();
+    if (pictures) await finishing(ctx, pictures.rollback());
     throw e;
   }
   if (!gh.ok) {
-    if (pictures) await pictures.rollback();
+    if (pictures) await finishing(ctx, pictures.rollback());
     const detail = (await gh.text().catch(() => "")).slice(0, 500);
     return json({ error: "GitHub rejected the issue", status: gh.status, detail }, 502);
   }
@@ -284,9 +284,16 @@ async function fileReport(request, env) {
     console.error("issue reply was not JSON", (e && e.message) || String(e));
   }
   const number = data && Number.isInteger(data.number) ? data.number : null;
-  if (pictures) await pictures.commit(number);
+  if (pictures) await finishing(ctx, pictures.commit(number));
   if (!data || number === null) return json({ ok: true, filed: true, url: null, number: null }, 201);
   return json({ ok: true, url: data.html_url, number }, 201);
+}
+
+// Awaits *work* and also hands it to ctx.waitUntil, so the commit or rollback of a report's
+// pictures finishes even when the client goes away and the request is cancelled.
+async function finishing(ctx, work) {
+  if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work.catch(() => {}));
+  await work;
 }
 
 // Prepended to the body of every issue this proxy files: a bug report's, and that of

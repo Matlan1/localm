@@ -8,7 +8,7 @@ import { pickDirectory } from "../app/picker.js";
 import { $, GIB, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
-import { bugAttachmentIds, bugAttachmentsBlocked, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewPictures, stagedPictures } from "../app/bugreport-attachments.js";
+import { bugAttachmentIds, bugAttachmentsBlocked, offerBugLeaveOut, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewPictures, stagedPictures } from "../app/bugreport-attachments.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
 import { refreshModels, showKeyGate, switchModel, toastLoadResult } from "../app/models-sidebar.js";
@@ -2116,7 +2116,7 @@ export async function submitBugReport(review) {
   // mirroring the server's own "description or what_happened" check.
   if (!desc && !happened) { toast(t("settings.bug.describeFirst"), true); return; }
   const blocked = bugAttachmentsBlocked();
-  if (blocked) { toast(blocked, true); return; }
+  if (blocked) { toast(blocked, true); offerBugLeaveOut(() => submitBugReport(review)); return; }
   const includeLog = !!($("bug-include-log") && $("bug-include-log").checked);
   const saveBtn = $("bug-send"), upBtn = $("bug-upload");
   if (saveBtn) saveBtn.disabled = true;
@@ -3526,7 +3526,7 @@ function initFeedbackCard(kind) {
     if (reviewed) return;
     if (!body) { toast(t("settings.feedback.empty"), true); return; }
     const blocked = files.blocked();
-    if (blocked) { toast(blocked, true); return; }
+    if (blocked) { toast(blocked, true); files.offerLeaveOut(() => submit(review)); return; }
     busy(true);
     try {
       const r = await fetch("/api/feedback", {
