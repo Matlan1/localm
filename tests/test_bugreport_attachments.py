@@ -713,7 +713,7 @@ def test_a_port_or_an_unknown_command_or_a_bare_p_is_left_alone(line):
 
 @pytest.mark.parametrize("line", [
     "token count: 512", "max_tokens=4096", "prompt_tokens: 900", "tokens per second: 21.4",
-    "--token-count 5", "key = gpt-4", "completion_tokens: 7", "token_limit = 8192", "n_tokens: 12",
+    "--token-count 5", "key = 4096", "completion_tokens: 7", "token_limit = 8192", "n_tokens: 12",
 ])
 def test_the_figures_a_report_is_about_are_kept(line):
     assert _clean("a.log", line + "\n") == line + "\n"
@@ -795,7 +795,11 @@ _SHAPES = [
      ["Zq9SECRETvalue123456789"], ["model = gpt-4"]),
     ("a.json", '{"openai": {"key": "abcSECRETvalue99"}, "model": "gpt-4"}', ["abcSECRETvalue99"], ['"gpt-4"']),
     ("a.yaml", "openai:\n  key: abcSECRETvalue99\n  model: gpt-4\n", ["abcSECRETvalue99"], ["model: gpt-4"]),
-    ("a.log", "key = gpt-4\nkey: 42\nkey: llama-3.1-8b\n", [], ["key = gpt-4", "key: 42", "key: llama-3.1-8b"]),
+    ("a.log", "key = 4096\nkey: 42\nkey: true\n", [], ["key = 4096", "key: 42", "key: true"]),
+    ("a.log", "key: A1B2-C3D4-E5F6-G7H8\nkey = a1b2c3d4-9f8e\nkey = gpt-4\nkey: llama-3.1-8b\n",
+     ["A1B2-C3D4-E5F6-G7H8", "a1b2c3d4-9f8e", "gpt-4", "llama-3.1-8b"], []),
+    ("a.yaml", "license:\n  key: ABCD-1234-EFGH-5678\n  seats: 5\n", ["ABCD-1234-EFGH-5678"], ["seats: 5"]),
+    ("a.json", '{"license": {"key": "A1B2-C3D4-E5F6-G7H8"}}', ["A1B2-C3D4-E5F6-G7H8"], []),
     ("a.log", "PGPASSWORD=hunter2 psql\nDBPASSWORD=dbpw1\nOPENAIAPIKEY=oaikey9\nSECRETKEY=seckey8\nGITHUB_PAT=ghpat7\n",
      ["hunter2", "dbpw1", "oaikey9", "seckey8", "ghpat7"], []),
     ("a.log", 'mysql -p"x y z" db\n7z a -p"quotedpw" o.7z f\nsshpass -p \'spacedpw one\' ssh h\n',

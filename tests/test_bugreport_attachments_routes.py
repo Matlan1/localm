@@ -152,13 +152,16 @@ def _saved_text(path: str) -> str:
     return open(path, encoding="utf-8").read()
 
 
-def test_saving_with_ids_puts_the_cleaned_text_in_the_report_and_releases_the_ids(client):
+def test_saving_with_ids_lists_the_file_keeps_it_beside_the_report_and_releases_the_ids(client):
     d = _stage(client, "flow.json", JSON_BODY).json()
     r = client.post("/api/bug-report", json={"description": "chat froze", "attachment_ids": [d["id"]]})
     assert r.status_code == 200, r.text
     text = r.json()["report_markdown"]
     assert "## Attachments" in text and f"sha256 {d['sha256']}" in text
-    assert "hunter2" not in text and '"note": "hello"' in text
+    assert "hunter2" not in text and '"note": "hello"' not in text
+    kept = [p for p in att.sidecar_dir(__import__("pathlib").Path(r.json()["path"])).glob("01-*")]
+    assert len(kept) == 1 and b"hunter2" not in kept[0].read_bytes() and b'"note": "hello"' in kept[0].read_bytes()
+    assert r.json()["files_folder"]
     assert bugreport.STAGED.items() == []
 
 
@@ -195,6 +198,7 @@ def test_the_send_route_sends_the_attached_text_and_refuses_an_edited_report(cli
 
     def fake_upload(title, body, **kw):
         sent["body"] = body
+        sent["files"] = kw.get("attachments")
         return {"url": "https://example.test/issues/1"}
 
     monkeypatch.setattr(bugreport, "upload_report", fake_upload)
@@ -204,7 +208,9 @@ def test_the_send_route_sends_the_attached_text_and_refuses_an_edited_report(cli
     ok = client.post("/api/bug-report/send", json={"filename": saved["filename"],
                                                     "sha256": saved["report_sha256"]})
     assert ok.json()["uploaded"] is True
-    assert '"note": "hello"' in sent["body"] and "hunter2" not in sent["body"]
+    assert '"note": "hello"' not in sent["body"]
+    assert [f.name for f in sent["files"]] == ["flow.json"]
+    assert b'"note": "hello"' in sent["files"][0].data and b"hunter2" not in sent["files"][0].data
     with open(saved["path"], "a", encoding="utf-8") as f:
         f.write("\nedited after review\n")
     again = client.post("/api/bug-report/send", json={"filename": saved["filename"],
@@ -235,19 +241,23 @@ def test_attach_puts_both_files_in_the_saved_report_and_says_what_was_replaced(c
     assert result.exit_code == 0, result.output
     out = _flat(result.output)
     assert "Attached flow.json" in out and "Attached conf.yaml" in out
-    assert "read them before it is sent" in out
+    assert "read them there first" in out
     text = _saved_cli_report()
-    assert "### flow.json" in text and "### conf.yaml" in text
-    assert "hunter2" not in text and "abcdef12345" not in text and "name: demo" in text
+    assert "- flow.json (text/plain" in text and "- conf.yaml (text/plain" in text
+    assert "hunter2" not in text and "name: demo" not in text
+    files = sorted(att.sidecar_dir(__import__("pathlib").Path(glob.glob(os.path.join(str(home_dir()), "bug-reports", "bug-*.md"))[-1])).glob("0*"))
+    data = b"".join(f.read_bytes() for f in files)
+    assert b"hunter2" not in data and b"abcdef12345" not in data and b"name: demo" in data
 
 
-def test_attach_with_send_uploads_the_report_with_the_text(cli_runner, tmp_path, monkeypatch):
+def test_attach_with_send_uploads_the_report_with_its_files(cli_runner, tmp_path, monkeypatch):
     from localm.cli import main
     sent = {}
     monkeypatch.setattr(bugreport, "upload_config", lambda: ("https://proxy.example", "t"))
 
     def fake_upload(title, body, **kw):
         sent["body"] = body
+        sent["files"] = kw.get("attachments")
         return {"url": "https://example.test/issues/2"}
 
     monkeypatch.setattr(bugreport, "upload_report", fake_upload)
@@ -256,7 +266,8 @@ def test_attach_with_send_uploads_the_report_with_the_text(cli_runner, tmp_path,
     result = cli_runner.invoke(main, ["bug-report", "-m", "froze", "--no-log", "--send",
                                       "--attach", str(j)])
     assert result.exit_code == 0, result.output
-    assert '"note": "hello"' in sent["body"] and "hunter2" not in sent["body"]
+    assert '"note": "hello"' not in sent["body"]
+    assert b'"note": "hello"' in sent["files"][0].data and b"hunter2" not in sent["files"][0].data
 
 
 def test_attach_of_a_picture_stops_before_anything_is_saved(cli_runner, tmp_path):
@@ -283,8 +294,24 @@ def test_attach_of_a_missing_file_and_a_sixth_file_stop_the_command(cli_runner, 
 
 
 @pytest.fixture(autouse=True)
-def _picture_server_cannot_store_pictures(monkeypatch):
-    """No test asks a real bug-report server about pictures: by default it cannot store them."""
+def _picture_server_takes_text_but_not_pictures(monkeypatch):
+    """No test asks a real bug-report server: by default it takes text files, not pictures."""
     from localm.bugreport import transport
-    monkeypatch.setattr(transport, "attachments_supported",
-                        lambda *a, **k: (False, "The bug-report server cannot store pictures yet."))
+    monkeypatch.setattr(
+        transport, "attachments_supported",
+        lambda *a, kind="image", **k: (True, "") if kind == "text"
+        else (False, "The bug-report server cannot store pictures yet."))
+
+
+def test_a_text_file_is_not_sendable_while_the_server_takes_no_text_files(client, monkeypatch):
+    from localm.bugreport import transport
+    monkeypatch.setattr(
+        transport, "attachments_supported",
+        lambda *a, kind="image", **k: (False, "The bug-report server cannot take text files yet."))
+    d = _stage(client, "flow.json", JSON_BODY).json()
+    assert d["kind"] == "text" and d["sendable"] is False and "text files" in d["reason"]
+    cap = client.get("/api/bug-report/attachments/capability").json()
+    assert cap["text"] is False and cap["images"] is False and cap["reason"]
+    r = client.post("/api/bug-report", json={"description": "x", "attachment_ids": [d["id"]]})
+    assert r.status_code == 400 and "flow" in r.json()["detail"]
+    assert not glob.glob(os.path.join(str(home_dir()), "bug-reports", "bug-*.md"))

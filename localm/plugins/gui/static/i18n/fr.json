@@ -3491,7 +3491,7 @@
   "settings.bug.attach.tooMany": "un rapport peut contenir au plus {max} fichiers",
   "settings.bug.attach.blockedToast": "Retirez les fichiers qui ne peuvent pas encore être envoyés : {name}",
   "settings.bug.attach.leaveOut": "Laisser de côté les fichiers qui ne peuvent pas être envoyés et continuer",
-  "settings.bug.attach.notChecked": "On n'a pas encore vérifié si cette image peut être envoyée ; c'est vérifié à l'enregistrement du rapport.",
+  "settings.bug.attach.notChecked": "On n'a pas encore vérifié si ce fichier peut être envoyé ; c'est vérifié à l'enregistrement du rapport.",
   "settings.bug.attach.imageUnreadable": "L'image n'a pas pu être ouverte",
   "settings.bug.attach.blackout": "Masquer des zones",
   "settings.bug.attach.blackoutTitle": "Masquer des zones de {name}",
@@ -3499,6 +3499,6 @@
   "settings.bug.attach.blackoutApply": "Appliquer",
   "settings.bug.attach.blackoutUndo": "Annuler la dernière",
   "settings.bug.attach.blackoutCancel": "Annuler",
-  "settings.bug.reviewPictures": "Ces images sont envoyées avec le rapport quand vous l'envoyez :",
-  "settings.bug.picturesFolder": "Les images sont enregistrées dans {folder}. Si vous envoyez le rapport par e-mail, joignez-les vous-même."
+  "settings.bug.reviewFiles": "Ces fichiers sont envoyés avec le rapport quand vous l'envoyez et liés dans le ticket :",
+  "settings.bug.filesFolder": "Les fichiers sont enregistrés dans {folder}. Si vous envoyez le rapport par e-mail, joignez-les vous-même."
 }

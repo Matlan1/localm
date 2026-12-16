@@ -242,6 +242,17 @@ test("a record with no issue number is given the number of the issue that links 
   assert.equal(later.status.deleted_issues, 1);
 });
 
+test("a text file linked in an issue heals its record and goes 7 days after the issue closes", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r", issue: null, keys: [key(1)], createdAgo: 3, uploadedAgo: 3 });
+  const world = { allIssues: [linking(9, key(1), 3, "txt")], issues: { 9: { state: "open" } } };
+  const { status } = await sweep(b, world);
+  assert.equal(b.store.get("i/r").customMetadata.issue, "9");
+  assert.equal(status.healed, 1);
+  await sweep(b, { closed: [{ number: 9, closed_at: iso(NOW - 8 * DAY) }] });
+  assert.ok(!has(b, `a/${key(1)}`) && !has(b, "i/r"), "the text file is deleted with the rest");
+});
+
 test("a record no issue links is deleted with its pictures once the issue list covers its age", async () => {
   const b = makeBucket();
   seed(b, { rid: "r", issue: null, keys: [key(1)], createdAgo: 5, uploadedAgo: 5 });

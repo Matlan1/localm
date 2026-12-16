@@ -94,7 +94,7 @@ async function deleteKeys(bucket, keys, what, failed) {
   return removed;
 }
 
-const KEY_LINK = /\/a\/([0-9a-f]{32})\.(?:png|jpg)\b/g;
+const KEY_LINK = /\/a\/([0-9a-f]{32})\.(?:png|jpg|txt)\b/g;
 
 // The issue number that links each picture key, read from the newest issues down to one
 // created at or before *oldest* (ms), at most *maxPages* pages. complete is true only when the

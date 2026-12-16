@@ -3078,7 +3078,7 @@ export const I18N_EN = {
   "settings.bug.attach.tooMany": "a report can carry at most {max} files",
   "settings.bug.attach.blockedToast": "Remove the files that cannot be sent yet: {name}",
   "settings.bug.attach.leaveOut": "Leave out the files that cannot be sent and continue",
-  "settings.bug.attach.notChecked": "Not checked yet whether this picture can be sent; it is checked when you save the report.",
+  "settings.bug.attach.notChecked": "Not checked yet whether this file can be sent; it is checked when you save the report.",
   "settings.bug.attach.imageUnreadable": "The picture could not be opened",
   "settings.bug.attach.blackout": "Black out parts",
   "settings.bug.attach.blackoutTitle": "Black out parts of {name}",
@@ -3086,8 +3086,8 @@ export const I18N_EN = {
   "settings.bug.attach.blackoutApply": "Apply",
   "settings.bug.attach.blackoutUndo": "Undo last",
   "settings.bug.attach.blackoutCancel": "Cancel",
-  "settings.bug.reviewPictures": "These pictures are uploaded with the report when you send it:",
-  "settings.bug.picturesFolder": "The pictures are saved in {folder}. If you send the report by email instead, attach them yourself.",
+  "settings.bug.reviewFiles": "These files are uploaded with the report when you send it, and linked in the issue:",
+  "settings.bug.filesFolder": "The files are saved in {folder}. If you send the report by email instead, attach them yourself.",
 
   // ---- Settings > Changelog ----
   "settings.changelog.title": "Changelog",

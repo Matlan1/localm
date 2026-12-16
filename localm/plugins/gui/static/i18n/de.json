@@ -3491,7 +3491,7 @@
   "settings.bug.attach.tooMany": "ein Bericht kann höchstens {max} Dateien enthalten",
   "settings.bug.attach.blockedToast": "Entfernen Sie die Dateien, die noch nicht gesendet werden können: {name}",
   "settings.bug.attach.leaveOut": "Dateien weglassen, die nicht gesendet werden können, und fortfahren",
-  "settings.bug.attach.notChecked": "Noch nicht geprüft, ob dieses Bild gesendet werden kann; das wird beim Speichern des Berichts geprüft.",
+  "settings.bug.attach.notChecked": "Noch nicht geprüft, ob diese Datei gesendet werden kann; das wird beim Speichern des Berichts geprüft.",
   "settings.bug.attach.imageUnreadable": "Das Bild konnte nicht geöffnet werden",
   "settings.bug.attach.blackout": "Teile schwärzen",
   "settings.bug.attach.blackoutTitle": "Teile von {name} schwärzen",
@@ -3499,6 +3499,6 @@
   "settings.bug.attach.blackoutApply": "Übernehmen",
   "settings.bug.attach.blackoutUndo": "Letzte zurücknehmen",
   "settings.bug.attach.blackoutCancel": "Abbrechen",
-  "settings.bug.reviewPictures": "Diese Bilder werden beim Senden mit dem Bericht hochgeladen:",
-  "settings.bug.picturesFolder": "Die Bilder sind in {folder} gespeichert. Wenn Sie den Bericht stattdessen per E-Mail senden, hängen Sie sie selbst an."
+  "settings.bug.reviewFiles": "Diese Dateien werden beim Senden mit dem Bericht hochgeladen und im Issue verlinkt:",
+  "settings.bug.filesFolder": "Die Dateien sind in {folder} gespeichert. Wenn Sie den Bericht stattdessen per E-Mail senden, hängen Sie sie selbst an."
 }

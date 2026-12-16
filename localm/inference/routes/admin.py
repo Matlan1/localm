@@ -206,9 +206,9 @@ def register(app: FastAPI, ctx) -> None:
             result = await _saved_report_response(_save, show, "bug report")
         except bugreport.AttachmentRefused as e:
             raise HTTPException(400, e.reason) from e
-        folder = bugreport.saved_pictures_folder(result["filename"]) if result.get("filename") else None
+        folder = bugreport.saved_files_folder(result["filename"]) if result.get("filename") else None
         if folder:
-            result["pictures_folder"] = show(folder)
+            result["files_folder"] = show(folder)
         bugreport.STAGED.release(ids)
         return result
 
@@ -216,13 +216,16 @@ def register(app: FastAPI, ctx) -> None:
              dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
     async def bug_attachment_capability_ep():
         """What a report can carry: ``{text, images, reason, max_files, max_text_bytes,
-        max_image_bytes, inline_chars}``. ``images`` is False, with ``reason``, while
-        the bug-report server cannot store pictures."""
+        max_image_bytes}``. ``images`` and ``text`` are False while the bug-report server
+        cannot store that kind of file; ``reason`` says why (the picture reason when both
+        are False)."""
         from localm.bugreport import attachments as _a
-        sendable, reason = await asyncio.to_thread(_a.image_capability)
-        return {"text": True, "images": sendable, "reason": "" if sendable else reason,
+        pictures, pictures_reason = await asyncio.to_thread(_a.file_capability, "image")
+        texts, texts_reason = await asyncio.to_thread(_a.file_capability, "text")
+        reason = "" if pictures and texts else (pictures_reason if not pictures else texts_reason)
+        return {"text": texts, "images": pictures, "reason": reason,
                 "max_files": _a.MAX_FILES, "max_text_bytes": _a.MAX_TEXT_BYTES,
-                "max_image_bytes": _a.MAX_IMAGE_BYTES, "inline_chars": _a.INLINE_BUDGET_CHARS}
+                "max_image_bytes": _a.MAX_IMAGE_BYTES}
 
     @app.post("/api/bug-report/attachments",
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
@@ -230,7 +233,7 @@ def register(app: FastAPI, ctx) -> None:
         """Sanitise one file for a bug report and keep it in memory until the report
         is saved. *body* is ``{"name", "data_b64", "group"}``: *group* (optional, 0 to 16
         lowercase letters) names the card the file is for; the limits of one report
-        (5 files, the text budget, one name once) count the files of a group only.
+        (5 files, one name once) count the files of a group only.
         Returns ``{id, name, kind, mime,
         bytes, sha256, redactions, note, sendable, reason, preview}``: *preview* is the
         text the report will carry, or a ``data:`` URL of the cleaned picture, and
@@ -267,8 +270,7 @@ def register(app: FastAPI, ctx) -> None:
         def _stage():
             item = bugreport.sanitize(name, data, scrub=None if show is str else show)
             key, item = bugreport.STAGED.stage(item, group, replaces, owner, mine)
-            others = [a for k, a in bugreport.STAGED.items(group, mine) if k != key]
-            return key, item, _a.unsendable_reason(item, others)
+            return key, item, _a.unsendable_reason(item)
 
         try:
             key, item, reason = await run_in_threadpool_bounded(
@@ -294,9 +296,9 @@ def register(app: FastAPI, ctx) -> None:
         """The files this caller staged for the card *group* (0 to 16 lowercase letters;
         an owner or admin key sees every caller's), oldest first, as ``{"files": [...]}`` in
         the shape the staging route returns each file in, so a page that was reloaded can
-        show them again and clear or send them. A picture is listed with ``checked: false``
+        show them again and clear or send them. A file is listed with ``checked: false``
         and as sendable, because the bug-report server is not asked here: it is asked when a
-        picture is attached and when the report is saved. Nothing is written. 400 for a malformed group."""
+        file is attached and when the report is saved. Nothing is written. 400 for a malformed group."""
         from localm import bugreport
         from localm.bugreport import attachments as _a
         if not re.fullmatch(r"[a-z]{0,16}", group):
@@ -304,8 +306,7 @@ def register(app: FastAPI, ctx) -> None:
         held = bugreport.STAGED.items(
             group, lambda file_owner: _hs.job_owner_ok(request, file_owner))
         return {"files": [
-            _staged_json(k, a, _a.unsendable_reason(
-                a, [o for j, o in held if j != k], ask_server=False), checked=a.kind != "image")
+            _staged_json(k, a, _a.unsendable_reason(a, ask_server=False), checked=False)
             for k, a in held]}
 
     @app.delete("/api/bug-report/attachments/{attachment_id}",
@@ -358,11 +359,11 @@ def register(app: FastAPI, ctx) -> None:
         saved. 400 for another kind or an empty text, 500 when the file cannot be
         written, 504 when saving takes too long. ``attachment_ids`` (the ids
         ``POST /api/bug-report/attachments`` returned, at most 5) puts those files
-        into a new text as ``POST /api/bug-report`` does: text files inside the
-        saved text, pictures in a folder beside it named in the response as
-        ``pictures_folder``; an edited text takes none (400) and keeps the
-        pictures of the draft it replaces whose line it still lists, and a line
-        that lists a picture the draft does not hold is a 400. Requires the owner
+        into a new text as ``POST /api/bug-report`` does: every file is kept in a
+        folder beside the saved text, named in the response as ``files_folder``;
+        an edited text takes none (400) and keeps the files of the draft it
+        replaces whose line it still lists, and a line that lists a file the draft
+        does not hold is a 400. Requires the owner
         or config-write scope, and a same-origin request."""
         from localm import bugreport
         kind, text = body.get("kind"), body.get("text")
@@ -384,7 +385,7 @@ def register(app: FastAPI, ctx) -> None:
         if edited and replaces is not None:
             try:
                 if bugreport.saved_report_kind(replaces.get("filename")) == kind:
-                    carried = bugreport.load_saved_pictures(replaces.get("filename"), text)
+                    carried = bugreport.load_saved_files(replaces.get("filename"), text)
             except bugreport.AttachmentRefused as e:
                 raise HTTPException(400, e.reason) from e
             except ValueError:
@@ -402,9 +403,9 @@ def register(app: FastAPI, ctx) -> None:
             result = await _saved_report_response(_save, show, kind)
         except bugreport.AttachmentRefused as e:
             raise HTTPException(400, e.reason) from e
-        folder = bugreport.saved_pictures_folder(result["filename"]) if result.get("filename") else None
+        folder = bugreport.saved_files_folder(result["filename"]) if result.get("filename") else None
         if folder:
-            result["pictures_folder"] = show(folder)
+            result["files_folder"] = show(folder)
         bugreport.STAGED.release(ids)
         if edited:
             saved = result.get("report_markdown")
@@ -468,7 +469,7 @@ def register(app: FastAPI, ctx) -> None:
         result: dict = {"filename": filename, "maintainer": bugreport.MAINTAINER_EMAIL}
         try:
             pictures = await asyncio.to_thread(
-                partial(bugreport.load_saved_pictures, filename, text, require_all=True))
+                partial(bugreport.load_saved_files, filename, text, require_all=True))
         except bugreport.AttachmentRefused as e:
             raise HTTPException(409, e.reason) from e
         # With pictures the send has its own deadline (send_budget_s), and the offload

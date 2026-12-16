@@ -215,36 +215,42 @@ GitHub call shape with `fetch` stubbed) is covered by
 node --test tools/bugreport-proxy/worker.test.mjs
 ```
 
-## Pictures
+## Pictures and files
 
-A bug report can carry up to 5 screenshots (PNG or JPEG, 4 MB each). They need the `ATTACHMENTS`
-R2 bucket, the `QUOTA` D1 database, `PUBLIC_BASE_URL`, `SHARED_SECRET` and `PICTURE_KEY_SECRET`
-(16 or more characters); without any of them the picture routes answer 503 and a report that names
-pictures is refused with `filed: false` (a report without pictures is filed as always, and never
-touches D1 or R2).
+A bug report can carry up to 5 files, screenshots (PNG or JPEG) and text files (JSON, log, text,
+Markdown, YAML or CSV, sent as `text/plain`), 4 MB each. The issue shows a picture and links a text
+file (`- [workflow.json](link) (31 KB)`), never its contents. They need the `ATTACHMENTS`
+R2 bucket, the `QUOTA` D1 database, `PUBLIC_BASE_URL` and `SHARED_SECRET`; without any of them, or
+while the database cannot be read, the picture routes answer 503 and a report that names files
+is refused with `filed: false` (a report without files is filed as always, and never touches D1
+or R2).
 
 ### Setup, in this order, from the `tools/bugreport-proxy` folder
 
 1. Create the bucket: `wrangler r2 bucket create localm-bugreport-attachments`
 2. Create the database: `wrangler d1 create localm-bugreport-quota`, then uncomment the
    `[[d1_databases]]` block in `wrangler.toml` and put the id it printed in it.
-3. Create the three tables: `wrangler d1 execute localm-bugreport-quota --remote --file=schema.sql`
+3. Create the four tables: `wrangler d1 execute localm-bugreport-quota --remote --file=schema.sql`
    (the file is in this folder; without the tables every picture route answers 503). On a
    deployment that already runs an older Worker, run it again before the deploy: it only adds the
-   tables that are missing (`daily` is new), and every statement is safe to repeat.
-4. Set the secret: `wrangler secret put PICTURE_KEY_SECRET` (any random string of 16 or more
-   characters). It signs the keys of uploads and of filed pictures, so a key this Worker did not make
-   costs no storage call and no counter. Changing it later makes every filed picture link a 404.
-5. Deploy: `wrangler deploy` (the bucket, the database and the secret must exist first; the deploy
-   also creates the two rate-limit bindings of `wrangler.toml`).
+   tables that are missing (`daily` and `keys` are new), and every statement is safe to repeat.
+4. Deploy: `wrangler deploy` (the bucket and the database must exist first; the deploy also
+   creates the two rate-limit bindings of `wrangler.toml`).
+
+There is no picture secret to set: the Worker makes its own random key the first time it needs one
+and keeps it in the `keys` table of the database. It signs the keys of uploads and of filed
+pictures, so a key this Worker did not make costs no storage call and no counter. Deleting the
+database makes the links of every filed picture stop working.
 
 ### Routes
 
 - `GET /attachments` (secret): the limits and the status of the last retention sweep
   (`last_sweep`, `sweep_age_hours`). An older Worker answers 404 here.
-- `POST /attachments` (secret): one raw picture per request, with `Content-Length`,
-  `X-Localm-Mime`, `X-Localm-Sha256` (hex) and `X-Localm-Name`. R2 verifies the digest, the Worker
-  checks the picture signature and trailer, and the object is stored under `pending/<key>`, where the
+- `POST /attachments` (secret): one raw file per request, with `Content-Length`,
+  `X-Localm-Mime` (`image/png`, `image/jpeg` or `text/plain`), `X-Localm-Sha256` (hex) and
+  `X-Localm-Name`. R2 verifies the digest, the Worker checks the picture signature and trailer or
+  that a text file is UTF-8 without a NUL byte (422 otherwise), and the object is stored under
+  `pending/<key>` (a text file with the content type `text/plain; charset=utf-8`), where the
   key is signed by the Worker. Charged to the rate limit once per started megabyte under the
   `att:<ip>` key.
 - `POST /` with `attachments: [{key, name, mime, sha256}]`: a key that is not one of this Worker's
@@ -252,13 +258,16 @@ touches D1 or R2).
   report (a key is used by one report only; the claim is a row in the `claims` table that lapses after
   10 minutes while the report is filed, and is kept for 4 days when the pending upload could not be
   deleted), each picture is copied to a fresh signed `a/<key>` object, a retention record `i/<id>` is
-  written, the issue is filed with the picture links appended, and the record gets the issue number.
+  written, the issue is filed with an `## Attached files` block appended (a picture as an image, a text
+  file as one link line with its size, its name escaped for markdown), and the record gets the issue
+  number.
   Once the issue exists, whatever GitHub's reply says, the pending uploads are deleted and their bytes
   are given back to the counters; a reply that is not JSON still answers 201 with `filed: true` and no
   number, and the sweep gives the record its number later. If GitHub refuses, this request's copies
   and record are deleted and the claims are given back, so the same uploads can be filed again.
-- `GET` / `HEAD /a/<key>.<png|jpg>` (no secret, supports `Range` and `If-None-Match`): serves only
-  filed pictures, with `nosniff` and a locked-down content security policy, cacheable for a day.
+- `GET` / `HEAD /a/<key>.<png|jpg|txt>` (no secret, supports `Range` and `If-None-Match`): serves only
+  filed files, a text file always as `text/plain; charset=utf-8` whatever its name or content, with
+  `nosniff` and a locked-down content security policy, cacheable for a day.
   `pending/` is never served. A key this Worker did not sign is a 404 with no storage or counter call;
   a key found missing is remembered for 10 minutes by the isolate; one caller asking for one picture
   more than the rate limit allows (the `view:<ip>:<key>` key, so many readers behind one proxy
@@ -343,7 +352,7 @@ The Worker is built for the free plans; the paid plan only raises the limits.
   tables are `WITHOUT ROWID`, so a row write is one row and no index is written. A report with 5
   pictures writes at most 3 rows per Class A operation, a counter read 2, a view lease of 20 views 2.
   A day at its three shares is at most 8,000 x 3 + 16,667 x 2 + 5,000 x 2 rows plus those of the
-  sweep, under 68,000 rows: under 70% of the 100,000 rows a day of D1 Free (a test adds this up from the
+  sweep, under 70,000 rows: under 70% of the 100,000 rows a day of D1 Free (a test adds this up from the
   statements). A month of days at their shares is at most 2.02 million rows, 4.0% of the 50 million
   the paid plan includes. A refused reserve writes no row.
 - When D1 refuses (the free daily limit is passed; queries fail until 00:00 UTC): text reports are

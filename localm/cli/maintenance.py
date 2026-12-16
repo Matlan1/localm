@@ -411,7 +411,7 @@ def _attachments_from_paths(paths: tuple) -> list:
             sys.exit(1)
         try:
             item = bugreport.sanitize(path.name, data)
-            reason = bugreport.unsendable_reason(item, items)
+            reason = bugreport.unsendable_reason(item)
             if reason:
                 raise bugreport.AttachmentRefused(f"{item.name}: {reason}")
             bugreport.check_batch([*items, item])
@@ -446,10 +446,10 @@ def _attachments_from_paths(paths: tuple) -> list:
 @click.option("--attach", "attach", multiple=True, type=click.Path(dir_okay=False),
               help="Attach a picture (PNG, JPEG, GIF, WebP) or a text, JSON, YAML, log, "
                    "Markdown or CSV file; repeat for more (up to 5). A text file is "
-                   "cleaned of personal paths, addresses and secret-named values and "
-                   "placed inside the saved report, which you can read and edit before "
-                   "it is sent; a picture is cleaned of its hidden details and uploaded "
-                   "with the report when you send it.")
+                   "cleaned of personal paths, addresses and secret-named values, a "
+                   "picture of its hidden details; each is kept in a folder beside the "
+                   "saved report, uploaded with the report when you send it and linked "
+                   "in the issue.")
 def bug_report_cmd(message: str, expected: str, happened: str,
                    no_log: bool, send: bool, send_anyway: bool, attach: tuple) -> None:
     """Generate an editable bug report and offer to send it to the maintainer.
@@ -530,22 +530,23 @@ def bug_report_cmd(message: str, expected: str, happened: str,
 
 
 def _say_attachments_saved(path, attachments, noun: str) -> None:
-    """After a save with attachments: say where text files and pictures are. A text file
-    is inside the saved *noun*; a picture is kept in a folder beside it and uploaded only
-    when the *noun* is sent."""
+    """After a save with attachments: say where the files are. Every file is kept, cleaned,
+    in a folder beside the saved *noun* and uploaded, then linked in the issue, only when
+    the *noun* is sent."""
     from localm import bugreport
     from rich.markup import escape
     texts = [a.name for a in attachments if a.kind != "image"]
     pictures = [a.name for a in attachments if a.kind == "image"]
+    folder = escape(str(bugreport.sidecar_dir(path)))
     if texts:
-        console.print(f"[dim]Text files ({escape(', '.join(texts))}) are inside the saved {noun}. "
-                      "Only obvious secrets and personal paths are removed: open it and read "
-                      "them before it is sent.[/dim]", soft_wrap=True)
-    if pictures:
-        console.print(f"[dim]Pictures ({escape(', '.join(pictures))}) are kept in "
-                      f"{escape(str(bugreport.sidecar_dir(path)))} with hidden details removed, "
-                      f"and are uploaded with the {noun} only when you send it. Look at them "
+        console.print(f"[dim]Text files ({escape(', '.join(texts))}) are kept in {folder} with "
+                      f"secret-named values and personal paths replaced, and are uploaded with the "
+                      f"{noun} only when you send it. Only obvious secrets are removed: read them "
                       "there first.[/dim]", soft_wrap=True)
+    if pictures:
+        console.print(f"[dim]Pictures ({escape(', '.join(pictures))}) are kept in {folder} with "
+                      f"hidden details removed, and are uploaded with the {noun} only when you "
+                      "send it. Look at them there first.[/dim]", soft_wrap=True)
 
 
 @main.command("feedback")
@@ -562,8 +563,8 @@ def _say_attachments_saved(path, attachments, noun: str) -> None:
 @click.option("--attach", "attach", multiple=True, type=click.Path(dir_okay=False),
               help="Attach a picture (PNG, JPEG, GIF, WebP), or a text, JSON, YAML, log, "
                    "Markdown or CSV file; repeat for more (up to 5). It is cleaned like a "
-                   "bug report's file; a picture is uploaded with the text when it is "
-                   "sent.")
+                   "bug report's file; each file is uploaded with the text when it is "
+                   "sent and linked in the issue.")
 def feedback_cmd(message: str, suggestion: bool, send: bool, send_anyway: bool,
                  attach: tuple) -> None:
     """Write feedback or a suggestion and offer to send it to the maintainer.

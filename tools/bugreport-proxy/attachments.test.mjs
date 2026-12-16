@@ -6,12 +6,12 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import worker from "./worker.js";
-import { resetSweepCache } from "./attachments.js";
+import { resetPictureKey, resetSweepCache } from "./attachments.js";
 import { resetLease, resetStatusCache } from "./quota.js";
 import { makeBucket, makePng, makeJpeg, sha256Hex } from "./r2-stub.mjs";
 import { makeD1 } from "./d1-stub.mjs";
 
-beforeEach(() => { resetLease(); resetStatusCache(); resetSweepCache(); });
+beforeEach(() => { resetLease(); resetStatusCache(); resetSweepCache(); resetPictureKey(); });
 
 const SECRET = "s3cret";
 const BASE = "https://proxy.example";
@@ -24,7 +24,7 @@ const SKELETON = [
 function envWith(bucket, extra = {}) {
   return {
     GITHUB_TOKEN: "ght_issue", TARGET_REPO: "Matlan1/localm", SHARED_SECRET: SECRET,
-    ATTACHMENTS: bucket, QUOTA: makeD1(), PUBLIC_BASE_URL: BASE, PICTURE_KEY_SECRET: "k3y-secret-for-tests", ...extra,
+    ATTACHMENTS: bucket, QUOTA: makeD1(), PUBLIC_BASE_URL: BASE, ...extra,
   };
 }
 
@@ -231,7 +231,7 @@ test("report: pictures are copied to fresh a/ keys, linked after the report text
   assert.equal(res.status, 201);
   const issueBody = seen[0].body.body;
   assert.ok(issueBody.includes(SKELETON.trim()));
-  assert.ok(issueBody.indexOf("## Attached pictures") > issueBody.indexOf("## Environment"));
+  assert.ok(issueBody.indexOf("## Attached files") > issueBody.indexOf("## Environment"));
   assert.ok(issueBody.length <= 65536);
   const links = [...issueBody.matchAll(/^!\[([A-Za-z0-9._-]+)\]\(https:\/\/proxy\.example\/a\/([0-9a-f]{32})\.(png|jpg)\)$/gm)];
   assert.equal(links.length, 2);
@@ -256,7 +256,7 @@ test("report: a hostile picture name cannot change the markdown", async () => {
   const seen = [];
   const { res } = await postWithPictures(env, [{ ...e, name: "../x](javascript:alert(1))\n# hi" + "y".repeat(300) }], seen);
   assert.equal(res.status, 201);
-  const block = seen[0].body.body.split("## Attached pictures")[1];
+  const block = seen[0].body.body.split("## Attached files")[1];
   const lines = block.split("\n").filter(Boolean);
   assert.equal(lines.length, 1);
   assert.match(lines[0], /^!\[[A-Za-z0-9._-]{1,64}\]\(https:\/\/proxy\.example\/a\/[0-9a-f]{32}\.png\)$/);
@@ -760,15 +760,6 @@ test("an a/ key is not accepted as an upload key, and an upload key is not serve
   assert.equal(await keyIsSigned(env, body.key, "p"), true);
 });
 
-test("a PICTURE_KEY_SECRET shorter than 16 characters disables every picture route", async () => {
-  const env = envWith(makeBucket(), { PICTURE_KEY_SECRET: "short" });
-  const { res, body } = await upload(env, makePng());
-  assert.equal(res.status, 503);
-  assert.match(body.error, /at least 16/);
-  const served = await worker.fetch(new Request(`${BASE}/a/${"a".repeat(32)}.png`), env);
-  assert.equal(served.status, 503);
-});
-
 test("report: nine of ten reports filed at once with one key keep only the winner's writes counted", async () => {
   const bucket = makeBucket();
   const env = envWith(bucket);
@@ -858,18 +849,122 @@ test("serve: one caller asking for one picture too often gets a 429 and a differ
   assert.deepEqual(asked, [`view:5.6.7.8:${aKey}`, `view:5.6.7.8:${otherKey}`]);
 });
 
-test("a report that names pictures without PICTURE_KEY_SECRET is a 503 that says it was not filed; serving is a 503", async () => {
+test("the Worker makes its own picture key: one row in its database and no secret to set", async () => {
   const env = envWith(makeBucket());
-  const good = await uploaded(env);
-  const bare = { ...env, PICTURE_KEY_SECRET: undefined };
-  const { res, body } = await postWithPictures(bare, [good]);
-  assert.equal(res.status, 503);
-  assert.equal(body.filed, false);
-  const served = await worker.fetch(new Request(`${BASE}/a/${"a".repeat(32)}.png`), bare);
-  assert.equal(served.status, 503);
+  await uploaded(env);
+  const rows = env.QUOTA.db.prepare("SELECT name, value FROM keys").all();
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].value, /^[0-9a-f]{64}$/);
 });
 
-test("the schema file creates the same two tables as the schema the Worker is tested with, and the README names it", async () => {
+test("two Workers starting at the same time end with one key and accept each other's links", async () => {
+  const { signedKey, keyIsSigned, resetPictureKey } = await import("./attachments.js");
+  const env = envWith(makeBucket());
+  const first = signedKey(env, "p");
+  resetPictureKey();
+  const second = signedKey(env, "p");
+  const [k1, k2] = await Promise.all([first, second]);
+  assert.equal(env.QUOTA.db.prepare("SELECT COUNT(*) AS n FROM keys").get().n, 1);
+  resetPictureKey();
+  assert.equal(await keyIsSigned(env, k1, "p"), true);
+  assert.equal(await keyIsSigned(env, k2, "p"), true);
+});
+
+test("a second Worker started later accepts the link the first one signed", async () => {
+  const { resetPictureKey } = await import("./attachments.js");
+  const env = envWith(makeBucket());
+  const good = await uploaded(env);
+  resetPictureKey();
+  const { res } = await postWithPictures(env, [good]);
+  assert.equal(res.status, 201, "the new Worker read the same key");
+  assert.equal(env.QUOTA.db.prepare("SELECT COUNT(*) AS n FROM keys").get().n, 1);
+});
+
+test("with the database down the picture routes answer 503 and store nothing; a text report still goes through", async () => {
+  const bucket = makeBucket();
+  const d1 = makeD1();
+  d1.failOn = true;
+  const env = envWith(bucket, { QUOTA: d1 });
+  const up = await worker.fetch(uploadRequest(makePng()), env);
+  assert.equal(up.status, 503);
+  const { res, body } = await postWithPictures(env, [{ key: "a".repeat(32), mime: "image/png", sha256: "b".repeat(64), name: "x.png" }]);
+  assert.equal(res.status, 503);
+  assert.equal(body.filed, false);
+  const served = await worker.fetch(new Request(`${BASE}/a/${"a".repeat(32)}.png`), env);
+  assert.equal(served.status, 503);
+  assert.equal(bucket.store.size, 0, "nothing was stored");
+  const restore = stubFetch(githubOk());
+  try {
+    const text = await worker.fetch(reportRequest({ title: "t", body: SKELETON }), env);
+    assert.equal(text.status, 201);
+  } finally { restore(); }
+  d1.failOn = null;
+  assert.equal(d1.db.prepare("SELECT COUNT(*) AS n FROM keys").get().n, 0, "no key was made under a failure");
+});
+
+test("a database without the keys table, or with a stored key that is not 64 hex digits, gives 503", async () => {
+  const noTable = envWith(makeBucket(), { QUOTA: makeD1({ schema: false }) });
+  assert.equal((await worker.fetch(uploadRequest(makePng()), noTable)).status, 503);
+  const { resetPictureKey } = await import("./attachments.js");
+  resetPictureKey();
+  const bad = envWith(makeBucket());
+  bad.QUOTA.db.prepare("INSERT INTO keys (name, value) VALUES ('picture-mac', 'short')").run();
+  assert.equal((await worker.fetch(uploadRequest(makePng()), bad)).status, 503);
+});
+
+test("a failed first read is not remembered: the next request makes the key and works", async () => {
+  const bucket = makeBucket();
+  const d1 = makeD1();
+  const env = envWith(bucket, { QUOTA: d1 });
+  d1.failOn = true;
+  assert.equal((await worker.fetch(uploadRequest(makePng()), env)).status, 503);
+  d1.failOn = null;
+  const { res } = await upload(env, makePng());
+  assert.equal(res.status, 201);
+  const served = d1.statements;
+  await uploaded(env, makePng(61));
+  assert.ok(d1.statements - served <= 8, "the key is held in memory, not read again for each request");
+});
+
+test("the key is in no response, header, error or log line", async () => {
+  const { resetPictureKey } = await import("./attachments.js");
+  const logs = [];
+  const original = console.error;
+  console.error = (...args) => logs.push(args.map(String).join(" "));
+  try {
+    const d1 = makeD1();
+    const real = d1.prepare.bind(d1);
+    let boom = true;
+    let candidate = null;
+    d1.prepare = (sql) => {
+      const stmt = real(sql);
+      if (boom && /INSERT OR IGNORE INTO keys/.test(sql)) {
+        stmt.run = async () => { candidate = stmt.args[1]; throw new Error(`insert failed for ${candidate}`); };
+      }
+      return stmt;
+    };
+    const env = envWith(makeBucket(), { QUOTA: d1 });
+    const seen = [];
+    const take = async (res) => { seen.push(res.status, [...res.headers].join(","), await res.clone().text()); return res; };
+    await take(await worker.fetch(uploadRequest(makePng()), env));
+    assert.match(candidate, /^[0-9a-f]{64}$/);
+    assert.ok(logs.some((l) => l.includes("<key>")), "the failure was logged with the key hidden");
+    boom = false;
+    resetPictureKey();
+    const good = await uploaded(env, makePng(70));
+    const restore = stubFetch(githubOk());
+    try { await take(await worker.fetch(reportRequest({ title: "t", body: SKELETON, attachments: [good] }), env)); } finally { restore(); }
+    await take(await worker.fetch(new Request(`${BASE}/attachments`, { headers: { "x-localm-token": SECRET } }), env));
+    await take(await worker.fetch(new Request(`${BASE}/a/${good.key}.png`), env));
+    const stored = d1.db.prepare("SELECT value FROM keys").get().value;
+    assert.match(stored, /^[0-9a-f]{64}$/);
+    for (const text of [...seen.map(String), ...logs]) {
+      assert.ok(!text.includes(stored) && !text.includes(candidate), "the key is not in any output");
+    }
+  } finally { console.error = original; }
+});
+
+test("the schema file creates the same tables as the schema the Worker is tested with, and the README names it", async () => {
   const { readFileSync } = await import("node:fs");
   const { SCHEMA_SQL } = await import("./quota.js");
   const dir = new URL(".", import.meta.url);
@@ -1002,6 +1097,7 @@ test("D1 writes stay at 3 rows or fewer per Class A operation, as the README sta
 
 test("one day at every share written out stays under 70% of the 100,000 rows a day of D1 Free", async () => {
   const { capsFrom, dailyCaps, LEASE_SIZE, reserve } = await import("./quota.js");
+  const { pictureKey } = await import("./attachments.js");
   const { retentionSweep } = await import("./retention.js");
   const env = envWith(makeBucket());
   const total = () => env.QUOTA.db.prepare("SELECT total_changes() AS n").get().n;
@@ -1011,6 +1107,8 @@ test("one day at every share written out stays under 70% of the 100,000 rows a d
     for (let i = 0; i < n; i++) entries.push(await uploaded(env, makePng(60 + i), { name: `q${i}.png` }));
     return postWithPictures(env, entries);
   };
+  const keyRows = await rowsOf(() => pictureKey(env));
+  assert.equal(keyRows, 1, "the key is one write, made once");
   await filing(1);
   let perOp = 0;
   for (const n of [1, 3, 5]) {
@@ -1024,7 +1122,7 @@ test("one day at every share written out stays under 70% of the 100,000 rows a d
   const perLease = await rowsOf(() => reserve(env, { bv: LEASE_SIZE }));
   const sweepRows = await rowsOf(() => retentionSweep({ ...env, TARGET_REPO: "Matlan1/localm" }, async () => ({ error: { status: 500 } })));
   const day = dailyCaps(capsFrom(env));
-  const worst = day.a * perOp + day.bw * perRead + (day.bv / LEASE_SIZE) * perLease + sweepRows;
+  const worst = day.a * perOp + day.bw * perRead + (day.bv / LEASE_SIZE) * perLease + sweepRows + keyRows;
   assert.ok(worst <= 70000, `${worst} rows in one day (${perOp} per operation, ${perRead} per read, ${perLease} per lease, ${sweepRows} for the sweep)`);
   assert.ok(worst > 30000, "the figures are the real ones, not zero");
 });
@@ -1117,4 +1215,111 @@ test("report: the commit and the rollback of a report's pictures are handed to w
     assert.equal(res.status, 502);
     assert.equal(waits.length, 1, "the rollback");
   } finally { restoreFail(); }
+});
+
+// ------------------------------- text files are linked like pictures -------------------------------
+
+const textBytes = (text) => new TextEncoder().encode(text);
+const asText = (name) => ({ mime: "text/plain", name });
+
+test("report: a 300 KB workflow is uploaded and linked; its content and a hash are nowhere in the issue", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const nodes = Array.from({ length: 4000 }, (_, i) => ({ id: i, type: "KSamplerAdvanced", note: "x".repeat(40) }));
+  const bytes = textBytes(JSON.stringify({ nodes }, null, 2));
+  assert.ok(bytes.length > 300000);
+  const entry = await uploaded(env, bytes, asText("workflow.json"));
+  const seen = [];
+  const { res } = await postWithPictures(env, [entry], seen);
+  assert.equal(res.status, 201);
+  const issue = seen[0].body.body;
+  const link = issue.match(/^- \[workflow\.json\]\(https:\/\/proxy\.example\/a\/([0-9a-f]{32})\.txt\) \((\d+) KB\)$/m);
+  assert.ok(link, "one link line with the size");
+  assert.equal(Number(link[2]), Math.round(bytes.length / 1024));
+  assert.ok(issue.includes("## Attached files"));
+  assert.ok(!issue.includes("KSamplerAdvanced"), "no content");
+  assert.ok(!issue.includes(entry.sha256) && !/text\/plain|sha256/.test(issue), "no hash and no mime");
+  assert.equal(keysUnder(bucket, "pending/").length, 0);
+  assert.equal(keysUnder(bucket, "a/").length, 1);
+});
+
+test("report: a picture and a text file share one heading, a picture shown and a file linked", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const pic = await uploaded(env, makePng(), { name: "shot.png" });
+  const doc = await uploaded(env, textBytes("line one\nline two\n"), asText("run.log"));
+  const seen = [];
+  const { res } = await postWithPictures(env, [pic, doc], seen);
+  assert.equal(res.status, 201);
+  const issue = seen[0].body.body;
+  assert.equal(issue.split("## Attached files").length, 2, "one heading");
+  assert.match(issue, /^!\[shot\.png\]\(https:\/\/proxy\.example\/a\/[0-9a-f]{32}\.png\)$/m);
+  assert.match(issue, /^- \[run\.log\]\(https:\/\/proxy\.example\/a\/[0-9a-f]{32}\.txt\) \(1 KB\)$/m);
+});
+
+test("report: the size of a large file is shown in MB and a name is escaped for markdown", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const big = await uploaded(env, textBytes("y".repeat(1572864)), asText("_big_[1].log"));
+  const seen = [];
+  const { res } = await postWithPictures(env, [big], seen);
+  assert.equal(res.status, 201);
+  assert.match(seen[0].body.body, /^- \[\\_big\\_\\\[1\\\]\.log\]\(https:\/\/proxy\.example\/a\/[0-9a-f]{32}\.txt\) \(1\.5 MB\)$/m);
+});
+
+test("serve: a text file comes back as text/plain, never as a page, whatever its name or content", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const html = "<html><script>alert(1)</script></html>";
+  for (const name of ["evil.html", "evil.md", "evil.json"]) {
+    const entry = await uploaded(env, textBytes(html), asText(name));
+    await postWithPictures(env, [entry]);
+  }
+  const keys = keysUnder(bucket, "a/").map((k) => k.slice(2));
+  assert.equal(keys.length, 3);
+  for (const key of keys) {
+    const res = await worker.fetch(new Request(`${BASE}/a/${key}.txt`), env);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.match(res.headers.get("content-security-policy"), /sandbox/);
+    assert.equal(await res.text(), html);
+    for (const wrong of ["png", "jpg", "html", "json", "md"]) {
+      assert.equal((await worker.fetch(new Request(`${BASE}/a/${key}.${wrong}`), env)).status, 404, wrong);
+    }
+  }
+});
+
+test("upload: a text file that is not UTF-8 or holds a NUL byte is refused and stored nowhere", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const bad = await upload(env, new Uint8Array([0x66, 0xff, 0xfe, 0x41]), asText("a.log"));
+  assert.equal(bad.res.status, 422);
+  assert.match(bad.body.error, /UTF-8/);
+  const nul = await upload(env, new Uint8Array([0x61, 0x00, 0x62]), asText("b.log"));
+  assert.equal(nul.res.status, 422);
+  assert.match(nul.body.error, /text file/);
+  assert.equal(keysUnder(bucket, "pending/").length, 0);
+  const fine = await upload(env, textBytes("héllo wörld\n"), asText("c.log"));
+  assert.equal(fine.res.status, 201);
+});
+
+test("upload: the capability answer lists the text type beside the picture types", async () => {
+  const env = envWith(makeBucket());
+  const res = await worker.fetch(new Request(`${BASE}/attachments`, { headers: { "x-localm-token": SECRET } }), env);
+  assert.equal(res.status, 200);
+  assert.ok((await res.json()).types.includes("text/plain"));
+});
+
+test("upload: a text file is stored with a text content type and counted like a picture", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const bytes = textBytes("plain words\n");
+  const entry = await uploaded(env, bytes, asText("w.txt"));
+  const stored = bucket.store.get(`pending/${entry.key}`);
+  assert.equal(stored.httpMetadata.contentType, "text/plain; charset=utf-8");
+  assert.equal(stored.customMetadata.mime, "text/plain");
+  const row = counters(env);
+  assert.equal(row.a, 1);
+  assert.equal(row.bytes, bytes.length);
 });

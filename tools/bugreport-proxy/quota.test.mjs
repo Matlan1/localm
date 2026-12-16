@@ -292,6 +292,6 @@ test("read counters have a day's share too, so one replayed key cannot write a r
 test("every table is created without a separate index, so a row write is one row", () => {
   const d1 = makeD1();
   const tables = d1.db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table'").all();
-  assert.deepEqual(tables.map((t) => t.name).sort(), ["claims", "daily", "quota"]);
+  assert.deepEqual(tables.map((t) => t.name).sort(), ["claims", "daily", "keys", "quota"]);
   for (const t of tables) assert.match(t.sql, /WITHOUT ROWID/, t.name);
 });

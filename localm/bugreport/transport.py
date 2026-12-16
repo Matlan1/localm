@@ -13,6 +13,7 @@ from typing import Optional, Sequence
 from localm.bugreport._common import MAINTAINER_EMAIL
 from localm.bugreport.errors import LocalmError, RateLimitedError
 from localm.bugreport.assembly import _strip_report_footer
+from localm.bugreport.attachments import strip_file_lines
 import localm.bugreport as _br
 
 
@@ -178,7 +179,7 @@ def _says_not_filed(text) -> bool:
 
 def _not_filed_error(status, detail=None) -> LocalmError:
     """The failure for a report the proxy received and did not file, stage ``not_filed``;
-    stage ``attachment_rejected`` when the reply *detail* says a picture was the reason."""
+    stage ``attachment_rejected`` when the reply *detail* says a file was the reason."""
     import json as _json
     try:
         reply = _json.loads(detail) if detail else None
@@ -186,13 +187,13 @@ def _not_filed_error(status, detail=None) -> LocalmError:
         reply = None
     if isinstance(reply, dict) and reply.get("reason") == "quota":
         return _storage_full_error(status)
-    if isinstance(reply, dict) and "picture" in str(reply.get("error", "")):
+    if isinstance(reply, dict) and re.search(r"\b(?:picture|file)s?\b", str(reply.get("error", ""))):
         return LocalmError(
-            "the bug-report server could not use a picture of the report",
+            "the bug-report server could not use a file of the report",
             reason=f"HTTP {status}: {str(reply.get('error'))[:200]}",
             stage="attachment_rejected",
-            hint=("The bug-report server could not use a picture of this report, so nothing "
-                  "was filed. Send it again; if it fails again, remove the picture or send the "
+            hint=("The bug-report server could not use a file of this report, so nothing "
+                  "was filed. Send it again; if it fails again, remove the file or send the "
                   f"saved report by email to {MAINTAINER_EMAIL}."))
     return LocalmError(
         "the bug-report server did not file the report",
@@ -249,17 +250,17 @@ def _urllib_opener(u, data, hdrs, to):
                           stage=stage, hint=hint) from None
 
 
-#: The sentence shown when the server's picture storage is at its limit.
-STORAGE_FULL_HINT = ("The bug-report server is not storing pictures right now (its free storage "
-                     "limit is reached). Remove the pictures and send again: a report without "
-                     "pictures still sends.")
+#: The sentence shown when the server's file storage is at its limit.
+STORAGE_FULL_HINT = ("The bug-report server is not storing files right now (its free storage "
+                     "limit is reached). Remove the files and send again: a report without "
+                     "files still sends.")
 
 
 def _storage_full_error(status) -> LocalmError:
-    """The failure for a send the server refused because its picture storage is full, stage
+    """The failure for a send the server refused because its file storage is full, stage
     ``attachments_full``; nothing was filed."""
-    return LocalmError("the bug-report server is not storing pictures right now",
-                       reason=f"HTTP {status}: picture storage is full", stage="attachments_full",
+    return LocalmError("the bug-report server is not storing files right now",
+                       reason=f"HTTP {status}: file storage is full", stage="attachments_full",
                        hint=STORAGE_FULL_HINT)
 
 
@@ -288,11 +289,12 @@ def upload_report(title: str, body: str, *, url: Optional[str] = None,
     person's consent, given for this one report, to send it while ``net_mode``
     is off; nothing is written to the config. *kind* one of ``FEEDBACK_KINDS`` is
     sent as the request's ``type``; a bug report sends no type. *attachments* are
-    ``Attachment`` pictures: each is uploaded to the server first (one request each,
-    the keys kept for a retry), then the report names them; a server that cannot
-    store pictures fails the send with stage ``attachments_unsupported`` before
-    anything is filed, and one deadline (``send_budget_s``) bounds the whole send, so
-    nothing is filed after it. *opener* is injectable for tests (defaults to urllib)."""
+    ``Attachment`` files (pictures and text files): each is uploaded to the server first
+    (one request each, the keys kept for a retry), then the report names them, and the
+    lines that list them (``attachments.file_lines``) are taken out of the text that
+    is filed; a server that cannot store files fails the send with stage
+    ``attachments_unsupported`` before anything is filed, and one deadline
+    (``send_budget_s``) bounds the whole send, so nothing is filed after it. *opener* is injectable for tests (defaults to urllib)."""
     import json as _json
 
     # Scrub the title at the upload boundary: it becomes a PUBLIC GitHub issue
@@ -308,7 +310,7 @@ def upload_report(title: str, body: str, *, url: Optional[str] = None,
     # which carry "you can edit anything above before sending" - true right up
     # until this exact call sends it. Stripped here, the one choke point every
     # uploaded body flows through, so it can never reach a PUBLIC GitHub issue.
-    body = _strip_report_footer(body or "")
+    body = strip_file_lines(_strip_report_footer(body or ""))
 
     # Fill each of url/token from config independently when not explicitly passed,
     # so an explicit token does not suppress loading the url from config (and vice
@@ -342,7 +344,7 @@ def upload_report(title: str, body: str, *, url: Optional[str] = None,
     if opener is None:
         opener = _urllib_opener
     if pictures:
-        message["attachments"] = _upload_pictures(pictures, url, token, opener, timeout, deadline)
+        message["attachments"] = _upload_files(pictures, url, token, opener, timeout, deadline)
     payload = _json.dumps(message).encode("utf-8")
     headers = {"Content-Type": "application/json", "User-Agent": "localm-bugreport"}
     if token:
@@ -354,10 +356,10 @@ def upload_report(title: str, body: str, *, url: Optional[str] = None,
         result = _read_upload_reply(status, raw, title)
     except LocalmError as e:
         if pictures and e.stage == "attachment_rejected":
-            _forget_pictures(url, pictures)
+            _forget_files(url, pictures)
         raise
     if pictures:
-        _forget_pictures(url, pictures)
+        _forget_files(url, pictures)
     return result
 
 
@@ -399,10 +401,10 @@ _SEND_BYTES_PER_S = 102_400.0
 
 #: Server picture keys by ``(url, sha256)`` with the time they were stored. A retry after a
 #: rate limit reuses them; the server drops an unfiled picture after a day.
-_PICTURE_KEYS: dict = {}
-_PICTURE_KEY_TTL_S = 20 * 3600.0
+_FILE_KEYS: dict = {}
+_FILE_KEY_TTL_S = 20 * 3600.0
 
-#: ``attachments_supported`` answers by url with the time they were read.
+#: ``attachments_supported`` answers by url: ``(time read, (supported, reason), listed types)``.
 _CAPABILITY: dict = {}
 _CAPABILITY_TTL_S = 60.0
 
@@ -444,22 +446,22 @@ def _status_in(err) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
-def _forget_pictures(url, pictures) -> None:
+def _forget_files(url, pictures) -> None:
     for p in pictures:
-        _PICTURE_KEYS.pop((url, p.sha256), None)
+        _FILE_KEYS.pop((url, p.sha256), None)
 
 
-def _picture_failure(status: int, text, name: str) -> LocalmError:
-    """The failure for a picture upload the server answered with *status*."""
+def _file_failure(status: int, text, name: str) -> LocalmError:
+    """The failure for a file upload the server answered with *status*."""
     import json as _json
     if status == 507:
         return _storage_full_error(status)
     if status in (401, 404, 405, 503):
         return LocalmError(
-            "the bug-report server cannot store pictures", reason=f"HTTP {status}",
+            "the bug-report server cannot store files", reason=f"HTTP {status}",
             stage="attachments_unsupported",
-            hint=("The bug-report server cannot store pictures, so nothing was filed. Remove the "
-                  f"pictures, or send the saved report by email to {MAINTAINER_EMAIL}."))
+            hint=("The bug-report server cannot store files, so nothing was filed. Remove the "
+                  f"files, or send the saved report by email to {MAINTAINER_EMAIL}."))
     detail = ""
     try:
         shown = str(text or "")
@@ -468,14 +470,14 @@ def _picture_failure(status: int, text, name: str) -> LocalmError:
     except (ValueError, TypeError, IndexError, RecursionError):
         detail = ""
     return LocalmError(
-        "the bug-report server did not accept a picture", reason=f"HTTP {status}: {detail}".strip(),
+        "the bug-report server did not accept a file", reason=f"HTTP {status}: {detail}".strip(),
         stage="attachment_rejected",
         hint=(f"The bug-report server did not accept {name}"
               + (f" ({detail})" if detail else "")
               + ", so nothing was filed. Remove it and send again."))
 
 
-def _upload_pictures(pictures, url, token, opener, timeout, deadline) -> list:
+def _upload_files(pictures, url, token, opener, timeout, deadline) -> list:
     """Upload each picture and return the entries the report names (``key``, ``name``,
     ``mime``, ``sha256``). A picture whose key is kept from an earlier try is not sent
     again. Raises LocalmError (``attachments_unsupported``, ``attachment_rejected``, a
@@ -484,8 +486,8 @@ def _upload_pictures(pictures, url, token, opener, timeout, deadline) -> list:
     base = url.rstrip("/") + "/attachments"
     refs = []
     for p in pictures:
-        kept = _PICTURE_KEYS.get((url, p.sha256))
-        if kept and time.monotonic() - kept[1] < _PICTURE_KEY_TTL_S:
+        kept = _FILE_KEYS.get((url, p.sha256))
+        if kept and time.monotonic() - kept[1] < _FILE_KEY_TTL_S:
             refs.append({"key": kept[0], "name": p.name, "mime": p.mime, "sha256": p.sha256})
             continue
         _check_deadline(deadline)
@@ -498,50 +500,52 @@ def _upload_pictures(pictures, url, token, opener, timeout, deadline) -> list:
         except LocalmError as e:
             code = _status_in(e)
             if e.stage == "server_rejected" and code:
-                raise _picture_failure(code, e.reason, p.name) from None
+                raise _file_failure(code, e.reason, p.name) from None
             raise
         if int(status) == 429:
             raise RateLimitedError(_retry_after_from(None, raw), reason=str(raw)[:300])
         if not 200 <= int(status) < 300:
-            raise _picture_failure(int(status), raw, p.name)
+            raise _file_failure(int(status), raw, p.name)
         try:
             key = _json.loads(raw).get("key")
         except (ValueError, AttributeError, RecursionError):
             key = None
         if not isinstance(key, str) or not _KEY_RE.match(key):
-            raise _picture_failure(502, "", p.name)
+            raise _file_failure(502, "", p.name)
         now = time.monotonic()
-        for old in [k for k, (_, at) in _PICTURE_KEYS.items() if now - at >= _PICTURE_KEY_TTL_S]:
-            del _PICTURE_KEYS[old]
-        _PICTURE_KEYS[(url, p.sha256)] = (key, now)
+        for old in [k for k, (_, at) in _FILE_KEYS.items() if now - at >= _FILE_KEY_TTL_S]:
+            del _FILE_KEYS[old]
+        _FILE_KEYS[(url, p.sha256)] = (key, now)
         refs.append({"key": key, "name": p.name, "mime": p.mime, "sha256": p.sha256})
     return refs
 
 
 def attachments_supported(url: Optional[str] = None, token: Optional[str] = None, *,
-                          opener=None, timeout: float = 5.0) -> tuple:
-    """``(supported, reason)``: whether the bug-report server stores pictures, asked of
-    its ``GET /attachments`` and remembered for ``_CAPABILITY_TTL_S`` seconds when the
-    answer is definite. ``reason`` is the sentence shown to the person when not supported:
-    no server configured, an older server, a server without storage, or an answer that could
-    not be read. With Network access off no connection is made and the answer is
-    ``(True, "")``: a picture can be attached and saved, and is checked by the server when
-    the report is sent (Send anyway). Never raises. A server
-    whose retention sweep last ran more than ``_SWEEP_STALE_HOURS`` hours ago is logged."""
+                          opener=None, timeout: float = 5.0, kind: str = "image") -> tuple:
+    """``(supported, reason)``: whether the bug-report server stores the files of *kind*
+    (``"image"`` or ``"text"``), asked of its ``GET /attachments`` and remembered for
+    ``_CAPABILITY_TTL_S`` seconds when the answer is definite. ``reason`` is the sentence
+    shown to the person when not supported: no server configured, an older server, a server
+    without storage or without that kind of file, or an answer that could not be read. With
+    Network access off no connection is made and the answer is ``(True, "")``: a file can
+    be attached and saved, and is checked by the server when the report is sent (Send
+    anyway). With no server configured the answer is ``(True, "")`` too: the report and its
+    files are saved, and sent by email or by hand from their folder. Never raises. A server whose retention sweep last ran more than
+    ``_SWEEP_STALE_HOURS`` hours ago is logged."""
     import json as _json
     if url is None or token is None:
         cfg_url, cfg_token = _br.upload_config()
         url = cfg_url if url is None else url
         token = cfg_token if token is None else token
     if not url:
-        return (False, "No bug-report server is configured in this build.")
+        return (True, "")
     try:
-        refuse_when_network_off("the bug-report server was not asked about pictures", exempt=False)
+        refuse_when_network_off("the bug-report server was not asked about files", exempt=False)
     except LocalmError:
         return (True, "")
     hit = _CAPABILITY.get(url)
     if hit and time.monotonic() - hit[0] < _CAPABILITY_TTL_S:
-        return hit[1]
+        return _for_kind(hit[1], hit[2], kind)
     if opener is None:
         opener = _urllib_opener
     headers = {"User-Agent": "localm-bugreport"}
@@ -552,38 +556,56 @@ def attachments_supported(url: Optional[str] = None, token: Optional[str] = None
     except LocalmError as e:
         status, raw = _status_in(e), None
         if status is None:
-            return (False, "The bug-report server could not be asked whether it stores pictures: "
+            return (False, "The bug-report server could not be asked whether it stores files: "
                            + (e.hint or e.summary))
+    types: list = []
     if int(status) == 200:
         try:
             reply = _json.loads(raw) if raw is not None else None
         except (ValueError, TypeError, RecursionError):
             reply = None
         if not isinstance(reply, dict) or reply.get("ok") is not True:
-            return (False, "The bug-report server gave an answer about pictures that could not be read.")
+            return (False, "The bug-report server gave an answer about files that could not be read.")
         if reply.get("accepting") is False:
             full = reply.get("reason") == "quota"
-            result = (False, "The bug-report server has reached its picture storage limit for now. "
-                             "Reports without pictures still send." if full
-                      else "The bug-report server cannot store pictures right now.")
-            _CAPABILITY[url] = (time.monotonic(), result)
+            result = (False, "The bug-report server has reached its file storage limit for now. "
+                             "Reports without files still send." if full
+                      else "The bug-report server cannot store files right now.")
+            _CAPABILITY[url] = (time.monotonic(), result, [])
             return result
+        listed = reply.get("types")
+        types = [t for t in listed if isinstance(t, str)] if isinstance(listed, list) else []
         age = reply.get("sweep_age_hours")
         last = reply.get("last_sweep")
         from localm.debuglog import logger
         if isinstance(age, (int, float)) and age > _SWEEP_STALE_HOURS:
-            logger.warning("bug-report server: the sweep that deletes pictures of closed issues last "
+            logger.warning("bug-report server: the sweep that deletes files of closed issues last "
                            "ran %s hours ago", int(age))
         elif not isinstance(age, (int, float)):
-            logger.warning("bug-report server: no sweep of pictures of closed issues has been "
-                           "recorded, so pictures may not be deleted")
+            logger.warning("bug-report server: no sweep of files of closed issues has been "
+                           "recorded, so files may not be deleted")
         if isinstance(last, dict) and last.get("error"):
-            logger.warning("bug-report server: the last sweep of pictures of closed issues failed: %s",
+            logger.warning("bug-report server: the last sweep of files of closed issues failed: %s",
                            str(last.get("error"))[:200])
         result = (True, "")
     elif int(status) in (401, 404, 405, 503):
-        result = (False, "The bug-report server cannot store pictures yet.")
+        result = (False, "The bug-report server cannot store files yet.")
     else:
-        return (False, f"The bug-report server answered HTTP {int(status)} when asked about pictures.")
-    _CAPABILITY[url] = (time.monotonic(), result)
+        return (False, f"The bug-report server answered HTTP {int(status)} when asked about files.")
+    _CAPABILITY[url] = (time.monotonic(), result, types)
+    return _for_kind(result, types, kind)
+
+
+_KIND_TYPES = {"image": ("image/png", "image/jpeg"), "text": ("text/plain",)}
+
+
+def _for_kind(result: tuple, types: list, kind: str) -> tuple:
+    """*result*, the server's answer, narrowed to the files of *kind*: a server that is
+    willing but does not list a mime of that kind cannot take it."""
+    if not result[0]:
+        return result
+    wanted = _KIND_TYPES.get(kind, ())
+    if wanted and not any(t in types for t in wanted):
+        what = "text files" if kind == "text" else "pictures"
+        return (False, f"The bug-report server cannot take {what} yet.")
     return result

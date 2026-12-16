@@ -3408,7 +3408,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .bug-attach-editor-stage img { display: block; max-width: min(100%, 900px); user-select: none; -webkit-user-drag: none; }
 .bug-attach-editor-layer { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
 .bug-attach-mark { position: absolute; background: #000; outline: 2px solid #fff; }
-#bug-review-pictures, #feedback-review-pictures, #suggestion-review-pictures { margin-top: 8px; }
+#bug-review-files, #feedback-review-files, #suggestion-review-files { margin-top: 8px; }
 
 /* Workflow inputs on the media pages (app/workflow-fields.js). */
 .wf-fields { margin-top: 10px; }

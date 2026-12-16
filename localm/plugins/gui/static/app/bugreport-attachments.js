@@ -58,15 +58,15 @@ function _loadImage(src) {
   });
 }
 
-const PICTURE_LINE = /^- .+ \(image\/(?:png|jpeg), \d+ bytes, sha256 ([0-9a-f]{64}), picture uploaded when the report is sent\)$/;
+const FILE_LINE = /^- .+ \((?:image\/(?:png|jpeg)|text\/plain), \d+ bytes, sha256 ([0-9a-f]{64}), uploaded when the report is sent\)$/;
 const LINE_BREAK = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/;
 
-/** The digests of the pictures a report text still lists, by the rule the server applies: a
- *  whole line of the exact picture-line shape. */
-export function listedPictureDigests(markdown) {
+/** The digests of the files a report text still lists: a whole line of the exact file-line
+ *  shape, the rule the sender applies. */
+export function listedFileDigests(markdown) {
   const out = new Set();
   for (const line of String(markdown || "").split(LINE_BREAK)) {
-    const m = PICTURE_LINE.exec(line);
+    const m = FILE_LINE.exec(line);
     if (m) out.add(m[1]);
   }
   return out;
@@ -190,38 +190,51 @@ export function createAttachmentArea(prefix, cardId) {
       area.render();
     },
 
-    /** The staged pictures as { name, src }, for the review panel; only safe data URLs. */
-    pictures() {
-      return staged.filter((f) => f.kind === "image" && SAFE_IMAGE_SRC.test(f.preview || ""))
-        .map((f) => ({ name: f.name, src: f.preview, sha256: f.sha256 }));
+    /** The staged files as { name, kind, src | text, sha256 }, for the review panel: a
+     *  picture with its safe data URL, a text file with its cleaned text. */
+    files() {
+      return staged.flatMap((f) => {
+        if (f.kind === "image" && SAFE_IMAGE_SRC.test(f.preview || "")) {
+          return [{ name: f.name, kind: "image", src: f.preview, sha256: f.sha256 }];
+        }
+        if (f.kind === "text") return [{ name: f.name, kind: "text", text: f.preview || "", sha256: f.sha256 }];
+        return [];
+      });
     },
 
-    /** Show *pictures* ({ name, src, sha256 }) in the review box, or hide it. */
-    showReview(pictures) {
-      reviewed = pictures || [];
+    /** Show *files* (from files()) in the review box, or hide it. */
+    showReview(files) {
+      reviewed = files || [];
       area.drawReview(reviewed);
     },
 
-    /** Show only the pictures of the review box whose digest is still named in *markdown*,
-     *  the report text as it now stands, since a picture whose line was removed is not sent. */
+    /** Show only the files of the review box whose digest is still named in *markdown*,
+     *  the report text as it now stands, since a file whose line was removed is not sent. */
     refreshReview(markdown) {
-      const listed = listedPictureDigests(markdown);
+      const listed = listedFileDigests(markdown);
       reviewed = reviewed.filter((p) => p.sha256 && listed.has(p.sha256));
       area.drawReview(reviewed);
     },
 
-    drawReview(pictures) {
-      const box = at("review-pictures");
+    drawReview(files) {
+      const box = at("review-files");
       if (!box) return;
       box.replaceChildren();
-      const safe = (pictures || []).filter((p) => SAFE_IMAGE_SRC.test(p.src || ""));
-      if (!safe.length) { box.hidden = true; return; }
-      box.append(el("div", "sub", t("settings.bug.reviewPictures")));
-      for (const p of safe) {
-        const img = el("img", "bug-attach-thumb");
-        img.alt = p.name;
-        img.src = p.src;
-        box.append(img);
+      const shown = (files || []).filter((p) => (p.kind === "text" ? typeof p.text === "string"
+        : SAFE_IMAGE_SRC.test(p.src || "")));
+      if (!shown.length) { box.hidden = true; return; }
+      box.append(el("div", "sub", t("settings.bug.reviewFiles")));
+      for (const p of shown) {
+        if (p.kind === "text") {
+          const details = el("details", "bug-review-file");
+          details.append(el("summary", "", p.name), el("pre", "bug-attach-text", p.text));
+          box.append(details);
+        } else {
+          const img = el("img", "bug-attach-thumb");
+          img.alt = p.name;
+          img.src = p.src;
+          box.append(img);
+        }
       }
       box.hidden = false;
     },
@@ -328,7 +341,7 @@ export function createAttachmentArea(prefix, cardId) {
         const why = el("div", "sub warn", t("settings.bug.attach.notSendable", { reason: f.reason }));
         why.setAttribute("role", "alert");
         row.append(why);
-      } else if (f.kind === "image" && f.checked === false) {
+      } else if (f.checked === false) {
         row.append(el("div", "sub", t("settings.bug.attach.notChecked")));
       }
       const actions = el("div", "actions");
@@ -437,8 +450,8 @@ export function bugAttachmentIds() { return _bugArea.ids(); }
 export function bugAttachmentsBlocked() { return _bugArea.blocked(); }
 export function offerBugLeaveOut(retry) { return _bugArea.offerLeaveOut(retry); }
 export function stagedBugAttachments() { return _bugArea.staged(); }
-export function stagedPictures() { return _bugArea.pictures(); }
-export function showReviewPictures(pictures) { return _bugArea.showReview(pictures); }
+export function stagedFiles() { return _bugArea.files(); }
+export function showReviewFiles(files) { return _bugArea.showReview(files); }
 export function clearBugAttachments() { return _bugArea.clear(); }
 export function stageFile(file) { return _bugArea.stageFile(file); }
 export function stageFiles(files) { return _bugArea.stageFiles(files); }

@@ -8,7 +8,7 @@ import { pickDirectory } from "../app/picker.js";
 import { $, GIB, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
-import { bugAttachmentIds, bugAttachmentsBlocked, offerBugLeaveOut, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewPictures, stagedPictures } from "../app/bugreport-attachments.js";
+import { bugAttachmentIds, bugAttachmentsBlocked, offerBugLeaveOut, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewFiles, stagedFiles } from "../app/bugreport-attachments.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
 import { refreshModels, showKeyGate, switchModel, toastLoadResult } from "../app/models-sidebar.js";
@@ -2135,7 +2135,7 @@ function _showBugReview(markdown) {
   } else {
     _showBugSendAnyway(false);
     if (panel) panel.hidden = true;
-    showReviewPictures(null);
+    showReviewFiles(null);
     if (preview) preview.value = "";
     if (upBtn && _bugUploadWasHidden !== null) upBtn.hidden = _bugUploadWasHidden;
     _bugUploadWasHidden = null;
@@ -2208,9 +2208,9 @@ export async function submitBugReport(review) {
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.detail || r.statusText);
     const where = data.path || data.filename || t("settings.bug.unnamedReport");
-    const sentPictures = stagedPictures();
-    const picturesNote = data.pictures_folder
-      ? " " + t("settings.bug.picturesFolder", { folder: data.pictures_folder }) : "";
+    const sentFiles = stagedFiles();
+    const filesNote = data.files_folder
+      ? " " + t("settings.bug.filesFolder", { folder: data.files_folder }) : "";
     clearBugAttachments();
     // Stash the saved report so "Download report" can hand it to the tester.
     _lastBugReport = data.report_markdown
@@ -2220,10 +2220,10 @@ export async function submitBugReport(review) {
     if (review && data.report_markdown && data.report_sha256 && data.filename) {
       _reviewedBugReport = { filename: data.filename, sha256: data.report_sha256, where };
       _showBugReview(data.report_markdown);
-      showReviewPictures(sentPictures);
+      showReviewFiles(sentFiles);
       if (out) {
         out.hidden = false;
-        out.textContent = t("settings.bug.reviewPrompt", { where }) + picturesNote;
+        out.textContent = t("settings.bug.reviewPrompt", { where }) + filesNote;
       }
       return;
     }
@@ -2234,7 +2234,7 @@ export async function submitBugReport(review) {
       } else {
         const maintainerSuffix = data.maintainer
           ? t("settings.bug.maintainerSuffix", { maintainer: data.maintainer }) : "";
-        out.textContent = t("settings.bug.saved", { where }) + maintainerSuffix + picturesNote;
+        out.textContent = t("settings.bug.saved", { where }) + maintainerSuffix + filesNote;
       }
     }
     if (!review && data.saved) _clearBugFields();
@@ -3594,22 +3594,22 @@ function initFeedbackCard(kind) {
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.detail || r.statusText);
       const where = data.path || data.filename || t("settings.bug.unnamedReport");
-      const sentPictures = files.pictures();
-      const picturesNote = data.pictures_folder
-        ? " " + t("settings.bug.picturesFolder", { folder: data.pictures_folder }) : "";
+      const sentFiles = files.files();
+      const filesNote = data.files_folder
+        ? " " + t("settings.bug.filesFolder", { folder: data.files_folder }) : "";
       files.clear();
       if (review && data.report_markdown && data.report_sha256 && data.filename) {
         reviewed = { filename: data.filename, sha256: data.report_sha256, where,
           shown: data.report_markdown };
         at("preview").value = data.report_markdown;
-        files.showReview(sentPictures);
-        say(t("settings.feedback.reviewPrompt", { where }) + picturesNote);
+        files.showReview(sentFiles);
+        say(t("settings.feedback.reviewPrompt", { where }) + filesNote);
       } else if (review) {
         result.hidden = false;
         showInlineError(result, t("settings.bug.reviewUnavailable", { where }));
       } else {
         say(t("settings.bug.saved", { where }) + (data.maintainer
-          ? t("settings.bug.maintainerSuffix", { maintainer: data.maintainer }) : "") + picturesNote);
+          ? t("settings.bug.maintainerSuffix", { maintainer: data.maintainer }) : "") + filesNote);
         text.value = "";
       }
     } catch (e) {

@@ -10,7 +10,7 @@ function reply(body, status = 200) {
 }
 
 // A fetch stub that plays the server's side of the attachment routes.
-function makeFetch(log, { capability, imageSendable = false, review = null, listed = [], refuseReplace = false, listGate = null } = {}) {
+function makeFetch(log, { capability, imageSendable = false, textSendable = true, review = null, listed = [], refuseReplace = false, listGate = null } = {}) {
   let n = 0;
   return async (url, opts = {}) => {
     const u = String(url);
@@ -34,7 +34,8 @@ function makeFetch(log, { capability, imageSendable = false, review = null, list
         id: "id" + n, name: body.name, kind: image ? "image" : "text",
         mime: image ? "image/png" : "text/plain", bytes: 12, redactions: image ? 0 : 2,
         note: image ? "picture details were removed" : "secret-named values were replaced",
-        sendable: !image || imageSendable, reason: image && !imageSendable ? "wait for the server" : "",
+        sendable: image ? imageSendable : textSendable,
+        reason: (image ? imageSendable : textSendable) ? "" : "wait for the server",
         preview: image ? PNG_URL : '{"note": "hello"}', sha256: "0".repeat(64),
       });
     }
@@ -287,9 +288,9 @@ test("the review box shows only the pictures whose line is still in the report t
   const one = { name: "a.png", src: PNG_URL, sha256: "a".repeat(64) };
   const two = { name: "b.png", src: PNG_URL, sha256: "b".repeat(64) };
   area.showReview([one, two]);
-  const box = doc.getElementById("bug-review-pictures");
+  const box = doc.getElementById("bug-review-files");
   assert.equal(box.querySelectorAll("img").length, 2);
-  area.refreshReview(`text\n- b.png (image/png, 10 bytes, sha256 ${"b".repeat(64)}, picture uploaded when the report is sent)\n`);
+  area.refreshReview(`text\n- b.png (image/png, 10 bytes, sha256 ${"b".repeat(64)}, uploaded when the report is sent)\n`);
   assert.deepEqual(Array.from(box.querySelectorAll("img")).map((i) => i.alt), ["b.png"]);
   area.refreshReview("no picture lines left");
   assert.equal(box.hidden, true);
@@ -319,7 +320,7 @@ test("the hint names the limit of 5 files", async () => {
 });
 
 const REVIEW = { report_markdown: "# localm bug report: x", report_sha256: "a".repeat(64),
-  pictures_folder: "/h/bug-x.attachments" };
+  files_folder: "/h/bug-x.attachments" };
 
 test("the review step shows the pictures that will be uploaded and the folder note", async () => {
   const { window, doc } = load({ imageSendable: true, review: REVIEW });
@@ -328,7 +329,7 @@ test("the review step shows the pictures that will be uploaded and the folder no
   doc.getElementById("bug-desc").value = "it froze";
   doc.getElementById("bug-upload").click();
   await flush();
-  const box = doc.getElementById("bug-review-pictures");
+  const box = doc.getElementById("bug-review-files");
   assert.equal(box.hidden, false);
   const imgs = box.querySelectorAll("img");
   assert.equal(imgs.length, 1);
@@ -340,28 +341,28 @@ test("the review step shows the pictures that will be uploaded and the folder no
 });
 
 test("the review step hides the pictures box when the report has no pictures and again when it is closed", async () => {
-  const { window, doc } = load({ imageSendable: true, review: { ...REVIEW, pictures_folder: undefined } });
+  const { window, doc } = load({ imageSendable: true, review: { ...REVIEW, files_folder: undefined } });
   await flush();
   doc.getElementById("bug-desc").value = "it froze";
   doc.getElementById("bug-upload").click();
   await flush();
-  assert.equal(doc.getElementById("bug-review-pictures").hidden, true);
+  assert.equal(doc.getElementById("bug-review-files").hidden, true);
   assert.doesNotMatch(doc.getElementById("bug-result").textContent, /attach them yourself/);
   await window.stageFiles([file("shot.png")]);
   doc.getElementById("bug-upload").click();
   await flush();
-  assert.equal(doc.getElementById("bug-review-pictures").hidden, false);
+  assert.equal(doc.getElementById("bug-review-files").hidden, false);
   doc.getElementById("bug-cancel-send").click();
   await flush();
-  assert.equal(doc.getElementById("bug-review-pictures").hidden, true);
-  assert.equal(doc.getElementById("bug-review-pictures").children.length, 0);
+  assert.equal(doc.getElementById("bug-review-files").hidden, true);
+  assert.equal(doc.getElementById("bug-review-files").children.length, 0);
 });
 
 test("a picture that is not a safe data URL is never put in the review step", async () => {
   const { window, doc } = load();
   await flush();
-  window.showReviewPictures([{ name: "x", src: "javascript:alert(1)" }, { name: "y", src: "https://e.example/p.png" }]);
-  const box = doc.getElementById("bug-review-pictures");
+  window.showReviewFiles([{ name: "x", src: "javascript:alert(1)" }, { name: "y", src: "https://e.example/p.png" }]);
+  const box = doc.getElementById("bug-review-files");
   assert.equal(box.hidden, true);
   assert.equal(box.querySelectorAll("img").length, 0);
 });
@@ -417,14 +418,14 @@ for (const kind of ["feedback", "suggestion"]) {
 
   test(`${kind}: the review step shows the pictures and the folder note, and closing it hides them`, async () => {
     const { window, doc } = load({ imageSendable: true,
-      review: { report_markdown: "# Idea", report_sha256: "a".repeat(64), pictures_folder: "/h/s.attachments" } });
+      review: { report_markdown: "# Idea", report_sha256: "a".repeat(64), files_folder: "/h/s.attachments" } });
     await flush();
     window.setFeedbackUpload(true);
     await stageOn(window, doc, kind, "shot.png");
     doc.getElementById(`${kind}-text`).value = "Please add X";
     doc.getElementById(`${kind}-upload`).click();
     await flush();
-    const box = doc.getElementById(`${kind}-review-pictures`);
+    const box = doc.getElementById(`${kind}-review-files`);
     assert.equal(box.hidden, false);
     assert.equal(box.querySelectorAll("img").length, 1);
     assert.match(doc.getElementById(`${kind}-result`).textContent, /\/h\/s\.attachments/);
@@ -494,7 +495,7 @@ test("a file removed while the staged list is still loading does not come back",
 });
 
 const piclines = (digest, name = "a.png") =>
-  `- ${name} (image/png, 10 bytes, sha256 ${digest}, picture uploaded when the report is sent)`;
+  `- ${name} (image/png, 10 bytes, sha256 ${digest}, uploaded when the report is sent)`;
 
 test("the review keeps a picture only when its whole line is still in the text, the rule the server applies", async () => {
   const { window, doc } = load();
@@ -511,7 +512,7 @@ test("the review keeps a picture only when its whole line is still in the text, 
   const text = [piclines(a), `- b.png (image/png, 10 bytes, sha256 ${b}, edited by hand)`,
     `note: sha256 ${c} was here`, `${piclines(d, "d.png")} and more words`].join("\n") + `\u2028${piclines(e, "e.png")}`;
   area.refreshReview(text);
-  assert.deepEqual(Array.from(doc.getElementById("bug-review-pictures").querySelectorAll("img")).map((i) => i.alt),
+  assert.deepEqual(Array.from(doc.getElementById("bug-review-files").querySelectorAll("img")).map((i) => i.alt),
     ["a.png", "e.png"]);
 });
 
@@ -569,4 +570,45 @@ test("pressing save with a picture that cannot be sent offers the button on the 
   doc.getElementById("bug-upload").click();
   await flush();
   assert.ok(doc.querySelector("#bug-attach-list .actions .btn-primary"), "the button is on the card");
+});
+
+test("the review lists a text file in its cleaned form and keeps it only while its line is in the text", async () => {
+  const { window, doc } = load();
+  await flush();
+  const area = window.createAttachmentArea("bug", "sec-bugreport");
+  const d = "d".repeat(64);
+  area.showReview([{ name: "run.log", kind: "text", text: "line one\nline two", sha256: d }]);
+  const box = doc.getElementById("bug-review-files");
+  assert.equal(box.hidden, false);
+  const details = box.querySelector("details");
+  assert.equal(details.querySelector("summary").textContent, "run.log");
+  assert.equal(details.querySelector("pre").textContent, "line one\nline two");
+  area.refreshReview(`- run.log (text/plain, 20 bytes, sha256 ${d}, uploaded when the report is sent)`);
+  assert.equal(box.querySelectorAll("details").length, 1);
+  area.refreshReview("the line was taken out");
+  assert.equal(box.hidden, true);
+});
+
+test("the staged files for the review are a picture with its data URL and a text file with its cleaned text", async () => {
+  const { window } = load({ imageSendable: true, capability: { text: true, images: true, max_files: 5 } });
+  await flush();
+  await window.stageFiles([file("shot.png"), file("run.log", "x")]);
+  const files = window.stagedFiles();
+  assert.deepEqual(files.map((f) => [f.name, f.kind]), [["shot.png", "image"], ["run.log", "text"]]);
+  assert.equal(files[0].src, PNG_URL);
+  assert.equal(files[1].text, '{"note": "hello"}');
+});
+
+test("when the server takes no text files one button leaves them out, as for a picture", async () => {
+  const { window, doc } = load({ textSendable: false });
+  await flush();
+  await window.stageFiles([file("run.log", "x")]);
+  assert.ok(window.bugAttachmentsBlocked());
+  assert.match(doc.querySelector("#bug-attach-list .bug-attach-row").textContent, /Cannot be sent yet/);
+  let again = 0;
+  window.offerBugLeaveOut(() => { again += 1; });
+  doc.querySelector("#bug-attach-list .actions .btn-primary").click();
+  await flush();
+  assert.equal(window.bugAttachmentIds().length, 0);
+  assert.equal(again, 1);
 });

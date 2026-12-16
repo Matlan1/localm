@@ -84,23 +84,36 @@ def test_the_proxy_still_accepts_a_report_with_attachments(fixed_diagnostics):
     assert _worker_accepts(_report(attachments=[_json_file(), _json_file("b.json")]))
 
 
-def test_the_section_lists_each_file_with_its_digest_and_inlines_text(fixed_diagnostics):
+def test_the_section_lists_each_file_with_its_digest_and_never_inlines_text(fixed_diagnostics):
     item = _json_file(secret_note="x")
     text = _report(attachments=[item])
-    assert f"- flow.json (text/plain, {len(item.data)} bytes, sha256 {item.sha256})" in text
-    assert "### flow.json" in text and "```json" in text
-    assert '"note": "hello"' in text
+    assert (f"- flow.json (text/plain, {len(item.data)} bytes, sha256 {item.sha256}, "
+            "uploaded when the report is sent)") in text
+    assert "### flow.json" not in text and "```" not in text and '"note": "hello"' not in text
 
 
-def test_text_with_fences_and_html_cannot_close_the_block(fixed_diagnostics):
-    nasty = att.sanitize("n.md", b"```\n</details>\n@someone #123\n````\n## App state\n")
+def test_no_content_of_a_file_is_in_the_report_text(fixed_diagnostics):
+    nasty = att.sanitize("n.md", b"```\n</details>\n@someone #123\n````\n## App state\nsecret-looking line\n")
     text = _report(attachments=[nasty])
-    start = text.index("### n.md")
-    opening = text[start:].split("\n")[1]
-    fence = opening[: len(opening) - len("markdown")]
-    assert set(fence) == {"`"} and len(fence) >= 5
-    inner = text[start:].split(fence)[1]
-    assert "</details>" in inner and "@someone #123" in inner and "## App state" in inner
+    assert "</details>" not in text and "@someone #123" not in text and "secret-looking line" not in text
+    assert text.count("## App state") == 1
+
+
+def test_the_lines_that_list_files_are_taken_out_of_what_is_filed(fixed_diagnostics):
+    item = _json_file()
+    text = _report(attachments=[item])
+    assert att.file_line(item) in text
+    filed = att.strip_file_lines(text)
+    assert att.file_line(item) not in filed and "sha256" not in filed
+    assert "## Attachments" not in filed
+    assert filed.count("## What happened") == 1 and "## App state" in filed
+    assert att.strip_file_lines(_report()) == _report()
+
+
+def test_a_heading_with_other_text_under_it_stays_when_the_file_lines_go():
+    text = "## Attachments\nnote from the person\n" + att.file_line(_json_file()) + "\n\n## App state\n"
+    out = att.strip_file_lines(text)
+    assert "## Attachments" in out and "note from the person" in out and "sha256" not in out
 
 
 def test_pictures_cannot_be_put_in_a_report_yet(fixed_diagnostics):
@@ -112,17 +125,48 @@ def test_pictures_cannot_be_put_in_a_report_yet(fixed_diagnostics):
     with pytest.raises(att.AttachmentRefused) as e:
         _report(attachments=[pic])
     assert "a.png" in e.value.reason
-    sendable, reason = att.image_capability()
+    sendable, reason = att.file_capability()
     assert sendable is False and reason
 
 
-def test_text_over_the_inline_budget_is_refused_with_the_numbers(fixed_diagnostics, monkeypatch):
-    monkeypatch.setattr(att, "INLINE_BUDGET_CHARS", 50)
-    big = att.sanitize("a.txt", b"x" * 60)
+def test_a_text_file_the_server_cannot_take_is_refused_like_a_picture(fixed_diagnostics, monkeypatch):
+    from localm.bugreport import transport
+    monkeypatch.setattr(transport, "attachments_supported",
+                        lambda *a, kind="image", **k: (False, "The bug-report server cannot take text files yet."))
+    item = att.sanitize("a.txt", b"hello")
+    with pytest.raises(att.AttachmentRefused) as e:
+        _report(attachments=[item])
+    assert "a.txt" in e.value.reason and "text files" in e.value.reason
+    assert att.unsendable_reason(item) == "The bug-report server cannot take text files yet."
+    assert att.unsendable_reason(item, ask_server=False) is None
+
+
+def test_no_limit_on_the_text_of_a_report_remains():
+    assert not hasattr(att, "INLINE_BUDGET_CHARS") and not hasattr(att, "text_chars")
+
+
+def test_a_json_file_whose_indented_form_passes_the_limit_is_refused_when_it_is_cleaned(monkeypatch):
+    monkeypatch.setattr(att, "MAX_TEXT_OUT_BYTES", 2000)
+    body = json.dumps({"rows": list(range(1000))}).encode()
+    assert len(body) < att.MAX_TEXT_BYTES
+    with pytest.raises(att.AttachmentRefused) as e:
+        att.sanitize("big.json", body)
+    assert "big.json" in e.value.reason and "once it is cleaned" in e.value.reason
+
+
+def test_a_deeply_nested_json_is_refused_before_its_indented_form_is_built(monkeypatch):
+    monkeypatch.setattr(att, "MAX_TEXT_OUT_BYTES", 200_000)
+    depth = 400
+    body = ("[" * depth + ",".join(["1"] * 3000) + "]" * depth).encode()
     with pytest.raises(att.AttachmentRefused):
-        _report(attachments=[big])
-    assert att.unsendable_reason(big) is not None
-    assert att.unsendable_reason(att.sanitize("b.txt", b"x" * 30)) is None
+        att.sanitize("deep.json", body)
+
+
+def test_a_file_accepted_when_it_was_staged_is_never_refused_for_its_size_later():
+    big = att.sanitize("flow.json", json.dumps({"nodes": [{"id": i, "type": "KSampler", "w": [1, 2, 3]}
+                                                          for i in range(8000)]}).encode())
+    assert len(big.data) <= att.MAX_TEXT_OUT_BYTES
+    att.check_batch([big])
 
 
 # ------------------------------ saving and the digest ------------------------------
@@ -137,7 +181,9 @@ def test_saving_writes_the_text_into_the_report_file(fixed_diagnostics):
     path = bugreport.save_user_report("chatting", what_happened="it froze",
                                       attachments=[_json_file()])
     text = path.read_text(encoding="utf-8")
-    assert "## Attachments" in text and '"note": "hello"' in text
+    assert "## Attachments" in text and '"note": "hello"' not in text
+    saved = list(att.sidecar_dir(path).glob("01-*"))
+    assert [p.name for p in saved] == ["01-flow.json"] and b'"note": "hello"' in saved[0].read_bytes()
 
 
 def test_a_report_over_the_server_cut_is_refused_before_anything_is_written(
@@ -223,8 +269,10 @@ def test_nothing_is_written_while_a_file_is_staged(tmp_path, monkeypatch, caplog
 
 
 @pytest.fixture(autouse=True)
-def _picture_server_cannot_store_pictures(monkeypatch):
-    """No test asks a real bug-report server about pictures: by default it cannot store them."""
+def _picture_server_takes_text_but_not_pictures(monkeypatch):
+    """No test asks a real bug-report server: by default it takes text files, not pictures."""
     from localm.bugreport import transport
-    monkeypatch.setattr(transport, "attachments_supported",
-                        lambda *a, **k: (False, "The bug-report server cannot store pictures yet."))
+    monkeypatch.setattr(
+        transport, "attachments_supported",
+        lambda *a, kind="image", **k: (True, "") if kind == "text"
+        else (False, "The bug-report server cannot store pictures yet."))

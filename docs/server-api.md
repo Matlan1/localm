@@ -1147,10 +1147,10 @@ present on a headless `localm serve` with no plugins installed, not only under
 | `POST /api/bug-report` | `config:write` | Generate and save a bug report for review. |
 | `POST /api/feedback` | `config:write` | Save feedback or a suggestion for review. |
 | `POST /api/bug-report/send` | `config:write` | File a saved, reviewed report. |
-| `POST /api/bug-report/attachments` | `config:write` | Clean one file for a bug report and keep it in memory until the report is saved. Body `{name, data_b64, group, replaces}`: `group` (optional, 0 to 16 lowercase letters, anything else is a `400`) names the card the file is for, and the limits of one report (5 files, the text budget, one name once) count the files of a group only; `replaces` (optional) is the id of a file staged in the same group that this file takes the place of in one step, so it does not count against the limits, and when this file is refused the old one stays staged (`400`; an id that is not staged is a `400` too). Returns `{id, name, kind, mime, bytes, sha256, redactions, note, sendable, reason, preview}` (`preview` is the cleaned text, or a `data:` URL of the cleaned picture; `sendable` is false, with `reason`, for a picture while the bug-report server cannot store pictures or is full). `400` with the reason for a file that cannot be attached, `504` when cleaning takes too long. Nothing is written to disk. |
-| `GET /api/bug-report/attachments?group=` | `config:write` | The files staged for a card's group, oldest first, as `{"files": [...]}` with each file in the shape the staging route returns, so a page that was reloaded can show them again. A malformed `group` is a `400`. Each file belongs to the caller that staged it: only that caller, or an owner or admin key, lists, attaches or forgets it, and another caller's file is the same `400` as an unknown id. The list does not contact the bug-report server, so a picture is listed as sendable with `checked: false`; the server is asked when a picture is attached and when the report is saved. |
+| `POST /api/bug-report/attachments` | `config:write` | Clean one file for a bug report and keep it in memory until the report is saved. Body `{name, data_b64, group, replaces}`: `group` (optional, 0 to 16 lowercase letters, anything else is a `400`) names the card the file is for, and the limits of one report (5 files, one name once) count the files of a group only; `replaces` (optional) is the id of a file staged in the same group that this file takes the place of in one step, so it does not count against the limits, and when this file is refused the old one stays staged (`400`; an id that is not staged is a `400` too). Returns `{id, name, kind, mime, bytes, sha256, redactions, note, sendable, reason, preview}` (`preview` is the cleaned text, or a `data:` URL of the cleaned picture; `sendable` is false, with `reason`, for a picture while the bug-report server cannot store pictures or is full). `400` with the reason for a file that cannot be attached, `504` when cleaning takes too long. Nothing is written to disk. |
+| `GET /api/bug-report/attachments?group=` | `config:write` | The files staged for a card's group, oldest first, as `{"files": [...]}` with each file in the shape the staging route returns, so a page that was reloaded can show them again. A malformed `group` is a `400`. Each file belongs to the caller that staged it: only that caller, or an owner or admin key, lists, attaches or forgets it, and another caller's file is the same `400` as an unknown id. The list does not contact the bug-report server, so a file is listed as sendable with `checked: false`; the server is asked when a file is attached and when the report is saved. |
 | `DELETE /api/bug-report/attachments/{id}` | `config:write` | Forget a staged file. Returns `{"dropped": true}`. |
-| `GET /api/bug-report/attachments/capability` | `config:write` | What a report can carry: `{text, images, reason, max_files, max_text_bytes, max_image_bytes, inline_chars}`. `images` is asked of the bug-report server (cached for a minute) and is false, with `reason`, when it cannot store pictures or has reached its storage limit; with Network access off no connection is made and it is true. |
+| `GET /api/bug-report/attachments/capability` | `config:write` | What a report can carry: `{text, images, reason, max_files, max_text_bytes, max_image_bytes}`. `images` and `text` are asked of the bug-report server (cached for a minute) and are false, with `reason`, when it cannot store that kind of file or has reached its storage limit; with Network access off no connection is made and both are true. |
 
 **A proxy failure is reported in the body, not the status.** `GET /api/update/check`
 answers `200` with an `error` string when the proxy cannot be reached, rather than
@@ -1224,9 +1224,9 @@ Scope: `config:write`.
 Takes a JSON object. Recognised fields are `description` (alias `message`),
 `what_i_expected`, `what_happened`, `include_log`, `client` and `attachment_ids`
 (the ids `POST /api/bug-report/attachments` returned, at most 5; their cleaned text
-is put inside the saved report and each picture is kept in a folder beside it, named
-in the reply as `pictures_folder`; an unknown id, a picture while the bug-report
-server cannot store pictures, or a report longer than the bug-report server keeps is
+is kept in a folder beside the saved report, with each picture, named
+in the reply as `files_folder`; an unknown id, a file of a kind the bug-report
+server cannot store, or a report longer than the bug-report server keeps is
 a `400`). It saves the report and never files it anywhere.
 
 - At least one of `description`/`message` or `what_happened` must be non-empty,
@@ -1253,8 +1253,8 @@ Scope: `config:write`.
 
 Takes `{"kind": "feedback" | "suggestion", "text": ..., "attachment_ids": [...]}`.
 It saves the text with the localm version and the files named by `attachment_ids`
-(as `POST /api/bug-report` takes them: text files inside the saved text, pictures
-in a folder beside it, named in the reply as `pictures_folder`), and nothing else,
+(as `POST /api/bug-report` takes them: every file in a folder beside the saved text,
+named in the reply as `files_folder`), and nothing else,
 as `<kind>-<stamp>.md` and never files it anywhere. Another `kind` or an empty `text` is a `400`. The response, its path
 scrubbing and the `500`/`504` failures are those of `POST /api/bug-report`.
 

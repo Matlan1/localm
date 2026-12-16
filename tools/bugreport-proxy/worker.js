@@ -12,7 +12,7 @@
 //   GET  /update/download?id=N   stream a build asset   [UPDATE_GITHUB_TOKEN]
 //   GET  /attachments            picture storage limits  [SHARED_SECRET, ATTACHMENTS bucket]
 //   POST /attachments            store one picture       [SHARED_SECRET, ATTACHMENTS bucket]
-//   GET  /a/<key>.<png|jpg>      serve a stored picture  [no secret; only filed pictures]
+//   GET  /a/<key>.<png|jpg|txt>  serve a stored file     [no secret; only filed files]
 //
 // No token ships in the app. The issue token cannot read code; the SEPARATE update
 // token can read releases/contents but cannot write. The shared secret gates the

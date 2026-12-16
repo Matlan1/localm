@@ -37,8 +37,8 @@ MAX_TOTAL_BYTES = 8_388_608
 MAX_EDGE_PX = 4096
 #: Width times height of a picture that is decoded at all.
 MAX_PIXELS = 50_000_000
-#: Characters of file text one report carries inside its own text, all files together.
-INLINE_BUDGET_CHARS = 24_000
+#: A text file after it is cleaned (the size the bug-report server accepts for any file).
+MAX_TEXT_OUT_BYTES = 4_194_304
 #: Characters of a report the bug-report server keeps; the rest is cut.
 REPORT_MAX_CHARS = 60_000
 #: Seconds a file stays staged without being saved into a report.
@@ -199,7 +199,6 @@ _CLIENT_NAME = re.compile(
     r"(?<![\w.~\\/-])" + _PATH_PREFIX + _CLIENTS + r"(?:\.exe)?(?![\w.-])", re.IGNORECASE)
 _FIELD_SPLIT = re.compile(r",[ \t]*(?=[A-Za-z_][\w.-]{0,40}(?:[ \t]+[\w.-]{1,20}){0,3}[ \t]*[:=])")
 _FIELD_PAIR = re.compile(r"(?P<name>[A-Za-z_][\w.-]{0,40}(?:[ \t]+[\w.-]{1,20}){0,3})(?P<sep>[ \t]*[:=][ \t]*)(?P<value>.*)", re.DOTALL)
-_MODEL_LIKE = re.compile(r"[a-z][a-z0-9]{0,15}(?:[-.][a-z0-9]{1,10}){1,3}", re.IGNORECASE)
 _DESCRIPTOR_WORDS = frozenset({"type", "expires", "expiry", "ttl", "lifetime", "kind", "scheme"})
 #: Suffixes of a name written as one word (``PGPASSWORD``, ``OPENAIAPIKEY``) that make it secret.
 _JOINED_SUFFIXES = ("password", "passwd", "passphrase", "secret", "token", "apikey", "secretkey",
@@ -253,25 +252,18 @@ def _is_descriptor_name(key: str) -> bool:
     return "token" in words and any(w in _DESCRIPTOR_WORDS for w in words)
 
 
-def _plain_model_value(value) -> bool:
-    """True when *value* is a plain number or literal, or a short model-like name that has a
-    digit and a separator (``gpt-4``, ``llama-3.1-8b``): no credential."""
-    v = str(value).strip().strip("\"',")
-    return _is_figure(v) or (len(v) <= 24 and bool(_MODEL_LIKE.fullmatch(v)) and any(c.isdigit() for c in v))
-
-
 def _redacts(key: str, value) -> bool:
     """True when the value of *key* is to be replaced: *key* is secret-named, unless it names
     a count of tokens and the value is a plain number or literal, it describes a token and the
-    value is a number or one plain word, or it is a bare ``key`` and the value is plainly no
-    credential."""
+    value is a number or one plain word, or it is a bare ``key`` and the value is a plain
+    number or true/false/none."""
     if not _is_secret_key(key):
         return False
     if _is_count_name(key) and _is_figure(value):
         return False
     if _is_descriptor_name(key) and (_is_figure(value) or re.fullmatch(r"[A-Za-z]{1,16}", str(value).strip().strip("\"',"))):
         return False
-    return not (_key_words(key) == ["key"] and _plain_model_value(value))
+    return not (_key_words(key) == ["key"] and _is_figure(value))
 
 
 def _redact_fields(key: str, value: str) -> tuple:
@@ -665,6 +657,27 @@ def _reject_constant(name: str):
     raise ValueError(name)
 
 
+def _too_large_cleaned(name: str) -> AttachmentRefused:
+    return AttachmentRefused(
+        f"{name} is larger than {MAX_TEXT_OUT_BYTES // 1048576} MB once it is cleaned, "
+        "the limit for a file that is sent")
+
+
+def _dump_json(value, name: str, *, ensure_ascii: bool) -> str:
+    """*value* as indented JSON text, written piece by piece so that a document whose
+    indented form passes ``MAX_TEXT_OUT_BYTES`` is refused before it is built in memory.
+    Raises UnicodeEncodeError for a lone surrogate when *ensure_ascii* is False."""
+    encoder = json.JSONEncoder(ensure_ascii=ensure_ascii, indent=2, allow_nan=False)
+    parts = []
+    size = 0
+    for chunk in encoder.iterencode(value):
+        size += len(chunk.encode("utf-8"))
+        if size > MAX_TEXT_OUT_BYTES:
+            raise _too_large_cleaned(name)
+        parts.append(chunk)
+    return "".join(parts)
+
+
 def _sanitize_text(name: str, data: bytes, scrub) -> Attachment:
     if len(data) > MAX_TEXT_BYTES:
         raise AttachmentRefused(
@@ -696,10 +709,9 @@ def _sanitize_text(name: str, data: bytes, scrub) -> Attachment:
         else:
             value, replaced = _scrub_json(value, scrub)
             try:
-                cleaned = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False)
-                cleaned.encode("utf-8")
+                cleaned = _dump_json(value, name, ensure_ascii=False)
             except UnicodeEncodeError:
-                cleaned = json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False)
+                cleaned = _dump_json(value, name, ensure_ascii=True)
             except (ValueError, RecursionError):
                 raise AttachmentRefused(f"{name} could not be cleaned as JSON") from None
     if cleaned is None:
@@ -711,6 +723,8 @@ def _sanitize_text(name: str, data: bytes, scrub) -> Attachment:
         cleaned, replaced = _scrub_lines(text, scrub)
         replaced += csv_cells
     out = cleaned.encode("utf-8")
+    if len(out) > MAX_TEXT_OUT_BYTES:
+        raise _too_large_cleaned(name)
     note = ("secret-named values, personal paths and addresses were replaced"
             if replaced else "nothing needed replacing")
     if utf16:
@@ -852,53 +866,34 @@ def check_batch(items: Sequence[Attachment]) -> None:
 
 # ------------------------------- what can be sent -------------------------------
 
-def image_capability() -> tuple:
-    """``(sendable, reason)``: whether the bug-report server can store the pictures of a
-    report, asked of the server (``transport.attachments_supported``, cached for a
-    minute). ``reason`` says why not when ``sendable`` is False."""
+def file_capability(kind: str = "image") -> tuple:
+    """``(sendable, reason)``: whether the bug-report server can store the files of *kind*
+    (``"image"`` or ``"text"``) of a report, asked of the server
+    (``transport.attachments_supported``, cached for a minute). ``reason`` says why not
+    when ``sendable`` is False."""
     from localm.bugreport import transport
-    return transport.attachments_supported()
+    return transport.attachments_supported(kind=kind)
 
 
-def text_chars(items: Sequence[Attachment]) -> int:
-    """Characters of file text *items* put inside the report."""
-    return sum(len(i.data.decode("utf-8")) for i in items if i.kind == "text")
-
-
-def _over_budget_reason() -> str:
-    return (f"The text files of one report may total {INLINE_BUDGET_CHARS // 1000} KB "
-            "between them.")
-
-
-def unsendable_reason(item: Attachment, staged: Sequence[Attachment] = (), *,
-                      ask_server: bool = True) -> Optional[str]:
-    """Why *item* cannot be sent in a report that also carries the *staged* files, or
-    None when it can: a picture while pictures cannot be sent, or file text that
-    passes ``INLINE_BUDGET_CHARS`` with the text of *staged*. A picture is checked by
-    asking the bug-report server (a blocking request, so call this off the event loop);
-    with *ask_server* False no request is made and only the local limits are checked."""
-    if item.kind == "image":
-        if not ask_server:
-            return None
-        sendable, reason = image_capability()
-        return None if sendable else reason
-    if text_chars([item, *staged]) > INLINE_BUDGET_CHARS:
-        return _over_budget_reason()
-    return None
+def unsendable_reason(item: Attachment, *, ask_server: bool = True) -> Optional[str]:
+    """Why *item* cannot be sent with a report, or None when it can: the bug-report server
+    cannot store files of its kind. The server is asked (a blocking request, so call this
+    off the event loop); with *ask_server* False no request is made."""
+    if not ask_server:
+        return None
+    sendable, reason = file_capability(item.kind)
+    return None if sendable else reason
 
 
 def ensure_sendable(items: Sequence[Attachment]) -> None:
     """Raise AttachmentRefused when *items* cannot all be sent: a limit of
-    ``check_batch``, a picture while pictures cannot be sent, or more file text than
-    ``INLINE_BUDGET_CHARS`` in all."""
+    ``check_batch``, or a kind of file the bug-report server cannot store."""
     check_batch(items)
-    for item in items:
-        if item.kind == "image":
-            reason = unsendable_reason(item)
-            if reason:
-                raise AttachmentRefused(f"{item.name}: {reason}")
-    if text_chars(items) > INLINE_BUDGET_CHARS:
-        raise AttachmentRefused(_over_budget_reason())
+    for kind in dict.fromkeys(i.kind for i in items):
+        sendable, reason = file_capability(kind)
+        if not sendable:
+            names = ", ".join(i.name for i in items if i.kind == kind)
+            raise AttachmentRefused(f"{names}: {reason}")
 
 
 # ------------------------------- staging -------------------------------
@@ -1011,57 +1006,52 @@ STAGED = Staging()
 
 # ------------------------------- the report section -------------------------------
 
-_LANG = {".json": "json", ".yaml": "yaml", ".yml": "yaml", ".md": "markdown", ".csv": "csv"}
+def _file_line(name: str, mime: str, size: int, digest: str) -> str:
+    return f"- {name} ({mime}, {size} bytes, sha256 {digest}, uploaded when the report is sent)"
 
 
-def _fence(text: str) -> str:
-    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
-    return "`" * max(3, longest + 1)
+def file_line(item: Attachment) -> str:
+    """The line a report carries for the file *item*."""
+    return _file_line(item.name, item.mime, len(item.data), item.sha256)
 
 
-def _picture_line(name: str, mime: str, size: int, digest: str) -> str:
-    return f"- {name} ({mime}, {size} bytes, sha256 {digest}, picture uploaded when the report is sent)"
+_FILE_LINE = re.compile(
+    r"^- .+ \((?:image/(?:png|jpeg)|text/plain), \d+ bytes, sha256 [0-9a-f]{64}, "
+    r"uploaded when the report is sent\)$")
 
 
-def picture_line(item: Attachment) -> str:
-    """The line a report carries for the picture *item*."""
-    return _picture_line(item.name, item.mime, len(item.data), item.sha256)
+def file_lines(text: str) -> list:
+    """The lines of *text* that list a file to upload, in order."""
+    return [line for line in text.splitlines() if _FILE_LINE.match(line)]
 
 
-_PICTURE_LINE = re.compile(
-    r"^- .+ \(image/(?:png|jpeg), \d+ bytes, sha256 [0-9a-f]{64}, "
-    r"picture uploaded when the report is sent\)$")
-
-
-def picture_lines(text: str) -> list:
-    """The lines of *text* that list a picture to upload, in order."""
-    return [line for line in text.splitlines() if _PICTURE_LINE.match(line)]
+def strip_file_lines(text: str) -> str:
+    """*text* without its file lines and without the ``## Attachments`` heading they leave
+    empty: what the issue shows is only the links the server adds."""
+    lines = [line for line in text.split("\n") if not _FILE_LINE.match(line.rstrip("\r"))]
+    out: list = []
+    for i, line in enumerate(lines):
+        if line.strip() == "## Attachments":
+            rest = next((later for later in lines[i + 1:] if later.strip()), "")
+            if not rest or rest.startswith("#"):
+                continue
+        out.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out))
 
 
 def report_section(items: Sequence[Attachment]) -> list:
     """The ``## Attachments`` lines of a report: one line per file (name, type, size,
-    sha256; a picture's line ends ``picture uploaded when the report is sent``), then each text file under
-    its own heading inside a code fence longer than any run of backticks in the text.
-    Raises AttachmentRefused through ``ensure_sendable`` when the files cannot be sent."""
+    sha256), which the person reviews and can remove to leave a file out. The contents of
+    the files are not part of the report text. Raises AttachmentRefused through
+    ``ensure_sendable`` when the files cannot be sent."""
     ensure_sendable(items)
-    lines = ["## Attachments"]
-    for item in items:
-        lines.append(picture_line(item) if item.kind == "image"
-                     else f"- {item.name} ({item.mime}, {len(item.data)} bytes, sha256 {item.sha256})")
-    for item in items:
-        if item.kind == "image":
-            continue
-        text = item.data.decode("utf-8").rstrip("\n")
-        fence = _fence(text)
-        lang = _LANG.get(os.path.splitext(item.name)[1].lower(), "text")
-        lines += ["", f"### {item.name}", f"{fence}{lang}", text, fence]
-    return lines
+    return ["## Attachments", *(file_line(item) for item in items)]
 
 
 # ------------------------------- pictures saved beside a report -------------------------------
 
 _MANIFEST = "manifest.json"
-_PICTURE_FILE = re.compile(r"^\d{2}-[A-Za-z0-9._-]{1,64}$")
+_SAVED_FILE = re.compile(r"^\d{2}-[A-Za-z0-9._-]{1,64}$")
 
 
 def sidecar_dir(report_path) -> Path:
@@ -1085,11 +1075,11 @@ def _restrict(path: Path, mode: int) -> None:
 
 
 def save_sidecar(report_path, items: Sequence[Attachment]) -> None:
-    """Write the pictures among *items* into ``sidecar_dir(report_path)``, one file each
+    """Write the files of *items* into ``sidecar_dir(report_path)``, one file each
     and a manifest last, the folder readable by its owner only (0700) and each file 0600
-    like the report (on Linux and macOS; on Windows they keep the rights of the folder). Does nothing when there is no picture. Raises OSError when a file
+    like the report (on Linux and macOS; on Windows they keep the rights of the folder). Does nothing when there is no file. Raises OSError when a file
     cannot be written; the folder is removed first in that case."""
-    pictures = [i for i in items if i.kind == "image"]
+    pictures = list(items)
     if not pictures:
         return
     folder = sidecar_dir(report_path)
@@ -1124,31 +1114,31 @@ def remove_sidecar(report_path) -> Optional[str]:
     return None
 
 
-def _unmatched_picture_lines(report_text: str, loaded: Sequence[Attachment]) -> list:
-    """The picture lines of *report_text* that no picture of *loaded* belongs to."""
-    have = {picture_line(p) for p in loaded}
-    return [line for line in picture_lines(report_text) if line not in have]
+def _unmatched_file_lines(report_text: str, loaded: Sequence[Attachment]) -> list:
+    """The file lines of *report_text* that no file of *loaded* belongs to."""
+    have = {file_line(p) for p in loaded}
+    return [line for line in file_lines(report_text) if line not in have]
 
 
-def load_pictures(report_path, report_text: str, *, require_all: bool = False) -> list:
-    """The pictures saved beside *report_path* whose line is still in *report_text*, as
-    ``Attachment`` objects in the order they were saved. A picture whose line was removed
-    from the report is not returned. With *require_all*, every picture line of the report
-    must belong to a returned picture. Raises AttachmentRefused, naming the file, when the
-    manifest cannot be read or a picture is missing, unreadable, or no longer has the
-    digest it was saved with, and, with *require_all*, when the report lists a picture
+def load_files(report_path, report_text: str, *, require_all: bool = False) -> list:
+    """The files saved beside *report_path* whose line is still in *report_text*, as
+    ``Attachment`` objects in the order they were saved. A file whose line was removed
+    from the report is not returned. With *require_all*, every file line of the report
+    must belong to a returned file. Raises AttachmentRefused, naming the file, when the
+    manifest cannot be read or a file is missing, unreadable, or no longer has the
+    digest it was saved with, and, with *require_all*, when the report lists a file
     that is not saved with it."""
-    out = _load_listed_pictures(report_path, report_text)
+    out = _load_listed_files(report_path, report_text)
     if require_all:
-        missing = _unmatched_picture_lines(report_text, out)
+        missing = _unmatched_file_lines(report_text, out)
         if missing:
             raise AttachmentRefused(
-                f"The report lists {len(missing)} picture(s) that are not saved with it, so it "
-                "was not sent. Attach the pictures again, or remove their lines from the report.")
+                f"The report lists {len(missing)} file(s) that are not saved with it, so it "
+                "was not sent. Attach the files again, or remove their lines from the report.")
     return out
 
 
-def _load_listed_pictures(report_path, report_text: str) -> list:
+def _load_listed_files(report_path, report_text: str) -> list:
     folder = sidecar_dir(report_path)
     if not folder.is_dir():
         return []
@@ -1156,9 +1146,9 @@ def _load_listed_pictures(report_path, report_text: str) -> list:
         entries = json.loads((folder / _MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as e:
         raise AttachmentRefused(
-            "The pictures saved with this report cannot be read. Attach them again.") from e
+            "The files saved with this report cannot be read. Attach them again.") from e
     if not isinstance(entries, list):
-        raise AttachmentRefused("The pictures saved with this report cannot be read. Attach them again.")
+        raise AttachmentRefused("The files saved with this report cannot be read. Attach them again.")
     lines = set(report_text.splitlines())
     out = []
     for entry in entries:
@@ -1166,19 +1156,19 @@ def _load_listed_pictures(report_path, report_text: str) -> list:
             name, mime, digest, size, file = (entry["name"], entry["mime"], entry["sha256"],
                                               entry["bytes"], entry["file"])
         except (KeyError, TypeError):
-            raise AttachmentRefused("The pictures saved with this report cannot be read. Attach them again.") from None
+            raise AttachmentRefused("The files saved with this report cannot be read. Attach them again.") from None
         ok = all(isinstance(v, str) for v in (name, mime, digest, file)) and isinstance(size, int)
-        if not ok or not _PICTURE_FILE.match(file):
-            raise AttachmentRefused("The pictures saved with this report cannot be read. Attach them again.")
-        shown = Attachment(name=name, kind="image", mime=mime, data=b"", sha256=digest,
-                           redactions=0, note="")
-        expected = _picture_line(name, mime, size, digest)
+        if not ok or not _SAVED_FILE.match(file):
+            raise AttachmentRefused("The files saved with this report cannot be read. Attach them again.")
+        shown = Attachment(name=name, kind="image" if mime.startswith("image/") else "text", mime=mime,
+                           data=b"", sha256=digest, redactions=0, note="")
+        expected = _file_line(name, mime, size, digest)
         if expected not in lines:
             continue
         try:
             data = (folder / file).read_bytes()
         except OSError as e:
-            raise AttachmentRefused(f"{name} is missing from this report's saved pictures. "
+            raise AttachmentRefused(f"{name} is missing from this report's saved files. "
                                     "Attach it again.") from e
         if _digest(data) != digest or len(data) != size:
             raise AttachmentRefused(f"{name} changed after it was saved. Attach it again.")
