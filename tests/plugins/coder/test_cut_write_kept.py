@@ -189,7 +189,9 @@ def test_an_unclear_continuation_is_held_and_placed_by_start_line_alone(tmp_path
     assert asked and "Is this the rest (start_line 4) or the whole file again" in asked[0]
 
 
-def test_a_write_of_another_path_leaves_the_kept_part_and_the_run_names_it(tmp_path):
+def test_a_write_of_another_path_leaves_the_kept_part_and_the_run_names_it(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALM_MODE", "privacy")
     fmt, model = JSON
     agent = _agent(tmp_path, fmt, model)
     _replies_were(agent.backend)
