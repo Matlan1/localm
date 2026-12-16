@@ -433,7 +433,9 @@ def test_when_the_ram_create_fails_too_the_context_is_refused_and_nothing_is_lef
     with patch("localm.inference.backends.llamacpp.llama.api", api):
         with pytest.raises(RuntimeError, match="even with the KV cache in system RAM"):
             llm._prefill_fresh_context(list(range(100)), needed=5000, ram_fallback=True)
-    assert api.llama_init_from_model.call_count == 2
+    # The new window and then the previous one, each in VRAM and then in RAM.
+    assert api.llama_init_from_model.call_count == 4
+    assert llm._ctx_ptr is None
     assert gpu.snapshot() == before
 
 
