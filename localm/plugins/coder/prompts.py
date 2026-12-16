@@ -385,6 +385,11 @@ RULES
 #  Public API
 # ---------------------------------------------------------------------------
 
+# The coder's own tools for finding, listing and reading files, in the order
+# the shell line names them.
+_FILE_TOOLS = ("grep", "search_files", "list_dir", "read_file")
+
+
 def _display_cwd(cwd) -> str:
     """The working directory as shown to the model: home-anchored (``~/proj/app``)
     when under the user's home, else just the project folder name. Keeps the OS
@@ -564,7 +569,8 @@ def build_system_prompt(
         identity += "\n" + language_line
     if "run_shell" not in disabled_tools:
         from .tools.base import shell_facts
-        identity += "\n" + shell_facts()
+        identity += "\n" + shell_facts(
+            t for t in _FILE_TOOLS if t not in disabled_tools)
     extra_section = (compose("\n", extra_tool_docs, "\n")
                      if extra_tool_docs else "")
 

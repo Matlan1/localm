@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional, Union
+from typing import Callable, Iterable, Optional, Union
 
 from localm import pathsafe
 
@@ -539,11 +539,17 @@ def system_name() -> str:
     return {"Darwin": "macOS"}.get(name, name)
 
 
-def shell_facts() -> str:
-    """One sentence for the model: the system its commands run on, the shell
-    that runs them, and on Windows which commands to use there."""
+def shell_facts(file_tools: Iterable[str] = ()) -> str:
+    """The text that tells the model the system its commands run on and the
+    shell that runs them; then, when *file_tools* (names of the coder's own
+    tools for finding, listing and reading files) is not empty, to use those
+    instead of a command; and on Windows which commands to use there."""
     text = (f"Commands run on {system_name()}, through {shell_name()} unless a "
             f"plain command names a program found on the PATH.")
+    tools = list(file_tools)
+    if tools:
+        named = tools[0] if len(tools) == 1 else ", ".join(tools[:-1]) + " and " + tools[-1]
+        text += f" To find, list or read files, use {named}, not a command."
     if sys.platform == "win32":
         text += (" Use Windows commands (dir, type, findstr, where, copy, del) and "
                  "cmd.exe syntax: Unix commands such as ls, cat, grep, head or "

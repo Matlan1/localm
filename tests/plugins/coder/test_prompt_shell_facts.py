@@ -24,13 +24,23 @@ def _prompt(**kw) -> str:
 ])
 def test_every_prompt_names_the_system_and_the_shell(kw):
     prompt = _prompt(**kw)
-    assert base.shell_facts() in prompt
+    assert base.shell_facts(("grep", "search_files", "list_dir", "read_file")) in prompt
+    assert "use grep, search_files, list_dir and read_file, not a command" in prompt
     assert f"Commands run on {base.system_name()}" in prompt
     assert base.shell_name() in prompt
 
 
 def test_a_session_without_the_shell_is_not_told_about_it():
-    assert base.shell_facts() not in _prompt(disabled_tools=frozenset({"run_shell"}))
+    prompt = _prompt(disabled_tools=frozenset({"run_shell"}))
+    assert f"Commands run on {base.system_name()}" not in prompt
+
+
+def test_only_the_file_tools_the_session_has_are_named():
+    prompt = _prompt(disabled_tools=frozenset({"grep", "search_files"}))
+    assert "To find, list or read files, use list_dir and read_file, not a command." in prompt
+    none = _prompt(disabled_tools=frozenset({"grep", "search_files", "list_dir", "read_file"}))
+    assert f"Commands run on {base.system_name()}" in none
+    assert "To find, list or read files" not in none
 
 
 def test_run_shell_describes_the_system_and_shell_where_native_tools_read_it():
