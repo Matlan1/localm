@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- **`localm doctor` says why the graphics adapters could not be listed.** On Linux without `lspci` it said only "the display-adapter enumeration did not run"; it now names `lspci` and the pciutils package that provides it, or says that `lspci` ran and failed. On Windows it names PowerShell and wmic.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added
