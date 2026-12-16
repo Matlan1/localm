@@ -5,7 +5,8 @@ localm generates music without ComfyUI through its built-in native backend, whic
 [KoboldCpp](https://github.com/LostRuins/koboldcpp) (AGPL-3.0), whose music engine is
 built on [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (MIT). It runs in a
 separate process, needs no Python ML stack, and works on CPU and on CUDA, Vulkan and
-Metal GPUs.
+Metal GPUs. (ACE-Step v1 checkpoints run on localm's own PyTorch worker instead and need
+the packages listed below.)
 
 ## Which backend runs
 
@@ -67,8 +68,12 @@ Paths and model names are owner-only settings. Network (UNC) and device paths ar
   its own text encoder, DCAE and vocoder, so those slots grey out), with `--diffusion-model`
   on `localm music`, or as the diffusion model in Settings. It needs PyTorch and the
   Hugging Face packages, as [gpu-setup.md](gpu-setup.md) describes under "HuggingFace
-  Transformers (PyTorch)"; a missing package is named when a job starts. A v1 file that holds
-  only the transformer is listed on the page with what it lacks.
+  Transformers (PyTorch)"; a missing package (protobuf always, py3langid when the lyrics
+  have words, pypinyin for Chinese lyrics) is named before anything loads and before a chat
+  model is unloaded. A v1 file that holds only the transformer is listed on the page with
+  what it lacks. Lyrics longer than 4096 tokens and values the model cannot take (a
+  non-finite or out-of-range guidance scale, more than 200 steps) are refused at the start
+  too. Tags beyond 256 tokens are cut, and the job and the track's details say so.
 - ACE-Step v1 songs run from 3 to 240 seconds, with no planner. The worker decodes the audio
   in windows of 64 to 96 latent frames sized to the free VRAM (the peak stays within 70% of
   the card), stays loaded between songs, and exits after 10 minutes without one, on Stop, or
@@ -80,15 +85,26 @@ Paths and model names are owner-only settings. Network (UNC) and device paths ar
   decay with a minimum scale, double-condition text and lyric scales, lyrics strength, three
   switches that turn off the weakened unconditional branches, and a step list that runs
   chosen steps of a longer schedule (euler and pingpong). Default 60 steps and guidance 15.
-  The ComfyUI sigma scheduler names have no meaning for ACE-Step v1 and are refused.
+  The ComfyUI sigma scheduler names have no meaning for ACE-Step v1 and are refused. A value
+  the sampler would ignore under the others you set (the step count with a step list, omega
+  with pingpong, the guidance scale, type, decay and minimum with text and lyric guidance,
+  the lyrics strength without lyrics, and the like) does not stop the job: the page greys
+  its control with the reason, and the job's log, its answer and the track's details name
+  each one.
+- Without a usable GPU (an installed PyTorch built without GPU support, or no GPU) ACE-Step
+  v1 runs on the CPU in float32: it needs about 16 GB of free memory the machine can still
+  commit, is far slower, keeps a loaded chat model loaded, and says which of the two cases
+  it is before it starts. It is refused up front when the machine cannot hold it, and a job
+  is stopped only after an hour without any progress report.
 - Style tags, optional lyrics, duration, seed, steps, CFG and shift. ComfyUI-only inputs
   (workflow model picks, sampler and scheduler for ACE-Step 1.5, lyrics strength for 1.5)
   are refused with a reason rather than ignored. Per-component GPU placement applies to ComfyUI only; with it turned
   on, a native job says so and loads each model on one GPU.
 - A track that comes back broken (no sound, or stuck at full scale, which some GPUs produce
-  for some prompts) is never saved. With the runtime on `auto` the job generates it again on
-  the next backend, ending on the CPU, and says so; with an explicit runtime the job fails
-  and suggests the CPU runtime.
+  for some prompts) is never saved. For ACE-Step 1.5, with the runtime on `auto` the job
+  generates it again on the next backend, ending on the CPU, and says so; with an explicit
+  runtime the job fails and suggests the CPU runtime. An ACE-Step v1 job that comes back
+  broken fails with the reason and is not retried.
 - The planner picks tempo, key and structure first and ends the song itself, so a track
   usually comes out up to a few seconds shorter than requested; the job says by how much.
   Without the planner the length is exact, but the music often ends early and the rest is

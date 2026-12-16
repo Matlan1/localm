@@ -416,10 +416,11 @@ def unsupported_music(reg: Optional[dict] = None) -> list:
 
 def make_music_router(plugin_backend) -> APIRouter:
     """``GET /api/music/native-models``: ``{"components", "unsupported",
-    "current"}`` - the registered files for each ACE-Step component
-    (``music_options``), the registered music checkpoints the native backend
-    cannot run with a reason (``unsupported_music``), and the settings' current
-    choice (file names only)."""
+    "current", "current_engine"}`` - the registered files for each
+    ACE-Step component (``music_options``), the registered music checkpoints the
+    native backend cannot run with a reason (``unsupported_music``), the settings'
+    current choice (file names only), the engine that choice runs on
+    (``"acestep-v1"`` or ``""``, whatever way the setting names the file)."""
     router = APIRouter()
 
     @router.get("/api/music/native-models")
@@ -433,9 +434,14 @@ def make_music_router(plugin_backend) -> APIRouter:
             from localm.media.koboldcpp.models import shown_name
             s = plugin_backend.settings(load_config())
             blk = s.get("native") if isinstance(s.get("native"), dict) else {}
-            return {"components": music_options(),
-                    "unsupported": unsupported_music(),
-                    "current": {k: shown_name(str(blk.get(k) or "")) for k in MUSIC_KEYS}}
+            from localm.config import load_registry
+            from localm.media.acestep_v1 import choice as v1
+            reg = load_registry()
+            return {"components": music_options(reg),
+                    "unsupported": unsupported_music(reg),
+                    "current": {k: shown_name(str(blk.get(k) or "")) for k in MUSIC_KEYS},
+                    "current_engine": (v1.PICKER_ENGINE
+                                       if v1.checkpoint_for(str(blk.get("dit") or ""), reg) else "")}
         try:
             return await run_in_threadpool_bounded(_read, timeout=30.0)
         except ThreadCallTimeout as e:

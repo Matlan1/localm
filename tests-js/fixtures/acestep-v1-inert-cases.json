@@ -1,0 +1,246 @@
+[
+ {
+  "name": "steps with a step list",
+  "given": {
+   "steps": 20,
+   "oss_steps": "4, 8, 12"
+  },
+  "inert": {
+   "steps": "steps_list"
+  }
+ },
+ {
+  "name": "a step list alone",
+  "given": {
+   "oss_steps": "4, 8"
+  },
+  "inert": {}
+ },
+ {
+  "name": "omega with pingpong",
+  "given": {
+   "scheduler": "pingpong",
+   "omega": 5
+  },
+  "inert": {
+   "omega": "omega_pingpong"
+  }
+ },
+ {
+  "name": "omega with euler",
+  "given": {
+   "scheduler": "euler",
+   "omega": 5
+  },
+  "inert": {}
+ },
+ {
+  "name": "omega with heun",
+  "given": {
+   "scheduler": "heun",
+   "omega": 6
+  },
+  "inert": {}
+ },
+ {
+  "name": "guidance scale 1 turns guidance off",
+  "given": {
+   "guidance": 1,
+   "guidance_type": "cfg",
+   "guidance_interval": 0.7,
+   "min_guidance": 2,
+   "erg_tag": false
+  },
+  "inert": {
+   "guidance_type": "guidance_off",
+   "guidance_interval": "guidance_off",
+   "min_guidance": "guidance_off",
+   "erg_tag": "guidance_off"
+  }
+ },
+ {
+  "name": "guidance scale 1 alone",
+  "given": {
+   "guidance": 1
+  },
+  "inert": {}
+ },
+ {
+  "name": "double condition drops the single-scale inputs",
+  "given": {
+   "text_guidance": 2.5,
+   "lyric_guidance": 3,
+   "guidance": 7,
+   "guidance_type": "cfg",
+   "guidance_decay": 0.4,
+   "min_guidance": 2
+  },
+  "inert": {
+   "guidance": "double",
+   "guidance_type": "double",
+   "guidance_decay": "double",
+   "min_guidance": "double"
+  }
+ },
+ {
+  "name": "double condition alone",
+  "given": {
+   "text_guidance": 2.5,
+   "lyric_guidance": 3
+  },
+  "inert": {}
+ },
+ {
+  "name": "text guidance without lyric guidance",
+  "given": {
+   "text_guidance": 2.5
+  },
+  "inert": {
+   "text_guidance": "pair"
+  }
+ },
+ {
+  "name": "text guidance at 1 with lyric guidance",
+  "given": {
+   "text_guidance": 1.0,
+   "lyric_guidance": 3
+  },
+  "inert": {
+   "text_guidance": "pair",
+   "lyric_guidance": "pair"
+  }
+ },
+ {
+  "name": "minimum guidance without decay",
+  "given": {
+   "min_guidance": 2
+  },
+  "inert": {
+   "min_guidance": "decay_needed"
+  }
+ },
+ {
+  "name": "minimum guidance with decay",
+  "given": {
+   "min_guidance": 2,
+   "guidance_decay": 0.4
+  },
+  "inert": {}
+ },
+ {
+  "name": "decay and minimum on a single guided step",
+  "given": {
+   "steps": 2,
+   "min_guidance": 2,
+   "guidance_decay": 0.5
+  },
+  "inert": {
+   "min_guidance": "single_step",
+   "guidance_decay": "single_step"
+  }
+ },
+ {
+  "name": "guidance type with an empty guidance interval",
+  "given": {
+   "guidance_interval": 0,
+   "guidance_type": "cfg"
+  },
+  "inert": {
+   "guidance_type": "no_guided_steps"
+  }
+ },
+ {
+  "name": "guidance scale with an empty guidance interval",
+  "given": {
+   "guidance_interval": 0,
+   "guidance": 7
+  },
+  "inert": {
+   "guidance": "no_guided_steps"
+  }
+ },
+ {
+  "name": "tag weakening off with lyric weakening off",
+  "given": {
+   "erg_lyric": false,
+   "erg_tag": false
+  },
+  "inert": {
+   "erg_tag": "erg_lyric_off"
+  }
+ },
+ {
+  "name": "lyric weakening off alone",
+  "given": {
+   "erg_lyric": false
+  },
+  "inert": {}
+ },
+ {
+  "name": "tag weakening left on",
+  "given": {
+   "erg_tag": true,
+   "erg_lyric": false
+  },
+  "inert": {}
+ },
+ {
+  "name": "a full valid heun setup",
+  "given": {
+   "steps": 24,
+   "guidance": 7,
+   "scheduler": "heun",
+   "omega": 6,
+   "guidance_type": "cfg_star",
+   "guidance_interval": 0.7,
+   "guidance_decay": 0.4,
+   "min_guidance": 2,
+   "erg_tag": false,
+   "erg_diffusion": false
+  },
+  "inert": {}
+ },
+ {
+  "name": "every control of a double condition run",
+  "given": {
+   "scheduler": "heun",
+   "omega": 6,
+   "guidance_type": "cfg_star",
+   "guidance_interval": 0.7,
+   "guidance_decay": 0.4,
+   "min_guidance": 2,
+   "text_guidance": 2.5,
+   "lyric_guidance": 3,
+   "erg_tag": false,
+   "steps": 24
+  },
+  "inert": {
+   "guidance_type": "double",
+   "guidance_decay": "double",
+   "min_guidance": "double"
+  }
+ },
+ {
+  "name": "lyrics strength without lyrics",
+  "given": {
+   "lyrics_strength": 1.5
+  },
+  "lyrics_blank": true,
+  "inert": {
+   "lyrics_strength": "lyrics_blank"
+  }
+ },
+ {
+  "name": "lyrics strength with lyrics",
+  "given": {
+   "lyrics_strength": 1.5
+  },
+  "lyrics_blank": false,
+  "inert": {}
+ },
+ {
+  "name": "nothing set",
+  "given": {},
+  "inert": {}
+ }
+]

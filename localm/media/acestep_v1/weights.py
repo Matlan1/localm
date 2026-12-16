@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from . import V1Error
 
-_VENDOR = Path(__file__).parent / "vendor"
+VENDOR = Path(__file__).parent / "vendor"
 DIT_PREFIX = "model.diffusion_model."
 UMT5_PREFIX = "text_encoders.umt5base.transformer."
 SPIECE_KEY = "text_encoders.spiece_model"
@@ -92,8 +92,21 @@ def load_into(module, handle, prefix: str, tolerated=()) -> None:
 
 
 def _config(name: str) -> dict:
-    data = json.loads((_VENDOR / "configs" / name).read_text(encoding="utf-8"))
+    data = json.loads((VENDOR / "configs" / name).read_text(encoding="utf-8"))
     return {k: v for k, v in data.items() if not k.startswith("_")}
+
+
+def float32_bytes(path: str) -> int:
+    """Bytes the transformer, UMT5 encoder, autoencoder and vocoder of the checkpoint at
+    *path* take as float32 weights, from the file's header alone."""
+    import math
+
+    from safetensors import safe_open
+
+    prefixes = (DIT_PREFIX, UMT5_PREFIX, DCAE_PREFIX, VOCODER_PREFIX)
+    with safe_open(path, "pt") as handle:
+        return sum(math.prod(handle.get_slice(key).get_shape()) * 4
+                   for key in handle.keys() if key.startswith(prefixes))
 
 
 @contextlib.contextmanager
@@ -147,7 +160,7 @@ def load_components(path: str, device: str, dtype) -> Components:
         load_into(dcae, handle, DCAE_PREFIX)
         load_into(vocoder, handle, VOCODER_PREFIX, tolerated=VOCODER_UNUSED)
         spiece = bytes(handle.get_tensor(SPIECE_KEY).cpu().numpy().tobytes())
-    lyric_tokenizer = Tokenizer.from_file(str(_VENDOR / "vocab.json"))
+    lyric_tokenizer = Tokenizer.from_file(str(VENDOR / "vocab.json"))
     if lyric_tokenizer.get_vocab_size() != dit.lyric_embs.num_embeddings:
         raise V1Error("The lyric vocabulary does not match this checkpoint's transformer")
     return Components(dit, umt5, dcae, vocoder, build_tokenizer(spiece), lyric_tokenizer)

@@ -15,7 +15,8 @@ function setup({ current = {}, native = true } = {}) {
     calls.push({ url: u, opts });
     const ok = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => "" });
     if (u.startsWith("/api/music/native-models")) {
-      return ok({ components: { dit: [V1, DIT15], text_encoder: [], vae: [], lm: [] }, unsupported: [], current });
+      return ok({ components: { dit: [V1, DIT15], text_encoder: [], vae: [], lm: [] }, unsupported: [], current,
+        current_engine: current.dit === V1.name ? "acestep-v1" : "" });
     }
     if (u.startsWith("/api/music/backend")) {
       return ok({ choice: "auto", active: native ? "native" : "comfy", native: { models: {}, missing: [], runtime: {} } });
@@ -63,26 +64,28 @@ test("every v1 control reaches the request and defaults are left out", async () 
   const $ = (id) => win.document.getElementById(id);
   runScript(win, "globalThis.__none = JSON.stringify(musicV1Fields());");
   assert.deepEqual(JSON.parse(win.__none), {});
-  $("music-v1-sampler").value = "pingpong";
+  $("music-v1-sampler").value = "heun";
   $("music-v1-guidance-type").value = "cfg_star";
   const numbers = { "music-v1-lyrics-strength": "1.5", "music-v1-omega": "4", "music-v1-interval": "0.8",
-    "music-v1-decay": "0.5", "music-v1-min-guidance": "2", "music-v1-text-guidance": "2",
-    "music-v1-lyric-guidance": "3" };
+    "music-v1-decay": "0.5", "music-v1-min-guidance": "2" };
   for (const [id, v] of Object.entries(numbers)) $(id).value = v;
-  $("music-v1-erg-lyric").checked = false;
+  $("music-v1-erg-tag").checked = false;
+  $("music-v1-erg-diffusion").checked = false;
   $("music-v1-oss-steps").value = "10, 20, 60";
+  $("music-lyrics").value = "[verse]\nla";
+  $("view-music").dispatchEvent(new win.Event("input", { bubbles: true }));
   runScript(win, "globalThis.__f = JSON.stringify(musicV1Fields());");
   assert.deepEqual(JSON.parse(win.__f), {
-    sampler_name: "pingpong", lyrics_strength: 1.5,
+    sampler_name: "heun", lyrics_strength: 1.5,
     acestep_v1: { guidance_type: "cfg_star", omega: 4, guidance_interval: 0.8, guidance_decay: 0.5,
-                  min_guidance: 2, text_guidance: 2, lyric_guidance: 3, erg_lyric: false, oss_steps: "10, 20, 60" },
+                  min_guidance: 2, erg_tag: false, erg_diffusion: false, oss_steps: "10, 20, 60" },
   });
   $("music-tags").value = "lofi";
   $("music-generate").click();
   await tick(); await tick();
   const post = calls.find((c) => c.url === "/api/music");
   const body = JSON.parse(post.opts.body);
-  assert.equal(body.sampler_name, "pingpong");
+  assert.equal(body.sampler_name, "heun");
   assert.equal(body.acestep_v1.guidance_type, "cfg_star");
   assert.deepEqual(body.native_models, { dit: "ace_step_v1_3.5b" });
 });

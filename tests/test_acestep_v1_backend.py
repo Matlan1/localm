@@ -62,6 +62,7 @@ def calls(monkeypatch):
     def fake_generate(self, model_path, request, out_path, **kw):
         counts["runner"] += 1
         counts["request"] = request
+        counts["kw"] = kw
         import wave
         with wave.open(str(out_path), "wb") as w:
             w.setnchannels(2)
@@ -161,15 +162,157 @@ def test_v1_accepts_lyrics_strength_but_a_1_5_job_still_refuses_it_and_both_refu
 def test_v1_sampler_and_every_reference_option_reach_the_engine_and_the_sidecar(reg, calls, tmp_path):
     out = tmp_path / "t.wav"
     chosen = {"guidance_type": "cfg_star", "omega": 4.0, "guidance_interval": 0.8, "guidance_decay": 0.5,
-              "min_guidance": 2.0, "text_guidance": 2.0, "lyric_guidance": 3.0, "erg_tag": False,
-              "erg_lyric": False, "erg_diffusion": False}
-    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", out, sampler_name="pingpong",
+              "min_guidance": 2.0, "erg_tag": False, "erg_diffusion": False}
+    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", out, sampler_name="heun",
                               acestep_v1=chosen, duration_seconds=3.0)
     assert ok, msg
     sent = calls["request"]["options"]
-    assert sent["scheduler"] == "pingpong" and all(sent[k] == v for k, v in chosen.items())
+    assert sent["scheduler"] == "heun" and all(sent[k] == v for k, v in chosen.items())
     sidecar = json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))
     assert sidecar["acestep_v1"] == json.loads(json.dumps(sent))
+
+
+def test_v1_double_condition_and_pingpong_options_reach_the_engine(reg, calls, tmp_path):
+    chosen = {"text_guidance": 2.0, "lyric_guidance": 3.0, "erg_lyric": False, "guidance_interval": 0.8,
+              "oss_steps": "10, 20, 60"}
+    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", tmp_path / "t.wav", sampler_name="pingpong",
+                              acestep_v1=chosen, duration_seconds=3.0)
+    assert ok, msg
+    sent = calls["request"]["options"]
+    assert sent["scheduler"] == "pingpong" and sent["text_guidance"] == 2.0 and tuple(sent["oss_steps"]) == (10, 20, 60)
+
+
+def test_a_cpu_job_says_so_in_the_result_and_the_sidecar_and_is_sent_the_commit_room(reg, calls, tmp_path, monkeypatch):
+    original = runner.V1Runner.generate
+
+    def on_cpu(self, *a, **kw):
+        return {**original(self, *a, **kw), "device": "cpu"}
+
+    monkeypatch.setattr(runner.V1Runner, "generate", on_cpu)
+    monkeypatch.setattr("localm.sysstats.commit_available", lambda: 123456)
+    out = tmp_path / "t.wav"
+    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", out, duration_seconds=3.0)
+    assert ok and "made on the CPU: no GPU was available" in msg
+    assert calls["kw"]["commit_bytes"] == 123456
+    assert json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))["device"] == "cpu"
+
+
+def test_a_gpu_job_does_not_claim_the_cpu(reg, calls, tmp_path):
+    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", tmp_path / "t.wav", duration_seconds=3.0)
+    assert ok and "CPU" not in msg
+
+
+def test_ignored_inputs_run_anyway_and_are_named_in_the_log_the_answer_and_the_sidecar(reg, calls, tmp_path):
+    lines, out = [], tmp_path / "t.wav"
+    kwargs = dict(steps=20, lyrics_strength=1.5, lyrics=None, duration_seconds=3.0,
+                  acestep_v1={"oss_steps": "4, 8, 12", "text_guidance": 2.5})
+    assert native.refusal(s=dict(V1_SETTINGS), **kwargs) is None
+    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", out, on_progress=lines.append, **kwargs)
+    assert ok and calls["runner"] == 1, msg
+    said = {"step count you set has no effect while a step list", "lyrics strength you set has no effect because the song has no lyrics",
+            "text guidance scale you set has no effect unless text and lyric guidance"}
+    for words in said:
+        assert any(words in line for line in lines), (words, lines)
+        assert words in msg
+    sidecar = json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))
+    assert sorted(sidecar["ignored_inputs"]) == ["lyrics_strength", "steps", "text_guidance"]
+
+
+def test_a_value_left_at_its_default_is_never_reported_as_ignored(reg, calls, tmp_path):
+    out = tmp_path / "t.wav"
+    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", out, duration_seconds=3.0,
+                              acestep_v1={"oss_steps": "4, 8", "text_guidance": 2.5, "lyric_guidance": 3.0})
+    assert ok and "no effect" not in msg
+    assert json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))["ignored_inputs"] == {}
+
+
+def test_tags_cut_at_256_tokens_are_said_so_in_the_answer_and_the_sidecar(reg, calls, tmp_path, monkeypatch):
+    original = runner.V1Runner.generate
+    monkeypatch.setattr(runner.V1Runner, "generate",
+                        lambda self, *a, **kw: {**original(self, *a, **kw), "tags_cut": True})
+    out = tmp_path / "t.wav"
+    ok, msg = native.generate(dict(V1_SETTINGS), "lofi", out, duration_seconds=3.0)
+    assert ok and "longer than 256 tokens" in msg
+    assert json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))["tags_cut"] is True
+
+
+def test_dependencies_the_lyrics_need_and_a_lyric_that_is_too_long_are_refused_before_anything_loads(reg, monkeypatch):
+    from localm.media.acestep_v1 import text
+
+    def deps(is_importable=None, lyrics=None):
+        raise runner.V1Error(f"ACE-Step v1 music needs the Python package py3langid ({lyrics!r})")
+
+    monkeypatch.setattr(runner, "check_dependencies", deps)
+    refused = native.refusal(s=dict(V1_SETTINGS), lyrics="hello there")
+    assert refused and "py3langid" in refused and "hello there" in refused
+    monkeypatch.setattr(runner, "check_dependencies", lambda *a, **k: None)
+    monkeypatch.setattr(text, "language_of", lambda lyrics: "en")
+    pytest.importorskip("tokenizers")
+    assert native.refusal(s=dict(V1_SETTINGS), lyrics="[verse]\nshort") is None
+    too_long = native.refusal(s=dict(V1_SETTINGS), lyrics="la " * 3000)
+    assert too_long and "too long" in too_long and "4096" in too_long
+
+
+def test_a_cpu_only_torch_build_is_announced_before_the_chat_model_would_be_unloaded(reg, monkeypatch):
+    monkeypatch.setattr(runner, "torch_build_has_gpu", lambda: False)
+    s = music_backend._set_vram_estimate(dict(V1_SETTINGS), {})
+    assert s["vram_estimate_bytes"] == 0 and s["swap_policy"] == "never"
+    assert "no GPU support" in s["cpu_reason"]
+    lines = []
+    ok, _ = native.ensure_available(s, on_progress=lines.append)
+    assert ok and any("run on the CPU because the installed PyTorch has no GPU support" in l
+                      and "chat model stays loaded" in l for l in lines)
+
+
+def test_a_gpu_build_with_a_gpu_keeps_the_vram_estimate_and_says_nothing_about_the_cpu(reg, monkeypatch):
+    monkeypatch.setattr(runner, "torch_build_has_gpu", lambda: True)
+    monkeypatch.setattr("localm.discover.vram_capacity", lambda *a, **k: {"total": 8 * 1024 ** 3})
+    s = music_backend._set_vram_estimate(dict(V1_SETTINGS), {})
+    assert s["vram_estimate_bytes"] > 0 and "cpu_reason" not in s
+    lines = []
+    native.ensure_available(s, on_progress=lines.append)
+    assert not any("CPU" in l for l in lines)
+
+
+def test_no_detected_gpu_is_its_own_cpu_case(reg, monkeypatch):
+    monkeypatch.setattr(runner, "torch_build_has_gpu", lambda: True)
+    monkeypatch.setattr("localm.discover.vram_capacity", lambda *a, **k: {"total": 0})
+    s = music_backend._set_vram_estimate(dict(V1_SETTINGS), {})
+    assert s["cpu_reason"] == "no GPU was detected on this machine" and s["vram_estimate_bytes"] == 0
+
+
+def test_the_torch_build_is_read_from_its_version_file_without_importing_it(tmp_path, monkeypatch):
+    import importlib.util
+    import types
+    for index, (body, expect) in enumerate((("cuda: Optional[str] = '12.4'\nhip: Optional[str] = None\n", True),
+                         ("cuda: Optional[str] = None\nhip: Optional[str] = '6.1'\n", True),
+                         ("cuda: Optional[str] = None\nhip: Optional[str] = None\n", False),
+                         ("__version__ = '2'\n", None))):
+        folder = tmp_path / str(index)
+        folder.mkdir()
+        (folder / "version.py").write_text(body, encoding="utf-8")
+        (folder / "__init__.py").write_text("", encoding="utf-8")
+        spec = types.SimpleNamespace(origin=str(folder / "__init__.py"))
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name, _s=spec: _s)
+        monkeypatch.setattr("sys.platform", "linux")
+        assert runner.torch_build_has_gpu() is expect, body
+
+
+def test_a_native_model_choice_is_refused_on_comfyui_naming_the_setting():
+    refused = music_backend.native_choice_refusal({"backend": "comfy"}, {"dit": "ace_step_v1_3.5b"})
+    assert refused and "--diffusion-model" in refused and "Settings > Media > Music" in refused
+    assert "'comfy'" in refused
+    assert music_backend.native_choice_refusal({"backend": "comfy"}, {}) is None
+    assert music_backend.native_choice_refusal({"backend": "native"}, {"dit": "x"}) is None
+
+
+def test_cli_music_refuses_a_diffusion_model_on_the_comfyui_backend(reg, cli_runner, tmp_path, monkeypatch):
+    from localm.cli import main
+    monkeypatch.setattr(music_backend, "prepare_for_job", lambda s, cfg: {"backend": "comfy"})
+    monkeypatch.setattr(music_backend, "settings", lambda cfg: {"backend": "comfy"})
+    result = cli_runner.invoke(main, ["music", "lofi", "-o", str(tmp_path / "x.flac"),
+                                      "--diffusion-model", "ace_step_v1_3.5b"])
+    assert result.exit_code == 2 and "Settings > Media > Music" in result.output
 
 
 def test_an_option_the_reference_cannot_take_is_reported_not_run(reg, calls, tmp_path):
@@ -354,6 +497,7 @@ def test_the_route_refuses_before_any_handover(reg, tmp_path, monkeypatch, calls
     from fastapi.testclient import TestClient
     from tests.test_music_native_backend import _key, _music_app
     touched = []
+    monkeypatch.setattr("localm.media.acestep_v1.text.language_of", lambda lyrics: "en")
     for name in ("release_other_native_media", "unload_chat_for_media"):
         monkeypatch.setattr(f"localm.vram.{name}", lambda *a, _n=name, **k: touched.append(_n))
     app = _music_app(tmp_path, monkeypatch)
@@ -361,8 +505,28 @@ def test_the_route_refuses_before_any_handover(reg, tmp_path, monkeypatch, calls
     base = {"tags": "lofi", "native_models": {"dit": "ace_step_v1_3.5b"}}
     with TestClient(app) as c:
         for extra, words in (({"duration_seconds": 300}, "3 to 240 seconds"),
+                             ({"duration_seconds": 10, "steps": 500}, "between 1 and 200"),
+                             ({"duration_seconds": 10, "cfg": 1e9}, "at most 100"),
+                             ({"duration_seconds": 10, "lyrics": "la " * 3000}, "too long"),
                              ({"duration_seconds": 10, "cfg": -5}, "guidance"),
                              ({"duration_seconds": 10, "shift": 500}, "shift")):
             r = c.post("/api/music", headers=h, json={**base, **extra})
             assert r.status_code == 400 and words in r.json()["detail"], r.text
     assert touched == [] and calls["runner"] == 0
+
+
+def test_the_native_models_route_reports_the_engine_however_the_settings_name_the_checkpoint(reg, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from tests.test_music_native_backend import _key, _music_app
+    import localm.config as cfgmod
+    path = reg["ace_step_v1_3.5b"]["path"]
+    app = _music_app(tmp_path, monkeypatch)
+    h = _key(["music"])
+    seen = {}
+    with TestClient(app) as c:
+        for value, engine in ((path, "acestep-v1"), ("ace_step_v1_3.5b", "acestep-v1"), ("", ""), ("missing", "")):
+            monkeypatch.setattr(cfgmod, "load_config", lambda v=value: {"plugins": {"music": {
+                "backend": "native", "native": {"dit": v}}}})
+            body = c.get("/api/music/native-models", headers=h).json()
+            seen[value] = body["current_engine"]
+    assert seen == {path: "acestep-v1", "ace_step_v1_3.5b": "acestep-v1", "": "", "missing": ""}

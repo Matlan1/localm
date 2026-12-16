@@ -11,6 +11,7 @@ import wave
 
 from . import V1BudgetRefused, V1Error, constants, decode, sampler, text
 from .options import SamplerOptions
+from .weights import TAG_MAX_TOKENS
 
 GIB = 1024 ** 3
 SAMPLING_ACTIVATIONS_BYTES = GIB
@@ -30,6 +31,32 @@ def check_budget(free_bytes: int, needed_bytes: int) -> None:
             f"ACE-Step v1 needs about {needed_bytes / GIB:.1f} GB of free video memory and the "
             f"card has {free_bytes / GIB:.1f} GB free; close other GPU programs or unload the "
             "chat model, then try again")
+
+
+def check_host_memory(commit_bytes, needed_bytes: int) -> None:
+    """Raise :class:`V1BudgetRefused` naming both sizes when *commit_bytes* (the memory the
+    machine can still commit, RAM plus page file; None when it cannot be read) is below
+    *needed_bytes*."""
+    if commit_bytes is not None and commit_bytes < needed_bytes:
+        raise V1BudgetRefused(
+            f"ACE-Step v1 needs about {needed_bytes / GIB:.1f} GB of system memory to run on the "
+            f"CPU and the machine can commit {commit_bytes / GIB:.1f} GB more; close other "
+            "programs or enlarge the page file, then try again")
+
+
+def cpu_reason(torch) -> str:
+    """Why *torch* has no GPU to run on: its build has no GPU support, or it cannot see one."""
+    if torch.version.cuda is None and getattr(torch.version, "hip", None) is None:
+        return "this PyTorch build has no GPU support"
+    return "PyTorch cannot see a GPU (none is installed, or its driver is missing)"
+
+
+def cpu_window(commit_bytes) -> int:
+    """Latent window of the autoencoder decode on the CPU: the largest the committable
+    memory *commit_bytes* allows (the smallest window when it is None)."""
+    if commit_bytes is None:
+        return constants.MIN_WINDOW
+    return decode.window_frames(commit_bytes, commit_bytes)
 
 
 def validate_pcm(pcm) -> None:
@@ -75,6 +102,9 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
     """Generate one song for *payload* and write it to ``payload["out_path"]``.
 
     *cache* holds the loaded components between jobs (keys ``key`` and ``components``).
+    ``payload["commit_bytes"]``, when set, is the memory the machine could still commit when
+    the job was sent (None or absent: unknown); a CPU run is refused when it cannot hold the
+    weights.
     ``on_event(kind, data)`` receives ``("log", str)`` and ``("progress", dict)``;
     ``cancel_check()`` returning true raises :class:`V1Cancelled`. Returns the length and
     timings of the job."""
@@ -93,7 +123,16 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
         dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     else:
         dtype = torch.float32
-        on_event("log", "No GPU is available for ACE-Step v1: running on the CPU, which is slow.")
+        from .weights import float32_bytes
+        held = _cached_bytes(cache) if cache.get("key") == (payload["model_path"], "cpu",
+                                                            str(dtype)) else 0
+        to_load = max(0, float32_bytes(payload["model_path"]) - held)
+        needed = estimate_bytes(to_load)
+        commit = payload.get("commit_bytes")
+        check_host_memory(commit, needed)
+        commit_after_load = None if commit is None else max(0, commit - to_load)
+        on_event("log", f"ACE-Step v1 runs on the CPU because {cpu_reason(torch)}: it needs about "
+                        f"{needed / GIB:.1f} GB of system memory and is far slower than a GPU.")
     low_free = [None]
 
     def note_free() -> None:
@@ -115,6 +154,10 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
     timings = {}
     with torch.inference_mode():
         t = time.monotonic()
+        tags_cut = bool(components.tokenizer.encode(payload["tags"].strip()).overflowing)
+        if tags_cut:
+            on_event("log", f"The tags are longer than {TAG_MAX_TOKENS} tokens; the part after the "
+                            f"{TAG_MAX_TOKENS}th is not used.")
         options = SamplerOptions.from_dict(payload.get("options"))
         branches = text.condition(components, payload["tags"], payload["lyrics"], device, options)
         duration = float(payload["duration"])
@@ -150,7 +193,8 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
             window = decode.window_frames(free, total)
             timings["decode_window"] = window
         else:
-            window = frames
+            window = cpu_window(commit_after_load)
+            timings["decode_window"] = window
 
         def decoded(done, total):
             note_free()
@@ -169,7 +213,7 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
         timings["lowest_free_bytes"] = low_free[0]
         timings["device_total_bytes"] = total
         torch.cuda.empty_cache()
-    return {"seconds": round(len(out) / constants.OUT_RATE, 2), "device": device,
+    return {"seconds": round(len(out) / constants.OUT_RATE, 2), "device": device, "tags_cut": tags_cut,
             "elapsed_s": round(time.monotonic() - started, 1), **timings}
 
 

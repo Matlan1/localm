@@ -3600,6 +3600,16 @@ export const I18N_EN = {
 
   // ---- Music page: ACE-Step v1 sampling ----
   "musicV1.decay": "Guidance decay (0 to 1)",
+  "musicV1.inert.decay_needed": "The minimum guidance scale is ignored without a guidance decay above 0.",
+  "musicV1.inert.double": "The guidance scale, type, decay and minimum are ignored while the text and lyric guidance are both above 1.",
+  "musicV1.inert.erg_lyric_off": "The tag weakening is ignored while the lyric weakening is off.",
+  "musicV1.inert.guidance_off": "The guidance settings are ignored while the guidance scale is 0 or 1.",
+  "musicV1.inert.lyrics_blank": "The lyrics strength is ignored without lyrics.",
+  "musicV1.inert.no_guided_steps": "The guidance settings are ignored because no step falls inside the guidance interval.",
+  "musicV1.inert.omega_pingpong": "The omega scale is ignored by the pingpong sampler.",
+  "musicV1.inert.pair": "Text and lyric guidance work together: set both above 1, or neither.",
+  "musicV1.inert.single_step": "The guidance decay and minimum are ignored when guidance runs on a single step.",
+  "musicV1.inert.steps_list": "The step count is ignored while a step list is set.",
   "musicV1.default": "default",
   "musicV1.ergDiffusion": "Weaken the unconditional attention (ERG, transformer)",
   "musicV1.ergLyric": "Weaken the unconditional lyrics (ERG, lyric encoder)",

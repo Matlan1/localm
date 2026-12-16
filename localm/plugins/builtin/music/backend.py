@@ -179,6 +179,12 @@ def _set_vram_estimate(s: dict, full_config: dict) -> dict:
         return s
     from .backends import native
     s["native_engine"] = native._engine(s)
+    if s["native_engine"] == "acestep_v1" and native._v1_checkpoint(s) is not None:
+        reason = native.cpu_reason(s)
+        s.pop("cpu_reason", None)
+        if reason:
+            s["cpu_reason"] = reason
+            s["swap_policy"] = "never"
     block, _w = media_config.resolve_config("music", full_config)
     if isinstance(block.get("vram_estimate_gb"), (int, float)):
         return s
@@ -278,6 +284,16 @@ def _comfy_generate(s: dict, tags: str, out_path: Path, *,
             delete_outputs=delete_outputs,
             **kwargs,
         )
+
+
+def native_choice_refusal(s: dict, choice: dict) -> Optional[str]:
+    """Why a job's native model *choice* cannot apply to settings *s*: it lays over the
+    built-in backend's models only. None when *choice* is empty or *s* is the built-in backend."""
+    if not choice or supports(s, "SUPPORTS_JOB_OPTIONS"):
+        return None
+    return ("A native model choice (the diffusion model, --diffusion-model, native_models) applies "
+            f"to the built-in music backend, but Settings > Media > Music has the backend set to "
+            f"'{s.get('backend')}'. Switch the backend to the built-in one, or leave the model unset.")
 
 
 def _comfy_refusal(*, acestep_v1=None, **_ignored) -> Optional[str]:

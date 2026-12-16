@@ -40,10 +40,11 @@ def _engine(s: dict) -> str:
 
 def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
             lyrics_strength=None, s: Optional[dict] = None, acestep_v1=None,
-            steps=None, cfg=None, shift=None, duration_seconds=None,
+            steps=None, cfg=None, shift=None, duration_seconds=None, lyrics=None,
             **_ignored) -> Optional[str]:
     """Why the native backend cannot honour a request with these inputs, or
-    None. Checked before any download, VRAM handover or load. *s* (the job's
+    None. Checked before any download, VRAM handover or load; for an ACE-Step v1
+    job that includes the Python packages the *lyrics* need and their length. *s* (the job's
     settings) lets the ACE-Step v1 engine, which applies the lyrics strength and
     the euler, heun and pingpong samplers, accept them."""
     if model_overrides:
@@ -70,6 +71,9 @@ def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
                   "scheduler": sampler_name, **(acestep_v1 or {})}
         try:
             options.SamplerOptions.from_dict(chosen)
+            from localm.media.acestep_v1 import runner, text
+            runner.check_dependencies(lyrics=lyrics)
+            text.check_lyrics(lyrics)
         except V1Error as e:
             return str(e)
         return None
@@ -97,6 +101,10 @@ def ensure_available(s: dict, on_progress=None) -> tuple[bool, str]:
             runner.check_dependencies()
         except V1Error as e:
             return False, f"Native music generation is not available: {e}"
+        reason = s.get("cpu_reason")
+        if reason:
+            say(f"ACE-Step v1 will run on the CPU because {reason}: expect a song to take many "
+                "minutes and about 16 GB of system memory; a loaded chat model stays loaded.")
         return True, "Native music runtime ready (ACE-Step v1, torch)."
     try:
         backend, _models = music.prepare(_native(s), s.get("native_runtime") or "auto",
@@ -133,11 +141,30 @@ def _model_paths(s: dict) -> dict:
     return found
 
 
+def cpu_reason(s: dict) -> Optional[str]:
+    """Why an ACE-Step v1 job of settings *s* will run on the CPU, or None when it will use a
+    GPU: the installed PyTorch has no GPU support, or localm detects no GPU. Reads PyTorch's
+    ``version.py`` and the last GPU reading; imports nothing heavy."""
+    from localm.media.acestep_v1 import runner
+    if runner.torch_build_has_gpu() is False:
+        return "the installed PyTorch has no GPU support"
+    try:
+        from localm.discover import vram_capacity
+        capacity = vram_capacity()
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(capacity, dict) and capacity.get("total") == 0:
+        return "no GPU was detected on this machine"
+    return None
+
+
 def vram_estimate_bytes(s: dict) -> int:
     """Peak VRAM estimate for the model files the job would load, or for the
     default set when they are not downloaded yet."""
     checkpoint = _v1_checkpoint(s)
     if checkpoint is not None:
+        if cpu_reason(s):
+            return 0
         from localm.media.acestep_v1 import engine
         return engine.estimate_bytes(checkpoint.stat().st_size)
     from localm.media.koboldcpp.models import _OVERHEAD_WITH_LM, _OVERHEAD_WITHOUT_LM
@@ -340,6 +367,9 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
         sampling = SamplerOptions.from_dict(chosen)
     except V1Error as e:
         return False, f"Native music generation failed: {e}"
+    ignored = sampling.ignored_notes({k: v for k, v in chosen.items() if v is not None}, instrumental)
+    for note in ignored.values():
+        on_progress(note)
     request = {"tags": tags, "lyrics": "" if instrumental else lyrics,
                "duration": float(duration_seconds), "seed": int(seed),
                "options": sampling.as_dict()}
@@ -358,12 +388,15 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
     t0 = time.monotonic()
     try:
         device_index = resolve_preferred_device(load_config())
+        from localm.sysstats import commit_available
+        commit_bytes = commit_available()
         with shared.lock:
             cancelled = False
             try:
                 info = shared.runner.generate(
                     str(checkpoint), request, str(out_path), on_event=on_event,
-                    cancel_check=cancel_check, device_index=device_index)
+                    cancel_check=cancel_check, device_index=device_index,
+                    commit_bytes=commit_bytes)
             except V1Cancelled:
                 cancelled = True
                 raise
@@ -373,8 +406,14 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
         return False, "Cancelled."
     except (V1BudgetRefused, V1Error) as e:
         return False, f"Native music generation failed: {e}"
+    on_cpu = info.get("device") == "cpu"
     message = (f"Track saved to {out_path} ({info['seconds']:.1f} s track, seed {seed} - "
-               "reuse it to reproduce)")
+               "reuse it to reproduce)" + (" (made on the CPU: no GPU was available)" if on_cpu else ""))
+    notes = list(ignored.values())
+    if info.get("tags_cut"):
+        notes.append("The tags were longer than 256 tokens; the part after the 256th was not used.")
+    if notes:
+        message += " Note: " + " ".join(notes)
     if not write_sidecar:
         return True, message
     sidecar = {"tags": tags, "lyrics": None if instrumental else lyrics,
@@ -382,6 +421,8 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
                "cfg": sampling.guidance, "shift": sampling.shift,
                "lyrics_strength": sampling.lyrics_strength,
                "acestep_v1": sampling.as_dict(), "backend": "native (acestep-v1 torch)",
+               "device": info.get("device"),
+               "ignored_inputs": ignored, "tags_cut": bool(info.get("tags_cut")),
                "length_seconds": round(float(info["seconds"]), 2),
                "elapsed_seconds": round(time.monotonic() - t0, 1),
                "created": time.strftime("%Y-%m-%dT%H:%M:%S")}

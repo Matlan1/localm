@@ -44,21 +44,24 @@ const musicGallery = createGallery({
   buildDetailPreview: playerDetail("audio", "music.mediaWhat"),
   caption: (item) => item.name,
 
-  reuse: (item) => {
-    const m = item.meta || {};
-    $("music-tags").value = m.tags || "";
-    $("music-lyrics").value = m.lyrics || "";
-    $("music-duration").value = m.duration_seconds ?? "";
-    $("music-seed").value = m.seed ?? "";
-    $("music-steps").value = m.steps ?? "";
-    $("music-cfg").value = m.cfg ?? "";
-    if ($("music-shift")) $("music-shift").value = m.shift ?? "";
-    if ($("music-v1-sampler")) fillV1Fields(m);
-    // Most of these fields live behind this page's Advanced fold; open it when
-    // they are filled.
-    revealFilledAdvanced($("view-music"));
-  },
+  reuse: (item) => reuseMusicItem(item),
 });
+
+/* Fill the Music page's fields from a track's saved settings (the "reuse" action). */
+export function reuseMusicItem(item) {
+  const m = item.meta || {};
+  $("music-tags").value = m.tags || "";
+  $("music-lyrics").value = m.lyrics || "";
+  $("music-duration").value = m.duration_seconds ?? "";
+  $("music-seed").value = m.seed ?? "";
+  $("music-steps").value = (m.acestep_v1?.oss_steps || []).length ? "" : (m.steps ?? "");
+  $("music-cfg").value = m.cfg ?? "";
+  if ($("music-shift")) $("music-shift").value = m.shift ?? "";
+  if ($("music-v1-sampler")) fillV1Fields(m);
+  // Most of these fields live behind this page's Advanced fold; open it when
+  // they are filled.
+  revealFilledAdvanced($("view-music"));
+}
 
 export const refreshMusicHistory = musicGallery.refresh;
 
@@ -94,6 +97,7 @@ function setV1Visible(v1) {
     duration.max = limits.max;
   }
   for (const node of document.querySelectorAll("#view-music .music-v1-only")) node.hidden = !show;
+  refreshV1Inert();
   for (const [id, key] of [["music-steps", "music.stepsPlaceholder"],
                            ["music-cfg", "music.cfgPlaceholder"]]) {
     const input = $(id);
@@ -115,22 +119,112 @@ export function musicV1Fields() {
   if (sampler) out.sampler_name = sampler;
   for (const [field, id] of V1_NUMBERS) {
     const v = nwfNumber(id);
-    if (v !== null) out[field] = v;
+    if (v !== null && !$(id).disabled) out[field] = v;
   }
   const opts = {};
-  const guidanceType = $("music-v1-guidance-type").value;
-  if (guidanceType) opts.guidance_type = guidanceType;
+  const guidanceType = $("music-v1-guidance-type");
+  if (guidanceType.value && !guidanceType.disabled) opts.guidance_type = guidanceType.value;
   for (const [field, id] of V1_OPTION_NUMBERS) {
     const v = nwfNumber(id);
-    if (v !== null) opts[field] = v;
+    if (v !== null && !$(id).disabled) opts[field] = v;
   }
   for (const [field, id] of V1_OPTION_FLAGS) {
-    if (!$(id).checked) opts[field] = false;
+    if (!$(id).checked && !$(id).disabled) opts[field] = false;
   }
   const oss = $("music-v1-oss-steps").value.trim();
   if (oss) opts.oss_steps = oss;
   if (Object.keys(opts).length) out.acestep_v1 = opts;
   return out;
+}
+
+const V1_DEFAULTS = { steps: 60, guidance: 15, scheduler: "euler", guidance_interval: 0.5,
+                      guidance_decay: 0, text_guidance: 0, lyric_guidance: 0, erg_lyric: true };
+const V1_GUIDED_ONLY = ["guidance_type", "guidance_decay", "min_guidance", "text_guidance", "lyric_guidance"];
+const V1_ERG = ["erg_tag", "erg_lyric", "erg_diffusion"];
+const V1_FIELD_IDS = {
+  lyrics_strength: "music-v1-lyrics-strength", steps: "music-steps", guidance: "music-cfg", omega: "music-v1-omega",
+  guidance_type: "music-v1-guidance-type", guidance_interval: "music-v1-interval",
+  guidance_decay: "music-v1-decay", min_guidance: "music-v1-min-guidance",
+  text_guidance: "music-v1-text-guidance", lyric_guidance: "music-v1-lyric-guidance",
+  erg_tag: "music-v1-erg-tag", erg_lyric: "music-v1-erg-lyric", erg_diffusion: "music-v1-erg-diffusion",
+};
+
+/* The ACE-Step v1 inputs its sampler ignores under the others, as {field: rule}; the rule is
+   the key of the explaining sentence "musicV1.inert.<rule>". *given* holds the values set
+   (API field names; an ERG switch only as false); with *all* every input counts as set; *lyricsBlank*
+   is true when the song has no lyrics. Mirrors
+   SamplerOptions.inert_fields. */
+export function v1InertFields(given, all = false, lyricsBlank = false) {
+  const set = (k) => given[k] !== undefined && given[k] !== null;
+  const val = (k) => (set(k) ? given[k] : V1_DEFAULTS[k]);
+  const names = new Set(all ? [...Object.keys(V1_FIELD_IDS)]
+    : Object.keys(given).filter((k) => set(k) && (!V1_ERG.includes(k) || given[k] === false)));
+  const oss = (Array.isArray(given.oss_steps) ? given.oss_steps : String(given.oss_steps || "").split(","))
+    .map((n) => String(n).trim()).filter(Boolean);
+  const steps = oss.length || Number(val("steps"));
+  const guidanceOn = ![0, 1].includes(Number(val("guidance")));
+  const interval = Number(val("guidance_interval"));
+  const start = Math.floor(steps * ((1 - interval) / 2));
+  const end = guidanceOn ? Math.floor(steps * (interval / 2 + 0.5)) : 0;
+  const text = Number(val("text_guidance")), lyric = Number(val("lyric_guidance"));
+  const out = {};
+  const mark = (fields, rule) => { for (const f of fields) if (names.has(f) && !(f in out)) out[f] = rule; };
+  if (lyricsBlank) mark(["lyrics_strength"], "lyrics_blank");
+  if (oss.length) mark(["steps"], "steps_list");
+  if (val("scheduler") === "pingpong") mark(["omega"], "omega_pingpong");
+  if (!guidanceOn) {
+    mark([...V1_GUIDED_ONLY, "guidance_interval", ...V1_ERG], "guidance_off");
+  } else if (end <= start) {
+    mark(["guidance", ...V1_GUIDED_ONLY, ...V1_ERG], "no_guided_steps");
+  } else if (text > 1 && lyric > 1) {
+    mark(["guidance", "guidance_type", "guidance_decay", "min_guidance"], "double");
+  } else {
+    if (text > 0 || lyric > 0) mark(["text_guidance", "lyric_guidance"], "pair");
+    if (end - start <= 1) mark(["min_guidance", "guidance_decay"], "single_step");
+    if (Number(val("guidance_decay")) <= 0) mark(["min_guidance"], "decay_needed");
+  }
+  if (val("erg_lyric") === false) mark(["erg_tag"], "erg_lyric_off");
+  return out;
+}
+
+/* The values the ACE-Step v1 controls hold, as :func:`v1InertFields` reads them. */
+function v1GivenValues() {
+  const given = {};
+  for (const [field, id] of Object.entries(V1_FIELD_IDS)) {
+    const node = $(id);
+    if (!node) continue;
+    if (V1_ERG.includes(field)) { if (!node.checked) given[field] = false; continue; }
+    if (node.tagName === "SELECT") { if (node.value) given[field] = node.value; continue; }
+    const v = nwfNumber(id);
+    if (v !== null) given[field] = v;
+  }
+  const sampler = $("music-v1-sampler");
+  if (sampler && sampler.value) given.scheduler = sampler.value;
+  const oss = $("music-v1-oss-steps");
+  if (oss && oss.value.trim()) given.oss_steps = oss.value.trim();
+  return given;
+}
+
+/* Disable the controls whose value the ACE-Step v1 sampler would ignore (with the reason as
+   their tooltip) and list the ignored values that are set under the controls; every control
+   is enabled again for another engine. */
+function refreshV1Inert() {
+  const note = $("music-v1-inert-note");
+  const active = musicBackend.active === "native" && musicModelPicker.isV1();
+  const given = active ? v1GivenValues() : {};
+  const blank = $("music-lyrics").value.trim() === "";
+  const disabled = active ? v1InertFields(given, true, blank) : {};
+  for (const [field, id] of Object.entries(V1_FIELD_IDS)) {
+    const node = $(id);
+    if (!node) continue;
+    const rule = disabled[field];
+    node.disabled = !!rule && rule !== "pair";
+    node.title = node.disabled ? t(`musicV1.inert.${rule}`) : "";
+  }
+  if (!note) return;
+  const rules = [...new Set(Object.values(active ? v1InertFields(given, false, blank) : {}))];
+  note.textContent = rules.map((r) => t(`musicV1.inert.${r}`)).join(" ");
+  note.hidden = !rules.length;
 }
 
 /* Fill the ACE-Step v1 fields from a track's saved settings (the "reuse" action). */
@@ -148,7 +242,11 @@ function fillV1Fields(meta) {
   fill("music-v1-lyric-guidance", opts.lyric_guidance, 0);
   for (const [field, id] of V1_OPTION_FLAGS) $(id).checked = opts[field] !== false;
   $("music-v1-oss-steps").value = (opts.oss_steps || []).join(", ");
+  refreshV1Inert();
 }
+
+$("view-music").addEventListener("input", refreshV1Inert);
+$("view-music").addEventListener("change", refreshV1Inert);
 
 /* The native workflow card: presets of the ACE-Step parts and the settings below. */
 export const musicWorkflowCard = createNativeWorkflowCard({
@@ -274,7 +372,7 @@ $("music-generate").onclick = async () => {
   for (const [field, id] of [["seed", "music-seed"], ["steps", "music-steps"],
                              ["cfg", "music-cfg"]]) {
     const v = $(id).value.trim();
-    if (v !== "" && !Number.isNaN(Number(v))) body[field] = Number(v);
+    if (v !== "" && !Number.isNaN(Number(v)) && !$(id).disabled) body[field] = Number(v);
   }
   if (musicBackend.active === null) await refreshMusicBackend();
   const native = musicBackend.active === "native";

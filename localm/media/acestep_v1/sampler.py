@@ -3,17 +3,12 @@
 
 from . import V1Cancelled
 from .constants import RATE, STRIDE
-from .options import SamplerOptions
+from .options import SamplerOptions, guidance_window
 
 
 def latent_frames(duration_s: float) -> int:
     """Latent frames covering *duration_s* seconds of 44.1 kHz audio."""
     return -(-round(duration_s * RATE) // STRIDE)
-
-
-def guidance_window(steps: int, interval: float) -> tuple:
-    """``(start, end)`` step indices of the guided span: the middle *interval* share of *steps*."""
-    return int(steps * ((1 - interval) / 2)), int(steps * (interval / 2 + 0.5))
 
 
 def guidance_scale_at(i: int, start: int, end: int, options: SamplerOptions) -> float:
@@ -100,7 +95,7 @@ def sample(velocity_fn, noise, options: SamplerOptions, on_step=None, cancel_che
     steps = set_schedule(scheduler, options, noise.device)
     timesteps = scheduler.timesteps
     start, end = guidance_window(steps, options.guidance_interval)
-    use_guidance = options.guidance not in (0.0, 1.0)
+    use_guidance = options.guidance_on
     double = options.double_condition
     latent = noise
     momentum = 0

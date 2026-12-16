@@ -16,17 +16,16 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import V1BudgetRefused, V1Cancelled, V1Error, constants
+from . import INSTALL_STEP, V1BudgetRefused, V1Cancelled, V1Error, constants
 from .options import SamplerOptions
 
 _POLL_INTERVAL = 0.2
-GENERATE_TIMEOUT = 3600.0
+STALL_TIMEOUT = 3600.0
 CANCEL_GRACE = 15.0
 
 REQUIRED_MODULES = ("torch", "transformers", "diffusers", "tokenizers", "sentencepiece",
-                    "safetensors", "scipy", "numpy")
-_INSTALL_STEP = ("add PyTorch and the Hugging Face packages first, as docs/gpu-setup.md "
-                 "describes under \"HuggingFace Transformers (PyTorch)\"")
+                    "safetensors", "scipy", "numpy", "google.protobuf")
+_PACKAGE_NAMES = {"google.protobuf": "protobuf"}
 
 
 def _log():
@@ -41,14 +40,44 @@ def _module_present(module: str) -> bool:
         return False
 
 
-def check_dependencies(is_importable: Optional[Callable[[str], bool]] = None) -> None:
-    """Raise :class:`V1Error` naming the missing Python packages and how to add them."""
+def torch_build_has_gpu() -> Optional[bool]:
+    """Whether the installed PyTorch was built with GPU support (CUDA, ROCm, XPU or Apple's
+    Metal), read from its ``version.py`` without importing it; None when it is not installed
+    or the file cannot be read."""
+    import re
+    import sys
+
+    try:
+        spec = importlib.util.find_spec("torch")
+        origin = None if spec is None else spec.origin
+        if origin is None:
+            return None
+        text = (Path(origin).parent / "version.py").read_text(encoding="utf-8")
+    except (ImportError, ValueError, OSError):
+        return None
+    if sys.platform == "darwin":
+        return True
+    found = {m.group(1): m.group(2).strip() for m in
+             re.finditer(r"^(cuda|hip|xpu)\s*(?::[^=]+)?=\s*(.+)$", text, re.MULTILINE)}
+    if not found:
+        return None
+    return any(v not in ("None", "''", '""') for v in found.values())
+
+
+def check_dependencies(is_importable: Optional[Callable[[str], bool]] = None,
+                       lyrics: Optional[str] = None) -> None:
+    """Raise :class:`V1Error` naming the missing Python packages and how to add them: the
+    engine's own, and with *lyrics* also py3langid (lyrics with words) and pypinyin
+    (Chinese lyrics)."""
     if is_importable is None:
         is_importable = _module_present
-    missing = [m for m in REQUIRED_MODULES if not is_importable(m)]
+    missing = [_PACKAGE_NAMES.get(m, m) for m in REQUIRED_MODULES if not is_importable(m)]
+    if lyrics and not missing:
+        from . import text
+        missing = text.optional_modules(lyrics, is_importable)
     if missing:
         raise V1Error(f"ACE-Step v1 music needs the Python package"
-                      f"{'s' if len(missing) > 1 else ''} {', '.join(missing)}; {_INSTALL_STEP}")
+                      f"{'s' if len(missing) > 1 else ''} {', '.join(missing)}; {INSTALL_STEP}")
 
 
 def check_request(request: dict) -> None:
@@ -63,9 +92,12 @@ def check_request(request: dict) -> None:
 
 
 class V1Runner:
-    """One isolated ACE-Step v1 worker. ``loaded_key`` names the checkpoint it holds."""
+    """One isolated ACE-Step v1 worker. ``loaded_key`` names the checkpoint it holds;
+    *worker_job* is the picklable callable the worker runs for each job in place of the
+    engine."""
 
-    def __init__(self) -> None:
+    def __init__(self, worker_job: Optional[Callable] = None) -> None:
+        self.worker_job = worker_job
         self._proc = None
         self._req_q = None
         self._resp_q = None
@@ -112,7 +144,7 @@ class V1Runner:
         self._resp_q = ctx.Queue()
         self._cancel = ctx.Event()
         self._proc = ctx.Process(target=worker_main,
-                                 args=(self._req_q, self._resp_q, self._cancel, None),
+                                 args=(self._req_q, self._resp_q, self._cancel, None, self.worker_job),
                                  name="localm-acestep-v1-worker", daemon=True)
         self._proc.start()
 
@@ -121,10 +153,13 @@ class V1Runner:
         return describe_exit_code(None if self._proc is None else self._proc.exitcode)
 
     def _wait(self, timeout: float, on_event, cancel_check):
+        """Relay the worker's messages until its final reply. *timeout* is how long the worker
+        may go without a progress or log message before it is stopped."""
         proc, resp_q, cancel = self._proc, self._resp_q, self._cancel
         if proc is None or resp_q is None or cancel is None:
             raise V1Error("The ACE-Step v1 worker is not running.")
         deadline = time.monotonic() + timeout
+        last = "before the first progress report"
         cancel_deadline = None
         while True:
             if cancel_check is not None and cancel_deadline is None:
@@ -153,11 +188,16 @@ class V1Runner:
                     raise V1Cancelled()
                 if now > deadline:
                     self.shutdown(grace=0)
-                    raise V1Error(f"The ACE-Step v1 job timed out after {timeout:.0f} s and the "
-                                  "worker was stopped.") from None
+                    raise V1Error(f"The ACE-Step v1 job reported no progress for {timeout / 60:.0f} "
+                                  f"minutes (last seen {last}) and the worker was stopped. On a slow "
+                                  "machine or the CPU a longer song takes more time per step; try a "
+                                  "shorter song or fewer steps.") from None
                 continue
             kind = msg[0]
             if kind in ("progress", "log"):
+                deadline = time.monotonic() + timeout
+                if kind == "progress" and isinstance(msg[1], dict):
+                    last = f"{msg[1].get('stage')} {msg[1].get('done')} of {msg[1].get('total')}"
                 if on_event is not None:
                     try:
                         on_event(msg)
@@ -183,21 +223,24 @@ class V1Runner:
                  on_event: Optional[Callable[[tuple], None]] = None,
                  cancel_check: Optional[Callable[[], bool]] = None,
                  device_index: Optional[int] = None,
-                 timeout: float = GENERATE_TIMEOUT) -> dict:
+                 commit_bytes: Optional[int] = None,
+                 timeout: float = STALL_TIMEOUT) -> dict:
         """Generate one song with the checkpoint at *model_path* into the WAV *out_path*.
 
         *request* carries ``tags``, ``lyrics``, ``duration`` (3 to 240 s), ``seed`` and
-        ``options`` (the fields of :class:`SamplerOptions`; unset ones take their defaults). Returns ``{"seconds", "device", "elapsed_s", ...}``. Raises
+        ``options`` (the fields of :class:`SamplerOptions`; unset ones take their defaults).
+        *commit_bytes* is the memory the machine can still commit now (None when unknown), which
+        a run on the CPU is checked against. Returns ``{"seconds", "device", "elapsed_s", ...}``. Raises
         :class:`V1Cancelled`, :class:`V1BudgetRefused` or :class:`V1Error`; a failed or
         cancelled job leaves no ``.part`` file beside *out_path* and no new file at it (a file already
         at *out_path* before the job is left as it was)."""
         check_request(request)
-        if not os.environ.get("LOCALM_ACESTEP_V1_TEST_MODE"):
-            check_dependencies()
+        check_dependencies(lyrics=request.get("lyrics"))
         from .engine import estimate_bytes
         needed = estimate_bytes(Path(model_path).stat().st_size) if os.path.exists(model_path) else 0
         payload = dict(request, model_path=str(model_path), out_path=str(out_path),
-                       device_index=device_index, needed_bytes=needed)
+                       device_index=device_index, needed_bytes=needed,
+                       commit_bytes=commit_bytes)
         existed = os.path.exists(out_path)
         if not self.is_alive():
             self.shutdown(grace=0)

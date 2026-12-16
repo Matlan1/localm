@@ -4,7 +4,7 @@
 import contextlib
 import re
 
-from . import V1Error
+from . import INSTALL_STEP, V1Error
 from .constants import MAX_LYRIC_TOKENS, TRAINING_LANGUAGES
 
 _identifier = None
@@ -37,8 +37,8 @@ def _identify(words: str) -> str:
     try:
         from py3langid.langid import MODEL_FILE, LanguageIdentifier
     except ImportError as e:
-        raise V1Error("ACE-Step v1 lyrics need the py3langid package to pick the lyrics' "
-                      "language; install the Hugging Face extras of localm") from e
+        raise V1Error("ACE-Step v1 music with lyrics needs the Python package py3langid; "
+                      + INSTALL_STEP) from e
     if _identifier is None:
         _identifier = LanguageIdentifier.from_model_file(MODEL_FILE, norm_probs=True)
         _identifier.set_languages([_IDENTIFIER_LABELS.get(l, l) for l in TRAINING_LANGUAGES])
@@ -50,6 +50,45 @@ def language_of(lyrics: str) -> str:
     """``zxx`` when *lyrics* has no words outside [section] tags, else the identified language."""
     words = re.sub(r"\[[^\]]*\]", " ", lyrics or "").strip()
     return _identify(words) if words else "zxx"
+
+
+def _has_words(lyrics: str) -> bool:
+    return bool(re.sub(r"\[[^\]]*\]", " ", lyrics or "").strip())
+
+
+def optional_modules(lyrics: str, is_importable) -> list:
+    """The Python modules beyond the engine's own that *lyrics* need and *is_importable*
+    does not find: py3langid when the lyrics have words, and pypinyin when a line that
+    :func:`lyric_ids` converts is Chinese (which needs py3langid's answer, so it is named
+    only once py3langid is there)."""
+    if not _has_words(lyrics):
+        return []
+    if not is_importable("py3langid"):
+        return ["py3langid"]
+    language = language_of(lyrics)
+    for line in lyrics.split("\n"):
+        line = line.strip().lower()
+        lang = "en" if line.startswith("[") or language == "zxx" else language
+        if line and re.search(r"[一-鿿]", line) and lang != "ja":
+            return [] if is_importable("pypinyin") else ["pypinyin"]
+    return []
+
+
+_lyric_tokenizer = None
+
+
+def check_lyrics(lyrics: str) -> None:
+    """Raise :class:`V1Error` when *lyrics* are longer than ``MAX_LYRIC_TOKENS`` tokens,
+    counted with the vendored lyric vocabulary (no model needed)."""
+    global _lyric_tokenizer
+    if not (lyrics or "").strip():
+        return
+    if _lyric_tokenizer is None:
+        from tokenizers import Tokenizer
+
+        from .weights import VENDOR
+        _lyric_tokenizer = Tokenizer.from_file(str(VENDOR / "vocab.json"))
+    lyric_ids(_lyric_tokenizer, lyrics)
 
 
 def lyric_ids(tokenizer, lyrics: str) -> list:
@@ -68,8 +107,8 @@ def lyric_ids(tokenizer, lyrics: str) -> list:
                 try:
                     from pypinyin import Style, lazy_pinyin
                 except ImportError as e:
-                    raise V1Error("ACE-Step v1 needs the pypinyin package for Chinese lyrics; "
-                                  "install the Hugging Face extras of localm") from e
+                    raise V1Error("ACE-Step v1 music with Chinese lyrics needs the Python package "
+                                  "pypinyin; " + INSTALL_STEP) from e
                 line = "".join(lazy_pinyin(line, style=Style.TONE3, neutral_tone_with_five=True))
                 lang = "zh-cn"
             elif lang == "zh":

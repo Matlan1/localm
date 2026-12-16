@@ -539,9 +539,10 @@ export function createMusicModelPicker({ mountId, onChange = () => {} }) {
   /** Whether the chosen DiT is an ACE-Step v1 checkpoint, which carries its own
    *  text encoder, VAE and vocoder. */
   function v1Chosen() {
-    const dits = (data && data.components && data.components.dit) || [];
-    const name = state.dit || ((data && data.current) || {}).dit;
-    return dits.some((it) => it.name === name && it.engine === "acestep-v1");
+    if (!data) return false;
+    if (!state.dit) return data.current_engine === "acestep-v1";
+    const dits = (data.components && data.components.dit) || [];
+    return dits.some((it) => it.name === state.dit && it.engine === "acestep-v1");
   }
 
   function render() {

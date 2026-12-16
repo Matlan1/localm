@@ -17,3 +17,7 @@ class V1Cancelled(Exception):
 
 class V1BudgetRefused(V1Error):
     """The card has too little free memory for the job."""
+
+
+INSTALL_STEP = ("add PyTorch and the Hugging Face packages first, as docs/gpu-setup.md "
+                "describes under \"HuggingFace Transformers (PyTorch)\"")

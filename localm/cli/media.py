@@ -572,6 +572,10 @@ def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, diffusion_model, sh
         except Exception as e:  # noqa: BLE001
             console.print(f"[red]{escape(str(getattr(e, 'detail', e)))}[/red]")
             sys.exit(2)
+        refused = music_backend.native_choice_refusal(_s, choice)
+        if refused:
+            console.print(f"[red]{escape(refused)}[/red]")
+            sys.exit(2)
         _s = music_backend.apply_job_choice(_s, choice, _cfg)
     encoder = {k: v for k, v in (("bpm", bpm), ("keyscale", keyscale),
                                  ("timesignature", timesignature), ("language", language))
