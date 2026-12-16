@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- **`localm update --check` exits 1 when the updater is not configured.** With no update endpoint (`update_url` and `bugreport_upload_url` both empty) `localm update` and `localm update --check` printed "The updater is not configured" and exited 0, the same as "up to date", while a check that could not reach the server exits 1. They now exit 1, as `--list`, `--to` and `--rollback` already did. `localm issues` exits 1 when the tracker is not configured.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added
