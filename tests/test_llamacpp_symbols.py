@@ -147,3 +147,15 @@ def test_the_pe_parser_reads_a_real_export_table(tmp_path):
     found = _symbols.exported_names(img)
     assert found == ["llama_alpha", "?llama_beta@@YAXXZ"], found
     assert _symbols.mangled_name(img, "llama_beta") == "?llama_beta@@YAXXZ"
+
+
+def test_a_mach_o_export_is_found_without_its_leading_underscore(tmp_path):
+    strings = b"\0__Z26llama_get_memory_breakdownPK13llama_context\0_llama_free\0"
+    header = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 6, 1, 24, 0, 0)
+    command = struct.pack("<6I", 0x2, 24, 0, 0, len(header) + 24, len(strings))
+    image = tmp_path / "libllama.dylib"
+    image.write_bytes(header + command + strings)
+    assert _symbols.mangled_name(image, "llama_get_memory_breakdown") == (
+        "_Z26llama_get_memory_breakdownPK13llama_context")
+    assert _symbols.mangled_name(image, "llama_free") == "llama_free"
+
