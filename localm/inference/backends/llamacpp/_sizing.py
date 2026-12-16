@@ -1543,6 +1543,16 @@ class VramSizingMixin:
         return (self._mtp_draft_kv_per_token() + self._mtp_draft_score_per_token()
                 + draft)
 
+    def _spec_kv_ram_per_token(self) -> int:
+        """Bytes per token of context the draft model's KV cache takes in system
+        RAM: its KV bytes per token while a draft model is configured and not on
+        the GPU (``draft_model_on_gpu`` False), else 0."""
+        if getattr(self, "draft_model_on_gpu", True):
+            return 0
+        if not self._draft_model_charge_bytes():
+            return 0
+        return int(getattr(self, "_draft_kv_per_token_cached", 0) or 0)
+
     def _mtp_draft_score_per_token(self) -> int:
         """The MTP draft context's attention-score bytes per token of context
         (part of :meth:`_mtp_draft_compute_bytes`), 0 when this load has no
@@ -2429,15 +2439,17 @@ class VramSizingMixin:
         the whole KV cache and the draft source's KV when *offload_kqv* is
         False, no layer is on the GPU or the runtime has no GPU backend
         (``runtime_has_no_gpu``), else the share of the layers left on the CPU
-        (:meth:`_kv_shares`)."""
+        (:meth:`_kv_shares`); and in every case the KV cache of a draft model
+        kept in system RAM (:meth:`_spec_kv_ram_per_token`)."""
         if n_ctx <= 0:
             return 0
         per_token = self._kv_bytes_per_token()
+        draft_ram = int(n_ctx) * self._spec_kv_ram_per_token()
         gpu_layers = self._ctx_gpu_layers()
         if not offload_kqv or gpu_layers == 0 or getattr(self, "runtime_has_no_gpu", False):
-            return int(n_ctx) * (per_token + self._spec_kv_per_token())
+            return int(n_ctx) * (per_token + self._spec_kv_per_token()) + draft_ram
         vram, _ram = self._kv_shares(gpu_layers)
-        return int(n_ctx) * (per_token - int(per_token * vram))
+        return int(n_ctx) * (per_token - int(per_token * vram)) + draft_ram
 
     # The tensor llama.cpp reads by rows on demand, and the size above which it
     # does so (its lazy_read AUTO mode).
@@ -2514,7 +2526,8 @@ class VramSizingMixin:
         growth = max(0, self._host_kv_bytes(n_ctx, offload_kqv)
                      - self._host_kv_bytes(current_ctx, current_offload_kqv))
         copy = max(0, int(carried_tokens)) * (self._kv_bytes_per_token()
-                                              + self._spec_kv_per_token())
+                                              + self._spec_kv_per_token()
+                                              + self._spec_kv_ram_per_token())
         if growth + copy <= room:
             return "fits"
         if growth <= room:
@@ -2572,7 +2585,8 @@ class VramSizingMixin:
         when the model keeps no KV per token."""
         if not getattr(self, "ctx_auto", False) or self.ctx_vram_window is None:
             return None
-        per_token = self._kv_bytes_per_token() + self._spec_kv_per_token()
+        per_token = (self._kv_bytes_per_token() + self._spec_kv_per_token()
+                     + self._spec_kv_ram_per_token())
         if per_token <= 0:
             return None
         _total, available = ram_reading()

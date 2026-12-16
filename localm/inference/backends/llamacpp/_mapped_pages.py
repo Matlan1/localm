@@ -73,6 +73,68 @@ def file_backed_resident_bytes() -> Optional[int]:
         return None
 
 
+_ODD_BYTE = bytes(i & 1 for i in range(256))
+
+
+def resident_bytes_of(names: Iterable[str]) -> Optional[int]:
+    """Bytes of this process's working set that are pages of a mapped file
+    whose base name is in *names* (lower case): on Windows the valid pages
+    ``QueryWorkingSetEx`` reports over the views of those files, on Linux the
+    ``Rss`` of their mappings in ``/proc/self/smaps``; 0 when none is mapped,
+    None on other platforms and when it cannot be read (logged at DEBUG)."""
+    wanted = {n.lower() for n in names}
+    if not wanted:
+        return 0
+    try:
+        if sys.platform == "win32":
+            return _resident_in_views(_mapped_views(wanted))
+        if sys.platform.startswith("linux"):
+            total, inside = 0, False
+            with open("/proc/self/smaps", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    head = line.split(None, 5)
+                    if head and "-" in head[0] and len(head) >= 5:
+                        path = head[5].strip() if len(head) > 5 else ""
+                        inside = os.path.basename(path).lower() in wanted
+                    elif inside and line.startswith("Rss:"):
+                        total += int(line.split()[1]) * 1024
+            return total
+        return None
+    except Exception as exc:
+        from localm.debuglog import logger
+        logger.debug("mapped pages: the resident pages of %s were not read (%s)",
+                     sorted(wanted), type(exc).__name__)
+        return None
+
+
+def _resident_in_views(views: list[tuple[int, int]]) -> Optional[int]:
+    """Bytes of the pages of *views* (``(base, size)``) in this process's
+    working set, from ``QueryWorkingSetEx`` 65,536 pages at a time; None when
+    the call fails."""
+    import ctypes
+    from array import array
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi.QueryWorkingSetEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+    psapi.QueryWorkingSetEx.restype = wintypes.BOOL
+    process = k32.GetCurrentProcess()
+    page, chunk = 4096, 1 << 16
+    pages_in = 0
+    for base, size in views:
+        count = size // page
+        for first in range(0, count, chunk):
+            n = min(chunk, count - first)
+            entries = array("Q", bytes(16 * n))
+            entries[0::2] = array("Q", range(base + first * page, base + (first + n) * page,
+                                             page))
+            if not psapi.QueryWorkingSetEx(process, entries.buffer_info()[0], 16 * n):
+                return None
+            pages_in += entries.tobytes()[8::16].translate(_ODD_BYTE).count(1)
+    return pages_in * page
+
+
 def model_file_names(model_path: str) -> set[str]:
     """Lower-case base names of the files a load of *model_path* maps: the
     file itself, or every part of a split GGUF named

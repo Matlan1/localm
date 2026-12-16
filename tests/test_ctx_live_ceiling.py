@@ -276,6 +276,42 @@ def _resident(monkeypatch, value):
 
 
 class TestWeightsStillToLoad:
+    def test_the_baseline_is_read_once_the_backend_is_initialised(self, tmp_path, ram,
+                                                                   monkeypatch):
+        w = _worker(tmp_path, mmap_mapped=True, weight_placement=_MAPPED,
+                    resident_before_weights=300 * MIB)
+        w._resident_before_load = 10 * MIB
+        _resident(monkeypatch, 300 * MIB + 1024 * MIB)
+        assert w._weights_to_bring_in() == 6144 * MIB - 1024 * MIB
+        assert w.live_context["baseline"] == 300 * MIB
+
+    def test_the_draft_and_projector_files_are_left_out(self, tmp_path, ram, monkeypatch):
+        from localm.inference.backends.llamacpp import _mapped_pages
+        w = _worker(tmp_path, mmap_mapped=True, weight_placement=_MAPPED,
+                    resident_before_weights=0)
+        w.spec_draft_model = str(tmp_path / "draft-1b.gguf")
+        w.mmproj_path = str(tmp_path / "mmproj.gguf")
+        asked = []
+
+        def _of(names):
+            asked.append(set(names))
+            return 700 * MIB
+        monkeypatch.setattr(_mapped_pages, "resident_bytes_of", _of)
+        _resident(monkeypatch, 1024 * MIB + 700 * MIB)
+        assert w._weights_to_bring_in() == 6144 * MIB - 1024 * MIB
+        assert asked[-1] == {"draft-1b.gguf", "mmproj.gguf"}
+        live = w.live_context
+        assert live["other_files"] == 700 * MIB and live["resident"] == 1024 * MIB
+
+    def test_a_draft_with_the_models_own_name_is_not_left_out(self, tmp_path, ram, monkeypatch):
+        from localm.inference.backends.llamacpp import _mapped_pages
+        w = _worker(tmp_path, mmap_mapped=True, weight_placement=_MAPPED,
+                    resident_before_weights=0)
+        w.spec_draft_model = w.model_path
+        monkeypatch.setattr(_mapped_pages, "resident_bytes_of", lambda names: 1 / 0)
+        _resident(monkeypatch, 1024 * MIB)
+        assert w._weights_to_bring_in() == 6144 * MIB - 1024 * MIB
+
     def test_mapped_cpu_weights_not_yet_read_are_charged(self, tmp_path, ram, monkeypatch):
         w = _worker(tmp_path, mmap_mapped=True, weight_placement=_MAPPED)
         w._resident_before_load = 10 * MIB
@@ -360,3 +396,34 @@ class TestWeightsStillToLoad:
         assert b._weights_to_bring_in() == 3 * GIB
         b.live_context = {"n_ctx": 8192}
         assert b._weights_to_bring_in() == 0
+
+
+class TestDraftKvInRam:
+    def _with_draft(self, w, on_gpu, per_token=PER_TOKEN // 4):
+        w.spec_source = "draft"
+        w.draft_model_on_gpu = on_gpu
+        w._draft_model_charge_bytes_cached = 1
+        w._draft_kv_per_token_cached = per_token
+        return per_token
+
+    def test_a_draft_model_off_the_gpu_charges_its_kv_to_system_ram(self, tmp_path, ram):
+        w = _worker(tmp_path)
+        draft = self._with_draft(w, on_gpu=False)
+        assert w._host_kv_bytes(8192, True) == 8192 * draft
+        assert w.live_context["ctx_ceiling"] == _kib(
+            (40 * GIB + 8192 * draft - HOST_RAM_HEADROOM_BYTES) // (PER_TOKEN + draft))
+
+    def test_a_draft_model_on_the_gpu_charges_no_system_ram(self, tmp_path, ram):
+        w = _worker(tmp_path)
+        self._with_draft(w, on_gpu=True)
+        assert w._host_kv_bytes(8192, True) == 0
+
+    def test_the_ram_gate_charges_the_draft_kv(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(_sizing, "embedder_ctx_reservation_bytes", lambda: 0)
+        w = _worker(tmp_path)
+        draft = self._with_draft(w, on_gpu=False)
+        room = 1000 * draft
+        monkeypatch.setattr("localm.sysstats.system_ram",
+                            lambda: (64 * GIB, room + HOST_RAM_HEADROOM_BYTES))
+        assert w.ram_holds_context(8192 + 999, True, 0, 8192, True) == "fits"
+        assert w.ram_holds_context(8192 + 1001, True, 0, 8192, True) == "no"

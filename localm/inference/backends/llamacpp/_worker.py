@@ -425,11 +425,16 @@ class GgufWorker(VramSizingMixin):
 
     def _mapped_weights(self) -> Optional[dict]:
         """For a memory-mapped load, ``{"mapped_cpu": bytes, "lazy": bytes,
-        "resident": bytes or None, "weights_to_load": bytes}``: the mapped
-        weight bytes placed in system RAM, those read on demand, this
-        process's file-backed working set above its reading before the load
-        (None when it cannot be read) and what :meth:`_weights_to_bring_in`
-        charges from them. None for a load that is not memory-mapped."""
+        "resident": bytes or None, "other_files": bytes, "baseline": bytes,
+        "weights_to_load": bytes}``: the mapped weight bytes placed in system
+        RAM, those read on demand, this process's file-backed working set less
+        its reading once the backend was initialised before the weights
+        (``LlamaCpp.resident_before_weights``, else the reading before the
+        load) and less the pages of the draft model's and the projector's files
+        (:func:`resident_bytes_of`, 0 when they cannot be read; a file with the
+        model's own name is not left out) (None when the working set cannot be
+        read), those two figures, and what :meth:`_weights_to_bring_in` charges.
+        None for a load that is not memory-mapped. Logged at DEBUG."""
         llm = self._llm
         if llm is None or getattr(llm, "mmap_mapped", None) is not True:
             return None
@@ -439,12 +444,26 @@ class GgufWorker(VramSizingMixin):
                      if p.get("is_ram") and str(p.get("backend", "")).startswith("CPU_Mapped"))
         lazy = self._lazy_mapped_bytes()
         charged = max(0, mapped - lazy)
-        from ._mapped_pages import file_backed_resident_bytes
+        from ._mapped_pages import file_backed_resident_bytes, model_file_names, resident_bytes_of
+        baseline = getattr(llm, "resident_before_weights", None)
+        if not isinstance(baseline, int):
+            baseline = int(getattr(self, "_resident_before_load", 0) or 0)
+        own = model_file_names(self.model_path)
+        others: set = set()
+        for path in (getattr(self, "spec_draft_model", None), getattr(self, "mmproj_path", None)):
+            if path:
+                others |= model_file_names(str(path)) - own
+        other_files = (resident_bytes_of(others) or 0) if others else 0
         resident = file_backed_resident_bytes()
         if resident is not None:
-            resident = max(0, resident - int(getattr(self, "_resident_before_load", 0) or 0))
+            resident = max(0, resident - baseline - other_files)
             charged = max(0, charged - resident)
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("mapped weights: %d mapped in RAM, %d read on demand, %s resident "
+                   "(baseline %d, other files %d), %d still to load", mapped, lazy,
+                   resident, baseline, other_files, charged)
         return {"mapped_cpu": mapped, "lazy": lazy, "resident": resident,
+                "other_files": other_files, "baseline": baseline,
                 "weights_to_load": charged}
 
     def _report_released_pages(self) -> None:

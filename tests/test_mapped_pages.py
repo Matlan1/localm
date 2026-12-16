@@ -190,3 +190,20 @@ class TestFileBackedResident:
         monkeypatch.setattr(psutil.Process, "memory_full_info",
                             lambda self: SimpleNamespace(rss=900 * MIB, uss=300 * MIB))
         assert _mapped_pages.file_backed_resident_bytes() == 600 * MIB
+
+    def test_the_resident_pages_of_named_files_alone_are_counted(self, tmp_path):
+        own, other = tmp_path / "model.gguf", tmp_path / "draft.gguf"
+        own.write_bytes(bytes(48 * MIB))
+        other.write_bytes(bytes(range(256)) * (16 * MIB // 256))
+        with open(own, "rb") as fa, open(other, "rb") as fb, \
+                mmap.mmap(fa.fileno(), 0, access=mmap.ACCESS_READ) as ma, \
+                mmap.mmap(fb.fileno(), 0, access=mmap.ACCESS_READ) as mb:
+            sum(ma[i] for i in range(0, len(ma), 4096))
+            sum(mb[i] for i in range(0, 8 * MIB, 4096))
+            draft = _mapped_pages.resident_bytes_of({"draft.gguf"})
+            both = _mapped_pages.resident_bytes_of({"draft.gguf", "model.gguf"})
+            none = _mapped_pages.resident_bytes_of({"absent.gguf"})
+        assert 8 * MIB <= draft <= 9 * MIB
+        assert 56 * MIB <= both <= 57 * MIB
+        assert none == 0
+

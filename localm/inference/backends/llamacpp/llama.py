@@ -1933,6 +1933,8 @@ class LlamaCpp:
         with _mirror_ctx(), _load_ctx() as captured:
             _logtap.install()
             api.llama_backend_init()
+            from ._mapped_pages import file_backed_resident_bytes
+            self.resident_before_weights = file_backed_resident_bytes()
             if pin_check and not no_host and not _pin_check(pin_host_bytes):
                 _unpin_host_weights(mp)
             if n_cpu_moe > 0:
