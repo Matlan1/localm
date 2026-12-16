@@ -1215,14 +1215,35 @@ class SlotScheduler:
         slot.reserve = want
         return True
 
+    def _ram_target_down(self, cap: int, target: int, offload_kqv: bool) -> Optional[int]:
+        """The largest context above *cap* cells and below *target* that
+        ``ops.target_ctx`` gives and system RAM holds with the KV cache placed
+        by *offload_kqv* (``_ram_fits``); None when none does. Changes
+        nothing."""
+        sizes = set()
+        need = cap + 1
+        while True:
+            size = self._ops.target_ctx(need)
+            if size >= target or size <= cap or size in sizes:
+                break
+            sizes.add(size)
+            need = size + 1
+        for size in sorted(sizes, reverse=True):
+            if self._ram_fits(size, offload_kqv):
+                return size
+        return None
+
     def _extend_promised(self, slot: _Slot) -> Any:
         """Reserve up to ``UNLIMITED_STEP`` more of *slot*'s promise, growing
         the context beside other running replies when it must: with the KV
         cache in VRAM when the VRAM check allows the bigger context, else with
-        it in system RAM and to the whole promise at once. False when the
-        ceiling has no room or a growth failed; ``_WAIT`` when system RAM does
-        not hold the larger context beside other running replies
-        (``ops.ram_fit``)."""
+        it in system RAM and to the whole promise at once. When system RAM
+        does not hold that context (``ops.ram_fit``) and no other reply runs,
+        it grows to the largest smaller context RAM holds
+        (:meth:`_ram_target_down`) and reserves what that gives. False when the
+        ceiling has no room, RAM holds no larger context or a growth failed;
+        ``_WAIT`` when system RAM does not hold the larger context beside other
+        running replies."""
         want = min(slot.reserve + UNLIMITED_STEP, slot.promise)
         cap = self._ops.capacity()
         committed = self._committed()
@@ -1247,8 +1268,15 @@ class SlotScheduler:
             if decision is not False:
                 ram_target = self._ops.target_ctx(committed + slot.promise - slot.reserve)
             others = sum(1 for s in self._slots if s.stream is not None) > 1
-            if others and not self._ram_fits(target, decision is not False):
-                return _WAIT
+            if not self._ram_fits(target, decision is not False):
+                if others:
+                    return _WAIT
+                smaller = self._ram_target_down(cap, target, decision is not False)
+                if smaller is None:
+                    slot.short_want = target
+                    return False
+                target, ram_target = smaller, None
+                want = min(slot.promise, slot.reserve + target - committed)
             try:
                 self._grow(target, decision is not False, ram_target)
             except Exception:

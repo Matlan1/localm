@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from localm.inference.backends.llamacpp import _sizing
-from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
+from localm.inference.backends.llamacpp._sizing import CTX_RAM_MARGIN_BYTES
 
 GIB = 1024 ** 3
 LAYERS = 30
@@ -49,7 +49,7 @@ def _worker(tmp_path, *, gpu_layers=99, ctx_auto=True, window=16384, n_ctx=8192,
 
 
 def _spill(available, live_host=0):
-    return _kib((available + live_host - HOST_RAM_HEADROOM_BYTES) // PER_TOKEN)
+    return _kib((available + live_host - CTX_RAM_MARGIN_BYTES) // PER_TOKEN)
 
 
 class TestLiveCeiling:
@@ -482,7 +482,7 @@ class TestWeightsStillToLoad:
         _resident(monkeypatch, 0)
         w._resident_before_load = 0
         need = (16384 - 8192) * PER_TOKEN
-        available = HOST_RAM_HEADROOM_BYTES + need + 1024 * MIB
+        available = CTX_RAM_MARGIN_BYTES + need + 1024 * MIB
         monkeypatch.setattr("localm.sysstats.system_ram", lambda: (64 * GIB, available))
         assert w.ram_holds_context(16384, False, 0, 8192, False) == "no"
         w._llm.mmap_mapped = False
@@ -509,7 +509,7 @@ class TestDraftKvInRam:
         draft = self._with_draft(w, on_gpu=False)
         assert w._host_kv_bytes(8192, True) == 8192 * draft
         assert w.live_context["ctx_ceiling"] == _kib(
-            (40 * GIB + 8192 * draft - HOST_RAM_HEADROOM_BYTES) // (PER_TOKEN + draft))
+            (40 * GIB + 8192 * draft - CTX_RAM_MARGIN_BYTES) // (PER_TOKEN + draft))
 
     def test_a_draft_model_on_the_gpu_charges_no_system_ram(self, tmp_path, ram):
         w = _worker(tmp_path)
@@ -527,6 +527,6 @@ class TestDraftKvInRam:
         draft = self._with_draft(w, on_gpu=False)
         room = 1000 * draft
         monkeypatch.setattr("localm.sysstats.system_ram",
-                            lambda: (64 * GIB, room + HOST_RAM_HEADROOM_BYTES))
+                            lambda: (64 * GIB, room + CTX_RAM_MARGIN_BYTES))
         assert w.ram_holds_context(8192 + 999, True, 0, 8192, True) == "fits"
         assert w.ram_holds_context(8192 + 1001, True, 0, 8192, True) == "no"

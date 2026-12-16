@@ -9,7 +9,7 @@ free-RAM readers are the injected seams."""
 import pytest
 
 from localm.inference.backends.llamacpp import _sizing
-from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
+from localm.inference.backends.llamacpp._sizing import CTX_RAM_MARGIN_BYTES
 
 MIB = 1024 ** 2
 GIB = 1024 ** 3
@@ -82,7 +82,7 @@ class TestCpuOnly:
         assert readers.vram_calls == 0
         assert readers.ram_calls == 1
         assert source == "from free RAM"
-        assert tokens == _ceiling(8 * GIB - MODEL - HOST_RAM_HEADROOM_BYTES, PER_TOKEN)
+        assert tokens == _ceiling(8 * GIB - MODEL - CTX_RAM_MARGIN_BYTES, PER_TOKEN)
         assert tokens == 25600
 
     def test_g0_ceiling_never_exceeds_what_free_ram_holds(self, make):
@@ -123,7 +123,7 @@ class TestHeadroomLeavesNoBudget:
 
     def test_a_window_that_fits_is_not_cut_to_the_floor(self, make):
         ram = MODEL + 3 * GIB // 2
-        assert ram - MODEL - HOST_RAM_HEADROOM_BYTES < 0
+        assert ram - MODEL - CTX_RAM_MARGIN_BYTES < 0
         b, _ = make(0, vram=80 * GIB, ram=ram)
         tokens, source = b._auto_ctx_sized()
         assert source == "from free RAM"
@@ -142,13 +142,13 @@ class TestHeadroomLeavesNoBudget:
         assert b._auto_ctx_sized() == (4096, "from free RAM")
 
     def test_a_small_budget_after_the_headroom_keeps_the_fallback_window(self, make):
-        ram = MODEL + HOST_RAM_HEADROOM_BYTES + 1500 * MIB
+        ram = MODEL + CTX_RAM_MARGIN_BYTES + 1500 * MIB
         b, _ = make(0, vram=80 * GIB, ram=ram)
         assert _ceiling(1500 * MIB, PER_TOKEN) == 12288
         assert b._auto_ctx_sized(capped=False)[0] == b._AUTO_CTX_FALLBACK == 16384
 
     def test_a_large_budget_after_the_headroom_is_held_to_it(self, make):
-        ram = MODEL + HOST_RAM_HEADROOM_BYTES + 4 * GIB
+        ram = MODEL + CTX_RAM_MARGIN_BYTES + 4 * GIB
         b, _ = make(0, vram=80 * GIB, ram=ram)
         tokens = b._auto_ctx_sized(capped=False)[0]
         assert tokens == _ceiling(4 * GIB, PER_TOKEN) > b._AUTO_CTX_FALLBACK
@@ -176,7 +176,7 @@ class TestHeadroomLeavesNoBudget:
     def test_a_partial_offload_with_a_short_headroom_keeps_its_window(self, make):
         cpu_held = 15 * BLOCK + INPUT
         ram = cpu_held + 3 * GIB // 2
-        assert ram - cpu_held - HOST_RAM_HEADROOM_BYTES < 0
+        assert ram - cpu_held - CTX_RAM_MARGIN_BYTES < 0
         b, _ = make(16, vram=16 * GIB, ram=ram)
         tokens, source = b._auto_ctx_sized(capped=False)
         assert source == "from free VRAM and RAM"
@@ -194,7 +194,7 @@ class TestPartialOffload:
         tokens, source = b._auto_ctx_sized(capped=False)
         assert source == "from free VRAM and RAM"
         assert readers.vram_calls >= 1 and readers.ram_calls == 1
-        assert tokens == _ceiling(6 * GIB - self.CPU_HELD - HOST_RAM_HEADROOM_BYTES,
+        assert tokens == _ceiling(6 * GIB - self.CPU_HELD - CTX_RAM_MARGIN_BYTES,
                                   PER_TOKEN - self.HALF)
 
     def test_vram_share_is_charged_only_the_gpu_blocks(self, make):
@@ -216,7 +216,7 @@ class TestPartialOffload:
         b, _ = make(self.GPU_LAYERS, vram=None, ram=6 * GIB)
         tokens, source = b._auto_ctx_sized(capped=False)
         assert source == "from free RAM; free VRAM not measurable"
-        assert tokens == _ceiling(6 * GIB - self.CPU_HELD - HOST_RAM_HEADROOM_BYTES,
+        assert tokens == _ceiling(6 * GIB - self.CPU_HELD - CTX_RAM_MARGIN_BYTES,
                                   PER_TOKEN - self.HALF)
 
 
@@ -226,7 +226,7 @@ class TestPartialOffload:
         b._block_bytes_cache = {}
         tokens, source = b._auto_ctx_sized(capped=False)
         assert source == "from free VRAM and RAM"
-        assert tokens == _ceiling(8 * GIB - MODEL - HOST_RAM_HEADROOM_BYTES, PER_TOKEN)
+        assert tokens == _ceiling(8 * GIB - MODEL - CTX_RAM_MARGIN_BYTES, PER_TOKEN)
         assert tokens == 25600
 
 
@@ -260,7 +260,7 @@ class TestCeilingPastVram:
     @staticmethod
     def _spill(b, gpu_layers, ram):
         held = b._cpu_held_weight_bytes(gpu_layers)
-        return ((ram - held - HOST_RAM_HEADROOM_BYTES) // PER_TOKEN // 1024) * 1024
+        return ((ram - held - CTX_RAM_MARGIN_BYTES) // PER_TOKEN // 1024) * 1024
 
     def test_full_offload_ceiling_reaches_the_spill_window(self, make, monkeypatch):
         printed = []
@@ -353,7 +353,7 @@ class TestMultiGpuPlacement:
         placement = self._placement(gpu_blocks=15, free_each=40 * GIB)
         tokens = b._placement_ctx_max(placement)
         cpu_held = 15 * BLOCK + INPUT
-        assert tokens == _ceiling(6 * GIB - cpu_held - HOST_RAM_HEADROOM_BYTES,
+        assert tokens == _ceiling(6 * GIB - cpu_held - CTX_RAM_MARGIN_BYTES,
                                   PER_TOKEN // 2)
         assert readers.ram_calls == 2
         assert printed == [f"[dim]  ctx auto : window may grow to {tokens:,} tokens "
@@ -370,7 +370,7 @@ class TestMultiGpuPlacement:
         b._placement_units = self._units
         placement = self._placement(gpu_blocks=15, free_each=2 * GIB)
         held = b._cpu_held_weight_bytes(placement.n_gpu_layers)
-        spill = ((60 * GIB - held - HOST_RAM_HEADROOM_BYTES) // PER_TOKEN // 1024) * 1024
+        spill = ((60 * GIB - held - CTX_RAM_MARGIN_BYTES) // PER_TOKEN // 1024) * 1024
         assert b._placement_ctx_max(placement) == spill
         assert b.ctx_vram_window < spill
 

@@ -61,6 +61,10 @@ def embedder_ctx_reservation_bytes() -> int:
 # weights for them to be read into memory instead of memory-mapped.
 HOST_RAM_HEADROOM_BYTES = 2 * 1024 ** 3
 
+# Free system RAM a growing context, and a host copy of KV state, leave beyond
+# what they take.
+CTX_RAM_MARGIN_BYTES = 256 * 1024 ** 2
+
 # Bytes per vocabulary entry per batch row of the MTP draft context: its
 # logits (4) and the buffers of its backend draft sampler (8).
 MTP_DRAFT_BYTES_PER_VOCAB_ROW = 12
@@ -2478,7 +2482,7 @@ class VramSizingMixin:
         (:meth:`_cpu_held_weight_bytes`, the whole file when that count fails,
         plus :meth:`_cpu_draft_weight_bytes` and :meth:`_cpu_projector_bytes`;
         with no block on the GPU also the
-        recurrent state) and :data:`HOST_RAM_HEADROOM_BYTES`, and never fewer
+        recurrent state) and :data:`CTX_RAM_MARGIN_BYTES`, and never fewer
         than fit beside the weights without the headroom, up to
         ``_AUTO_CTX_FALLBACK``, so the answer never falls as available RAM
         rises. 0 when the weights alone leave no room; None when available RAM
@@ -2496,7 +2500,7 @@ class VramSizingMixin:
             held += self._recurrent_state_vram_bytes()
         per_token = max(1, ram_per_token)
         spare = max(0, available - held)
-        return max((spare - HOST_RAM_HEADROOM_BYTES) // per_token,
+        return max((spare - CTX_RAM_MARGIN_BYTES) // per_token,
                    min(spare // per_token, self._AUTO_CTX_FALLBACK))
 
     def _spill_ctx_tokens(self, gpu_layers: int) -> Optional[int]:
@@ -2546,7 +2550,7 @@ class VramSizingMixin:
         after it. Charged: the copy plus the growth of the RAM share
         (:meth:`_host_kv_bytes`), against available RAM
         (:func:`ram_reading`) less the memory-mapped weights still to be read
-        (:meth:`_weights_to_bring_in`) and :data:`HOST_RAM_HEADROOM_BYTES`,
+        (:meth:`_weights_to_bring_in`) and :data:`CTX_RAM_MARGIN_BYTES`,
         never below 0: a recreate that charges nothing always fits.
 
         Returns ``"fits"``, ``"fits_without_carry"`` (only the copy does not
@@ -2560,7 +2564,7 @@ class VramSizingMixin:
             return "fits"
         if available is None:
             return "fits"
-        room = max(0, int(available) - self._weights_to_bring_in() - HOST_RAM_HEADROOM_BYTES)
+        room = max(0, int(available) - self._weights_to_bring_in() - CTX_RAM_MARGIN_BYTES)
         growth = max(0, self._host_kv_bytes(n_ctx, offload_kqv)
                      - self._host_kv_bytes(current_ctx, current_offload_kqv))
         copy = max(0, int(carried_tokens)) * (self._kv_bytes_per_token()
@@ -2649,7 +2653,7 @@ class VramSizingMixin:
         draft source's included, fits the available system RAM plus the RAM the
         live context's KV cache already takes (:meth:`_host_kv_bytes`), less
         the memory-mapped weights still to be read (:meth:`_weights_to_bring_in`)
-        and :data:`HOST_RAM_HEADROOM_BYTES`, rounded down to whole KiB of tokens, at
+        and :data:`CTX_RAM_MARGIN_BYTES`, rounded down to whole KiB of tokens, at
         most the model's trained window and never below *live_n_ctx*; with no
         layer on a GPU (or ``runtime_has_no_gpu``), that system-RAM window
         alone. None without ``ctx_auto``,
@@ -2665,7 +2669,7 @@ class VramSizingMixin:
         if available is None:
             return None
         room = (int(available) + self._host_kv_bytes(live_n_ctx, live_offload_kqv)
-                - self._weights_to_bring_in() - HOST_RAM_HEADROOM_BYTES)
+                - self._weights_to_bring_in() - CTX_RAM_MARGIN_BYTES)
         spill = (max(0, room) // per_token // 1024) * 1024
         on_gpu = (self._ctx_gpu_layers() != 0
                   and not getattr(self, "runtime_has_no_gpu", False))

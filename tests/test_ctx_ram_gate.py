@@ -10,7 +10,7 @@ import pytest
 
 from localm.inference.backends.base import ContextCapacityExceededError
 from localm.inference.backends.llamacpp import _sizing
-from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
+from localm.inference.backends.llamacpp._sizing import CTX_RAM_MARGIN_BYTES
 from tests.test_context_rightsize import API, _api, _capacity_api, _generate, _llm
 
 MIB = 1024 ** 2
@@ -38,13 +38,23 @@ def make(monkeypatch, tmp_path):
 
 
 def _room_for(tokens):
-    return HOST_RAM_HEADROOM_BYTES + tokens * PER_TOKEN
+    return CTX_RAM_MARGIN_BYTES + tokens * PER_TOKEN
 
 
 class TestRamHoldsContext:
     def test_kv_in_vram_on_a_full_offload_charges_no_ram(self, make):
-        b = make(99, ram=HOST_RAM_HEADROOM_BYTES)
+        b = make(99, ram=CTX_RAM_MARGIN_BYTES)
         assert b.ram_holds_context(200_000, True, 0, 8192, True) == "fits"
+
+    def test_live2_the_growth_to_34816_fits_and_only_the_copy_does_not(self, make,
+                                                                      monkeypatch):
+        b = make(99, ram=int(4.58 * GIB))
+        monkeypatch.setattr(type(b), "_kv_bytes_per_token", lambda self: 98304)
+        live_kv = 28672 * 98304
+        assert 34816 * 98304 <= int(4.58 * GIB) - CTX_RAM_MARGIN_BYTES
+        assert b.ram_holds_context(34816, False, 0, 28672, True) == "fits"
+        assert b.ram_holds_context(34816, False, 28672, 28672, True) == "fits_without_carry"
+        assert live_kv + 34816 * 98304 > int(4.58 * GIB) - CTX_RAM_MARGIN_BYTES
 
     def test_a_grow_with_the_kv_in_ram_charges_the_whole_kv(self, make):
         b = make(99, ram=_room_for(40_000))
@@ -84,11 +94,11 @@ class TestRamHoldsContext:
                                       (8192, False, 0, 8192, False)])
     def test_a_recreate_that_charges_nothing_fits_with_ram_under_the_headroom(
             self, make, args):
-        b = make(99, ram=HOST_RAM_HEADROOM_BYTES // 2)
+        b = make(99, ram=CTX_RAM_MARGIN_BYTES // 2)
         assert b.ram_holds_context(*args) == "fits"
 
     def test_with_ram_under_the_headroom_a_copy_is_skipped_not_refused(self, make):
-        b = make(99, ram=HOST_RAM_HEADROOM_BYTES // 2)
+        b = make(99, ram=CTX_RAM_MARGIN_BYTES // 2)
         assert b.ram_holds_context(16384, True, 4000, 8192, True) == "fits_without_carry"
 
     def test_a_runtime_with_no_gpu_backend_charges_the_whole_kv(self, make):
@@ -441,29 +451,21 @@ def test_the_cut_is_what_the_whole_budget_wanted_when_the_ceiling_lowers_it(
 
 
 class TestStateCopyLimit:
-    """A host copy of KV state is held only while a context is replaced, so
-    its limit is what the machine can still commit, less the headroom."""
+    """A host copy of KV state may take the available RAM less the margin a
+    growing context keeps."""
 
-    def test_the_copy_limit_is_the_commit_room_less_the_headroom(self, monkeypatch):
-        from localm.inference.backends.llamacpp import _sizing
+    def test_the_copy_limit_is_the_available_ram_less_the_margin(self, monkeypatch):
         from localm.inference.backends.llamacpp.llama import LlamaCpp
         gib = 1024 ** 3
-        monkeypatch.setattr(_sizing, "commit_reading", lambda: 10 * gib)
         monkeypatch.setattr("localm.sysstats.system_ram", lambda: (32 * gib, 4 * gib))
-        assert LlamaCpp._state_copy_limit() == 10 * gib - _sizing.HOST_RAM_HEADROOM_BYTES
+        assert LlamaCpp._state_copy_limit() == 4 * gib - CTX_RAM_MARGIN_BYTES
 
-    def test_live2_a_2674_mib_copy_fits_the_commit_room(self, monkeypatch):
-        from localm.inference.backends.llamacpp import _sizing
+    def test_live2_a_2674_mib_copy_fits_4_6_gb_available(self, monkeypatch):
         from localm.inference.backends.llamacpp.llama import LlamaCpp
-        monkeypatch.setattr(_sizing, "commit_reading", lambda: 9 * 1024 ** 3)
         monkeypatch.setattr("localm.sysstats.system_ram", lambda: (34 * 10 ** 9, 4_600_000_000))
         assert LlamaCpp._state_copy_limit() > 2674 * 1024 ** 2
 
-    @pytest.mark.parametrize("available, want", [(8 * 1024 ** 3, 4 * 1024 ** 3), (None, None)])
-    def test_without_a_commit_reading_half_the_available_ram(self, monkeypatch, available,
-                                                             want):
-        from localm.inference.backends.llamacpp import _sizing
+    def test_unread_available_ram_means_no_copy(self, monkeypatch):
         from localm.inference.backends.llamacpp.llama import LlamaCpp
-        monkeypatch.setattr(_sizing, "commit_reading", lambda: None)
-        monkeypatch.setattr("localm.sysstats.system_ram", lambda: (32 * 1024 ** 3, available))
-        assert LlamaCpp._state_copy_limit() == want
+        monkeypatch.setattr("localm.sysstats.system_ram", lambda: (32 * 1024 ** 3, None))
+        assert LlamaCpp._state_copy_limit() is None

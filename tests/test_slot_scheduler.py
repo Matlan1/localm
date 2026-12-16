@@ -1980,3 +1980,30 @@ def test_a_promised_reply_past_vram_grows_with_its_kv_cache_in_system_ram(made):
     rec = _collect(sched, PROMPTS[0], 1000)
     assert (rec["out"], rec["reason"]) == _reference(PROMPTS[0], 1000)
     assert (1280, False) in ctx.recreated
+
+
+def test_a_promised_reply_ram_cannot_hold_whole_grows_as_far_as_ram_holds(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
+    ctx.ram_fits = lambda target, offload_kqv: offload_kqv or target <= 1024
+    ctx.step_choice = _take_step
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 1000)
+    ref, _ = _reference(PROMPTS[0], 1000)
+    assert (1024, False) in ctx.recreated
+    assert not [r for r in ctx.recreated if r[0] > 1024]
+    assert rec["out"] == ref[:len(rec["out"])]
+    assert len(PROMPTS[0]) + len(rec["out"]) > 768
+    assert rec["reason"] == "length" and _window_short(rec)
+
+
+def test_a_promised_reply_with_no_ram_for_a_larger_context_ends_and_says_why(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
+    ctx.ram_fits = lambda target, offload_kqv: offload_kqv
+    ctx.step_choice = _take_step
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 1000)
+    ref, _ = _reference(PROMPTS[0], 1000)
+    assert not [r for r in ctx.recreated if r[1] is False]
+    assert rec["out"] == ref[:len(rec["out"])]
+    assert rec["reason"] == "length"
+    assert _window_short(rec) and _window_short(rec)[0]["have"] == 768

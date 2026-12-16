@@ -6282,7 +6282,7 @@ class LlamaCpp:
         limit = self._state_copy_limit()
         if limit is None:
             logger.info("gguf context: not carrying the %d-token cache into the new "
-                        "context, the memory the machine can commit is unknown", len(tokens))
+                        "context, the available system RAM is unknown", len(tokens))
             return None
         buf = self._read_seq_state(0, 0, limit)
         if buf is None:
@@ -6291,19 +6291,13 @@ class LlamaCpp:
 
     @staticmethod
     def _state_copy_limit() -> Optional[int]:
-        """Bytes a host copy of KV state may take while it is held: what the
-        machine can still commit (``_sizing.commit_reading``) less
-        ``HOST_RAM_HEADROOM_BYTES``, at least 0; where the commit room cannot
-        be read, half the available system RAM; None when neither can be
-        read."""
-        from localm.inference.backends.llamacpp._sizing import (HOST_RAM_HEADROOM_BYTES,
-                                                               commit_reading)
-        commit = commit_reading()
-        if commit is not None:
-            return max(0, int(commit) - HOST_RAM_HEADROOM_BYTES)
+        """Bytes a host copy of KV state may take: the available system RAM
+        less ``_sizing.CTX_RAM_MARGIN_BYTES``, at least 0; None when the
+        available RAM cannot be read."""
+        from localm.inference.backends.llamacpp._sizing import CTX_RAM_MARGIN_BYTES
         from localm.sysstats import system_ram
         _total, available = system_ram()
-        return None if available is None else available // 2
+        return None if available is None else max(0, int(available) - CTX_RAM_MARGIN_BYTES)
 
     def _restore_cache(self, carried) -> bool:
         """Load a ``_snapshot_cache`` copy into the new live context's
