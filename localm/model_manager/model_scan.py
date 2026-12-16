@@ -24,7 +24,8 @@ from typing import Callable, Iterable, Optional
 
 from ..debuglog import logger
 from . import folder_code
-from .gguf import PRISMML_TYPES, _starts_with_gguf_magic, scan_gguf, split_gguf_parts
+from .gguf import (PRISMML_TYPES, _fmt_bytes, _starts_with_gguf_magic, scan_gguf,
+                   split_gguf_parts)
 from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
                             VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
                             VERDICT_PARTIAL, Finding, ScanReport, exception_reason, lint_all_into)
@@ -137,6 +138,27 @@ def _split_weights(folder: Path) -> tuple[list[Path], list[Path]]:
     if not checked:
         return found, []
     return checked, [p for p in found if not _read(p)]
+
+
+# The safetensors names a model library opens without a weight index.
+_OPENED_SAFETENSORS = ("model.safetensors", "adapter_model.safetensors", "diffusion_pytorch_model.safetensors")
+
+
+def _unused_safetensors(folder: Path, weights: list[Path]) -> list[Path]:
+    """The safetensors files of *weights* that no loader opens: those beside, in the same
+    directory, a file a weight index names or one of ``_OPENED_SAFETENSORS``, and being
+    neither. A directory with neither has none."""
+    indexed = _indexed_files(folder)
+    directories: dict = {}
+    for p in weights:
+        if p.suffix.lower() in SAFETENSORS_SUFFIXES:
+            directories.setdefault(p.parent, []).append(p)
+    unused: list = []
+    for files in directories.values():
+        opened = [p for p in files if p.name.lower() in _OPENED_SAFETENSORS or p.resolve() in indexed]
+        if opened:
+            unused += [p for p in files if p not in opened]
+    return unused
 
 
 def _folder_weights(folder: Path) -> list[Path]:
@@ -373,6 +395,11 @@ def scan_model_path(path: Path, progress=None) -> ScanReport:
             _missing_shards(path, report)
             parts, unread = _split_weights(path)
             _scan_folder_code(path, report, tuple(unread))
+            if spare := _unused_safetensors(path, parts):
+                report.checked.append(
+                    "safetensors files localm does not load (their file layout was checked, their weights "
+                    "are not used): " + folder_code.listed(
+                        [f"{p.relative_to(path).as_posix()} ({_fmt_bytes(p.stat().st_size)})" for p in spare]))
         elif _weight_kind(path) == "gguf":
             parts = _gguf_parts(path)
         else:

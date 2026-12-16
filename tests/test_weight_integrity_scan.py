@@ -522,3 +522,17 @@ def test_a_pickled_file_a_library_opens_by_name_is_checked_beside_other_weights(
     write_st(folder / "model.safetensors", TENSORS)
     write_ckpt(folder / name, b"\x80\x02cos\nsystem\nX\x04\x00\x00\x00echo\x85R.", members=())
     assert "pickle-runs-code" in codes(model_scan.scan_model_path(folder))
+
+
+def test_a_safetensors_file_no_loader_opens_is_listed_with_its_size_and_is_no_finding(tmp_path):
+    folder = tmp_path / "mistral"
+    shard = "model-00001-of-00001.safetensors"
+    write_st(folder / shard, TENSORS)
+    write_st(folder / "consolidated.safetensors", TENSORS)
+    write_st(folder / "single" / "only.safetensors", TENSORS)
+    (folder / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"a": shard}}))
+    report = model_scan.scan_model_path(folder)
+    assert report.findings == [] and report.incomplete == []
+    line = next(c for c in report.checked if c.startswith("safetensors files localm does not load"))
+    assert "consolidated.safetensors (" in line and shard not in line and "only.safetensors" not in line
+    assert any("consolidated.safetensors" in c and "accounted for" in c for c in report.checked)
