@@ -1729,25 +1729,111 @@ export function enhanceCodeBlock(pre) {
   applyCanvasButton(pre);
 }
 
+/** How long a clipboard write may stay unanswered before it counts as failed. */
+const COPY_WAIT_MS = 3000;
+
+/** Settle to true when *promise* resolves within COPY_WAIT_MS, false when it
+ *  rejects or stays pending. Never rejects. */
+function resolvesInTime(promise) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), COPY_WAIT_MS);
+    Promise.resolve(promise).then(
+      () => { clearTimeout(timer); resolve(true); },
+      () => { clearTimeout(timer); resolve(false); });
+  });
+}
+
+/** Copy *text* with document.execCommand("copy") through an off-screen
+ *  textarea, then put the focus and the selection back. False when
+ *  execCommand is missing, throws or reports failure. */
+function copyWithExecCommand(text) {
+  if (typeof document.execCommand !== "function") return false;
+  const active = document.activeElement;
+  const selection = document.getSelection ? document.getSelection() : null;
+  const ranges = [];
+  if (selection) for (let i = 0; i < selection.rangeCount; i++) ranges.push(selection.getRangeAt(i));
+  const isField = !!active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
+  const field = isField
+    ? { start: active.selectionStart, end: active.selectionEnd, dir: active.selectionDirection }
+    : null;
+  const box = document.createElement("textarea");
+  box.value = text;
+  box.readOnly = true;
+  box.setAttribute("inputmode", "none");
+  box.setAttribute("aria-hidden", "true");
+  box.style.cssText = "position:fixed;top:0;left:-9999px;opacity:0;pointer-events:none";
+  document.body.appendChild(box);
+  let ok = false;
+  try {
+    box.focus({ preventScroll: true });
+    box.setSelectionRange(0, text.length);
+    ok = document.execCommand("copy") === true;
+  } catch {
+    ok = false;
+  } finally {
+    box.remove();
+    if (active && typeof active.focus === "function") active.focus({ preventScroll: true });
+    if (field && field.start !== null) {
+      try { active.setSelectionRange(field.start, field.end, field.dir || undefined); } catch { /* a field without a selection range */ }
+    }
+    if (selection) {
+      selection.removeAllRanges();
+      for (const r of ranges) selection.addRange(r);
+    }
+  }
+  return ok;
+}
+
+/** Put *text* on the clipboard. Resolves true when it was copied, false when it
+ *  was not; never rejects.
+ *
+ *  The async clipboard API is used whenever the page has one; a refusal or an
+ *  answer that does not come within a few seconds is a failure. Only a page
+ *  with no async clipboard at all (plain http away from localhost) falls back
+ *  to document.execCommand("copy"), the one copy call such a page may make.
+ *  Call it straight from the click handler, before any await, so the click
+ *  still counts as the user's gesture. copyText.lastPath names what ran:
+ *  "api", "execCommand", or "failed:" plus that name. */
+export async function copyText(text) {
+  const clip = navigator.clipboard;
+  let path = "execCommand";
+  let ok;
+  if (clip && typeof clip.writeText === "function") {
+    path = "api";
+    try { ok = await resolvesInTime(clip.writeText(text)); } catch { ok = false; }
+  } else {
+    ok = copyWithExecCommand(text);
+  }
+  copyText.lastPath = ok ? path : "failed:" + path;
+  return ok;
+}
+
+/** Put the image *blob* on the clipboard. Resolves true when it was copied;
+ *  false when the page has no ClipboardItem or async clipboard (plain http away
+ *  from localhost: no way to copy an image there), the write is refused or does
+ *  not answer in time. Never rejects. */
+export async function copyImageBlob(blob) {
+  try {
+    const clip = navigator.clipboard;
+    if (!blob || !window.ClipboardItem || !clip || typeof clip.write !== "function") return false;
+    return await resolvesInTime(clip.write([new window.ClipboardItem({ [blob.type]: blob })]));
+  } catch { return false; }
+}
+
 /** Write *text* to the clipboard for the copy button *btn*.
  *
  *  On success *btn* shows *copiedLabel* for 1.2 s, then *copyLabel* again, and
- *  the promise resolves true. When the clipboard is missing or the write is
- *  refused (no permission, an insecure context) *btn* keeps *copyLabel*, an
- *  error toast says the browser blocked the copy, and the promise resolves
- *  false. Never rejects. */
+ *  the promise resolves true. When the copy fails *btn* keeps *copyLabel*, an
+ *  error toast says the copy was blocked, and the promise resolves false.
+ *  Never rejects. */
 export async function copyTextWithFeedback(btn, text, copyLabel, copiedLabel) {
-  try {
-    const clip = navigator.clipboard;
-    if (!clip || typeof clip.writeText !== "function") throw new Error("no clipboard");
-    await clip.writeText(text);
-  } catch {
-    clearTimeout(btn._copyReset);
+  const ok = await copyText(text);
+  clearTimeout(btn._copyReset);
+  if (!ok) {
     btn.textContent = copyLabel;
     toast(t("chat.copyBlocked"), true);
     return false;
   }
-  clearTimeout(btn._copyReset);
   btn.textContent = copiedLabel;
   btn._copyReset = setTimeout(() => (btn.textContent = copyLabel), 1200);
   return true;

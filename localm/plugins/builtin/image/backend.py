@@ -230,7 +230,10 @@ def _comfy_generate(s: dict, prompt: str, out_path: Path, *,
                     placement: Optional[dict] = None,
                     on_progress=None,
                     width: Optional[int] = None,
-                    height: Optional[int] = None) -> tuple[bool, str]:
+                    height: Optional[int] = None,
+                    images: Optional[dict] = None,
+                    workflow_inputs: Optional[dict] = None,
+                    owner: bool = True) -> tuple[bool, str]:
     if delete_outputs is None:
         delete_outputs = bool(s.get("delete_outputs", False))
     # Forward the strength kwargs only when the caller set them; an unset
@@ -268,6 +271,9 @@ def _comfy_generate(s: dict, prompt: str, out_path: Path, *,
         cancel_check=cancel_check,
         placement=placement,
         on_progress=on_progress,
+        images=images,
+        workflow_inputs=workflow_inputs,
+        owner=owner,
         **lora_kwargs,
         **size_kwargs,
     )

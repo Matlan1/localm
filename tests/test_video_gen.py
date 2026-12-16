@@ -3,6 +3,7 @@
 
 import json
 import os
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -356,3 +357,352 @@ class TestComfyRunsOnAmd:
 
     def test_unreachable_is_unknown(self):
         assert self._ask(OSError("refused")) is None
+
+
+class TestReporterFirstLastFrameWorkflow:
+    """The first-last-frame Wan 2.2 workflow of GitHub issue 3488."""
+
+    @staticmethod
+    def _wf():
+        p = Path(__file__).parent / "fixtures" / "comfy" / "wan22_flf_api.json"
+        return json.loads(p.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _build(wf, files, **kw):
+        args = dict(prompt="MY PROMPT", negative_prompt="MY NEGATIVE", frames=17, fps=16,
+                    width=None, height=None, steps=30, cfg=None, seed=7, float_type=None,
+                    files=files, info=None)
+        args.update(kw)
+        return comfy._build_video_workflow(wf, **args)
+
+    def test_each_image_prompt_and_both_stages(self, tmp_path):
+        start, end = tmp_path / "s.png", tmp_path / "e.png"
+        for f in (start, end):
+            f.write_bytes(b"\x89PNG\r\n\x1a\n")
+        wf = self._wf()
+        ok, msg, prepared = self._build(wf, {"start_image": start, "end_image": end})
+        assert ok, msg
+        assert prepared.warnings == []
+        from localm.media import comfy_inputs as ci
+        ci.apply_media_bindings(wf, prepared.bindings, {"start_image": "up_s.png", "end_image": "up_e.png"})
+        assert wf["1"]["inputs"]["image"] == "up_s.png"
+        assert wf["17"]["inputs"]["image"] == "up_e.png"
+        assert sum(1 for n in wf.values() if n["class_type"] == "LoadImage") == 2
+        assert wf["8"]["inputs"]["text"] == "MY PROMPT"
+        assert wf["9"]["inputs"]["text"] == "MY NEGATIVE"
+        assert wf["10"]["inputs"]["length"] == 17
+        hi, lo = wf["11"]["inputs"], wf["12"]["inputs"]
+        assert (hi["steps"], hi["start_at_step"], hi["end_at_step"]) == (30, 0, 15)
+        assert (lo["steps"], lo["start_at_step"], lo["end_at_step"]) == (30, 15, 30)
+        assert hi["add_noise"] == "enable" and lo["add_noise"] == "disable"
+        assert hi["return_with_leftover_noise"] == "enable"
+
+    @staticmethod
+    def _info():
+        p = Path(__file__).parent / "fixtures" / "comfy" / "wan22_flf_object_info.json"
+        return json.loads(p.read_text(encoding="utf-8"))
+
+    def _images(self, tmp_path):
+        start, end = tmp_path / "s.png", tmp_path / "e.png"
+        for f in (start, end):
+            f.write_bytes(b"\x89PNG\r\n\x1a\n")
+        return {"start_image": start, "end_image": end}
+
+    def test_request_values_win_over_workflow_fields_and_are_named(self, tmp_path):
+        wf = self._wf()
+        ok, msg, prepared = self._build(
+            wf, self._images(tmp_path), info=self._info(),
+            workflow_inputs={"10": {"length": 33}, "6": {"shift": 7.5}})
+        assert ok, msg
+        assert wf["10"]["inputs"]["length"] == 17 and wf["6"]["inputs"]["shift"] == 7.5
+        notes = [w for w in prepared.warnings if "workflow field" in w]
+        assert len(notes) == 1 and ".length" in notes[0]
+        assert prepared.fields == {"10.length": 17, "6.shift": 7.5}
+        assert prepared.record()["workflow_inputs"] == {"10.length": 17, "6.shift": 7.5}
+        assert set(prepared.record()["input_files"]) == {"start_image", "end_image"}
+
+    def test_negative_and_size_the_workflow_cannot_take_are_reported(self, tmp_path):
+        wf = self._wf()
+        del wf["9"]["inputs"]["text"]
+        del wf["10"]["inputs"]["width"]
+        ok, msg, prepared = self._build(wf, self._images(tmp_path), width=640)
+        assert ok, msg
+        assert any("negative prompt was not used" in w for w in prepared.warnings)
+        assert any("width (640) was not used" in w for w in prepared.warnings)
+
+    def test_end_image_given_twice_is_refused_before_comfyui_starts(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(comfy, "ensure_comfy",
+                            lambda *a, **k: pytest.fail("ComfyUI was started"))
+        img = tmp_path / "e.png"
+        img.write_bytes(b"\x89PNG\r\n\x1a\n")
+        ok, msg = comfy.generate_video("p", tmp_path / "o.mp4", end_image=img,
+                                       images={"end_image": img})
+        assert not ok and "end_image" in msg
+
+    def test_missing_end_image_is_refused_by_title(self, tmp_path):
+        start = tmp_path / "s.png"
+        start.write_bytes(b"\x89PNG\r\n\x1a\n")
+        ok, msg, _ = self._build(self._wf(), {"start_image": start})
+        assert not ok
+        assert "End image" in msg
+
+    @pytest.mark.parametrize("steps, split", [(1, (1, 1)), (2, (1, 1)), (3, (2, 2)), (20, (10, 10))])
+    def test_split_rescale_small_step_counts(self, tmp_path, steps, split):
+        wf = self._wf()
+        for nid in ("1", "17"):
+            wf[nid]["inputs"]["image"] = "kept.png"
+        ok, msg, _ = self._build(wf, {}, steps=steps)
+        assert ok, msg
+        hi, lo = wf["11"]["inputs"], wf["12"]["inputs"]
+        assert (hi["end_at_step"], lo["start_at_step"]) == split
+        assert lo["end_at_step"] == steps
+
+    def test_end_sentinel_kept(self, tmp_path):
+        wf = self._wf()
+        for nid in ("1", "17"):
+            wf[nid]["inputs"]["image"] = "kept.png"
+        wf["12"]["inputs"]["end_at_step"] = 10000
+        ok, msg, _ = self._build(wf, {}, steps=30)
+        assert ok, msg
+        assert wf["12"]["inputs"]["end_at_step"] == 10000
+
+
+class TestVideoInputInventory:
+    """Every input the video page, HTTP API and CLI offer reaches the graph, on the
+    shipped template, the #3488 first-last-frame workflow and a user I2V workflow
+    with a LoRA loader."""
+
+    ARGS = dict(prompt="INV PROMPT", negative_prompt="INV NEGATIVE", frames=33, fps=12,
+                width=640, height=368, steps=9, cfg=4.5, seed=4242, float_type="fp8_e4m3fn")
+
+    @staticmethod
+    def _load(name):
+        if name == "shipped":
+            return json.loads((Path(comfy.__file__).parent / "wan_workflow.json").read_text(encoding="utf-8"))
+        if name == "flf":
+            p = Path(__file__).parent / "fixtures" / "comfy" / "wan22_flf_api.json"
+            return json.loads(p.read_text(encoding="utf-8"))
+        return {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "wan.safetensors", "weight_dtype": "default"}},
+            "2": {"class_type": "LoraLoaderModelOnly", "_meta": {"title": "Style LoRA"},
+                  "inputs": {"model": ["1", 0], "lora_name": "style.safetensors", "strength_model": 1.0}},
+            "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": "umt5.safetensors", "type": "wan"}},
+            "4": {"class_type": "VAELoader", "inputs": {"vae_name": "vae.safetensors"}},
+            "5": {"class_type": "LoadImage", "_meta": {"title": "Photo"}, "inputs": {"image": "example.png"}},
+            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["3", 0]}},
+            "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["3", 0]}},
+            "8": {"class_type": "WanImageToVideo", "inputs": {
+                "positive": ["6", 0], "negative": ["7", 0], "vae": ["4", 0], "start_image": ["5", 0],
+                "width": 832, "height": 480, "length": 81, "batch_size": 1}},
+            "9": {"class_type": "KSampler", "inputs": {
+                "model": ["2", 0], "positive": ["8", 0], "negative": ["8", 1], "latent_image": ["8", 2],
+                "seed": 1, "steps": 20, "cfg": 6.0, "sampler_name": "uni_pc", "scheduler": "simple",
+                "denoise": 1.0}},
+            "10": {"class_type": "VAEDecode", "inputs": {"samples": ["9", 0], "vae": ["4", 0]}},
+            "11": {"class_type": "CreateVideo", "inputs": {"images": ["10", 0], "fps": 16}},
+            "12": {"class_type": "SaveVideo", "inputs": {"video": ["11", 0], "filename_prefix": "v"}},
+        }
+
+    @staticmethod
+    def _png(tmp_path, name):
+        f = tmp_path / name
+        f.write_bytes(b"\x89PNG\r\n\x1a\n")
+        return f
+
+    def _build(self, wf, files, **kw):
+        args = dict(self.ARGS, files=files, info=None)
+        args.update(kw)
+        return comfy._build_video_workflow(wf, **args)
+
+    @staticmethod
+    def _nodes(wf, cls):
+        return [n["inputs"] for n in wf.values() if n["class_type"] == cls]
+
+    def test_shipped_template(self, tmp_path):
+        from localm.media import comfy_inputs as ci
+        wf = self._load("shipped")
+        ok, msg, prepared = self._build(wf, {"start_image": self._png(tmp_path, "s.png")})
+        assert ok, msg
+        ci.apply_media_bindings(wf, prepared.bindings, {"start_image": "up_s.png"})
+        assert wf["4"]["inputs"]["text"] == "INV PROMPT" and wf["5"]["inputs"]["text"] == "INV NEGATIVE"
+        lat = wf["6"]["inputs"]
+        assert (lat["width"], lat["height"], lat["length"]) == (640, 368, 33)
+        src = lat["start_image"][0]
+        assert wf[src]["class_type"] == "LoadImage" and wf[src]["inputs"]["image"] == "up_s.png"
+        k = wf["8"]["inputs"]
+        assert (k["steps"], k["cfg"], k["seed"]) == (9, 4.5, 4242)
+        assert wf["10"]["inputs"]["fps"] == 12
+        assert wf["1"]["inputs"]["weight_dtype"] == "fp8_e4m3fn"
+        assert prepared.warnings == []
+
+    def test_shipped_template_refuses_an_end_image_by_name(self, tmp_path):
+        ok, msg, _ = self._build(self._load("shipped"), {"end_image": self._png(tmp_path, "e.png")})
+        assert not ok and "end image" in msg.lower()
+
+    def test_first_last_frame_workflow(self, tmp_path):
+        from localm.media import comfy_inputs as ci
+        wf = self._load("flf")
+        info = json.loads((Path(__file__).parent / "fixtures" / "comfy" /
+                           "wan22_flf_object_info.json").read_text(encoding="utf-8"))
+        ok, msg, prepared = self._build(wf, {"start_image": self._png(tmp_path, "s.png"),
+                                              "end_image": self._png(tmp_path, "e.png")},
+                                        workflow_inputs={"6": {"shift": 7.5}}, info=info)
+        assert ok, msg
+        ci.apply_media_bindings(wf, prepared.bindings, {"start_image": "up_s.png", "end_image": "up_e.png"})
+        assert (wf["1"]["inputs"]["image"], wf["17"]["inputs"]["image"]) == ("up_s.png", "up_e.png")
+        assert wf["8"]["inputs"]["text"] == "INV PROMPT" and wf["9"]["inputs"]["text"] == "INV NEGATIVE"
+        lat = wf["10"]["inputs"]
+        assert (lat["width"], lat["height"], lat["length"]) == (640, 368, 33)
+        for sid in ("11", "12"):
+            k = wf[sid]["inputs"]
+            assert (k["steps"], k["cfg"], k["noise_seed"]) == (9, 4.5, 4242)
+        assert wf["11"]["inputs"]["end_at_step"] == wf["12"]["inputs"]["start_at_step"]
+        assert wf["14"]["inputs"]["fps"] == 12
+        assert (wf["6"]["inputs"]["shift"], wf["7"]["inputs"]["shift"]) == (7.5, 5)
+        (note,) = prepared.warnings
+        assert "fp8_e4m3fn" in note and "UNETLoader" in note
+
+    def test_user_i2v_workflow_with_a_lora_loader(self, tmp_path):
+        from localm.media import comfy_inputs as ci
+        wf = self._load("user")
+        info = {
+            "LoraLoaderModelOnly": {"input": {"required": {
+                "model": ["MODEL"], "lora_name": [["style.safetensors"]],
+                "strength_model": ["FLOAT", {"min": -100.0, "max": 100.0}]}},
+                "output": ["MODEL"], "output_name": ["MODEL"], "output_node": False},
+            "KSampler": {"input": {"required": {
+                "model": ["MODEL"], "seed": ["INT", {}], "steps": ["INT", {"min": 1}],
+                "cfg": ["FLOAT", {}], "sampler_name": [["euler", "uni_pc"]],
+                "scheduler": [["simple"]], "positive": ["CONDITIONING"],
+                "negative": ["CONDITIONING"], "latent_image": ["LATENT"],
+                "denoise": ["FLOAT", {}]}},
+                "output": ["LATENT"], "output_name": ["LATENT"], "output_node": False},
+        }
+        ok, msg, prepared = self._build(wf, {"start_image": self._png(tmp_path, "s.png")},
+                                        workflow_inputs={"2": {"strength_model": 0.6},
+                                                         "9": {"sampler_name": "euler"}},
+                                        info=info)
+        assert ok, msg
+        ci.apply_media_bindings(wf, prepared.bindings, {"start_image": "up_s.png"})
+        assert wf["5"]["inputs"]["image"] == "up_s.png"
+        assert self._nodes(wf, "LoadImage") == [wf["5"]["inputs"]]
+        assert wf["6"]["inputs"]["text"] == "INV PROMPT" and wf["7"]["inputs"]["text"] == "INV NEGATIVE"
+        lat = wf["8"]["inputs"]
+        assert (lat["width"], lat["height"], lat["length"]) == (640, 368, 33)
+        k = wf["9"]["inputs"]
+        assert (k["steps"], k["cfg"], k["seed"], k["sampler_name"]) == (9, 4.5, 4242, "euler")
+        assert wf["2"]["inputs"]["strength_model"] == 0.6
+        assert wf["11"]["inputs"]["fps"] == 12
+        assert wf["1"]["inputs"]["weight_dtype"] == "fp8_e4m3fn"
+
+    _LORA_INFO = {"LoraLoaderModelOnly": {
+        "input": {"required": {"model": ["MODEL"],
+                               "lora_name": [["style.safetensors", "hi.safetensors"]],
+                               "strength_model": ["FLOAT", {"min": -100.0, "max": 100.0}]}},
+        "output": ["MODEL"], "output_name": ["MODEL"], "output_node": False}}
+
+    @staticmethod
+    def _lora(name, stage="both", strength=0.7):
+        return {"name": name, "file": f"{name}.safetensors", "strength": strength, "stage": stage}
+
+    def _model_path(self, wf, sid):
+        """The node ids the sampler *sid*'s model link passes, sampler side first."""
+        out, link = [], wf[sid]["inputs"]["model"]
+        while isinstance(link, list):
+            out.append(link[0])
+            link = wf[link[0]]["inputs"].get("model")
+        return out
+
+    def test_a_lora_goes_after_the_model_loader_of_each_graph(self):
+        from localm.media import comfy_inputs as ci
+        for graph in ("shipped", "flf", "user"):
+            wf = self._load(graph)
+            chain = ci.sampler_chain(wf, None)
+            roots = ci.model_roots(wf, chain)
+            added = ci.insert_loras(wf, chain, [self._lora("style")], self._LORA_INFO)
+            assert len(added) == len(roots) >= 1, graph
+            for sid in chain:
+                path = self._model_path(wf, sid)
+                lora = path[-2]
+                assert wf[lora]["class_type"] == "LoraLoaderModelOnly", (graph, path)
+                assert wf[lora]["inputs"]["lora_name"] == "style.safetensors"
+                assert wf[lora]["inputs"]["strength_model"] == 0.7
+                assert (path[-1], 0) in roots
+        user = self._load("user")
+        chain = ci.sampler_chain(user, None)
+        ci.insert_loras(user, chain, [self._lora("style")], self._LORA_INFO)
+        assert [user[n]["class_type"] for n in self._model_path(user, chain[0])][-3:] == [
+            "LoraLoaderModelOnly", "LoraLoaderModelOnly", user["1"]["class_type"]]
+
+    def test_a_two_model_chain_takes_a_lora_per_stage(self):
+        from localm.media import comfy_inputs as ci
+        wf = self._load("flf")
+        chain = ci.sampler_chain(wf, None)
+        hi_root, lo_root = ci.model_roots(wf, chain)
+        ci.insert_loras(wf, chain, [self._lora("hi", "high", 0.5), self._lora("style", "low")],
+                        self._LORA_INFO)
+        hi_path, lo_path = self._model_path(wf, chain[0]), self._model_path(wf, chain[-1])
+        assert hi_path[-1] == hi_root[0] and lo_path[-1] == lo_root[0]
+        assert wf[hi_path[-2]]["inputs"]["lora_name"] == "hi.safetensors"
+        assert wf[lo_path[-2]]["inputs"]["lora_name"] == "style.safetensors"
+        assert sum(1 for n in wf.values() if n["class_type"] == "LoraLoaderModelOnly") == 2
+
+    @pytest.mark.parametrize("graph, lora, info, word", [
+        ("shipped", {"stage": "high"}, None, "one diffusion model"),
+        ("flf", {"file": "missing.safetensors"}, None, "does not list"),
+        ("flf", {}, {}, "no LoraLoaderModelOnly"),
+        ("flf", {"stage": "middle"}, None, "stage must be one of"),
+    ])
+    def test_a_lora_the_graph_or_comfyui_cannot_take_is_refused(self, graph, lora, info, word):
+        from localm.media import comfy_inputs as ci
+        wf = self._load(graph)
+        chain = ci.sampler_chain(wf, None)
+        with pytest.raises(ci.WorkflowInputError) as exc:
+            ci.insert_loras(wf, chain, [{**self._lora("style"), **lora}],
+                            self._LORA_INFO if info is None else info)
+        assert word in str(exc.value)
+
+    def test_the_builder_adds_the_requested_loras(self, tmp_path):
+        wf = self._load("flf")
+        info = json.loads((Path(__file__).parent / "fixtures" / "comfy" /
+                           "wan22_flf_object_info.json").read_text(encoding="utf-8"))
+        info.update(self._LORA_INFO)
+        ok, msg, _ = self._build(wf, {"start_image": self._png(tmp_path, "s.png"),
+                                      "end_image": self._png(tmp_path, "e.png")},
+                                 info=info, loras=[self._lora("hi", "high")])
+        assert ok, msg
+        (lora,) = [n for n in wf.values() if n["class_type"] == "LoraLoaderModelOnly"]
+        assert lora["inputs"]["lora_name"] == "hi.safetensors"
+        ok, msg, _ = self._build(self._load("flf"), {}, info=info,
+                                 loras=[self._lora("x", "high") | {"file": "nope"}])
+        assert not ok and "does not list" in msg
+
+    def test_user_i2v_workflow_without_its_image_is_refused_by_title(self):
+        ok, msg, _ = self._build(self._load("user"), {})
+        assert not ok and "Photo" in msg
+
+
+def test_registered_lora_files_resolve_to_the_file_comfyui_lists(monkeypatch, tmp_path):
+    import localm.config as cfg
+    monkeypatch.setattr(cfg, "load_registry", lambda: {
+        "style": {"model_type": "lora", "path": str(tmp_path / "Style v2.safetensors")},
+        "chat": {"model_type": "llm", "path": str(tmp_path / "chat.gguf")}})
+    files, refused = comfy._registered_lora_files([{"name": "style", "strength": 0.4,
+                                                    "stage": "low"}])
+    assert refused is None
+    assert files == [{"name": "style", "file": "Style v2.safetensors", "strength": 0.4,
+                      "stage": "low"}]
+    assert comfy._registered_lora_files([{"name": "chat"}])[1] == "'chat' is not a registered LoRA."
+    assert comfy._registered_lora_files(None) == ([], None)
+
+
+@pytest.mark.parametrize("strength", ["0.5", float("nan"), float("inf"), True, None])
+def test_a_lora_strength_that_is_not_a_finite_number_is_refused(strength):
+    from localm.media import comfy_inputs as ci
+    wf = TestVideoInputInventory._load("flf")
+    chain = ci.sampler_chain(wf, None)
+    lora = {"name": "style", "file": "style.safetensors", "strength": strength, "stage": "both"}
+    with pytest.raises(ci.WorkflowInputError) as exc:
+        ci.insert_loras(wf, chain, [lora], TestVideoInputInventory._LORA_INFO)
+    assert "finite number" in str(exc.value)
+    assert not any(n["class_type"] == "LoraLoaderModelOnly" for n in wf.values())

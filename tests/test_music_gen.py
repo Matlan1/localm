@@ -175,3 +175,52 @@ class TestWorkflowTemplate:
         assert "shift" in wf["5"]["inputs"]
         assert wf["6"]["class_type"] == "KSampler"
         assert wf["8"]["class_type"] == "SaveAudio"
+
+
+class TestAceStep15Encoder:
+    """An ACE-Step 1.5 graph: the encoder takes seed, duration and the
+    tempo/key/time-signature/language values."""
+
+    @staticmethod
+    def _wf():
+        return {
+            "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "ace15.safetensors"}},
+            "3": {"class_type": "TextEncodeAceStepAudio1.5",
+                  "inputs": {"clip": ["1", 1], "tags": "", "lyrics": "", "seed": 0, "bpm": 120,
+                             "duration": 120.0, "timesignature": "4", "language": "en",
+                             "keyscale": "C major"}},
+            "4": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["3", 0]}},
+            "5": {"class_type": "EmptyAceStep1.5LatentAudio", "inputs": {"seconds": 120.0}},
+            "6": {"class_type": "KSampler",
+                  "inputs": {"model": ["1", 0], "seed": 0, "steps": 8, "cfg": 1.0,
+                             "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0,
+                             "positive": ["3", 0], "negative": ["4", 0], "latent_image": ["5", 0]}},
+            "7": {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["6", 0], "vae": ["1", 2]}},
+            "8": {"class_type": "SaveAudioMP3", "inputs": {"audio": ["7", 0]}},
+        }
+
+    def _build(self, wf, **kw):
+        args = dict(tags="synthwave", lyrics_text="[inst]", duration_seconds=30.0, seed=99,
+                    steps=8, cfg=1.0, lyrics_strength=0.9, ckpt_name=None, float_type=None)
+        args.update(kw)
+        return comfy._build_music_workflow(wf, **args)
+
+    def test_encoder_gets_seed_duration_and_fields(self):
+        wf = self._wf()
+        ok, msg, prepared = self._build(wf, bpm=96, keyscale="A minor", timesignature="3",
+                                        language="de")
+        assert ok, msg
+        enc = wf["3"]["inputs"]
+        assert (enc["tags"], enc["lyrics"], enc["seed"], enc["duration"]) == (
+            "synthwave", "[inst]", 99, 30.0)
+        assert (enc["bpm"], enc["keyscale"], enc["timesignature"], enc["language"]) == (
+            96, "A minor", "3", "de")
+        assert wf["5"]["inputs"]["seconds"] == 30.0
+        assert prepared.warnings == []
+
+    def test_value_without_an_input_is_reported(self):
+        wf = self._wf()
+        del wf["3"]["inputs"]["bpm"]
+        ok, _, prepared = self._build(wf, bpm=96)
+        assert ok
+        assert any("no bpm input" in w for w in prepared.warnings)
