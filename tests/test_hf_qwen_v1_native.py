@@ -95,7 +95,8 @@ def test_two_sequences_do_not_share_their_alphas(model):
     with torch.no_grad():
         first = model(input_ids=_ids(case), use_cache=True)
         short = model(input_ids=torch.tensor([[3, 4, 5, 6]]), use_cache=True)
-        cache_of = (lambda o: o.cache if hasattr(o, "cache") else o.past_key_values)
+        def cache_of(o):
+            return o.cache if hasattr(o, "cache") else o.past_key_values
         assert cache_of(first).alphas == [3] and cache_of(short).alphas == [1]
         past = cache_of(first)
         for fed, want in zip(case["fed"], case["logits"], strict=True):

@@ -20,17 +20,14 @@ AUTO_MAP_FILES = ("config.json", "tokenizer_config.json", "preprocessor_config.j
 # Model types whose classes in transformers load the checkpoint whatever the
 # folder's own code says.
 TRANSFORMERS_FIRST = frozenset({"kimi_linear"})
-# Model types localm has its own classes for, used instead of the folder's code
-# while ``hf_trust_remote_code`` is off.
+# Model types localm has its own classes for. They load on those classes whatever the
+# folder's code says and whatever ``hf_trust_remote_code`` is.
 LOCALM_OWN_TYPES = {
     "ouro": "localm.inference.backends._hf_ouro",
     "qwen": "localm.inference.backends._hf_qwen_v1",
 }
-# Model types localm loads on its own classes whatever ``hf_trust_remote_code``
-# says: the folder's code loads their checkpoints wrongly on the transformers localm uses.
-LOCALM_OWN_ALWAYS = frozenset({"qwen"})
 # Model types that always load on classes localm or transformers provide.
-NATIVE_TYPES = TRANSFORMERS_FIRST | LOCALM_OWN_ALWAYS
+NATIVE_TYPES = TRANSFORMERS_FIRST | frozenset(LOCALM_OWN_TYPES)
 def has_transformers_support(folder: Path) -> bool:
     """True when the installed transformers, or localm itself (``LOCALM_OWN_TYPES``), has
     classes for the ``model_type`` in the ``config.json`` of *folder*. Reads files only;

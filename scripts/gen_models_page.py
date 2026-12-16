@@ -24,11 +24,11 @@ sys.path.insert(0, str(REPO))
 
 from localm import voice  # noqa: E402
 from localm.inference import embedder  # noqa: E402
-from localm.inference.backends import _hf_remote_compat, _hf_worker  # noqa: E402
+from localm.inference.backends import _hf_worker  # noqa: E402
 from localm.inference.backends.llamacpp import _api, _drafting, mtmd_gen  # noqa: E402
 from localm.media.koboldcpp import models as kobold  # noqa: E402
 from localm.media.sdcpp import families  # noqa: E402
-from localm.model_manager import gguf, registry, unsupported  # noqa: E402
+from localm.model_manager import folder_code, gguf, registry, unsupported  # noqa: E402
 from localm.plugins.builtin.exllama import plug as exllama  # noqa: E402
 from localm.plugins.builtin.voice import audio_model  # noqa: E402
 from localm.setup_llama import pins  # noqa: E402
@@ -155,8 +155,8 @@ def render(arches: list[str], tag: str) -> str:
         f"{_names(_hf_worker._GENERATIVE_ARCH_SUFFIXES, sort=False)}, in full precision or "
         f"quantized ({len(unsupported._LOADER_QUANT_METHODS)} methods: "
         f"{_names(unsupported._LOADER_QUANT_METHODS)}). Models with bundled code load with "
-        f"`hf_trust_remote_code` on; {_names(_hf_remote_compat._MODEL_TYPES)} is adapted to the "
-        "bundled transformers.",
+        "`hf_trust_remote_code` on. localm runs some model types on its own classes instead "
+        f"({_names(folder_code.LOCALM_OWN_TYPES)}), with the setting on or off.",
         f"- **EXL2 and EXL3:** through ExLlama ({_names(exllama.FORMATS.values())}).",
         f"- **Diffusion language models (GGUF):** {_names(gguf.GGUF_DIFFUSION_ARCHITECTURES)}.",
         f"- **Faster generation:** speculative decoding by {_names([s for s in _drafting.SPEC_SOURCES if s != 'off'], sort=False)}; "

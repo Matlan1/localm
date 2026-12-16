@@ -95,7 +95,9 @@ def _config_model_type(model_path: str):
 def uses_transformers_classes(model_path: str) -> bool:
     """True when a folder that ships its own code loads on the classes of the installed
     transformers instead: :func:`runs_without_its_own_code`, or a model type listed in
-    :data:`_TRANSFORMERS_FIRST`."""
+    :data:`_TRANSFORMERS_FIRST`. A model type localm has its own classes for always does."""
+    if _config_model_type(model_path) in folder_code.LOCALM_OWN_TYPES:
+        return True
     if not _declares_custom_code(model_path) or not _has_transformers_support(model_path):
         return False
     return not _trust_remote_code_enabled() or _config_model_type(model_path) in _TRANSFORMERS_FIRST

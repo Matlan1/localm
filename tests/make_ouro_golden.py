@@ -4,7 +4,8 @@ Usage: python tests/make_ouro_golden.py OURO_MODEL_FOLDER
 
 OURO_MODEL_FOLDER is a downloaded Ouro checkpoint folder (it holds
 ``modeling_ouro.py`` and ``configuration_ouro.py``). Its Python runs here to
-make the reference: run this only on a folder you trust. Writes
+make the reference, on a transformers 5.23 environment (the bundled code loads
+there unchanged): run this only on a folder you trust. Writes
 ``tests/data/ouro_tiny_weights.safetensors`` and ``tests/data/ouro_tiny_golden.json``,
 which ``tests/test_hf_ouro_native.py`` compares localm's own Ouro classes against.
 """
@@ -81,20 +82,14 @@ def main() -> None:
         os.environ["HF_MODULES_CACHE"] = str(Path(tmp) / "modules")
         from transformers import AutoConfig, AutoModelForCausalLM
 
-        from localm.inference.backends import _hf_remote_compat
-
         folder = Path(tmp) / "model"
         folder.mkdir()
         for name in ("modeling_ouro.py", "configuration_ouro.py"):
             shutil.copy2(source / name, folder / name)
         (folder / "config.json").write_text(json.dumps(CONFIG))
-        compat = _hf_remote_compat.for_model(str(folder), True)
-        config = compat.config(__import__("transformers")) or AutoConfig.from_pretrained(
-            str(folder), trust_remote_code=True)
+        config = AutoConfig.from_pretrained(str(folder), trust_remote_code=True)
         torch.manual_seed(1234)
-        with compat.loading():
-            model = AutoModelForCausalLM.from_config(config, trust_remote_code=True)
-        compat.after_load(model)
+        model = AutoModelForCausalLM.from_config(config, trust_remote_code=True)
         gate = model.model.early_exit_gate
         torch.nn.init.normal_(gate.weight, std=2.0)
         torch.nn.init.normal_(gate.bias, std=1.0)

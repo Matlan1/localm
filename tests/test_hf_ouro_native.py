@@ -129,14 +129,16 @@ def test_generate_runs_with_the_cache_of_every_loop(tmp_path):
     assert torch.equal(out, again)
 
 
-def test_the_loader_treats_ouro_as_supported_only_while_trust_is_off(tmp_path, monkeypatch):
+def test_the_loader_runs_ouro_on_localms_classes_with_the_setting_on_or_off(tmp_path, monkeypatch):
     from localm.inference.backends import hf
     folder = tmp_path / "o"
     folder.mkdir()
     (folder / "config.json").write_text(json.dumps(
         {"model_type": "ouro", "auto_map": {"AutoModel": "modeling_ouro.OuroModel"}}))
     monkeypatch.setattr(hf, "_trust_remote_code_enabled", lambda: False)
-    assert hf.uses_transformers_classes(str(folder)) and hf.runs_without_its_own_code(str(folder))
+    assert hf.uses_transformers_classes(str(folder)) and not hf.runs_without_its_own_code(str(folder))
     hf._check_custom_code_allowed(str(folder))
     monkeypatch.setattr(hf, "_trust_remote_code_enabled", lambda: True)
-    assert not hf.uses_transformers_classes(str(folder))
+    assert hf.uses_transformers_classes(str(folder)) and not hf.runs_without_its_own_code(str(folder))
+    (folder / "config.json").write_text(json.dumps({"model_type": "ouro"}))
+    assert hf.uses_transformers_classes(str(folder))

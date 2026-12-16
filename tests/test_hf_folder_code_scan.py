@@ -56,17 +56,6 @@ def test_code_that_runs_on_load_is_a_finding(tmp_path, trust):
     assert _codes(report) == {"hf-bundled-code"}
 
 
-def test_ouro_code_is_a_finding_with_the_setting_on_and_not_with_it_off(tmp_path, trust):
-    config = {"model_type": "ouro", "auto_map": {"AutoModel": "m.X"}}
-    trust["on"] = True
-    assert _codes(model_scan.scan_model_path(_folder(tmp_path, config, {"modeling_x.py": "x = 1\n"}))) == {
-        "hf-bundled-code"}
-    trust["on"] = False
-    other = tmp_path / "off"
-    other.mkdir()
-    assert model_scan.scan_model_path(_folder(other, config, {"modeling_x.py": "x = 1\n"})).verdict == VERDICT_CLEAN
-
-
 def test_a_model_type_served_by_transformers_is_not_a_finding_with_the_setting_on(tmp_path, trust):
     trust["on"] = True
     folder = _folder(tmp_path, {"model_type": "kimi_linear", "auto_map": {"AutoModel": "m.X"}},
@@ -74,7 +63,7 @@ def test_a_model_type_served_by_transformers_is_not_a_finding_with_the_setting_o
     assert model_scan.scan_model_path(folder).verdict == VERDICT_CLEAN
 
 
-@pytest.mark.parametrize("model_type", sorted(folder_code.LOCALM_OWN_ALWAYS))
+@pytest.mark.parametrize("model_type", sorted(folder_code.LOCALM_OWN_TYPES))
 @pytest.mark.parametrize("on", [True, False])
 def test_a_model_type_localm_has_classes_for_never_runs_its_code(tmp_path, trust, model_type, on):
     trust["on"] = on
