@@ -72,6 +72,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **ComfyUI workflows with more than one loader or output node.** GPU placement moves every loader (both halves of a Wan 2.2 graph), the frame rate is set on every video save node, the saved file is returned ahead of a preview, and you are told when a workflow made more files than the one localm saved.
 - **The coder says what a number argument takes.** A call such as reading a file with the offset "465,510" is answered with one sentence instead of a Python error.
 - **A repaired NVFP4 or FP8 model keeps its integrity scan.** After localm rewrites the file to add the missing scales, a model that had a current scan result is scanned again, and findings you had accepted stay accepted when the new scan finds nothing else.
+- **The coder's session log records why a run was stopped.** A circuit-breaker stop, including a stop after you rejected several actions, is written to the log, not only shown on screen.
 
 ## [0.3.6b2] - 2026-12-16
 
