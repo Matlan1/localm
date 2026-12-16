@@ -1622,6 +1622,29 @@ export function gotoSettingsSection(secId) {
 }
 window.gotoSettingsSection = gotoSettingsSection;
 
+/** Open Settings at the control of setting *key* and mark it. The Settings page builds
+ *  its controls when it is shown, so the control is looked for until it exists. */
+export function gotoSetting(key) {
+  if (typeof window.showView === "function") window.showView("settings");
+  const started = Date.now();
+  const find = () => {
+    const row = document.querySelector(`#view-settings [data-field-key="${key}"]`);
+    if (!row) {
+      if (Date.now() - started < 5000) setTimeout(find, 100);
+      return;
+    }
+    const input = row.querySelector("[data-key]");
+    const sec = row.closest(".settings-section");
+    if (sec && sec.id) gotoSettingsSection(sec.id);
+    if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "center" });
+    row.classList.add("setting-spotlight");
+    setTimeout(() => row.classList.remove("setting-spotlight"), 4000);
+    if (input && typeof input.focus === "function") input.focus();
+  };
+  find();
+}
+window.gotoSetting = gotoSetting;
+
 /** Whether a group has at least one section that is NOT gate-hidden (owner-only
  *  keys card via .sec-hidden, or a proxy-gated Updates/Issues card via [hidden]).
  *  A group with only gated-away sections drops out of the nav until one applies. */

@@ -20,6 +20,7 @@ import dataclasses
 import functools
 import hashlib
 import hmac
+import itertools
 import json
 import os
 import re
@@ -57,6 +58,7 @@ from localm.inference.backends.base import (
     VisionInputError,
 )
 from localm.inference import load_lease, residency, switch_admission
+from localm.inference import load_notices
 from localm.inference.load_lease import LoadBusyError
 from localm.inference.compact import CompactionCache
 from localm.inference.engine import Engine
@@ -87,6 +89,17 @@ class RouteRefused(HTTPException):
         self.fit = fit
         self.reason = fit.ask_reason()
         super().__init__(503, f"'{name}' was not loaded: {self.reason}")
+
+
+class SwitchRefused(HTTPException):
+    """A 503 or 404 of ``switch_engine`` that refuses a load for a reason the switch
+    itself decided (the model's files are missing, a static GPU split is short of
+    VRAM, the VRAM probe stays inconclusive, a backend plugin was disabled while the
+    load ran). ``switch_engine`` keeps one as the model's load notice unless the load
+    was capability-routed. ``momentary`` is False on one whose cause the model's
+    files and settings hold (the notice is then not forgotten when another model loads)."""
+
+    momentary = True
 
 
 class LoadSkipped(HTTPException):
@@ -183,6 +196,11 @@ _server_loop: asyncio.AbstractEventLoop | None = None
 # load-progress callback reads (threading.Event is thread-safe).
 _switch_desired: Optional[str] = None
 _switch_loading: Optional[str] = None
+# Explicit switches are numbered in the order they are made (_switch_picks);
+# _switch_claimed is the number of the newest one that passed its preflight and
+# became _switch_desired.
+_switch_picks = itertools.count(1)
+_switch_claimed = 0
 # Model names a switch_engine call is making resident right now (making room
 # included), with the number of calls for each. Read by /health.
 _loads_in_flight: dict[str, int] = {}
@@ -821,8 +839,9 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
     model, that model becomes ``_last_active_model_name``
     (``_remember_evicted_active``).
 
-    Raises HTTPException 404 when *name* is registered but its files are not
-    found, and 503 when a static split device is short of VRAM, the VRAM probe
+    Raises 404 when *name* is not registered or its files are not found (for a
+    registered model a ``SwitchRefused``, an HTTPException recorded as the model's
+    load notice unless *routed*), and 503 when a static split device is short of VRAM, the VRAM probe
     stays inconclusive, *name* is still being freed by another request, or the
     backend fails to load it. ``LoadSkipped`` (a 503) is raised for
     *skip_if_latched*.
@@ -854,6 +873,12 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
             on_status=_note_stage, allow_embedding=allow_embedding,
             reserve_ctx=reserve_ctx, keep_others=keep_others, own_pins=own_pins,
             claim=claim, ram_ok=ram_ok, spare_busy=spare_busy)
+    except SwitchRefused as exc:
+        if not routed:
+            from localm.inference.backends.base import ModelRefusedError
+            load_notices.record_now(name, ModelRefusedError(str(exc.detail)),
+                                    momentary=exc.momentary)
+        raise
     finally:
         _forget_routing_reading()
         left = _loads_in_flight.get(name, 1) - 1
@@ -962,6 +987,117 @@ def _refuse_while_stopping() -> None:
         raise HTTPException(503, "localm is stopping; no model is loaded.")
 
 
+def _load_failure_http(name: str, exc: BaseException, fingerprint: Optional[str]) -> HTTPException:
+    """Record *exc* as the failed load of *name* in ``_routing_latch`` and return the
+    503 that tells the caller; the one mapping for a load or a preflight that raised."""
+    _routing_latch.record_failure(name, exc, fingerprint=fingerprint)
+    return HTTPException(503, f"Failed to load '{name}': {exc}")
+
+
+def _in_routed_scope(routed: bool, fn):
+    """*fn* as a callable that runs inside ``load_notices.routed_scope(routed)`` on
+    whichever thread calls it."""
+    def run(*args, **kwargs):
+        with load_notices.routed_scope(routed):
+            return fn(*args, **kwargs)
+    return run
+
+
+async def _switch_preflight(loop, name: str, engine, *, record: bool = True,
+                            routed: bool = False) -> None:
+    """Run ``engine.preflight()`` on an executor thread: the refusals decided from
+    the model's files and the config alone. A refusal (``RuntimeError`` or
+    ``OSError``) is recorded as a failed load and raised as the 503 a failed load
+    raises. With *record* False (a model that is loaded already) any exception is
+    raised as that 503 and recorded nowhere. An engine without ``preflight`` is
+    skipped. Reads no VRAM and takes no lease, so nothing is evicted, cancelled or
+    held for a refused model."""
+    run = getattr(engine, "preflight", None)
+    if not callable(run):
+        return
+    fingerprint = await loop.run_in_executor(None, _routing_latch.fingerprint, name) if record else None
+    try:
+        await loop.run_in_executor(None, carry_request_privacy(_in_routed_scope(routed, run)))
+    except (ModelLoadCancelled, LoadBusyError, HTTPException):
+        raise
+    except (RuntimeError, OSError) as exc:
+        if not record:
+            raise HTTPException(503, f"Failed to load '{name}': {exc}") from exc
+        raise _load_failure_http(name, exc, fingerprint) from exc
+    except Exception as exc:
+        if not record:
+            raise HTTPException(503, f"Failed to load '{name}': {type(exc).__name__}: {exc}") from exc
+        _routing_latch.record_failure(name, f"{type(exc).__name__}: {exc}",
+                                      fingerprint=fingerprint)
+        raise
+
+
+async def _switch_preflight_first(name: str, factory, *, routed: bool = False,
+                                  skip_if_latched: bool = False):
+    """Preflight of *name* before this switch claims anything: no cancel of another
+    switch, no stop of media runtimes, no GPU lease. Returns ``(engine, fingerprint)``:
+    the engine it built for the check and the load fingerprint it was built under
+    (``(None, None)`` when the model is loaded already, a resident engine was
+    checked, or the model is not registered), so the load does not build a second
+    one. An engine that cannot be built is recorded as a failed load and raised as
+    the 503 a failed load raises. With *skip_if_latched*, a model routing's latch
+    still skips raises ``LoadSkipped`` before anything else. *routed* marks the engine as loaded for
+    capability routing, not by the user's choice."""
+    loop = asyncio.get_running_loop()
+    resident = _engines.get(name)
+    if resident is not None and _is_reusable(resident):
+        return None, None
+    if skip_if_latched and _routing_latch.failure(name) is not None:
+        latched = await loop.run_in_executor(None, _routing_latch.skipped, [name])
+        if name in latched:
+            raise LoadSkipped(latched[name])
+    if resident is not None:
+        await _switch_preflight(loop, name, resident, routed=routed)
+        return None, None
+    from localm.config import load_registry
+    from localm.model_manager import get_model_info
+    if await loop.run_in_executor(None, get_model_info, name) is None:
+        registry = await loop.run_in_executor(None, load_registry)
+        if registry:
+            raise _missing_files_refusal(name, registry)
+        return None, None
+    fingerprint = await loop.run_in_executor(None, _routing_latch.fingerprint, name)
+    try:
+        built = await loop.run_in_executor(None, factory, name)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if not routed:
+            load_notices.record_now(name, exc)
+        raise _load_failure_http(name, exc, fingerprint) from exc
+    await _switch_preflight(loop, name, built, routed=routed)
+    return built, fingerprint
+
+
+def _missing_files_refusal(name: str, registry: dict) -> HTTPException:
+    """The 404 for *name* whose files cannot be resolved while *registry* is not
+    empty: a ``SwitchRefused`` (kept as the model's load notice) for a registered name,
+    a plain ``HTTPException`` for any other."""
+    exc = (SwitchRefused if name in registry else HTTPException)(
+        404, f"Model files not found: {name}")
+    if isinstance(exc, SwitchRefused):
+        exc.momentary = False
+    return exc
+
+
+async def _switch_reload_allowed(loop, name: str, resident) -> bool:
+    """True when *resident*, a loaded model about to be unloaded to reload it, passes
+    ``preflight`` again. A refusal (a setting or file changed since it loaded) keeps
+    the model as loaded: it is logged and False is returned."""
+    try:
+        await _switch_preflight(loop, name, resident, record=False)
+    except HTTPException as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.info("switch_engine: not reloading '%s', it is used as loaded: %s", name, exc.detail)
+        return False
+    return True
+
+
 async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                                 on_active=None, preempt: bool = True,
                                 force: bool = False, activate: bool = True,
@@ -973,18 +1109,25 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                                 claim: bool = False, ram_ok: bool = False,
                                 spare_busy: bool = False) -> dict:
     """``switch_engine``'s body; takes *lease* before its first VRAM reading."""
-    global _engine_factory, _switch_desired
+    global _engine_factory, _switch_desired, _switch_claimed
 
+    pick = next(_switch_picks) if preempt else 0
     _refuse_while_stopping()
     await _refuse_non_chat_model(name, allow_embedding=allow_embedding)
 
-    if preempt:
-        _routing_loaded.discard(name)
+    pre_built, pre_fingerprint = await _switch_preflight_first(
+        name, make_engine if make_engine is not None else _engine_factory,
+        routed=routed and not preempt, skip_if_latched=skip_if_latched)
 
     if preempt:
-        _switch_desired = name
-        if _switch_cancel is not None and _switch_loading != name:
-            _switch_cancel.set()
+        if pick > _switch_claimed:
+            _switch_claimed = pick
+            _switch_desired = name
+            if _switch_cancel is not None and _switch_loading != name:
+                _switch_cancel.set()
+        elif _switch_desired != name:
+            return _superseded_result(name)
+        _routing_loaded.discard(name)
 
     if make_engine is not None:
         _engine_factory = make_engine
@@ -998,6 +1141,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
             return {"status": "superseded", "model": name, "by": _switch_desired}
         if preempt or claim:
             _routing_loaded.discard(name)
+        if pre_built is not None and pre_fingerprint != await loop.run_in_executor(
+                None, _routing_latch.fingerprint, name):
+            pre_built = None
 
         users_resident = (_is_reusable(_engines.get(name))
                           and name not in _routing_loaded)
@@ -1033,7 +1179,8 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                     raise
                 heal_budget = await _switch_with_backend_need(loop, heal_budget, resident)
                 heal_probe = await _switch_probe_vram(loop, heal_budget)
-            if (_engines.get(name) is resident and _is_reusable(resident)
+            reload_allowed = await _switch_reload_allowed(loop, name, resident)
+            if (reload_allowed and _engines.get(name) is resident and _is_reusable(resident)
                     and _context_grow_due(resident, reserve_ctx, own_pins)):
                 from localm.debuglog import logger as _dbg
                 _dbg.info("switch_engine: reloading '%s' with a %s-token context "
@@ -1061,6 +1208,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                 from localm.debuglog import logger as _dbg
                 _dbg.info("switch_engine: not reloading '%s' for a better placement while "
                           "another load holds the GPU, it is used as loaded", name)
+                _postpone_placement_recheck(resident)
+                heal_budget = None
+            if heal_budget is not None and not await _switch_reload_allowed(loop, name, resident):
                 _postpone_placement_recheck(resident)
                 heal_budget = None
             if heal_budget is not None:
@@ -1096,7 +1246,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
 
         await _switch_free_own_media(loop, name)
 
-        built = None
+        built = pre_built
         reading = None
         if healing is not None:
             budget = heal_budget
@@ -1106,7 +1256,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
             if budget is not None and (budget.check_split_fit or budget.plugin_backend):
                 sized = _engines.get(name)
                 if sized is None:
-                    built = sized = await loop.run_in_executor(None, _engine_factory, name)
+                    sized = built if built is not None else await loop.run_in_executor(
+                        None, _engine_factory, name)
+                    built = sized
                 _apply_requested_context(name, sized, reserve_ctx)
                 reading = _FirstPassReading.open()
                 budget = await _switch_with_backend_need(loop, budget, sized,
@@ -1175,7 +1327,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
             _refuse_while_stopping()
             load_started = time.monotonic()
             interrupted = await _switch_load(loop, name, new_engine, preempt=preempt,
-                                             reading=reading)
+                                             reading=reading, routed=routed and not preempt)
             if interrupted is not None:
                 return interrupted
             _record_load_seconds(new_engine, time.monotonic() - load_started)
@@ -1192,7 +1344,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                 from localm.inference import backend_registry
                 if not backend_registry.has_plugin(backend_plugin):
                     await loop.run_in_executor(None, new_engine.unload)
-                    raise HTTPException(
+                    raise SwitchRefused(
                         503, f"'{name}' was not kept loaded: plugin "
                         f"{backend_plugin!r}, whose backend runs it, was disabled "
                         f"while it loaded.")
@@ -1294,7 +1446,7 @@ def _switch_load_budget(name: str) -> switch_admission.LoadBudget | None:
         m_path, _ = info
         file_size = residency.model_footprint_bytes(m_path)
     elif registry:
-        raise HTTPException(404, f"Model files not found: {name}")
+        raise _missing_files_refusal(name, registry)
     if not registry:
         return None
 
@@ -1830,7 +1982,7 @@ async def _switch_exhaustion_ladder(loop, probe: switch_admission.VramProbe,
 
     final = switch_admission.final_exhaustion_verdict(probe, preempt=preempt, force=force)
     if final == switch_admission.REFUSE_SPLIT_SHORTFALL:
-        raise HTTPException(
+        raise SwitchRefused(
             503, switch_admission.split_shortfall_refusal(budget.name, probe.shortfall))
     if final == switch_admission.CONFIRM_DEGRADED_LOAD:
         return step(switch_admission.RETURN_RESULT,
@@ -2015,8 +2167,8 @@ def _switch_inconclusive_failure(name: str,
             switch_admission.inconclusive_restart_reason(name, attempts))
         if _hang_alarm_instance is not None else False)
     if restarting:
-        return HTTPException(503, switch_admission.inconclusive_restarting_refusal(name))
-    return HTTPException(503, switch_admission.inconclusive_refusal(name, attempts, elapsed))
+        return SwitchRefused(503, switch_admission.inconclusive_restarting_refusal(name))
+    return SwitchRefused(503, switch_admission.inconclusive_refusal(name, attempts, elapsed))
 
 
 # _switch_unload_policy_step's answer when the normal eviction loop goes on
@@ -2731,7 +2883,8 @@ async def _switch_free_victim(loop, victim: str, engine,
 
 
 async def _switch_load(loop, name: str, engine, *, preempt: bool,
-                       reading: Optional[_FirstPassReading] = None) -> Optional[dict]:
+                       reading: Optional[_FirstPassReading] = None,
+                       routed: bool = False) -> Optional[dict]:
     """Run ``engine.load()`` off the event loop with a fresh cancel event,
     through ``_load_for_switch`` with *reading*.
 
@@ -2765,8 +2918,8 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
             return {"status": "superseded", "model": name, "by": _switch_desired}
         fingerprint = await loop.run_in_executor(
             None, _routing_latch.fingerprint, name)
-        await loop.run_in_executor(None, carry_request_privacy(
-            functools.partial(_load_for_switch, engine, reading)))
+        await loop.run_in_executor(None, carry_request_privacy(_in_routed_scope(
+            routed, functools.partial(_load_for_switch, engine, reading))))
     except ModelLoadCancelled as e:
         if preempt and _switch_desired != name:
             return {"status": "superseded", "model": name, "by": _switch_desired}
@@ -2774,8 +2927,7 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
     except (LoadBusyError, HTTPException):
         raise
     except RuntimeError as exc:
-        _routing_latch.record_failure(name, exc, fingerprint=fingerprint)
-        raise HTTPException(503, f"Failed to load '{name}': {exc}") from exc
+        raise _load_failure_http(name, exc, fingerprint) from exc
     except Exception as exc:
         _routing_latch.record_failure(name, f"{type(exc).__name__}: {exc}",
                                       fingerprint=fingerprint)

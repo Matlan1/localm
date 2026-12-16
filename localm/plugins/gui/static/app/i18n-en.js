@@ -3908,6 +3908,17 @@ export const I18N_EN = {
   "coder.controls.verifyNoCheckReason": "No check can run in this project: {reason}",
 
   // ---- Setup page (guided runtime + first model, manual entry only) ----
+  "loadNotice.title": "{model} was not loaded",
+  "loadNotice.dismiss": "Dismiss",
+  "loadNotice.loadAgain": "Load {model} again",
+  "loadNotice.loadPrevious": "Load {model} again",
+  "loadNotice.openSetting": "Open the setting",
+  "loadNotice.customCode.ownsCode": "This model ships its own program code.",
+  "loadNotice.customCode.onlyIfAllowed": "localm runs a model's own code only if you allow it, so it was not loaded.",
+  "loadNotice.customCode.whatAllowingMeans": "Allowing it means the model's code runs on this computer with your account's permissions. Allow it only for a model from a source you trust.",
+  "loadNotice.customCode.askOwner": "Only the person who runs this localm can allow it (Settings > Model, or `localm config hf_trust_remote_code true`).",
+  "loadNotice.customCode.afterAllowing": "After you allow it, load the model again.",
+  "loadNotice.staleNote": "The settings changed since this was refused. Load the model again to try.",
   "chat.modelLoadingBanner": "Loading {model}. A large model can take a while to load.",
   "chat.modelConvertingBanner": "Converting {model} ({pct}%). llama.cpp cannot read its weight format; the weights keep their exact values.",
   "chat.usage.firstToken": "first token after {ms} ms",

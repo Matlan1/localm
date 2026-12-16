@@ -227,10 +227,13 @@ class _TurnRouter:
         return eng
 
     def _use(self, name: str, *, keep_model: bool):
-        """Load *name* (when it is not loaded) and make it current. Every other
-        loaded engine is unloaded first, except MODEL's when *keep_model*."""
+        """Load *name* (when it is not loaded) and make it current. A model the
+        backend refuses (``preflight``) unloads nothing. Every other loaded engine
+        is unloaded first, except MODEL's when *keep_model*."""
         eng = self._engines.get(name) or self._build(name)
         self._engines[name] = eng
+        if not getattr(eng, "loaded", False) and callable(getattr(eng, "preflight", None)):
+            eng.preflight()
         for other, e in self._engines.items():
             if other == name or (keep_model and other == self.model_name):
                 continue

@@ -17,8 +17,9 @@ from localm.config import load_config
 from localm.console import console
 from localm.debuglog import logger
 from localm import livefeed as _livefeed
+from localm.inference import load_notices
 from localm.inference.backends.base import (
-    LOADING_MODEL_STATUS, RAW_PROMPT_UNSUPPORTED_MESSAGE, BaseBackend)
+    LOADING_MODEL_STATUS, RAW_PROMPT_UNSUPPORTED_MESSAGE, BaseBackend, ModelLoadCancelled)
 from localm.inference.mmap_setting import describe_mmap, resolve_use_mmap
 from localm.kv_cache import resolve_kv_cache_type
 from localm.inference.parallel_setting import resolve_parallel_slots
@@ -593,12 +594,66 @@ class Engine:
         with self._load_guard():
             if self._backend.loaded:
                 return
-            self.loading = True
-            try:
-                self._load_locked()
-            finally:
-                self.loading = False
-                _livefeed.kick("model loaded")
+            self._kept_load(self._load_locked)
+
+    def _kept_load(self, body: Callable[[], None]) -> None:
+        """Run *body*, a load of this model made under the load guard, and keep its
+        outcome: a failure other than a cancel becomes this model's load notice, a
+        success forgets it (and every momentary one). Sets ``loading`` and wakes the
+        live feed."""
+        self.loading = True
+        before = self._notice_parts()
+        try:
+            body()
+        except ModelLoadCancelled:
+            raise
+        except Exception as exc:
+            self._note_failed_load(exc, self._failed_load_fingerprint(before))
+            raise
+        else:
+            load_notices.loaded(self.display_name)
+        finally:
+            self.loading = False
+            _livefeed.kick("model loaded")
+
+    def _notice_parts(self) -> Optional[dict]:
+        """``routing_latch.load_fingerprint_parts`` of this model now, or None when
+        they cannot be read."""
+        from localm.inference.routing_latch import load_fingerprint_parts
+        try:
+            return load_fingerprint_parts(self.display_name)
+        except Exception as exc:
+            logger.debug("load fingerprint parts of %s unreadable: %s", self.display_name, exc)
+            return None
+
+    def _failed_load_fingerprint(self, before: Optional[dict]) -> str:
+        """The fingerprint a failed load is recorded under: the one of *before*, taken
+        when the load began, unless only the model's files differ now (the load itself
+        rewrote them), in which case the one of the files as they are now."""
+        from localm.inference.routing_latch import FILE_PARTS, fingerprint_of
+        after = self._notice_parts()
+        if before is None or after is None:
+            return fingerprint_of(before) if before is not None else ""
+        settings_same = all(before.get(k) == after.get(k)
+                            for k in set(before) | set(after) if k not in FILE_PARTS)
+        return fingerprint_of(after if settings_same else before)
+
+    def _notice_fingerprint(self) -> str:
+        """The load fingerprint of this model now (``routing_latch.load_fingerprint``),
+        or "" when it cannot be read."""
+        from localm.inference.routing_latch import load_fingerprint
+        try:
+            return load_fingerprint(self.display_name)
+        except Exception as exc:
+            logger.debug("load fingerprint of %s unreadable: %s", self.display_name, exc)
+            return ""
+
+    def _note_failed_load(self, exc: BaseException, fingerprint: str) -> None:
+        """Keep *exc* as this model's load notice for the GUI, unless the load runs in
+        a ``load_notices.routed_scope`` of routed (capability routing chose the model)."""
+        if load_notices.routed_now():
+            return
+        load_notices.record(self.display_name, exc, fingerprint=fingerprint)
 
     def _load_locked(self) -> None:
         """The body of load(), for a backend that is not loaded yet. Caller
@@ -638,6 +693,11 @@ class Engine:
                           f"(scale {scale:g})[/dim]")
         self._load_backend()
 
+    def _reload_with_adapters(self) -> None:
+        """Attach the registered LoRA adapters and load the current backend."""
+        self._attach_registered_adapters()
+        self._load_backend()
+
     def _load_backend(self) -> None:
         """Load the current backend. When an inference backend a plugin
         registered built it, raises RuntimeError instead of loading when that
@@ -654,6 +714,26 @@ class Engine:
             raise RuntimeError(
                 f"{self.display_name} was not kept loaded: plugin {plugin!r}, "
                 f"whose backend runs it, was disabled while it loaded")
+
+    def preflight(self) -> None:
+        """Raise the refusals the backend of the next load can decide from the model's
+        files and the config alone (``BaseBackend.preflight``), with the registered
+        LoRA adapters attached as the load attaches them. Loads nothing, reads no VRAM,
+        and does nothing for a backend without ``preflight``. Raises what
+        ``create_backend`` and ``_attach_registered_adapters`` raise."""
+        fingerprint = self._notice_fingerprint()
+        try:
+            run = self._next_load_backend("preflight")
+            if run is None:
+                return
+            backend = getattr(run, "__self__", None)
+            if backend is not None:
+                self._attach_registered_adapters(backend)
+            run()
+        except Exception as exc:
+            if not self.loaded:
+                self._note_failed_load(exc, fingerprint)
+            raise
 
     def _next_load_backend(self, method: str) -> Optional[Callable[..., Any]]:
         """The bound *method* of the backend the next load runs, or None when
@@ -1204,8 +1284,7 @@ class Engine:
         if not self._backend.loaded:
             with self._load_guard():
                 if not self._backend.loaded:
-                    self._load_backend()
-                    _livefeed.kick("model loaded")
+                    self._kept_load(self._load_backend)
         if getattr(self._backend, "can_embed", True) is False:
             # Only knowable now (HF): the loaded checkpoint is a chat decoder,
             # so the dedicated embedder is substituted, and the substitution is
@@ -1312,9 +1391,7 @@ class Engine:
                     console.print(
                         f"[dim]Reloading [bold]{self.display_name}[/bold]…[/dim]"
                     )
-                    self._attach_registered_adapters()
-                    self._load_backend()
-                    _livefeed.kick("model loaded")
+                    self._kept_load(self._reload_with_adapters)
 
         cfg = load_config()
         temperature = temperature if temperature is not None else cfg["temperature"]

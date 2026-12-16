@@ -37,6 +37,7 @@ from typing import NamedTuple, Optional
 from localm import livefeed as _livefeed
 from localm import pathscrub
 from localm.debuglog import logger
+from localm.inference import load_notices
 from localm.inference.backends.base import RerankerHeadMissingError
 
 # LOCK ORDER: engine._LOAD_LOCK (outer) -> _LOCK (inner), never the reverse, the
@@ -261,6 +262,16 @@ def named_embedding_path(name: str, entry: dict) -> Optional[str]:
     return str(path.resolve())
 
 
+def _failed_load(path: str, file_key, exc: BaseException) -> RerankerUnavailableError:
+    """Latch *file_key* as a failed load for *exc*, record the load notice under the
+    file name, log it, and return the error to raise. Caller holds ``_LOCK``."""
+    reason = pathscrub.scrub_paths(str(exc))
+    _LOAD_FAILED[file_key] = (reason, time.monotonic())
+    load_notices.record_now(Path(path).name, exc, kind="reranker")
+    logger.warning("could not load %s (%s)", Path(path).name, exc)
+    return RerankerUnavailableError(reason)
+
+
 def _check_head(path: str) -> None:
     """Refuse a model whose complete tensor list holds no classifier head."""
     from localm.model_manager.gguf import gguf_classifier_head_tensors
@@ -271,6 +282,16 @@ def _check_head(path: str) -> None:
             "'cls.output.weight' tensor), so it would return an arbitrary "
             "pooled value instead of a relevance score. Use a reranker "
             "conversion that includes the head.")
+
+
+def _noted_head_refusal(check, path: str) -> None:
+    """Run the head *check* on *path*; a ``RerankerHeadMissingError`` is recorded as the
+    file's load notice, then raised again."""
+    try:
+        check(path)
+    except RerankerHeadMissingError as exc:
+        load_notices.record_now(Path(path).name, exc, kind="reranker")
+        raise
 
 
 def _check_hf_head(path: str) -> None:
@@ -402,9 +423,11 @@ class HFReranker:
                 try:
                     self._backend.unload()
                     self._backend.load()
+                    load_notices.loaded(Path(self.model_path).name)
                     _livefeed.kick("reranker reloaded")
                 except Exception as e:
                     reason = pathscrub.scrub_paths(str(e))
+                    load_notices.record_now(Path(self.model_path).name, e, kind="reranker")
                     logger.warning("could not reload reranker %s (%s)",
                                    Path(self.model_path).name, e)
                     self.close()
@@ -506,6 +529,10 @@ def _get_resident(path: str, purpose: str):
     try:
         hf_device: Optional[str] = None
         pooling: object = emb.POOLING_AUTO
+        file_refusal = None if hf_folder else emb._embedder_file_refusal(path)
+        if file_refusal is not None:
+            with _LOCK:
+                raise _failed_load(path, file_key, file_refusal) from file_refusal
         if purpose == _EMBED:
             cfg = load_config()
             explicit = emb._explicit_embedder_gpu_layers(cfg)
@@ -514,12 +541,12 @@ def _get_resident(path: str, purpose: str):
             if placement_reason is not None:
                 logger.warning("embedding model placement: %s", placement_reason)
         elif hf_folder:
-            _check_hf_head(path)
+            _noted_head_refusal(_check_hf_head, path)
             ngl, placement_reason = 0, None
             if emb._explicit_embedder_gpu_layers(load_config()) == 0:
                 hf_device = "cpu"
         else:
-            _check_head(path)
+            _noted_head_refusal(_check_head, path)
             cfg = load_config()
             explicit = emb._explicit_embedder_gpu_layers(cfg)
             emb._maybe_swap_for_embedder(path, explicit if explicit is not None else 99)
@@ -563,14 +590,10 @@ def _get_resident(path: str, purpose: str):
                             path, n_gpu_layers=ngl, pooling_type=emb._POOLING_RANK,
                             gpu_fallback_reason=placement_reason)
                 except Exception as e:
-                    reason = pathscrub.scrub_paths(str(e))
-                    _LOAD_FAILED[file_key] = (reason, time.monotonic())
-                    logger.warning("could not load %s %s (%s)",
-                                   "reranker" if purpose == _RERANK else "embedding model",
-                                   Path(path).name, e)
-                    raise RerankerUnavailableError(reason) from e
+                    raise _failed_load(path, file_key, e) from e
                 _RERANKER = loaded
                 _RERANKER_KEY = key
+                load_notices.loaded(Path(path).name)
                 _livefeed.kick("reranker loaded")
                 if purpose == _EMBED:
                     logger.info("embedding model ready: %s (dim=%d)", Path(path).name,

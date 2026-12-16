@@ -616,6 +616,22 @@ class TestLoad:
             r = c.post("/api/models/load", json={"model": "m-b"})
         assert r.status_code == 500
 
+    def test_a_refused_switch_keeps_its_503_and_its_reason(self, harness):
+        from fastapi import HTTPException
+        harness.state.switch_error = HTTPException(503, "Failed to load 'm-b': needs custom code")
+        with TestClient(harness.app) as c:
+            r = c.post("/api/models/load", json={"model": "m-b"})
+        assert r.status_code == 503
+        assert r.json()["detail"] == "Failed to load 'm-b': needs custom code"
+
+    def test_a_busy_load_lease_is_a_503_with_retry_after(self, harness):
+        from localm.inference.load_lease import LoadBusyError
+        harness.state.switch_error = LoadBusyError("another load holds the GPU", retry_after_s=7)
+        with TestClient(harness.app) as c:
+            r = c.post("/api/models/load", json={"model": "m-b"})
+        assert r.status_code == 503
+        assert r.headers["retry-after"] == "7"
+
 
 class TestUnload:
     def test_unregistered_is_404(self, harness):

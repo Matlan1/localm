@@ -2512,7 +2512,7 @@ def _gguf_declared_min_size(path: Path) -> Optional[int]:
     own GGUF header declares: the byte offset, from the start of the file, at
     which the LAST tensor's data begins. Tensor-info offsets are relative to
     the start of the tensor-data section (right after the KV+tensor-info
-    block, alignment-padded) - the same layout gguf_moe_pinned_expert_bytes
+    block, padded to the header's ``general.alignment``, else 32) - the same layout gguf_moe_pinned_expert_bytes
     above walks, and this mirrors its parsing.
 
     NOT the full expected file size: that needs each tensor's exact byte
@@ -2521,7 +2521,8 @@ def _gguf_declared_min_size(path: Path) -> Optional[int]:
     but before it ends - still passes this check; only truncation before the
     last tensor's data even starts is caught.
 
-    Returns None - never raises - whenever the header cannot be parsed this
+    Returns None - never raises - for a header that declares no tensor (there is
+    no tensor data to cut) and whenever the header cannot be parsed this
     way (a GGUF v1 file, an implausible tensor/kv count, a truncation inside
     the KV or tensor-info section itself, a corrupt/hostile KV array whose
     declared element count seeks past what Python's file API can address, or
@@ -2537,10 +2538,16 @@ def _gguf_declared_min_size(path: Path) -> Optional[int]:
             tensor_count, kv_count = struct.unpack("<QQ", f.read(16))
             if tensor_count > _GGUF_MAX_TENSOR_COUNT:
                 return None
+            alignment = _GGUF_DEFAULT_ALIGNMENT
             for _ in range(kv_count):
-                _gguf_read_string_stream(f)          # key (value unused here)
+                key = _gguf_read_string_stream(f)
                 (vtype,) = struct.unpack("<I", f.read(4))
-                _gguf_skip_value_stream(f, vtype)
+                if key == "general.alignment" and vtype == _GGUF_TYPE_UINT32:
+                    (declared_alignment,) = struct.unpack("<I", f.read(4))
+                    if declared_alignment > 0:
+                        alignment = declared_alignment
+                else:
+                    _gguf_skip_value_stream(f, vtype)
             max_offset = 0
             for _ in range(tensor_count):
                 _gguf_read_string_stream(f)          # name (unused here)
@@ -2557,9 +2564,11 @@ def _gguf_declared_min_size(path: Path) -> Optional[int]:
     except (OSError, struct.error, IndexError, UnicodeDecodeError, ValueError):
         return None
 
-    remainder = data_start % _GGUF_DEFAULT_ALIGNMENT
+    if tensor_count == 0:
+        return None
+    remainder = data_start % alignment
     if remainder:
-        data_start += _GGUF_DEFAULT_ALIGNMENT - remainder
+        data_start += alignment - remainder
     return data_start + max_offset
 
 
@@ -2735,6 +2744,40 @@ def gguf_general_type(path: Path) -> Optional[str]:
     except (struct.error, IndexError, UnicodeDecodeError):
         pass
     return None
+
+
+# (path, mtime_ns, size) of the files gguf_truncated_reason found complete.
+_COMPLETE: set = set()
+_COMPLETE_LOCK = threading.Lock()
+_COMPLETE_MAX = 256
+
+
+def gguf_truncated_reason(path: Path) -> Optional[str]:
+    """The reason the GGUF file *path* is cut short, or None when nothing shows it:
+    the file is shorter than the byte its own header says its last tensor starts at.
+    A truncation inside the last tensor's own data, and a header that cannot be
+    parsed, give None (no signal). A file found complete is not read again while
+    its path, modification time and size stay the same. Never raises."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    with _COMPLETE_LOCK:
+        if key in _COMPLETE:
+            return None
+    declared = _gguf_declared_min_size(path)
+    if declared is None:
+        return None
+    size = st.st_size
+    if size >= declared:
+        with _COMPLETE_LOCK:
+            if len(_COMPLETE) >= _COMPLETE_MAX:
+                _COMPLETE.clear()
+            _COMPLETE.add(key)
+        return None
+    return (f"the file is {size} bytes but its header says its last tensor starts at "
+            f"byte {declared}")
 
 
 def gguf_unusable_reason(path: Path) -> Optional[str]:

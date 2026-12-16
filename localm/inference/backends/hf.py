@@ -36,6 +36,7 @@ from ._hf_runner import (
 )
 from .base import (
     BaseBackend,
+    CustomCodeRefusedError,
     EmbedBatchTooLargeError,
     ModelRefusedError,
     UnsupportedInputError,
@@ -155,7 +156,7 @@ def _check_custom_code_allowed(model_path: str) -> None:
         return
     if _trust_remote_code_enabled() or _has_transformers_support(model_path):
         return
-    raise RuntimeError(
+    raise CustomCodeRefusedError(
         f"'{Path(model_path).name}' requires custom code: it asks to import and "
         "run Python bundled inside the model directory (auto_map). That is "
         "arbitrary code execution as the user running localm, so it is refused by "
@@ -393,20 +394,23 @@ class HFBackend(BaseBackend):
     #  Load / unload                                                       #
     # ------------------------------------------------------------------ #
 
-    def load(self) -> None:
-        # Four pre-flight refusals, before a child is ever spawned:
-        #   1. Custom code (auto_map) the user has not explicitly trusted.
-        #   2. A folder format this backend cannot load (MLX, EXL2/EXL3, OpenVINO).
-        #   3. A tokenizer.json regex pattern that fails the Oniguruma safety
-        #      probe.
-        #   4. A shard index whose weight_map points outside the model
-        #      directory. See test_hf_shard_index_safety.py.
+    def preflight(self) -> None:
+        """The refusals decided before a worker is spawned: custom code the user has not
+        trusted (auto_map), a folder format this backend cannot load (MLX, EXL2/EXL3,
+        OpenVINO), a tokenizer.json regex pattern that fails the Oniguruma safety probe,
+        a shard index whose weight_map points outside the model directory, and a device
+        override that names no device."""
         _check_custom_code_allowed(self.model_path)
         _check_format_supported(self.model_path)
         from localm.inference.hf_tokenizer_safety import validate_tokenizer_json
         validate_tokenizer_json(self.model_path)
         from localm.inference.hf_shard_index_safety import validate_shard_index
         validate_shard_index(self.model_path)
+        from ._hf_worker import _device_choice
+        _device_choice(self._device)
+
+    def load(self) -> None:
+        self.preflight()
 
         self._runner = HFRunner()
         params = {"model_path": self.model_path, "device": self._device}

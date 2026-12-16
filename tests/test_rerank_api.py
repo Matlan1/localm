@@ -225,6 +225,53 @@ class TestResidentReranker:
             rr.get_reranker(str(path))
         assert fake_worker.instances == []
 
+    def test_a_model_without_a_classifier_head_leaves_a_load_notice(self, isolated_home, fake_worker, tmp_path):
+        from localm.inference import load_notices
+        load_notices.reset()
+        path = tmp_path / "headless.gguf"
+        path.write_bytes(reranker_bytes("bert", rank_key=True, tensors=("token_embd.weight",)))
+        try:
+            with pytest.raises(RerankerHeadMissingError):
+                rr.get_reranker(str(path))
+            notice = load_notices._NOTICES["headless.gguf"]
+            assert "no classifier head" in notice.reason and notice.kind == "reranker"
+        finally:
+            load_notices.reset()
+
+    @pytest.mark.parametrize("getter", ["get_reranker", "get_embedding_model"])
+    def test_a_cut_file_is_refused_before_anything_resident_is_unloaded(
+            self, library, fake_worker, tmp_path, monkeypatch, getter):
+        from localm.inference import embedder as emb
+        from localm.inference import load_notices
+        from tests.test_gguf_magic_floor import _gguf_header
+        load_notices.reset()
+        resident = rr.get_reranker(str(library["rerank-a"]))
+        cut = tmp_path / "cut.gguf"
+        cut.write_bytes(_gguf_header([("weight.0", 4096), ("weight.1", 1)]))
+        swapped = []
+        monkeypatch.setattr(emb, "_maybe_swap_for_embedder",
+                            lambda *a, **k: swapped.append(a) or None)
+        try:
+            with pytest.raises(rr.RerankerUnavailableError, match="damaged or not a valid model file"):
+                getattr(rr, getter)(str(cut))
+            assert swapped == [] and not resident.closed and len(fake_worker.instances) == 1
+            notice = load_notices._NOTICES["cut.gguf"]
+            assert notice.kind == "reranker" and "damaged" in notice.reason
+        finally:
+            load_notices.reset()
+
+    def test_an_unusable_pre_tokenizer_is_refused_before_anything_is_unloaded(
+            self, library, fake_worker, monkeypatch):
+        from localm.inference import embedder as emb
+        from localm.inference import pretokenizer_guard
+        swapped = []
+        monkeypatch.setattr(emb, "_maybe_swap_for_embedder",
+                            lambda *a, **k: swapped.append(a) or None)
+        monkeypatch.setattr(pretokenizer_guard, "load_refusal", lambda name: "its pre-tokenizer is unusable")
+        with pytest.raises(rr.RerankerUnavailableError, match="pre-tokenizer is unusable"):
+            rr.get_embedding_model(str(library["embed-a"]))
+        assert swapped == [] and fake_worker.instances == []
+
     def test_a_header_that_cannot_be_read_does_not_refuse(self, isolated_home, fake_worker, tmp_path):
         path = tmp_path / "odd.gguf"
         path.write_bytes(b"GGUF" + b"\x03\x00\x00\x00" + b"\x00" * 600)

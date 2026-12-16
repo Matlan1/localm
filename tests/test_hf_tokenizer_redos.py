@@ -382,3 +382,27 @@ def test_hfbackend_load_refuses_dangerous_tokenizer_before_require_torch(tmp_pat
     with pytest.raises(RuntimeError, match="Oniguruma safety probe"):
         backend.load()
     assert backend._runner is None, "no worker process must ever have been spawned"
+
+
+def test_a_tokenizer_that_passed_is_probed_once_until_the_file_changes(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(safety, "_run_probe_subprocess",
+                        lambda patterns: calls.append(patterns) or ["OK"] * len(patterns))
+    d = _model_dir(tmp_path, "once", _with_pre_tokenizer_regex("a+b"))
+    safety.validate_tokenizer_json(str(d))
+    safety.validate_tokenizer_json(str(d))
+    assert len(calls) == 1
+    (d / "tokenizer.json").write_text(json.dumps(_with_pre_tokenizer_regex("c+d+e")), encoding="utf-8")
+    safety.validate_tokenizer_json(str(d))
+    assert len(calls) == 2
+
+
+def test_a_tokenizer_that_was_refused_is_probed_again(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(safety, "_run_probe_subprocess",
+                        lambda patterns: calls.append(patterns) or ["BAD slow"] * len(patterns))
+    d = _model_dir(tmp_path, "again", _with_pre_tokenizer_regex("a+b"))
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            safety.validate_tokenizer_json(str(d))
+    assert len(calls) == 2

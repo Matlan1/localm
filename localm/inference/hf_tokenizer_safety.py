@@ -209,7 +209,40 @@ def _run_probe_subprocess(patterns: list[str]) -> list[str] | None:
     return verdicts
 
 
+_PASSED: dict = {}
+_PASSED_LOCK = threading.Lock()
+_PASSED_MAX = 64
+
+
+def _file_key(model_path: str):
+    """``(resolved tokenizer.json path, mtime_ns, size)``, or None when the file cannot be read."""
+    try:
+        f = Path(model_path) / "tokenizer.json"
+        st = f.stat()
+        return (str(f.resolve()), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 def validate_tokenizer_json(model_path: str) -> None:
+    """:func:`_validate_tokenizer_json`, run once per tokenizer.json (same path,
+    modification time and size): a file that passed is not probed again, so a
+    switch's preflight and the load that follows it pay for one probe. A file that
+    raised is probed again on the next call."""
+    key = _file_key(model_path)
+    if key is not None:
+        with _PASSED_LOCK:
+            if key in _PASSED:
+                return
+    _validate_tokenizer_json(model_path)
+    if key is not None:
+        with _PASSED_LOCK:
+            if len(_PASSED) >= _PASSED_MAX:
+                _PASSED.clear()
+            _PASSED[key] = True
+
+
+def _validate_tokenizer_json(model_path: str) -> None:
     """Raise ``RuntimeError`` if ``<model_path>/tokenizer.json`` carries a
     Regex-typed normalizer/pre_tokenizer/decoder pattern that is unsafe to
     compile-and-run against arbitrary caller text, BEFORE ``HFBackend.load()``

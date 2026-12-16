@@ -8,8 +8,6 @@ cause has to be surfaced - a log line is the right altitude, not silence, and
 not a hard failure either.
 """
 
-import pytest
-
 from localm.plugins.builtin.jobs import runner
 
 
@@ -21,6 +19,17 @@ class LiveEngine:
         pass
 
 
+class FreshEngine:
+    def __init__(self, path, display_name=None):
+        self.display_name = display_name
+
+    def preflight(self):
+        pass
+
+    def load(self):
+        pass
+
+
 def test_vram_gate_failure_is_logged_not_swallowed(monkeypatch):
     import localm.inference.http_server as hs
     monkeypatch.setattr(hs, "_engine", LiveEngine())
@@ -28,18 +37,18 @@ def test_vram_gate_failure_is_logged_not_swallowed(monkeypatch):
     # Make the VRAM probe inside the gate raise, so the block fails.
     def boom():
         raise RuntimeError("vram probe unavailable")
-    monkeypatch.setattr("localm.discover.vram_info", boom)
-    # The fall-through path then fails to resolve the model: the gate degraded
-    # rather than crashed on the swallowed exception.
-    monkeypatch.setattr("localm.model_manager.get_model_info", lambda n: None)
+    monkeypatch.setattr("localm.discover.vram_capacity_joined", boom)
+    monkeypatch.setattr("localm.model_manager.get_model_info",
+                        lambda n: ("wanted-model.gguf", "wanted-model"))
+    monkeypatch.setattr("localm.inference.engine.Engine", FreshEngine)
 
     calls = []
     from localm.debuglog import logger as dbg
     monkeypatch.setattr(dbg, "debug", lambda *a, **k: calls.append(a))
 
-    with pytest.raises(RuntimeError, match="model not found"):
-        runner._load_engine("wanted-model")
+    eng, reused = runner._load_engine("wanted-model")
 
+    assert isinstance(eng, FreshEngine) and reused is False
     assert calls, "the swallowed VRAM-gate failure must be logged, not silently passed"
     joined = " ".join(str(a) for a in calls).lower()
     assert "vram" in joined or "gate" in joined or "reuse" in joined
