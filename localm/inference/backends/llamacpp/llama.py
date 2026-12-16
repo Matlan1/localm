@@ -4730,13 +4730,26 @@ class LlamaCpp:
         return ctx
 
     def _record_compute(self, position: int) -> None:
+        """Record the device compute buffer logged since *position*. A context
+        whose compute buffers are all in host memory (a CPU-only runtime or
+        placement) has none and is logged at DEBUG; a creation that logged no
+        parsable compute-buffer line at all warns once per load."""
         found = _logtap.compute_since(position)
         self._compute_bytes = found
-        if found is None and not self._compute_unparsed_warned:
+        if found is not None:
+            return
+        from localm.debuglog import logger
+        host_lines = _logtap.lines_since(position)
+        if host_lines:
+            logger.debug(
+                "llama.cpp (%s) put every compute buffer of the context in host "
+                "memory (%s); no device compute buffer to predict.", _runtime_name(),
+                ", ".join(f"{name} {size}" for name, size in host_lines))
+            return
+        if not self._compute_unparsed_warned:
             self._compute_unparsed_warned = True
-            from localm.debuglog import logger
             logger.warning(
-                "llama.cpp (%s) logged no device compute buffer size for the context it "
+                "llama.cpp (%s) logged no compute buffer size for the context it "
                 "created, so the compute buffer of a larger context is not predicted for "
                 "this model.", _runtime_name())
 
