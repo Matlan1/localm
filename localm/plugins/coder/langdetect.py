@@ -260,6 +260,17 @@ def _venv_version(root: Path) -> tuple[str, str]:
     return "", ""
 
 
+def _setup_cfg_requires(text: str) -> str:
+    """The value of the first ``python_requires`` line of a setup.cfg, on that
+    line or the next one that is not blank; "" when there is none."""
+    lines = iter(text.splitlines())
+    for line in lines:
+        key, eq, value = line.partition("=")
+        if eq and key.strip() == "python_requires":
+            return value.strip() or next((rest.strip() for rest in lines if rest.strip()), "")
+    return ""
+
+
 def _python(root: Path, names: set[str]) -> Optional[ProjectLanguage]:
     version, source = _venv_version(root)
     if version:
@@ -281,9 +292,8 @@ def _python(root: Path, names: set[str]) -> Optional[ProjectLanguage]:
             if isinstance(deps, dict) and isinstance(deps.get("python"), str):
                 spec, where = deps["python"], "pyproject.toml Poetry python"
     if not spec and "setup.cfg" in names:
-        m = re.search(r"^[ \t]*python_requires\s*=\s*(.+)$", _read(root / "setup.cfg"), re.M)
-        if m:
-            spec, where = m.group(1), "setup.cfg python_requires"
+        spec = _setup_cfg_requires(_read(root / "setup.cfg"))
+        where = "setup.cfg python_requires" if spec else where
     if not spec and "setup.py" in names:
         m = re.search(r"python_requires\s*=\s*['\"]([^'\"]+)", _read(root / "setup.py"))
         if m:
@@ -358,7 +368,9 @@ def _project_args(text: str, ignore_case: bool) -> Optional[str]:
     """The text between the parentheses of the first ``project(`` call in
     *text*, None when there is none or it is never closed."""
     m = (_PROJECT_OPEN_FOLDED_RE if ignore_case else _PROJECT_OPEN_RE).search(text)
-    end = text.find(")", m.end()) if m else -1
+    if m is None:
+        return None
+    end = text.find(")", m.end())
     return text[m.end():end] if end >= 0 else None
 
 
