@@ -376,3 +376,15 @@ def test_cli_music_runs_a_transformer_from_its_parts(tmp_path, registry, engine_
     assert result.exit_code == 0, result.output
     assert engine_calls["model_path"] == choice.job_source({"dit": "transformer"}).source
     assert isinstance(engine_calls["model_path"], dict)
+
+
+def test_a_truncated_or_oversized_file_in_the_registry_does_not_break_the_music_list(tmp_path):
+    tiny = tmp_path / "tiny.safetensors"
+    tiny.write_bytes(b"\x01\x02\x03")
+    huge = tmp_path / "huge.safetensors"
+    huge.write_bytes(struct.pack("<Q", 1 << 62) + b"{}")
+    assert parts.roles_of(tiny) == {} and parts.roles_of(huge) == {}
+    reg = {"tiny": _entry(tiny), "huge": _entry(huge),
+           "transformer": _entry(_upstream(tmp_path / "up") / "ace_step_transformer")}
+    dits = [row["name"] for row in native_models.music_options(reg)["dit"]]
+    assert dits == ["transformer"]
