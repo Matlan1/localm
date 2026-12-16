@@ -414,7 +414,7 @@ class TestWeightsStillToLoad:
 class TestDraftKvInRam:
     def _with_draft(self, w, on_gpu, per_token=PER_TOKEN // 4):
         w.spec_source = "draft"
-        w.draft_model_on_gpu = on_gpu
+        w._draft_gpu = on_gpu
         w._draft_model_charge_bytes_cached = 1
         w._draft_kv_per_token_cached = per_token
         return per_token
@@ -429,6 +429,11 @@ class TestDraftKvInRam:
     def test_a_draft_model_on_the_gpu_charges_no_system_ram(self, tmp_path, ram):
         w = _worker(tmp_path)
         self._with_draft(w, on_gpu=True)
+        assert w._host_kv_bytes(8192, True) == 0
+
+    def test_an_unloaded_draft_model_charges_nothing(self, tmp_path, ram):
+        w = _worker(tmp_path, _source=SimpleNamespace(loaded=False))
+        self._with_draft(w, on_gpu=False)
         assert w._host_kv_bytes(8192, True) == 0
 
     def test_the_ram_gate_charges_the_draft_kv(self, tmp_path, monkeypatch):

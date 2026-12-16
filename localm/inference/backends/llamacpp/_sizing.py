@@ -1545,9 +1545,13 @@ class VramSizingMixin:
 
     def _spec_kv_ram_per_token(self) -> int:
         """Bytes per token of context the draft model's KV cache takes in system
-        RAM: its KV bytes per token while a draft model is configured and not on
-        the GPU (``draft_model_on_gpu`` False), else 0."""
+        RAM: its KV bytes per token while a draft model is configured, not on
+        the GPU (``draft_model_on_gpu`` False) and, once the model is loaded,
+        still held by its draft source (``_llm._source.loaded``), else 0."""
         if getattr(self, "draft_model_on_gpu", True):
+            return 0
+        source = getattr(getattr(self, "_llm", None), "_source", None)
+        if source is not None and not getattr(source, "loaded", True):
             return 0
         if not self._draft_model_charge_bytes():
             return 0

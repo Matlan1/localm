@@ -840,7 +840,8 @@ class TestRefusedBeforeTheReplyIsTriedOnceMore:
         resp = _post_chat(client, "x" * 300, stream=True)
 
         assert backend.replies == 1
-        assert _stream_statuses(resp)[1]
+        assert '"finish_reason":"error"' in resp.text.replace(" ", "")
+        assert "no room for the reply" in resp.text
 
     @pytest.mark.parametrize("stream", [False, True])
     @pytest.mark.parametrize("taken, answered", [(8192, True), (200, False)])
