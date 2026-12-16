@@ -856,7 +856,7 @@ def test_relayed_native_lines_name_model_files_only(child_state):
     _child = child_state
     _child._State.paths = ("D:\\models\\private\\wan.safetensors", "/srv/private/umt5.gguf")
     q = queue.Queue()
-    log_cb, _progress, _preview = _child._make_callbacks(q)
+    log_cb, _progress = _child._make_callbacks(q)
     log_cb(3, b"loading diffusion model from 'D:\\models\\private\\wan.safetensors' failed"
               b" --- diffusion_engine.cpp:736", None)
     log_cb(4, b"failed to open 'D:/models/private/wan.safetensors' --- safetensors_io.cpp:158",
@@ -869,15 +869,16 @@ def test_relayed_native_lines_name_model_files_only(child_state):
     assert not any("private" in ln for ln in lines + _child._State.last_errors)
 
 
-def test_the_worker_records_the_wan_model_it_loaded(child_state):
+def test_the_worker_records_the_latest_wan_model_the_library_names(child_state):
     import queue
     _child = child_state
     q = queue.Queue()
-    log_cb, _progress, _preview = _child._make_callbacks(q)
+    log_cb, _progress = _child._make_callbacks(q)
     log_cb(2, b"model manager memory on ROCm0: reported free 10018.88 MB", None)
     log_cb(2, b"Wan2.1-T2V-1.3B --- wan.hpp:921", None)
-    log_cb(2, b"Wan2.1-I2V-14B --- wan.hpp:917", None)
     assert _child._State.model_desc == "Wan2.1-T2V-1.3B"
+    log_cb(2, b"Wan2.1-I2V-14B --- wan.hpp:917", None)
+    assert _child._State.model_desc == "Wan2.1-I2V-14B"
     assert q.empty()
 
 

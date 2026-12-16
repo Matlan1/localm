@@ -17,6 +17,7 @@ from localm.media import native_models, paths as media_paths
 from localm.media.sdcpp import _binding, sampling
 from localm.media.sdcpp.runner import SdCancelled
 from localm.plugins.builtin.image.backends import native
+from tests._sdcpp_fake import FakeSdLib
 from tests.test_image_native_backend import (  # noqa: F401  (fixtures)
     _FakeRunner, _register, _wait_job, fake_native, native_app, no_comfy,
 )
@@ -163,7 +164,7 @@ def test_a_latent_hires_pass_reaches_the_worker_and_the_sidecar(qol, tmp_path):
     ok, msg = native.generate(s, "p", out, width=64, height=64, hires=HIRES_LATENT)
     assert ok, msg
     assert runner.generates[0]["hires"] == {
-        "upscaler": "Latent", "model_path": None, "scale": 1.5, "steps": 0,
+        "upscaler": "latent", "model_path": None, "scale": 1.5, "steps": 0,
         "denoising_strength": 0.5}
     assert _sidecar(out)["hires"] == HIRES_LATENT
     assert _sidecar(out)["size"] == "64x64"
@@ -178,7 +179,7 @@ def test_a_model_hires_pass_hands_the_worker_the_registered_file(qol, tmp_path):
     ok, msg = native.generate(s, "p", tmp_path / "m.png", width=64, height=64, hires=hires)
     assert ok, msg
     sent = runner.generates[0]["hires"]
-    assert sent["upscaler"] == "Model" and sent["model_path"] == str(up) and sent["steps"] == 4
+    assert sent["upscaler"] == "model" and sent["model_path"] == str(up) and sent["steps"] == 4
 
 
 def test_hires_with_a_missing_upscaler_or_too_large_a_result_is_refused(qol, tmp_path):
@@ -212,7 +213,7 @@ def test_a_hires_pass_with_every_field_left_out_refines_with_lanczos(qol, tmp_pa
     ok, msg = native.generate(s, "p", out, width=64, height=64, hires=hires)
     assert ok, msg
     assert runner.generates[0]["hires"] == {
-        "upscaler": "Lanczos", "model_path": None, "scale": 2.0, "steps": 0,
+        "upscaler": "lanczos", "model_path": None, "scale": 2.0, "steps": 0,
         "denoising_strength": 0.35}
     assert _sidecar(out)["hires"] == {"upscaler": "lanczos", "model": None, "scale": 2.0,
                                       "steps": 0, "denoise": 0.35}
@@ -224,7 +225,7 @@ def test_a_latent_upscaler_without_a_denoise_gets_the_latent_denoise(qol, tmp_pa
     ok, msg = native.generate(s, "p", tmp_path / "l.png", width=64, height=64, hires=hires)
     assert ok, msg
     sent = runner.generates[0]["hires"]
-    assert sent["upscaler"] == "Latent (bicubic)"
+    assert sent["upscaler"] == "latent_bicubic"
     assert sent["denoising_strength"] == 0.55
     hires = native_models.validate_hires(native_models.HiresChoice(upscaler="latent",
                                                                    denoise=0.8))
@@ -418,38 +419,49 @@ def test_upscaler_options_lists_only_registered_existing_upscaler_files(tmp_path
 #  the name tables                                                            #
 # --------------------------------------------------------------------------- #
 
-def test_the_name_tables_have_the_sizes_the_binding_counts():
-    assert len(sampling.SAMPLE_METHODS) == _binding._SAMPLE_METHOD_COUNT
-    assert len(sampling.SCHEDULERS) == _binding._SCHEDULER_COUNT
-    assert len(sampling.HIRES_UPSCALER_LIBRARY_NAMES) == _binding._SD_HIRES_UPSCALER_COUNT - 1
+def test_the_name_tables_list_each_name_once():
     assert len(set(sampling.SAMPLE_METHODS)) == len(sampling.SAMPLE_METHODS)
+    assert len(set(sampling.SCHEDULERS)) == len(sampling.SCHEDULERS)
+    library_names = list(sampling.HIRES_UPSCALER_LIBRARY_NAMES.values())
+    assert len(set(library_names)) == len(library_names)
+    assert set(sampling.HIRES_UPSCALER_LABELS) == set(sampling.HIRES_UPSCALER_LIBRARY_NAMES)
 
 
-class _NamesLib:
-    def __init__(self, methods, schedulers, hires):
-        self.sd_sample_method_name = lambda i: methods[i].encode()
-        self.sd_scheduler_name = lambda i: schedulers[i].encode()
-        self.sd_hires_upscaler_name = lambda i: hires[i].encode()
+def test_the_hires_upscaler_values_are_the_library_mode_keys():
+    assert set(sampling.HIRES_UPSCALER_LIBRARY_NAMES.values()) == {
+        "latent", "latent_nearest", "latent_nearest_exact", "latent_antialiased",
+        "latent_bicubic", "latent_bicubic_antialiased", "lanczos", "nearest", "model"}
 
 
-def _names_lib(**override):
-    parts = {"methods": list(sampling.SAMPLE_METHODS), "schedulers": list(sampling.SCHEDULERS),
-             "hires": ["None", *sampling.HIRES_UPSCALER_LIBRARY_NAMES.values()]}
-    parts.update(override)
-    return _NamesLib(**parts)
+class _RefusingLib(FakeSdLib):
+    """The fake library refusing the option values in *refused* (``(key, value)``
+    pairs) and not knowing the option keys in *unknown*."""
+
+    def __init__(self, refused=(), unknown=()):
+        super().__init__()
+        self.refused, self.unknown = set(refused), set(unknown)
+
+    def sd_opt_set_string(self, h, k, v):
+        if (k.decode(), v.decode()) in self.refused:
+            return _binding.SD_STATUS_INVALID_ARGUMENT
+        return super().sd_opt_set_string(h, k, v)
+
+    def sd_opt_unset(self, h, k):
+        if k.decode() in self.unknown:
+            return _binding.SD_STATUS_UNKNOWN_KEY
+        return super().sd_opt_unset(h, k)
 
 
-def test_check_names_accepts_the_pinned_names_and_flags_a_drift():
-    assert _binding.check_names(_names_lib()) == []
-    drifted = list(sampling.SAMPLE_METHODS)
-    drifted[3] = "renamed"
-    assert _binding.check_names(_names_lib(methods=drifted)) == ["sample method names"]
-    sched = list(sampling.SCHEDULERS)
-    sched.reverse()
-    assert _binding.check_names(_names_lib(schedulers=sched)) == ["scheduler names"]
-    hires = ["None", *sampling.HIRES_UPSCALER_LIBRARY_NAMES.values()]
-    hires[9] = "Other"
-    assert _binding.check_names(_names_lib(hires=hires)) == ["hires upscaler names"]
+def test_check_keys_accepts_the_bound_names_and_flags_a_drift():
+    assert _binding.check_keys(_RefusingLib()) == []
+    drifted = sampling.SAMPLE_METHODS[3]
+    assert _binding.check_keys(_RefusingLib(refused=[("sample.method", drifted)])) == [
+        f"sample.method={drifted}"]
+    scheduler = sampling.SCHEDULERS[-1]
+    assert _binding.check_keys(_RefusingLib(refused=[("sample.scheduler", scheduler)])) == [
+        f"sample.scheduler={scheduler}"]
+    got = _binding.check_keys(_RefusingLib(unknown=["hires.scale"]))
+    assert got == [f"img.hires.scale (status {_binding.SD_STATUS_UNKNOWN_KEY})"]
 
 
 # --------------------------------------------------------------------------- #
@@ -501,7 +513,7 @@ def test_the_imagine_route_forwards_sampler_scheduler_and_hires(qol_app):
     assert job.status == "done", _job_lines(job)
     g = runner.generates[0]
     assert (g["sample_method"], g["scheduler"]) == ("dpm++2m", "karras")
-    assert g["hires"]["upscaler"] == "Latent (bicubic)" and g["hires"]["steps"] == 3
+    assert g["hires"]["upscaler"] == "latent_bicubic" and g["hires"]["steps"] == 3
 
 
 @pytest.mark.parametrize("hires", [{}, {"upscaler": ""}, {"upscaler": None, "scale": None}])
@@ -514,7 +526,7 @@ def test_the_imagine_route_fills_a_hires_pass_left_empty_from_the_model(qol_app,
         job = _wait_job(app, r.json()["job_id"])
     assert job.status == "done", _job_lines(job)
     assert runner.generates[0]["hires"] == {
-        "upscaler": "Lanczos", "model_path": None, "scale": 2.0, "steps": 0,
+        "upscaler": "lanczos", "model_path": None, "scale": 2.0, "steps": 0,
         "denoising_strength": 0.35}
 
 
@@ -821,17 +833,16 @@ def test_upscaler_options_never_touches_a_network_path(tmp_path, monkeypatch):
     assert not any(p.startswith("\\\\") for p in seen)
 
 
-class _UpscaleLib:
-    def __init__(self, scale=4):
-        self.scale = scale
+class _UpscaleLib(FakeSdLib):
+    """The fake library counting the upscaler contexts the worker creates."""
+
+    def __init__(self, scale=4, **kw):
+        super().__init__(upscale_scale=scale, status=_binding.SD_STATUS_LOAD_FAILED, **kw)
         self.contexts = 0
 
-    def get_upscaler_model_scale(self, path):
-        return self.scale
-
-    def new_upscaler_ctx(self, *args):
+    def sd_upscaler_create(self, opt, out):
         self.contexts += 1
-        return None
+        return super().sd_upscaler_create(opt, out)
 
 
 @pytest.fixture
@@ -840,6 +851,10 @@ def child_state(monkeypatch):
     monkeypatch.setattr(_child._State, "lib", _UpscaleLib())
     monkeypatch.setattr(_child._State, "paths", ("D:/models/main.gguf",))
     monkeypatch.setattr(_child._State, "last_errors", [])
+    monkeypatch.setattr(_child._State, "progress_cb", None)
+    monkeypatch.setattr(_child._State, "sampled", False)
+    monkeypatch.setattr(_child._State, "upscaling", False)
+    monkeypatch.setattr(_child._State, "vae_phase", None)
     return _child
 
 
@@ -866,10 +881,22 @@ def test_an_upscale_past_the_output_limit_is_refused_before_loading_the_model(ch
 
 
 def test_a_file_that_is_not_an_esrgan_model_is_refused(child_state):
-    child_state._State.lib.scale = 0
+    child_state._State.lib.upscale_scale = 0
     with pytest.raises(ValueError, match="is not an RGB ESRGAN"):
         child_state._do_upscale_image(_upscale_payload(8))
     assert child_state._State.lib.contexts == 0
+
+
+def test_an_upscale_hands_the_library_the_model_tile_size_and_image(child_state, monkeypatch):
+    lib = FakeSdLib(upscale_scale=4, images=((32, 32, 3, 5),))
+    monkeypatch.setattr(child_state._State, "lib", lib)
+    monkeypatch.setattr(child_state._State, "progress_cb", object())
+    out = child_state._do_upscale_image(_upscale_payload(8, tile_size=64))
+    assert (out["width"], out["height"], out["scale"]) == (32, 32, 4)
+    assert lib.upscaler_options == {"model_path": "D:/models/up.safetensors", "tile_size": 64}
+    assert lib.last_options["image"].shape == (3, 8, 8)
+    assert len(lib.progress) == 1 and lib.freed_upscaler
+    assert len(lib.freed_results) == 1 and lib.freed_tensors
 
 
 def test_the_backend_hands_the_worker_the_output_limit(qol, tmp_path):
@@ -882,28 +909,35 @@ def test_the_backend_hands_the_worker_the_output_limit(qol, tmp_path):
     assert runner.upscales[0]["max_output_side"] == native.MAX_UPSCALE_OUTPUT_SIDE
 
 
+def _tiling_event(completed, total):
+    import ctypes
+    ev = _binding.sd_generation_progress_t()
+    ev.stage, ev.completed, ev.total = b"tiling", completed, total
+    return ctypes.pointer(ev)
+
+
 def test_progress_during_an_upscale_is_labelled_upscaling_not_the_last_job_phase(child_state):
     import queue
     q = queue.Queue()
-    _log_cb, progress_cb, *_rest = child_state._make_callbacks(q)
-    child_state._State.decoding = True
-    child_state._State.sample_steps = 4
+    _log_cb, progress_cb = child_state._make_callbacks(q)
+    child_state._State.sampled = True
     child_state._State.upscaling = True
-    progress_cb(4, 4, 0.2, None)
+    progress_cb(_tiling_event(4, 4), None)
     assert q.get_nowait() == ("progress", {"phase": "upscaling", "step": 4, "steps": 4,
-                                           "secs": pytest.approx(0.2, abs=1e-3)})
+                                           "secs": 0.0})
     child_state._State.upscaling = False
-    progress_cb(4, 4, 0.2, None)
+    progress_cb(_tiling_event(4, 4), None)
     assert q.get_nowait()[1]["phase"] == "decoding"
+    child_state._State.sampled = False
+    progress_cb(_tiling_event(4, 4), None)
+    assert q.get_nowait()[1]["phase"] == "encoding"
 
 
 def test_an_upscale_resets_the_phase_state_of_the_previous_job(child_state):
-    child_state._State.decoding = True
-    child_state._State.sample_steps = child_state._State.hires_steps = 9
+    child_state._State.sampled = True
     with pytest.raises(RuntimeError):
         child_state._do_upscale_image(_upscale_payload(8))
-    assert child_state._State.decoding is False
-    assert (child_state._State.sample_steps, child_state._State.hires_steps) == (0, 0)
+    assert child_state._State.sampled is False
     assert child_state._State.upscaling is False
 
 

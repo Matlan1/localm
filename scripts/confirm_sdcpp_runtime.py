@@ -229,17 +229,17 @@ def _now() -> str:
 #  The C header against the ctypes binding                                     #
 # --------------------------------------------------------------------------- #
 
-_STRUCT_RE = re.compile(r"typedef\s+struct\s*\{(?P<body>[^{}]*)\}\s*(?P<name>\w+)\s*;")
-_TAGGED_STRUCT_RE = re.compile(r"\bstruct\s+(?P<name>\w+)\s*\{(?P<body>[^{}]*)\}\s*;")
 _FUNCTION_RE = re.compile(
     r"\bSD_API\s+(?P<ret>[^;{}()]*?)\b(?P<name>\w+)\s*\((?P<args>[^;{}()]*)\)\s*;")
 _CALLBACK_TYPE_RE = re.compile(r"\w+_(?:cb|callback)_t")
 _CALLBACK_TYPEDEF_RE = re.compile(
     r"\btypedef\s+(?P<ret>[^;{}()]*?)\(\s*\*\s*(?P<name>\w+)\s*\)\s*"
     r"\((?P<args>[^;{}()]*)\)\s*;")
-_SCALARS = {"bool": "bool", "int": "int", "float": "float", "uint32_t": "u32",
-            "uint64_t": "u64", "size_t": "u64", "int64_t": "i64", "uint8_t": "u8",
-            "void": "void"}
+_SCALARS = {"bool": "bool", "int": "int", "int32_t": "int", "float": "float",
+            "double": "double", "uint32_t": "u32", "uint64_t": "u64", "size_t": "u64",
+            "int64_t": "i64", "uint8_t": "u8", "void": "void"}
+_ENUM_TYPEDEF_RE = re.compile(r"\btypedef\s+enum\s*\w*\s*\{[^{}]*\}\s*(\w+)\s*;")
+_SCALAR_TYPEDEF_RE = re.compile(r"\btypedef\s+(\w+)\s+(\w+)\s*;")
 
 
 def _strip_comments(src: str) -> str:
@@ -247,40 +247,114 @@ def _strip_comments(src: str) -> str:
     return re.sub(r"//[^\n]*", "", src)
 
 
-def _c_kind(ctype: str) -> str:
-    """The comparable kind of C type text *ctype* (``"const char*"`` -> ``"str"``)."""
-    t = re.sub(r"\s*\*", "*", " ".join(ctype.replace("const ", " ").split()))
+def header_aliases(source: str) -> dict:
+    """``{type name: kind}`` for every ``typedef enum {...} name;`` (``"int"``)
+    and every ``typedef <scalar> name;`` in C header text *source*."""
+    text = _strip_comments(source)
+    out = {m.group(1): "int" for m in _ENUM_TYPEDEF_RE.finditer(text)}
+    for m in _SCALAR_TYPEDEF_RE.finditer(text):
+        if m.group(1) in _SCALARS:
+            out[m.group(2)] = _SCALARS[m.group(1)]
+    return out
+
+
+def _c_kind(ctype: str, aliases: dict | None = None) -> str:
+    """The comparable kind of C type text *ctype* (``"const char*"`` -> ``"str"``),
+    with the typedef names in *aliases* (``header_aliases``) resolved."""
+    t = re.sub(r"\s*\*", "*", " ".join(re.sub(r"\bconst\b", " ", ctype).split()))
     if t == "char*":
         return "str"
     if t.endswith("*"):
-        inner = _c_kind(t[:-1].strip())
+        inner = _c_kind(t[:-1].strip(), aliases)
         return "voidp" if inner == "void" else f"ptr:{inner}"
     if t.startswith("enum "):
         return "int"
     if t.startswith("struct "):
         t = t[len("struct "):]
+    if aliases and t in aliases:
+        return aliases[t]
     return _SCALARS.get(t, f"struct:{t}")
+
+
+_AGGREGATE_START_RE = re.compile(
+    r"\b(?P<typedef>typedef\s+)?struct\s*(?P<tag>\w+)?\s*\{")
+
+
+def _matching_brace(text: str, open_at: int) -> int:
+    """The index of the ``}`` that closes the ``{`` at *open_at*, or -1."""
+    depth = 0
+    for i in range(open_at, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _split_members(body: str) -> list[str]:
+    """The member declarations of aggregate *body*, split at top-level ``;``."""
+    out, depth, start = [], 0, 0
+    for i, ch in enumerate(body):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif ch == ";" and depth == 0:
+            out.append(body[start:i])
+            start = i + 1
+    out.append(body[start:])
+    return [" ".join(m.split()) for m in out if m.strip()]
+
+
+def _parse_members(name: str, body: str, aliases: dict, out: dict) -> None:
+    """Record aggregate *name*'s fields from *body* in *out*; a nested
+    ``union {...} m`` or ``struct {...} m`` member is kind ``union:<name>.m`` /
+    ``struct:<name>.m`` and is recorded itself as ``<name>.m``."""
+    fields = []
+    for stmt in _split_members(body):
+        if "{" in stmt:
+            open_at = stmt.index("{")
+            close = _matching_brace(stmt, open_at)
+            kind = stmt[:open_at].strip()
+            member = stmt[close + 1:].strip() if close >= 0 else ""
+            if kind not in ("union", "struct") or not re.fullmatch(r"\w+", member):
+                fields.append(("unparsed", stmt))
+                continue
+            _parse_members(f"{name}.{member}", stmt[open_at + 1:close], aliases, out)
+            fields.append((f"{kind}:{name}.{member}", member))
+            continue
+        nm = re.search(r"(\w+)\s*$", stmt)
+        if nm is None or nm.start() == 0:
+            fields.append(("unparsed", stmt))
+            continue
+        fields.append((_c_kind(stmt[:nm.start()].strip(), aliases), nm.group(1)))
+    out[name] = fields
 
 
 def parse_header_structs(source: str) -> dict:
     """``{struct name: [(kind, field name), ...]}`` for every ``typedef struct {...}
-    name;`` and every ``struct name {...};`` in C header text *source*. A member that
-    does not parse as ``type name`` is recorded as ``("unparsed", text)``."""
-    out = {}
+    name;`` and every ``struct name {...};`` in C header text *source*, nested
+    unions and structs included (``_parse_members``). A member that does not parse
+    as ``type name`` is recorded as ``("unparsed", text)``."""
+    out: dict = {}
     text = _strip_comments(source)
-    for m in list(_STRUCT_RE.finditer(text)) + list(_TAGGED_STRUCT_RE.finditer(text)):
-        fields = []
-        for stmt in m.group("body").split(";"):
-            stmt = " ".join(stmt.split())
-            if not stmt:
-                continue
-            nm = re.search(r"(\w+)\s*$", stmt)
-            if nm is None or nm.start() == 0:
-                fields.append(("unparsed", stmt))
-                continue
-            fields.append((_c_kind(stmt[:nm.start()].strip()), nm.group(1)))
-        out[m.group("name")] = fields
-    return out
+    aliases = header_aliases(source)
+    pos = 0
+    while True:
+        m = _AGGREGATE_START_RE.search(text, pos)
+        if m is None:
+            return out
+        open_at = m.end() - 1
+        close = _matching_brace(text, open_at)
+        if close < 0:
+            return out
+        tail = re.match(r"\s*(\w+)?\s*;", text[close + 1:])
+        name = (tail.group(1) if tail and m.group("typedef") else m.group("tag"))
+        if tail is not None and name:
+            _parse_members(name, text[open_at + 1:close], aliases, out)
+        pos = close + 1
 
 
 def parse_header_functions(source: str) -> dict:
@@ -290,10 +364,11 @@ def parse_header_functions(source: str) -> dict:
     argument that does not parse as ``type name`` is ``"unparsed"``."""
     text = "\n".join(line for line in _strip_comments(source).splitlines()
                      if not line.lstrip().startswith("#"))
+    aliases = header_aliases(source)
 
     def kind(ctype: str) -> str:
-        t = " ".join(ctype.replace("const ", " ").split())
-        return f"cb:{t}" if _CALLBACK_TYPE_RE.fullmatch(t) else _c_kind(ctype)
+        t = " ".join(re.sub(r"\bconst\b", " ", ctype).split())
+        return f"cb:{t}" if _CALLBACK_TYPE_RE.fullmatch(t) else _c_kind(ctype, aliases)
 
     out = {}
     for m in list(_FUNCTION_RE.finditer(text)) + list(_CALLBACK_TYPEDEF_RE.finditer(text)):
@@ -314,6 +389,7 @@ def parse_header_functions(source: str) -> dict:
 def _py_kind(ct) -> str:
     import ctypes
     table = {ctypes.c_bool: "bool", ctypes.c_int: "int", ctypes.c_float: "float",
+             ctypes.c_double: "double",
              ctypes.c_uint32: "u32", ctypes.c_uint64: "u64", ctypes.c_size_t: "u64",
              ctypes.c_int64: "i64", ctypes.c_uint8: "u8", ctypes.c_char_p: "str",
              ctypes.c_void_p: "voidp"}
@@ -321,6 +397,8 @@ def _py_kind(ct) -> str:
         return table[ct]
     if issubclass(ct, ctypes.Structure):
         return f"struct:{ct.__name__}"
+    if issubclass(ct, ctypes.Union):
+        return f"union:{ct.__name__}"
     if issubclass(ct, ctypes._Pointer):
         return f"ptr:{_py_kind(ct._type_)}"
     return f"other:{ct.__name__}"
@@ -336,14 +414,28 @@ def _c_field_name(name: str) -> str:
 
 
 def binding_structs(binding) -> dict:
-    """``{struct name: [(kind, field name), ...]}`` for every ctypes Structure
-    declared in module *binding*, with field names as C spells them."""
+    """``{struct name: [(kind, field name), ...]}`` for every ctypes Structure and
+    Union declared in module *binding*, with field names as C spells them. An
+    aggregate *binding*'s ``NESTED_AGGREGATES`` places inside a header struct
+    (``{binding name: (header struct, member path)}``) is named, and referred to,
+    as ``<header struct>.<member path>``, the name ``parse_header_structs`` gives it."""
     import ctypes
+    nested = {py: f"{outer}.{member}"
+              for py, (outer, member) in getattr(binding, "NESTED_AGGREGATES", {}).items()}
+
+    def renamed(kind: str) -> str:
+        for py, c in nested.items():
+            for prefix in ("struct:", "union:"):
+                if kind.endswith(prefix + py):
+                    return kind[: len(kind) - len(py)] + c
+        return kind
+
     out = {}
     for name, obj in vars(binding).items():
-        if isinstance(obj, type) and issubclass(obj, ctypes.Structure) \
+        if isinstance(obj, type) and issubclass(obj, (ctypes.Structure, ctypes.Union)) \
                 and obj.__module__ == binding.__name__:
-            out[name] = [(_py_kind(t), _c_field_name(f)) for f, t in obj._fields_]
+            out[nested.get(name, name)] = [(renamed(_py_kind(t)), _c_field_name(f))
+                                           for f, t in obj._fields_]
     return out
 
 
@@ -372,8 +464,11 @@ def binding_functions(binding) -> dict:
 
 
 def _kind_fits(bound: str, header: str) -> bool:
-    """Whether binding kind *bound* passes a C value of kind *header*: equal, or a
-    ``c_void_p`` standing for a single-level pointer."""
+    """Whether binding kind *bound* passes a C value of kind *header*: equal, or,
+    after the pointer levels both share, a ``c_void_p`` standing for a
+    single-level pointer (``ptr:voidp`` for ``T**``)."""
+    while bound.startswith("ptr:") and header.startswith("ptr:"):
+        bound, header = bound[4:], header[4:]
     return bound == header or (bound == "voidp" and header.startswith("ptr:")
                                and not header.startswith("ptr:ptr:"))
 
@@ -436,7 +531,10 @@ def compare_layout(header: dict, bound: dict) -> list[str]:
         if want is None:
             diffs.append(f"{name}: not declared in the header")
             continue
-        if want == fields:
+        if want == fields or (
+                [f for _k, f in want] == [f for _k, f in fields]
+                and all(_kind_fits(k0, k1) for (k0, _f), (k1, _g)
+                        in zip(fields, want, strict=True))):
             continue
         have = [f for _k, f in fields]
         got = [f for _k, f in want]
@@ -449,7 +547,8 @@ def compare_layout(header: dict, bound: dict) -> list[str]:
             diffs.append(f"{name}: fields are reordered")
         else:
             changed = [f"{f} ({k0} in the binding, {k1} in the header)"
-                       for (k0, f), (k1, _f) in zip(fields, want, strict=True) if k0 != k1]
+                       for (k0, f), (k1, _f) in zip(fields, want, strict=True)
+                       if not _kind_fits(k0, k1)]
             diffs.append(f"{name}: field types differ: " + ", ".join(changed))
     return diffs
 
@@ -917,7 +1016,6 @@ def run_child(spec: dict, run_dir: Path, env: dict, timeout: float = CHILD_TIMEO
     return res
 
 
-_LAYOUT_RE = re.compile(r"struct layout does not match")
 _COMMIT_RE = re.compile(r"is commit (\S+), but localm binds commit (\S+)")
 
 
@@ -969,7 +1067,8 @@ def checks_for_backend(backend: str, res: dict, expected_commit: str,
     else:
         msg = probe.get("error") or err or "no probe result"
         m = _COMMIT_RE.search(msg)
-        if _LAYOUT_RE.search(msg):
+        from localm.media.sdcpp._binding import ABI_MISMATCH_TEXT
+        if ABI_MISMATCH_TEXT in msg:
             set_check(checks, a, FAIL,
                       f"binding needs a code update, not an automatic bump: {msg}")
         elif m and not expected_commit.startswith(m.group(2)):

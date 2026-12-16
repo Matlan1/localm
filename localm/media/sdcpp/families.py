@@ -390,17 +390,19 @@ def _read_gguf(path: Path) -> Optional[tuple[dict, Optional[str]]]:
     return tensors, arch
 
 
-def read_tensors(path: Path) -> Optional[tuple[dict, Optional[str]]]:
+def read_tensors(path: Path, checkpoint_suffixes: tuple[str, ...] = (".pth", ".pt")
+                 ) -> Optional[tuple[dict, Optional[str]]]:
     """``({tensor name: shape}, gguf architecture or None)`` for a ``.gguf``,
-    ``.safetensors`` or zip-format ``.pth`` / ``.pt`` file, or None when the
+    ``.safetensors`` or zip-format checkpoint whose suffix is one of
+    *checkpoint_suffixes* (``.pth`` / ``.pt`` by default), or None when the
     header cannot be read. A checkpoint is read without unpickling it
     (``localm.model_manager.ckpt_tensors``). Never raises."""
     try:
         if path.suffix.lower() == ".gguf":
             return _read_gguf(path)
-        if path.suffix.lower() in (".pth", ".pt"):
+        if path.suffix.lower() in checkpoint_suffixes:
             from localm.model_manager.ckpt_tensors import read_checkpoint_tensors
-            t = read_checkpoint_tensors(path)
+            t = read_checkpoint_tensors(path, checkpoint_suffixes)
             return None if t is None else (t, None)
         if path.suffix.lower() in (".safetensors", ".sft"):
             t = _read_safetensors(path)

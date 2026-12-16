@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A stable-diffusion.cpp generation the runtime refuses to run within the
 ``max_vram`` budget of its load: the worker recognises the refusal from the
-runtime's own log lines, the runner raises ``SdBudgetRefused``, and the image
-and video backends load the model once more without the budget and generate."""
+library's out-of-memory status on a budgeted load, the runner raises
+``SdBudgetRefused``, and the image and video backends load the model once more
+without the budget and generate."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from localm.media.sdcpp.logrelay import RecoveredWarnings
 from localm.media.sdcpp.runner import SdBudgetRefused, SdRunner, SdWorkerError
 from localm.plugins.builtin.image.backends import native as image_native
 from localm.plugins.builtin.video.backends import native as video_native
+from tests._sdcpp_fake import FakeSdLib
 
 
 @pytest.fixture(autouse=True)
@@ -30,82 +32,127 @@ def _reference_box(monkeypatch):
 
 GIB = 1024 ** 3
 
-CAPACITY_WARN = ("model manager cannot make enough memory available on Vulkan0: need 882.28 MB "
-                 "device / 370.28 MB budget, available 14260.36 MB device / 256.00 MB budget "
-                 "--- model_manager.cpp:2018\n")
-SEGMENT_REFUSED = ("unet segment 1/22 (unet.input_blocks.1) failed during weight preparation "
-                   "--- ggml_runner.cpp:899\n")
-SAMPLING_FAILED = ("diffusion model compute failed --- diffusion_engine.cpp:2751\n",
-                   "Diffusion model sampling failed --- diffusion_engine.cpp:2972\n",
-                   "sampling for image 1/1 failed after 0.01s --- image.cpp:907\n")
+GRAPH_FAILED = "diffusion graph allocation failed --- execution_engine.cpp:1030"
+COMPUTE_FAILED = ("diffusion compute failed: ggml_status_alloc_failed "
+                  "--- execution_engine.cpp:510")
 
-REFUSED_LINES = ([(b.SD_LOG_WARN, CAPACITY_WARN), (b.SD_LOG_ERROR, SEGMENT_REFUSED)]
-                 + [(b.SD_LOG_ERROR, t) for t in SAMPLING_FAILED])
+REFUSED_LINES = [(b.SD_LOG_ERROR, GRAPH_FAILED), (b.SD_LOG_ERROR, COMPUTE_FAILED)]
 
 
 @pytest.fixture
-def child_log(monkeypatch):
-    monkeypatch.setattr(_child._State, "redact", ())
-    monkeypatch.setattr(_child._State, "paths", ())
+def worker(monkeypatch):
+    def use(lib, *, budgeted):
+        for name, value in (("lib", lib), ("ctx", 1234), ("redact", ()), ("paths", ()),
+                            ("last_errors", []), ("budgeted", budgeted), ("progress_cb", None),
+                            ("header_facts", {}), ("ctx_fields", {}), ("compute_names", ()),
+                            ("flash_auto_by_name", {}), ("sampled", False)):
+            monkeypatch.setattr(_child._State, name, value)
+        return lib
+    return use
+
+
+REQUEST = {"prompt": "a fox", "width": 64, "height": 32, "steps": 2}
+
+
+def test_out_of_memory_on_a_budgeted_load_is_a_budget_refusal_with_the_librarys_text(worker):
+    worker(FakeSdLib(status=b.SD_STATUS_OUT_OF_MEMORY, null_result=True,
+                     last_error="out of device memory"), budgeted=True)
+    with pytest.raises(_child._BudgetRefused, match="out of device memory"):
+        _child._do_generate_image(dict(REQUEST), threading.Event())
+
+
+@pytest.mark.parametrize("make", [_child._do_generate_image, _child._do_generate_video])
+def test_a_refusal_is_recognised_for_images_and_for_video(worker, make):
+    worker(FakeSdLib(status=b.SD_STATUS_OUT_OF_MEMORY, null_result=True), budgeted=True)
+    with pytest.raises(_child._BudgetRefused):
+        make({**REQUEST, "video_frames": 3}, threading.Event())
+
+
+def test_out_of_memory_without_a_budget_is_a_plain_failure(worker):
+    worker(FakeSdLib(status=b.SD_STATUS_OUT_OF_MEMORY, null_result=True), budgeted=False)
+    with pytest.raises(RuntimeError) as got:
+        _child._do_generate_image(dict(REQUEST), threading.Event())
+    assert not isinstance(got.value, _child._BudgetRefused)
+
+
+@pytest.mark.parametrize("status", [b.SD_STATUS_GENERATION_FAILED, b.SD_STATUS_LOAD_FAILED,
+                                    b.SD_STATUS_UNSUPPORTED])
+def test_a_failure_other_than_out_of_memory_on_a_budgeted_load_is_a_plain_failure(worker,
+                                                                                   status):
+    worker(FakeSdLib(status=status, null_result=True), budgeted=True)
+    with pytest.raises(RuntimeError) as got:
+        _child._do_generate_image(dict(REQUEST), threading.Event())
+    assert not isinstance(got.value, _child._BudgetRefused)
+
+
+def test_log_lines_alone_do_not_make_a_failure_a_budget_refusal(worker):
+    log_cb, _progress = _child._make_callbacks(queue.Queue())
+
+    def log_the_refusal_lines():
+        for level, text in REFUSED_LINES:
+            log_cb(level, text.encode("utf-8"), None)
+
+    worker(FakeSdLib(status=b.SD_STATUS_GENERATION_FAILED, null_result=True,
+                     on_generate=log_the_refusal_lines), budgeted=True)
+    with pytest.raises(RuntimeError) as got:
+        _child._do_generate_image(dict(REQUEST), threading.Event())
+    assert not isinstance(got.value, _child._BudgetRefused)
+    assert "diffusion compute failed" in str(got.value)
+
+
+def test_a_cancel_wins_over_an_out_of_memory_status(worker):
+    cancel = threading.Event()
+    worker(FakeSdLib(status=b.SD_STATUS_OUT_OF_MEMORY, null_result=True, on_generate=cancel.set),
+           budgeted=True)
+    assert _child._do_generate_image(dict(REQUEST), cancel) == (
+        "cancelled", "Generation cancelled.")
+
+
+@pytest.mark.parametrize("fields,budgeted", [({"model_path": "m.gguf", "max_vram": "0.25"}, True),
+                                             ({"model_path": "m.gguf"}, False),
+                                             ({"model_path": "m.gguf", "max_vram": ""}, False)])
+def test_a_load_is_budgeted_exactly_when_it_sets_max_vram(worker, monkeypatch, fields, budgeted):
+    lib = worker(FakeSdLib(), budgeted=not budgeted)
+    monkeypatch.setattr(_child._State, "ctx", None)
     monkeypatch.setattr(_child._State, "model_desc", "")
-    _child._reset_generation_state()
-    q = queue.Queue()
-    log_cb, _progress, _preview = _child._make_callbacks(q)
-    yield lambda level, text: log_cb(level, text.encode("utf-8"), None)
-    _child._reset_generation_state()
+    _child._do_load({"ctx": fields})
+    assert _child._State.budgeted is budgeted
+    assert lib.ctx_options.get("max_vram") == (fields["max_vram"] if fields.get("max_vram")
+                                               else None)
 
 
-def _failure_after(child_log, lines):
-    for level, text in lines:
-        child_log(level, text)
-    return _child._generation_failed("stable-diffusion.cpp generation failed")
-
-
-def test_a_segment_refused_after_a_capacity_warning_is_a_budget_refusal(child_log):
-    err = _failure_after(child_log, REFUSED_LINES)
-    assert isinstance(err, _child._BudgetRefused)
-    assert "sampling for image 1/1 failed" in str(err)
-
-
-def test_a_segment_failure_without_the_capacity_warning_is_an_ordinary_failure(child_log):
-    err = _failure_after(child_log, [(b.SD_LOG_ERROR, SEGMENT_REFUSED)]
-                         + [(b.SD_LOG_ERROR, t) for t in SAMPLING_FAILED])
-    assert type(err) is RuntimeError
-
-
-def test_a_capacity_warning_before_another_failure_is_an_ordinary_failure(child_log):
-    workspace = SEGMENT_REFUSED.replace("weight preparation", "workspace preparation")
-    err = _failure_after(child_log, [(b.SD_LOG_WARN, CAPACITY_WARN),
-                                     (b.SD_LOG_ERROR, workspace)]
-                         + [(b.SD_LOG_ERROR, t) for t in SAMPLING_FAILED])
-    assert type(err) is RuntimeError
-
-
-def test_the_next_generation_starts_without_the_previous_refusal(child_log):
-    child_log(b.SD_LOG_WARN, CAPACITY_WARN)
-    child_log(b.SD_LOG_ERROR, SEGMENT_REFUSED)
-    _child._reset_generation_state()
-    err = _failure_after(child_log, [(b.SD_LOG_ERROR, t) for t in SAMPLING_FAILED])
-    assert type(err) is RuntimeError
-
-
-def test_the_worker_replies_budget_refused_for_a_refused_generation(monkeypatch):
+def _run_worker_main(monkeypatch, commands):
     from localm import _mp_spawn, debuglog
     for name in ("install_parent_death_watchdog", "ignore_interrupt_signals",
                  "suppress_native_error_dialogs"):
         monkeypatch.setattr(_mp_spawn, name, lambda: None)
     monkeypatch.setattr(debuglog, "attach_child_logging", lambda: None)
     monkeypatch.setattr(_child, "_use_c_ctype_locale", lambda: None)
+    monkeypatch.setattr(_child._State, "progress_cb", None)
+    monkeypatch.setattr(_child._State, "native_path", None)
     monkeypatch.delenv(_child._FAULT_ENV, raising=False)
+    req_q, resp_q = queue.Queue(), queue.Queue()
+    for command in commands:
+        req_q.put(command)
+    req_q.put(None)
+    _child.worker_main(req_q, resp_q, threading.Event())
+    return [resp_q.get_nowait() for _ in range(resp_q.qsize())]
 
+
+def test_the_worker_replies_budget_refused_for_a_refused_generation(monkeypatch):
     def refused(payload, cancel_event):
         raise _child._BudgetRefused("stable-diffusion.cpp generation failed: x")
     monkeypatch.setattr(_child, "_do_generate_image", refused)
-    req_q, resp_q = queue.Queue(), queue.Queue()
-    req_q.put(("generate_image", {}))
-    req_q.put(None)
-    _child.worker_main(req_q, resp_q, threading.Event())
-    assert resp_q.get_nowait() == ("budget_refused", "stable-diffusion.cpp generation failed: x")
+    replies = _run_worker_main(monkeypatch, [("generate_image", {})])
+    assert replies == [("budget_refused", "stable-diffusion.cpp generation failed: x")]
+
+
+def test_the_worker_replies_budget_refused_for_an_out_of_memory_status(worker, monkeypatch):
+    worker(FakeSdLib(status=b.SD_STATUS_OUT_OF_MEMORY, null_result=True,
+                     last_error="out of device memory"), budgeted=True)
+    replies = _run_worker_main(monkeypatch, [("generate_image", dict(REQUEST))])
+    assert [r[0] for r in replies] == ["budget_refused"]
+    assert "out of device memory" in replies[0][1]
 
 
 class _Proc:
@@ -317,9 +364,9 @@ def test_a_refusal_that_is_not_retried_shows_every_line_in_order():
 
 
 def test_a_failed_batched_pass_is_still_shown():
-    said = _relayed([(b.SD_LOG_ERROR, "batched diffusion model compute failed "
-                                      "--- diffusion_engine.cpp:2805")], retry=False)
-    assert said == ["stable-diffusion.cpp: batched diffusion model compute failed"]
+    said = _relayed([(b.SD_LOG_ERROR, "batched diffusion compute failed: ggml_status_failed "
+                                      "--- execution_engine.cpp:510")], retry=False)
+    assert said == ["stable-diffusion.cpp: batched diffusion compute failed: ggml_status_failed"]
 
 
 def _progress(phase, step, steps, secs=0.0):

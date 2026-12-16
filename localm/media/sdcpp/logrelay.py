@@ -2,13 +2,13 @@
 """Turns the worker's WARN/ERROR log lines into the lines a job log shows.
 
 stable-diffusion.cpp logs the failures it recovers from at WARN/ERROR level
-before it recovers: a VAE decode that does not fit in VRAM logs a memory
-shortfall, a failed segment and a failed compute, then logs that it retries
-with tiling, and the image is saved. ``RecoveredWarnings`` holds such a
-sequence back and, when the retry line arrives, replaces it with one plain
-line. A generation refused for its VRAM budget logs a memory shortfall, a
-failed segment and the failed sampling; ``budget_retry`` drops that sequence
-when the backend retries without the budget. Lines that are not followed by a
+before it recovers: a VAE decode or encode that does not fit in VRAM logs a
+failed graph allocation and a failed compute, then logs that it retries with
+tiling, and the job goes on. ``RecoveredWarnings`` holds such a sequence back
+and, when the retry line arrives, replaces it with one plain line. A
+generation that runs out of memory within its VRAM budget logs the failed
+allocation and compute; ``budget_retry`` drops that sequence when the backend
+retries without the budget. Lines that are not followed by a
 recovery are shown unchanged by ``flush``, so a real failure is never hidden.
 Every raw line goes to the debug log whether or not it is collapsed.
 """
@@ -19,24 +19,17 @@ import re
 from typing import Callable, Optional
 
 _PRECURSORS = tuple(re.compile(p, re.IGNORECASE) for p in (
-    r"model manager memory on ",
-    r"cannot make enough memory available",
-    r"vae segment \d+/\d+ \([^)]*\) failed during",
-    r"\bvae decode compute failed",
-    r"\breducing vae decode tiles from",
-    r"\bsegment \d+/\d+ \([^)]*\) failed during weight preparation",
-    r"\Adiffusion model compute failed\b",
-    r"\Adiffusion model sampling failed\b",
-    r"\A(?:hires )?sampling for image \d+/\d+ failed after\b",
-    r"\Asampling(?:\([^)]*\))? failed after\b",
+    r"\bgraph allocation failed\b",
+    r"\bcompute failed: ",
+    r"\bvae (?:en|de)code compute failed",
+    r"\breducing vae (?:decode )?tiles from",
 ))
-
-_TILE_FAILED = re.compile(r"vae decode compute failed while processing a tile", re.IGNORECASE)
-
+_TILE_FAILED = re.compile(r"vae (?:en|de)code compute failed while processing a tile",
+                          re.IGNORECASE)
+_ENCODE_FAILED = re.compile(r"\bvae encode compute failed", re.IGNORECASE)
 _VAE_RETRY = re.compile(
-    r"vae decode ran out of memory; retrying with (spatial\+temporal|spatial|temporal) tiling",
+    r"vae (?:decode )?ran out of memory; retrying with (spatial\+temporal|spatial|temporal) tiling",
     re.IGNORECASE)
-
 _NO_PROJECTION = re.compile(r"no latent to rgb projection known", re.IGNORECASE)
 
 NO_PREVIEW = "No live preview is available for this model."
@@ -48,19 +41,21 @@ _RETRY_WORDS = {
 }
 
 
-def vae_retry_message(mode: str, smaller: bool) -> str:
-    """The job-log line for a VAE decode retry in *mode* (``spatial``,
-    ``temporal`` or ``spatial+temporal``); *smaller* when the decode was already
-    tiled and the tiles are being reduced."""
+def vae_retry_message(mode: str, smaller: bool, encode: bool = False) -> str:
+    """The job-log line for a VAE decode (or, with *encode*, encode) retry in
+    *mode* (``spatial``, ``temporal`` or ``spatial+temporal``); *smaller* when
+    the pass was already tiled and the tiles are being reduced."""
     words = _RETRY_WORDS.get(mode.lower(), "tiles")
+    verb, ing = ("encode", "encoding") if encode else ("decode", "decoding")
     if smaller:
-        return f"Still not enough VRAM; decoding in smaller {words}."
-    return f"Not enough VRAM to decode in one piece; decoding in {words}."
+        return f"Still not enough VRAM; {ing} in smaller {words}."
+    return f"Not enough VRAM to {verb} in one piece; {ing} in {words}."
 
 
-def vae_escalation_message(mode: str) -> str:
-    """The job-log line for a second decode retry that changes *mode*."""
-    return f"Still not enough VRAM; decoding in {_RETRY_WORDS.get(mode.lower(), 'tiles')}."
+def vae_escalation_message(mode: str, encode: bool = False) -> str:
+    """The job-log line for a second decode (or encode) retry that changes *mode*."""
+    ing = "encoding" if encode else "decoding"
+    return f"Still not enough VRAM; {ing} in {_RETRY_WORDS.get(mode.lower(), 'tiles')}."
 
 
 class RecoveredWarnings:
@@ -95,12 +90,13 @@ class RecoveredWarnings:
         retry = _VAE_RETRY.search(text)
         if retry:
             smaller = any(_TILE_FAILED.search(p) for p in self._pending)
+            encode = any(_ENCODE_FAILED.search(p) for p in self._pending)
             self._pending.clear()
             mode = retry.group(1).lower()
             if self._retry_mode is not None and mode != self._retry_mode and not smaller:
-                self._say(vae_escalation_message(mode))
+                self._say(vae_escalation_message(mode, encode))
             else:
-                self._say(vae_retry_message(mode, smaller))
+                self._say(vae_retry_message(mode, smaller, encode))
             self._retry_mode = mode
             return
         if _NO_PROJECTION.search(text):

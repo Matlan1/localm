@@ -340,16 +340,18 @@ def read_member_capped(zf: zipfile.ZipFile, member: zipfile.ZipInfo,
         return fh.read(member.file_size)
 
 
-def read_checkpoint_tensors(path: Path) -> Optional[dict]:
-    """``{tensor name: shape}`` for the zip-format ``.pth`` / ``.pt`` checkpoint at
-    *path*, read from its ``data.pkl`` member (at most ``PICKLE_MAX_BYTES``)
+def read_checkpoint_tensors(path: Path,
+                            suffixes: tuple[str, ...] = (".pth", ".pt")) -> Optional[dict]:
+    """``{tensor name: shape}`` for the zip-format checkpoint at *path* whose
+    suffix is one of *suffixes* (``.pth`` / ``.pt`` by default), read from its
+    ``data.pkl`` member (at most ``PICKLE_MAX_BYTES``)
     without importing or calling anything the pickle names. None for any other
     file (a legacy non-zip checkpoint included), a checkpoint with no tensors, one
     whose pickle uses constructs this reader does not model or whose member is
     packed with a method other than stored or deflate, and an unreadable file
     (logged at debug level). Never raises."""
     path = Path(path)
-    if path.suffix.lower() not in (".pth", ".pt"):
+    if path.suffix.lower() not in suffixes:
         return None
     try:
         with open_capped_zip(path) as zf:

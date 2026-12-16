@@ -258,7 +258,7 @@ def sampling_options() -> dict:
     return {"sample_methods": list(sampling.SAMPLE_METHODS),
             "schedulers": list(sampling.SCHEDULERS),
             "hires_upscalers": [{"id": k, "label": v}
-                                for k, v in sampling.HIRES_UPSCALER_LIBRARY_NAMES.items()]}
+                                for k, v in sampling.HIRES_UPSCALER_LABELS.items()]}
 
 
 def validate_choice(native_models: Optional[dict], media: str,

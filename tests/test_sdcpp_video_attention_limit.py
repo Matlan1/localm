@@ -8,6 +8,7 @@ VAE decode, and the HunyuanVideo VAE decode is tiled under the limit."""
 
 from __future__ import annotations
 
+import ctypes
 import queue
 
 import pytest
@@ -247,33 +248,68 @@ def test_a_failed_compute_raises_and_frees(fa, tmp_path):
 
 
 class _DevGgml:
-    """The ggml device-list functions ``default_device`` calls."""
+    """The ggml device-list functions ``default_device`` calls, and the
+    library's ``sd_device_memory`` with free bytes per device name (*free*)."""
 
-    def __init__(self, devices):
+    def __init__(self, devices, free=None):
         self.devices = devices
+        self.free = dict(free or {})
         self.ggml_backend_dev_count = lambda: len(self.devices)
         self.ggml_backend_dev_get = lambda i: i + 1
         self.ggml_backend_dev_type = lambda dev: self.devices[dev - 1][1]
         self.ggml_backend_dev_name = lambda dev: self.devices[dev - 1][0].encode()
 
 
-@pytest.mark.parametrize("devices,expected", [
-    ([("CPU", 0), ("Vulkan0", 2), ("Vulkan1", 1)], "Vulkan1"),
-    ([("CPU", 0), ("Vulkan0", 1), ("Vulkan1", 1)], "Vulkan0"),
-    ([("Vulkan0", 2), ("CPU", 0)], "Vulkan0"),
-    ([("CPU", 0)], None),
+class _MemLib:
+    """The library calls ``default_device`` makes: ``sd_device_memory`` reporting
+    *free* bytes per device name (unknown names fail) and ``sd_list_devices``."""
+
+    def __init__(self, free=None, listed=()):
+        self.free = dict(free or {})
+        self.listed = "\n".join(f"{n}\t{n} device" for n in listed).encode()
+
+    def sd_device_memory(self, name, free, total):
+        got = self.free.get(name.decode())
+        if got is None:
+            return False
+        free._obj.value, total._obj.value = got, 16 * 1024 ** 3
+        return True
+
+    def sd_list_devices(self, buf, size):
+        if buf is not None and size:
+            ctypes.memmove(buf, self.listed, min(len(self.listed), size - 1))
+        return len(self.listed)
+
+
+GB = 1024 ** 3
+
+
+@pytest.mark.parametrize("devices,free,expected", [
+    ([("CPU", 0), ("Vulkan0", 2), ("Vulkan1", 1)], {}, "Vulkan1"),
+    ([("CPU", 0), ("Vulkan0", 1), ("Vulkan1", 1)], {}, "Vulkan0"),
+    ([("Vulkan0", 2), ("CPU", 0)], {}, "Vulkan0"),
+    ([("CPU", 0)], {}, None),
+    ([("CPU", 0), ("Vulkan0", 1), ("Vulkan1", 1)], {"Vulkan0": 2 * GB, "Vulkan1": 9 * GB},
+     "Vulkan1"),
+    ([("CPU", 0), ("Vulkan0", 1), ("Vulkan1", 1)], {"Vulkan0": 9 * GB, "Vulkan1": 2 * GB},
+     "Vulkan0"),
+    ([("Vulkan0", 2), ("Vulkan1", 1)], {"Vulkan0": 20 * GB, "Vulkan1": 1 * GB}, "Vulkan1"),
+    ([("Vulkan0", 2), ("Vulkan1", 1)], {"Vulkan0": 20 * GB}, "Vulkan0"),
 ])
-def test_the_default_device_is_the_first_discrete_then_integrated_gpu(
-        monkeypatch, tmp_path, devices, expected):
+def test_the_default_device_is_the_discrete_gpu_with_the_most_free_memory(
+        monkeypatch, tmp_path, devices, free, expected):
     monkeypatch.setattr(b, "_ggml_handles", lambda lib, runtime_dir: [_DevGgml(devices)])
-    assert b.default_device(None, tmp_path) == expected
+    assert b.default_device(_MemLib(free), tmp_path) == expected
 
 
-def test_the_default_device_is_unknown_without_the_device_functions(monkeypatch, tmp_path):
+def test_without_the_device_functions_the_listed_gpus_are_the_candidates(
+        monkeypatch, tmp_path):
     fake = _DevGgml([("Vulkan0", 1)])
     del fake.ggml_backend_dev_type
     monkeypatch.setattr(b, "_ggml_handles", lambda lib, runtime_dir: [fake])
-    assert b.default_device(None, tmp_path) is None
+    lib = _MemLib({"ROCm0": 4 * GB, "ROCm1": 12 * GB}, listed=("ROCm0", "ROCm1", "CPU"))
+    assert b.default_device(lib, tmp_path) == "ROCm1"
+    assert b.default_device(_MemLib(listed=("CPU",)), tmp_path) is None
 
 
 def test_the_worker_measures_only_the_device_the_model_runs_on(monkeypatch):
@@ -441,7 +477,7 @@ def test_a_size_where_no_clip_fits_says_lower_the_size(monkeypatch, tmp_path):
 def test_the_worker_reads_the_hunyuan_shape_from_the_load_log(monkeypatch):
     monkeypatch.setattr(_child._State, "dit_hidden", None)
     monkeypatch.setattr(_child._State, "dit_patch", None)
-    log_cb, _progress, _preview = _child._make_callbacks(queue.Queue())
+    log_cb, _progress = _child._make_callbacks(queue.Queue())
     log_cb(b.SD_LOG_VERBOSE, b"hunyuan video: depth = 54, single depth = 0, in_channels = 65, "
            b"out_channels = 32, hidden_size = 2048, context_in_dim = 3584, "
            b"patch_size = 1x2x2 --- hunyuan.hpp:270", None)
@@ -666,22 +702,6 @@ def test_other_gpu_runtimes_follow_the_vendors_and_shipped_builds(monkeypatch, v
 #  The device the model computes on                                            #
 # --------------------------------------------------------------------------- #
 
-@pytest.mark.parametrize("line,expected", [
-    (b'auto-fit: --backend "diffusion=Vulkan1,te=Vulkan1,vae=Vulkan1"', ["Vulkan1"]),
-    (b'auto-fit: --backend "diffusion=Vulkan0,te=Vulkan1,vae=Vulkan1" --params-backend '
-     b'"te=CPU"', ["Vulkan0"]),
-    (b'auto-fit: --backend "diffusion=Vulkan0&Vulkan1,te=Vulkan0"', ["Vulkan0", "Vulkan1"]),
-    (b'auto-fit: --backend "(default)"', None),
-    (b"auto-fit: no GPU memory budget available; using CPU", ["CPU"]),
-])
-def test_the_worker_reads_the_diffusion_device_from_the_auto_fit_plan(monkeypatch, line,
-                                                                       expected):
-    monkeypatch.setattr(_child._State, "diffusion_backends", "unset")
-    log_cb, _progress, _preview = _child._make_callbacks(queue.Queue())
-    log_cb(b.SD_LOG_INFO, line + b" --- backend_fit.cpp:470", None)
-    assert _child._State.diffusion_backends == expected
-
-
 TWO_DGPUS = [
     {"name": "CPU", "description": "cpu", "type": "cpu", "device_id": None},
     {"name": "Vulkan0", "description": "NVIDIA GeForce RTX 4070", "type": "gpu",
@@ -697,28 +717,26 @@ IGPU_AND_DGPU = [
 ]
 
 
-@pytest.mark.parametrize("props,plan,default,expected", [
-    (TWO_DGPUS, ["Vulkan1"], "Vulkan0", ["Vulkan1"]),
-    (TWO_DGPUS, ["Vulkan0"], "Vulkan0", ["Vulkan0"]),
-    (TWO_DGPUS, None, "Vulkan0", ["Vulkan0"]),
-    (IGPU_AND_DGPU, ["Vulkan1"], "Vulkan1", ["Vulkan1"]),
-    (TWO_DGPUS, ["CPU"], "Vulkan0", ["CPU"]),
-    (TWO_DGPUS, None, None, []),
+@pytest.mark.parametrize("props,default,expected", [
+    (TWO_DGPUS, "Vulkan0", ["Vulkan0"]),
+    (TWO_DGPUS, "Vulkan1", ["Vulkan1"]),
+    (IGPU_AND_DGPU, "Vulkan1", ["Vulkan1"]),
+    (TWO_DGPUS, "CPU", ["CPU"]),
+    (TWO_DGPUS, None, []),
 ])
-def test_the_compute_devices_are_the_planned_ones_else_the_default(monkeypatch, props, plan,
-                                                                   default, expected):
+def test_the_compute_device_is_the_one_the_library_runs_a_model_on_by_default(
+        monkeypatch, props, default, expected):
     monkeypatch.setattr(b, "device_props", lambda lib, rt: props)
     monkeypatch.setattr(b, "default_device", lambda lib, rt: default)
-    monkeypatch.setattr(_child._State, "diffusion_backends", plan)
     got = _child._compute_devices(object(), "rt")
     assert [d["name"] for d in got] == expected
     by_name = {p["name"]: p for p in props}
     assert all(d == by_name[d["name"]] for d in got)
 
 
-def test_a_planned_device_missing_from_the_props_keeps_its_name(monkeypatch):
+def test_a_default_device_missing_from_the_props_keeps_its_name(monkeypatch):
     monkeypatch.setattr(b, "device_props", lambda lib, rt: [])
-    monkeypatch.setattr(_child._State, "diffusion_backends", ["Vulkan2"])
+    monkeypatch.setattr(b, "default_device", lambda lib, rt: "Vulkan2")
     assert _child._compute_devices(object(), "rt") == [
         {"name": "Vulkan2", "description": "", "type": None, "device_id": None}]
 

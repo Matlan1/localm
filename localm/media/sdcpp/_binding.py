@@ -7,24 +7,39 @@ runtime's ``stable-diffusion`` library imports ``ggml`` and ``ggml-base`` by
 name, the same module names as llama.cpp's own ggml, so the two runtimes must
 never be loaded into one process.
 
-The structs mirror the header field for field. ``verify_abi`` checks them
-against the loaded library before any struct crosses the FFI boundary.
+The library takes its settings as opaque option objects filled through typed
+setters by key (``KEYS``), media as opaque tensors, and returns opaque results.
+The structs here mirror the few public structs the header still declares.
+``verify_abi`` checks the commit and every key localm sets against the loaded
+library before any option crosses the FFI boundary.
 """
 
 from __future__ import annotations
 
 import ctypes
-import math
 import os
 import sys
-from ctypes import (POINTER, Structure, c_bool, c_char_p, c_float, c_int,
-                    c_int64, c_size_t, c_uint8, c_uint32, c_uint64, c_void_p)
+from ctypes import (POINTER, Structure, Union, c_bool, c_char_p, c_double, c_float, c_int,
+                    c_int32, c_int64, c_size_t, c_uint8, c_uint32, c_uint64, c_void_p)
 from pathlib import Path
 from typing import Any, Optional
 
 from . import pins, sampling
 
 _enum = c_int
+
+# sd_status_t
+SD_STATUS_OK = 0
+SD_STATUS_INVALID_ARGUMENT = 1
+SD_STATUS_UNKNOWN_KEY = 2
+SD_STATUS_TYPE_MISMATCH = 3
+SD_STATUS_OUT_OF_RANGE = 4
+SD_STATUS_UNSUPPORTED = 5
+SD_STATUS_OUT_OF_MEMORY = 6
+SD_STATUS_LOAD_FAILED = 7
+SD_STATUS_GENERATION_FAILED = 8
+SD_STATUS_BUSY = 9
+SD_STATUS_CANCELLED = 10
 
 # enum sd_cancel_mode_t
 SD_CANCEL_ALL = 0
@@ -34,206 +49,24 @@ SD_CANCEL_RESET = 2
 # enum sd_log_level_t
 SD_LOG_DEBUG, SD_LOG_VERBOSE, SD_LOG_INFO, SD_LOG_WARN, SD_LOG_ERROR = range(5)
 
-# enum preview_t
-PREVIEW_NONE = 0
-PREVIEW_PROJ = 1
-PREVIEW_TAE = 2
-PREVIEW_VAE = 3
+# sd_tensor_type_t
+SD_TENSOR_U8 = 1
+SD_TENSOR_F32 = 4
 
-# Sentinel counts the library's *_init functions write, used by verify_abi.
-_SD_TYPE_COUNT = 45
-_RNG_TYPE_COUNT = 3
-_CUDA_RNG = 1
-_PREDICTION_COUNT = 11
-_SAMPLE_METHOD_COUNT = 21
-_SCHEDULER_COUNT = 17
-_SD_VAE_FORMAT_AUTO = -1
-_SD_HIRES_UPSCALER_LATENT = 1
-_SD_HIRES_UPSCALER_COUNT = 10
+# sd_result_kind_t
+SD_RESULT_IMAGE = 1
+SD_RESULT_VIDEO = 2
 
+# sd_dgl_input_kind_t
+SD_DGL_INPUT_TENSOR = 0
 
-class sd_tiling_params_t(Structure):
-    _fields_ = [
-        ("enabled", c_bool),
-        ("temporal_tiling", c_bool),
-        ("tile_size_w", c_int),
-        ("tile_size_h", c_int),
-        ("target_overlap", c_float),
-        ("rel_size_w", c_float),
-        ("rel_size_h", c_float),
-        ("extra_tiling_args", c_char_p),
-    ]
+# Preview modes of sd_preview_options_t.mode.
+PREVIEW_NONE = None
+PREVIEW_PROJ = b"proj"
 
 
 class sd_embedding_t(Structure):
     _fields_ = [("name", c_char_p), ("path", c_char_p)]
-
-
-class sd_ctx_params_t(Structure):
-    _fields_ = [
-        ("model_path", c_char_p),
-        ("clip_l_path", c_char_p),
-        ("clip_g_path", c_char_p),
-        ("clip_vision_path", c_char_p),
-        ("t5xxl_path", c_char_p),
-        ("llm_path", c_char_p),
-        ("llm_vision_path", c_char_p),
-        ("diffusion_model_path", c_char_p),
-        ("high_noise_diffusion_model_path", c_char_p),
-        ("uncond_diffusion_model_path", c_char_p),
-        ("embeddings_connectors_path", c_char_p),
-        ("vae_path", c_char_p),
-        ("audio_vae_path", c_char_p),
-        ("audio_encoder_path", c_char_p),
-        ("taesd_path", c_char_p),
-        ("control_net_path", c_char_p),
-        ("ip_adapter_path", c_char_p),
-        ("motion_module_path", c_char_p),
-        ("embeddings", POINTER(sd_embedding_t)),
-        ("embedding_count", c_uint32),
-        ("photo_maker_path", c_char_p),
-        ("pulid_weights_path", c_char_p),
-        ("tensor_type_rules", c_char_p),
-        ("n_threads", c_int),
-        ("wtype", _enum),
-        ("rng_type", _enum),
-        ("sampler_rng_type", _enum),
-        ("prediction", _enum),
-        ("lora_apply_mode", _enum),
-        ("enable_mmap", c_bool),
-        ("flash_attn", c_bool),
-        ("diffusion_flash_attn", c_bool),
-        ("tae_preview_only", c_bool),
-        ("diffusion_conv_direct", c_bool),
-        ("vae_conv_direct", c_bool),
-        ("force_sdxl_vae_conv_scale", c_bool),
-        ("vae_format", _enum),
-        ("max_vram", c_char_p),
-        ("disable_prefetch", c_bool),
-        ("eager_load", c_bool),
-        ("backend", c_char_p),
-        ("params_backend", c_char_p),
-        ("split_mode", c_char_p),
-        ("auto_fit", c_bool),
-        ("rpc_servers", c_char_p),
-        ("model_args", c_char_p),
-        ("disable_segmented_compute", c_bool),
-        ("batched_cfg", c_bool),
-        ("linear_scale", c_float),
-        ("attn_scale", c_float),
-        ("tokenizer", c_char_p),
-        ("sage_attn", c_bool),
-        ("conditioning_cache_size", c_int),
-        ("flash_attn_mode", c_char_p),
-        ("conv_direct_mode", c_char_p),
-    ]
-
-
-class sd_audio_t(Structure):
-    _fields_ = [
-        ("sample_rate", c_uint32),
-        ("channels", c_uint32),
-        ("sample_count", c_uint64),
-        ("data", POINTER(c_float)),
-    ]
-
-
-class sd_image_t(Structure):
-    _fields_ = [
-        ("width", c_uint32),
-        ("height", c_uint32),
-        ("channel", c_uint32),
-        ("data", POINTER(c_uint8)),
-    ]
-
-
-class sd_image_preprocess_params_t(Structure):
-    _fields_ = [("rules", c_char_p)]
-
-
-class sd_ref_video_t(Structure):
-    _fields_ = [
-        ("frames", POINTER(sd_image_t)),
-        ("frame_count", c_int),
-        ("fps", c_int),
-        ("audio", sd_audio_t),
-    ]
-
-
-class sd_slg_params_t(Structure):
-    _fields_ = [
-        ("layers", POINTER(c_int)),
-        ("layer_count", c_size_t),
-        ("layer_start", c_float),
-        ("layer_end", c_float),
-        ("scale", c_float),
-    ]
-
-
-class sd_guidance_params_t(Structure):
-    _fields_ = [
-        ("txt_cfg", c_float),
-        ("img_cfg", c_float),
-        ("distilled_guidance", c_float),
-        ("slg", sd_slg_params_t),
-    ]
-
-
-class sd_sample_params_t(Structure):
-    _fields_ = [
-        ("guidance", sd_guidance_params_t),
-        ("scheduler", _enum),
-        ("sample_method", _enum),
-        ("sample_steps", c_int),
-        ("eta", c_float),
-        ("shifted_timestep", c_int),
-        ("custom_sigmas", POINTER(c_float)),
-        ("custom_sigmas_count", c_int),
-        ("flow_shift", c_float),
-        ("extra_sample_args", c_char_p),
-    ]
-
-
-class sd_pm_params_t(Structure):
-    _fields_ = [
-        ("id_images", POINTER(sd_image_t)),
-        ("id_images_count", c_int),
-        ("id_embed_path", c_char_p),
-        ("style_strength", c_float),
-    ]
-
-
-class sd_pulid_params_t(Structure):
-    _fields_ = [("id_embedding_path", c_char_p), ("id_weight", c_float)]
-
-
-class sd_cache_params_t(Structure):
-    _fields_ = [
-        ("mode", _enum),
-        ("reuse_threshold", c_float),
-        ("start_percent", c_float),
-        ("end_percent", c_float),
-        ("error_decay_rate", c_float),
-        ("use_relative_threshold", c_bool),
-        ("reset_error_on_compute", c_bool),
-        ("Fn_compute_blocks", c_int),
-        ("Bn_compute_blocks", c_int),
-        ("residual_diff_threshold", c_float),
-        ("max_warmup_steps", c_int),
-        ("max_cached_steps", c_int),
-        ("max_continuous_cached_steps", c_int),
-        ("taylorseer_n_derivatives", c_int),
-        ("taylorseer_skip_interval", c_int),
-        ("scm_mask", c_char_p),
-        ("scm_policy_dynamic", c_bool),
-        ("spectrum_w", c_float),
-        ("spectrum_m", c_int),
-        ("spectrum_lam", c_float),
-        ("spectrum_window_size", c_int),
-        ("spectrum_flex_window", c_float),
-        ("spectrum_warmup_steps", c_int),
-        ("spectrum_stop_percent", c_float),
-    ]
 
 
 class sd_lora_t(Structure):
@@ -244,127 +77,94 @@ class sd_lora_t(Structure):
     ]
 
 
-class sd_hires_params_t(Structure):
+class sd_audio_t(Structure):
+    _fields_ = [("sample_rate", c_uint32), ("data", c_void_p)]
+
+
+class sd_progress_frames_t(Structure):
+    _fields_ = [("frame_count", c_int), ("frames", POINTER(c_void_p))]
+
+
+class sd_sampling_progress_t(Structure):
     _fields_ = [
-        ("enabled", c_bool),
-        ("upscaler", _enum),
-        ("model_path", c_char_p),
-        ("scale", c_float),
-        ("target_width", c_int),
-        ("target_height", c_int),
-        ("steps", c_int),
-        ("denoising_strength", c_float),
-        ("upscale_tile_size", c_int),
-        ("custom_sigmas", POINTER(c_float)),
-        ("custom_sigmas_count", c_int),
+        ("sample_pass", c_int),
+        ("step_seconds", c_float),
+        ("denoised", sd_progress_frames_t),
+        ("noisy", sd_progress_frames_t),
     ]
 
 
-class sd_img_gen_params_t(Structure):
+class sd_loading_progress_t(Structure):
+    _fields_ = [("bytes_processed", c_uint64), ("elapsed_seconds", c_float)]
+
+
+class sd_generation_progress_t(Structure):
     _fields_ = [
-        ("loras", POINTER(sd_lora_t)),
-        ("lora_count", c_uint32),
-        ("prompt", c_char_p),
-        ("negative_prompt", c_char_p),
-        ("clip_skip", c_int),
-        ("init_image", sd_image_t),
-        ("ref_images", POINTER(sd_image_t)),
-        ("ref_images_count", c_int),
-        ("ref_image_args", c_char_p),
-        ("mask_image", sd_image_t),
-        ("width", c_int),
-        ("height", c_int),
-        ("sample_params", sd_sample_params_t),
-        ("strength", c_float),
-        ("seed", c_int64),
-        ("batch_count", c_int),
-        ("control_image", sd_image_t),
-        ("control_strength", c_float),
-        ("ip_adapter_image", sd_image_t),
-        ("ip_adapter_strength", c_float),
-        ("pm_params", sd_pm_params_t),
-        ("pulid_params", sd_pulid_params_t),
-        ("vae_tiling_params", sd_tiling_params_t),
-        ("cache", sd_cache_params_t),
-        ("hires", sd_hires_params_t),
-        ("qwen_image_layers", c_int),
-        ("circular_x", c_bool),
-        ("circular_y", c_bool),
-        ("image_preprocess", sd_image_preprocess_params_t),
+        ("stage", c_char_p),
+        ("detail", c_char_p),
+        ("unit", c_char_p),
+        ("completed", c_int64),
+        ("total", c_int64),
+        ("stage_data", c_void_p),
     ]
 
 
-class sd_vid_gen_params_t(Structure):
+class sd_preview_options_t(Structure):
     _fields_ = [
-        ("loras", POINTER(sd_lora_t)),
-        ("lora_count", c_uint32),
-        ("prompt", c_char_p),
-        ("negative_prompt", c_char_p),
-        ("clip_skip", c_int),
-        ("init_image", sd_image_t),
-        ("end_image", sd_image_t),
-        ("ref_images", POINTER(sd_image_t)),
-        ("ref_images_count", c_int),
-        ("ref_videos", POINTER(sd_ref_video_t)),
-        ("ref_videos_count", c_int),
-        ("ref_audios", POINTER(sd_audio_t)),
-        ("ref_audios_count", c_int),
-        ("control_frames", POINTER(sd_image_t)),
-        ("control_frames_size", c_int),
-        ("width", c_int),
-        ("height", c_int),
-        ("sample_params", sd_sample_params_t),
-        ("high_noise_sample_params", sd_sample_params_t),
-        ("moe_boundary", c_float),
-        ("strength", c_float),
-        ("seed", c_int64),
-        ("video_frames", c_int),
-        ("fps", c_int),
-        ("vace_strength", c_float),
-        ("vae_tiling_params", sd_tiling_params_t),
-        ("cache", sd_cache_params_t),
-        ("hires", sd_hires_params_t),
-        ("circular_x", c_bool),
-        ("circular_y", c_bool),
-        ("image_preprocess", sd_image_preprocess_params_t),
-        ("ref_image_args", c_char_p),
+        ("mode", c_char_p),
+        ("interval", c_int),
+        ("denoised", c_bool),
+        ("noisy", c_bool),
     ]
 
 
-class sd_image_result_t(Structure):
-    _fields_ = [("image", sd_image_t), ("generation_info", c_char_p)]
+class sd_progress_options_t(Structure):
+    _fields_ = [("console_progress", c_bool), ("preview", sd_preview_options_t)]
 
 
-class sd_image_generation_result_t(Structure):
-    _fields_ = [("items", POINTER(sd_image_result_t)), ("count", c_int)]
+class _SdDglInputBytes(Structure):
+    _fields_ = [("data", c_void_p), ("size", c_size_t)]
 
 
-class sd_video_generation_result_t(Structure):
-    _fields_ = [
-        ("frames", POINTER(sd_image_t)),
-        ("frame_count", c_int),
-        ("audio", POINTER(sd_audio_t)),
-        ("fps", c_int),
-        ("generation_info", c_char_p),
-    ]
+class _SdDglInputValue(Union):
+    _fields_ = [("tensor", c_void_p), ("bytes", _SdDglInputBytes), ("string", c_char_p)]
 
+
+class sd_dgl_input_t(Structure):
+    _fields_ = [("name", c_char_p), ("kind", _enum), ("value", _SdDglInputValue)]
+
+
+# The anonymous aggregates nested in a header struct, as the binding names them:
+# binding name -> (header struct, member name).
+NESTED_AGGREGATES = {
+    "_SdDglInputBytes": ("sd_dgl_input_t", "value.bytes"),
+    "_SdDglInputValue": ("sd_dgl_input_t", "value"),
+}
 
 SD_LOG_CB = ctypes.CFUNCTYPE(None, c_int, c_char_p, c_void_p)
-SD_PROGRESS_CB = ctypes.CFUNCTYPE(None, c_int, c_int, c_float, c_void_p)
-SD_PREVIEW_CB = ctypes.CFUNCTYPE(None, c_int, c_int, POINTER(sd_image_t), c_bool, c_void_p)
+SD_PROGRESS_CB = ctypes.CFUNCTYPE(None, POINTER(sd_generation_progress_t), c_void_p)
 
 # The header's callback typedefs these function types bind.
-CALLBACKS = {"sd_log_cb_t": SD_LOG_CB, "sd_progress_cb_t": SD_PROGRESS_CB,
-             "sd_preview_cb_t": SD_PREVIEW_CB}
+CALLBACKS = {"sd_log_cb_t": SD_LOG_CB, "sd_generation_progress_cb_t": SD_PROGRESS_CB}
 
-# Bytes reserved past ctypes' sizeof for every struct the library initialises,
-# so a library whose struct grew writes into padding instead of past the buffer
-# before verify_abi can refuse it.
-_INIT_PAD = 4096
+
+#: The words ``verify_abi`` refuses a library with when it lacks an option key or
+#: name localm sets; ``scripts/confirm_sdcpp_runtime.py`` matches them.
+ABI_MISMATCH_TEXT = "does not accept options localm sets"
 
 
 class AbiMismatch(RuntimeError):
-    """The loaded library's struct layout or commit is not the one bound here."""
+    """The loaded library's commit, functions or option keys are not the ones bound here."""
+
+
+class SdOptionError(ValueError):
+    """The library refused an option value. ``key`` names the option, ``status``
+    is the library's ``sd_status_t``."""
+
+    def __init__(self, key: str, status: int, detail: str):
+        super().__init__(detail or f"stable-diffusion.cpp refused option {key!r} (status {status})")
+        self.key = key
+        self.status = status
 
 
 def lib_filename() -> str:
@@ -378,42 +178,125 @@ def lib_filename() -> str:
 
 # Every library function this module calls: (name, restype, argtypes).
 _FUNCTIONS = (
-    ("sd_set_log_callback", None, (SD_LOG_CB, c_void_p)),
-    ("sd_set_progress_callback", None, (SD_PROGRESS_CB, c_void_p)),
-    ("sd_set_preview_callback", None, (SD_PREVIEW_CB, _enum, c_int, c_bool, c_bool, c_void_p)),
+    ("sd_set_log_callback", None, (SD_LOG_CB, c_void_p, c_bool)),
+    ("sd_ctx_set_progress_callback", _enum,
+     (c_void_p, SD_PROGRESS_CB, c_void_p, POINTER(sd_progress_options_t))),
+    ("sd_upscaler_set_progress_callback", _enum,
+     (c_void_p, SD_PROGRESS_CB, c_void_p, POINTER(sd_progress_options_t))),
+    ("sd_get_last_error", c_char_p, ()),
     ("sd_commit", c_char_p, ()),
     ("sd_version", c_char_p, ()),
     ("sd_get_system_info", c_char_p, ()),
     ("sd_list_devices", c_size_t, (c_char_p, c_size_t)),
-    ("sd_ctx_params_init", None, (c_void_p,)),
-    ("sd_img_gen_params_init", None, (c_void_p,)),
-    ("sd_vid_gen_params_init", None, (c_void_p,)),
-    ("new_sd_ctx", c_void_p, (POINTER(sd_ctx_params_t),)),
-    ("free_sd_ctx", None, (c_void_p,)),
+    ("sd_device_memory", c_bool, (c_char_p, POINTER(c_size_t), POINTER(c_size_t))),
+    ("sd_ctx_opt_create", c_void_p, ()),
+    ("sd_img_gen_opt_create", c_void_p, ()),
+    ("sd_vid_gen_opt_create", c_void_p, ()),
+    ("sd_upscaler_opt_create", c_void_p, ()),
+    ("sd_upscale_opt_create", c_void_p, ()),
+    ("sd_opt_free", None, (c_void_p,)),
+    ("sd_opt_set_bool", _enum, (c_void_p, c_char_p, c_bool)),
+    ("sd_opt_set_int", _enum, (c_void_p, c_char_p, c_int64)),
+    ("sd_opt_set_float", _enum, (c_void_p, c_char_p, c_double)),
+    ("sd_opt_set_string", _enum, (c_void_p, c_char_p, c_char_p)),
+    ("sd_opt_set_tensor", _enum, (c_void_p, c_char_p, c_void_p)),
+    ("sd_opt_set_tensors", _enum, (c_void_p, c_char_p, POINTER(c_void_p), c_size_t)),
+    ("sd_opt_set_loras", _enum, (c_void_p, c_char_p, POINTER(sd_lora_t), c_size_t)),
+    ("sd_opt_set_embeddings", _enum, (c_void_p, c_char_p, POINTER(sd_embedding_t), c_size_t)),
+    ("sd_opt_unset", _enum, (c_void_p, c_char_p)),
+    ("sd_tensor_create", c_void_p, (c_int32, c_size_t, POINTER(c_int64), c_void_p, c_size_t)),
+    ("sd_tensor_free", None, (c_void_p,)),
+    ("sd_tensor_type", c_int32, (c_void_p,)),
+    ("sd_tensor_rank", c_size_t, (c_void_p,)),
+    ("sd_tensor_dim", c_int64, (c_void_p, c_size_t)),
+    ("sd_tensor_byte_size", c_size_t, (c_void_p,)),
+    ("sd_tensor_data", c_void_p, (c_void_p,)),
+    ("sd_ctx_create", _enum, (c_void_p, POINTER(c_void_p))),
+    ("sd_ctx_free", None, (c_void_p,)),
+    ("sd_ctx_get_dgl_ctx", c_void_p, (c_void_p,)),
     ("sd_get_model_version_name", c_char_p, (c_void_p,)),
     ("sd_ctx_supports_image_generation", c_bool, (c_void_p,)),
     ("sd_ctx_supports_video_generation", c_bool, (c_void_p,)),
-    ("sd_get_default_sample_method", _enum, (c_void_p,)),
-    ("sd_get_default_scheduler", _enum, (c_void_p, _enum)),
-    ("str_to_sample_method", _enum, (c_char_p,)),
-    ("str_to_scheduler", _enum, (c_char_p,)),
-    ("sd_sample_method_name", c_char_p, (_enum,)),
-    ("sd_scheduler_name", c_char_p, (_enum,)),
-    ("sd_hires_upscaler_name", c_char_p, (_enum,)),
-    ("str_to_sd_hires_upscaler", _enum, (c_char_p,)),
-    ("new_upscaler_ctx", c_void_p, (c_char_p, c_bool, c_int, c_int, c_char_p, c_char_p)),
-    ("free_upscaler_ctx", None, (c_void_p,)),
-    ("upscale", c_bool, (c_void_p, sd_image_t, c_uint32,
-                         POINTER(POINTER(sd_image_generation_result_t)))),
-    ("get_upscaler_model_scale", c_int, (c_char_p,)),
-    ("generate_image", c_bool, (c_void_p, POINTER(sd_img_gen_params_t),
-                                POINTER(POINTER(sd_image_generation_result_t)))),
-    ("generate_video", c_bool, (c_void_p, POINTER(sd_vid_gen_params_t),
-                                POINTER(POINTER(sd_video_generation_result_t)))),
+    ("sd_generate_image", _enum, (c_void_p, c_void_p, POINTER(c_void_p))),
+    ("sd_generate_video", _enum, (c_void_p, c_void_p, POINTER(c_void_p))),
     ("sd_cancel_generation", None, (c_void_p, _enum)),
-    ("free_sd_image_generation_result", None, (POINTER(sd_image_generation_result_t),)),
-    ("free_sd_video_generation_result", None, (POINTER(sd_video_generation_result_t),)),
+    ("sd_result_get_image_count", c_size_t, (c_void_p,)),
+    ("sd_result_get_image", c_void_p, (c_void_p, c_size_t)),
+    ("sd_result_get_audio", POINTER(sd_audio_t), (c_void_p,)),
+    ("sd_result_get_fps", c_int, (c_void_p,)),
+    ("sd_result_free", None, (c_void_p,)),
+    ("sd_upscaler_create", _enum, (c_void_p, POINTER(c_void_p))),
+    ("sd_upscaler_free", None, (c_void_p,)),
+    ("sd_upscale", _enum, (c_void_p, c_void_p, POINTER(c_void_p))),
+    ("sd_upscaler_probe_scale", c_int, (c_char_p,)),
+    ("sd_dgl_run", _enum, (c_void_p, c_char_p, POINTER(sd_dgl_input_t), c_size_t,
+                           POINTER(c_void_p))),
+    ("sd_dgl_result_root", c_void_p, (c_void_p,)),
+    ("sd_dgl_value_tensor", c_void_p, (c_void_p,)),
+    ("sd_dgl_result_free", None, (c_void_p,)),
 )
+
+# Option purposes: which constructor an option object comes from.
+CTX, IMG, VID, UPSCALER, UPSCALE = "ctx", "img", "vid", "upscaler", "upscale"
+_CREATORS = {CTX: "sd_ctx_opt_create", IMG: "sd_img_gen_opt_create",
+             VID: "sd_vid_gen_opt_create", UPSCALER: "sd_upscaler_opt_create",
+             UPSCALE: "sd_upscale_opt_create"}
+
+# Every option key localm sets: key -> (setter type, purposes it is set on).
+KEYS: dict[str, tuple[str, tuple[str, ...]]] = {
+    **{k: ("string", (CTX,)) for k in (
+        "model_path", "clip_l_path", "clip_g_path", "clip_vision_path", "t5xxl_path",
+        "llm_path", "llm_vision_path", "diffusion_model_path",
+        "high_noise_diffusion_model_path", "vae_path", "taesd_path", "control_net_path",
+        "backend", "params_backend", "max_vram", "tokenizer", "flash_attn_mode")},
+    **{k: ("bool", (CTX,)) for k in (
+        "flash_attn", "diffusion_flash_attn", "enable_mmap", "vae_conv_direct",
+        "force_sdxl_vae_conv_scale", "diffusion_conv_direct", "auto_fit", "batched_cfg")},
+    "n_threads": ("int", (CTX,)),
+    "embeddings": ("embeddings", (CTX,)),
+    "prompt": ("string", (IMG, VID)),
+    "negative_prompt": ("string", (IMG, VID)),
+    "width": ("int", (IMG, VID)),
+    "height": ("int", (IMG, VID)),
+    "seed": ("int", (IMG, VID)),
+    "clip_skip": ("int", (IMG, VID)),
+    "strength": ("float", (IMG, VID)),
+    "loras": ("loras", (IMG, VID)),
+    "init_image": ("tensor", (IMG, VID)),
+    "sample.steps": ("int", (IMG, VID)),
+    "sample.guidance.txt_cfg": ("float", (IMG, VID)),
+    "sample.method": ("string", (IMG, VID)),
+    "sample.scheduler": ("string", (IMG, VID)),
+    "vae_tiling.enabled": ("bool", (IMG, VID)),
+    "vae_tiling.tile_size_w": ("int", (IMG, VID)),
+    "vae_tiling.tile_size_h": ("int", (IMG, VID)),
+    "batch_count": ("int", (IMG,)),
+    "mask_image": ("tensor", (IMG,)),
+    "ref_images": ("tensors", (IMG,)),
+    "control_image": ("tensor", (IMG,)),
+    "control_strength": ("float", (IMG,)),
+    "sample.guidance.distilled_guidance": ("float", (IMG,)),
+    "hires.enabled": ("bool", (IMG,)),
+    "hires.upscaler": ("string", (IMG,)),
+    "hires.model_path": ("string", (IMG,)),
+    "hires.scale": ("float", (IMG,)),
+    "hires.steps": ("int", (IMG,)),
+    "hires.denoising_strength": ("float", (IMG,)),
+    "hires.upscale_tile_size": ("int", (IMG,)),
+    "video_frames": ("int", (VID,)),
+    "fps": ("int", (VID,)),
+    "sample.flow_shift": ("float", (VID,)),
+    "moe_boundary": ("float", (VID,)),
+    "end_image": ("tensor", (VID,)),
+    "tile_size": ("int", (UPSCALER,)),
+    "image": ("tensor", (UPSCALE,)),
+}
+KEYS["model_path"] = ("string", (CTX, UPSCALER))
+
+_CANNY_SOURCE = (b"fn main(image) {\n"
+                 b"    return image::canny(image, high_threshold = 0.08, low_threshold = 0.08, "
+                 b"weak = 0.8, strong = 1)\n"
+                 b"}\n")
 
 
 def _declare(lib: ctypes.CDLL) -> None:
@@ -483,7 +366,7 @@ def load_library(runtime_dir: Path, extra_dll_dirs: Optional[list] = None) -> ct
     *extra_dll_dirs*: further directories for transitive imports (the ROCm
     build's hipBLAS/rocBLAS). Raises ``OSError`` when the library or one of its
     imports cannot be loaded, and :class:`AbiMismatch` when it lacks a function
-    in ``_FUNCTIONS`` or the layout check fails."""
+    in ``_FUNCTIONS`` or :func:`verify_abi` refuses it."""
     runtime_dir = Path(runtime_dir)
     from localm import comgr_temp
     comgr_temp.register_if_hip(runtime_dir)
@@ -503,172 +386,184 @@ def load_library(runtime_dir: Path, extra_dll_dirs: Optional[list] = None) -> ct
     return lib
 
 
-def _close(a: float, b: float) -> bool:
-    return math.isclose(a, b, rel_tol=0, abs_tol=1e-4)
+def last_error(lib) -> str:
+    """The library's diagnostic for the calling thread's last failed call, or ''."""
+    return (lib.sd_get_last_error() or b"").decode("utf-8", "replace").strip()
 
 
-def _raw_ptr(struct, name: str) -> int:
-    """The address stored in pointer field *name* of *struct*, read without
-    dereferencing it (a layout mismatch can leave garbage there)."""
-    offset = getattr(type(struct), name).offset
-    return c_void_p.from_address(ctypes.addressof(struct) + offset).value or 0
+class Options:
+    """One option object of purpose *purpose* (``CTX``, ``IMG``, ``VID``,
+    ``UPSCALER`` or ``UPSCALE``), filled through :meth:`set`. Use as a context
+    manager or call :meth:`free`. Tensors passed to :meth:`set` are retained by
+    the library; the caller may free its own handles afterwards. Not thread-safe."""
+
+    def __init__(self, lib, purpose: str):
+        self.lib = lib
+        self.purpose = purpose
+        self.ptr = getattr(lib, _CREATORS[purpose])()
+        if not self.ptr:
+            raise MemoryError(f"stable-diffusion.cpp could not create {purpose} options")
+
+    def __enter__(self) -> Options:
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.free()
+
+    def free(self) -> None:
+        """Release the option object. Idempotent."""
+        if self.ptr:
+            self.lib.sd_opt_free(self.ptr)
+            self.ptr = None
+
+    def set(self, key: str, value) -> None:
+        """Set *key* to *value* through the setter ``KEYS`` names for it.
+        *value*: a str, bool, int or float; a tensor handle for ``tensor``; a
+        list of tensor handles for ``tensors``; a list of ``{"path", "multiplier",
+        "is_high_noise"}`` for ``loras``; a list of ``(name, path)`` for
+        ``embeddings``. Raises ``KeyError`` for a key not in ``KEYS`` or not of
+        this purpose, and :class:`SdOptionError` when the library refuses it."""
+        kind, purposes = KEYS[key]
+        if self.purpose not in purposes:
+            raise KeyError(f"{key} is not a {self.purpose} option")
+        lib, k = self.lib, key.encode("ascii")
+        if kind == "string":
+            status = lib.sd_opt_set_string(self.ptr, k, str(value).encode("utf-8"))
+        elif kind == "bool":
+            status = lib.sd_opt_set_bool(self.ptr, k, bool(value))
+        elif kind == "int":
+            status = lib.sd_opt_set_int(self.ptr, k, int(value))
+        elif kind == "float":
+            status = lib.sd_opt_set_float(self.ptr, k, float(value))
+        elif kind == "tensor":
+            status = lib.sd_opt_set_tensor(self.ptr, k, value)
+        elif kind == "tensors":
+            arr = (c_void_p * len(value))(*value)
+            status = lib.sd_opt_set_tensors(self.ptr, k, arr, len(value))
+        elif kind == "loras":
+            arr = (sd_lora_t * len(value))()
+            names = []
+            for i, lora in enumerate(value):
+                names.append(str(lora["path"]).encode("utf-8"))
+                arr[i].path = names[-1]
+                arr[i].multiplier = float(lora.get("multiplier", 1.0))
+                arr[i].is_high_noise = bool(lora.get("is_high_noise", False))
+            status = lib.sd_opt_set_loras(self.ptr, k, arr, len(value))
+        elif kind == "embeddings":
+            arr = (sd_embedding_t * len(value))()
+            names = []
+            for i, (name, path) in enumerate(value):
+                names += [str(name).encode("utf-8"), str(path).encode("utf-8")]
+                arr[i].name, arr[i].path = names[-2], names[-1]
+            status = lib.sd_opt_set_embeddings(self.ptr, k, arr, len(value))
+        else:
+            raise KeyError(f"{key} has an unknown setter type {kind}")
+        if status != SD_STATUS_OK:
+            raise SdOptionError(key, int(status), last_error(lib))
 
 
-def _init_struct(lib, init_name: str, struct_type):
-    """A *struct_type* filled by the library's ``init_name``, as a view over a
-    buffer padded by ``_INIT_PAD`` bytes. Passing the view by reference hands the
-    library the whole buffer, so any field it has past ``sizeof(struct_type)``
-    keeps the value its own init wrote."""
-    buf = ctypes.create_string_buffer(ctypes.sizeof(struct_type) + _INIT_PAD)
-    getattr(lib, init_name)(ctypes.cast(buf, c_void_p))
-    return struct_type.from_buffer(buf)
+def image_tensor(lib, img: dict, channels=(1, 3, 4)) -> int:
+    """A new U8 tensor ``[channel, width, height]`` holding *img*
+    (``{"width", "height", "channel", "data"}``, interleaved 8-bit pixels). The
+    caller frees it with ``sd_tensor_free``. Raises ``ValueError`` when the data
+    does not match the size or the channel count is not one of *channels*, and
+    :class:`SdOptionError` when the library refuses it."""
+    w, h, c, data = int(img["width"]), int(img["height"]), int(img["channel"]), img["data"]
+    if c not in channels or w < 1 or h < 1 or len(data) != w * h * c:
+        raise ValueError("an input image buffer does not match its size")
+    shape = (c_int64 * 3)(c, w, h)
+    buf = (c_uint8 * len(data)).from_buffer_copy(data)
+    t = lib.sd_tensor_create(SD_TENSOR_U8, 3, shape, buf, len(data))
+    if not t:
+        raise SdOptionError("image", SD_STATUS_INVALID_ARGUMENT, last_error(lib))
+    return t
 
 
-def _sample_defaults_ok(sp: sd_sample_params_t) -> list[str]:
-    bad = []
-    if not _close(sp.guidance.txt_cfg, 7.0):
-        bad.append(f"sample_params.guidance.txt_cfg={sp.guidance.txt_cfg}")
-    if not math.isinf(sp.guidance.img_cfg):
-        bad.append(f"sample_params.guidance.img_cfg={sp.guidance.img_cfg}")
-    if not _close(sp.guidance.distilled_guidance, 3.5):
-        bad.append(f"sample_params.guidance.distilled_guidance={sp.guidance.distilled_guidance}")
-    if not _close(sp.guidance.slg.layer_start, 0.01) or not _close(sp.guidance.slg.layer_end, 0.2):
-        bad.append("sample_params.guidance.slg")
-    if sp.scheduler != _SCHEDULER_COUNT:
-        bad.append(f"sample_params.scheduler={sp.scheduler}")
-    if sp.sample_method != _SAMPLE_METHOD_COUNT:
-        bad.append(f"sample_params.sample_method={sp.sample_method}")
-    if not math.isinf(sp.eta) or not math.isinf(sp.flow_shift):
-        bad.append("sample_params.eta/flow_shift")
-    if _raw_ptr(sp, "extra_sample_args"):
-        bad.append("sample_params.extra_sample_args")
-    return bad
+def tensor_image(lib, tensor) -> Optional[dict]:
+    """``{"width", "height", "channel", "data"}`` copied from U8 image tensor
+    *tensor* (``[channel, width, height]``), or None when it is not one."""
+    if not tensor or lib.sd_tensor_type(tensor) != SD_TENSOR_U8 or lib.sd_tensor_rank(tensor) != 3:
+        return None
+    c, w, h = (int(lib.sd_tensor_dim(tensor, i)) for i in range(3))
+    size = int(lib.sd_tensor_byte_size(tensor))
+    data = lib.sd_tensor_data(tensor)
+    if c < 1 or w < 1 or h < 1 or size != c * w * h or not data:
+        return None
+    return {"width": w, "height": h, "channel": c, "data": ctypes.string_at(data, size)}
 
 
-def _cache_defaults_ok(c: sd_cache_params_t, prefix: str) -> list[str]:
-    bad = []
-    expected = (("start_percent", 0.15), ("end_percent", 0.95), ("error_decay_rate", 1.0),
-                ("residual_diff_threshold", 0.08), ("spectrum_w", 0.40),
-                ("spectrum_lam", 1.0), ("spectrum_flex_window", 0.50),
-                ("spectrum_stop_percent", 0.9))
-    for name, want in expected:
-        if not _close(getattr(c, name), want):
-            bad.append(f"{prefix}.{name}={getattr(c, name)}")
-    ints = (("Fn_compute_blocks", 8), ("max_warmup_steps", 8), ("max_cached_steps", -1),
-            ("taylorseer_n_derivatives", 1), ("spectrum_m", 3),
-            ("spectrum_window_size", 2), ("spectrum_warmup_steps", 4))
-    for name, want in ints:
-        if getattr(c, name) != want:
-            bad.append(f"{prefix}.{name}={getattr(c, name)}")
-    if not (c.use_relative_threshold and c.reset_error_on_compute and c.scm_policy_dynamic):
-        bad.append(f"{prefix} bool flags")
-    return bad
+def tensor_samples(lib, tensor) -> Optional[tuple[int, int, bytes]]:
+    """``(channels, sample_count, little-endian float32 bytes)`` of F32 audio
+    tensor *tensor* (``[channels, samples]``), or None when it is not one."""
+    if not tensor or lib.sd_tensor_type(tensor) != SD_TENSOR_F32 or lib.sd_tensor_rank(tensor) != 2:
+        return None
+    c, n = int(lib.sd_tensor_dim(tensor, 0)), int(lib.sd_tensor_dim(tensor, 1))
+    size = int(lib.sd_tensor_byte_size(tensor))
+    data = lib.sd_tensor_data(tensor)
+    if c < 1 or n < 1 or size != c * n * 4 or not data:
+        return None
+    return c, n, ctypes.string_at(data, size)
 
 
-def _hires_defaults_ok(h: sd_hires_params_t, prefix: str) -> list[str]:
-    bad = []
-    if h.upscaler != _SD_HIRES_UPSCALER_LATENT:
-        bad.append(f"{prefix}.upscaler={h.upscaler}")
-    if not _close(h.scale, 2.0) or not _close(h.denoising_strength, 0.7):
-        bad.append(f"{prefix}.scale/denoising_strength")
-    if h.upscale_tile_size != 128:
-        bad.append(f"{prefix}.upscale_tile_size={h.upscale_tile_size}")
-    return bad
+def canny(lib, dgl_ctx, img: dict) -> dict:
+    """*img* (RGB) turned into its canny edge map by the library's DGL
+    ``image::canny`` on *dgl_ctx*, with the thresholds the former
+    ``canny=true`` preprocessing rule used. Raises ``RuntimeError`` when the
+    run fails."""
+    t = image_tensor(lib, img, (3,))
+    result = c_void_p()
+    try:
+        inp = sd_dgl_input_t()
+        inp.name = b"image"
+        inp.kind = SD_DGL_INPUT_TENSOR
+        inp.value.tensor = t
+        status = lib.sd_dgl_run(dgl_ctx, _CANNY_SOURCE, ctypes.byref(inp), 1,
+                                ctypes.byref(result))
+    finally:
+        lib.sd_tensor_free(t)
+    try:
+        if status != SD_STATUS_OK or not result:
+            raise RuntimeError(f"canny preprocessing failed: {last_error(lib) or status}")
+        out = tensor_image(lib, lib.sd_dgl_value_tensor(lib.sd_dgl_result_root(result)))
+        if out is None:
+            raise RuntimeError("canny preprocessing returned no image")
+        return out
+    finally:
+        if result:
+            lib.sd_dgl_result_free(result)
 
 
-def check_names(lib) -> list[str]:
-    """Every sampler, scheduler and hires upscaler whose name in the library
-    differs from ``sampling``'s tables."""
+def check_keys(lib) -> list[str]:
+    """Every ``KEYS`` entry the library does not know for one of its purposes,
+    and every ``sampling`` sampler or scheduler name it refuses. Empty when all
+    match. Hires upscaler names are not checked here: the library's setter
+    takes any string for ``hires.upscaler`` and refuses an unknown one only
+    when a generation starts. Sets nothing on a live object: keys are checked with ``sd_opt_unset``
+    on fresh option objects, names on a throwaway image option object."""
     bad: list[str] = []
-
-    def names(count, name_fn):
-        return [(name_fn(i) or b"").decode("utf-8", "replace") for i in range(count)]
-
-    if tuple(names(_SAMPLE_METHOD_COUNT, lib.sd_sample_method_name)) != sampling.SAMPLE_METHODS:
-        bad.append("sample method names")
-    if tuple(names(_SCHEDULER_COUNT, lib.sd_scheduler_name)) != sampling.SCHEDULERS:
-        bad.append("scheduler names")
-    library = names(_SD_HIRES_UPSCALER_COUNT, lib.sd_hires_upscaler_name)
-    if library[1:] != list(sampling.HIRES_UPSCALER_LIBRARY_NAMES.values()):
-        bad.append("hires upscaler names")
-    return bad
-
-
-def check_layouts(lib) -> list[str]:
-    """Every field whose value, read through this module's structs after the
-    library's own ``*_init``, differs from the default that init writes at the
-    pinned commit. Empty when the layouts match."""
-    bad: list[str] = []
-
-    cp = _init_struct(lib, "sd_ctx_params_init", sd_ctx_params_t)
-    if cp.conditioning_cache_size != 4:
-        bad.append(f"ctx.conditioning_cache_size={cp.conditioning_cache_size}")
-    if cp.wtype != _SD_TYPE_COUNT:
-        bad.append(f"ctx.wtype={cp.wtype}")
-    if cp.rng_type != _CUDA_RNG or cp.sampler_rng_type != _RNG_TYPE_COUNT:
-        bad.append(f"ctx.rng_type={cp.rng_type}/{cp.sampler_rng_type}")
-    if cp.prediction != _PREDICTION_COUNT:
-        bad.append(f"ctx.prediction={cp.prediction}")
-    if cp.vae_format != _SD_VAE_FORMAT_AUTO:
-        bad.append(f"ctx.vae_format={cp.vae_format}")
-    if not cp.auto_fit:
-        bad.append("ctx.auto_fit")
-    if not cp.batched_cfg:
-        bad.append("ctx.batched_cfg")
-    if cp.n_threads <= 0:
-        bad.append(f"ctx.n_threads={cp.n_threads}")
-    if any(_raw_ptr(cp, f) for f in ("model_path", "tokenizer", "flash_attn_mode",
-                                       "conv_direct_mode")):
-        bad.append("ctx string pointers not null")
-
-    ip = _init_struct(lib, "sd_img_gen_params_init", sd_img_gen_params_t)
-    for name, want in (("clip_skip", -1), ("width", 512), ("height", 512), ("seed", -1),
-                       ("batch_count", 1), ("qwen_image_layers", 3), ("ref_images_count", 0)):
-        if getattr(ip, name) != want:
-            bad.append(f"img.{name}={getattr(ip, name)}")
-    for name, want in (("strength", 0.75), ("control_strength", 0.9),
-                       ("ip_adapter_strength", 1.0)):
-        if not _close(getattr(ip, name), want):
-            bad.append(f"img.{name}={getattr(ip, name)}")
-    if not _raw_ptr(ip, "ref_image_args"):
-        bad.append("img.ref_image_args is null")
-    if not _close(ip.pm_params.style_strength, 20.0) or not _close(ip.pulid_params.id_weight, 1.0):
-        bad.append("img.pm_params/pulid_params")
-    if not _close(ip.vae_tiling_params.target_overlap, 0.5):
-        bad.append(f"img.vae_tiling_params.target_overlap={ip.vae_tiling_params.target_overlap}")
-    if ip.circular_x or ip.circular_y or _raw_ptr(ip.image_preprocess, "rules"):
-        bad.append("img.circular/image_preprocess")
-    bad += [f"img.{b}" for b in _sample_defaults_ok(ip.sample_params)]
-    if ip.sample_params.sample_steps != 20:
-        bad.append(f"img.sample_params.sample_steps={ip.sample_params.sample_steps}")
-    bad += _cache_defaults_ok(ip.cache, "img.cache")
-    bad += _hires_defaults_ok(ip.hires, "img.hires")
-
-    vp = _init_struct(lib, "sd_vid_gen_params_init", sd_vid_gen_params_t)
-    for name, want in (("width", 512), ("height", 512), ("seed", -1), ("video_frames", 6),
-                       ("fps", 16)):
-        if getattr(vp, name) != want:
-            bad.append(f"vid.{name}={getattr(vp, name)}")
-    for name, want in (("strength", 0.75), ("moe_boundary", 0.875), ("vace_strength", 1.0)):
-        if not _close(getattr(vp, name), want):
-            bad.append(f"vid.{name}={getattr(vp, name)}")
-    if vp.high_noise_sample_params.sample_steps != -1:
-        bad.append(f"vid.high_noise_sample_params.sample_steps="
-                   f"{vp.high_noise_sample_params.sample_steps}")
-    bad += [f"vid.{b}" for b in _sample_defaults_ok(vp.sample_params)]
-    bad += _cache_defaults_ok(vp.cache, "vid.cache")
-    bad += _hires_defaults_ok(vp.hires, "vid.hires")
-    if not _close(vp.vae_tiling_params.target_overlap, 0.5):
-        bad.append("vid.vae_tiling_params.target_overlap")
-    if not _raw_ptr(vp, "ref_image_args"):
-        bad.append("vid.ref_image_args is null")
-    bad += check_names(lib)
+    objs = {p: Options(lib, p) for p in _CREATORS}
+    try:
+        for key, (_kind, purposes) in KEYS.items():
+            for p in purposes:
+                status = lib.sd_opt_unset(objs[p].ptr, key.encode("ascii"))
+                if status != SD_STATUS_OK:
+                    bad.append(f"{p}.{key} (status {status})")
+        img = objs[IMG].ptr
+        for key, names in (("sample.method", sampling.SAMPLE_METHODS),
+                           ("sample.scheduler", sampling.SCHEDULERS)):
+            for name in names:
+                if lib.sd_opt_set_string(img, key.encode("ascii"), name.encode()) != SD_STATUS_OK:
+                    bad.append(f"{key}={name}")
+    finally:
+        for o in objs.values():
+            o.free()
     return bad
 
 
 def verify_abi(lib) -> None:
-    """Refuse a library that is not the pinned commit or whose struct layouts
-    differ from this module's. Raises :class:`AbiMismatch` naming what differs."""
+    """Refuse a library that is not the pinned commit or does not know every
+    option key and sampler and scheduler name localm sets (``check_keys``).
+    Raises :class:`AbiMismatch` naming what differs."""
     raw = lib.sd_commit()
     commit = (raw or b"").decode("utf-8", "replace").strip().lower()
     if len(commit) < 7 or not pins.COMMIT.startswith(commit):
@@ -676,10 +571,10 @@ def verify_abi(lib) -> None:
             f"stable-diffusion.cpp runtime is commit {commit or '(unknown)'}, but localm "
             f"binds commit {pins.COMMIT[:7]} ({pins.TAG}). Reinstall it with "
             "'localm setup-sdcpp --force'.")
-    bad = check_layouts(lib)
+    bad = check_keys(lib)
     if bad:
         raise AbiMismatch(
-            "stable-diffusion.cpp struct layout does not match localm's binding "
+            f"stable-diffusion.cpp {ABI_MISMATCH_TEXT} "
             f"({', '.join(bad[:8])}{' ...' if len(bad) > 8 else ''}). Reinstall it with "
             "'localm setup-sdcpp --force'.")
 
@@ -851,24 +746,57 @@ def device_props(lib, runtime_dir: Path) -> list[dict]:
     return out
 
 
-def default_device(lib, runtime_dir: Path) -> Optional[str]:
-    """The name of the ggml device the library runs a model on when no backend
-    is set and its auto-fit plan does not choose one: the first discrete GPU
-    device, else the first integrated GPU device. None when there is none or
-    the runtime does not export the ggml device functions. Call after
-    :func:`load_library`."""
+def device_free_bytes(lib, device_name: str) -> Optional[int]:
+    """Free memory of ggml device *device_name* in bytes as the library reports it
+    (``sd_device_memory``), or None when it does not know the device or reports
+    no figure."""
+    free, total = c_size_t(0), c_size_t(0)
+    if not lib.sd_device_memory(device_name.encode("utf-8"), ctypes.byref(free),
+                                ctypes.byref(total)):
+        return None
+    return int(free.value) if total.value else None
+
+
+def _typed_devices(lib, runtime_dir: Path) -> list[tuple[str, int]]:
+    """``(name, ggml device type)`` of every device: from the ggml device
+    functions, else (a runtime that exports none) every non-CPU device
+    ``sd_list_devices`` names, as a discrete GPU."""
     handles = _ggml_handles(lib, runtime_dir)
     count = _ggml_fn(handles, "ggml_backend_dev_count", c_size_t)
     get = _ggml_fn(handles, "ggml_backend_dev_get", c_void_p, c_size_t)
     kind = _ggml_fn(handles, "ggml_backend_dev_type", _enum, c_void_p)
     name = _ggml_fn(handles, "ggml_backend_dev_name", c_char_p, c_void_p)
     if count is None or get is None or kind is None or name is None:
-        return None
-    devices = [get(i) for i in range(count())]
+        return [(n, _GGML_DEVICE_TYPE_GPU) for n, _desc in list_devices(lib)
+                if n.upper() != "CPU"]
+    out = []
+    for i in range(count()):
+        dev = get(i)
+        if dev:
+            out.append(((name(dev) or b"").decode("utf-8", "replace"), int(kind(dev))))
+    return out
+
+
+def default_device(lib, runtime_dir: Path) -> Optional[str]:
+    """The name of the device the library runs a model on when no backend is
+    set: the discrete GPU with the most free memory (``device_free_bytes``),
+    else the integrated GPU with the most, as the library's own main-device
+    choice does; when no GPU reports free memory, the first discrete GPU, else
+    the first integrated one. None when there is no GPU. Call after
+    :func:`load_library`."""
+    devices = [(n, t) for n, t in _typed_devices(lib, runtime_dir) if n]
     for wanted in (_GGML_DEVICE_TYPE_GPU, _GGML_DEVICE_TYPE_IGPU):
-        for dev in devices:
-            if dev and kind(dev) == wanted:
-                return (name(dev) or b"").decode("utf-8", "replace") or None
+        best, best_free = None, 0
+        for n, t in devices:
+            free = device_free_bytes(lib, n) if t == wanted else None
+            if free and free > best_free:
+                best, best_free = n, free
+        if best is not None:
+            return best
+    for wanted in (_GGML_DEVICE_TYPE_GPU, _GGML_DEVICE_TYPE_IGPU):
+        for n, t in devices:
+            if t == wanted:
+                return n
     return None
 
 
