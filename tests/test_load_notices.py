@@ -107,10 +107,87 @@ def test_a_cancelled_load_records_nothing(engine):
 
 
 def test_a_capability_routed_load_records_nothing(engine):
-    engine.routed_load = True
     engine._backend.error = RuntimeError("no memory for it")
-    with pytest.raises(RuntimeError):
+    with load_notices.routed_scope(True), pytest.raises(RuntimeError):
         engine.load()
+    assert load_notices._NOTICES == {}
+
+
+def test_a_routed_scope_covers_only_the_thread_that_entered_it(engine):
+    inside, release, outcome = threading.Event(), threading.Event(), []
+
+    def routed_load():
+        with load_notices.routed_scope(True):
+            inside.set()
+            release.wait(5)
+            outcome.append(load_notices.routed_now())
+
+    t = threading.Thread(target=routed_load)
+    t.start()
+    try:
+        assert inside.wait(5)
+        assert load_notices.routed_now() is False
+        engine._backend.error = RuntimeError("no memory for it")
+        with pytest.raises(RuntimeError):
+            engine.load()
+        assert "m" in load_notices._NOTICES
+    finally:
+        release.set()
+        t.join(5)
+    assert outcome == [True]
+    assert load_notices.routed_now() is False
+
+
+def test_a_notice_that_depends_on_the_moment_is_forgotten_when_any_model_loads(engine):
+    load_notices.record_now("tight", RuntimeError("only 1 GiB of VRAM free"))
+    load_notices.record_now("custom", ModelRefusedError("needs custom code"))
+    assert load_notices._NOTICES["tight"].momentary is True
+    assert load_notices._NOTICES["custom"].momentary is False
+    engine.load()
+    assert sorted(load_notices._NOTICES) == ["custom"]
+
+
+def _bare_engine(backend):
+    engine = object.__new__(Engine)
+    engine.model_path = "/fake/model.gguf"
+    engine.display_name = "m"
+    engine._backend = backend
+    engine._load_guard = lambda: contextlib.nullcontext()
+    engine._attach_registered_adapters = lambda *a, **k: None
+    return engine
+
+
+class _ReloadingBackend(_FakeBackend):
+    can_embed = True
+
+    def embed(self, texts):
+        return [[0.0] for _ in texts]
+
+    def chat_stream(self, *a, **k):
+        yield "ok"
+
+
+def test_an_embed_that_has_to_reload_the_model_keeps_and_clears_its_notice():
+    backend = _ReloadingBackend(RuntimeError("no memory for it"))
+    engine = _bare_engine(backend)
+    with pytest.raises(RuntimeError):
+        engine.embed(["x"])
+    assert load_notices._NOTICES["m"].reason == "no memory for it"
+    backend.error = None
+    assert engine.embed(["x"]) == [[0.0]]
+    assert load_notices._NOTICES == {}
+
+
+def test_a_chat_that_has_to_reload_the_model_keeps_and_clears_its_notice(monkeypatch):
+    monkeypatch.setattr("localm.inference.engine.load_config", lambda: {
+        "max_tokens": 512, "temperature": 0.7, "top_p": 0.9, "top_k": 40, "repeat_penalty": 1.1})
+    backend = _ReloadingBackend(RuntimeError("no memory for it"))
+    engine = _bare_engine(backend)
+    with pytest.raises(RuntimeError):
+        list(engine.chat_stream([{"role": "user", "content": "hi"}]))
+    assert load_notices._NOTICES["m"].reason == "no memory for it"
+    backend.error = None
+    assert list(engine.chat_stream([{"role": "user", "content": "hi"}])) == ["ok"]
     assert load_notices._NOTICES == {}
 
 

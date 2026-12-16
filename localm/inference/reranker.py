@@ -423,7 +423,7 @@ class HFReranker:
                 try:
                     self._backend.unload()
                     self._backend.load()
-                    load_notices.clear(Path(self.model_path).name)
+                    load_notices.loaded(Path(self.model_path).name)
                     _livefeed.kick("reranker reloaded")
                 except Exception as e:
                     reason = pathscrub.scrub_paths(str(e))
@@ -593,7 +593,7 @@ def _get_resident(path: str, purpose: str):
                     raise _failed_load(path, file_key, e) from e
                 _RERANKER = loaded
                 _RERANKER_KEY = key
-                load_notices.clear(Path(path).name)
+                load_notices.loaded(Path(path).name)
                 _livefeed.kick("reranker loaded")
                 if purpose == _EMBED:
                     logger.info("embedding model ready: %s (dim=%d)", Path(path).name,

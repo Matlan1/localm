@@ -470,6 +470,16 @@ def _notice_frames(reader):
     return [ev for _, ev in reader.frames("load_notices")]
 
 
+def test_a_new_connection_always_gets_one_notice_frame_even_an_empty_one(app, server, notice):
+    r = Reader(server.url)
+    r.start()
+    try:
+        assert r.wait_for(lambda: _notice_frames(r))
+        assert _notice_frames(r)[0]["notices"] == []
+    finally:
+        r.close()
+
+
 def test_a_load_notice_is_pushed_to_an_open_tab(app, server, notice):
     r = Reader(server.url)
     r.start()

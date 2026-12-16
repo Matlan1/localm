@@ -2297,7 +2297,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                                         "switched the embedding model",
                                         getattr(retired, "loaded_spec", None), cur_spec)
                         _LAST_ERROR = None
-                        load_notices.clear(str(cur_spec))
+                        load_notices.loaded(str(cur_spec))
                         _emit_stage(on_progress, f"Ready ({new.dim}-dim).")
                         _livefeed.kick("embedding model loaded")
                         return new

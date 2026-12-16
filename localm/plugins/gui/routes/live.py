@@ -7,7 +7,7 @@ time. Frames are single-line JSON ``data:`` events:
 
   {"type": "stats", "data": {...}}     what /api/stats returns
   {"type": "activity", ...}            what /api/activity returns
-  {"type": "load_notices", ...}        what /api/load-notices returns, sent when it changes
+  {"type": "load_notices", ...}        what /api/load-notices returns, sent on connect and when it changes
 
 A ``: keepalive`` comment goes out whenever nothing else has for
 ``web._KEEPALIVE_S`` seconds, so a client can tell a quiet server from a dead
@@ -97,7 +97,7 @@ def register(app: FastAPI, ctx) -> None:
             last_activity_at = 0.0
             last_sent = loop.time()
             last_auth = last_sent
-            last_notices = "[]"
+            last_notices = None
             woke = True
             try:
                 while True:
@@ -127,7 +127,7 @@ def register(app: FastAPI, ctx) -> None:
                             last_activity_at = now
                             last_sent = now
                             yield _frame({"type": "activity", **payload})
-                        if load_notices.has_any() or last_notices != "[]":
+                        if last_notices is None or load_notices.has_any() or last_notices != "[]":
                             notices = await loop.run_in_executor(
                                 get_plugin_executor(), notices_for, request)
                             notices_sig = json.dumps(notices, sort_keys=True, default=str)

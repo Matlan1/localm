@@ -103,6 +103,16 @@ test("dismiss tells the server to forget the notice, so another page does not sh
   assert.deepEqual(JSON.parse(sent.body), { model: "Big" });
 });
 
+test("a poll that brings the same notices leaves the card as it is, so focus and the alert are kept", () => {
+  const w = load();
+  w.applyLoadNotices([customCode()]);
+  const before = card(w).firstChild;
+  w.applyLoadNotices([customCode()]);
+  assert.equal(card(w).firstChild, before);
+  w.applyLoadNotices([customCode({ at: 101 })]);
+  assert.notEqual(card(w).firstChild, before);
+});
+
 test("an empty list hides the card, and a live frame replaces what was shown", () => {
   const w = load();
   w.applyLoadNotices([failed()]);

@@ -95,7 +95,10 @@ class SwitchRefused(HTTPException):
     itself decided (the model's files are missing, a static GPU split is short of
     VRAM, the VRAM probe stays inconclusive, a backend plugin was disabled while the
     load ran). ``switch_engine`` keeps one as the model's load notice unless the load
-    was capability-routed."""
+    was capability-routed. ``momentary`` is False on one whose cause the model's
+    files and settings hold (the notice is then not forgotten when another model loads)."""
+
+    momentary = True
 
 
 class LoadSkipped(HTTPException):
@@ -867,7 +870,8 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
     except SwitchRefused as exc:
         if not routed:
             from localm.inference.backends.base import ModelRefusedError
-            load_notices.record_now(name, ModelRefusedError(str(exc.detail)))
+            load_notices.record_now(name, ModelRefusedError(str(exc.detail)),
+                                    momentary=exc.momentary)
         raise
     finally:
         _forget_routing_reading()
@@ -984,7 +988,17 @@ def _load_failure_http(name: str, exc: BaseException, fingerprint: Optional[str]
     return HTTPException(503, f"Failed to load '{name}': {exc}")
 
 
-async def _switch_preflight(loop, name: str, engine, *, record: bool = True) -> None:
+def _in_routed_scope(routed: bool, fn):
+    """*fn* as a callable that runs inside ``load_notices.routed_scope(routed)`` on
+    whichever thread calls it."""
+    def run(*args, **kwargs):
+        with load_notices.routed_scope(routed):
+            return fn(*args, **kwargs)
+    return run
+
+
+async def _switch_preflight(loop, name: str, engine, *, record: bool = True,
+                            routed: bool = False) -> None:
     """Run ``engine.preflight()`` on an executor thread: the refusals decided from
     the model's files and the config alone. A refusal (``RuntimeError`` or
     ``OSError``) is recorded as a failed load and raised as the 503 a failed load
@@ -997,7 +1011,7 @@ async def _switch_preflight(loop, name: str, engine, *, record: bool = True) -> 
         return
     fingerprint = await loop.run_in_executor(None, _routing_latch.fingerprint, name) if record else None
     try:
-        await loop.run_in_executor(None, carry_request_privacy(run))
+        await loop.run_in_executor(None, carry_request_privacy(_in_routed_scope(routed, run)))
     except (ModelLoadCancelled, LoadBusyError, HTTPException):
         raise
     except (RuntimeError, OSError) as exc:
@@ -1032,11 +1046,14 @@ async def _switch_preflight_first(name: str, factory, *, routed: bool = False,
         if name in latched:
             raise LoadSkipped(latched[name])
     if resident is not None:
-        _mark_routed(resident, routed)
-        await _switch_preflight(loop, name, resident)
+        await _switch_preflight(loop, name, resident, routed=routed)
         return None, None
+    from localm.config import load_registry
     from localm.model_manager import get_model_info
     if await loop.run_in_executor(None, get_model_info, name) is None:
+        registry = await loop.run_in_executor(None, load_registry)
+        if registry:
+            raise _missing_files_refusal(name, registry)
         return None, None
     fingerprint = await loop.run_in_executor(None, _routing_latch.fingerprint, name)
     try:
@@ -1047,18 +1064,19 @@ async def _switch_preflight_first(name: str, factory, *, routed: bool = False,
         if not routed:
             load_notices.record_now(name, exc)
         raise _load_failure_http(name, exc, fingerprint) from exc
-    _mark_routed(built, routed)
-    await _switch_preflight(loop, name, built)
+    await _switch_preflight(loop, name, built, routed=routed)
     return built, fingerprint
 
 
-def _mark_routed(engine, routed: bool) -> None:
-    """Tell *engine* whether capability routing chose this load (``routed_load``): a
-    failure of a load nobody asked for leaves no GUI notice."""
-    try:
-        engine.routed_load = routed
-    except AttributeError:
-        return
+def _missing_files_refusal(name: str, registry: dict) -> HTTPException:
+    """The 404 for *name* whose files cannot be resolved while *registry* is not
+    empty: a ``SwitchRefused`` (kept as the model's load notice) for a registered name,
+    a plain ``HTTPException`` for any other."""
+    exc = (SwitchRefused if name in registry else HTTPException)(
+        404, f"Model files not found: {name}")
+    if isinstance(exc, SwitchRefused):
+        exc.momentary = False
+    return exc
 
 
 async def _switch_reload_allowed(loop, name: str, resident) -> bool:
@@ -1298,10 +1316,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                               fit.ask_reason())
                     raise RouteRefused(name, fit)
             _refuse_while_stopping()
-            _mark_routed(new_engine, routed and not preempt)
             load_started = time.monotonic()
             interrupted = await _switch_load(loop, name, new_engine, preempt=preempt,
-                                             reading=reading)
+                                             reading=reading, routed=routed and not preempt)
             if interrupted is not None:
                 return interrupted
             _record_load_seconds(new_engine, time.monotonic() - load_started)
@@ -1420,8 +1437,7 @@ def _switch_load_budget(name: str) -> switch_admission.LoadBudget | None:
         m_path, _ = info
         file_size = residency.model_footprint_bytes(m_path)
     elif registry:
-        raise (SwitchRefused if name in registry else HTTPException)(
-            404, f"Model files not found: {name}")
+        raise _missing_files_refusal(name, registry)
     if not registry:
         return None
 
@@ -2858,7 +2874,8 @@ async def _switch_free_victim(loop, victim: str, engine,
 
 
 async def _switch_load(loop, name: str, engine, *, preempt: bool,
-                       reading: Optional[_FirstPassReading] = None) -> Optional[dict]:
+                       reading: Optional[_FirstPassReading] = None,
+                       routed: bool = False) -> Optional[dict]:
     """Run ``engine.load()`` off the event loop with a fresh cancel event,
     through ``_load_for_switch`` with *reading*.
 
@@ -2892,8 +2909,8 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
             return {"status": "superseded", "model": name, "by": _switch_desired}
         fingerprint = await loop.run_in_executor(
             None, _routing_latch.fingerprint, name)
-        await loop.run_in_executor(None, carry_request_privacy(
-            functools.partial(_load_for_switch, engine, reading)))
+        await loop.run_in_executor(None, carry_request_privacy(_in_routed_scope(
+            routed, functools.partial(_load_for_switch, engine, reading))))
     except ModelLoadCancelled as e:
         if preempt and _switch_desired != name:
             return {"status": "superseded", "model": name, "by": _switch_desired}

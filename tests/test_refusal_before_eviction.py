@@ -327,15 +327,6 @@ def test_a_folder_model_whose_engine_cannot_be_built_evicts_nothing(tight_box, m
     load_notices.reset()
 
 
-def test_a_capability_routed_switch_marks_its_engine_and_an_explicit_one_clears_the_mark(tight_box):
-    engine = _Passing("incoming")
-    asyncio.run(hs.switch_engine("incoming", lambda n: engine, preempt=False, routed=True))
-    assert engine.routed_load is True
-    engine._loaded = False
-    asyncio.run(hs.switch_engine("incoming", lambda n: engine))
-    assert engine.routed_load is False
-
-
 class _NotingRefusing(_Refusing):
     """Refuses in ``preflight`` and keeps the refusal as ``Engine`` does."""
 
@@ -346,6 +337,48 @@ class _NotingRefusing(_Refusing):
         except Exception as exc:
             Engine._note_failed_load(self, exc, "")
             raise
+
+
+class _NotingFailing(_Passing):
+    """Passes ``preflight`` and fails in ``load``, keeping the failure as ``Engine`` does."""
+
+    def load(self):
+        from localm.inference.engine import Engine
+        self.load_calls += 1
+        exc = RuntimeError("no memory for it")
+        Engine._note_failed_load(self, exc, "")
+        raise exc
+
+
+@pytest.mark.parametrize("routed", [True, False])
+def test_a_load_that_fails_is_kept_as_a_notice_unless_capability_routing_made_it(tight_box, routed):
+    from localm.inference import load_notices
+    load_notices.reset()
+    try:
+        with pytest.raises(HTTPException):
+            asyncio.run(hs.switch_engine(
+                "incoming", lambda n: _NotingFailing(n), preempt=False, routed=routed))
+        assert ("incoming" in load_notices._NOTICES) is (not routed)
+    finally:
+        load_notices.reset()
+
+
+@pytest.mark.parametrize("routed_first", [True, False])
+def test_a_routed_and_an_explicit_load_of_one_model_each_keep_their_own_outcome(tight_box, routed_first):
+    from localm.inference import load_notices
+    from localm.inference.backends.base import ModelRefusedError
+    load_notices.reset()
+    engine = _NotingRefusing("incoming", ModelRefusedError("no"))
+    hs._engines.pop("incoming", None)
+    try:
+        for routed in ([True, False] if routed_first else [False, True]):
+            load_notices.reset()
+            with pytest.raises(HTTPException):
+                asyncio.run(hs.switch_engine(
+                    "incoming", lambda n: engine, preempt=False, routed=routed))
+            assert ("incoming" in load_notices._NOTICES) is (not routed)
+    finally:
+        load_notices.reset()
 
 
 def test_a_refusal_of_a_capability_routed_load_leaves_no_notice_and_an_explicit_one_does(tight_box):
@@ -381,6 +414,40 @@ def test_a_registered_model_whose_files_are_missing_is_kept_as_a_notice_and_evic
     assert "Model files not found: incoming" in load_notices._NOTICES["incoming"].reason
     assert resident.loaded and resident.unload_calls == 0
     load_notices.reset()
+
+
+def test_a_registered_model_whose_files_are_missing_claims_nothing_before_it_is_refused(
+        tight_box, monkeypatch):
+    import threading
+    from localm.inference import load_notices
+    load_notices.reset()
+    _seat_resident()
+    monkeypatch.setattr("localm.model_manager.get_model_info",
+                        lambda n: None if n == "incoming" else (f"models/{n}.gguf", "hint"))
+    other_load = threading.Event()
+    hs._switch_cancel, hs._switch_loading, hs._switch_desired = other_load, "resident", "resident"
+    media_stops, lease_takes = [], []
+
+    async def stop_media(loop, name):
+        media_stops.append(name)
+        return False, []
+
+    async def take(self, loop, *, timeout=None):
+        lease_takes.append(self.name)
+
+    monkeypatch.setattr(hs, "_stop_idle_media_for", stop_media)
+    monkeypatch.setattr(hs._SwitchLease, "take", take)
+    try:
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(hs.switch_engine("incoming", lambda n: _Passing(n)))
+        assert caught.value.status_code == 404
+        assert not other_load.is_set()
+        assert hs._switch_desired == "resident"
+        assert media_stops == [] and lease_takes == []
+        assert "incoming" in load_notices._NOTICES
+    finally:
+        hs._switch_cancel = hs._switch_loading = hs._switch_desired = None
+        load_notices.reset()
 
 
 def test_a_capability_routed_switch_with_missing_files_leaves_no_notice(tight_box, monkeypatch):

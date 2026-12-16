@@ -395,12 +395,20 @@ async function _loadAgain(model) {
   }
 }
 
-/** Draw the notices that were not dismissed into the chat view and the Models page. */
+// container id -> JSON of the notices drawn into it
+const _drawnNotices = new Map();
+
+/** Draw the notices that were not dismissed into the chat view and the Models page.
+ *  A container whose notices did not change is left as it is, so focus stays on a
+ *  card's button and a screen reader does not announce the card again. */
 export function renderLoadNotices() {
   const shown = _loadNotices.filter((n) => _dismissedNotices.get(n.model) !== n.at);
+  const key = JSON.stringify(shown);
   for (const id of ["chat-load-notice", "models-load-notice"]) {
     const box = $(id);
     if (!box) continue;
+    if (_drawnNotices.get(id) === key && box.isConnected) continue;
+    _drawnNotices.set(id, key);
     box.replaceChildren(...shown.map(loadNoticeCard));
     box.hidden = shown.length === 0;
   }
@@ -2188,6 +2196,8 @@ if (sidebarUnloadBtn) {
 // The model dropdown's placeholder and the status pill are written by
 // refreshModels, so they are redrawn when the interface language changes.
 onLanguageReload(() => {
+  _drawnNotices.clear();
+  renderLoadNotices();
   refreshModels();
   if (_installEnv) applyInstallUI(_installEnv);
 });

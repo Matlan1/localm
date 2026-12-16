@@ -13,6 +13,7 @@ the fix can still retry from the card; any other notice is dropped.
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from dataclasses import asdict, dataclass, replace
@@ -32,7 +33,9 @@ class Notice:
     notice whose fingerprint no longer matches. ``kind`` is "chat" for a model the
     sidebar can switch to, "embedder" for the configured embedding model (recorded under its
     spec), "reranker" for a reranker or named embedding model loaded for one request
-    (recorded under its file name)."""
+    (recorded under its file name). ``momentary`` marks a notice whose cause depends on
+    the moment (free VRAM, a probe without an answer, a runtime error): it is forgotten
+    when any model loads."""
 
     model: str
     code: str
@@ -42,6 +45,7 @@ class Notice:
     fingerprint: str
     stale: bool = False
     kind: str = "chat"
+    momentary: bool = False
 
     def as_dict(self) -> dict:
         out = asdict(self)
@@ -63,23 +67,50 @@ def classify(exc: BaseException) -> tuple[str, Optional[dict]]:
     return "load_failed", None
 
 
-def record(model: str, exc: BaseException, *, fingerprint: str, kind: str = "chat") -> Notice:
+_SCOPE = threading.local()
+
+
+@contextlib.contextmanager
+def routed_scope(routed: bool):
+    """Within the block, on this thread, a failed load is not kept as a notice when
+    *routed* (capability routing chose the model, not the person). Other threads are
+    not affected."""
+    before = getattr(_SCOPE, "routed", False)
+    _SCOPE.routed = bool(routed)
+    try:
+        yield
+    finally:
+        _SCOPE.routed = before
+
+
+def routed_now() -> bool:
+    """True inside a :func:`routed_scope` of *routed* on this thread."""
+    return bool(getattr(_SCOPE, "routed", False))
+
+
+def record(model: str, exc: BaseException, *, fingerprint: str, kind: str = "chat",
+           momentary: Optional[bool] = None) -> Notice:
     """Keep *exc* as the failed load of *model*, replacing an earlier notice for it,
-    and wake the live feed so an open GUI shows it at once."""
+    and wake the live feed so an open GUI shows it at once. *momentary* defaults to
+    True for a failure that is not a model refusal."""
     code, fix = classify(exc)
+    if momentary is None:
+        momentary = code == "load_failed"
     notice = Notice(model=model, code=code, reason=str(exc), fix=fix, at=time.time(),
-                    fingerprint=fingerprint, kind=kind)
+                    fingerprint=fingerprint, kind=kind, momentary=momentary)
     with _LOCK:
         _NOTICES[model] = notice
     livefeed.kick("load notice")
     return notice
 
 
-def record_now(model: str, exc: BaseException, *, kind: str = "chat") -> Notice:
+def record_now(model: str, exc: BaseException, *, kind: str = "chat",
+               momentary: Optional[bool] = None) -> Notice:
     """:func:`record` for a load that is not an ``Engine`` load (the embedder, the
     reranker, a refusal ``switch_engine`` decides): the fingerprint is taken now."""
     from localm.inference.routing_latch import load_fingerprint
-    return record(model, exc, fingerprint=load_fingerprint(model), kind=kind)
+    return record(model, exc, fingerprint=load_fingerprint(model), kind=kind,
+                  momentary=momentary)
 
 
 def clear(model: str) -> bool:
@@ -90,6 +121,16 @@ def clear(model: str) -> bool:
     if had:
         livefeed.kick("load notice cleared")
     return had
+
+
+def loaded(model: str) -> None:
+    """A load of *model* succeeded: forget its notice and every momentary notice."""
+    with _LOCK:
+        gone = [m for m, n in _NOTICES.items() if m == model or n.momentary]
+        for m in gone:
+            del _NOTICES[m]
+    if gone:
+        livefeed.kick("load notice cleared")
 
 
 def models() -> list[str]:

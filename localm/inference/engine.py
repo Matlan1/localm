@@ -594,20 +594,27 @@ class Engine:
         with self._load_guard():
             if self._backend.loaded:
                 return
-            self.loading = True
-            before = self._notice_parts()
-            try:
-                self._load_locked()
-            except ModelLoadCancelled:
-                raise
-            except Exception as exc:
-                self._note_failed_load(exc, self._failed_load_fingerprint(before))
-                raise
-            else:
-                load_notices.clear(self.display_name)
-            finally:
-                self.loading = False
-                _livefeed.kick("model loaded")
+            self._kept_load(self._load_locked)
+
+    def _kept_load(self, body: Callable[[], None]) -> None:
+        """Run *body*, a load of this model made under the load guard, and keep its
+        outcome: a failure other than a cancel becomes this model's load notice, a
+        success forgets it (and every momentary one). Sets ``loading`` and wakes the
+        live feed."""
+        self.loading = True
+        before = self._notice_parts()
+        try:
+            body()
+        except ModelLoadCancelled:
+            raise
+        except Exception as exc:
+            self._note_failed_load(exc, self._failed_load_fingerprint(before))
+            raise
+        else:
+            load_notices.loaded(self.display_name)
+        finally:
+            self.loading = False
+            _livefeed.kick("model loaded")
 
     def _notice_parts(self) -> Optional[dict]:
         """``routing_latch.load_fingerprint_parts`` of this model now, or None when
@@ -642,10 +649,9 @@ class Engine:
             return ""
 
     def _note_failed_load(self, exc: BaseException, fingerprint: str) -> None:
-        """Keep *exc* as this model's load notice for the GUI, unless a request this
-        engine's load was made for was not the user's (``routed_load``: capability
-        routing chose the model)."""
-        if getattr(self, "routed_load", False):
+        """Keep *exc* as this model's load notice for the GUI, unless the load runs in
+        a ``load_notices.routed_scope`` of routed (capability routing chose the model)."""
+        if load_notices.routed_now():
             return
         load_notices.record(self.display_name, exc, fingerprint=fingerprint)
 
@@ -685,6 +691,11 @@ class Engine:
         for path, scale in getattr(self._backend, "adapters", None) or ():
             console.print(f"[dim]  with LoRA adapter {escape(Path(path).name)} "
                           f"(scale {scale:g})[/dim]")
+        self._load_backend()
+
+    def _reload_with_adapters(self) -> None:
+        """Attach the registered LoRA adapters and load the current backend."""
+        self._attach_registered_adapters()
         self._load_backend()
 
     def _load_backend(self) -> None:
@@ -1259,8 +1270,7 @@ class Engine:
         if not self._backend.loaded:
             with self._load_guard():
                 if not self._backend.loaded:
-                    self._load_backend()
-                    _livefeed.kick("model loaded")
+                    self._kept_load(self._load_backend)
         if getattr(self._backend, "can_embed", True) is False:
             # Only knowable now (HF): the loaded checkpoint is a chat decoder,
             # so the dedicated embedder is substituted, and the substitution is
@@ -1367,9 +1377,7 @@ class Engine:
                     console.print(
                         f"[dim]Reloading [bold]{self.display_name}[/bold]…[/dim]"
                     )
-                    self._attach_registered_adapters()
-                    self._load_backend()
-                    _livefeed.kick("model loaded")
+                    self._kept_load(self._reload_with_adapters)
 
         cfg = load_config()
         temperature = temperature if temperature is not None else cfg["temperature"]
