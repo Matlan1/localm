@@ -53,7 +53,8 @@ class ScanReport:
     ``incomplete`` checks that could not run or stopped early; any entry here
                    means the scan does not vouch for the file.
     ``checked``    one short line per check that ran.
-    ``not_judged`` tensor types whose data no rule checks; they do not change
+    ``not_judged`` checks that were not made and why (tensor types whose data no rule
+                   checks, a file or folder no loader was asked about); they do not change
                    the verdict.
     ``loader``     what an answer from a loader in the report depends on (the llama.cpp
                    runtime or the transformers version), or None when none was asked.

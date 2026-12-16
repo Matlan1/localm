@@ -102,7 +102,11 @@ def _watch(psutil, proc, timeout: float, max_bytes: int) -> tuple:
 
 
 def _stop_tree(psutil, ps) -> None:
-    for p in [*ps.children(recursive=True), ps]:
+    try:
+        victims = [*ps.children(recursive=True), ps]
+    except psutil.Error:
+        victims = [ps]
+    for p in victims:
         try:
             p.kill()
         except psutil.Error:
