@@ -197,8 +197,8 @@ _SECURE_STRING = re.compile(
     re.IGNORECASE)
 _CLIENT_NAME = re.compile(
     r"(?<![\w.~\\/-])" + _PATH_PREFIX + _CLIENTS + r"(?:\.exe)?(?![\w.-])", re.IGNORECASE)
-_FIELD_SPLIT = re.compile(r",[ \t]*(?=[A-Za-z_][\w.-]{0,40}[ \t]*[:=])")
-_FIELD_PAIR = re.compile(r"(?P<name>[A-Za-z_][\w.-]{0,40})(?P<sep>[ \t]*[:=][ \t]*)(?P<value>.*)", re.DOTALL)
+_FIELD_SPLIT = re.compile(r",[ \t]*(?=[A-Za-z_][\w.-]{0,40}(?:[ \t]+[\w.-]{1,20}){0,3}[ \t]*[:=])")
+_FIELD_PAIR = re.compile(r"(?P<name>[A-Za-z_][\w.-]{0,40}(?:[ \t]+[\w.-]{1,20}){0,3})(?P<sep>[ \t]*[:=][ \t]*)(?P<value>.*)", re.DOTALL)
 _MODEL_LIKE = re.compile(r"[a-z][a-z0-9]{0,15}(?:[-.][a-z0-9]{1,10}){1,3}", re.IGNORECASE)
 _DESCRIPTOR_WORDS = frozenset({"type", "expires", "expiry", "ttl", "lifetime", "kind", "scheme"})
 #: Suffixes of a name written as one word (``PGPASSWORD``, ``OPENAIAPIKEY``) that make it secret.

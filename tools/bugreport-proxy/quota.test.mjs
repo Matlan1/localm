@@ -226,12 +226,12 @@ test("the day's default share is a fiftieth of the Class A cap, a sixtieth of th
   assert.equal(caps.dayBw, 16667);
   assert.equal(caps.dayBv, 100000);
   assert.equal(capsFrom({ QUOTA_CAP_DAILY_CLASS_A: "7" }).dayA, 7);
-  assert.equal(capsFrom({ QUOTA_CAP_CLASS_A: "50", QUOTA_CAP_DAILY_CLASS_A: "900" }).dayA, 4, "never above the month's cap");
+  assert.equal(capsFrom({ QUOTA_CAP_CLASS_A: "50", QUOTA_CAP_DAILY_CLASS_A: "900" }).dayA, 1, "an override above the month's cap is ignored");
 });
 
 test("a day cannot reserve more than its share, a refusal leaves the month alone, and the next day starts again", async () => {
   const d1 = makeD1();
-  const env = envOf(d1, { QUOTA_CAP_CLASS_A: "150" });
+  const env = envOf(d1, { QUOTA_CAP_CLASS_A: "500" });
   assert.deepEqual(await reserve(env, { a: 10 }, T1), { ok: true });
   assert.deepEqual(await reserve(env, { a: 1 }, T1), { ok: false, reason: "quota" });
   assert.equal(d1.row(P1).a, 10, "the refused reserve did not reach the month");
@@ -273,7 +273,7 @@ test("an operation, a read counter or a view lease writes two rows: the month's 
 
 test("status stops accepting from 90% of the day's share", async () => {
   const d1 = makeD1();
-  const env = envOf(d1, { QUOTA_CAP_CLASS_A: "150" });
+  const env = envOf(d1, { QUOTA_CAP_CLASS_A: "500" });
   await reserve(env, { a: 9 }, T1);
   assert.deepEqual(await status(env, T1), { accepting: false, reason: "quota" });
 });

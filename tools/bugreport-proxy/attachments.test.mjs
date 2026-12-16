@@ -734,7 +734,7 @@ test("report: a signed key whose upload is gone costs one read, and the filing s
 
 test("report: thousands of reports of made-up keys do not lock uploads for the month", async () => {
   const bucket = makeBucket();
-  const env = envWith(bucket, { QUOTA_CAP_CLASS_B_WRITES: "40", QUOTA_CAP_CLASS_B_VIEWS: "40" });
+  const env = envWith(bucket, { QUOTA_CAP_CLASS_B_WRITES: "40", QUOTA_CAP_CLASS_B_VIEWS: "40", QUOTA_CAP_DAILY_CLASS_B_WRITES: "40" });
   const made = Array.from({ length: 5 }, (_, i) => ({
     key: String(i).repeat(32), mime: "image/png", sha256: "a".repeat(64), name: "x.png" }));
   for (let i = 0; i < 60; i++) {

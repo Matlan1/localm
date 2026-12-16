@@ -438,7 +438,7 @@ test("bytes reserved while the sweep lists the bucket are kept by the reconcile"
   const realList = b.list.bind(b);
   let injected = false;
   b.list = async (opts) => {
-    if (!opts.prefix && !injected) { injected = true; await reserve({ QUOTA: d1 }, { bytes: 300 }, NOW); }
+    if (!injected) { injected = true; await reserve({ QUOTA: d1 }, { bytes: 300 }, NOW); }
     return realList(opts);
   };
   await sweep(b, { issues: { 2: { state: "open" } } }, NOW, { QUOTA: d1 });
