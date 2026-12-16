@@ -44,6 +44,20 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **Saving settings survives a file that another program holds for a few seconds.** On Windows a virus scanner, search indexer or backup tool that kept `config.json`, `registry.json` or another of localm's files open for more than about a second made the save fail. localm now waits up to 5 seconds, the app stays usable meanwhile, and a file held longer leaves the old settings in place with an error that names the file and says what to do. A file marked read-only is reported at once.
 - With several rerankers installed, you can choose one on the Reranking card of the Knowledge page instead of looking for the setting elsewhere.
 - **The integrity scan can size PrismML's ternary tensor types** (PQ2_0, PTQ1_0, PQ1_0), so those models are no longer reported as only partly checkable.
+- An update no longer stops at "Replacing Python packages" with "Permission denied ... held by
+  Python" while another program has the same package loaded. An update now uses the package cache
+  the install was set up with, whatever `UV_CACHE_DIR` says at that moment. Where none is
+  recorded it uses the `.cache` folder inside the install, or else finds the uv cache that holds
+  the installed packages, or else the folder uv itself uses for your account (a portable install
+  also keeps its own Python folder). On Windows it installs its own copies of the files instead of links into the cache.
+  This also applies to the update that brings you to this version.
+- Repair (`localm update --repair`) replaces a package whose library LocaLM itself has loaded, also
+  on a drive without hard links (for example exFAT), and replaces LocaLM's own command programs
+  while LocaLM is running. It puts every file back when the reinstall
+  fails, and when the repair itself is interrupted (the computer is switched off, the process is
+  ended) the next start of LocaLM puts every package it was replacing back whole, from a copy of
+  the environment kept for that. What cannot be put back stays where it is, with that copy, and
+  LocaLM says where.
 
 ## [0.3.6b2] - 2026-12-16
 

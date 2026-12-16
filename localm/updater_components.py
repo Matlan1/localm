@@ -42,11 +42,14 @@ from __future__ import annotations
 import ast
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
 import subprocess
 import sys
+import time
+import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -1241,15 +1244,25 @@ def _move_aside_dir(venv: Path) -> Path:
     return venv.parent / f"{venv.name}{_MOVED_ASIDE}"
 
 
-def _clear_moved_aside(venv: Path) -> None:
+def _clear_moved_aside(venv: Path) -> bool:
     """Delete what earlier venv restores moved aside; a file still in use is
-    left for the next one."""
+    left for the next one. Nothing is deleted while the journal of
+    :func:`move_replaced_aside` names a file that is neither put back nor
+    replaced, or cannot be read. Returns whether the folder is gone."""
     d = _move_aside_dir(venv)
-    if d.is_dir():
-        shutil.rmtree(d, ignore_errors=True)
+    if not d.is_dir():
+        return True
+    try:
+        if aside_open(venv):
+            return False
+    except OSError:
+        return False
+    shutil.rmtree(d, ignore_errors=True)
+    return not d.exists()
 
 
-def _restore_venv(copy: Path, venv: Path, *, own: bool = False, only=None) -> list:
+def _restore_venv(copy: Path, venv: Path, *, own: bool = False, only=None,
+                  force: bool = False) -> list:
     """Put back, in *venv*, every distribution whose installed version differs
     from the one kept in *copy* (by :func:`_clone_venv`), removing ones added
     since, or only those of them named in *only*: the changed distributions'
@@ -1263,24 +1276,30 @@ def _restore_venv(copy: Path, venv: Path, *, own: bool = False, only=None) -> li
     never deleted in place, so a module a running process has loaded (this
     one included) can be replaced. When a file cannot be moved, every file
     already moved is moved back and the restore is refused with nothing
-    changed. Returns the failures."""
-    import uuid
+    changed. With *force* every distribution named in *only* is restored whether
+    its installed version differs or not (a half-made install of the same
+    version included), and the files that a newer version left in folders only
+    that distribution owns are removed. Returns the failures."""
     shown, shown_copy = venv, copy
     venv, copy = _long(venv), _long(copy)
     site_now, site_was = site_packages(venv), site_packages(copy)
     changed = venv_changes(copy, venv, own=own)
     if site_now is None or site_was is None or changed is None:
         return [f"could not find the packages of {shown} or of its copy {shown_copy}"]
+    now, was = dists(site_now), dists(site_was)
     if only is not None:
         wanted = {_canon(n) for n in only}
-        changed = [n for n in changed if n in wanted]
-    now, was = dists(site_now), dists(site_was)
+        if force:
+            changed = sorted(n for n in wanted if n in now or n in was)
+        else:
+            changed = [n for n in changed if n in wanted]
     copy_r, venv_r = copy.resolve(), venv.resolve()
     keep = {}
     for name in changed:
         if name in was:
-            for rel in _record(site_was, was[name]["dir"]):
-                src = site_was / rel
+            listed = [site_was / rel for rel in _record(site_was, was[name]["dir"])]
+            listed += [f for f in (site_was / was[name]["dir"]).rglob("*") if f.is_file()]
+            for src in listed:
                 if _inside(src, copy) and src.is_file():
                     keep[(venv_r / src.resolve().relative_to(copy_r))] = src
     unchanged, remove = set(), {}
@@ -1321,7 +1340,15 @@ def _restore_venv(copy: Path, venv: Path, *, own: bool = False, only=None) -> li
     errors = []
     for name in changed:
         if name in now:
-            shutil.rmtree(site_now / now[name]["dir"], ignore_errors=True)
+            folder = site_now / now[name]["dir"]
+            if force and name in was and now[name]["dir"] == was[name]["dir"]:
+                for f in [f for f in folder.rglob("*") if f.is_file() and f.resolve() not in keep]:
+                    try:
+                        f.unlink()
+                    except OSError as e:
+                        errors.append(f"remove {f.name}: {e}")
+            else:
+                shutil.rmtree(folder, ignore_errors=True)
     for dst, src in keep.items():
         if dst in unchanged:
             continue
@@ -1340,8 +1367,447 @@ def _restore_venv(copy: Path, venv: Path, *, own: bool = False, only=None) -> li
             except OSError:
                 break
             d = d.parent
+    if force:
+        errors += _remove_new_files(site_now, [n for n in changed if n in was], was, site_was)
     _clear_moved_aside(venv)
     return [f"{shown}: " + "; ".join(errors[:5])] if errors else []
+
+
+def _remove_new_files(site: Path, names: list, was: dict, site_was: Path) -> list:
+    """Delete, in the top-level folders of *site* that only the distributions *names*
+    own, the files those distributions' restored records (``was``, in *site_was*) do
+    not list: what an install of another version left there before it was ended.
+    Compiled files stay. Returns one line for each file that could not be deleted."""
+    def norm(rel: str) -> str:
+        rel = posixpath.normpath(rel.replace("\\", "/"))
+        return rel.lower() if os.name == "nt" else rel
+
+    def tops(rels) -> set:
+        return {r.split("/")[0] for r in rels if "/" in r and not r.startswith("../")}
+
+    listed = {n: {norm(r) for r in _record(site_was, was[n]["dir"])} for n in names}
+    others: set = set()
+    for dname, info in dists(site).items():
+        if dname not in listed:
+            others |= tops(norm(r) for r in _record(site, info["dir"]))
+    errors = []
+    for rels in listed.values():
+        for top in sorted(tops(rels) - others):
+            if top.endswith(".dist-info") or top == "__pycache__":
+                continue
+            folder = site / top
+            for current, _dirs, files in os.walk(folder):
+                for fname in files:
+                    path = Path(current) / fname
+                    rel = norm(path.relative_to(site).as_posix())
+                    if rel in rels or "__pycache__" in rel.split("/"):
+                        continue
+                    try:
+                        path.unlink()
+                    except OSError as e:
+                        errors.append(f"{path}: {e}")
+            for current, _dirs, _files in os.walk(folder, topdown=False):
+                try:
+                    os.rmdir(current)
+                except OSError:
+                    pass
+    return errors
+
+
+_JOURNAL = "journal.jsonl"
+_PYTHONS = re.compile(r"(?:Scripts|bin)/pythonw?[0-9.]*(?:\.exe)?", re.I)
+#: The folders of the aside folder that hold files :func:`move_replaced_aside` moved.
+_ASIDE_PREFIX = "repair-"
+
+
+def _journal_path(venv: Path) -> Path:
+    return _move_aside_dir(venv) / _JOURNAL
+
+
+def _journal_write(venv: Path, entry: dict) -> None:
+    """Append *entry* to the journal of the files moved aside out of *venv* and flush
+    it to disk. Raises OSError."""
+    path = _journal_path(venv)
+    _long(path.parent).mkdir(parents=True, exist_ok=True)
+    with open(_long(path), "ab") as fh:
+        fh.write((json.dumps(entry) + "\n").encode("utf-8"))
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+#: The end of the name a command program is copied to before the original is moved aside.
+_TMP_SUFFIX = ".localm-new"
+_CUT_MOVE = re.compile(r'"move": \["((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"')
+
+
+def aside_state(venv: Path) -> dict:
+    """What the journal of the files moved out of *venv* says is still open (since the
+    last ``back`` or ``synced`` line): ``{"moves": [(original, where it was moved to)],
+    "dists": [canonical names of the distributions a reinstall replaces], "copy": the
+    kept copy of the venv, "snapshot": the snapshot that holds it, "tmps": the temporary
+    copies of command programs that may be left beside them, "displaced": files a put
+    back moved aside to make room, "cut": the last line was cut off}``. A last line that is cut off is read as far as it goes: a move whose two paths
+    are there is listed, one whose paths are not leaves the files of the aside folder that
+    no line names to :func:`_orphans`. Raises OSError when the journal cannot be read or has a damaged line
+    before the last."""
+    try:
+        with open(_long(_journal_path(venv)), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except FileNotFoundError:
+        return {"moves": [], "dists": [], "copy": "", "snapshot": "", "tmps": [], "cut": False,
+                "displaced": []}
+    except (OSError, ValueError) as e:
+        raise OSError(f"the journal {_journal_path(venv)} cannot be read: {e}") from e
+    state = {"moves": [], "dists": [], "copy": "", "snapshot": "", "tmps": [], "cut": False,
+             "displaced": []}
+    for n, line in enumerate(lines):
+        try:
+            entry = json.loads(line)
+            if not isinstance(entry, dict):
+                raise ValueError("not an entry")
+        except (ValueError, RecursionError) as e:
+            if n != len(lines) - 1:
+                raise OSError(f"the journal {_journal_path(venv)} is damaged at line {n + 1}: {e}") from e
+            state["cut"] = True
+            cut = _CUT_MOVE.search(line)
+            if cut:
+                try:
+                    paths = [json.loads(f'"{g}"') for g in cut.groups()]
+                except (ValueError, RecursionError):
+                    continue
+                _add_move(state, venv, *paths)
+            continue
+        move = entry.get("move")
+        if isinstance(move, list) and len(move) == 2 and all(isinstance(m, str) for m in move):
+            _add_move(state, venv, move[0], move[1])
+        elif isinstance(entry.get("displaced"), str):
+            if not _inside(Path(entry["displaced"]), _move_aside_dir(venv)):
+                raise OSError(f"the journal {_journal_path(venv)} names a file outside the aside "
+                              f"folder: {entry['displaced'][:200]}")
+            state["displaced"].append(entry["displaced"])
+        elif isinstance(entry.get("tmp"), str):
+            _confine_tmp(venv, entry["tmp"])
+            state["tmps"].append(entry["tmp"])
+        elif isinstance(entry.get("dist"), str):
+            state["dists"].append(entry["dist"])
+        elif isinstance(entry.get("copy"), str):
+            _confine_copy(venv, entry["copy"], str(entry.get("snapshot") or ""))
+            state["copy"], state["snapshot"] = entry["copy"], str(entry.get("snapshot") or "")
+        elif entry.get("end") in ("back", "synced"):
+            state["moves"].clear()
+            state["dists"].clear()
+            state["tmps"].clear()
+            state["displaced"].clear()
+    return state
+
+
+def _confine_move(venv: Path, original: str, aside: str) -> None:
+    """Raise OSError unless the journal's *original* is in *venv* and *aside* in the
+    folder of :func:`move_replaced_aside`: a journal that names anything else is not one
+    this module wrote."""
+    aside_dir = _move_aside_dir(venv)
+    if not (_inside(Path(original), venv) and Path(original).resolve() != venv.resolve()
+            and _inside(Path(aside), aside_dir) and Path(aside).resolve() != aside_dir.resolve()):
+        raise OSError(f"the journal {_journal_path(venv)} names a file outside the venv: "
+                      f"{original[:200]} -> {aside[:200]}")
+
+
+def _add_move(state: dict, venv: Path, original: str, aside: str) -> None:
+    """Add the journal's move of *original* to *aside* to *state*, the only way a move
+    gets in. Raises OSError as :func:`_confine_move` does."""
+    _confine_move(venv, original, aside)
+    state["moves"].append((original, aside))
+
+
+def _confine_tmp(venv: Path, tmp: str) -> None:
+    """Raise OSError unless the journal's *tmp* is a temporary copy in *venv*."""
+    if not (_inside(Path(tmp), venv) and tmp.endswith(_TMP_SUFFIX)):
+        raise OSError(f"the journal {_journal_path(venv)} names a temporary file that is not "
+                      f"one of the venv: {tmp[:200]}")
+
+
+def _confine_copy(venv: Path, copy: str, snapshot: str) -> None:
+    """Raise OSError unless the journal's *copy* of the venv is the folder beside *venv*
+    that :func:`_venv_copy_path` makes, and its *snapshot* (empty for none) the one that
+    folder is named for."""
+    path = Path(copy)
+    if path.parent != venv.parent or not path.name.startswith(f".{venv.name}-"):
+        raise OSError(f"the journal {_journal_path(venv)} names a copy of the venv that is "
+                      f"not beside it: {copy[:200]}")
+    if snapshot and _venv_copy_path(venv, Path(snapshot), "deps") != path:
+        raise OSError(f"the journal {_journal_path(venv)} names a snapshot that the copy of "
+                      f"the venv was not made for: {snapshot[:200]}")
+
+
+def aside_pending(venv: Path) -> list:
+    """``[(original, where it was moved to)]``: the files :func:`move_replaced_aside`
+    moved out of *venv* that the journal (``<venv>.localm-replaced/journal.jsonl``) does
+    not yet call put back (:func:`replay_aside`) or replaced (:func:`settle_aside`).
+    Raises OSError as :func:`aside_state` does."""
+    return aside_state(venv)["moves"]
+
+
+def aside_open(venv: Path) -> bool:
+    """Whether the journal of *venv* still has a move, a temporary copy or a reinstall
+    that is neither put back nor settled. Raises OSError as :func:`aside_state` does."""
+    state = aside_state(venv)
+    return bool(state["moves"] or state["dists"] or state["tmps"])
+
+
+def aside_note(venv: Path, copy: Path, snapshot: Path) -> None:
+    """Write to the journal of *venv* the kept copy of the venv and the snapshot that
+    holds it, which :func:`replay_aside` restores from. Raises OSError."""
+    _journal_write(venv, {"copy": str(copy), "snapshot": str(snapshot)})
+
+
+def _orphans(venv: Path, known: set) -> list:
+    """The files in the folders :func:`move_replaced_aside` made that no journal line
+    names: a file moved by a move whose line was cut off."""
+    out = []
+    root = _move_aside_dir(venv)
+    try:
+        folders = [d for d in root.iterdir() if d.is_dir() and d.name.startswith(_ASIDE_PREFIX)]
+    except OSError:
+        return out
+    for folder in folders:
+        for current, _dirs, files in os.walk(folder):
+            out += [str(Path(current) / f) for f in files if str(Path(current) / f) not in known]
+    return out
+
+
+_OWN_SCRIPT = re.compile(r"Scripts/(?!pythonw?[0-9.]*\.exe$)[^/]+\.exe", re.I)
+
+
+def _aside_candidate(site: Path, venv: Path, name: str, rel: str) -> Optional[Path]:
+    """The file the RECORD row *rel* of the distribution *name* names, as a path in *venv*,
+    or None for one that is never moved: the distribution's own ``.dist-info`` folder,
+    compiled files, ``.pth`` files, ``pyvenv.cfg`` and the interpreters. Of the install's
+    own package only its command programs (``Scripts/*.exe``) are moved. Raises OSError
+    for a path outside *venv*."""
+    text = rel.replace("\\", "/")
+    base = site.relative_to(venv).as_posix()
+    norm = posixpath.normpath(posixpath.join(base, text))
+    if (posixpath.isabs(text) or norm == ".." or norm.startswith("../")
+            or (os.name == "nt" and ":" in text)):
+        raise OSError(f"the package {name} lists a file outside the venv: {rel[:200]}")
+    parts = norm.split("/")
+    if name in _OWN_DISTS:
+        return venv / norm if _OWN_SCRIPT.fullmatch(norm) else None
+    if ("__pycache__" in parts or _PYTHONS.fullmatch(norm) or norm.lower() == "pyvenv.cfg"
+            or norm.lower().endswith(".pth") or any(part.endswith(".dist-info") for part in parts)):
+        return None
+    return venv / norm
+
+
+def _copy_flushed(src: Path, dst: Path) -> None:
+    """Copy the file *src* to *dst* whole and flush it to disk before returning. Raises
+    OSError; a copy that stops halfway leaves *dst*, never *src*."""
+    with open(_long(src), "rb") as a, open(_long(dst), "wb") as b:
+        shutil.copyfileobj(a, b)
+        b.flush()
+        os.fsync(b.fileno())
+    shutil.copystat(_long(src), _long(dst))
+
+
+def move_replaced_aside(venv: Path, removed: list) -> list:
+    """Move the files of the distributions named in *removed* out of *venv* into
+    ``<venv>.localm-replaced``, so that a file a running process has loaded or mapped
+    does not stop uv from replacing the distribution (Windows moves such a file but
+    does not delete it). Never moved: the distribution's own ``.dist-info`` folder,
+    compiled files, ``.pth`` files, ``pyvenv.cfg`` and the interpreters. Of the
+    install's own package only its command programs (``Scripts/*.exe``, one of which
+    runs this) are moved: each is first copied whole to a temporary name beside it, then
+    moved aside, then the copy takes its name, so that uv can delete the name that a
+    running program holds while the command still starts (:func:`put_back_aside` puts
+    the original back over the copy). *removed* is the first list of
+    ``update_mechanism.packages.changes``: ``(canonical name, version, local)``. Every
+    RECORD is read before anything is written, then the journal names the distributions
+    and each move, written to disk before the move is made (:func:`aside_state`). Returns
+    ``[(original, where it was moved to)]``, empty off Windows. Raises OSError, with every
+    file already moved put back (:func:`put_back_aside`) or, when that fails too, named in
+    the message; nothing is moved when a RECORD cannot be read or names a file outside
+    *venv*."""
+    import csv
+    if os.name != "nt" or not removed:
+        return []
+    site = site_packages(venv)
+    if site is None:
+        return []
+    now = dists(site)
+    files: list = []
+    names: list = []
+    copied_back: set = set()
+    for name, _version, _local in removed:
+        if name not in now:
+            continue
+        try:
+            rows = record_rows(site, now[name]["dir"])
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, csv.Error) as e:
+            raise OSError(f"the list of files (RECORD) of {name} cannot be read: {e}") from e
+        names.append(name)
+        for row in rows:
+            path = _aside_candidate(site, venv, name, row[0])
+            if path is not None and _inside(path, venv) and path.is_file():
+                files.append(path)
+                if name in _OWN_DISTS:
+                    copied_back.add(path)
+    files = list(dict.fromkeys(files))
+    aside = _move_aside_dir(venv) / (_ASIDE_PREFIX + uuid.uuid4().hex)
+    journal: list = []
+    try:
+        for name in names:
+            _journal_write(venv, {"dist": name})
+        for path in files:
+            target = aside / f"{len(journal)}-{path.name}"
+            tmp = path.with_name(path.name + _TMP_SUFFIX)
+            if path in copied_back:
+                _journal_write(venv, {"tmp": str(tmp)})
+                _copy_flushed(path, tmp)
+            _journal_write(venv, {"move": [str(path), str(target)]})
+            _long(target.parent).mkdir(parents=True, exist_ok=True)
+            os.replace(_long(path), _long(target))
+            if path in copied_back:
+                os.replace(_long(tmp), _long(path))
+            journal.append((path, target))
+    except BaseException as e:
+        failed = put_back_aside(venv)
+        if failed and isinstance(e, OSError):
+            raise OSError(f"{e}; putting the moved files back failed: "
+                          + "; ".join(failed[:5])) from e
+        raise
+    return journal
+
+
+def _put_original_back(venv: Path, original: Path, aside: Path) -> None:
+    """Move *aside* back to *original*. A file at *original* with the same bytes stays (it
+    may be running); another one (a new, half-written or loaded file, or the copy of a
+    command program) is moved aside first, which Windows allows for a program that runs,
+    and the journal names it. Raises OSError."""
+    if os.path.lexists(_long(original)):
+        if _same_file(original, aside):
+            return
+        gone = aside.parent / f"displaced-{uuid.uuid4().hex}-{original.name}"
+        _journal_write(venv, {"displaced": str(gone)})
+        os.replace(_long(original), _long(gone))
+    _long(original.parent).mkdir(parents=True, exist_ok=True)
+    os.replace(_long(aside), _long(original))
+
+
+def _remove_tmps(venv: Path, tmps: list) -> None:
+    """Delete the temporary copies of command programs named in *tmps*. One that is held
+    (by a scanner, say) is tried again, then moved into the aside folder, then left and
+    logged: it harms nothing."""
+    for tmp in tmps:
+        for attempt in range(2):
+            try:
+                os.unlink(_long(Path(tmp)))
+                break
+            except FileNotFoundError:
+                break
+            except OSError as e:
+                if attempt == 0:
+                    time.sleep(0.2)
+                    continue
+                try:
+                    folder = _move_aside_dir(venv)
+                    _long(folder).mkdir(parents=True, exist_ok=True)
+                    os.replace(_long(Path(tmp)), _long(folder / f"leftover-{uuid.uuid4().hex}"))
+                except OSError:
+                    _warn("update: could not delete the temporary copy %s: %s", tmp, e)
+
+
+def put_back_aside(venv: Path) -> list:
+    """Move every file the journal of *venv* still names (:func:`aside_pending`) back to
+    where it was, over whatever file is there (a half-written or new one, or the copy of
+    a command program), and delete the temporary copies; the journal then calls them put
+    back. A file whose move was never made stays. When the last line of the journal was
+    cut off, a file in the aside folder that no line names is an error. Returns one line
+    for each file that could not be moved back or is gone; nothing is called put back
+    while there is one."""
+    try:
+        state = aside_state(venv)
+    except OSError as e:
+        return [str(e)]
+    pending, tmps, cut = state["moves"], state["tmps"], state["cut"]
+    errors = []
+    for original, aside in reversed(pending):
+        if not os.path.lexists(_long(Path(aside))):
+            if not os.path.lexists(_long(Path(original))):
+                errors.append(f"{original}: the moved file {aside} is not there")
+            continue
+        try:
+            _put_original_back(venv, Path(original), Path(aside))
+        except OSError as e:
+            errors.append(f"{original}: {e}")
+    _remove_tmps(venv, tmps)
+    if cut:
+        known = {a for _o, a in pending} | set(state["displaced"])
+        for stray in _orphans(venv, known):
+            errors.append(f"{stray}: a file moved aside that the journal does not name")
+    if (pending or tmps) and not errors:
+        try:
+            _journal_write(venv, {"end": "back"})
+        except OSError as e:
+            errors.append(f"{_journal_path(venv)}: {e}")
+    return errors
+
+
+def replay_aside(venv: Path, *, discard_snapshot: bool = True) -> list:
+    """Bring the packages a reinstall that did not end was replacing in *venv* back as
+    they were, all of each: every distribution the journal names is restored from the
+    kept copy of the venv (:func:`aside_note`) whether uv had started on it or not, with
+    what a newer version left of it removed. Without that copy the moved files are only
+    moved back (:func:`put_back_aside`), which a reinstall that had started can leave
+    mixed with new ones; that is one of the lines returned. The journal calls everything
+    put back, and the aside folder and (with *discard_snapshot*) the snapshot are deleted,
+    only when nothing failed. Can be run again after it was ended halfway. Returns one
+    line for each failure."""
+    try:
+        state = aside_state(venv)
+    except OSError as e:
+        return [str(e)]
+    if not (state["moves"] or state["dists"] or state["tmps"]):
+        _clear_moved_aside(venv)
+        return []
+    copy = Path(state["copy"]) if state["copy"] else None
+    if copy is None or not copy.is_dir() or site_packages(copy) is None:
+        failed = put_back_aside(venv)
+        return [*failed, f"the kept copy of the environment ({state['copy'] or 'none'}) is not "
+                "there, so the files were only moved back; run `localm update --repair` again"]
+    if state["dists"]:
+        errors = _restore_venv(copy, venv, only=state["dists"], force=True)
+        if errors:
+            return errors
+    errors = put_back_aside(venv)
+    if errors:
+        return errors
+    if state["snapshot"] and discard_snapshot and _holds_copy(Path(state["snapshot"]), copy):
+        discard(Path(state["snapshot"]))
+    if discard_snapshot:
+        _clear_moved_aside(venv)
+    return []
+
+
+def _holds_copy(snapshot: Path, copy: Path) -> bool:
+    """Whether the snapshot folder *snapshot* is the one that keeps the venv copy *copy*:
+    its state file names it, and the copy's marker names *snapshot*."""
+    state = _read_json(snapshot / STATE_FILE) or {}
+    own = _own_copy((state.get("components") or {}).get(DEPS), snapshot)
+    return own is not None and str(own) == str(copy)
+
+
+def settle_aside(venv: Path) -> list:
+    """The files moved aside out of *venv* are replaced: the journal says so. The folder
+    is left for :func:`_clear_moved_aside`, which the caller runs after it discarded the
+    snapshot. Returns one line when the journal could not be written."""
+    try:
+        if aside_open(venv):
+            _journal_write(venv, {"end": "synced"})
+    except OSError as e:
+        return [f"{_journal_path(venv)}: {e}"]
+    return []
 
 
 def _snapshot_tree(root: Path, dest: Path) -> dict:
