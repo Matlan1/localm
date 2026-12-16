@@ -194,7 +194,7 @@ def _resolve_amd_rocm_asset() -> tuple[str, Optional[str], None]:
     from localm import hwdetect
     try:
         det = hwdetect.detect()
-        fam = hwdetect.amd_family(det)
+        fam = hwdetect.amd_rocm_family(det)
     except Exception as e:
         raise click.ClickException(
             f"The amd-rocm build is made per AMD GPU family, and this machine's GPU could "

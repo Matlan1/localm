@@ -23,7 +23,7 @@ See the table below for what each backend needs and when to pick it.
 |---|---|---|
 | `vulkan` | any AMD / NVIDIA / Intel GPU | the universal fallback - only the normal display driver, no CUDA/ROCm/oneAPI toolkit; auto-picked for Intel on Linux and for AMD with no ROCm/HIP toolkit detected |
 | `cuda` | NVIDIA | auto-picked on every OS (peak performance); setup fetches the CUDA runtime for you (no Toolkit) on both Windows and Linux, then load-tests and offers vulkan/cpu if it cannot load |
-| `amd-rocm` | AMD RX 6000/7000/9000, Radeon PRO W6000/W7000, Radeon AI PRO R9700, Radeon 8060S/890M/860M/780M, Instinct MI100/MI200 (gfx103X/110X/1150/1151/1152/1153/120X/908/90a), Windows only | self-contained ROCm build matched to your card's family (bundles its runtime, no toolkit needed); auto-picked on Windows for those cards; on Linux use `hip` or `--from` instead |
+| `amd-rocm` | AMD RX 6000/7000/9000, Radeon PRO W6000/W7000, Radeon AI PRO R9700, Radeon 8060S/890M/860M/780M, Instinct MI100/MI200 (gfx103X/110X/1150/1151/1152/1153/117X/120X/908/90a), Windows only | self-contained ROCm build matched to your card's family (bundles its runtime, no toolkit needed); auto-picked on Windows for those cards; on Linux use `hip` or `--from` instead |
 | `hip` | AMD (any gfx) | upstream ROCm build; on Windows setup also fetches the ROCm libraries it links (hipBLAS, rocBLAS and their kernels for your GPU) from AMD's own packages, so no HIP SDK install is needed; on Linux it needs a system ROCm; auto-picked when a system ROCm/HIP toolkit is detected present, else `vulkan` |
 | `sycl` | Intel GPU (Arc/Battlemage, or an 11th-gen+ Core integrated GPU) | self-contained on Windows (bundles the oneAPI runtime) and auto-picked there; needs a system oneAPI install on Linux, so it stays opt-in there |
 | `metal` | Apple Silicon | auto-picked on Apple Silicon (Intel Macs get `cpu`); experimental, Metal inference unverified - see the note below |
@@ -117,8 +117,10 @@ cannot be read, and fetches the matching self-contained build automatically:
 gfx103X for RX 6000 and Radeon PRO W6000, gfx110X for RX 7000, Radeon PRO W7000
 and the Radeon 780M/760M/740M, gfx120X for RX 9000 and Radeon AI PRO R9700,
 gfx1151, gfx1150 and gfx1152 for the Radeon 8060S, 890M and 860M, and the
-gfx1153, gfx908 and gfx90a builds for those chips. Setup recommends it for those
-cards. An AMD card of another family (RX 5000 and older) is not given this
+gfx1153, gfx117X (gfx1170 and gfx1171), gfx908 and gfx90a builds for those chips. Setup recommends it for those
+cards. An AMD card of another family (RX 5000 and older), and the integrated
+RDNA2 graphics such as the Radeon 680M, 660M and 610M (gfx1033, gfx1035,
+gfx1036), which the gfx103X build does not contain, are not given this
 build: setup recommends vulkan, and an explicit `--backend amd-rocm` stops with
 a message naming the backends that run on it. This is Windows only; on Linux use `--backend hip` (needs a system
 ROCm/HIP toolkit) instead.

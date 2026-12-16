@@ -30,7 +30,7 @@ FAMILIES = sorted(hwdetect.AMD_ROCM_FAMILIES)
 def _chip(family: str) -> Detection:
     fam = hwdetect.AMD_ROCM_FAMILIES[family]
     return Detection(vendors=["amd"], gpu_names="amd radeon(tm) graphics",
-                     gpu_archs=[fam.archs[-1]])
+                     gpu_archs=[a for a in fam.archs if a not in fam.rocm_gaps][-1:])
 
 
 @pytest.mark.parametrize("family", FAMILIES)
@@ -239,3 +239,35 @@ def test_the_driver_probe_without_a_driver_runtime_says_so(monkeypatch, capsys):
     monkeypatch.setattr(_hip_probe.ctypes, "CDLL", cdll)
     assert _hip_probe.main(["_hip_probe.py", "--driver"]) == 2
     assert "no HIP runtime of the display driver loaded" in capsys.readouterr().err
+
+
+#: The chips each pinned Windows amd-rocm archive has ggml-hip kernels for.
+_ARCHIVE_TARGETS = {"gfx103X": {"gfx1030", "gfx1031", "gfx1032", "gfx1034"},
+                    "gfx117X": {"gfx1170", "gfx1171"}}
+
+
+@pytest.mark.parametrize("arch, build", [
+    ("gfx1030", "gfx103X"), ("gfx1031", "gfx103X"), ("gfx1032", "gfx103X"),
+    ("gfx1034", "gfx103X"), ("gfx1033", None), ("gfx1035", None), ("gfx1036", None),
+    ("gfx1170", "gfx117X"), ("gfx1171", "gfx117X"), ("gfx1172", None)])
+def test_a_chip_takes_only_an_amd_rocm_build_that_contains_it(monkeypatch, arch, build):
+    monkeypatch.setattr(hwdetect.sys, "platform", "win32")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+    monkeypatch.setattr(hwdetect, "_rocm_toolkit_present", lambda: False)
+    det = Detection(vendors=["amd"], gpu_names="amd radeon(tm) graphics", gpu_archs=[arch])
+    family = hwdetect.amd_rocm_family(det)
+    assert (hwdetect.AMD_ROCM_FAMILIES[family].tag if family else None) == build
+    assert hwdetect.recommended_install_backend(det) == ("amd-rocm" if build else "vulkan")
+    if build:
+        assert arch in _ARCHIVE_TARGETS[build]
+
+
+@pytest.mark.parametrize("names, archs, served", [
+    ("amd radeon 680m", [], False), ("amd radeon 660m", [], False), ("amd radeon 610m", [], False),
+    ("amd radeon rx 6800", [], True),
+    ("amd radeon 680m\namd radeon rx 6800", [], True),
+    ("amd radeon 680m\namd radeon rx 6800", ["gfx1035", "gfx1030"], True),
+    ("amd radeon 680m\namd radeon rx 5700 xt", ["gfx1035", "gfx1010"], False)])
+def test_an_integrated_rdna2_gpu_is_not_given_the_gfx103x_build(names, archs, served):
+    det = Detection(vendors=["amd"], gpu_names=names, gpu_archs=archs)
+    assert hwdetect.amd_rocm_family(det) == ("gfx103x" if served else "")
