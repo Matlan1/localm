@@ -169,16 +169,18 @@ def _unopenable_file_reason(exc: BaseException) -> Optional[str]:
     return match.group(1).strip() if match is not None else None
 
 
-def _unreadable_message(name: str, reason: str) -> str:
-    """The refusal text for a model file that cannot be opened, with the system's *reason*."""
-    return (f"{name} could not be opened: llama.cpp reported \"{reason}\". Check that "
+def _unreadable_message(name: str, reason: str, *, reporter: str = "the system") -> str:
+    """The refusal text for a model file that cannot be opened, with the *reason*
+    *reporter* gave."""
+    return (f"{name} could not be opened: {reporter} reported \"{reason}\". Check that "
             f"the file exists, that this account may read it and that no other program "
             f"holds it open, then try again.")
 
 
-def _damaged_message(name: str, reason: str) -> str:
-    """The refusal text for a model file that is damaged or incomplete, with the *reason*."""
-    return (f"{name} is damaged or not a valid model file: llama.cpp could not read it "
+def _damaged_message(name: str, reason: str, *, reader: str = "localm") -> str:
+    """The refusal text for a model file that is damaged or incomplete, with the
+    *reason* *reader* found."""
+    return (f"{name} is damaged or not a valid model file: {reader} could not read it "
             f"({reason}). Download it again, or use a different file.")
 
 
@@ -867,11 +869,13 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 unreadable = _unopenable_file_reason(exc)
                 if unreadable is not None:
                     raise ModelFileUnreadableError(
-                        _unreadable_message(Path(self.model_path).name, unreadable)) from exc
+                        _unreadable_message(Path(self.model_path).name, unreadable,
+                                            reporter="llama.cpp")) from exc
                 damaged = _damaged_file_reason(exc)
                 if damaged is not None:
                     raise ModelFileDamagedError(
-                        _damaged_message(Path(self.model_path).name, damaged)) from exc
+                        _damaged_message(Path(self.model_path).name, damaged,
+                                         reader="llama.cpp")) from exc
                 scale = weight_scale_refusal(str(exc))
                 if scale is not None:
                     raise ModelFileNeedsReconversionError(refusal_message(

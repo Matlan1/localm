@@ -2708,19 +2708,35 @@ def gguf_general_type(path: Path) -> Optional[str]:
     return None
 
 
+# (path, mtime_ns, size) of the files gguf_truncated_reason found complete.
+_COMPLETE: set = set()
+_COMPLETE_LOCK = threading.Lock()
+_COMPLETE_MAX = 256
+
+
 def gguf_truncated_reason(path: Path) -> Optional[str]:
     """The reason the GGUF file *path* is cut short, or None when nothing shows it:
     the file is shorter than the byte its own header says its last tensor starts at.
     A truncation inside the last tensor's own data, and a header that cannot be
-    parsed, give None (no signal). Never raises."""
+    parsed, give None (no signal). A file found complete is not read again while
+    its path, modification time and size stay the same. Never raises."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    with _COMPLETE_LOCK:
+        if key in _COMPLETE:
+            return None
     declared = _gguf_declared_min_size(path)
     if declared is None:
         return None
-    try:
-        size = path.stat().st_size
-    except OSError:
-        return None
+    size = st.st_size
     if size >= declared:
+        with _COMPLETE_LOCK:
+            if len(_COMPLETE) >= _COMPLETE_MAX:
+                _COMPLETE.clear()
+            _COMPLETE.add(key)
         return None
     return (f"the file is {size} bytes but its header says its last tensor starts at "
             f"byte {declared}")

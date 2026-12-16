@@ -20,6 +20,7 @@ import dataclasses
 import functools
 import hashlib
 import hmac
+import itertools
 import json
 import os
 import re
@@ -195,6 +196,11 @@ _server_loop: asyncio.AbstractEventLoop | None = None
 # load-progress callback reads (threading.Event is thread-safe).
 _switch_desired: Optional[str] = None
 _switch_loading: Optional[str] = None
+# Explicit switches are numbered in the order they are made (_switch_picks);
+# _switch_claimed is the number of the newest one that passed its preflight and
+# became _switch_desired.
+_switch_picks = itertools.count(1)
+_switch_claimed = 0
 # Model names a switch_engine call is making resident right now (making room
 # included), with the number of calls for each. Read by /health.
 _loads_in_flight: dict[str, int] = {}
@@ -1103,8 +1109,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                                 claim: bool = False, ram_ok: bool = False,
                                 spare_busy: bool = False) -> dict:
     """``switch_engine``'s body; takes *lease* before its first VRAM reading."""
-    global _engine_factory, _switch_desired
+    global _engine_factory, _switch_desired, _switch_claimed
 
+    pick = next(_switch_picks) if preempt else 0
     _refuse_while_stopping()
     await _refuse_non_chat_model(name, allow_embedding=allow_embedding)
 
@@ -1113,12 +1120,14 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
         routed=routed and not preempt, skip_if_latched=skip_if_latched)
 
     if preempt:
+        if pick > _switch_claimed:
+            _switch_claimed = pick
+            _switch_desired = name
+            if _switch_cancel is not None and _switch_loading != name:
+                _switch_cancel.set()
+        elif _switch_desired != name:
+            return _superseded_result(name)
         _routing_loaded.discard(name)
-
-    if preempt:
-        _switch_desired = name
-        if _switch_cancel is not None and _switch_loading != name:
-            _switch_cancel.set()
 
     if make_engine is not None:
         _engine_factory = make_engine

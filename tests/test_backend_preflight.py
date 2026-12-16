@@ -137,6 +137,7 @@ def test_a_gguf_cut_short_is_refused_by_preflight_with_the_damaged_file_text(tmp
         backend.preflight()
     assert "damaged or not a valid model file" in str(caught.value)
     assert "its last tensor starts at byte" in str(caught.value)
+    assert "llama.cpp" not in str(caught.value)
 
 
 def test_a_complete_gguf_passes_the_truncation_check(tmp_path):
@@ -159,6 +160,7 @@ def test_an_unreadable_gguf_is_refused_by_preflight_with_the_system_reason(tmp_p
     with pytest.raises(ModelFileUnreadableError) as caught:
         GgufBackend(str(f)).preflight()
     assert "could not be opened" in str(caught.value) and "Permission denied" in str(caught.value)
+    assert "llama.cpp" not in str(caught.value)
 
 
 def test_a_file_that_is_not_there_is_left_to_the_registry_check(tmp_path):

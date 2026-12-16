@@ -152,6 +152,31 @@ class TestDeclaredSizeCheck:
         assert _gguf_declared_min_size(f) == len(head)
         assert gguf_truncated_reason(f) is None
 
+    def test_a_file_found_complete_is_not_read_again_until_it_changes(self, tmp_path, monkeypatch):
+        import localm.model_manager.gguf as gguf_mod
+
+        reads = []
+        real = gguf_mod._gguf_declared_min_size
+
+        def counting(path):
+            reads.append(path)
+            return real(path)
+
+        monkeypatch.setattr(gguf_mod, "_gguf_declared_min_size", counting)
+        f = tmp_path / "complete.gguf"
+        data = _gguf_header([("weight.0", 2000)]) + b"\xAB" * 2000
+        f.write_bytes(data)
+
+        assert gguf_truncated_reason(f) is None and gguf_truncated_reason(f) is None
+        assert len(reads) == 1
+
+        f.write_bytes(data[:-1500])
+        assert gguf_truncated_reason(f) is None, "cut inside the last tensor gives no signal"
+        assert len(reads) == 2
+        os.utime(f, (1_000_000, 1_000_000))
+        assert gguf_truncated_reason(f) is None
+        assert len(reads) == 3
+
     def test_complete_small_file_is_still_accepted(self, tmp_path):
         # A genuinely complete file - actual size covers every declared tensor
         # offset - must not be rejected just because it happens to be small.

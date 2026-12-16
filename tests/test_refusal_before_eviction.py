@@ -482,3 +482,64 @@ def test_a_name_that_is_not_registered_leaves_no_notice(tight_box, monkeypatch):
         asyncio.run(hs.switch_engine("typo", lambda n: _Passing(n)))
     assert caught.value.status_code == 404
     assert load_notices._NOTICES == {}
+
+
+class _SlowPreflight(_Passing):
+    """An engine whose ``preflight`` returns only once ``release`` is set."""
+
+    def __init__(self, name):
+        super().__init__(name)
+        import threading
+        self.checking = threading.Event()
+        self.release = threading.Event()
+
+    def preflight(self):
+        self.checking.set()
+        assert self.release.wait(10)
+
+
+async def _pick_while_an_older_one_is_checked(older, factory, newer_name, older_name):
+    """Pick *older_name*, pick *newer_name* while *older* is still in its preflight,
+    then let that preflight end. Returns ``(older result, newer result or error)``."""
+    first = asyncio.create_task(hs.switch_engine(older_name, factory))
+    assert await asyncio.get_running_loop().run_in_executor(None, older.checking.wait, 10)
+    try:
+        newer = await hs.switch_engine(newer_name, factory)
+    except HTTPException as exc:
+        newer = exc
+    finally:
+        older.release.set()
+    return await first, newer
+
+
+def test_an_older_slow_pick_does_not_override_a_newer_one(tight_box):
+    engines = {"older": _SlowPreflight("older"), "newer": _Passing("newer")}
+
+    result, newer = asyncio.run(_pick_while_an_older_one_is_checked(
+        engines["older"], engines.__getitem__, "newer", "older"))
+
+    assert newer["status"] == "loaded"
+    assert result == {"status": "superseded", "model": "older", "by": "newer"}
+    assert hs._active_model_name == "newer" and engines["older"].load_calls == 0
+
+
+def test_a_refused_newer_pick_leaves_the_older_one_to_load(tight_box):
+    engines = {"older": _SlowPreflight("older"),
+               "newer": _Refusing("newer", RuntimeError("'newer' requires custom code"))}
+
+    result, newer = asyncio.run(_pick_while_an_older_one_is_checked(
+        engines["older"], engines.__getitem__, "newer", "older"))
+
+    assert newer.status_code == 503
+    assert result["status"] == "loaded" and hs._active_model_name == "older"
+
+
+def test_two_picks_of_one_model_are_both_answered(tight_box):
+    older = _SlowPreflight("same")
+    built = [older, _Passing("same")]
+
+    result, newer = asyncio.run(_pick_while_an_older_one_is_checked(
+        older, lambda name: built.pop(0), "same", "same"))
+
+    assert newer["status"] == "loaded"
+    assert result["status"] == "already_active"
