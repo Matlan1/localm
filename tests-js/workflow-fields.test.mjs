@@ -142,3 +142,128 @@ test("ComfyUI video shows the LoRA rows and Generate sends each LoRA with its st
   runScript(win, "window.__mf = JSON.stringify(videoModelFields(false));");
   assert.deepEqual(JSON.parse(win.__mf), { loras: [{ name: "style", strength: 1, stage: "high" }] });
 });
+
+/* A media page on ComfyUI whose ComfyUI model check never answers (a slow
+   /object_info): the Workflow card's ComfyUI model list stays pending, the
+   Generate card must still follow the active workflow. */
+const PAGE = {
+  image: { gen: "imagine", backend: "refreshImageBackend", mount: "#img-workflow-fields" },
+  music: { gen: "music", backend: "refreshMusicBackend", mount: "#music-workflow-fields" },
+  video: { gen: "video", backend: "refreshVideoBackend", mount: "#video-workflow-fields" },
+};
+const BUILTIN = { media_inputs: [], roles: { start_image: true, end_image: false }, fields: [], shown: [], reachable: true };
+const STYLE_REF = { node_id: "30", class_type: "LoadImage", kind: "image", title: "Style ref", role: null,
+  feeds: [{ node_id: "31", title: "IPAdapter", input_name: "image" }], filled: false, required: true };
+const UPLOADED = { ...BUILTIN, media_inputs: [STYLE_REF], roles: { start_image: true, end_image: true } };
+
+function slowComfyPage(media, state, reads) {
+  const { gen } = PAGE[media];
+  return async (url, opts = {}) => {
+    const method = opts.method || "GET";
+    const list = () => ok({ selected: state.selected,
+      workflows: state.names.map((name) => ({ name, is_active: name === state.selected })) });
+    if (url === `/api/${gen}/backend`) return ok({ active: "comfy", choice: "comfy" });
+    if (url === `/api/${gen}/comfy-models`) return new Promise(() => {});
+    if (url === `/api/${gen}/comfy-inputs`) {
+      reads.push(state.selected);
+      return ok(structuredClone(state.selected ? UPLOADED : BUILTIN));
+    }
+    if (url === `/api/${media}/workflows` && method === "GET") return list();
+    if (url === `/api/${media}/workflows` && method === "POST") {
+      const b = JSON.parse(opts.body);
+      state.names = [...state.names, b.name];
+      state.selected = b.name;
+      return list();
+    }
+    if (url === `/api/${media}/workflows/select` && method === "POST") {
+      state.selected = JSON.parse(opts.body).name;
+      return list();
+    }
+    if (url.startsWith(`/api/${media}/workflows/`) && method === "DELETE") {
+      const name = decodeURIComponent(url.split("/").pop());
+      state.names = state.names.filter((n) => n !== name);
+      return list();
+    }
+    return ok({ models: [], active: "", conversations: [], plugins: [], workflows: [] });
+  };
+}
+
+function loaderIds(doc, media) {
+  return [...doc.querySelector(PAGE[media].mount).querySelectorAll("[data-wf-loader]")]
+    .map((i) => i.dataset.wfLoader);
+}
+
+for (const media of ["image", "music", "video"]) {
+  test(`${media}: the Generate card follows upload, select and delete while ComfyUI's model check is pending`, async () => {
+    const state = { names: ["other.json"], selected: null };
+    const reads = [];
+    const { window: win } = loadAppWithPages({ fetchImpl: slowComfyPage(media, state, reads) });
+    runScript(win, `${PAGE[media].backend}(); refreshWorkflowPanel("${media}");`);
+    await drain();
+    const doc = win.document;
+    const box = doc.querySelector(`[data-media="${media}"]`);
+    assert.deepEqual(loaderIds(doc, media), []);
+    if (media === "video") {
+      assert.equal(doc.querySelector("#video-end-image").disabled, true);
+    }
+
+    const file = box.querySelector(".workflow-upload input[type=file]");
+    Object.defineProperty(file, "files", { value: [{ name: "flf.json", text: async () => "{}" }] });
+    box.querySelector(".workflow-upload button").click();
+    await drain();
+    assert.equal(reads.at(-1), "flf.json", "upload: the inputs of the new workflow are read");
+    assert.deepEqual(loaderIds(doc, media), ["30"]);
+    if (media === "video") {
+      assert.equal(doc.querySelector("#video-end-image").disabled, false);
+      assert.equal(doc.querySelector("#video-end-image-hint").textContent, "");
+    }
+
+    const builtin = [...box.querySelectorAll(".workflow-pick")].find((b) => /Built-in default/.test(b.textContent));
+    builtin.click();
+    await drain();
+    assert.equal(reads.at(-1), null, "select: the built-in workflow's inputs are read");
+    assert.deepEqual(loaderIds(doc, media), []);
+    if (media === "video") {
+      assert.equal(doc.querySelector("#video-end-image").disabled, true);
+    }
+
+    const before = reads.length;
+    const del = [...box.querySelectorAll(".workflow-row")]
+      .find((r) => /other\.json/.test(r.textContent)).querySelector(".workflow-del");
+    del.click();
+    const confirm = [...doc.querySelectorAll("#modal button")].find((b) => b.textContent === "Delete");
+    confirm.click();
+    await drain();
+    assert.ok(reads.length > before, "delete: the active workflow's inputs are read again");
+  });
+}
+
+test("video: an older inputs answer arriving last does not undo the newer one", async () => {
+  const state = { names: [], selected: null };
+  const reads = [];
+  const base = slowComfyPage("video", state, reads);
+  let releaseFirst;
+  let first = true;
+  const fetchImpl = async (url, opts = {}) => {
+    if (url === "/api/video/comfy-inputs" && first) {
+      first = false;
+      const answer = await base(url, opts);
+      await new Promise((r) => { releaseFirst = r; });
+      return answer;
+    }
+    return base(url, opts);
+  };
+  const { window: win } = loadAppWithPages({ fetchImpl });
+  runScript(win, "refreshVideoBackend();");
+  await drain();
+  state.selected = "flf.json";
+  runScript(win, "refreshVideoWorkflowFields();");
+  await drain();
+  const doc = win.document;
+  assert.equal(doc.querySelector("#video-end-image").disabled, false);
+  releaseFirst();
+  await drain();
+  assert.equal(doc.querySelector("#video-end-image").disabled, false,
+    "the built-in workflow's answer, read first, is not painted over the uploaded one");
+  assert.deepEqual(loaderIds(doc, "video"), ["30"]);
+});

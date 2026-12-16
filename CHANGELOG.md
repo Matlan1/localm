@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- The Generate card of the Image, Music and Video pages follows the active ComfyUI workflow as soon as you upload, pick or delete one, also while ComfyUI is slow to list its models; after uploading a first-last-frame workflow the Video page kept its End image field off until a reload. Stop or Restart on one card in Settings > Media now updates the ComfyUI status on every card, since they all show the same ComfyUI.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added

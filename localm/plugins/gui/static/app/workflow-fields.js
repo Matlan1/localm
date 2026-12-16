@@ -14,23 +14,30 @@ const WF_PREFIX = { image: "imagine", music: "music", video: "video" };
 /* The last /comfy-inputs answer per media, and the page's own role keys. */
 export const workflowFieldsState = { image: null, music: null, video: null };
 
-/* Per-media callbacks the Workflow card runs after it refreshed (the active
+/* Per-media callbacks the Workflow card runs whenever it refreshes (the active
    workflow may have changed): each page re-reads that workflow's own inputs. */
 export const workflowPanelHooks = { image: null, music: null, video: null };
 
+/* Per-media count of /comfy-inputs reads started (and panels cleared): only the
+   latest one's answer is painted, whatever order the answers arrive in. */
+const fieldsRead = { image: 0, music: 0, video: 0 };
+
 /** Fetch the active workflow's inputs for *media* and render them into the
  *  element *mountId*. *covered(loader)* says whether a page field already
- *  covers a loader (start and end image fields). Returns the answer, or null. */
+ *  covers a loader (start and end image fields). Returns the answer, or null
+ *  (also when a later read or clear of *media* has replaced this one). */
 export async function refreshWorkflowFields(media, mountId, covered = () => false) {
   const mount = $(mountId);
   if (!mount || !WF_PREFIX[media]) return null;
+  const read = ++fieldsRead[media];
   let data = null;
   try {
     const r = await fetch(`/api/${WF_PREFIX[media]}/comfy-inputs`, { headers: authHeaders() });
     if (r.ok) data = await r.json();
-  } catch (_) {
+  } catch {
     data = null;
   }
+  if (read !== fieldsRead[media]) return null;
   workflowFieldsState[media] = data ? { ...data, covered } : null;
   renderWorkflowFields(media, mount);
   return data;
@@ -38,6 +45,7 @@ export async function refreshWorkflowFields(media, mountId, covered = () => fals
 
 /** Hide the panel of *media* (another backend runs). */
 export function clearWorkflowFields(media, mountId) {
+  if (media in fieldsRead) fieldsRead[media] += 1;
   workflowFieldsState[media] = null;
   const mount = $(mountId);
   if (mount) { mount.replaceChildren(); mount.hidden = true; }

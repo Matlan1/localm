@@ -57,3 +57,33 @@ test("clicking Stop POSTs /v1/comfy/stop", async () => {
   await new Promise((r) => setTimeout(r, 0));
   assert.ok(posts.includes("/v1/comfy/stop"), "Stop POSTed /v1/comfy/stop");
 });
+
+test("Stop on one media card repaints the ComfyUI badge of every media card", async () => {
+  const three = { plugins: ["image", "music", "video"].map((plugin) => ({
+    plugin, label: plugin, fields: MEDIA.plugins[0].fields })) };
+  let alive = true;
+  const fetchImpl = async (url, opts = {}) => {
+    const method = opts.method || "GET";
+    const answer = (j) => ({ ok: true, status: 200, json: async () => j, text: async () => "" });
+    if (url === "/v1/config/schema") return answer(SCHEMA);
+    if (url === "/v1/media/config" && method === "GET") return answer(three);
+    if (url === "/v1/comfy/status") return answer({ alive, launched_by_localm: alive });
+    if (url === "/v1/comfy/stop" && method === "POST") {
+      alive = false;
+      return answer({ ok: true, message: "stopped" });
+    }
+    return answer({ models: [], active: "", conversations: [], plugins: [] });
+  };
+  const { window: win } = loadAppWithPages({ fetchImpl });
+  await render(win);
+  const doc = win.document;
+  const badges = () => [...doc.querySelectorAll(".media-subsection")].map((s) => [
+    s.dataset.plugin, s.querySelector(".comfy-status-badge").textContent]);
+  assert.deepEqual(badges(), [["image", "ComfyUI: Running"], ["music", "ComfyUI: Running"], ["video", "ComfyUI: Running"]]);
+  doc.querySelector('.media-subsection[data-plugin="video"] .comfy-stop-btn').onclick();
+  for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(badges(), [["image", "ComfyUI: Stopped"], ["music", "ComfyUI: Stopped"], ["video", "ComfyUI: Stopped"]]);
+  for (const b of doc.querySelectorAll(".comfy-stop-btn, .comfy-restart-btn")) {
+    assert.equal(b.style.display, "none", "no card still offers Stop or Restart");
+  }
+});
