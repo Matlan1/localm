@@ -3051,7 +3051,7 @@ async def _placement_recheck_fits(loop, name: str, engine,
     """Whether a reload of resident *engine* (model *name*) for a full GPU
     placement may go ahead. True unless its ``placement_heal`` is a
     ``recheck`` heal. For one, True when *probe*'s free VRAM plus what the
-    current load holds (``_victim_vram_estimate``) covers *needed*; otherwise
+    current load really holds (``_resident_vram_hold``) covers *needed*; otherwise
     False. A reading that counts only this process's allocations
     (``probe.process_scoped``) is not used and answers False."""
     heal = getattr(engine, "placement_heal", None)
@@ -3064,7 +3064,7 @@ async def _placement_recheck_fits(loop, name: str, engine,
     from localm.debuglog import logger as _dbg
     held = 0
     if not probe.process_scoped and isinstance(probe.free, int):
-        held = await loop.run_in_executor(None, _victim_vram_estimate, engine)
+        held = await loop.run_in_executor(None, _resident_vram_hold, engine)
         if probe.free + held >= needed:
             _dbg.info("switch_engine: '%s' is partly on the CPU and %d MB VRAM is free "
                       "beside the %d MB its load holds, enough for a full GPU placement "

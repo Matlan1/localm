@@ -1952,7 +1952,7 @@ class TestPlacementRecheck:
     def test_reloaded_once_free_vram_and_its_own_share_cover_a_full_placement(
             self, monkeypatch, caplog):
         b, _env = self._partial(monkeypatch)
-        monkeypatch.setattr(hs, "_victim_vram_estimate", lambda engine: NEED)
+        monkeypatch.setattr(hs, "_resident_vram_hold", lambda engine: NEED)
         b.placement_heal = b.placement_heal._replace(recheck_at=0.0)
 
         with caplog.at_level("INFO", logger="localm"):
@@ -1962,9 +1962,22 @@ class TestPlacementRecheck:
         assert b.gpu_placement == _FULL and b.placement_heal is None
         assert any("enough VRAM is free now" in r.getMessage() for r in caplog.records)
 
+    def test_a_load_with_experts_in_ram_counts_what_it_holds_not_its_file(
+            self, monkeypatch):
+        b, _env = self._partial(monkeypatch, reading=lambda: {"total": 20 * GB, "free": GB})
+        monkeypatch.setattr(hs, "_victim_vram_estimate", lambda engine: 28 * GB)
+        monkeypatch.setattr(hs, "_resident_vram_hold", lambda engine: GB)
+        assert GB + GB < NEED <= GB + 28 * GB
+        b.placement_heal = b.placement_heal._replace(recheck_at=0.0)
+
+        got = asyncio.run(hs.get_engine("model-b", activate=False))
+
+        assert got is b and b.load_calls == 1 and b.unload_calls == 0
+        assert b.placement_heal.recheck
+
     def test_not_before_the_first_recheck_is_due(self, monkeypatch):
         b, env = self._partial(monkeypatch)
-        monkeypatch.setattr(hs, "_victim_vram_estimate", lambda engine: NEED)
+        monkeypatch.setattr(hs, "_resident_vram_hold", lambda engine: NEED)
         probes = env.probes
 
         asyncio.run(hs.get_engine("model-b", activate=False))
@@ -1973,7 +1986,7 @@ class TestPlacementRecheck:
 
     def test_kept_and_rechecked_later_while_vram_is_short(self, monkeypatch):
         b, env = self._partial(monkeypatch, reading=lambda: {"total": 20 * GB, "free": GB})
-        monkeypatch.setattr(hs, "_victim_vram_estimate", lambda engine: GB)
+        monkeypatch.setattr(hs, "_resident_vram_hold", lambda engine: GB)
         b.placement_heal = b.placement_heal._replace(recheck_at=0.0)
 
         got = asyncio.run(hs.get_engine("model-b", activate=False))
@@ -1987,7 +2000,7 @@ class TestPlacementRecheck:
 
     def test_a_process_scoped_reading_never_triggers_a_reload(self, monkeypatch):
         b, _env = self._partial(monkeypatch)
-        monkeypatch.setattr(hs, "_victim_vram_estimate", lambda engine: NEED)
+        monkeypatch.setattr(hs, "_resident_vram_hold", lambda engine: NEED)
         real = hs._switch_probe_vram
 
         async def _scoped(loop, budget):
@@ -2026,7 +2039,7 @@ class TestPlacementRecheck:
 
     def test_a_model_larger_than_total_vram_never_reads_vram_again(self, monkeypatch):
         monkeypatch.setattr(hs, "_PLACEMENT_RECHECK_S", 0.0)
-        monkeypatch.setattr(hs, "_victim_vram_estimate", lambda engine: NEED)
+        monkeypatch.setattr(hs, "_resident_vram_hold", lambda engine: NEED)
         b = self._sized(total=15 * GB - 1)
         env = _install(monkeypatch, {"model-b": b}, total=20 * GB)
         monkeypatch.setattr(hs, "_engine_factory", env.factory)
