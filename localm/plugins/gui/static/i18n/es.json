@@ -2585,7 +2585,7 @@
   "settings.field.media.nativeLlm.label": "Codificador de texto LLM nativo",
   "settings.field.media.nativeLm.help": "LM planificador de ACE-Step (nombre registrado o ruta de archivo). En blanco usa el predeterminado.",
   "settings.field.media.nativeVocoder.label": "Vocoder nativo",
-  "settings.field.media.nativeVocoder.help": "Vocoder de ACE-Step v1 para un transformador de ACE-Step v1 (nombre registrado o ruta de archivo). En blanco lo busca junto al transformador o entre los modelos registrados.",
+  "settings.field.media.nativeVocoder.help": "Vocoder de ACE-Step v1 para un transformador de ACE-Step v1 (nombre registrado o ruta de archivo). En blanco lo busca en la carpeta del transformador o entre los modelos registrados.",
   "settings.field.media.nativeVariant.label": "Variante 1.5 nativa",
   "settings.field.media.nativeVariant.help": "Para un modelo de difusión ACE-Step 1.5 en .safetensors sin su config.json: turbo, o base (también para modelos SFT). config usa el config.json del modelo.",
   "settings.field.media.nativeLm.label": "Planificador nativo",

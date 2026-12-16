@@ -162,3 +162,13 @@ test("a name that says nothing leaves the variant to the user, and a saved varia
   await pick(saved, {});
   assert.equal(saved.document.querySelector('#music-native-models select[data-slot="variant"]').value, "");
 });
+
+test("a rename moves the music slots that hold it and never the variant", async () => {
+  const win = setup();
+  await pick(win, { dit: "transformer", vocoder: "voc" });
+  win.dispatchEvent(new win.CustomEvent("localm:model-renamed", { detail: { from: "voc", to: "voc2" } }));
+  assert.equal(JSON.parse(win.localStorage.getItem("localm.nativeModels.music")).vocoder, "voc2");
+  await pick(win, { dit: "nocfg", variant: "turbo" });
+  win.dispatchEvent(new win.CustomEvent("localm:model-renamed", { detail: { from: "turbo", to: "x" } }));
+  assert.equal(JSON.parse(win.localStorage.getItem("localm.nativeModels.music")).variant, "turbo");
+});

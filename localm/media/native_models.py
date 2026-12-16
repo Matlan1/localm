@@ -31,9 +31,9 @@ MUSIC_VARIANTS = ("turbo", "base")
 
 
 def media_keys(media: str) -> tuple:
-    """The choice keys a *media* request may set."""
+    """The model slot keys a *media* request may set (each holds a model name)."""
     if media == "music":
-        return MUSIC_KEYS + MUSIC_OPTION_KEYS
+        return MUSIC_KEYS
     return ("model",) + MEDIA_SLOTS[media] + (("high_noise_model",) if media == "video" else ())
 
 
@@ -268,11 +268,12 @@ def sampling_options() -> dict:
 def validate_choice(native_models: Optional[dict], media: str,
                     reg: Optional[dict] = None) -> dict:
     """*native_models* checked for *media*: keys ``model`` and that media's
-    slots, values registered model names or ``""``. Returns the cleaned dict.
-    Raises ``ValueError`` with a user-facing reason."""
+    slots, values registered model names or ``""``; for music also ``variant``
+    (``MUSIC_VARIANTS`` or ``""``). Returns the cleaned dict. Raises ``ValueError``
+    with a user-facing reason."""
     if not native_models:
         return {}
-    allowed = media_keys(media)
+    allowed = media_keys(media) + (MUSIC_OPTION_KEYS if media == "music" else ())
     if reg is None:
         from localm.config import load_registry
         reg = load_registry()

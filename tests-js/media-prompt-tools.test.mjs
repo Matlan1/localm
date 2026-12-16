@@ -44,8 +44,8 @@ function makeApp({ active = "qwen3", resumable = "", reply, finish, chatStatus =
     if (u.includes("/api/imagine/import-params")) return ok(importResult || {}, importStatus);
     if (u.includes("/api/music/native-models")) {
       return ok({ components: musicComponents || { dit: [], text_encoder: [], vae: [], lm: [] },
-                  unsupported: [{ name: "ace_step_v1_transformer", file: "ace_step_v1_transformer.safetensors",
-                                  reason: "ACE-Step v1 transformer alone: missing parts" }],
+                  unsupported: [{ name: "odd-dit", file: "odd-dit.safetensors",
+                                  reason: "its tensors match no official model size" }],
                   current: {} });
     }
     if (u.includes("/native-models")) {
@@ -286,25 +286,26 @@ test("a refused import shows the server's reason and changes nothing", async () 
   assert.equal(app.$("img-prompt").value, "keep me");
 });
 
-test("the Music picker lists checkpoints it cannot run, with the reason", async () => {
+test("the Music picker lists a file it cannot convert, with the reason", async () => {
   const { win, $ } = makeApp();
   runScript(win, "globalThis.__p = musicModelPicker.refresh();");
   await win.__p;
   const text = $("music-native-models").querySelector(".native-models-unsupported").textContent;
-  assert.match(text, /Not runnable by the native backend/);
-  assert.match(text, /ace_step_v1_transformer \(ace_step_v1_transformer\.safetensors\): ACE-Step v1 transformer alone/);
-  assert.equal($("music-native-models").querySelectorAll("select").length, 4);
+  assert.match(text, /Cannot be converted for the native backend/);
+  assert.match(text, /odd-dit \(odd-dit\.safetensors\): its tensors match no official model size/);
+  assert.equal($("music-native-models").querySelectorAll("select").length, 5);
 });
 
-test("an ACE-Step v1 checkpoint disables the other three slots and leaves them out of the choice", async () => {
+test("an ACE-Step v1 checkpoint disables the other four slots and leaves them out of the choice", async () => {
   const { win, $ } = makeApp({ musicComponents: {
-    dit: [{ name: "ace_step_v1_3.5b", file: "ace_step_v1_3.5b.safetensors", engine: "acestep-v1" }],
+    dit: [{ name: "ace_step_v1_3.5b", file: "ace_step_v1_3.5b.safetensors", engine: "acestep-v1",
+            whole: true }],
     text_encoder: [{ name: "umt5", file: "umt5.gguf" }], vae: [], lm: [] } });
   runScript(win, "globalThis.__p = musicModelPicker.setModels({ dit: 'ace_step_v1_3.5b', text_encoder: 'umt5' });");
   await win.__p;
   const mount = $("music-native-models");
   assert.equal(mount.querySelector('select[data-slot="dit"]').disabled, false);
-  for (const slot of ["text_encoder", "vae", "lm"]) {
+  for (const slot of ["text_encoder", "vae", "lm", "vocoder"]) {
     assert.equal(mount.querySelector(`select[data-slot="${slot}"]`).disabled, true, slot);
   }
   assert.match(mount.textContent, /inside the checkpoint/);
@@ -312,13 +313,14 @@ test("an ACE-Step v1 checkpoint disables the other three slots and leaves them o
   assert.deepEqual(JSON.parse(win.__c), { native_models: { dit: "ace_step_v1_3.5b" } });
 });
 
-test("a 1.5 DiT keeps all four music slots enabled", async () => {
+test("a 1.5 DiT keeps its four music slots enabled and greys out the vocoder", async () => {
   const { win, $ } = makeApp({ musicComponents: {
     dit: [{ name: "dit15", file: "dit15.gguf" }], text_encoder: [{ name: "umt5", file: "umt5.gguf" }],
     vae: [], lm: [] } });
   runScript(win, "globalThis.__p = musicModelPicker.setModels({ dit: 'dit15', text_encoder: 'umt5' });");
   await win.__p;
-  assert.equal($("music-native-models").querySelectorAll("select:disabled").length, 0);
+  const off = [...$("music-native-models").querySelectorAll("select:disabled")].map((s) => s.dataset.slot);
+  assert.deepEqual(off, ["vocoder"]);
   runScript(win, "globalThis.__c = JSON.stringify(musicModelPicker.choice());");
   assert.deepEqual(JSON.parse(win.__c), { native_models: { dit: "dit15", text_encoder: "umt5" } });
 });

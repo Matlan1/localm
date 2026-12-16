@@ -2523,7 +2523,7 @@
   "settings.field.media.nativeLm.label": "Nativer Planer",
   "settings.field.media.nativeLm.help": "ACE-Step-Planer-LM (registrierter Name oder Dateipfad). Leer verwendet den Standard.",
   "settings.field.media.nativeVocoder.label": "Nativer Vocoder",
-  "settings.field.media.nativeVocoder.help": "ACE-Step-v1-Vocoder für einen ACE-Step-v1-Transformer (registrierter Name oder Dateipfad). Leer sucht ihn neben dem Transformer oder unter den registrierten Modellen.",
+  "settings.field.media.nativeVocoder.help": "ACE-Step-v1-Vocoder für einen ACE-Step-v1-Transformer (registrierter Name oder Dateipfad). Leer sucht ihn im Ordner des Transformers oder unter den registrierten Modellen.",
   "settings.field.media.nativeVariant.label": "Native 1.5-Variante",
   "settings.field.media.nativeVariant.help": "Für ein ACE-Step-1.5-Diffusionsmodell als .safetensors ohne seine config.json: turbo oder base (auch für SFT-Modelle). config verwendet die config.json des Modells.",
   "settings.field.media.workdir.label": "ComfyUI-Ordner",

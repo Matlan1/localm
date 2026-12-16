@@ -512,7 +512,11 @@ export function createMusicModelPicker({ mountId, onChange = () => {} }) {
   let data = null;
 
   window.addEventListener("localm:model-renamed", (e) => {
-    if (nmRenamed({ models: state }, e.detail.from, e.detail.to)) nmSave(storeKey, state);
+    const slots = Object.fromEntries(Object.entries(state).filter(([k]) => NM_MUSIC_KEYS[k]));
+    if (nmRenamed({ models: slots }, e.detail.from, e.detail.to)) {
+      Object.assign(state, slots);
+      nmSave(storeKey, state);
+    }
   });
 
   async function refresh() {
@@ -666,7 +670,7 @@ export function createMusicModelPicker({ mountId, onChange = () => {} }) {
     const kind = ditKind();
     for (const [k, v] of Object.entries(state)) {
       if (v && NM_MUSIC_KEYS[k] && !slotOff(k, kind)
-          && slotItems(k, kind).some((it) => it.name === v)) models[k] = v;
+          && (!data || slotItems(k, kind).some((it) => it.name === v))) models[k] = v;
     }
     if (state.variant && variantRow()) models.variant = state.variant;
     return Object.keys(models).length ? { native_models: models } : {};

@@ -2219,7 +2219,7 @@ MEDIA_PLUGIN_FIELDS: list = [
                options=["config", "turbo", "base"], plugins=_MUSIC_ONLY, default="config"),
     MediaField("native_vocoder", ("native", "vocoder"), "", Widget.TEXT, "Native vocoder",
                "ACE-Step v1 vocoder for an ACE-Step v1 transformer (registered name or file "
-               "path). Blank finds it beside the transformer or among the registered models.",
+               "path). Blank finds it in the transformer's folder or among the registered models.",
                plugins=_MUSIC_ONLY, admin_only=True),
     # The per-plugin workdir WINS over the global comfy_workdir (scan.py returns
     # the per-plugin value first; image/backend.py and its music/video twins
