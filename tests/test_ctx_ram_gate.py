@@ -411,3 +411,30 @@ class TestCreateThatRaisesKeepsTheContext:
                 llm._recreate_slots_context(16384, True)
         assert created == [(16384, True), (4096, True)]
         assert llm._ctx_ptr and llm._ctx_capacity == 4096
+
+
+def test_every_reply_path_that_trims_the_budget_reports_its_own_cut():
+    import ast
+    import inspect
+
+    from localm.inference.backends.llamacpp import llama as llama_mod
+    tree = ast.parse(inspect.getsource(llama_mod))
+    trimming = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            called = {n.func.attr for n in ast.walk(node)
+                      if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+            if "_fit_generation_budget" in called and node.name != "_fit_generation_budget":
+                trimming[node.name] = called
+    assert set(trimming) == {"_generate", "_generate_image", "_generate_slots"}
+    for name, called in trimming.items():
+        assert {"_budget_cut", "_say_budget_cut"} <= called, name
+
+
+@pytest.mark.parametrize("ceiling, prompt, asked, cut", [
+    (4096, 3000, 2000, 5064), (4096, 100, 2000, 0), (None, 3000, 2000, 0), (4096, 3000, 0, 0)])
+def test_the_cut_is_what_the_whole_budget_wanted_when_the_ceiling_lowers_it(
+        ceiling, prompt, asked, cut):
+    llm = _llm(4096)
+    llm._n_ctx_max = ceiling
+    assert llm._budget_cut(prompt, asked) == cut

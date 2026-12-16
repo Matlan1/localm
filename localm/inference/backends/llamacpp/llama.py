@@ -2682,6 +2682,7 @@ class LlamaCpp:
             # Dynamic window: shrink the generation budget to fit under the
             # ceiling rather than blowing past it; fail clearly when even a
             # minimal reply cannot fit any more.
+            budget_cut = self._budget_cut(n_prompt, max_new_tokens)
             max_new_tokens = self._fit_generation_budget(n_prompt, max_new_tokens)
 
             _ctx = _stderr_ctx_for_generate(self._verbose)
@@ -2895,7 +2896,8 @@ class LlamaCpp:
                             # is set here too. Callers read it to tell a reply that ran
                             # out of budget from one the model chose to end.
                             self.last_finish_reason = "length"
-                            self._say_budget_cut(on_status, tokens_generated, max_new_tokens)
+                            self._say_budget_cut(on_status, tokens_generated, max_new_tokens,
+                                                 budget_cut)
                             # Final token budget reached, update KV cache bookkeeping
                             with self._gen_lock:
                                 if not (self._stop.is_set() or self._ctx_ptr is None):
@@ -3113,7 +3115,8 @@ class LlamaCpp:
                     else:
                         # Budget exhausted without the model finishing its turn
                         self.last_finish_reason = "length"
-                        self._say_budget_cut(on_status, tokens_generated, max_new_tokens)
+                        self._say_budget_cut(on_status, tokens_generated, max_new_tokens,
+                                             budget_cut)
                     with self._gen_lock:
                         if not (self._stop.is_set() or self._ctx_ptr is None):
                             source.finish()
@@ -3703,6 +3706,7 @@ class LlamaCpp:
                             # any evaluation; a prompt over n_ctx_max raises
                             # ContextCapacityExceededError here.
                             n_prompt = vprompt.n_tokens
+                            budget_cut = self._budget_cut(n_prompt, max_new_tokens)
                             max_new_tokens = self._fit_generation_budget(n_prompt, max_new_tokens)
                             encoded_before = self._mtmd.encode_count
                             self.last_finish_reason = "stop"
@@ -3808,6 +3812,8 @@ class LlamaCpp:
                             tokens_generated, time.monotonic() - _decode_t0)
                     if max_new_tokens > 0 and tokens_generated >= max_new_tokens:
                         self.last_finish_reason = "length"
+                        self._say_budget_cut(on_status, tokens_generated, max_new_tokens,
+                                             budget_cut)
                         break
                 logger.info(
                     "gguf generate (vision): complete, %d token(s) in %.2fs, "
@@ -3950,14 +3956,10 @@ class LlamaCpp:
     def _fit_generation_budget(self, n_prompt: int, max_new_tokens: int) -> int:
         """
         Clamp the generation budget so prompt + reply fits under n_ctx_max.
-        A budget it lowers records the context the whole budget wanted in
-        ``_budget_cut_by_ceiling`` (0 when it lowers none), for
-        :meth:`_say_budget_cut`.
 
         Raises ContextCapacityExceededError when the prompt alone leaves no usable room -
         the conversation has genuinely outgrown the configured ceiling.
         """
-        self._budget_cut_by_ceiling = 0
         if not self._n_ctx_max:
             return max_new_tokens
         room = self._n_ctx_max - n_prompt - 64
@@ -3968,21 +3970,27 @@ class LlamaCpp:
                 f"{self._n_ctx_max}-token context window. Start a new chat or "
                 f"shorten the conversation."
             )
-        if 0 < room < max_new_tokens:
-            self._budget_cut_by_ceiling = n_prompt + max_new_tokens + 64
         return min(max_new_tokens, room)
 
-    _budget_cut_by_ceiling = 0
+    def _budget_cut(self, n_prompt: int, max_new_tokens: int) -> int:
+        """The context a reply of *max_new_tokens* tokens to a prompt of
+        *n_prompt* tokens wanted when :meth:`_fit_generation_budget` lowers its
+        budget to the ceiling (``n_prompt + max_new_tokens + 64``), else 0.
+        Reads state only."""
+        if not self._n_ctx_max or max_new_tokens <= 0:
+            return 0
+        room = self._n_ctx_max - n_prompt - 64
+        return n_prompt + max_new_tokens + 64 if 0 < room < max_new_tokens else 0
 
     def _say_budget_cut(self, on_status: Optional[Callable[[Any], None]],
-                        generated: int, budget: int) -> None:
+                        generated: int, budget: int, cut: int) -> None:
         """Send *on_status* ``protocol.window_short_status`` when a reply ends
-        having made *generated* >= *budget* > 0 tokens of a budget
-        :meth:`_fit_generation_budget` lowered to a ceiling memory sets
-        (``_ctx_ceiling_by_memory``), with the context the whole budget wanted."""
-        if (budget > 0 and generated >= budget and self._budget_cut_by_ceiling
-                and self._ctx_ceiling_by_memory):
-            self._say_window_short(on_status, self._budget_cut_by_ceiling)
+        having made *generated* >= *budget* > 0 tokens of a budget the ceiling
+        lowered (*cut*, the context the whole budget wanted, from
+        :meth:`_budget_cut`; 0 for none) while memory sets that ceiling
+        (``_ctx_ceiling_by_memory``)."""
+        if budget > 0 and generated >= budget and cut and self._ctx_ceiling_by_memory:
+            self._say_window_short(on_status, cut)
 
     def _target_ctx(self, needed: int) -> int:
         """
@@ -4665,6 +4673,7 @@ class LlamaCpp:
             return
         if on_status:
             on_status("Processing prompt...")
+        budget_cut = self._budget_cut(n_prompt, max_new_tokens)
         max_new_tokens = self._fit_generation_budget(n_prompt, max_new_tokens)
         sampler = _build_sampler(
             vocab=self._loaded_tokenizer()._vocab,
@@ -4706,7 +4715,7 @@ class LlamaCpp:
                 tokens_generated += 1
             self.last_finish_reason = stream.finish_reason
             if stream.finish_reason == "length":
-                self._say_budget_cut(on_status, tokens_generated, max_new_tokens)
+                self._say_budget_cut(on_status, tokens_generated, max_new_tokens, budget_cut)
             logger.info("gguf generate (slots): complete, %d token(s) in %.2fs, "
                         "finish_reason=%s", tokens_generated, time.monotonic() - _t0,
                         stream.finish_reason)
