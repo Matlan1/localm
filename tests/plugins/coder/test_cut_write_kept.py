@@ -64,12 +64,14 @@ def test_a_cut_write_keeps_its_complete_lines_and_asks_for_the_rest(tmp_path, fm
     notes = _notes(agent, "so the file is NOT written yet")
     assert len(notes) == 1
     assert "first 2 line(s) are kept" in notes[0] and "x = 1\ny = 2" in notes[0]
-    assert "start_line 3, written before the content" in notes[0]
-    assert "began with 'z'" in notes[0]
+    both = ("with start_line 3 and only the lines from line 3 on (the rest), or with "
+            "start_line 1 and the whole file again")
+    assert both in notes[0] and "Line 3 was cut after 'z'" in notes[0]
     assert not (tmp_path / "big.py").exists()
     cut = [str(m["content"]) for m in agent._messages if m["role"] == "assistant"
            and "was cut off here" in str(m["content"])]
-    assert cut and "first 2 line(s) are kept, ending with:\nx = 1\ny = 2]" in cut[0]
+    assert cut and "first 2 line(s) are kept, ending with:\nx = 1\ny = 2\n" in cut[0]
+    assert both in cut[0]
     assert "<parameter=content>" not in cut[0] and '"content"' not in cut[0]
 
 
@@ -94,44 +96,39 @@ def test_a_continuation_cut_again_goes_on_from_all_that_was_kept(tmp_path):
         "x = 1\ny = 2\nz = 3\nw = 4\nv = 5\n")
 
 
-@pytest.mark.parametrize("kept,fragment,content,start,want", [
-    ("x = 1\ny = 2\n", "", "x = 1\ny = 2\nz = 3\n", None, "x = 1\ny = 2\nz = 3\n"),
-    ("line one\nline two\nline three\n", "", "line two\nline three\nline four\n", None,
-     "line one\nline two\nline three\nline four\n"),
-    ("a1\na2\na3\n", "", "a1\na2\na3\na4\n", None, "a1\na2\na3\na4\n"),
-    ("mod.py f1 0\nmod.py f2 1\n", "", "mod.py f2 1\nmod.py f3 2\n", None,
-     "mod.py f1 0\nmod.py f2 1\nmod.py f3 2\n"),
-    ("a1\na2\n", "zeta_v", "zeta_value\n", None, "a1\na2\nzeta_value\n"),
-    ("x\n}\n}\n", "", "}\nnext\n", 4, "x\n}\n}\n}\nnext\n"),
-    ("x\n}\n}\n", "", "}\nnext\n", 3, "x\n}\n}\nnext\n"),
-    ("a1\na2\n", "", "a2\n", 2, "a1\na2\n"),
-    ("a\x0cb\nc\n", "", "d\n", 3, "a\x0cb\nc\nd\n"),
-    ('s = "a b"\nq\n', "", "r\n", 3, 's = "a b"\nq\nr\n'),
-], ids=["whole-again", "repeats-last-lines", "repeats-whole-head",
-        "index-like-repeat-of-last-line", "long-unique-fragment", "repeated-lines-new-one",
-        "repeated-lines-repeat-one", "start-line-replaces", "form-feed-in-a-line",
-        "line-separator-in-a-line"])
-def test_a_join_never_doubles_or_drops_a_line(kept, fragment, content, start, want):
-    assert cut_writes.join(_kept(kept, fragment), content, start) == (want, "")
+@pytest.mark.parametrize("kept,content,start,confirmed,want", [
+    ("x = 1\ny = 2\n", "x = 1\ny = 2\nz = 3\n", None, False, "x = 1\ny = 2\nz = 3\n"),
+    ("a1\na2\na3\n", "a1\na2\na3\na4\n", None, False, "a1\na2\na3\na4\n"),
+    ("a1\na2\n", "z\n", 3, False, "a1\na2\nz\n"),
+    ("a1\na2\n", "new\n", 1, False, "new\n"),
+    ("x\n}\n}\n", "}\nnext\n", 4, True, "x\n}\n}\n}\nnext\n"),
+    ("x\n}\n}\n", "}\nnext\n", 3, False, "x\n}\n}\nnext\n"),
+    ("a1\na2\n", "a2\n", 2, False, "a1\na2\n"),
+    ("a\x0cb\nc\n", "d\n", 3, False, "a\x0cb\nc\nd\n"),
+    ('s = "a\u2028b"\nq\n', "r\n", 3, False, 's = "a\u2028b"\nq\nr\n'),
+], ids=["whole-again", "whole-head-again", "the-rest", "start-line-1-is-the-whole-file",
+        "repeated-lines-confirmed", "start-line-before-repeats", "start-line-replaces",
+        "form-feed-in-a-line", "line-separator-in-a-line"])
+def test_a_join_places_the_content_where_start_line_says(kept, content, start, confirmed, want):
+    assert cut_writes.join(_kept(kept), content, start, confirmed) == (want, "")
 
 
-@pytest.mark.parametrize("kept,fragment,content,start", [
-    ("import os\nx = 1\ny = 2\n", "", "# new version\nprint(1)\n", None),
-    ("import os\nx = 1\ny = 2\n", "    ", "    z = 3\n", None),
-    ("import os\nx = 1\ny = 2\n", "i", "import sys\n", None),
-    ("x\n}\n}\n", "", "}\nnext\n", None),
-    ("a1\na2\n", "a3_par", "tial\na4\n", None),
-    ("a1\na2\n", "", "a3\n", 9),
-    ("\n\n", "", "\nb\n", None),
-    ("x = 1\ny = 2\n", "", "x = 1", None),
-    ("def f():\n    pass\n", "", "    pass\nprint(2)\n", None),
-    ("a1\na2\n", "", "a3\n", None),
-], ids=["new-version", "fragment-of-blanks", "one-character-fragment",
-        "repeated-line-unclear", "starts-in-the-cut-line", "start-line-past-the-end",
-        "blank-lines", "one-line-start", "short-repeated-line", "no-fragment"])
-def test_an_unclear_join_asks_for_start_line(kept, fragment, content, start):
-    joined, why = cut_writes.join(_kept(kept, fragment), content, start)
-    assert joined is None and why
+@pytest.mark.parametrize("kept,content,start", [
+    ("import os\nx = 1\ny = 2\n", "# new version\nprint(1)\n", None),
+    ("import os\nx = 1\ny = 2\n", "    z = 3\n", None),
+    ("line one\nline two\nline three\n", "line two\nline three\nline four\n", None),
+    ("mod.py f1 0\nmod.py f2 1\n", "mod.py f2 1\nmod.py f3 2\n", None),
+    ("a1\na2\n", "a3\n", None),
+    ("x = 1\ny = 2\n", "x = 1", None),
+    ("a1\na2\n", "a3\n", 9),
+    ("x\n}\n}\n", "}\nnext\n", 4),
+    ("mod.py f1 0\nmod.py f2 1\n", "mod.py f2 1\nmod.py f3 2\n", 3),
+], ids=["new-version", "indented-rest", "repeats-last-lines", "index-like-repeat",
+        "plain-rest", "one-line-start", "start-line-past-the-end",
+        "repeated-line-at-the-next-line", "index-like-repeat-at-the-next-line"])
+def test_anything_start_line_does_not_say_is_asked(kept, content, start):
+    joined, why = cut_writes.join(_kept(kept), content, start)
+    assert joined is None and why.endswith("?")
 
 
 @pytest.mark.parametrize("value,want", [
@@ -188,8 +185,8 @@ def test_an_unclear_continuation_is_held_and_placed_by_start_line_alone(tmp_path
                                  _whole(fmt, "", 4), "Done."])
     assert (tmp_path / "big.py").read_text(encoding="utf-8") == "x\n}\n}\n}\nend\n"
     asked = [str(m["content"]) for m in agent._messages
-             if "The content you sent is held" in str(m["content"])]
-    assert asked
+             if "the content you sent is held and used" in str(m["content"])]
+    assert asked and "Is this the rest (start_line 4) or the whole file again" in asked[0]
 
 
 def test_a_write_of_another_path_leaves_the_kept_part_and_the_run_names_it(tmp_path):

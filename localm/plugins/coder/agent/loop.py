@@ -2350,16 +2350,14 @@ class _LoopMixin:
                     f"again without one new complete line, {kept.stalls} times in a "
                     f"row, so it is not asked for again. Its first {count} line(s) are "
                     f"kept and {path} is NOT written.{where}")
-        cut = (f" The cut line {count + 1} began with {kept.fragment!r}; send it whole."
+        cut = (f" Line {count + 1} was cut after {kept.fragment!r}; send it whole."
                if kept.fragment.strip() else "")
         return (f"[tool-call format] Your reply ended in the middle of the write_file "
                 f"call for {path}, so the file is NOT written yet. Its first {count} "
                 "line(s) are kept; the last of them are:\n"
                 f"{tail}\n"
-                f"Send write_file for {path} again with start_line {count + 1}, written "
-                f"before the content, and ONLY the lines from line {count + 1} on as "
-                "the content, as one complete call: they are added to the kept lines "
-                f"and the whole file is written then. Do not send the kept lines again.{cut}")
+                f"Send {cut_writes.options(path, count)}, as one complete call with "
+                f"start_line written before the content.{cut}")
 
     def _kept_folder(self):
         """The folder of this session's kept lines in localm's data dir
@@ -2398,7 +2396,8 @@ class _LoopMixin:
             if start is not None:
                 msg["content"] = (body[:start] + f"[a write_file call for {path} was cut "
                                   f"off here; its first {count} line(s) are kept, ending "
-                                  f"with:\n{tail}]")
+                                  f"with:\n{tail}\nIt goes on with "
+                                  f"{cut_writes.options(path, count)}]")
             return
 
     def _join_kept_write(self, call):
@@ -2406,10 +2405,10 @@ class _LoopMixin:
         put in front of its content (``cut_writes.join``, its ``start_line``
         consumed, an int or a string of digits) and that kept part dropped. An
         empty content uses the content held from a call that was asked for its
-        ``start_line`` (``Kept.held``). When the join cannot tell where the
-        content goes, or ``start_line`` is no line number, *call* gets
-        ``refused`` (a request for ``start_line`` with an empty content) and its
-        content is held. A kept part whose target file changed since it was kept
+        ``start_line`` (``Kept.held``), and that answer's start_line is taken as
+        written. When the join asks (no start_line and not the whole file again,
+        repeated kept lines at the line after them, or no line number), *call*
+        gets ``refused`` with the question and its content is held. A kept part whose target file changed since it was kept
         (another tool wrote it) is dropped and *call* runs as sent. A joined
         *call* names its kept part in ``kept_key``; that part is dropped only
         once the call ran without an error. *call* unchanged for any other call
@@ -2423,7 +2422,7 @@ class _LoopMixin:
         key = cut_writes.path_key(args["path"])
         kept = kept_writes.get(key)
         content = args.get("content")
-        if kept is None or not isinstance(content, str):
+        if kept is None:
             return call
         if kept.target is not None and cut_writes.file_state(
                 self.cwd / args["path"]) != kept.target:
@@ -2432,21 +2431,23 @@ class _LoopMixin:
                         "line(s) are dropped", args["path"], kept.lines)
             self._drop_kept(key)
             return call
-        if content == "" and kept.held is not None:
+        held = not content and kept.held is not None
+        if held:
             content = kept.held
+        if not isinstance(content, str):
+            return call
         start, ok = cut_writes.line_number(args.get("start_line"))
-        joined, why = (cut_writes.join(kept, content, start) if ok
-                       else (None, f"start_line {args.get('start_line')!r} is no line number"))
+        joined, why = (cut_writes.join(kept, content, start, confirmed=held) if ok
+                       else (None, f"start_line {args.get('start_line')!r} is no line "
+                                   f"number. {cut_writes.question(kept.lines)}"))
         if joined is None:
             if content:
                 kept.held = content
             call.refused = (
                 f"write_file for {args['path']} was not run: {kept.lines} line(s) of it "
-                f"are kept from the cut call, and {why}. The content you sent is held. "
-                f"Send write_file for {args['path']} again with start_line, the number of "
-                "the line that content starts at (1 when it is the whole file, "
-                f"{kept.lines + 1} when it follows the kept lines), and an empty content: "
-                "the held content is used.")
+                f"are kept from the cut call, and {why} Answer with write_file for "
+                f"{args['path']} naming only path and start_line, the content left empty: "
+                "the content you sent is held and used.")
             return call
         call.args = {k: v for k, v in args.items() if k != "start_line"}
         call.args["content"] = joined

@@ -190,8 +190,9 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
                 "true only when the new content is meant to be much shorter than "
                 "the file it replaces"), "required": False},
             "start_line": {"type": "int", "description": (
-                "only to go on with a write_file that was cut off: the line number "
-                "the content starts at"), "required": False},
+                "only after a write_file of this path was cut off: the line after "
+                "the kept lines when the content is the rest, 1 when it is the "
+                "whole file again"), "required": False},
         },
         destructive=True,
     ),

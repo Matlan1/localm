@@ -4,8 +4,9 @@
 A cut ``write_file`` keeps the complete lines of its content (:class:`Kept`);
 the next ``write_file`` of the same path is joined to them (:func:`join`), so the
 call goes on from where it was cut instead of from the first line. The target
-file is written only by a complete call. Where the join cannot tell which kept
-line the new content follows, it asks for ``start_line`` instead of guessing.
+file is written only by a complete call. Nothing is inferred from the content:
+the model names with ``start_line`` whether it sends the rest (the line after the
+kept ones) or the whole file again (line 1), and is asked when it does not.
 """
 from __future__ import annotations
 
@@ -24,12 +25,6 @@ _RESTART_PROBE = 200
 _MAX_OVERLAP = 50
 # Cuts in a row that keep no new line before the run stops.
 MAX_STALLS = 2
-# Fewest non-blank characters a cut line's start needs to place the content that
-# begins with it.
-_MIN_FRAGMENT = 3
-# Fewest non-blank characters a repeated block of kept lines needs to be dropped
-# from the start of new content without asking.
-_MIN_BLOCK = 8
 # Seconds a file of kept lines is left before the next run deletes it.
 MAX_AGE_S = 7 * 24 * 3600
 _START_LINE_RE = re.compile(
@@ -70,15 +65,25 @@ def complete_lines(text: str) -> tuple[str, str]:
 
 
 def starts_over(kept: str, content: str) -> bool:
-    """True when *content* begins the file again: it starts with the first
-    ``_RESTART_PROBE`` characters of *kept* (all of *kept* when shorter), or is
-    itself a non-empty start of them that is longer than one line."""
+    """True when *content* is the whole file again: it starts with the first
+    ``_RESTART_PROBE`` characters of *kept* (all of *kept* when shorter)."""
     probe = kept[:_RESTART_PROBE]
-    if not probe or not content:
-        return False
-    if content.startswith(probe):
-        return True
-    return probe.startswith(content) and "\n" in content.rstrip("\n")
+    return bool(probe) and content.startswith(probe)
+
+
+def question(kept_lines: int) -> str:
+    """The question that asks the model which of the two it sends, after
+    *kept_lines* kept lines."""
+    return (f"Is this the rest (start_line {kept_lines + 1}) or the whole file again "
+            "(start_line 1)?")
+
+
+def options(path: str, kept_lines: int) -> str:
+    """The two ways to go on with a cut write_file of *path* after *kept_lines*
+    kept lines, in the words every note uses."""
+    return (f"write_file for {path} with start_line {kept_lines + 1} and only the lines "
+            f"from line {kept_lines + 1} on (the rest), or with start_line 1 and the "
+            "whole file again")
 
 
 def split_lines(text: str) -> list[str]:
@@ -115,11 +120,6 @@ def _overlap(kept_lines: list[str], new_lines: list[str]) -> int:
     return 0
 
 
-def _occurs_once(kept_lines: list[str], block: list[str]) -> bool:
-    k = len(block)
-    return sum(1 for i in range(len(kept_lines) - k + 1) if kept_lines[i:i + k] == block) == 1
-
-
 def line_number(value) -> tuple[Optional[int], bool]:
     """``(number, ok)`` of a ``start_line`` argument: an int, or a string of
     digits (a format that carries every value as text); ``(None, True)`` for
@@ -154,67 +154,53 @@ def file_state(path: Path) -> tuple:
         return False, 0, 0
 
 
-def join(kept: Kept, content: str, start_line: Optional[int] = None
-         ) -> tuple[Optional[str], str]:
+def join(kept: Kept, content: str, start_line: Optional[int] = None,
+         confirmed: bool = False) -> tuple[Optional[str], str]:
     """``(file, "")`` for a ``write_file`` of *content* after *kept*, or
-    ``(None, why)`` when it cannot tell where *content* goes and the model is
-    to be asked for ``start_line``.
+    ``(None, why)`` when the model is to be asked (*why* ends with the
+    question to put).
 
     With *start_line* (1-based, at most one past the kept lines): the kept lines
-    before it, then *content*. Without it: *content* alone when it starts over
-    (:func:`starts_over`); the kept lines then *content* without the lines it
-    repeats of their end, when that repeated block occurs once in the kept lines
-    and is not blank; the kept lines then *content* when it repeats none and its
-    first line starts with the fragment of the cut line, that fragment has at
-    least ``_MIN_FRAGMENT`` non-blank characters and no kept line starts with
-    it. Any other case asks: a whole new version of the file looks the same as
-    a rest without these marks."""
+    before it, then *content*. Asked instead when *start_line* is one past the
+    kept lines and the first lines of *content* are the last kept lines again,
+    unless *confirmed* (the model named this start_line for content it was
+    already asked about). Without *start_line*: *content* alone when it is the
+    whole file again (:func:`starts_over`) or nothing is kept; any other content
+    is asked about (:func:`question`), never inferred."""
     lines = split_lines(kept.text)
     n = len(lines)
-    if start_line is not None:
-        if not 1 <= start_line <= n + 1:
-            return None, (f"start_line {start_line} is outside the {n} kept line(s); "
-                          f"it is at most {n + 1}")
-        return "".join(lines[:start_line - 1]) + content, ""
-    if not kept.text:
-        return content, ""
-    if starts_over(kept.text, content):
-        return content, ""
-    new = split_lines(content)
-    k = _overlap(lines, new)
-    if k:
-        block = lines[-k:]
-        if (len("".join(block).strip()) >= _MIN_BLOCK and _occurs_once(lines, block)):
-            return kept.text + "".join(new[k:]), ""
-        return None, (f"its first {k} line(s) are the same as the last kept line(s), and "
-                      "those lines occur more than once in the kept part, so it is not "
-                      "clear whether they are new")
-    first = new[0] if new else ""
-    frag = kept.fragment
-    if (len(frag.strip()) >= _MIN_FRAGMENT and first.startswith(frag)
-            and not any(line.startswith(frag) for line in lines)):
-        return kept.text + content, ""
-    return None, ("it does not show which line it starts at: it could be the rest of "
-                  "the file or a whole new version of it")
+    if start_line is None:
+        if not kept.text or starts_over(kept.text, content):
+            return content, ""
+        return None, "it names no start_line. " + question(n)
+    if not 1 <= start_line <= n + 1:
+        return None, f"start_line {start_line} is outside the {n} kept line(s). " + question(n)
+    if start_line == n + 1 and not confirmed:
+        k = _overlap(lines, split_lines(content))
+        if k:
+            return None, (f"its first {k} line(s) are the same as the last kept line(s). "
+                          f"If they are those lines again, the start_line is {n + 1 - k}; "
+                          f"if they are new lines, it is {n + 1}. Which is it?")
+    return "".join(lines[:start_line - 1]) + content, ""
 
 
 def keep_more(kept: Kept, partial: str, start_line: Optional[int] = None) -> Kept:
     """*kept* after a continuation cut again whose content so far is *partial*
     and whose ``start_line`` is *start_line* (None when it named none): its
-    complete lines joined (:func:`join`, with *start_line*; without one a
-    restart keeps the longer of the two, an unclear join keeps *kept* as it
-    was), the new cut line's fragment, and ``stalls`` counted up when no
-    complete line was added, else reset."""
+    complete lines placed at *start_line* as written; without one, the longer
+    of the two when *partial* is the whole file again, else *kept* as it was.
+    The new cut line's fragment goes with it, and ``stalls`` counts up when no
+    complete line was added, else it is reset."""
     lines, fragment = complete_lines(partial)
     before = kept.lines
+    text = kept.text
     if start_line is not None and lines:
-        joined, _why = join(kept, lines, start_line)
+        joined, _why = join(kept, lines, start_line, confirmed=True)
         text = joined if joined is not None else kept.text
     elif kept.text and starts_over(kept.text, lines):
         text = lines if len(lines) > len(kept.text) else kept.text
-    else:
-        joined, _why = join(kept, lines) if lines else (None, "")
-        text = joined if joined is not None else kept.text
+    elif not kept.text:
+        text = lines
     added = text.count("\n") > before
     return Kept(text, fragment if added or not kept.fragment else kept.fragment,
                 0 if added else kept.stalls + 1, kept.stored, None, kept.target)
