@@ -1237,13 +1237,15 @@ class SlotScheduler:
         """Reserve up to ``UNLIMITED_STEP`` more of *slot*'s promise, growing
         the context beside other running replies when it must: with the KV
         cache in VRAM when the VRAM check allows the bigger context, else with
-        it in system RAM and to the whole promise at once. When system RAM
-        does not hold that context (``ops.ram_fit``) and no other reply runs,
-        it grows to the largest smaller context RAM holds
-        (:meth:`_ram_target_down`) and reserves what that gives. False when the
-        ceiling has no room, RAM holds no larger context or a growth failed;
-        ``_WAIT`` when system RAM does not hold the larger context beside other
-        running replies."""
+        it in system RAM and to the whole promise at once, or to the ceiling
+        when the whole promise is above it. When system RAM does not hold that
+        context (``ops.ram_fit``) and no other reply runs, it grows to the
+        largest smaller context RAM holds (:meth:`_ram_target_down`) and
+        reserves what that gives. False when the ceiling has no room for one
+        more cell (a step the ceiling cuts grows to the ceiling), RAM holds no
+        larger context or a growth failed; ``_WAIT``
+        when system RAM does not hold the larger context beside other running
+        replies."""
         want = min(slot.reserve + UNLIMITED_STEP, slot.promise)
         cap = self._ops.capacity()
         committed = self._committed()
@@ -1254,16 +1256,17 @@ class SlotScheduler:
             total = committed + want - slot.reserve
             target = self._ops.target_ctx(total)
             if target < total:
-                self._short_at_ceiling(slot, total)
-                return False
-            decision = self._ops.vram_fit(target)
-            if decision is False and want < slot.promise:
-                want = slot.promise
-                total = committed + want - slot.reserve
-                target = self._ops.target_ctx(total)
-                if target < total:
+                if target <= cap:
                     self._short_at_ceiling(slot, total)
                     return False
+                want = slot.reserve + target - committed
+                total = target
+            decision = self._ops.vram_fit(target)
+            if decision is False and want < slot.promise:
+                whole = self._ops.target_ctx(committed + slot.promise - slot.reserve)
+                if whole > target:
+                    target = whole
+                    want = min(slot.promise, slot.reserve + target - committed)
             ram_target = None
             if decision is not False:
                 ram_target = self._ops.target_ctx(committed + slot.promise - slot.reserve)

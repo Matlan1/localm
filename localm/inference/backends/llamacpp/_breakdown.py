@@ -246,6 +246,45 @@ def _buft_name_fn():
     return fn
 
 
+def read_live_compute(ctx, lib=None) -> Optional[int]:
+    """Bytes the device (not host) compute buffers of the live llama context
+    *ctx* hold now, from ``llama_get_memory_breakdown``: llama.cpp reallocates
+    a compute buffer to the size of the graph in hand, so this can be less than
+    the size its creation logged. None when the read is refused (the same
+    checks as :func:`read_breakdown` except the comparison with the logged
+    size). Must not run while another thread decodes on *ctx*. Never raises;
+    about 100 bytes per buffer type stay allocated per call."""
+    try:
+        from . import _api as api, _logtap, _symbols
+        lib = lib or api.load_lib()
+        image = getattr(lib, "_name", None)
+        symbol = _symbols.mangled_name(Path(image), SYMBOL) if image else None
+        if not image or symbol is None:
+            return None
+        layout = layout_for(symbol, _symbols.exported_names(Path(image))) if symbol != SYMBOL else None
+        name_fn = _buft_name_fn()
+        if layout is None or name_fn is None:
+            return None
+        entries, _why = parse_map(bytes(_bind(lib, symbol, layout)(ctx).raw), layout)
+        if entries is None:
+            return None
+        total = 0
+        seen = set()
+        for key, _model, _context, compute in entries:
+            if safe_read(key, 8) is None:
+                return None
+            raw = name_fn(key)
+            name = raw.decode("utf-8", "replace") if raw else ""
+            if not name or name in seen or compute > _MAX_FIGURE_BYTES:
+                return None
+            seen.add(name)
+            if not _logtap.is_host_device(name):
+                total += compute
+        return total
+    except Exception:
+        return None
+
+
 def read_breakdown(ctx, *, logged_compute: list, lib=None) -> BreakdownRead:
     """The memory breakdown of the llama context *ctx* (a ``llama_context *``),
     checked, or a refusal with the reason. *logged_compute* is the compute

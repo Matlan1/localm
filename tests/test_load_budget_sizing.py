@@ -75,8 +75,7 @@ def test_the_auto_budget_sizes_against_the_lowered_reading(tmp_path, monkeypatch
 def test_the_worker_report_carries_no_lowest_budget():
     from tests.test_gguf_worker import _worker
     w = _worker("m.gguf")
-    w._llm = SimpleNamespace(_ctx_ptr=1, _ctx_capacity=4096, _offload_kqv=True,
-                             memory_pushed_out=0)
+    w._llm = SimpleNamespace(_ctx_ptr=1, _ctx_capacity=4096, _offload_kqv=True)
     w.effective_gpu_layers = 0
     assert "vram_budget_low" not in w.live_context
 

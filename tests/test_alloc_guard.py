@@ -453,11 +453,11 @@ def test_the_check_after_a_create_still_acts_when_the_guard_let_the_create_throu
     llm = make_bare_llama(_model_ptr=111, _ctx_ptr=None, n_parallel=2)
     with patch("localm.inference.backends.llamacpp.llama.api", api), \
             patch.object(llama_mod, "_paged_gpu_bytes", side_effect=lambda: next(readings)), \
-            caplog.at_level(logging.WARNING, logger="localm"):
+            caplog.at_level(logging.INFO, logger="localm"):
         llm._recreate_slots_context(24576, True)
     assert init.reads[0].acted and init.reads[0].refused == []
-    assert llm.memory_pushed_out == 1600 * MIB
-    assert "moved 1600 MiB" in caplog.text
+    assert "moved 1600 MiB" in caplog.text and "it is left there" in caplog.text
+    assert llm._offload_kqv is True
 
 
 def _params(offload):

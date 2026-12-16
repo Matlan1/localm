@@ -2009,3 +2009,22 @@ def test_a_promised_reply_with_no_ram_for_a_larger_context_ends_and_says_why(mad
     assert rec["out"] == ref[:len(rec["out"])]
     assert rec["reason"] == "length"
     assert _window_short(rec) and _window_short(rec)[0]["have"] == 768
+
+
+def test_a_promised_reply_whose_promise_is_above_the_ceiling_grows_to_the_ceiling(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256)
+
+    def _vram_then_the_ceiling_falls(target):
+        if target > 512:
+            ctx.max = 1024
+            return False
+        return True
+    ctx.vram_fits = _vram_then_the_ceiling_falls
+    ctx.step_choice = _take_step
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 2000)
+    ref, _ = _reference(PROMPTS[0], 2000)
+    assert (1024, False) in ctx.recreated
+    assert rec["out"] == ref[:len(rec["out"])]
+    assert len(PROMPTS[0]) + len(rec["out"]) > 900
+    assert rec["reason"] == "length"

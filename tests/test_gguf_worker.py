@@ -11,7 +11,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from localm.inference.backends.base import InvalidGrammarError
+from localm.inference.backends.llamacpp import _mapped_pages  # noqa: F401
 from localm.inference.backends.llamacpp._worker import GgufWorker
+
+# The tests below replace the llamacpp package in sys.modules with a mock while
+# GgufWorker.load runs; its relative imports resolve only from modules already
+# in sys.modules.
 
 
 def _worker(model_path="model.gguf", **overrides):

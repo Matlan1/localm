@@ -649,3 +649,37 @@ class TestComputeSizesAtLoad:
         llm = LlamaCpp.__new__(LlamaCpp)
         llm._compute_measured = _Growing({8192: 100, 16384: 200})
         assert llm.compute_buffer_estimate(12288) == 150
+
+
+
+class TestReleasedComputeBuffer:
+    """llama.cpp can reallocate the live compute buffer below the size its creation
+    logged; the growth gate says so in a WARNING."""
+
+    def test_the_released_part_is_the_logged_size_less_what_it_holds_now(self, monkeypatch):
+        from localm.inference.backends.llamacpp import _breakdown
+        from localm.inference.backends.llamacpp.llama import LlamaCpp
+        llm = LlamaCpp.__new__(LlamaCpp)
+        llm._ctx_ptr = 1
+        llm._compute_bytes = 1710 * MIB
+        monkeypatch.setattr(_breakdown, "read_live_compute", lambda ctx: 534 * MIB)
+        assert llm.compute_buffer_released() == 1176 * MIB
+        monkeypatch.setattr(_breakdown, "read_live_compute", lambda ctx: 1710 * MIB)
+        assert llm.compute_buffer_released() == 0
+        monkeypatch.setattr(_breakdown, "read_live_compute", lambda ctx: None)
+        assert llm.compute_buffer_released() == 0
+
+    def test_the_growth_gate_warns_when_the_compute_buffer_holds_less_than_reserved(
+            self, tmp_path, ram, caplog):
+        import logging
+        ram["vram"] = 3 * GIB // 2
+        released = {"bytes": 0}
+        w = _worker(tmp_path, n_ctx=8192, window=65536,
+                    compute_buffer_released=lambda: released["bytes"])
+        target = 8192 + GIB // PER_TOKEN
+        with caplog.at_level(logging.WARNING, logger="localm"):
+            assert w._check_context_fit(target, 8192, hint=False) is True
+            assert "compute buffer holds" not in caplog.text
+            released["bytes"] = 1176 * MIB
+            assert w._check_context_fit(target, 8192, hint=False) is True
+        assert "compute buffer holds 1176 MiB less than llama.cpp reserved" in caplog.text

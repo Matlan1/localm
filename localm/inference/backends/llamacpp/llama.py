@@ -1787,7 +1787,6 @@ class LlamaCpp:
         # Cells of a context created with the KV cache in system RAM after the
         # previous one held it in VRAM, until take_kv_ram_notice() reads it.
         self._kv_ram_notice: Optional[int] = None
-        self.memory_pushed_out = 0
         self._kv_supported: Optional[bool] = None   # lazy llama_memory_* probe
         self._checkpoints_wanted = None
         self._checkpoints = []
@@ -4446,11 +4445,10 @@ class LlamaCpp:
         process's video memory in shared system memory
         (:func:`_paged_gpu_bytes`, :meth:`_spill_moved`) is more than
         ``_KV_SPILL_BYTES`` above its reading before the old context was freed
-        is logged at WARNING: Windows moved part of the model's memory to
-        system RAM, and replies run slower. Bytes of the new context the video
-        memory guard let be created outside video memory are not counted as
-        moved. The bytes moved are kept as
-        ``memory_pushed_out`` until the model is reloaded."""
+        is logged at INFO and left as it is: Windows moved part of the model's
+        memory to shared GPU memory, and replies run somewhat slower. Bytes of
+        the new context the video memory guard let be created outside video
+        memory are not counted as moved."""
         model = self._model_ptr
         if not model:
             raise RuntimeError("Model not loaded")
@@ -4486,12 +4484,11 @@ class LlamaCpp:
         after = _paged_gpu_bytes() if before is not None else None
         moved = max(0, self._spill_moved(target, before, after) - self._born_outside)
         if moved > self._KV_SPILL_BYTES:
-            self.memory_pushed_out = max(self.memory_pushed_out, moved)
             from localm.debuglog import logger as _dbg
-            _dbg.warning("gguf slots: creating the %d-token context moved %d MiB of this "
-                         "process's GPU memory to system RAM (shared GPU memory); replies "
-                         "run slower until the model is reloaded", target,
-                         moved // 1024 ** 2)
+            _dbg.info("gguf slots: creating the %d-token context moved %d MiB of this "
+                      "process's GPU memory to shared GPU memory in system RAM; it is left "
+                      "there, and replies run somewhat slower than with all of it in VRAM",
+                      target, moved // 1024 ** 2)
         self._ctx_capacity = target
         self._place_kv(target, offload_kqv)
 
@@ -4747,6 +4744,20 @@ class LlamaCpp:
         """The device compute buffer bytes llama.cpp logged for the live
         context; None when that creation logged none."""
         return self._compute_bytes
+
+    def compute_buffer_released(self) -> int:
+        """Bytes of the live context's device compute buffer that llama.cpp
+        released for the graph in hand and takes back at a larger batch: its
+        logged size (:meth:`compute_buffer_bytes`) less what it holds now
+        (``_breakdown.read_live_compute``), at least 0; 0 when either cannot
+        be read. Must not run while
+        another thread decodes on the live context (the context-growth gate
+        runs on the decoding thread). Never raises."""
+        from . import _breakdown
+        logged = self._compute_bytes
+        held = (_breakdown.read_live_compute(self._ctx_ptr)
+                if self._ctx_ptr and isinstance(logged, int) else None)
+        return max(0, int(logged) - int(held)) if isinstance(held, int) and logged else 0
 
     @_alloc_guard.replaces_context
     def _new_slots_context(self, model, target: int, offload_kqv: bool) -> None:

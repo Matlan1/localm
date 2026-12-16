@@ -274,13 +274,11 @@ class GgufWorker(VramSizingMixin):
         readable (``gpu_usage.process_vram_budget``), ``vram_budget`` and
         ``vram_usage`` in bytes.
 
-        It always carries ``vram_margin`` (:meth:`_vram_margin`), ``evicted``,
-        the bytes a context creation of this load pushed out of VRAM
-        (``LlamaCpp.memory_pushed_out``, 0 when none). When no creation did
-        but a fall of the Windows video memory budget since the last one did
-        (the budget tracker, read again here, and rebased here after a
-        context creation),
-        ``evicted`` is those bytes and ``evicted_by`` is ``"budget_drop"``.
+        It always carries ``vram_margin`` (:meth:`_vram_margin`) and
+        ``evicted``, 0 unless a fall of the Windows video memory budget since
+        the last context creation (the budget tracker, read again here, and
+        rebased here after a context creation) pushed memory out of VRAM:
+        ``evicted`` is then those bytes and ``evicted_by`` is ``"budget_drop"``.
         While such a fall is pending since the last context creation,
         ``budget_dropped`` is True, and while the budget is still that low,
         ``budget_short`` is True (``BudgetDropTracker.dropped`` and ``low``).
@@ -305,7 +303,7 @@ class GgufWorker(VramSizingMixin):
                       "kv_in_vram": (self.effective_gpu_layers != 0
                                      and getattr(llm, "_offload_kqv", True) is not False),
                       "vram_margin": self._vram_margin(),
-                      "evicted": int(getattr(llm, "memory_pushed_out", 0) or 0)}
+                      "evicted": 0}
         tracker = getattr(self, "_budget_tracker", None)
         if tracker is not None:
             self._observe_budget(settle=False)

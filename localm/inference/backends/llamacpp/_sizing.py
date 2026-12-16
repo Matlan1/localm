@@ -2390,6 +2390,7 @@ class VramSizingMixin:
         free = self._free_vram_to_grow(settle=True)
         if free is None:
             return None  # can't measure (no torch / no GPU) - keep the default (VRAM)
+        self._check_compute_held()
         parts = self._ctx_grow_charge(n_ctx, current_ctx, gpu_layers)
         if parts is None:
             return None
@@ -2749,6 +2750,26 @@ class VramSizingMixin:
         if growth <= room:
             return "fits_without_carry"
         return "no"
+
+    def _check_compute_held(self) -> int:
+        """Bytes of the live context's compute buffer that llama.cpp released
+        below the size its creation logged (``LlamaCpp.compute_buffer_released``),
+        logged at WARNING when above 0: the growth checks count the logged size
+        as held, so released bytes read as free VRAM until the next larger batch
+        takes them back. 0 without a model or a reading. Never raises."""
+        llm = getattr(self, "_llm", None)
+        try:
+            fn = getattr(llm, "compute_buffer_released", None)
+            got = fn() if callable(fn) else 0
+        except Exception:
+            return 0
+        if not isinstance(got, int) or got <= 0:
+            return 0
+        from localm.debuglog import logger
+        logger.warning("context: the compute buffer holds %d MiB less than llama.cpp "
+                       "reserved for it at creation; free video memory reads that much "
+                       "too high until the next prompt batch takes it back", got >> 20)
+        return got
 
     def _vram_pushed_out(self, settle: bool = False) -> int:
         """Bytes of the loaded model's video memory Windows holds in shared
