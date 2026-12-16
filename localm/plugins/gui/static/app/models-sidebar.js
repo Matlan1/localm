@@ -391,8 +391,17 @@ async function _loadAgain(model) {
   try {
     await switchModel(model);
   } catch (e) {
-    toast(t("models.switch.loadFailedToast", { message: e.message }), true);
+    await toastLoadFailure(model, "models.switch.loadFailedToast", e);
   }
+}
+
+/** Toast the failure *e* of loading *model* with the message *key*, unless the server
+ *  holds a card for the model that is showing: the card carries the reason, so the
+ *  toast would say it a second time. */
+export async function toastLoadFailure(model, key, e) {
+  await pollLoadNotices();
+  if (_loadNotices.some((n) => n.model === model && _dismissedNotices.get(n.model) !== n.at)) return;
+  toast(t(key, { message: e.message }), true);
 }
 
 // container id -> JSON of the notices drawn into it
@@ -2196,7 +2205,7 @@ modelSelect.onchange = async () => {
       refreshPerfEstimate();
     }
   } catch (e) {
-    toast(t("models.switch.loadFailedToast", { message: e.message }), true);
+    await toastLoadFailure(model, "models.switch.loadFailedToast", e);
   }
 };
 

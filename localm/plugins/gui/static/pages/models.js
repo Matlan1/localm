@@ -10,7 +10,7 @@ import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
-import { refreshModels, showKeyGate, switchModel, toastLoadResult } from "../app/models-sidebar.js";
+import { refreshModels, showKeyGate, switchModel, toastLoadFailure, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
 
@@ -743,7 +743,7 @@ export async function refreshModelsPage() {
               refreshPerfEstimate();
             }
           } catch (e) {
-            toast(t("models.use.loadFailed", { message: e.message }), true);
+            await toastLoadFailure(m.name, "models.use.loadFailed", e);
             refreshModelsPage();
           } finally { use.disabled = false; use.textContent = prevLabel; }
         };

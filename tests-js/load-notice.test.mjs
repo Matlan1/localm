@@ -113,6 +113,18 @@ test("a poll that brings the same notices leaves the card as it is, so focus and
   assert.notEqual(card(w).firstChild, before);
 });
 
+test("a failed pick toasts the reason only when no card carries it", async () => {
+  const w = load();
+  const toast = () => w.document.getElementById("toast").textContent;
+  await w.toastLoadFailure("Ouro-2.6B", "models.switch.loadFailedToast", new Error("the reason"));
+  assert.match(toast(), /Model load failed: the reason/);
+  w.document.getElementById("toast").textContent = "";
+  const withCard = load(async () => ({ ok: true, status: 200, json: async () => ({ notices: [customCode()] }), text: async () => "" }));
+  await withCard.toastLoadFailure("Ouro-2.6B", "models.switch.loadFailedToast", new Error("the reason"));
+  assert.equal(withCard.document.getElementById("toast").textContent, "");
+  assert.equal(withCard.document.getElementById("chat-load-notice").hidden, false);
+});
+
 test("an empty list hides the card, and a live frame replaces what was shown", () => {
   const w = load();
   w.applyLoadNotices([failed()]);
