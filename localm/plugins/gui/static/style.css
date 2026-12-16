@@ -22,6 +22,8 @@
   --text-dim:  #98a2b4;
   --accent:    #5aa2fb;
   --accent-soft: rgba(90, 162, 251, 0.15);
+  --link:       #5aa2fb;
+  --link-hover: #8cc0ff;
   /* Category hues: color as INFORMATION on nav/section icons (which area each is),
      muted and at a shared lightness so they read as one family, never a rainbow.
      Applied to ICONS only; text and surfaces stay neutral. core=blue, build=green,
@@ -70,6 +72,8 @@
   --text-dim:  #6b7280;
   --accent:    #2563eb;
   --accent-soft: rgba(37, 99, 235, 0.10);
+  --link:       #1d4ed8;
+  --link-hover: #1e3a8a;
   --green:     #15803d;
   --red:       #c2410c;
   --yellow:    #a16207;
@@ -92,6 +96,11 @@
 }
 
 * { box-sizing: border-box; }
+
+/* A link takes the theme's link colour unless a class gives it its own. */
+:where(a:any-link) { color: var(--link); }
+:where(a:any-link:hover, a:any-link:focus-visible) { color: var(--link-hover); }
+:where(a:any-link:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* The hidden attribute always hides, whatever display another rule sets.
    See test_hidden_attribute_beats_every_display_rule. */
@@ -1202,7 +1211,6 @@ pre:hover .canvas-btn { opacity: 1; }
 .confirm-card .exact-banner { margin: 0 0 8px; }
 .coder-job .actions { margin-top: 8px; }
 .coder-job .job-addresses { font-family: var(--mono); }
-.coder-job .job-addresses a { color: var(--accent); }
 .coder-job .job-addresses a:hover { text-decoration: underline; }
 .job-port-card .job-scope, .job-port-card .job-decided { margin-top: 8px; }
 .job-port-card .job-scope select { margin-left: 4px; }

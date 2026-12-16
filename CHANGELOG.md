@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- **Links can be read in dark mode.** Links such as "Get a key" under the CivitAI API key in Settings, and links inside chat replies, showed in the browser's dark blue on the dark background. Every link now uses the theme's own link colour.
+
 ## [0.3.6b2] - 2026-12-16
 
 ### Added
