@@ -18,6 +18,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **`localm doctor` says why the graphics adapters could not be listed.** On Linux without `lspci` it said only "the display-adapter enumeration did not run"; it now names `lspci` and the pciutils package that provides it, or says that `lspci` ran and failed. On Windows it names PowerShell and wmic.
 - **Coder: the turn-budget note names the turn limit too.** Past two thirds of its turns a task gets a note that read "You have used 6 turns on this task (budget: 5)", which looked like a contradiction of `--max-turns 8`. It now reads "(soft budget: 5 of the 8-turn limit)", in the terminal warning, the progress line and the session transcript.
 - **`localm update --check` exits 1 when the updater is not configured.** With no update endpoint (`update_url` and `bugreport_upload_url` both empty) `localm update` and `localm update --check` printed "The updater is not configured" and exited 0, the same as "up to date", while a check that could not reach the server exits 1. They now exit 1, as `--list`, `--to` and `--rollback` already did. `localm issues` exits 1 when the tracker is not configured.
+- **No Windows GPU probes on Linux and macOS.** The AMD ADL and Windows performance-counter GPU readers ran on every platform and wrote "ADL unavailable: module 'ctypes' has no attribute 'WinDLL'" and "win32pdh unavailable" to the debug log, which looked like a fault. They now run on Windows only.
 
 ## [0.3.6] - 2026-12-16
 
