@@ -262,11 +262,23 @@ def test_every_context_creation_allocates_its_buffers_in_256_mib_pieces(monkeypa
     class _Params(ctypes.Structure):
         _fields_ = [("swa_full", ctypes.c_bool)]
     opened = []
+    state = {"in_guard": False}
+    real_guard = _alloc_guard.alloc_guard
+
+    @contextlib.contextmanager
+    def _guard():
+        with real_guard() as guarded:
+            state["in_guard"] = True
+            try:
+                yield guarded
+            finally:
+                state["in_guard"] = False
 
     @contextlib.contextmanager
     def _pieces(piece_bytes, what="weights"):
-        opened.append((piece_bytes, what, _alloc_guard._lock.locked()))
+        opened.append((piece_bytes, what, state["in_guard"]))
         yield W.WeightPieces()
+    monkeypatch.setattr(_alloc_guard, "alloc_guard", _guard)
     monkeypatch.setattr(W, "weight_pieces", _pieces)
     monkeypatch.setattr(_api, "_context_params_class", lambda: _Params)
     monkeypatch.setattr(_api, "_bind", lambda *a, **k: (
