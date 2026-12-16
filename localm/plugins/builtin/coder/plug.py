@@ -54,7 +54,7 @@ CLI/GUI parity rule: --estimate (the estimate route), --patch-mode (the
 patch_mode field + the two patch routes), --native-tools (the native_tools
 field, with the effective value reported back), --output-format json (the result
 route), --episodes (the episodes route), and --until (unified onto the existing
-verify/auto_verify oracle, whose retry cap verify_max_retries now exposes).
+verify/auto_verify oracle, whose stall limit verify_max_retries now exposes).
 
 The agentic coder runs shell commands and writes files, so the engine gates every
 route above on the ``coder`` capability scope. Live sessions need the kernel GUI's
@@ -149,7 +149,13 @@ class CreateSessionRequest(BaseModel):
     # equivalent of the CLI's --goal-max-iters, and bounded the same way (1-50)
     # so a request cannot pin the shared engine on an unbounded retry loop. None
     # keeps the Agent's own default.
-    verify_max_retries: int | None = Field(None, ge=1, le=50)
+    verify_max_retries: int | None = Field(
+        None, ge=1, le=50,
+        description=("How many times in a row the project check may fail with the same "
+                     "failing tests before the agent stops asking for fixes and the task "
+                     "is reported as not verified (default 2). While the failing tests "
+                     "change, the agent keeps fixing, up to 8 rounds (or this number, "
+                     "when it is higher) or 20 minutes."))
     # Capture every file write as a unified diff and touch nothing on disk (the
     # CLI's --patch-mode). The accumulated patch is read back from
     # GET .../patch and saved with .../patch/download - a browser has no output

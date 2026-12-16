@@ -1183,8 +1183,9 @@ ends and edits ask as they did before), `a` (approve and auto-run: for the rest 
 task gated tools run without asking, except what the shell safety gate or an
 always-confirm setting holds back, a loosely written call the model did not confirm and a call
 that reaches localm's own data folder, and the project's verification check runs before the
-task finishes, detected when none is set; if the fix attempts run out the task is
-reported as not verified), or `n` or any text (the agent stays in plan mode and gets
+task finishes, detected when none is set; while the failing tests change the agent
+keeps fixing, up to 8 rounds or 20 minutes, and when the same tests keep failing, or
+the rounds or the time run out, the task is reported as not verified), or `n` or any text (the agent stays in plan mode and gets
 your feedback). A plan written as an ordinary reply never reaches that prompt, so the
 agent is told twice to present it with `exit_plan_mode`, and the task then ends as not
 finished. `/plan off` leaves plan mode without a plan. The agent can also ask you

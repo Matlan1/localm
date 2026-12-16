@@ -339,8 +339,8 @@
             <input type="text" id="setup-verify" placeholder="detected automatically" spellcheck="false" data-i18n-placeholder="coder.setup.verifyPlaceholder">
           </div>
           <div>
-            <label for="setup-verify-retries" title="How many times the agent is asked to fix a failing check before the task is reported as not verified." data-i18n-title="coder.setup.verifyRetriesTitle" data-i18n="coder.setup.verifyRetriesLabel">Verification fix attempts</label>
-            <input type="number" id="setup-verify-retries" placeholder="default (2)" min="1" max="50" step="1" data-i18n-placeholder="coder.setup.verifyRetriesPlaceholder">
+            <label for="setup-verify-retries" title="How many times in a row the project check may fail with the same failing tests before the agent stops asking for fixes and the task is reported as not verified. While the failing tests change, the agent keeps fixing, up to 8 rounds (or this number, when it is higher) or 20 minutes." data-i18n-title="coder.setup.verifyRetriesTitle" data-i18n="coder.setup.verifyRetriesLabel">Fix rounds without progress</label>
+            <input type="number" id="setup-verify-retries" placeholder="default (2 in a row)" min="1" max="50" step="1" data-i18n-placeholder="coder.setup.verifyRetriesPlaceholder">
           </div>
         </div>
         <div class="checks">
