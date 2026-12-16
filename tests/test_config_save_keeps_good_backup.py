@@ -45,9 +45,9 @@ def test_the_file_is_present_at_every_step_of_a_save(tmp_path, monkeypatch):
     present = []
     real = config._replace_atomic
 
-    def spy(src, dst):
+    def spy(src, dst, **kw):
         present.append(path.is_file())
-        real(src, dst)
+        real(src, dst, **kw)
         present.append(path.is_file())
 
     monkeypatch.setattr(config, "_replace_atomic", spy)

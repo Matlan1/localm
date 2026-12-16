@@ -299,9 +299,9 @@ def test_atomic_write_json_uses_a_unique_sibling_temp_and_indents(cfg_home, monk
     moves = []
     real = cfg._replace_atomic
 
-    def spy(src, dst):
+    def spy(src, dst, **kw):
         moves.append((src, dst))
-        real(src, dst)
+        real(src, dst, **kw)
     monkeypatch.setattr(cfg, "_replace_atomic", spy)
     cfg._atomic_write_json(target, {"a": [1, 2]})
     [(src, dst)] = moves
