@@ -112,6 +112,7 @@ def _worker_with(monkeypatch, readings):
     monkeypatch.setattr(gpu_usage.BudgetWatch, "start", lambda self: False)
     w = object.__new__(_worker.GgufWorker)
     w._READING_TTL_S = 0
+    w._settle_in_background = lambda: w._observe_budget(settle=True)
     w._llm = _Llm()
     w.effective_gpu_layers = 0
     w.n_gpu_layers = 0

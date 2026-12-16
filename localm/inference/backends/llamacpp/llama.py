@@ -17,6 +17,7 @@ import collections
 import contextlib
 import ctypes
 import functools
+import math
 import os
 import re
 import statistics
@@ -4557,7 +4558,33 @@ class LlamaCpp:
         found = _logtap.compute_since(position) if ctx else None
         if found is not None:
             self._compute_measured[n_ctx] = found
+            while len(self._compute_measured) > self._COMPUTE_MEASURED_KEPT:
+                del self._compute_measured[next(iter(self._compute_measured))]
         return found
+
+    # Most compute buffer sizes measure_compute_buffer keeps, the oldest dropped first.
+    _COMPUTE_MEASURED_KEPT = 32
+
+    def compute_buffer_estimate(self, n_ctx: int) -> Optional[int]:
+        """The compute buffer bytes for a main context of *n_ctx* cells from
+        the sizes :meth:`measure_compute_buffer` measured so far, without
+        creating a context: the measured size for *n_ctx*, else the straight
+        line through the two measured sizes nearest to *n_ctx*, rounded up and
+        at least the larger of the two when *n_ctx* lies above both. None
+        with fewer than two measured sizes."""
+        measured = self._compute_measured or {}
+        n_ctx = int(n_ctx)
+        if n_ctx in measured:
+            return measured[n_ctx]
+        if len(measured) < 2:
+            return None
+        (a, fa), (b, fb) = sorted(sorted(measured.items(), key=lambda kv: abs(kv[0] - n_ctx))[:2])
+        if a == b:
+            return max(fa, fb)
+        value = fa + (fb - fa) * (n_ctx - a) / (b - a)
+        if n_ctx > b:
+            value = max(value, fb)
+        return int(math.ceil(value))
 
     def _probe_model(self):
         """The ``no_alloc`` handle of this model (:meth:`measure_compute_buffer`),
