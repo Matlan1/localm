@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
-import { $, GIB, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { $, GIB, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { bugAttachmentIds, bugAttachmentsBlocked, offerBugLeaveOut, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewPictures, stagedPictures } from "../app/bugreport-attachments.js";
@@ -735,7 +735,7 @@ export async function refreshModelsPage() {
           use.disabled = true;
           use.textContent = t("models.use.loading");
           try {
-            const res = await switchModel(m.name);
+            const res = await switchModel(m.name, { anchor: $("models-tab-nav") });
             if (!res || (res.status !== "superseded" && res.status !== "cancelled")) {
               toastLoadResult(res, m.name);
               refreshModelsPage();
@@ -1039,6 +1039,8 @@ export async function showModelDetail(name) {
       } else row.appendChild(document.createTextNode(String(v)));
       body.appendChild(row);
     }
+    const scanRow = scanDetailRow(name, data.integrity);
+    if (scanRow) body.appendChild(scanRow);
   });
 }
 
@@ -1081,23 +1083,51 @@ const CAP_LABEL = { vision: "models.cap.vision" };
 const CAP_TITLE = { vision: "models.cap.visionTitle" };
 
 // Whether the quiet scan marks are drawn (the "Show model scan marks" setting,
-// models_show_scan_marks, sent with every /api/models answer). It hides ONLY the
-// small icons; a finding ("unsafe file", "check file") always shows.
+// models_show_scan_marks, sent with every /api/models answer). It hides only the
+// marks of a model checked clean, not scanned and partly checked. A finding, a scan
+// that did not finish or could not check everything, an unreadable scan result and
+// a model kept as is always show: the states the load warns about.
 let _showScanMarks = true;
 
-// The small icon for a scan state that is not a finding: the state's label
-// and hint are its tooltip and its accessible name, so it is noticeable only
-// when looked for and never absent from the page. *warn* tints it amber (a scan
-// that could not vouch for the model). Null while the marks are switched off.
-function integrityMark(state, labelKey, lines, hintKey, vars, warn) {
-  if (!_showScanMarks) return null;
+// How each scan state that is not a finding looks: the icon shape, the colour
+// class, and whether the mark shows with the setting off. A plain grey shield is
+// not scanned or not finished; green with a check is checked with nothing found;
+// a blue half shield is checked in part; an amber alert shield is a scan that
+// could not vouch for the model or a result that cannot be read; a dimmed alert
+// shield is a finding the user kept.
+const SCAN_MARK_LOOK = {
+  clean: { icon: "shieldCheck", cls: "scan-mark-clean", always: false },
+  missing: { icon: "shield", cls: "", always: false },
+  stale: { icon: "shield", cls: "", always: false },
+  pending: { icon: "shield", cls: "", always: true },
+  sampled: { icon: "shieldHalf", cls: "scan-mark-partial", always: false },
+  incomplete: { icon: "shieldAlert", cls: "scan-mark-warn", always: true },
+  unreadable: { icon: "shieldAlert", cls: "scan-mark-warn", always: true },
+  kept: { icon: "shieldAlert", cls: "scan-mark-kept", always: true },
+};
+
+// The small icon for a scan state that is not a finding. Its tooltip and its
+// accessible name are the state's label, detail lines and hint. Null while the
+// marks are switched off, unless the state always shows or *always* is set.
+function integrityMark(state, labelKey, lines, hintKey, vars, always) {
+  const look = SCAN_MARK_LOOK[state];
+  if (!_showScanMarks && !look.always && !always) return null;
   const label = t(labelKey);
-  const mark = iconEl("shield", warn ? "scan-mark scan-mark-warn" : "scan-mark");
+  const text = label + "\n" + (lines.length ? lines.join("\n") + "\n" : "") + "\n" + t(hintKey, vars);
+  const mark = iconEl(look.icon, look.cls ? "scan-mark " + look.cls : "scan-mark");
   mark.dataset.scanState = state;
   mark.setAttribute("role", "img");
-  mark.setAttribute("aria-label", label);
-  mark.title = label + "\n" + (lines.length ? lines.join("\n") + "\n" : "") + "\n" + t(hintKey, vars);
+  mark.setAttribute("aria-label", text.replace(/\n+/g, ". "));
+  mark.tabIndex = 0;
+  mark.title = text;
   return mark;
+}
+
+// The date the integrity scan of a model ran, for its tooltip, or "" when the
+// record carries none.
+function scannedOn(iso) {
+  const d = iso ? new Date(iso) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString() : "";
 }
 
 // A labelled integrity pill: a span with class *cls*, text *labelKey* and a
@@ -1111,33 +1141,51 @@ function integrityPill(cls, labelKey, lines, hintKey, vars) {
 // The integrity-scan state of a model row (row.integrity, present for every
 // model the scan covers). A finding stays loud: a red "unsafe file" button for
 // a high-severity one and an amber "check file" button for a medium one (a click
-// offers Keep anyway). Every other state is a small icon (integrityMark) with
-// the text in its tooltip: dim for not scanned (never scanned, or changed
-// since), scan not finished, scan record unreadable, partly checked (part of
-// the data only sampled), kept as is, and fully checked with nothing found; amber
-// for scan incomplete (the scan could not check everything, which says nothing
-// about the model being unsafe, and never reads as clean).
-function integrityBadgeFor(m) {
+// offers Keep anyway). Every other state is a small icon (integrityMark, looks in
+// SCAN_MARK_LOOK) with the text in its tooltip. A scan that could not check
+// everything or whose record is unreadable says nothing about the model being
+// unsafe, and never reads as clean.
+// What the scan state of model *m* says: its state key (the SCAN_MARK_LOOK keys,
+// plus "unsafe" and "check" for a finding the user has not kept), the label key,
+// the detail lines, the hint key and the text variables. Null for a model the
+// scan does not cover. A verdict this page does not know reads as unreadable.
+function integrityDescribe(m) {
   const res = m.integrity;
   if (!res) return null;
   const vars = { name: m.name, when: res.acknowledged };
-  if (res.state === "missing") return integrityMark("missing", "models.integrity.notScanned", [], "models.integrity.notScannedHint", vars);
-  if (res.state === "stale") return integrityMark("stale", "models.integrity.notScanned", [], "models.integrity.staleHint", vars);
-  if (res.state === "pending") return integrityMark("pending", "models.integrity.pending", [], "models.integrity.pendingHint", vars);
-  if (res.state !== "fresh") return integrityMark("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint", vars);
-  if (res.verdict === "sampled") return integrityMark("sampled", "models.integrity.sampled", res.sampled || [], "models.integrity.sampledHint", vars);
-  if (res.verdict === "incomplete") return integrityMark("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint", vars, true);
-  if (res.verdict !== "findings") return integrityMark("clean", "models.integrity.clean", [], "models.integrity.cleanHint", vars);
+  const d = (state, labelKey, lines, hintKey) => ({ state, labelKey, lines, hintKey, vars });
+  if (res.state === "missing") return d("missing", "models.integrity.notScanned", [], "models.integrity.notScannedHint");
+  if (res.state === "stale") return d("stale", "models.integrity.notScanned", [], "models.integrity.staleHint");
+  if (res.state === "pending") return d("pending", "models.integrity.pending", [], "models.integrity.pendingHint");
+  if (res.state !== "fresh") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
+  if (res.verdict === "sampled") return d("sampled", "models.integrity.sampled", res.sampled || [], "models.integrity.sampledHint");
+  if (res.verdict === "incomplete") return d("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint");
+  if (res.verdict === "clean") {
+    const on = scannedOn(res.scanned_at);
+    return d("clean", "models.integrity.clean", on ? [t("models.integrity.scannedOn", { when: on })] : [], "models.integrity.cleanHint");
+  }
+  if (res.verdict !== "findings") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
   const lines = res.findings || [];
-  if (res.acknowledged) return integrityMark("kept", "models.integrity.kept", lines, "models.integrity.keptHint", vars);
-  const high = res.severity !== "medium";
-  const badge = el("button", "job-state " + (high ? "st-error" : "st-warn"),
-    t(high ? "models.integrity.findings" : "models.integrity.check"));
+  if (res.acknowledged) return d("kept", "models.integrity.kept", lines, "models.integrity.keptHint");
+  return res.severity !== "medium"
+    ? d("unsafe", "models.integrity.findings", lines, "models.integrity.findingsHint")
+    : d("check", "models.integrity.check", lines, "models.integrity.checkHint");
+}
+
+// The scan mark or finding button of model *m*, or null. *always* draws the
+// marks even with the Show model scan marks setting off.
+function integrityBadgeFor(m, always) {
+  const d = integrityDescribe(m);
+  if (!d) return null;
+  if (d.state !== "unsafe" && d.state !== "check") {
+    return integrityMark(d.state, d.labelKey, d.lines, d.hintKey, d.vars, always);
+  }
+  const badge = el("button", "job-state " + (d.state === "unsafe" ? "st-error" : "st-warn"), t(d.labelKey));
   badge.type = "button";
-  badge.title = lines.join("\n") + "\n\n" + t(high ? "models.integrity.findingsHint" : "models.integrity.checkHint", vars);
+  badge.title = d.lines.join("\n") + "\n\n" + t(d.hintKey, d.vars);
   badge.onclick = async () => {
     const ok = await confirmDangerAsync(t("models.integrity.keepTitle", { name: m.name }),
-      lines.join("\n") + "\n\n" + t("models.integrity.keepMessage"),
+      d.lines.join("\n") + "\n\n" + t("models.integrity.keepMessage"),
       t("models.integrity.keepConfirm"));
     if (!ok) return;
     const r = await fetch("/api/models/integrity/keep", {
@@ -1149,6 +1197,22 @@ function integrityBadgeFor(m) {
     refreshModelsPage();
   };
   return badge;
+}
+
+// The "Integrity scan" row of the model detail: the mark (always drawn), its
+// label, every detail line and the hint. Null for a model the scan does not cover.
+function scanDetailRow(name, integrity) {
+  const m = { name, integrity };
+  const d = integrityDescribe(m);
+  if (!d) return null;
+  const row = el("div", "log-entry");
+  row.appendChild(el("span", "t", t("models.detail.scan")));
+  const badge = integrityBadgeFor(m, true);
+  row.appendChild(badge);
+  if (badge.tagName !== "BUTTON") row.appendChild(document.createTextNode(" " + t(d.labelKey)));
+  for (const line of d.lines) row.appendChild(el("div", "sub", line));
+  row.appendChild(el("div", "sub", t(d.hintKey, d.vars)));
+  return row;
 }
 
 /** The vision pill for a `vision` field, or null when there must be no pill.
@@ -2345,15 +2409,8 @@ export function renderRecentErrors(list = recentGuiErrors()) {
     const actions = el("div", "actions");
     const copy = el("button", "btn-secondary", t("settings.recentErrors.copy"));
     copy.type = "button";
-    copy.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(entry.text);
-        copy.textContent = t("settings.recentErrors.copied");
-        setTimeout(() => (copy.textContent = t("settings.recentErrors.copy")), 1200);
-      } catch {
-        toast(t("chat.copyBlocked"), true);
-      }
-    };
+    copy.onclick = () => copyTextWithFeedback(copy, entry.text,
+      t("settings.recentErrors.copy"), t("settings.recentErrors.copied"));
     const report = el("button", "btn-secondary", t("settings.recentErrors.report"));
     report.type = "button";
     report.onclick = () => reportGuiErrorEntry(entry);

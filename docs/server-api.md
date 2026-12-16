@@ -892,7 +892,11 @@ scope) returns registry detail for any registered model: `id`, `object`,
 `owned_by`, `path` (basename only), `source`, `sha256`, `size_bytes`, `aliases`,
 `active`, `loaded`, `model_type`, plus `model_type_recorded: false` when the
 registry entry records no type, `vision` and `audio_input` when the model's files
-could be inspected, `adapters` when LoRA adapters are applied to the loaded
+could be inspected, `integrity` (the stored model scan result: `state`, and for a
+fresh result `verdict`, `severity`, `findings`, `incomplete`, `sampled`,
+`scanned_at` and `acknowledged`; the same object the GUI's model list carries; for a key
+without the owner scope the notes in `findings`, `incomplete` and `sampled` have the
+folders of any host path replaced, as the other routes do) for a model the scan covers, `adapters` when LoRA adapters are applied to the loaded
 model, and `peer_route` when an accepted route forwards it to another instance.
 An unregistered `{id}` is a 404.
 
@@ -941,10 +945,14 @@ count landed on the GPU, so a caller can tell that apart from a full GPU
 load. `parallel_slots` appears when the loaded model answers more than one
 request at once, and says how many. A load that reports its memory-mapping also
 carries `use_mmap`, `mmap`, `mmap_from_disk` and `mmap_cpu_from_disk`, with
-`mmap_note` and `mmap_ram_short` when there is something to say; a
+`mmap_note` and `mmap_ram_short` (a `use_mmap` off load larger than the free RAM),
+`mmap_read_beyond_ram` (an `auto` load read into memory beyond the free RAM) or
+`mmap_read_failed` (that read failed and the model was memory-mapped instead)
+when there is something to say; a
 `mmap_cpu_from_disk` load that warned about disk speed also carries
-`mmap_cpu_read_bytes` (the weights the CPU reads while generating) and
-`mmap_ram_available_bytes`, and `adapters`
+`mmap_cpu_read_bytes` (the weights the CPU reads while generating),
+`mmap_ram_available_bytes` and `mmap_headroom_bytes` (the RAM kept free beside the
+weights), and `adapters`
 lists the LoRA adapters applied. Without `model` and with nothing active,
 loaded or configured to fall back to, the load is a 503; an unregistered name is a
 404 (a 503 while no model is registered at all).

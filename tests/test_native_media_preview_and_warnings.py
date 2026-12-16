@@ -542,3 +542,25 @@ def test_the_wan22_small_variant_takes_its_own_vae():
              _cand("vae48", "vae", "wan2.2", vae_dims="3d", latent=48)]
     slot = pairing.native_options("video", cands, {}, family="wan2.2", variant="5b")["slots"]["vae"]
     assert [(o["name"], o["fits"]) for o in slot] == [("vae48", True), ("vae16", False)]
+
+
+@pytest.mark.parametrize("debug", [True, False])
+def test_library_lines_below_warn_go_to_the_debug_log_redacted(worker_state, monkeypatch,
+                                                               tmp_path, debug):
+    from localm.debuglog import logger
+    from localm.media.sdcpp import _binding as b
+    monkeypatch.setenv("LOCALM_DEBUG", str(tmp_path / "debug.log") if debug else "")
+    monkeypatch.setattr(_child._State, "redact", ("a secret prompt",))
+    seen = []
+    monkeypatch.setattr(logger, "debug", lambda fmt, *a: seen.append(fmt % a))
+    q = queue.Queue()
+    log_cb, _progress, _preview = _child._make_callbacks(q)
+    log_cb(b.SD_LOG_VERBOSE, b"switching from high noise model at step 3 --- request.cpp:474",
+           None)
+    log_cb(b.SD_LOG_INFO, b"prompt 'a secret prompt' encoded --- x.cpp:1", None)
+    if debug:
+        assert seen == ["sd.cpp: switching from high noise model at step 3 --- request.cpp:474",
+                        "sd.cpp: prompt '<prompt>' encoded --- x.cpp:1"]
+    else:
+        assert seen == []
+    assert q.empty()

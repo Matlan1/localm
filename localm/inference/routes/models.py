@@ -17,6 +17,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 
 import localm.inference.http_server as _hs
 from localm import scopes
+from localm.debuglog import logger
 from localm.executor import get_plugin_executor
 
 
@@ -116,7 +117,7 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.get("/v1/models/{model_id}",
              dependencies=[Depends(require_scope(scopes.MODELS_READ))])
-    async def model_detail(model_id: str):
+    async def model_detail(request: Request, model_id: str):
         """Registry metadata for one model: path, source, size, hash, aliases."""
         from localm.config import load_registry
         from localm.model_manager import _entry_path
@@ -151,6 +152,7 @@ def register(app: FastAPI, ctx) -> None:
         # for the virtual startup entry, which is absent from ``registry``.
         vision = None
         audio = None
+        integrity = None
         # Only stat/walk a real path: Path("") resolves to "." and would walk the
         # server's CWD.
         if path:
@@ -175,16 +177,23 @@ def register(app: FastAPI, ctx) -> None:
             # loop either.
             def _probe() -> tuple:
                 from localm.model_manager import (
-                    model_audio_capability, model_vision_capability)
+                    model_audio_capability, model_vision_capability, model_scan)
                 dir_cache: dict = {}
+                try:
+                    summary = model_scan.integrity_summary(entry, p)
+                except Exception:  # noqa: BLE001 - a record that cannot be read answers as unreadable.
+                    logger.warning("could not read the integrity record of %s", model_id,
+                                   exc_info=True)
+                    summary = {"state": model_scan.STATE_UNREADABLE}
                 return (_measure(),
                         model_vision_capability(model_id, reg=registry,
                                                 dir_cache=dir_cache),
                         model_audio_capability(model_id, reg=registry,
-                                               dir_cache=dir_cache))
+                                               dir_cache=dir_cache),
+                        summary)
 
             loop = asyncio.get_running_loop()
-            size, vision, audio = await loop.run_in_executor(
+            size, vision, audio, integrity = await loop.run_in_executor(
                 get_plugin_executor(), _probe)
         aliases = sorted(
             n for n, e in registry.items()
@@ -219,6 +228,9 @@ def register(app: FastAPI, ctx) -> None:
             out["vision"] = vision
         if audio is not None:
             out["audio_input"] = audio
+        if integrity is not None:
+            from localm.model_manager import model_scan
+            out["integrity"] = model_scan.scrub_summary(integrity, _hs.path_formatter(request))
         resident = _hs._engines.get(model_id)
         applied = getattr(resident, "applied_adapters", None) if resident is not None else None
         if isinstance(applied, list) and applied and out["loaded"]:

@@ -861,9 +861,7 @@ CORE_FIELDS: list = [
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("models_show_scan_marks", Widget.TOGGLE,
                  "Show model scan marks",
-                 "Show small scan icons on models in the Models list (not scanned, partly "
-                 "checked, incomplete, kept as is, clean). Off hides them; unsafe file and "
-                 "check file always show.",
+                 "Shield by each model: green checked clean, grey not scanned, blue partly checked. Off hides those three. A finding, an unfinished or incomplete scan, an unreadable result or kept model always shows.",
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("autoprune_missing_models", Widget.TOGGLE,
                  "Auto-remove entries for missing files",
@@ -2174,6 +2172,16 @@ MEDIA_PLUGIN_FIELDS: list = [
     MediaField("native_clip_vision", ("native", "clip_vision"), "", Widget.TEXT,
                "Native CLIP vision encoder", "Optional (Wan image-to-video).",
                plugins=_VIDEO_ONLY, admin_only=True),
+    MediaField("native_high_noise_model", ("native", "high_noise_model"), "", Widget.TEXT,
+               "Native high-noise model",
+               "Optional (Wan 2.2 A14B): the high-noise half of the model pair, run for the "
+               "first steps; Native model is the low-noise half.",
+               plugins=_VIDEO_ONLY, admin_only=True),
+    MediaField("native_moe_boundary", ("native", "moe_boundary"), "", Widget.TEXT,
+               "Native high-noise boundary",
+               "With a high-noise model: the low-noise model takes over once the noise level "
+               "drops under this value (0 to 1). Blank uses stable-diffusion.cpp's 0.875.",
+               plugins=_VIDEO_ONLY),
     MediaField("backend", ("backend",), "", Widget.SELECT, "Music backend",
                "auto = ComfyUI when it is set up, else native; native = built-in "
                "ACE-Step 1.5 (KoboldCpp); comfy = ComfyUI.",
@@ -2388,7 +2396,8 @@ NATIVE_FLOW_SHIFT_MAX = 100.0
 
 _MEDIA_NUMBER_RANGES = {"native_steps": (int, 1, NATIVE_STEPS_MAX),
                         "native_cfg_scale": (float, 0.0, NATIVE_CFG_MAX),
-                        "native_flow_shift": (float, 0.0, NATIVE_FLOW_SHIFT_MAX)}
+                        "native_flow_shift": (float, 0.0, NATIVE_FLOW_SHIFT_MAX),
+                        "native_moe_boundary": (float, 0.0, 1.0)}
 
 
 def _media_number(key: str, value):

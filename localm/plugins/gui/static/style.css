@@ -1420,6 +1420,35 @@ pre:hover .canvas-btn { opacity: 1; }
   animation: load-banner-pulse 1.6s ease-in-out infinite;
 }
 #chat-load-banner[hidden] { display: none; }
+.scan-pick-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--yellow);
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.scan-pick-warn[hidden] { display: none; }
+.scan-pick-warn-local { grid-column: 1 / -1; }
+.scan-pick-warn-text { flex: 1 1 auto; min-width: 0; }
+.scan-pick-warn-close {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.scan-pick-warn-close:hover { color: var(--text); }
 @keyframes load-banner-pulse { 50% { opacity: 0.6; } }
 
 /* Designed empty state (emptyState() in app/icons.js): a centred icon + a line +
@@ -1918,8 +1947,14 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .scan-mark { display: inline-flex; align-items: center; vertical-align: middle;
   color: var(--text-dim); opacity: 0.45; cursor: help; }
 .scan-mark svg { width: 13px; height: 13px; }
-.scan-mark:hover { opacity: 0.9; }
-.scan-mark.scan-mark-warn { color: var(--yellow); opacity: 0.8; }
+.scan-mark:hover { opacity: 0.95; }
+/* Each state with something to say has its own colour: green checked with nothing
+   found, blue checked in part, amber could not check everything. */
+.scan-mark.scan-mark-clean { color: var(--green); opacity: 0.8; }
+.scan-mark.scan-mark-partial { color: var(--accent); opacity: 0.85; }
+.scan-mark.scan-mark-warn { color: var(--yellow); opacity: 0.95; }
+.scan-mark.scan-mark-kept { color: var(--text-dim); opacity: 0.9; }
+.scan-mark.scan-mark-clean:hover, .scan-mark.scan-mark-partial:hover, .scan-mark.scan-mark-warn:hover { opacity: 1; }
 .job-state.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 /* Run-status pills (a job's last_status, or a result row's status). Backgrounds are
    color-mixed from the theme tokens so both themes follow the palette (no raw hex). */

@@ -23,6 +23,8 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Optional
 
+from localm.storekit import replace_file
+
 from .base import ToolResult, _confine
 
 #: Live browser sessions by agent job_owner.
@@ -215,8 +217,11 @@ def tool_browser_screenshot(cwd: Path, output_path: str = "screenshot.png",
         data = browser.screenshot(full_page=bool(full_page))
     except Exception as exc:                        # noqa: BLE001
         return ToolResult.error("Screenshot failed: " + str(exc))
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(data)
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        replace_file(out, data)
+    except OSError as exc:
+        return ToolResult.error(f"The screenshot was not saved: {exc}")
     rel = out.relative_to(cwd) if out.is_relative_to(cwd) else out
     return ToolResult.success("Saved screenshot to " + str(rel),
                               summary="screenshot " + str(rel))

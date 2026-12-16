@@ -18,6 +18,8 @@ from unittest.mock import patch
 
 import pytest
 
+from localm.storekit import replace_file
+from localm.plugins.coder.tools import files as files_module
 from localm.plugins.coder.tools import tool_edit_files
 
 
@@ -91,14 +93,12 @@ class TestAllOrNothing:
         """The rollback path proper: a.py IS written, then b.py's write fails."""
         before_a = (project / "a.py").read_bytes()
         before_b = (project / "b.py").read_bytes()
-        real_write = type(project).write_text
-
-        def failing_write(self, *args, **kwargs):
-            if self.name == "b.py":
+        def failing_write(path, data):
+            if path.name == "b.py":
                 raise OSError("disk full")
-            return real_write(self, *args, **kwargs)
+            return replace_file(path, data)
 
-        with patch.object(type(project), "write_text", failing_write):
+        with patch.object(files_module, "replace_file", failing_write):
             r = tool_edit_files(project, [_swap("a.py"), _swap("b.py")])
 
         assert r.ok is False
@@ -108,19 +108,20 @@ class TestAllOrNothing:
         assert "Rolled back" in r.output
 
     def test_a_half_written_file_is_restored_too(self, project):
-        """write_text opens with "w", so a failure PARTWAY through a write leaves
-        that file truncated. It is not in the already-written list, so it has to
+        """A file with hard links is written in place, so a failure PARTWAY can
+        leave it truncated. It is not in the already-written list, so it has to
         be restored explicitly or the 'nothing was left partial' claim is false."""
         before_b = (project / "b.py").read_bytes()
-        real_write = type(project).write_text
+        failed: list = []
 
-        def truncate_then_fail(self, *args, **kwargs):
-            if self.name == "b.py":
-                real_write(self, "", encoding="utf-8")   # truncated, as "w" does
+        def truncate_then_fail(path, data):
+            if path.name == "b.py" and not failed:
+                failed.append(path)
+                path.write_bytes(b"")
                 raise OSError("disk full mid-write")
-            return real_write(self, *args, **kwargs)
+            return replace_file(path, data)
 
-        with patch.object(type(project), "write_text", truncate_then_fail):
+        with patch.object(files_module, "replace_file", truncate_then_fail):
             r = tool_edit_files(project, [_swap("a.py"), _swap("b.py")])
 
         assert r.ok is False
@@ -129,14 +130,12 @@ class TestAllOrNothing:
 
     def test_rollback_restores_all_earlier_files(self, project):
         originals = {n: (project / n).read_bytes() for n in ("a.py", "b.py", "c.py")}
-        real_write = type(project).write_text
-
-        def failing_write(self, *args, **kwargs):
-            if self.name == "c.py":
+        def failing_write(path, data):
+            if path.name == "c.py":
                 raise OSError("disk full")
-            return real_write(self, *args, **kwargs)
+            return replace_file(path, data)
 
-        with patch.object(type(project), "write_text", failing_write):
+        with patch.object(files_module, "replace_file", failing_write):
             r = tool_edit_files(project, [_swap("a.py"), _swap("b.py"), _swap("c.py")])
 
         assert r.ok is False
@@ -146,18 +145,15 @@ class TestAllOrNothing:
     def test_a_failed_rollback_is_reported_never_claimed_clean(self, project):
         """If the restore itself fails, the tool must say so: a caller told
         'rolled back' while a file holds a partial edit is the worst case."""
-        real_write_text = type(project).write_text
+        written: list = []
 
-        def failing_write_text(self, *args, **kwargs):
-            if self.name == "b.py":
+        def failing_write(path, data):
+            if path.name == "b.py" or written:      # the rollback write fails too
                 raise OSError("disk full")
-            return real_write_text(self, *args, **kwargs)
+            written.append(path)
+            return replace_file(path, data)
 
-        def failing_write_bytes(self, *args, **kwargs):
-            raise OSError("still full")         # the rollback write also fails
-
-        with patch.object(type(project), "write_text", failing_write_text), \
-             patch.object(type(project), "write_bytes", failing_write_bytes):
+        with patch.object(files_module, "replace_file", failing_write):
             r = tool_edit_files(project, [_swap("a.py"), _swap("b.py")])
 
         assert r.ok is False

@@ -35,10 +35,9 @@ def test_a_cut_answer_grows_the_limit_and_is_sent_again(tmp_path):
     backend = _FinishBackend([_CUT, "A short answer."], ["length", "stop"],
                              usages=[{"prompt_tokens": 500, "completion_tokens": 100}],
                              window=100000)
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False,
-                   on_event=lambda e: None)
+    agent = _agent(tmp_path, backend, on_event=lambda e: None)
     result = agent.run_task("what would the game look like?")
-    assert _limits(backend) == [100, 200]
+    assert _limits(backend) == [None, 200]
     notes = _notes(agent)
     assert len(notes) == 1 and "200 tokens from here on" in notes[0]
     assert "again, whole" in notes[0] and "write_file" in notes[0]
@@ -48,7 +47,7 @@ def test_a_cut_answer_grows_the_limit_and_is_sent_again(tmp_path):
 
 def test_a_limit_the_caller_set_asks_for_a_shorter_answer(tmp_path):
     backend = _FinishBackend([_CUT, "A short answer."], ["length", "stop"])
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=True,
+    agent = _agent(tmp_path, backend, max_tokens=100,
                    on_event=lambda e: None)
     result = agent.run_task("what would the game look like?")
     assert _limits(backend) == [100, 100]
@@ -60,7 +59,7 @@ def test_a_limit_the_caller_set_asks_for_a_shorter_answer(tmp_path):
 
 def test_an_answer_that_stays_cut_says_so(tmp_path):
     backend = _FinishBackend([_CUT] * 4, ["length"] * 4)
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=True,
+    agent = _agent(tmp_path, backend, max_tokens=100,
                    max_turns=10, on_event=lambda e: None)
     result = agent.run_task("what would the game look like?")
     assert len(_notes(agent)) == 2
@@ -69,7 +68,7 @@ def test_an_answer_that_stays_cut_says_so(tmp_path):
 
 def test_an_answer_that_ended_by_itself_is_final_at_once(tmp_path):
     backend = _FinishBackend(["A short answer."], ["stop"])
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False,
+    agent = _agent(tmp_path, backend, max_tokens=100,
                    on_event=lambda e: None)
     result = agent.run_task("what would the game look like?")
     assert _notes(agent) == [] and _limits(backend) == [100]

@@ -14,9 +14,11 @@ running (see ``localm.procid``).
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import logging
 import os
+import stat
 import sys
 import threading
 import time
@@ -27,6 +29,139 @@ from typing import Callable, Iterable, Optional
 from localm import procid, sysprog
 
 logger = logging.getLogger("localm")
+
+
+class IncompleteWrite(OSError):
+    """A write over an existing file failed and so did putting its earlier
+    content back: the file may hold neither. ``path`` is that file."""
+
+    def __init__(self, message: str, path: Path) -> None:
+        super().__init__(message)
+        self.path = path
+
+
+# Errors of the new-file route that an in-place write may still get past: the
+# folder takes no new files, the rename is refused, or the file is a mount point.
+_IN_PLACE_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EBUSY, errno.EXDEV})
+
+
+def _may_write_in_place(e: OSError) -> bool:
+    return isinstance(e, PermissionError) or e.errno in _IN_PLACE_ERRNOS
+
+
+def replace_file(path: Path, data: bytes) -> Optional[str]:
+    """Make the file at *path* hold *data*: all of it, or what it held before.
+    Returns None when the file was replaced in one step, else a sentence saying
+    why it was written in place instead (the write was not atomic).
+
+    *data* goes to a new file in the same directory, which then takes the
+    file's place. A symbolic link stays a link and its target is replaced; the
+    target keeps its permission bits and, where the system allows, its owner.
+    A file that has other names (hard links) is written in place instead, and
+    its earlier bytes are written back when that write fails; a killed process
+    can leave such a file cut short. The same in-place write is the last resort
+    for an existing file when the new file cannot be made or the rename is
+    refused (the folder takes no new files, another process holds the file open
+    without allowing a rename, a single-file mount, another device); it is
+    logged as a warning and returned.
+
+    On Windows the Hidden and System attributes are kept; the file's own ACL and
+    alternate data streams are not (the new file takes its folder's ACL).
+
+    Raises ``PermissionError`` for a file that is not writable, and whatever
+    ``OSError`` the write raised (:class:`IncompleteWrite` when the earlier
+    content could not be put back). Never leaves the temporary file behind
+    unless the process is killed."""
+    target = Path(os.path.realpath(path))
+    try:
+        st = os.stat(target)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if not os.access(target, os.W_OK):
+            raise PermissionError(errno.EACCES, "the file is not writable", str(target))
+        if st.st_nlink > 1:
+            _overwrite_or_restore(target, data)
+            return None
+    try:
+        _replace_by_rename(target, data, st)
+        return None
+    except OSError as refused:
+        if st is None or not _may_write_in_place(refused):
+            raise
+        why = f"{target.name} could not be replaced in one step ({refused})"
+        logger.warning("storekit: %s; it is written in place", why)
+        _overwrite_or_restore(target, data)
+        return why + ", so it was written in place and a failure part way could leave it incomplete"
+
+
+def _replace_by_rename(target: Path, data: bytes, st: Optional[os.stat_result]) -> None:
+    """Write *data* to a new file beside *target* and rename it over *target*
+    (*st*: its ``os.stat``, None when it does not exist). Raises ``OSError``;
+    leaves no temporary file."""
+    tmp = target.with_name(f".{target.name[:40]}.{uuid.uuid4().hex}.tmp")
+    try:
+        # os.open honours the umask for a new file, as a plain open would.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(tmp, flags, 0o666), "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if st is not None:
+            os.chmod(tmp, stat.S_IMODE(st.st_mode))
+            _keep_windows_attributes(st, tmp)
+            if hasattr(os, "chown"):
+                try:
+                    os.chown(tmp, st.st_uid, st.st_gid)
+                except PermissionError as e:
+                    logger.debug("storekit: %s keeps the writer as its owner (%s)", target, e)
+        for attempt in range(_REPLACE_ATTEMPTS):
+            try:
+                os.replace(tmp, target)
+                return
+            except PermissionError:
+                if attempt == _REPLACE_ATTEMPTS - 1:
+                    raise
+                time.sleep(0.05)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning("storekit: the temporary file %s was not removed (%s)", tmp, e)
+
+
+# Tries of the final rename in replace_file, 50 ms apart.
+_REPLACE_ATTEMPTS = 20
+
+
+def _keep_windows_attributes(before: os.stat_result, new: Path) -> None:
+    """Give *new* the Hidden and System attributes the file it replaces had
+    (*before*, its ``os.stat``). Does nothing off Windows."""
+    keep = getattr(before, "st_file_attributes", 0) & (
+        stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM)
+    if not keep or sys.platform != "win32":
+        return
+    import ctypes
+    if not ctypes.windll.kernel32.SetFileAttributesW(str(new), keep):
+        logger.warning("storekit: the Hidden/System attributes were not kept on %s "
+                       "(error %s)", new, ctypes.GetLastError())
+
+
+def _overwrite_or_restore(target: Path, data: bytes) -> None:
+    """Write *data* over *target* in place; on failure write its earlier bytes
+    back and raise. Raises :class:`IncompleteWrite` naming *target* when that
+    fails too."""
+    before = target.read_bytes()
+    try:
+        target.write_bytes(data)
+    except BaseException as failed:
+        try:
+            target.write_bytes(before)
+        except OSError as again:
+            raise IncompleteWrite(
+                f"writing {target} failed ({failed}) and so did putting its earlier "
+                f"content back ({again}): the file may be incomplete", target) from failed
+        raise
 
 
 def atomic_write(path: Path, data: str | Iterable[str], *, errors: str = "strict") -> None:

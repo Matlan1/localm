@@ -13,7 +13,6 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
-from localm.plugins.coder.harness_profiles import cli_max_tokens
 
 
 class _StubBackend:
@@ -57,17 +56,6 @@ class TestGenKwargsAcrossASwitch:
 
         assert "temperature" not in agent.gen_kwargs
 
-    def test_switching_to_a_thinking_model_recomputes_derived_max_tokens(
-            self, tmp_path):
-        initial = cli_max_tokens("llama3.1-8b")
-        agent = _make_agent(tmp_path, model="llama3.1-8b",
-                            max_tokens_explicit=False, max_tokens=initial)
-        assert agent.gen_kwargs["max_tokens"] == initial
-
-        agent.set_model("qwen3-8b")
-
-        assert agent.gen_kwargs["max_tokens"] == cli_max_tokens("qwen3-8b")
-
     def test_explicit_temperature_survives_a_model_switch(self, tmp_path):
         agent = _make_agent(tmp_path, model="phi4-mini", temperature=0.9)
         assert agent.gen_kwargs["temperature"] == 0.9
@@ -77,17 +65,15 @@ class TestGenKwargsAcrossASwitch:
         assert agent.gen_kwargs["temperature"] == 0.9
 
     def test_explicit_max_tokens_survives_a_model_switch(self, tmp_path):
-        agent = _make_agent(tmp_path, model="llama3.1-8b",
-                            max_tokens_explicit=True, max_tokens=777)
+        agent = _make_agent(tmp_path, model="llama3.1-8b", max_tokens=777)
 
         agent.set_model("qwen3-8b")
 
         assert agent.gen_kwargs["max_tokens"] == 777
 
     def test_a_gui_style_agent_never_gains_a_max_tokens_key(self, tmp_path):
-        """max_tokens_explicit defaults to None: an Agent built the GUI way
-        (no gen kwargs at all) must not have set_model start injecting one,
-        since the GUI relies on the backend's own default."""
+        """An Agent built with no gen kwargs must not have set_model start
+        injecting a max_tokens: the server's own default applies."""
         agent = _make_agent(tmp_path, model="llama3.1-8b")
         assert "max_tokens" not in agent.gen_kwargs
 

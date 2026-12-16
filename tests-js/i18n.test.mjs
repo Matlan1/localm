@@ -928,3 +928,11 @@ test("the chat drawer's Max tokens field says what blank or 0 does, in every lan
       assert.notEqual(cat["chat.maxTokens.title"], en, `${id} must not read English`);
     }
   });
+
+test("no translation carries text that was encoded twice (a Ã or Â followed by a continuation byte)", () => {
+  const twice = /[\u00c2-\u00c5][\u0080-\u00bf]|\u00e2\u0080/;
+  for (const [id, cat] of Object.entries(CATALOGS)) {
+    const bad = Object.entries(cat).filter(([, v]) => typeof v === "string" && twice.test(v)).map(([k]) => k);
+    assert.deepEqual(bad, [], `${id} has double-encoded text`);
+  }
+});

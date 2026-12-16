@@ -218,17 +218,18 @@ class TestQuotedCallsAreAsked:
         '{\t"name": "read_file", "parameters": {"path": "a.py"}}',
         '{"name":  "read_file", "parameters": {"path": "a.py"}}',
         '<|python_tag|>\n\n\n\n{"name": "read_file", "parameters": {"path": "a.py"}}',
-        '{"name": "read_file", "name": "read_file", "parameters": {"path": "a.py"}}',
-        '{"name": "read_file", "parameters": {"path": "a.py", "path": "b.py"}}',
     ])
     def test_a_start_object_the_grammar_would_not_write_is_asked(self, raw):
         [c] = calls_of(raw)
         assert (c.name, c.lenient, c.always_ask) == ("read_file", True, True)
 
-    def test_a_repeated_name_never_runs_the_last_one_unasked(self):
-        raw = '{"name": "read_file", "name": "run_shell", "parameters": {"command": "ls"}}'
-        [c] = calls_of(raw)
-        assert (c.name, c.lenient, c.always_ask) == ("run_shell", True, True)
+    @pytest.mark.parametrize("raw", [
+        '{"name": "read_file", "name": "run_shell", "parameters": {"command": "ls"}}',
+        '{"name": "read_file", "name": "read_file", "parameters": {"path": "a.py"}}',
+        '{"name": "read_file", "parameters": {"path": "a.py", "path": "b.py"}}',
+    ])
+    def test_a_key_written_twice_never_runs(self, raw):
+        assert calls_of(raw) == []
 
     def test_a_start_object_naming_no_tool_is_an_invented_call(self):
         for raw in ('{"name": "nope", "parameters": {}}',

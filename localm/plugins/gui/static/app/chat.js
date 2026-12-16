@@ -6,11 +6,11 @@
 "use strict";
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
-import { $, applyChatBackground, authHeaders, autoGrow, CHAT_SURFACE_HEADERS, confirmDanger, el, fetchImageURL, INSTANCE_ID_KEY, INSTANCE_SCOPED_KEYS, promptText, readStoredJSON, reconcileInstanceId, renderMarkdown, revealFilledAdvanced, safeAvatarImageSrc, scrubMarkers, stripAsrPrefix, stripThink, toast, updateAdvancedCount } from "./helpers.js";
+import { $, applyChatBackground, authHeaders, autoGrow, CHAT_SURFACE_HEADERS, confirmDanger, copyImageBlob, copyTextWithFeedback, el, fetchImageURL, INSTANCE_ID_KEY, INSTANCE_SCOPED_KEYS, promptText, readStoredJSON, reconcileInstanceId, renderMarkdown, revealFilledAdvanced, safeAvatarImageSrc, scrubMarkers, stripAsrPrefix, stripThink, toast, updateAdvancedCount } from "./helpers.js";
 import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js";
 import { t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
-import { modelCache, modelSelect } from "./models-sidebar.js";
+import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
 import { openMemoryModal, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, toolEventPrompt } from "./settings-perf.js";
 import { showView } from "./tabs.js";
 import { applyCoderRailSide } from "./coder.js";
@@ -2329,8 +2329,11 @@ export function setConversationPin(on) {
   const conv = currentConv();
   const model = modelSelect.value || modelCache.active;
   delete conv.pinnedModelId;
-  if (on && model) conv.pinnedModel = model;
-  else delete conv.pinnedModel;
+  if (on && model) {
+    conv.pinnedModel = model;
+    const pinRow = document.getElementById("p-pin-model");
+    warnOnModelPick(model, null, pinRow ? pinRow.closest(".check-row") : null);
+  } else delete conv.pinnedModel;
   pinnedModelName(conv);
   saveConversations(conv);
   syncPinModelToggle(conv);
@@ -3632,12 +3635,8 @@ export function dataUrlToBlob(src) {
 
 export async function copyImageSrc(src) {
   try {
-    if (!window.ClipboardItem || !navigator.clipboard || !navigator.clipboard.write)
-      return false;
     const blob = src.startsWith("data:") ? dataUrlToBlob(src) : await (await fetch(src)).blob();
-    if (!blob) return false;
-    await navigator.clipboard.write([new window.ClipboardItem({ [blob.type]: blob })]);
-    return true;
+    return await copyImageBlob(blob);
   } catch { return false; }
 }
 window.copyImageSrc = copyImageSrc;
@@ -4005,16 +4004,7 @@ export function addMessageRow(container, role, text, opts = {}) {
       else setTimeout(() => (copy.textContent = t("chat.copy")), 1200);
       return;
     }
-    try {
-      await navigator.clipboard.writeText(plain);
-      copy.textContent = t("chat.copied");
-      setTimeout(() => (copy.textContent = t("chat.copy")), 1200);
-    } catch {
-      // Matches the image branch above: a real failure (permission denied,
-      // insecure context) must never be reported as "copied" - that is
-      // claiming a step happened that did not.
-      toast(t("chat.copyBlocked"), true);
-    }
+    await copyTextWithFeedback(copy, plain, t("chat.copy"), t("chat.copied"));
   };
   meta.appendChild(copy);
   if (opts.variant) meta.appendChild(buildVariantNav(opts.variant));
@@ -4191,13 +4181,8 @@ function appendToolEventMeta(row, ev, opts) {
   const meta = el("div", "msg-meta");
   const copy = el("button", "copy-btn", t("chat.copy"));
   copy.onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(ev.tool === "note" ? toolEventNotice(ev) : msgText(ev));
-      copy.textContent = t("chat.copied");
-      setTimeout(() => (copy.textContent = t("chat.copy")), 1200);
-    } catch {
-      toast(t("chat.copyBlocked"), true);
-    }
+    await copyTextWithFeedback(copy, ev.tool === "note" ? toolEventNotice(ev) : msgText(ev),
+      t("chat.copy"), t("chat.copied"));
   };
   meta.appendChild(copy);
   if (opts.variant) meta.appendChild(buildVariantNav(opts.variant));

@@ -45,8 +45,8 @@ def check_workflow_inputs(values: Optional[dict]) -> Optional[dict]:
 def native_refusal(*, files: dict, workflow_inputs: Optional[dict],
                    start_keys: tuple = ("start_image",)) -> Optional[str]:
     """Why the native backend cannot take these inputs, or None: it reads no
-    workflow, so workflow fields and any input file other than *start_keys* are
-    refused by name."""
+    workflow, so workflow fields and any input file other than *start_keys* (the
+    files that backend takes by role) are refused by name."""
     others = [k for k in files if k not in start_keys]
     if others:
         return ("The built-in backend takes no " + ", ".join(sorted(others)).replace("_", " ")

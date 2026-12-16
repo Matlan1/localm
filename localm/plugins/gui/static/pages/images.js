@@ -7,7 +7,7 @@
 "use strict";
 
 import { chat, renderAttachChips } from "../app/chat.js";
-import { $, authHeaders, cancelJob, checkModelsBeforeGenerate, createJobPreview, createMissingModelOffer, dismissErrorToast, el, fetchImageURL, jobStatusWord, revealFilledAdvanced, streamJob, toast } from "../app/helpers.js";
+import { $, authHeaders, cancelJob, checkModelsBeforeGenerate, createJobPreview, copyImageBlob, createMissingModelOffer, dismissErrorToast, el, fetchImageURL, jobStatusWord, revealFilledAdvanced, streamJob, toast } from "../app/helpers.js";
 import { t } from "../app/i18n.js";
 import { createImageInputs } from "../app/image-inputs.js";
 import { bindReloadToggle, createGallery, createJobFollower, imagePreview, refreshReloadToggle } from "../app/media-gallery.js";
@@ -94,8 +94,8 @@ const imageGallery = createGallery({
           `/api/imagine/file/${encodeURIComponent(item.name)}`);
         const blob = await (await fetch(url)).blob();
         URL.revokeObjectURL(url);
-        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-        toast(t("images.copiedToast"));
+        const ok = await copyImageBlob(blob);
+        toast(ok ? t("images.copiedToast") : t("chat.image.copyFailedSave"), !ok);
       } catch (e) {
         toast(t("images.copyFailed", { message: e.message }), true);
       }

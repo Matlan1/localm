@@ -386,19 +386,89 @@ def _detriple_quoted(s: str) -> str:
                   lambda m: json.dumps(m.group(1)), s, flags=re.DOTALL)
 
 
+# A double-quoted JSON string, its escapes included; one left open runs to the end.
+_RE_JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*(?:"|\Z)', re.DOTALL)
+
+
+def _outside_strings(s: str, pattern: re.Pattern[str], repl: str) -> str:
+    """*s* with *pattern* replaced by *repl* in the text outside its
+    double-quoted strings (:data:`_RE_JSON_STRING`); a string's text is never
+    changed."""
+    out: list[str] = []
+    pos = 0
+    for m in _RE_JSON_STRING.finditer(s):
+        out.append(pattern.sub(repl, s[pos:m.start()]))
+        out.append(m.group())
+        pos = m.end()
+    out.append(pattern.sub(repl, s[pos:]))
+    return "".join(out)
+
+
+_RE_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
+_RE_SINGLE_KEY = re.compile(r"'([^'\"]+)':")
+
+
 def _strip_trailing_commas(s: str) -> str:
-    """Remove trailing commas before } or ] (common LLM JSON mistake)."""
-    return re.sub(r',(\s*[}\]])', r'\1', s)
+    """Remove trailing commas before } or ] (common LLM JSON mistake), outside
+    every string."""
+    return _outside_strings(s, _RE_TRAILING_COMMA, r"\1")
 
 
 def _quote_single_keys(s: str) -> str:
-    return re.sub(r"'([^']+)':", r'"\1":', s)
+    """Write single-quoted keys (``'path':``) double-quoted, outside every
+    string."""
+    return _outside_strings(s, _RE_SINGLE_KEY, r'"\1":')
 
 
-def _fix_unescaped_backslashes(s: str) -> str:
-    """Escapes backslashes in JSON strings that are not part of valid escape sequences.
-    This helps recover Windows paths (e.g. drive-letter style paths) that models fail to escape."""
-    return re.sub(r'(?<!\\)\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})', r'\\\\', s)
+# A backslash escape: a \uXXXX escape or a backslash and the character after it.
+_RE_BACKSLASH_ESCAPE = re.compile(r"\\(?:u[0-9a-fA-F]{4}|.)", re.DOTALL)
+# The escapes whose JSON meaning differs from the two characters written.
+_MEANINGFUL_ESCAPES = frozenset("\\/bfnrtu")
+
+
+def _fix_unescaped_backslashes(s: str) -> Optional[str]:
+    """*s* with every backslash that starts no valid JSON escape doubled, so it
+    reads as a literal backslash (a Windows path the model did not escape).
+    None when *s* also holds an escape whose meaning is not the text written
+    (``\\n``, ``\\b``, ``\\\\``, ``\\u0041``...): once one backslash is raw, the
+    others may be raw too, so the text has two readings. ``\\"`` is read as a
+    quote in either case. *s* as it is when it needs no repair."""
+    bad = False
+    meaningful = False
+    for m in _RE_BACKSLASH_ESCAPE.finditer(s):
+        if _valid_escape(m.group()):
+            meaningful = meaningful or m.group()[1] != '"'
+        else:
+            bad = True
+    if not bad:
+        return s
+    if meaningful:
+        return None
+    return _RE_BACKSLASH_ESCAPE.sub(
+        lambda m: m.group() if _valid_escape(m.group()) else "\\" + m.group(), s)
+
+
+def _valid_escape(escape: str) -> bool:
+    """Whether *escape*, a match of ``_RE_BACKSLASH_ESCAPE``, is a JSON escape."""
+    ch = escape[1]
+    return ch == '"' or (ch in _MEANINGFUL_ESCAPES and (ch != "u" or len(escape) == 6))
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict:
+    """``object_pairs_hook`` that refuses an object writing a key twice: which
+    value was meant cannot be told."""
+    obj: dict = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate key {key!r}")
+        obj[key] = value
+    return obj
+
+
+def _loads(s: str) -> Any:
+    """``json.loads`` with control characters allowed inside strings and a
+    duplicate key refused (:func:`_no_duplicate_keys`)."""
+    return json.loads(s, strict=False, object_pairs_hook=_no_duplicate_keys)
 
 
 def _lenient_json(body: str) -> Optional[dict]:
@@ -411,7 +481,11 @@ def _lenient_json(body: str) -> Optional[dict]:
     - single-quoted keys:  {'path': "x"}
     - Python triple-quoted string VALUES:  {"content": \"\"\"...\"\"\"}
     - trailing commas before } or ]
-    - unescaped backslashes in Windows file paths
+    - unescaped backslashes in Windows file paths, when no other escape
+      makes the text read two ways (:func:`_fix_unescaped_backslashes`)
+
+    No repair changes the text inside a string but the backslash one. An
+    object that writes a key twice is refused (None), whatever the repair.
     """
     candidates = [body]
     if body.startswith("{{") and body.endswith("}}"):
@@ -429,7 +503,10 @@ def _lenient_json(body: str) -> Optional[dict]:
     for cand in candidates:
         for fix in transforms:
             try:
-                obj = json.loads(fix(cand), strict=False)
+                fixed = fix(cand)
+                if fixed is None:
+                    continue
+                obj = _loads(fixed)
                 if isinstance(obj, dict):
                     return obj
             except (ValueError, re.error, RecursionError):
@@ -472,7 +549,7 @@ def _exact_call_object(body: str) -> Optional[tuple[str, dict]]:
     anything else, including every body only :func:`_lenient_json` recovers.
     See test_json_fence_needing_a_repair_is_lenient."""
     try:
-        obj = json.loads(body.strip(), strict=False)
+        obj = _loads(body.strip())
     except (ValueError, RecursionError):
         return None
     if not isinstance(obj, dict) or frozenset(obj) not in _EXACT_CALL_KEY_SETS:
@@ -581,7 +658,8 @@ def _reject_constant(name: str):
     raise ValueError(name)
 
 
-_GRAMMAR_DECODER = json.JSONDecoder(parse_constant=_reject_constant)
+_GRAMMAR_DECODER = json.JSONDecoder(parse_constant=_reject_constant,
+                                    object_pairs_hook=_no_duplicate_keys)
 
 
 def _skip_opt_ws(text: str, i: int) -> int:
@@ -1037,6 +1115,15 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
     and the whole response is nothing but recognised calls and whitespace.
     Prose, a heading, a wrapper tag or a thinking block anywhere in the
     response keeps every name-gated call lenient.
+
+    A call that cannot be read one way only is no call, and nothing inside
+    it is one either: an object that writes a key twice, a string whose
+    backslashes may be raw or escapes (:func:`_fix_unescaped_backslashes`), a
+    call found inside the body of a ``<tool_call>`` block that does not read
+    that stops before the body's end, and a Gemma 4 call whose object never
+    closes, has no closing marker, does not read, or is followed by a closing
+    marker that closes nothing (the call's strings may run on to it): such a
+    Gemma call owns its text, unless it stands inside a call read in the text.
     """
     if llama3:
         return _with_llama3_call(text, tool_names, schemas=schemas, strict=strict,
@@ -1091,7 +1178,7 @@ def _kimi_text_calls(text: str, tool_names: Optional[set],
     owned = [(c.start, c.end) for c in calls]
     taken = owned + _code_spans(text) + reasoning_spans(text, owned)
     found: list[ToolCall] = []
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(object_pairs_hook=_no_duplicate_keys)
     tries = 0
     for m in _RE_KIMI_TEXT_CALL.finditer(text):
         if m.group(1) not in tool_names or any(s <= m.start() < e for s, e in taken):
@@ -1177,6 +1264,24 @@ def _in_open_code(text: str, i: int) -> bool:
     return text.count("`", line, i) % 2 == 1
 
 
+# What may follow a call inside the body of a <tool_call> block that does not
+# read: white space and stray closing braces or brackets.
+_RE_CLOSING_ONLY = re.compile(r"[\s}\]]*")
+
+
+def _gemma_stray_close(text: str, pos: int) -> int:
+    """The end of a Gemma call's closing marker that stands in *text* after
+    *pos* and before the next Gemma call opening, else -1. After a Gemma
+    call that ends at *pos*, such a marker closes nothing: the call's text
+    may go on up to it, past a ``<|"|>}<tool_call|>`` written inside one of
+    its strings."""
+    close = text.find(gemma_call.CLOSE, pos)
+    if close < 0:
+        return -1
+    opening = text.find(gemma_call.OPEN, pos, close)
+    return -1 if opening >= 0 else close + len(gemma_call.CLOSE)
+
+
 def _parse_passes(text: str, tool_names: Optional[set],
                   natives: list[ToolCall], *, grammar_closed: bool = False) -> list[ToolCall]:
     """The calls of *text* read by every pass but the native one, with the
@@ -1195,7 +1300,11 @@ def _parse_passes(text: str, tool_names: Optional[set],
                                beside=_beside_args(body) if body else {}))
         seen_spans.append((start, end))
 
-    # 0. Gemma 4 calls: their strings hold any text, call syntax included.
+    # 0. Gemma 4 calls: their strings hold any text, call syntax included. A
+    #    head whose call cannot be read owns its text (gemma_owned) unless it
+    #    stands inside a call read in the text: its object, or the rest of
+    #    the text when the object never closes.
+    gemma_owned: list[tuple[int, int]] = []
     gemma_budget = _MAX_UNFINISHED_SCANS
     for head in _RE_GEMMA_HEAD.finditer(text):
         if _overlaps(head.start(), head.end()):
@@ -1205,26 +1314,49 @@ def _parse_passes(text: str, tool_names: Optional[set],
         gemma_budget -= 1
         open_at = head.end() - 1
         body_end = gemma_call.object_end(text, open_at)
-        if body_end < 0 or _GEMMA_QUOTE not in text[open_at:body_end]:
+        if body_end < 0:
+            if _GEMMA_QUOTE not in text[open_at:]:
+                continue
+            gemma_owned.append((head.start(), len(text)))
+            break
+        if _GEMMA_QUOTE not in text[open_at:body_end]:
             continue
         j = body_end
         while j < len(text) and text[j].isspace():
             j += 1
         closer = _RE_TOOL_MARKER.match(text, j)
         if closer is None:
+            gemma_owned.append((head.start(), body_end))
             continue
         args = _parse_gemma_args(text[open_at:body_end])
-        if args is not None:
-            _accept(head.group(1), args, text[head.start():closer.end()],
-                    head.start(), closer.end())
+        if args is None:
+            gemma_owned.append((head.start(), closer.end()))
+            continue
+        stray = _gemma_stray_close(text, closer.end())
+        if stray >= 0:
+            gemma_owned.append((head.start(), stray))
+            continue
+        _accept(head.group(1), args, text[head.start():closer.end()],
+                head.start(), closer.end())
 
-    # 1. Canonical XML wrapper
+    # 1. Canonical XML wrapper. The body of a block that does not read
+    #    (broken) is read by the later passes only as a whole: a call they
+    #    find in it must run to the body's end, only closing braces or
+    #    brackets after it.
+    broken: list[tuple[int, int]] = []
     for start, end, name_attr, body in _iter_xml_tool_calls(text):
         if _overlaps(start, end):
             continue
         parsed = _try_parse_body(body, name_attr)
         if parsed is not None:
             _accept(parsed[0], parsed[1], text[start:end], start, end, body=body)
+        else:
+            broken.append((end - len(_TC_CLOSE) - len(body), end - len(_TC_CLOSE)))
+
+    def _cuts_body(start: int, end: int) -> bool:
+        return any(bs <= start < be and end < be
+                   and _RE_CLOSING_ONLY.fullmatch(text, end, be) is None
+                   for bs, be in broken)
     ended = _grammar_ended_block(text) if grammar_closed else None
     if ended is not None and not _overlaps(ended[0], ended[1]):
         start, end, name, args, body = ended
@@ -1237,7 +1369,7 @@ def _parse_passes(text: str, tool_names: Optional[set],
     # 2. Fenced blocks: ```tool_call/```tool_code are explicit; ```json and a
     #    bare ``` are accepted only when the name matches a real tool.
     for start, end, lang, body in _iter_fenced_blocks(text):
-        if _overlaps(start, end):
+        if _overlaps(start, end) or _cuts_body(start, end):
             continue
         parsed = _try_parse_body(body, None)
         if parsed is None:
@@ -1255,7 +1387,7 @@ def _parse_passes(text: str, tool_names: Optional[set],
 
     # 3. Marker-variant wrappers (mangled <|tool_call> dialects)
     for start, end, prefix_name, raw_body in _iter_marker_variant_calls(text, _last_close):
-        if _overlaps(start, end):
+        if _overlaps(start, end) or _cuts_body(start, end):
             continue
         # "call:tool_call" is wrapper noise, not a tool name
         if prefix_name and prefix_name.lower() == "tool_call":
@@ -1279,7 +1411,7 @@ def _parse_passes(text: str, tool_names: Optional[set],
     # 3b. Mistral [TOOL_CALLS] token followed by a JSON list or object. The
     #     calls after the first sit at the end of the wrapper with no span.
     for start, end, items in _iter_mistral_calls(text):
-        if _overlaps(start, end):
+        if _overlaps(start, end) or _cuts_body(start, end):
             continue
         _accept(items[0][0], items[0][1], text[start:end], start, end)
         for name, args in items[1:]:
@@ -1288,13 +1420,20 @@ def _parse_passes(text: str, tool_names: Optional[set],
     # 4. Bare top-level JSON object - name-gated, opt-in via tool_names
     if tool_names is not None:
         for start, end, chunk in _iter_top_level_json_objects(text, _last_close):
-            if _overlaps(start, end):
+            if _overlaps(start, end) or _cuts_body(start, end):
                 continue
             parsed = _try_parse_body(chunk, None)
             if parsed is not None and parsed[0] in tool_names:
                 _accept(parsed[0], parsed[1], chunk, start, end, lenient=True,
                         body=chunk)
                 gated.append((calls[-1], _exact_call_object(chunk) is not None))
+
+    for s, e in gemma_owned:
+        if any(c.start < s < c.end for c in calls):
+            continue
+        calls[:] = [c for c in calls if not s <= c.start < e]
+        gated[:] = [(c, exact) for c, exact in gated if not s <= c.start < e]
+        seen_spans.append((s, e))
 
     # A name-gated call is trusted only when every name-gated call in the
     # response is an exact call object AND the response holds nothing but the
