@@ -58,3 +58,9 @@ def test_high_noise_steps_take_the_steps_range_in_the_workflow_and_the_route():
         nw._param("image", "high_noise_steps", 5)
     le = [m.le for m in VideoRequest.model_fields["high_noise_steps"].metadata if hasattr(m, "le")]
     assert le == [ss.NATIVE_STEPS_MAX]
+
+
+def test_a_saved_video_workflow_and_the_route_take_the_same_clip_length():
+    from localm.plugins.media_config import REQUEST_RANGES
+    low, high, _text = REQUEST_RANGES["seconds"]
+    assert nw.PARAMS["video"]["seconds"][1:] == (low, high)

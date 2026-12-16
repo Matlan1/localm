@@ -609,7 +609,7 @@ def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, diffusion_model, va
 @click.option("--negative", default=None,
               help="Negative prompt (default suppresses blur/watermarks).")
 @click.option("-d", "--duration", default=5.0, show_default=True,
-              help="Clip length in seconds, 1 to 20 (snapped to Wan's 4k+1 frame "
+              help="Clip length in seconds, 0.1 to 20 (snapped to Wan's 4k+1 frame "
                    "rule; ~5s is the model's native length).")
 @click.option("--fps", default=24, show_default=True, help="Frame rate.")
 @click.option("--width", type=int, default=None,

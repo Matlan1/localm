@@ -485,7 +485,7 @@ def media_keep_check(request):
 REQUEST_RANGES = {
     "denoise": (0.0, 1.0, "Denoise must be between 0 and 1"),
     "duration_seconds": (1.0, 3600.0, "Duration must be between 1 and 3600 seconds"),
-    "seconds": (1.0, 20.0, "Duration must be between 1 and 20 seconds"),
+    "seconds": (0.1, 20.0, "Duration must be between 0.1 and 20 seconds"),
 }
 
 

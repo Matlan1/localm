@@ -736,7 +736,7 @@
           <label data-i18n="video.negativePromptLabel">Negative prompt (optional - default suppresses blur/distortion/watermarks)</label>
           <textarea id="video-negative" rows="1" placeholder="default" data-i18n-placeholder="mediaGallery.defaultPlaceholder"></textarea>
           <div class="grid2">
-            <div><label data-i18n="mediaGallery.durationLabel">Duration (seconds)</label><input type="number" id="video-seconds" value="5" min="1" max="20" step="1"></div>
+            <div><label data-i18n="mediaGallery.durationLabel">Duration (seconds)</label><input type="number" id="video-seconds" value="5" min="0.1" max="20" step="any"></div>
             <div><label data-i18n="video.fpsLabel">FPS</label><input type="number" id="video-fps" value="24" min="8" max="60" step="1"></div>
             <div><label data-i18n="video.startImageLabel">Start image (optional, image-to-video)</label><input type="text" id="video-image" placeholder="a generated image or an uploaded file" spellcheck="false" data-i18n-placeholder="video.startImagePlaceholder"></div>
             <div><label data-i18n="video.endImageLabel">End image (optional, last frame)</label><input type="text" id="video-end-image" placeholder="a generated image or an uploaded file" spellcheck="false" data-i18n-placeholder="video.startImagePlaceholder"><div class="sub" id="video-end-image-hint" hidden></div></div>
