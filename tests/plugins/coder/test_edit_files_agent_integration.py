@@ -16,6 +16,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from localm.storekit import replace_file
+from localm.plugins.coder.agent import persistence as persistence_module
 from localm.plugins.coder.agent import Agent, _SCOPED_TOOLS
 from localm.plugins.coder.agent.constants import (
     _MUTATING_TOOLS, _UNDOABLE_TOOLS, _call_target_paths,
@@ -188,14 +190,12 @@ class TestUndoAndTracking:
             _call("edit_files", edits=[_swap("src/main.py"), _swap("secrets.txt")]),
             interactive=False)
 
-        real = Path.write_bytes
-
-        def failing(self, data):
-            if self.name == "secrets.txt":
+        def failing(path, data):
+            if path.name == "secrets.txt":
                 raise OSError("read-only filesystem")
-            return real(self, data)
+            return replace_file(path, data)
 
-        monkeypatch.setattr(Path, "write_bytes", failing)
+        monkeypatch.setattr(persistence_module, "replace_file", failing)
         msg = agent.undo()
         assert "did NOT fully succeed" in msg
         assert "secrets.txt" in msg

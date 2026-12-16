@@ -6,10 +6,22 @@ report only when automatic diagnostics are allowed (see its docstring).
 
 from __future__ import annotations
 
+import logging
 import sys
 import threading
 
 import localm.bugreport as _br
+
+logger = logging.getLogger("localm.bugreport.handlers")
+
+
+def _log_uncaught(where: str, exc_type, exc, tb) -> None:
+    """Record an uncaught exception in the log, with its traceback, before any
+    report is built. Never raises."""
+    try:
+        logger.error("uncaught exception in %s", where, exc_info=(exc_type, exc, tb))
+    except Exception:
+        pass
 
 
 # --------------------------------------------------------------------------- #
@@ -32,6 +44,7 @@ def _handle_main_exception(exc_type, exc, tb) -> None:
     if issubclass(exc_type, KeyboardInterrupt):
         sys.__excepthook__(exc_type, exc, tb)
         return
+    _log_uncaught("the main thread", exc_type, exc, tb)
     try:
         interactive = _br.stdin_is_interactive()
         _br.report_failure(
@@ -50,8 +63,10 @@ def _handle_thread_exception(args) -> None:
     exc = getattr(args, "exc_value", None)
     if exc is None or isinstance(exc, SystemExit):
         return
+    tname = getattr(getattr(args, "thread", None), "name", "?")
+    _log_uncaught(f"thread '{tname}'", getattr(args, "exc_type", type(exc)), exc,
+                  getattr(args, "exc_traceback", None))
     try:
-        tname = getattr(getattr(args, "thread", None), "name", "?")
         _br.report_failure(
             summary=f"a background task crashed (thread '{tname}')",
             reason=str(exc), error=exc, context={"thread": tname},
@@ -94,6 +109,7 @@ def install_asyncio_handler(loop) -> bool:
             if exc is None:
                 loop.default_exception_handler(ctx)   # message-only: keep default
                 return
+            _log_uncaught("an asyncio task", type(exc), exc, exc.__traceback__)
             try:
                 _br.report_failure(
                     summary="an async task crashed",

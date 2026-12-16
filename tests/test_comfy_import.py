@@ -383,3 +383,16 @@ def test_a_custom_sampler_with_a_cfg_guider_keeps_cfg_and_both_prompts():
     assert wf["params"]["negative_prompt"] == "fog"
     assert any("denoise 0.6" in n for n in report["notes"])
     assert report["unsupported"] == []
+
+
+def test_import_reads_prompt_on_second_combine_branch():
+    api = _flux_api()
+    api["70"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "style", "clip": ["11", 0]}}
+    api["71"] = {"class_type": "ConditioningCombine",
+                 "inputs": {"conditioning_1": ["70", 0], "conditioning_2": ["26", 0]}}
+    api["3"]["inputs"]["positive"] = ["71", 0]
+    wf, report = ci.convert(api, "image", reg={})
+    notes = " ".join(report["notes"])
+    assert wf["params"]["prompt"] == "style"
+    assert "a further prompt joined on the positive side" in notes
+    assert "not connected" not in notes

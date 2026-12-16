@@ -23,6 +23,10 @@ class BaseLLMBackend(ABC):
     # Subclasses pointing at a local GBNF-capable server set this to True
     supports_grammar: bool = False
 
+    # True when the model server fits a reply limit longer than its context
+    # window leaves to the room there is, instead of refusing the request.
+    clamps_reply_limit: bool = False
+
     def grammar_marker_tokens(self) -> bool:
         """True when this backend runs on the llama.cpp runtime of this machine
         and that runtime keeps tokens named in a grammar's token rule out of every

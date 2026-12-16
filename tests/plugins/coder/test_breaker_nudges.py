@@ -201,8 +201,9 @@ def test_the_tool_streak_breaker_nudges_and_a_changed_method_finishes_the_run(tm
     agent = _agent(tmp_path, *JSON, max_turns=20)
     fails = [_tc("edit_file", path="tic_tac_toe.py", old=f"def check_winner{i}(self)",
                  new="def check_winner(self):") for i in range(4)]
+    read = _tc("read_file", path="tic_tac_toe.py")
     fixed = _tc("write_file", path="tic_tac_toe.py", content="def f():\n    return 2\n")
-    result = _run(agent, TASK, fails + [fixed, "Done: the file is written."])
+    result = _run(agent, TASK, fails + [read, fixed, "Done: the file is written."])
     nudge = [u for u in _users(agent) if "[loop] edit_file has now failed 4 times in a row" in u]
     assert nudge and "read_file" in nudge[0] and "write_file" in nudge[0]
     assert "circuit breaker" not in result
@@ -256,7 +257,7 @@ def test_the_write_loop_breaker_stays_quiet_while_the_file_changes(tmp_path):
     (tmp_path / "tic_tac_toe.py").write_text("def f():\n    return 1\n", encoding="utf-8")
     (tmp_path / "notes.txt").write_text("\n".join(f"a{i}" for i in range(20)), encoding="utf-8")
     agent = _agent(tmp_path, *JSON, max_turns=40)
-    replies = []
+    replies = [_tc("read_file", path="tic_tac_toe.py")]
     for cycle in _write_loop_replies(4)[::4]:
         replies += [cycle, _tc("write_file", path="tic_tac_toe.py",
                                content=f"def f():\n    return {len(replies)}\n")]

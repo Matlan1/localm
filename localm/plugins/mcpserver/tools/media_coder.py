@@ -689,7 +689,6 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     always_confirm=cfg.always_confirm,
                     session_mode=cfg.session_mode, gen_kw=cfg.gen_kw,
                     browser_enabled=coder_runner.browser_enabled(),
-                    max_tokens_explicit=cfg.max_tokens_explicit,
                     server_side=True, language_context=language_context)
             from localm.plugins.coder.turn_limit import FOR_MCP
             agent.turn_limit_reader = FOR_MCP

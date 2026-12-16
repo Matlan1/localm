@@ -3958,7 +3958,7 @@ function nativeFieldOptions(name, data) {
   const s = data.slots || {};
   return { native_model: data.models, native_clip_l: s.clip_l, native_clip_g: s.clip_g,
            native_t5xxl: s.t5xxl, native_llm: s.llm, native_vae: s.vae,
-           native_clip_vision: s.clip_vision };
+           native_clip_vision: s.clip_vision, native_high_noise_model: data.models };
 }
 
 /** Put a dropdown of registered models in front of each native model text
@@ -3969,8 +3969,8 @@ export async function enhanceNativeModelFields(name, controls) {
   const route = NATIVE_MODEL_ROUTES[name];
   if (!route) return;
   const keys = new Set(["native_model", "native_clip_l", "native_clip_g", "native_t5xxl",
-    "native_llm", "native_vae", "native_clip_vision", "native_dit", "native_text_encoder",
-    "native_lm"]);
+    "native_llm", "native_vae", "native_clip_vision", "native_high_noise_model", "native_dit",
+    "native_text_encoder", "native_lm"]);
   const targets = controls.filter((c) => keys.has(c.field.key));
   if (!targets.length) return;
   let data;

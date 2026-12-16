@@ -3,7 +3,7 @@
 //
 // loadClientPlugins() in the GUI (localm/plugins/gui/static/app.js) imports this
 // module for the active jobs plugin and calls register(ctx) with
-//   ctx = { registerTTS, toast, authHeaders, voicesChanged }.
+//   ctx = { registerTTS, toast, authHeaders, voicesChanged, fitTable }.
 // We use ctx.toast(msg, isError) for notifications and ctx.authHeaders() (bearer
 // + content-type) on every fetch.
 //
@@ -134,6 +134,7 @@ export function register(ctx) {
   const toast = typeof ctx.toast === "function" ? ctx.toast : () => {};
   const authHeaders =
     typeof ctx.authHeaders === "function" ? ctx.authHeaders : () => ({});
+  const fitTable = typeof ctx.fitTable === "function" ? ctx.fitTable : () => {};
 
   // Build (or find) the #view-jobs section inside the GUI views container.
   const main = document.getElementById("main") || document.body;
@@ -230,6 +231,7 @@ export function register(ctx) {
     for (const job of jobs) tbody.appendChild(renderJob(job));
     table.appendChild(tbody);
     listEl.appendChild(table);
+    fitTable(listEl);
   }
 
   // A row action button. Inside a dense .data-table the compact `.data-table

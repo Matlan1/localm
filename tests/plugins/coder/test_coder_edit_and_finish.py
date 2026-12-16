@@ -346,6 +346,7 @@ def test_work_written_through_patch_mode_or_a_shell_is_not_sent_back(tmp_path):
     (tmp_path / "calc.py").write_text("# calc\n", encoding="utf-8")
     patched = _make_agent(tmp_path, max_turns=6, patch_mode=True)
     with _scripted(patched, [
+        _call("read_file", {"path": "calc.py"}),
         _call("write_file", {"path": "calc.py", "content": "def add(a, b):\n    return a + b\n"}),
         _CODE_REPLY,
     ]):

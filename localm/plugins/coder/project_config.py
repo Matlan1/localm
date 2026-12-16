@@ -14,7 +14,8 @@ always_confirm  = ["run_shell", "run_shell_background"]  # prompt even under aut
 memory_file     = ".localcoder/memory.md" # replaces the default memory search order;
                                           # relative to the project root, must stay
                                           # inside it
-max_tokens      = 2048
+# max_tokens    = 4096                    # tokens per reply; unset: the server's limit,
+                                          # grown on its own when a reply is cut off
 temperature     = 0.7
 repeat_penalty  = 1.0                     # positive number; the coder sends 1.0 (no
                                           # penalty) to a localm server unless set here

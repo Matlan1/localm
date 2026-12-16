@@ -13,6 +13,7 @@ import { createNativeWorkflowCard, nwfNumber, nwfSetField, nwfSetSelect } from "
 import { chatPageModelChoice } from "../app/slash.js";
 import { hideStop, showStop } from "./images.js";
 import { modelOverrides } from "./workflow.js";
+import { clearWorkflowFields, collectWorkflowFields, refreshWorkflowFields, workflowTakesRole, workflowPanelHooks } from "../app/workflow-fields.js";
 
 /* ================================================================ */
 /*  Video library                                                    */
@@ -49,6 +50,7 @@ const videoGallery = createGallery({
     $("video-prompt").value = m.prompt || "";
     $("video-negative").value = m.negative_prompt || "";
     $("video-image").value = m.input_image || "";
+    $("video-end-image").value = (m.input_files || {}).end_image || m.end_image || "";
     $("video-seconds").value = m.seconds ?? "";
     $("video-fps").value = m.fps ?? "";
     $("video-width").value = m.width ?? "";
@@ -170,6 +172,15 @@ export async function refreshVideoBackend() {
     const input = $(id);
     if (input) input.placeholder = t(key);
   }
+  const comfyLoras = $("video-comfy-loras");
+  if (comfyLoras) comfyLoras.hidden = native;
+  if (native) {
+    clearWorkflowFields("video", "video-workflow-fields");
+    setEndImageAvailable(true, "", t("video.endImageNative"));
+  } else {
+    refreshVideoWorkflowFields();
+    videoModelPicker.lorasInto(comfyLoras);
+  }
   if (native) {
     $("video-width").placeholder = t("video.defaultPlaceholder", { value: rec.width });
     $("video-height").placeholder = t("video.defaultPlaceholder", { value: rec.height });
@@ -183,6 +194,28 @@ export async function refreshVideoBackend() {
 /*  Generation                                                       */
 /* ================================================================ */
 
+/* Loaders the page's Start and End image fields cover. */
+const VIDEO_ROLE_COVERED = (m) => m.role === "start_image" || m.role === "end_image";
+
+/* Enable or disable the End image field, with *why* (disabled) or *note*
+   (enabled) shown under it. */
+function setEndImageAvailable(available, why = "", note = "") {
+  const input = $("video-end-image");
+  const hint = $("video-end-image-hint");
+  if (!input || !hint) return;
+  input.disabled = !available;
+  hint.textContent = available ? note : why;
+  hint.hidden = !hint.textContent;
+}
+
+/* Read the active ComfyUI workflow's own inputs into this page. */
+export async function refreshVideoWorkflowFields() {
+  if (videoBackend.active === "native") return;
+  await refreshWorkflowFields("video", "video-workflow-fields", VIDEO_ROLE_COVERED);
+  setEndImageAvailable(workflowTakesRole("video", "end_image"), t("video.endImageNoInput"));
+}
+workflowPanelHooks.video = refreshVideoWorkflowFields;
+
 $("video-generate").onclick = async () => {
   const promptText = $("video-prompt").value.trim();
   if (!promptText) { toast(t("video.enterPrompt"), true); return; }
@@ -192,6 +225,8 @@ $("video-generate").onclick = async () => {
   if (negative) body.negative_prompt = negative;
   const image = $("video-image").value.trim();
   if (image) body.input_image = image;
+  const endImage = $("video-end-image").disabled ? "" : $("video-end-image").value.trim();
+  if (endImage) body.end_image = endImage;
   for (const [field, id] of [["seconds", "video-seconds"], ["fps", "video-fps"],
                              ["width", "video-width"], ["height", "video-height"],
                              ["seed", "video-seed"], ["steps", "video-steps"],
@@ -200,6 +235,11 @@ $("video-generate").onclick = async () => {
     if (v !== "" && !Number.isNaN(Number(v))) body[field] = Number(v);
   }
   const native = videoBackend.active === "native";
+  if (!native) {
+    const fields = collectWorkflowFields("video", { start_image: image, end_image: endImage });
+    if (fields.error) { toast(fields.error, true); return; }
+    Object.assign(body, fields);
+  }
   if (native && videoWorkflowCard.pending) {
     $("video-generate").disabled = true;
     let ready;
@@ -230,12 +270,14 @@ $("video-generate").onclick = async () => {
 };
 
 /* The model fields Generate sends: the native picker's models and LoRAs on the
-   native backend, the workflow panel's model picks on ComfyUI (none when
-   nothing was picked). */
+   native backend; on ComfyUI the workflow panel's model picks and the LoRAs
+   (each left out when empty). */
 function videoModelFields(native) {
   if (native) return videoModelPicker.choice();
   const picks = modelOverrides.video;
-  return picks && Object.keys(picks).length ? { model_overrides: picks } : {};
+  const { loras } = videoModelPicker.choice();
+  return { ...(picks && Object.keys(picks).length ? { model_overrides: picks } : {}),
+           ...(loras ? { loras } : {}) };
 }
 
 /* The model fields of this page's pick for the chat's /generate-video, read
