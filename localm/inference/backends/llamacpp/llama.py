@@ -4784,6 +4784,26 @@ class LlamaCpp:
         context; None when that creation logged none."""
         return self._compute_bytes
 
+    # Bytes the live context's compute buffer held below its logged size at the last
+    # compute_buffer_released reading; 0 before any.
+    compute_released_last = 0
+
+    def compute_buffer_released(self) -> int:
+        """Bytes of the live context's device compute buffer that llama.cpp
+        released for the graph in hand and takes back at a larger batch: its
+        logged size (:meth:`compute_buffer_bytes`) less what it holds now
+        (``_breakdown.read_live_compute``), at least 0; 0 when either cannot
+        be read. Kept as ``compute_released_last``. Must not run while
+        another thread decodes on the live context (the context-growth gate
+        runs on the decoding thread). Never raises."""
+        from . import _breakdown
+        logged = self._compute_bytes
+        held = (_breakdown.read_live_compute(self._ctx_ptr)
+                if self._ctx_ptr and isinstance(logged, int) else None)
+        released = max(0, int(logged) - int(held)) if isinstance(held, int) and logged else 0
+        self.compute_released_last = released
+        return released
+
     @_alloc_guard.replaces_context
     def _new_slots_context(self, model, target: int, offload_kqv: bool) -> None:
         """Free the live context and create an empty one of *target* cells for

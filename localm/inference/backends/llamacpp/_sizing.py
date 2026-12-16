@@ -2361,7 +2361,9 @@ class VramSizingMixin:
         A charge of zero or less (a shrink, or a same-size recreate with the KV
         cache in VRAM and no larger compute buffer) answers True. The only limit
         is the free VRAM read now less what Windows moved of this model out of
-        VRAM (:meth:`_free_vram_to_grow`, :func:`grow_fits`); this process's
+        VRAM (:meth:`_free_vram_to_grow`) and less the part of the live
+        compute buffer llama.cpp released for the graph in hand
+        (:meth:`_compute_released`), :func:`grow_fits`; this process's
         Windows video memory budget is not consulted.
 
         The charge depends on WHERE the currently-resident KV lives. When it is
@@ -2390,6 +2392,7 @@ class VramSizingMixin:
         free = self._free_vram_to_grow(settle=True)
         if free is None:
             return None  # can't measure (no torch / no GPU) - keep the default (VRAM)
+        free = max(0, free - self._compute_released(read=True))
         parts = self._ctx_grow_charge(n_ctx, current_ctx, gpu_layers)
         if parts is None:
             return None
@@ -2750,6 +2753,23 @@ class VramSizingMixin:
             return "fits_without_carry"
         return "no"
 
+    def _compute_released(self, read: bool) -> int:
+        """Bytes of the live context's compute buffer that llama.cpp released
+        for the graph in hand and takes back at a larger batch
+        (``LlamaCpp.compute_buffer_released``, read now with *read*, else
+        the last reading ``compute_released_last``); 0 without a model or a
+        reading. Never raises."""
+        llm = getattr(self, "_llm", None)
+        try:
+            if read:
+                fn = getattr(llm, "compute_buffer_released", None)
+                got = fn() if callable(fn) else 0
+            else:
+                got = getattr(llm, "compute_released_last", 0)
+            return got if isinstance(got, int) and got > 0 else 0
+        except Exception:
+            return 0
+
     def _vram_pushed_out(self, settle: bool = False) -> int:
         """Bytes of the loaded model's video memory Windows holds in shared
         system memory now instead of VRAM, read settled with *settle*. 0
@@ -2793,6 +2813,7 @@ class VramSizingMixin:
         free = self._free_vram_to_grow()
         if free is None:
             return None
+        free = max(0, free - self._compute_released(read=False))
         parts = self._ctx_grow_charge(int(live_n_ctx), int(live_n_ctx), gpu_layers,
                                       measure=False)
         if parts is None:
