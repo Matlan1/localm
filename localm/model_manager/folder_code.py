@@ -22,7 +22,10 @@ AUTO_MAP_FILES = ("config.json", "tokenizer_config.json", "preprocessor_config.j
 TRANSFORMERS_FIRST = frozenset({"kimi_linear"})
 # Model types localm has its own classes for, used instead of the folder's code
 # while ``hf_trust_remote_code`` is off.
-LOCALM_OWN_TYPES = frozenset({"ouro"})
+LOCALM_OWN_TYPES = {
+    "ouro": "localm.inference.backends._hf_ouro",
+    "qwen": "localm.inference.backends._hf_qwen_v1",
+}
 # Files that are code or compiled code.
 CODE_SUFFIXES = (".py", ".c", ".cc", ".cpp", ".cu", ".cuh", ".h", ".hpp", ".so", ".dll",
                  ".dylib", ".pyd")

@@ -2092,9 +2092,10 @@ class HFWorker:
         torch = _require_torch()
         if transformers_classes:
             from localm.model_manager import folder_code
-            if _config_model_type(self.model_path) in folder_code.LOCALM_OWN_TYPES:
-                from localm.inference.backends import _hf_ouro
-                _hf_ouro.register()
+            own_module = folder_code.LOCALM_OWN_TYPES.get(_config_model_type(self.model_path))
+            if own_module is not None:
+                import importlib
+                importlib.import_module(own_module).register()
         from localm.inference.backends import _st_plan
         self._st_plan = (_st_plan.load_plan(self.model_path)
                          if self.task == "chat" else None)
