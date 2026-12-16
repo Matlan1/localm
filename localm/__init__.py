@@ -249,9 +249,9 @@ def _put_back(root: str, folder: str, update: str, window: bool) -> int:
 
 def _release_launcher() -> None:
     """On Windows, take the command program that started this process (such as
-    ``Scripts\\localm.exe``, which Python reads as a zip) off ``sys.path`` and drop the
-    import caches that keep it open, so that a repair or an update can replace it while
-    this process runs. Does nothing when no such entry is there."""
+    ``Scripts\\localm.exe``, which Python reads as a zip) off ``sys.path`` and drop what
+    the import system caches of it and keeps open, so that a repair or an update can
+    replace it while this process runs. Does nothing when no such entry is there."""
     if os.name != "nt":
         return
     scripts = os.path.normcase(os.path.dirname(sys.executable or ""))

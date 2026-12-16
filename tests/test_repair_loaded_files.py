@@ -214,11 +214,11 @@ def test_a_journal_that_names_files_outside_the_venv_or_a_copy_elsewhere_is_refu
         journal.write_text(json.dumps(line) + "\n", encoding="utf-8")
         with pytest.raises(OSError, match=said):
             uc.aside_state(venv)
-    journal.write_text(json.dumps({"copy": str(tmp_path / "somewhere" / ".venv-x-deps"), "snapshot": ""}) + "\n",
+    journal.write_text(json.dumps({"copy": str(tmp_path / "somewhere" / "..venv-x-deps"), "snapshot": ""}) + "\n",
                        encoding="utf-8")
     with pytest.raises(OSError, match="not beside it"):
         uc.aside_state(venv)
-    journal.write_text(json.dumps({"copy": str(tmp_path / ".venv-repair-venv-deps"),
+    journal.write_text(json.dumps({"copy": str(uc._venv_copy_path(venv, tmp_path / "repair-venv", "deps")),
                                    "snapshot": str(tmp_path / "someone-elses-folder")}) + "\n", encoding="utf-8")
     with pytest.raises(OSError, match="was not made for"):
         uc.aside_state(venv)
@@ -348,7 +348,7 @@ def test_without_the_kept_copy_the_files_are_only_moved_back_and_that_is_said(re
     root, _run = repair
     venv = root / ".venv"
     uc._journal_write(venv, {"dist": "alpha"})
-    uc._journal_write(venv, {"copy": str(root / ".venv-gone-deps"), "snapshot": ""})
+    uc._journal_write(venv, {"copy": str(uc._venv_copy_path(venv, root / "gone", "deps")), "snapshot": ""})
     moved = uc.move_replaced_aside(venv, [("alpha", "1.0", False)])
     assert moved and not (site(root) / LIBRARY).exists()
     (site(root) / LIBRARY).write_bytes(b"half of a new library")
@@ -409,7 +409,8 @@ def test_the_installs_own_package_and_path_files_and_pyvenv_cfg_are_never_moved(
     assert uc.put_back_aside(venv) == []
 
 
-ORIGINAL = (Path(os.environ["SystemRoot"]) / "System32" / "ping.exe").read_bytes()
+ORIGINAL = ((Path(os.environ["SystemRoot"]) / "System32" / "ping.exe").read_bytes()
+            if os.name == "nt" else b"")
 
 
 class Killed(BaseException):
@@ -667,7 +668,10 @@ def test_a_repair_killed_after_the_move_is_put_back_by_the_next_start_and_repair
     assert updater_parts._reinstall_deps(root, runner=run, say=said.append) == (
         "reinstalled localm and its dependencies")
     assert imported(root, VERSION) == "2"
-    assert not (root / ".venv.localm-replaced").exists()
+    # What this process still has loaded or mapped waits for a later repair; nothing else.
+    assert not uc.aside_open(venv)
+    left = {p.name.split("-", 1)[-1] for p in (root / ".venv.localm-replaced").rglob("*") if p.is_file()}
+    assert left <= {Path(LIBRARY).name, "data.txt"}
     assert not (root / ".localm-update" / "job.json").exists()
 
 
