@@ -202,11 +202,15 @@ def unused_candidates(names: Sequence[str]) -> list[str]:
 
 
 def loader_identity() -> str:
-    """What the GGUF answers of this module depend on: the llama.cpp runtime installed now
-    (backend, build, and the size and time of its library), as a short string. A scan stores
-    it, and a different one means the scan is old."""
-    from localm.setup_llama import installed_runtime_identity
-    return "llama.cpp " + "/".join("-" if p is None else str(p) for p in installed_runtime_identity())
+    """What the GGUF answers of this module depend on: the llama.cpp runtime the check loads
+    (backend, build, and the size and time of its library), as a short string; ``none`` when no
+    runtime resolves. A scan stores it, and a different one means the scan is old. Raises OSError
+    when the library of the runtime in use cannot be read."""
+    from localm.setup_llama import runtime_in_use_identity
+    parts = runtime_in_use_identity()
+    if parts is None:
+        return "llama.cpp none"
+    return "llama.cpp " + "/".join("-" if p is None else str(p) for p in parts)
 
 
 def transformers_identity() -> str:
@@ -233,7 +237,12 @@ def check_gguf(path, names: Sequence[str], architecture: Optional[str], report, 
     (``checked``). *label* names the model in the report when *path* is a repaired copy of it. Sets
     ``report.loader`` to the runtime's identity."""
     label = label or path.name
-    report.loader = loader_identity()
+    try:
+        report.loader = loader_identity()
+    except OSError as exc:
+        report.not_judged.append(f"{label}: tensors the loader does not use were not checked (the llama.cpp "
+                                 f"runtime could not be identified: {type(exc).__name__})")
+        return
     answer = ask_loader(path)
     if answer.status == "accepted":
         report.checked.append("llama.cpp accepts the tensor table (it uses every tensor in the file)")

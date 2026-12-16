@@ -203,6 +203,20 @@ def installed_runtime_identity() -> list:
     return identity
 
 
+def runtime_in_use_identity() -> Optional[list]:
+    """What identifies the llama.cpp runtime localm loads right now (:func:`runtime_in_use`): the
+    backend and build recorded in its folder (None when not recorded), then the size and
+    modification time of its library. None when no runtime resolves. Raises OSError when the
+    library file of the resolved runtime cannot be read, so an identity that could not be read is
+    never taken for an unchanged one."""
+    folder = runtime_in_use()["dir"]
+    if folder is None:
+        return None
+    folder = Path(folder)
+    st = (folder / _sl._lib_name()).stat()
+    return [_sl._provisioned_backend(folder), _sl._provisioned_build(folder), st.st_size, st.st_mtime_ns]
+
+
 def _record_backend_choice(target: Path, requested: Optional[str],
                            reason: Optional[str] = None) -> bool:
     """Record that the user chose *requested* and a different backend is

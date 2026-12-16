@@ -426,3 +426,51 @@ def test_stopping_a_child_that_already_exited_does_not_raise():
 
     unread_tensors._stop_tree(psutil, Gone())
     unread_tensors._stop_tree(psutil, ps)
+
+
+def _runtime_folder(tmp_path, monkeypatch, size=10):
+    from localm import setup_llama as sl
+    folder = tmp_path / "rt"
+    folder.mkdir(exist_ok=True)
+    lib = folder / sl._lib_name()
+    lib.write_bytes(b"x" * size)
+    monkeypatch.setattr(sl, "runtime_in_use", lambda: {"dir": str(folder), "source": "LLAMA_CPP_LIB", "backend": None})
+    from localm.setup_llama import runtime_dir
+    monkeypatch.setattr(runtime_dir, "runtime_in_use", lambda: {"dir": str(folder), "source": "LLAMA_CPP_LIB",
+                                                                "backend": None})
+    return lib
+
+
+def test_the_identity_is_the_runtime_in_use_and_changes_when_its_library_changes(tmp_path, monkeypatch):
+    lib = _runtime_folder(tmp_path, monkeypatch)
+    first = unread_tensors.loader_identity()
+    assert first.startswith("llama.cpp ") and "-/-/10/" in first
+    lib.write_bytes(b"y" * 25)
+    assert unread_tensors.loader_identity() != first
+
+
+def test_no_runtime_has_its_own_identity_and_a_new_runtime_makes_the_record_old(tmp_path, monkeypatch):
+    from localm.setup_llama import runtime_dir
+    monkeypatch.setattr(runtime_dir, "runtime_in_use", lambda: {"dir": None, "source": None, "backend": None})
+    assert unread_tensors.loader_identity() == "llama.cpp none"
+    path = write_tiny_llama(tmp_path / "ok.gguf")
+    record = model_scan.result_record(model_scan.scan_model_path(path), model_scan.file_stamp(path))
+    assert record["loader"] == "llama.cpp none"
+    entry = {model_scan.INTEGRITY_KEY: record}
+    assert model_scan.integrity_state(entry, path)[0] == model_scan.STATE_FRESH
+    _runtime_folder(tmp_path, monkeypatch)
+    assert model_scan.integrity_state(entry, path)[0] == model_scan.STATE_STALE
+
+
+def test_a_runtime_whose_library_cannot_be_read_is_not_asked_and_never_counts_as_unchanged(tmp_path, monkeypatch):
+    from localm.setup_llama import runtime_dir
+    monkeypatch.setattr(runtime_dir, "runtime_in_use", lambda: {"dir": str(tmp_path / "gone"), "source": None,
+                                                                "backend": None})
+    asked = []
+    monkeypatch.setattr(unread_tensors, "ask_loader", lambda p: asked.append(p) or LoaderAnswer("accepted"))
+    report = ScanReport(path="m.gguf")
+    unread_tensors.check_gguf(tmp_path / "m.gguf", [], "llama", report, Finding, "medium")
+    assert asked == [] and report.loader is None
+    assert "could not be identified" in report.not_judged[0]
+    record = {"loader": "llama.cpp none"}
+    assert model_scan._loader_now(record["loader"]) == "unreadable" != record["loader"]
