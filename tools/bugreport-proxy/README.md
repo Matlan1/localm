@@ -343,7 +343,7 @@ The Worker is built for the free plans; the paid plan only raises the limits.
   tables are `WITHOUT ROWID`, so a row write is one row and no index is written. A report with 5
   pictures writes at most 3 rows per Class A operation, a counter read 2, a view lease of 20 views 2.
   A day at its three shares is at most 8,000 x 3 + 16,667 x 2 + 5,000 x 2 rows plus those of the
-  sweep, 67,350 rows: under 70% of the 100,000 rows a day of D1 Free (a test adds this up from the
+  sweep, under 68,000 rows: under 70% of the 100,000 rows a day of D1 Free (a test adds this up from the
   statements). A month of days at their shares is at most 2.02 million rows, 4.0% of the 50 million
   the paid plan includes. A refused reserve writes no row.
 - When D1 refuses (the free daily limit is passed; queries fail until 00:00 UTC): text reports are

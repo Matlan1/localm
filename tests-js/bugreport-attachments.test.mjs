@@ -503,12 +503,16 @@ test("the review keeps a picture only when its whole line is still in the text, 
   const a = "a".repeat(64);
   const b = "b".repeat(64);
   const c = "c".repeat(64);
+  const d = "d".repeat(64);
+  const e = "e".repeat(64);
   area.showReview([{ name: "a.png", src: PNG_URL, sha256: a }, { name: "b.png", src: PNG_URL, sha256: b },
-    { name: "c.png", src: PNG_URL, sha256: c }]);
+    { name: "c.png", src: PNG_URL, sha256: c }, { name: "d.png", src: PNG_URL, sha256: d },
+    { name: "e.png", src: PNG_URL, sha256: e }]);
   const text = [piclines(a), `- b.png (image/png, 10 bytes, sha256 ${b}, edited by hand)`,
-    `note: sha256 ${c} was here`].join("\n");
+    `note: sha256 ${c} was here`, `${piclines(d, "d.png")} and more words`].join("\n") + `\u2028${piclines(e, "e.png")}`;
   area.refreshReview(text);
-  assert.deepEqual(Array.from(doc.getElementById("bug-review-pictures").querySelectorAll("img")).map((i) => i.alt), ["a.png"]);
+  assert.deepEqual(Array.from(doc.getElementById("bug-review-pictures").querySelectorAll("img")).map((i) => i.alt),
+    ["a.png", "e.png"]);
 });
 
 test("the blackout editor closes on Escape and gives the focus back", async () => {
