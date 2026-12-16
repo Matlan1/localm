@@ -225,6 +225,25 @@ def test_a_journal_that_names_files_outside_the_venv_or_a_copy_elsewhere_is_refu
             uc.aside_state(venv)
 
 
+@pytest.mark.parametrize("line", ["whole", "cut off"])
+def test_a_move_outside_the_venv_is_refused_in_a_whole_and_in_a_cut_off_line(tmp_path, line):
+    venv = tmp_path / "inst" / ".venv"
+    venv.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim, evil = outside / "victim.txt", outside / "evil.txt"
+    victim.write_text("mine")
+    evil.write_text("not mine")
+    text = json.dumps({"move": [str(victim), str(evil)]})
+    journal = venv.parent / ".venv.localm-replaced" / uc._JOURNAL
+    journal.parent.mkdir()
+    journal.write_text(text + "\n" if line == "whole" else text[:-1], encoding="utf-8")
+    with pytest.raises(OSError, match="names a file outside the venv"):
+        uc.aside_pending(venv)
+    assert uc.put_back_aside(venv)
+    assert victim.read_text() == "mine" and evil.read_text() == "not mine"
+
+
 def test_a_snapshot_is_only_discarded_when_its_copy_names_it_back(repair, tmp_path):
     root, _run = repair
     venv = root / ".venv"

@@ -1472,14 +1472,14 @@ def aside_state(venv: Path) -> dict:
             cut = _CUT_MOVE.search(line)
             if cut:
                 try:
-                    state["moves"].append(tuple(json.loads(f'"{g}"') for g in cut.groups()))
+                    paths = [json.loads(f'"{g}"') for g in cut.groups()]
                 except (ValueError, RecursionError):
-                    pass
+                    continue
+                _add_move(state, venv, *paths)
             continue
         move = entry.get("move")
         if isinstance(move, list) and len(move) == 2 and all(isinstance(m, str) for m in move):
-            _confine_move(venv, move[0], move[1])
-            state["moves"].append((move[0], move[1]))
+            _add_move(state, venv, move[0], move[1])
         elif isinstance(entry.get("displaced"), str):
             if not _inside(Path(entry["displaced"]), _move_aside_dir(venv)):
                 raise OSError(f"the journal {_journal_path(venv)} names a file outside the aside "
@@ -1510,6 +1510,13 @@ def _confine_move(venv: Path, original: str, aside: str) -> None:
             and _inside(Path(aside), aside_dir) and Path(aside).resolve() != aside_dir.resolve()):
         raise OSError(f"the journal {_journal_path(venv)} names a file outside the venv: "
                       f"{original[:200]} -> {aside[:200]}")
+
+
+def _add_move(state: dict, venv: Path, original: str, aside: str) -> None:
+    """Add the journal's move of *original* to *aside* to *state*, the only way a move
+    gets in. Raises OSError as :func:`_confine_move` does."""
+    _confine_move(venv, original, aside)
+    state["moves"].append((original, aside))
 
 
 def _confine_tmp(venv: Path, tmp: str) -> None:
