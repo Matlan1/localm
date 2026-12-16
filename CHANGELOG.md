@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- **Windows: a model no longer crashes its process when it is freed on Intel Xeons with AMX.** On Xeons whose llama.cpp CPU build uses AMX (Sapphire Rapids and newer), that build released the model's weight memory the wrong way, which corrupted the model process's memory: the process crashed whenever a model was freed, for example at an unload or a model switch. localm now loads weights on such a CPU without llama.cpp's extra CPU weight formats; other CPUs and Linux are unchanged.
+
 ## [0.3.6b2] - 2026-12-16
 
 ### Added
