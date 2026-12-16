@@ -33,7 +33,6 @@ def notices_for(request: Request) -> list[dict]:
     if not hs.caller_grants(request, scopes.MODELS_READ):
         return []
     owner = hs.caller_is_operator(request)
-    from localm.config import load_config
     from localm.inference.embedder import _current_spec
     embedding_model = _current_spec()
     show = hs.path_formatter(request)

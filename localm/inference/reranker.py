@@ -262,7 +262,7 @@ def named_embedding_path(name: str, entry: dict) -> Optional[str]:
     return str(path.resolve())
 
 
-def _failed_load(path: str, file_key, exc: BaseException) -> "RerankerUnavailableError":
+def _failed_load(path: str, file_key, exc: BaseException) -> RerankerUnavailableError:
     """Latch *file_key* as a failed load for *exc*, record the load notice under the
     file name, log it, and return the error to raise. Caller holds ``_LOCK``."""
     reason = pathscrub.scrub_paths(str(exc))
