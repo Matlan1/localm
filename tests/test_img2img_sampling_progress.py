@@ -17,7 +17,7 @@ from tests._sdcpp_fake import progress_event
 @pytest.fixture
 def progress_cb(monkeypatch):
     for name, value in (("sampled", False), ("upscaling", False), ("last_progress", 0.0),
-                        ("generating", False), ("previewing", False)):
+                        ("generating", False), ("previewing", False), ("vae_phase", None)):
         monkeypatch.setattr(_child._State, name, value)
     q: queue.Queue = queue.Queue()
     _log, progress = _child._make_callbacks(q)
@@ -87,13 +87,13 @@ def test_a_trimmed_schedule_reports_the_librarys_own_step_count(progress_cb):
     assert info["step"] == 1 and info["secs"] == 0.25
 
 
-def test_a_sampling_event_makes_the_following_tiling_a_decode(progress_cb):
+def test_a_tiling_before_sampling_is_an_encode_and_after_it_a_decode(progress_cb):
     send, drain = progress_cb
     send("tiling", 1, 4)
     send("sampling", 2, 2)
     send("tiling", 4, 4)
     phases = [m[1]["phase"] for m in drain()]
-    assert phases == ["loading", "sampling", "decoding"]
+    assert phases == ["encoding", "sampling", "decoding"]
 
 
 def test_a_stage_the_worker_does_not_report_queues_nothing(progress_cb):

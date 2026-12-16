@@ -164,7 +164,7 @@ def test_a_latent_hires_pass_reaches_the_worker_and_the_sidecar(qol, tmp_path):
     ok, msg = native.generate(s, "p", out, width=64, height=64, hires=HIRES_LATENT)
     assert ok, msg
     assert runner.generates[0]["hires"] == {
-        "upscaler": "Latent", "model_path": None, "scale": 1.5, "steps": 0,
+        "upscaler": "latent", "model_path": None, "scale": 1.5, "steps": 0,
         "denoising_strength": 0.5}
     assert _sidecar(out)["hires"] == HIRES_LATENT
     assert _sidecar(out)["size"] == "64x64"
@@ -213,7 +213,7 @@ def test_a_hires_pass_with_every_field_left_out_refines_with_lanczos(qol, tmp_pa
     ok, msg = native.generate(s, "p", out, width=64, height=64, hires=hires)
     assert ok, msg
     assert runner.generates[0]["hires"] == {
-        "upscaler": "Lanczos", "model_path": None, "scale": 2.0, "steps": 0,
+        "upscaler": "lanczos", "model_path": None, "scale": 2.0, "steps": 0,
         "denoising_strength": 0.35}
     assert _sidecar(out)["hires"] == {"upscaler": "lanczos", "model": None, "scale": 2.0,
                                       "steps": 0, "denoise": 0.35}
@@ -526,7 +526,7 @@ def test_the_imagine_route_fills_a_hires_pass_left_empty_from_the_model(qol_app,
         job = _wait_job(app, r.json()["job_id"])
     assert job.status == "done", _job_lines(job)
     assert runner.generates[0]["hires"] == {
-        "upscaler": "Lanczos", "model_path": None, "scale": 2.0, "steps": 0,
+        "upscaler": "lanczos", "model_path": None, "scale": 2.0, "steps": 0,
         "denoising_strength": 0.35}
 
 
@@ -854,6 +854,7 @@ def child_state(monkeypatch):
     monkeypatch.setattr(_child._State, "progress_cb", None)
     monkeypatch.setattr(_child._State, "sampled", False)
     monkeypatch.setattr(_child._State, "upscaling", False)
+    monkeypatch.setattr(_child._State, "vae_phase", None)
     return _child
 
 
@@ -929,7 +930,7 @@ def test_progress_during_an_upscale_is_labelled_upscaling_not_the_last_job_phase
     assert q.get_nowait()[1]["phase"] == "decoding"
     child_state._State.sampled = False
     progress_cb(_tiling_event(4, 4), None)
-    assert q.get_nowait()[1]["phase"] == "loading"
+    assert q.get_nowait()[1]["phase"] == "encoding"
 
 
 def test_an_upscale_resets_the_phase_state_of_the_previous_job(child_state):

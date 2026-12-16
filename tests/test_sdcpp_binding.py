@@ -235,7 +235,8 @@ def test_a_library_that_knows_every_key_and_name_passes_the_check():
     lib = FakeSdLib()
     assert b.check_keys(lib) == []
     b.verify_abi(lib)
-    assert len(lib.freed_options) == len(b._CREATORS)
+    assert len(lib.options) == 2 * len(b._CREATORS)
+    assert sorted(lib.freed_options) == sorted(lib.options)
 
 
 def test_every_key_localm_sets_is_checked_on_every_purpose_it_is_set_on():
