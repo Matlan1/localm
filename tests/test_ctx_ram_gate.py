@@ -438,3 +438,32 @@ def test_the_cut_is_what_the_whole_budget_wanted_when_the_ceiling_lowers_it(
     llm = _llm(4096)
     llm._n_ctx_max = ceiling
     assert llm._budget_cut(prompt, asked) == cut
+
+
+class TestStateCopyLimit:
+    """A host copy of KV state is held only while a context is replaced, so
+    its limit is what the machine can still commit, less the headroom."""
+
+    def test_the_copy_limit_is_the_commit_room_less_the_headroom(self, monkeypatch):
+        from localm.inference.backends.llamacpp import _sizing
+        from localm.inference.backends.llamacpp.llama import LlamaCpp
+        gib = 1024 ** 3
+        monkeypatch.setattr(_sizing, "commit_reading", lambda: 10 * gib)
+        monkeypatch.setattr("localm.sysstats.system_ram", lambda: (32 * gib, 4 * gib))
+        assert LlamaCpp._state_copy_limit() == 10 * gib - _sizing.HOST_RAM_HEADROOM_BYTES
+
+    def test_live2_a_2674_mib_copy_fits_the_commit_room(self, monkeypatch):
+        from localm.inference.backends.llamacpp import _sizing
+        from localm.inference.backends.llamacpp.llama import LlamaCpp
+        monkeypatch.setattr(_sizing, "commit_reading", lambda: 9 * 1024 ** 3)
+        monkeypatch.setattr("localm.sysstats.system_ram", lambda: (34 * 10 ** 9, 4_600_000_000))
+        assert LlamaCpp._state_copy_limit() > 2674 * 1024 ** 2
+
+    @pytest.mark.parametrize("available, want", [(8 * 1024 ** 3, 4 * 1024 ** 3), (None, None)])
+    def test_without_a_commit_reading_half_the_available_ram(self, monkeypatch, available,
+                                                             want):
+        from localm.inference.backends.llamacpp import _sizing
+        from localm.inference.backends.llamacpp.llama import LlamaCpp
+        monkeypatch.setattr(_sizing, "commit_reading", lambda: None)
+        monkeypatch.setattr("localm.sysstats.system_ram", lambda: (32 * 1024 ** 3, available))
+        assert LlamaCpp._state_copy_limit() == want
