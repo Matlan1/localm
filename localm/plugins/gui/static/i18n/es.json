@@ -2421,7 +2421,7 @@
   "settings.field.chatStyleNote.label": "Añadir la nota de estilo del chat",
   "settings.field.chatToolGrammar.help": "Cuando el modelo empieza un <tool_call> (la herramienta de búsqueda/lectura web), fuerza que sea JSON de llamada a herramienta válido (gramática GBNF diferida; solo backends locales compatibles con gramáticas). El texto libre y el razonamiento no se ven afectados.",
   "settings.field.chatToolGrammar.label": "Restringir con gramática las llamadas a herramientas del chat",
-  "settings.field.chatWebMaxLookups.help": "Con el acceso web activado, el máximo de búsquedas y lecturas de páginas que el modelo puede hacer por mensaje. También se detienen cuando repite una búsqueda o página, o cuando dos seguidas no encuentran nada nuevo. 0 = sin límite.",
+  "settings.field.chatWebMaxLookups.help": "Con el acceso web activado, el máximo de búsquedas y lecturas de páginas que el modelo puede hacer por mensaje o por ejecución de una tarea de chat programada. También se detienen cuando repite una búsqueda o página, o cuando dos seguidas no encuentran nada nuevo. 0 = sin límite.",
   "settings.field.chatWebMaxLookups.label": "Consultas web por mensaje",
   "settings.field.civitaiApiKey.help": "Opcional: aumenta los límites de peticiones y desbloquea modelos de CivitAI restringidos o que requieren inicio de sesión. En blanco = acceso anónimo. Si no, usa la variable de entorno CIVITAI_API_KEY.",
   "settings.field.civitaiApiKey.label": "Clave de API de CivitAI",
