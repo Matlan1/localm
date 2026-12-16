@@ -195,6 +195,7 @@ class _Slot:
         self.extend = False               # needs more reserved cells before its next decode
         self.room_wait = False            # paused until another reply frees cells
         self.room_seen: Optional[tuple[int, int]] = None  # (others' cells, capacity) at the last try
+        self.short_want = 0               # context size a refused growth wanted, 0 for none
         self.order = 0                    # admission order
         self.last_used = 0.0
         self.prompt_len = 0               # tokens in the last prompt this slot prefilled
@@ -919,6 +920,7 @@ class SlotScheduler:
         prefill its prompt: keep the cached prefix the prompt shares, drop the
         rest. The rest of the stream's reservation is promised to it."""
         from localm.debuglog import logger
+        slot.short_want = 0
         keep = min(_common_prefix_len(slot.kv, stream.prompt), len(stream.prompt) - 1)
         if keep <= 0:
             keep = 0
@@ -1121,7 +1123,20 @@ class SlotScheduler:
                 else:
                     self._heartbeat_waiting(stream)
                 continue
+            self._say_window_short(slot)
             self._end(slot, "length")
+
+    def _say_window_short(self, slot: _Slot, wanted: int = 0) -> None:
+        """Put ``protocol.window_short_status`` (the live context size and
+        *wanted*, else the size the slot's refused growth wanted) on *slot*'s
+        reply when its context could not grow; nothing when neither is set."""
+        wanted = wanted or slot.short_want
+        slot.short_want = 0
+        if not wanted or slot.stream is None:
+            return
+        from localm.inference import protocol
+        slot.stream._put(_Status(protocol.window_short_status(int(self._ops.capacity()),
+                                                              int(wanted))))
 
     def _room_key(self, slot: _Slot) -> tuple[int, int]:
         """(cells the other running replies hold, context size)."""
@@ -1174,6 +1189,7 @@ class SlotScheduler:
             try:
                 self._grow(target, decision is not False)
             except Exception:
+                slot.short_want = target
                 return False
             if slot.stream is None:
                 return False
@@ -1221,6 +1237,7 @@ class SlotScheduler:
             try:
                 self._grow(target, decision is not False, ram_target)
             except Exception:
+                slot.short_want = target
                 return False
             if ram_target is not None and self._ops.capacity() >= ram_target > target:
                 want = slot.promise
@@ -1256,6 +1273,8 @@ class SlotScheduler:
             if slot.pending is not None:
                 logger.info("gguf slots: slot %d reply cut short (decode code %d)",
                             seq, code)
+                if code == 1:
+                    self._say_window_short(slot, len(slot.kv) + len(part))
                 self._end(slot, "length", drop=True)
             else:
                 self._end(slot, "error", RuntimeError(

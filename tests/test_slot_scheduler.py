@@ -1783,8 +1783,46 @@ def test_a_growth_refused_with_the_context_kept_ends_the_reply_with_length(made)
     assert 0 < len(rec["out"]) < 1000
     assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
     assert ctx.cap == 768
+    assert _window_short(rec) == [{"have": 768, "wanted": 1280}]
     again = _collect(sched, PROMPTS[1], 8)
     assert (again["out"], again["reason"]) == _reference(PROMPTS[1], 8)
+    assert _window_short(again) == []
+
+
+def _window_short(rec):
+    return [dict(st.args) for st in rec["statuses"]
+            if getattr(st, "code", None) == "window_short"]
+
+
+def test_a_reply_with_no_budget_whose_growth_is_refused_says_the_window_is_short(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=True)
+    ctx.keep_above = 768
+    sched = made(ctx, 1)
+    rec = _collect(sched, PROMPTS[0], 0)
+    assert rec["reason"] == "length" and 256 < len(rec["out"]) <= 768
+    assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
+    assert ctx.cap == 768
+    assert _window_short(rec) == [{"have": 768, "wanted": 1024}]
+
+
+def test_a_reply_that_fills_the_models_window_or_its_budget_says_nothing_of_the_window(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=768, grow=256, vram_fits=True)
+    sched = made(ctx, 1)
+    full = _collect(sched, PROMPTS[0], 0)
+    assert full["reason"] == "length" and ctx.cap == 768
+    budget = _collect(sched, PROMPTS[1], 40)
+    assert (budget["out"], budget["reason"]) == _reference(PROMPTS[1], 40)
+    assert _window_short(full) == [] and _window_short(budget) == []
+
+
+def test_a_reply_cut_because_its_decode_finds_no_cells_says_the_window_is_short(made):
+    ctx = _SimContext(capacity=1024, n_ctx_max=1024, grow=256, vram_fits=True)
+    ctx.fail = lambda entries: 1 if any(seq == 0 and pos >= 40
+                                        for _t, pos, seq, _w in entries) else 0
+    sched = made(ctx, 1)
+    rec = _collect(sched, PROMPTS[0], 200)
+    assert rec["reason"] == "length" and 0 < len(rec["out"]) < 200
+    assert [w["have"] for w in _window_short(rec)] == [1024]
 
 
 def test_a_step_context_that_vram_cannot_hold_is_created_in_system_ram(made):
