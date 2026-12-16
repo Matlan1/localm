@@ -2286,9 +2286,12 @@ class VramSizingMixin:
         self._grow_prediction = (int(n_ctx), int(free), int(charge), bool(in_vram))
         if _dbg.isEnabledFor(logging.DEBUG):
             measured = self._compute_target[1] if self._compute_target else None
+            from localm.gpu_usage import process_vram_budget
+            reading = process_vram_budget()
             _dbg.debug("ctx-grow fit: target=%d free=%d per_token=%d kv=%d compute=%d "
-                       "(measured %s) charge=%d kv_in_ram=%s -> KV in %s", n_ctx, free,
-                       per_token, kv_charge, compute, measured, charge, kv_in_ram,
+                       "(measured %s) charge=%d kv_in_ram=%s budget=%s usage=%s -> KV in %s",
+                       n_ctx, free, per_token, kv_charge, compute, measured, charge, kv_in_ram,
+                       reading[0] if reading else None, reading[1] if reading else None,
                        "VRAM" if in_vram else "system RAM")
         if in_vram:
             return True

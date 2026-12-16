@@ -138,6 +138,19 @@ class TestTheGate:
         assert "kv=4096000 compute=300" in line
         assert line.endswith("-> KV in system RAM")
 
+    def test_the_debug_line_states_the_budget_and_usage_read_with_it(self, tmp_path, monkeypatch,
+                                                                     caplog):
+        b = _backend(tmp_path, per_token=1000)
+        b._llm = _with_compute(live=700, measured={8192: 1_000})
+        _free(monkeypatch, 5000)
+        monkeypatch.setattr("localm.gpu_usage.process_vram_budget",
+                            lambda: (14_292_000_000, 14_955_000_000))
+        with caplog.at_level(logging.DEBUG, logger="localm"):
+            b._check_context_fit(8192, current_ctx=4096, hint=False)
+        line = next(r.getMessage() for r in caplog.records
+                    if r.getMessage().startswith("ctx-grow fit:"))
+        assert "budget=14292000000 usage=14955000000" in line
+
 
 class TestTheComputeBufferIsCharged:
     """The growth of the compute buffer is the one measured for the target
