@@ -1787,7 +1787,6 @@ class LlamaCpp:
         # Cells of a context created with the KV cache in system RAM after the
         # previous one held it in VRAM, until take_kv_ram_notice() reads it.
         self._kv_ram_notice: Optional[int] = None
-        self.memory_pushed_out = 0
         self._kv_supported: Optional[bool] = None   # lazy llama_memory_* probe
         self._checkpoints_wanted = None
         self._checkpoints = []
@@ -4446,13 +4445,10 @@ class LlamaCpp:
         process's video memory in shared system memory
         (:func:`_paged_gpu_bytes`, :meth:`_spill_moved`) is more than
         ``_KV_SPILL_BYTES`` above its reading before the old context was freed
-        is logged at WARNING: Windows moved part of the model's memory to
-        system RAM, and replies run slower. Bytes of the new context the video
-        memory guard let be created outside video memory are not counted as
-        moved. The context is then made again at once with its KV cache in
-        system RAM (:meth:`_kv_to_ram_in_place`); only when that cannot be done
-        are the bytes moved kept as ``memory_pushed_out`` until the model is
-        reloaded."""
+        is logged at INFO and left as it is: Windows moved part of the model's
+        memory to shared GPU memory, and replies run somewhat slower. Bytes of
+        the new context the video memory guard let be created outside video
+        memory are not counted as moved."""
         model = self._model_ptr
         if not model:
             raise RuntimeError("Model not loaded")
@@ -4489,47 +4485,12 @@ class LlamaCpp:
         moved = max(0, self._spill_moved(target, before, after) - self._born_outside)
         if moved > self._KV_SPILL_BYTES:
             from localm.debuglog import logger as _dbg
-            if self._kv_to_ram_in_place(model, target, moved):
-                return
-            self.memory_pushed_out = max(self.memory_pushed_out, moved)
-            _dbg.warning("gguf slots: creating the %d-token context moved %d MiB of this "
-                         "process's GPU memory to system RAM (shared GPU memory); replies "
-                         "run slower until the model is reloaded", target,
-                         moved // 1024 ** 2)
+            _dbg.info("gguf slots: creating the %d-token context moved %d MiB of this "
+                      "process's GPU memory to shared GPU memory in system RAM; it is left "
+                      "there, and replies run somewhat slower than with all of it in VRAM",
+                      target, moved // 1024 ** 2)
         self._ctx_capacity = target
         self._place_kv(target, offload_kqv)
-
-    def _kv_to_ram_in_place(self, model, target: int, moved: int) -> bool:
-        """After creating the *target*-cell context with its KV cache in VRAM
-        moved *moved* bytes of this process's video memory out of VRAM: create
-        it again, the same size, with the KV cache in system RAM, which leaves
-        the VRAM the KV cache took for what was moved out. Asks ``_ram_check``
-        first. True, with the context recorded (``_ctx_capacity``,
-        :meth:`_place_kv`) and logged at INFO, when that context was made;
-        False, with a context of *target* cells and the KV cache in VRAM made
-        again, when RAM does not hold it or it could not be created (logged at
-        INFO). Raises RuntimeError when neither can be created. Caller holds
-        ``_gen_lock``."""
-        from localm.debuglog import logger as _dbg
-        ram_check = getattr(self, "_ram_check", None)
-        if ram_check is not None and ram_check(target, False, 0, target, True) == "no":
-            _dbg.info("gguf slots: the %d-token context keeps its KV cache in VRAM: system "
-                      "RAM does not hold it either", target)
-            return False
-        try:
-            self._new_slots_context(model, target, False)
-        except Exception as exc:
-            _dbg.info("gguf slots: the %d-token context with its KV cache in system RAM "
-                      "could not be created (%s); it is made again in VRAM", target, exc)
-            self._new_slots_context(model, target, True)
-            return False
-        self._ctx_capacity = target
-        self._place_kv(target, False)
-        _dbg.info("gguf slots: creating the %d-token context moved %d MiB of this process's "
-                  "GPU memory to system RAM; it is made again with its KV cache in system "
-                  "RAM, so that memory comes back to VRAM, and replies run slower than with "
-                  "the KV cache in VRAM", target, moved // 1024 ** 2)
-        return True
 
     def _spill_moved(self, target: int, before, after) -> int:
         """Bytes the creation of the *target*-cell context moved to shared
@@ -4784,25 +4745,19 @@ class LlamaCpp:
         context; None when that creation logged none."""
         return self._compute_bytes
 
-    # Bytes the live context's compute buffer held below its logged size at the last
-    # compute_buffer_released reading; 0 before any.
-    compute_released_last = 0
-
     def compute_buffer_released(self) -> int:
         """Bytes of the live context's device compute buffer that llama.cpp
         released for the graph in hand and takes back at a larger batch: its
         logged size (:meth:`compute_buffer_bytes`) less what it holds now
         (``_breakdown.read_live_compute``), at least 0; 0 when either cannot
-        be read. Kept as ``compute_released_last``. Must not run while
+        be read. Must not run while
         another thread decodes on the live context (the context-growth gate
         runs on the decoding thread). Never raises."""
         from . import _breakdown
         logged = self._compute_bytes
         held = (_breakdown.read_live_compute(self._ctx_ptr)
                 if self._ctx_ptr and isinstance(logged, int) else None)
-        released = max(0, int(logged) - int(held)) if isinstance(held, int) and logged else 0
-        self.compute_released_last = released
-        return released
+        return max(0, int(logged) - int(held)) if isinstance(held, int) and logged else 0
 
     @_alloc_guard.replaces_context
     def _new_slots_context(self, model, target: int, offload_kqv: bool) -> None:

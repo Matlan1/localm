@@ -202,9 +202,11 @@ def llama_init_from_model(
     A device allocation past the video memory this process may keep resident is
     refused while the context is created (``_alloc_guard.alloc_guard``, off
     inside ``_alloc_guard.suspended``), which returns None. Inside the guard the
-    context's device buffers (KV cache, compute buffer) are allocated in pieces
+    context's memory module (KV cache, recurrent state) is allocated in pieces
     of at most ``_weight_pieces.CONTEXT_PIECE_BYTES`` on Windows GPUs
-    (``_weight_pieces.weight_pieces``).
+    (``_weight_pieces.weight_pieces``); the limit ends at
+    ``_weight_pieces.MEMORY_DONE_LINE``, so the scheduler's compute buffers are
+    one allocation per buffer type.
     Raises TypeError when *params* is not the loaded build's layout."""
     cls = _context_params_class()
     if not isinstance(params, cls):
@@ -228,8 +230,9 @@ def llama_init_from_model(
         cls,
     )
     from ._alloc_guard import alloc_guard, note_created
-    from ._weight_pieces import CONTEXT_PIECE_BYTES, weight_pieces
-    with alloc_guard() as guarded, weight_pieces(CONTEXT_PIECE_BYTES, "context buffers"):
+    from ._weight_pieces import CONTEXT_PIECE_BYTES, MEMORY_DONE_LINE, weight_pieces
+    with alloc_guard() as guarded, weight_pieces(CONTEXT_PIECE_BYTES, "context buffers",
+                                                 until_line=MEMORY_DONE_LINE):
         result = fn(model, params)
     if result:
         note_created(result, guarded)

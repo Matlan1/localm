@@ -94,7 +94,6 @@ class _Llm:
     _ctx_ptr = 1
     _ctx_capacity = 4096
     _offload_kqv = True
-    memory_pushed_out = 0
     kv_bytes_per_token = 0
 
 

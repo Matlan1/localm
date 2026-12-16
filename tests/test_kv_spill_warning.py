@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A slots context with its KV cache meant for VRAM, after whose creation this
 process's shared GPU memory grew by more than _KV_SPILL_BYTES, is logged at
-WARNING once and kept. A context with its KV cache in system RAM by choice, or
-a platform without the reading, is not checked."""
+INFO once and left as it is. A context with its KV cache in system RAM by
+choice, or a platform without the reading, is not checked."""
 
 import logging
 from unittest.mock import patch
@@ -32,30 +32,15 @@ def _rebuild(readings, offload_kqv=True, llm=None):
     return llm, len(seen)
 
 
-def test_memory_pushed_to_system_ram_makes_the_context_again_with_its_kv_in_ram(caplog):
+def test_memory_pushed_to_shared_memory_is_left_there_and_said_once_at_info(caplog):
     with caplog.at_level(logging.INFO, logger="localm"):
         llm, created = _rebuild([300 * MIB, 300 * MIB + 1600 * MIB])
-    assert created == 2
-    assert llm._ctx_capacity == 24576 and llm._offload_kqv is False
-    assert llm.memory_pushed_out == 0
-    said = [r for r in caplog.records if "made again with its KV cache in system RAM"
-            in r.getMessage()]
-    assert len(said) == 1 and "moved 1600 MiB" in said[0].getMessage()
-    assert not [r for r in caplog.records
-                if r.levelno >= logging.WARNING and "moved" in r.getMessage()]
-
-
-def test_a_push_out_ram_cannot_hold_keeps_the_kv_in_vram_and_warns(caplog):
-    llm = make_bare_llama(_model_ptr=111, _ctx_ptr=None, n_parallel=2)
-    llm._ram_check = lambda target, kqv, carried, current, current_kqv: (
-        "fits" if kqv else "no")
-    with caplog.at_level(logging.INFO, logger="localm"):
-        llm, created = _rebuild([300 * MIB, 300 * MIB + 1600 * MIB], llm=llm)
     assert created == 1
-    assert llm._offload_kqv is True and llm.memory_pushed_out == 1600 * MIB
-    warned = [r for r in caplog.records if "moved 1600 MiB" in r.getMessage()
-              and r.levelno == logging.WARNING]
-    assert len(warned) == 1
+    assert llm._ctx_capacity == 24576 and llm._offload_kqv is True
+    assert not hasattr(llm, "memory_pushed_out")
+    said = [r for r in caplog.records if "moved 1600 MiB" in r.getMessage()]
+    assert len(said) == 1 and said[0].levelno == logging.INFO
+    assert "it is left there" in said[0].getMessage()
 
 
 def test_a_context_within_vram_is_not_warned(caplog):
@@ -65,16 +50,17 @@ def test_a_context_within_vram_is_not_warned(caplog):
     assert not [r for r in caplog.records if "system RAM" in r.getMessage()]
 
 
-@pytest.mark.parametrize("delta_mib, made_again", [(1600, False), (1800, True)])
+@pytest.mark.parametrize("delta_mib, said", [(1600, False), (1800, True)])
 def test_bytes_the_guard_let_be_created_outside_are_not_counted_as_moved(
-        monkeypatch, delta_mib, made_again):
+        monkeypatch, caplog, delta_mib, said):
     def create(create_params, params, ram_holds_kv=None):
         monkeypatch.setattr(llama_mod._alloc_guard, "born_outside", 1200 * MIB)
         return create_params(params), False
     monkeypatch.setattr(llama_mod._alloc_guard, "create_with_ram_retry", create)
-    llm, created = _rebuild([300 * MIB, (300 + delta_mib) * MIB])
-    assert created == (2 if made_again else 1)
-    assert llm._offload_kqv is (not made_again)
+    with caplog.at_level(logging.INFO, logger="localm"):
+        llm, created = _rebuild([300 * MIB, (300 + delta_mib) * MIB])
+    assert created == 1 and llm._offload_kqv is True
+    assert ("moved 600 MiB" in caplog.text) is said
 
 
 @pytest.mark.parametrize("offload_kqv,readings", [(False, []), (True, [None])])
@@ -105,8 +91,7 @@ def test_an_unmeasurable_process_never_counts_a_spill_and_says_so_once(caplog):
     said = [r for r in caplog.records if "is not checked" in r.getMessage()]
     assert len(said) == 1 and said[0].levelno == logging.INFO
     assert said[0].getMessage().endswith(why)
-    assert llm.memory_pushed_out == 0
-    assert not [r for r in caplog.records if "to system RAM" in r.getMessage()]
+    assert not [r for r in caplog.records if "to shared GPU memory" in r.getMessage()]
 
 
 @pytest.mark.parametrize("readings, says", [
@@ -122,7 +107,7 @@ def test_a_switch_between_measured_and_unmeasured_is_said_and_not_compared(caplo
         llm, _created = _rebuild(readings)
     said = [r for r in caplog.records if "24576-token context is not checked" in r.getMessage()]
     assert len(said) == 1 and says in said[0].getMessage()
-    assert llm.memory_pushed_out == 0
+    assert not [r for r in caplog.records if "to shared GPU memory" in r.getMessage()]
 
 
 def test_an_unmeasurable_reading_never_falls_back_to_the_shared_counter():

@@ -28,6 +28,27 @@ _callback = None
 _events: list[tuple[str, int]] = []
 _EVENTS_KEPT = 64
 _counter = [0]
+_listeners: list = []
+
+
+def add_listener(fn) -> None:
+    """Call *fn(text: str)* with every line the tap receives, on the thread
+    that logs it, until :func:`remove_listener`. An exception from *fn* is
+    logged at DEBUG and does not stop the line."""
+    with _lock:
+        _listeners.append(fn)
+
+
+def remove_listener(fn) -> None:
+    """Stop calling *fn*; nothing when it is not listening."""
+    with _lock:
+        if fn in _listeners:
+            _listeners.remove(fn)
+
+
+def installed() -> bool:
+    """True when the tap receives the loaded runtime's log."""
+    return _installed_lib is not None
 
 
 def parse_compute_line(text: str) -> list[tuple[str, int]]:
@@ -64,6 +85,17 @@ def _on_log(level: int, text: Optional[bytes], user_data) -> None:
         except OSError:
             pass
         record(text)
+        with _lock:
+            listeners = list(_listeners)
+        if listeners:
+            line = text.decode("utf-8", "replace")
+            for fn in listeners:
+                try:
+                    fn(line)
+                except Exception as exc:
+                    from localm.debuglog import logger
+                    logger.debug("llama.cpp log tap: a listener failed (%s: %s)",
+                                 type(exc).__name__, exc)
     except Exception as exc:
         from localm.debuglog import logger
         logger.debug("llama.cpp log tap: a line was not recorded (%s)", type(exc).__name__)

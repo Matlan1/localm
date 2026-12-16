@@ -651,10 +651,10 @@ class TestComputeSizesAtLoad:
         assert llm.compute_buffer_estimate(12288) == 150
 
 
+
 class TestReleasedComputeBuffer:
-    """llama.cpp reallocates the live compute buffer to the graph in hand; the part it
-    released for a single-token decode comes back at the next prompt batch and is not
-    room to grow into."""
+    """llama.cpp can reallocate the live compute buffer below the size its creation
+    logged; the growth gate says so in a WARNING."""
 
     def test_the_released_part_is_the_logged_size_less_what_it_holds_now(self, monkeypatch):
         from localm.inference.backends.llamacpp import _breakdown
@@ -664,30 +664,22 @@ class TestReleasedComputeBuffer:
         llm._compute_bytes = 1710 * MIB
         monkeypatch.setattr(_breakdown, "read_live_compute", lambda ctx: 534 * MIB)
         assert llm.compute_buffer_released() == 1176 * MIB
-        assert llm.compute_released_last == 1176 * MIB
+        monkeypatch.setattr(_breakdown, "read_live_compute", lambda ctx: 1710 * MIB)
+        assert llm.compute_buffer_released() == 0
         monkeypatch.setattr(_breakdown, "read_live_compute", lambda ctx: None)
         assert llm.compute_buffer_released() == 0
 
-    def test_the_growth_gate_does_not_grow_into_the_released_compute_buffer(
-            self, tmp_path, ram):
+    def test_the_growth_gate_warns_when_the_compute_buffer_holds_less_than_reserved(
+            self, tmp_path, ram, caplog):
+        import logging
         ram["vram"] = 3 * GIB // 2
         released = {"bytes": 0}
         w = _worker(tmp_path, n_ctx=8192, window=65536,
                     compute_buffer_released=lambda: released["bytes"])
         target = 8192 + GIB // PER_TOKEN
-        assert w._check_context_fit(target, 8192, hint=False) is True
-        released["bytes"] = 1200 * MIB
-        assert w._check_context_fit(target, 8192, hint=False) is False
-
-    def test_the_ceiling_window_takes_the_last_reading_off_without_reading_again(
-            self, tmp_path, ram):
-        ram["available"] = 0
-        ram["vram"] = 2 * GIB
-        asked = []
-        w = _worker(tmp_path, n_ctx=8192, window=16384,
-                    compute_buffer_released=lambda: asked.append(1) or 0)
-        wide = w.live_context["ctx_ceiling"]
-        w._llm.compute_released_last = GIB
-        narrow = w.live_context["ctx_ceiling"]
-        assert narrow == _kib(8192 + GIB // PER_TOKEN) < wide
-        assert asked == []
+        with caplog.at_level(logging.WARNING, logger="localm"):
+            assert w._check_context_fit(target, 8192, hint=False) is True
+            assert "compute buffer holds" not in caplog.text
+            released["bytes"] = 1176 * MIB
+            assert w._check_context_fit(target, 8192, hint=False) is True
+        assert "compute buffer holds 1176 MiB less than llama.cpp reserved" in caplog.text

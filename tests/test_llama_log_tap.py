@@ -13,6 +13,7 @@ from tests._bare_llama import make_bare_llama
 MIB = 1024 * 1024
 DEVICE_LINE = b"sched_reserve:      ROCm0 compute buffer size =  1693.09 MiB\n"
 HOST_LINE = b"sched_reserve:  ROCm_Host compute buffer size =   122.11 MiB\n"
+MEMORY_DONE = b"llama_context: enumerating backends\n"
 DESTRUCTOR_LINE = (b"~llama_context:      ROCm0 compute buffer size is 1395.0234 MiB, "
                    b"matches expectation of 1395.0234 MiB\n")
 
@@ -274,7 +275,7 @@ class TestTheContractScript:
         class _Llm:
             def __init__(self, *a, **kw):
                 for line in lines:
-                    _logtap.record(line)
+                    _logtap._on_log(0, line, None)
 
             def compute_buffer_bytes(self):
                 return live
@@ -291,10 +292,18 @@ class TestTheContractScript:
         assert self._script().main(["--model", str(tmp_path / "none.gguf")]) == 2
 
     def test_a_device_line_for_both_measurements_passes(self, tmp_path, monkeypatch, capsys):
-        model = self._model(tmp_path, monkeypatch, lines=[DEVICE_LINE, HOST_LINE],
+        model = self._model(tmp_path, monkeypatch, lines=[MEMORY_DONE, DEVICE_LINE, HOST_LINE],
                             live=10 * MIB, measured=12 * MIB)
         assert self._script().main(["--model", str(model)]) == 0
         assert "PASS" in capsys.readouterr().out
+
+    def test_a_context_creation_without_the_memory_done_line_fails(
+            self, tmp_path, monkeypatch, capsys):
+        model = self._model(tmp_path, monkeypatch, lines=[DEVICE_LINE, HOST_LINE],
+                            live=10 * MIB, measured=12 * MIB)
+        assert self._script().main(["--model", str(model)]) == 1
+        assert "enumerating backends" in capsys.readouterr().out
+        assert _logtap._listeners == []
 
     def test_host_lines_alone_fail_and_are_named(self, tmp_path, monkeypatch, capsys):
         model = self._model(tmp_path, monkeypatch, lines=[HOST_LINE], live=None, measured=None)
