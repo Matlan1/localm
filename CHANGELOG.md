@@ -11,10 +11,6 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
-### Fixed
-
-- Importing a Wan 2.2 A14B ComfyUI workflow into the built-in video backend sets the low-noise half as the model and the high-noise half as the high-noise model (read from which sampler runs first), takes the text encoder from a GGUF CLIP loader, keeps the size and length of a first-last-frame or image-to-video node, the step at which the workflow switches halves (the new High-noise steps field on the Video page, `high_noise_steps` in the API), the seed and a LoRA's half, and marks the Start and End image fields the workflow takes.
-
 ## [0.3.6] - 2026-12-16
 
 ### Added
@@ -178,6 +174,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **A download no longer overwrites another file of the same name.** `localm pull` of two files with the same name from two folders of a repository (for example two `config.json` or two `diffusion_pytorch_model.safetensors`) no longer replaces the first file under its registry entry: each keeps its repository folder and gets its own entry.
 - **A reply that runs out of room is no longer thrown away.** When a coder reply ends in the middle of writing a file, the lines it finished are kept and the model is asked for only the rest, which is joined to them; where it is not clear which line the rest starts at, the model is asked for that line instead of a guess; the file is written once it is whole, a call that makes no progress twice in a row ends the run with what was kept, and a file left unfinished is named at the end of the run. On a localm server the coder no longer works under a fixed reply limit (4096 tokens at first): every request may use all the room the context window has. A running reply whose context had to grow no longer ends because the copy of its cache did not fit in RAM beside the larger context: the context grows as far as both fit, and where only the larger context fits, the cache is read in again with the prompt progress shown.
 - The card shown when a model cannot be loaded now says why in plain words, in all four languages, with one button for the fix: remove a damaged or missing model, install or repair the model runtime, try again, change the context size or check for updates. A damaged model file is reported as damaged even when no runtime is installed.
+- **A Wan 2.2 ComfyUI workflow imports into the built-in video backend as it is meant.** Importing a Wan 2.2 A14B ComfyUI workflow into the built-in video backend sets the low-noise half as the model and the high-noise half as the high-noise model (read from which sampler runs first), takes the text encoder from a GGUF CLIP loader, keeps the size and length of a first-last-frame or image-to-video node, the step at which the workflow switches halves (the new High-noise steps field on the Video page, `high_noise_steps` in the API), the seed and a LoRA's half, and marks the Start and End image fields the workflow takes.
 
 ### Security
 
