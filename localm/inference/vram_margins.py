@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Video memory margins learned per model file and GPU, kept across restarts.
 
-A context creation that pushed a model's memory out of VRAM on Windows raises
-the margin that model keeps free below the Windows video memory budget
-(``GgufWorker._vram_margin``). The largest margin learned for a model file on a
+A model process that dies of a video memory fault on Windows raises the margin
+that model keeps free below the Windows video memory budget
+(``GgufBackend._learn_from_crash``). The largest margin learned for a model file on a
 GPU is kept in ``<data dir>/vram_margins.json`` and applied to later loads of
 that file on that GPU. Deleting the file resets every learned margin from the
 next load of each model. A file that cannot be parsed is kept aside as
@@ -11,8 +11,9 @@ next load of each model. A file that cannot be parsed is kept aside as
 
 The file holds one entry per model file and GPU: the GPU's name, the model
 file's name and size, the margin in bytes, when it was learned, and what it
-was learned from (:data:`PUSH_OUT`, :data:`DEATH_AFTER_GROW`,
-:data:`DEATH_GPU_FAULT`). It holds no conversation data.
+was learned from (:data:`DEATH_AFTER_GROW`, :data:`DEATH_GPU_FAULT`). An entry
+learned from :data:`PUSH_OUT`, or naming no source, is not applied. It holds no
+conversation data.
 """
 from __future__ import annotations
 
@@ -82,11 +83,17 @@ DEATH_AFTER_GROW = "worker death after a grow that did not fit"
 DEATH_GPU_FAULT = "worker death with a GPU memory or device fault"
 
 
+def _applies(source) -> bool:
+    """Whether an entry learned from *source* is applied: every named source
+    but :data:`PUSH_OUT`."""
+    return isinstance(source, str) and bool(source) and source != PUSH_OUT
+
+
 def recall_entry(model_path: str, gpu: Optional[str]) -> Optional[tuple[int, str]]:
     """``(margin, source)``: the margin in bytes learned for *model_path* on
-    the GPU named *gpu* and what it was learned from (:data:`PUSH_OUT` for an
-    entry that names none), or None when none was learned, *gpu* is None, or
-    the file cannot be read. Never raises."""
+    the GPU named *gpu* and what it was learned from, or None when none was
+    learned, *gpu* is None, the file cannot be read, or the entry was learned
+    from :data:`PUSH_OUT` or names no source. Never raises."""
     if not gpu:
         return None
     key = margin_key(model_path, gpu)
@@ -99,7 +106,9 @@ def recall_entry(model_path: str, gpu: Optional[str]) -> Optional[tuple[int, str
     if isinstance(margin, bool) or not isinstance(margin, int) or margin <= 0:
         return None
     source = entry.get("source") if isinstance(entry, dict) else None
-    return margin, source if isinstance(source, str) and source else PUSH_OUT
+    if not _applies(source):
+        return None
+    return margin, source
 
 
 def recall(model_path: str, gpu: Optional[str]) -> Optional[int]:
@@ -109,9 +118,9 @@ def recall(model_path: str, gpu: Optional[str]) -> Optional[int]:
 
 
 def remember(model_path: str, gpu: Optional[str], margin: int,
-             source: str = PUSH_OUT) -> bool:
+             source: str = DEATH_GPU_FAULT) -> bool:
     """Keep *margin* bytes for *model_path* on the GPU named *gpu*, learned
-    from *source*, when it is larger than the one kept. The read, the
+    from *source*, when it is larger than the applied one kept. The read, the
     comparison and the write run under ``storekit.store_lock`` on the file,
     so processes sharing the data folder never lose each other's entries.
     True when it was written; False when it was not larger, *gpu* is None,
@@ -133,7 +142,7 @@ def remember(model_path: str, gpu: Optional[str], margin: int,
                 return False
             old = data.get(key)
             if (isinstance(old, dict) and isinstance(old.get("margin"), int)
-                    and old["margin"] >= margin):
+                    and _applies(old.get("source")) and old["margin"] >= margin):
                 return False
             data[key] = {"margin": int(margin),
                          "learned": time.strftime("%Y-%m-%d %H:%M:%S"), "source": source}

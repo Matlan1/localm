@@ -109,7 +109,6 @@ class GgufWorker(VramSizingMixin):
         spec_draft_gpu: bool = True,
         use_mmap: Optional[bool] = None,
         vram_margin: Optional[int] = None,
-        vram_margin_cap: Optional[int] = None,
         vram_idle_cap: Optional[int] = None,
         adapters: Optional[list] = None,
         diffusion_steps: Optional[int] = None,
@@ -171,7 +170,6 @@ class GgufWorker(VramSizingMixin):
         # build's default.
         self.use_mmap = use_mmap
         self.vram_margin = vram_margin
-        self.vram_margin_cap = vram_margin_cap if isinstance(vram_margin_cap, int) else None
         # The idle video memory budget the parent read for this GPU while it held
         # none; this process holds the model, so it cannot read it itself.
         from localm.inference.backends.llamacpp._sizing import set_idle_cap_handoff
@@ -262,76 +260,6 @@ class GgufWorker(VramSizingMixin):
     def mtp_skipped(self) -> str:
         """Why the last call could not draft at all ("grammar", "image"), or ""."""
         return str(getattr(self._llm, "mtp_skipped", "") or "") if self._llm is not None else ""
-
-    def _vram_margin(self) -> int:
-        """VramSizingMixin._vram_margin, after learning once from each context
-        creation of the loaded model that pushed memory out of VRAM
-        (``LlamaCpp.pushed_out_events`` above the events learned from):
-        ``vram_margin`` is raised by ``learned_vram_margin`` from the context
-        gate's last budget check before it (``_last_vram_fit``: the budget,
-        against the usage plus the charge it allowed), or, with no such check,
-        by the bytes that creation moved (``LlamaCpp.pushed_out_last``), at most
-        ``vram_margin_cap`` (a cap that applies is logged at WARNING).
-        ``_last_vram_fit`` is cleared after learning, so a later check never
-        learns from the same push-out. Logs a raise at INFO. Nothing is learned
-        from a push-out while a fall of the video memory budget is pending
-        (:meth:`_budget_drop_pending`), logged at INFO."""
-        from localm.inference.backends.llamacpp._sizing import (
-            VRAM_MARGIN_BYTES, capped_vram_margin, learned_vram_margin)
-        llm = self._llm
-        events = int(getattr(llm, "pushed_out_events", 0) or 0) if llm is not None else 0
-        if events > getattr(self, "_learned_events", 0):
-            self._learned_events = events
-            fit = getattr(self, "_last_vram_fit", None)
-            self._last_vram_fit = None
-            if self._budget_drop_pending():
-                from localm.debuglog import logger as _dbg
-                _dbg.info("gguf worker: a context creation moved %d MiB of this model out of "
-                          "VRAM while another program held video memory (the Windows video "
-                          "memory budget fell); no margin is learned from it",
-                          int(getattr(llm, "pushed_out_last", 0) or 0) // 1024 ** 2)
-                return super()._vram_margin()
-            old = max(VRAM_MARGIN_BYTES, self.vram_margin or 0)
-            if isinstance(fit, tuple):
-                new = learned_vram_margin(old, fit[0], fit[1] + fit[2])
-            else:
-                new = old + int(getattr(llm, "pushed_out_last", 0) or 0)
-            new, capped = capped_vram_margin(new, getattr(self, "vram_margin_cap", None))
-            if capped:
-                from localm.debuglog import logger as _dbg
-                _dbg.warning("gguf worker: the margin learned below the Windows video memory "
-                             "budget is capped at %.2f GB, a quarter of this GPU's video "
-                             "memory", new / 1024 ** 3)
-            if new > old:
-                from localm.debuglog import logger as _dbg
-                _dbg.info("gguf worker: a context creation pushed memory out of VRAM; "
-                          "keeping %.2f GB free below the video memory budget from now on "
-                          "(was %.2f GB)", new / 1024 ** 3, old / 1024 ** 3)
-                self.vram_margin = new
-        return super()._vram_margin()
-
-    def _budget_drop_pending(self) -> bool:
-        """Whether this process's Windows video memory budget fell around the
-        last push-out: the budget tracker held ``dropped`` before it is read
-        again now (:meth:`_observe_budget`, which rebases it after a new
-        context), still holds it after, or the budget read right after the
-        push-out (``LlamaCpp.pushed_out_reading``) is more than
-        ``_KV_SPILL_BYTES`` below the tracker's base. False with no tracker
-        (off Windows, a CPU-only load), and while a drop is under way that
-        came with no growth of other processes' VRAM
-        (``BudgetDropTracker.by_other`` False)."""
-        tracker = getattr(self, "_budget_tracker", None)
-        if tracker is None:
-            return False
-        from localm.inference.backends.llamacpp.llama import LlamaCpp
-        was, base = tracker.dropped, tracker.base_budget
-        self._observe_budget()
-        reading = getattr(self._llm, "pushed_out_reading", None)
-        fell = (isinstance(reading, tuple) and base is not None
-                and reading[0] < base - LlamaCpp._KV_SPILL_BYTES)
-        if tracker.dropped and tracker.by_other is False:
-            return False
-        return bool(was or tracker.dropped or fell)
 
     @property
     def live_context(self) -> Optional[dict]:

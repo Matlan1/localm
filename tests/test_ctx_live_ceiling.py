@@ -256,7 +256,6 @@ def _backend(runner_context, **attrs):
     b.live_context = None
     b.n_gpu_layers = 0
     b._runner = SimpleNamespace(live_context=lambda: runner_context)
-    b._keep_vram_margin = lambda context: None
     for k, v in attrs.items():
         setattr(b, k, v)
     return b

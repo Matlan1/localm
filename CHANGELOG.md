@@ -32,6 +32,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 - **A Mixture-of-Experts model keeps room for a longer context.** When you have not set the context window yourself, a model that needs some of its experts in system RAM now keeps a few layers more there, so that 32,768 tokens of context fit in video memory (or the model's maximum, if smaller). Generation is a few percent slower, and a conversation or coding session stays at full speed much longer. A window you set is used exactly as set.
 
+- **A push-out no longer teaches a video memory margin.** When a bigger context pushed part of a model out of video memory, localm used to keep that much free from then on. Contexts are now sized from the runtime's figures and refused before they push a model out, so only a model process that dies of a video memory fault still teaches a margin. Margins learned from a push-out before are no longer applied, and a model reloads for a push-out at most once.
+
 ### Fixed
 
 - **Coder: a whole-file write no longer loses parts of the file.** `write_file` over an existing file is not run when it leaves out lines the model does not have in its context, or when the new content is much shorter than the file and the model did not say it means to remove that much. The file stays as it was and the model is told why. A reply cut off by the reply limit no longer asks the model to send again a file that cannot fit, and tells it not to shorten what it writes.

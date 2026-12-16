@@ -320,12 +320,7 @@ def capped_vram_margin(margin: int, cap: Optional[int]) -> tuple[int, bool]:
     return (cap, True) if margin > cap else (int(margin), False)
 
 
-def learned_vram_margin(margin: int, budget: int, usage: int) -> int:
-    """*margin* raised, when it is smaller, to the gap between *budget* and
-    *usage* (the Windows video memory budget the context gate read before a
-    context creation that pushed memory out of VRAM, and the usage that
-    creation was to reach) plus :data:`VRAM_MARGIN_STEP_BYTES`."""
-    return max(int(margin), int(budget) - int(usage) + VRAM_MARGIN_STEP_BYTES)
+
 
 
 def describe_mmap_decision(setting, decision: MmapDecision) -> str:
@@ -2314,7 +2309,7 @@ class VramSizingMixin:
     def _vram_margin(self) -> int:
         """The dedicated video memory a context must leave free below the
         Windows video memory budget: the ``vram_margin`` this load was given or
-        learned since (``learned_vram_margin``), at least
+        learned since from a crash, at least
         :data:`VRAM_MARGIN_BYTES`. 0 means none was learned: the budget is not
         checked."""
         given = getattr(self, "vram_margin", None)

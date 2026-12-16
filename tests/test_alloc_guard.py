@@ -452,7 +452,7 @@ def test_the_check_after_a_create_still_acts_when_the_guard_let_the_create_throu
             caplog.at_level(logging.WARNING, logger="localm"):
         llm._recreate_slots_context(24576, True)
     assert init.reads[0].acted and init.reads[0].refused == []
-    assert llm.pushed_out_events == 1 and llm.memory_pushed_out == 1600 * MIB
+    assert llm.memory_pushed_out == 1600 * MIB
     assert "moved 1600 MiB" in caplog.text
 
 

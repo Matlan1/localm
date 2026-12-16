@@ -9400,8 +9400,7 @@ async def reload_after_eviction(engine, *,
     """Reload resident *engine*, which the calling request holds pinned, when
     a context creation pushed its memory out of VRAM
     (:func:`_eviction_reload_due`), at the size of its live context: the new
-    load brings the weights back to VRAM and carries the larger margin the
-    worker learned (``GgufBackend.vram_margin``). A last resort: reaching it is
+    load brings the weights back to VRAM. A last resort: reaching it is
     a defect, logged at WARNING.
 
     Returns the engine that answers now, holding the request's pin. Nothing

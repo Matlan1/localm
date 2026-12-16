@@ -1783,9 +1783,6 @@ class LlamaCpp:
         # previous one held it in VRAM, until take_kv_ram_notice() reads it.
         self._kv_ram_notice: Optional[int] = None
         self.memory_pushed_out = 0
-        self.pushed_out_reading: Optional[tuple[int, int]] = None
-        self.pushed_out_events = 0
-        self.pushed_out_last = 0
         self._kv_supported: Optional[bool] = None   # lazy llama_memory_* probe
         self._checkpoints_wanted = None
         self._checkpoints = []
@@ -4448,11 +4445,7 @@ class LlamaCpp:
         system RAM, and replies run slower. Bytes of the new context the video
         memory guard let be created outside video memory are not counted as
         moved. The bytes moved are kept as
-        ``memory_pushed_out`` and the video memory budget and usage read
-        right after (``gpu_usage.process_vram_budget``, None when unreadable)
-        as ``pushed_out_reading``, until the model is reloaded; each such
-        creation adds one to ``pushed_out_events`` and keeps its bytes as
-        ``pushed_out_last``."""
+        ``memory_pushed_out`` until the model is reloaded."""
         model = self._model_ptr
         if not model:
             raise RuntimeError("Model not loaded")
@@ -4488,11 +4481,7 @@ class LlamaCpp:
         after = _paged_gpu_bytes() if before is not None else None
         moved = max(0, self._spill_moved(target, before, after) - self._born_outside)
         if moved > self._KV_SPILL_BYTES:
-            from localm.gpu_usage import process_vram_budget
             self.memory_pushed_out = max(self.memory_pushed_out, moved)
-            self.pushed_out_reading = process_vram_budget()
-            self.pushed_out_events += 1
-            self.pushed_out_last = moved
             from localm.debuglog import logger as _dbg
             _dbg.warning("gguf slots: creating the %d-token context moved %d MiB of this "
                          "process's GPU memory to system RAM (shared GPU memory); replies "

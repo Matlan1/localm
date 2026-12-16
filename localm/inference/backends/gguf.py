@@ -409,8 +409,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # {"n_ctx", "kv_in_vram"} of the worker's live context, from the load
         # report and each reply's done envelope. None before a load reports it.
         self.live_context: Optional[dict] = None
-        # The largest margin below its video memory budget a worker of this
-        # backend reported (live_context "vram_margin"), passed to every load.
+        # The margin kept below the video memory budget, learned from a model
+        # process that died of a video memory fault; passed to every load.
         self.vram_margin: Optional[int] = vram_margin if isinstance(vram_margin, int) else None
         # Replies this backend finished with a done envelope.
         self.replies_done = 0
@@ -1278,7 +1278,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             mtp_enabled=self.mtp_enabled,
             use_mmap=mmap_decision.use_mmap,
             vram_margin=self.vram_margin,
-            vram_margin_cap=self._vram_margin_cap,
             vram_idle_cap=self._idle_cap_for_worker(gpu_layers, load_gpu_total),
         )
         if self.ctx_auto and ctx_max is not None and self.ctx_vram_window is not None:
@@ -1386,7 +1385,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # offload. Static model metadata, written regardless of privacy mode.
         context = meta.get("context")
         self.live_context = context if isinstance(context, dict) else None
-        self._keep_vram_margin(self.live_context)
         self._follow_ctx_ceiling(self.live_context)
         n_layers = meta.get("n_layers")
         if isinstance(n_layers, int) and n_layers > 0:
@@ -1807,7 +1805,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         cap that applies is logged at WARNING), when that is larger than the
         current one, and keep it for later runs (``vram_margins.remember``,
         for the GPU ``_recall_vram_margin`` named, learned from *source*,
-        ``vram_margins.PUSH_OUT`` when None); ``_vram_margin_saved`` says
+        ``vram_margins.DEATH_GPU_FAULT`` when None); ``_vram_margin_saved`` says
         whether the file holds it. Returns whether the margin was raised."""
         from localm.inference.backends.llamacpp._sizing import capped_vram_margin
         margin, capped = capped_vram_margin(margin, getattr(self, "_vram_margin_cap", None))
@@ -1822,7 +1820,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         from localm.inference import vram_margins
         gpu = getattr(self, "_vram_gpu_name", None)
         self._vram_margin_saved = (vram_margins.remember(self.model_path, gpu, margin,
-                                                         source or vram_margins.PUSH_OUT)
+                                                         source or vram_margins.DEATH_GPU_FAULT)
                                    or (vram_margins.recall(self.model_path, gpu) or 0) >= margin)
         return True
 
@@ -1845,7 +1843,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             return self.live_context
         if isinstance(context, dict):
             self.live_context = context
-            self._keep_vram_margin(context)
             self._follow_ctx_ceiling(context)
         return self.live_context
 
@@ -1881,7 +1878,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             return self.effective_ctx_max
         if isinstance(context, dict):
             self.live_context = context
-            self._keep_vram_margin(context)
             self._follow_ctx_ceiling(context)
         return self.effective_ctx_max
 
@@ -1895,13 +1891,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 or getattr(self, "encoder_decoder", False)):
             return
         self.effective_ctx_max = ceiling
-
-    def _keep_vram_margin(self, context: Optional[dict]) -> None:
-        """Raise the margin (:meth:`_raise_vram_margin`) to *context*'s
-        ``vram_margin`` (a worker's live_context)."""
-        margin = context.get("vram_margin") if isinstance(context, dict) else None
-        if isinstance(margin, int):
-            self._raise_vram_margin(margin)
 
     def _learn_from_crash(self, failure: BaseException) -> None:
         """After the worker died before a reply's first token
@@ -2396,7 +2385,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             context = done.get("context")
             if isinstance(context, dict):
                 self.live_context = context
-                self._keep_vram_margin(context)
                 self._follow_ctx_ceiling(context)
             grammar_failed = self._note_grammar_fault(done, grammar, grammar_lazy)
             if done.get("chatml_fallback_reason") and not self._chatml_fallback:
