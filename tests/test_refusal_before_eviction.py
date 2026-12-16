@@ -336,6 +336,37 @@ def test_a_capability_routed_switch_marks_its_engine_and_an_explicit_one_clears_
     assert engine.routed_load is False
 
 
+class _NotingRefusing(_Refusing):
+    """Refuses in ``preflight`` and keeps the refusal as ``Engine`` does."""
+
+    def preflight(self):
+        from localm.inference.engine import Engine
+        try:
+            raise self._refusal
+        except Exception as exc:
+            Engine._note_failed_load(self, exc, "")
+            raise
+
+
+def test_a_refusal_of_a_capability_routed_load_leaves_no_notice_and_an_explicit_one_does(tight_box):
+    from localm.inference import load_notices
+    from localm.inference.backends.base import ModelRefusedError
+    load_notices.reset()
+    try:
+        _seat_resident()
+        with pytest.raises(HTTPException):
+            asyncio.run(hs.switch_engine(
+                "incoming", lambda n: _NotingRefusing(n, ModelRefusedError("no")),
+                preempt=False, routed=True))
+        assert load_notices._NOTICES == {}
+        with pytest.raises(HTTPException):
+            asyncio.run(hs.switch_engine(
+                "incoming", lambda n: _NotingRefusing(n, ModelRefusedError("no"))))
+        assert "incoming" in load_notices._NOTICES
+    finally:
+        load_notices.reset()
+
+
 def test_a_registered_model_whose_files_are_missing_is_kept_as_a_notice_and_evicts_nothing(
         tight_box, monkeypatch):
     from localm.inference import load_notices

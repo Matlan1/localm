@@ -500,7 +500,9 @@ class TestFailedRestart:
         with pytest.raises(reranker.RerankerUnavailableError):
             hf.rerank([("q", "d")])
         try:
-            assert "worker exited during load" in load_notices._NOTICES[Path(hf.model_path).name].reason
+            notice = load_notices._NOTICES[Path(hf.model_path).name]
+            assert "worker exited during load" in notice.reason
+            assert notice.kind == "reranker"
         finally:
             load_notices.reset()
 

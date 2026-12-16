@@ -1053,3 +1053,28 @@ def test_a_job_pinned_to_a_model_that_cannot_load_ends_as_an_error_carrying_the_
         loop.close()
     assert record["status"] == "error"
     assert f"could not load plain: {refusal}" in record["error"]
+
+
+def test_a_pinned_job_whose_model_cannot_load_never_runs_on_the_live_model(job_world, monkeypatch):
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from localm.plugins.builtin.jobs import runner
+    job_world.model = "plain"
+
+    async def fake_get_engine(name, **kw):
+        raise HTTPException(503, "Failed to load 'plain': it requires custom code")
+    monkeypatch.setattr(hs, "get_engine", fake_get_engine)
+    live = SimpleNamespace(loaded=True, display_name="tooly")
+    loop = asyncio.new_event_loop()
+    t = threading.Thread(target=loop.run_forever, daemon=True)
+    t.start()
+    monkeypatch.setattr(hs, "_server_loop", loop)
+    try:
+        with pytest.raises(RuntimeError, match="could not load plain"):
+            runner._served_engine(job_world, live)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(5)
+        loop.close()

@@ -811,6 +811,7 @@ def test_a_failed_embedding_model_load_leaves_a_load_notice(monkeypatch):
     assert emb.get_embedder() is None
     try:
         assert "embeddings API" in load_notices._NOTICES["x"].reason
+        assert load_notices._NOTICES["x"].kind == "embedder"
     finally:
         load_notices.reset()
 
