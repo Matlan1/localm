@@ -404,7 +404,7 @@ base model; they are not supported for HuggingFace-format models.
 ### List and remove
 
 ```bash
-localm list [--type TYPE]       # registered models, optionally filtered by type
+localm list [--type TYPE]       # registered models (with the state of each model's integrity scan), optionally filtered by type
 localm models                   # available shortcuts
 localm rm MODEL [--yes]         # alias-aware removal
 localm relocate MODEL NEW_PATH  # re-point a moved model and its aliases to the new file

@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { buildEmptyHint, chat, lsSetScoped } from "./chat.js";
 import { recordGuiError } from "./client-log.js";
-import { $, GIB, SHELL_TOKEN, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, openModal, readSSE, streamJob, toast } from "./helpers.js";
+import { $, GIB, SHELL_TOKEN, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, localizeServerNotes, openModal, readSSE, streamJob, toast } from "./helpers.js";
 import { applyI18n, onLanguageReload, t, tn } from "./i18n.js";
 import { interruptedCount, loadInterrupted, onInterruptedChange, renderInterrupted } from "./interrupted-pulls.js";
 import { refreshPerfEstimate } from "./settings-perf.js";
@@ -1096,6 +1096,80 @@ window.refreshInstallGateIfOpen = function () {
 
 export let modelCache = { models: [], active: "" };
 
+// Label key of each scan problem a /api/models row names in `scan_problem`.
+const SCAN_PROBLEM_LABEL = {
+  "unsafe-file": "models.integrity.findings",
+  "check-file": "models.integrity.check",
+  "incomplete": "models.integrity.incomplete",
+  "unreadable": "models.integrity.unreadable",
+  "kept": "models.integrity.kept",
+  "not-finished": "models.integrity.pending",
+};
+
+// The scan problem of model row *m* in brackets with a trailing space, "" for a
+// model without one.
+export function scanProblemPrefix(m) {
+  const key = m && SCAN_PROBLEM_LABEL[m.scan_problem];
+  return key ? `[${t(key)}] ` : "";
+}
+
+// The entry of model row *m* in any model pick-list: its scan problem in
+// brackets before the name, then *tail*.
+export function modelOptionText(m, tail = "") {
+  return scanProblemPrefix(m) + m.name + tail;
+}
+
+// Warning notices that are showing, notice element -> the warning as the server
+// wrote it; they are painted again in the new language on a language change.
+const _pickNotices = new Map();
+// The notice made beside a control, control -> notice element.
+const _localPickNotices = new WeakMap();
+
+function _paintPickNotice(box, raw) {
+  box.replaceChildren();
+  box.hidden = !raw;
+  if (!raw) { _pickNotices.delete(box); return; }
+  _pickNotices.set(box, raw);
+  box.appendChild(el("span", "scan-pick-warn-text", localizeServerNotes(raw)));
+  const close = el("button", "scan-pick-warn-close", "\u00d7");
+  close.type = "button";
+  close.title = t("models.scanPick.dismiss");
+  close.setAttribute("aria-label", t("models.scanPick.dismiss"));
+  close.onclick = () => _paintPickNotice(box, "");
+  box.appendChild(close);
+}
+
+document.addEventListener("localm:language", () => {
+  for (const [box, raw] of [..._pickNotices]) {
+    if (box.isConnected && !box.hidden) _paintPickNotice(box, raw);
+    else _pickNotices.delete(box);
+  }
+});
+
+// The warning of the model last picked (model row *row*, else the row of *name*
+// in modelCache), until it is dismissed or a model without a warning is picked.
+// It shows in the notice under the sidebar dropdown, or with *anchor* (the
+// control the pick was made on) in a notice right after that control. Every
+// pick-list and every model switch calls it.
+export function warnOnModelPick(name, row = null, anchor = null) {
+  const found = row || (modelCache.models || []).find((m) => m.name === name);
+  const raw = found && found.load_warning ? found.load_warning : "";
+  let box = anchor ? _localPickNotices.get(anchor) : $("model-scan-warn");
+  if (anchor && raw && (!box || !box.isConnected)) {
+    box = el("div", "scan-pick-warn scan-pick-warn-local");
+    box.setAttribute("role", "alert");
+    anchor.insertAdjacentElement("afterend", box);
+    _localPickNotices.set(anchor, box);
+  }
+  if (box) _paintPickNotice(box, raw);
+}
+
+// Hides the notice under the sidebar dropdown.
+export function clearModelPickWarning() {
+  const box = $("model-scan-warn");
+  if (box) _paintPickNotice(box, "");
+}
+
 /** The model whose load the dropdown and the chat area announce, "" when none.
  *  A load that leaves the answering model as it is (a load beside, a reload of a
  *  model that is not the active one) is not announced as the selection. */
@@ -1307,8 +1381,7 @@ export async function refreshModels() {
       for (const m of modelCache.models) {
         const opt = document.createElement("option");
         opt.value = m.name;
-        const size = m.size_bytes ? ` (${(m.size_bytes / GIB).toFixed(1)} GB)` : "";
-        opt.textContent = m.name + size;
+        opt.textContent = modelOptionText(m, m.size_bytes ? ` (${(m.size_bytes / GIB).toFixed(1)} GB)` : "");
         if (!loadingNow && (peerRoute ? m.name === _peerSelected
             : m.active)) opt.selected = true;
         modelSelect.appendChild(opt);
@@ -1792,12 +1865,16 @@ function _declinedSwitch(model) {
   return { status: "cancelled", reason: "declined by user", model };
 }
 
-export async function switchModel(model, { local = false, activate = true, select = true } = {}) {
+export async function switchModel(model, { local = false, activate = true, select = true, anchor = null } = {}) {
   let data;
   try {
     const peer = local ? { local: true } : await maybeRoutePeer(model);
-    if (peer.routed) return peer.routed;
+    if (peer.routed) {
+      clearModelPickWarning();
+      return peer.routed;
+    }
     if (peer.cancelled) return _declinedSwitch(model);
+    warnOnModelPick(model, null, anchor);
     if (select) {
       _peerSelected = null;
       _storePeerSelected();
