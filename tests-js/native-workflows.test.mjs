@@ -353,3 +353,38 @@ test("a failed workflow check still stops a generation whose main model is missi
   assert.equal(await win.eval("imageWorkflowCard.prepare()"), false);
   assert.match($("toast").textContent, /Could not check the workflow's models/);
 });
+
+test("video: a workflow's start and end image inputs mark the image fields and are saved with it", async () => {
+  const resolved = { ...RESOLVED, id: "flf", name: "flf",
+    native_models: { model: "wan-low", high_noise_model: "wan-high" },
+    loras: [{ name: "aidma-flux", strength: 1, stage: "high" }],
+    params: { steps: 20 }, inputs: ["start_image", "end_image"] };
+  const { win, $, calls } = app({ resolves: [resolved] });
+  await settle(win, "await refreshVideoBackend(); await videoWorkflowCard.refresh();");
+  await settle(win, "await videoWorkflowCard.apply('flf');");
+  assert.equal($("video-image").placeholder, "the applied workflow takes this image: pick a file");
+  assert.equal($("video-end-image").placeholder, "the applied workflow takes this image: pick a file");
+  assert.match($("video-log").textContent,
+    /This workflow takes a start image, an end image\. Pick the image files in the fields below/);
+  assert.deepEqual(JSON.parse(win.eval("JSON.stringify(videoModelPicker.state.loras)")),
+    [{ name: "aidma-flux", strength: 1, stage: "high" }]);
+  button(win, "video-native-workflows", "save").click();
+  for (let i = 0; i < 50 && !$("modal-body").querySelector("input"); i++) await tick(5);
+  const input = $("modal-body").querySelector("input");
+  input.value = "flf copy";
+  input.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter" }));
+  for (let i = 0; i < 50 && !calls.some((c) => c.method === "POST" && c.url.endsWith("/api/video/native-workflows")); i++) {
+    await tick(5);
+  }
+  const save = calls.find((c) => c.method === "POST" && c.url.endsWith("/api/video/native-workflows"));
+  assert.deepEqual(save.body.workflow.inputs, ["start_image", "end_image"]);
+  assert.deepEqual(save.body.workflow.loras, [{ name: "aidma-flux", strength: 1, stage: "high" }]);
+
+  const plain = { ...RESOLVED, inputs: [] };
+  const second = app({ resolves: [plain] });
+  await settle(second.win, "await refreshVideoBackend(); await videoWorkflowCard.refresh();");
+  second.$("video-image").dataset.workflowInput = "1";
+  await settle(second.win, "await videoWorkflowCard.apply('builtin:sd-turbo');");
+  assert.equal(second.$("video-image").placeholder, "a generated image or an uploaded file");
+  assert.equal(second.$("video-image").dataset.workflowInput, "");
+});

@@ -32,12 +32,24 @@ directory.
 
 Both ComfyUI formats import: **Save (API format)** and the regular **Save**. These nodes map onto
 the native workflow: `UNETLoader`, `UnetLoaderGGUF`, `CheckpointLoaderSimple`, `DualCLIPLoader`,
-`TripleCLIPLoader`, `CLIPLoader`, `CLIPVisionLoader`, `VAELoader`, `LoraLoader`,
+`TripleCLIPLoader`, `CLIPLoader`, their GGUF forms (`CLIPLoaderGGUF`, `DualCLIPLoaderGGUF`,
+`TripleCLIPLoaderGGUF`, `QuadrupleCLIPLoaderGGUF`), `CLIPVisionLoader`, `VAELoader`, `LoraLoader`,
 `LoraLoaderModelOnly`, `KSampler`, `KSamplerAdvanced`, `EmptyLatentImage`, `EmptySD3LatentImage`,
-`EmptyHunyuanLatentVideo`, `FluxGuidance`, `CLIPTextEncode` (the prompts connected to the
-sampler), `ModelSamplingSD3` (flow shift for video, shift for music), and for music
-`EmptyAceStepLatentAudio`, `TextEncodeAceStepAudio` and `TextEncodeAceStepAudio15`. Output and
-plumbing nodes (`VAEDecode`, `SaveImage`, `CreateVideo`, notes, reroutes, ...) need nothing.
+`EmptyHunyuanLatentVideo`, `WanImageToVideo`, `WanFirstLastFrameToVideo` and
+`Wan22ImageToVideoLatent` (size and length), `FluxGuidance`, `CLIPTextEncode` (the prompts
+connected to the sampler), `ModelSamplingSD3` (flow shift for video, shift for music), and for
+music `EmptyAceStepLatentAudio`, `TextEncodeAceStepAudio` and `TextEncodeAceStepAudio15`. Output
+and plumbing nodes (`VAEDecode`, `SaveImage`, `CreateVideo`, notes, reroutes, ...) need nothing.
+
+A video workflow with two samplers chained one after the other, each fed by its own model loader
+(the Wan 2.2 A14B high-noise and low-noise halves), imports as the native pair: the loader of the
+sampler that runs first becomes the **high-noise model** and the other one the **model** (the
+low-noise half), read from the graph, not from the file names. A LoRA on only one half keeps that
+half as its stage. The native backend switches halves at the noise level set in **Native
+high-noise boundary**, not at a step, so the report names the step at which the workflow
+switches and says it was not kept. A `LoadImage` that feeds the start or end image of the video
+becomes a workflow input: applying the workflow marks the page's **Start image** and **End
+image** fields; the images themselves are not part of a workflow, so pick them there.
 
 After an import the card shows a report: which nodes were mapped, every node with no native
 equivalent (the result can differ from ComfyUI), and every value that was not kept (the seed,
@@ -71,8 +83,11 @@ settings and prompts but not its model files.
 }
 ```
 
+A video workflow may also carry `"inputs": ["start_image", "end_image"]` (the images the job
+takes) and a LoRA `"stage": "high"` or `"low"` (one half of a two-model job).
+
 - `models` slots: `model`, `clip_l`, `clip_g`, `t5xxl`, `llm`, `vae` (image);
-  `model`, `t5xxl`, `llm`, `clip_vision`, `vae` (video); `dit`, `text_encoder`, `vae`, `lm`
+  `model`, `high_noise_model`, `t5xxl`, `llm`, `clip_vision`, `vae` (video); `dit`, `text_encoder`, `vae`, `lm`
   (music, no LoRAs). A slot left out is picked automatically.
 - `source` is optional: a Hugging Face repository and a `.safetensors`, `.sft` or `.gguf` file
   in it, an optional lowercase `sha256` and size, and the registry type the download gets.
@@ -87,7 +102,7 @@ Each media plugin serves `/api/<image|video|music>/native-workflows`: `GET` list
 `GET /{id}` returns one, `POST {"workflow": {...}}` saves one (`"id"` replaces a saved one),
 `POST /{id}/rename {"name"}`, `DELETE /{id}`, `POST /import {"data": {...}, "name"}` imports
 a native or ComfyUI workflow and returns the report, and `POST /{id}/resolve` returns the
-`native_models`, `loras` and `params` a generate request sends plus the `missing` models with
-their downloads. `POST /api/media/<kind>/preflight {"native_workflow": "<id>"}` lists the
+`native_models`, `loras` and `params` a generate request sends, the `inputs` the job takes,
+plus the `missing` models with their downloads. `POST /api/media/<kind>/preflight {"native_workflow": "<id>"}` lists the
 workflow's missing models the way the generate pre-check does. `POST /api/video` takes
 `flow_shift` for the native backend.

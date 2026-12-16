@@ -20,7 +20,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from localm.media.comfy_inputs import TERMINAL_CONDITIONERS, trace_text_nodes
+from localm.media.comfy_inputs import (
+    IMAGE_ROLES, TERMINAL_CONDITIONERS, media_inputs, sampler_chain, trace_text_nodes,
+)
 
 MAX_NODES = 2000
 
@@ -37,6 +39,10 @@ WIDGETS = {
     "DualCLIPLoader": ("clip_name1", "clip_name2", "type", "device"),
     "TripleCLIPLoader": ("clip_name1", "clip_name2", "clip_name3"),
     "CLIPLoader": ("clip_name", "type", "device"),
+    "CLIPLoaderGGUF": ("clip_name", "type"),
+    "DualCLIPLoaderGGUF": ("clip_name1", "clip_name2", "type"),
+    "TripleCLIPLoaderGGUF": ("clip_name1", "clip_name2", "clip_name3"),
+    "QuadrupleCLIPLoaderGGUF": ("clip_name1", "clip_name2", "clip_name3", "clip_name4"),
     "CLIPVisionLoader": ("clip_name",),
     "VAELoader": ("vae_name",),
     "LoraLoader": ("lora_name", "strength_model", "strength_clip"),
@@ -49,6 +55,10 @@ WIDGETS = {
     "EmptyLatentImage": ("width", "height", "batch_size"),
     "EmptySD3LatentImage": ("width", "height", "batch_size"),
     "EmptyHunyuanLatentVideo": ("width", "height", "length", "batch_size"),
+    "WanImageToVideo": ("width", "height", "length", "batch_size"),
+    "WanFirstLastFrameToVideo": ("width", "height", "length", "batch_size"),
+    "Wan22ImageToVideoLatent": ("width", "height", "length", "batch_size"),
+    "LoadImage": ("image", "upload"),
     "FluxGuidance": ("guidance",),
     "CLIPTextEncode": ("text",),
     "ModelSamplingSD3": ("shift",),
@@ -77,10 +87,18 @@ MODEL_LOADERS = ("UNETLoader", "UnetLoaderGGUF", "UnetLoaderGGUFAdvanced",
                  "CheckpointLoaderSimple")
 CLIP_LOADERS = {"DualCLIPLoader": ("clip_name1", "clip_name2"),
                 "TripleCLIPLoader": ("clip_name1", "clip_name2", "clip_name3"),
-                "CLIPLoader": ("clip_name",)}
+                "CLIPLoader": ("clip_name",),
+                "CLIPLoaderGGUF": ("clip_name",),
+                "DualCLIPLoaderGGUF": ("clip_name1", "clip_name2"),
+                "TripleCLIPLoaderGGUF": ("clip_name1", "clip_name2", "clip_name3"),
+                "QuadrupleCLIPLoaderGGUF": ("clip_name1", "clip_name2", "clip_name3",
+                                            "clip_name4")}
 SAMPLERS = ("KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced")
 CUSTOM_SAMPLERS = ("SamplerCustom", "SamplerCustomAdvanced")
-LATENTS = ("EmptyLatentImage", "EmptySD3LatentImage", "EmptyHunyuanLatentVideo")
+VIDEO_CONDITIONERS = ("WanImageToVideo", "WanFirstLastFrameToVideo", "Wan22ImageToVideoLatent")
+LATENTS = ("EmptyLatentImage", "EmptySD3LatentImage", "EmptyHunyuanLatentVideo") + VIDEO_CONDITIONERS
+IMAGE_LOADERS = ("LoadImage", "LoadImageOutput")
+ROLE_WORDS = {"start_image": "start image", "end_image": "end image"}
 
 SAMPLER_NAMES = {
     "euler": "euler", "euler_ancestral": "euler_a", "heun": "heun", "dpm_2": "dpm2",
@@ -386,6 +404,75 @@ def _number(value):
     return value if is_number(value) else None
 
 
+class _Pair:
+    """A two-stage Wan 2.2 A14B graph: ``high`` is the sampler that runs first
+    (the head of the latent chain) and ``low`` the one that takes its latent;
+    ``high_loader`` and ``low_loader`` are the model loaders feeding each, and
+    ``high_path`` and ``low_path`` the node ids on each model path."""
+    __slots__ = ("high", "low", "high_loader", "low_loader", "high_path", "low_path")
+
+    def __init__(self, high, low, high_loader, low_loader, high_path, low_path):
+        self.high, self.low = high, low
+        self.high_loader, self.low_loader = high_loader, low_loader
+        self.high_path, self.low_path = high_path, low_path
+
+
+def _model_path(g: _Graph, sampler: str) -> tuple[Optional[str], set]:
+    """``(loader, nodes)``: the model loader that feeds *sampler* through its
+    ``model`` input (or its guider's) and the ids of the nodes on that path."""
+    seen: set = set()
+    cur: Optional[str] = sampler
+    while cur is not None and cur not in seen and cur in g.nodes:
+        seen.add(cur)
+        node = g.nodes[cur]
+        if node["class_type"] in MODEL_LOADERS and cur != sampler:
+            return cur, seen
+        nxt = None
+        for name in ("model", "guider"):
+            v = node["inputs"].get(name)
+            if isinstance(v, _Link):
+                nxt = v.node
+                break
+        cur = nxt
+    return None, seen
+
+
+def _wan_pair(g: _Graph, chain: list) -> Optional[_Pair]:
+    """The high/low-noise pair of a graph whose latent chain is exactly two
+    samplers fed by two different model loaders, else None."""
+    if len(chain) != 2 or any(s not in g.nodes for s in chain):
+        return None
+    high, low = chain
+    high_loader, high_path = _model_path(g, high)
+    low_loader, low_path = _model_path(g, low)
+    if high_loader is None or low_loader is None or high_loader == low_loader:
+        return None
+    return _Pair(high, low, high_loader, low_loader, high_path, low_path)
+
+
+def _pair_switch(g: _Graph, pair: _Pair, steps) -> tuple[Optional[int], Optional[str]]:
+    """``(switch step, None)`` when the pair's samplers hand over at one step: the
+    high-noise sampler runs steps 0 to the switch and the low-noise one from the
+    switch to the end. ``(None, reason)`` otherwise."""
+    hi, lo = g.nodes[pair.high], g.nodes[pair.low]
+    if hi["class_type"] != "KSamplerAdvanced" or lo["class_type"] != "KSamplerAdvanced":
+        return None, "the two samplers are not KSamplerAdvanced, so no switch step is set"
+    h_start = _number(hi["inputs"].get("start_at_step"))
+    h_end = _number(hi["inputs"].get("end_at_step"))
+    l_start = _number(lo["inputs"].get("start_at_step"))
+    l_end = _number(lo["inputs"].get("end_at_step"))
+    l_steps = _number(lo["inputs"].get("steps"))
+    if steps is None or h_end is None or l_start is None:
+        return None, "the steps of the two samplers could not be read"
+    if l_steps is not None and l_steps != steps:
+        return None, f"the samplers count {steps:g} and {l_steps:g} steps"
+    if (h_start or 0) != 0 or h_end != l_start or not 0 < h_end < steps \
+            or (l_end is not None and l_end < steps):
+        return None, (f"the high-noise sampler runs steps {h_start}-{h_end} and the "
+                      f"low-noise one {l_start}-{l_end} of {steps:g}, which is not one handover")
+    return int(h_end), None
+
+
 def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
     """``(workflow, report)`` for ComfyUI workflow *data* imported as a native
     *media* workflow. The workflow is normalised by
@@ -420,7 +507,7 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
         except ValueError as e:
             notes.append(f"{g.label(nid)}: {e}")
 
-    def _put(slot: str, ref: Optional[dict], nid: str) -> None:
+    def _put(slot: str, ref: Optional[dict], nid: str, label: str = "") -> None:
         if ref is None:
             used.add(nid)
             return
@@ -435,14 +522,28 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
             used.add(nid)
             return
         models[slot] = ref
-        _map(nid, f"{slot}: {ref['file']}")
+        _map(nid, f"{label or slot}: {ref['file']}")
 
+    api = {nid: {"class_type": n["class_type"],
+                 "inputs": {k: ([v.node, v.slot] if isinstance(v, _Link) else v)
+                            for k, v in n["inputs"].items()}}
+           for nid, n in g.nodes.items()}
     samplers = g.of(SAMPLERS)
-    sampler = samplers[0] if samplers else None
-    if len(samplers) > 1:
-        used.update(samplers[1:])
-        notes.append(f"The workflow has {len(samplers)} samplers; the settings of "
-                     f"{g.label(sampler)} were used.")
+    pair = _wan_pair(g, sampler_chain(api)) if media == "video" else None
+    if pair is not None:
+        sampler = pair.high
+        used.add(pair.low)
+        for nid in samplers:
+            if nid not in (pair.high, pair.low):
+                used.add(nid)
+                notes.append(f"{g.label(nid)}: a sampler outside the high-noise to "
+                             "low-noise chain was not used.")
+    else:
+        sampler = samplers[0] if samplers else None
+        if len(samplers) > 1:
+            used.update(samplers[1:])
+            notes.append(f"The workflow has {len(samplers)} samplers; the settings of "
+                         f"{g.label(sampler)} were used.")
 
     if media == "music":
         for nid in g.of(MODEL_LOADERS + tuple(CLIP_LOADERS) + ("VAELoader",)):
@@ -452,19 +553,26 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
                          "are picked automatically.")
     else:
         loaders = g.of(MODEL_LOADERS)
-        main = (g.upstream(sampler, ("model", "guider"), MODEL_LOADERS)
-                if sampler else None) or (loaders[0] if loaders else None)
+        if pair is not None:
+            kept = {pair.low_loader: ("model", "model (low-noise half)"),
+                    pair.high_loader: ("high_noise_model",
+                                       "high_noise_model (high-noise half, runs first)")}
+        else:
+            main = (g.upstream(sampler, ("model", "guider"), MODEL_LOADERS)
+                    if sampler else None) or (loaders[0] if loaders else None)
+            kept = {main: ("model", "")} if main is not None else {}
         for nid in loaders:
             node = g.nodes[nid]
             field = "ckpt_name" if node["class_type"] == "CheckpointLoaderSimple" else "unet_name"
-            if nid != main:
+            if nid not in kept:
                 used.add(nid)
                 notes.append(f"{g.label(nid)}: a second model loader; only "
-                             f"{g.label(main)} was kept.")
+                             + " and ".join(g.label(k) for k in kept)
+                             + (" was" if len(kept) == 1 else " were") + " kept.")
                 continue
             ref = _model_ref(g.value(nid, field, notes), node["class_type"], field, lora=False,
                              reg=reg, known=known, notes=notes)
-            _put("model", ref, nid)
+            _put(kept[nid][0], ref, nid, kept[nid][1])
             dtype = node["inputs"].get("weight_dtype")
             if isinstance(dtype, str) and dtype != "default":
                 notes.append(f"{g.label(nid)}: weight_dtype '{dtype}' does not apply natively.")
@@ -511,9 +619,16 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
                 notes.append(f"{g.label(nid)}: more than 8 LoRAs; '{ref['file']}' was not kept.")
                 continue
             ref["strength"] = sm
+            stage = ""
+            if pair is not None:
+                on_high, on_low = nid in pair.high_path, nid in pair.low_path
+                if on_high != on_low:
+                    stage = "high" if on_high else "low"
+                    ref["stage"] = stage
             loras.append(ref)
             mapped.append({"node": nid, "class_type": node["class_type"],
-                           "to": f"LoRA: {ref['file']} ({sm:g})"})
+                           "to": f"LoRA: {ref['file']} ({sm:g}"
+                                 + (f", {stage}-noise half only" if stage else "") + ")"})
 
     if sampler is not None:
         node = g.nodes[sampler]
@@ -544,7 +659,28 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
         denoise = _number(view["denoise"][1])
         if denoise is not None and denoise < 0.999:
             notes.append(f"{g.label(sampler)}: denoise {denoise:g} (image to image) was not kept.")
-        if node["class_type"] == "KSamplerAdvanced":
+        switch = None
+        if pair is not None:
+            low_view = _sampler_view(g, pair.low, notes)
+            for key, what in (("cfg", "CFG"), ("sampler_name", "sampler"),
+                              ("scheduler", "scheduler")):
+                mine, theirs = view[key][1], low_view[key][1]
+                if theirs is not None and mine is not None and theirs != mine:
+                    notes.append(f"{g.label(pair.low)}: {what} {theirs} differs from "
+                                 f"{g.label(sampler)}'s {mine}; one {what} applies to both "
+                                 f"halves natively, {mine} was kept.")
+            switch, why = _pair_switch(g, pair, params.get("steps"))
+            if switch is None:
+                notes.append(f"{g.label(sampler)} and {g.label(pair.low)}: {why}; the native "
+                             "backend switches halves at the Native high-noise boundary in "
+                             "Settings.")
+            else:
+                notes.append(f"{g.label(sampler)} hands over to {g.label(pair.low)} after step "
+                             f"{switch} of {params['steps']}. The native backend switches "
+                             "halves at a noise level (Settings > Media > Video > Native "
+                             "high-noise boundary, 0.875 when blank), not at a step, so the "
+                             "switch step was not kept.")
+        if node["class_type"] == "KSamplerAdvanced" and switch is None:
             start = _number(node["inputs"].get("start_at_step"))
             end = _number(node["inputs"].get("end_at_step"))
             steps = params.get("steps")
@@ -555,15 +691,17 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
                 if isinstance(value, str) and value != default:
                     notes.append(f"{g.label(sampler)}: {field} '{value}' was not kept.")
         notes.append("The seed was not kept; each run picks one unless the page sets it.")
-        _map(sampler, "steps, CFG, sampler, scheduler")
+        if pair is not None:
+            span = (f", steps 0-{switch}" if switch is not None else "")
+            _map(sampler, f"steps, CFG, sampler, scheduler (high-noise stage{span})")
+            _map(pair.low, "low-noise stage"
+                 + (f", steps {switch}-{params['steps']}" if switch is not None else ""))
+        else:
+            _map(sampler, "steps, CFG, sampler, scheduler")
         for part in view["parts"]:
             _map(part, "sampling settings")
         for noise in g.of(("RandomNoise",)):
             used.add(noise)
-        api = {nid: {"class_type": n["class_type"],
-                     "inputs": {k: ([v.node, v.slot] if isinstance(v, _Link) else v)
-                                for k, v in n["inputs"].items()}}
-               for nid, n in g.nodes.items()}
         for side, key in (("positive", "prompt"), ("negative", "negative_prompt")):
             if media == "music":
                 break
@@ -603,8 +741,20 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
             notes.append(f"{g.label(nid)}: a prompt not connected to the sampler was not kept.")
 
     shifts = g.of(("ModelSamplingSD3",))
+    if pair is not None:
+        shifts.sort(key=lambda nid: nid not in pair.low_path)
     for nid in shifts[1:]:
         used.add(nid)
+        if pair is not None and nid in pair.high_path | pair.low_path:
+            mine = _number(g.value(nid, "shift", notes))
+            first = _number(g.value(shifts[0], "shift", notes))
+            if mine is not None and mine == first:
+                _map(nid, "flow shift (the same for both halves)")
+            else:
+                notes.append(f"{g.label(nid)}: shift {mine} differs from "
+                             f"{g.label(shifts[0])}'s {first}; one flow shift applies to both "
+                             f"halves natively, {first} was kept.")
+            continue
         notes.append(f"{g.label(nid)}: a second sampling shift was not used.")
     for nid in shifts[:1]:
         shift = _number(g.value(nid, "shift", notes))
@@ -628,7 +778,11 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
             batch = _number(g.nodes[lat]["inputs"].get("batch_size"))
             if batch is not None and batch > 1:
                 notes.append(f"{g.label(lat)}: batch size {batch:g} was not kept.")
-            _map(lat, "width, height")
+            linked = [r for r in IMAGE_ROLES
+                      if isinstance(g.nodes[lat]["inputs"].get(r), _Link)]
+            _map(lat, "width, height" + (", length" if g.nodes[lat]["class_type"]
+                                         in VIDEO_CONDITIONERS else "")
+                 + "".join(f"; {ROLE_WORDS[r]} conditioning" for r in linked))
             length = _number(g.nodes[lat]["inputs"].get("length"))
             if media == "video" and length is not None:
                 fps = None
@@ -674,6 +828,25 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
                 notes.append(f"{g.label(nid)}: lyrics strength {ls:g} has no native setting.")
             _map(nid, "tags, lyrics")
 
+    inputs: list = []
+    if media == "video":
+        for m in sorted(media_inputs(api, None), key=lambda m: (len(m["node_id"]), m["node_id"])):
+            role = m["role"]
+            if m["class_type"] not in IMAGE_LOADERS or role not in ROLE_WORDS:
+                continue
+            nid = m["node_id"]
+            if role in inputs:
+                used.add(nid)
+                notes.append(f"{g.label(nid)}: a second {ROLE_WORDS[role]} was not used.")
+                continue
+            inputs.append(role)
+            current = m["current"]
+            named = (f"; the workflow names '{current}', which is not part of the workflow file"
+                     if isinstance(current, str) and current.strip() else "")
+            _map(nid, f"{ROLE_WORDS[role]}: pick it in the {ROLE_WORDS[role].capitalize()} "
+                      f"field on the page{named}")
+        inputs.sort(key=IMAGE_ROLES.index)
+
     implicit, unsupported = [], []
     for nid in sorted(g.nodes, key=lambda x: (len(x), x)):
         if nid in used:
@@ -699,6 +872,7 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
             sorted({u["class_type"] for u in unsupported})) + "."
     wf = nw.parse_workflow({"format": nw.FORMAT, "version": nw.VERSION, "media": media,
                             "name": name, "description": desc[:nw.MAX_DESCRIPTION],
-                            "models": models, "loras": loras, "params": params}, media)
+                            "models": models, "loras": loras, "params": params,
+                            "inputs": inputs}, media)
     return wf, {"kind": kind, "mapped": mapped, "implicit": implicit,
                 "unsupported": unsupported, "notes": notes}

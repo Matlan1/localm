@@ -51,7 +51,9 @@ async function nwfJSON(r) {
 /** The workflow card for *media* ("image", "video" or "music"), rendered into
  *  the element with id *mountId*. *picker* is the page's native model picker
  *  (``choice``, ``setModels``, ``setLoras``); *fields* has ``read()`` (the
- *  page's settings as workflow params) and ``apply(params)``; *logId* is the
+ *  page's settings as workflow params), ``apply(params, inputs)`` (*inputs*:
+ *  the input image roles the workflow takes) and optionally ``inputs()`` (the
+ *  roles the page's settings take, saved with a workflow); *logId* is the
  *  page's job log. */
 export function createNativeWorkflowCard({ media, mountId, picker, fields, logId }) {
   const base = `/api/${media}/native-workflows`;
@@ -205,10 +207,16 @@ export function createNativeWorkflowCard({ media, mountId, picker, fields, logId
     let res = await resolveOne(id);
     if (res.missing.length) res = await offerDownloads(id);
     await pick(res);
-    fields.apply(res.params || {});
+    const inputs = res.inputs || [];
+    fields.apply(res.params || {}, inputs);
     applied = res.name;
     pending = res.missing.length ? { id, missing: res.missing } : null;
-    const notes = res.notes || [];
+    const notes = [...(res.notes || [])];
+    if (inputs.length) {
+      notes.push(t("nativeWorkflows.needsImages", {
+        images: inputs.map((r) => t(`nativeWorkflows.input.${r}`)).join(", "),
+      }));
+    }
     const box = log();
     if (notes.length && box) {
       box.style.display = "block";
@@ -264,10 +272,15 @@ export function createNativeWorkflowCard({ media, mountId, picker, fields, logId
     const choice = picker.choice ? picker.choice() : {};
     const models = {};
     for (const [slot, v] of Object.entries(choice.native_models || {})) models[slot] = { name: v };
+    const inputs = fields.inputs ? fields.inputs() : [];
     return {
       format: NWF_FORMAT, version: 1, media, name, description: "",
-      models, loras: (choice.loras || []).map((l) => ({ name: l.name, strength: l.strength })),
+      models, loras: (choice.loras || []).map((l) => ({
+        name: l.name, strength: l.strength,
+        ...(media === "video" && l.stage && l.stage !== "both" ? { stage: l.stage } : {}),
+      })),
       params: fields.read(),
+      ...(inputs.length ? { inputs } : {}),
     };
   }
 

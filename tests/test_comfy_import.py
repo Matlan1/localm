@@ -396,3 +396,106 @@ def test_import_reads_prompt_on_second_combine_branch():
     assert wf["params"]["prompt"] == "style"
     assert "a further prompt joined on the positive side" in notes
     assert "not connected" not in notes
+
+
+_FIXTURES = __import__("pathlib").Path(__file__).parent / "fixtures" / "comfy"
+_HIGH = "Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf"
+_LOW = "Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf"
+
+
+def _flf(name="wan22_flf_api.json"):
+    import json
+    return json.loads((_FIXTURES / name).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("name", ["wan22_flf_api.json", "wan22_flf_ui.json"])
+def test_wan22_first_last_frame_imports_as_the_native_pair(name, tmp_path):
+    files = {}
+    for stem in (_HIGH, _LOW, "umt5-xxl-encoder-Q4_K_M.gguf"):
+        files[stem] = tmp_path / stem
+        files[stem].write_bytes(b"x")
+    reg = {"wan-high": {"path": str(files[_HIGH])}, "wan-low": {"path": str(files[_LOW])},
+           "umt5": {"path": str(files["umt5-xxl-encoder-Q4_K_M.gguf"])}}
+    wf, report = ci.convert(_flf(name), "video", reg=reg)
+    assert wf["models"]["model"]["name"] == "wan-low"
+    assert wf["models"]["high_noise_model"]["name"] == "wan-high"
+    assert wf["models"]["t5xxl"]["name"] == "umt5"
+    assert wf["models"]["vae"]["file"] == "wan_2.1_vae.safetensors"
+    assert wf["inputs"] == ["start_image", "end_image"]
+    assert wf["params"]["steps"] == 20 and wf["params"]["flow_shift"] == 5.0
+    assert (wf["params"]["width"], wf["params"]["height"]) == (832, 480)
+    assert report["unsupported"] == []
+    to = {m["node"]: m["to"] for m in report["mapped"]}
+    assert to["1"].startswith("start image: pick it in the Start image field")
+    assert "'example.png', which is not part of the workflow file" in to["1"]
+    assert to["17"].startswith("end image: pick it in the End image field")
+    assert to["10"].endswith("start image conditioning; end image conditioning")
+    assert to["12"] == "low-noise stage, steps 10-20"
+    notes = " ".join(report["notes"])
+    assert "after step 10 of 20" in notes and "Native high-noise boundary" in notes
+    assert "second model loader" not in notes and "were not kept" not in notes
+    assert "Nodes without a native equivalent" not in wf["description"]
+    res = nw.resolve(wf, "video", reg)
+    assert res["native_models"] == {"model": "wan-low", "high_noise_model": "wan-high",
+                                    "t5xxl": "umt5"}
+    assert res["inputs"] == ["start_image", "end_image"]
+
+
+def test_wan22_pair_is_read_from_the_graph_not_the_file_names():
+    data = _flf()
+    data["4"]["inputs"]["unet_name"], data["5"]["inputs"]["unet_name"] = _LOW, _HIGH
+    renumbered = copy.deepcopy({{"11": "31", "12": "30"}.get(k, k): v for k, v in data.items()})
+    renumbered["30"]["inputs"]["latent_image"] = ["31", 0]
+    renumbered["13"]["inputs"]["samples"] = ["30", 0]
+    for graph in (data, renumbered):
+        wf, report = ci.convert(graph, "video", reg={})
+        assert wf["models"]["high_noise_model"]["file"] == _LOW
+        assert wf["models"]["model"]["file"] == _HIGH
+
+
+def test_wan22_lora_on_one_half_keeps_its_stage(tmp_path):
+    data = _flf()
+    data["20"] = {"class_type": "LoraLoaderModelOnly",
+                  "inputs": {"model": ["4", 0], "lora_name": "lightx2v_high.safetensors",
+                             "strength_model": 1.0}}
+    data["21"] = {"class_type": "LoraLoaderModelOnly",
+                  "inputs": {"model": ["5", 0], "lora_name": "lightx2v_low.safetensors",
+                             "strength_model": 0.5}}
+    data["6"]["inputs"]["model"] = ["20", 0]
+    data["7"]["inputs"]["model"] = ["21", 0]
+    wf, report = ci.convert(data, "video", reg={})
+    stages = {x["file"]: x.get("stage") for x in wf["loras"]}
+    assert stages == {"lightx2v_high.safetensors": "high", "lightx2v_low.safetensors": "low"}
+    lora = tmp_path / "lightx2v_high.safetensors"
+    lora.write_bytes(b"x")
+    res = nw.resolve(wf, "video", {"hi": {"path": str(lora), "model_type": "lora"}})
+    assert res["loras"] == [{"name": "hi", "strength": 1.0, "stage": "high"}]
+
+
+def test_wan22_pair_that_does_not_hand_over_at_one_step_says_why():
+    data = _flf()
+    data["12"]["inputs"]["start_at_step"] = 12
+    data["11"]["inputs"]["cfg"] = 3.5
+    wf, report = ci.convert(data, "video", reg={})
+    assert wf["models"]["high_noise_model"]["file"] == _HIGH
+    notes = " ".join(report["notes"])
+    assert "runs steps 0-10 and the low-noise one 12-20 of 20" in notes
+    assert "KSamplerAdvanced #12: CFG 1 differs from KSamplerAdvanced #11's 3.5" in notes
+    assert "start/end steps 0-10 were not kept" in notes
+
+
+def test_two_samplers_on_one_loader_stay_a_single_model():
+    data = _flf()
+    data["7"]["inputs"]["model"] = ["4", 0]
+    del data["5"]
+    wf, report = ci.convert(data, "video", reg={})
+    assert "high_noise_model" not in wf["models"]
+    assert wf["models"]["model"]["file"] == _HIGH
+    assert any("The workflow has 2 samplers" in n for n in report["notes"])
+
+
+def test_image_media_keeps_the_first_sampler_and_takes_no_image_inputs():
+    wf, report = ci.convert(_flf(), "image", reg={})
+    assert set(wf["models"]) == {"model", "t5xxl", "vae"}
+    assert "inputs" not in wf
+    assert {u["class_type"] for u in report["unsupported"]} == {"LoadImage"}

@@ -88,6 +88,21 @@ export const videoModelPicker = createNativeModelPicker(
 
 const videoGen = createNativeGenControls({ prefix: "video" });
 
+/* The Start and End image fields by the workflow input role they fill. */
+const VIDEO_IMAGE_FIELDS = { start_image: "video-image", end_image: "video-end-image" };
+
+/* Mark the image fields an applied workflow takes (*inputs*: roles) with a
+   placeholder saying so, and clear the mark on the others. */
+function markWorkflowImages(inputs) {
+  for (const [role, id] of Object.entries(VIDEO_IMAGE_FIELDS)) {
+    const node = $(id);
+    if (!node) continue;
+    const wanted = inputs.includes(role);
+    node.dataset.workflowInput = wanted ? "1" : "";
+    node.placeholder = wanted ? t("video.workflowImagePlaceholder") : t("video.startImagePlaceholder");
+  }
+}
+
 /* The native workflow card: presets of models and the settings below. */
 export const videoWorkflowCard = createNativeWorkflowCard({
   media: "video", mountId: "video-native-workflows", picker: videoModelPicker, logId: "video-log",
@@ -100,7 +115,11 @@ export const videoWorkflowCard = createNativeWorkflowCard({
       flow_shift: nwfNumber("video-flow-shift"),
       sample_method: $("video-sampler")?.value || null, scheduler: $("video-scheduler")?.value || null,
     }),
-    apply: (p) => {
+    inputs: () => Object.entries(VIDEO_IMAGE_FIELDS)
+      .filter(([, id]) => $(id) && ($(id).value.trim() || $(id).dataset.workflowInput === "1"))
+      .map(([role]) => role),
+    apply: (p, inputs = []) => {
+      markWorkflowImages(inputs);
       if (p.prompt) nwfSetField("video-prompt", p.prompt);
       if (p.negative_prompt !== undefined) nwfSetField("video-negative", p.negative_prompt);
       for (const [key, id] of [["width", "video-width"], ["height", "video-height"],
