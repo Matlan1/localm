@@ -593,7 +593,7 @@ export function register(ctx) {
         opt.textContent = modelOptionText(m, m.active ? " (active)" : "");
         sel.appendChild(opt);
       }
-      sel.onchange = () => warnOnModelPick(sel.value, (data.models || []).find((m) => m.name === sel.value) || null);
+      sel.onchange = () => warnOnModelPick(sel.value, (data.models || []).find((m) => m.name === sel.value) || null, sel);
     } catch {
       /* leave just the default option */
     }

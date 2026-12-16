@@ -212,7 +212,7 @@ test("the Model dropdown marks a model with a scan problem and warns when it is 
   await mod.register({
     toast: () => {}, authHeaders: () => ({}),
     modelOptionText: (m, tail) => (m.scan_problem ? "[flagged] " : "") + m.name + (tail || ""),
-    warnOnModelPick: (name, row) => warned.push([name, row && row.load_warning]),
+    warnOnModelPick: (name, row, anchor) => warned.push([name, row && row.load_warning, anchor && anchor.id]),
   });
   await settle();
   const sel = win.document.getElementById("jobs-model");
@@ -221,7 +221,7 @@ test("the Model dropdown marks a model with a scan problem and warns when it is 
   assert.ok(texts.includes("chat-model (active)"), "the active tag is kept");
   sel.value = "bad-model";
   sel.dispatchEvent(new win.Event("change"));
-  assert.deepEqual(warned, [["bad-model", "warn text"]]);
+  assert.deepEqual(warned, [["bad-model", "warn text", "jobs-model"]], "the warning is placed beside the model field");
 });
 
 // --- the rag (knowledge re-sync) task kind ---------------------------------

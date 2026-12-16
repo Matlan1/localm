@@ -2331,7 +2331,8 @@ export function setConversationPin(on) {
   delete conv.pinnedModelId;
   if (on && model) {
     conv.pinnedModel = model;
-    warnOnModelPick(model);
+    const pinRow = document.getElementById("p-pin-model");
+    warnOnModelPick(model, null, pinRow ? pinRow.closest(".check-row") : null);
   } else delete conv.pinnedModel;
   pinnedModelName(conv);
   saveConversations(conv);

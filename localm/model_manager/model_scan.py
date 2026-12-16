@@ -188,7 +188,12 @@ def _str_list(value) -> bool:
 
 
 def _record_valid(rec) -> bool:
-    """True when *rec* has the shape ``result_record`` writes."""
+    """True when *rec* has the shape ``result_record`` writes and its parts
+    agree with its verdict: ``clean`` and ``pending`` carry no findings, notes
+    or severity and a count of 0; ``findings`` carries at least one stored
+    finding, a severity, and a count that equals the stored findings or, when
+    the stored list was cut at its maximum, exceeds them; ``incomplete`` carries
+    a note and ``sampled`` a sampling note, both with no findings."""
     verdict = rec.get("verdict") if isinstance(rec, dict) else None
     if not isinstance(verdict, str) or verdict not in _VERDICTS:
         return False
@@ -198,10 +203,24 @@ def _record_valid(rec) -> bool:
             and isinstance(f.get("code"), str) for f in findings):
         return False
     stamp = rec.get("stamp")
-    return (_str_list(rec.get("incomplete")) and _str_list(rec.get("sampled"))
-            and _str_list(rec.get("codes")) and isinstance(rec.get("finding_count"), int)
-            and rec.get("severity") in (None, SEVERITY_HIGH, SEVERITY_MEDIUM)
-            and (stamp is None or isinstance(stamp, list)))
+    count = rec.get("finding_count")
+    severity = rec.get("severity")
+    if not (_str_list(rec.get("incomplete")) and _str_list(rec.get("sampled"))
+            and _str_list(rec.get("codes")) and isinstance(count, int) and not isinstance(count, bool)
+            and severity in (None, SEVERITY_HIGH, SEVERITY_MEDIUM)
+            and (stamp is None or isinstance(stamp, list))):
+        return False
+    incomplete, sampled = rec["incomplete"], rec["sampled"]
+    if verdict == VERDICT_FINDINGS:
+        cut = len(findings) == _STORED_FINDINGS and count > len(findings)
+        return bool(findings) and severity is not None and (count == len(findings) or cut)
+    if findings or count != 0 or severity is not None:
+        return False
+    if verdict == VERDICT_INCOMPLETE:
+        return bool(incomplete)
+    if verdict == VERDICT_SAMPLED:
+        return bool(sampled) and not incomplete
+    return not incomplete and not sampled
 
 
 def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple[str, Optional[dict]]:

@@ -265,7 +265,7 @@ export async function refreshEmbeddingPanel() {
     if (val === st.model) o.selected = true;
     sel.appendChild(o);
   }
-  sel.onchange = () => warnOnModelPick(sel.value, rows.get(sel.value) || null);
+  sel.onchange = () => warnOnModelPick(sel.value, rows.get(sel.value) || null, sel);
   return st;
 }
 
@@ -475,7 +475,7 @@ if ($("kb-embed-apply")) {
     const sel = $("kb-embed-model");
     const model = sel && sel.value;
     if (!model) { toast(t("knowledge.embed.pickModel"), true); return; }
-    warnOnModelPick(model);
+    warnOnModelPick(model, null, sel);
     applyEmbeddingModel(model);
   };
 }

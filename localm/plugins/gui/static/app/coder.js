@@ -1474,7 +1474,7 @@ export function populateSetupModels() {
     opt.textContent = modelOptionText(m);
     sel.appendChild(opt);
   }
-  sel.onchange = () => warnOnModelPick(sel.value);
+  sel.onchange = () => warnOnModelPick(sel.value, null, sel);
 }
 
 // A resume (a "Past sessions here" row, or "Continue last session") for a cwd
@@ -2976,7 +2976,7 @@ export function openSessionControls() {
         modelInput.appendChild(opt);
       }
     }
-    modelInput.onchange = () => warnOnModelPick(modelInput.value);
+    modelInput.onchange = () => warnOnModelPick(modelInput.value, null, modelInput);
     const modelBtn = el("button", "btn-secondary", t("coder.controls.switchModelBtn"));
     modelBtn.onclick = async () => {
       const chosen = modelInput.value.trim();

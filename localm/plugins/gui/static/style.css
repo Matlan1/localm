@@ -1436,6 +1436,7 @@ pre:hover .canvas-btn { opacity: 1; }
   overflow-wrap: anywhere;
 }
 .scan-pick-warn[hidden] { display: none; }
+.scan-pick-warn-local { grid-column: 1 / -1; }
 .scan-pick-warn-text { flex: 1 1 auto; min-width: 0; }
 .scan-pick-warn-close {
   flex: 0 0 auto;

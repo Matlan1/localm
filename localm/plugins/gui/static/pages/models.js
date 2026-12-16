@@ -734,7 +734,7 @@ export async function refreshModelsPage() {
           use.disabled = true;
           use.textContent = t("models.use.loading");
           try {
-            const res = await switchModel(m.name);
+            const res = await switchModel(m.name, { anchor: $("models-tab-nav") });
             if (!res || (res.status !== "superseded" && res.status !== "cancelled")) {
               toastLoadResult(res, m.name);
               refreshModelsPage();

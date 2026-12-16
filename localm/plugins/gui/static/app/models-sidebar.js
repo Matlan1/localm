@@ -1119,25 +1119,55 @@ export function modelOptionText(m, tail = "") {
   return scanProblemPrefix(m) + m.name + tail;
 }
 
-// The notice under the model dropdown that holds the warning of the model last
-// picked (model row *row*, else the row of *name* in modelCache), until it is
-// dismissed or a model without a warning is picked. Every pick-list and every
-// model switch calls it.
-export function warnOnModelPick(name, row = null) {
-  const box = $("model-scan-warn");
-  if (!box) return;
-  const found = row || (modelCache.models || []).find((m) => m.name === name);
-  const text = found && found.load_warning ? localizeServerNotes(found.load_warning) : "";
+// Warning notices that are showing, notice element -> the warning as the server
+// wrote it; they are painted again in the new language on a language change.
+const _pickNotices = new Map();
+// The notice made beside a control, control -> notice element.
+const _localPickNotices = new WeakMap();
+
+function _paintPickNotice(box, raw) {
   box.replaceChildren();
-  box.hidden = !text;
-  if (!text) return;
-  box.appendChild(el("span", "scan-pick-warn-text", text));
+  box.hidden = !raw;
+  if (!raw) { _pickNotices.delete(box); return; }
+  _pickNotices.set(box, raw);
+  box.appendChild(el("span", "scan-pick-warn-text", localizeServerNotes(raw)));
   const close = el("button", "scan-pick-warn-close", "\u00d7");
   close.type = "button";
   close.title = t("models.scanPick.dismiss");
   close.setAttribute("aria-label", t("models.scanPick.dismiss"));
-  close.onclick = () => { box.hidden = true; box.replaceChildren(); };
+  close.onclick = () => _paintPickNotice(box, "");
   box.appendChild(close);
+}
+
+document.addEventListener("localm:language", () => {
+  for (const [box, raw] of [..._pickNotices]) {
+    if (box.isConnected && !box.hidden) _paintPickNotice(box, raw);
+    else _pickNotices.delete(box);
+  }
+});
+
+// The warning of the model last picked (model row *row*, else the row of *name*
+// in modelCache), until it is dismissed or a model without a warning is picked.
+// It shows in the notice under the sidebar dropdown, or with *anchor* (the
+// control the pick was made on) in a notice right after that control. Every
+// pick-list and every model switch calls it.
+export function warnOnModelPick(name, row = null, anchor = null) {
+  const found = row || (modelCache.models || []).find((m) => m.name === name);
+  const raw = found && found.load_warning ? found.load_warning : "";
+  let box = anchor ? _localPickNotices.get(anchor) : $("model-scan-warn");
+  if (anchor && raw && (!box || !box.isConnected)) {
+    box = el("div", "scan-pick-warn scan-pick-warn-local");
+    box.setAttribute("role", "alert");
+    anchor.insertAdjacentElement("afterend", box);
+    _localPickNotices.set(anchor, box);
+  }
+  if (box) _paintPickNotice(box, raw);
+}
+
+// Hides the notice under the sidebar dropdown.
+export function clearModelPickWarning() {
+  const box = $("model-scan-warn");
+  if (box) _paintPickNotice(box, "");
 }
 
 /** The model whose load the dropdown and the chat area announce, "" when none.
@@ -1835,13 +1865,16 @@ function _declinedSwitch(model) {
   return { status: "cancelled", reason: "declined by user", model };
 }
 
-export async function switchModel(model, { local = false, activate = true, select = true } = {}) {
+export async function switchModel(model, { local = false, activate = true, select = true, anchor = null } = {}) {
   let data;
-  warnOnModelPick(model);
   try {
     const peer = local ? { local: true } : await maybeRoutePeer(model);
-    if (peer.routed) return peer.routed;
+    if (peer.routed) {
+      clearModelPickWarning();
+      return peer.routed;
+    }
     if (peer.cancelled) return _declinedSwitch(model);
+    warnOnModelPick(model, null, anchor);
     if (select) {
       _peerSelected = null;
       _storePeerSelected();
