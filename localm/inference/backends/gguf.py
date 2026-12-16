@@ -1564,11 +1564,14 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         ``read_failed``. When that load fails too, its failure is raised with the first
         failure as its cause."""
         import time
+        runner = self._runner
+        if runner is None:
+            raise RuntimeError("the model runner is not set up")
         eligible = decision.use_mmap is False and decision.reason in ("fits_ram", "fits_commit")
         started = time.monotonic()
         oom_before = oom_kill_reading()
         try:
-            return self._runner.spawn_and_load(
+            return runner.spawn_and_load(
                 params, cancel_event=self._load_cancel, timeout=timeout), decision
         except ModelLoadCancelled:
             raise
@@ -1595,7 +1598,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         mapped = dict(params, use_mmap=True)
         mapped.pop("pin_check", None)
         mapped.pop("pin_host_bytes", None)
-        self._runner.shutdown(grace=0)
+        runner.shutdown(grace=0)
         self._runner = ModelRunner()
         try:
             meta = self._runner.spawn_and_load(
