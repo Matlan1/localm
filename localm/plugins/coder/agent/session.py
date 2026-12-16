@@ -15,7 +15,7 @@ from ..backends.base import ModelSwitchUnsupported
 from ..display import print_info
 from ..episodes import ReflectionAbandoned
 from ..memory import cap_user_instructions, forget, remember
-from ..parser import strip_tool_calls
+from ..parser import results_follow, strip_calls_made
 from ..prompts import build_subagent_system_prompt, build_system_prompt
 from ..audit import SessionMode, unregister_coder_session_mode
 from ..tools.git import ensure_private_state_ignored
@@ -733,12 +733,13 @@ class _SessionMixin:
         schemas = self._call_schemas()
 
         # The transcript strips every recognised tool-call shape with the
-        # PARSER's own strip_tool_calls, a strict superset of an
+        # PARSER's own strip_calls_made, a strict superset of an
         # strip_xml_tool_calls-only splitter: it also recognises the fenced
         # json/tool_call and bare top-level JSON shapes parse_tool_calls does, so
         # a call written in one of those is summarised rather than surviving as
-        # raw fence markers or a raw JSON blob.
-        for msg in self._messages:
+        # raw fence markers or a raw JSON blob. A loosely written call that no
+        # tool results follow did not run and stays in the text as written.
+        for index, msg in enumerate(self._messages):
             role    = msg.get("role", "")
             content = msg.get("content", "")
             if not isinstance(content, str):
@@ -759,8 +760,9 @@ class _SessionMixin:
 
             elif role == "assistant":
                 # Strip tool_call blocks and extract summaries
-                calls, clean, malformed = strip_tool_calls(content, tool_names=tool_names,
-                                                           schemas=schemas)
+                calls, clean, malformed = strip_calls_made(
+                    content, results_follow(self._messages, index),
+                    tool_names=tool_names, schemas=schemas)
                 clean = clean.strip()
 
                 if clean:
@@ -782,7 +784,7 @@ class _SessionMixin:
                 # A block that LOOKED like a tool call but whose JSON body never
                 # parsed (loop.py's tool-call repair path persists the raw attempt
                 # to history before the repair succeeds) gets a generic
-                # placeholder, counted by strip_tool_calls. Rendered after `calls`
+                # placeholder, counted by strip_calls_made. Rendered after `calls`
                 # in a separate pass, so a message mixing a validly parsed call
                 # with a separate malformed block can list its bullets out of
                 # strict textual order.

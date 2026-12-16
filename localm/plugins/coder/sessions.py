@@ -31,7 +31,7 @@ from .diffutil import (
 )
 from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_checkpoint_ids
 from .agent.persistence import drop_created_and_deleted
-from .parser import strip_tool_calls
+from .parser import results_follow, strip_calls_made
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
 
 def _confirm_timeout() -> Optional[float]:
@@ -213,18 +213,19 @@ def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) 
     Each row is ``{"role": ..., "text": ...}``; text is capped at 4000 chars.
     """
     rows = []
-    for m in messages:
+    for index, m in enumerate(messages):
         role = m.get("role")
         content = m.get("content")
         if role not in ("user", "assistant") or not isinstance(content, str):
             continue
-        # Same splitter as the Markdown transcript (parser.strip_tool_calls):
+        # Same splitter as the Markdown transcript (parser.strip_calls_made):
         # it recognises every shape parse_tool_calls does, not just the XML
         # wrapper, so a persisted ```json-fenced or bare-JSON call is removed
         # here too rather than surviving into the recap as fence markers or a
-        # raw JSON blob.
-        calls, text, malformed = strip_tool_calls(content, tool_names=tool_names,
-                                                  schemas=schemas)
+        # raw JSON blob. A loosely written call that no tool results follow
+        # did not run and stays in the text as written.
+        calls, text, malformed = strip_calls_made(
+            content, results_follow(messages, index), tool_names=tool_names, schemas=schemas)
         text = text.strip()
         if text.startswith("<tool_result") or "[user steering note" in text:
             continue
