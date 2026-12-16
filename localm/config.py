@@ -706,7 +706,7 @@ DEFAULT_CONFIG: dict = {
     "moe_cache_mib": 0,    # MB of VRAM caching MoE experts kept in system RAM; 0 = off
     # Memory-map the model file: "auto" (the loader decides), "on" (only the
     # pages a run touches are resident, so a model that may not fit in
-    # available RAM can run from disk-backed memory, first tokens slower) or
+    # available RAM can run from disk-backed memory, slower than from memory) or
     # "off" (the whole model is read into memory first).
     "use_mmap": "auto",
     # True keeps a GPU model's weights that sit in system RAM out of the GPU
