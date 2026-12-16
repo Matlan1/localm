@@ -2481,7 +2481,10 @@ class _LoopMixin:
                 f"the run ended on a tool call that could not be used after "
                 f"{tries} attempts")
             by_limit = ""
-            if cut_off and getattr(self, "_reply_finish", "") == "length":
+            if (cut_off and getattr(self, "_reply_finish", "") == "length"
+                    and getattr(self.backend, "last_window_short", False) is True):
+                by_limit = ": the context window could not grow to hold it"
+            elif cut_off and getattr(self, "_reply_finish", "") == "length":
                 in_force = self._reply_limit_in_force()
                 by_limit = (f": each reply reached the reply length limit of {in_force} "
                             "tokens" if in_force else

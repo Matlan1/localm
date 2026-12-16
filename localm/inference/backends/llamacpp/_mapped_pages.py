@@ -12,6 +12,29 @@ from typing import Iterable, Optional
 _SPLIT_RE = re.compile(r"^(?P<stem>.+)-(?P<part>\d{5})-of-(?P<count>\d{5})\.gguf$", re.IGNORECASE)
 
 
+def file_backed_resident_bytes() -> Optional[int]:
+    """Bytes of this process's working set that map files: on Windows the
+    working set less the private bytes (``psutil.Process().memory_info``), on
+    Linux ``RssFile`` of ``/proc/self/status``; None on other platforms and
+    when it cannot be read (logged at DEBUG)."""
+    try:
+        if sys.platform == "win32":
+            import psutil
+            info = psutil.Process().memory_info()
+            return max(0, int(info.rss) - int(info.private))
+        if sys.platform.startswith("linux"):
+            with open("/proc/self/status", encoding="ascii") as status:
+                for line in status:
+                    if line.startswith("RssFile:"):
+                        return int(line.split()[1]) * 1024
+        return None
+    except Exception as exc:
+        from localm.debuglog import logger
+        logger.debug("mapped pages: the file-backed working set was not read (%s)",
+                     type(exc).__name__)
+        return None
+
+
 def model_file_names(model_path: str) -> set[str]:
     """Lower-case base names of the files a load of *model_path* maps: the
     file itself, or every part of a split GGUF named

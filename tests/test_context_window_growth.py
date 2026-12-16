@@ -645,6 +645,25 @@ class TestGrowsInPlace:
         assert answering is engine and capacity == 4096
         assert backend.refreshes == 0
 
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_a_ceiling_that_fell_since_it_was_read_is_compacted_to(self, stream):
+        backend = _LiveCeilingBackend(capacity=32768, ceiling=16384)
+        backend.live_context = {"n_ctx": 4096, "kv_in_vram": True}
+        client = TestClient(create_app(_EngineWithBackend(backend)))
+        messages = _long_chat(25)
+        assert 16384 < backend.count_messages_tokens(messages) < 32768 - 4096
+
+        resp = _post_messages(client, messages, stream=stream)
+
+        assert resp.status_code == 200, resp.text
+        assert backend.refreshes == 1 and backend.effective_ctx_max == 16384
+        if stream:
+            codes, errored = _stream_statuses(resp)
+            assert not errored and "compacting" in codes
+        else:
+            assert resp.headers["X-Localm-Context-Compacted"] == "1"
+        assert backend.loads == 0
+
     def test_past_the_real_ceiling_the_chat_compacts_and_nothing_reloads(self):
         backend = _LiveCeilingBackend(capacity=4096, ceiling=16384)
         client = TestClient(create_app(_EngineWithBackend(backend)))

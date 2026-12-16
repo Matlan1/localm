@@ -846,12 +846,14 @@ class SlotScheduler:
               ram_target: Optional[int] = None) -> None:
         """Recreate the context with *target* cells and put the cache of every
         active reply into it: from a host copy (``_copy_caches``) when it loads,
-        else decoded again. Idle caches are dropped. When
-        *ram_target* is given and the context cannot be created with the KV
-        cache in VRAM, one of *ram_target* cells is created with it in system
-        RAM instead. A failed recreate re-raises: when the context of the
-        previous size was kept (ContextCapacityExceededError) every active reply
-        ends with "length", otherwise with the exception."""
+        else decoded again. Idle caches are dropped. When the context cannot
+        be created with the KV cache in VRAM, one of *ram_target* cells
+        (*target* when None) is created with it in system RAM instead. A failed
+        recreate re-raises: when the context of the previous size was kept
+        (ContextCapacityExceededError with a context left), the active replies'
+        caches are put into it the same way and they go on, the caller ending
+        the reply that needed the growth; otherwise every active reply ends
+        with the exception."""
         from localm.debuglog import logger
         active = [s for s in self._slots if s.stream is not None]
         for slot in active:
@@ -863,21 +865,32 @@ class SlotScheduler:
             try:
                 self._ops.recreate(target, offload_kqv)
             except Exception as exc:
-                if ram_target is None or not offload_kqv:
+                if not offload_kqv:
                     raise
+                fallback = target if ram_target is None else ram_target
                 logger.info("gguf slots: a %d-token context with the KV cache in VRAM "
                             "could not be created (%s), creating a %d-token one with it "
-                            "in system RAM", target, exc, ram_target)
-                self._ops.recreate(ram_target, False)
+                            "in system RAM", target, exc, fallback)
+                self._ops.recreate(fallback, False)
         except Exception as exc:
+            if isinstance(exc, ContextCapacityExceededError) and self._ops.capacity() > 0:
+                logger.info("gguf slots: the %d-token context was kept; putting back the "
+                            "caches of %d running repl%s", self._ops.capacity(), len(active),
+                            "y" if len(active) == 1 else "ies")
+                self._put_back(active, copies)
+                raise
             for slot in self._slots:
                 slot.kv = []
             for slot in active:
-                if isinstance(exc, ContextCapacityExceededError):
-                    self._end(slot, "length", drop=True)
-                else:
-                    self._end(slot, "error", exc, drop=False)
+                self._end(slot, "error", exc, drop=False)
             raise
+        self._put_back(active, copies)
+
+    def _put_back(self, active: list[_Slot], copies: dict[int, Any]) -> None:
+        """After the context was recreated, drop the idle caches and put the
+        cache of every reply of *active* into it: from its host copy in
+        *copies* when it loads, else decoded again (a failed decode ends that
+        reply with the error)."""
         self._touched = True
         for slot in self._slots:
             if slot.stream is None:
@@ -1173,14 +1186,14 @@ class SlotScheduler:
         slot.reserve = want
         return True
 
-    def _extend_promised(self, slot: _Slot) -> bool:
+    def _extend_promised(self, slot: _Slot) -> Any:
         """Reserve up to ``UNLIMITED_STEP`` more of *slot*'s promise, growing
         the context beside other running replies when it must: with the KV
         cache in VRAM when the VRAM check allows the bigger context, else with
         it in system RAM and to the whole promise at once. False when the
-        ceiling has no room, system RAM does not hold the larger context beside
-        other running replies (``ops.ram_fit``), or a growth failed (``_grow``
-        ended the replies)."""
+        ceiling has no room or a growth failed; ``_WAIT`` when system RAM does
+        not hold the larger context beside other running replies
+        (``ops.ram_fit``)."""
         want = min(slot.reserve + UNLIMITED_STEP, slot.promise)
         cap = self._ops.capacity()
         committed = self._committed()
@@ -1204,7 +1217,7 @@ class SlotScheduler:
                 ram_target = self._ops.target_ctx(committed + slot.promise - slot.reserve)
             others = sum(1 for s in self._slots if s.stream is not None) > 1
             if others and not self._ram_fits(target, decision is not False):
-                return False
+                return _WAIT
             try:
                 self._grow(target, decision is not False, ram_target)
             except Exception:

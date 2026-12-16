@@ -39,9 +39,6 @@ class _MoeBackend(_GrowableBackend):
         self.base = base
         self.evicted = 0
         self.vram_margin_reported = LEARNED
-        self.compute_live = 0
-        self.compute_by_window = {}
-        self.compute_asked = []
 
     ram_available = 64 * 1024 * MIB
     _DEFAULT_GPU_LAYERS = 99
@@ -60,10 +57,6 @@ class _MoeBackend(_GrowableBackend):
     def _trades_experts_for_context(self):
         return self.n_cpu_moe <= 0
 
-    def compute_buffers(self, windows):
-        self.compute_asked.append(list(windows))
-        return {w: self.compute_by_window[w] for w in windows if w in self.compute_by_window}
-
     def load(self):
         super().load()
         if self.ctx_reserve:
@@ -72,10 +65,7 @@ class _MoeBackend(_GrowableBackend):
 
     @property
     def live_context(self):
-        usage = (self.base - (self.effective_n_cpu_moe - 29) * LAYER
-                 + self.live_n_ctx * PER_TOKEN)
         return {"n_ctx": self.live_n_ctx, "kv_in_vram": True, "kv_per_token": PER_TOKEN,
-                "vram_free": self.budget - usage, "compute_live": self.compute_live,
                 "evicted": self.evicted, "vram_margin": self.vram_margin_reported}
 
 
@@ -92,9 +82,6 @@ def _engine(backend, busy=0):
     engine.active_requests = busy
     return engine
 
-
-def _free(backend):
-    return backend.live_context["vram_free"]
 
 
 def _move(engine, tokens, said):
@@ -137,6 +124,17 @@ class TestThePushOutReload:
         assert len(reload) == 1
         assert reload[0].args == {"mib": "1,600", "seconds": "40"}
         assert hs.GROWING_CONTEXT_STATUS not in said
+
+    def test_the_push_out_reload_warns_as_a_defect(self, caplog):
+        import logging
+        backend = _MoeBackend(budget=20000 * MIB)
+        backend.evicted = 1600 * MIB
+        engine = _engine(backend, busy=1)
+        with caplog.at_level(logging.WARNING, logger="localm"):
+            _move(engine, 16000, [])
+        assert backend.loads == 1
+        said = [r for r in caplog.records if "which is a defect" in r.getMessage()]
+        assert len(said) == 1 and said[0].levelno == logging.WARNING
 
     def test_a_model_held_by_another_request_is_not_reloaded_for_a_push_out(self):
         backend = _MoeBackend(budget=20000 * MIB)
@@ -327,7 +325,6 @@ class TestTheWorkerReport:
             live = w.live_context
         from localm.inference.backends.llamacpp._sizing import VRAM_MARGIN_BYTES
         assert live == {"n_ctx": 20480, "kv_in_vram": True, "kv_per_token": PER_TOKEN,
-                        "vram_free": 700 * MIB, "compute_live": 1400 * MIB,
                         "vram_budget": 14200 * MIB, "vram_usage": 13900 * MIB,
                         "vram_margin": VRAM_MARGIN_BYTES, "evicted": 0, "ctx_grow": 4096,
                         "vram_ctx": 20480 + (300 * MIB - VRAM_MARGIN_BYTES) // PER_TOKEN}
@@ -346,49 +343,8 @@ class TestTheWorkerReport:
              patch.object(GgufWorker, "_free_vram_bytes", classmethod(lambda cls: None)), \
              patch("localm.gpu_usage.process_vram_budget", return_value=None):
             live = w.live_context
-        assert "vram_budget" not in live and "vram_free" not in live
+        assert "vram_budget" not in live
         assert live["kv_per_token"] == PER_TOKEN
-
-    def test_a_context_that_logged_no_compute_buffer_leaves_it_out(self):
-        from types import SimpleNamespace
-        from unittest.mock import patch
-
-        from localm.inference.backends.llamacpp._worker import GgufWorker
-        w = GgufWorker.__new__(GgufWorker)
-        w.effective_gpu_layers = 99
-        w.n_gpu_layers = 99
-        w.n_ctx_grow = 4096
-        w._llm = SimpleNamespace(_ctx_ptr=1, _ctx_capacity=20480, _offload_kqv=True,
-                                 compute_buffer_bytes=lambda: None)
-        with patch.object(GgufWorker, "_ctx_grow_charge", return_value=(0, PER_TOKEN, False)), \
-             patch.object(GgufWorker, "_free_vram_bytes", classmethod(lambda cls: 700 * MIB)), \
-             patch("localm.gpu_usage.process_vram_budget", return_value=None):
-            live = w.live_context
-        assert "compute_live" not in live and live["vram_free"] == 700 * MIB
-
-    def test_the_worker_measures_each_window_and_leaves_an_unmeasurable_one_out(self):
-        from types import SimpleNamespace
-
-        from localm.inference.backends.llamacpp._worker import GgufWorker
-        w = GgufWorker.__new__(GgufWorker)
-        sizes = {24576: 1500 * MIB, 28672: 1530 * MIB}
-        w._llm = SimpleNamespace(measure_compute_buffer=lambda n: sizes.get(n))
-        assert w.compute_buffers([24576, 28672, 32768]) == sizes
-
-    def test_a_loaded_backend_asks_its_worker_and_a_busy_or_unloaded_one_answers_none(self):
-        from unittest.mock import MagicMock
-
-        from localm.inference.backends.gguf import GgufBackend
-        from localm.inference.backends.llamacpp._runner import RunnerBusy
-        b = GgufBackend.__new__(GgufBackend)
-        b._loaded = True
-        b._runner = MagicMock()
-        b._runner.compute_buffers.return_value = {24576: 5}
-        assert b.compute_buffers([24576]) == {24576: 5}
-        b._runner.compute_buffers.side_effect = RunnerBusy()
-        assert b.compute_buffers([24576]) is None
-        b._runner = None
-        assert b.compute_buffers([24576]) is None
 
 
 @pytest.mark.parametrize("status", [

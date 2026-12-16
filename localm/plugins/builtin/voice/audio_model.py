@@ -138,8 +138,12 @@ async def transcribe(request: Request, model: str, data: bytes, label: str, *,
             raise HTTPException(_hs.backend_error_status(e) or 500, str(e)) from e
         capacity = engine.context_capacity()
         refresh = getattr(engine, "refresh_context_capacity", None)
-        if (isinstance(capacity, int) and isinstance(prompt_tokens, int)
-                and prompt_tokens >= capacity and callable(refresh)):
+        live = getattr(engine, "live_context", None)
+        live_n_ctx = live.get("n_ctx") if isinstance(live, dict) else None
+        window = live_n_ctx if isinstance(live_n_ctx, int) and live_n_ctx > 0 else capacity
+        if (isinstance(capacity, int) and isinstance(window, int)
+                and isinstance(prompt_tokens, int) and callable(refresh)
+                and prompt_tokens + REPLY_TOKEN_CEILING > min(window, capacity)):
             capacity = await loop.run_in_executor(None, refresh)
         budget = REPLY_TOKEN_CEILING
         if isinstance(capacity, int) and capacity > 0 and isinstance(prompt_tokens, int):

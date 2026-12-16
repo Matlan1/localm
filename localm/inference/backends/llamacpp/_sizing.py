@@ -311,12 +311,6 @@ def grow_fits(charge: int, free: int) -> bool:
     return charge <= free
 
 
-def grow_shortfall(charge: int, free: int) -> int:
-    """The bytes by which *charge* exceeds *free* (0 when it fits, see
-    :func:`grow_fits`)."""
-    return max(0, charge - free)
-
-
 class VramSizingMixin:
     """VRAM measurement, preflight checks, and GPU-layer/context auto-sizing.
 
@@ -2445,6 +2439,15 @@ class VramSizingMixin:
         vram, _ram = self._kv_shares(gpu_layers)
         return int(n_ctx) * (per_token - int(per_token * vram))
 
+    def _weights_to_bring_in(self) -> int:
+        """Bytes of memory-mapped weights computed in system RAM that are not
+        resident yet and take RAM once they are read: as the worker last
+        reported them (``live_context`` ``weights_to_load``), 0 when it did
+        not. The worker measures them (``GgufWorker._weights_to_bring_in``)."""
+        context = getattr(self, "live_context", None)
+        value = context.get("weights_to_load") if isinstance(context, dict) else None
+        return int(value) if isinstance(value, int) and value > 0 else 0
+
     def ram_holds_context(self, n_ctx: int, offload_kqv: bool, carried_tokens: int,
                           current_ctx: int, current_offload_kqv: bool) -> str:
         """Whether available system RAM holds a new context of *n_ctx* tokens
@@ -2454,8 +2457,9 @@ class VramSizingMixin:
         *carried_tokens* tokens of KV state taken before the free and released
         after it. Charged: the copy plus the growth of the RAM share
         (:meth:`_host_kv_bytes`), against available RAM
-        (:func:`ram_reading`) less :data:`HOST_RAM_HEADROOM_BYTES`, never below
-        0: a recreate that charges nothing always fits.
+        (:func:`ram_reading`) less the memory-mapped weights still to be read
+        (:meth:`_weights_to_bring_in`) and :data:`HOST_RAM_HEADROOM_BYTES`,
+        never below 0: a recreate that charges nothing always fits.
 
         Returns ``"fits"``, ``"fits_without_carry"`` (only the copy does not
         fit) or ``"no"``. ``"fits"`` when available RAM cannot be read. Never
@@ -2468,7 +2472,7 @@ class VramSizingMixin:
             return "fits"
         if available is None:
             return "fits"
-        room = max(0, int(available) - HOST_RAM_HEADROOM_BYTES)
+        room = max(0, int(available) - self._weights_to_bring_in() - HOST_RAM_HEADROOM_BYTES)
         growth = max(0, self._host_kv_bytes(n_ctx, offload_kqv)
                      - self._host_kv_bytes(current_ctx, current_offload_kqv))
         copy = max(0, int(carried_tokens)) * (self._kv_bytes_per_token()
@@ -2481,13 +2485,16 @@ class VramSizingMixin:
 
     def live_ctx_ceiling(self, live_n_ctx: int, live_offload_kqv: bool) -> Optional[int]:
         """The automatic context ceiling of a loaded model now, with a live
-        context of *live_n_ctx* tokens placed by *live_offload_kqv*: the larger
-        of :attr:`ctx_vram_window` and the window whose whole KV cache, the
+        context of *live_n_ctx* tokens placed by *live_offload_kqv*: with a
+        layer on a GPU, the larger of :attr:`ctx_vram_window` and the window
+        whose whole KV cache, the
         draft source's included, fits the available system RAM plus the RAM the
         live context's KV cache already takes (:meth:`_host_kv_bytes`), less
-        :data:`HOST_RAM_HEADROOM_BYTES`, rounded down to whole KiB of tokens, at
-        most the model's trained window and never below *live_n_ctx*. The
-        weights are resident and not charged again. None without ``ctx_auto``,
+        the memory-mapped weights still to be read (:meth:`_weights_to_bring_in`)
+        and :data:`HOST_RAM_HEADROOM_BYTES`, rounded down to whole KiB of tokens, at
+        most the model's trained window and never below *live_n_ctx*; with no
+        layer on a GPU (or ``runtime_has_no_gpu``), that system-RAM window
+        alone. None without ``ctx_auto``,
         without :attr:`ctx_vram_window`, when available RAM cannot be read, or
         when the model keeps no KV per token."""
         if not getattr(self, "ctx_auto", False) or self.ctx_vram_window is None:
@@ -2499,9 +2506,11 @@ class VramSizingMixin:
         if available is None:
             return None
         room = (int(available) + self._host_kv_bytes(live_n_ctx, live_offload_kqv)
-                - HOST_RAM_HEADROOM_BYTES)
+                - self._weights_to_bring_in() - HOST_RAM_HEADROOM_BYTES)
         spill = (max(0, room) // per_token // 1024) * 1024
-        ceiling = max(int(self.ctx_vram_window), spill)
+        on_gpu = (self._ctx_gpu_layers() != 0
+                  and not getattr(self, "runtime_has_no_gpu", False))
+        ceiling = max(int(self.ctx_vram_window), spill) if on_gpu else spill
         trained = self._trained_ctx()
         if trained:
             ceiling = min(ceiling, trained)

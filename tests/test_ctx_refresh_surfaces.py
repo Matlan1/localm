@@ -92,3 +92,36 @@ class TestLocalmRun:
         engine = SimpleNamespace(context_capacity=lambda: 4096, refresh_context_capacity=boom)
         assert _capacity_now(engine) == 4096
 
+
+class TestWindowShortReachesTheCoder:
+    def test_the_in_process_backend_notes_a_window_short_status(self):
+        from localm.plugins.coder.backends.shared_engine import SharedEngineBackend
+        backend = SharedEngineBackend(SimpleNamespace(context_capacity=lambda: 4096), "m")
+        seen = []
+        watch = backend._status_watch(lambda text, code=None: seen.append(code))
+        assert backend.last_window_short is False
+        watch("The context window could not grow", "window_short")
+        assert backend.last_window_short is True and seen == ["window_short"]
+        backend._status_watch(None)
+        assert backend.last_window_short is False
+
+    def test_the_http_backend_notes_a_window_short_status(self, monkeypatch):
+        import json
+        from localm.plugins.coder.backends.http import HTTPBackend
+        backend = HTTPBackend("http://127.0.0.1:9/v1", "m")
+        lines = [
+            "data: " + json.dumps({"choices": [{"delta": {
+                "status": "The context window could not grow", "status_code": "window_short",
+                "status_args": {"have": "4096", "wanted": "8192"}}}]}),
+            "data: " + json.dumps({"choices": [{"delta": {"content": "hi"},
+                                                "finish_reason": "length"}]}),
+            "data: [DONE]"]
+        resp = MagicMock(status_code=200, ok=True, headers={})
+        resp.iter_lines.return_value = [line.encode() for line in lines]
+        resp.__enter__.return_value = resp
+        resp.__exit__.return_value = False
+        monkeypatch.setattr("localm.plugins.coder.backends.http._post_with_retry",
+                            lambda *a, **k: resp)
+        out = "".join(backend.chat_stream([{"role": "user", "content": "x"}]))
+        assert out == "hi"
+        assert backend.last_window_short is True and backend.last_finish_reason == "length"

@@ -1962,8 +1962,9 @@ ws     ::= [ \t\n\r]*
         included, which compacts for itself until its first reply reports its
         window) is not compacted ahead of the server. Before compacting, a
         backend that recomputes its window from the memory available now
-        (``refresh_context_capacity``) is asked to, and a prompt the grown
-        window holds is not compacted. A reply the server compacted compacts
+        (``refresh_context_capacity``) is asked to: a prompt the refreshed
+        window holds is not compacted, and one it does not is compacted to the
+        refreshed window, smaller or larger. A reply the server compacted compacts
         the history at once. When the history is still over
         the high bound afterwards, warns once per session that the window is
         too small (on the console in an interactive session, else as an
@@ -1995,10 +1996,11 @@ ws     ::= [ \t\n\r]*
                     logger.debug("coder context: refreshing the window failed (%s)",
                                  type(exc).__name__)
                     grown = None
-                if isinstance(grown, int) and not isinstance(grown, bool) and grown > window:
+                if (isinstance(grown, int) and not isinstance(grown, bool) and grown > 0
+                        and grown != window):
                     window = grown
                     high, low = self._compaction_bounds(window)
-                    logger.debug("coder context: the window grew to %d, high bound %d",
+                    logger.debug("coder context: the window is now %d, high bound %d",
                                  window, high)
                     if prompt <= high:
                         self._compact_futile = False

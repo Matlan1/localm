@@ -9077,10 +9077,13 @@ async def fit_context_window(engine, prompt_tokens, declared: Optional[int], mes
     """``(engine, capacity)`` for a request of *prompt_tokens* that declares a
     window of *declared* tokens (0 or None for none), held pinned on resident
     *engine*. When the prompt with its reply buffer (``compact.reply_reserve``)
-    or *declared* passes ``Engine.context_capacity``, the capacity is read
-    again after the model recomputed its ceiling from the memory available now
+    passes the live context (``Engine.live_context`` ``n_ctx``, else
+    ``Engine.context_capacity``), so the context has to grow, or *declared*
+    passes the capacity, the capacity is read again after the model
+    recomputed its ceiling from the memory available now
     (``Engine.refresh_context_capacity``, off the event loop): a context grows
-    in place up to it. A *declared* window is asked of the model's next load
+    in place up to it, and a ceiling that fell since it was last read is what
+    the caller compacts or refuses against. A *declared* window is asked of the model's next load
     (:func:`request_context_window`); one past that ceiling is served with the
     ceiling, and *on_status* gets a ``window_short`` status once per engine for
     each larger window (``window_short_said``). A prompt past the ceiling of a
@@ -9096,10 +9099,13 @@ async def fit_context_window(engine, prompt_tokens, declared: Optional[int], mes
     loop = asyncio.get_running_loop()
     declared = int(declared or 0)
     capacity = engine.context_capacity()
+    live = getattr(engine, "live_context", None)
+    live_n_ctx = live.get("n_ctx") if isinstance(live, dict) else None
+    window = live_n_ctx if isinstance(live_n_ctx, int) and live_n_ctx > 0 else capacity
     if isinstance(capacity, int) and capacity > 0 and (
             declared > capacity
-            or (isinstance(prompt_tokens, int)
-                and prompt_tokens + reply_reserve(capacity) > capacity)):
+            or (isinstance(prompt_tokens, int) and isinstance(window, int)
+                and prompt_tokens + reply_reserve(capacity) > min(window, capacity))):
         refresh = getattr(engine, "refresh_context_capacity", None)
         if callable(refresh):
             capacity = await loop.run_in_executor(None, refresh)
@@ -9344,7 +9350,8 @@ async def reload_after_eviction(engine, *,
     a context creation pushed its memory out of VRAM
     (:func:`_eviction_reload_due`), at the size of its live context: the new
     load brings the weights back to VRAM and carries the larger margin the
-    worker learned (``GgufBackend.vram_margin``).
+    worker learned (``GgufBackend.vram_margin``). A last resort: reaching it is
+    a defect, logged at WARNING.
 
     Returns the engine that answers now, holding the request's pin. Nothing
     is reloaded when another request holds *engine*, nor once its model file
@@ -9389,8 +9396,9 @@ async def reload_after_eviction(engine, *,
     if on_status is not None:
         on_status(protocol.evicted_reload_status(evicted // 1024 ** 2,
                                                  _last_load_seconds(engine)))
-    _dbg.info("context: a context creation pushed %d MiB of '%s' out of VRAM; reloading it",
-              evicted // 1024 ** 2, name)
+    _dbg.warning("context: a context creation pushed %d MiB of '%s' out of VRAM; reloading "
+                 "it, which is a defect: a context is sized to what VRAM holds",
+                 evicted // 1024 ** 2, name)
     was_active = _active_model_name == name
     live_n_ctx = engine.live_context.get("n_ctx")
     reserve = live_n_ctx if isinstance(live_n_ctx, int) and live_n_ctx > 0 else None

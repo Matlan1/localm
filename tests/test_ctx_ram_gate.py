@@ -174,6 +174,22 @@ class TestMidReply:
         assert llm._ctx_ptr == 222 and llm._ctx_capacity == 4096
 
 
+class TestMidReplyStatus:
+    def test_a_reply_that_cannot_grow_says_the_window_is_short(self):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: t <= 4096, cached=[])
+        llm._ram_check = _gate(lambda t, k: "no", [])
+        api, _cp, _created = _capacity_api(llm)
+        said = []
+        with patch(API, api), \
+                patch("localm.inference.backends.llamacpp.llama._build_sampler", return_value=999):
+            list(llm._generate(prompt_tokens=list(range(1, 301)), max_new_tokens=8192,
+                               temperature=0.0, top_k=1, top_p=1.0, repeat_penalty=1.0,
+                               on_status=said.append))
+        short = [s for s in said if getattr(s, "code", None) == "window_short"]
+        assert len(short) == 1
+        assert short[0].args["have"] == "4096"
+
+
 class TestSlots:
     def test_slots_recreate_is_gated(self):
         llm = _llm(4096, vram_check=lambda t, c: False)
@@ -220,6 +236,24 @@ class TestCreateFailureKeepsTheContext:
         out = _generate(llm, api, prompt=list(range(1, 31)), max_new_tokens=2)
         assert out == [42, 42]
         assert created[2:] == []
+
+    def test_the_draft_context_is_rebuilt_with_the_kept_one(self):
+        llm = _llm(4096, vram_check=lambda t, c, hint=True: True, cached=[])
+        llm._ram_check = _gate(lambda t, k: "fits", [])
+        llm._mtp_ctx_ptr = 777
+        llm._mtp_usable = True
+        api, _cp, created = _fails_above(llm, 4096)
+        cls = type(llm)
+        with patch(API, api), \
+                patch.object(cls, "_free_backend_draft_sampler"), \
+                patch.object(cls, "_rebuild_mtp_context") as rebuild, \
+                patch.object(cls, "_disable_mtp") as disable:
+            with pytest.raises(ContextCapacityExceededError):
+                llm._prefill_fresh_context(list(range(1, 100)), needed=5000)
+        api.llama_free.assert_any_call(777)
+        rebuild.assert_called_once_with(4096, True)
+        disable.assert_not_called()
+        assert created == [(8192, True), (4096, True)]
 
     def test_the_kv_placement_of_the_previous_context_is_kept(self):
         llm = _llm(4096, offload_kqv=False, vram_check=lambda t, c, hint=True: False,

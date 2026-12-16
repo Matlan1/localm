@@ -333,11 +333,7 @@ class GgufWorker(VramSizingMixin):
         KV bytes per token the GPU keeps (as ``_check_context_fit`` charges
         them), and, when this process's Windows video memory budget is
         readable (``gpu_usage.process_vram_budget``), ``vram_budget`` and
-        ``vram_usage`` in bytes. With layers on the GPU it also carries
-        ``vram_free``, the free VRAM the context gate reads (absent when it
-        cannot be measured), and ``compute_live``, the device compute buffer
-        bytes llama.cpp logged for the live context (absent when it logged
-        none).
+        ``vram_usage`` in bytes.
 
         It always carries ``vram_margin`` (:meth:`_vram_margin`), ``evicted``,
         the bytes a context creation of this load pushed out of VRAM
@@ -395,16 +391,6 @@ class GgufWorker(VramSizingMixin):
                 parts = None
             if parts is not None:
                 live["kv_per_token"] = int(parts[1])
-            try:
-                free = self._free_vram_bytes()
-                if free is not None:
-                    live["vram_free"] = int(free)
-                compute = llm.compute_buffer_bytes()
-                if isinstance(compute, int):
-                    live["compute_live"] = compute
-            except Exception as exc:
-                from localm.debuglog import logger as _dbg
-                _dbg.debug("live context: free VRAM unavailable (%s)", type(exc).__name__)
             from localm.gpu_usage import process_vram_budget
             budget = process_vram_budget()
             if budget is not None:
@@ -417,7 +403,57 @@ class GgufWorker(VramSizingMixin):
         ceiling = self._refresh_ctx_ceiling()
         if ceiling is not None:
             live["ctx_ceiling"] = ceiling
+        to_load = self._weights_to_bring_in()
+        if to_load:
+            live["weights_to_load"] = to_load
         return live
+
+    # The tensor llama.cpp reads by rows on demand, and the size above which it
+    # does so (its lazy_read AUTO mode).
+    _LAZY_TENSOR = "per_layer_token_embd.weight"
+    _LAZY_MIN_BYTES = 4 * 1024 ** 3
+
+    def _lazy_weight_bytes(self) -> int:
+        """Bytes of the weights llama.cpp reads by rows on demand instead of
+        whole: ``per_layer_token_embd.weight`` when it is larger than 4 GiB,
+        read from this load's file header (``_gguf_parsed_tensor_entries``); 0
+        when the file has no such tensor or the header cannot be read."""
+        parsed = self._gguf_parsed_tensor_entries()
+        if not parsed:
+            return 0
+        entries, file_size, data_start = parsed
+        for i, (name, offset) in enumerate(entries):
+            if name != self._LAZY_TENSOR:
+                continue
+            end = entries[i + 1][1] if i + 1 < len(entries) else file_size - data_start
+            size = max(0, int(end) - int(offset))
+            return size if size > self._LAZY_MIN_BYTES else 0
+        return 0
+
+    def _weights_to_bring_in(self) -> int:
+        """Bytes of a memory-mapped load's weights computed in system RAM that
+        are not resident now and take RAM once a reply reads them: the mapped
+        weight bytes llama.cpp placed in system RAM (the load's
+        ``weight_placement``) less those read on demand
+        (:meth:`_lazy_weight_bytes`), less this process's file-backed working
+        set above its reading before the load
+        (``_mapped_pages.file_backed_resident_bytes``), never below 0; all of
+        them when the working set cannot be read. 0 for a load that is not
+        memory-mapped."""
+        llm = self._llm
+        if llm is None or getattr(llm, "mmap_mapped", None) is not True:
+            return 0
+        placement = getattr(llm, "weight_placement", None) or []
+        mib = 1024 ** 2
+        mapped = sum(int(p.get("mib", 0) * mib) for p in placement
+                     if p.get("is_ram") and str(p.get("backend", "")).startswith("CPU_Mapped"))
+        mapped = max(0, mapped - self._lazy_weight_bytes())
+        from ._mapped_pages import file_backed_resident_bytes
+        resident = file_backed_resident_bytes()
+        if resident is None:
+            return mapped
+        resident = max(0, resident - int(getattr(self, "_resident_before_load", 0) or 0))
+        return max(0, mapped - resident)
 
     def _report_released_pages(self) -> None:
         """Log at INFO the bytes of memory-mapped model views whose pages the
@@ -558,6 +594,8 @@ class GgufWorker(VramSizingMixin):
         if self.pin_check:
             optional["pin_check"] = True
             optional["pin_host_bytes"] = self.pin_host_bytes
+        from ._mapped_pages import file_backed_resident_bytes
+        self._resident_before_load = file_backed_resident_bytes() or 0
         self._llm = LlamaCpp(
             model_path=self.model_path,
             n_ctx=self.n_ctx,
@@ -691,21 +729,6 @@ class GgufWorker(VramSizingMixin):
 
     def count_tokens(self, text: str) -> int:
         return len(self._llm.tokenize(text, add_bos=False))
-
-    def compute_buffers(self, windows: list[int]) -> dict:
-        """``{window: bytes}``: the device compute buffer llama.cpp reserves for a
-        context of each of *windows* cells, measured before such a context is
-        created (``LlamaCpp.measure_compute_buffer``). A window that cannot be
-        measured is left out."""
-        llm = self._llm
-        if llm is None:
-            raise RuntimeError("no model is loaded")
-        out: dict = {}
-        for window in windows:
-            measured = llm.measure_compute_buffer(int(window))
-            if measured is not None:
-                out[int(window)] = int(measured)
-        return out
 
     def count_messages_tokens(self, messages: list[dict]) -> int:
         """Exact token count of the structured messages formatted with the

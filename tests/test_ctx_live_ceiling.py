@@ -97,6 +97,13 @@ class TestLiveCeiling:
         w = _worker(tmp_path, **{kind: True})
         assert "ctx_ceiling" not in w.live_context
 
+    def test_a_cpu_only_ceiling_follows_the_ram_below_the_load_time_window(self, tmp_path, ram):
+        w = _worker(tmp_path, gpu_layers=0, window=131072, n_ctx=8192, offload_kqv=False)
+        ram["available"] = 4 * GIB
+        expected = _spill(4 * GIB, 8192 * PER_TOKEN)
+        assert expected < 131072
+        assert w.live_context["ctx_ceiling"] == max(8192, expected)
+
     def test_cpu_only_load_recomputes(self, tmp_path, ram):
         w = _worker(tmp_path, gpu_layers=0)
         assert w.live_context["ctx_ceiling"] == _spill(40 * GIB, 8192 * PER_TOKEN)
@@ -215,3 +222,83 @@ class TestWorkerRequestStart:
                           runtime_has_no_gpu=True).runtime_has_no_gpu is True
         assert GgufWorker("m.gguf", None, 512, 99, None, 512).runtime_has_no_gpu is False
 
+
+MIB = 1024 ** 2
+_MAPPED = [{"backend": "CPU_Mapped", "mib": 6144.0, "is_ram": True},
+           {"backend": "ROCm0", "mib": 10240.0, "is_ram": False}]
+
+
+def _resident(monkeypatch, value):
+    from localm.inference.backends.llamacpp import _mapped_pages
+    monkeypatch.setattr(_mapped_pages, "file_backed_resident_bytes", lambda: value)
+
+
+class TestWeightsStillToLoad:
+    def test_mapped_cpu_weights_not_yet_read_are_charged(self, tmp_path, ram, monkeypatch):
+        w = _worker(tmp_path, mmap_mapped=True, weight_placement=_MAPPED)
+        w._resident_before_load = 10 * MIB
+        _resident(monkeypatch, 10 * MIB + 1024 * MIB)
+        to_load = 6144 * MIB - 1024 * MIB
+        assert w._weights_to_bring_in() == to_load
+        live = w.live_context
+        assert live["weights_to_load"] == to_load
+        assert live["ctx_ceiling"] == _spill(40 * GIB - to_load)
+
+    def test_once_read_they_are_not_charged_and_trimmed_ones_are_again(self, tmp_path, ram,
+                                                                        monkeypatch):
+        w = _worker(tmp_path, mmap_mapped=True, weight_placement=_MAPPED)
+        w._resident_before_load = 0
+        _resident(monkeypatch, 6144 * MIB)
+        assert w._weights_to_bring_in() == 0
+        _resident(monkeypatch, 2048 * MIB)
+        assert w._weights_to_bring_in() == 4096 * MIB
+
+    def test_an_unreadable_working_set_charges_them_all(self, tmp_path, ram, monkeypatch):
+        w = _worker(tmp_path, mmap_mapped=True, weight_placement=_MAPPED)
+        _resident(monkeypatch, None)
+        assert w._weights_to_bring_in() == 6144 * MIB
+
+    @pytest.mark.parametrize("mapped", [False, None])
+    def test_a_read_load_charges_nothing(self, tmp_path, ram, monkeypatch, mapped):
+        w = _worker(tmp_path, mmap_mapped=mapped, weight_placement=_MAPPED)
+        _resident(monkeypatch, 0)
+        assert w._weights_to_bring_in() == 0
+        assert "weights_to_load" not in w.live_context
+
+    def test_the_table_read_by_rows_is_not_charged(self, tmp_path, ram, monkeypatch):
+        w = _worker(tmp_path, mmap_mapped=True, weight_placement=[
+            {"backend": "CPU_Mapped", "mib": 6144.0 + 5120.0, "is_ram": True}])
+        lazy = 5120 * MIB
+        w._gguf_parsed_entries_cache = (
+            [("token_embd.weight", 0), ("per_layer_token_embd.weight", 4096),
+             ("blk.0.attn_q.weight", 4096 + lazy)], 50 * GIB, 0)
+        _resident(monkeypatch, 0)
+        w._resident_before_load = 0
+        assert w._lazy_weight_bytes() == lazy
+        assert w._weights_to_bring_in() == 6144 * MIB
+
+    def test_a_small_row_table_is_read_whole_and_charged(self, tmp_path, ram, monkeypatch):
+        w = _worker(tmp_path, mmap_mapped=True, weight_placement=_MAPPED)
+        w._gguf_parsed_entries_cache = (
+            [("per_layer_token_embd.weight", 0), ("blk.0.attn_q.weight", 1024 * MIB)],
+            10 * GIB, 0)
+        assert w._lazy_weight_bytes() == 0
+
+    def test_the_ram_gate_charges_them_too(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(_sizing, "embedder_ctx_reservation_bytes", lambda: 0)
+        w = _worker(tmp_path, mmap_mapped=True, weight_placement=_MAPPED, gpu_layers=0)
+        _resident(monkeypatch, 0)
+        w._resident_before_load = 0
+        need = (16384 - 8192) * PER_TOKEN
+        available = HOST_RAM_HEADROOM_BYTES + need + 1024 * MIB
+        monkeypatch.setattr("localm.sysstats.system_ram", lambda: (64 * GIB, available))
+        assert w.ram_holds_context(16384, False, 0, 8192, False) == "no"
+        w._llm.mmap_mapped = False
+        assert w.ram_holds_context(16384, False, 0, 8192, False) == "fits"
+
+    def test_the_parent_charges_what_the_worker_last_reported(self):
+        b = _backend(None)
+        b.live_context = {"n_ctx": 8192, "weights_to_load": 3 * GIB}
+        assert b._weights_to_bring_in() == 3 * GIB
+        b.live_context = {"n_ctx": 8192}
+        assert b._weights_to_bring_in() == 0

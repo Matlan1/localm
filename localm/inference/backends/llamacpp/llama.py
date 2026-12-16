@@ -3072,6 +3072,8 @@ class LlamaCpp:
                                             except ContextCapacityExceededError as exc:
                                                 logger.info("gguf context: the reply ends here, "
                                                             "the context cannot grow: %s", exc)
+                                                self._say_window_short(
+                                                    on_status, self._target_ctx(current_needed))
                                             else:
                                                 self._say_kv_ram(on_status)
                                                 # Retry decode on the newly grown context.
@@ -4595,6 +4597,15 @@ class LlamaCpp:
         if notice is not None and on_status is not None:
             from localm.inference import protocol
             on_status(protocol.kv_in_ram_status(notice))
+
+    def _say_window_short(self, on_status: Optional[Callable[[Any], None]],
+                          wanted: int) -> None:
+        """Send *on_status* ``protocol.window_short_status`` for the live
+        context's size and *wanted* tokens, when a reply ends because its
+        context cannot grow."""
+        if on_status is not None:
+            from localm.inference import protocol
+            on_status(protocol.window_short_status(int(self._ctx_capacity), int(wanted)))
 
     def _generate_slots(
         self,

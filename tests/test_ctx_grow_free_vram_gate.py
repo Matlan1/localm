@@ -18,7 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from localm.inference.backends.gguf import GgufBackend
-from localm.inference.backends.llamacpp._sizing import grow_fits, grow_shortfall
+from localm.inference.backends.llamacpp._sizing import grow_fits
 from tests._bare_llama import make_bare_llama
 from tests.test_context_rightsize import _capacity_api, _generate
 from tests.test_slot_scheduler import (
@@ -68,10 +68,6 @@ class TestTheRule:
     def test_a_charge_that_fits_is_in_vram(self):
         assert grow_fits(100, 100) and grow_fits(0, 0) and grow_fits(-5, 0)
         assert not grow_fits(101, 100)
-
-    def test_the_shortfall_is_what_does_not_fit(self):
-        assert grow_shortfall(150, 100) == 50
-        assert grow_shortfall(100, 100) == 0 and grow_shortfall(-1, 100) == 0
 
 
 class TestTheGate:

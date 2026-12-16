@@ -717,12 +717,14 @@ class HTTPBackend(BaseLLMBackend):
     if TYPE_CHECKING:
         _last_usage: dict
         last_reply_compacted: bool
+        last_window_short: bool
         _last_reasoning: str
         last_finish_reason: str
         last_grammar_dropped: bool
     else:
         _last_usage = _PerThread({})
         last_reply_compacted = _PerThread(False)
+        last_window_short = _PerThread(False)
         _last_reasoning = _PerThread("")
         last_finish_reason = _PerThread("")
         last_grammar_dropped = _PerThread(False)
@@ -1679,6 +1681,7 @@ class HTTPBackend(BaseLLMBackend):
         self.last_finish_reason = ""
         self.last_grammar_dropped = False
         self.last_reply_compacted = False
+        self.last_window_short = False
         _reasoning_parts: list[str] = []
         _last_piece = ""
         # Accumulate streaming native tool_calls: index → {name, arguments_buf}
@@ -1748,6 +1751,8 @@ class HTTPBackend(BaseLLMBackend):
                 status = delta.get("status")
                 if delta.get("status_code") == "compacting":
                     self.last_reply_compacted = True
+                if delta.get("status_code") == "window_short":
+                    self.last_window_short = True
                 if status and on_status is not None:
                     try:
                         code = delta.get("status_code")

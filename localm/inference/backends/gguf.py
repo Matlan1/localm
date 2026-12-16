@@ -1999,20 +1999,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # RPC failure (worker crash or timeout) propagates instead.
         return max(1, len(text) // 4)
 
-    def compute_buffers(self, windows: list[int]) -> Optional[dict]:
-        """``{window: bytes}``: the device compute buffer llama.cpp reserves for
-        a context of each of *windows* cells, measured by the worker before such
-        a context is created; a window it cannot measure is left out. None when
-        nothing was asked: the model is not loaded or the worker is busy
-        streaming."""
-        if self.loaded and self._runner is not None:
-            try:
-                return self._runner.compute_buffers(list(windows))
-            except RunnerBusy:
-                from localm.debuglog import logger as _dbg
-                _dbg.debug("gguf compute_buffers: worker busy with a live stream")
-        return None
-
     def count_messages_tokens_exact(self, messages: list[dict]) -> Optional[int]:
         """The token count of *messages* formatted with the model's chat template
         by the isolated worker, queued behind a live generation when the worker

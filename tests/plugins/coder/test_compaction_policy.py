@@ -1073,3 +1073,13 @@ def test_a_prompt_inside_the_window_does_not_ask_for_a_refresh(proj, home):
     agent._messages = [{"role": "user", "content": "go"}]
     agent._maybe_compact(interactive=False)
     assert backend.refreshes == 0
+
+
+def test_a_window_that_shrank_is_compacted_to(proj, home):
+    backend = _GrowingBackend(window=65536, grown=16384)
+    agent = _agent(proj, backend)
+    agent._messages = [{"role": "user", "content": "go"}]
+    _fill_past(agent, agent._compaction_bounds(65536)[0])
+    agent._maybe_compact(interactive=False)
+    assert backend.refreshes == 1
+    assert agent._prompt_tokens_estimate() <= agent._compaction_bounds(16384)[0]
