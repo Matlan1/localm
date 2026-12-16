@@ -112,6 +112,23 @@ class TestLiveCeiling:
         assert got == _kib(window - (over + PER_TOKEN - 1) // PER_TOKEN) < window
         assert (got - 8192) * PER_TOKEN + got * 5000 <= GIB // 2
 
+    def test_the_charge_for_the_window_comes_from_the_growth_charge(self, tmp_path, ram,
+                                                                    monkeypatch):
+        ram["available"] = 0
+        ram["vram"] = GIB
+        w = _worker(tmp_path, n_ctx=8192, window=16384)
+        asked = []
+        state = 200 * MIB
+
+        def _charge(self, n_ctx, current_ctx, gpu_layers):
+            asked.append((n_ctx, current_ctx))
+            return (n_ctx - current_ctx) * PER_TOKEN + state, PER_TOKEN, False
+        monkeypatch.setattr(_sizing.VramSizingMixin, "_ctx_grow_charge", _charge)
+        got = w.live_context["ctx_ceiling"]
+        assert (got - 8192) * PER_TOKEN + state <= GIB
+        assert (got + 1024 - 8192) * PER_TOKEN + state > GIB
+        assert (16384, 8192) in asked and (got, 8192) in asked
+
     def test_unreadable_vram_keeps_the_load_window(self, tmp_path, ram):
         ram["available"] = 0
         w = _worker(tmp_path, n_ctx=8192, window=16384)
