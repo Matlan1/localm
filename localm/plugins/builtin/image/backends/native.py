@@ -646,11 +646,9 @@ def _decode_tile(info: dict, width: int, height: int, hires: Optional[dict],
     (``vaetile.device_limit`` on runtime *backend*) and its VAE:
     ``vaetile.wan_decode_tile_size`` for a Wan VAE (``version`` and
     ``wan_vae_conv``), else ``vaetile.decode_tile_size`` for a 2D
-    AutoencoderKL (``vae_decoder_ch``); and the smaller of that and
-    ``vaetile.budget_tile`` (the decode's live memory within the VRAM budget
-    the runtime was given), on every runtime. Says the tiling through *say*
-    when there is one. None decodes in one piece. Raises
-    ``vaetile.DecodeTooLarge`` when no tile fits the device."""
+    AutoencoderKL (``vae_decoder_ch``). Says the tiling through *say* when
+    there is one. None decodes in one piece. Raises ``vaetile.DecodeTooLarge``
+    when no tile fits the device."""
     if hires:
         width = sampling.hires_side(width, float(hires["scale"]))
         height = sampling.hires_side(height, float(hires["scale"]))
@@ -660,10 +658,6 @@ def _decode_tile(info: dict, width: int, height: int, hires: Optional[dict],
         tile = vaetile.wan_decode_tile_size(width, height, 1, limit, wan)
     else:
         tile = vaetile.decode_tile_size(width, height, limit, info.get("vae_decoder_ch"))
-    room_tile, room_note = vaetile.budget_tile(info, width, height)
-    if room_tile and (not tile or room_tile < tile):
-        say(room_note or "")
-        return room_tile
     if tile and limit:
         say(vaetile.tiling_note(tile, width, height, limit, assumed))
     return tile
