@@ -65,6 +65,9 @@ from localm.media.comfy_client import (
     ensure_comfy,
     find_node_by_class,
     find_component_producer,
+    find_component_producers,
+    select_output_info,
+    unfetched_outputs_note,
     upload_input,
     find_nodes_by_class,
     free_comfy_vram,
@@ -297,8 +300,8 @@ def _build_image_workflow(
                 "localm config comfy_fast_dequant false) to keep your workflow's value.")
 
     if clip_name1 is not None or clip_name2 is not None:
-        _, loader_node = find_node_by_class(workflow, "DualCLIPLoader", "DualCLIPLoaderGGUF")
-        if loader_node is not None:
+        for _, loader_node in find_nodes_by_class(
+                workflow, "DualCLIPLoader", "DualCLIPLoaderGGUF"):
             if clip_name1 is not None:
                 loader_node["inputs"]["clip_name1"] = clip_name1
             if clip_name2 is not None:
@@ -366,6 +369,14 @@ def _build_image_workflow(
         if model_src is None or clip_src is None:
             return False, ("A LoRA needs a model loader and a text encoder loader in the "
                            "workflow, and this one has no such pair."), None
+        left = [workflow[nid].get("class_type", "")
+                for component in ("model", "clip")
+                for nid, _slot in find_component_producers(workflow, component)[1:]
+                if nid not in (model_src[0], clip_src[0])]
+        if left:
+            warnings.append(
+                "The LoRA was applied to the first model and text encoder loader only; "
+                f"these other loaders run without it: {', '.join(left)}.")
         lora_id = next_node_id(workflow)
         _reroute(workflow, model_src, [lora_id, 0])
         _reroute(workflow, clip_src, [lora_id, 1])
@@ -828,15 +839,12 @@ def generate_image(
         console_checked, comfy_console_warnings = comfy_console_warnings_since(
             api_url, console_tail_start)
 
-        # status == POLL_FINISHED: find the first SaveImage output (presence-based,
-        # matching the original loop - the first node carrying an "images" entry wins).
-        for node_output in payload.get("outputs", {}).values():
-            if "images" in node_output:
-                img_info = node_output["images"][0]
-                filename = img_info.get("filename")
-                subfolder = img_info.get("subfolder", "")
-                img_type = img_info.get("type", "output")
-                break
+        # status == POLL_FINISHED: the saved image, else a preview.
+        img_info = select_output_info(payload, ("images",))
+        if img_info is not None:
+            filename = img_info.get("filename")
+            subfolder = img_info.get("subfolder", "")
+            img_type = img_info.get("type", "output")
 
         if not filename:
             return False, (
@@ -898,8 +906,9 @@ def generate_image(
                   "weights may not have fully applied - see comfy-launch.log."
             ) if comfy_console_warning_text else ""
 
-            combined = "\n".join(w for w in (contain_warning, comfy_warning,
-                                             sidecar_warning) if w)
+            combined = "\n".join(w for w in (
+                contain_warning, comfy_warning, sidecar_warning,
+                unfetched_outputs_note(payload, ("images",), img_info)) if w)
             return True, _with_warning(
                 f"Image saved to {output_path} (seed {seed} - reuse it to reproduce)",
                 combined)

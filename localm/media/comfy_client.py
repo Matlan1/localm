@@ -163,9 +163,7 @@ def next_node_id(workflow: dict) -> str:
 #  emit several components (CheckpointLoaderSimple: model=slot0, clip=slot1,
 #  vae=slot2); a dedicated loader emits its one component at slot 0.
 
-# Component -> ordered (loader class_type, output slot) candidates. First match in
-# the graph wins, so a checkpoint's own clip/vae outputs are preferred over a
-# separate loader only when both somehow exist (the shipped graphs never do).
+# Component -> ordered (loader class_type, output slot) candidates.
 _COMPONENT_LOADERS = {
     "model": (("CheckpointLoaderSimple", 0), ("UNETLoader", 0),
               ("UnetLoaderGGUF", 0), ("UnetLoaderGGUFAdvanced", 0)),
@@ -192,14 +190,26 @@ _GGUF_LOADERS = frozenset({
 })
 
 
+def find_component_producers(workflow: dict, component: str) -> list:
+    """Every ``(node_id, output_slot)`` producing *component*'s output, located BY
+    CLASS, in ``_COMPONENT_LOADERS`` order and then graph order."""
+    return [(nid, slot)
+            for class_type, slot in _COMPONENT_LOADERS.get(component, ())
+            for nid, _node in find_nodes_by_class(workflow, class_type)]
+
+
 def find_component_producer(workflow: dict, component: str):
-    """The ``(node_id, output_slot)`` producing *component*'s output, located BY CLASS
-    (so a user's arbitrary graph works), or ``None`` when no such loader is present."""
-    for class_type, slot in _COMPONENT_LOADERS.get(component, ()):  # noqa: E501
-        nid, _node = find_node_by_class(workflow, class_type)
-        if nid is not None:
-            return (nid, slot)
-    return None
+    """The first of :func:`find_component_producers`, or ``None`` when no such
+    loader is present."""
+    producers = find_component_producers(workflow, component)
+    return producers[0] if producers else None
+
+
+def _is_consumed(workflow: dict, producer_id, slot: int) -> bool:
+    """Whether any input of *workflow* is wired to ``[producer_id, slot]``."""
+    return any(_is_link(val) and str(val[0]) == str(producer_id) and val[1] == slot
+               for node in workflow.values() if isinstance(node, dict)
+               for val in node.get("inputs", {}).values())
 
 
 def _reroute_output(workflow: dict, producer_id, slot: int, new_producer_id: str) -> None:
@@ -218,7 +228,8 @@ def _reroute_output(workflow: dict, producer_id, slot: int, new_producer_id: str
 
 def inject_device_placement(workflow: dict, plan: Optional[dict]) -> list:
     """Inject the core ``Select*Device`` nodes to place each component named in *plan* on
-    its target ``gpu:N``, rewiring the loader's consumers through the new node.
+    its target ``gpu:N``, rewiring each loader's consumers through its new node. Every
+    loader of a component whose output is wired somewhere gets one.
 
     *plan* is ``{"model": "gpu:N"|None, "clip": ..., "vae": ...}``
     (:func:`localm.discover.plan_media_placement`); a ``None``/empty target keeps that
@@ -233,29 +244,36 @@ def inject_device_placement(workflow: dict, plan: Optional[dict]) -> list:
         select_class = _SELECT_NODE.get(component)
         if select_class is None:
             continue
-        producer = find_component_producer(workflow, component)
-        if producer is None:
+        producers = find_component_producers(workflow, component)
+        if not producers:
             notes.append(f"could not place {component} on {target}: no {component} loader "
                          "in this workflow (left on the default card)")
             continue
-        pid, slot = producer
-        producer_class = workflow.get(pid, {}).get("class_type", "")
-        if producer_class in _GGUF_LOADERS:
-            # A GGUF loader has no cross-device factory yet (see _GGUF_LOADERS): moving it
-            # would trip a ComfyUI RuntimeError and degrade back to one card anyway. Skip
-            # it here with the specific reason instead of emitting a node that cannot work.
+        used = [p for p in producers if _is_consumed(workflow, *p)] or producers[:1]
+        placed = False
+        gguf_classes: list = []
+        for pid, slot in used:
+            producer_class = workflow.get(pid, {}).get("class_type", "")
+            if producer_class in _GGUF_LOADERS:
+                # A GGUF loader has no cross-device factory (see _GGUF_LOADERS): moving it
+                # would trip a ComfyUI RuntimeError and degrade back to one card.
+                if producer_class not in gguf_classes:
+                    gguf_classes.append(producer_class)
+                continue
+            new_id = next_node_id(workflow)  # reserved; not yet in workflow, so reroute skips it
+            _reroute_output(workflow, pid, slot, new_id)
+            workflow[new_id] = {
+                "class_type": select_class,
+                "inputs": {component: [pid, slot], "device": target},
+            }
+            placed = True
+        if placed:
+            notes.append(f"placing {component} on {target}")
+        if gguf_classes:
             notes.append(f"could not place {component} on {target}: this workflow's "
-                         f"{component} uses a GGUF loader ({producer_class}), which cannot "
-                         "yet be moved across cards (a pending follow-up); left on the "
-                         "default card")
-            continue
-        new_id = next_node_id(workflow)  # reserved; not yet in workflow, so reroute skips it
-        _reroute_output(workflow, pid, slot, new_id)
-        workflow[new_id] = {
-            "class_type": select_class,
-            "inputs": {component: [pid, slot], "device": target},
-        }
-        notes.append(f"placing {component} on {target}")
+                         f"{component} uses a GGUF loader ({', '.join(gguf_classes)}), which "
+                         "cannot yet be moved across cards (a pending follow-up); left on "
+                         "the default card")
     return notes
 
 
@@ -3795,20 +3813,49 @@ def comfy_poll_until_done(
     return POLL_TIMEOUT, last_poll_err
 
 
+def _output_infos(entry: dict, output_keys) -> list:
+    """Every artifact info dict under *output_keys* in a finished ``/history``
+    entry's outputs, saved files before ``temp`` previews, otherwise in node,
+    key and list order."""
+    found = [info for node_output in entry.get("outputs", {}).values()
+             for key in output_keys for info in (node_output.get(key) or [])]
+    return sorted(found, key=lambda info: info.get("type") == "temp")
+
+
 def select_output_info(entry: dict, output_keys) -> Optional[dict]:
-    """The first artifact info dict in a finished ``/history`` entry's outputs,
-    scanning each node's output for any of *output_keys* (a non-empty list under
-    that key yields its first element). Returns None when no node carries one.
+    """The artifact info dict to fetch from a finished ``/history`` entry: the
+    first saved file under *output_keys*, else the first ``temp`` preview, else
+    None.
 
     ``output_keys`` is the medium's save-node output keys, e.g. ``("images",)``
     for image, ``("videos", "gifs", "images")`` for video, ``("audio",)`` for
-    music. The first key (in the given order) that a node has a non-empty list
-    for wins."""
-    for node_output in entry.get("outputs", {}).values():
-        for key in output_keys:
-            if node_output.get(key):
-                return node_output[key][0]
-    return None
+    music."""
+    found = _output_infos(entry, output_keys)
+    return found[0] if found else None
+
+
+def unfetched_outputs_note(entry: dict, output_keys, chosen: dict) -> str:
+    """A sentence for the user when the workflow made more files of *chosen*'s
+    type (saved, or ``temp`` preview) than the one fetched, else ""."""
+    same = [info for info in _output_infos(entry, output_keys)
+            if info.get("type") == chosen.get("type")]
+    if len(same) < 2:
+        return ""
+    return (f"The workflow made {len(same)} files; localm saved only one of them "
+            f"({chosen.get('filename')}).")
+
+
+# Video save node class -> the input that holds its frame rate.
+_FPS_INPUTS = {"CreateVideo": "fps", "SaveWEBM": "fps", "SaveAnimatedWEBP": "fps",
+               "SaveAnimatedPNG": "fps", "VHS_VideoCombine": "frame_rate"}
+
+
+def set_video_fps(workflow: dict, fps) -> None:
+    """Write *fps* into the frame rate input of every video save node that has one."""
+    for _, node in find_nodes_by_class(workflow, *_FPS_INPUTS):
+        name = _FPS_INPUTS[node["class_type"]]
+        if name in node.get("inputs", {}):
+            node["inputs"][name] = fps
 
 
 # The values ComfyUI's UNETLoader accepts for its weight_dtype input.
