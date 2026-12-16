@@ -254,8 +254,8 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         name="run_shell",
         fn=tool_run_shell,
         description=(f"Run a command in the working directory on {system_name()}, "
-                     f"through {shell_name()} unless it names a program found on "
-                     f"the PATH, and wait for it to finish."),
+                     f"through {shell_name()} unless it is a plain command naming "
+                     f"a program found on the PATH, and wait for it to finish."),
         params={
             "command": {"type": "string", "description": "Shell command",      "required": True},
             "timeout": {"type": "int",    "description": "Wall-clock limit in seconds (default 30; a test run has none and is stopped only after 300 s without output)", "required": False},

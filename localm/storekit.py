@@ -663,6 +663,16 @@ _REPLACE_PAUSE_GROWTH = 1.5
 _REPLACE_PAUSE_CAP = 0.25
 
 
+def _is_read_only_file(path) -> bool:
+    """True when *path* is a file with the Windows read-only attribute set."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    attrs = getattr(st, "st_file_attributes", 0)
+    return stat.S_ISREG(st.st_mode) and bool(attrs & getattr(stat, "FILE_ATTRIBUTE_READONLY", 0))
+
+
 class StoreFileBusy(PermissionError):
     """``replace_atomic`` was refused for its whole wait: another program kept
     the destination open. The destination is unchanged."""
@@ -684,8 +694,10 @@ def replace_atomic(src: Path, dst: Path, *,
     holds it. The wait ends at the deadline, counted both on the clock and as
     the sum of the pauses asked for. When it ends refused, ``StoreFileBusy``
     names *dst*, says what to do and is chained to the last refusal; *dst* is
-    unchanged and *src* is left for the caller. On POSIX a PermissionError is a
-    stable denial (see _is_transient_permission_error) and is raised at once."""
+    unchanged and *src* is left for the caller. A refusal of a file with the
+    Windows read-only attribute is raised at once, unchanged. On POSIX a
+    PermissionError is a stable denial (see _is_transient_permission_error) and
+    is raised at once."""
     budget = REPLACE_WAIT_S if wait_s is None else wait_s
     sleep = time.sleep if pause is None else pause
     started = time.monotonic()
@@ -698,18 +710,18 @@ def replace_atomic(src: Path, dst: Path, *,
             os.replace(src, dst)
             return
         except PermissionError as e:
-            if not _is_transient_permission_error(e):
+            if not _is_transient_permission_error(e) or _is_read_only_file(dst):
                 raise
             left = budget - max(time.monotonic() - started, paused)
             if left <= 0:
                 raise StoreFileBusy(
                     e.errno or errno.EACCES,
-                    f"{Path(dst).name} could not be replaced ({e.strerror or type(e).__name__}): "
-                    f"another program kept "
-                    f"it open for {budget:g} s (often a virus scanner, a search "
-                    f"indexer or a backup tool). It was left unchanged. Try again; "
-                    f"if this keeps happening, exclude the folder that holds "
-                    f"{Path(dst).name} from that program",
+                    f"{Path(dst).name} could not be replaced ({e.strerror or type(e).__name__}) "
+                    f"for {budget:g} s: another program keeps it open (often a "
+                    f"virus scanner, a search indexer or a backup tool), or this "
+                    f"user may not change it. It was left unchanged. Try again; if "
+                    f"this keeps happening, exclude the folder that holds "
+                    f"{Path(dst).name} from that program, or check its permissions",
                     str(dst)) from e
             if on_retry is not None:
                 on_retry(attempt, e)

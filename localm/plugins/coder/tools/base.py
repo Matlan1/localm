@@ -542,12 +542,12 @@ def system_name() -> str:
 def shell_facts() -> str:
     """One sentence for the model: the system its commands run on, the shell
     that runs them, and on Windows which commands to use there."""
-    text = (f"Commands run on {system_name()}: a program found on the PATH is "
-            f"started directly, anything else through {shell_name()}.")
+    text = (f"Commands run on {system_name()}, through {shell_name()} unless a "
+            f"plain command names a program found on the PATH.")
     if sys.platform == "win32":
         text += (" Use Windows commands (dir, type, findstr, where, copy, del) and "
                  "cmd.exe syntax: Unix commands such as ls, cat, grep, head or "
-                 "rm -rf are not part of Windows, and find is a different "
+                 "rm -rf are missing unless installed, and find is a different "
                  "Windows program.")
     return text
 
@@ -583,6 +583,16 @@ def _decode_piece(data: bytes, final: bool) -> tuple[str, bytes]:
     return text, decoder.getstate()[0]
 
 
+def _decode_line(line: bytes) -> str:
+    """A whole line *line* as UTF-8 when it is valid UTF-8, else in
+    ``COMMAND_OUTPUT_FALLBACK`` with any byte that has no character there
+    replaced."""
+    try:
+        return line.decode("utf-8")
+    except UnicodeDecodeError:
+        return line.decode(COMMAND_OUTPUT_FALLBACK, "replace")
+
+
 class CommandOutputDecoder:
     """Incremental decoder of a command's output pipe: each line is UTF-8 when
     it is valid UTF-8, else ``COMMAND_OUTPUT_FALLBACK``. Text up to the last
@@ -594,8 +604,16 @@ class CommandOutputDecoder:
 
     def decode(self, chunk: bytes, final: bool = False) -> str:
         data = self._pending + chunk
+        whole = codecs.getincrementaldecoder("utf-8")("strict")
+        try:
+            text = whole.decode(data, final)
+        except UnicodeDecodeError:
+            pass
+        else:
+            self._pending = whole.getstate()[0]
+            return text
         parts = data.split(b"\n")
-        out = [_decode_piece(line + b"\n", True)[0] for line in parts[:-1]]
+        out = [_decode_line(line + b"\n") for line in parts[:-1]]
         tail, self._pending = _decode_piece(parts[-1], final)
         out.append(tail)
         return "".join(out)

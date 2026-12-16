@@ -9,6 +9,8 @@ shares the file for reading and writing but not for deletion, so os.replace
 onto it is refused with WinError 5, as with a scanner or indexer)."""
 
 import json
+import os
+import stat
 import subprocess
 import sys
 import threading
@@ -149,6 +151,24 @@ def test_a_second_save_starts_only_after_the_waiting_one_finished(home, monkeypa
         holder.wait(timeout=30)
     assert reads_by_second
     assert _stored(home)["n_ctx"] == 1234
+
+
+@windows_only
+def test_a_read_only_file_is_refused_at_once(tmp_path):
+    src, dst = tmp_path / "new.json", tmp_path / "config.json"
+    src.write_text("{}", encoding="utf-8")
+    dst.write_text('{"kept": 1}', encoding="utf-8")
+    os.chmod(dst, stat.S_IREAD)
+    try:
+        started = time.monotonic()
+        with pytest.raises(PermissionError) as info:
+            storekit.replace_atomic(src, dst)
+        took = time.monotonic() - started
+    finally:
+        os.chmod(dst, stat.S_IREAD | stat.S_IWRITE)
+    assert dst.read_text(encoding="utf-8") == '{"kept": 1}'
+    assert not isinstance(info.value, storekit.StoreFileBusy)
+    assert took < 0.5
 
 
 def test_the_wait_is_a_deadline_with_spread_pauses(tmp_path, monkeypatch):
