@@ -78,9 +78,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         for name, live in sorted(live_read.figures.items()):
             got = read.figures.get(name)
-            if got is None or abs(got.context - live.context) > _ROUNDING_MIB * _MIB:
+            got_context = got.context if got else 0
+            if abs(got_context - live.context) > _ROUNDING_MIB * _MIB:
                 problems.append(f"{name} context: real context {live.context / _MIB:.2f} MiB, "
-                                f"breakdown {(got.context if got else 0) / _MIB:.2f} MiB")
+                                f"breakdown {got_context / _MIB:.2f} MiB")
     shown = "; ".join(f"{name} model {f.model / _MIB:.2f} context {f.context / _MIB:.2f} "
                       f"compute {f.compute / _MIB:.2f} MiB" for name, f in sorted(read.figures.items()))
     if problems:

@@ -583,6 +583,8 @@ def _take_back(placed: list) -> list:
                 target.unlink(missing_ok=True)
             else:
                 os.replace(kept, target)
+                # POSIX rename leaves both names when they are links to the same file.
+                kept.unlink(missing_ok=True)
         except OSError as exc:
             logger.warning("gguf conversion: could not restore %s (%s)", target, exc)
             stuck.append(f"{target.name}" + (f" (its original is {kept.name})" if kept else ""))
