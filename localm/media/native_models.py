@@ -405,7 +405,7 @@ def unsupported_music(reg: Optional[dict] = None) -> list:
             continue
         info = families.music_entry(entry)
         version = info.detail.get("acestep") if info is not None else None
-        if version == "v1" and info.detail.get("checkpoint"):
+        if info is not None and version == "v1" and info.detail.get("checkpoint"):
             continue
         reason = {"v1": ACESTEP_V1_REASON, "1.5": ACESTEP_15_SAFETENSORS_REASON}.get(str(version))
         if reason:

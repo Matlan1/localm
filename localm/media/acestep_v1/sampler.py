@@ -28,7 +28,7 @@ def apg(positive, negative, momentum, scale):
     momentum = positive.float() - negative.float() - 0.75 * momentum
     norm = torch.linalg.vector_norm(momentum, dim=axes, keepdim=True)
     delta = momentum * (2.5 / norm.clamp_min(2.5))
-    unit = torch.nn.functional.normalize(positive.float(), dim=axes)
+    unit = torch.nn.functional.normalize(positive.float(), dim=axes)  # pyright: ignore[reportArgumentType]
     delta = delta - (delta * unit).sum(dim=axes, keepdim=True) * unit
     return (positive + (scale - 1) * delta).to(positive.dtype), momentum
 

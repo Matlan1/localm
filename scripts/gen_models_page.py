@@ -49,7 +49,7 @@ COVERED = {
     "plugins/builtin/voice": "Speech", "plugins/builtin/tts": "Speech",
     "inference/backends/llamacpp": "Language models", "inference/backends/gguf.py": "Language models",
     "inference/backends/hf.py": "Language models", "inference/backends/_hf_worker.py": "Language models",
-    "media/sdcpp": "Image", "media/koboldcpp": "Music", "media/comfy_client.py": "Image",
+    "media/sdcpp": "Image", "media/koboldcpp": "Music", "media/acestep_v1": "Music", "media/comfy_client.py": "Image",
     "media/comfy_shim": "Image", "inference/backends/base.py": None,
 }
 
@@ -204,6 +204,8 @@ def render(arches: list[str], tag: str) -> str:
         "",
         f"- **Built-in (koboldcpp, ACE-Step 1.5 GGUF):** {_names(kobold.ARCHITECTURES.values())}, "
         f"from `{kobold.DEFAULT_REPO}` by default.",
+        "- **Built-in (localm's own PyTorch worker, ACE-Step v1):** the single-file "
+        "`ace_step_v1_3.5b.safetensors` checkpoint (text encoder, DCAE and vocoder inside).",
         "- **ComfyUI:** ACE-Step v1 3.5B workflows.",
         "",
         "## Recognised but not run",
@@ -213,7 +215,8 @@ def render(arches: list[str], tag: str) -> str:
         "and kept out of chat; localm has no runner for them yet.",
         "- **Vocoders and Hugging Face pipeline-part folders** (diffusers-style transformer, VAE, "
         "vocoder or text-encoder folders) are typed but not run: the built-in music backend loads "
-        "ACE-Step GGUF files and ComfyUI loads single checkpoint files.",
+        "ACE-Step GGUF files or the ACE-Step v1 all-in-one checkpoint, and ComfyUI loads single "
+        "checkpoint files.",
         "- **Hugging Face LoRA (PEFT) adapter folders** are typed `lora` but not attached to a model; "
         "language-model adapters attach as GGUF.",
         f"- **Speculative-decoding draft heads** ({_names(draft_heads)}) and "

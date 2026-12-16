@@ -10,6 +10,7 @@ import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from . import V1Error
 
@@ -33,12 +34,12 @@ _PARTS = (
 
 @dataclass
 class Components:
-    dit: object
-    umt5: object
-    dcae: object
-    vocoder: object
-    tokenizer: object
-    lyric_tokenizer: object
+    dit: Any
+    umt5: Any
+    dcae: Any
+    vocoder: Any
+    tokenizer: Any
+    lyric_tokenizer: Any
 
 _DTYPES = {"F64": "float64", "F32": "float32", "F16": "float16", "BF16": "bfloat16",
            "F8_E4M3": "float8_e4m3fn", "F8_E4M3FNUZ": "float8_e4m3fnuz",
@@ -281,7 +282,7 @@ def load_components(path: str, device: str, dtype) -> Components:
     (float32), the prompt tokenizer and the lyric tokenizer from the all-in-one
     checkpoint at *path*, on *device*. Raises :class:`V1Error` naming any missing part."""
     import torch
-    from diffusers import AutoencoderDC
+    from diffusers.models.autoencoders.autoencoder_dc import AutoencoderDC
     from tokenizers import Tokenizer
     from transformers import UMT5Config, UMT5EncoderModel
 

@@ -10,6 +10,8 @@ import pytest
 from localm.media.acestep_v1 import V1BudgetRefused, V1Cancelled, V1Error, runner, shared
 from tests._acestep_v1_fake_job import fake_job
 
+pytest.importorskip("numpy")
+
 
 def job(mode):
     return functools.partial(fake_job, mode)

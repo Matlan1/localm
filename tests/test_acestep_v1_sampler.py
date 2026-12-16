@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The ACE-Step v1 sampler against a transcription of the reference loop."""
 
-import numpy as np
 import pytest
+
+np = pytest.importorskip("numpy")
 
 torch = pytest.importorskip("torch")
 diffusers = pytest.importorskip("diffusers")

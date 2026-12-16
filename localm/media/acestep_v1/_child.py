@@ -63,7 +63,7 @@ def worker_main(req_q, resp_q, cancel_event, crash_trace_path=None, job=None) ->
             return
         if cmd is None or cmd[0] == "shutdown":
             return
-        name, payload = cmd[0], (cmd[1] if len(cmd) > 1 else None)
+        name, payload = cmd[0], (cmd[1] if len(cmd) > 1 else {})
         if name == "probe":
             try:
                 resp_q.put(("ok", {"cpu_reason": _probe()}))

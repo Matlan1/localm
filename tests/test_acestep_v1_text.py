@@ -218,3 +218,26 @@ def test_lyrics_strength_scales_only_the_lyric_part_of_every_branch(monkeypatch)
         hidden = out[name][0]
         assert torch.equal(hidden[:, :4], torch.ones(1, 4, 4))
         assert torch.equal(hidden[:, 4:], torch.full((1, 2, 4), 0.5))
+
+
+@pytest.mark.parametrize("blank", ["", "  \n "])
+def test_a_song_without_lyrics_asks_for_an_instrumental_with_the_structure_tag(monkeypatch, blank):
+    rec = _Recorder()
+    comps, _ = _components(monkeypatch, rec)
+    sent, masks = [], []
+    monkeypatch.setattr(text, "lyric_ids", lambda tok, lyrics: sent.append(lyrics) or [5, 6])
+    real = rec.encode
+    rec.encode = lambda hidden, attention, speaker, ids, mask: masks.append(mask.tolist()) or \
+        real(hidden, attention, speaker, ids, mask)
+    out = text.condition(comps, "t", blank, "cpu", _options(lyrics_strength=3.0))
+    assert sent == ["[inst]"] and masks == [[[1, 1]], [[1, 1]]]
+    assert torch.equal(out["cond"][0], torch.ones_like(out["cond"][0]))
+
+
+def test_the_instrumental_tag_is_one_marker_line_in_the_lyric_vocabulary():
+    from tokenizers import Tokenizer
+
+    from localm.media.acestep_v1.weights import VENDOR
+    tokenizer = Tokenizer.from_file(str(VENDOR / "vocab.json"))
+    ids = text.lyric_ids(tokenizer, text.INSTRUMENTAL_LYRICS)
+    assert ids == [261, tokenizer.token_to_id("[en]"), tokenizer.token_to_id("[inst]"), 2]

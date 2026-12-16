@@ -73,8 +73,8 @@ def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
             options.SamplerOptions.from_dict(chosen)
             from localm.media.acestep_v1 import runner, text
             runner.check_dependencies(lyrics=lyrics)
-            text.check_lyrics(lyrics)
-            checkpoint = _v1_checkpoint(s)
+            text.check_lyrics(lyrics or "")
+            checkpoint = None if s is None else _v1_checkpoint(s)
             if checkpoint is not None:
                 from localm.media.acestep_v1 import weights
                 weights.check_checkpoint(checkpoint)

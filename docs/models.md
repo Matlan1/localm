@@ -66,7 +66,7 @@ Everything localm can load or run, by what it does. Every list below is read fro
 ## Recognised but not run
 
 - **Decision models** (GGUF, `vllm-decision2` and any file with decision metadata) and **segmentation models (SAM)** are registered with their own type and kept out of chat; localm has no runner for them yet.
-- **Vocoders and Hugging Face pipeline-part folders** (diffusers-style transformer, VAE, vocoder or text-encoder folders) are typed but not run: the built-in music backend loads ACE-Step GGUF files and ComfyUI loads single checkpoint files.
+- **Vocoders and Hugging Face pipeline-part folders** (diffusers-style transformer, VAE, vocoder or text-encoder folders) are typed but not run: the built-in music backend loads ACE-Step GGUF files or the ACE-Step v1 all-in-one checkpoint, and ComfyUI loads single checkpoint files.
 - **Hugging Face LoRA (PEFT) adapter folders** are typed `lora` but not attached to a model; language-model adapters attach as GGUF.
 - **Speculative-decoding draft heads** (`dflash`, `eagle3`, `gemma4-assistant`) and `kokoro`, `moshi`, `pockettts`, `tiny-voca`, `wavtokenizer-dec`, `zonos3` are recognised and refused for chat.
 

@@ -3,10 +3,11 @@
 
 import wave
 
-import numpy as np
 import pytest
 
 from localm.media.acestep_v1 import V1BudgetRefused, V1Error, constants, engine
+
+np = pytest.importorskip("numpy")
 
 GIB = 1024 ** 3
 

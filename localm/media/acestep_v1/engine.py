@@ -149,6 +149,7 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
 
     started = time.monotonic()
     cuda = torch.cuda.is_available() and payload.get("device") != "cpu"
+    commit_after_load = None
     device = "cpu"
     if cuda:
         index = payload.get("device_index")
@@ -185,7 +186,7 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
             on_event("log", f"Only {ram_free / GIB:.1f} GB of the system memory is free in RAM; the "
                             f"rest of the {needed / GIB:.1f} GB goes through the page file, which "
                             "makes the song slower still.")
-    low_free = [None]
+    low_free: list = [None]
 
     def note_free() -> None:
         if cuda:

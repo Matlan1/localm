@@ -7,6 +7,10 @@ import re
 from . import INSTALL_STEP, V1Error
 from .constants import MAX_LYRIC_TOKENS, TRAINING_LANGUAGES
 
+# The lyrics sent for a song given none: the structure tag ACE-Step v1 takes to make an
+# instrumental.
+INSTRUMENTAL_LYRICS = "[inst]"
+
 _identifier = None
 # Maps between the identifier's Norwegian label ("no") and the training tag ("nb").
 _IDENTIFIER_LABELS = {"nb": "no"}
@@ -42,7 +46,7 @@ def _identify(words: str) -> str:
     if _identifier is None:
         _identifier = LanguageIdentifier.from_model_file(MODEL_FILE, norm_probs=True)
         _identifier.set_languages([_IDENTIFIER_LABELS.get(l, l) for l in TRAINING_LANGUAGES])
-    label = _identifier.classify(words)[0]
+    label = str(_identifier.classify(words)[0])
     return _TRAINING_LABELS.get(label, label)
 
 
@@ -140,13 +144,16 @@ def condition(components, tags: str, lyrics: str, device, options):
     """Conditioning of every branch the guidance needs: ``{"cond", "null", "text_only"}``,
     each ``(hidden, mask)`` of batch one, for *tags* and *lyrics* under *options* (the
     ``erg_tag``, ``erg_lyric`` and ``lyrics_strength`` fields; ``"text_only"`` only for
-    the double-condition guidance)."""
+    the double-condition guidance). Blank *lyrics* are sent as ``INSTRUMENTAL_LYRICS``,
+    at strength 1."""
     import torch
 
     dit = components.dit
     text, text_mask = encode_tags(tags, components, device)
-    ids = torch.tensor([lyric_ids(components.lyric_tokenizer, lyrics)], device=device)
-    lyric_mask = torch.full_like(ids, int(bool(lyrics.strip())))
+    strength = options.lyrics_strength if lyrics.strip() else 1.0
+    words = lyrics if lyrics.strip() else INSTRUMENTAL_LYRICS
+    ids = torch.tensor([lyric_ids(components.lyric_tokenizer, words)], device=device)
+    lyric_mask = torch.full_like(ids, int(bool(words.strip())))
     speaker = text.new_zeros(1, 512)
     layers = dit.lyric_encoder.encoders
     lyric_queries = [layers[i].self_attn.linear_q for i in (4, 5)]
@@ -154,8 +161,8 @@ def condition(components, tags: str, lyrics: str, device, options):
     def encode(hidden, lyric, weak_lyric):
         with weak_queries(lyric_queries if weak_lyric else [], slice(None)):
             out, out_mask = dit.encode(hidden, text_mask, speaker, lyric, lyric_mask)
-        if options.lyrics_strength != 1.0:
-            out[:, -lyric.shape[1]:] *= options.lyrics_strength
+        if strength != 1.0:
+            out[:, -lyric.shape[1]:] *= strength
         return out, out_mask
 
     branches = {"cond": encode(text, ids, False)}

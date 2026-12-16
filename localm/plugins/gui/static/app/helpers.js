@@ -1980,14 +1980,15 @@ export function autoGrow(textarea) {
    not exist while everything was visible: a value can be SET and UNSEEN. These
    two helpers are the whole answer to it. */
 
-/** Count the fields inside `fold` that currently hold a value. A checkbox counts
- *  when checked; everything else when its trimmed value is non-empty, so a
- *  <select> resting on its blank "None" option does not count. */
+/** Count the fields inside `fold` that currently hold a value. A checkbox or
+ *  radio counts when it differs from how the page ships it; everything else when
+ *  its trimmed value is non-empty, so a <select> resting on its blank "None"
+ *  option does not count. */
 function foldFilledCount(fold) {
   let n = 0;
   for (const f of fold.querySelectorAll("input, select, textarea")) {
     const set = (f.type === "checkbox" || f.type === "radio")
-      ? f.checked : String(f.value ?? "").trim() !== "";
+      ? f.checked !== f.defaultChecked : String(f.value ?? "").trim() !== "";
     if (set) n++;
   }
   return n;

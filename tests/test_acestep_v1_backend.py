@@ -363,7 +363,8 @@ def test_prepare_and_apply_choice_set_the_engine(reg, monkeypatch):
     assert chosen["native_engine"] == "acestep_v1" and s["native_engine"] == "koboldcpp"
 
 
-def test_v1_estimate_is_the_file_size_plus_decode_and_sampling(reg):
+def test_v1_estimate_is_the_file_size_plus_decode_and_sampling(reg, monkeypatch):
+    monkeypatch.setattr(native, "cpu_reason", lambda s: None)
     size = Path(reg["ace_step_v1_3.5b"]["path"]).stat().st_size
     from localm.media.acestep_v1 import engine
     assert native.vram_estimate_bytes(dict(V1_SETTINGS)) == engine.estimate_bytes(size) > size
@@ -503,6 +504,7 @@ def test_refusal_names_a_song_length_the_engine_cannot_make(reg):
 def test_the_route_refuses_before_any_handover(reg, tmp_path, monkeypatch, calls):
     from fastapi.testclient import TestClient
     from tests.test_music_native_backend import _key, _music_app
+    pytest.importorskip("tokenizers")
     touched = []
     monkeypatch.setattr("localm.media.acestep_v1.text.language_of", lambda lyrics: "en")
     for name in ("release_other_native_media", "unload_chat_for_media"):

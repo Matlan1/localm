@@ -74,7 +74,8 @@ Paths and model names are owner-only settings. Network (UNC) and device paths ar
   what it lacks. Lyrics longer than 4096 tokens and values the model cannot take (a
   non-finite or out-of-range guidance scale, more than 200 steps) are refused at the start
   too. Tags beyond 256 tokens are cut, and the job and the track's details say so.
-- ACE-Step v1 songs run from 3 to 240 seconds, with no planner. The worker decodes the audio
+- ACE-Step v1 songs run from 3 to 240 seconds, with no planner. Leave the lyrics empty for an
+  instrumental: localm then asks the model with its own `[inst]` tag. The worker decodes the audio
   in windows of 64 to 96 latent frames sized to the free VRAM (the peak stays within 70% of
   the card), stays loaded between songs, and exits after 10 minutes without one, on Stop, or
   with localm. The first song of a new length is slower: the GPU library tunes each new
