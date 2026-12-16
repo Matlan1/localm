@@ -281,7 +281,22 @@ def validate_choice(native_models: Optional[dict], media: str,
         if value and value not in reg:
             raise ValueError(f"'{value}' is not a registered model.")
         out[key] = value
+    if media == "music":
+        _check_v1_pairing(out, reg)
     return out
+
+
+def _check_v1_pairing(choice: dict, reg: dict) -> None:
+    """Raise ``ValueError`` when *choice* picks an ACE-Step v1 checkpoint together with
+    a separate text encoder, VAE or planner, which the checkpoint carries itself."""
+    from localm.media.acestep_v1 import choice as v1
+    if v1.checkpoint_for(choice.get("dit", ""), reg) is None:
+        return
+    extra = [k for k in ("text_encoder", "vae", "lm") if choice.get(k)]
+    if extra:
+        raise ValueError("An ACE-Step v1 checkpoint holds its own text encoder, VAE and "
+                         "vocoder and has no planner; clear the "
+                         + ", ".join(extra) + " choice to use it.")
 
 
 def validate_loras(loras: Optional[list], reg: Optional[dict] = None) -> list:
@@ -344,7 +359,10 @@ def music_options(reg: Optional[dict] = None) -> dict:
     if reg is None:
         from localm.config import load_registry
         reg = load_registry()
+    from localm.media.acestep_v1 import choice as v1
     out: dict = {c: [] for c in MUSIC_KEYS}
+    out["dit"].extend({"name": row["name"], "file": row["file"], "engine": v1.PICKER_ENGINE}
+                      for row in v1.listed_checkpoints(reg))
     for name, entry in sorted(reg.items()):
         if not isinstance(entry, dict):
             continue
@@ -357,8 +375,9 @@ def music_options(reg: Optional[dict] = None) -> dict:
     return out
 
 
-ACESTEP_V1_REASON = ("ACE-Step v1: the native music backend runs ACE-Step 1.5 GGUF parts "
-                     "only, so this checkpoint works in ComfyUI only")
+ACESTEP_V1_REASON = ("ACE-Step v1 transformer alone: the native music backend runs the "
+                     "all-in-one v1 checkpoint, which also holds the text encoder, DCAE and "
+                     "vocoder this file lacks")
 ACESTEP_15_SAFETENSORS_REASON = (
     "ACE-Step 1.5 as .safetensors: the native music backend runs the ACE-Step 1.5 GGUF "
     "parts (localm setup-music, or the download offer on the Music page, fetches them); "
@@ -367,7 +386,7 @@ ACESTEP_15_SAFETENSORS_REASON = (
 def unsupported_music(reg: Optional[dict] = None) -> list:
     """``[{"name", "file", "reason"}]``: registered music files the native
     music backend cannot run, as ``families.music_entry`` classifies them:
-    ACE-Step v1 (the all-in-one checkpoint or its transformer alone) and an
+    an ACE-Step v1 transformer without the other parts and an
     ACE-Step 1.5 transformer as ``.safetensors``, so the picker can say why
     they are not offered and what runs instead. LoRAs and GGUF files are not
     read."""
@@ -386,6 +405,8 @@ def unsupported_music(reg: Optional[dict] = None) -> list:
             continue
         info = families.music_entry(entry)
         version = info.detail.get("acestep") if info is not None else None
+        if info is not None and version == "v1" and info.detail.get("checkpoint"):
+            continue
         reason = {"v1": ACESTEP_V1_REASON, "1.5": ACESTEP_15_SAFETENSORS_REASON}.get(str(version))
         if reason:
             out.append({"name": name, "file": raw.replace("\\", "/").rsplit("/", 1)[-1],
@@ -395,10 +416,11 @@ def unsupported_music(reg: Optional[dict] = None) -> list:
 
 def make_music_router(plugin_backend) -> APIRouter:
     """``GET /api/music/native-models``: ``{"components", "unsupported",
-    "current"}`` - the registered files for each ACE-Step component
-    (``music_options``), the registered music checkpoints the native backend
-    cannot run with a reason (``unsupported_music``), and the settings' current
-    choice (file names only)."""
+    "current", "current_engine"}`` - the registered files for each
+    ACE-Step component (``music_options``), the registered music checkpoints the
+    native backend cannot run with a reason (``unsupported_music``), the settings'
+    current choice (file names only), the engine that choice runs on
+    (``"acestep-v1"`` or ``""``, whatever way the setting names the file)."""
     router = APIRouter()
 
     @router.get("/api/music/native-models")
@@ -412,9 +434,14 @@ def make_music_router(plugin_backend) -> APIRouter:
             from localm.media.koboldcpp.models import shown_name
             s = plugin_backend.settings(load_config())
             blk = s.get("native") if isinstance(s.get("native"), dict) else {}
-            return {"components": music_options(),
-                    "unsupported": unsupported_music(),
-                    "current": {k: shown_name(str(blk.get(k) or "")) for k in MUSIC_KEYS}}
+            from localm.config import load_registry
+            from localm.media.acestep_v1 import choice as v1
+            reg = load_registry()
+            return {"components": music_options(reg),
+                    "unsupported": unsupported_music(reg),
+                    "current": {k: shown_name(str(blk.get(k) or "")) for k in MUSIC_KEYS},
+                    "current_engine": (v1.PICKER_ENGINE
+                                       if v1.checkpoint_for(str(blk.get("dit") or ""), reg) else "")}
         try:
             return await run_in_threadpool_bounded(_read, timeout=30.0)
         except ThreadCallTimeout as e:

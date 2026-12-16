@@ -22,7 +22,7 @@ function previewFor(model) {
   return null;
 }
 
-function makeApp({ active = "qwen3", resumable = "", reply, finish, chatStatus = 200, importResult, importStatus = 200 } = {}) {
+function makeApp({ active = "qwen3", resumable = "", reply, finish, chatStatus = 200, importResult, importStatus = 200, musicComponents } = {}) {
   const calls = [];
   let chatServed = false;
   const fetchImpl = async (url, opts = {}) => {
@@ -43,9 +43,9 @@ function makeApp({ active = "qwen3", resumable = "", reply, finish, chatStatus =
     }
     if (u.includes("/api/imagine/import-params")) return ok(importResult || {}, importStatus);
     if (u.includes("/api/music/native-models")) {
-      return ok({ components: { dit: [], text_encoder: [], vae: [], lm: [] },
-                  unsupported: [{ name: "ace_step_v1_3.5b.safetensors", file: "ace_step_v1_3.5b.safetensors",
-                                  reason: "ACE-Step v1: ComfyUI only" }],
+      return ok({ components: musicComponents || { dit: [], text_encoder: [], vae: [], lm: [] },
+                  unsupported: [{ name: "ace_step_v1_transformer", file: "ace_step_v1_transformer.safetensors",
+                                  reason: "ACE-Step v1 transformer alone: missing parts" }],
                   current: {} });
     }
     if (u.includes("/native-models")) {
@@ -292,8 +292,35 @@ test("the Music picker lists checkpoints it cannot run, with the reason", async 
   await win.__p;
   const text = $("music-native-models").querySelector(".native-models-unsupported").textContent;
   assert.match(text, /Not runnable by the native backend/);
-  assert.match(text, /ace_step_v1_3\.5b\.safetensors: ACE-Step v1: ComfyUI only/);
+  assert.match(text, /ace_step_v1_transformer \(ace_step_v1_transformer\.safetensors\): ACE-Step v1 transformer alone/);
   assert.equal($("music-native-models").querySelectorAll("select").length, 4);
+});
+
+test("an ACE-Step v1 checkpoint disables the other three slots and leaves them out of the choice", async () => {
+  const { win, $ } = makeApp({ musicComponents: {
+    dit: [{ name: "ace_step_v1_3.5b", file: "ace_step_v1_3.5b.safetensors", engine: "acestep-v1" }],
+    text_encoder: [{ name: "umt5", file: "umt5.gguf" }], vae: [], lm: [] } });
+  runScript(win, "globalThis.__p = musicModelPicker.setModels({ dit: 'ace_step_v1_3.5b', text_encoder: 'umt5' });");
+  await win.__p;
+  const mount = $("music-native-models");
+  assert.equal(mount.querySelector('select[data-slot="dit"]').disabled, false);
+  for (const slot of ["text_encoder", "vae", "lm"]) {
+    assert.equal(mount.querySelector(`select[data-slot="${slot}"]`).disabled, true, slot);
+  }
+  assert.match(mount.textContent, /inside the checkpoint/);
+  runScript(win, "globalThis.__c = JSON.stringify(musicModelPicker.choice());");
+  assert.deepEqual(JSON.parse(win.__c), { native_models: { dit: "ace_step_v1_3.5b" } });
+});
+
+test("a 1.5 DiT keeps all four music slots enabled", async () => {
+  const { win, $ } = makeApp({ musicComponents: {
+    dit: [{ name: "dit15", file: "dit15.gguf" }], text_encoder: [{ name: "umt5", file: "umt5.gguf" }],
+    vae: [], lm: [] } });
+  runScript(win, "globalThis.__p = musicModelPicker.setModels({ dit: 'dit15', text_encoder: 'umt5' });");
+  await win.__p;
+  assert.equal($("music-native-models").querySelectorAll("select:disabled").length, 0);
+  runScript(win, "globalThis.__c = JSON.stringify(musicModelPicker.choice());");
+  assert.deepEqual(JSON.parse(win.__c), { native_models: { dit: "dit15", text_encoder: "umt5" } });
 });
 
 test("a foreign image without prompt text keeps the user's prompt and says it was not applied", async () => {

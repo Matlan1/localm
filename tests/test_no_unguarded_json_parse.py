@@ -39,6 +39,8 @@ _CALLER_HANDLES = {
         "only called by _load_trusted and verify_signature, which both catch RecursionError",
 }
 _NOT_HOSTILE = {
+    "media/acestep_v1/weights.py::_config":
+        "parses the model configs shipped with localm",
     "plugins/gui/routes/models/acquisition.py::_build_check_workflow":
         "parses the workflow templates shipped with localm",
     "inference/responses_protocol.py::get":

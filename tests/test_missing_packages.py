@@ -453,7 +453,8 @@ def test_an_import_error_that_names_no_package_is_still_a_refusal_without_pip():
 
 
 REPO_ROOT =Path(__file__).resolve().parents[1]
-CENSUS_PACKAGES = {"tiktoken": "tiktoken", "sentencepiece": "sentencepiece",
+CENSUS_PACKAGES = {"diffusers": "diffusers", "pypinyin": "pypinyin", "py3langid": "py3langid",
+                   "tiktoken": "tiktoken", "sentencepiece": "sentencepiece",
                    "protobuf": "google", "einops": "einops", "peft": "peft",
                    "librosa": "librosa", "scipy": "scipy",
                    "scikit-learn": "sklearn", "opencv-python-headless": "cv2",
