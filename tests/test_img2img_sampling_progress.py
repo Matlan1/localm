@@ -36,6 +36,30 @@ def progress_cb(monkeypatch):
     return send, drain
 
 
+@pytest.mark.parametrize("stage,vae,phase", [
+    ("vae_decode", None, "decoding"),
+    ("audio_decode", None, "decoding"),
+    ("vae_encode", None, "encoding"),
+    ("tiling", "encoding", "encoding"),
+    ("tiling", "decoding", "decoding"),
+    ("preparing", None, None),
+])
+def test_the_vae_stages_name_their_phase_and_the_tiles_follow_them(monkeypatch, stage, vae,
+                                                                    phase):
+    monkeypatch.setattr(_child._State, "sampled", True)
+    monkeypatch.setattr(_child._State, "upscaling", False)
+    monkeypatch.setattr(_child._State, "vae_phase", vae)
+    assert _child.progress_phase(stage) == phase
+
+
+def test_a_hires_pass_reencode_after_sampling_is_encoding_and_its_tiles_too(monkeypatch):
+    monkeypatch.setattr(_child._State, "upscaling", False)
+    monkeypatch.setattr(_child._State, "sampled", True)
+    monkeypatch.setattr(_child._State, "vae_phase", None)
+    phases = [_child.progress_phase(s) for s in ("vae_decode", "tiling", "vae_encode", "tiling")]
+    assert phases == ["decoding", "decoding", "encoding", "encoding"]
+
+
 @pytest.mark.parametrize("stage,sampled,upscaling,phase", [
     ("sampling", False, False, "sampling"),
     ("loading", False, False, "loading"),
@@ -51,6 +75,7 @@ def test_a_library_stage_maps_to_the_phase_the_job_log_shows(monkeypatch, stage,
                                                              upscaling, phase):
     monkeypatch.setattr(_child._State, "sampled", sampled)
     monkeypatch.setattr(_child._State, "upscaling", upscaling)
+    monkeypatch.setattr(_child._State, "vae_phase", None)
     assert _child.progress_phase(stage) == phase
 
 

@@ -662,7 +662,7 @@ class _EventRelay:
             self._say(f"Step {step}/{steps}{rate}")
         elif phase != self._phase:
             self._say({"decoding": "Decoding frames...",
-                       "encoding": "Encoding the input image..."}.get(phase, "Loading weights..."))
+                       "encoding": "Encoding the image..."}.get(phase, "Loading weights..."))
         self._phase = phase
 
 

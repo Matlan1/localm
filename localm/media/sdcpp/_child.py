@@ -82,6 +82,7 @@ class _State:
     generating = False
     upscaling = False
     sampled = False
+    vae_phase: Optional[str] = None
     previewing = False
     redact: tuple = ()
     progress_cb: Any = None
@@ -215,17 +216,28 @@ def preview_png(width: int, height: int, channel: int, data: bytes) -> bytes:
     return out.getvalue()
 
 
+_STAGE_PHASES = {"sampling": "sampling", "loading": "loading", "vae_decode": "decoding",
+                 "audio_decode": "decoding", "vae_encode": "encoding"}
+
+
 def progress_phase(stage: str) -> Optional[str]:
     """The phase the worker reports for a library progress event of *stage*:
-    ``sampling`` and ``loading`` as they are, ``tiling`` as ``upscaling``
-    during an upscale, ``decoding`` once the request has sampled, else
-    ``encoding`` (a tiled VAE encode of an input image); None for a stage the
-    worker does not report."""
-    if stage in ("sampling", "loading"):
-        return stage
+    ``sampling`` and ``loading`` as they are, ``vae_decode`` and
+    ``audio_decode`` as ``decoding``, ``vae_encode`` as ``encoding``; a
+    ``tiling`` event as ``upscaling`` during an upscale, else as the phase of
+    the VAE pass it tiles (``_State.vae_phase``, the last ``vae_encode`` or
+    ``vae_decode`` event), else ``decoding`` once the request has sampled and
+    ``encoding`` before. None for a stage the worker does not report."""
+    phase = _STAGE_PHASES.get(stage)
+    if phase is not None:
+        if stage.startswith("vae_"):
+            _State.vae_phase = phase
+        return phase
     if stage == "tiling":
         if _State.upscaling:
             return "upscaling"
+        if _State.vae_phase is not None:
+            return _State.vae_phase
         return "decoding" if _State.sampled else "encoding"
     return None
 
@@ -317,6 +329,7 @@ def _make_callbacks(resp_q):
             step, steps, secs = int(ev.completed), int(ev.total), 0.0
             if stage == "sampling":
                 _State.sampled = True
+                _State.vae_phase = None
                 if ev.stage_data:
                     sp = ctypes.cast(ev.stage_data,
                                      ctypes.POINTER(b.sd_sampling_progress_t)).contents
@@ -437,6 +450,7 @@ def _error_with_native(message: str, detail: str = "") -> str:
 def _reset_generation_state() -> None:
     _State.last_errors = []
     _State.sampled = False
+    _State.vae_phase = None
 
 
 def _generation_failed(message: str, status: int, detail: str) -> Exception:

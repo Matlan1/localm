@@ -533,19 +533,19 @@ def test_a_video_no_tile_fits_is_refused_before_generating(monkeypatch, tmp_path
     assert params == []
 
 
-def test_a_tiled_encode_before_sampling_says_it_encodes_the_input_image():
+def test_a_tiled_encode_before_sampling_says_it_encodes_the_image():
     said = []
     relay = image_native._event_relay(said.append)
     for event in (_p("loading", 196, 196), _p("encoding", 1, 4), _p("encoding", 4, 4),
                   _p("sampling", 0, 2)):
         relay(event)
-    assert said == ["Loading weights: done", "Encoding the input image...", "Step 0/2"]
+    assert said == ["Loading weights: done", "Encoding the image...", "Step 0/2"]
 
 
-def test_a_video_tiled_encode_says_it_encodes_the_input_image():
+def test_a_video_tiled_encode_says_it_encodes_the_image():
     from localm.plugins.builtin.video.backends import native as video_native
     said = []
     relay = video_native._event_relay(said.append)
     for event in (_p("encoding", 1, 4), _p("sampling", 0, 2), _p("decoding", 1, 4)):
         relay(event)
-    assert said == ["Encoding the input image...", "Step 0/2", "Decoding frames..."]
+    assert said == ["Encoding the image...", "Step 0/2", "Decoding frames..."]
