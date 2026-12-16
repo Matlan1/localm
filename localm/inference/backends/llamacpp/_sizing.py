@@ -2521,10 +2521,45 @@ class VramSizingMixin:
             return "fits_without_carry"
         return "no"
 
+    def _vram_window_now(self, live_n_ctx: int, live_offload_kqv: bool) -> Optional[int]:
+        """The largest context, in whole KiB of tokens, that the context-growth
+        gate (:meth:`_check_context_fit`) would place with its KV cache in VRAM
+        now, grown from a live context of *live_n_ctx* tokens placed by
+        *live_offload_kqv*: its KV cache's GPU share (:meth:`_ctx_grow_charge`)
+        less the live context's when that is in VRAM, plus the compute buffer
+        growth measured for it (:meth:`_compute_growth_bytes`), within the free
+        VRAM read now (the split budget first, :func:`grow_fits`). None with no
+        layer on a GPU, when free VRAM cannot be read or when the model keeps
+        no per-token KV on the GPU."""
+        gpu_layers = (self.effective_gpu_layers if self.effective_gpu_layers is not None
+                      else self.n_gpu_layers)
+        if gpu_layers == 0:
+            return None
+        free, _total, _devices = self._split_free_total_bytes()
+        if free is None:
+            free = self._free_vram_bytes()
+        if free is None:
+            return None
+        parts = self._ctx_grow_charge(int(live_n_ctx), int(live_n_ctx), gpu_layers)
+        if parts is None:
+            return None
+        per_token = parts[1]
+        base = int(live_n_ctx) if live_offload_kqv else 0
+        window = ((base + max(0, int(free)) // per_token) // 1024) * 1024
+        if window <= int(live_n_ctx):
+            return window
+        charge = (window - base) * per_token + self._compute_growth_bytes(window)
+        if not grow_fits(charge, int(free)):
+            over = charge - int(free)
+            window = ((window - (over + per_token - 1) // per_token) // 1024) * 1024
+        return max(0, window)
+
     def live_ctx_ceiling(self, live_n_ctx: int, live_offload_kqv: bool) -> Optional[int]:
         """The automatic context ceiling of a loaded model now, with a live
         context of *live_n_ctx* tokens placed by *live_offload_kqv*: with a
-        layer on a GPU, the larger of :attr:`ctx_vram_window` and the window
+        layer on a GPU, the larger of the window VRAM holds now
+        (:meth:`_vram_window_now`; :attr:`ctx_vram_window` when free VRAM
+        cannot be read) and the window
         whose whole KV cache, the
         draft source's included, fits the available system RAM plus the RAM the
         live context's KV cache already takes (:meth:`_host_kv_bytes`), less
@@ -2548,7 +2583,13 @@ class VramSizingMixin:
         spill = (max(0, room) // per_token // 1024) * 1024
         on_gpu = (self._ctx_gpu_layers() != 0
                   and not getattr(self, "runtime_has_no_gpu", False))
-        ceiling = max(int(self.ctx_vram_window), spill) if on_gpu else spill
+        if on_gpu:
+            vram = self._vram_window_now(live_n_ctx, live_offload_kqv)
+            if vram is None:
+                vram = int(self.ctx_vram_window)
+            ceiling = max(vram, spill)
+        else:
+            ceiling = spill
         trained = self._trained_ctx()
         if trained:
             ceiling = min(ceiling, trained)

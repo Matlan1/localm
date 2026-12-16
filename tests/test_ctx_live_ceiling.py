@@ -21,9 +21,13 @@ def _kib(tokens):
 
 @pytest.fixture
 def ram(monkeypatch):
-    state = {"available": 40 * GIB}
+    state = {"available": 40 * GIB, "vram": None}
     monkeypatch.setattr("localm.sysstats.system_ram", lambda: (64 * GIB, state["available"]))
     monkeypatch.setattr(_sizing, "embedder_ctx_reservation_bytes", lambda: 0)
+    monkeypatch.setattr(_sizing.VramSizingMixin, "_free_vram_bytes",
+                        classmethod(lambda cls: state["vram"]))
+    monkeypatch.setattr(_sizing.VramSizingMixin, "_split_free_total_bytes",
+                        classmethod(lambda cls: (None, None, 0)))
     return state
 
 
@@ -74,6 +78,44 @@ class TestLiveCeiling:
         assert w.live_context["ctx_ceiling"] == 16384
         w = _worker(tmp_path, n_ctx=24576, window=16384)
         assert w.live_context["ctx_ceiling"] == 24576
+
+    def test_the_ceiling_falls_when_vram_is_taken_after_load(self, tmp_path, ram):
+        ram["available"] = 0
+        ram["vram"] = GIB // 2
+        w = _worker(tmp_path, n_ctx=8192, window=16384)
+        assert w.live_context["ctx_ceiling"] == _kib(8192 + (GIB // 2) // PER_TOKEN) < 16384
+        ram["vram"] = 0
+        assert w.live_context["ctx_ceiling"] == 8192
+
+    def test_the_ceiling_rises_when_vram_is_freed_after_load(self, tmp_path, ram):
+        ram["available"] = 0
+        ram["vram"] = 2 * GIB
+        w = _worker(tmp_path, n_ctx=8192, window=16384)
+        assert w.live_context["ctx_ceiling"] == _kib(8192 + 2 * GIB // PER_TOKEN) > 16384
+
+    def test_a_live_kv_in_ram_is_charged_whole_in_vram(self, tmp_path, ram):
+        ram["available"] = 0
+        ram["vram"] = 3 * GIB
+        w = _worker(tmp_path, n_ctx=8192, window=16384, offload_kqv=False)
+        assert w.live_context["ctx_ceiling"] == _kib(3 * GIB // PER_TOKEN)
+
+    def test_the_compute_buffer_growth_is_charged(self, tmp_path, ram):
+        ram["available"] = 0
+        ram["vram"] = GIB // 2
+        w = _worker(tmp_path, n_ctx=8192, window=16384,
+                    measure_compute_buffer=lambda n: n * 5000,
+                    compute_buffer_bytes=lambda: 0)
+        window = _kib(8192 + (GIB // 2) // PER_TOKEN)
+        over = (window - 8192) * PER_TOKEN + window * 5000 - GIB // 2
+        assert over > 0
+        got = w.live_context["ctx_ceiling"]
+        assert got == _kib(window - (over + PER_TOKEN - 1) // PER_TOKEN) < window
+        assert (got - 8192) * PER_TOKEN + got * 5000 <= GIB // 2
+
+    def test_unreadable_vram_keeps_the_load_window(self, tmp_path, ram):
+        ram["available"] = 0
+        w = _worker(tmp_path, n_ctx=8192, window=16384)
+        assert w.live_context["ctx_ceiling"] == 16384
 
     def test_the_trained_window_caps_it(self, tmp_path, ram):
         w = _worker(tmp_path)
