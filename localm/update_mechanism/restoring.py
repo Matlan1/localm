@@ -269,7 +269,9 @@ def _undo_repair(root) -> tuple:
                         f"back: {'; '.join(errors[:5])}.",
                         f"The files are in {folder}. Close the programs that use them, then "
                         "start LocaLM again; do not delete that folder."]
-    if state and not (state["moves"] or state["dists"]) and state["snapshot"]:
+    if (state and not (state["moves"] or state["dists"]) and state["snapshot"]
+            and state["copy"] and components._holds_copy(Path(state["snapshot"]),
+                                                          Path(state["copy"]))):
         components.discard(Path(state["snapshot"]))
     disk.unlink(job.record_path(root))
     if state and (state["moves"] or state["dists"]):

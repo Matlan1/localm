@@ -151,8 +151,8 @@ def test_a_file_that_cannot_be_moved_leaves_every_file_where_it_was(repair, monk
 def test_put_back_aside_moves_back_only_what_is_missing_and_says_what_is_gone(tmp_path):
     venv = tmp_path / ".venv"
     venv.mkdir()
-    aside = tmp_path / ".venv.localm-replaced"
-    kept, gone, lost = tmp_path / "kept.pyd", tmp_path / "gone" / "gone.pyd", tmp_path / "lost.pyd"
+    aside = tmp_path / ".venv.localm-replaced" / "repair-1"
+    kept, gone, lost = venv / "kept.pyd", venv / "gone" / "gone.pyd", venv / "lost.pyd"
     aside_kept, aside_gone, aside_lost = aside / "0-kept.pyd", aside / "1-gone.pyd", aside / "2-lost.pyd"
     for path, text in ((kept, "new"), (aside_kept, "old"), (aside_gone, "old")):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -164,21 +164,37 @@ def test_put_back_aside_moves_back_only_what_is_missing_and_says_what_is_gone(tm
     assert len(errors) == 1 and "lost.pyd" in errors[0] and "is not there" in errors[0]
     assert len(uc.aside_pending(venv)) == 3
     assert uc._clear_moved_aside(venv) is False and aside.is_dir()
-    uc._journal_write(venv, {"move": [str(tmp_path / "ok.pyd"), str(aside_kept)]})
-    (aside / uc._JOURNAL).write_text("", encoding="utf-8")
+    (tmp_path / ".venv.localm-replaced" / uc._JOURNAL).write_text("", encoding="utf-8")
     assert uc.aside_pending(venv) == [] and uc._clear_moved_aside(venv) is True
 
 
 def test_a_journal_line_cut_off_at_the_end_is_ignored_and_a_damaged_one_is_refused(tmp_path):
     venv = tmp_path / ".venv"
-    uc._journal_write(venv, {"move": ["a", "b"]})
+    aside = tmp_path / ".venv.localm-replaced" / "repair-1"
+    uc._journal_write(venv, {"move": [str(venv / "a"), str(aside / "0-a")]})
     journal = tmp_path / ".venv.localm-replaced" / uc._JOURNAL
     journal.write_bytes(journal.read_bytes() + b'{"move": ["c"')
-    assert uc.aside_pending(venv) == [("a", "b")]
+    assert uc.aside_pending(venv) == [(str(venv / "a"), str(aside / "0-a"))]
     journal.write_bytes(b'{"move": ["c"\n' + journal.read_bytes())
     with pytest.raises(OSError, match="damaged at line 1"):
         uc.aside_pending(venv)
     assert uc._clear_moved_aside(venv) is False
+
+
+def test_a_journal_that_names_files_outside_the_venv_or_a_copy_elsewhere_is_refused(tmp_path):
+    venv = tmp_path / ".venv"
+    aside = tmp_path / ".venv.localm-replaced" / "repair-1"
+    for original, moved in ((tmp_path / "outside.txt", aside / "0-x"), (venv / "a", tmp_path / "elsewhere")):
+        (tmp_path / ".venv.localm-replaced").mkdir(exist_ok=True)
+        journal = tmp_path / ".venv.localm-replaced" / uc._JOURNAL
+        journal.write_text(json.dumps({"move": [str(original), str(moved)]}) + "\n", encoding="utf-8")
+        with pytest.raises(OSError, match="names a file outside the venv"):
+            uc.aside_pending(venv)
+        assert uc.put_back_aside(venv) and uc._clear_moved_aside(venv) is False
+    journal.write_text(json.dumps({"copy": str(tmp_path / "somewhere" / ".venv-x-deps"), "snapshot": ""}) + "\n",
+                       encoding="utf-8")
+    with pytest.raises(OSError, match="not beside it"):
+        uc.aside_state(venv)
 
 
 def test_an_undecodable_record_moves_nothing_and_is_named(repair):
@@ -269,7 +285,7 @@ def test_without_the_kept_copy_the_files_are_only_moved_back_and_that_is_said(re
     root, _run = repair
     venv = root / ".venv"
     uc._journal_write(venv, {"dist": "alpha"})
-    uc._journal_write(venv, {"copy": str(root / "no-such-copy"), "snapshot": ""})
+    uc._journal_write(venv, {"copy": str(root / ".venv-gone-deps"), "snapshot": ""})
     moved = uc.move_replaced_aside(venv, [("alpha", "1.0", False)])
     assert moved and not (site(root) / LIBRARY).exists()
     said = uc.replay_aside(venv)
@@ -319,29 +335,54 @@ def test_the_installs_own_package_and_path_files_and_pyvenv_cfg_are_never_moved(
                       + "alpha.pth,,\n../../pyvenv.cfg,,\n../../Scripts/alpha-run,,\n",
                       encoding="utf-8")
     moved = uc.move_replaced_aside(venv, [("localm", "0.0", False), ("alpha", "1.0", False)])
-    names = {Path(o).name for o, _a in moved}
-    assert {"_uuid.pyd", "__init__.py", "alpha-run"} <= names
-    assert not names & {"localm.exe", "_editable_impl_localm.pth", "alpha.pth", "pyvenv.cfg"}
+    names = [Path(o).name for o, _a in moved]
+    assert {"_uuid.pyd", "__init__.py", "alpha-run", "localm.exe"} <= set(names)
+    assert not set(names) & {"_editable_impl_localm.pth", "alpha.pth", "pyvenv.cfg"}
     for kept in (venv / "Scripts" / "localm.exe", site(root) / "_editable_impl_localm.pth",
                  site(root) / "alpha.pth", venv / "pyvenv.cfg"):
-        assert kept.is_file()
+        assert kept.is_file(), kept
+    assert (venv / "Scripts" / "localm.exe").read_bytes() == b"MZ"
     assert uc.put_back_aside(venv) == []
+
+
+def test_a_command_program_that_is_running_can_be_deleted_by_uv_after_the_move(repair):
+    root, _run = repair
+    venv = root / ".venv"
+    info = site(root) / "localm-0.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Name: localm\nVersion: 0.0\n", encoding="utf-8")
+    (info / "RECORD").write_text("../../Scripts/localm.exe,,\n", encoding="utf-8")
+    program = venv / "Scripts" / "localm.exe"
+    shutil.copy2(Path(os.environ["SystemRoot"]) / "System32" / "ping.exe", program)
+    running = subprocess.Popen([str(program), "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        with pytest.raises(PermissionError):
+            program.unlink()
+        uc.move_replaced_aside(venv, [("localm", "0.0", False)])
+        assert program.is_file()
+        program.unlink()
+        assert not program.exists()
+    finally:
+        running.kill()
+        running.wait()
 
 
 def test_a_cut_off_last_line_is_read_as_far_as_it_goes_and_unnamed_files_are_refused(tmp_path):
     venv = tmp_path / ".venv"
-    uc._journal_write(venv, {"move": [str(tmp_path / "a"), str(tmp_path / "x" / "0-a")]})
+    aside = tmp_path / ".venv.localm-replaced" / "repair-1"
+    uc._journal_write(venv, {"move": [str(venv / "a"), str(aside / "0-a")]})
     journal = tmp_path / ".venv.localm-replaced" / uc._JOURNAL
-    both = json.dumps({"move": [str(tmp_path / "b"), str(tmp_path / "x" / "1-b")]})
+    both = json.dumps({"move": [str(venv / "b"), str(aside / "1-b")]})
     journal.write_bytes(journal.read_bytes() + both[:-1].encode("utf-8"))
     assert [Path(o).name for o, _a in uc.aside_pending(venv)] == ["a", "b"]
     journal.write_bytes(journal.read_bytes().rsplit(b"\n", 1)[0] + b"\n" + both[:20].encode("utf-8"))
     assert [Path(o).name for o, _a in uc.aside_pending(venv)] == ["a"]
-    stray = tmp_path / ".venv.localm-replaced" / "repair-1" / "9-c"
-    stray.parent.mkdir(parents=True)
+    stray = aside / "9-c"
+    stray.parent.mkdir(parents=True, exist_ok=True)
     stray.write_text("moved by the cut move")
-    (tmp_path / "x").mkdir()
-    (tmp_path / "x" / "0-a").write_text("a")
+    (venv).mkdir()
+    (aside / "0-a").write_text("a")
     errors = uc.put_back_aside(venv)
     assert any("the journal does not name" in e and "9-c" in e for e in errors)
     assert uc._clear_moved_aside(venv) is False

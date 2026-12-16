@@ -1471,15 +1471,35 @@ def aside_state(venv: Path) -> dict:
             continue
         move = entry.get("move")
         if isinstance(move, list) and len(move) == 2 and all(isinstance(m, str) for m in move):
+            _confine_move(venv, move[0], move[1])
             state["moves"].append((move[0], move[1]))
         elif isinstance(entry.get("dist"), str):
             state["dists"].append(entry["dist"])
         elif isinstance(entry.get("copy"), str):
+            _confine_copy(venv, entry["copy"])
             state["copy"], state["snapshot"] = entry["copy"], str(entry.get("snapshot") or "")
         elif entry.get("end") in ("back", "synced"):
             state["moves"].clear()
             state["dists"].clear()
     return state
+
+
+def _confine_move(venv: Path, original: str, aside: str) -> None:
+    """Raise OSError unless the journal's *original* is in *venv* and *aside* in the
+    folder of :func:`move_replaced_aside`: a journal that names anything else is not one
+    this module wrote."""
+    if not (_inside(Path(original), venv) and _inside(Path(aside), _move_aside_dir(venv))):
+        raise OSError(f"the journal {_journal_path(venv)} names a file outside the venv: "
+                      f"{original[:200]} -> {aside[:200]}")
+
+
+def _confine_copy(venv: Path, copy: str) -> None:
+    """Raise OSError unless the journal's *copy* of the venv is the folder beside *venv*
+    that :func:`_venv_copy_path` makes."""
+    path = Path(copy)
+    if path.parent != venv.parent or not path.name.startswith(f".{venv.name}-"):
+        raise OSError(f"the journal {_journal_path(venv)} names a copy of the venv that is "
+                      f"not beside it: {copy[:200]}")
 
 
 def aside_pending(venv: Path) -> list:
@@ -1518,10 +1538,14 @@ def _orphans(venv: Path, known: set) -> list:
     return out
 
 
+_OWN_SCRIPT = re.compile(r"Scripts/(?!pythonw?[0-9.]*\.exe$)[^/]+\.exe", re.I)
+
+
 def _aside_candidate(site: Path, venv: Path, name: str, rel: str) -> Optional[Path]:
     """The file the RECORD row *rel* of the distribution *name* names, as a path in *venv*,
     or None for one that is never moved: the distribution's own ``.dist-info`` folder,
-    compiled files, ``.pth`` files, ``pyvenv.cfg`` and the interpreters. Raises OSError
+    compiled files, ``.pth`` files, ``pyvenv.cfg`` and the interpreters. Of the install's
+    own package only its command programs (``Scripts/*.exe``) are moved. Raises OSError
     for a path outside *venv*."""
     text = rel.replace("\\", "/")
     base = site.relative_to(venv).as_posix()
@@ -1530,6 +1554,8 @@ def _aside_candidate(site: Path, venv: Path, name: str, rel: str) -> Optional[Pa
             or (os.name == "nt" and ":" in text)):
         raise OSError(f"the package {name} lists a file outside the venv: {rel[:200]}")
     parts = norm.split("/")
+    if name in _OWN_DISTS:
+        return venv / norm if _OWN_SCRIPT.fullmatch(norm) else None
     if ("__pycache__" in parts or _PYTHONS.fullmatch(norm) or norm.lower() == "pyvenv.cfg"
             or norm.lower().endswith(".pth") or any(part.endswith(".dist-info") for part in parts)):
         return None
@@ -1541,8 +1567,11 @@ def move_replaced_aside(venv: Path, removed: list) -> list:
     ``<venv>.localm-replaced``, so that a file a running process has loaded or mapped
     does not stop uv from replacing the distribution (Windows moves such a file but
     does not delete it). Never moved: the distribution's own ``.dist-info`` folder,
-    compiled files, ``.pth`` files, ``pyvenv.cfg``, the interpreters and the files of
-    the install's own package. *removed* is the first list of
+    compiled files, ``.pth`` files, ``pyvenv.cfg`` and the interpreters. Of the
+    install's own package only its command programs (``Scripts/*.exe``, one of which
+    runs this) are moved, and a copy of each is put back at its name at once, so that
+    uv can delete the name that a running program holds while the command still
+    starts. *removed* is the first list of
     ``update_mechanism.packages.changes``: ``(canonical name, version, local)``. Every
     RECORD is read before anything is written, then the journal names the distributions
     and each move, written to disk before the move is made (:func:`aside_state`). Returns
@@ -1560,8 +1589,9 @@ def move_replaced_aside(venv: Path, removed: list) -> list:
     now = dists(site)
     files: list = []
     names: list = []
+    copied_back: set = set()
     for name, _version, _local in removed:
-        if name not in now or name in _OWN_DISTS:
+        if name not in now:
             continue
         try:
             rows = record_rows(site, now[name]["dir"])
@@ -1574,6 +1604,8 @@ def move_replaced_aside(venv: Path, removed: list) -> list:
             path = _aside_candidate(site, venv, name, row[0])
             if path is not None and _inside(path, venv) and path.is_file():
                 files.append(path)
+                if name in _OWN_DISTS:
+                    copied_back.add(path)
     files = list(dict.fromkeys(files))
     aside = _move_aside_dir(venv) / (_ASIDE_PREFIX + uuid.uuid4().hex)
     journal: list = []
@@ -1585,6 +1617,8 @@ def move_replaced_aside(venv: Path, removed: list) -> list:
             _journal_write(venv, {"move": [str(path), str(target)]})
             _long(target.parent).mkdir(parents=True, exist_ok=True)
             os.replace(_long(path), _long(target))
+            if path in copied_back:
+                shutil.copy2(_long(target), _long(path))
             journal.append((path, target))
     except BaseException as e:
         failed = put_back_aside(venv)
@@ -1655,10 +1689,17 @@ def replay_aside(venv: Path, *, discard_snapshot: bool = True) -> list:
     errors = put_back_aside(venv)
     if errors:
         return errors
-    if state["snapshot"] and discard_snapshot:
+    if state["snapshot"] and discard_snapshot and _holds_copy(Path(state["snapshot"]), copy):
         discard(Path(state["snapshot"]))
     _clear_moved_aside(venv)
     return []
+
+
+def _holds_copy(snapshot: Path, copy: Path) -> bool:
+    """Whether the snapshot folder *snapshot* is the one that keeps the venv copy *copy*
+    (its state file names it)."""
+    state = _read_json(snapshot / STATE_FILE) or {}
+    return str(((state.get("components") or {}).get(DEPS) or {}).get("venv_copy")) == str(copy)
 
 
 def settle_aside(venv: Path) -> list:
