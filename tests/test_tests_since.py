@@ -91,6 +91,45 @@ def test_a_matrix_with_a_missing_shard_or_system_is_refused():
                      _api({k: v for k, v in full.items() if k not in gone}))
 
 
+def _chain(gate=None, named="b" * 40, plan="success", base=None):
+    """The API of two runs: *SHA* ran the gate from commit bbb, which ran the matrix."""
+    gate_jobs = {f"Python PR gate, tests ({os}, shard 1/1)": "success" for os in ts.OSES}
+    gate_jobs.update(gate or {})
+    gate_jobs["Python PR gate, plan (lock, hygiene, ruff, selection)"] = plan
+    runs = {SHA: gate_jobs, "b" * 40: _matrix() if base is None else base}
+    names = [(sha, n, c) for sha, js in runs.items() for n, c in js.items()]
+
+    def api(path, text=False):
+        if path.endswith("/logs"):
+            name = names[int(path.split("/")[-2])][1]
+            return (f"2026-12-16T11:40:00.1Z tests are selected from {named}, plus x\n" if "plan" in name
+                    else "2026-12-16T11:40:00.1Z tests/test_gui.py:3: AssertionError\n")
+        if "/jobs?" in path:
+            run = SHA if "/runs/1/" in path else "b" * 40
+            return {"jobs": [{"id": i, "name": n, "conclusion": c}
+                             for i, (sha, n, c) in enumerate(names) if sha == run]}
+        sha = path.split("head_sha=")[1].split("&")[0]
+        return {"workflow_runs": [{"id": 1 if sha == SHA else 2, "head_sha": sha}] if sha in runs else []}
+    return api
+
+
+def test_a_run_that_continues_a_finished_matrix_counts_like_one():
+    line = _event(f"Tests already run at: {SHA}")
+    assert _resolve(line, _chain()) == {"base": SHA, "also": []}
+    red = {"Python PR gate, tests (windows-latest, shard 1/1)": "failure"}
+    assert _resolve(line, _chain(red)) == {"base": SHA, "also": ["tests/test_gui.py"]}
+
+
+@pytest.mark.parametrize("api", [
+    _chain({"Python PR gate, tests (windows-latest, shard 1/1)": "cancelled"}),
+    _chain(named="c" * 40), _chain(named=SHA), _chain(plan="failure"),
+    _chain(base={"tests (ubuntu-latest, shard 1/1)": "success"}),
+], ids=["gate cancelled", "unknown start", "itself", "plan failed", "half a matrix"])
+def test_a_run_that_leads_back_to_no_finished_matrix_is_refused(api):
+    with pytest.raises(ts.Refused, match="no finished test matrix"):
+        _resolve(_event(f"Tests already run at: {SHA}"), api)
+
+
 def test_a_run_of_another_commit_does_not_count():
     with pytest.raises(ts.Refused, match="no finished test matrix"):
         _resolve(_event(f"Tests already run at: {SHA}"), _api(_matrix(), sha="b" * 40))

@@ -9,7 +9,9 @@ Normally that is ``origin/master``. A pull request whose body holds the line
 is tested from that commit on: the tests of what changed since, plus every
 test file that failed there. The line counts only when that commit is an
 ancestor of HEAD and the CI workflow has a finished test matrix for it: every
-shard on ubuntu-latest and on windows-latest ended in success or failure.
+shard on ubuntu-latest and on windows-latest ended in success or failure. A
+commit whose run was itself selected from such a commit counts the same way,
+so each test runs again only when something changed under it or it failed.
 Anything else named in the line fails this script, so a wrong line never
 selects less.
 
@@ -40,7 +42,12 @@ WORKFLOW = "ci.yml"
 OSES = ("ubuntu-latest", "windows-latest")
 _LINE = re.compile(r"^\s*Tests already run at:\s*(\S+)\s*$", re.M | re.I)
 _SHA = re.compile(r"[0-9a-f]{40}")
-_SHARD = re.compile(r"tests \((?P<os>[a-z]+-latest), shard (?P<i>\d+)/(?P<n>\d+)\)")
+_SHARD = re.compile(r"(?P<gate>Python PR gate, )?tests \((?P<os>[a-z]+-latest), shard (?P<i>\d+)/(?P<n>\d+)\)")
+_PLAN = "Python PR gate, plan"
+#: What :func:`main` prints; the run of a later commit is followed back by it.
+_SELECTED_FROM = re.compile(r"tests are selected from ([0-9a-f]{40})\b")
+#: How many runs back a commit is followed to the one with the whole matrix.
+_CHAIN = 5
 _STAMP = re.compile(r"^\S+Z ")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 #: A traceback line of pytest that names a place in a test file.
@@ -103,13 +110,14 @@ def failed_files(log: str) -> set[str]:
     return found
 
 
-def _matrix(jobs: list[dict]) -> list[dict] | None:
-    """The shard jobs when the matrix of both systems finished, else None."""
+def _matrix(jobs: list[dict], gate: bool = False) -> list[dict] | None:
+    """The shard jobs when the matrix of both systems finished, else None;
+    with *gate* the shards of the per-PR gate instead of the whole suite's."""
     shards: dict[str, dict[int, dict]] = {name: {} for name in OSES}
     counts: dict[str, int] = {}
     for job in jobs:
         match = _SHARD.fullmatch(str(job.get("name", "")))
-        if not match or match["os"] not in shards:
+        if not match or bool(match["gate"]) != gate or match["os"] not in shards:
             continue
         if job.get("conclusion") not in ("success", "failure"):
             return None
@@ -121,9 +129,21 @@ def _matrix(jobs: list[dict]) -> list[dict] | None:
     return [job for name in OSES for job in shards[name].values()]
 
 
-def failed_at(sha: str, repo: str, api=_api) -> list[str]:
-    """The test files that failed in the finished matrix run of *sha*. Raises
-    :class:`Refused` when there is no such run or a failed shard names none."""
+def _continues(jobs: list[dict], repo: str, api) -> str | None:
+    """The commit the run of *jobs* selected its tests from, None when its plan
+    job did not succeed or names none."""
+    plan = next((j for j in jobs if str(j.get("name", "")).startswith(_PLAN)), None)
+    if plan is None or plan.get("conclusion") != "success":
+        return None
+    found = set(_SELECTED_FROM.findall(api(f"/repos/{repo}/actions/jobs/{plan['id']}/logs", text=True)))
+    return found.pop() if len(found) == 1 else None
+
+
+def failed_at(sha: str, repo: str, api=_api, chain: int = _CHAIN) -> list[str]:
+    """The test files that failed in the finished matrix run of *sha*, or in
+    the run of *sha* that selected its tests from a commit for which this
+    holds, at most *chain* runs back. Raises :class:`Refused` when there is no
+    such run or a failed shard names none."""
     runs = api(f"/repos/{repo}/actions/workflows/{WORKFLOW}/runs?head_sha={sha}&per_page=50")
     for run in runs.get("workflow_runs", []):
         if run.get("head_sha") != sha:
@@ -137,7 +157,11 @@ def failed_at(sha: str, repo: str, api=_api) -> list[str]:
             page += 1
         shards = _matrix(jobs)
         if shards is None:
-            continue
+            shards = _matrix(jobs, gate=True) if chain else None
+            before = _continues(jobs, repo, api) if shards is not None else None
+            if before is None or before == sha:
+                continue
+            failed_at(before, repo, api, chain - 1)
         files: set[str] = set()
         for job in shards:
             if job["conclusion"] == "success":
