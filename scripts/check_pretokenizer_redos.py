@@ -35,7 +35,7 @@ retested.
 THE NAMES ARE CHECKED TOO, and that half needs neither MSVC nor a build. Every
 ``tokenizer_pre`` string ``llama-vocab.cpp`` accepts is mapped to its pattern
 list. A name in ``localm.inference.pretokenizer_guard.UNSAFE_PRE_TYPES`` must
-keep the list its limits were measured on (``GUARDED_LISTS``). Any other list
+keep a list its limits were measured on (``GUARDED_LISTS``). Any other list
 that reaches ``std::regex`` must be one of ``MEASURED_SAFE_LISTS``, and no name
 outside that table may use a list of it: a new string for an old unsafe list, a
 new list and a changed or moved list each fail (``name_problems``). ``scripts/bump_llama_pin.py`` and
@@ -294,38 +294,42 @@ MEASURED_SAFE_LISTS = {
     "01bc41e6b16a527c": "VIKING",
     "8e2c34f465a0fe9f": "WHITESPACE",
     "8b0b0464eac48332": "ZONOS3",
+    # Measured through llama_tokenize of the Windows CPU runtime at b13361, after upstream
+    # moved the digit alternative of these lists into a separate, custom-handled entry.
+    "a47213d089b67b08": "BAILINGMOE",
+    "990b9ad49a3129fa": "ZONOS3",
 }
 
-# list_digest of the pattern list each name of UNSAFE_PRE_TYPES had at b12617 and
-# b12676, which its limits were measured on.
+# list_digest of every pattern list each name of UNSAFE_PRE_TYPES has had in a
+# runtime localm installs, each one measured against the name's limits.
 GUARDED_LISTS = {
-    "afmoe": "eaed97eeca183f33",
-    "cohere2moe": "28b1e01f7005c516",
-    "deepseek-llm": "d0e57e4f663c10fa",
-    "deepseek-v3": "bfb6cd412a9c9638",
-    "exaone-moe": "1b5d04e3ba68c430",
-    "flint": "ce72e3542ea54910",
-    "gpt-4o": "e14833d7e0962861",
-    "granite-embed-multi-97m": "e14833d7e0962861",
-    "hunyuan-dense": "bfb6cd412a9c9638",
-    "hy_v4": "bfb6cd412a9c9638",
-    "inkling2": "e14833d7e0962861",
-    "jais-2": "a222d586d542e6ee",
-    "joyai-llm": "bfb6cd412a9c9638",
-    "kanana2": "e14833d7e0962861",
-    "llama4": "e14833d7e0962861",
-    "minicpm5": "89927421eed34d2e",
-    "minimax-m2": "e14833d7e0962861",
-    "nemotron-3.5-embed": "a5b9b3e5145cc001",
-    "pixtral": "a5b9b3e5145cc001",
-    "seed-coder": "b52969e3c183b7a9",
-    "superbpe": "2d06780e586e18c1",
-    "talkie": "e14833d7e0962861",
-    "tekken": "a5b9b3e5145cc001",
-    "tekken-num3": "00bf6a86a61ec545",
-    "tiny_aya": "28b1e01f7005c516",
-    "ufakzeka": "4aa23009821560c0",
-    "youtu": "21d12859c3adb6ca",
+    "afmoe": ("eaed97eeca183f33",),
+    "cohere2moe": ("28b1e01f7005c516", "0d3ce2b9dbeee955"),
+    "deepseek-llm": ("d0e57e4f663c10fa",),
+    "deepseek-v3": ("bfb6cd412a9c9638",),
+    "exaone-moe": ("1b5d04e3ba68c430", "90256d8c00715b38"),
+    "flint": ("ce72e3542ea54910",),
+    "gpt-4o": ("e14833d7e0962861", "f39f74141d4dbc0d"),
+    "granite-embed-multi-97m": ("e14833d7e0962861", "f39f74141d4dbc0d"),
+    "hunyuan-dense": ("bfb6cd412a9c9638",),
+    "hy_v4": ("bfb6cd412a9c9638",),
+    "inkling2": ("e14833d7e0962861", "f39f74141d4dbc0d"),
+    "jais-2": ("a222d586d542e6ee", "b149c28f05b9f979"),
+    "joyai-llm": ("bfb6cd412a9c9638",),
+    "kanana2": ("e14833d7e0962861", "f39f74141d4dbc0d"),
+    "llama4": ("e14833d7e0962861", "f39f74141d4dbc0d"),
+    "minicpm5": ("89927421eed34d2e", "04446239f76278a1"),
+    "minimax-m2": ("e14833d7e0962861", "f39f74141d4dbc0d"),
+    "nemotron-3.5-embed": ("a5b9b3e5145cc001", "090c7783aaca8bbf"),
+    "pixtral": ("a5b9b3e5145cc001", "090c7783aaca8bbf"),
+    "seed-coder": ("b52969e3c183b7a9",),
+    "superbpe": ("2d06780e586e18c1",),
+    "talkie": ("e14833d7e0962861", "f39f74141d4dbc0d"),
+    "tekken": ("a5b9b3e5145cc001", "090c7783aaca8bbf"),
+    "tekken-num3": ("00bf6a86a61ec545",),
+    "tiny_aya": ("28b1e01f7005c516", "0d3ce2b9dbeee955"),
+    "ufakzeka": ("4aa23009821560c0", "18d6914cfb010b41"),
+    "youtu": ("21d12859c3adb6ca", "c621b699fe0861bc"),
 }
 
 _NAME_OR_ENUM = re.compile(
@@ -412,8 +416,8 @@ def pattern_lists_by_name(vocab_src: str) -> dict:
 def name_problems(vocab_src: str, unicode_src: str, guarded, safe=None) -> list:
     """Why a tokenizer_pre string of *vocab_src* is not covered, one line each.
 
-    *guarded* maps each guarded name to the digest of the list its limits were
-    measured on. [] when every guarded name still has that list, and every other
+    *guarded* maps each guarded name to the digests of the lists its limits were
+    measured on. [] when every guarded name still has one of those lists, and every other
     one uses only patterns unicode_regex_split_custom handles, or a list in
     *safe* (:data:`MEASURED_SAFE_LISTS` by default) that no guarded name uses."""
     safe = MEASURED_SAFE_LISTS if safe is None else safe
@@ -427,9 +431,10 @@ def name_problems(vocab_src: str, unicode_src: str, guarded, safe=None) -> list:
     for name, patterns in sorted(by_name.items()):
         digest = list_digest(patterns)
         if name in guarded:
-            if digest != guarded[name]:
-                out.append(f"{name!r} no longer uses the pattern list its limits were "
-                           f"measured on ({guarded[name]}, now {digest}): measure it again, "
+            if digest not in guarded[name]:
+                was = ", ".join(guarded[name]) or "none"
+                out.append(f"{name!r} no longer uses a pattern list its limits were "
+                           f"measured on ({was}, now {digest}): measure it again, "
                            f"then set its limits and GUARDED_LISTS")
             continue
         if all(p in custom for p in patterns):
@@ -453,11 +458,11 @@ def check_names(ref: str) -> list:
 
 
 def _guarded_lists() -> dict:
-    """{name: GUARDED_LISTS digest} of every name in UNSAFE_PRE_TYPES, with ""
+    """{name: GUARDED_LISTS digests} of every name in UNSAFE_PRE_TYPES, with ()
     for one that has none, which no list matches."""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from localm.inference.pretokenizer_guard import UNSAFE_PRE_TYPES
-    return {name: GUARDED_LISTS.get(name, "") for name in UNSAFE_PRE_TYPES}
+    return {name: GUARDED_LISTS.get(name, ()) for name in UNSAFE_PRE_TYPES}
 
 
 # --------------------------------------------------------------------------- #

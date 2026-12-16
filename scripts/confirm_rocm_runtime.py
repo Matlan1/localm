@@ -28,8 +28,11 @@ STAGES, each a separate child process running localm's own code:
 
 ISOLATION. LOCALM_HOME, TEMP, TMP, TMPDIR and HF_HOME point under ``--workdir``;
 the runtime package the installer fills is a copy of localm_llama_runtime placed
-under ``--workdir`` and put first on PYTHONPATH, so the shared runtime of this
-machine is never touched; LLAMA_CPP_LIB is removed from the environment. The
+under ``--workdir`` and put first on PYTHONPATH, and every stage points
+localm.runtime_location at that copy's lib folder, so the runtime of this checkout
+and the shared runtime of this machine are never touched; LLAMA_CPP_LIB is removed
+from the stage environment, and the probe stages set it to that lib folder only for
+the inference worker they start. The
 stage that resolves those paths reports them and the run is INCONCLUSIVE unless
 every one lies under ``--workdir`` (or, for localm itself, under this checkout).
 Only processes this script started, recorded by PID, are stopped, as a tree.
@@ -459,10 +462,19 @@ def kill_tree(pid: int) -> None:
             pass
 
 
+RUNTIME_LIB_ENV = "LOCALM_CONFIRM_ROCM_RUNTIME_LIB"
+
+
+def workdir_runtime_lib(workdir: Path) -> Path:
+    """The lib folder of the runtime package copy under *workdir*."""
+    return workdir / "runtime-pkg" / "localm_llama_runtime" / "lib"
+
+
 def child_env(workdir: Path, extra: Optional[dict] = None) -> dict:
     """The environment of every child: isolated home, temp and cache paths under
     *workdir*, the runtime package placed there first on PYTHONPATH, this
-    checkout second, and no LLAMA_CPP_LIB."""
+    checkout second, the package copy's lib folder in RUNTIME_LIB_ENV, and no
+    LLAMA_CPP_LIB."""
     env = dict(os.environ)
     for name in ("LLAMA_CPP_LIB", "PYTHONHOME", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES",
                  "CUDA_VISIBLE_DEVICES"):
@@ -472,6 +484,7 @@ def child_env(workdir: Path, extra: Optional[dict] = None) -> dict:
         "LOCALM_HOME": str(workdir / "home"), "TEMP": str(tmp), "TMP": str(tmp),
         "TMPDIR": str(tmp), "HF_HOME": str(workdir / "hf"),
         "PYTHONPATH": os.pathsep.join([str(workdir / "runtime-pkg"), str(REPO)]),
+        RUNTIME_LIB_ENV: str(workdir_runtime_lib(workdir)),
         "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "NO_COLOR": "1", "COLUMNS": "200",
     })
     env.update(extra or {})
@@ -648,6 +661,7 @@ def _generate(model: str, n_gpu_layers: int) -> dict:
     import psutil
 
     from localm.inference.backends.gguf import GgufBackend
+    point_worker_at_workdir_runtime()
     res: dict = {"requested_gpu_layers": n_gpu_layers}
     be = GgufBackend(model, n_ctx=2048, n_gpu_layers=n_gpu_layers)
     try:
@@ -732,9 +746,33 @@ def _stage_probe(payload: dict, *, cpu_only: bool) -> dict:
     return out
 
 
+def use_workdir_runtime() -> None:
+    """Make ``localm.runtime_location.runtime_lib_dir`` return the folder named by
+    RUNTIME_LIB_ENV. Without it, it returns the runtime folder of the checkout
+    this script runs from, whatever package copy is first on PYTHONPATH."""
+    lib = os.environ.get(RUNTIME_LIB_ENV)
+    if not lib:
+        raise RuntimeError(f"{RUNTIME_LIB_ENV} is not set: the child would use the "
+                           "checkout's own runtime folder")
+    from localm import runtime_location
+    runtime_location.runtime_lib_dir = lambda: Path(lib)
+
+
+def point_worker_at_workdir_runtime() -> None:
+    """Set LLAMA_CPP_LIB to the folder named by RUNTIME_LIB_ENV in this process's
+    environment, which the inference worker process inherits; that worker is a
+    fresh interpreter, so use_workdir_runtime does not reach it."""
+    lib = os.environ.get(RUNTIME_LIB_ENV)
+    if not lib:
+        raise RuntimeError(f"{RUNTIME_LIB_ENV} is not set: the worker would load the "
+                           "checkout's own runtime")
+    os.environ["LLAMA_CPP_LIB"] = lib
+
+
 def child_main(stage: str, in_path: str, out_path: str) -> int:
     """Entry point of a child process: run *stage* and write its result JSON."""
     try:
+        use_workdir_runtime()
         payload = json.loads(Path(in_path).read_text(encoding="utf-8"))
         if stage == "hw":
             out = _stage_hw(payload)

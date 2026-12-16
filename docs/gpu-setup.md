@@ -34,7 +34,9 @@ releases (AMD uses a self-contained build); the loader auto-detects the GPU at
 runtime.
 
 setup fetches the build for the CPU architecture of localm's own Python:
-an Intel Mac gets the macOS x64 build and Apple Silicon the arm64 one. On ARM64
+an Intel Mac gets the macOS x64 build and Apple Silicon the arm64 one. llama.cpp
+publishes no macOS x64 build after b13171, so an Intel Mac installs llama.cpp b13170
+while other machines install the newer release this localm pins. On ARM64
 Linux and ARM64 Windows, `cpu`, `vulkan` and `cuda` have a build, and `cuda` is
 for Blackwell-class and newer GPUs only (upstream builds ARM64 CUDA on the 13.x
 line only), so an older NVIDIA GPU there is set up with `vulkan`. On ARM64 Linux
