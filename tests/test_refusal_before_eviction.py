@@ -413,7 +413,18 @@ def test_a_registered_model_whose_files_are_missing_is_kept_as_a_notice_and_evic
     assert caught.value.status_code == 404
     assert "Model files not found: incoming" in load_notices._NOTICES["incoming"].reason
     assert resident.loaded and resident.unload_calls == 0
+    load_notices.loaded("resident")
+    assert "incoming" in load_notices._NOTICES, "another model loading fixes no missing file"
     load_notices.reset()
+
+
+def test_the_load_budget_refuses_a_registered_model_whose_files_are_gone(monkeypatch):
+    monkeypatch.setattr("localm.config.load_registry", lambda: {"gone": {}})
+    monkeypatch.setattr("localm.model_manager.get_model_info", lambda name: None)
+    with pytest.raises(hs.SwitchRefused) as caught:
+        hs._switch_load_budget("gone")
+    assert caught.value.status_code == 404
+    assert caught.value.momentary is False
 
 
 def test_a_registered_model_whose_files_are_missing_claims_nothing_before_it_is_refused(
