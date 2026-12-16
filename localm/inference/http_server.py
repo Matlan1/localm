@@ -8254,10 +8254,17 @@ async def _stream_sse_body(
     include_usage: bool = False,
     show_path: Callable[[object], str] = str,
     grammar_dropped: bool = False,
+    retried: bool = False,
     **gen_kwargs,
 ) -> AsyncGenerator[str, None]:
     """Stream the reply to *messages* as SSE ``data:`` lines. An error text is
     rendered with *show_path* (``path_formatter`` for the caller).
+
+    A ``ContextCapacityExceededError`` before any of the reply was made is
+    answered, unless *retried*, by streaming the reply once more after the
+    capacity was read again (:func:`capacity_after_refusal`), with the prompt
+    counted again and compacted when it needs to be; a second refusal ends the
+    stream with it.
 
     The finish chunk of a reply made without its grammar carries
     ``localm_grammar: "dropped"`` (``protocol.grammar_field``): with
@@ -8279,6 +8286,7 @@ async def _stream_sse_body(
     meter = meter or _GenerationMeter()
     chunk_id = chunk_id or make_chunk_id()
     ts = int(time.time())
+    retry_kwargs = dict(gen_kwargs)
     # Reasoning goes to delta.reasoning_content, tool calls to delta.tool_calls,
     # and the stop sequences apply to the visible text only.
     tool_names = gen_kwargs.pop("tool_names", None)
@@ -8533,6 +8541,18 @@ async def _stream_sse_body(
         for data in _events_sse(events, model_id, chunk_id, ts, lp):
             yield data
 
+    if (isinstance(gen_error, ContextCapacityExceededError) and not completion_parts
+            and not retried):
+        await asyncio.get_running_loop().run_in_executor(None, capacity_after_refusal, engine)
+        async for data in _stream_sse_body(
+                engine, messages, model_id, sem, audit=audit, transcript=transcript,
+                pipeline=pipeline, ctx=ctx, prompt_tokens=None, chunk_id=chunk_id,
+                role_sent=True, meter=meter, include_usage=include_usage,
+                show_path=show_path, grammar_dropped=grammar_dropped, retried=True,
+                **retry_kwargs):
+            yield data
+        return
+
     error_text = ""
     if gen_error is not None:
         error_text = inference_error_text(gen_error, show_path)
@@ -8647,7 +8667,10 @@ async def _stream_sse_completion_body(
     sent as the first text. With *include_usage* the usage moves from the finish
     chunk to a last chunk with empty ``choices``. An error text is rendered with
     *show_path* (``path_formatter`` for the caller). The finish chunk of a reply
-    the engine made without its grammar carries ``protocol.grammar_field``."""
+    the engine made without its grammar carries ``protocol.grammar_field``. A
+    ``ContextCapacityExceededError`` before any of the reply was made is
+    answered by generating once more after the capacity was read again
+    (:func:`capacity_after_refusal`), unless the prompt is then past it."""
     meter = meter or _GenerationMeter()
     chunk_id = make_chunk_id()
     ts = int(time.time())
@@ -8723,13 +8746,28 @@ async def _stream_sse_completion_body(
             if lp_aligner is not None:
                 gen_opts["on_logprobs"] = _on_logprobs
             with stream_stop_check(cancel_event.is_set):
-                gen = engine.chat_stream(messages, on_status=_on_status, **gen_opts)
-                for token in gen:
-                    if cancel_event.is_set():
-                        cut = True
-                        break
-                    produced = True
-                    loop.call_soon_threadsafe(token_queue.put_nowait, token)
+                for attempt in (0, 1):
+                    try:
+                        gen = engine.chat_stream(messages, on_status=_on_status, **gen_opts)
+                        for token in gen:
+                            if cancel_event.is_set():
+                                cut = True
+                                break
+                            produced = True
+                            loop.call_soon_threadsafe(token_queue.put_nowait, token)
+                    except ContextCapacityExceededError:
+                        if attempt or produced:
+                            raise
+                        if gen is not None:
+                            gen.close()
+                            gen = None
+                        capacity = capacity_after_refusal(engine)
+                        if (isinstance(capacity, int) and capacity > 0
+                                and isinstance(prompt_tokens, int)
+                                and prompt_tokens > capacity):
+                            raise
+                        continue
+                    break
             if cancel_event.by_server and (cut or not produced):
                 loop.call_soon_threadsafe(
                     token_queue.put_nowait, RuntimeError(residency.SERVER_CANCEL_TEXT))
@@ -9125,6 +9163,18 @@ async def fit_context_window(engine, prompt_tokens, declared: Optional[int], mes
     _clear_eviction_reloads(engine)
     engine = await reload_after_eviction(engine, on_status=on_status)
     return engine, engine.context_capacity()
+
+
+def capacity_after_refusal(engine) -> Optional[int]:
+    """*engine*'s context capacity read again after its model recomputed its
+    ceiling from the memory available now (``Engine.refresh_context_capacity``),
+    for a request the model refused room before any of its reply was made.
+    Logged at INFO. Blocks on the model's worker: call it off the event loop."""
+    from localm.debuglog import logger as _dbg
+    capacity = engine.refresh_context_capacity()
+    _dbg.info("context: the model refused a request room before its reply; trying it "
+              "once more against the ceiling read now (%s tokens)", capacity)
+    return capacity
 
 
 def context_limit_reason(engine, capacity) -> Optional[str]:
@@ -10160,12 +10210,17 @@ async def _complete(
     request=None,
     prompt_tokens: Optional[int] = None,
     grammar_dropped: bool = False,
+    retried: bool = False,
     **gen_kwargs,
 ):
     """The non-streaming chat reply to *messages* as a JSONResponse. A reply
     made without its grammar carries ``protocol.grammar_field``: with
     *grammar_dropped* (the route left out the grammar the request's tools
-    compiled to) or when the engine reports it (``last_grammar_dropped``)."""
+    compiled to) or when the engine reports it (``last_grammar_dropped``). A
+    ``ContextCapacityExceededError`` is answered, unless *retried*, by making
+    the reply once more after the capacity was read again
+    (:func:`capacity_after_refusal`), with the prompt counted again and
+    compacted when it needs to be; a second refusal raises the 413."""
     # Call the engine's real methods directly, with no hasattr-guarded
     # fallbacks: a method-less engine must surface its failure rather than
     # return a fabricated 200.
@@ -10189,6 +10244,7 @@ async def _complete(
     timing: dict = {}
     n_logprobs = gen_kwargs.get("logprobs")
     lp_records: list = []
+    refused: Optional[ContextCapacityExceededError] = None
     _admit_generation(sem, engine)
     async with sem:
         gen_start = time.perf_counter()
@@ -10201,6 +10257,12 @@ async def _complete(
                                         **gen_kwargs)
         except LoadBusyError:
             raise
+        except ContextCapacityExceededError as e:
+            if retried:
+                raise HTTPException(backend_error_status(e), str(e),
+                                    headers=media_refusal_headers(e)) from e
+            refused = e
+            text = ""
         except _BACKEND_ERROR_TYPES as e:
             # A backend refusal the CALLER can act on (an image this vision model
             # could not process, a grammar the deferred check finally rejected at
@@ -10240,6 +10302,12 @@ async def _complete(
             text = inference_error_text(
                 e, path_formatter(request) if request is not None else str)
         gen_end = time.perf_counter()
+    if refused is not None:
+        await asyncio.get_running_loop().run_in_executor(None, capacity_after_refusal, engine)
+        return await _complete(engine, messages, model_id, sem, audit=audit,
+                               transcript=transcript, pipeline=pipeline, ctx=ctx,
+                               request=request, prompt_tokens=None,
+                               grammar_dropped=grammar_dropped, retried=True, **gen_kwargs)
     first_token_at = timing.get("first_token_at")
     generated = text
 

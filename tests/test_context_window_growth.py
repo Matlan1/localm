@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from localm.inference import compact, http_server as hs
+from localm.inference.backends.base import ContextCapacityExceededError
 from localm.inference.http_server import create_app
 from localm.inference.protocol import GROWING_CONTEXT_STATUS
 from tests.test_context_capacity_guard import (_SKIP_ROLE_NUDGE_SYSTEM, _EngineWithBackend,
@@ -760,3 +761,102 @@ class TestOverflowNamesTheRealLimit:
         assert resp.status_code == 413
         assert "trained for" in resp.json()["detail"]
         assert backend.loads == 0
+
+
+class _TakenDuringTheWaitBackend(_LiveCeilingBackend):
+    """A live-ceiling backend that refuses a reply room *refusals* times, before
+    any of it is made, as a model does when memory was taken while the request
+    waited: each refusal moves the ceiling the next refresh reads to *taken*."""
+
+    def __init__(self, capacity, ceiling, taken, refusals=1, after_tokens=0):
+        super().__init__(capacity, ceiling)
+        self.taken = taken
+        self.refusals = refusals
+        self.after_tokens = after_tokens
+        self.replies = 0
+
+    def chat_stream(self, messages, **kwargs):
+        if "Summarise the following" in str(messages[0].get("content", "")):
+            yield from super().chat_stream(messages, **kwargs)
+            return
+        self.replies += 1
+        if self.refusals > 0:
+            self.refusals -= 1
+            self.ceiling = self.taken
+            for _ in range(self.after_tokens):
+                yield "x"
+            raise ContextCapacityExceededError("no room for the reply in the memory left")
+        yield from super().chat_stream(messages, **kwargs)
+
+
+def _stream_error_status(resp):
+    for line in resp.text.splitlines():
+        if line.startswith("data: ") and line != "data: [DONE]":
+            err = json.loads(line[6:]).get("localm_error")
+            if err:
+                return err.get("status")
+    return None
+
+
+class TestRefusedBeforeTheReplyIsTriedOnceMore:
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_memory_taken_during_the_wait_compacts_and_answers(self, stream):
+        backend = _TakenDuringTheWaitBackend(capacity=4096, ceiling=32768, taken=16384)
+        client = TestClient(create_app(_EngineWithBackend(backend)))
+        messages = _long_chat(25)
+        assert 16384 < backend.count_messages_tokens(messages) < 32768 - 4096
+
+        resp = _post_messages(client, messages, stream=stream)
+
+        assert resp.status_code == 200, resp.text
+        assert backend.refreshes == 2 and backend.effective_ctx_max == 16384
+        assert backend.replies == 2 and backend.loads == 0
+        if stream:
+            codes, errored = _stream_statuses(resp)
+            assert not errored and "compacting" in codes
+            assert "Hello world!" in resp.text
+        else:
+            assert resp.json()["choices"][0]["message"]["content"] == "Hello world!"
+
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_a_second_refusal_is_the_413(self, stream):
+        backend = _TakenDuringTheWaitBackend(capacity=4096, ceiling=8192, taken=8192,
+                                             refusals=5)
+        client = TestClient(create_app(_EngineWithBackend(backend)))
+
+        resp = _post_chat(client, "x" * 300, stream=stream)
+
+        assert backend.replies == 2 and backend.refreshes == 1
+        if stream:
+            assert _stream_error_status(resp) == 413
+        else:
+            assert resp.status_code == 413, resp.text
+
+    def test_a_refusal_after_part_of_the_reply_was_sent_is_not_tried_again(self):
+        backend = _TakenDuringTheWaitBackend(capacity=4096, ceiling=8192, taken=8192,
+                                             after_tokens=2)
+        client = TestClient(create_app(_EngineWithBackend(backend)))
+
+        resp = _post_chat(client, "x" * 300, stream=True)
+
+        assert backend.replies == 1
+        assert _stream_statuses(resp)[1]
+
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.parametrize("taken, answered", [(8192, True), (200, False)])
+    def test_completions_are_tried_once_more_when_the_prompt_still_fits(
+            self, stream, taken, answered):
+        backend = _TakenDuringTheWaitBackend(capacity=8192, ceiling=8192, taken=taken)
+        client = TestClient(create_app(_EngineWithBackend(backend)))
+
+        resp = client.post("/v1/completions", json={
+            "model": "test-cap-model", "prompt": "x" * 300, "max_tokens": 8,
+            "stream": stream})
+
+        assert backend.replies == (2 if answered else 1)
+        assert backend.refreshes == 1
+        if stream:
+            assert ("Hello" in resp.text) is answered
+            assert ("no room for the reply" in resp.text) is not answered
+        else:
+            assert resp.status_code == (200 if answered else 413), resp.text
