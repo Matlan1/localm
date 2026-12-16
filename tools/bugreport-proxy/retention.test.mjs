@@ -586,15 +586,25 @@ test("when a record names no pictures the orphan step is skipped and says so, so
   assert.ok(!has(b, `pending/${key(8)}`), "the unfiled upload is still cleaned");
 });
 
-test("a run makes at most 50 subrequests however many records there are", async () => {
+test("a run makes at most 50 subrequests however much work there is", async () => {
   const b = makeBucket();
   const d1 = makeD1();
   const issues = {};
-  for (let i = 0; i < 200; i++) { seed(b, { rid: `r${i}`, issue: 1000 + i, keys: [key(i + 1)], createdAgo: 20 }); issues[1000 + i] = { state: "open" }; }
-  const { status, calls } = await sweepWith(b, { issues }, "tok", { extra: { QUOTA: d1 } });
+  for (let i = 0; i < 100; i++) { seed(b, { rid: `o${i}`, issue: 1000 + i, keys: [key(i + 1)], createdAgo: 20 }); issues[1000 + i] = { state: "open" }; }
+  const numberless = 120;
+  const allIssues = [];
+  for (let i = 0; i < numberless; i++) {
+    seed(b, { rid: `n${i}`, issue: null, keys: [key(1000 + i)], createdAgo: 5, uploadedAgo: 5 });
+    allIssues.push(linking(5000 + i, key(1000 + i), 1));
+  }
+  allIssues.push({ number: 5, created_at: iso(NOW - 60 * DAY), body: "old" });
+  const closedPages = Array.from({ length: 5 }, (_, p) => Array.from({ length: 100 }, (_, i) => ({
+    number: 9000 + p * 100 + i, closed_at: iso(NOW - 40 * DAY) })));
+  const { status, calls } = await sweepWith(b, { issues, allIssues, closedPages }, "tok", { extra: { QUOTA: d1 } });
   const total = b.calls.length + calls.length + d1.batches + d1.statements;
   assert.ok(total <= 50, `${total} subrequests`);
-  assert.ok(calls.filter((u) => /\/issues\/\d+$/.test(u)).length <= MAX_LOOKUPS);
+  assert.ok(status.healed > 0, "work was still done");
+  assert.ok(status.skipped > 0, "and the rest was left to the next run");
   assert.equal(status.reconciled, true);
 });
 
