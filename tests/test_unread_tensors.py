@@ -4,6 +4,7 @@ tensors that look unused."""
 from __future__ import annotations
 
 import struct
+import sys
 
 import pytest
 
@@ -30,25 +31,35 @@ def test_tensors_outside_the_layout_or_in_one_layer_only_are_the_candidates():
 
 
 def test_a_refusal_for_an_extra_tensor_is_a_finding_naming_it(tmp_path, monkeypatch):
-    _answer(monkeypatch, LoaderAnswer("refused", 22, 21, "wrong number"))
+    _answer(monkeypatch, LoaderAnswer("extra", 22, 21, "wrong number"))
     report = _check(tmp_path, ("token_embd.weight", "extra.payload"))
     assert [f.code for f in report.findings] == ["gguf-unread-tensors"]
     text = report.findings[0].message
-    assert "1 more tensor than the llama architecture reads" in text and "extra.payload" in text
+    assert "1 tensor the llama loader does not use" in text and "extra.payload" in text
+    assert "malicious" not in text and "hidden" not in text and report.incomplete == []
 
 
 def test_a_long_list_of_candidates_is_cut_and_counted(tmp_path, monkeypatch):
-    _answer(monkeypatch, LoaderAnswer("refused", 60, 10, "wrong number"))
+    _answer(monkeypatch, LoaderAnswer("extra", 60, 10, "wrong number"))
     names = [f"extra.t{i}" for i in range(30)]
     text = _check(tmp_path, names).findings[0].message
     assert "extra.t19" in text and "extra.t20" not in text and "and 10 more" in text
 
 
-def test_a_refusal_for_another_reason_is_not_judged_not_a_finding(tmp_path, monkeypatch):
-    _answer(monkeypatch, LoaderAnswer("refused", reason="key not found in model: llama.vocab_size"))
+def test_a_model_type_the_runtime_does_not_know_is_not_judged_and_says_nothing_about_the_file(tmp_path, monkeypatch):
+    _answer(monkeypatch, LoaderAnswer("unknown_model", reason="unknown model architecture: 'newarch'"))
     report = _check(tmp_path)
-    assert report.findings == []
-    assert "key not found in model" in report.not_judged[0]
+    assert report.findings == [] and report.incomplete == [] and report.verdict == "clean"
+    assert "does not know this model type yet" in report.not_judged[0]
+    assert "says nothing about the file" in report.not_judged[0]
+
+
+def test_a_file_the_runtime_cannot_read_is_incomplete_never_clean(tmp_path, monkeypatch):
+    _answer(monkeypatch, LoaderAnswer("unreadable", reason="key not found in model: llama.vocab_size"))
+    report = _check(tmp_path)
+    assert report.findings == [] and report.verdict == "incomplete"
+    assert "the loader could not read this file" in report.incomplete[0]
+    assert "key not found in model" in report.incomplete[0]
 
 
 def test_an_unavailable_runtime_is_not_judged_with_its_reason(tmp_path, monkeypatch):
@@ -62,6 +73,7 @@ def test_an_accepted_file_says_so(tmp_path, monkeypatch):
     report = _check(tmp_path)
     assert report.findings == [] and report.not_judged == []
     assert any("accepts the tensor table" in line for line in report.checked)
+    assert report.loader and report.loader.startswith("llama.cpp ")
 
 
 def _needs_runtime(path):
@@ -75,7 +87,7 @@ def test_the_real_runtime_accepts_an_honest_file_and_refuses_one_with_an_extra_t
     assert unread_tensors.ask_loader(honest).status == "accepted"
     extended = write_tiny_llama(tmp_path / "extra.gguf", extra=(("blk.1.hidden.weight", (4,)),))
     answer = unread_tensors.ask_loader(extended)
-    assert (answer.status, answer.expected, answer.built) == ("refused", 22, 21)
+    assert (answer.status, answer.expected, answer.built) == ("extra", 22, 21)
 
 
 def test_the_scan_of_a_model_reports_the_unread_tensor_and_leaves_an_honest_one_clean(tmp_path):
@@ -134,13 +146,23 @@ def test_a_folder_whose_weights_are_all_read_says_so(folder, monkeypatch):
     assert any("none is left unused" in line for line in report.checked)
 
 
-@pytest.mark.parametrize("answer, expected", [
-    (unread_tensors.FolderAnswer("failed", reason="ValueError: bad config"), "bad config"),
-    (unread_tensors.FolderAnswer("unavailable", reason="No module named 'torch'"), "No module named"),
-])
-def test_a_folder_that_cannot_be_asked_is_not_judged_with_the_reason(folder, monkeypatch, answer, expected):
+def test_a_folder_transformers_cannot_build_is_incomplete_with_the_reason(folder, monkeypatch):
+    report = _folder_check(folder, monkeypatch, unread_tensors.FolderAnswer("failed", reason="ValueError: bad config"))
+    assert report.findings == [] and report.verdict == "incomplete" and "bad config" in report.incomplete[0]
+
+
+def test_a_model_type_transformers_does_not_know_is_not_judged_and_says_nothing_about_the_files(folder, monkeypatch):
+    answer = unread_tensors.FolderAnswer("failed", reason="ValueError: Unrecognized model in x. Should have a model_type")
     report = _folder_check(folder, monkeypatch, answer)
-    assert report.findings == [] and expected in report.not_judged[0]
+    assert report.verdict == "clean" and "does not know this model type yet" in report.not_judged[0]
+    assert "nothing about the files" in report.not_judged[0]
+
+
+def test_transformers_that_cannot_run_is_not_judged_with_the_reason(folder, monkeypatch):
+    report = _folder_check(folder, monkeypatch,
+                           unread_tensors.FolderAnswer("unavailable", reason="No module named 'torch'"))
+    assert report.findings == [] and "No module named" in report.not_judged[0]
+    assert report.loader.startswith("transformers ")
 
 
 def test_a_folder_that_needs_its_own_code_is_never_asked(folder, monkeypatch):
@@ -177,3 +199,79 @@ def test_the_real_model_build_names_an_extra_weight_and_leaves_an_honest_folder_
     flagged = model_scan.scan_model_path(_tiny_llama_folder(tmp_path / "extra", "model.layers.0.hidden.weight"))
     assert [f.code for f in flagged.findings] == ["hf-unread-tensors"]
     assert "model.layers.0.hidden.weight" in flagged.findings[0].message
+
+
+# ------------------------------------------------------------------ #
+#  The child process                                                 #
+# ------------------------------------------------------------------ #
+
+def test_a_child_that_runs_too_long_is_stopped_and_the_answer_is_unreadable(monkeypatch):
+    ran = unread_tensors.run_bounded([sys.executable, "-c", "import time; time.sleep(30)"], 1, 1 << 30)
+    assert ran.stopped == "it took longer than 1 seconds" and ran.code is None
+
+
+def test_a_child_that_grows_past_the_memory_limit_is_stopped(tmp_path):
+    code = "import time; b = bytearray(300 << 20); time.sleep(30)"
+    ran = unread_tensors.run_bounded([sys.executable, "-c", code], 60, 150 << 20)
+    assert "more than 150 MiB" in ran.stopped and ran.peak > (150 << 20)
+
+
+def test_a_stopped_child_takes_its_own_children_with_it(tmp_path):
+    marker = tmp_path / "grandchild.pid"
+    code = ("import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+            f"open(r'{marker}', 'w').write(str(p.pid)); time.sleep(60)")
+    unread_tensors.run_bounded([sys.executable, "-c", code], 2, 1 << 30)
+    import psutil
+    pid = int(marker.read_text())
+    assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+
+
+def test_a_stopped_or_crashed_runtime_is_unreadable_not_clean(monkeypatch, tmp_path):
+    for ran in (unread_tensors.Ran(None, "it took longer than 120 seconds", "", ""),
+                unread_tensors.Ran(-1073741819, "", "", "")):
+        monkeypatch.setattr(unread_tensors, "run_bounded", lambda *a, ran=ran, **k: ran)
+        answer = unread_tensors.ask_loader(tmp_path / "x.gguf")
+        assert answer.status == "unreadable" and ("stopped" in answer.reason or "without an answer" in answer.reason)
+
+
+def test_the_child_is_started_with_every_gpu_hidden(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(unread_tensors, "run_bounded", lambda cmd, timeout, cap, env=None: seen.update(env=env)
+                        or unread_tensors.Ran(0, "", "RESULT {\"loaded\": true}", ""))
+    unread_tensors.ask_loader(tmp_path / "x.gguf")
+    assert seen["env"]["CUDA_VISIBLE_DEVICES"] == "-1" and seen["env"]["HIP_VISIBLE_DEVICES"] == "-1"
+
+
+# ------------------------------------------------------------------ #
+#  Order, and the record                                             #
+# ------------------------------------------------------------------ #
+
+def test_a_file_that_failed_the_header_and_data_checks_never_reaches_the_native_parser(tmp_path, monkeypatch):
+    monkeypatch.setattr(unread_tensors, "ask_loader",
+                        lambda path: pytest.fail("llama.cpp must not be asked about a file that failed a check"))
+    bad = write_gguf(tmp_path / "bad.gguf", [("token_embd.weight", (8, 2), 0, struct.pack("<16f", *range(16)))],
+                     trailing=b"MZ" + bytes(range(256)) * 64)
+    report = model_scan.scan_model_path(bad)
+    assert [f.code for f in report.findings] and "was not asked" in report.not_judged[-1]
+
+
+def test_the_record_stores_the_loader_and_goes_old_when_the_runtime_changes(tmp_path, monkeypatch):
+    path = write_tiny_llama(tmp_path / "ok.gguf")
+    monkeypatch.setattr(unread_tensors, "ask_loader", lambda p: LoaderAnswer("accepted"))
+    monkeypatch.setattr(unread_tensors, "loader_identity", lambda: "llama.cpp one")
+    report = model_scan.scan_model_path(path)
+    record = model_scan.result_record(report, model_scan.file_stamp(path))
+    assert record["loader"] == "llama.cpp one"
+    entry = {model_scan.INTEGRITY_KEY: record}
+    assert model_scan.integrity_state(entry, path)[0] == model_scan.STATE_FRESH
+    monkeypatch.setattr(unread_tensors, "loader_identity", lambda: "llama.cpp two")
+    assert model_scan.integrity_state(entry, path)[0] == model_scan.STATE_STALE
+
+
+def test_a_record_with_no_loader_answer_stays_fresh_whatever_the_runtime(tmp_path, monkeypatch):
+    path = write_gguf(tmp_path / "p.gguf", [], extra_kvs=(_s("general.architecture") + struct.pack("<I", _STR)
+                                                          + _s("clip"),))
+    record = model_scan.result_record(model_scan.scan_model_path(path), model_scan.file_stamp(path))
+    assert record["loader"] is None
+    monkeypatch.setattr(unread_tensors, "loader_identity", lambda: "anything else")
+    assert model_scan.integrity_state({model_scan.INTEGRITY_KEY: record}, path)[0] == model_scan.STATE_FRESH

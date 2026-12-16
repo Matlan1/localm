@@ -1,39 +1,128 @@
-"""Tensors a GGUF file holds that the loader does not read.
+"""Tensors a model file holds that the loader that reads it does not use.
 
-llama.cpp creates exactly the tensors its architecture defines and refuses a file
-whose tensor table has others ("wrong number of tensors"), without naming them. This
-module asks the runtime (a metadata-only load in a child process, no weights read)
-and, when it refuses for that reason, names the tensors that look unused.
+llama.cpp creates exactly the tensors its architecture defines and refuses a GGUF file
+whose tensor table has others ("wrong number of tensors"), without naming them.
+transformers builds a model without weights and says which weights in the files it has
+no parameter for. Both are asked in a child process of their own, so a file that
+crashes or hangs a native parser costs the scan, never the server or a loaded model.
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
+from pathlib import Path
 from typing import NamedTuple, Optional, Sequence
 
 from ..debuglog import logger
 
-# Seconds a metadata-only load may take before it is abandoned.
+# Seconds a metadata-only load of a GGUF file may take before it is abandoned.
 DRY_LOAD_TIMEOUT = 120
 # Seconds a no-weights model build may take before it is abandoned.
 HF_DRY_LOAD_TIMEOUT = 300
+# Largest working set, in bytes, a metadata-only load of a GGUF file may grow to.
+DRY_LOAD_MAX_BYTES = 6 << 30
+# Largest working set, in bytes, a no-weights model build may grow to.
+HF_DRY_LOAD_MAX_BYTES = 8 << 30
 # Most tensor names a finding lists.
 MAX_LISTED = 20
+# Hides every GPU from the child: it reads metadata and needs none.
+_NO_GPU_ENV = {"CUDA_VISIBLE_DEVICES": "-1", "HIP_VISIBLE_DEVICES": "-1", "ROCR_VISIBLE_DEVICES": "-1",
+               "GGML_VK_VISIBLE_DEVICES": "-1", "ONEAPI_DEVICE_SELECTOR": "none"}
 # Tensors outside ``blk.N.`` that a model of any architecture may hold.
 _COMMON_TOP_LEVEL = re.compile(
     r"^(token_embd|output|output_norm|rope_freqs|position_embd|token_types|token_embd_norm|"
     r"per_layer_token_embd|per_layer_model_proj|per_layer_proj_norm|altup_|enc\.|dec\.|"
     r"v\.|a\.|mm\.|dense_|cls|pooler)")
 _WRONG_COUNT = re.compile(r"wrong number of tensors; expected (\d+), got (\d+)")
+_UNKNOWN_TYPE = re.compile(r"Unrecognized model|does not recognize this architecture|model type .* not supported",
+                           re.IGNORECASE)
 _BLOCK = re.compile(r"^(blk|enc\.blk|dec\.blk)\.(\d+)\.(.+)$")
 
 
+class Ran(NamedTuple):
+    """A child process that finished or was stopped: ``code`` is its exit code (None when it
+    was stopped), ``stopped`` says why it was ("" when it finished), ``out`` and ``err`` its
+    output and ``peak`` the largest working set seen, in bytes."""
+    code: Optional[int]
+    stopped: str
+    out: str
+    err: str
+    peak: int = 0
+
+
+def run_bounded(cmd: list, timeout: float, max_bytes: int, env: Optional[dict] = None) -> Ran:
+    """Run *cmd* hidden, stopping it and its children when it runs longer than *timeout*
+    seconds or its working set (with its children's) passes *max_bytes*. Never raises for the
+    child: a command that cannot start gives ``stopped`` naming why."""
+    import psutil
+    scratch = tempfile.TemporaryDirectory(prefix="localm-dry-load-")
+    with scratch:
+        out_path, err_path = Path(scratch.name, "out"), Path(scratch.name, "err")
+        try:
+            with open(out_path, "wb") as out, open(err_path, "wb") as err:
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                        env={**os.environ, **(env or {})},
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                stopped = _watch(psutil, proc, timeout, max_bytes)
+        except OSError as exc:
+            return Ran(None, f"the check could not start ({type(exc).__name__})", "", "")
+        read = lambda p: p.read_text(encoding="utf-8", errors="replace")  # noqa: E731
+        return Ran(None if stopped[0] else proc.returncode, stopped[0], read(out_path), read(err_path), stopped[1])
+
+
+def _watch(psutil, proc, timeout: float, max_bytes: int) -> tuple:
+    """Wait for *proc*; stop its tree when it ran too long or grew too large. Returns ``(why it
+    was stopped or "", the largest working set seen)``."""
+    deadline = time.monotonic() + timeout
+    peak = 0
+    try:
+        ps = psutil.Process(proc.pid)
+    except psutil.Error:
+        proc.wait()
+        return "", 0
+    while proc.poll() is None:
+        try:
+            used = sum(p.memory_info().rss for p in [ps, *ps.children(recursive=True)])
+        except psutil.Error:
+            used = 0
+        peak = max(peak, used)
+        if used > max_bytes:
+            _stop_tree(psutil, ps)
+            return f"it used more than {max_bytes >> 20} MiB of memory", peak
+        if time.monotonic() > deadline:
+            _stop_tree(psutil, ps)
+            return f"it took longer than {int(timeout)} seconds", peak
+        time.sleep(0.05)
+    return "", peak
+
+
+def _stop_tree(psutil, ps) -> None:
+    for p in [*ps.children(recursive=True), ps]:
+        try:
+            p.kill()
+        except psutil.Error:
+            pass
+    try:
+        ps.wait(10)
+    except psutil.Error:
+        pass
+
+
 class LoaderAnswer(NamedTuple):
-    """What the runtime said about one file. ``status`` is ``accepted``, ``refused`` or
-    ``unavailable`` (the runtime could not be asked); ``expected`` and ``built`` are the
-    counts of a "wrong number of tensors" refusal; ``reason`` is the first message of a
-    refusal or the reason the runtime could not be asked."""
+    """What the llama.cpp runtime said about one file. ``status`` is:
+
+    ``accepted``      it loads the file;
+    ``extra``         it refuses the file for holding more tensors than its architecture reads
+                      (``expected`` is the file's count, ``built`` the loader's);
+    ``unknown_model`` it does not know this model type, which says nothing about the file;
+    ``unreadable``    it cannot read the file (a refusal for another reason, a crash, a timeout);
+    ``unavailable``   it could not be asked (no runtime, or one that cannot load without weights).
+
+    ``reason`` is the first message of a refusal or why it could not be asked."""
     status: str
     expected: Optional[int] = None
     built: Optional[int] = None
@@ -41,26 +130,26 @@ class LoaderAnswer(NamedTuple):
 
 
 def ask_loader(path) -> LoaderAnswer:
-    """Whether the llama.cpp runtime accepts the GGUF file *path*, from a metadata-only
-    load in a child process. Never raises."""
+    """What the llama.cpp runtime says about the GGUF file *path*, from a metadata-only load in
+    a child process of its own with no GPU, a time limit and a memory limit. Never raises."""
     cmd = [sys.executable, "-m", "localm.inference.backends.llamacpp._dry_load", str(path)]
-    try:
-        done = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
-                              timeout=DRY_LOAD_TIMEOUT,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError) as exc:
-        return LoaderAnswer("unavailable", reason=f"the check could not run ({type(exc).__name__})")
-    if done.returncode == 3:
-        return LoaderAnswer("unavailable", reason=_first_line(done.stderr, "the llama.cpp runtime is not available"))
-    if "RESULT" not in done.stdout:
-        return LoaderAnswer("unavailable", reason=f"the check ended without an answer (exit {done.returncode})")
-    if '"loaded": true' in done.stdout:
+    ran = run_bounded(cmd, DRY_LOAD_TIMEOUT, DRY_LOAD_MAX_BYTES, _NO_GPU_ENV)
+    if ran.stopped:
+        return LoaderAnswer("unreadable", reason=f"llama.cpp was stopped while reading it: {ran.stopped}")
+    if ran.code == 3:
+        return LoaderAnswer("unavailable", reason=_first_line(ran.err, "the llama.cpp runtime is not available"))
+    if "RESULT" not in ran.out:
+        return LoaderAnswer("unreadable", reason=f"llama.cpp ended without an answer while reading it "
+                                                  f"(exit code {ran.code})")
+    if '"loaded": true' in ran.out:
         return LoaderAnswer("accepted")
-    match = _WRONG_COUNT.search(done.stderr)
-    reason = _refusal_reason(done.stderr)
-    if match:
-        return LoaderAnswer("refused", int(match.group(1)), int(match.group(2)), reason)
-    return LoaderAnswer("refused", reason=reason)
+    reason = _refusal_reason(ran.err)
+    match = _WRONG_COUNT.search(ran.err)
+    if match and int(match.group(1)) > int(match.group(2)):
+        return LoaderAnswer("extra", int(match.group(1)), int(match.group(2)), reason)
+    if "unknown model architecture" in ran.err:
+        return LoaderAnswer("unknown_model", reason=reason)
+    return LoaderAnswer("unreadable", reason=reason)
 
 
 def _first_line(text: str, default: str) -> str:
@@ -97,60 +186,83 @@ def unused_candidates(names: Sequence[str]) -> list[str]:
     return out
 
 
+def loader_identity() -> str:
+    """What the GGUF answers of this module depend on: the llama.cpp runtime installed now
+    (backend, build, and the size and time of its library), as a short string. A scan stores
+    it, and a different one means the scan is old."""
+    from localm.setup_llama import installed_runtime_identity
+    return "llama.cpp " + "/".join("-" if p is None else str(p) for p in installed_runtime_identity())
+
+
+def transformers_identity() -> str:
+    """The installed transformers version, which the answers about a model folder depend on."""
+    from importlib import metadata
+    try:
+        return "transformers " + metadata.version("transformers")
+    except metadata.PackageNotFoundError:
+        return "transformers -"
+
+
+def _listed(names: Sequence[str]) -> str:
+    shown = ", ".join(names[:MAX_LISTED])
+    return shown + (f" and {len(names) - MAX_LISTED} more" if len(names) > MAX_LISTED else "")
+
+
 def check_gguf(path, names: Sequence[str], architecture: Optional[str], report, Finding, severity: str) -> None:
-    """Add to *report* what the runtime says about the tensors of the GGUF file *path*
-    (tensor *names* from its header): a ``gguf-unread-tensors`` finding when it refuses
-    the file for holding more tensors than its architecture reads, a ``checked`` line
-    when it accepts the file, and a ``not_judged`` line when it cannot say."""
+    """Add to *report* what the runtime says about the tensors of the GGUF file *path* (tensor
+    *names* from its header). Four answers are kept apart: tensors the loader does not use
+    (``gguf-unread-tensors`` finding, naming those that look unused); a model type the installed
+    runtime does not know (``not_judged``: it says nothing about the file); a file the runtime
+    cannot read (``incomplete``: the scan does not vouch for it); and a file it accepts
+    (``checked``). Sets ``report.loader`` to the runtime's identity."""
     label = path.name
+    report.loader = loader_identity()
     answer = ask_loader(path)
     if answer.status == "accepted":
-        report.checked.append("llama.cpp accepts the tensor table (no tensor it does not read)")
-        return
-    if answer.status == "unavailable":
-        report.not_judged.append(f"{label}: tensors the loader does not read were not checked "
-                                 f"({answer.reason})")
-        return
-    if answer.expected is not None and answer.built is not None and answer.expected > answer.built:
+        report.checked.append("llama.cpp accepts the tensor table (it uses every tensor in the file)")
+    elif answer.status == "extra":
         extra = answer.expected - answer.built
         found = unused_candidates(names)
-        listed = ", ".join(found[:MAX_LISTED]) + (f" and {len(found) - MAX_LISTED} more" if len(found) > MAX_LISTED else "")
-        hint = (f"; tensors that look unused: {listed}" if found
+        hint = (f"; the tensors that look unused: {_listed(found)}" if found
                 else "; none of the tensor names stands out, so which ones are unused cannot be told")
         report.findings.append(Finding(
             "gguf-unread-tensors", severity,
-            f"llama.cpp refuses this file: it holds {extra} more tensor{'s' if extra != 1 else ''} than "
-            f"the {architecture or 'model'} architecture reads (the file lists {answer.expected}, the "
-            f"loader builds {answer.built}){hint}"))
-        return
-    logger.debug("unread tensors: %s refused for another reason: %s", label, answer.reason)
-    report.not_judged.append(f"{label}: llama.cpp does not load this file ({answer.reason}), so the "
-                             "tensors it reads could not be compared with the file's")
+            f"this file holds {extra} tensor{'s' if extra != 1 else ''} the {architecture or 'model'} loader does "
+            f"not use, so llama.cpp refuses it (the file lists {answer.expected} tensors, the loader builds "
+            f"{answer.built}){hint}"))
+    elif answer.status == "unknown_model":
+        report.not_judged.append(f"{label}: the installed llama.cpp does not know this model type yet "
+                                 f"({answer.reason}), so which tensors it uses could not be compared; this says "
+                                 "nothing about the file")
+    elif answer.status == "unavailable":
+        report.not_judged.append(f"{label}: tensors the loader does not use were not checked ({answer.reason})")
+    else:
+        logger.debug("unread tensors: %s could not be read: %s", label, answer.reason)
+        report.incomplete.append(f"{label}: the loader could not read this file ({answer.reason})")
 
 
 class FolderAnswer(NamedTuple):
     """What transformers said about one model folder: ``status`` is ``answered`` (the
-    key lists are filled), ``failed`` (the model could not be built, ``reason`` says why)
-    or ``unavailable`` (torch or transformers could not be run)."""
+    ``unexpected`` weights are the answer), ``failed`` (the model could not be built, ``reason``
+    says why) or ``unavailable`` (torch or transformers could not be run, or the check was
+    stopped)."""
     status: str
     unexpected: tuple = ()
     reason: str = ""
 
 
 def ask_transformers(folder) -> FolderAnswer:
-    """The weight names in the model folder *folder* that its transformers model class has
-    no parameter for, from a no-weights model build in a child process. Never raises."""
+    """The weight names in the model folder *folder* that its transformers model class has no
+    parameter for, from a no-weights model build in a child process of its own with no GPU, a time
+    limit and a memory limit. Never raises."""
     import json as _json
     cmd = [sys.executable, "-m", "localm.inference.backends._hf_dry_load", str(folder)]
-    try:
-        done = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
-                              timeout=HF_DRY_LOAD_TIMEOUT,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError) as exc:
-        return FolderAnswer("unavailable", reason=f"the check could not run ({type(exc).__name__})")
-    if done.returncode == 3:
-        return FolderAnswer("unavailable", reason=_first_line(done.stderr, "torch or transformers is not installed"))
-    for line in reversed(done.stdout.splitlines()):
+    ran = run_bounded(cmd, HF_DRY_LOAD_TIMEOUT, HF_DRY_LOAD_MAX_BYTES, _NO_GPU_ENV)
+    if ran.stopped:
+        return FolderAnswer("failed", reason=f"transformers was stopped while building it: {ran.stopped}")
+    if ran.code == 3:
+        return FolderAnswer("unavailable", reason=_first_line(ran.err, "torch or transformers is not installed"))
+    for line in reversed(ran.out.splitlines()):
         if line.startswith("RESULT "):
             try:
                 return FolderAnswer("answered", tuple(_json.loads(line[7:]).get("unexpected_keys", [])))
@@ -158,34 +270,38 @@ def ask_transformers(folder) -> FolderAnswer:
                 break
         if line.startswith("ERROR "):
             return FolderAnswer("failed", reason=line[6:])
-    return FolderAnswer("unavailable", reason=f"the check ended without an answer (exit {done.returncode})")
+    return FolderAnswer("failed", reason=f"transformers ended without an answer (exit code {ran.code})")
 
 
 def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: str) -> None:
-    """Add to *report* what transformers says about the weights of the model folder *folder*:
-    a ``hf-unread-tensors`` finding naming the weights its model class has no parameter for,
-    a ``checked`` line when there are none, and a ``not_judged`` line when the folder cannot be
-    asked (no ``config.json``, or the folder's own code would have to run)."""
+    """Add to *report* what transformers says about the weights of the model folder *folder*: a
+    ``hf-unread-tensors`` finding naming the weights its model class has no parameter for, a
+    ``checked`` line when there are none, ``not_judged`` when it cannot be asked (no ``config.json``,
+    the folder's own code would have to run, or transformers is not installed) and ``incomplete``
+    when transformers fails on it. Sets ``report.loader`` to the transformers version."""
     name = folder.name
     if not (folder / "config.json").is_file():
-        report.not_judged.append(f"{name}: no config.json, so the weights its loader reads cannot be named")
+        report.not_judged.append(f"{name}: no config.json, so the weights its loader uses cannot be named")
         return
     if runs_folder_code:
         report.not_judged.append(f"{name}: its loader is the folder's own code, which the scan does not run, "
-                                 "so the weights it reads cannot be named")
+                                 "so the weights it uses cannot be named")
         return
+    report.loader = transformers_identity()
     answer = ask_transformers(folder)
     if answer.status == "unavailable":
-        report.not_judged.append(f"{name}: weights the loader does not read were not checked ({answer.reason})")
+        report.not_judged.append(f"{name}: weights the loader does not use were not checked ({answer.reason})")
+    elif answer.status == "failed" and _UNKNOWN_TYPE.search(answer.reason):
+        report.not_judged.append(f"{name}: the installed transformers does not know this model type yet "
+                                 f"({answer.reason}), so which weights it uses could not be compared; this says "
+                                 "nothing about the files")
     elif answer.status == "failed":
-        report.not_judged.append(f"{name}: transformers could not build this model ({answer.reason}), so the "
-                                 "weights it reads could not be named")
+        report.incomplete.append(f"{name}: transformers could not build this model ({answer.reason})")
     elif answer.unexpected:
-        shown = answer.unexpected[:MAX_LISTED]
-        more = f" and {len(answer.unexpected) - MAX_LISTED} more" if len(answer.unexpected) > MAX_LISTED else ""
+        count = len(answer.unexpected)
         report.findings.append(Finding(
             "hf-unread-tensors", severity,
-            f"the weight files hold {len(answer.unexpected)} weight{'s' if len(answer.unexpected) != 1 else ''} the "
-            f"model has no place for and no loader reads: {', '.join(shown)}{more}"))
+            f"the weight files hold {count} weight{'s' if count != 1 else ''} the model has no place for, so no "
+            f"loader uses {'them' if count != 1 else 'it'}: {_listed(answer.unexpected)}"))
     else:
-        report.checked.append("transformers reads every weight in the files (none is left unused)")
+        report.checked.append("transformers uses every weight in the files (none is left over)")

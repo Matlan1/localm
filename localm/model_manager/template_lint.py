@@ -55,6 +55,8 @@ class ScanReport:
     ``checked``    one short line per check that ran.
     ``not_judged`` tensor types whose data no rule checks; they do not change
                    the verdict.
+    ``loader``     what an answer from a loader in the report depends on (the llama.cpp
+                   runtime or the transformers version), or None when none was asked.
 
     ``verdict`` is ``findings`` when anything was found, else ``incomplete``
     when a check could not run, else ``clean``."""
@@ -63,6 +65,7 @@ class ScanReport:
     incomplete: list = field(default_factory=list)
     checked: list = field(default_factory=list)
     not_judged: list = field(default_factory=list)
+    loader: Optional[str] = None
 
     @property
     def severity(self) -> Optional[str]:
@@ -88,6 +91,8 @@ class ScanReport:
         self.incomplete.extend(other.incomplete)
         self.checked.extend(other.checked)
         self.not_judged.extend(other.not_judged)
+        if other.loader:
+            self.loader = other.loader
 
     def to_dict(self) -> dict:
         return {"path": self.path, "verdict": self.verdict,

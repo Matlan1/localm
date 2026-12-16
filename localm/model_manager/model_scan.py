@@ -239,9 +239,14 @@ def _missing_shards(folder: Path, report: ScanReport) -> None:
 def _check_unread_tensors(first_part: Path, report: ScanReport) -> None:
     """Add to *report* what llama.cpp says about tensors the GGUF model starting at
     *first_part* holds that it does not read. A projector, an adapter and a file of an
-    architecture llama.cpp does not load are named as not judged."""
+    architecture llama.cpp does not load are named as not judged. A file that already failed
+    a check of the header or the data, or could not be read, is never handed to llama.cpp."""
     from .gguf import _gguf_capability_probe, _gguf_scan_layout
     from . import unread_tensors
+    if report.findings or report.incomplete:
+        report.not_judged.append(f"{first_part.name}: llama.cpp was not asked about this file, because it "
+                                 "already failed the checks above")
+        return
     meta = _gguf_capability_probe(first_part)
     arch, kind = meta.get("architecture"), meta.get("general_type")
     if arch == "clip" or kind in ("mmproj", "adapter"):
@@ -319,7 +324,7 @@ def scan_model_path(path: Path, progress=None) -> ScanReport:
                 progress(before, total)
         if path.is_file() and _weight_kind(path) == "gguf" and parts and parts[0].is_file():
             _check_unread_tensors(parts[0], report)
-        elif path.is_dir() and any(p.is_file() for p in parts):
+        elif path.is_dir() and any(p.is_file() for p in parts) and not (report.findings or report.incomplete):
             _check_unread_weights(path, report)
     except OSError as exc:
         report.incomplete.append(f"the model could not be read ({exc})")
@@ -388,6 +393,7 @@ def result_record(report: ScanReport, stamp: Optional[list]) -> dict:
         "codes": sorted({f.code for f in report.findings}),
         "incomplete": list(report.incomplete),
         "not_judged": list(report.not_judged),
+        "loader": report.loader,
     }
 
 
@@ -413,10 +419,24 @@ def _record_valid(rec) -> bool:
             and isinstance(f.get("code"), str) for f in findings):
         return False
     stamp = rec.get("stamp")
-    return (_str_list(rec.get("incomplete"))
+    return (_str_list(rec.get("incomplete")) and isinstance(rec.get("loader"), (str, type(None)))
             and _str_list(rec.get("codes")) and isinstance(rec.get("finding_count"), int)
             and rec.get("severity") in (None, SEVERITY_HIGH, SEVERITY_MEDIUM)
             and (stamp is None or isinstance(stamp, list)))
+
+
+def _loader_now(recorded: Optional[str]) -> Optional[str]:
+    """The identity of the loader whose answer the stored record *recorded* holds, as it is now;
+    None when the record holds no loader answer."""
+    if not isinstance(recorded, str):
+        return None
+    from . import unread_tensors
+    try:
+        return (unread_tensors.transformers_identity() if recorded.startswith("transformers")
+                else unread_tensors.loader_identity())
+    except Exception as exc:  # noqa: BLE001 - a runtime that cannot be read makes the record old.
+        logger.debug("scan: could not read the loader identity: %s", exc)
+        return "unreadable"
 
 
 def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple[str, Optional[dict]]:
@@ -436,6 +456,8 @@ def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple
     if not _record_valid(rec):
         return STATE_UNREADABLE, None
     if path is not None and not stamp_current(path, rec.get("stamp")):
+        return STATE_STALE, rec
+    if rec.get("loader") != _loader_now(rec.get("loader")):
         return STATE_STALE, rec
     if (path is not None and path.is_dir() and isinstance(rec.get("hf_trust"), bool)
             and rec["hf_trust"] != _trust_setting()):
