@@ -499,7 +499,7 @@ def test_doctor_flags_a_runtime_behind_the_release_pin(tmp_path, cfg, monkeypatc
     monkeypatch.setattr(doctor, "console", Console(file=out, width=300))
     doctor._check_runtime_matches_release("b11000")
     text = out.getvalue()
-    from localm.setup_llama.pins import _PINNED_TAG
+    _PINNED_TAG = sl.machine_release_tag()
     assert f"ships llama.cpp build {_PINNED_TAG} for vulkan, but b11000" in text
     assert "localm setup-llama --backend vulkan --force" in text
     out.truncate(0)
@@ -822,7 +822,7 @@ def test_only_failed_and_waiting_stop_an_update(state, stops):
 def test_doctor_names_a_kept_runtime_and_how_to_try_again(tmp_path, cfg, monkeypatch):
     import importlib
     import localm.setup_llama as sl
-    from localm.setup_llama.pins import _PINNED_TAG
+    _PINNED_TAG = sl.machine_release_tag()
     doctor = importlib.import_module("localm.cli.doctor")
     monkeypatch.setattr(sl, "_repo_runtime_lib", lambda: _lib(tmp_path / "inst"))
     lib = _provision(tmp_path / "inst", "vulkan", "b11000")

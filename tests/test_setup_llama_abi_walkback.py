@@ -11,7 +11,7 @@ This is a SAFETY NET, not the remedy; the remedy is binding the new struct
 layout. NOTHING HERE NAMES A TAG NUMBER. The property is "never ship a runtime
 our gate rejects", whichever tag and whatever the cause, and a test keyed on a
 tag number stops being able to fail the moment the pin moves. Tests reference
-`sl._PINNED_TAG`, never its value.
+`sl.machine_release_tag()`, never its value.
 
 The recovery is a FLOOR, not a walk: exactly one destination, `_PINNED_TAG`,
 reachable only from a tracking install, and loud in every branch including the
@@ -256,7 +256,7 @@ def test_latest_tag_falls_back_to_the_confirmed_pin_when_nothing_is_usable(
     A user who asked to track upstream and cannot reach it is better served by
     the build we tested than by an arbitrary release nobody has run."""
     monkeypatch.setattr(sl, "_recent_tags", lambda *a, **k: [])
-    assert sl._latest_tag() == sl._PINNED_TAG
+    assert sl._latest_tag() == sl.machine_release_tag()
     out = _flat(capsys)
     assert "rerun later" in out, "the fallback must be visible"
     assert "unreachable" not in out, (
@@ -266,8 +266,8 @@ def test_latest_tag_falls_back_to_the_confirmed_pin_when_nothing_is_usable(
 # --------------------------------------------------------------------------- #
 #  The floor                                                                   #
 #                                                                              #
-#  Every test below names sl._PINNED_TAG rather than a literal tag, so it      #
-#  keeps working when the pin is bumped.                                       #
+#  Every test below names sl.machine_release_tag() rather than a literal tag,  #
+#  so it keeps working when the pin is bumped.                                 #
 # --------------------------------------------------------------------------- #
 
 def _floor(monkeypatch, home, *, loads, rejected="b300", pin=None, tracking=False):
@@ -291,10 +291,10 @@ def test_floor_installs_the_confirmed_pin_when_tracking_upstream(
     gate refused it, and the destination is the ONE build we confirmed."""
     (ok, tag), tried = _floor(monkeypatch, home, tracking=True,
                               loads=[(True, "")])
-    assert (ok, tag) == (True, sl._PINNED_TAG)
-    assert tried == [sl._PINNED_TAG], "one destination, and it is the constant"
+    assert (ok, tag) == (True, sl.machine_release_tag())
+    assert tried == [sl.machine_release_tag()], "one destination, and it is the constant"
     out = _flat(capsys)
-    assert sl._PINNED_TAG in out and "b300" in out, "say which build, and instead of what"
+    assert sl.machine_release_tag() in out and "b300" in out, "say which build, and instead of what"
     assert "does not match this build of localm" in out, "say WHY it is not the newest"
 
 
@@ -307,7 +307,7 @@ def test_floor_never_selects_an_arbitrary_older_release(monkeypatch, home):
     monkeypatch.setattr(sl, "_recent_tags",
                         lambda *a, **k: called.append("recent") or ["b299", "b298"])
     (ok, tag), tried = _floor(monkeypatch, home, tracking=True, loads=[(True, "")])
-    assert tried == [sl._PINNED_TAG]
+    assert tried == [sl.machine_release_tag()]
     assert called == [], "the release listing must not even be consulted"
 
 
@@ -331,7 +331,7 @@ def test_floor_refuses_to_go_below_itself_on_a_default_install(
     # A SUCCESSFUL load is supplied although the correct path never asks for
     # one: with loads=[] a regression that wrongly proceeds would die on
     # StopIteration inside the fixture instead of failing the assertions below.
-    (ok, tag), tried = _floor(monkeypatch, home, rejected=sl._PINNED_TAG,
+    (ok, tag), tried = _floor(monkeypatch, home, rejected=sl.machine_release_tag(),
                               loads=[(True, "")])
     assert tried == [], "nothing below the floor may be installed"
     assert (ok, tag) == (False, None)
@@ -366,7 +366,7 @@ def test_floor_reports_a_provision_error_rather_than_hunting_elsewhere(
     monkeypatch.setattr(sl, "_native_loads_ok", lambda: (True, ""))
     ok, tag = sl._floor_at_pinned_tag("vulkan", False, "b300", try_fn, "drift")
     assert (ok, tag) == (False, None)
-    assert tried == [sl._PINNED_TAG]
+    assert tried == [sl.machine_release_tag()]
     assert "could not be provisioned" in _flat(capsys)
 
 
@@ -377,7 +377,7 @@ def test_floor_reports_when_the_confirmed_build_itself_will_not_load(
     (ok, tag), tried = _floor(monkeypatch, home, tracking=True,
                               loads=[(False, "still wrong")])
     assert (ok, tag) == (False, None)
-    assert tried == [sl._PINNED_TAG]
+    assert tried == [sl.machine_release_tag()]
     out = _flat(capsys)
     assert "did not load either" in out and "still wrong" in out
 
@@ -421,8 +421,8 @@ def test_an_abi_rejection_floors_at_the_pin_and_keeps_the_users_backend(
                                                assume_yes=True)
 
     assert backend == "cuda", "the user's backend must survive the floor"
-    assert tag == sl._PINNED_TAG
-    assert provisioned == [("cuda", None), ("cuda", sl._PINNED_TAG)]
+    assert tag == sl.machine_release_tag()
+    assert provisioned == [("cuda", None), ("cuda", sl.machine_release_tag())]
     assert all(b == "cuda" for b, _ in provisioned), "no backend fallback ran"
 
 
