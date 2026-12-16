@@ -204,15 +204,90 @@ def test_system_ram_applies_the_own_cgroup_limit(tmp_path, monkeypatch):
     assert sysstats.system_ram() == (512 * 1024 ** 2, 384 * 1024 ** 2)
 
 
-def test_commit_available_is_capped_by_a_container_memory_limit(monkeypatch, tmp_path):
-    psutil = pytest.importorskip("psutil")
-    import types
-    (tmp_path / "memory.max").write_text(f"{8 * GIB}\n")
-    (tmp_path / "memory.current").write_text(f"{2 * GIB}\n")
-    monkeypatch.setattr(psutil, "virtual_memory",
-                        lambda: types.SimpleNamespace(total=64 * GIB, available=40 * GIB))
-    monkeypatch.setattr(psutil, "swap_memory", lambda: types.SimpleNamespace(free=10 * GIB))
-    monkeypatch.setattr(sysstats, "_CGROUP_ROOT", tmp_path)
-    monkeypatch.setattr(sysstats, "_PROC_SELF_CGROUP", tmp_path / "no-such-proc-file")
-    monkeypatch.setattr(sysstats.sys, "platform", "linux")
-    assert sysstats.commit_available() == 6 * GIB
+def _swap(d, *, maximum=None, current=None):
+    d.mkdir(parents=True, exist_ok=True)
+    if maximum is not None:
+        (d / "memory.swap.max").write_text(f"{maximum}\n")
+    if current is not None:
+        (d / "memory.swap.current").write_text(f"{current}\n")
+
+
+class TestCommitRoomInAContainer:
+    """A memory-limited container's commit room is its own room plus the swap it
+    may still use, never the host's available RAM plus free swap."""
+
+    def test_a_container_without_swap_has_only_its_room(self):
+        host_commit = 28 * GIB
+        assert sysstats._cap_commit_to_cgroup(
+            host_commit, 32 * GIB, 8 * GIB, (8 * GIB, 3 * GIB), 0) == 3 * GIB
+
+    def test_the_swap_a_container_may_use_adds_to_its_room(self):
+        assert sysstats._cap_commit_to_cgroup(
+            28 * GIB, 32 * GIB, 8 * GIB, (8 * GIB, 3 * GIB), 2 * GIB) == 5 * GIB
+
+    def test_the_swap_is_never_more_than_the_host_has_free(self):
+        assert sysstats._cap_commit_to_cgroup(
+            28 * GIB, 32 * GIB, 1 * GIB, (8 * GIB, 3 * GIB), 100 * GIB) == 4 * GIB
+
+    def test_a_container_that_does_not_limit_swap_may_use_the_host_free_swap(self):
+        assert sysstats._cap_commit_to_cgroup(
+            28 * GIB, 32 * GIB, 8 * GIB, (8 * GIB, 3 * GIB), None) == 11 * GIB
+
+    @pytest.mark.parametrize("cgroup", [(None, None), (32 * GIB, 30 * GIB), (64 * GIB, 60 * GIB)])
+    def test_no_limit_below_the_host_total_changes_nothing(self, cgroup):
+        assert sysstats._cap_commit_to_cgroup(28 * GIB, 32 * GIB, 8 * GIB, cgroup, 0) == 28 * GIB
+
+    def test_the_room_is_never_raised_above_the_host_reading(self):
+        assert sysstats._cap_commit_to_cgroup(
+            2 * GIB, 32 * GIB, 8 * GIB, (16 * GIB, 12 * GIB), 4 * GIB) == 2 * GIB
+
+    def test_v2_swap_room_is_the_smallest_allowance_less_use(self, tmp_path):
+        _swap(tmp_path / "app", maximum=4 * GIB, current=1 * GIB)
+        _swap(tmp_path, maximum=2 * GIB, current=1 * GIB)
+        proc = _proc(tmp_path, "0::/app\n")
+        assert sysstats._cgroup_swap_room(tmp_path, proc) == 1 * GIB
+
+    def test_v2_swap_max_of_max_is_no_limit(self, tmp_path):
+        (tmp_path / "app").mkdir()
+        (tmp_path / "app" / "memory.swap.max").write_text("max\n")
+        assert sysstats._cgroup_swap_room(tmp_path, _proc(tmp_path, "0::/app\n")) is None
+
+    def test_v1_swap_room_is_the_memsw_limit_less_the_memory_limit_and_use(self, tmp_path):
+        d = tmp_path / "memory" / "app"
+        d.mkdir(parents=True)
+        (d / "memory.limit_in_bytes").write_text(f"{8 * GIB}\n")
+        (d / "memory.memsw.limit_in_bytes").write_text(f"{10 * GIB}\n")
+        (d / "memory.usage_in_bytes").write_text(f"{6 * GIB}\n")
+        (d / "memory.memsw.usage_in_bytes").write_text(f"{6 * GIB + GIB // 2}\n")
+        proc = _proc(tmp_path, "4:memory:/app\n")
+        assert sysstats._cgroup_swap_room(tmp_path, proc) == 2 * GIB - GIB // 2
+
+    def test_a_container_without_a_swap_file_reports_no_limit(self, tmp_path):
+        (tmp_path / "app").mkdir()
+        assert sysstats._cgroup_swap_room(tmp_path, _proc(tmp_path, "0::/app\n")) is None
+
+    def test_commit_available_on_linux_reads_the_container_limits(self, tmp_path, monkeypatch):
+        import types
+        import psutil
+        _level(tmp_path / "app", limit=8 * GIB, usage=5 * GIB, inactive=0)
+        _swap(tmp_path / "app", maximum=0, current=0)
+        monkeypatch.setattr(sysstats, "_CGROUP_ROOT", tmp_path)
+        monkeypatch.setattr(sysstats, "_PROC_SELF_CGROUP", _proc(tmp_path, "0::/app\n"))
+        monkeypatch.setattr(sysstats.sys, "platform", "linux")
+        monkeypatch.setattr(psutil, "virtual_memory", lambda: types.SimpleNamespace(
+            total=32 * GIB, available=20 * GIB))
+        monkeypatch.setattr(psutil, "swap_memory", lambda: types.SimpleNamespace(free=8 * GIB))
+        assert sysstats.commit_available() == 3 * GIB
+
+    def test_commit_available_on_linux_without_a_container_is_the_host_reading(
+            self, tmp_path, monkeypatch):
+        import types
+        import psutil
+        (tmp_path / "app").mkdir()
+        monkeypatch.setattr(sysstats, "_CGROUP_ROOT", tmp_path)
+        monkeypatch.setattr(sysstats, "_PROC_SELF_CGROUP", _proc(tmp_path, "0::/app\n"))
+        monkeypatch.setattr(sysstats.sys, "platform", "linux")
+        monkeypatch.setattr(psutil, "virtual_memory", lambda: types.SimpleNamespace(
+            total=32 * GIB, available=20 * GIB))
+        monkeypatch.setattr(psutil, "swap_memory", lambda: types.SimpleNamespace(free=8 * GIB))
+        assert sysstats.commit_available() == 28 * GIB

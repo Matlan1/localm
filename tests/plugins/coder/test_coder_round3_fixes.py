@@ -140,6 +140,7 @@ def test_an_unmet_requirement_goes_back_in_the_message_of_the_failing_tests(tmp_
     agent.backend.chat.return_value = ""
     inside = "def commit():\n    PRIVATE_PATHS = ('a', 'b')\n    return PRIVATE_PATHS\n"
     _run_session(agent, _TASK_RUN, [
+        _call("read_file", path="pkg/tools/git.py"),
         _call("write_file", path="pkg/tools/git.py", content=inside),
         _call("write_file", path="test_it.py", content=_RED_TEST),
         "Done.",

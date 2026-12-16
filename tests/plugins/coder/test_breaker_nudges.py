@@ -257,7 +257,7 @@ def test_the_write_loop_breaker_stays_quiet_while_the_file_changes(tmp_path):
     (tmp_path / "tic_tac_toe.py").write_text("def f():\n    return 1\n", encoding="utf-8")
     (tmp_path / "notes.txt").write_text("\n".join(f"a{i}" for i in range(20)), encoding="utf-8")
     agent = _agent(tmp_path, *JSON, max_turns=40)
-    replies = []
+    replies = [_tc("read_file", path="tic_tac_toe.py")]
     for cycle in _write_loop_replies(4)[::4]:
         replies += [cycle, _tc("write_file", path="tic_tac_toe.py",
                                content=f"def f():\n    return {len(replies)}\n")]

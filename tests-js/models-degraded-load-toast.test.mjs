@@ -155,9 +155,9 @@ test("a model running from disk-backed memory warns even when every layer is on 
 
   const toastEl = window.document.getElementById("toast");
   assert.match(toastEl.textContent,
-    /Model switched to huge-model \(running from disk-backed memory, first tokens slower\)/);
+    /Model switched to huge-model \(the model may not fit in available RAM, so llama\.cpp memory-maps the model file: the weights are read from disk when first used and can be dropped again while memory is short, so generation is slower than with the weights in memory\)/);
   assert.ok(toastEl.className.includes("error"),
-    "first tokens being slower is a warning, not a plain success");
+    "a memory-mapped load is a warning, not a plain success");
 });
 
 test("disk-backed memory is named after the placement when the load is also partly on the CPU", async () => {
@@ -172,10 +172,10 @@ test("disk-backed memory is named after the placement when the load is also part
 
   const toastEl = window.document.getElementById("toast");
   assert.match(toastEl.textContent,
-    /12\/32 layers on GPU, rest on CPU - slower; running from disk-backed memory, first tokens slower/);
+    /12\/32 layers on GPU, rest on CPU - slower; the model may not fit in available RAM, so llama\.cpp memory-maps the model file: the weights are read from disk when first used and can be dropped again while memory is short, so generation is slower than with the weights in memory/);
 });
 
-test("CPU layers reading from disk-backed memory say every token is slower", async () => {
+test("CPU layers reading from disk-backed memory name the weights kept in system RAM", async () => {
   const { window } = loadApp();
   stubLoad(window, {
     status: "loaded", model: "huge-model",
@@ -187,8 +187,8 @@ test("CPU layers reading from disk-backed memory say every token is slower", asy
 
   const toastEl = window.document.getElementById("toast");
   assert.match(toastEl.textContent,
-    /12\/32 layers on GPU, rest on CPU - slower; CPU layers read from disk-backed memory, every token slower/);
-  assert.ok(!/first tokens/.test(toastEl.textContent));
+    /12\/32 layers on GPU, rest on CPU - slower; the weights kept in system RAM may not fit in available RAM, so llama\.cpp memory-maps the model file: the weights are read from disk when first used and can be dropped again while memory is short, so generation is slower than with the weights in memory/);
+  assert.ok(!/limited by the disk/.test(toastEl.textContent));
   assert.ok(toastEl.className.includes("error"));
 });
 
@@ -199,6 +199,7 @@ test("CPU layers reading from disk name both sizes and the ways out", async () =
     gpu_layers_offloaded: 10, gpu_layers_total: 48, degraded: true,
     use_mmap: "auto", mmap: true, mmap_from_disk: true, mmap_cpu_from_disk: true,
     mmap_cpu_read_bytes: 58544328960, mmap_ram_available_bytes: 26183057408,
+    mmap_headroom_bytes: 2147483648,
     mmap_note: "server text that the toast does not use",
   });
 
@@ -206,9 +207,25 @@ test("CPU layers reading from disk name both sizes and the ways out", async () =
 
   const toastEl = window.document.getElementById("toast");
   assert.match(toastEl.textContent,
-    /10\/48 layers on GPU, rest on CPU - slower; the 54\.5 GB of weights the CPU reads do not fit the 24\.4 GB of available RAM, so they are read from disk and generation speed is limited by the disk\. Free more RAM, use a smaller quant, or put more of the model on the GPU if VRAM allows/);
+    /10\/48 layers on GPU, rest on CPU - slower; the 54\.5 GB of weights the CPU reads while generating do not fit the 24\.4 GB of available RAM with 2 GB to spare, so llama\.cpp memory-maps the model file: the weights are read from disk when first used and can be dropped again while memory is short, so generation is slower than with the weights in memory\. Free more RAM, use a smaller quant, or put more of the model on the GPU if VRAM allows/);
   assert.ok(!/server text/.test(toastEl.textContent));
   assert.ok(toastEl.className.includes("error"));
+});
+
+test("CPU layers reading from disk without the headroom figure fall back to the unsized text", async () => {
+  const { window } = loadApp();
+  stubLoad(window, {
+    status: "loaded", model: "huge-model",
+    gpu_layers_offloaded: 10, gpu_layers_total: 48, degraded: true,
+    use_mmap: "auto", mmap: true, mmap_from_disk: true, mmap_cpu_from_disk: true,
+    mmap_cpu_read_bytes: 58544328960, mmap_ram_available_bytes: 26183057408,
+  });
+
+  await selectAndLoad(window, "huge-model");
+
+  const toastEl = window.document.getElementById("toast");
+  assert.match(toastEl.textContent, /the weights kept in system RAM may not fit in available RAM/);
+  assert.ok(!/to spare/.test(toastEl.textContent));
 });
 
 test("a use_mmap off load larger than available RAM warns with the server's note", async () => {
@@ -219,6 +236,40 @@ test("a use_mmap off load larger than available RAM warns with the server's note
     gpu_layers_offloaded: 32, gpu_layers_total: 32, degraded: false,
     use_mmap: "off", mmap: false, mmap_from_disk: false, mmap_cpu_from_disk: false,
     mmap_ram_short: true, mmap_note: note,
+  });
+
+  await selectAndLoad(window, "big-model");
+
+  const toastEl = window.document.getElementById("toast");
+  assert.ok(toastEl.textContent.includes(note));
+  assert.ok(toastEl.className.includes("error"));
+});
+
+test("an auto load read into memory beyond the free RAM warns with the server's note", async () => {
+  const { window } = loadApp();
+  const note = "this load reads 17.0 GB of weights into memory with 12.0 GB of RAM available: the system moves other programs' memory to disk to make room, so close programs you do not need.";
+  stubLoad(window, {
+    status: "loaded", model: "big-model",
+    gpu_layers_offloaded: 32, gpu_layers_total: 32, degraded: false,
+    use_mmap: "auto", mmap: false, mmap_from_disk: false, mmap_cpu_from_disk: false,
+    mmap_read_beyond_ram: true, mmap_note: note,
+  });
+
+  await selectAndLoad(window, "big-model");
+
+  const toastEl = window.document.getElementById("toast");
+  assert.ok(toastEl.textContent.includes(note));
+  assert.ok(!/disk-backed|runs slower/.test(toastEl.textContent));
+});
+
+test("an auto read that failed and was memory-mapped instead says so, not the generic disk note", async () => {
+  const { window } = loadApp();
+  const note = "reading 17.0 GB of weights into memory failed, so llama.cpp memory-maps the model file.";
+  stubLoad(window, {
+    status: "loaded", model: "big-model",
+    gpu_layers_offloaded: 32, gpu_layers_total: 32, degraded: false,
+    use_mmap: "auto", mmap: true, mmap_from_disk: true, mmap_cpu_from_disk: false,
+    mmap_read_failed: true, mmap_note: note,
   });
 
   await selectAndLoad(window, "big-model");

@@ -201,20 +201,24 @@ def _windows_ram() -> tuple[int | None, int | None]:
 def commit_available() -> int | None:
     """Bytes this machine can still commit: on Windows ``ullAvailPageFile`` of
     ``GlobalMemoryStatusEx`` (the commit limit, RAM plus page files, less the
-    commit charge), elsewhere psutil's available RAM plus free swap, which on
-    Linux a memory limit on this process's cgroup caps (:func:`_cap_to_cgroup`).
-    None when it cannot be read. Never raises; a failed read is logged at debug."""
+    commit charge), elsewhere psutil's available RAM plus free swap; on Linux a
+    memory limit on this process's cgroup caps that to the cgroup's room plus
+    the swap it may still use (:func:`_cap_commit_to_cgroup`). None when it
+    cannot be read. Never raises; a failed read is logged at debug."""
     try:
         if sys.platform == "win32":
             status = _windows_memory_status()
             return None if status is None else int(status.ullAvailPageFile)
         import psutil
         vm = psutil.virtual_memory()
-        free = int(vm.available) + int(psutil.swap_memory().free)
+        swap_free = int(psutil.swap_memory().free)
+        commit = int(vm.available) + swap_free
         if sys.platform.startswith("linux"):
-            _, free = _cap_to_cgroup(int(vm.total), free,
-                                     _cgroup_memory(_CGROUP_ROOT, _PROC_SELF_CGROUP))
-        return free
+            commit = _cap_commit_to_cgroup(
+                commit, int(vm.total), swap_free,
+                _cgroup_memory(_CGROUP_ROOT, _PROC_SELF_CGROUP),
+                _cgroup_swap_room(_CGROUP_ROOT, _PROC_SELF_CGROUP))
+        return commit
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("commit_available: read failed: %s", e)
@@ -469,6 +473,68 @@ def _cap_to_cgroup(total: int | None, available: int | None,
     if total is None or limit is None or limit >= total:
         return total, available
     return limit, (room if available is None else min(available, room))
+
+
+def _cgroup_swap_room(root: Path, proc_cgroup: Path) -> int | None:
+    """Bytes of swap this process's cgroup may still use: the smallest swap
+    allowance set on any level (v2 ``memory.swap.max``, v1 the memsw limit less
+    the memory limit) minus its swap usage. None when no level limits swap."""
+    room = None
+    for d, v2 in _cgroup_levels(root, proc_cgroup):
+        if v2:
+            allowed = _read_int(d / "memory.swap.max")
+            used = _read_int(d / "memory.swap.current") or 0
+        else:
+            memsw = _read_int(d / "memory.memsw.limit_in_bytes")
+            mem = _read_int(d / "memory.limit_in_bytes")
+            if memsw is None or mem is None or memsw >= _CGROUP_UNLIMITED:
+                continue
+            allowed = max(0, memsw - mem)
+            used = max(0, (_read_int(d / "memory.memsw.usage_in_bytes") or 0)
+                       - (_read_int(d / "memory.usage_in_bytes") or 0))
+        if allowed is None or allowed >= _CGROUP_UNLIMITED:
+            continue
+        level = max(0, allowed - used)
+        room = level if room is None else min(room, level)
+    return room
+
+
+def oom_kill_count(root: Path | None = None, proc_cgroup: Path | None = None) -> int | None:
+    """How many processes the kernel's out-of-memory killer has killed in this
+    process's own cgroup, from its ``memory.events`` (v2) or ``memory.oom_control``
+    (v1) ``oom_kill`` line. None off Linux and when no such counter can be read.
+    A count that rose across a worker's death says the kernel killed it."""
+    if not sys.platform.startswith("linux"):
+        return None
+    root = _CGROUP_ROOT if root is None else root
+    proc_cgroup = _PROC_SELF_CGROUP if proc_cgroup is None else proc_cgroup
+    for d, v2 in _cgroup_levels(root, proc_cgroup):
+        try:
+            text = (d / ("memory.events" if v2 else "memory.oom_control")).read_text(
+                encoding="ascii", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            name, _, value = line.partition(" ")
+            if name == "oom_kill" and value.strip().isdigit():
+                return int(value)
+        return None
+    return None
+
+
+def _cap_commit_to_cgroup(commit: int, total: int, swap_free: int,
+                          cgroup: tuple[int | None, int | None],
+                          swap_room: int | None) -> int:
+    """*commit* (host available RAM plus free swap) capped by a cgroup
+    ``(limit, room)`` (:func:`_cgroup_memory`) and its *swap_room*
+    (:func:`_cgroup_swap_room`): the cgroup's room plus the smaller of the free
+    swap and the swap the cgroup may still use. Unchanged when no limit is set
+    or the limit is at or above *total*."""
+    limit, room = cgroup
+    if limit is None or room is None or limit >= total:
+        return commit
+    swap = swap_free if swap_room is None else min(swap_free, swap_room)
+    return min(commit, room + swap)
 
 
 def _vram_reading_trusted(info: dict, status) -> bool:

@@ -3109,8 +3109,8 @@ def _announce_load_degraded(name: str, engine, on_status) -> None:
     routed experts of more layers in system RAM, ``_experts_chosen_in_ram``,
     than an expert move asked for, the backend's ``moe_cpu_floor``;
     ``offloaded`` then counts the layers wholly on the GPU) or reads
-    its weights from disk (``Engine.mmap_state``: ``mmap_cpu_from_disk`` or
-    ``mmap_ram_short``), as a ``load_degraded`` status. Nothing for a load
+    its weights from disk (``Engine.mmap_state``: ``mmap_cpu_from_disk``,
+    ``mmap_ram_short`` or ``mmap_read_failed``), as a ``load_degraded`` status. Nothing for a load
     that is not degraded or without *on_status*. A failure building or
     sending the status is logged at debug and never fails the load."""
     if on_status is None:
@@ -3120,7 +3120,8 @@ def _announce_load_degraded(name: str, engine, on_status) -> None:
         mmap_state = getattr(engine, "mmap_state", None)
         mmap_state = mmap_state if isinstance(mmap_state, dict) else {}
         from_disk = bool(mmap_state.get("mmap_cpu_from_disk")
-                         or mmap_state.get("mmap_ram_short"))
+                         or mmap_state.get("mmap_ram_short")
+                         or mmap_state.get("mmap_read_failed"))
         moe = _experts_chosen_in_ram(engine)
         floor = getattr(getattr(engine, "_backend", None), "moe_cpu_floor", 0)
         floor = floor if isinstance(floor, int) else 0
