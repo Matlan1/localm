@@ -1973,7 +1973,7 @@ def _scan_cell(info: dict, path: Path) -> str:
     from . import model_scan
     try:
         words = model_scan.state_words(model_scan.integrity_summary(info, path))
-    except Exception:  # noqa: BLE001 - one bad record must not fail the whole listing.
+    except Exception:  # noqa: BLE001 - a record that cannot be read lists as unreadable.
         logger.warning("could not read the integrity record of %s", path, exc_info=True)
         words = ("scan record unreadable", "warn")
     if words is None:

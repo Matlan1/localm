@@ -1420,6 +1420,34 @@ pre:hover .canvas-btn { opacity: 1; }
   animation: load-banner-pulse 1.6s ease-in-out infinite;
 }
 #chat-load-banner[hidden] { display: none; }
+.scan-pick-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--yellow);
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.scan-pick-warn[hidden] { display: none; }
+.scan-pick-warn-text { flex: 1 1 auto; min-width: 0; }
+.scan-pick-warn-close {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.scan-pick-warn-close:hover { color: var(--text); }
 @keyframes load-banner-pulse { 50% { opacity: 0.6; } }
 
 /* Designed empty state (emptyState() in app/icons.js): a centred icon + a line +

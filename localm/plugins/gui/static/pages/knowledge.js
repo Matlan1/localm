@@ -4,6 +4,7 @@
 
 // --- ES module imports ---
 import { chat, deleteAllServerConversations, lsSetScoped, retainConversations } from "../app/chat.js";
+import { scanProblemPrefix, warnOnModelPick } from "../app/models-sidebar.js";
 import { $, authHeaders, confirmDanger, el, jobStatusWord, openModal, reloadApp, showInlineError, streamJob, streamJobToLog, toast } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
@@ -238,6 +239,7 @@ export async function refreshEmbeddingPanel() {
   // Options: the internal keys, then the user's registered models.
   const labels = embedLabels();
   const opts = [];
+  const rows = new Map();
   for (const key of st.internal || []) {
     opts.push([key, labels[key] || t("knowledge.embed.optionInternalFallback", { key })]);
   }
@@ -247,7 +249,8 @@ export async function refreshEmbeddingPanel() {
       if ((st.internal || []).includes(m.name)) continue;   // already listed
       if (m.model_type !== "embedding") continue;   // only embedding models can embed
       if (m.reranker === true) continue;            // a reranker scores pairs, it does not embed
-      opts.push([m.name, t("knowledge.embed.optionFromModels", { name: m.name })]);
+      rows.set(m.name, m);
+      opts.push([m.name, scanProblemPrefix(m) + t("knowledge.embed.optionFromModels", { name: m.name })]);
     }
   } catch { /* model list is optional for the picker */ }
   // A current custom path/name not otherwise listed still shows (and stays selected).
@@ -262,6 +265,7 @@ export async function refreshEmbeddingPanel() {
     if (val === st.model) o.selected = true;
     sel.appendChild(o);
   }
+  sel.onchange = () => warnOnModelPick(sel.value, rows.get(sel.value) || null);
   return st;
 }
 
@@ -471,6 +475,7 @@ if ($("kb-embed-apply")) {
     const sel = $("kb-embed-model");
     const model = sel && sel.value;
     if (!model) { toast(t("knowledge.embed.pickModel"), true); return; }
+    warnOnModelPick(model);
     applyEmbeddingModel(model);
   };
 }

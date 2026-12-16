@@ -3,7 +3,8 @@
 //
 // loadClientPlugins() in the GUI (localm/plugins/gui/static/app.js) imports this
 // module for the active jobs plugin and calls register(ctx) with
-//   ctx = { registerTTS, toast, authHeaders, voicesChanged, fitTable }.
+//   ctx = { registerTTS, toast, authHeaders, voicesChanged, fitTable,
+//           modelOptionText, warnOnModelPick }.
 // We use ctx.toast(msg, isError) for notifications and ctx.authHeaders() (bearer
 // + content-type) on every fetch.
 //
@@ -135,6 +136,10 @@ export function register(ctx) {
   const authHeaders =
     typeof ctx.authHeaders === "function" ? ctx.authHeaders : () => ({});
   const fitTable = typeof ctx.fitTable === "function" ? ctx.fitTable : () => {};
+  const modelOptionText =
+    typeof ctx.modelOptionText === "function" ? ctx.modelOptionText : (m, tail) => m.name + (tail || "");
+  const warnOnModelPick =
+    typeof ctx.warnOnModelPick === "function" ? ctx.warnOnModelPick : () => {};
 
   // Build (or find) the #view-jobs section inside the GUI views container.
   const main = document.getElementById("main") || document.body;
@@ -585,9 +590,10 @@ export function register(ctx) {
         if (!name) continue;
         const opt = document.createElement("option");
         opt.value = name;
-        opt.textContent = m.active ? `${name} (active)` : name;
+        opt.textContent = modelOptionText(m, m.active ? " (active)" : "");
         sel.appendChild(opt);
       }
+      sel.onchange = () => warnOnModelPick(sel.value, (data.models || []).find((m) => m.name === sel.value) || null);
     } catch {
       /* leave just the default option */
     }

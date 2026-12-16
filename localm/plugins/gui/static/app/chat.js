@@ -10,7 +10,7 @@ import { $, applyChatBackground, authHeaders, autoGrow, CHAT_SURFACE_HEADERS, co
 import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js";
 import { t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
-import { modelCache, modelSelect } from "./models-sidebar.js";
+import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
 import { openMemoryModal, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, toolEventPrompt } from "./settings-perf.js";
 import { showView } from "./tabs.js";
 import { applyCoderRailSide } from "./coder.js";
@@ -2329,8 +2329,10 @@ export function setConversationPin(on) {
   const conv = currentConv();
   const model = modelSelect.value || modelCache.active;
   delete conv.pinnedModelId;
-  if (on && model) conv.pinnedModel = model;
-  else delete conv.pinnedModel;
+  if (on && model) {
+    conv.pinnedModel = model;
+    warnOnModelPick(model);
+  } else delete conv.pinnedModel;
   pinnedModelName(conv);
   saveConversations(conv);
   syncPinModelToggle(conv);

@@ -22,7 +22,7 @@ from ..debuglog import logger
 from .gguf import _starts_with_gguf_magic, scan_gguf, split_gguf_parts
 from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
                             VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE, VERDICT_SAMPLED,
-                            Finding, ScanReport, lint_all_into)
+                            Finding, ScanReport, exception_reason, lint_all_into)
 
 INTEGRITY_KEY = "integrity"
 ACK_KEY = "integrity_ack"
@@ -78,7 +78,7 @@ def _hf_templates(folder: Path, report: ScanReport) -> list[tuple[str, str]]:
                 continue
             text = p.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            report.incomplete.append(f"{name} could not be read ({exc})")
+            report.incomplete.append(f"{name} could not be read ({exception_reason(exc)})")
             continue
         if name.endswith(".jinja"):
             out.append((name, text))
@@ -111,7 +111,7 @@ def _hf_templates(folder: Path, report: ScanReport) -> list[tuple[str, str]]:
                 continue
             out.append((f"additional_chat_templates/{p.name}", p.read_text(encoding="utf-8")))
         except (OSError, UnicodeDecodeError) as exc:
-            report.incomplete.append(f"{p.name} could not be read ({exc})")
+            report.incomplete.append(f"{p.name} could not be read ({exception_reason(exc)})")
     return out
 
 
@@ -134,7 +134,7 @@ def scan_model_path(path: Path, deep: bool = False) -> ScanReport:
                 continue
             report.merge(scan_gguf(part, deep=deep))
     except OSError as exc:
-        report.incomplete.append(f"the model could not be read ({exc})")
+        report.incomplete.append(f"the model could not be read ({exception_reason(exc)})")
     return report
 
 
@@ -189,7 +189,8 @@ def _str_list(value) -> bool:
 
 def _record_valid(rec) -> bool:
     """True when *rec* has the shape ``result_record`` writes."""
-    if not isinstance(rec, dict) or rec.get("verdict") not in _VERDICTS:
+    verdict = rec.get("verdict") if isinstance(rec, dict) else None
+    if not isinstance(verdict, str) or verdict not in _VERDICTS:
         return False
     findings = rec.get("findings")
     if not isinstance(findings, list) or not all(
@@ -251,6 +252,20 @@ def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
     return out
 
 
+def scrub_summary(summary: Optional[dict], show: Callable[[object], str]) -> Optional[dict]:
+    """A copy of an ``integrity_summary`` result with every finding, incomplete
+    and sampled note passed through *show* (the caller's path formatter), so a
+    note stored with a host path in it reaches a caller without that path. None
+    for None."""
+    if not isinstance(summary, dict):
+        return summary
+    out = dict(summary)
+    for key in ("findings", "incomplete", "sampled"):
+        if isinstance(out.get(key), list):
+            out[key] = [show(note) for note in out[key]]
+    return out
+
+
 def state_words(summary: Optional[dict]) -> Optional[tuple[str, str]]:
     """``(label, tone)`` naming the scan state in *summary* (an
     ``integrity_summary`` result) for a text display. *tone* is ``bad``,
@@ -265,7 +280,7 @@ def state_words(summary: Optional[dict]) -> Optional[tuple[str, str]]:
     if state == STATE_PENDING:
         return "scan not finished", "dim"
     verdict = summary.get("verdict")
-    if state != STATE_FRESH or verdict not in _VERDICTS:
+    if state != STATE_FRESH or not isinstance(verdict, str) or verdict not in _VERDICTS:
         return "scan record unreadable", "warn"
     if verdict == VERDICT_SAMPLED:
         return "partly checked", "dim"
@@ -326,7 +341,7 @@ def acknowledge(names: Iterable[str], path: Path, record: dict) -> dict:
         raise ValueError("there is no finding to acknowledge")
     stamp = file_stamp(path)
     if stamp is None:
-        raise OSError(f"{path} cannot be read")
+        raise OSError("the model's files cannot be read")
     ack = {"stamp": stamp, "codes": sorted(_record_codes(record)),
            "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
     wanted = set(names)
@@ -441,7 +456,7 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
         results = scan_registered([name])
     except Exception as e:  # noqa: BLE001 - reported as a refusal to load.
         logger.warning("the integrity scan of %s failed", name, exc_info=True)
-        return (f"its integrity scan failed ({e}); run 'localm scan {name}' on the host"), None
+        return (f"its integrity scan failed ({exception_reason(e)}); run 'localm scan {name}' on the host"), None
     if not results:
         return None, None
     names, path, rec = results[0]
@@ -454,7 +469,7 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
                 when = acknowledge(names, path, rec).get("at")
             except (OSError, ValueError) as e:
                 return (f"the integrity scan found {rec['finding_count']} problem(s) ({listed}) "
-                        f"and keeping it failed: {e}"), None
+                        f"and keeping it failed: {exception_reason(e)}"), None
         if when:
             return None, (f"kept as it is despite {rec['finding_count']} integrity finding(s) "
                           f"acknowledged {when}: {listed}")
@@ -499,7 +514,7 @@ def load_warning_for(entry: dict, path: Path, name: str) -> Optional[str]:
             return None
         return f"loading model {name} although {why}; details: localm scan {name}"
     except Exception as e:  # noqa: BLE001 - reported as the warning text.
-        return f"could not read the integrity record of {name} ({e})"
+        return f"could not read the integrity record of {name} ({exception_reason(e)})"
 
 
 _PROBLEM_KEYS = {
@@ -582,7 +597,7 @@ def unchecked_load_warning(path, name: Optional[str] = None, log: bool = True) -
         if log:
             logger.warning("could not read the integrity record of %s", name or path,
                            exc_info=True)
-        return f"could not read the integrity record of {name or path} ({e})"
+        return f"could not read the integrity record of {name or path} ({exception_reason(e)})"
 
 
 def registry_snapshot() -> dict:

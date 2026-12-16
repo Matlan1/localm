@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // showModelDetail in pages/models.js: the "Integrity scan" row of the model
-// detail. It carries the same mark as the list row (drawn even with the Show
-// model scan marks setting off, because the user opened the details), the
-// label, every detail line and the hint; a finding is the clickable button.
+// detail. It carries the same mark as the list row (drawn also with the Show
+// model scan marks setting off), the label, every detail line and the hint; a
+// finding is the clickable button.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

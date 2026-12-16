@@ -11,7 +11,7 @@ import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./c
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
 import { t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
-import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, refreshModels } from "./models-sidebar.js";
+import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
 import { composerEnterToSend, saveTextFile } from "./settings-perf.js";
 import { execCoderCommand, handleSlashSubmit } from "./slash.js";
@@ -1471,9 +1471,10 @@ export function populateSetupModels() {
     if (m.active) continue;
     const opt = document.createElement("option");
     opt.value = m.name;
-    opt.textContent = m.name;
+    opt.textContent = modelOptionText(m);
     sel.appendChild(opt);
   }
+  sel.onchange = () => warnOnModelPick(sel.value);
 }
 
 // A resume (a "Past sessions here" row, or "Continue last session") for a cwd
@@ -2960,7 +2961,7 @@ export function openSessionControls() {
       for (const m of (modelCache.models || [])) {
         const opt = document.createElement("option");
         opt.value = m.name;
-        opt.textContent = m.name + (m.active ? ` (${t("models.tag.active")})` : "");
+        opt.textContent = modelOptionText(m, m.active ? ` (${t("models.tag.active")})` : "");
         if (m.name === curModel) {
           opt.selected = true;
           foundCur = true;
@@ -2975,6 +2976,7 @@ export function openSessionControls() {
         modelInput.appendChild(opt);
       }
     }
+    modelInput.onchange = () => warnOnModelPick(modelInput.value);
     const modelBtn = el("button", "btn-secondary", t("coder.controls.switchModelBtn"));
     modelBtn.onclick = async () => {
       const chosen = modelInput.value.trim();

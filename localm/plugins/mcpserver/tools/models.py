@@ -42,7 +42,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
         from localm.model_manager import model_scan
         try:
             words = model_scan.state_words(model_scan.integrity_summary(info, path))
-        except Exception:  # noqa: BLE001 - one bad record must not fail the whole listing.
+        except Exception:  # noqa: BLE001 - a record that cannot be read lists as unreadable.
             words = ("scan record unreadable", "warn")
         return f"  scan: {words[0]}" if words else ""
 

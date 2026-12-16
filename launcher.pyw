@@ -330,18 +330,26 @@ def _auth():
         return None
 
 
-def load_model_labels() -> dict:
-    """``{registered name: scan state word}`` for each registered model whose
-    integrity scan state is a problem (``model_scan.problem_state``): ``unsafe
-    file``, ``check file``, ``scan incomplete``, ``scan record unreadable``,
-    ``kept as is`` or ``scan not finished``. A model that was checked clean, was
-    not scanned or was partly checked has no entry. A plain registry read; never
-    raises."""
-    try:
+def _repo_on_path() -> None:
+    """Put the repo folder on ``sys.path`` once."""
+    if str(REPO_DIR) not in sys.path:
         sys.path.insert(0, str(REPO_DIR))
+
+
+def load_model_scan() -> dict:
+    """``{registered name: (scan state word, warning)}`` for each registered
+    model whose integrity scan state is a problem (``model_scan.problem_state``):
+    ``unsafe file``, ``check file``, ``scan incomplete``, ``scan record
+    unreadable``, ``kept as is`` or ``scan not finished``. The warning is the
+    text to show before loading it (``model_scan.pick_warning``), "" when there
+    is none. A model that was checked clean, was not scanned or was partly
+    checked has no entry. Reads the registry and stats each model's files, so
+    call it off the UI thread. Never raises."""
+    try:
+        _repo_on_path()
         from localm.config import load_registry
         from localm.model_manager import _entry_path
-        from localm.model_manager.model_scan import integrity_summary, problem_state
+        from localm.model_manager.model_scan import integrity_summary, pick_warning, problem_state
         out = {}
         for name, entry in load_registry().items():
             ep = _entry_path(entry)
@@ -349,10 +357,12 @@ def load_model_labels() -> dict:
                 continue
             try:
                 problem = problem_state(integrity_summary(entry, Path(ep)))
-            except Exception:  # noqa: BLE001 - one bad record must not blank the list.
+                warning = pick_warning(entry, Path(ep), name) if problem is not None else ""
+            except Exception:  # noqa: BLE001 - a record that cannot be read lists as unreadable.
                 problem = ("unreadable", "scan record unreadable")
+                warning = f"{name}: scan record unreadable; details: localm scan {name}"
             if problem is not None:
-                out[name] = problem[1]
+                out[name] = (problem[1], warning or "")
         return out
     except Exception:
         return {}
@@ -362,26 +372,6 @@ def model_display_name(name: str, label: str | None) -> str:
     """The dropdown entry of model *name*: the scan state word *label* in
     brackets before the name, or the bare name when *label* is empty."""
     return f"[{label}] {name}" if label else name
-
-
-def model_warning(name: str) -> str:
-    """The warning to show before loading the registered model *name*
-    (``model_scan.pick_warning``): the text the load prints when its integrity
-    scan did not finish, could not check everything or found something that was
-    not kept; for a result that is unreadable or kept as is, a line naming that
-    state. Empty when there is nothing to warn about. Never raises."""
-    try:
-        sys.path.insert(0, str(REPO_DIR))
-        from localm.config import load_registry
-        from localm.model_manager import _entry_path
-        from localm.model_manager.model_scan import pick_warning
-        entry = load_registry().get(name)
-        ep = _entry_path(entry)
-        if ep is None:
-            return ""
-        return pick_warning(entry, Path(ep), name) or ""
-    except Exception:
-        return ""
 
 
 def load_models() -> list:
@@ -606,7 +596,7 @@ class Launcher(tk.Tk):
         # holds the registered name.
         self.model_display = tk.StringVar(value=self.model.get())
         self._display_to_name: dict = {}
-        self._model_labels: dict = {}
+        self._model_scan: dict = {}
         self.debug = tk.BooleanVar(value=saved.get("debug", False))
         self.keep_diagnostics = tk.BooleanVar(
             value=saved.get("keep_diagnostics", False))
@@ -935,14 +925,16 @@ class Launcher(tk.Tk):
         plain reload of what's already registered (e.g. right after an import
         that just wrote the registry itself - no folder scan needed to see it)."""
         if not sync:
-            self._apply_models(load_models(), load_model_labels())
+            self._run_in_background(
+                lambda: (load_models(), load_model_scan()),
+                lambda out: self._apply_models(out[0], out[1]))
             return
         self._set_busy(True)
         self._start_ticker("Checking models folder")
 
         def work():
             result, error = sync_models_dir_safe()
-            return result, error, load_models(), load_model_labels()
+            return result, error, load_models(), load_model_scan()
 
         self._run_in_background(
             work, lambda out: self._refresh_done(out[0], out[2], out[1], out[3]))
@@ -981,22 +973,22 @@ class Launcher(tk.Tk):
             return
         done(value)
 
-    def _apply_models(self, models: list, labels: dict | None = None) -> None:
+    def _apply_models(self, models: list, scan: dict) -> None:
         # The "no model" sentinel always leads the list so the Web GUI can be
         # launched with nothing loaded even when usable models are registered.
         # Deduplicates [NO_MODEL_LABEL] + models before it reaches the widget.
-        # *labels* maps a name to its scan state word (load_model_labels()).
+        # *scan* is load_model_scan(): name -> (scan state word, warning).
         seen = set()
         names = []
         for v in [NO_MODEL_LABEL] + models:
             if v not in seen:
                 seen.add(v)
                 names.append(v)
-        self._model_labels = load_model_labels() if labels is None else labels
+        self._model_scan = scan
         self._display_to_name = {}
         values = []
         for n in names:
-            shown = model_display_name(n, self._model_labels.get(n))
+            shown = model_display_name(n, self._model_scan.get(n, ("", ""))[0])
             self._display_to_name[shown] = n
             values.append(shown)
         self.model_box["values"] = values
@@ -1012,8 +1004,8 @@ class Launcher(tk.Tk):
     def _model_changed(self) -> None:
         """Show the selected model's dropdown entry and its scan warning."""
         name = self.model.get()
-        self.model_display.set(model_display_name(name, self._model_labels.get(name)))
-        text = model_warning(name) if name and name != NO_MODEL_LABEL else ""
+        label, text = self._model_scan.get(name, ("", ""))
+        self.model_display.set(model_display_name(name, label))
         if text:
             self.model_warn.configure(text=text)
             self.model_warn.grid()
@@ -1021,10 +1013,10 @@ class Launcher(tk.Tk):
             self.model_warn.grid_remove()
 
     def _refresh_done(self, result, models: list, error: str | None = None,
-                      labels: dict | None = None) -> None:
+                      scan: dict | None = None) -> None:
         self._stop_ticker()
         self._set_busy(False)
-        self._apply_models(models, labels)
+        self._apply_models(models, scan or {})
         if error:
             self.status_msg(f"Could not check the models folder: {error}",
                             error=True)
@@ -1134,16 +1126,15 @@ class Launcher(tk.Tk):
                 msg = out[-1] if out else ""
             except Exception as e:
                 msg = str(e)
-            return ok, msg
+            return ok, msg, load_models(), load_model_scan()
 
         self._run_in_background(
-            work, lambda out: self._register_done(out[0], out[1], before))
+            work, lambda out: self._register_done(out[0], out[1], before, out[2], out[3]))
 
-    def _register_done(self, ok: bool, msg: str, before: set) -> None:
+    def _register_done(self, ok: bool, msg: str, before: set, current: list, scan: dict) -> None:
         self._stop_ticker()
         self._set_busy(False)
-        current = load_models()
-        self._apply_models(current, load_model_labels())
+        self._apply_models(current, scan)
         new = sorted(set(current) - before)
         if ok and new:
             self.model.set(new[0])

@@ -894,8 +894,9 @@ scope) returns registry detail for any registered model: `id`, `object`,
 registry entry records no type, `vision` and `audio_input` when the model's files
 could be inspected, `integrity` (the stored model scan result: `state`, and for a
 fresh result `verdict`, `severity`, `findings`, `incomplete`, `sampled`,
-`scanned_at` and `acknowledged`; the same object the GUI's model list carries) for a
-model the scan covers, `adapters` when LoRA adapters are applied to the loaded
+`scanned_at` and `acknowledged`; the same object the GUI's model list carries; for a key
+without the owner scope the notes in `findings`, `incomplete` and `sampled` have the
+folders of any host path replaced, as the other routes do) for a model the scan covers, `adapters` when LoRA adapters are applied to the loaded
 model, and `peer_route` when an accepted route forwards it to another instance.
 An unregistered `{id}` is a 404.
 

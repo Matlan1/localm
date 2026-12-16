@@ -66,10 +66,12 @@ test("integrityBadgeFor: every state that is not a finding is a small dim icon w
     assert.equal(b.textContent, "", `${name} shows no text`);
     assert.match(b.title, TEXT[name], name);
     assert.match(b.getAttribute("aria-label"), TEXT[name], name);
+    assert.equal(b.tabIndex, 0, `${name} can be reached with the keyboard`);
     assert.ok(b.querySelector("svg"), `${name} has an icon`);
   }
   const sampled = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.sampled });
   assert.match(sampled.title, /32 MiB read/);
+  assert.match(sampled.getAttribute("aria-label"), /32 MiB read/, "a screen reader gets the detail lines too");
   const kept = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.kept });
   assert.match(kept.title, /x/);
 });
@@ -159,10 +161,10 @@ test("integrityBadgeFor: a verdict the page does not know is never drawn as clea
 test("Show model scan marks off: only the marks that say no issue go; a warning and a finding stay", () => {
   const w = load();
   w.setShowScanMarks(false);
-  for (const name of ["missing", "stale", "pending", "sampled", "clean"]) {
+  for (const name of ["missing", "stale", "sampled", "clean"]) {
     assert.equal(w.integrityBadgeFor({ name: "m", integrity: SUBTLE[name] }), null, `${name} is hidden`);
   }
-  for (const name of ["incomplete", "unreadable", "kept"]) {
+  for (const name of ["pending", "incomplete", "unreadable", "kept"]) {
     const b = w.integrityBadgeFor({ name: "m", integrity: SUBTLE[name] });
     assert.ok(b && isMark(b), `${name} still shows with the marks off`);
     assert.match(b.title, TEXT[name], name);

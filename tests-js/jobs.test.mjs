@@ -204,6 +204,26 @@ test("the Model field is a dropdown populated from /api/models", async () => {
     "the dropdown is sourced from GET /api/models, asking for chat models only (type=llm)");
 });
 
+test("the Model dropdown marks a model with a scan problem and warns when it is picked", async () => {
+  const flagged = { name: "bad-model", active: false, scan_problem: "unsafe-file", load_warning: "warn text" };
+  const { win } = makeEnv({ models: [{ name: "chat-model", active: true }, flagged] });
+  const mod = await importJobs();
+  const warned = [];
+  await mod.register({
+    toast: () => {}, authHeaders: () => ({}),
+    modelOptionText: (m, tail) => (m.scan_problem ? "[flagged] " : "") + m.name + (tail || ""),
+    warnOnModelPick: (name, row) => warned.push([name, row && row.load_warning]),
+  });
+  await settle();
+  const sel = win.document.getElementById("jobs-model");
+  const texts = [...sel.options].map((o) => o.textContent);
+  assert.ok(texts.includes("[flagged] bad-model"), texts.join(" | "));
+  assert.ok(texts.includes("chat-model (active)"), "the active tag is kept");
+  sel.value = "bad-model";
+  sel.dispatchEvent(new win.Event("change"));
+  assert.deepEqual(warned, [["bad-model", "warn text"]]);
+});
+
 // --- the rag (knowledge re-sync) task kind ---------------------------------
 // A rag job re-syncs a named collection: the form requires a collection for that
 // kind and no prompt.

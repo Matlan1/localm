@@ -68,19 +68,22 @@ test("sidebar dropdown: picking a flagged model shows its load warning before th
   runScript(w, "window.__onchange = modelSelect.onchange;");
   const seenAtLoad = [];
   const origFetch = w.fetch;
-  w.fetch = async (url, o) => { if (String(url).startsWith("/api/models/load")) seenAtLoad.push(w.document.getElementById("toast").textContent); return origFetch(url, o); };
+  const noticeText = () => { const n = w.document.getElementById("model-scan-warn"); return n.hidden ? "" : n.textContent; };
+  w.fetch = async (url, o) => { if (String(url).startsWith("/api/models/load")) seenAtLoad.push(noticeText()); return origFetch(url, o); };
   await w.__onchange();
   await settle();
   assert.deepEqual(loads, ["bad"]);
-  assert.equal(seenAtLoad[0], warning, "the warning was already shown when the load started");
+  assert.ok(seenAtLoad[0].startsWith(warning), "the warning was already shown when the load started");
+  assert.ok(noticeText().startsWith(warning), "and it stays after the load");
+  assert.equal(w.document.getElementById("toast").className.includes("error"), false, "it is not an error toast");
 });
 
-test("sidebar dropdown: picking a model without a warning shows no scan toast", async () => {
+test("sidebar dropdown: picking a model without a warning shows no scan notice", async () => {
   const w = await open([{ name: "fine", size_bytes: 1 }]);
   const select = w.document.getElementById("model-select");
   select.value = "fine";
   runScript(w, "window.__onchange = modelSelect.onchange;");
   await w.__onchange();
   await settle();
-  assert.doesNotMatch(w.document.getElementById("toast").textContent, /integrity scan/);
+  assert.ok(w.document.getElementById("model-scan-warn").hidden);
 });

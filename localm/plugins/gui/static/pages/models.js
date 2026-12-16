@@ -1083,41 +1083,42 @@ const CAP_TITLE = { vision: "models.cap.visionTitle" };
 
 // Whether the quiet scan marks are drawn (the "Show model scan marks" setting,
 // models_show_scan_marks, sent with every /api/models answer). It hides only the
-// marks that say "no issue" (checked and clean, not scanned, not finished, partly
-// checked). A finding, a scan that could not check everything, an unreadable scan
-// result and a model kept as is always show.
+// marks of a model checked clean, not scanned and partly checked. A finding, a scan
+// that did not finish or could not check everything, an unreadable scan result and
+// a model kept as is always show: the states the load warns about.
 let _showScanMarks = true;
 
-// How each scan state that is not a finding looks: the icon (a shape, so the
-// states differ without colour), the colour class, and whether the mark shows
-// with the setting off. Plain grey is "nothing known": not scanned, not finished,
-// kept as is; green with a check is checked in full with nothing found; a blue
-// half shield is checked in part; an amber alert shield is a scan that could not
-// vouch for the model.
+// How each scan state that is not a finding looks: the icon shape, the colour
+// class, and whether the mark shows with the setting off. A plain grey shield is
+// not scanned or not finished; green with a check is checked with nothing found;
+// a blue half shield is checked in part; an amber alert shield is a scan that
+// could not vouch for the model or a result that cannot be read; a dimmed alert
+// shield is a finding the user kept.
 const SCAN_MARK_LOOK = {
   clean: { icon: "shieldCheck", cls: "scan-mark-clean", always: false },
   missing: { icon: "shield", cls: "", always: false },
   stale: { icon: "shield", cls: "", always: false },
-  pending: { icon: "shield", cls: "", always: false },
+  pending: { icon: "shield", cls: "", always: true },
   sampled: { icon: "shieldHalf", cls: "scan-mark-partial", always: false },
   incomplete: { icon: "shieldAlert", cls: "scan-mark-warn", always: true },
   unreadable: { icon: "shieldAlert", cls: "scan-mark-warn", always: true },
   kept: { icon: "shieldAlert", cls: "scan-mark-kept", always: true },
 };
 
-// The small icon for a scan state that is not a finding: the state's label
-// and hint are its tooltip and its accessible name, so it is noticeable only
-// when looked for and never absent from the page. Null while the marks are
-// switched off, unless the state is one that always shows or *always* is set.
+// The small icon for a scan state that is not a finding. Its tooltip and its
+// accessible name are the state's label, detail lines and hint. Null while the
+// marks are switched off, unless the state always shows or *always* is set.
 function integrityMark(state, labelKey, lines, hintKey, vars, always) {
   const look = SCAN_MARK_LOOK[state];
   if (!_showScanMarks && !look.always && !always) return null;
   const label = t(labelKey);
+  const text = label + "\n" + (lines.length ? lines.join("\n") + "\n" : "") + "\n" + t(hintKey, vars);
   const mark = iconEl(look.icon, look.cls ? "scan-mark " + look.cls : "scan-mark");
   mark.dataset.scanState = state;
   mark.setAttribute("role", "img");
-  mark.setAttribute("aria-label", label);
-  mark.title = label + "\n" + (lines.length ? lines.join("\n") + "\n" : "") + "\n" + t(hintKey, vars);
+  mark.setAttribute("aria-label", text.replace(/\n+/g, ". "));
+  mark.tabIndex = 0;
+  mark.title = text;
   return mark;
 }
 

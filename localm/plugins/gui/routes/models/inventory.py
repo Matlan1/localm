@@ -179,7 +179,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                     rerankers.add(_n)
                 try:
                     summary = _model_scan.integrity_summary(_e, p)
-                except Exception:  # noqa: BLE001 - one bad record must not fail the whole list.
+                except Exception:  # noqa: BLE001 - a record that cannot be read lists as unreadable.
                     logger.warning("could not read the integrity record of %s", _n,
                                    exc_info=True)
                     summary = {"state": _model_scan.STATE_UNREADABLE}
@@ -232,7 +232,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             get_plugin_executor(), _adapter_maps, registry,
             [name for name, _e, _m, _p in rows])
 
-        show_path = None
+        show_path = _hs.path_formatter(request)
         models = []
         for name, entry, mtype, epath in rows:
             size = sizes.get(epath)
@@ -294,11 +294,12 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 row_out["own_code_off"] = True
             # Present for every model the integrity scan covers.
             if name in integrity_results:
-                row_out["integrity"] = integrity_results[name]
+                row_out["integrity"] = _model_scan.scrub_summary(
+                    integrity_results[name], show_path)
             if name in scan_problems:
                 row_out["scan_problem"] = scan_problems[name]
             if name in load_warnings:
-                row_out["load_warning"] = load_warnings[name]
+                row_out["load_warning"] = show_path(load_warnings[name])
             if context_lens.get(name) is not None:
                 row_out["context_length"] = context_lens[name]
             if tool_caps.get(name) is not None:
@@ -314,8 +315,6 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             # path-scrubbed for a caller other than the local operator.
             if missing_flags.get(epath):
                 row_out["missing"] = True
-                if show_path is None:
-                    show_path = _hs.path_formatter(request)
                 row_out["last_path"] = show_path(epath)
             if name in adapter_info:
                 row_out.update(adapter_info[name])

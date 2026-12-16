@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { buildEmptyHint, chat, lsSetScoped } from "./chat.js";
 import { recordGuiError } from "./client-log.js";
-import { $, GIB, SHELL_TOKEN, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, openModal, readSSE, streamJob, toast } from "./helpers.js";
+import { $, GIB, SHELL_TOKEN, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, localizeServerNotes, openModal, readSSE, streamJob, toast } from "./helpers.js";
 import { applyI18n, onLanguageReload, t, tn } from "./i18n.js";
 import { interruptedCount, loadInterrupted, onInterruptedChange, renderInterrupted } from "./interrupted-pulls.js";
 import { refreshPerfEstimate } from "./settings-perf.js";
@@ -1106,12 +1106,38 @@ const SCAN_PROBLEM_LABEL = {
   "not-finished": "models.integrity.pending",
 };
 
-// The dropdown entry of model row *m*: its scan problem in brackets before the
-// name (none for a model without one), then the size.
-function modelOptionText(m) {
-  const size = m.size_bytes ? ` (${(m.size_bytes / GIB).toFixed(1)} GB)` : "";
-  const key = SCAN_PROBLEM_LABEL[m.scan_problem];
-  return (key ? `[${t(key)}] ` : "") + m.name + size;
+// The scan problem of model row *m* in brackets with a trailing space, "" for a
+// model without one.
+export function scanProblemPrefix(m) {
+  const key = m && SCAN_PROBLEM_LABEL[m.scan_problem];
+  return key ? `[${t(key)}] ` : "";
+}
+
+// The entry of model row *m* in any model pick-list: its scan problem in
+// brackets before the name, then *tail*.
+export function modelOptionText(m, tail = "") {
+  return scanProblemPrefix(m) + m.name + tail;
+}
+
+// The notice under the model dropdown that holds the warning of the model last
+// picked (model row *row*, else the row of *name* in modelCache), until it is
+// dismissed or a model without a warning is picked. Every pick-list and every
+// model switch calls it.
+export function warnOnModelPick(name, row = null) {
+  const box = $("model-scan-warn");
+  if (!box) return;
+  const found = row || (modelCache.models || []).find((m) => m.name === name);
+  const text = found && found.load_warning ? localizeServerNotes(found.load_warning) : "";
+  box.replaceChildren();
+  box.hidden = !text;
+  if (!text) return;
+  box.appendChild(el("span", "scan-pick-warn-text", text));
+  const close = el("button", "scan-pick-warn-close", "\u00d7");
+  close.type = "button";
+  close.title = t("models.scanPick.dismiss");
+  close.setAttribute("aria-label", t("models.scanPick.dismiss"));
+  close.onclick = () => { box.hidden = true; box.replaceChildren(); };
+  box.appendChild(close);
 }
 
 /** The model whose load the dropdown and the chat area announce, "" when none.
@@ -1325,7 +1351,7 @@ export async function refreshModels() {
       for (const m of modelCache.models) {
         const opt = document.createElement("option");
         opt.value = m.name;
-        opt.textContent = modelOptionText(m);
+        opt.textContent = modelOptionText(m, m.size_bytes ? ` (${(m.size_bytes / GIB).toFixed(1)} GB)` : "");
         if (!loadingNow && (peerRoute ? m.name === _peerSelected
             : m.active)) opt.selected = true;
         modelSelect.appendChild(opt);
@@ -1811,6 +1837,7 @@ function _declinedSwitch(model) {
 
 export async function switchModel(model, { local = false, activate = true, select = true } = {}) {
   let data;
+  warnOnModelPick(model);
   try {
     const peer = local ? { local: true } : await maybeRoutePeer(model);
     if (peer.routed) return peer.routed;
@@ -2003,8 +2030,6 @@ modelSelect.onchange = async () => {
   // property of the CODE, not just of the DOM attribute, so it holds even if
   // something else ever forces the select's value.
   if (!model) return;
-  const picked = modelCache.models.find((m) => m.name === model);
-  if (picked && picked.load_warning) toast(picked.load_warning);
   try {
     const res = await switchModel(model);
     // Superseded: a newer selection is now loading - stay quiet and let its own
