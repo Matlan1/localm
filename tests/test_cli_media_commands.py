@@ -211,3 +211,29 @@ class TestVideoCmdWorkflowInputs:
         assert result.exit_code == 2
         assert word in result.output
         assert calls == []
+
+
+class TestNativeVideoEndImage:
+    @staticmethod
+    def _native():
+        from types import SimpleNamespace
+        return SimpleNamespace(supports=lambda s, name: name == "SUPPORTS_JOB_OPTIONS")
+
+    def test_the_end_image_goes_to_the_native_backend(self, tmp_path):
+        from localm.cli.media import _workflow_kwargs
+        end = tmp_path / "e.png"
+        end.write_bytes(b"\x89PNG\r\n\x1a\n")
+        out = _workflow_kwargs(self._native(), {}, (), (), {"end_image": str(end)},
+                               native_keys=("end_image",))
+        assert out == {"end_image": end}
+
+    @pytest.mark.parametrize("inputs, sets", [(("Style=__F__",), ()), ((), ("6.shift=8",))])
+    def test_other_inputs_and_fields_are_refused_natively(self, tmp_path, inputs, sets):
+        from localm.cli.media import _workflow_kwargs
+        f = tmp_path / "st.png"
+        f.write_bytes(b"\x89PNG\r\n\x1a\n")
+        inputs = tuple(i.replace("__F__", str(f)) for i in inputs)
+        with pytest.raises(SystemExit) as exc:
+            _workflow_kwargs(self._native(), {}, inputs, sets, {"end_image": None},
+                             native_keys=("end_image",))
+        assert exc.value.code == 2

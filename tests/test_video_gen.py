@@ -595,6 +595,114 @@ class TestVideoInputInventory:
         assert wf["11"]["inputs"]["fps"] == 12
         assert wf["1"]["inputs"]["weight_dtype"] == "fp8_e4m3fn"
 
+    _LORA_INFO = {"LoraLoaderModelOnly": {
+        "input": {"required": {"model": ["MODEL"],
+                               "lora_name": [["style.safetensors", "hi.safetensors"]],
+                               "strength_model": ["FLOAT", {"min": -100.0, "max": 100.0}]}},
+        "output": ["MODEL"], "output_name": ["MODEL"], "output_node": False}}
+
+    @staticmethod
+    def _lora(name, stage="both", strength=0.7):
+        return {"name": name, "file": f"{name}.safetensors", "strength": strength, "stage": stage}
+
+    def _model_path(self, wf, sid):
+        """The node ids the sampler *sid*'s model link passes, sampler side first."""
+        out, link = [], wf[sid]["inputs"]["model"]
+        while isinstance(link, list):
+            out.append(link[0])
+            link = wf[link[0]]["inputs"].get("model")
+        return out
+
+    def test_a_lora_goes_after_the_model_loader_of_each_graph(self):
+        from localm.media import comfy_inputs as ci
+        for graph in ("shipped", "flf", "user"):
+            wf = self._load(graph)
+            chain = ci.sampler_chain(wf, None)
+            roots = ci.model_roots(wf, chain)
+            added = ci.insert_loras(wf, chain, [self._lora("style")], self._LORA_INFO)
+            assert len(added) == len(roots) >= 1, graph
+            for sid in chain:
+                path = self._model_path(wf, sid)
+                lora = path[-2]
+                assert wf[lora]["class_type"] == "LoraLoaderModelOnly", (graph, path)
+                assert wf[lora]["inputs"]["lora_name"] == "style.safetensors"
+                assert wf[lora]["inputs"]["strength_model"] == 0.7
+                assert (path[-1], 0) in roots
+        user = self._load("user")
+        chain = ci.sampler_chain(user, None)
+        ci.insert_loras(user, chain, [self._lora("style")], self._LORA_INFO)
+        assert [user[n]["class_type"] for n in self._model_path(user, chain[0])][-3:] == [
+            "LoraLoaderModelOnly", "LoraLoaderModelOnly", user["1"]["class_type"]]
+
+    def test_a_two_model_chain_takes_a_lora_per_stage(self):
+        from localm.media import comfy_inputs as ci
+        wf = self._load("flf")
+        chain = ci.sampler_chain(wf, None)
+        hi_root, lo_root = ci.model_roots(wf, chain)
+        ci.insert_loras(wf, chain, [self._lora("hi", "high", 0.5), self._lora("style", "low")],
+                        self._LORA_INFO)
+        hi_path, lo_path = self._model_path(wf, chain[0]), self._model_path(wf, chain[-1])
+        assert hi_path[-1] == hi_root[0] and lo_path[-1] == lo_root[0]
+        assert wf[hi_path[-2]]["inputs"]["lora_name"] == "hi.safetensors"
+        assert wf[lo_path[-2]]["inputs"]["lora_name"] == "style.safetensors"
+        assert sum(1 for n in wf.values() if n["class_type"] == "LoraLoaderModelOnly") == 2
+
+    @pytest.mark.parametrize("graph, lora, info, word", [
+        ("shipped", {"stage": "high"}, None, "one diffusion model"),
+        ("flf", {"file": "missing.safetensors"}, None, "does not list"),
+        ("flf", {}, {}, "no LoraLoaderModelOnly"),
+        ("flf", {"stage": "middle"}, None, "stage must be one of"),
+    ])
+    def test_a_lora_the_graph_or_comfyui_cannot_take_is_refused(self, graph, lora, info, word):
+        from localm.media import comfy_inputs as ci
+        wf = self._load(graph)
+        chain = ci.sampler_chain(wf, None)
+        with pytest.raises(ci.WorkflowInputError) as exc:
+            ci.insert_loras(wf, chain, [{**self._lora("style"), **lora}],
+                            self._LORA_INFO if info is None else info)
+        assert word in str(exc.value)
+
+    def test_the_builder_adds_the_requested_loras(self, tmp_path):
+        wf = self._load("flf")
+        info = json.loads((Path(__file__).parent / "fixtures" / "comfy" /
+                           "wan22_flf_object_info.json").read_text(encoding="utf-8"))
+        info.update(self._LORA_INFO)
+        ok, msg, _ = self._build(wf, {"start_image": self._png(tmp_path, "s.png"),
+                                      "end_image": self._png(tmp_path, "e.png")},
+                                 info=info, loras=[self._lora("hi", "high")])
+        assert ok, msg
+        (lora,) = [n for n in wf.values() if n["class_type"] == "LoraLoaderModelOnly"]
+        assert lora["inputs"]["lora_name"] == "hi.safetensors"
+        ok, msg, _ = self._build(self._load("flf"), {}, info=info,
+                                 loras=[self._lora("x", "high") | {"file": "nope"}])
+        assert not ok and "does not list" in msg
+
     def test_user_i2v_workflow_without_its_image_is_refused_by_title(self):
         ok, msg, _ = self._build(self._load("user"), {})
         assert not ok and "Photo" in msg
+
+
+def test_registered_lora_files_resolve_to_the_file_comfyui_lists(monkeypatch, tmp_path):
+    import localm.config as cfg
+    monkeypatch.setattr(cfg, "load_registry", lambda: {
+        "style": {"model_type": "lora", "path": str(tmp_path / "Style v2.safetensors")},
+        "chat": {"model_type": "llm", "path": str(tmp_path / "chat.gguf")}})
+    files, refused = comfy._registered_lora_files([{"name": "style", "strength": 0.4,
+                                                    "stage": "low"}])
+    assert refused is None
+    assert files == [{"name": "style", "file": "Style v2.safetensors", "strength": 0.4,
+                      "stage": "low"}]
+    assert comfy._registered_lora_files([{"name": "chat"}])[1] == "'chat' is not a registered LoRA."
+    assert comfy._registered_lora_files(None) == ([], None)
+
+
+@pytest.mark.parametrize("strength", ["0.5", float("nan"), float("inf"), True, None])
+def test_a_lora_strength_that_is_not_a_finite_number_is_refused(strength):
+    from localm.media import comfy_inputs as ci
+    wf = TestVideoInputInventory._load("flf")
+    chain = ci.sampler_chain(wf, None)
+    lora = {"name": "style", "file": "style.safetensors", "strength": strength, "stage": "both"}
+    with pytest.raises(ci.WorkflowInputError) as exc:
+        ci.insert_loras(wf, chain, [lora], TestVideoInputInventory._LORA_INFO)
+    assert "finite number" in str(exc.value)
+    assert not any(n["class_type"] == "LoraLoaderModelOnly" for n in wf.values())

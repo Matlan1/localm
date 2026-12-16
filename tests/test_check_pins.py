@@ -915,6 +915,8 @@ _NOT_A_VERSION_PIN = {
     "localm/inference/backends/llamacpp/_api.py": "the llama.cpp tag the MTP allowlist was derived from; the "
                                                   "llama bump rewrites it with the pin and a test requires "
                                                   "it to equal the pinned tag",
+    "localm/model_manager/gguf.py": "the llama.cpp tag whose on-demand tensor rule was read; a test requires "
+                                    "the checked builds to be the pinned tag and its ROCm builds",
     "localm/inference/residency.py": "a lock for pinned (resident) models",
     "localm/inference/backends/llamacpp/_sizing.py": "the commit room kept free when weights held in "
                                                      "system RAM stay pinned, not a version",

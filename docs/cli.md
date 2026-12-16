@@ -404,7 +404,7 @@ base model; they are not supported for HuggingFace-format models.
 ### List and remove
 
 ```bash
-localm list [--type TYPE]       # registered models, optionally filtered by type
+localm list [--type TYPE]       # registered models (with the state of each model's integrity scan), optionally filtered by type
 localm models                   # available shortcuts
 localm rm MODEL [--yes]         # alias-aware removal
 localm relocate MODEL NEW_PATH  # re-point a moved model and its aliases to the new file
@@ -765,20 +765,25 @@ count is treated as a partial offload even when it covers every layer), localm r
 system RAM (the token embeddings, and any MoE experts kept off the GPU) into
 memory when they fit available RAM with 2 GiB to spare (inside a container,
 its memory limit counts). When they do not fit available RAM but fit what the
-machine can still commit (RAM plus free page file) with 2 GiB to spare, they are
+machine can still commit with 2 GiB to spare (on Windows RAM plus free page file,
+on Linux available memory plus free swap, inside a container only its own memory
+limit and the swap it may use; macOS has no such figure) and fit physical RAM, they are
 read into plain memory instead of mapping the file, so loading does not stall
-the desktop. How much of what is read is pinned is described in
+the desktop. A read beyond the RAM that is free says so before the load starts
+(the system moves other programs' memory to disk to make room), and a read that
+fails for lack of memory is run again with the file memory-mapped and the load
+says that too. A table the runtime keeps mapped either way is not counted. How much of what is read is pinned is described in
 [docs/gpu-setup.md](gpu-setup.md#unpinned-host-weights-when-loading-a-large-model-freezes-the-desktop).
 When even the page file cannot hold them, the model is memory-mapped as before; the
 desktop may stall for several seconds while such a load reads the file, the
 debug log says so, and the load output says:
 
 ```
-  mmap on: model may not fit in available RAM, running from disk-backed memory, first tokens slower
+  mmap on: the model may not fit in available RAM, so llama.cpp memory-maps the model file: the weights are read from disk when first used and can be dropped again while memory is short, so generation is slower than with the weights in memory
 ```
 
-Reads then come from disk until the pages are cached, which is why the first
-tokens are slower. (When MoE experts kept in system RAM or a draft model on the
+Reads then come from disk until the pages are cached, and a page can be dropped
+again while memory is short. (When MoE experts kept in system RAM or a draft model on the
 CPU are part of it and the weights the CPU reads while generating do not fit
 either, the warning described below is printed before the load instead of this
 line.) A model split between GPU and CPU, a load on a machine with
@@ -974,7 +979,7 @@ localm coder doctor --model mymodel                       # check the model serv
 
 - `-m/--model` (or `LOCALCODER_MODEL`), `-u/--url` (or `LOCALCODER_URL`), `-k/--api-key` (default `localm`, or `LOCALM_API_KEY`; a `require_auth` server needs the real key), `-p/--port` for the auto-started server (first free in 8642-8741), `-c/--cwd`.
 - `--no-server` starts no server; `--new` starts a dedicated one instead of attaching to the one already running for the project. When no server runs for the project but another localm of the same home runs for a different folder and already has the requested model loaded, `coder` offers to use that copy instead of loading a second one: it names the folder and port, and Yes is the default. Answering No loads its own copy; `--new` never asks. In a run with no terminal (a one-shot TASK with piped output, `--ci`, `--output-format json|jsonl`) it uses that copy without asking. The attach reads the other instance's model list, never switches or unloads its model, asks it for no larger context window than a request needs, and sends that instance's credential only after the answer; the files and tools stay in this run's own project folder. Attached to that server while it holds another model, `coder` switches it to `--model` and says so; if the server cannot load it, `coder` says why and its requests still name the model, so the server tries again on the first one.
-- `--max-turns` (the turn limit per task: default 40, 0 for no limit) and `--max-tokens` (default 2048) may also come from `.localcoder/config.toml`; `--temperature`. The coder asks a localm server, one reached with `--url` included, for the repeat penalty of the Coding repeat penalty setting (`coding_repeat_penalty`, 1.0 by default: no penalty, because code repeats tokens by nature); set `repeat_penalty = <positive number>` in `.localcoder/config.toml` to use another value for one project (a value that is not a positive number is ignored with a warning). The general Repeat penalty setting does not apply to the coder. A task that has used all its turns asks you whether to give it more turns: always in an interactive session (also with `--yes`, which approves tool calls, not turns), and in a one-shot TASK at a terminal unless it runs with `--yes` (or `auto_approve = true` in `.localcoder/config.toml`), `--ci` or json/jsonl output. Answer Enter for as many turns again, a number, 0 for no limit, or `n` to stop; the GUI coder asks the same on a card. A stopped task, or one nobody could ask, gets one closing account from the model of what is done and what is not; a task you stopped counts as stopped by you, and one nobody could ask ends as not finished and says how to raise the limit. A tool call cut off at the default `--max-tokens` raises that limit once, to double, for the rest of the run; a limit you set is kept. `--verbose` prints the tools' output, in a one-shot run on stderr (the first 40 lines of each).
+- `--max-turns` (the turn limit per task: default 40, 0 for no limit) and `--max-tokens` may also come from `.localcoder/config.toml`; `--temperature`. Without `--max-tokens` a reply has the server's limit (its `max_tokens` setting on a localm server); when a reply is cut off in the middle of a call or an answer, the limit grows, on a localm server to all the room the context window leaves. A limit you set is kept. The coder asks a localm server, one reached with `--url` included, for the repeat penalty of the Coding repeat penalty setting (`coding_repeat_penalty`, 1.0 by default: no penalty, because code repeats tokens by nature); set `repeat_penalty = <positive number>` in `.localcoder/config.toml` to use another value for one project (a value that is not a positive number is ignored with a warning). The general Repeat penalty setting does not apply to the coder. A task that has used all its turns asks you whether to give it more turns: always in an interactive session (also with `--yes`, which approves tool calls, not turns), and in a one-shot TASK at a terminal unless it runs with `--yes` (or `auto_approve = true` in `.localcoder/config.toml`), `--ci` or json/jsonl output. Answer Enter for as many turns again, a number, 0 for no limit, or `n` to stop; the GUI coder asks the same on a card. A stopped task, or one nobody could ask, gets one closing account from the model of what is done and what is not; a task you stopped counts as stopped by you, and one nobody could ask ends as not finished and says how to raise the limit. `--verbose` prints the tools' output, in a one-shot run on stderr (the first 40 lines of each).
 - `-y/--yes` auto-approves destructive tool calls (when the model writes calls outside the `<tool_call>` format it is asked about each one whether it meant it to run: a call it meant counts as written in the format, a call it calls an example does not run, and without a clear answer the call is asked about, or denied in an unattended run; a call that stands only in the model's reasoning, or that localm also finds, in a notation it reads, in text the user did not write, such as a file or a tool result, is asked about or denied, and a refused one is not asked about again in that task; a call the model rewrites from another notation, and a call it writes in the `<tool_call>` format or as a reply that is nothing but the call, are not matched against such text), `--interactive-confirm` (with `--yes` or `auto_approve`) still asks before every tool that runs code (`run_shell`, `run_shell_background`, `run_tests`, an untrusted MCP server's tools), `--dry-run` runs without executing destructive or code-running tools.
 - `--allow-network` lets an unattended run (a TASK, nobody to confirm) use `fetch_url`, `web_search`, the browser tools and `git_push` without asking while `net_mode` is `ask`; without it they are denied, unless the `coder_unattended_network` setting is `allow` (`localm config coder_unattended_network allow`, or Settings > Plugins > Coder). It covers that run only. `net_mode` `off` still refuses them, and an interactive session still asks.
 - A one-shot TASK exits 0 when it finished and 1 when it did not (the turn limit, a circuit breaker, a tool call denied for want of `--yes`, a failed `--until` check); it then prints one line on stderr saying how it ended and how to continue. A run you stopped yourself exits 0. `--resume` with a value that cannot be a session id (a task typed right after the flag) exits 2 before anything starts.
@@ -1019,7 +1024,7 @@ terminal offers; its plan-mode tools work through the plan card (see [gui.md](gu
 | `exit_plan_mode` | Present the plan for approval and leave plan mode when approved | no | no |
 | `search_tools` | Return the full usage of tools the prompt lists by name only | no | no |
 | `read_output` | Read back a tool output that was too long to show in full, by line range or regex | no | yes |
-| `write_file` | Write or overwrite a file | yes | yes |
+| `write_file` | Write a new file or replace a whole one. It does not run when it would drop lines the model does not have in its context, or would leave a much shorter file without `allow_shrink` | yes | yes |
 | `edit_file` | Replace the first occurrence of exact text | yes | yes |
 | `edit_files` | Apply the same exact-string edit across several files, all-or-nothing | yes | yes |
 | `edit_notebook_cell` | Replace one cell's source in a `.ipynb` | yes | yes |

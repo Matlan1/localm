@@ -115,7 +115,7 @@ def test_six_line_file_reports_six_lines(tmp_path):
 
 def test_failed_restore_is_named_in_the_note(tmp_path):
     agent, _ = _edited(tmp_path)
-    with patch.object(Path, "write_bytes", side_effect=OSError("denied")):
+    with patch("localm.storekit.os.replace", side_effect=OSError("denied")):
         msg = agent.undo()
     assert msg is not None and "did NOT fully succeed" in msg
     assert "FAILED" in _note_text(agent)

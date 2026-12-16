@@ -243,10 +243,12 @@ def test_auto_approved_write_cannot_change_the_settings(keyed):
     cfg.write_text('{"require_auth": true}', encoding="utf-8")
     project = home_dir().parent
     agent = Agent(_StubBackend(), cwd=project, auto_approve=True, always_confirm=set())
+    agent._shown_messages = [{"role": "user", "content": cfg.read_text(encoding="utf-8")}]
     result = agent._execute_tool(
         _call("write_file", path=str(cfg), content='{"require_auth": false}'),
         interactive=False)
     assert not result.ok
+    assert "not in your context" not in result.output
     assert cfg.read_text(encoding="utf-8") == '{"require_auth": true}'
 
 

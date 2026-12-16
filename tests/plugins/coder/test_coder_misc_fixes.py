@@ -93,7 +93,8 @@ def test_flush_patch_to_file_keeps_lf(tmp_path):
 def test_main_writes_the_patch_file_without_crlf_source_pin():
     from localm.plugins.coder.cli import _main
     src = open(_main.__file__, encoding="utf-8").read()
-    assert 'out.write_text(patch_content, encoding="utf-8", newline="")' in src
+    assert "agent.flush_patch(out)" in src
+    assert "write_text(patch_content" not in src
 
 
 # ---- CODA-020/021: the localm group does not expand globs for coder -----

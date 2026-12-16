@@ -11,6 +11,8 @@ Three properties:
 
 from unittest.mock import patch
 
+from localm.storekit import replace_file
+from localm.plugins.coder.tools import files as files_module
 from localm.plugins.coder.tools import (
     tool_edit_file,
     tool_read_file,
@@ -38,25 +40,40 @@ class TestSearchReplacePartialWriteHonesty:
 
     def test_write_failure_reports_partial_apply(self, tmp_path):
         cwd = self._project(tmp_path)
-        real_write = type(cwd).write_text
         calls = {"n": 0}
 
-        def failing_write(self, *args, **kwargs):
+        def failing_write(path, data):
             calls["n"] += 1
             if calls["n"] == 2:                       # second file's write fails
                 raise OSError("disk full")
-            return real_write(self, *args, **kwargs)
+            return replace_file(path, data)
 
-        with patch.object(type(cwd), "write_text", failing_write):
+        with patch.object(files_module, "replace_file", failing_write):
+            r = tool_search_replace(cwd, pattern="old", replacement="new",
+                                    glob="*.txt")
+        assert r.ok is False
+        assert "no file was changed" in r.output
+        assert "PARTIAL APPLY" not in r.output
+        assert all((cwd / f"f{i}.txt").read_text(encoding="utf-8").count("new") == 0
+                   for i in range(3))
+
+    def test_a_failed_put_back_reports_the_files_left_changed(self, tmp_path):
+        cwd = self._project(tmp_path)
+        calls = {"n": 0}
+
+        def failing_write(path, data):
+            calls["n"] += 1
+            if calls["n"] >= 2:                       # the second write and the put back
+                raise OSError("disk full")
+            return replace_file(path, data)
+
+        with patch.object(files_module, "replace_file", failing_write):
             r = tool_search_replace(cwd, pattern="old", replacement="new",
                                     glob="*.txt")
         assert r.ok is False
         assert "PARTIAL APPLY" in r.output
-        assert "1 of 3 file(s)" in r.output
         assert "Modified: f0.txt" in r.output
-        assert "NOT modified:" in r.output
-        assert "f1.txt" in r.output.split("NOT modified:")[1]
-        assert "f2.txt" in r.output.split("NOT modified:")[1]
+        assert "Not put back: f0.txt" in r.output
         # The filesystem really is in the reported state.
         assert (cwd / "f0.txt").read_text(encoding="utf-8") == "new value\n"
         assert (cwd / "f1.txt").read_text(encoding="utf-8") == "old value\n"
@@ -69,16 +86,15 @@ class TestSearchReplacePartialWriteHonesty:
     def test_first_write_failure_reports_zero_modified(self, tmp_path):
         cwd = self._project(tmp_path, n=2)
 
-        def always_fail(self, *args, **kwargs):
+        def always_fail(path, data):
             raise OSError("read-only filesystem")
 
-        with patch.object(type(cwd), "write_text", always_fail):
+        with patch.object(files_module, "replace_file", always_fail):
             r = tool_search_replace(cwd, pattern="old", replacement="new",
                                     glob="*.txt")
         assert r.ok is False
-        assert "0 of 2 file(s)" in r.output
+        assert "no file was changed" in r.output
         assert "Modified:" not in r.output          # nothing was written
-        assert "NOT modified:" in r.output
         assert r.changes is None                    # nothing to track - nothing changed
 
     def test_all_writes_succeed_unchanged(self, tmp_path):
@@ -209,3 +225,29 @@ class TestReadFileEmptyWithRange:
         r = tool_read_file(tmp_path, "three.txt", offset=2, limit=2)
         assert r.ok is True
         assert "<lines>2-3 of 3</lines>" in r.output
+
+
+class TestSearchReplaceKeepsTrackOfAFileItCouldNotRestore:
+    def test_the_file_whose_own_write_and_put_back_both_failed_is_reported_and_tracked(self, tmp_path):
+        import os
+        from pathlib import Path
+
+        (tmp_path / "a.py").write_bytes(b"alpha = 1\nbeta = 2\ngamma = 3\n")
+        os.link(tmp_path / "a.py", tmp_path / "a_link.txt")
+        calls = {"n": 0}
+
+        def cut_then_fail(self, data):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                with open(self, "wb") as fh:
+                    fh.write(data[:10])
+            raise OSError(5, "I/O error")
+
+        with patch.object(Path, "write_bytes", cut_then_fail):
+            r = tool_search_replace(tmp_path, pattern="beta", replacement="delta", glob="a.py")
+        assert (tmp_path / "a.py").read_bytes() == b"alpha = 1\n"          # the cut it was left in
+        assert r.ok is False
+        assert "PARTIAL APPLY" in r.output and "a.py" in r.output.split("Modified:")[1]
+        assert "no file was changed" not in r.output
+        assert r.changes and r.changes[0][0] == "a.py"
+        assert r.changes[0][1] == b"alpha = 1\nbeta = 2\ngamma = 3\n"

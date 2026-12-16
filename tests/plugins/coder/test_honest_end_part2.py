@@ -119,6 +119,7 @@ def test_a_pre_existing_test_file_deleted_by_the_run_is_still_flagged(tmp_path):
                                           encoding="utf-8")
     agent = _make_agent(tmp_path, auto_approve=True, self_verify=False)
     result = _run(agent, "rewrite", [
+        _call("read_file", path="test_old.py"),
         _call("write_file", path="test_old.py", content="def test_a():\n    pass\n"),
         _remove("test_old.py"),
         "Done."])
@@ -136,6 +137,7 @@ def test_the_sensitive_files_notice_prints_once_on_a_one_shot(tmp_path):
     with patch.object(display, "console",
                       Console(file=shown, width=200, force_terminal=False)):
         final = _run(agent, "rewrite", [
+            _call("read_file", path="test_keep.py"),
             _call("write_file", path="test_keep.py", content="def test_a():\n    pass\n"),
             "Done."])
         runner.finish_agent(agent)
@@ -149,6 +151,7 @@ def test_the_sensitive_files_notice_is_in_the_final_text_for_an_event_sink(tmp_p
     agent = _make_agent(tmp_path, auto_approve=True, self_verify=False)
     agent.on_event = lambda event: None
     final = _run(agent, "rewrite", [
+        _call("read_file", path="test_keep.py"),
         _call("write_file", path="test_keep.py", content="def test_a():\n    pass\n"),
         "Done."])
     assert final.count("review these by hand") == 1

@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { buildEmptyHint, chat, lsSetScoped } from "./chat.js";
 import { recordGuiError } from "./client-log.js";
-import { $, GIB, SHELL_TOKEN, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, openModal, readSSE, streamJob, toast } from "./helpers.js";
+import { $, GIB, SHELL_TOKEN, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, localizeServerNotes, openModal, readSSE, streamJob, toast } from "./helpers.js";
 import { applyI18n, onLanguageReload, t, tn } from "./i18n.js";
 import { interruptedCount, loadInterrupted, onInterruptedChange, renderInterrupted } from "./interrupted-pulls.js";
 import { refreshPerfEstimate } from "./settings-perf.js";
@@ -1096,6 +1096,80 @@ window.refreshInstallGateIfOpen = function () {
 
 export let modelCache = { models: [], active: "" };
 
+// Label key of each scan problem a /api/models row names in `scan_problem`.
+const SCAN_PROBLEM_LABEL = {
+  "unsafe-file": "models.integrity.findings",
+  "check-file": "models.integrity.check",
+  "incomplete": "models.integrity.incomplete",
+  "unreadable": "models.integrity.unreadable",
+  "kept": "models.integrity.kept",
+  "not-finished": "models.integrity.pending",
+};
+
+// The scan problem of model row *m* in brackets with a trailing space, "" for a
+// model without one.
+export function scanProblemPrefix(m) {
+  const key = m && SCAN_PROBLEM_LABEL[m.scan_problem];
+  return key ? `[${t(key)}] ` : "";
+}
+
+// The entry of model row *m* in any model pick-list: its scan problem in
+// brackets before the name, then *tail*.
+export function modelOptionText(m, tail = "") {
+  return scanProblemPrefix(m) + m.name + tail;
+}
+
+// Warning notices that are showing, notice element -> the warning as the server
+// wrote it; they are painted again in the new language on a language change.
+const _pickNotices = new Map();
+// The notice made beside a control, control -> notice element.
+const _localPickNotices = new WeakMap();
+
+function _paintPickNotice(box, raw) {
+  box.replaceChildren();
+  box.hidden = !raw;
+  if (!raw) { _pickNotices.delete(box); return; }
+  _pickNotices.set(box, raw);
+  box.appendChild(el("span", "scan-pick-warn-text", localizeServerNotes(raw)));
+  const close = el("button", "scan-pick-warn-close", "\u00d7");
+  close.type = "button";
+  close.title = t("models.scanPick.dismiss");
+  close.setAttribute("aria-label", t("models.scanPick.dismiss"));
+  close.onclick = () => _paintPickNotice(box, "");
+  box.appendChild(close);
+}
+
+document.addEventListener("localm:language", () => {
+  for (const [box, raw] of [..._pickNotices]) {
+    if (box.isConnected && !box.hidden) _paintPickNotice(box, raw);
+    else _pickNotices.delete(box);
+  }
+});
+
+// The warning of the model last picked (model row *row*, else the row of *name*
+// in modelCache), until it is dismissed or a model without a warning is picked.
+// It shows in the notice under the sidebar dropdown, or with *anchor* (the
+// control the pick was made on) in a notice right after that control. Every
+// pick-list and every model switch calls it.
+export function warnOnModelPick(name, row = null, anchor = null) {
+  const found = row || (modelCache.models || []).find((m) => m.name === name);
+  const raw = found && found.load_warning ? found.load_warning : "";
+  let box = anchor ? _localPickNotices.get(anchor) : $("model-scan-warn");
+  if (anchor && raw && (!box || !box.isConnected)) {
+    box = el("div", "scan-pick-warn scan-pick-warn-local");
+    box.setAttribute("role", "alert");
+    anchor.insertAdjacentElement("afterend", box);
+    _localPickNotices.set(anchor, box);
+  }
+  if (box) _paintPickNotice(box, raw);
+}
+
+// Hides the notice under the sidebar dropdown.
+export function clearModelPickWarning() {
+  const box = $("model-scan-warn");
+  if (box) _paintPickNotice(box, "");
+}
+
 /** The model whose load the dropdown and the chat area announce, "" when none.
  *  A load that leaves the answering model as it is (a load beside, a reload of a
  *  model that is not the active one) is not announced as the selection. */
@@ -1307,8 +1381,7 @@ export async function refreshModels() {
       for (const m of modelCache.models) {
         const opt = document.createElement("option");
         opt.value = m.name;
-        const size = m.size_bytes ? ` (${(m.size_bytes / GIB).toFixed(1)} GB)` : "";
-        opt.textContent = m.name + size;
+        opt.textContent = modelOptionText(m, m.size_bytes ? ` (${(m.size_bytes / GIB).toFixed(1)} GB)` : "");
         if (!loadingNow && (peerRoute ? m.name === _peerSelected
             : m.active)) opt.selected = true;
         modelSelect.appendChild(opt);
@@ -1792,12 +1865,16 @@ function _declinedSwitch(model) {
   return { status: "cancelled", reason: "declined by user", model };
 }
 
-export async function switchModel(model, { local = false, activate = true, select = true } = {}) {
+export async function switchModel(model, { local = false, activate = true, select = true, anchor = null } = {}) {
   let data;
   try {
     const peer = local ? { local: true } : await maybeRoutePeer(model);
-    if (peer.routed) return peer.routed;
+    if (peer.routed) {
+      clearModelPickWarning();
+      return peer.routed;
+    }
     if (peer.cancelled) return _declinedSwitch(model);
+    warnOnModelPick(model, null, anchor);
     if (select) {
       _peerSelected = null;
       _storePeerSelected();
@@ -1942,17 +2019,22 @@ function _markUnloaded(model) {
 // naming the per-token RAM read (moe_ram_read_bytes). res.mmap_from_disk marks a
 // model that may not fit in available RAM and runs from disk-backed memory,
 // res.mmap_cpu_from_disk one whose CPU layers read it from disk on every token.
-// res.mmap_ram_short marks a use_mmap off load larger than available RAM; its
-// warning is res.mmap_note. A res.mmap_cpu_from_disk load with
-// res.mmap_cpu_read_bytes and res.mmap_ram_available_bytes names both sizes.
+// res.mmap_ram_short marks a use_mmap off load larger than available RAM, and
+// res.mmap_read_beyond_ram an auto load read into memory beyond the free RAM,
+// res.mmap_read_failed an auto read that failed so the model was memory-mapped
+// instead; each warning is res.mmap_note. A res.mmap_cpu_from_disk load with
+// res.mmap_cpu_read_bytes, res.mmap_ram_available_bytes and res.mmap_headroom_bytes names
+// all three sizes.
 export function toastLoadResult(res, model, head = t("models.switch.doneToast", { model })) {
   const fromDisk = !!(res && res.mmap_from_disk);
   const cpuFromDisk = !!(res && res.mmap_cpu_from_disk);
   const gib = (n) => (n / 1024 ** 3).toFixed(1);
-  const sized = cpuFromDisk && res.mmap_cpu_read_bytes > 0 && res.mmap_ram_available_bytes >= 0;
+  const sized = cpuFromDisk && res.mmap_cpu_read_bytes > 0 && res.mmap_ram_available_bytes >= 0
+    && res.mmap_headroom_bytes >= 0;
   const diskNote = sized
     ? t("models.switch.mmapCpuFromDiskSized", {
-      read: gib(res.mmap_cpu_read_bytes), avail: gib(res.mmap_ram_available_bytes) })
+      read: gib(res.mmap_cpu_read_bytes), avail: gib(res.mmap_ram_available_bytes),
+      headroom: String(Math.round(res.mmap_headroom_bytes / 1024 ** 3)) })
     : t(cpuFromDisk ? "models.switch.mmapCpuFromDisk" : "models.switch.mmapFromDisk");
   const moeText = res && res.moe_cpu_layers > 0
     ? (res.moe_ram_read_bytes > 0
@@ -1962,15 +2044,18 @@ export function toastLoadResult(res, model, head = t("models.switch.doneToast", 
       : t("models.switch.moePlacementNoRead", {
         moe: res.moe_cpu_layers, total: res.gpu_layers_total }))
     : "";
-  const extra = fromDisk ? `; ${diskNote}`
-    : (res && res.mmap_ram_short && res.mmap_note ? `; ${res.mmap_note}` : "");
+  const readFailed = !!(res && res.mmap_read_failed && res.mmap_note);
+  const readBeyond = !!(res && res.mmap_read_beyond_ram && res.mmap_note);
+  const extra = readFailed ? `; ${res.mmap_note}`
+    : fromDisk ? `; ${diskNote}`
+      : (res && (res.mmap_ram_short || readBeyond) && res.mmap_note ? `; ${res.mmap_note}` : "");
   if (res && res.degraded && res.gpu_layers_offloaded < res.gpu_layers_total) {
     const parts = [t("models.switch.layersOnGpu", { offloaded: res.gpu_layers_offloaded, total: res.gpu_layers_total })];
     if (moeText) parts.push(moeText);
     toast(`${head} (${t("models.switch.slower", { parts: parts.join("; ") })}${extra})`, true);
   } else if (res && res.degraded && moeText) {
     toast(`${head} (${moeText}${extra})`, !!extra);
-  } else if (res && res.mmap_ram_short && res.mmap_note) {
+  } else if (res && (res.mmap_ram_short || readBeyond || readFailed) && res.mmap_note) {
     toast(`${head} (${res.mmap_note})`, true);
   } else if (fromDisk) {
     toast(`${head} (${diskNote})`, true);

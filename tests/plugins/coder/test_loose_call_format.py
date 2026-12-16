@@ -81,6 +81,12 @@ def _xml(tool: str, **args) -> str:
     return "<tool_call>\n" + json.dumps({"name": tool, "args": args}) + "\n</tool_call>"
 
 
+def _replies_were(backend, tokens: int = 100) -> None:
+    """*backend* reports each reply as *tokens* long, which is the reply limit
+    a run with none of its own is taken to have met."""
+    backend.last_usage = {"completion_tokens": tokens}
+
+
 def _texts(agent, role) -> list[str]:
     return [str(m["content"]) for m in agent._messages if m["role"] == role]
 
@@ -250,7 +256,7 @@ def test_the_question_is_held_to_its_two_answers_by_a_grammar(tmp_path):
     from localm.plugins.coder.agent.context import _answer_grammar
     reply = "Writing.\n" + _loose("write_file", path="a.txt", content="1")
     backend = _Backend([reply, "Done."], check="<think>\nyes\n</think>\n[run]")
-    _agent(tmp_path, backend, max_tokens=9, max_tokens_explicit=False).run_task("create a.txt")
+    _agent(tmp_path, backend, max_tokens=9).run_task("create a.txt")
     assert backend.check_kw["grammar"] == _answer_grammar(("[run]", "[example]"))
     assert '("[run]" | "[example]")' in backend.check_kw["grammar"]
     assert "max_tokens" not in backend.check_kw
@@ -1419,13 +1425,14 @@ def test_a_flood_of_openers_stays_cheap():
 
 def test_a_cut_off_call_is_reported_as_cut_off_with_the_limit(tmp_path):
     backend = _Backend([HALF_XML, _xml("write_file", path="big.py", content="x = 1"), "Done."])
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False)
+    _replies_were(backend)
+    agent = _agent(tmp_path, backend)
     agent.run_task("write big.py")
     note = [t for t in _texts(agent, "user") if "ended in the middle of the write_file call" in t]
     assert len(note) == 1
     assert "at most 100 tokens" in note[0] and "200 tokens from here on" in note[0]
     assert "must be valid JSON" not in note[0]
-    assert [kw["max_tokens"] for _m, kw in backend.calls] == [100, 200, 200]
+    assert [kw.get("max_tokens") for _m, kw in backend.calls] == [None, 200, 200]
     assert (tmp_path / "big.py").exists()
 
 
@@ -1433,7 +1440,8 @@ def test_a_cut_off_call_after_broken_ones_still_gets_its_chance(tmp_path):
     broken = FENCE + 'json\n{"name": "write_file", "args": {"path": "b", "content": "a".join(x)}}\n' + FENCE
     backend = _Backend([broken, broken + " ", HALF_XML,
                         _xml("write_file", path="big.py", content="x = 1"), "Done."])
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False)
+    _replies_were(backend)
+    agent = _agent(tmp_path, backend)
     agent.run_task("write big.py")
     assert (tmp_path / "big.py").exists()
     assert sum("ended in the middle of" in t for t in _texts(agent, "user")) == 1
@@ -1442,16 +1450,17 @@ def test_a_cut_off_call_after_broken_ones_still_gets_its_chance(tmp_path):
 
 def test_the_limit_is_raised_at_each_cut_and_only_for_the_run(tmp_path):
     backend = _Backend([HALF_XML, HALF_XML, "I could not write it.", "Hello."])
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False)
+    _replies_were(backend)
+    agent = _agent(tmp_path, backend)
     agent.run_task("write big.py")
     agent.run_task("say hello")
-    assert [kw["max_tokens"] for _m, kw in backend.calls][:3] == [100, 200, 400]
-    assert backend.calls[-1][1]["max_tokens"] == 100
+    assert [kw.get("max_tokens") for _m, kw in backend.calls][:3] == [None, 200, 400]
+    assert backend.calls[-1][1].get("max_tokens") is None
 
 
 def test_a_limit_the_user_set_is_not_raised(tmp_path):
     backend = _Backend([HALF_XML, "I could not write it."])
-    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=True)
+    agent = _agent(tmp_path, backend, max_tokens=100)
     agent.run_task("write big.py")
     assert {kw["max_tokens"] for _m, kw in backend.calls} == {100}
 

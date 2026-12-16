@@ -441,7 +441,7 @@ class TestTurnMarkers:
         raw = ('<tool_call>\n{"name": "run_shell", "arguments": '
                '{"command": "echo <|im_middle|> x"}}\n</tool_call>')
         [c] = parse_tool_calls(scrubbed(raw), NAMES)
-        assert c.args == {"command": "echo  x"}
+        assert c.args == {"command": "echo <|im_middle|> x"}
 
     def test_a_call_quoted_in_foreign_text_is_found_in_every_notation(self):
         from localm.plugins.coder.parser import calls_standing_in
