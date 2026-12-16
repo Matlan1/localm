@@ -1942,8 +1942,10 @@ function _markUnloaded(model) {
 // naming the per-token RAM read (moe_ram_read_bytes). res.mmap_from_disk marks a
 // model that may not fit in available RAM and runs from disk-backed memory,
 // res.mmap_cpu_from_disk one whose CPU layers read it from disk on every token.
-// res.mmap_ram_short marks a use_mmap off load larger than available RAM; its
-// warning is res.mmap_note. A res.mmap_cpu_from_disk load with
+// res.mmap_ram_short marks a use_mmap off load larger than available RAM, and
+// res.mmap_read_beyond_ram an auto load read into memory beyond the free RAM,
+// res.mmap_read_failed an auto read that failed so the model was memory-mapped
+// instead; each warning is res.mmap_note. A res.mmap_cpu_from_disk load with
 // res.mmap_cpu_read_bytes, res.mmap_ram_available_bytes and res.mmap_headroom_bytes names
 // all three sizes.
 export function toastLoadResult(res, model, head = t("models.switch.doneToast", { model })) {
@@ -1965,15 +1967,18 @@ export function toastLoadResult(res, model, head = t("models.switch.doneToast", 
       : t("models.switch.moePlacementNoRead", {
         moe: res.moe_cpu_layers, total: res.gpu_layers_total }))
     : "";
-  const extra = fromDisk ? `; ${diskNote}`
-    : (res && res.mmap_ram_short && res.mmap_note ? `; ${res.mmap_note}` : "");
+  const readFailed = !!(res && res.mmap_read_failed && res.mmap_note);
+  const readBeyond = !!(res && res.mmap_read_beyond_ram && res.mmap_note);
+  const extra = readFailed ? `; ${res.mmap_note}`
+    : fromDisk ? `; ${diskNote}`
+      : (res && (res.mmap_ram_short || readBeyond) && res.mmap_note ? `; ${res.mmap_note}` : "");
   if (res && res.degraded && res.gpu_layers_offloaded < res.gpu_layers_total) {
     const parts = [t("models.switch.layersOnGpu", { offloaded: res.gpu_layers_offloaded, total: res.gpu_layers_total })];
     if (moeText) parts.push(moeText);
     toast(`${head} (${t("models.switch.slower", { parts: parts.join("; ") })}${extra})`, true);
   } else if (res && res.degraded && moeText) {
     toast(`${head} (${moeText}${extra})`, !!extra);
-  } else if (res && res.mmap_ram_short && res.mmap_note) {
+  } else if (res && (res.mmap_ram_short || readBeyond || readFailed) && res.mmap_note) {
     toast(`${head} (${res.mmap_note})`, true);
   } else if (fromDisk) {
     toast(`${head} (${diskNote})`, true);

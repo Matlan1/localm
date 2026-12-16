@@ -245,6 +245,40 @@ test("a use_mmap off load larger than available RAM warns with the server's note
   assert.ok(toastEl.className.includes("error"));
 });
 
+test("an auto load read into memory beyond the free RAM warns with the server's note", async () => {
+  const { window } = loadApp();
+  const note = "this load reads 17.0 GB of weights into memory with 12.0 GB of RAM available: the system moves other programs' memory to disk to make room, so close programs you do not need.";
+  stubLoad(window, {
+    status: "loaded", model: "big-model",
+    gpu_layers_offloaded: 32, gpu_layers_total: 32, degraded: false,
+    use_mmap: "auto", mmap: false, mmap_from_disk: false, mmap_cpu_from_disk: false,
+    mmap_read_beyond_ram: true, mmap_note: note,
+  });
+
+  await selectAndLoad(window, "big-model");
+
+  const toastEl = window.document.getElementById("toast");
+  assert.ok(toastEl.textContent.includes(note));
+  assert.ok(!/disk-backed|runs slower/.test(toastEl.textContent));
+});
+
+test("an auto read that failed and was memory-mapped instead says so, not the generic disk note", async () => {
+  const { window } = loadApp();
+  const note = "reading 17.0 GB of weights into memory failed, so llama.cpp memory-maps the model file.";
+  stubLoad(window, {
+    status: "loaded", model: "big-model",
+    gpu_layers_offloaded: 32, gpu_layers_total: 32, degraded: false,
+    use_mmap: "auto", mmap: true, mmap_from_disk: true, mmap_cpu_from_disk: false,
+    mmap_read_failed: true, mmap_note: note,
+  });
+
+  await selectAndLoad(window, "big-model");
+
+  const toastEl = window.document.getElementById("toast");
+  assert.ok(toastEl.textContent.includes(note));
+  assert.ok(toastEl.className.includes("error"));
+});
+
 test("a mapped load that is not from disk toasts plain success", async () => {
   const { window } = loadApp();
   stubLoad(window, {

@@ -410,9 +410,9 @@ VRAM allows); the GUI load toast and the load response (`mmap_cpu_from_disk`,
 `mmap_note`) carry the same warning. `on` and `off` are used as given; with `off`, a load whose
 weights do not fit available RAM warns before it starts that it may fail or
 swap, and the GUI load toast and the load response (`mmap_ram_short`,
-`mmap_note`) carry the same warning; so does an `auto` load that reads its weights
-into memory beyond the RAM that is free, or whose read failed and was
-memory-mapped instead. The
+`mmap_note`) carry the same warning; an `auto` load that reads its weights into
+memory beyond the RAM that is free carries it as `mmap_read_beyond_ram`, and one
+whose read failed and was memory-mapped instead as `mmap_read_failed`. The
 Settings page has the same field ("Memory-map model files").
 
 ## Unpinned host weights: when loading a large model freezes the desktop

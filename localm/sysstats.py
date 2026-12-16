@@ -499,6 +499,29 @@ def _cgroup_swap_room(root: Path, proc_cgroup: Path) -> int | None:
     return room
 
 
+def oom_kill_count(root: Path | None = None, proc_cgroup: Path | None = None) -> int | None:
+    """How many processes the kernel's out-of-memory killer has killed in this
+    process's own cgroup, from its ``memory.events`` (v2) or ``memory.oom_control``
+    (v1) ``oom_kill`` line. None off Linux and when no such counter can be read.
+    A count that rose across a worker's death says the kernel killed it."""
+    if not sys.platform.startswith("linux"):
+        return None
+    root = _CGROUP_ROOT if root is None else root
+    proc_cgroup = _PROC_SELF_CGROUP if proc_cgroup is None else proc_cgroup
+    for d, v2 in _cgroup_levels(root, proc_cgroup):
+        try:
+            text = (d / ("memory.events" if v2 else "memory.oom_control")).read_text(
+                encoding="ascii", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            name, _, value = line.partition(" ")
+            if name == "oom_kill" and value.strip().isdigit():
+                return int(value)
+        return None
+    return None
+
+
 def _cap_commit_to_cgroup(commit: int, total: int, swap_free: int,
                           cgroup: tuple[int | None, int | None],
                           swap_room: int | None) -> int:

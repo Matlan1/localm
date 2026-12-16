@@ -1139,6 +1139,31 @@ class TestRuntimeLazyGate:
         load_lib.assert_not_called()
 
 
+class TestAnUncheckedRuntimeBuildIsSaid:
+    def _count(self, tmp_path, lazy=3000):
+        b = _backend(_moe_model(tmp_path), n_cpu_moe=2)
+        with patch(LAZY_GATE, return_value=False), patch(LAZY_COUNT, return_value=lazy), \
+             patch("localm.inference.backends.llamacpp._sizing.loaded_runtime_build",
+                   return_value="b99999"):
+            return b._lazy_mapped_bytes()
+
+    def test_a_model_with_an_on_demand_table_logs_the_build_once(self, tmp_path):
+        from localm.inference.backends.llamacpp import _sizing
+        _sizing._unchecked_builds_noted.discard("b99999")
+        with patch("localm.debuglog.logger") as log:
+            assert self._count(tmp_path) == 0
+            assert self._count(tmp_path) == 0
+        info = [c for c in log.info.call_args_list if "b99999" in str(c)]
+        assert len(info) == 1
+        assert "not one whose on-demand tensor rule was checked" in str(info[0])
+
+    def test_a_model_without_the_table_logs_nothing(self, tmp_path):
+        from localm.inference.backends.llamacpp import _sizing
+        _sizing._unchecked_builds_noted.discard("b99999")
+        with patch("localm.debuglog.logger") as log:
+            assert self._count(tmp_path, lazy=0) == 0
+        log.info.assert_not_called()
+
 class TestLazyMappedBytesInTheSizingLayer:
     LAZY = 3000
 

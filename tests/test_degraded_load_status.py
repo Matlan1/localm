@@ -154,6 +154,23 @@ class TestLoadDegraded:
         assert result["status"] == "loaded"
 
 
+    def test_a_read_beyond_the_free_ram_is_not_called_degraded(self):
+        backend = _PlacedBackend(offloaded=40, total=40)
+        backend.use_mmap = "auto"
+        backend.effective_use_mmap = False
+        backend.mmap_ram_short_note = "this load reads 17.0 GB of weights into memory"
+        _result, said = _reload(backend)
+        assert not [s for s in said if status_code_of(s) == "load_degraded"]
+
+    def test_a_read_that_failed_and_was_memory_mapped_is_called_degraded(self):
+        backend = _PlacedBackend(offloaded=40, total=40)
+        backend.use_mmap = "auto"
+        backend.effective_use_mmap = True
+        backend.mmap_read_failed = True
+        backend.mmap_ram_short_note = "reading 17.0 GB of weights into memory failed"
+        _result, said = _reload(backend)
+        assert len([s for s in said if status_code_of(s) == "load_degraded"]) == 1
+
 class _StuckBackend(_GrowableBackend):
     """A backend whose reload does not grow the window."""
 

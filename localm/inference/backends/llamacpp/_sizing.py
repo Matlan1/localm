@@ -108,6 +108,13 @@ def commit_reading() -> Optional[int]:
     return _sysstats().commit_available()
 
 
+def oom_kill_reading() -> Optional[int]:
+    """How many processes the kernel's out-of-memory killer has killed in this
+    process's cgroup (``sysstats.oom_kill_count``); None off Linux and when it
+    cannot be read."""
+    return _sysstats().oom_kill_count()
+
+
 def loaded_runtime_build() -> Optional[str]:
     """The build recorded in the marker of the directory the llama library loads
     from (``LLAMA_CPP_LIB``, the ``binary_dir`` setting or the provisioned
@@ -116,6 +123,22 @@ def loaded_runtime_build() -> Optional[str]:
     from localm import setup_llama
     target = _loader.runtime_binary_dir()
     return setup_llama._provisioned_build(target) if target else None
+
+
+_unchecked_builds_noted: set = set()
+
+
+def _note_unchecked_runtime_build() -> None:
+    """Log once per build, at INFO, that the loaded runtime's build is not one
+    whose lazy-tensor rule was read, so a model's on-demand table is counted as
+    weights a plain load reads into memory."""
+    build = loaded_runtime_build() or "unrecorded"
+    if build in _unchecked_builds_noted:
+        return
+    _unchecked_builds_noted.add(build)
+    from localm.debuglog import logger as _dbg
+    _dbg.info("mmap: the runtime build %s is not one whose on-demand tensor rule was checked, "
+              "so the model's on-demand table is counted as weights read into memory", build)
 
 
 def runtime_maps_lazy_tensors(build: Optional[str] = None) -> bool:
@@ -3136,11 +3159,15 @@ class VramSizingMixin:
         (:func:`localm.model_manager.gguf.gguf_lazy_mapped_bytes`). Never
         raises; a count that fails is 0."""
         try:
-            if not runtime_maps_lazy_tensors() or not self._devices_read_lazily():
-                return 0
             from localm.model_manager.gguf import gguf_lazy_mapped_bytes
-            return gguf_lazy_mapped_bytes(
+            lazy = gguf_lazy_mapped_bytes(
                 Path(self.model_path), _parsed=self._gguf_parsed_tensor_entries()) or 0
+            if lazy <= 0:
+                return 0
+            if not runtime_maps_lazy_tensors():
+                _note_unchecked_runtime_build()
+                return 0
+            return lazy if self._devices_read_lazily() else 0
         except Exception as exc:
             from localm.debuglog import logger as _dbg
             _dbg.debug("mmap: lazy-mapped byte count failed (%s)", type(exc).__name__)

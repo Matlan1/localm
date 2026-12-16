@@ -966,7 +966,11 @@ class Engine:
         ``mmap_headroom_bytes`` carry its sizes (the RAM kept free beside the
         weights) when the load's mmap decision knew them. A ``use_mmap`` off load
         whose weights did not fit available RAM also carries
-        ``mmap_ram_short`` True, and its warning as ``mmap_note``."""
+        ``mmap_ram_short`` True, and its warning as ``mmap_note``. An ``auto``
+        load that reads its weights into memory beyond the free RAM carries
+        ``mmap_read_beyond_ram`` True and, when that read failed so the model
+        was memory-mapped instead, ``mmap_read_failed`` True, each with its
+        warning as ``mmap_note``."""
         effective = getattr(self._backend, "effective_use_mmap", None)
         if effective is None:
             return None
@@ -991,11 +995,16 @@ class Engine:
                 state["mmap_ram_available_bytes"] = avail
                 state["mmap_headroom_bytes"] = HOST_RAM_HEADROOM_BYTES
         short = getattr(self._backend, "mmap_ram_short_note", "")
-        reports_short = setting == "off" or (setting == "auto" and (
-            not effective or bool(getattr(self._backend, "mmap_read_failed", False))))
-        if reports_short and isinstance(short, str) and short:
-            state["mmap_ram_short"] = True
-            note = short
+        if isinstance(short, str) and short:
+            if setting == "off":
+                state["mmap_ram_short"] = True
+                note = short
+            elif setting == "auto" and getattr(self._backend, "mmap_read_failed", False):
+                state["mmap_read_failed"] = True
+                note = short
+            elif setting == "auto" and not effective:
+                state["mmap_read_beyond_ram"] = True
+                note = short
         if note:
             state["mmap_note"] = note
         return state

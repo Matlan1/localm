@@ -42,7 +42,7 @@ from .weight_scale import refusal_message, weight_scale_refusal
 
 if TYPE_CHECKING:
     from localm.inference.parallel_setting import ParallelSetting
-from .llamacpp._sizing import VramSizingMixin
+from .llamacpp._sizing import VramSizingMixin, oom_kill_reading
 
 # Process-wide latch: the count_messages_tokens RPC warning prints once per process.
 _count_messages_tokens_rpc_warned = False
@@ -108,23 +108,29 @@ def _is_newer_runtime_refusal(exc: BaseException) -> bool:
     return _newer_runtime_need(str(exc)) is not None
 
 
-# A load error that names a failed memory allocation.
-_ALLOC_FAILURE_RE = re.compile(
-    r"alloc|out of memory|not enough memory|insufficient memory", re.IGNORECASE)
+# llama.cpp's error when system RAM cannot hold the weights it reads into a plain
+# buffer (llama-model.cpp: "unable to allocate %s buffer" with the buffer type
+# name, which is "CPU" for plain memory; "CPU_Mapped", a GPU or a pinned host
+# buffer name a different thing).
+_CPU_BUFFER_FAILURE_RE = re.compile(r"unable to allocate CPU buffer(?![\w])")
 
 
-def _read_failed_for_memory(exc: BaseException) -> bool:
-    """True when the load error *exc* is a worker that died while reading the
-    weights (a native crash outside context creation and the draft-model load)
-    or a plain load error whose text names a failed allocation. False for a
-    timeout, a cancelled load, an error in localm and the model refusals."""
+def _read_failed_for_memory(exc: BaseException, oom_killed: bool = False) -> bool:
+    """True when the load error *exc* shows that system RAM ran out while the
+    weights were read into memory: llama.cpp's own error for the plain CPU
+    buffer, or (*oom_killed*, the kernel's out-of-memory killer ended the
+    worker) a native crash outside context creation and the draft-model load.
+    False for everything else: a timeout, a cancelled load, a failure in the
+    context, in VRAM or in localm, a crash with another cause and the model
+    refusals."""
     from .llamacpp._runner import NativeLoadCrashError
     if type(exc) is NativeLoadCrashError:
-        return exc.phase not in ("context", "draft")
+        return bool(oom_killed) and exc.phase not in ("context", "draft")
     if type(exc) is not RuntimeError:
         return False
     text = str(exc)
-    return not text.startswith("Model load timed out") and bool(_ALLOC_FAILURE_RE.search(text))
+    return (not text.startswith("Model load timed out") and _CONTEXT_FAILED_MSG not in text
+            and bool(_CPU_BUFFER_FAILURE_RE.search(text)))
 
 
 # llama.cpp's own reasons for refusing to read a GGUF file: the gguf reader's
@@ -1556,14 +1562,28 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         (:func:`_read_failed_for_memory`) is run once more with the model file
         memory-mapped: the user is told, and *decision* is returned as
         ``read_failed``. The first failure is raised when that load fails too."""
+        import time
         eligible = decision.use_mmap is False and decision.reason in ("fits_ram", "fits_commit")
+        started = time.monotonic()
+        oom_before = oom_kill_reading()
         try:
             return self._runner.spawn_and_load(
                 params, cancel_event=self._load_cancel, timeout=timeout), decision
+        except ModelLoadCancelled:
+            raise
         except Exception as exc:
-            if not (eligible and _read_failed_for_memory(exc)):
+            oom_after = oom_kill_reading()
+            oom_killed = (oom_before is not None and oom_after is not None
+                          and oom_after > oom_before)
+            if not (eligible and _read_failed_for_memory(exc, oom_killed)):
                 raise
             failure = exc
+        cancel = self._load_cancel
+        if cancel is not None and cancel.is_set():
+            raise ModelLoadCancelled("the model load was superseded") from failure
+        remaining = timeout - (time.monotonic() - started)
+        if remaining <= 0:
+            raise failure
         from localm.debuglog import logger as _dbg
         from localm.inference.mmap_setting import read_failed_note
         from .llamacpp._runner import ModelRunner
@@ -1574,13 +1594,16 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         mapped = dict(params, use_mmap=True)
         mapped.pop("pin_check", None)
         mapped.pop("pin_host_bytes", None)
+        self._runner.shutdown(grace=0)
         self._runner = ModelRunner()
         try:
             meta = self._runner.spawn_and_load(
-                mapped, cancel_event=self._load_cancel, timeout=timeout)
+                mapped, cancel_event=self._load_cancel, timeout=remaining)
+        except ModelLoadCancelled:
+            raise
         except Exception as retry_exc:
             _dbg.warning("mmap: the memory-mapped load failed too (%s)", str(retry_exc)[:300])
-            raise failure from retry_exc
+            raise retry_exc from failure
         self.mmap_ram_short_note = note
         self.mmap_read_failed = True
         decision = decision._replace(use_mmap=True, reason="read_failed")
