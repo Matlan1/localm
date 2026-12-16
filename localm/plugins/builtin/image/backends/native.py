@@ -672,8 +672,10 @@ def _vulkan_attention_mode(runner, rt, info: dict, models: dict, width: int, hei
     ``"on"`` / ``"off"`` to reload it with flash attention set that way for the
     diffusion model and, when *models* has a ControlNet, for the ControlNet,
     whose attention has the diffusion model's size; *refusal* is the reason to
-    refuse the job. A module whose flash attention state is not known counts
-    as running without it. Without flash attention the score matrix
+    refuse the job. A module whose flash attention state is not known (the
+    library decides it when it first builds the model) may run either way: the
+    job keeps the loaded model only when it is safe both with and without flash
+    attention, else it gets the mode that is safe. Without flash attention the score matrix
     (``attention.ImageAttention.score_bytes``) must fit the device's buffer
     limit (``vaetile.device_limit``); with it, one attention op at the worker's
     measured ``attention_rate`` on the load *info*'s ``compute_devices`` must
@@ -703,7 +705,7 @@ def _vulkan_attention_mode(runner, rt, info: dict, models: dict, width: int, hei
         return att.score_bytes(w, h, ref_count) <= limit
 
     fits = scores_fit(width, height)
-    if fits and all(state is not True for state in states):
+    if fits and all(state is False for state in states):
         return None, None
     reset = gpureset.reset_limit(info.get("compute_devices"))
     budget = reset.safe_seconds
@@ -727,7 +729,7 @@ def _vulkan_attention_mode(runner, rt, info: dict, models: dict, width: int, hei
         return None, None
     if fits or fast:
         target = "on" if fast else "off"
-        if all((state is True) == (target == "on") for state in states):
+        if all(state is not None and state == (target == "on") for state in states):
             return None, None
         return target, None
     side = attention.largest_square(lambda s: scores_fit(s, s) or flash_fits(s, s))

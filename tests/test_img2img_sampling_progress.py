@@ -1,5 +1,7 @@
-"""Image-to-image jobs run a trimmed schedule (steps * denoise); its progress is
-shown as sampling, and the step count that ran is available to the sidecar."""
+"""The worker maps the library's progress stages to the phases a job log shows. An
+image-to-image job runs the library's trimmed schedule and reports its own step
+count, which the worker passes on unchanged, and the sidecar gets the steps that
+ran."""
 
 from __future__ import annotations
 
@@ -9,54 +11,90 @@ import pytest
 
 from localm.media.sdcpp import _child
 from localm.plugins.builtin.image.backends import native as image_native
-
-
-@pytest.mark.parametrize("steps,strength,expected", [
-    (10, 0.6, (6, 7)),
-    (20, 0.25, (5, 6)),
-    (10, 1.0, ()),
-    (10, None, ()),
-    (10, 0.0, ()),
-    (2, 0.2, ()),
-    (2, 0.75, (1, 2)),
-    (10, 0.95, (9, 10)),
-])
-def test_trimmed_sample_steps(steps, strength, expected):
-    assert _child.trimmed_sample_steps(steps, strength) == expected
+from tests._sdcpp_fake import progress_event
 
 
 @pytest.fixture
-def progress_cb():
+def progress_cb(monkeypatch):
+    for name, value in (("sampled", False), ("upscaling", False), ("last_progress", 0.0),
+                        ("generating", False), ("previewing", False)):
+        monkeypatch.setattr(_child._State, name, value)
     q: queue.Queue = queue.Queue()
-    _, progress, _ = _child._make_callbacks(q)
-    saved = (_child._State.sample_steps, _child._State.trimmed_steps,
-             _child._State.hires_steps, _child._State.decoding,
-             _child._State.upscaling, _child._State.last_progress)
-    _child._State.decoding = False
-    _child._State.upscaling = False
-    _child._State.last_progress = 0.0
-    yield progress, q
-    (_child._State.sample_steps, _child._State.trimmed_steps,
-     _child._State.hires_steps, _child._State.decoding,
-     _child._State.upscaling, _child._State.last_progress) = saved
+    _log, progress = _child._make_callbacks(q)
+
+    def send(stage, completed, total, **kw):
+        event, keep = progress_event(stage, completed, total, **kw)
+        progress(event, None)
+        del keep
+
+    def drain():
+        out = []
+        while not q.empty():
+            out.append(q.get_nowait())
+        return out
+
+    return send, drain
 
 
-def test_a_trimmed_schedule_reports_sampling_progress(progress_cb):
-    progress, q = progress_cb
-    _child._State.sample_steps = 10
-    _child._State.trimmed_steps = (6, 7)
-    _child._State.hires_steps = 0
-    progress(1, 7, 0.5, None)
-    kind, info = q.get_nowait()
+@pytest.mark.parametrize("stage,sampled,upscaling,phase", [
+    ("sampling", False, False, "sampling"),
+    ("loading", False, False, "loading"),
+    ("loading", True, False, "loading"),
+    ("tiling", False, False, "loading"),
+    ("tiling", True, False, "decoding"),
+    ("tiling", False, True, "upscaling"),
+    ("tiling", True, True, "upscaling"),
+    ("executing", True, False, None),
+    ("", False, False, None),
+])
+def test_a_library_stage_maps_to_the_phase_the_job_log_shows(monkeypatch, stage, sampled,
+                                                             upscaling, phase):
+    monkeypatch.setattr(_child._State, "sampled", sampled)
+    monkeypatch.setattr(_child._State, "upscaling", upscaling)
+    assert _child.progress_phase(stage) == phase
+
+
+def test_a_trimmed_schedule_reports_the_librarys_own_step_count(progress_cb):
+    send, drain = progress_cb
+    send("sampling", 1, 7)
+    (kind, info), = drain()
     assert kind == "progress" and info["phase"] == "sampling" and info["steps"] == 7
+    assert info["step"] == 1 and info["secs"] == 0.25
 
 
-def test_an_untrimmed_job_still_reports_sampling_at_the_requested_steps(progress_cb):
-    progress, q = progress_cb
-    _child._State.sample_steps = 10
-    _child._State.trimmed_steps = ()
-    progress(1, 10, 0.5, None)
-    assert q.get_nowait()[1]["phase"] == "sampling"
+def test_a_sampling_event_makes_the_following_tiling_a_decode(progress_cb):
+    send, drain = progress_cb
+    send("tiling", 1, 4)
+    send("sampling", 2, 2)
+    send("tiling", 4, 4)
+    phases = [m[1]["phase"] for m in drain()]
+    assert phases == ["loading", "sampling", "decoding"]
+
+
+def test_a_stage_the_worker_does_not_report_queues_nothing(progress_cb):
+    send, drain = progress_cb
+    send("executing", 1, 10)
+    assert drain() == []
+
+
+def test_the_first_sampling_event_is_never_rate_limited(progress_cb):
+    send, drain = progress_cb
+    send("loading", 219, 219)
+    send("sampling", 0, 2)
+    send("sampling", 1, 2)
+    events = drain()
+    assert [(m[1]["phase"], m[1]["step"]) for m in events] == [
+        ("loading", 219), ("sampling", 0), ("sampling", 1)]
+
+
+def test_a_burst_of_middle_steps_is_rate_limited_but_the_last_step_is_not(progress_cb):
+    send, drain = progress_cb
+    send("sampling", 1, 5)
+    for step in (2, 3, 4):
+        send("sampling", step, 5)
+    send("sampling", 5, 5)
+    steps = [m[1]["step"] for m in drain()]
+    assert steps == [1, 5]
 
 
 def test_the_relay_hands_the_sidecar_the_steps_that_ran():

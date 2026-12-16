@@ -44,6 +44,7 @@ def test_the_worker_keeps_utf8_prompt_bytes_through_tolower():
 def test_the_worker_entry_point_sets_the_locale_before_serving(monkeypatch):
     calls = []
     monkeypatch.setattr(_child, "_use_c_ctype_locale", lambda: calls.append("locale"))
+    monkeypatch.setattr(_child._State, "progress_cb", None)
     monkeypatch.setattr(_child, "_arm_crash_trace", lambda path: None)
     import localm._mp_spawn as spawn
     import localm.debuglog as debuglog

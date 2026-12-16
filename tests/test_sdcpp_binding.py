@@ -1,255 +1,379 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The stable-diffusion.cpp ABI check: it must accept a library whose struct
-layouts and commit match the binding and refuse one whose layout or commit
-differs. The fake library below writes the pinned commit's init defaults through
-a chosen layout, the way the real ``*_init`` functions do."""
+"""The stable-diffusion.cpp binding: option objects filled by key, opaque
+tensors, the key and name check and the commit check ``verify_abi`` runs before
+any option crosses the FFI boundary, and the ggml backend registration. The
+library is ``tests._sdcpp_fake.FakeSdLib``."""
 
 from __future__ import annotations
 
 import ctypes
 import importlib.util
 import os
-from ctypes import Structure, c_int, c_int64
 from pathlib import Path
 
 import pytest
 
 from localm.media.sdcpp import _binding as b
 from localm.media.sdcpp import pins, sampling
+from tests._sdcpp_fake import FakeSdLib
 
 
-def _fill_sample(sp):
-    sp.guidance.txt_cfg = 7.0
-    sp.guidance.img_cfg = float("inf")
-    sp.guidance.distilled_guidance = 3.5
-    sp.guidance.slg.layer_start = 0.01
-    sp.guidance.slg.layer_end = 0.2
-    sp.scheduler = b._SCHEDULER_COUNT
-    sp.sample_method = b._SAMPLE_METHOD_COUNT
-    sp.sample_steps = 20
-    sp.eta = float("inf")
-    sp.flow_shift = float("inf")
+def _rgb(w=4, h=2, c=3, fill=9):
+    return {"width": w, "height": h, "channel": c, "data": bytes([fill]) * (w * h * c)}
 
 
-def _fill_cache(c):
-    c.reuse_threshold = float("inf")
-    c.start_percent, c.end_percent, c.error_decay_rate = 0.15, 0.95, 1.0
-    c.use_relative_threshold = c.reset_error_on_compute = c.scm_policy_dynamic = True
-    c.Fn_compute_blocks, c.residual_diff_threshold, c.max_warmup_steps = 8, 0.08, 8
-    c.max_cached_steps = c.max_continuous_cached_steps = -1
-    c.taylorseer_n_derivatives = c.taylorseer_skip_interval = 1
-    c.spectrum_w, c.spectrum_m, c.spectrum_lam = 0.40, 3, 1.0
-    c.spectrum_window_size, c.spectrum_flex_window = 2, 0.50
-    c.spectrum_warmup_steps, c.spectrum_stop_percent = 4, 0.9
+# --------------------------------------------------------------------------- #
+#  Options                                                                    #
+# --------------------------------------------------------------------------- #
+
+def test_an_option_is_set_through_the_setter_its_key_names():
+    lib = FakeSdLib()
+    with b.Options(lib, b.IMG) as opts:
+        opts.set("prompt", "a fox")
+        opts.set("width", 64)
+        opts.set("strength", 0.5)
+        opts.set("hires.enabled", True)
+        opts.set("loras", [{"path": "/y/a.safetensors", "multiplier": 0.5, "is_high_noise": True}])
+        values = dict(lib.options[opts.ptr]["values"])
+    assert values == {"prompt": "a fox", "width": 64, "strength": 0.5, "hires.enabled": True,
+                      "loras": [{"path": "/y/a.safetensors", "multiplier": 0.5,
+                                 "is_high_noise": True}]}
+    assert opts.ptr is None and len(lib.freed_options) == 1
 
 
-def _fill_hires(h):
-    h.upscaler = b._SD_HIRES_UPSCALER_LATENT
-    h.scale, h.denoising_strength, h.upscale_tile_size = 2.0, 0.7, 128
+def test_options_are_freed_once_on_exit_and_free_is_idempotent():
+    lib = FakeSdLib()
+    opts = b.Options(lib, b.CTX)
+    handle = opts.ptr
+    opts.free()
+    opts.free()
+    assert lib.freed_options == [handle]
+    assert opts.ptr is None
 
 
-def _fill_img(s):
-    _fill_sample(s.sample_params)
-    s.clip_skip, s.width, s.height, s.seed, s.batch_count = -1, 512, 512, -1, 1
-    s.ref_image_args = b""
-    s.strength, s.control_strength, s.ip_adapter_strength = 0.75, 0.9, 1.0
-    s.qwen_image_layers = 3
-    s.pm_params.style_strength = 20.0
-    s.pulid_params.id_weight = 1.0
-    s.vae_tiling_params.target_overlap = 0.5
-    _fill_cache(s.cache)
-    _fill_hires(s.hires)
-
-
-def _fill_vid(s):
-    _fill_sample(s.sample_params)
-    _fill_sample(s.high_noise_sample_params)
-    s.high_noise_sample_params.sample_steps = -1
-    s.width, s.height, s.seed, s.video_frames, s.fps = 512, 512, -1, 6, 16
-    s.strength, s.moe_boundary, s.vace_strength = 0.75, 0.875, 1.0
-    s.vae_tiling_params.target_overlap = 0.5
-    s.ref_image_args = b""
-    _fill_cache(s.cache)
-    _fill_hires(s.hires)
-
-
-def _fill_ctx(s):
-    s.n_threads, s.conditioning_cache_size = 6, 4
-    s.wtype, s.rng_type, s.sampler_rng_type = b._SD_TYPE_COUNT, b._CUDA_RNG, b._RNG_TYPE_COUNT
-    s.prediction, s.vae_format, s.auto_fit = b._PREDICTION_COUNT, b._SD_VAE_FORMAT_AUTO, True
-    s.batched_cfg = True
-
-
-def _with_extra_int_before(struct_type, field_name):
-    """*struct_type* with an 8-byte field inserted before *field_name*, so every
-    later field moves (a 4-byte one can land in alignment padding and move
-    nothing)."""
-    fields = []
-    for f in struct_type._fields_:
-        if f[0] == field_name:
-            fields.append(("_inserted", c_int64))
-        fields.append(f)
-    return type(f"Shifted_{struct_type.__name__}", (Structure,), {"_fields_": fields})
-
-
-_PINNED_SHORT = pins.COMMIT[:7].encode()
-
-
-class _FakeLib:
-    """Implements the three ``*_init`` functions and ``sd_commit``."""
-
-    def __init__(self, commit=_PINNED_SHORT, ctx_type=b.sd_ctx_params_t,
-                 img_type=b.sd_img_gen_params_t, vid_type=b.sd_vid_gen_params_t):
-        self.commit = commit
-        self.types = {"ctx": ctx_type, "img": img_type, "vid": vid_type}
-        self.keep = []
-
-    def _write(self, kind, ptr, fill):
-        s = self.types[kind].from_address(ptr.value)
-        fill(s)
-        self.keep.append(s)
-
-    def sd_ctx_params_init(self, ptr):
-        self._write("ctx", ptr, _fill_ctx)
-
-    def sd_img_gen_params_init(self, ptr):
-        self._write("img", ptr, _fill_img)
-
-    def sd_vid_gen_params_init(self, ptr):
-        self._write("vid", ptr, _fill_vid)
-
-    def sd_commit(self):
-        return self.commit
-
-    names = {"sample": list(sampling.SAMPLE_METHODS), "sched": list(sampling.SCHEDULERS),
-             "hires": ["None", *sampling.HIRES_UPSCALER_LIBRARY_NAMES.values()]}
-
-    def sd_sample_method_name(self, i):
-        return self.names["sample"][i].encode()
-
-    def sd_scheduler_name(self, i):
-        return self.names["sched"][i].encode()
-
-    def sd_hires_upscaler_name(self, i):
-        return self.names["hires"][i].encode()
-
-
-def test_matching_layout_and_commit_pass():
-    lib = _FakeLib()
-    assert b.check_layouts(lib) == []
-    b.verify_abi(lib)
-
-
-@pytest.mark.parametrize("kind,struct_type,field,expect", [
-    ("img", b.sd_img_gen_params_t, "width", "img.width"),
-    ("img", b.sd_img_gen_params_t, "cache", "img.cache"),
-    ("ctx", b.sd_ctx_params_t, "conditioning_cache_size", "ctx.conditioning_cache_size"),
-    ("ctx", b.sd_ctx_params_t, "n_threads", "ctx."),
-    ("vid", b.sd_vid_gen_params_t, "video_frames", "vid.video_frames"),
-    ("vid", b.sd_vid_gen_params_t, "sample_params", "vid."),
+@pytest.mark.parametrize("purpose,key", [
+    (b.CTX, "prompt"),
+    (b.IMG, "model_path"),
+    (b.IMG, "video_frames"),
+    (b.VID, "mask_image"),
+    (b.UPSCALE, "tile_size"),
 ])
-def test_a_shifted_field_is_reported(kind, struct_type, field, expect):
-    shifted = _with_extra_int_before(struct_type, field)
-    lib = _FakeLib(**{f"{kind}_type": shifted})
-    bad = b.check_layouts(lib)
-    assert bad, f"inserting an int before {field} went undetected"
-    assert any(expect in item for item in bad), bad
-    with pytest.raises(b.AbiMismatch, match="struct layout does not match"):
+def test_a_key_of_another_purpose_is_refused_before_the_library_sees_it(purpose, key):
+    lib = FakeSdLib()
+    with b.Options(lib, purpose) as opts:
+        with pytest.raises(KeyError, match="is not a"):
+            opts.set(key, 1)
+        assert lib.options[opts.ptr]["values"] == {}
+
+
+def test_a_key_the_binding_does_not_list_is_refused():
+    with b.Options(FakeSdLib(), b.IMG) as opts:
+        with pytest.raises(KeyError):
+            opts.set("no_such_key", 1)
+
+
+def test_a_value_the_library_refuses_raises_with_the_librarys_own_text():
+    lib = FakeSdLib(refused={("sample.scheduler", "karras")}, last_error="")
+    with b.Options(lib, b.IMG) as opts:
+        with pytest.raises(b.SdOptionError) as got:
+            opts.set("sample.scheduler", "karras")
+    assert got.value.key == "sample.scheduler"
+    assert got.value.status == b.SD_STATUS_INVALID_ARGUMENT
+    assert str(got.value) == "sample.scheduler: invalid parameter value"
+    assert isinstance(got.value, ValueError)
+
+
+def test_a_refusal_without_library_text_names_the_key_and_status():
+    class Silent(FakeSdLib):
+        def sd_opt_set_int(self, h, k, v):
+            return b.SD_STATUS_OUT_OF_RANGE
+
+    with b.Options(Silent(), b.IMG) as opts:
+        with pytest.raises(b.SdOptionError) as got:
+            opts.set("seed", 3)
+    assert got.value.status == b.SD_STATUS_OUT_OF_RANGE
+    assert "'seed'" in str(got.value) and f"status {b.SD_STATUS_OUT_OF_RANGE}" in str(got.value)
+
+
+def test_a_refused_set_leaves_no_value_on_the_object():
+    lib = FakeSdLib(refused={("sample.method", "euler")})
+    with b.Options(lib, b.IMG) as opts:
+        with pytest.raises(b.SdOptionError):
+            opts.set("sample.method", "euler")
+        opts.set("sample.method", "heun")
+        assert lib.options[opts.ptr]["values"] == {"sample.method": "heun"}
+
+
+def test_embeddings_and_tensor_lists_reach_the_library():
+    lib = FakeSdLib()
+    t1, t2 = lib.new_image(2, 2, 3), lib.new_image(2, 2, 3)
+    with b.Options(lib, b.CTX) as ctx_opts:
+        ctx_opts.set("embeddings", [("EasyNegative", "/m/e.safetensors")])
+        assert lib.options[ctx_opts.ptr]["values"]["embeddings"] == [
+            ("EasyNegative", "/m/e.safetensors")]
+    with b.Options(lib, b.IMG) as img_opts:
+        img_opts.set("ref_images", [t1, t2])
+        assert len(lib.options[img_opts.ptr]["values"]["ref_images"]) == 2
+
+
+# --------------------------------------------------------------------------- #
+#  Tensors                                                                    #
+# --------------------------------------------------------------------------- #
+
+def test_an_image_becomes_a_u8_tensor_of_channel_width_height():
+    lib = FakeSdLib()
+    t = b.image_tensor(lib, _rgb(4, 2, 3, fill=9))
+    tensor = lib.tensors[t]
+    assert tensor.type == b.SD_TENSOR_U8
+    assert tensor.shape == (3, 4, 2)
+    assert bytes(tensor.buf)[:tensor.size] == bytes([9]) * 24
+
+
+@pytest.mark.parametrize("img,channels", [
+    ({"width": 4, "height": 2, "channel": 3, "data": b"\0" * 23}, (1, 3, 4)),
+    ({"width": 4, "height": 2, "channel": 3, "data": b"\0" * 25}, (1, 3, 4)),
+    (_rgb(4, 2, 3), (1,)),
+    (_rgb(4, 2, 2), (1, 3, 4)),
+    ({"width": 0, "height": 2, "channel": 3, "data": b""}, (1, 3, 4)),
+])
+def test_an_image_buffer_that_does_not_match_its_size_or_channels_is_refused(img, channels):
+    lib = FakeSdLib()
+    with pytest.raises(ValueError, match="does not match its size"):
+        b.image_tensor(lib, img, channels)
+    assert lib.tensors == {}
+
+
+def test_a_tensor_the_library_refuses_raises_with_its_text():
+    class Refusing(FakeSdLib):
+        def sd_tensor_create(self, *args):
+            self.error = "tensor too large"
+            return 0
+
+    with pytest.raises(b.SdOptionError, match="tensor too large") as got:
+        b.image_tensor(Refusing(), _rgb())
+    assert got.value.key == "image"
+
+
+def test_a_u8_rank_3_tensor_reads_back_as_an_image():
+    lib = FakeSdLib()
+    t = lib.new_image(5, 3, 3, fill=200)
+    assert b.tensor_image(lib, t) == {"width": 5, "height": 3, "channel": 3,
+                                      "data": bytes([200]) * 45}
+
+
+@pytest.mark.parametrize("make", [
+    lambda lib: 0,
+    lambda lib: lib.new_tensor(b.SD_TENSOR_F32, (3, 4, 2), bytes(96)),
+    lambda lib: lib.new_tensor(b.SD_TENSOR_U8, (4, 2), bytes(8)),
+    lambda lib: lib.new_tensor(b.SD_TENSOR_U8, (3, 4, 2, 1), bytes(24)),
+])
+def test_tensor_image_gives_none_for_a_wrong_type_or_rank(make):
+    lib = FakeSdLib()
+    assert b.tensor_image(lib, make(lib)) is None
+
+
+def test_tensor_image_gives_none_when_the_byte_size_does_not_match_the_shape():
+    lib = FakeSdLib()
+    assert b.tensor_image(lib, lib.new_tensor(b.SD_TENSOR_U8, (3, 4, 2), bytes(20))) is None
+
+
+def test_an_f32_rank_2_tensor_reads_back_as_samples():
+    lib = FakeSdLib()
+    data = bytes((ctypes.c_float * 6)(*range(6)))
+    t = lib.new_tensor(b.SD_TENSOR_F32, (2, 3), data)
+    channels, count, raw = b.tensor_samples(lib, t)
+    assert (channels, count) == (2, 3)
+    assert raw == data
+
+
+@pytest.mark.parametrize("make", [
+    lambda lib: 0,
+    lambda lib: lib.new_tensor(b.SD_TENSOR_U8, (2, 3), bytes(6)),
+    lambda lib: lib.new_tensor(b.SD_TENSOR_F32, (2, 3, 1), bytes(24)),
+    lambda lib: lib.new_tensor(b.SD_TENSOR_F32, (2, 3), bytes(20)),
+])
+def test_tensor_samples_gives_none_for_a_wrong_type_rank_or_size(make):
+    lib = FakeSdLib()
+    assert b.tensor_samples(lib, make(lib)) is None
+
+
+# --------------------------------------------------------------------------- #
+#  canny                                                                      #
+# --------------------------------------------------------------------------- #
+
+def test_canny_runs_the_librarys_image_canny_and_frees_everything_it_made():
+    lib = FakeSdLib()
+    out = b.canny(lib, 0x77, _rgb(4, 2, 3, fill=10))
+    assert out == {"width": 4, "height": 2, "channel": 3, "data": bytes([245]) * 24}
+    assert b"image::canny" in lib.dgl_sources[0]
+    assert len(lib.freed_tensors) == 1
+    assert len(lib.freed_results) == 1
+
+
+def test_canny_takes_only_rgb_images():
+    with pytest.raises(ValueError):
+        b.canny(FakeSdLib(), 0x77, _rgb(4, 2, 1))
+
+
+def test_a_failed_canny_run_is_an_error_naming_the_librarys_text():
+    class Failing(FakeSdLib):
+        def sd_dgl_run(self, *args):
+            self.error = "bad op"
+            return b.SD_STATUS_GENERATION_FAILED
+
+    lib = Failing()
+    with pytest.raises(RuntimeError, match="canny preprocessing failed: bad op"):
+        b.canny(lib, 0x77, _rgb())
+    assert len(lib.freed_tensors) == 1
+
+
+# --------------------------------------------------------------------------- #
+#  check_keys and verify_abi                                                  #
+# --------------------------------------------------------------------------- #
+
+def test_a_library_that_knows_every_key_and_name_passes_the_check():
+    lib = FakeSdLib()
+    assert b.check_keys(lib) == []
+    b.verify_abi(lib)
+    assert len(lib.freed_options) == len(b._CREATORS)
+
+
+def test_every_key_localm_sets_is_checked_on_every_purpose_it_is_set_on():
+    seen: list = []
+
+    class Recording(FakeSdLib):
+        def sd_opt_unset(self, h, k):
+            seen.append((self.options[h]["purpose"], k.decode()))
+            return super().sd_opt_unset(h, k)
+
+    b.check_keys(Recording())
+    assert set(seen) == {(p, k) for k, (_kind, purposes) in b.KEYS.items() for p in purposes}
+
+
+def test_check_keys_lists_a_key_the_library_does_not_know():
+    bad = b.check_keys(FakeSdLib(unknown_keys={"hires.upscale_tile_size"}))
+    assert bad == [f"img.hires.upscale_tile_size (status {b.SD_STATUS_UNKNOWN_KEY})"]
+
+
+def test_check_keys_lists_the_purpose_of_a_key_known_only_for_others():
+    class OnlyImage(FakeSdLib):
+        def sd_opt_unset(self, h, k):
+            if k == b"fps" and self.options[h]["purpose"] == b.VID:
+                return b.SD_STATUS_UNSUPPORTED
+            return super().sd_opt_unset(h, k)
+
+    assert b.check_keys(OnlyImage()) == [f"vid.fps (status {b.SD_STATUS_UNSUPPORTED})"]
+
+
+@pytest.mark.parametrize("key,names", [
+    ("sample.method", sampling.SAMPLE_METHODS),
+    ("sample.scheduler", sampling.SCHEDULERS),
+    ("hires.upscaler", tuple(sampling.HIRES_UPSCALER_LIBRARY_NAMES.values())),
+])
+def test_check_keys_lists_a_name_the_library_refuses(key, names):
+    lib = FakeSdLib(refused={(key, names[-1])})
+    assert b.check_keys(lib) == [f"{key}={names[-1]}"]
+
+
+def test_check_keys_checks_every_sampler_scheduler_and_upscaler_name():
+    seen: list = []
+
+    class Recording(FakeSdLib):
+        def sd_opt_set_string(self, h, k, v):
+            seen.append((k.decode(), v.decode()))
+            return super().sd_opt_set_string(h, k, v)
+
+    b.check_keys(Recording())
+    assert set(seen) == (
+        {("sample.method", n) for n in sampling.SAMPLE_METHODS}
+        | {("sample.scheduler", n) for n in sampling.SCHEDULERS}
+        | {("hires.upscaler", n) for n in sampling.HIRES_UPSCALER_LIBRARY_NAMES.values()})
+
+
+def test_a_refused_sampler_is_refused_with_the_abi_check():
+    lib = FakeSdLib(refused={("sample.method", "euler_a")})
+    with pytest.raises(b.AbiMismatch, match="sample.method=euler_a") as got:
         b.verify_abi(lib)
+    assert "localm setup-sdcpp --force" in str(got.value)
 
 
-def test_a_renamed_sampler_is_refused_with_the_abi_check():
-    lib = _FakeLib()
-    lib.names = dict(lib.names, sample=["renamed", *lib.names["sample"][1:]])
-    assert b.check_layouts(lib) == ["sample method names"]
-    with pytest.raises(b.AbiMismatch, match="sample method names"):
+def test_a_missing_key_is_refused_with_the_abi_check():
+    with pytest.raises(b.AbiMismatch, match=r"does not accept options localm sets .*vae_path"):
+        b.verify_abi(FakeSdLib(unknown_keys={"vae_path"}))
+
+
+def test_the_abi_error_lists_at_most_eight_problems():
+    lib = FakeSdLib(unknown_keys=set(b.KEYS))
+    with pytest.raises(b.AbiMismatch) as got:
         b.verify_abi(lib)
-
-
-def test_a_library_struct_larger_than_the_binding_keeps_its_trailing_defaults():
-    grown = type("Grown", (Structure,), {"_fields_": list(b.sd_img_gen_params_t._fields_)
-                                         + [("tail", c_int)]})
-
-    def fill(s):
-        _fill_img(s)
-        s.tail = 1234
-
-    lib = _FakeLib(img_type=grown)
-    lib.sd_img_gen_params_init = lambda ptr: lib._write("img", ptr, fill)
-    view = b._init_struct(lib, "sd_img_gen_params_init", b.sd_img_gen_params_t)
-    view.width = 640
-    raw = ctypes.string_at(ctypes.addressof(view), ctypes.sizeof(grown))
-    back = grown.from_buffer_copy(raw)
-    assert back.width == 640
-    assert back.tail == 1234
+    assert str(got.value).count("(status") == 8 and " ..." in str(got.value)
 
 
 @pytest.mark.parametrize("commit", [b"deadbee", b"", None, pins.COMMIT[:4].encode()])
 def test_a_different_commit_is_refused(commit):
-    lib = _FakeLib(commit=commit)
     with pytest.raises(b.AbiMismatch, match=f"localm binds commit {pins.COMMIT[:7]}"):
+        b.verify_abi(FakeSdLib(commit=commit))
+
+
+def test_a_commit_is_accepted_when_it_is_a_prefix_of_the_pinned_one_in_any_case():
+    b.verify_abi(FakeSdLib(commit=pins.COMMIT[:12].upper().encode() + b"\n"))
+
+
+def test_the_commit_is_checked_before_any_option_object_is_made():
+    lib = FakeSdLib(commit=b"deadbee")
+    with pytest.raises(b.AbiMismatch):
         b.verify_abi(lib)
+    assert lib.options == {}
 
 
-# sd_ctx_params_t as include/stable-diffusion.h declares it at the pinned commit.
-_CTX_HEADER = """
+# The structs sd.cpp's header still declares, as it declares them.
+_HEADER_STRUCTS = """
+typedef struct sd_tensor_t sd_tensor_t;
 typedef struct {
-    const char* model_path;
-    const char* clip_l_path;
-    const char* clip_g_path;
-    const char* clip_vision_path;
-    const char* t5xxl_path;
-    const char* llm_path;
-    const char* llm_vision_path;
-    const char* diffusion_model_path;
-    const char* high_noise_diffusion_model_path;
-    const char* uncond_diffusion_model_path;
-    const char* embeddings_connectors_path;
-    const char* vae_path;
-    const char* audio_vae_path;
-    const char* audio_encoder_path;
-    const char* taesd_path;
-    const char* control_net_path;
-    const char* ip_adapter_path;
-    const char* motion_module_path;
-    const sd_embedding_t* embeddings;
-    uint32_t embedding_count;
-    const char* photo_maker_path;
-    const char* pulid_weights_path;
-    const char* tensor_type_rules;
-    int n_threads;
-    enum sd_type_t wtype;
-    enum rng_type_t rng_type;
-    enum rng_type_t sampler_rng_type;
-    enum prediction_t prediction;
-    enum lora_apply_mode_t lora_apply_mode;
-    bool enable_mmap;
-    bool flash_attn;
-    bool diffusion_flash_attn;
-    bool tae_preview_only;
-    bool diffusion_conv_direct;
-    bool vae_conv_direct;
-    bool force_sdxl_vae_conv_scale;
-    enum sd_vae_format_t vae_format;
-    const char* max_vram;
-    bool disable_prefetch;
-    bool eager_load;
-    const char* backend;
-    const char* params_backend;
-    const char* split_mode;
-    bool auto_fit;
-    const char* rpc_servers;
-    const char* model_args;
-    bool disable_segmented_compute;
-    bool batched_cfg;
-    float linear_scale;
-    float attn_scale;
-    const char* tokenizer;
-    bool sage_attn;
-    int conditioning_cache_size;
-    const char* flash_attn_mode;
-    const char* conv_direct_mode;
-} sd_ctx_params_t;
+    uint32_t sample_rate;
+    const sd_tensor_t* data;
+} sd_audio_t;
+typedef struct {
+    const char* name;
+    const char* path;
+} sd_embedding_t;
+typedef struct {
+    bool is_high_noise;
+    float multiplier;
+    const char* path;
+} sd_lora_t;
+typedef struct {
+    int frame_count;
+    const sd_tensor_t* const* frames;
+} sd_progress_frames_t;
+typedef struct {
+    int sample_pass;
+    float step_seconds;
+    sd_progress_frames_t denoised;
+    sd_progress_frames_t noisy;
+} sd_sampling_progress_t;
+typedef struct {
+    uint64_t bytes_processed;
+    float elapsed_seconds;
+} sd_loading_progress_t;
+typedef struct {
+    const char* stage;
+    const char* detail;
+    const char* unit;
+    int64_t completed;
+    int64_t total;
+    const void* stage_data;
+} sd_generation_progress_t;
+typedef struct {
+    const char* mode;
+    int interval;
+    bool denoised;
+    bool noisy;
+} sd_preview_options_t;
+typedef struct {
+    bool console_progress;
+    sd_preview_options_t preview;
+} sd_progress_options_t;
 """
 
 
@@ -261,39 +385,44 @@ def _confirm_script():
     return mod
 
 
-def test_ctx_params_match_the_header_declaration_field_for_field():
+def test_the_bound_structs_match_the_header_declarations_field_for_field():
     cf = _confirm_script()
-    header = cf.parse_header_structs(_CTX_HEADER)
-    bound = cf.binding_structs(b)
-    assert cf.compare_layout(header, {"sd_ctx_params_t": bound["sd_ctx_params_t"]}) == []
-    names = [f for f, _t in b.sd_ctx_params_t._fields_]
-    assert names.index("batched_cfg") == names.index("disable_segmented_compute") + 1
-    assert names[-2:] == ["flash_attn_mode", "conv_direct_mode"]
+    header = cf.parse_header_structs(_HEADER_STRUCTS)
+    bound = {k: v for k, v in cf.binding_structs(b).items() if k in header}
+    assert set(bound) == set(header)
+    assert cf.compare_layout(header, bound) == []
 
 
-@pytest.mark.parametrize("field,value,expect", [
-    ("batched_cfg", False, "ctx.batched_cfg"),
-    ("flash_attn_mode", b"auto", "ctx string pointers not null"),
-    ("conv_direct_mode", b"on", "ctx string pointers not null"),
-])
-def test_a_ctx_default_other_than_the_pinned_init_is_reported(field, value, expect):
-    lib = _FakeLib()
+def test_a_lora_struct_has_the_c_layout():
+    ptr = ctypes.sizeof(ctypes.c_void_p)
+    assert b.sd_lora_t.is_high_noise.offset == 0
+    assert b.sd_lora_t.multiplier.offset == 4
+    assert b.sd_lora_t.path.offset == 8
+    assert ctypes.sizeof(b.sd_lora_t) == 8 + ptr
 
-    def fill(s):
-        _fill_ctx(s)
-        setattr(s, field, value)
 
-    lib.sd_ctx_params_init = lambda ptr: lib._write("ctx", ptr, fill)
-    assert expect in b.check_layouts(lib)
-    with pytest.raises(b.AbiMismatch, match="struct layout does not match"):
-        b.verify_abi(lib)
+def test_the_progress_callback_signature_matches_the_header():
+    assert b.SD_PROGRESS_CB._argtypes_ == (ctypes.POINTER(b.sd_generation_progress_t),
+                                           ctypes.c_void_p)
+    assert b.SD_LOG_CB._argtypes_ == (ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p)
+    assert b.PREVIEW_PROJ == b"proj" and b.PREVIEW_NONE is None
+
+
+def test_the_progress_registration_is_declared_with_the_header_signature():
+    from unittest.mock import MagicMock
+    lib = MagicMock()
+    b._declare(lib)
+    fn = lib.sd_ctx_set_progress_callback
+    assert fn.argtypes == [ctypes.c_void_p, b.SD_PROGRESS_CB, ctypes.c_void_p,
+                           ctypes.POINTER(b.sd_progress_options_t)]
+    assert fn.restype is ctypes.c_int
 
 
 def test_a_runtime_lacking_a_bound_function_is_refused_with_the_reinstall_hint(
         monkeypatch, tmp_path):
     class _Lib:
         def __getattr__(self, name):
-            if name == "free_sd_video_generation_result":
+            if name == "sd_opt_set_loras":
                 raise AttributeError(f"function '{name}' not found")
             fn = type("_Fn", (), {"restype": None, "argtypes": None})()
             object.__setattr__(self, name, fn)
@@ -305,65 +434,8 @@ def test_a_runtime_lacking_a_bound_function_is_refused_with_the_reinstall_hint(
     monkeypatch.setattr(b, "_add_dll_dir", lambda d: None)
     with pytest.raises(b.AbiMismatch) as ei:
         b.load_library(tmp_path)
-    assert "free_sd_video_generation_result" in str(ei.value)
+    assert "sd_opt_set_loras" in str(ei.value)
     assert "localm setup-sdcpp --force" in str(ei.value)
-
-
-class _LoadLib(_FakeLib):
-    """A library the worker's load request can run against; records the
-    ``sd_ctx_params_t`` that ``new_sd_ctx`` receives."""
-
-    def __init__(self):
-        super().__init__()
-        self.received = None
-        self.received_model_path = None
-
-    def sd_list_devices(self, buf, size):
-        text = b"CPU\tfake cpu\n"
-        if buf is not None:
-            ctypes.memmove(buf, text, min(len(text), size))
-        return len(text)
-
-    def new_sd_ctx(self, ref):
-        params = ctypes.cast(ref, ctypes.POINTER(b.sd_ctx_params_t)).contents
-        self.received = b.sd_ctx_params_t.from_buffer_copy(params)
-        self.received_model_path = params.model_path
-        return 1
-
-    def free_sd_ctx(self, ctx):
-        pass
-
-    def sd_get_model_version_name(self, ctx):
-        return b"SD 1.x"
-
-    def sd_ctx_supports_image_generation(self, ctx):
-        return True
-
-    def sd_ctx_supports_video_generation(self, ctx):
-        return False
-
-    def sd_get_default_sample_method(self, ctx):
-        return 0
-
-    def sd_get_default_scheduler(self, ctx, method):
-        return 0
-
-
-@pytest.mark.parametrize("ctx,want", [({}, True), ({"batched_cfg": False}, False),
-                                      ({"batched_cfg": True}, True)])
-def test_the_worker_load_passes_batched_cfg_to_the_library(monkeypatch, ctx, want):
-    from localm.media.sdcpp import _child
-    lib = _LoadLib()
-    monkeypatch.setattr(_child._State, "lib", lib)
-    for name in ("ctx", "last_errors", "model_desc", "paths"):
-        monkeypatch.setattr(_child._State, name, getattr(_child._State, name))
-    monkeypatch.setattr(_child._State, "ctx", None)
-    _child._do_load({"ctx": {"model_path": "m.safetensors", **ctx}})
-    assert lib.received is not None
-    assert lib.received.batched_cfg is want
-    assert lib.received_model_path == b"m.safetensors"
-    assert b._raw_ptr(lib.received, "flash_attn_mode") == 0
-    assert b._raw_ptr(lib.received, "conv_direct_mode") == 0
 
 
 def test_the_pinned_commit_matches_the_tag():
@@ -441,7 +513,7 @@ def test_backends_already_registered_are_not_loaded_again(tmp_path, monkeypatch,
 
 
 @pytest.mark.integration
-def test_layouts_match_a_real_runtime():
+def test_a_real_runtime_passes_the_abi_check():
     """Set LOCALM_SDCPP_TEST_RUNTIME to an installed runtime directory. The
     library is loaded in a worker process, never in the test process."""
     d = os.environ.get("LOCALM_SDCPP_TEST_RUNTIME")

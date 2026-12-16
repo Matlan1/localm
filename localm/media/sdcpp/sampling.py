@@ -2,12 +2,12 @@
 """Sampler, scheduler and hires-upscaler names accepted by the native media
 backends, and the validation of a request's choice among them.
 
-The sampler and scheduler names are the ones the library at the commit pinned
-in ``pins.py`` reports through ``sd_sample_method_name`` and
-``sd_scheduler_name`` (their order is the order of the library's enums, which
-``_binding._SAMPLE_METHOD_COUNT`` and ``_SCHEDULER_COUNT`` count). The hires
-upscalers are addressed by a stable id; ``HIRES_UPSCALER_LIBRARY_NAMES`` maps
-it to ``sd_hires_upscaler_name``.
+The sampler and scheduler names are the values the library at the commit pinned
+in ``pins.py`` accepts for its ``sample.method`` and ``sample.scheduler``
+options. The hires upscalers are addressed by a stable id;
+``HIRES_UPSCALER_LIBRARY_NAMES`` maps it to the value the library accepts for
+``hires.upscaler``. ``_binding.check_keys`` checks every name against the
+loaded library.
 """
 
 from __future__ import annotations

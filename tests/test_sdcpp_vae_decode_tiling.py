@@ -17,6 +17,7 @@ from localm.media.sdcpp import _child, shared, vaetile
 from localm.media.sdcpp import budget as sd_budget
 from localm.media.sdcpp import runtime as sd_runtime
 from localm.plugins.builtin.image.backends import native as image_native
+from tests._sdcpp_fake import FakeSdLib, progress_event
 
 
 @pytest.fixture(autouse=True)
@@ -61,17 +62,17 @@ def test_the_job_log_says_decoding_until_the_decode_ends(events):
     assert not [line for line in said if "Decoding: done" in line]
 
 
-def test_the_first_sampling_event_is_never_rate_limited(monkeypatch):
-    monkeypatch.setattr(_child._State, "upscaling", False)
-    monkeypatch.setattr(_child._State, "decoding", False)
-    monkeypatch.setattr(_child._State, "sample_steps", 2)
-    monkeypatch.setattr(_child._State, "hires_steps", 0)
+def test_the_decode_after_sampling_is_reported_as_decoding_by_the_worker(monkeypatch):
+    for name, value in (("sampled", False), ("upscaling", False), ("last_progress", 0.0)):
+        monkeypatch.setattr(_child._State, name, value)
     q = queue.Queue()
-    _log, progress_cb, _preview = _child._make_callbacks(q)
-    progress_cb(219, 219, 0.04, None)
-    progress_cb(0, 2, 0.0, None)
+    _log, progress_cb = _child._make_callbacks(q)
+    for stage, step, steps in (("loading", 114, 138), ("sampling", 2, 2), ("tiling", 138, 138)):
+        event, keep = progress_event(stage, step, steps)
+        progress_cb(event, None)
     events = [q.get_nowait() for _ in range(q.qsize())]
-    assert events[-1] == _p("sampling", 0, 2)
+    assert [(m[1]["phase"], m[1]["step"]) for m in events] == [
+        ("loading", 114), ("sampling", 2), ("decoding", 138)]
 
 
 # Recorded (FLUX.1-dev Q8, Vulkan): the first denoiser step streams the DiT's
@@ -238,19 +239,34 @@ def test_a_probe_error_reports_no_limit(monkeypatch, caplog):
 
 def test_the_worker_reads_the_decoder_width_from_the_load_log(monkeypatch):
     monkeypatch.setattr(_child._State, "vae_decoder_ch", None)
-    log_cb, _progress, _preview = _child._make_callbacks(queue.Queue())
+    log_cb, _progress = _child._make_callbacks(queue.Queue())
     log_cb(b.SD_LOG_INFO, b"vae decoder: ch = 128 --- auto_encoder_kl.hpp:529", None)
     assert _child._State.vae_decoder_ch == 128
 
 
-def test_the_worker_passes_the_tile_size_to_the_library():
-    p = b.sd_img_gen_params_t()
-    _child._set_vae_tiling(p, {"vae_tile_size": 448})
-    t = p.vae_tiling_params
-    assert (t.enabled, t.tile_size_w, t.tile_size_h) == (True, 448, 448)
-    q = b.sd_img_gen_params_t()
-    _child._set_vae_tiling(q, {"vae_tile_size": None})
-    assert not q.vae_tiling_params.enabled
+@pytest.fixture
+def worker(monkeypatch):
+    def use(lib):
+        for name, value in (("lib", lib), ("ctx", 1234), ("redact", ()), ("paths", ()),
+                            ("last_errors", []), ("budgeted", False), ("progress_cb", None),
+                            ("header_facts", {}), ("ctx_fields", {}), ("compute_names", ()),
+                            ("flash_auto_by_name", {})):
+            monkeypatch.setattr(_child._State, name, value)
+        return lib
+    return use
+
+
+def test_the_worker_passes_the_tile_size_to_the_library(worker):
+    import threading
+    lib = worker(FakeSdLib())
+    _child._do_generate_image({"prompt": "p", "width": 64, "height": 64, "vae_tile_size": 448},
+                              threading.Event())
+    sent = lib.last_options
+    assert (sent["vae_tiling.enabled"], sent["vae_tiling.tile_size_w"],
+            sent["vae_tiling.tile_size_h"]) == (True, 448, 448)
+    _child._do_generate_image({"prompt": "p", "width": 64, "height": 64, "vae_tile_size": None},
+                              threading.Event())
+    assert not [k for k in lib.last_options if k.startswith("vae_tiling.")]
 
 
 # --------------------------------------------------------------------------- #
@@ -436,36 +452,20 @@ def test_a_2d_wan_export_peaks_at_its_last_upsample_conv():
 
 def test_the_worker_reads_the_wan_vae_from_the_load_log(monkeypatch):
     monkeypatch.setattr(_child._State, "wan_vae_conv", None)
-    log_cb, _progress, _preview = _child._make_callbacks(queue.Queue())
+    log_cb, _progress = _child._make_callbacks(queue.Queue())
     log_cb(b.SD_LOG_VERBOSE, b"Wan VAE convolution type: 3D --- wan_vae.hpp:1338", None)
     assert _child._State.wan_vae_conv == "3D"
 
 
-class _VideoLib:
-    """Captures the video params the worker hands the library."""
-
-    def __init__(self):
-        self.tiling = None
-
-    def __getattr__(self, name):
-        def call(*args):
-            if name == "generate_video":
-                p = args[1]._obj
-                t = p.vae_tiling_params
-                self.tiling = (t.enabled, t.tile_size_w, t.tile_size_h)
-                return False
-        return call
-
-
-def test_the_worker_passes_the_tile_size_to_the_video_library(monkeypatch):
+def test_the_worker_passes_the_tile_size_to_the_video_library(worker):
     import threading
-    lib = _VideoLib()
-    monkeypatch.setattr(_child._State, "lib", lib)
-    monkeypatch.setattr(_child._State, "ctx", 1)
-    with pytest.raises(RuntimeError):
-        _child._do_generate_video({"prompt": "p", "width": 832, "height": 480,
-                                   "video_frames": 17, "vae_tile_size": 320}, threading.Event())
-    assert lib.tiling == (True, 320, 320)
+    lib = worker(FakeSdLib(images=((8, 4, 3, 1),)))
+    _child._do_generate_video({"prompt": "p", "width": 832, "height": 480,
+                               "video_frames": 17, "vae_tile_size": 320}, threading.Event())
+    sent = lib.last_options
+    assert (sent["vae_tiling.enabled"], sent["vae_tiling.tile_size_w"],
+            sent["vae_tiling.tile_size_h"]) == (True, 320, 320)
+    assert lib.generated == ["video"]
 
 
 class _VideoRunner(_Runner):
