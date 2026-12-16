@@ -656,3 +656,19 @@ def test_bytes_let_be_created_outside_are_remembered_for_that_creation_only(gpu)
     assert G.born_outside == 50_000 * MIB
     assert G.create_with_ram_retry(lambda params: 0xC0DE, _params(True)) == (0xC0DE, False)
     assert G.born_outside == 0
+
+
+@pytest.mark.parametrize("ram_holds, offloads, expected", [
+    (False, [True], (None, False)), (True, [True, False], (0xC0DE, True)),
+])
+def test_the_kv_cache_moves_to_system_ram_only_when_ram_holds_it(
+        gpu, ram_holds, offloads, expected):
+    seen = []
+
+    def create(params):
+        seen.append(params.offload_kqv)
+        with G.alloc_guard():
+            ok = (not params.offload_kqv) or gpu.alloc(50_000 * MIB) != 0
+        return 0xC0DE if ok else None
+    assert G.create_with_ram_retry(create, _params(True), lambda: ram_holds) == expected
+    assert seen == offloads
