@@ -78,6 +78,8 @@ class GgufWorker(VramSizingMixin):
     # Set by the runner: a threading.Event that asks the current generation
     # to stop. Polled between denoising steps of a diffusion model.
     stream_cancel: Optional[threading.Event] = None
+    # Shared GPU memory of this process when the budget watch started (_vram_pushed_out).
+    _shared_at_load: Optional[int] = None
     # Why the last chat_stream ended, and whether it took the grammar-fault
     # retry-without-grammar path (reported in the "done" envelope; the parent
     # owns the persistent latch). With parallel slots, the one that last ran on
@@ -118,8 +120,18 @@ class GgufWorker(VramSizingMixin):
         no_host: bool = False,
         pin_check: bool = False,
         pin_host_bytes: Optional[int] = None,
+        ctx_auto: bool = False,
+        ctx_vram_window: Optional[int] = None,
+        runtime_has_no_gpu: bool = False,
     ) -> None:
         self.model_path = model_path
+        # With ctx_auto, live_context recomputes the context ceiling
+        # (live_ctx_ceiling) from ctx_vram_window and the available system RAM.
+        self.ctx_auto = bool(ctx_auto)
+        self.ctx_vram_window = (int(ctx_vram_window)
+                                if isinstance(ctx_vram_window, int) else None)
+        # The native runtime ships no GPU backend: every layer's KV cache is in RAM.
+        self.runtime_has_no_gpu = bool(runtime_has_no_gpu)
         self.mmproj_path = mmproj_path
         self.adapters = [(str(p), float(s)) for p, s in (adapters or [])]
         self.n_ctx = n_ctx
@@ -305,7 +317,9 @@ class GgufWorker(VramSizingMixin):
         context), still holds it after, or the budget read right after the
         push-out (``LlamaCpp.pushed_out_reading``) is more than
         ``_KV_SPILL_BYTES`` below the tracker's base. False with no tracker
-        (off Windows, a CPU-only load)."""
+        (off Windows, a CPU-only load), and while a drop is under way that
+        came with no growth of other processes' VRAM
+        (``BudgetDropTracker.by_other`` False)."""
         tracker = getattr(self, "_budget_tracker", None)
         if tracker is None:
             return False
@@ -315,6 +329,8 @@ class GgufWorker(VramSizingMixin):
         reading = getattr(self._llm, "pushed_out_reading", None)
         fell = (isinstance(reading, tuple) and base is not None
                 and reading[0] < base - LlamaCpp._KV_SPILL_BYTES)
+        if tracker.dropped and tracker.by_other is False:
+            return False
         return bool(was or tracker.dropped or fell)
 
     @property
@@ -328,11 +344,7 @@ class GgufWorker(VramSizingMixin):
         KV bytes per token the GPU keeps (as ``_check_context_fit`` charges
         them), and, when this process's Windows video memory budget is
         readable (``gpu_usage.process_vram_budget``), ``vram_budget`` and
-        ``vram_usage`` in bytes. With layers on the GPU it also carries
-        ``vram_free``, the free VRAM the context gate reads (absent when it
-        cannot be measured), and ``compute_live``, the device compute buffer
-        bytes llama.cpp logged for the live context (absent when it logged
-        none).
+        ``vram_usage`` in bytes.
 
         It always carries ``vram_margin`` (:meth:`_vram_margin`), ``evicted``,
         the bytes a context creation of this load pushed out of VRAM
@@ -344,13 +356,20 @@ class GgufWorker(VramSizingMixin):
         While such a fall is pending since the last context creation,
         ``budget_dropped`` is True, and while the budget is still that low,
         ``budget_short`` is True (``BudgetDropTracker.dropped`` and ``low``).
+        None of these three is set for a fall that came with no growth of
+        other processes' VRAM (``BudgetDropTracker.by_other`` False).
         And, when it is a
         positive int, ``ctx_grow``, the step the context grows in. When the model's KV bytes per token are
         known it carries them as ``kv_ram_per_token`` (what a KV cache in
         system RAM takes), and with ``vram_budget`` also ``vram_ctx``: the
         tokens whose KV cache fits that budget less the usage and the margin
         (the live context's own cells counted when its KV cache is in
-        VRAM)."""
+        VRAM). With ``ctx_auto``, for a model that is neither a diffusion nor
+        an encoder-decoder model, it carries ``ctx_ceiling``, the context
+        ceiling recomputed now (:meth:`live_ctx_ceiling`), and the live model
+        grows up to it. For a memory-mapped load it carries
+        ``mapped_cpu``, ``lazy``, ``resident`` and ``weights_to_load``
+        (:meth:`_mapped_weights`)."""
         llm = self._llm
         if llm is None or not getattr(llm, "_ctx_ptr", None):
             return None
@@ -362,13 +381,14 @@ class GgufWorker(VramSizingMixin):
         tracker = getattr(self, "_budget_tracker", None)
         if tracker is not None:
             self._observe_budget()
-            if tracker.dropped:
-                live["budget_dropped"] = True
-            if tracker.low:
-                live["budget_short"] = True
-            if tracker.evicted > 0 and live["evicted"] == 0:
-                live["evicted"] = tracker.evicted
-                live["evicted_by"] = "budget_drop"
+            if tracker.by_other is not False:
+                if tracker.dropped:
+                    live["budget_dropped"] = True
+                if tracker.low:
+                    live["budget_short"] = True
+                if tracker.evicted > 0 and live["evicted"] == 0:
+                    live["evicted"] = tracker.evicted
+                    live["evicted_by"] = "budget_drop"
         grow = getattr(self, "n_ctx_grow", None)
         if isinstance(grow, int) and grow > 0:
             live["ctx_grow"] = grow
@@ -387,16 +407,6 @@ class GgufWorker(VramSizingMixin):
                 parts = None
             if parts is not None:
                 live["kv_per_token"] = int(parts[1])
-            try:
-                free = self._free_vram_bytes()
-                if free is not None:
-                    live["vram_free"] = int(free)
-                compute = llm.compute_buffer_bytes()
-                if isinstance(compute, int):
-                    live["compute_live"] = compute
-            except Exception as exc:
-                from localm.debuglog import logger as _dbg
-                _dbg.debug("live context: free VRAM unavailable (%s)", type(exc).__name__)
             from localm.gpu_usage import process_vram_budget
             budget = process_vram_budget()
             if budget is not None:
@@ -406,7 +416,115 @@ class GgufWorker(VramSizingMixin):
                     room = live["vram_budget"] - live["vram_usage"] - live["vram_margin"]
                     own = live["n_ctx"] if live["kv_in_vram"] else 0
                     live["vram_ctx"] = own + max(0, room) // per_vram
+        ceiling = self._refresh_ctx_ceiling()
+        if ceiling is not None:
+            live["ctx_ceiling"] = ceiling
+        weights = self._mapped_weights()
+        if weights is not None:
+            live.update(weights)
         return live
+
+    def _weights_to_bring_in(self) -> int:
+        """Bytes of a memory-mapped load's weights computed in system RAM that
+        are not resident now and take RAM once a reply reads them: the mapped
+        weight bytes llama.cpp placed in system RAM (the load's
+        ``weight_placement``) less those read on demand
+        (:meth:`_lazy_mapped_bytes`), less this process's file-backed working
+        set above its reading before the load
+        (``_mapped_pages.file_backed_resident_bytes``), never below 0; all of
+        them when the working set cannot be read. 0 for a load that is not
+        memory-mapped."""
+        weights = self._mapped_weights()
+        return weights["weights_to_load"] if weights is not None else 0
+
+    # The loaded model's lazy_mapped_bytes, read once per load; None before.
+    _lazy_bytes_of_load: Optional[int] = None
+
+    def _mapped_weights(self) -> Optional[dict]:
+        """For a memory-mapped load, ``{"mapped_cpu": bytes, "lazy": bytes,
+        "resident": bytes or None, "other_files": bytes, "baseline": bytes,
+        "weights_to_load": bytes}``: the mapped weight bytes placed in system
+        RAM, those read on demand, this process's file-backed working set less
+        its reading once the backend was initialised before the weights
+        (``LlamaCpp.resident_before_weights``, else the reading before the
+        load) and less the pages of the draft model's and the projector's files
+        (:func:`resident_bytes_of`, 0 when they cannot be read; a file with the
+        model's own name is not left out) (None when the working set cannot be
+        read), those two figures, and what :meth:`_weights_to_bring_in` charges.
+        None for a load that is not memory-mapped. Logged at DEBUG."""
+        llm = self._llm
+        if llm is None or getattr(llm, "mmap_mapped", None) is not True:
+            return None
+        placement = getattr(llm, "weight_placement", None) or []
+        mib = 1024 ** 2
+        mapped = sum(int(p.get("mib", 0) * mib) for p in placement
+                     if p.get("is_ram") and str(p.get("backend", "")).startswith("CPU_Mapped"))
+        lazy = self._lazy_bytes_of_load
+        if lazy is None:
+            lazy = self._lazy_bytes_of_load = int(self._lazy_mapped_bytes())
+        charged = max(0, mapped - lazy)
+        from ._mapped_pages import file_backed_resident_bytes, model_file_names, resident_bytes_of
+        baseline = getattr(llm, "resident_before_weights", None)
+        if not isinstance(baseline, int):
+            baseline = int(getattr(self, "_resident_before_load", 0) or 0)
+        own = model_file_names(self.model_path)
+        others: set = set()
+        for path in (getattr(self, "spec_draft_model", None), getattr(self, "mmproj_path", None)):
+            if path:
+                others |= model_file_names(str(path)) - own
+        other_files = (resident_bytes_of(others) or 0) if others else 0
+        resident = file_backed_resident_bytes()
+        if resident is not None:
+            resident = max(0, resident - baseline - other_files)
+            charged = max(0, charged - resident)
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("mapped weights: %d mapped in RAM, %d read on demand, %s resident "
+                   "(baseline %d, other files %d), %d still to load", mapped, lazy,
+                   resident, baseline, other_files, charged)
+        return {"mapped_cpu": mapped, "lazy": lazy, "resident": resident,
+                "other_files": other_files, "baseline": baseline,
+                "weights_to_load": charged}
+
+    def _report_released_pages(self) -> None:
+        """Log at INFO the bytes of memory-mapped model views whose pages the
+        load released from the working set as its tensors uploaded to a GPU
+        (``LlamaCpp.load_releaser``); nothing when it released none."""
+        releaser = getattr(self._llm, "load_releaser", None)
+        released = getattr(releaser, "released", 0) if releaser is not None else 0
+        if released:
+            from localm.debuglog import logger as _dbg
+            _dbg.info("gguf load: released the working-set pages of %d MiB of "
+                      "memory-mapped model views as the weights uploaded",
+                      released // (1024 ** 2))
+
+    def _refresh_ctx_ceiling(self) -> Optional[int]:
+        """Recompute the live model's context ceiling for its live context now
+        (:meth:`live_ctx_ceiling`) and let the model grow up to it
+        (``_n_ctx_max``), recording on the model whether memory sets it
+        (``_ctx_ceiling_by_memory``: the ceiling is below the model's trained
+        window, or that window is unknown; False with no ceiling). Returns it,
+        or None when there is none: no model, no
+        ``ctx_auto``, an encoder-decoder or diffusion model (no KV cache to
+        size), RAM unreadable, or a failure (logged at WARNING)."""
+        llm = self._llm
+        if llm is None or getattr(llm, "is_encoder_decoder", False):
+            return None
+        n_ctx = int(getattr(llm, "_ctx_capacity", 0) or 0) if getattr(llm, "_ctx_ptr", None) else 0
+        try:
+            ceiling = self.live_ctx_ceiling(
+                n_ctx, getattr(llm, "_offload_kqv", True) is not False)
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("live context: the context ceiling was not recomputed (%s)",
+                         type(exc).__name__)
+            return None
+        if ceiling is not None:
+            llm._n_ctx_max = ceiling
+            trained = self._trained_ctx()
+            llm._ctx_ceiling_by_memory = not trained or ceiling < int(trained)
+        else:
+            llm._ctx_ceiling_by_memory = False
+        return ceiling
 
     @property
     def spec_report(self) -> Optional[dict]:
@@ -515,6 +633,9 @@ class GgufWorker(VramSizingMixin):
             optional["pin_host_bytes"] = self.pin_host_bytes
         if metadata_only:
             optional["metadata_only"] = True
+        from ._mapped_pages import file_backed_resident_bytes
+        self._resident_before_load = file_backed_resident_bytes() or 0
+        self._lazy_bytes_of_load = None
         self._llm = LlamaCpp(
             model_path=self.model_path,
             n_ctx=self.n_ctx,
@@ -524,6 +645,7 @@ class GgufWorker(VramSizingMixin):
             mmproj_path=self.mmproj_path,        # C1: in-process vision via mtmd
             cancel_event=self.cancel_event,       # abort mid-load if superseded
             vram_check=self._check_context_fit,   # guard context GROWTH too
+            ram_check=self.ram_holds_context,
             gpu_split_ratios=self.gpu_split_ratios,
             main_gpu=self.main_gpu,
             gpu_devices=self.gpu_devices,
@@ -538,6 +660,7 @@ class GgufWorker(VramSizingMixin):
         self._loaded = True
         if metadata_only:
             return {}
+        self._report_released_pages()
         self._start_budget_watch()
         meta = {
             "n_layers": getattr(self._llm, "n_layers", None),
@@ -578,6 +701,7 @@ class GgufWorker(VramSizingMixin):
         from localm.inference.backends.llamacpp.llama import LlamaCpp
         self._budget_tracker = BudgetDropTracker(LlamaCpp._KV_SPILL_BYTES)
         self._budget_ctx = None
+        self._shared_at_load = self._shared_gpu_bytes()
         self._observe_budget()
         watch = BudgetWatch(self._observe_budget)
         if watch.start():
@@ -586,6 +710,53 @@ class GgufWorker(VramSizingMixin):
             from localm.debuglog import logger as _dbg
             _dbg.debug("gguf worker: no video memory budget notifications; the budget is "
                        "checked at each request instead")
+
+    # Seconds a _video_memory_now reading is reused while the live context stays the same.
+    _READING_TTL_S = 1.0
+
+    def _video_memory_now(self) -> tuple:
+        """``(paged, others)``: this process's video memory in shared system
+        memory (``llama._paged_gpu_bytes``, a ``PagedVram`` or None) and the
+        VRAM every other process holds (``llama._other_processes_vram``, bytes
+        or None), both read settled, the larger reading taken when they do
+        not settle. Reused for ``_READING_TTL_S`` while the live context is
+        the same. Never raises."""
+        import time
+        ctx = getattr(self._llm, "_ctx_ptr", None) if self._llm is not None else None
+        kept = getattr(self, "_video_memory_kept", None)
+        now = time.monotonic()
+        if kept is not None and kept[0] == ctx and now - kept[1] < self._READING_TTL_S:
+            return kept[2]
+        try:
+            from localm.inference.backends.llamacpp.llama import (
+                _other_processes_vram, _paged_gpu_bytes)
+            got = (_paged_gpu_bytes(max), _other_processes_vram(max))
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("gguf worker: video memory reading failed (%s)", type(exc).__name__)
+            got = (None, None)
+        self._video_memory_kept = (ctx, now, got)
+        return got
+
+    def _shared_gpu_bytes(self) -> Optional[int]:
+        """This process's video memory in shared system memory now
+        (:meth:`_video_memory_now`), or None when it cannot be read. Never
+        raises."""
+        paged = self._video_memory_now()[0]
+        return int(paged.paged) if paged is not None and paged.paged is not None else None
+
+    def _vram_pushed_out(self) -> int:
+        """Bytes of this model's video memory Windows holds in shared system
+        memory now instead of VRAM: this process's shared GPU memory now
+        (:meth:`_shared_gpu_bytes`) above its reading when the budget watch
+        started after the load (``_shared_at_load``). 0 off Windows, for a
+        load with no layer on the GPU, or when either reading is unmeasurable.
+        Never raises."""
+        base = getattr(self, "_shared_at_load", None)
+        if base is None:
+            return 0
+        now = self._shared_gpu_bytes()
+        return max(0, now - base) if now is not None else 0
 
     def _observe_budget(self) -> None:
         """Read the video memory budget and this process's video memory in
@@ -601,26 +772,38 @@ class GgufWorker(VramSizingMixin):
         from localm.debuglog import logger as _dbg
         try:
             from localm.gpu_usage import process_vram_budget
-            from localm.inference.backends.llamacpp.llama import _paged_gpu_bytes
-            reading, paged = process_vram_budget(), _paged_gpu_bytes()
-            shared = paged.paged if paged is not None else None
+            reading = process_vram_budget()
         except Exception as exc:
             _dbg.debug("gguf worker: video memory reading failed (%s)", type(exc).__name__)
             return
+        paged, others = self._video_memory_now()
+        shared = paged.paged if paged is not None else None
         ctx = getattr(llm, "_ctx_ptr", None)
         if ctx != getattr(self, "_budget_ctx", None):
             self._budget_ctx = ctx
-            tracker.rebase(reading, shared)
+            tracker.rebase(reading, shared, others)
             return
         before = tracker.base_budget
         had = tracker.evicted
-        grew = tracker.observe(reading, shared)
+        grew = tracker.observe(reading, shared, others)
         if grew and not had:
-            _dbg.info("gguf worker: another program took video memory: this process's "
-                      "Windows video memory budget fell from %.2f GB to %.2f GB and %d MiB "
-                      "of the model moved to system RAM; replies run slower until Windows "
-                      "moves it back", (before or 0) / 1024 ** 3, (tracker.budget or 0) / 1024 ** 3,
-                      tracker.evicted // 1024 ** 2)
+            by_other = tracker.by_other
+            fell = ("this process's Windows video memory budget fell from %.2f GB to %.2f GB"
+                    % ((before or 0) / 1024 ** 3, (tracker.budget or 0) / 1024 ** 3))
+            if by_other:
+                _dbg.info("gguf worker: another program took video memory: %s and %d MiB "
+                          "of the model moved to system RAM; replies run slower while it "
+                          "is there", fell, tracker.evicted // 1024 ** 2)
+            elif by_other is None:
+                _dbg.info("gguf worker: %s and %d MiB of the model moved to system RAM; "
+                          "whether another program's video memory use grew could not be "
+                          "read; replies run slower while it is there", fell,
+                          tracker.evicted // 1024 ** 2)
+            else:
+                _dbg.info("gguf worker: %s and %d MiB of the model moved to system RAM "
+                          "while no other program's video memory use grew: this model "
+                          "uses more video memory than Windows gives it", fell,
+                          tracker.evicted // 1024 ** 2)
 
     def measure_breakdowns(self, n_ctxs: list, keep: bool = False) -> dict:
         """Load this worker's model without allocating its weights and read the
@@ -653,6 +836,7 @@ class GgufWorker(VramSizingMixin):
         if watch is not None:
             watch.stop()
         self._budget_tracker = None
+        self._shared_at_load = None
         if self._llm is not None and hasattr(self._llm, "close"):
             try:
                 self._llm.close()
@@ -673,21 +857,6 @@ class GgufWorker(VramSizingMixin):
 
     def count_tokens(self, text: str) -> int:
         return len(self._llm.tokenize(text, add_bos=False))
-
-    def compute_buffers(self, windows: list[int]) -> dict:
-        """``{window: bytes}``: the device compute buffer llama.cpp reserves for a
-        context of each of *windows* cells, measured before such a context is
-        created (``LlamaCpp.measure_compute_buffer``). A window that cannot be
-        measured is left out."""
-        llm = self._llm
-        if llm is None:
-            raise RuntimeError("no model is loaded")
-        out: dict = {}
-        for window in windows:
-            measured = llm.measure_compute_buffer(int(window))
-            if measured is not None:
-                out[int(window)] = int(measured)
-        return out
 
     def count_messages_tokens(self, messages: list[dict]) -> int:
         """Exact token count of the structured messages formatted with the
@@ -778,7 +947,11 @@ class GgufWorker(VramSizingMixin):
         loaded model in an unknown state, so continuing to serve from a
         possibly-corrupted context is the wrong call; the parent detects the
         dead child exactly as it would a hard native abort, and reports the
-        same "native inference fault, reload on next request" contract)."""
+        same "native inference fault, reload on next request" contract).
+
+        With ``ctx_auto``, the context ceiling is recomputed first
+        (:meth:`_refresh_ctx_ceiling`)."""
+        self._refresh_ctx_ceiling()
 
         def _make_kwargs(g: Optional[str]) -> dict:
             kw: dict = dict(

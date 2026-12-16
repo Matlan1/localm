@@ -535,10 +535,12 @@ def _held(wait_s: Optional[float]):
 
 
 def adapter_memory_usage(wait_s: Optional[float] = None) -> Optional[list]:
-    """``[{"dedicated": bytes, "shared": bytes}, ...]``, one entry per WDDM
-    adapter, from the ``GPU Adapter Memory`` counters ``Dedicated Usage`` (VRAM
-    in use across every process) and ``Shared Usage`` (system memory the
-    adapter's allocations use). None when the counters or ``win32pdh`` are
+    """``[{"dedicated": bytes, "shared": bytes, "luid": str or None}, ...]``,
+    one entry per WDDM adapter, from the ``GPU Adapter Memory`` counters
+    ``Dedicated Usage`` (VRAM in use across every process) and ``Shared
+    Usage`` (system memory the adapter's allocations use); *luid* is the
+    adapter LUID as :func:`_luid_key` writes it, None when the instance name
+    carries none. None when the counters or ``win32pdh`` are
     unavailable. The query is opened once and kept open. *wait_s* bounds the
     wait for the module lock (None waits as long as it takes); it raises
     ``GpuReadingBusy`` when the lock stayed held. Otherwise never raises."""
@@ -576,7 +578,9 @@ def adapter_memory_usage(wait_s: Optional[float] = None) -> Optional[list]:
                     continue   # a vanished instance never hides the rest
                 by_inst.setdefault(inst, {})[name] = int(val)
             return [{"dedicated": v.get("Dedicated Usage", 0),
-                     "shared": v.get("Shared Usage", 0)} for v in by_inst.values()]
+                     "shared": v.get("Shared Usage", 0),
+                     "luid": (_luid_of(inst) or "").lower() or None}
+                    for inst, v in by_inst.items()]
         except Exception as e:
             logger.debug("gpu_usage: adapter memory query failed (will retry next call): %s", e)
             return None
@@ -1519,6 +1523,34 @@ def process_vram_budget() -> Optional[tuple[int, int]]:
                      "VRAM on %d adapters", len(held))
         return None
     return held[0]
+
+
+def other_processes_vram() -> Optional[int]:
+    """Bytes of VRAM every OTHER process holds on the adapters where THIS
+    process has DXGI LOCAL usage: the WDDM ``GPU Adapter Memory`` dedicated
+    usage of those adapters (:func:`adapter_memory_usage`, matched by LUID)
+    less this process's WDDM dedicated usage on them
+    (:func:`process_gpu_memory_by_adapter`), at least 0. None on every
+    platform but Windows and when any of the three readings cannot be taken
+    or an adapter cannot be matched. Never raises."""
+    if sys.platform != "win32":
+        return None
+    try:
+        held = [luid for luid, r in _dxgi_local_by_adapter().items() if r[1] > 0]
+    except Exception as e:
+        logger.debug("gpu_usage: DXGI video memory usage unavailable: %s", e)
+        return None
+    own = process_gpu_memory_by_adapter()
+    try:
+        adapters = adapter_memory_usage()
+    except GpuReadingBusy:
+        return None
+    if not held or own is None or adapters is None:
+        return None
+    total = {a.get("luid"): int(a.get("dedicated", 0)) for a in adapters if a.get("luid")}
+    if any(luid not in total or luid not in own for luid in held):
+        return None
+    return sum(max(0, total[luid] - own[luid][0]) for luid in held)
 
 
 class PagedVram(NamedTuple):

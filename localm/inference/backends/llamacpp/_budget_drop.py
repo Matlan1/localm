@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Whether another program's video memory use lowered a loaded model's Windows
-video memory budget, and how much of the model's memory Windows moved out of
-VRAM since: the budget fell after the model's last context creation, and this
-process's shared GPU memory grew past a threshold since."""
+"""Whether a loaded model's Windows video memory budget fell, whether other
+processes' VRAM grew with it, and how much of the model's memory Windows moved
+out of VRAM since: the budget fell after the model's last context creation, and
+this process's shared GPU memory grew past a threshold since."""
 
 from __future__ import annotations
 
@@ -27,7 +27,10 @@ class BudgetDropTracker:
     during a drop moves it by the change of shared GPU memory since the reading
     before it, so this process's own change at a context creation is never
     counted as moved out. ``shared`` is the latest shared GPU memory reading.
-    ``budget`` is the latest budget. Every method takes the tracker's lock, so
+    ``budget`` is the latest budget. ``others`` is the latest reading of the
+    VRAM every other process holds, ``base_others`` that reading at the last
+    rebase or reading that found no drop under way; :attr:`by_other` says
+    whether a drop came with their growth. Every method takes the tracker's lock, so
     readings from a watch thread and checks from the worker's thread never
     interleave. Never raises."""
 
@@ -41,6 +44,26 @@ class BudgetDropTracker:
         self.dropped = False
         self.low = False
         self.evicted = 0
+        self.others: Optional[int] = None
+        self.base_others: Optional[int] = None
+
+    @property
+    def by_other(self) -> Optional[bool]:
+        """Whether the drop under way came with other processes' VRAM growing
+        more than *spill_bytes* over ``base_others``: False with no drop,
+        None when either reading of other processes' VRAM is missing."""
+        with self._lock:
+            if not self.dropped:
+                return False
+            if self.others is None or self.base_others is None:
+                return None
+            return self.others - self.base_others > self._spill
+
+    def _take_others(self, others: Optional[int]) -> None:
+        if others is not None:
+            self.others = others
+            if not self.dropped:
+                self.base_others = others
 
     def _take_budget(self, budget: int, lower_by: int) -> None:
         self.budget = budget
@@ -51,9 +74,11 @@ class BudgetDropTracker:
         if self.low:
             self.dropped = True
 
-    def rebase(self, reading: Optional[tuple[int, int]], shared: Optional[int]) -> None:
-        """Take *reading* (``(budget, usage)`` bytes, or None) and *shared*
-        (bytes, or None) right after a context creation. A budget more than
+    def rebase(self, reading: Optional[tuple[int, int]], shared: Optional[int],
+               others: Optional[int] = None) -> None:
+        """Take *reading* (``(budget, usage)`` bytes, or None), *shared*
+        (bytes, or None) and *others* (other processes' VRAM in bytes, or
+        None) right after a context creation. A budget more than
         *spill_bytes* below ``base_budget`` is a drop, not a new base; while a
         drop is under way ``evicted`` is kept and ``base_shared`` moves by the
         change of *shared* since the previous reading."""
@@ -67,16 +92,19 @@ class BudgetDropTracker:
                   and self.base_shared is not None):
                 self.base_shared += shared - self.shared
             self.shared = shared
+            self._take_others(others)
 
-    def observe(self, reading: Optional[tuple[int, int]], shared: Optional[int]) -> int:
-        """Record a later *reading* and *shared*; returns the bytes newly
-        found pushed out by this reading (0 when none or no more than
+    def observe(self, reading: Optional[tuple[int, int]], shared: Optional[int],
+                others: Optional[int] = None) -> int:
+        """Record a later *reading*, *shared* and *others*; returns the bytes
+        newly found pushed out by this reading (0 when none or no more than
         before)."""
         with self._lock:
             if shared is not None:
                 self.shared = shared
             if reading:
                 self._take_budget(reading[0], 0)
+            self._take_others(others)
             if not self.dropped:
                 return 0
             moved = (None if shared is None or self.base_shared is None
@@ -84,6 +112,7 @@ class BudgetDropTracker:
             if not self.low and (moved is None or moved <= self._spill):
                 self.dropped = False
                 self.evicted = 0
+                self._take_others(others)
                 return 0
             if moved is None or moved <= self._spill or moved <= self.evicted:
                 return 0

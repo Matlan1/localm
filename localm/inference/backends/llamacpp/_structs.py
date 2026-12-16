@@ -385,6 +385,15 @@ def get_use_mmap(mp) -> bool:
     return bool(mp.use_mmap)
 
 
+def get_use_mlock(mp) -> bool:
+    """Whether the load is asked to lock the weights in RAM, on any layout:
+    ``load_mode`` MLOCK or MMAP_MLOCK on the layouts that carry it, else
+    ``use_mlock``."""
+    if isinstance(mp, _LOAD_MODE_LAYOUTS):
+        return mp.load_mode in (LLAMA_LOAD_MODE_MLOCK, LLAMA_LOAD_MODE_MMAP_MLOCK)
+    return bool(getattr(mp, "use_mlock", False))
+
+
 # FOUR llama_context_params LAYOUTS EXIST, ALL 224 BYTES (native + pad)
 # -------------------------------------------------------------------------
 # V2 carries an extra uint32_t field, n_outputs_max_per_seq, directly before

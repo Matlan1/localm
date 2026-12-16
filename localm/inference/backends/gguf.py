@@ -349,7 +349,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         parallel_slots: ParallelSetting = 1,
         kv_cache_type: str = "f16",
         ctx_reserve: int = 0,
-        moe_cpu_floor: int = 0,
         vram_margin: Optional[int] = None,
     ) -> None:
         self.model_path = str(Path(model_path).resolve())
@@ -396,9 +395,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self.ctx_auto = ctx_auto         # derive n_ctx_max from free VRAM/RAM at load
         # Context window the load keeps usable (VramSizingMixin._ctx_reserve_tokens).
         self.ctx_reserve = max(0, int(ctx_reserve or 0))
-        # The fewest layers whose routed experts a load that chooses its own
-        # n_cpu_moe keeps in system RAM (VramSizingMixin._apply_moe_cpu_floor).
-        self.moe_cpu_floor = max(0, int(moe_cpu_floor or 0))
         # Auto-size how many layers go on the GPU from free VRAM at load, only
         # when n_gpu_layers is left at its everything default. An explicit -g is
         # never overridden.
@@ -1285,6 +1281,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             vram_margin_cap=self._vram_margin_cap,
             vram_idle_cap=self._idle_cap_for_worker(gpu_layers, load_gpu_total),
         )
+        if self.ctx_auto and ctx_max is not None and self.ctx_vram_window is not None:
+            params["ctx_auto"] = True
+            params["ctx_vram_window"] = int(self.ctx_vram_window)
+        if self.runtime_has_no_gpu:
+            params["runtime_has_no_gpu"] = True
         if self.adapters:
             params["adapters"] = [[p, s] for p, s in self.adapters]
         if self.mtp_draft_tokens is not None:
@@ -1386,6 +1387,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         context = meta.get("context")
         self.live_context = context if isinstance(context, dict) else None
         self._keep_vram_margin(self.live_context)
+        self._follow_ctx_ceiling(self.live_context)
         n_layers = meta.get("n_layers")
         if isinstance(n_layers, int) and n_layers > 0:
             from localm.model_meta import store_n_layers
@@ -1844,7 +1846,55 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         if isinstance(context, dict):
             self.live_context = context
             self._keep_vram_margin(context)
+            self._follow_ctx_ceiling(context)
         return self.live_context
+
+    def refresh_ctx_ceiling(self) -> Optional[int]:
+        """Ask the worker for its ``live_context`` now, on every platform and
+        placement, keep it as ``live_context`` and follow its ``ctx_ceiling``
+        (:meth:`_follow_ctx_ceiling`). Returns ``effective_ctx_max``. A worker
+        busy with a reply leaves ``live_context`` as last reported, and the
+        ceiling is recomputed here from it and the system RAM available now
+        (``live_ctx_ceiling``); a failed request (logged at DEBUG) leaves both
+        as last reported."""
+        runner = getattr(self, "_runner", None)
+        if runner is None:
+            return self.effective_ctx_max
+        try:
+            context = runner.live_context()
+        except RunnerBusy:
+            last = self.live_context
+            if isinstance(last, dict) and isinstance(last.get("n_ctx"), int):
+                try:
+                    ceiling = self.live_ctx_ceiling(
+                        last["n_ctx"], last.get("kv_in_vram", True) is not False)
+                except Exception as exc:
+                    from localm.debuglog import logger as _dbg
+                    _dbg.debug("gguf: context ceiling not recomputed (%s)",
+                               type(exc).__name__)
+                    ceiling = None
+                self._follow_ctx_ceiling({"ctx_ceiling": ceiling})
+            return self.effective_ctx_max
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("gguf: context ceiling not refreshed (%s)", type(exc).__name__)
+            return self.effective_ctx_max
+        if isinstance(context, dict):
+            self.live_context = context
+            self._keep_vram_margin(context)
+            self._follow_ctx_ceiling(context)
+        return self.effective_ctx_max
+
+    def _follow_ctx_ceiling(self, context: Optional[dict]) -> None:
+        """Set ``effective_ctx_max`` to *context*'s ``ctx_ceiling`` (a
+        worker's live_context) when it is a positive int, except for a
+        diffusion or encoder-decoder model, whose fixed window stays."""
+        ceiling = context.get("ctx_ceiling") if isinstance(context, dict) else None
+        if (not isinstance(ceiling, int) or ceiling <= 0
+                or getattr(self, "_diffusion_loaded", False)
+                or getattr(self, "encoder_decoder", False)):
+            return
+        self.effective_ctx_max = ceiling
 
     def _keep_vram_margin(self, context: Optional[dict]) -> None:
         """Raise the margin (:meth:`_raise_vram_margin`) to *context*'s
@@ -2088,20 +2138,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # Not loaded yet, or the worker is mid-stream - chars/4 heuristic. A genuine
         # RPC failure (worker crash or timeout) propagates instead.
         return max(1, len(text) // 4)
-
-    def compute_buffers(self, windows: list[int]) -> Optional[dict]:
-        """``{window: bytes}``: the device compute buffer llama.cpp reserves for
-        a context of each of *windows* cells, measured by the worker before such
-        a context is created; a window it cannot measure is left out. None when
-        nothing was asked: the model is not loaded or the worker is busy
-        streaming."""
-        if self.loaded and self._runner is not None:
-            try:
-                return self._runner.compute_buffers(list(windows))
-            except RunnerBusy:
-                from localm.debuglog import logger as _dbg
-                _dbg.debug("gguf compute_buffers: worker busy with a live stream")
-        return None
 
     def count_messages_tokens_exact(self, messages: list[dict]) -> Optional[int]:
         """The token count of *messages* formatted with the model's chat template
@@ -2361,6 +2397,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             if isinstance(context, dict):
                 self.live_context = context
                 self._keep_vram_margin(context)
+                self._follow_ctx_ceiling(context)
             grammar_failed = self._note_grammar_fault(done, grammar, grammar_lazy)
             if done.get("chatml_fallback_reason") and not self._chatml_fallback:
                 # First time this model has needed the ChatML fallback: latch it and

@@ -132,10 +132,8 @@ loaded, `current`, the model that lacks it, and `needs`, what it lacks in words)
 `load_degraded` (a load that just finished runs partly on the CPU or reads its weights from disk, so generation is slow; its delta also
 carries `status_args` with `model`, `offloaded` and `total`, the layers on the GPU and in all),
 `window_short` (the context window could not grow to what the request needs; `status_args` `have` and `wanted` are the tokens it holds and the request wanted),
-`kv_in_ram` (the KV cache of a context of `status_args` `tokens` tokens is kept in system RAM, so replies run slower),
-`moving_experts` and `moving_experts_timed` (a Mixture-of-Experts model reloads with the routed experts of `layers` more layers in system RAM so the KV cache of a `tokens`-token context stays in VRAM; the timed form also carries `seconds`, how long the model's last load took),
-`kv_in_ram_moe_set` (a configured `n_cpu_moe` leaves no room, so the KV cache of a `tokens`-token context goes to system RAM),
-`vram_taken` (another program's video memory use made Windows move `mib` MB of the model to system RAM; the model keeps serving, slower, until Windows moves it back) and
+`kv_in_ram` (the context grew past what VRAM holds, so the KV cache of its `status_args` `tokens` tokens is kept in system RAM and replies run slower),
+`vram_taken` (another program's video memory use made Windows move `mib` MB of the model to system RAM; the model keeps serving, slower, while that part is in system RAM) and
 `evicted_reload` and `evicted_reload_timed` (Windows moved `mib` MB of the model's GPU memory to system RAM and the model reloads to bring it back; the timed form also carries `seconds`). A streaming request that is compacted
 carries `X-Localm-Context-Compacted: 1`; if the conversation still does not fit
 after compaction, the refusal arrives in the stream as the reply text with
@@ -424,7 +422,7 @@ than to the client.
 
 When the memory plugin is active and recalls facts for a turn, the response also carries an `X-Localm-Memory` header (see [Memory endpoints](#memory-endpoints-memory-plugin)).
 
-When the conversation is too long for the answering model's context window, the server compacts it for that request (older turns summarised, recent ones kept) and the response carries `X-Localm-Context-Compacted: 1`. When compacting cannot make it fit, or the request declares a window with `min_context` or `context_reserve`, the server reloads the model with a larger window first, where the model's settings allow. Only the server's copy is compacted; a client that keeps the history itself can compact its own copy from then on instead of sending the full history every turn.
+When the conversation is too long for the answering model's context window, the server compacts it for that request (older turns summarised, recent ones kept) and the response carries `X-Localm-Context-Compacted: 1`. The context grows in place, without reloading the model, up to what the free VRAM and system RAM hold, so compaction starts only past that ceiling. A window declared with `min_context` or `context_reserve` is what the model's next load is planned for; a loaded model is not reloaded for it, and one past the ceiling is served with the ceiling and a `window_short` status. Only the server's copy is compacted; a client that keeps the history itself can compact its own copy from then on instead of sending the full history every turn.
 
 ### Capability-based model routing
 

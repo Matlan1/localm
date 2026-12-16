@@ -313,7 +313,7 @@ def _finish(result: GuardRead, logger) -> None:
         logger.debug("video memory guard: result not logged (%s)", type(e).__name__)
 
 
-def create_with_ram_retry(create, params):
+def create_with_ram_retry(create, params, ram_holds_kv=None):
     """``(ctx, in_ram)``: ``create(params)``; when it returns NULL because the
     guard refused a device allocation, and the context asked for its KV cache in
     VRAM (``params.offload_kqv``), again with the KV cache in system RAM
@@ -322,7 +322,9 @@ def create_with_ram_retry(create, params):
     runs once more with the guard suspended, as without the guard, and a
     WARNING names the figures. *in_ram* is True when the KV cache is in system
     RAM. A NULL the guard did not cause (the driver itself returned NULL) is
-    returned as it is and never retried."""
+    returned as it is and never retried. With *ram_holds_kv*, a callable asked
+    before the KV cache is moved to system RAM, a False answer returns the
+    refused NULL as it is."""
     global last
     from localm.debuglog import logger
     last = None
@@ -331,6 +333,10 @@ def create_with_ram_retry(create, params):
     if ctx or refusal is None or not refusal.refused:
         return ctx, False
     in_ram = not params.offload_kqv
+    if params.offload_kqv and ram_holds_kv is not None and not ram_holds_kv():
+        logger.info("gguf context: %s, and system RAM does not hold the KV cache",
+                    refusal.message())
+        return ctx, False
     if params.offload_kqv:
         logger.info("gguf context: creating it again with the KV cache in system RAM")
         params.offload_kqv = False

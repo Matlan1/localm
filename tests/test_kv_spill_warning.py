@@ -104,3 +104,41 @@ def test_an_unmeasurable_reading_never_falls_back_to_the_shared_counter():
             patch.object(sys, "platform", "win32"):
         assert llama_mod._paged_gpu_bytes() == unmeasured
     shared.assert_not_called()
+
+
+def _read_in_turn(values):
+    left = list(values)
+
+    def read():
+        return PagedVram(left.pop(0), 0, 0, 0, "")
+    return read
+
+
+def test_a_reading_taken_while_the_counters_disagree_is_not_taken(monkeypatch):
+    import sys
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setattr("localm.gpu_usage.process_paged_vram",
+                        _read_in_turn([1285 * MIB, 0, 0, 0]))
+    assert llama_mod._paged_gpu_bytes().paged == 0
+
+
+@pytest.mark.parametrize("pick, want", [(min, 80 * MIB), (max, 2768 * MIB)])
+def test_a_reading_that_never_settles_takes_the_side_asked_for(monkeypatch, pick, want):
+    import sys
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setattr("localm.gpu_usage.process_paged_vram",
+                        _read_in_turn([2768 * MIB, 80 * MIB] * 4))
+    assert llama_mod._paged_gpu_bytes(pick).paged == want
+
+
+def test_a_settled_reading_needs_three_in_a_row(monkeypatch):
+    import sys
+    slept = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr("time.sleep", lambda s: slept.append(s))
+    monkeypatch.setattr("localm.gpu_usage.process_paged_vram",
+                        _read_in_turn([500 * MIB, 500 * MIB, 2000 * MIB, 2010 * MIB, 2020 * MIB]))
+    assert llama_mod._paged_gpu_bytes().paged == 2020 * MIB
+    assert slept == [llama_mod._SETTLE_GAP_S] * 4
