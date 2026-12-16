@@ -108,21 +108,26 @@ def commit_reading() -> Optional[int]:
     return _sysstats().commit_available()
 
 
-# First llama.cpp release whose llama_model_params carry lazy_mode.
-LAZY_READ_FIRST_BUILD = 10653
+def loaded_runtime_build() -> Optional[str]:
+    """The build recorded in the marker of the directory the llama library loads
+    from (``LLAMA_CPP_LIB``, the ``binary_dir`` setting or the provisioned
+    runtime), or None when that directory has none. Never loads the library."""
+    from localm.inference.backends.llamacpp import _loader
+    from localm import setup_llama
+    target = _loader.runtime_binary_dir()
+    return setup_llama._provisioned_build(target) if target else None
 
 
 def runtime_maps_lazy_tensors(build: Optional[str] = None) -> bool:
-    """True when the provisioned llama.cpp runtime reads marked tensors on
-    demand (release tag *build*, default ``installed_build()``, parses as
-    ``b<number>`` with a number of at least :data:`LAZY_READ_FIRST_BUILD`).
-    False when nothing is provisioned, the tag does not parse or is older.
-    Reads the provisioned tag only; never loads the runtime library."""
+    """True when the runtime's build (*build*, default
+    :func:`loaded_runtime_build`) is one of
+    :data:`localm.model_manager.gguf.LAZY_CHECKED_BUILDS`, the builds whose
+    lazy rule and architecture list are known. False for any other build, one
+    with no recorded build and a self-built runtime."""
+    from localm.model_manager.gguf import LAZY_CHECKED_BUILDS
     if build is None:
-        from localm.setup_llama.runtime_dir import installed_build
-        build = installed_build()
-    match = re.fullmatch(r"b(\d+)", build.strip()) if isinstance(build, str) else None
-    return bool(match) and int(match.group(1)) >= LAZY_READ_FIRST_BUILD
+        build = loaded_runtime_build()
+    return isinstance(build, str) and build.strip() in LAZY_CHECKED_BUILDS
 
 
 
@@ -315,6 +320,8 @@ def describe_mmap_decision(setting, decision: MmapDecision) -> str:
                        f"but fit the {gb(decision.commit_available)} the machine can still "
                        f"commit, so they are read into plain memory instead of mapping "
                        f"the model file",
+        "read_failed": f"reading the {fit_host} into memory failed, so the model file is "
+                       f"mapped instead",
         "exceeds_ram": f"every layer is on the GPU but the {fit_host} do not fit {ram}, "
                        f"so they stay mapped from the model file",
         "cpu_exceeds_ram": f"the {cpu} do not fit {ram}, so it reads them from the "
@@ -3171,7 +3178,8 @@ class VramSizingMixin:
     def _mmap_plain_bytes(self, host: Optional[int], on_gpu: bool) -> Optional[int]:
         """The part of *host* a load that reads the model into memory really
         allocates: *host* less :meth:`_lazy_mapped_bytes`. None when *host* is
-        unknown or nothing is subtracted. Never raises."""
+        unknown, nothing is subtracted, or the mapped part is not smaller than
+        *host* (a header that disagrees with the file). Never raises."""
         if host is None or not on_gpu:
             return None
         try:
@@ -3180,7 +3188,7 @@ class VramSizingMixin:
             from localm.debuglog import logger as _dbg
             _dbg.debug("mmap: lazy-mapped byte count failed (%s)", type(exc).__name__)
             return None
-        return max(0, host - lazy) if lazy > 0 else None
+        return host - lazy if 0 < lazy < host else None
 
     def _mmap_decision_for(self, setting, gpu_layers: int, on_gpu: bool,
                            host: Optional[int], read: Optional[int], per_token: bool,
@@ -3320,15 +3328,6 @@ class VramSizingMixin:
                    describe_mmap_decision(setting, decision), decision.host_bytes,
                    decision.plain_bytes, decision.cpu_read_bytes, decision.ram_available,
                    decision.ram_total, decision.commit_available)
-        if decision.reason == "fits_commit" and decision.ram_available is not None:
-            fit = decision.plain_bytes if decision.plain_bytes is not None else decision.host_bytes
-            if fit is not None and fit + HOST_RAM_HEADROOM_BYTES > decision.ram_available:
-                gib = 1024 ** 3
-                _dbg.warning(
-                    "mmap off: this load reads %.1f GB of weights into memory with %.1f GB of "
-                    "RAM available; the system makes room by moving other programs' memory "
-                    "to disk, so close programs you do not need to keep the desktop responsive",
-                    fit / gib, decision.ram_available / gib)
         return decision
 
     def _effective_gpu_layers(self) -> int:

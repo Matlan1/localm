@@ -991,7 +991,9 @@ class Engine:
                 state["mmap_ram_available_bytes"] = avail
                 state["mmap_headroom_bytes"] = HOST_RAM_HEADROOM_BYTES
         short = getattr(self._backend, "mmap_ram_short_note", "")
-        if setting == "off" and isinstance(short, str) and short:
+        reports_short = setting == "off" or (setting == "auto" and (
+            not effective or bool(getattr(self._backend, "mmap_read_failed", False))))
+        if reports_short and isinstance(short, str) and short:
             state["mmap_ram_short"] = True
             note = short
         if note:

@@ -34,6 +34,28 @@ def unmapped_exceeds_ram_note(host_bytes: int, ram_available: int) -> str:
             f"map them from disk instead.")
 
 
+def read_exceeds_available_note(read_bytes: int, ram_available: int,
+                                commit_available: Optional[int] = None) -> str:
+    """The warning for an ``auto`` load that reads *read_bytes* of weights into
+    memory although only *ram_available* bytes of RAM are free: the system moves
+    other programs' memory to disk to make room. *commit_available* is what the
+    machine can still commit when known."""
+    gib = 1024 ** 3
+    room = (f", and the machine can still commit {commit_available / gib:.1f} GB"
+            if commit_available is not None else "")
+    return (f"this load reads {read_bytes / gib:.1f} GB of weights into memory with "
+            f"{ram_available / gib:.1f} GB of RAM available{room}: the system moves other "
+            f"programs' memory to disk to make room, so close programs you do not need. "
+            f"If the read fails the model is memory-mapped instead.")
+
+
+def read_failed_note(read_bytes: int) -> str:
+    """The warning for a load whose read of *read_bytes* of weights into memory
+    failed, so the model file is memory-mapped instead."""
+    return (f"reading {read_bytes / 1024 ** 3:.1f} GB of weights into memory failed, so "
+            f"{MMAP_CONSEQUENCE}. {MMAP_REMEDY}")
+
+
 def cpu_reads_from_disk_note(cpu_read_bytes: int, ram_available: int,
                              headroom_bytes: int) -> str:
     """The warning for an ``auto`` load whose *cpu_read_bytes* of weights the CPU

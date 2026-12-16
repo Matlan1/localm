@@ -20,7 +20,8 @@ import pytest
 from localm.inference.backends.gguf import GgufBackend
 from localm.inference.backends.llamacpp import llama as llama_mod
 from localm.inference.backends.llamacpp._sizing import (
-    HOST_RAM_HEADROOM_BYTES, MmapDecision, decide_use_mmap, runtime_maps_lazy_tensors)
+    HOST_RAM_HEADROOM_BYTES, MmapDecision, decide_use_mmap, loaded_runtime_build,
+    runtime_maps_lazy_tensors)
 from localm.inference.backends.llamacpp._structs import (
     LLAMA_LOAD_MODE_AUTO, LLAMA_LOAD_MODE_MMAP, LLAMA_LOAD_MODE_NONE,
     LlamaModelParamsV1, LlamaModelParamsV2, LlamaModelParamsV3)
@@ -1089,18 +1090,50 @@ class TestPlainBytesDecideTheMode:
 
 class TestRuntimeLazyGate:
     @pytest.mark.parametrize("build,expected", [
-        ("b13029", True), ("b10653", True), ("b10652", False), ("b999", False),
+        ("b13029", True), ("b1400", True), ("b1400-cpu-b13029", True),
+        ("b13030", False), ("b20000", False), ("b10653", False), ("b1399", False),
+        ("b1288", False), ("b1400-cpu-b13030", False), ("latest", False),
         ("garbage", False), ("", False), (None, False)])
-    def test_the_build_tag_decides(self, build, expected):
-        with patch("localm.setup_llama.runtime_dir.installed_build", return_value=build):
-            assert runtime_maps_lazy_tensors() is expected
+    def test_only_a_build_whose_source_was_read_switches_the_rule_on(self, build, expected):
+        assert runtime_maps_lazy_tensors(build) is expected
 
-    def test_an_explicit_tag_wins_over_the_provisioned_one(self):
-        with patch("localm.setup_llama.runtime_dir.installed_build", return_value="b10000"):
-            assert runtime_maps_lazy_tensors("b13029") is True
+    @pytest.mark.parametrize("backend,build", [
+        ("cpu", "b13029"), ("vulkan", "b13029"), ("cuda", "b13029"), ("hip", "b13029"),
+        ("sycl", "b13029"), ("metal", "b13029"),
+        ("amd-rocm", "b1400"), ("amd-rocm", "b1400-cpu-b13029")])
+    def test_the_marker_every_pinned_backend_writes_is_read_back(self, tmp_path, backend, build):
+        from localm.setup_llama import _record_provisioned_backend
+        _record_provisioned_backend(tmp_path, backend, build,
+                                    "gfx110X" if backend == "amd-rocm" else None)
+        with patch("localm.inference.backends.llamacpp._loader.runtime_binary_dir",
+                   return_value=tmp_path):
+            assert loaded_runtime_build() == build
+            assert runtime_maps_lazy_tensors() is True
 
-    def test_the_gate_never_loads_the_runtime_library(self):
-        with patch("localm.setup_llama.runtime_dir.installed_build", return_value="b13029"), \
+    def test_the_rocm_build_this_install_provisions_is_a_checked_build(self):
+        from localm.setup_llama import pins
+        assert runtime_maps_lazy_tensors(pins._ROCM_BUILD) is True
+        assert runtime_maps_lazy_tensors(pins._ROCM_TAG) is True
+        assert runtime_maps_lazy_tensors(pins._PINNED_TAG) is True
+
+    @pytest.mark.parametrize("marker", [None, "cpu\n", "vulkan b99999\n"])
+    def test_an_unrecorded_or_unchecked_build_keeps_the_old_rule(self, tmp_path, marker):
+        if marker is not None:
+            (tmp_path / ".localm-backend").write_text(marker)
+        with patch("localm.inference.backends.llamacpp._loader.runtime_binary_dir",
+                   return_value=tmp_path):
+            assert runtime_maps_lazy_tensors() is False
+
+    def test_nothing_provisioned_keeps_the_old_rule(self):
+        with patch("localm.inference.backends.llamacpp._loader.runtime_binary_dir",
+                   return_value=None):
+            assert loaded_runtime_build() is None
+            assert runtime_maps_lazy_tensors() is False
+
+    def test_the_gate_never_loads_the_runtime_library(self, tmp_path):
+        (tmp_path / ".localm-backend").write_text("amd-rocm b1400\n")
+        with patch("localm.inference.backends.llamacpp._loader.runtime_binary_dir",
+                   return_value=tmp_path), \
              patch("localm.inference.backends.llamacpp._loader.load_lib") as load_lib:
             runtime_maps_lazy_tensors()
         load_lib.assert_not_called()
@@ -1237,3 +1270,29 @@ class TestLazyMappedBytesInTheSizingLayer:
     def test_the_pin_check_still_receives_the_unreduced_host_bytes(self, tmp_path):
         host, d = self._decide(tmp_path)
         assert d.host_bytes == host
+
+
+class TestMachinesOfEveryCommonSize:
+    """The decision table on 8, 16, 32 and 64 GB machines: weights that fit
+    available RAM or the commit room within physical RAM are read, any other
+    stays mapped. Sizes in GiB."""
+
+    @pytest.mark.parametrize("total,avail,commit,weights,reason", [
+        (8, 6, 12, 3, "fits_ram"), (8, 3, 12, 5, "fits_commit"),
+        (8, 3, 12, 6.5, "exceeds_ram"), (8, 3, 12, 6, "fits_commit"),
+        (16, 6, 20, 12, "fits_commit"), (16, 6, 20, 14, "fits_commit"),
+        (16, 6, 20, 14.1, "exceeds_ram"), (16, 12, 14, 12, "exceeds_ram"),
+        (32, 16.6, 38.3, 16.55, "fits_commit"), (32, 12, 40, 28.8, "fits_commit"),
+        (32, 12, 40, 30.5, "exceeds_ram"), (32, 12, 20, 18.5, "exceeds_ram"),
+        (64, 30, 90, 40, "fits_commit"), (64, 30, 90, 62.1, "exceeds_ram")])
+    def test_the_reason_follows_available_commit_and_physical_room(
+            self, total, avail, commit, weights, reason):
+        d = decide_use_mmap("auto", True, int(weights * GIB), int(total * GIB), int(avail * GIB),
+                            None, int(commit * GIB))
+        assert d.reason == reason
+        assert d.use_mmap is (False if reason.startswith("fits") else None)
+
+    def test_a_read_bigger_than_available_ram_is_flagged_by_its_reason(self):
+        d = decide_use_mmap("auto", True, 17 * GIB, 32 * GIB, 12 * GIB, None, 40 * GIB)
+        assert d.reason == "fits_commit"
+        assert d.commit_available == 40 * GIB

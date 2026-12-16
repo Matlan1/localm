@@ -766,9 +766,13 @@ system RAM (the token embeddings, and any MoE experts kept off the GPU) into
 memory when they fit available RAM with 2 GiB to spare (inside a container,
 its memory limit counts). When they do not fit available RAM but fit what the
 machine can still commit with 2 GiB to spare (on Windows RAM plus free page file,
-on Linux available memory plus free swap; macOS has no such figure) and fit physical RAM, they are
+on Linux available memory plus free swap, inside a container only its own memory
+limit and the swap it may use; macOS has no such figure) and fit physical RAM, they are
 read into plain memory instead of mapping the file, so loading does not stall
-the desktop. How much of what is read is pinned is described in
+the desktop. A read beyond the RAM that is free says so before the load starts
+(the system moves other programs' memory to disk to make room), and a read that
+fails for lack of memory is run again with the file memory-mapped and the load
+says that too. A table the runtime keeps mapped either way is not counted. How much of what is read is pinned is described in
 [docs/gpu-setup.md](gpu-setup.md#unpinned-host-weights-when-loading-a-large-model-freezes-the-desktop).
 When even the page file cannot hold them, the model is memory-mapped as before; the
 desktop may stall for several seconds while such a load reads the file, the

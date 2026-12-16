@@ -8,6 +8,9 @@ The byte count runs against REAL GGUF files built byte by byte
 lowered through ``min_bytes`` so a fixture needs thousands of bytes, not 4 GiB.
 """
 
+from pathlib import Path
+from unittest.mock import patch
+
 import pytest
 
 from localm.model_manager import gguf as gguf_mod
@@ -77,3 +80,36 @@ class TestLazyListIsPinnedToTheRuntimeSource:
         updated with it."""
         from localm.setup_llama import pins
         assert gguf_mod.LAZY_TENSOR_SOURCE_TAG == pins._PINNED_TAG
+
+
+class TestHostileOffsets:
+    """A damaged or crafted header cannot make a tensor larger than the file."""
+
+    def test_offsets_past_the_data_section_are_clamped_to_it(self):
+        parsed = ([("a", 0), (TABLE, 100), ("z", 10 ** 15)], 1000, 0)
+        sizes = gguf_mod._tensor_sizes_by_name(Path("m.gguf"), parsed)
+        assert sizes == {"a": 100, TABLE: 900, "z": 0}
+
+    def test_the_data_section_starts_after_the_header(self):
+        parsed = ([("a", 0), (TABLE, 100)], 1000, 600)
+        sizes = gguf_mod._tensor_sizes_by_name(Path("m.gguf"), parsed)
+        assert sizes[TABLE] == 300 and sum(sizes.values()) == 400
+
+    def test_a_table_declared_past_the_file_counts_nothing(self):
+        parsed = ([("a", 0), (TABLE, 5000)], 1000, 0)
+        assert gguf_mod._tensor_sizes_by_name(Path("m.gguf"), parsed)[TABLE] == 0
+
+    def test_a_table_as_big_as_the_whole_load_is_not_subtracted(self):
+        from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+        backend = type("B", (VramSizingMixin,), {})()
+        with patch.object(VramSizingMixin, "_lazy_mapped_bytes", return_value=1000):
+            assert backend._mmap_plain_bytes(1000, True) is None
+            assert backend._mmap_plain_bytes(900, True) is None
+            assert backend._mmap_plain_bytes(1001, True) == 1
+
+
+class TestLazyBuildsArePinned:
+    def test_the_checked_builds_are_the_pinned_upstream_tag_and_its_rocm_builds(self):
+        from localm.setup_llama import pins
+        assert gguf_mod.LAZY_CHECKED_BUILDS == {pins._PINNED_TAG, pins._ROCM_TAG,
+                                                pins._ROCM_BUILD}
