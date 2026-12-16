@@ -4147,7 +4147,14 @@ const _DOCTOR_PARTS = {
       couldNotStart: "settings.diagnostics.scanCouldNotStart",
       lostContact: "settings.diagnostics.scanLostContact",
     },
-    running: () => t("settings.diagnostics.scanRunning"),
+    running(body) {
+      // A scan reading a model sends "<check>: <model> (i/n), p%" as its phase.
+      const phase = (body.progress || {}).phase || "";
+      const at = phase.indexOf(": ");
+      return at < 0
+        ? t("settings.diagnostics.scanRunning")
+        : t("settings.diagnostics.scanProgress", { detail: phase.slice(at + 2) });
+    },
     finished: (checks) => (checks.some((c) => c.status === "fail" || c.status === "warn")
       ? t("settings.diagnostics.scanNeedsAttention")
       : t("settings.diagnostics.scanNothingFound")),

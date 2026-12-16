@@ -17,6 +17,8 @@ from tests.test_gguf_integrity_scan import basic_tensors, write_gguf
 
 ACK_AT = "2026-12-10T00:00:00Z"
 
+pytestmark = pytest.mark.usefixtures("loader_accepts")
+
 # state name -> (Scan column text, tone)
 EXPECTED = {
     "not-scanned": ("not scanned", "dim"),
@@ -24,7 +26,6 @@ EXPECTED = {
     "not-finished": ("scan not finished", "dim"),
     "unreadable": ("scan record unreadable", "warn"),
     "clean": ("checked, nothing found", "ok"),
-    "partly-checked": ("partly checked", "dim"),
     "incomplete": ("scan incomplete", "warn"),
     "kept": ("kept as is", "warn"),
     "unsafe-file": ("unsafe file", "bad"),
@@ -34,7 +35,7 @@ EXPECTED = {
 
 def _scanned(path: Path, **record) -> dict:
     report = model_scan.scan_model_path(path)
-    rec = model_scan.result_record(report, model_scan.file_stamp(path), False)
+    rec = model_scan.result_record(report, model_scan.file_stamp(path))
     rec.update(record)
     return rec
 
@@ -63,8 +64,6 @@ def build_entries(tmp_path: Path) -> dict:
     add("unreadable", p, "garbage")
     p = gguf("clean")
     add("clean", p, _scanned(p))
-    p = gguf("partly-checked")
-    add("partly-checked", p, _scanned(p, verdict="sampled", sampled=["32 MiB of the weight data was read"]))
     p = write_gguf(tmp_path / "incomplete.gguf", basic_tensors() + [("odd.weight", (64,), 142, b"\x01" * 64)])
     add("incomplete", p, _scanned(p))
     p = gguf("kept", trailing=b"MZ\x90\x00" + bytes(range(256)) * 64)
@@ -95,7 +94,6 @@ def test_the_fixture_puts_every_model_in_the_state_it_is_named_for(entries):
         "not-finished": ("pending", None, None, False),
         "unreadable": ("unreadable", None, None, False),
         "clean": ("fresh", "clean", None, False),
-        "partly-checked": ("fresh", "sampled", None, False),
         "incomplete": ("fresh", "incomplete", None, False),
         "kept": ("fresh", "findings", "high", True),
         "unsafe-file": ("fresh", "findings", "high", False),
@@ -249,7 +247,7 @@ def test_a_gui_model_row_carries_the_warning_the_load_prints(gui_rows, state):
     assert WARNING_TEXT[state] in gui_rows[state]["load_warning"]
 
 
-@pytest.mark.parametrize("state", ["not-scanned", "changed-since", "clean", "partly-checked"])
+@pytest.mark.parametrize("state", ["not-scanned", "changed-since", "clean"])
 def test_a_gui_model_row_without_a_problem_has_no_warning(gui_rows, state):
     assert "load_warning" not in gui_rows[state]
 

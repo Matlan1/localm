@@ -74,3 +74,32 @@ def test_the_guard_names_the_test_that_left_stop_state(pytester):
 
 def test_every_test_runs_under_the_guard(request):
     assert "_no_stop_state_left_behind" in request.fixturenames
+
+
+_INNER_PLUGIN_STOP = '''
+from localm.plugins.builtin.memory import plug
+
+
+def test_1_unloads_the_memory_plugin():
+    plug._request_stop()
+    assert plug._stop.is_set()
+
+
+def test_2_starts_with_the_memory_plugin_flag_clear():
+    assert not plug._stop.is_set()
+'''
+
+
+def test_a_plugin_unload_does_not_leave_the_memory_stop_flag_set(pytester):
+    pytester.makeconftest(
+        "import importlib.util as _u, sys\n"
+        "sys.path.insert(0, r'" + _REPO_ROOT + "')\n"
+        "_s = _u.spec_from_file_location('_localm_real_conftest', r'" + _REAL_CONFTEST + "')\n"
+        "_m = _u.module_from_spec(_s)\n"
+        "sys.modules['_localm_real_conftest'] = _m\n"
+        "_s.loader.exec_module(_m)\n"
+        "_process_stop_flags_start_clear = _m._process_stop_flags_start_clear\n")
+    pytester.makepyfile(test_inner=_INNER_PLUGIN_STOP)
+    result = pytester.runpytest_subprocess("-p", "no:randomly", "-p", "no:cacheprovider",
+                                           "-p", "no:xdist")
+    result.assert_outcomes(passed=2)

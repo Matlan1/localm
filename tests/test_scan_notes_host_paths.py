@@ -55,7 +55,7 @@ def test_a_model_folder_that_cannot_be_read_gives_notes_without_its_folder(tmp_p
 
 def test_keeping_a_model_whose_files_cannot_be_read_names_no_path(tmp_path):
     record = {"verdict": "findings", "findings": [{"code": "c", "severity": "high", "message": "m"}],
-              "finding_count": 1, "codes": ["c"], "incomplete": [], "sampled": [], "stamp": None,
+              "finding_count": 1, "codes": ["c"], "incomplete": [], "stamp": None,
               "severity": "high", "scanner": model_scan.SCANNER_VERSION}
     with patch.object(model_scan, "file_stamp", return_value=None):
         with pytest.raises(OSError) as err:
@@ -66,7 +66,7 @@ def test_keeping_a_model_whose_files_cannot_be_read_names_no_path(tmp_path):
 @pytest.mark.parametrize("verdict", [["x"], {"a": 1}, 7, None, True])
 def test_a_stored_verdict_of_any_type_reads_as_unreadable_and_never_raises(tmp_path, verdict):
     path = write_gguf(tmp_path / "m.gguf", basic_tensors(), template="{{ messages }}")
-    rec = model_scan.result_record(model_scan.scan_model_path(path), model_scan.file_stamp(path), False)
+    rec = model_scan.result_record(model_scan.scan_model_path(path), model_scan.file_stamp(path))
     rec["verdict"] = verdict
     entry = {"path": str(path), model_scan.INTEGRITY_KEY: rec}
     state, stored = model_scan.integrity_state(entry, path)
@@ -79,9 +79,9 @@ def test_a_stored_verdict_of_any_type_reads_as_unreadable_and_never_raises(tmp_p
 
 def test_scrub_summary_passes_every_note_through_the_formatter_and_keeps_the_rest():
     summary = {"state": "fresh", "verdict": "incomplete", "findings": ["f1"], "incomplete": ["i1", "i2"],
-               "sampled": ["s1"], "scanned_at": "2026-01-01T00:00:00Z", "acknowledged": None}
+               "not_judged": ["s1"], "scanned_at": "2026-01-01T00:00:00Z", "acknowledged": None}
     out = model_scan.scrub_summary(summary, lambda text: f"<{text}>")
-    assert out["findings"] == ["<f1>"] and out["incomplete"] == ["<i1>", "<i2>"] and out["sampled"] == ["<s1>"]
+    assert out["findings"] == ["<f1>"] and out["incomplete"] == ["<i1>", "<i2>"] and out["not_judged"] == ["<s1>"]
     assert out["state"] == "fresh" and out["scanned_at"] == summary["scanned_at"]
     assert summary["incomplete"] == ["i1", "i2"], "the original is not changed"
     assert model_scan.scrub_summary(None, str) is None
@@ -95,7 +95,7 @@ def stored_note(home, spaced):  # noqa: F811
     """A registered model whose stored scan result says it could not read the
     file, with the full path in the note as an older localm wrote it."""
     path = write_gguf(spaced / "bge-small-en-v1.5-q4_k_m.gguf", basic_tensors(), template="{{ messages }}")
-    rec = model_scan.result_record(model_scan.scan_model_path(path), model_scan.file_stamp(path), False)
+    rec = model_scan.result_record(model_scan.scan_model_path(path), model_scan.file_stamp(path))
     rec["verdict"] = "incomplete"
     rec["incomplete"] = [f"the file could not be read ([Errno 13] Permission denied: {str(path)!r})"]
     _register(home, {"bge": {"path": str(path), "source": "local", "model_type": "llm",

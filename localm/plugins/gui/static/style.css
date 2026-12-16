@@ -1957,7 +1957,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .scan-mark svg { width: 13px; height: 13px; }
 .scan-mark:hover { opacity: 0.95; }
 /* Each state with something to say has its own colour: green checked with nothing
-   found, blue checked in part, amber could not check everything. */
+   found, amber could not check everything. */
 .scan-mark.scan-mark-clean { color: var(--green); opacity: 0.8; }
 .scan-mark.scan-mark-partial { color: var(--accent); opacity: 0.85; }
 .scan-mark.scan-mark-warn { color: var(--yellow); opacity: 0.95; }

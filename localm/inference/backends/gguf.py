@@ -38,6 +38,7 @@ from .base import (AdapterLoadError, BaseBackend, ModelFileDamagedError,
                    PretokenizerUnsafeInputError, PretokenizerUnusableModelError,
                    UnsupportedModelRoleError, WorkerDiedError)
 from .llamacpp._runner import RunnerBusy
+from localm.model_manager.gguf import newer_runtime_need as _newer_runtime_need
 from .weight_scale import refusal_message, weight_scale_refusal
 
 if TYPE_CHECKING:
@@ -74,28 +75,6 @@ def _count(value) -> int:
 # The worker's message when llama_init_from_model returned NULL: the runtime
 # loaded the weights, then could not create the context.
 _CONTEXT_FAILED_MSG = "Failed to create llama context"
-
-# llama.cpp's own errors when a GGUF needs something the runtime does not have:
-# an architecture with no model class, a tokenizer or pre-tokenizer the vocab
-# loader does not know, a tensor type the gguf reader does not know. Each pairs
-# a pattern with the text naming what is missing.
-_NEWER_RUNTIME_NEEDS = (
-    (re.compile(r"unknown model architecture: '([^'\r\n]{1,64})'"), "the '{}' architecture"),
-    (re.compile(r"unknown pre-tokenizer type: '([^'\r\n]{1,64})'"), "the '{}' pre-tokenizer"),
-    (re.compile(r"unknown tokenizer: '([^'\r\n]{1,64})'"), "the '{}' tokenizer"),
-    (re.compile(r"has invalid ggml type (\d{1,10})"), "tensor type {}"),
-)
-
-
-def _newer_runtime_need(reason: str) -> Optional[str]:
-    """What the model needs that this llama.cpp runtime lacks, named for the
-    user ("the 'qwen4' pre-tokenizer"), when *reason* (a load error's text)
-    shows the runtime is too old for the model, else None."""
-    for pattern, what in _NEWER_RUNTIME_NEEDS:
-        match = pattern.search(reason)
-        if match:
-            return what.format(match.group(1))
-    return None
 
 
 def _is_newer_runtime_refusal(exc: BaseException) -> bool:
@@ -376,6 +355,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self.mmap_ram_short_note = ""
         self.mmap_read_failed = False
         self.mmap_disk_note = ""
+        self.window_limit_note = ""
         # Element type of the KV cache (localm.kv_cache.KV_CACHE_TYPES).
         from localm.kv_cache import KV_CACHE_TYPES, coerce_kv_cache_type
         kv_type = coerce_kv_cache_type(kv_cache_type)
@@ -800,6 +780,18 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             gguf_pretokenizer(Path(self.model_path)))
         if refusal is not None:
             raise PretokenizerUnusableModelError(refusal)
+        # Weight types llama.cpp cannot read are refused; converting is the
+        # user's choice.
+        from localm.model_manager import gguf_repack
+        read = [self.model_path]
+        if getattr(self, "spec_source", None) == "draft" and self.spec_draft_model:
+            read.append(str(self.spec_draft_model))
+        for path in read:
+            reason = gguf_repack.unconvertible_message(path)
+            if reason:
+                raise UnsupportedModelRoleError(reason)
+            if gguf_repack.needs_conversion(Path(path)):
+                raise UnsupportedModelRoleError(gguf_repack.needs_conversion_message(path))
         # Place the draft model before the target's GPU layers are sized.
         if (getattr(self, "spec_source", None) == "draft"
                 and not self._decide_draft_placement()):
@@ -1222,10 +1214,20 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         else:
             self.applied_gpu_split = None
 
+        n_ctx_load = self.n_ctx
+        limit = self._window_limit()
+        if limit is not None:
+            window, self.window_limit_note = limit
+            if window:
+                n_ctx_load = min(n_ctx_load, window)
+            console.print(f"[yellow]  context:[/yellow] {self.window_limit_note}")
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("context window limited: %s", self.window_limit_note)
+
         params = dict(
             model_path=self._load_path or self.model_path,
             mmproj_path=self.mmproj_path,       # vision via mtmd, in the child
-            n_ctx=self.n_ctx,
+            n_ctx=n_ctx_load,
             n_gpu_layers=gpu_layers,
             n_ctx_max=ctx_max,
             n_ctx_grow=self.n_ctx_grow,

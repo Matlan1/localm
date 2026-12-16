@@ -642,6 +642,8 @@ def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
             sys.exit(1)
 
         model_path, _display_hint = info
+        from .models import offer_conversion
+        model, model_path = offer_conversion(model, model_path)
 
         from ..inference.engine import Engine
         from ..model_manager.registry import chat_load_refusal, get_operator_model_mmproj

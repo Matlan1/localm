@@ -893,9 +893,9 @@ scope) returns registry detail for any registered model: `id`, `object`,
 `active`, `loaded`, `model_type`, plus `model_type_recorded: false` when the
 registry entry records no type, `vision` and `audio_input` when the model's files
 could be inspected, `integrity` (the stored model scan result: `state`, and for a
-fresh result `verdict`, `severity`, `findings`, `incomplete`, `sampled`,
+fresh result `verdict` (`clean`, `partial` when a check could not be made, `findings`, `incomplete`), `severity`, `findings`, `incomplete`, `not_judged` (checks that were not made, with the reason),
 `scanned_at` and `acknowledged`; the same object the GUI's model list carries; for a key
-without the owner scope the notes in `findings`, `incomplete` and `sampled` have the
+without the owner scope the notes in `findings`, `incomplete` and `not_judged` have the
 folders of any host path replaced, as the other routes do) for a model the scan covers, `adapters` when LoRA adapters are applied to the loaded
 model, and `peer_route` when an accepted route forwards it to another instance.
 An unregistered `{id}` is a 404.
@@ -1386,6 +1386,10 @@ The events route replays the whole log and then follows it as server-sent events
 `data: {"type": "log", "line": "..."}` per line, then `data: {"type": "end", "ok",
 "installed", "failed", "error"}`, with `: keepalive` comments between; it is a 404
 when no install was ever started for that plugin.
+
+### `POST /api/models/convert`
+
+Scope `models:write`. Body `{"model": "<name>", "mode": "copy" | "in_place"}`. Converts a model whose weight types llama.cpp cannot read (see [models.md](models.md#weight-formats-llamacpp-cannot-read)) as a job and returns `{"job_id": "..."}`; follow it at `GET /api/jobs/{job_id}/events`. `copy` writes a converted copy beside the model file and registers it; `in_place` replaces the file once the new one is written and checked. The last progress event has phase `done` and the `name` of the model to load. `409` when the model needs no conversion or a conversion is running. In `GET /api/models`, such a model carries `conversion: "needed"`, and `POST /api/models/load` answers `{"status": "confirm_required", "reason": "needs_conversion"}` instead of loading it.
 
 ### `POST /api/models/packages/plan` / `POST /api/models/packages/install` / `GET /api/models/packages/install/events`
 

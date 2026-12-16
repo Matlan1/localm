@@ -73,6 +73,7 @@ _GUI_ROUTES = {
     ('api', 'POST', '/api/models/adapters/detach'): ('scope:models:write',),
     ('api', 'POST', '/api/models/alias'): ('scope:models:write',),
     ('api', 'POST', '/api/models/comfy-source/lookup'): ('scope:models:write',),
+    ('api', 'POST', '/api/models/convert'): ('scope:models:write',),
     ('api', 'POST', '/api/models/load'): ('scope:models:write',),
     ('api', 'POST', '/api/models/packages/install'): ('scope:plugins:admin',),
     ('api', 'GET', '/api/models/packages/install/events'): ('scope:plugins:admin',),

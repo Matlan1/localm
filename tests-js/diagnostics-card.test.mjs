@@ -307,6 +307,11 @@ test("a running model scan leaves the self-check half as it was", () => {
   }));
   assert.match(statusText(win), /All 1 active checks passed/);
   assert.equal(scanStatusText(win), "Scanning the models...");
+  win.renderDoctorReport(body({
+    model_scan: scanPart({ running: true, progress: {
+      phase: "Model integrity scan: qwen (2/7), 40%", done: 0, total: 1 } }),
+  }));
+  assert.equal(scanStatusText(win), "Scanning the models: qwen (2/7), 40%");
   assert.equal(scanRows(win)[0].querySelector(".sub").textContent, "checking now...");
   assert.equal(win.document.getElementById("doctor-run").disabled, true);
   assert.equal(win.document.getElementById("doctor-run-scan").disabled, true);

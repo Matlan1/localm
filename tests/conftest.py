@@ -854,13 +854,18 @@ def close_coder_sessions():
 def _process_stop_flags_start_clear():
     """Every test starts with the process-wide stop flags clear: a test that ran
     ``serve_stdio`` or a shutdown path to its end leaves ``PROCESS_ENDING`` and the
-    coder's reflection-abandon flag set for the rest of the run."""
+    coder's reflection-abandon flag set for the rest of the run, and a test that
+    unloaded the bundled plugins leaves the memory plugin's stop flag set, which
+    makes ``synthesize_memory`` skip its vector backfill."""
     vram = sys.modules.get("localm.vram")
     if vram is not None:
         vram.PROCESS_ENDING.clear()
     reflections = sys.modules.get("localm.plugins.coder.agent.session")
     if reflections is not None:
         reflections._abandoning.clear()
+    memory = sys.modules.get("localm.plugins.builtin.memory.plug")
+    if memory is not None:
+        memory._stop.clear()
     yield
 
 
@@ -1314,3 +1319,11 @@ def free_loopback_port() -> int:
         return sock.getsockname()[1]
     finally:
         sock.close()
+
+
+@pytest.fixture
+def loader_accepts(monkeypatch):
+    """The llama.cpp runtime's answer for a file under test is "accepted", on a machine with a
+    runtime and without one: the scan asks it about every GGUF."""
+    from localm.model_manager import unread_tensors
+    monkeypatch.setattr(unread_tensors, "ask_loader", lambda path: unread_tensors.LoaderAnswer("accepted"))

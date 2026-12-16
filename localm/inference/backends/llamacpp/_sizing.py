@@ -408,6 +408,7 @@ class VramSizingMixin:
     model_path: str
     n_ctx: int
     n_gpu_layers: int
+    n_ctx_max: Optional[int]
 
     # Rough VRAM headroom for KV cache + compute buffers beyond model weights,
     # single-sourced from localm.vram.
@@ -2604,8 +2605,27 @@ class VramSizingMixin:
                 f"[dim]  ctx auto : window may grow to {auto:,} tokens "
                 f"({source}{extra})[/dim]"
             )
-            return auto
-        return self.n_ctx_max
+            return self._within_window(auto)
+        return self._within_window(self.n_ctx_max)
+
+    def _within_window(self, ceiling: Optional[int]) -> Optional[int]:
+        """*ceiling* held to the window the model is correct in
+        (:meth:`_window_limit`), which also bounds an unlimited (0 or None) one."""
+        limit = self._window_limit()
+        window = limit[0] if limit else None
+        if not window:
+            return ceiling
+        return min(ceiling, window) if ceiling else window
+
+    def _window_limit(self) -> Optional[tuple]:
+        """``(tokens or None, plain-words reason)`` from
+        ``gguf_window_limit`` for this model, memoised per instance, or None
+        when the model is correct over its whole declared context."""
+        if not hasattr(self, "_window_limit_cache"):
+            from localm.model_manager.gguf import gguf_window_limit
+            path = getattr(self, "model_path", None)
+            self._window_limit_cache = gguf_window_limit(Path(path)) if path else None
+        return self._window_limit_cache
 
     # The "offload everything" sentinel: n_gpu_layers left at this value means
     # the user did NOT pin a specific layer count, so auto may size it.
@@ -2651,6 +2671,9 @@ class VramSizingMixin:
                 value = None
             self._trained_ctx_cache = (int(value) if isinstance(value, int)
                                        and value > 0 else None)
+            limit = self._window_limit()
+            if limit and limit[0]:
+                self._trained_ctx_cache = min(self._trained_ctx_cache or limit[0], limit[0])
         return self._trained_ctx_cache
 
     def ctx_reserve_limit(self) -> tuple[Optional[int], Optional[str]]:

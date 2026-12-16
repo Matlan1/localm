@@ -4,10 +4,9 @@
 // state is a small icon whose tooltip carries the text. Each state that says
 // something different has its own look (shape and colour): green shield with a
 // check for checked with nothing found, dim plain shield for not scanned / not
-// finished / kept as is, blue half shield for partly checked, amber alert shield
-// for an incomplete scan or an unreadable record (never clean). The "Show model
-// scan marks" setting hides ONLY the marks that say "no issue" (clean, not
-// scanned, not finished, partly checked); a warning always shows.
+// finished / kept as is, amber alert shield for an incomplete scan or an
+// unreadable record (never clean). With "Show model scan marks" off a list draws only
+// the unsafe file button, and that only with "Show models flagged unsafe" on.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -22,11 +21,12 @@ const okFetch = async () => ({ ok: true, status: 200, json: async () => ({}), te
 
 function load() {
   const { window } = loadAppWithPages({ fetchImpl: okFetch });
+  window.setShowScanMarks(true);
   return window;
 }
 
 const fresh = (extra) => ({ state: "fresh", verdict: "clean", severity: null, findings: [],
-  incomplete: [], sampled: [], acknowledged: null, ...extra });
+  incomplete: [], acknowledged: null, ...extra });
 
 function classes(b) {
   return b.className.split(/\s+/);
@@ -39,15 +39,15 @@ const SUBTLE = {
   stale: { state: "stale" },
   pending: { state: "pending" },
   unreadable: { state: "unreadable" },
-  sampled: fresh({ verdict: "sampled", sampled: ["32 MiB read"] }),
   kept: fresh({ verdict: "findings", severity: "high", findings: ["x"], acknowledged: "2026-12-10T00:00:00Z" }),
   clean: fresh(),
+  partial: fresh({ verdict: "partial", not_judged: ["m.gguf: the tensors it uses were not compared"] }),
   incomplete: fresh({ verdict: "incomplete", incomplete: ["tensor type 142"] }),
 };
 
 const TEXT = {
   missing: /not scanned/i, stale: /not scanned/i, pending: /not finished/i,
-  unreadable: /unreadable/i, sampled: /partly checked/i, kept: /kept/i, clean: /nothing found/i,
+  unreadable: /unreadable/i, kept: /kept/i, clean: /nothing found/i, partial: /partly checked/i,
   incomplete: /scan incomplete/i,
 };
 
@@ -69,9 +69,6 @@ test("integrityBadgeFor: every state that is not a finding is a small dim icon w
     assert.equal(b.tabIndex, 0, `${name} can be reached with the keyboard`);
     assert.ok(b.querySelector("svg"), `${name} has an icon`);
   }
-  const sampled = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.sampled });
-  assert.match(sampled.title, /32 MiB read/);
-  assert.match(sampled.getAttribute("aria-label"), /32 MiB read/, "a screen reader gets the detail lines too");
   const kept = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.kept });
   assert.match(kept.title, /x/);
 });
@@ -116,16 +113,13 @@ test("integrityBadgeFor: a clean model is a green shield with a check, distinct 
   }
 });
 
-test("integrityBadgeFor: clean, unscanned, partly checked, incomplete and kept each look different", () => {
+test("integrityBadgeFor: clean, unscanned, incomplete and kept each look different", () => {
   const w = load();
-  const looks = ["clean", "missing", "sampled", "incomplete", "kept"].map(
+  const looks = ["clean", "missing", "partial", "incomplete", "kept"].map(
     (n) => look(w.integrityBadgeFor({ name: "m", integrity: SUBTLE[n] })));
   assert.equal(new Set(looks).size, 5, looks.join(" / "));
   const kept = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.kept });
   assert.ok(classes(kept).includes("scan-mark-kept"), "a kept finding is not the plain unscanned shield");
-  const sampled = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.sampled });
-  assert.ok(classes(sampled).includes("scan-mark-partial"));
-  assert.equal(iconOf(sampled), "shieldHalf");
   const incomplete = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.incomplete });
   assert.equal(iconOf(incomplete), "shieldAlert");
   const unreadable = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.unreadable });
@@ -143,9 +137,6 @@ test("integrityBadgeFor: the clean tooltip says what was checked and when", () =
   assert.match(b.title, /2026/);
   const noDate = w.integrityBadgeFor({ name: "m", integrity: fresh({ scanned_at: null }) });
   assert.doesNotMatch(noDate.title, /\{when\}|undefined|Invalid/);
-  const partly = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.sampled });
-  assert.match(partly.title, /32 MiB read/);
-  assert.match(partly.title, /only sampled/i);
 });
 
 test("integrityBadgeFor: a verdict the page does not know is never drawn as clean", () => {
@@ -153,31 +144,27 @@ test("integrityBadgeFor: a verdict the page does not know is never drawn as clea
   const b = w.integrityBadgeFor({ name: "m", integrity: fresh({ verdict: "something-new" }) });
   assert.equal(b.dataset.scanState, "unreadable");
   assert.ok(!classes(b).includes("scan-mark-clean"));
-  w.setShowScanMarks(false);
-  assert.ok(w.integrityBadgeFor({ name: "m", integrity: fresh({ verdict: "something-new" }) }), "and it still shows with the marks off");
-  w.setShowScanMarks(true);
 });
 
-test("Show model scan marks off: only the marks that say no issue go; a warning and a finding stay", () => {
-  const w = load();
-  w.setShowScanMarks(false);
-  for (const name of ["missing", "stale", "sampled", "clean"]) {
-    assert.equal(w.integrityBadgeFor({ name: "m", integrity: SUBTLE[name] }), null, `${name} is hidden`);
-  }
-  for (const name of ["pending", "incomplete", "unreadable", "kept"]) {
-    const b = w.integrityBadgeFor({ name: "m", integrity: SUBTLE[name] });
-    assert.ok(b && isMark(b), `${name} still shows with the marks off`);
-    assert.match(b.title, TEXT[name], name);
-  }
-  const high = w.integrityBadgeFor({ name: "m", integrity: fresh({ verdict: "findings", severity: "high", findings: ["x"] }) });
-  assert.ok(high && /unsafe file/i.test(high.textContent));
-  const medium = w.integrityBadgeFor({ name: "m", integrity: fresh({ verdict: "findings", severity: "medium", findings: ["y"] }) });
-  assert.ok(medium && /check file/i.test(medium.textContent));
-  w.setShowScanMarks(true);
-  for (const name of Object.keys(SUBTLE)) {
-    assert.ok(w.integrityBadgeFor({ name: "m", integrity: SUBTLE[name] }), `${name} is back with the marks on`);
-  }
-});
+const HIGH = fresh({ verdict: "findings", severity: "high", findings: ["x"] });
+const MEDIUM = fresh({ verdict: "findings", severity: "medium", findings: ["y"] });
+
+// What a list draws under each setting of the two scan-mark switches.
+for (const [marks, unsafeFlag, drawn] of [
+  [true, true, [...Object.keys(SUBTLE), "high", "medium"]],
+  [false, true, ["high"]],
+  [false, false, []],
+]) {
+  test(`scan marks ${marks ? "on" : "off"}, unsafe flag ${unsafeFlag ? "on" : "off"}: a list draws ${drawn.length ? drawn.join(", ") : "nothing"}`, () => {
+    const w = load();
+    w.setShowScanMarks(marks, unsafeFlag);
+    for (const [name, integrity] of Object.entries({ ...SUBTLE, high: HIGH, medium: MEDIUM })) {
+      const badge = w.integrityBadgeFor({ name: "m", integrity });
+      assert.equal(!!badge, drawn.includes(name), name);
+      assert.ok(w.integrityBadgeFor({ name: "m", integrity }, true), `${name} stays in the details`);
+    }
+  });
+}
 
 test("scan mark colours come from the theme tokens, so light and dark are both readable", () => {
   const css = readFileSync(join(STATIC, "style.css"), "utf-8");
@@ -187,10 +174,22 @@ test("scan mark colours come from the theme tokens, so light and dark are both r
     return m[1];
   };
   assert.match(rule(".scan-mark.scan-mark-clean"), /color:\s*var\(--green\)/);
-  assert.match(rule(".scan-mark.scan-mark-partial"), /color:\s*var\(--accent\)/);
   assert.match(rule(".scan-mark.scan-mark-warn"), /color:\s*var\(--yellow\)/);
   assert.match(rule(".scan-mark.scan-mark-kept"), /color:\s*var\(--text-dim\)/);
   for (const sel of [".scan-mark", ".scan-mark.scan-mark-clean", ".scan-mark.scan-mark-partial", ".scan-mark.scan-mark-warn", ".scan-mark.scan-mark-kept"]) {
     assert.doesNotMatch(rule(sel), /#[0-9a-f]{3,8}\b|rgb\(/i, `${sel} uses no raw colour`);
   }
+});
+
+test("integrityBadgeFor: a scan that skipped a check is partly checked, lists it and does not claim a full check", () => {
+  const w = load();
+  const part = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.partial });
+  assert.ok(isMark(part));
+  assert.ok(classes(part).includes("scan-mark-partial"));
+  assert.equal(iconOf(part), "shieldHalf");
+  assert.match(part.title, /partly checked/i);
+  assert.match(part.title, /the tensors it uses were not compared/);
+  assert.match(part.title, /were not made for this model/i);
+  const full = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.clean });
+  assert.doesNotMatch(full.title, /were not made for this model/i);
 });

@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { buildEmptyHint, chat, lsSetScoped } from "./chat.js";
 import { recordGuiError } from "./client-log.js";
-import { $, GIB, SHELL_TOKEN, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, localizeServerNotes, openModal, readSSE, streamJob, toast } from "./helpers.js";
+import { $, GIB, SHELL_TOKEN, askAndConvert, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, localizeServerNotes, openModal, readSSE, streamJob, toast } from "./helpers.js";
 import { applyI18n, onLanguageReload, t, tn } from "./i18n.js";
 import { interruptedCount, loadInterrupted, onInterruptedChange, renderInterrupted } from "./interrupted-pulls.js";
 import { refreshPerfEstimate } from "./settings-perf.js";
@@ -68,6 +68,7 @@ export function setStatus(state, text) {
 // psutil -> no CPU/RAM). VRAM shows used/total when the used figure is known,
 // and an explicitly labelled "N GB total" when it is not.
 export function renderHwStats(data) {
+  noteConversion((data && data.converting) || null);
   const el = $("hw-stats");
   if (!el) return;
   const gib = (b) => (b / GIB).toFixed(1);
@@ -1106,10 +1107,27 @@ const SCAN_PROBLEM_LABEL = {
   "not-finished": "models.integrity.pending",
 };
 
+// The two scan-mark settings (models_show_scan_marks, models_show_unsafe_flag)
+// as the last /api/models answer sent them.
+let _scanMarks = false;
+let _unsafeFlag = true;
+
+export function setScanMarkSettings(data) {
+  _scanMarks = !!data && data.show_scan_marks === true;
+  _unsafeFlag = !data || data.show_unsafe_flag !== false;
+}
+
+// Whether a model list draws the scan state *key* (a `scan_problem` key; any
+// other string for a state that is no problem): every state with the marks on,
+// with them off only an unsafe file, and that only with its setting on.
+export function scanMarkShown(key) {
+  return _scanMarks || (_unsafeFlag && key === "unsafe-file");
+}
+
 // The scan problem of model row *m* in brackets with a trailing space, "" for a
-// model without one.
+// model without one or whose state the lists do not draw.
 export function scanProblemPrefix(m) {
-  const key = m && SCAN_PROBLEM_LABEL[m.scan_problem];
+  const key = m && scanMarkShown(m.scan_problem) && SCAN_PROBLEM_LABEL[m.scan_problem];
   return key ? `[${t(key)}] ` : "";
 }
 
@@ -1179,13 +1197,36 @@ function _announcedLoading(peerRoute) {
   return loading;
 }
 
+// The model file the server is converting now ({model, pct}), or null.
+let _conversion = null;
+
+/** Announce a running conversion in the status pill and the chat area, and put
+ *  the pill back when it ends. */
+export function noteConversion(conversion) {
+  const was = _conversion;
+  _conversion = conversion;
+  if (conversion) {
+    setStatus("busy", t("sidebar.status.converting",
+      { model: conversion.model, pct: conversion.pct }));
+  } else if (was) {
+    if (_switchingTo) setStatus("busy", t("sidebar.status.loading", { model: _switchingTo }));
+    else setStatus("ok", "");
+  }
+  if (conversion || was) _renderLoadBanner();
+}
+
 /** Show or hide the chat area's loading line to match the load in flight. */
 function _renderLoadBanner() {
   const banner = $("chat-load-banner");
   if (!banner) return;
   const loading = _announcedLoading(_peerSelected !== null);
-  banner.textContent = loading ? t("chat.modelLoadingBanner", { model: loading }) : "";
-  banner.hidden = !loading;
+  if (_conversion) {
+    banner.textContent = t("chat.modelConvertingBanner",
+      { model: _conversion.model, pct: _conversion.pct });
+  } else {
+    banner.textContent = loading ? t("chat.modelLoadingBanner", { model: loading }) : "";
+  }
+  banner.hidden = !loading && !_conversion;
   _releaseLoadWaiters();
 }
 
@@ -1891,6 +1932,12 @@ export async function switchModel(model, { local = false, activate = true, selec
       repeatError: (d) => d.detail || t("sidebar.status.loadFailed"),
       beforeRetry: () => setStatus("busy", t("sidebar.status.loading", { model })),
       ask: async (d) => {
+        if (d.reason === "needs_conversion") {
+          // Converting makes its own job; the model it leaves is then loaded.
+          const ready = await askAndConvert(d.model, d.detail);
+          if (ready) setTimeout(() => switchModel(ready, { local, activate, select }), 0);
+          return null;
+        }
         const notChat = d.reason === "not_chat_model";
         const unloadAsk = d.reason === "unload_ask";
         if (d.reason === "unload_choice") {

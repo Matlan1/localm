@@ -5,13 +5,13 @@
 // --- ES module imports ---
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
-import { $, GIB, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { bugAttachmentIds, bugAttachmentsBlocked, offerBugLeaveOut, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewFiles, stagedFiles } from "../app/bugreport-attachments.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
-import { refreshModels, showKeyGate, switchModel, toastLoadResult } from "../app/models-sidebar.js";
+import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
 
@@ -466,7 +466,7 @@ export async function refreshModelsPage() {
     const data = await r.json();
     models = (data && Array.isArray(data.models)) ? data.models : [];
     _modelsSnapshot = models;
-    _showScanMarks = data.show_scan_marks !== false;
+    setScanMarkSettings(data);
   } catch (e) {
     if (myGen !== _modelsRenderGen) return;
     box.replaceChildren(el("div", "sub", t("models.loadException", { message: e.message })));
@@ -607,6 +607,8 @@ export async function refreshModelsPage() {
     }
     const integrityBadge = integrityBadgeFor(m);
     if (integrityBadge) nameLine.appendChild(integrityBadge);
+    const convertBadge = conversionBadge(m);
+    if (convertBadge) nameLine.appendChild(convertBadge);
     const visBadge = visionBadge(m.vision);
     if (visBadge) nameLine.appendChild(visBadge);
     for (const b of adapterBadgeSpecs(m)) {
@@ -1082,36 +1084,29 @@ const MOE_LABEL = { confirmed: "models.moe.confirmed", likely: "models.moe.likel
 const CAP_LABEL = { vision: "models.cap.vision" };
 const CAP_TITLE = { vision: "models.cap.visionTitle" };
 
-// Whether the quiet scan marks are drawn (the "Show model scan marks" setting,
-// models_show_scan_marks, sent with every /api/models answer). It hides only the
-// marks of a model checked clean, not scanned and partly checked. A finding, a scan
-// that did not finish or could not check everything, an unreadable scan result and
-// a model kept as is always show: the states the load warns about.
-let _showScanMarks = true;
-
-// How each scan state that is not a finding looks: the icon shape, the colour
-// class, and whether the mark shows with the setting off. A plain grey shield is
-// not scanned or not finished; green with a check is checked with nothing found;
-// a blue half shield is checked in part; an amber alert shield is a scan that
-// could not vouch for the model or a result that cannot be read; a dimmed alert
-// shield is a finding the user kept.
+// How each scan state that is not a finding looks: the icon shape and the colour
+// class. A plain grey shield is not scanned or not finished; green with a check is
+// checked with nothing found; a half-filled shield is partly checked; an amber
+// alert shield is a scan that could not vouch for the model or a result that cannot
+// be read; a dimmed alert shield is a finding the user kept. Which of them a list
+// draws is scanMarkShown's (models-sidebar.js).
 const SCAN_MARK_LOOK = {
-  clean: { icon: "shieldCheck", cls: "scan-mark-clean", always: false },
-  missing: { icon: "shield", cls: "", always: false },
-  stale: { icon: "shield", cls: "", always: false },
-  pending: { icon: "shield", cls: "", always: true },
-  sampled: { icon: "shieldHalf", cls: "scan-mark-partial", always: false },
-  incomplete: { icon: "shieldAlert", cls: "scan-mark-warn", always: true },
-  unreadable: { icon: "shieldAlert", cls: "scan-mark-warn", always: true },
-  kept: { icon: "shieldAlert", cls: "scan-mark-kept", always: true },
+  clean: { icon: "shieldCheck", cls: "scan-mark-clean" },
+  partial: { icon: "shieldHalf", cls: "scan-mark-partial" },
+  missing: { icon: "shield", cls: "" },
+  stale: { icon: "shield", cls: "" },
+  pending: { icon: "shield", cls: "" },
+  incomplete: { icon: "shieldAlert", cls: "scan-mark-warn" },
+  unreadable: { icon: "shieldAlert", cls: "scan-mark-warn" },
+  kept: { icon: "shieldAlert", cls: "scan-mark-kept" },
 };
 
 // The small icon for a scan state that is not a finding. Its tooltip and its
-// accessible name are the state's label, detail lines and hint. Null while the
-// marks are switched off, unless the state always shows or *always* is set.
+// accessible name are the state's label, detail lines and hint. Null when lists
+// do not draw it, unless *always* is set.
 function integrityMark(state, labelKey, lines, hintKey, vars, always) {
   const look = SCAN_MARK_LOOK[state];
-  if (!_showScanMarks && !look.always && !always) return null;
+  if (!always && !scanMarkShown(state)) return null;
   const label = t(labelKey);
   const text = label + "\n" + (lines.length ? lines.join("\n") + "\n" : "") + "\n" + t(hintKey, vars);
   const mark = iconEl(look.icon, look.cls ? "scan-mark " + look.cls : "scan-mark");
@@ -1158,12 +1153,13 @@ function integrityDescribe(m) {
   if (res.state === "stale") return d("stale", "models.integrity.notScanned", [], "models.integrity.staleHint");
   if (res.state === "pending") return d("pending", "models.integrity.pending", [], "models.integrity.pendingHint");
   if (res.state !== "fresh") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
-  if (res.verdict === "sampled") return d("sampled", "models.integrity.sampled", res.sampled || [], "models.integrity.sampledHint");
   if (res.verdict === "incomplete") return d("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint");
   if (res.verdict === "clean") {
     const on = scannedOn(res.scanned_at);
-    return d("clean", "models.integrity.clean", on ? [t("models.integrity.scannedOn", { when: on })] : [], "models.integrity.cleanHint");
+    return d("clean", "models.integrity.clean", on ? [t("models.integrity.scannedOn", { when: on })] : [],
+      "models.integrity.cleanHint");
   }
+  if (res.verdict === "partial") return d("partial", "models.integrity.partial", res.not_judged || [], "models.integrity.partialHint");
   if (res.verdict !== "findings") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
   const lines = res.findings || [];
   if (res.acknowledged) return d("kept", "models.integrity.kept", lines, "models.integrity.keptHint");
@@ -1180,6 +1176,7 @@ function integrityBadgeFor(m, always) {
   if (d.state !== "unsafe" && d.state !== "check") {
     return integrityMark(d.state, d.labelKey, d.lines, d.hintKey, d.vars, always);
   }
+  if (!always && !scanMarkShown(d.state === "unsafe" ? "unsafe-file" : "check-file")) return null;
   const badge = el("button", "job-state " + (d.state === "unsafe" ? "st-error" : "st-warn"), t(d.labelKey));
   badge.type = "button";
   badge.title = d.lines.join("\n") + "\n\n" + t(d.hintKey, d.vars);
@@ -1197,6 +1194,24 @@ function integrityBadgeFor(m, always) {
     refreshModelsPage();
   };
   return badge;
+}
+
+/** A Convert button for a model llama.cpp cannot read until it is converted,
+ *  or null for every other model. */
+function conversionBadge(m) {
+  if (m.conversion !== "needed") return null;
+  const button = el("button", "btn-secondary", t("models.convert.button"));
+  button.type = "button";
+  button.title = t("models.convert.hint");
+  button.onclick = async () => {
+    button.disabled = true;
+    const ready = await askAndConvert(m.name, t("models.convert.hint"), (pct) => {
+      button.textContent = t("models.convert.progress", { pct });
+    });
+    if (ready) toast(t("models.convert.done", { model: ready }));
+    refreshModelsPage();
+  };
+  return button;
 }
 
 // The "Integrity scan" row of the model detail: the mark (always drawn), its
@@ -2099,7 +2114,7 @@ export async function refreshInstancesCard() {
   fitTable(box);
 }
 window.refreshInstancesCard = refreshInstancesCard;
-window.setShowScanMarks = (on) => { _showScanMarks = on !== false; };
+window.setShowScanMarks = (on, unsafe) => setScanMarkSettings({ show_scan_marks: on, show_unsafe_flag: unsafe });
 
 // File a bug report from Settings. "Save report" writes an editable markdown
 // report to the data folder (safe snapshot, optional log tail - never secrets or

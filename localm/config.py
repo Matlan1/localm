@@ -874,7 +874,8 @@ DEFAULT_CONFIG: dict = {
     # guard, not a cost control.
     "max_tokens": 4096,
     "confirm_remove": True,   # ask before localm rm deletes files
-    "models_show_scan_marks": True,   # the quiet model-scan icons in the GUI model list
+    "models_show_scan_marks": False,  # model-scan shields and the check button in model lists
+    "models_show_unsafe_flag": True,  # the unsafe-file flag in model lists while the shields are off
     # Sidebar wordmark, shared by web GUI and desktop launcher (picker writes,
     # launcher reads). One of: local-m (LocaL white + M blue, default),
     # loca-lm (Loca white + LM blue), localm (lowercase, m blue). Console

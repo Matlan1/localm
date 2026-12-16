@@ -4,7 +4,7 @@
 
 // --- ES module imports ---
 import { chat, deleteAllServerConversations, lsSetScoped, retainConversations } from "../app/chat.js";
-import { scanProblemPrefix, warnOnModelPick } from "../app/models-sidebar.js";
+import { scanProblemPrefix, setScanMarkSettings, warnOnModelPick } from "../app/models-sidebar.js";
 import { $, authHeaders, confirmDanger, el, jobStatusWord, openModal, reloadApp, showInlineError, streamJob, streamJobToLog, toast } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
@@ -245,6 +245,7 @@ export async function refreshEmbeddingPanel() {
   }
   try {
     const md = await (await fetch("/api/models", { headers: authHeaders() })).json();
+    setScanMarkSettings(md);
     for (const m of (md.models || [])) {
       if ((st.internal || []).includes(m.name)) continue;   // already listed
       if (m.model_type !== "embedding") continue;   // only embedding models can embed
