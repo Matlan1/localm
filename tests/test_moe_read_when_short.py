@@ -325,6 +325,7 @@ def test_commit_available_off_windows_is_available_ram_plus_free_swap(monkeypatc
     monkeypatch.setattr(sysstats.sys, "platform", "linux")
 
     class _Vm:
+        total = 16 * GiB
         available = 5 * GiB
 
     class _Sw:
@@ -348,16 +349,16 @@ def test_commit_available_never_raises(monkeypatch):
     assert sysstats.commit_available() is None
 
 
-def test_the_sizing_module_reads_the_commit_room_through_sysstats_on_windows(monkeypatch):
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_the_sizing_module_reads_the_commit_room_through_sysstats(monkeypatch, platform):
     monkeypatch.setattr("localm.sysstats.commit_available", lambda: 7 * GiB)
-    monkeypatch.setattr(_sizing.sys, "platform", "win32")
+    monkeypatch.setattr(_sizing.sys, "platform", platform)
     assert _sizing.commit_reading() == 7 * GiB
 
 
-@pytest.mark.parametrize("platform", ["linux", "darwin"])
-def test_elsewhere_there_is_no_commit_room_so_a_short_load_stays_mapped(monkeypatch, platform):
+def test_on_macos_there_is_no_commit_room_so_a_short_load_stays_mapped(monkeypatch):
     monkeypatch.setattr("localm.sysstats.commit_available", lambda: 64 * GiB)
-    monkeypatch.setattr(_sizing.sys, "platform", platform)
+    monkeypatch.setattr(_sizing.sys, "platform", "darwin")
     assert _sizing.commit_reading() is None
 
 
