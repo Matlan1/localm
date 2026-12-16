@@ -6,15 +6,17 @@ from __future__ import annotations
 
 import pytest
 
-from localm import hwdetect, updater_runtime
+from localm import _version, hwdetect, updater_runtime
 from localm import setup_llama as sl
+from localm.cli import update_prepare
 from localm.hwdetect import Detection
 from localm.inference.backends.llamacpp import _gpu_targets as gt
 from localm.setup_llama import assets as sl_assets
 from localm.setup_llama import card_family
+from localm.update_mechanism import job
 from tests.test_setup_llama_vulkan_cpu_recovery import _wire
-from tests.test_update_runtime_reprovision import (_PINS_032, _provision, _tree,  # noqa: F401
-                                                   cfg)
+from tests.test_update_runtime_reprovision import (_PINS_032, _fake_setup_llama, _lib,  # noqa: F401
+                                                   _provision, _tree, cfg)
 
 HIP_ONLY = ["gfx1010", "gfx1011", "gfx1012", "gfx1033", "gfx1035", "gfx1036"]
 AMD_ROCM = ["gfx1030", "gfx1031", "gfx1032", "gfx1034", "gfx1100", "gfx1103", "gfx1151",
@@ -141,3 +143,46 @@ def test_a_current_amd_rocm_install_on_its_own_chip_is_left_alone(windows, monke
                                           (["gfx1036", "gfx1030"], "-e .[gpu]")])
 def test_no_pytorch_is_chosen_that_is_built_for_another_card(windows, archs, torch):
     assert hwdetect.torch_pip_args("hip", windows(*archs)) == torch
+
+
+def test_the_pending_move_to_hip_is_carried_out(windows, monkeypatch, tmp_path, cfg):  # noqa: F811
+    windows("gfx1035")
+    monkeypatch.setattr(card_family.sys, "platform", "win32")
+    monkeypatch.setattr(_version, "read_version", lambda: "0.3.2")
+    inst = _tree(tmp_path / "inst", _PINS_032, "0.3.2")
+    _provision(inst, "amd-rocm", "b1355-cpu-b11908")
+    assert updater_runtime.catch_up(inst)["backend"] == "hip"
+    calls = []
+    status = updater_runtime.finish_pending(
+        root=inst, runner=_fake_setup_llama(inst, "b11928", calls=calls), env={})
+    assert status["state"] == "updated", status
+    command = calls[-1]
+    assert command[command.index("--backend") + 1] == "hip"
+    assert sl._provisioned_backend(_lib(inst)) == "hip"
+
+
+@pytest.mark.parametrize("replaces", ["amd-rocm", None])
+def test_a_replacement_that_does_not_work_does_not_block_the_update(monkeypatch, tmp_path,
+                                                                    replaces):
+    lib = tmp_path / "runtime" / "lib"
+    lib.mkdir(parents=True)
+    monkeypatch.setattr(updater_runtime, "runtime_lib", lambda root: lib)
+    monkeypatch.setattr(updater_runtime, "_runtime_loads",
+                        lambda live, backend, module: (False, "no kernels"))
+    monkeypatch.setattr(update_prepare, "_run_localm",
+                        lambda args, say: (sl.BUILD_UNUSABLE_EXIT, "did not load"))
+    monkeypatch.setattr(job, "own_part", lambda *a: None)
+    monkeypatch.setattr(job, "discard", lambda *a: None)
+    plan = {"backend": "hip", "current": "b1", "target": "b2", "pins": {},
+            **({"replaces": replaces} if replaces else {})}
+    out = {"notes": [], "kept": []}
+
+    def prepare():
+        return update_prepare._prepare_runtime(tmp_path, "0123456789abcdef", plan, out,
+                                               lambda line: None)
+
+    if replaces:
+        assert prepare() is None and out["kept"][0]["backend"] == "hip"
+    else:
+        with pytest.raises(update_prepare.PrepareFailed):
+            prepare()
