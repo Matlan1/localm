@@ -94,7 +94,7 @@ def test_a_record_whose_parts_disagree_with_its_verdict_reads_as_unreadable(name
     assert model_scan.pick_warning(entry, path, "m"), "a pick warns about it"
 
 
-def test_a_clean_looking_record_with_a_finding_is_not_green_for_a_real_model(tmp_path):
+def test_a_clean_looking_record_with_a_finding_is_not_green_for_a_real_model(tmp_path, loader_accepts):
     path = write_gguf(tmp_path / "m.gguf", basic_tensors(), template="{{ messages }}")
     rec = model_scan.result_record(model_scan.scan_model_path(path), model_scan.file_stamp(path))
     assert rec["verdict"] == "clean" and model_scan.state_words(

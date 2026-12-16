@@ -1356,6 +1356,7 @@ export async function refreshModels() {
     modelCache = (data && Array.isArray(data.models))
       ? data
       : { models: [], active: (data && data.active) || "" };
+    setScanMarkSettings(data);
     if (publishedMeanwhile) {
       // This reply was asked for before a switch published the active model, so
       // it describes the earlier state: the list is refreshed, the active model

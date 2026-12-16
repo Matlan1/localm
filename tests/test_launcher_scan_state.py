@@ -35,7 +35,7 @@ WARNING = {
 
 
 @pytest.fixture
-def entries(tmp_path):
+def entries(tmp_path, loader_accepts):
     return build_entries(tmp_path)
 
 

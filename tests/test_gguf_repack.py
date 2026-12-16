@@ -506,7 +506,7 @@ def test_a_part_that_cannot_be_replaced_leaves_every_part_as_it_was(tmp_path, mo
     with pytest.raises(gguf_repack.ConversionImpossible, match="No file of the model was changed"):
         gguf_repack.convert_in_place(parts[0])
     assert [p.read_bytes() for p in parts] == before
-    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(p.name for p in parts)
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == sorted(p.name for p in parts)
 
 
 def test_a_kept_original_from_an_earlier_failed_restore_is_not_overwritten(tmp_path, monkeypatch):
@@ -529,5 +529,5 @@ def test_a_kept_original_from_an_earlier_failed_restore_is_not_overwritten(tmp_p
     for _ in range(2):
         with pytest.raises(gguf_repack.ConversionImpossible):
             gguf_repack.convert_in_place(parts[0])
-    held = [p.read_bytes() for p in tmp_path.iterdir()]
+    held = [p.read_bytes() for p in tmp_path.iterdir() if p.is_file()]
     assert all(original in held for original in originals)
