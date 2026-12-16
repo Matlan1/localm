@@ -585,10 +585,10 @@ def _module_flash(ctx_fields: dict, module: str,
     """Whether the loaded *module* (``"diffusion"`` or ``"controlnet"``) runs
     flash attention: its ``on|off`` part of *ctx_fields*' ``flash_attn_mode``
     (else the mode's ``on|off`` default), else, with no mode, True for the
-    legacy ``flash_attn`` flag and, for the diffusion model, for
-    ``diffusion_flash_attn``, else the library's own decision from its load
-    log (``_auto_flash``) for compute *devices*; None when that was not
-    logged."""
+    ``flash_attn`` flag, and with ``diffusion_flash_attn`` True for the
+    diffusion model and False for any other module, else the library's own
+    decision from its build log (``_auto_flash``) for compute *devices*; None
+    when that was not logged."""
     mode = str(ctx_fields.get("flash_attn_mode") or "").strip()
     default = None
     for part in mode.split(","):
@@ -604,8 +604,8 @@ def _module_flash(ctx_fields: dict, module: str,
     if not mode:
         if ctx_fields.get("flash_attn"):
             return True
-        if module == "diffusion" and ctx_fields.get("diffusion_flash_attn"):
-            return True
+        if ctx_fields.get("diffusion_flash_attn"):
+            return module == "diffusion"
     return _auto_flash(module, devices)
 
 
@@ -813,6 +813,15 @@ def _run_generation(lib, ctx, call, opts, payload, steps: int):
 
 
 def _do_generate_image(payload, cancel_event):
+    """``_generate_image(payload, cancel_event)`` with the prompt redacted from
+    the library's lines and error text until its reply is built."""
+    try:
+        return _generate_image(payload, cancel_event)
+    finally:
+        _State.redact = ()
+
+
+def _generate_image(payload, cancel_event):
     from . import _binding as b
     lib, ctx = _State.lib, _State.ctx
     if lib is None or ctx is None:
@@ -832,7 +841,6 @@ def _do_generate_image(payload, cancel_event):
             status, result, detail = _run_generation(lib, ctx, lib.sd_generate_image, opts,
                                                      payload, steps)
     finally:
-        _State.redact = ()
         for t in tensors:
             lib.sd_tensor_free(t)
     cancelled = cancel_event.is_set() or status == b.SD_STATUS_CANCELLED
@@ -890,7 +898,12 @@ def _do_upscale_image(payload):
             raise RuntimeError(_error_with_native(
                 "stable-diffusion.cpp could not load the upscaler", detail))
         if _State.progress_cb is not None:
-            lib.sd_upscaler_set_progress_callback(upscaler, _State.progress_cb, None, None)
+            registered = lib.sd_upscaler_set_progress_callback(upscaler, _State.progress_cb,
+                                                               None, None)
+            if registered != b.SD_STATUS_OK:
+                from localm.debuglog import logger
+                logger.warning("sd.cpp worker: the runtime refused the upscaler progress "
+                               "callback (status %s: %s)", registered, b.last_error(lib))
         with b.Options(lib, b.UPSCALE) as opts:
             opts.set("image", src)
             _State.generating = True
@@ -919,6 +932,15 @@ def _do_upscale_image(payload):
 
 
 def _do_generate_video(payload, cancel_event):
+    """``_generate_video(payload, cancel_event)`` with the prompt redacted from
+    the library's lines and error text until its reply is built."""
+    try:
+        return _generate_video(payload, cancel_event)
+    finally:
+        _State.redact = ()
+
+
+def _generate_video(payload, cancel_event):
     from . import _binding as b
     lib, ctx = _State.lib, _State.ctx
     if lib is None or ctx is None:
@@ -949,7 +971,6 @@ def _do_generate_video(payload, cancel_event):
             status, result, detail = _run_generation(lib, ctx, lib.sd_generate_video, opts,
                                                      payload, steps)
     finally:
-        _State.redact = ()
         for t in tensors:
             lib.sd_tensor_free(t)
     cancelled = cancel_event.is_set() or status == b.SD_STATUS_CANCELLED

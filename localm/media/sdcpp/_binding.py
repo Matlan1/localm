@@ -188,6 +188,7 @@ _FUNCTIONS = (
     ("sd_version", c_char_p, ()),
     ("sd_get_system_info", c_char_p, ()),
     ("sd_list_devices", c_size_t, (c_char_p, c_size_t)),
+    ("sd_device_memory", c_bool, (c_char_p, POINTER(c_size_t), POINTER(c_size_t))),
     ("sd_ctx_opt_create", c_void_p, ()),
     ("sd_img_gen_opt_create", c_void_p, ()),
     ("sd_vid_gen_opt_create", c_void_p, ()),
@@ -535,7 +536,9 @@ def canny(lib, dgl_ctx, img: dict) -> dict:
 def check_keys(lib) -> list[str]:
     """Every ``KEYS`` entry the library does not know for one of its purposes,
     and every ``sampling`` sampler or scheduler name it refuses. Empty when all
-    match. Sets nothing on a live object: keys are checked with ``sd_opt_unset``
+    match. Hires upscaler names are not checked here: the library's setter
+    takes any string for ``hires.upscaler`` and refuses an unknown one only
+    when a generation starts. Sets nothing on a live object: keys are checked with ``sd_opt_unset``
     on fresh option objects, names on a throwaway image option object."""
     bad: list[str] = []
     objs = {p: Options(lib, p) for p in _CREATORS}
@@ -547,8 +550,7 @@ def check_keys(lib) -> list[str]:
                     bad.append(f"{p}.{key} (status {status})")
         img = objs[IMG].ptr
         for key, names in (("sample.method", sampling.SAMPLE_METHODS),
-                           ("sample.scheduler", sampling.SCHEDULERS),
-                           ("hires.upscaler", tuple(sampling.HIRES_UPSCALER_LIBRARY_NAMES.values()))):
+                           ("sample.scheduler", sampling.SCHEDULERS)):
             for name in names:
                 if lib.sd_opt_set_string(img, key.encode("ascii"), name.encode()) != SD_STATUS_OK:
                     bad.append(f"{key}={name}")
@@ -560,7 +562,7 @@ def check_keys(lib) -> list[str]:
 
 def verify_abi(lib) -> None:
     """Refuse a library that is not the pinned commit or does not know every
-    option key and sampler, scheduler and hires upscaler name localm sets.
+    option key and sampler and scheduler name localm sets (``check_keys``).
     Raises :class:`AbiMismatch` naming what differs."""
     raw = lib.sd_commit()
     commit = (raw or b"").decode("utf-8", "replace").strip().lower()
@@ -744,24 +746,57 @@ def device_props(lib, runtime_dir: Path) -> list[dict]:
     return out
 
 
-def default_device(lib, runtime_dir: Path) -> Optional[str]:
-    """The name of the ggml device the library runs a model on when no backend
-    is set and its auto-fit plan does not choose one: the first discrete GPU
-    device, else the first integrated GPU device. None when there is none or
-    the runtime does not export the ggml device functions. Call after
-    :func:`load_library`."""
+def device_free_bytes(lib, device_name: str) -> Optional[int]:
+    """Free memory of ggml device *device_name* in bytes as the library reports it
+    (``sd_device_memory``), or None when it does not know the device or reports
+    no figure."""
+    free, total = c_size_t(0), c_size_t(0)
+    if not lib.sd_device_memory(device_name.encode("utf-8"), ctypes.byref(free),
+                                ctypes.byref(total)):
+        return None
+    return int(free.value) if total.value else None
+
+
+def _typed_devices(lib, runtime_dir: Path) -> list[tuple[str, int]]:
+    """``(name, ggml device type)`` of every device: from the ggml device
+    functions, else (a runtime that exports none) every non-CPU device
+    ``sd_list_devices`` names, as a discrete GPU."""
     handles = _ggml_handles(lib, runtime_dir)
     count = _ggml_fn(handles, "ggml_backend_dev_count", c_size_t)
     get = _ggml_fn(handles, "ggml_backend_dev_get", c_void_p, c_size_t)
     kind = _ggml_fn(handles, "ggml_backend_dev_type", _enum, c_void_p)
     name = _ggml_fn(handles, "ggml_backend_dev_name", c_char_p, c_void_p)
     if count is None or get is None or kind is None or name is None:
-        return None
-    devices = [get(i) for i in range(count())]
+        return [(n, _GGML_DEVICE_TYPE_GPU) for n, _desc in list_devices(lib)
+                if n.upper() != "CPU"]
+    out = []
+    for i in range(count()):
+        dev = get(i)
+        if dev:
+            out.append(((name(dev) or b"").decode("utf-8", "replace"), int(kind(dev))))
+    return out
+
+
+def default_device(lib, runtime_dir: Path) -> Optional[str]:
+    """The name of the device the library runs a model on when no backend is
+    set: the discrete GPU with the most free memory (``device_free_bytes``),
+    else the integrated GPU with the most, as the library's own main-device
+    choice does; when no GPU reports free memory, the first discrete GPU, else
+    the first integrated one. None when there is no GPU. Call after
+    :func:`load_library`."""
+    devices = [(n, t) for n, t in _typed_devices(lib, runtime_dir) if n]
     for wanted in (_GGML_DEVICE_TYPE_GPU, _GGML_DEVICE_TYPE_IGPU):
-        for dev in devices:
-            if dev and kind(dev) == wanted:
-                return (name(dev) or b"").decode("utf-8", "replace") or None
+        best, best_free = None, 0
+        for n, t in devices:
+            free = device_free_bytes(lib, n) if t == wanted else None
+            if free and free > best_free:
+                best, best_free = n, free
+        if best is not None:
+            return best
+    for wanted in (_GGML_DEVICE_TYPE_GPU, _GGML_DEVICE_TYPE_IGPU):
+        for n, t in devices:
+            if t == wanted:
+                return n
     return None
 
 

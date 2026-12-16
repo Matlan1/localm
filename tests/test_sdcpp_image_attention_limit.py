@@ -431,6 +431,7 @@ def test_sd3_medium_at_1024_keeps_its_loaded_attention(monkeypatch, tmp_path):
     ({"flash_attn_mode": "diffusion=on"}, False, False),
     ({"flash_attn_mode": "on"}, False, True),
     ({"diffusion_flash_attn": True}, False, False),
+    ({"diffusion_flash_attn": True}, True, False),
     ({"flash_attn": True}, False, True),
     ({}, None, None),
 ])

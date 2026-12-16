@@ -134,6 +134,9 @@ class FakeSdLib:
             ctypes.memmove(buf, text, min(len(text), size - 1))
         return len(text)
 
+    def sd_device_memory(self, name, free, total):
+        return False
+
     def sd_set_log_callback(self, cb, data, use_output_thread):
         self.log_cb = cb
 

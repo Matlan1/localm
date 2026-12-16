@@ -268,14 +268,13 @@ def test_check_keys_lists_the_purpose_of_a_key_known_only_for_others():
 @pytest.mark.parametrize("key,names", [
     ("sample.method", sampling.SAMPLE_METHODS),
     ("sample.scheduler", sampling.SCHEDULERS),
-    ("hires.upscaler", tuple(sampling.HIRES_UPSCALER_LIBRARY_NAMES.values())),
 ])
 def test_check_keys_lists_a_name_the_library_refuses(key, names):
     lib = FakeSdLib(refused={(key, names[-1])})
     assert b.check_keys(lib) == [f"{key}={names[-1]}"]
 
 
-def test_check_keys_checks_every_sampler_scheduler_and_upscaler_name():
+def test_check_keys_checks_every_sampler_and_scheduler_name():
     seen: list = []
 
     class Recording(FakeSdLib):
@@ -286,8 +285,7 @@ def test_check_keys_checks_every_sampler_scheduler_and_upscaler_name():
     b.check_keys(Recording())
     assert set(seen) == (
         {("sample.method", n) for n in sampling.SAMPLE_METHODS}
-        | {("sample.scheduler", n) for n in sampling.SCHEDULERS}
-        | {("hires.upscaler", n) for n in sampling.HIRES_UPSCALER_LIBRARY_NAMES.values()})
+        | {("sample.scheduler", n) for n in sampling.SCHEDULERS})
 
 
 def test_a_refused_sampler_is_refused_with_the_abi_check():

@@ -4,10 +4,11 @@ backends, and the validation of a request's choice among them.
 
 The sampler and scheduler names are the values the library at the commit pinned
 in ``pins.py`` accepts for its ``sample.method`` and ``sample.scheduler``
-options. The hires upscalers are addressed by a stable id;
-``HIRES_UPSCALER_LIBRARY_NAMES`` maps it to the value the library accepts for
-``hires.upscaler``. ``_binding.check_keys`` checks every name against the
-loaded library.
+options; ``_binding.check_keys`` checks them against the loaded library. The
+hires upscalers are addressed by a stable id; ``HIRES_UPSCALER_LIBRARY_NAMES``
+maps it to the value the library takes for ``hires.upscaler`` (the library
+checks that value only when a generation starts) and ``HIRES_UPSCALER_LABELS``
+to the name the media pages show.
 """
 
 from __future__ import annotations
@@ -27,6 +28,18 @@ SCHEDULERS: tuple[str, ...] = (
 )
 
 HIRES_UPSCALER_LIBRARY_NAMES: dict[str, str] = {
+    "latent": "latent",
+    "latent-nearest": "latent_nearest",
+    "latent-nearest-exact": "latent_nearest_exact",
+    "latent-antialiased": "latent_antialiased",
+    "latent-bicubic": "latent_bicubic",
+    "latent-bicubic-antialiased": "latent_bicubic_antialiased",
+    "lanczos": "lanczos",
+    "nearest": "nearest",
+    "model": "model",
+}
+
+HIRES_UPSCALER_LABELS: dict[str, str] = {
     "latent": "Latent",
     "latent-nearest": "Latent (nearest)",
     "latent-nearest-exact": "Latent (nearest-exact)",

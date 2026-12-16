@@ -179,7 +179,7 @@ def test_a_model_hires_pass_hands_the_worker_the_registered_file(qol, tmp_path):
     ok, msg = native.generate(s, "p", tmp_path / "m.png", width=64, height=64, hires=hires)
     assert ok, msg
     sent = runner.generates[0]["hires"]
-    assert sent["upscaler"] == "Model" and sent["model_path"] == str(up) and sent["steps"] == 4
+    assert sent["upscaler"] == "model" and sent["model_path"] == str(up) and sent["steps"] == 4
 
 
 def test_hires_with_a_missing_upscaler_or_too_large_a_result_is_refused(qol, tmp_path):
@@ -225,7 +225,7 @@ def test_a_latent_upscaler_without_a_denoise_gets_the_latent_denoise(qol, tmp_pa
     ok, msg = native.generate(s, "p", tmp_path / "l.png", width=64, height=64, hires=hires)
     assert ok, msg
     sent = runner.generates[0]["hires"]
-    assert sent["upscaler"] == "Latent (bicubic)"
+    assert sent["upscaler"] == "latent_bicubic"
     assert sent["denoising_strength"] == 0.55
     hires = native_models.validate_hires(native_models.HiresChoice(upscaler="latent",
                                                                    denoise=0.8))
@@ -424,6 +424,13 @@ def test_the_name_tables_list_each_name_once():
     assert len(set(sampling.SCHEDULERS)) == len(sampling.SCHEDULERS)
     library_names = list(sampling.HIRES_UPSCALER_LIBRARY_NAMES.values())
     assert len(set(library_names)) == len(library_names)
+    assert set(sampling.HIRES_UPSCALER_LABELS) == set(sampling.HIRES_UPSCALER_LIBRARY_NAMES)
+
+
+def test_the_hires_upscaler_values_are_the_library_mode_keys():
+    assert set(sampling.HIRES_UPSCALER_LIBRARY_NAMES.values()) == {
+        "latent", "latent_nearest", "latent_nearest_exact", "latent_antialiased",
+        "latent_bicubic", "latent_bicubic_antialiased", "lanczos", "nearest", "model"}
 
 
 class _RefusingLib(FakeSdLib):
@@ -453,9 +460,6 @@ def test_check_keys_accepts_the_bound_names_and_flags_a_drift():
     scheduler = sampling.SCHEDULERS[-1]
     assert _binding.check_keys(_RefusingLib(refused=[("sample.scheduler", scheduler)])) == [
         f"sample.scheduler={scheduler}"]
-    upscaler = sampling.HIRES_UPSCALER_LIBRARY_NAMES["lanczos"]
-    assert _binding.check_keys(_RefusingLib(refused=[("hires.upscaler", upscaler)])) == [
-        f"hires.upscaler={upscaler}"]
     got = _binding.check_keys(_RefusingLib(unknown=["hires.scale"]))
     assert got == [f"img.hires.scale (status {_binding.SD_STATUS_UNKNOWN_KEY})"]
 
@@ -509,7 +513,7 @@ def test_the_imagine_route_forwards_sampler_scheduler_and_hires(qol_app):
     assert job.status == "done", _job_lines(job)
     g = runner.generates[0]
     assert (g["sample_method"], g["scheduler"]) == ("dpm++2m", "karras")
-    assert g["hires"]["upscaler"] == "Latent (bicubic)" and g["hires"]["steps"] == 3
+    assert g["hires"]["upscaler"] == "latent_bicubic" and g["hires"]["steps"] == 3
 
 
 @pytest.mark.parametrize("hires", [{}, {"upscaler": ""}, {"upscaler": None, "scale": None}])
