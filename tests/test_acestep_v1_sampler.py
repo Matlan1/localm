@@ -135,8 +135,10 @@ def test_each_scheduler_runs_and_differs_from_euler(kind):
 
 
 def test_pingpong_is_reproducible_for_one_generator_seed_and_differs_across_seeds():
-    run = lambda seed: sampler.sample(_stub_velocity, _noise(), _opts(scheduler="pingpong"),
-                                      generator=torch.Generator().manual_seed(seed))
+    def run(seed):
+        return sampler.sample(_stub_velocity, _noise(), _opts(scheduler="pingpong"),
+                              generator=torch.Generator().manual_seed(seed))
+
     assert torch.equal(run(5), run(5)) and not torch.equal(run(5), run(6))
 
 
@@ -165,7 +167,7 @@ def test_double_condition_guidance_uses_three_branches_between_the_guided_steps(
 def test_guidance_of_zero_or_one_never_runs_the_guided_branch():
     for scale in (0.0, 1.0):
         seen = []
-        sampler.sample(lambda l, t, n: seen.append(n) or _stub_velocity(l, t, n), _noise(),
+        sampler.sample(lambda l, t, n, seen=seen: seen.append(n) or _stub_velocity(l, t, n), _noise(),
                        _opts(guidance=scale))
         assert set(seen) == {("cond",)}
 

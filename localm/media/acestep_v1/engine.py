@@ -4,7 +4,6 @@
 Runs inside the worker process; torch is imported inside the functions that need it.
 """
 
-import math
 import os
 import time
 import wave

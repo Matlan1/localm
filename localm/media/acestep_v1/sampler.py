@@ -41,8 +41,6 @@ def cfg(positive, negative, scale):
 def cfg_zero_star(positive, negative, scale, i, zero_steps=1, use_zero_init=True):
     """Classifier-free guidance with the optimised unconditional scale; the first steps
     output zero when *use_zero_init*."""
-    import torch
-
     if i <= zero_steps and use_zero_init:
         return positive * 0.0
     batch = positive.shape[0]

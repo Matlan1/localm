@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import struct
 from pathlib import Path
 
@@ -524,7 +523,7 @@ def test_the_native_models_route_reports_the_engine_however_the_settings_name_th
     h = _key(["music"])
     seen = {}
     with TestClient(app) as c:
-        for value, engine in ((path, "acestep-v1"), ("ace_step_v1_3.5b", "acestep-v1"), ("", ""), ("missing", "")):
+        for value, _engine in ((path, "acestep-v1"), ("ace_step_v1_3.5b", "acestep-v1"), ("", ""), ("missing", "")):
             monkeypatch.setattr(cfgmod, "load_config", lambda v=value: {"plugins": {"music": {
                 "backend": "native", "native": {"dit": v}}}})
             body = c.get("/api/music/native-models", headers=h).json()

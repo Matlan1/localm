@@ -133,11 +133,16 @@ class _CpuArena:
         return Arena()
 
 
+def _names(handle) -> list:
+    """The tensor names of *handle* (a :class:`CheckpointFile` or a safetensors handle)."""
+    return list(handle.keys())
+
+
 def part_bytes(handle, prefix, itemsize: int) -> int:
     """Bytes the tensors of *handle* under *prefix* take stored with *itemsize*-byte
     elements, each padded for placement in an arena."""
     return sum(-(-math.prod(handle.shape(k)) * itemsize // _ARENA_ALIGN) * _ARENA_ALIGN
-               for k in handle.keys() if k.startswith(prefix))
+               for k in _names(handle) if k.startswith(prefix))
 
 
 def missing_parts(keys) -> list:
@@ -172,7 +177,7 @@ def load_into(module, handle, prefix: str, tolerated=()) -> None:
     prefixes are ignored; any other unexpected, missing or mis-shaped key raises
     :class:`V1Error`. Tied tensors count as present when their twin is."""
     own = module.state_dict()
-    stored = {k[len(prefix):]: k for k in handle.keys() if k.startswith(prefix)}
+    stored = {k[len(prefix):]: k for k in _names(handle) if k.startswith(prefix)}
     unexpected = sorted(k for k in stored if k not in own and not k.startswith(tuple(tolerated)))
     if unexpected:
         raise V1Error(f"The checkpoint has tensors this model does not use: "
@@ -203,7 +208,7 @@ def float32_bytes(path: str) -> int:
     prefixes = (DIT_PREFIX, UMT5_PREFIX, DCAE_PREFIX, VOCODER_PREFIX)
     with CheckpointFile(path) as handle:
         return sum(math.prod(handle.shape(key)) * 4
-                   for key in handle.keys() if key.startswith(prefixes))
+                   for key in _names(handle) if key.startswith(prefixes))
 
 
 @contextlib.contextmanager

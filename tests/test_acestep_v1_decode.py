@@ -25,7 +25,7 @@ def test_window_is_the_largest_whose_call_fits_the_margin():
         used = used_mib * 1024 ** 2
         window = decode.window_frames(total - used, total)
 
-        def fits(w):
+        def fits(w, used=used):
             return used + (w + 2 * constants.DCAE_OVERLAP) * constants.DCAE_BYTES_PER_FRAME <= limit
         assert window == (constants.MAX_WINDOW if fits(constants.MAX_WINDOW) else constants.MIN_WINDOW)
         seen.add(window)

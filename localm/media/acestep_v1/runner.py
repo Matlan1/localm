@@ -185,7 +185,7 @@ class V1Runner:
                 now = time.monotonic()
                 if cancel_deadline is not None and now > cancel_deadline:
                     self.shutdown(grace=0)
-                    raise V1Cancelled()
+                    raise V1Cancelled() from None
                 if now > deadline:
                     self.shutdown(grace=0)
                     raise V1Error(f"The ACE-Step v1 job reported no progress for {timeout / 60:.0f} "

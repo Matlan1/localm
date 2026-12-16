@@ -202,7 +202,7 @@ def test_a_cpu_run_names_its_reason_in_the_announcement(cpu_run):
 
 
 def test_tags_past_the_token_limit_are_detected_by_the_truncating_tokenizer():
-    tokenizers = pytest.importorskip("tokenizers")
+    pytest.importorskip("tokenizers")
     from tokenizers import Tokenizer, models, pre_tokenizers
     vocab = {f"w{i}": i for i in range(5)} | {"[UNK]": 5}
     tok = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))

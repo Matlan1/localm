@@ -122,7 +122,7 @@ class SamplerOptions:
         return out
 
     @classmethod
-    def from_dict(cls, data: dict | None) -> "SamplerOptions":
+    def from_dict(cls, data: dict | None) -> SamplerOptions:
         """Options from *data* (unset keys keep their defaults); raises :class:`V1Error`
         naming the first value the reference cannot take."""
         data = dict(data or {})
