@@ -1497,6 +1497,7 @@ export const I18N_EN = {
   "models.fit.tight": "tight fit",
   "models.fit.tooBig": "needs partial CPU offload",
   "models.fit.expertsInRam": "some experts in system RAM",
+  "models.fit.estimateTitle": "An estimate from the file size at a default context. The exact figure is measured when this model is loaded.",
   "models.fit.exceedsMemory": "Larger than your video memory and RAM together: it reads from disk, so replies are very slow. A GGUF of this model may fit better.",
   "models.fmt.gguf": "GGUF",
   "models.fmt.hf": "Safetensors",
@@ -1811,13 +1812,13 @@ export const I18N_EN = {
   "models.view.showOtherTitle":
     "Vision projectors and anything localm could not classify live on the Other tab. Tick this to list them here too.",
   "models.vramBasis.combined":
-    "Badges compare each file against your {gib} GB VRAM combined across {count} GPUs (weights + ~1.5 GB overhead).",
+    "Badges compare each file against your {gib} GB VRAM combined across {count} GPUs (weights + ~3.3 GB overhead).",
   "models.vramBasis.mainGpu":
-    "Badges compare each file against your main GPU's {gib} GB (weights + ~1.5 GB overhead).",
+    "Badges compare each file against your main GPU's {gib} GB (weights + ~3.3 GB overhead).",
   "models.vramBasis.oneGpu":
-    "Badges compare each file against the {gib} GB of GPU {index}, the one GPU chosen in Settings (weights + ~1.5 GB overhead).",
+    "Badges compare each file against the {gib} GB of GPU {index}, the one GPU chosen in Settings (weights + ~3.3 GB overhead).",
   "models.vramBasis.single":
-    "Badges compare each file against your {gib} GB VRAM (weights + ~1.5 GB overhead).",
+    "Badges compare each file against your {gib} GB VRAM (weights + ~3.3 GB overhead).",
 
   // ---- Settings page ----
   "settings.group.media": "Media",
@@ -2832,6 +2833,9 @@ export const I18N_EN = {
   "settings.perf.estimateUnavailable": "estimate unavailable",
   "settings.perf.estimateNoModel": "No model is loaded: load one to see how much VRAM it needs with these values.",
   "settings.perf.estimateSummary": "~{needed} GB needed (weights {weights} · context {kv} · overhead {overhead})",
+  "settings.perf.estimateSummaryMeasured": "{needed} GB needed (weights {weights} · context {kv} · overhead {overhead}), measured",
+  "settings.perf.estimatePlanExperts": ", experts of {layers} layers in system RAM",
+  "settings.perf.estimatePlanRoom": ", room for {tokens} tokens of context",
   "settings.perf.estimateFreeKnownSuffix": " · {free} GB free - ",
   "settings.perf.estimateFreeHeldSuffix": " · {free} GB free + {held} GB held by this model - ",
   "settings.perf.estimateFits": "fits",

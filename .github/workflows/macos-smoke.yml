@@ -167,6 +167,13 @@ jobs:
           .venv/bin/localm run "$RUNNER_TEMP/tiny.gguf" -p "Once upon a time" -m 12 -g 0 --no-server -t 0 | tee generate.log
           grep -Eq "^[0-9]+ tokens" generate.log
 
+      - name: The runtime's memory breakdown reads as the real context reports it
+        run: |
+          set -euo pipefail
+          export LOCALM_HOME="$RUNNER_TEMP/localm-model-home"
+          .venv/bin/python scripts/check_llama_breakdown_contract.py --model "$RUNNER_TEMP/tiny.gguf" | tee breakdown.log
+          grep -q "^PASS" breakdown.log
+
       - name: Stop the server this job started
         if: always()
         run: |

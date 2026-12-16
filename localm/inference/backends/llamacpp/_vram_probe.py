@@ -16,7 +16,13 @@ round-trip.
 Protocol (newline-delimited, line-buffered, over stdin/stdout): the caller
 writes one line per request and reads one reply line. A "devices" line asks
 for the native device inventory (see _loader.native_device_inventory) and is
-answered with its one-line JSON, or an ERR reply when it cannot be taken; ANY
+answered with its one-line JSON, or an ERR reply when it cannot be taken; a
+"budgets" line asks for the DXGI video memory reading of each hardware adapter
+(``[[budget, usage, dedicated, name, luid], ...]``, usage being this daemon's) and is
+answered with its one-line JSON, or an ERR reply; a "breakdown <json>" line asks for
+the memory contexts of given sizes would hold for the load its ``params`` describe
+(``GgufWorker.measure_breakdowns``) and is answered with its one-line JSON, or an ERR
+reply; ANY
 other line is the legacy memory request, answered with "<free_bytes>
 <total_bytes>" on success or an ERR reply on failure (load_lib() never ran/
 failed, or the query itself failed). An ERR reply is the literal "ERR",
@@ -92,6 +98,37 @@ def _opaque_tokens() -> Optional[bool]:
             api.llama_model_free(model)
 
 
+# The model handle the last "breakdown" request loaded, kept for the next one
+# of the same model and settings: ``(key, worker)``.
+_held: Optional[tuple] = None
+
+
+def _release_held() -> None:
+    """Free the model handle kept for the next "breakdown" request."""
+    global _held
+    held, _held = _held, None
+    if held is not None:
+        held[1].close()
+
+
+def _measure_breakdowns(params: dict, n_ctxs: list) -> dict:
+    """``GgufWorker.measure_breakdowns`` for *params* on a handle of the model
+    kept from the last request when its model file and every setting but the
+    context size are the same, else on a new one (the old one is freed first)."""
+    global _held
+    import json
+    from pathlib import Path
+
+    from localm.inference.backends.llamacpp._worker import GgufWorker
+    stat = Path(params["model_path"]).stat()
+    shape = {k: v for k, v in params.items() if k not in ("n_ctx", "n_ctx_max")}
+    key = json.dumps([shape, stat.st_size, stat.st_mtime_ns], sort_keys=True)
+    if _held is None or _held[0] != key:
+        _release_held()
+        _held = (key, GgufWorker(**params))
+    return _held[1].measure_breakdowns(n_ctxs, keep=True)
+
+
 def main() -> int:
     from localm._mp_spawn import suppress_native_error_dialogs
     suppress_native_error_dialogs()   # a native DLL failure loading llama.dll
@@ -137,6 +174,34 @@ def main() -> int:
                 print(_err_reply() if load_err else f"ERR {cause}", flush=True)
             else:
                 print(f"{'1' if verdict else '0'} {loaded_identity}", flush=True)
+            continue
+        if line.strip() == "budgets":
+            # The video memory budget, this process's usage and the dedicated
+            # memory of each hardware adapter (gpu_usage._dxgi_adapters): read
+            # from DXGI alone, without loading the runtime.
+            try:
+                from localm import gpu_usage
+                adapters = gpu_usage._dxgi_adapters(
+                    gpu_usage._DXGI_MEMORY_SEGMENT_GROUP_LOCAL, True)
+                reply = json.dumps([list(a) for a in adapters])
+            except Exception as e:
+                reply = "ERR " + " ".join(f"budgets failed: {e!r}"[:300].split())
+            print(reply, flush=True)
+            continue
+        if line.startswith("breakdown "):
+            # The memory a context of each asked size would hold for a load,
+            # from a handle of the model loaded without allocating anything.
+            # A failure answers ERR with its cause; a native abort ends this
+            # daemon and the caller starts a fresh one.
+            if load_err:
+                print(_err_reply(), flush=True)
+                continue
+            try:
+                request = json.loads(line[len("breakdown "):])
+                reply = json.dumps(_measure_breakdowns(request["params"], request["n_ctxs"]))
+            except Exception as e:
+                reply = "ERR " + " ".join(f"breakdown failed: {type(e).__name__}: {e}".split())[:900]
+            print(reply, flush=True)
             continue
         if line.strip() == "devices":
             # Native device inventory: the vulkan build's selectors need the

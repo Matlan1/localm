@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from rich.markup import escape
 
-from localm.config import load_config
+from localm.config import config_key_stored, load_config
 from localm.console import console
 from localm.debuglog import logger
 from localm import livefeed as _livefeed
@@ -348,7 +348,7 @@ def create_backend(
         source = resolve_spec_source(cfg, mtp_enabled, spec_source)
         if n_gpu_layers is None and (device or "").strip().lower() == "cpu":
             n_gpu_layers = 0   # --device cpu: nothing is offloaded to a GPU
-        return GgufBackend(
+        backend = GgufBackend(
             model_path,
             mmproj_path=mmproj_path,
             n_ctx=n_ctx or cfg["n_ctx"],
@@ -373,6 +373,9 @@ def create_backend(
             moe_cpu_floor=int(moe_cpu_floor or 0),
             vram_margin=vram_margin,
         )
+        backend.context_set_by_user = (n_ctx is not None or config_key_stored("n_ctx")
+                                       or config_key_stored("ctx_reserve"))
+        return backend
 
     raise ValueError(
         f"Cannot determine backend for: {model_path}\n"

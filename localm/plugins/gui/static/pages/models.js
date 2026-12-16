@@ -1290,13 +1290,13 @@ export function vramBasisCaption(totalBytes, gpuInfo) {
  *  across every device. A rough client-side suggestion; the server's own fit
  *  badges (`m.fit`/`f.fit`) are the authoritative numbers, and a real split load
  *  applies its own per-device VRAM check (gpu_split_shortfall). Uses the same
- *  need-math as the fit badge (weights * 1.10 + ~1.5 GB overhead). Enables
+ *  need-math as the fit badge (weights * 1.10 + ~3.3 GB overhead). Enables
  *  nothing - it only points at the "Split across GPUs" control. */
 export function splitFitHint(sizeBytes, gpus) {
   if (!sizeBytes || !Array.isArray(gpus) || gpus.length < 2) return "";
   const frees = gpus.map((g) => (typeof g.free === "number" ? g.free : g.total));
   if (frees.some((f) => typeof f !== "number")) return "";
-  const need = sizeBytes * 1.10 + 1.5e9;   // same basis as the fit badge (fit_label)
+  const need = sizeBytes * 1.10 + 3.3e9;   // same basis as the fit badge (fit_label)
   const largest = Math.max(...frees);
   const total = frees.reduce((a, b) => a + b, 0);
   if (need <= largest || need > total) return "";
@@ -1435,7 +1435,11 @@ function discRepoRow(m, gpus) {
   if (fmts.includes("hf")) {
     if (m.size_bytes) {
       head.appendChild(el("span", "disc-hf-size", fmtSize(m.size_bytes)));
-      if (m.fit) head.appendChild(el("span", "fit " + m.fit, t(FIT_TEXT[m.fit])));
+      if (m.fit) {
+        const fitBadge = el("span", "fit " + m.fit, t(FIT_TEXT[m.fit]));
+        fitBadge.title = t("models.fit.estimateTitle");
+        head.appendChild(fitBadge);
+      }
       if (m.exceeds_memory) head.appendChild(el("span", "sub split-hint", t("models.fit.exceedsMemory")));
       // "fits"/"tight" already account for a configured split (the server sums
       // capacity across it - see discover.vram_capacity), so no split hint.
@@ -1645,7 +1649,7 @@ export async function discoverSearch() {
     const gpuInfo = await _gpuInfo();
     if (gen !== _discSearchGen) return;
     $("disc-vram").textContent = data.vram.total
-      ? vramBasisCaption(data.vram.total, gpuInfo)
+      ? vramBasisCaption(data.vram.fit_total || data.vram.total, gpuInfo)
       : t("models.disc.noGpuVram");
     // Show the HF-runtime hint only when HF is actually being searched and the
     // runtime is missing (backend flag comes from the server probe).
@@ -1737,7 +1741,11 @@ export async function discoverFiles(repo, filesBox, btn, gpus, detectedType) {
       const desc = `${(f.size_bytes / GIB).toFixed(1)} GB` +
         (f.n_parts > 1 ? ` (${f.n_parts} parts)` : "");
       row.appendChild(el("span", "mono", desc));
-      if (f.fit) row.appendChild(el("span", "fit " + f.fit, t(FIT_TEXT[f.fit])));
+      if (f.fit) {
+        const fitBadge = el("span", "fit " + f.fit, t(FIT_TEXT[f.fit]));
+        fitBadge.title = t("models.fit.estimateTitle");
+        row.appendChild(fitBadge);
+      }
       // "fits"/"tight" already account for a configured split, so no split hint.
       const splitHint = (f.fit === "fits" || f.fit === "tight")
         ? "" : splitFitHint(f.vram_bytes ?? f.size_bytes, gpus);

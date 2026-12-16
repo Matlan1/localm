@@ -1158,6 +1158,8 @@ def search_cmd(query, limit, list_files, source, nsfw, legacy_formats):
                               "owner/repo[/red]")
                 sys.exit(1)
             total = vram_capacity().get("total")
+            from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+            card_total, total = total, VramSizingMixin.fit_ceiling(total)
             if total:
                 # vram_capacity() sums across a configured 2+ GPU split;
                 # otherwise it is the single main GPU's ceiling, so a one-GPU
@@ -1170,9 +1172,13 @@ def search_cmd(query, limit, list_files, source, nsfw, legacy_formats):
                 basis = (f"{total / 1024**3:.0f} GB combined across your "
                          f"{n_split}-GPU split"
                          if n_split >= 2
-                         else f"your main GPU's {total / 1024**3:.0f} GB")
-                console.print(f"[dim]fit vs {basis} "
-                              "(weights + ~1.5 GB overhead)[/dim]")
+                         else f"your main GPU's {card_total / 1024**3:.0f} GB"
+                         + (f", of which Windows lets a program keep "
+                            f"{total / 1024**3:.0f} GB resident"
+                            if total < card_total else ""))
+                console.print(f"[dim]fit vs {basis} (an estimate from the file size: "
+                              "weights + ~3.3 GB overhead; the exact figure is measured "
+                              "when a model is loaded)[/dim]")
             for f in hf_gguf_files(text):
                 fit = fit_label(f.get("vram_bytes", f["size_bytes"]), total,
                                 f.get("moe", False))

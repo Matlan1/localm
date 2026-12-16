@@ -44,6 +44,7 @@ from localm.textguard import (
     untrusted_spans_of,
 )
 
+from . import _alloc_guard
 from . import _api as api
 from . import _diffusion
 from . import _logtap
@@ -1639,6 +1640,7 @@ class LlamaCpp:
         no_host: bool = False,
         pin_check: bool = False,
         pin_host_bytes: Optional[int] = None,
+        metadata_only: bool = False,
         **_ignored,
     ) -> None:
         self._n_ctx       = n_ctx
@@ -1925,6 +1927,9 @@ class LlamaCpp:
             if n_cpu_moe > 0:
                 self._moe_override_keepalive, self.moe_skip_reason = _apply_cpu_moe(
                     mp, n_cpu_moe, model_path)
+            if metadata_only:
+                mp.no_alloc = True
+                set_use_mmap(mp, False)
             self._probe_params = _probe_model_params(mp)
             self._probe_path = model_path
             self._probe_keepalive = _tensor_split_keepalive
@@ -2058,9 +2063,12 @@ class LlamaCpp:
         # to close, and there is nothing to capture/parse from this call.
         _ctx = _quiet_stderr if not verbose else contextlib.nullcontext
         with _ctx():
-            self._ctx_ptr = self._init_context(self._model_ptr, cp)
+            with (_alloc_guard.suspended() if metadata_only else contextlib.nullcontext()):
+                self._ctx_ptr = self._init_context(self._model_ptr, cp)
             if self._ctx_ptr and self.is_diffusion:
                 api.llama_set_causal_attn(self._ctx_ptr, False)
+        if self._ctx_ptr:
+            self._place_kv(cp.n_ctx, True)
         if not self._ctx_ptr:
             self._free_adapters()
             api.llama_model_free(self._model_ptr)
@@ -2069,6 +2077,10 @@ class LlamaCpp:
             if note:
                 raise RuntimeError("Failed to create llama context." + note)
             raise RuntimeError("Failed to create llama context")
+        if metadata_only:
+            # The handle allocated nothing: it serves memory measurements only.
+            self._probe_ptr = self._model_ptr
+            return
         if self._adapter_handles:
             try:
                 with _ctx():
@@ -2523,9 +2535,9 @@ class LlamaCpp:
             api.llama_free(self._ctx_ptr)
             self._ctx_ptr = None
         self._free_adapters()
-        if self._probe_ptr:
+        if self._probe_ptr and self._probe_ptr != self._model_ptr:
             api.llama_model_free(self._probe_ptr)
-            self._probe_ptr = None
+        self._probe_ptr = None
         self._probe_params = None
         if self._model_ptr:
             api.llama_model_free(self._model_ptr)
@@ -4308,6 +4320,9 @@ class LlamaCpp:
     _KV_SPILL_BYTES = 512 * 1024 ** 2
     # Set once an unmeasurable spill check was logged (_spill_moved).
     _spill_unmeasured_said = False
+    # True while the live context was made with the KV cache in system RAM
+    # after the video memory guard refused it in VRAM (_init_context).
+    _kv_downgraded = False
 
     def _recreate_slots_context(self, target: int, offload_kqv: bool) -> None:
         """Replace the context with an empty one of *target* cells for the slot
@@ -4375,11 +4390,12 @@ class LlamaCpp:
                    % before.why))
         return 0
 
-    def _main_context_params(self, target: int, offload_kqv: bool):
+    def _main_context_params(self, target: int, offload_kqv: bool, rollback: bool = False):
         """The ``llama_context_params`` of the main context of *target* cells:
         one micro-batch holds a whole prefill batch, *offload_kqv* False puts
         the KV cache in system RAM, plus the parallel-slot, KV cache type, MoE
-        cache and thread settings of this load."""
+        cache and thread settings of this load, and with *rollback* the
+        recurrent-state snapshots the configured draft source keeps."""
         cp = api.llama_context_default_params()
         cp.n_ctx = target
         cp.n_batch = min(target, 2048)
@@ -4391,6 +4407,8 @@ class LlamaCpp:
             cp.n_threads = self._n_threads
             cp.n_threads_batch = self._n_threads
         self._apply_parallel_params(cp)
+        if rollback and self._spec_rollback_wanted() and hasattr(cp, "n_rs_seq"):
+            cp.n_rs_seq = self._spec_rollback_snapshots(cp)
         return cp
 
     def measure_compute_buffer(self, n_ctx: int) -> Optional[int]:
@@ -4410,17 +4428,59 @@ class LlamaCpp:
         probe = self._probe_model()
         if probe is None:
             return None
-        cp = self._main_context_params(n_ctx, True)
+        cp = self._main_context_params(n_ctx, True, rollback=True)
         _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
         with _ctx():
             position = _logtap.mark()
-            ctx = api.llama_init_from_model(probe, cp)
+            with _alloc_guard.suspended():
+                ctx = api.llama_init_from_model(probe, cp)
             if ctx:
                 api.llama_free(ctx)
         found = _logtap.compute_since(position) if ctx else None
         if found is not None:
             self._compute_measured[n_ctx] = found
         return found
+
+    def measure_breakdown(self, n_ctx: int):
+        """The per-device memory breakdown (``_breakdown.BreakdownRead``) of a
+        main context of *n_ctx* cells with the KV cache on the device, before
+        such a context is created: model, KV cache and recurrent state, and
+        compute buffer bytes per buffer type, read from a context created on
+        the metadata-only handle (:meth:`measure_compute_buffer`) and freed
+        again. The result is kept per *n_ctx*. ``figures`` is None, with the
+        reason in ``why``, when no handle can be made, the context cannot be
+        created or a check of the read failed; a failed check is logged once
+        per reason at WARNING."""
+        from . import _breakdown
+        n_ctx = int(n_ctx)
+        if self._breakdown_measured is None:
+            self._breakdown_measured = {}
+        if n_ctx in self._breakdown_measured:
+            return self._breakdown_measured[n_ctx]
+        probe = self._probe_model()
+        if probe is None:
+            return _breakdown.BreakdownRead(None, "no metadata-only handle of this model")
+        cp = self._main_context_params(n_ctx, True, rollback=True)
+        _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
+        with _ctx():
+            position = _logtap.mark()
+            with _alloc_guard.suspended():
+                ctx = api.llama_init_from_model(probe, cp)
+            if not ctx:
+                return _breakdown.BreakdownRead(None, "the %d-cell context could not be created" % n_ctx)
+            try:
+                result = _breakdown.read_breakdown(
+                    ctx, logged_compute=_logtap.lines_since(position))
+            finally:
+                api.llama_free(ctx)
+        if result.figures is None and result.why not in self._breakdown_refusals:
+            self._breakdown_refusals.add(result.why)
+            from localm.debuglog import logger
+            logger.warning("llama.cpp (%s): the memory a context needs is not read from the "
+                           "runtime, so sizing falls back to estimates: %s",
+                           _runtime_name(), result.why)
+        self._breakdown_measured[n_ctx] = result
+        return result
 
     def _probe_model(self):
         """The ``no_alloc`` handle of this model (:meth:`measure_compute_buffer`),
@@ -4449,6 +4509,8 @@ class LlamaCpp:
     _probe_path = None
     _probe_keepalive = None
     _compute_measured = None
+    _breakdown_measured = None
+    _breakdown_refusals: set = set()
     _compute_unparsed_warned = False
 
     def _log_grow_outcome(self, n_ctx: int) -> None:
@@ -4472,11 +4534,19 @@ class LlamaCpp:
         """``llama_init_from_model(model, cp)`` for the main context, recording
         the compute buffer llama.cpp logs for it (``compute_buffer_bytes``). A
         creation that logged no parsable line leaves the previous figure and
-        warns once per load."""
-        position = _logtap.mark()
-        ctx = api.llama_init_from_model(model, cp)
+        warns once per load. When the video memory guard refuses the creation
+        with the KV cache in VRAM, it is made again with the KV cache in system
+        RAM (``cp.offload_kqv`` becomes False, ``_kv_downgraded`` True) and the
+        placement :meth:`_place_kv` records is that of the context made."""
+        marks = []
+
+        def create(params):
+            marks.append(_logtap.mark())
+            return api.llama_init_from_model(model, params)
+        ctx, in_ram = _alloc_guard.create_with_ram_retry(create, cp)
+        self._kv_downgraded = in_ram
         if ctx:
-            self._record_compute(position)
+            self._record_compute(marks[-1])
         return ctx
 
     def _record_compute(self, position: int) -> None:
@@ -4495,6 +4565,7 @@ class LlamaCpp:
         context; None when that creation logged none."""
         return self._compute_bytes
 
+    @_alloc_guard.replaces_context
     def _new_slots_context(self, model, target: int, offload_kqv: bool) -> None:
         """Free the live context and create an empty one of *target* cells for
         the slot scheduler. Raises RuntimeError when it cannot be created; the
@@ -4507,6 +4578,8 @@ class LlamaCpp:
         _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
         with _ctx():
             self._ctx_ptr = self._init_context(model, cp)
+            if self._kv_downgraded:
+                offload_kqv = False
             if self._ctx_ptr:
                 try:
                     self._apply_adapters(self._ctx_ptr)
@@ -4526,7 +4599,10 @@ class LlamaCpp:
         """Record the KV placement of a new context of *n_ctx* cells. A
         context with the KV cache in system RAM whose predecessor held it in
         VRAM leaves *n_ctx* for :meth:`take_kv_ram_notice`; one in VRAM clears
-        it."""
+        it. A context :meth:`_init_context` made with the KV cache in system RAM
+        after a refusal is recorded as such whatever *offload_kqv* says."""
+        if getattr(self, "_kv_downgraded", False):
+            offload_kqv = False
         if not offload_kqv and self._offload_kqv is not False:
             self._kv_ram_notice = n_ctx
         elif offload_kqv:
@@ -5288,7 +5364,8 @@ class LlamaCpp:
         if quiet is None:
             quiet = contextlib.nullcontext
         with quiet():
-            self._mtp_ctx_ptr = api.llama_init_from_model(model, cp_mtp)
+            self._mtp_ctx_ptr, _ = _alloc_guard.create_with_ram_retry(
+                lambda params: api.llama_init_from_model(model, params), cp_mtp)
         if not self._mtp_ctx_ptr:
             self._mtp_ctx_ptr = None
             self._mtp_ctx_capacity = 0
@@ -5336,6 +5413,7 @@ class LlamaCpp:
         if chain is not None:
             api.llama_sampler_free(chain)
 
+    @_alloc_guard.replaces_context
     def _rebuild_mtp_context(self, n_ctx: int, offload_kqv: bool) -> None:
         """Replace the draft context with one sized to the freshly created main
         context, which starts with an empty KV cache like the draft one.
@@ -5848,6 +5926,7 @@ class LlamaCpp:
         no longer holds their tokens past *prefix*."""
         self._checkpoints = [c for c in self._checkpoints if len(c.tokens) <= prefix]
 
+    @_alloc_guard.replaces_context
     def _prefill_fresh_context(self, prompt_tokens: list[int], needed: int,
                                plan: Optional[tuple[int, bool]] = None,
                                ram_fallback: bool = False,
@@ -5917,6 +5996,8 @@ class LlamaCpp:
             cp.n_rs_seq = self._spec_rollback_snapshots(cp)
 
         self._ctx_ptr = self._init_context(self._model_ptr, cp)
+        if self._kv_downgraded:
+            offload_kqv = False
         model = self._model_ptr
         if not self._ctx_ptr and offload_kqv and ram_fallback and model is not None:
             from localm.debuglog import logger

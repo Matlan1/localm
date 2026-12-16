@@ -1246,7 +1246,7 @@ def prewarm() -> None:
 # per-token cost read from the model's GGUF header and falls back to
 # GgufBackend._bytes_per_token's size-class rule when no header could be read.
 # Approximate: callers should label it an estimate.
-from localm.vram import VRAM_OVERHEAD_BYTES as _VRAM_OVERHEAD_BYTES
+from localm.vram import VRAM_ESTIMATE_OVERHEAD_BYTES as _VRAM_OVERHEAD_BYTES
 
 
 def estimate_vram(model_bytes: int, n_ctx: int,

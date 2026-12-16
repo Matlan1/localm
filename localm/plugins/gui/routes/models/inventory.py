@@ -565,10 +565,15 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         return {"job_id": job.id}
 
     @app.get("/api/vram-estimate", dependencies=[Depends(require_scope(scopes.MODELS_READ))])
-    async def vram_estimate(model: str = "", n_ctx: int = 4096, n_gpu_layers: int = 99):
+    async def vram_estimate(model: str = "", n_ctx: int = 4096, n_gpu_layers: int = 99,
+                            measure: bool = False):
         """Approximate VRAM needed to load *model* (defaults to the active one)
         at the given context + GPU-offload, vs free/total VRAM. Powers the live
-        readout under the Settings performance sliders. Always 'approximate'.
+        readout under the Settings performance sliders. 'approximate' unless
+        the figures are the runtime's own for this load (``measured``): those
+        are used when already read for this model file and these settings, and
+        with *measure* read now (a model handle is loaded once per file and
+        settings, then each new context is a small read).
 
         When *model* is loaded, ``held`` is the VRAM its current load is
         estimated to hold (its GPU layers, the KV cache of its live context
@@ -715,7 +720,12 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             lambda: vram_capacity(return_status=True, wait_for_inflight=True))
         total = info.get("total")
         free = info.get("free") if _vram_reading_trusted(info, status) else None
+        if isinstance(free, int) and isinstance(total, int):
+            from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+            free = await loop.run_in_executor(
+                get_plugin_executor(), VramSizingMixin._within_idle_cap, free, total)
         held = None
+        live_ctx = offloaded = 0
         if isinstance(held_placement, dict) and model_bytes > 0:
             offloaded = held_placement.get("gpu_layers_offloaded")
             layers_total = held_placement.get("gpu_layers_total")
@@ -729,6 +739,26 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                                      input_layer_bytes=input_layer_bytes,
                                      keeps_kv=keeps_kv,
                                      kv_cache_type=held_kv_type)["needed"]
+        measured = None
+        if epath is not None and model_bytes > 0 and keeps_kv:
+            from localm.inference.backends.llamacpp._measured import estimate_for_file
+            # The plan is made against the card as a reload finds it: what is
+            # free plus what the running model holds.
+            plan_free = (free + (held or 0)) if isinstance(free, int) else None
+            measured = await loop.run_in_executor(
+                get_plugin_executor(),
+                lambda: estimate_for_file(epath, n_ctx, n_gpu_layers, n_cpu_moe,
+                                          measure=measure, free=plan_free,
+                                          total=total))
+            if measured is not None:
+                est = measured
+                if held is not None:
+                    held_measured = await loop.run_in_executor(
+                        get_plugin_executor(),
+                        lambda: estimate_for_file(epath, live_ctx or 512, offloaded,
+                                                  held_cpu_moe, measure=False))
+                    if held_measured is not None:
+                        held = held_measured["needed"]
         available = (free + held) if isinstance(free, int) and held is not None else None
         budget = available if available is not None else free
         fits = (est["needed"] <= budget) if isinstance(budget, int) and not loading else None
@@ -740,7 +770,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         return {"model": name, "model_bytes": model_bytes, **est,
                 "free": free, "held": held if isinstance(free, int) else None,
                 "available": available, "total": total, "fits": fits,
-                "loading": loading, "approximate": True}
+                "loading": loading, "approximate": measured is None,
+                "measured": measured is not None}
 
     @app.get("/api/gpus", dependencies=[Depends(require_scope(scopes.MODELS_READ))])
     async def gui_gpus():

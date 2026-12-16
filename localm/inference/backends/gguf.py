@@ -1027,6 +1027,46 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             if reason is not None:
                 raise AdapterLoadError(f"LoRA adapter {name} cannot be applied: {reason}")
 
+    def _measure_params(self, gpu_layers: int, n_cpu_moe: int, n_ctx: int) -> Optional[dict]:
+        """The worker parameters of a load of this model with *gpu_layers* layers
+        on the GPU, *n_cpu_moe* layers' routed experts in system RAM and a
+        context of *n_ctx* cells, as the runtime's memory breakdown asks for
+        them (``_measured.read``); None where the breakdown does not describe the
+        load: a CPU-only load, a diffusion model and a placement over several
+        GPUs, which the placement plan sizes per device."""
+        if gpu_layers == 0 or self.is_diffusion or getattr(self, "_gpu_placement", None):
+            return None
+        params = dict(
+            model_path=self._load_path or self.model_path,
+            mmproj_path=None,
+            n_ctx=n_ctx,
+            n_gpu_layers=gpu_layers,
+            n_ctx_max=n_ctx,
+            n_ctx_grow=self.n_ctx_grow,
+            n_cpu_moe=n_cpu_moe,
+            mtp_enabled=self.mtp_enabled,
+            use_mmap=False,
+        )
+        if self.adapters:
+            params["adapters"] = [[p, s] for p, s in self.adapters]
+        if self.mtp_draft_tokens is not None:
+            params["mtp_draft_tokens"] = int(self.mtp_draft_tokens)
+        source = getattr(self, "spec_source", None)
+        if source is not None and source != ("mtp" if self.mtp_enabled else "off"):
+            params["spec_source"] = source
+        if getattr(self, "spec_draft_tokens", None) is not None:
+            params["spec_draft_tokens"] = int(self.spec_draft_tokens)
+        if self.parallel_copies > 1:
+            params["n_parallel"] = self.parallel_copies
+        if self.kv_cache_type != "f16":
+            params["kv_cache_type"] = self.kv_cache_type
+        if self._MOE_CACHE_BYTES > 0:
+            params["moe_cache_size"] = self._MOE_CACHE_BYTES
+        from localm.config import load_config
+        if load_config().get("gguf_unpin_host_weights") is True:
+            params["no_host"] = True
+        return params
+
     def _load_native(self) -> None:
         """Load by spawning an isolated worker process and handing it the
         already-resolved parameters (see the module docstring). Preflight sizing
@@ -1089,7 +1129,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         from localm.discover import (configured_split_placement,
                                      default_split_main_gpu, fit_main_gpu,
                                      resolve_auto_split_ratios, resolve_gpu_split,
-                                     single_gpu_placement)
+                                     resolve_load_gpu_index, single_gpu_placement)
         self._split_fit_note = ""
         self._fit_source_index = {}
         self.load_gpu_index = None
@@ -1222,6 +1262,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         else:
             self.applied_gpu_split = None
 
+        load_gpu_total = None
+        if gpu_layers != 0 and vram_before:
+            load_index = resolve_load_gpu_index(gpus=vram_before, quiet=True)
+            load_gpu_total = next((g.get("total") for g in vram_before
+                                   if g.get("index") == load_index), None)
         params = dict(
             model_path=self._load_path or self.model_path,
             mmproj_path=self.mmproj_path,       # vision via mtmd, in the child
@@ -1238,6 +1283,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             use_mmap=mmap_decision.use_mmap,
             vram_margin=self.vram_margin,
             vram_margin_cap=self._vram_margin_cap,
+            vram_idle_cap=self._idle_cap_for_worker(gpu_layers, load_gpu_total),
         )
         if self.adapters:
             params["adapters"] = [[p, s] for p, s in self.adapters]

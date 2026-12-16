@@ -1377,20 +1377,12 @@ class BudgetWatch:
 _ADAPTER_MATCH_SHARE = 0.10
 
 
-def _load_adapters(total: Optional[int]) -> list[tuple[int, int, int, str]]:
-    """The hardware DXGI adapters (:func:`_dxgi_adapters`, LOCAL segment
-    group) a load may run on: the only one, or with *total* (the load device's
-    total VRAM in bytes) the ones whose dedicated video memory is within
-    ``_ADAPTER_MATCH_SHARE`` of it. Empty on every platform other than Windows,
-    when DXGI cannot be queried, and when none matches, or with several and no
-    *total* (logged at DEBUG). Never raises."""
-    if sys.platform != "win32":
-        return []
-    try:
-        readings = _dxgi_adapters(_DXGI_MEMORY_SEGMENT_GROUP_LOCAL)
-    except Exception as e:
-        logger.debug("gpu_usage: DXGI video memory budget unavailable: %s", e)
-        return []
+def _match_adapters(readings: list, total: Optional[int]) -> list:
+    """The *readings* (:func:`_dxgi_adapters` tuples) of the adapters a load
+    may run on: the only one, or with *total* (the load device's total VRAM in
+    bytes) the ones whose dedicated video memory is within
+    ``_ADAPTER_MATCH_SHARE`` of it. Empty when none matches, or with several
+    and no *total* (logged at DEBUG)."""
     if isinstance(total, int) and total > 0:
         readings = [r for r in readings
                     if abs(r[2] - total) <= total * _ADAPTER_MATCH_SHARE]
@@ -1401,6 +1393,21 @@ def _load_adapters(total: Optional[int]) -> list[tuple[int, int, int, str]]:
     return readings
 
 
+def _load_adapters(total: Optional[int]) -> list[tuple[int, int, int, str]]:
+    """The hardware DXGI adapters (:func:`_dxgi_adapters`, LOCAL segment
+    group) a load may run on (:func:`_match_adapters`). Empty on every
+    platform other than Windows and when DXGI cannot be queried. Never
+    raises."""
+    if sys.platform != "win32":
+        return []
+    try:
+        readings = _dxgi_adapters(_DXGI_MEMORY_SEGMENT_GROUP_LOCAL)
+    except Exception as e:
+        logger.debug("gpu_usage: DXGI video memory budget unavailable: %s", e)
+        return []
+    return _match_adapters(readings, total)
+
+
 def adapter_vram_budget(total: Optional[int] = None) -> Optional[int]:
     """The dedicated video memory budget in bytes Windows gives THIS process
     (``IDXGIAdapter3::QueryVideoMemoryInfo``, LOCAL segment group), whatever
@@ -1409,6 +1416,71 @@ def adapter_vram_budget(total: Optional[int] = None) -> Optional[int]:
     match; None when none does. Never raises."""
     readings = _load_adapters(total)
     return min(int(r[0]) for r in readings) if readings else None
+
+
+# Most dedicated video memory a reader may hold on an adapter for the budget it
+# reads to count as the adapter's idle budget.
+IDLE_READER_MAX_USAGE = 512 * 1024 ** 2
+
+# Highest idle budget read in this process, by adapter (:func:`_luid_key`).
+_idle_budget_seen: dict[str, int] = {}
+
+
+class IdleBudget(NamedTuple):
+    """One reading of :func:`adapter_idle_budget`: *budget* in bytes, where it
+    was read (*source*: "this process" or "probe daemon"), and *raised*, True
+    when it is a higher budget read earlier in this process rather than the
+    one read now."""
+    budget: int
+    source: str
+    raised: bool
+
+
+def adapter_idle_budget(total: Optional[int] = None,
+                        remote=None) -> Optional[IdleBudget]:
+    """The dedicated video memory budget in bytes of the adapter a load runs on
+    (:func:`_match_adapters` for *total*, the lowest when several match) as read
+    by a process that holds almost nothing on it: this process when its own
+    usage there is at most :data:`IDLE_READER_MAX_USAGE`, else the process
+    *remote* reads it in (a callable returning :func:`_dxgi_adapters`-shaped
+    tuples with the adapter's LUID, or None) under the same limit. A budget
+    Windows offered earlier in this process is kept for the adapter it was
+    read on, by LUID, and the higher figure stands; the figure of an adapter no
+    longer present is dropped. None off
+    Windows, when DXGI or the reader cannot answer, when no adapter matches, and
+    when no reader holds little enough (each logged at DEBUG). Never raises."""
+    if sys.platform != "win32":
+        return None
+    try:
+        every = _dxgi_adapters(_DXGI_MEMORY_SEGMENT_GROUP_LOCAL, True)
+    except Exception as e:
+        logger.debug("gpu_usage: DXGI video memory budget unavailable: %s", e)
+        return None
+    for gone in [k for k in _idle_budget_seen if k not in {r[4] for r in every}]:
+        del _idle_budget_seen[gone]
+    here = _match_adapters(every, total)
+    reading, source = here, "this process"
+    if here and any(r[1] > IDLE_READER_MAX_USAGE for r in here):
+        reading, source = [], "probe daemon"
+        if remote is not None:
+            try:
+                reading = _match_adapters(list(remote() or []), total)
+            except Exception as e:
+                logger.debug("gpu_usage: the remote DXGI reader failed: %s", e)
+        if any(r[1] > IDLE_READER_MAX_USAGE for r in reading):
+            reading = []
+    if not reading:
+        logger.debug("gpu_usage: no process holding little video memory read the "
+                     "adapter budget")
+        return None
+    best = None
+    for r in reading:
+        budget = int(r[0])
+        kept = max(_idle_budget_seen.get(r[4], 0), budget)
+        _idle_budget_seen[r[4]] = kept
+        if best is None or kept < best[0]:
+            best = (kept, budget)
+    return IdleBudget(best[0], source, best[0] > best[1])
 
 
 def adapter_name(total: Optional[int] = None) -> Optional[str]:

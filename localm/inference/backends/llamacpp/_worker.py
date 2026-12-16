@@ -108,6 +108,7 @@ class GgufWorker(VramSizingMixin):
         use_mmap: Optional[bool] = None,
         vram_margin: Optional[int] = None,
         vram_margin_cap: Optional[int] = None,
+        vram_idle_cap: Optional[int] = None,
         adapters: Optional[list] = None,
         diffusion_steps: Optional[int] = None,
         diffusion_max_tokens: Optional[int] = None,
@@ -159,6 +160,10 @@ class GgufWorker(VramSizingMixin):
         self.use_mmap = use_mmap
         self.vram_margin = vram_margin
         self.vram_margin_cap = vram_margin_cap if isinstance(vram_margin_cap, int) else None
+        # The idle video memory budget the parent read for this GPU while it held
+        # none; this process holds the model, so it cannot read it itself.
+        from localm.inference.backends.llamacpp._sizing import set_idle_cap_handoff
+        set_idle_cap_handoff(vram_idle_cap)
         # Diffusion language models only: steps and reply canvas length, None
         # for LlamaCpp's defaults.
         self.diffusion_steps = diffusion_steps
@@ -422,7 +427,7 @@ class GgufWorker(VramSizingMixin):
         source = getattr(self._llm, "_source", None) if self._llm is not None else None
         return source is None or bool(getattr(source, "loaded", True))
 
-    def load(self) -> dict:
+    def load(self, metadata_only: bool = False) -> dict:
         """Construct the real native model. Returns a metadata dict on success:
         ``{"n_layers", "kv_bytes_per_token", "supports_images", "supports_audio",
         "weight_placement", "moe_skip_reason", "mmap", "adapters",
@@ -508,6 +513,8 @@ class GgufWorker(VramSizingMixin):
         if self.pin_check:
             optional["pin_check"] = True
             optional["pin_host_bytes"] = self.pin_host_bytes
+        if metadata_only:
+            optional["metadata_only"] = True
         self._llm = LlamaCpp(
             model_path=self.model_path,
             n_ctx=self.n_ctx,
@@ -529,6 +536,8 @@ class GgufWorker(VramSizingMixin):
             **optional,
         )
         self._loaded = True
+        if metadata_only:
+            return {}
         self._start_budget_watch()
         meta = {
             "n_layers": getattr(self._llm, "n_layers", None),
@@ -612,6 +621,31 @@ class GgufWorker(VramSizingMixin):
                       "of the model moved to system RAM; replies run slower until Windows "
                       "moves it back", (before or 0) / 1024 ** 3, (tracker.budget or 0) / 1024 ** 3,
                       tracker.evicted // 1024 ** 2)
+
+    def measure_breakdowns(self, n_ctxs: list, keep: bool = False) -> dict:
+        """Load this worker's model without allocating its weights and read the
+        memory a context of each of *n_ctxs* cells would hold
+        (``LlamaCpp.measure_breakdown``). ``{"read": {n_ctx: {buffer type:
+        [model, context, compute]}}, "why": ""}``; ``read`` holds the contexts
+        that were read and ``why`` the first reason one was not. Loads the model
+        handle unless one is already loaded (*keep* of an earlier call) and frees
+        it before it returns unless *keep* is True. A load failure raises as
+        :meth:`load` does."""
+        if self._llm is None:
+            self.load(metadata_only=True)
+        read: dict = {}
+        why = ""
+        try:
+            for n_ctx in n_ctxs:
+                result = self._llm.measure_breakdown(int(n_ctx))
+                if result.figures is None:
+                    why = why or result.why
+                    continue
+                read[int(n_ctx)] = {name: list(f) for name, f in result.figures.items()}
+        finally:
+            if not keep:
+                self.close()
+        return {"read": read, "why": why}
 
     def close(self) -> None:
         watch = getattr(self, "_budget_watch", None)

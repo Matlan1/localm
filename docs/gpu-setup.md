@@ -472,6 +472,35 @@ set LOCALM_MTMD_CPU=1
 localm run myvisionmodel --image photo.jpg --prompt "Describe this image."
 ```
 
+## How a GPU load is sized
+
+Before a model loads, localm asks the llama.cpp runtime what the load needs in
+video memory: the weights that go on the GPU, the KV cache and recurrent state of
+the layers that are on it, and the compute buffers. The runtime reports them
+without allocating anything (the model is opened without reading its weights), so
+`n_gpu_layers_auto` and the Mixture-of-Experts placement count what the load will
+hold instead of an estimate. A load asks the runtime once or a few times; the answers
+are kept per model file, runtime build and settings (in `runtime_breakdowns.json` of
+the data folder), so the same load is not asked about twice. When the runtime
+cannot answer, the load is sized from an estimate and the log says why.
+
+On Windows the video memory a program can keep resident on a card is the budget the
+system offers it, which is less than the card's total (about 15 of 16 GB on one
+16 GB card). Free video memory is counted against that budget, and a context whose
+buffers do not fit it is created with its KV cache in system RAM, where Windows
+would otherwise place a buffer that does not fit in shared system memory without an
+error. The badges next to files you can download are graded against the same budget
+and are estimates from the file size; the exact figure is read when a model loads.
+
+For a Mixture-of-Experts model whose context window you did not set (no `n_ctx` or
+`ctx_reserve` in the config and no window given with the load), localm keeps a few
+more layers' experts in system RAM so that 32,768 tokens of context fit in video
+memory (the model's own maximum when that is smaller). The context still starts
+small and grows; only the room is kept, and generation is a few percent slower for
+it. A window you set is planned exactly as set, and other models are placed as
+before. The load prints how many layers keep their experts in RAM and the window it
+keeps room for.
+
 ## GPU load in the GUI
 
 The live GPU stats localm shows (VRAM and load percent) work on AMD and Intel

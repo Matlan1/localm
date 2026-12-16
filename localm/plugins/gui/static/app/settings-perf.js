@@ -23,6 +23,8 @@ import { CORE_VIEWS, VIEWS, _applyActiveClasses, closeNav, showView } from "./ta
 export function _perfGiB(b) { return (Number(b) / GIB).toFixed(1); }
 
 export let _perfEstTimer = null;
+let _perfMeasureTimer = null;
+const PERF_MEASURE_DEBOUNCE_MS = 800;
 // The saved context window while the slider is untouched; the slider rounds it to
 // its step, so the help and the estimate read this value. Null once it is moved.
 let _perfCtxSaved = null;
@@ -66,7 +68,7 @@ async function _reseedPerfControls() {
  *  sizes no model (none loaded) it says so instead of showing figures for a
  *  model that does not exist. Unless *reseed* is false it also re-reads the saved values into the
  *  untouched controls and redraws again when one changed. */
-export async function refreshPerfEstimate({ reseed = true } = {}) {
+export async function refreshPerfEstimate({ reseed = true, measure = false } = {}) {
   syncPerfReloadButton();
   const gl = $("perf-gpu-layers"), ctx = $("perf-ctx"), out = $("perf-estimate");
   if (!gl || !ctx || !out) return;
@@ -75,6 +77,7 @@ export async function refreshPerfEstimate({ reseed = true } = {}) {
   }
   try {
     const q = new URLSearchParams({ n_ctx: _perfCtxValue(ctx), n_gpu_layers: gl.value });
+    if (measure) q.set("measure", "true");
     const r = await fetch("/api/vram-estimate?" + q.toString(), { headers: authHeaders() });
     if (!r.ok) { out.textContent = t("settings.perf.estimateUnavailable"); return; }
     const d = await r.json();
@@ -83,10 +86,15 @@ export async function refreshPerfEstimate({ reseed = true } = {}) {
       out.classList.remove("perf-warn");
       return;
     }
-    const text = t("settings.perf.estimateSummary", {
+    let text = t(d.measured === true ? "settings.perf.estimateSummaryMeasured"
+                                     : "settings.perf.estimateSummary", {
       needed: _perfGiB(d.needed), weights: _perfGiB(d.weights),
       kv: _perfGiB(d.kv_cache), overhead: _perfGiB(d.overhead),
     });
+    if (d.moe_cpu_layers > 0) {
+      text += t("settings.perf.estimatePlanExperts", { layers: d.moe_cpu_layers });
+      if (d.room_ctx) text += t("settings.perf.estimatePlanRoom", { tokens: d.room_ctx });
+    }
     out.replaceChildren();
     if (d.loading === true) {
       out.appendChild(document.createTextNode(text + t("settings.perf.estimateLoadingSuffix")));
@@ -104,6 +112,12 @@ export async function refreshPerfEstimate({ reseed = true } = {}) {
       out.appendChild(document.createTextNode(text + t("settings.perf.estimateFreeUnknownSuffix")));
     }
     out.classList.toggle("perf-warn", d.fits === false);
+    // The figure the runtime reports replaces the estimate once the sliders rest.
+    clearTimeout(_perfMeasureTimer);
+    if (!measure && d.measured !== true && d.loading !== true) {
+      _perfMeasureTimer = setTimeout(
+        () => refreshPerfEstimate({ reseed: false, measure: true }), PERF_MEASURE_DEBOUNCE_MS);
+    }
   } catch {
     out.textContent = t("settings.perf.estimateUnavailable");
   }
