@@ -860,3 +860,40 @@ class TestRefusedBeforeTheReplyIsTriedOnceMore:
             assert ("no room for the reply" in resp.text) is not answered
         else:
             assert resp.status_code == (200 if answered else 413), resp.text
+
+
+class _GrowingInPlaceBackend(_LiveCeilingBackend):
+    """A live-ceiling backend whose live context grows to each prompt in place
+    and reports what the worker reports after a growth that pushed nothing out
+    of VRAM (``evicted`` 0)."""
+
+    def __init__(self, capacity, ceiling):
+        super().__init__(capacity, ceiling)
+        self.live_context = {"n_ctx": capacity, "kv_in_vram": True, "evicted": 0}
+
+    def chat_stream(self, messages, **kwargs):
+        need = self.count_messages_tokens(messages) + 512
+        self.live_context = {**self.live_context,
+                             "n_ctx": max(self.live_context["n_ctx"], need)}
+        yield from super().chat_stream(messages, **kwargs)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_conversation_growing_in_place_turn_after_turn_never_reaches_the_eviction_reload(
+        stream, monkeypatch, caplog):
+    import logging
+    backend = _GrowingInPlaceBackend(capacity=1024, ceiling=65536)
+    client = TestClient(create_app(_EngineWithBackend(backend)))
+    reached = []
+    monkeypatch.setattr(hs, "_count_eviction_reload", lambda *a, **k: reached.append(a))
+
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        for size in (800, 3000, 9000, 20000, 40000):
+            resp = _post_chat(client, "x" * size, stream=stream)
+            assert resp.status_code == 200, resp.text
+            if stream:
+                assert not _stream_statuses(resp)[1]
+
+    assert backend.live_context["n_ctx"] > 40000
+    assert reached == [] and backend.loads == 0 and backend.ctx_reserve == 0
+    assert not [r for r in caplog.records if "is a defect" in r.getMessage()]
