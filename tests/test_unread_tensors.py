@@ -547,3 +547,63 @@ def test_declared_next_token_layers_are_not_checked_rather_than_flagged(tmp_path
     unread_tensors.check_hf_folder(path, False, report, Finding, "medium")
     assert report.findings == [] and report.checked == []
     assert "next-token prediction layers" in report.not_judged[0]
+
+
+def test_a_second_file_declaring_the_small_shape_does_not_cover_a_large_tensor(tmp_path):
+    torch = pytest.importorskip("torch")
+    folder = _tiny_llama_folder(tmp_path / "decoy")
+    name = "model.layers.0.self_attn.rotary_emb.inv_freq"
+    _rewrite_weights(folder, {name: torch.randn(262144)})
+    torch.save({name: torch.ones(4)}, folder / "pytorch_model.bin")
+    report = model_scan.scan_model_path(folder)
+    assert [f.code for f in report.findings] == ["hf-unread-tensors"] and name in report.findings[0].message
+
+
+def test_a_label_list_in_the_config_does_not_make_room_for_a_classifier_weight(tmp_path):
+    torch = pytest.importorskip("torch")
+    import json
+    folder = _tiny_llama_folder(tmp_path / "labels")
+    config = json.loads((folder / "config.json").read_text())
+    config["id2label"] = {str(i): f"l{i}" for i in range(5000)}
+    config["label2id"] = {f"l{i}": i for i in range(5000)}
+    (folder / "config.json").write_text(json.dumps(config))
+    _rewrite_weights(folder, {"score.weight": torch.randn(5000, 16)})
+    report = model_scan.scan_model_path(folder)
+    assert [f.code for f in report.findings] == ["hf-unread-tensors"]
+
+
+@pytest.mark.parametrize("name, shape, found", [
+    ("model.layers.1.mlp.gate_proj.weight", (16, 16), False),
+    ("model.layers.1.payload", (16, 16), True),
+    ("model.layers.1.mlp.gate_proj.weight", (512, 512), True),
+    ("model.layers.9.mlp.gate_proj.weight", (16, 16), True),
+])
+def test_a_declared_next_token_layer_holds_only_what_a_layer_holds(tmp_path, name, shape, found):
+    torch = pytest.importorskip("torch")
+    import json
+    folder = _tiny_llama_folder(tmp_path / "mtp")
+    config = json.loads((folder / "config.json").read_text())
+    config["num_nextn_predict_layers"] = 1000
+    (folder / "config.json").write_text(json.dumps(config))
+    _rewrite_weights(folder, {name: torch.zeros(shape)})
+    report = model_scan.scan_model_path(folder)
+    assert bool(report.findings) is found, (report.findings, report.not_judged)
+    assert bool(report.not_judged) is not found
+
+
+def test_the_buffers_older_versions_stored_are_accepted(tmp_path):
+    torch = pytest.importorskip("torch")
+    tr = pytest.importorskip("transformers")
+    neox = tr.GPTNeoXConfig(vocab_size=32, hidden_size=16, num_hidden_layers=1, num_attention_heads=2,
+                            intermediate_size=16, max_position_embeddings=16)
+    folder = tmp_path / "neox"
+    tr.GPTNeoXForCausalLM(neox).save_pretrained(folder)
+    _rewrite_weights(folder, {"gpt_neox.layers.0.attention.bias": torch.ones(16, 16).tril().bool()[None, None],
+                              "gpt_neox.layers.0.attention.masked_bias": torch.tensor(-1e9)})
+    assert model_scan.scan_model_path(folder).findings == []
+    t5 = tr.T5Config(vocab_size=32, d_model=16, d_ff=16, num_layers=2, num_heads=2, d_kv=8)
+    other = tmp_path / "t5"
+    tr.T5ForConditionalGeneration(t5).save_pretrained(other)
+    _rewrite_weights(other, {"decoder.block.0.layer.1.EncDecAttention.relative_attention_bias.weight":
+                             torch.zeros(t5.relative_attention_num_buckets, t5.num_heads)})
+    assert model_scan.scan_model_path(other).findings == []

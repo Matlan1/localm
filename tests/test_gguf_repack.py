@@ -507,3 +507,27 @@ def test_a_part_that_cannot_be_replaced_leaves_every_part_as_it_was(tmp_path, mo
         gguf_repack.convert_in_place(parts[0])
     assert [p.read_bytes() for p in parts] == before
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(p.name for p in parts)
+
+
+def test_a_kept_original_from_an_earlier_failed_restore_is_not_overwritten(tmp_path, monkeypatch):
+    rng = random.Random(4)
+    parts = [write_gguf(tmp_path / f"s-0000{n}-of-00002.gguf",
+                        [(f"blk.{n}.ffn_down.weight", (64, 1), 144, struct.pack("<e", 0.5) + rng.randbytes(8))])
+             for n in (1, 2)]
+    originals = [p.read_bytes() for p in parts]
+    _runtime(monkeypatch, {144: _answer("unknown_model", "it needs tensor type 144")})
+    real = gguf_repack.os.replace
+
+    def replace(src, dst):
+        stuck = str(src).endswith(gguf_repack._KEPT_SUFFIX) or (
+            Path(dst) == parts[1] and str(src).endswith(gguf_repack._TMP_SUFFIX))
+        if stuck:
+            raise PermissionError("in use")
+        return real(src, dst)
+
+    monkeypatch.setattr(gguf_repack.os, "replace", replace)
+    for _ in range(2):
+        with pytest.raises(gguf_repack.ConversionImpossible):
+            gguf_repack.convert_in_place(parts[0])
+    held = [p.read_bytes() for p in tmp_path.iterdir()]
+    assert all(original in held for original in originals)

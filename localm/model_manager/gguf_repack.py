@@ -20,6 +20,7 @@ import shutil
 import struct
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -549,7 +550,9 @@ def _put_in_place(written: dict, targets: dict) -> None:
         kept = None
         try:
             if several and target.exists():
-                kept = target.with_name(f"{target.name}.{os.getpid()}{_KEPT_SUFFIX}")
+                kept = target.with_name(f"{target.name}.{os.getpid()}.{time.time_ns()}{_KEPT_SUFFIX}")
+                if kept.exists():
+                    raise FileExistsError(f"{kept.name} already exists")
                 try:
                     os.link(target, kept)
                 except OSError:

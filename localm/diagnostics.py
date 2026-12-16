@@ -1048,6 +1048,10 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
             findings.append(Finding(
                 WARN, f"model {label}: the integrity scan could not check everything",
                 note=why))
+        elif verdict == "partial":
+            findings.append(Finding(
+                OK, f"model {label}: partly checked, nothing found",
+                note="; ".join(rec.get("not_judged") or []), info=True))
         else:
             ok += 1
     if ok:

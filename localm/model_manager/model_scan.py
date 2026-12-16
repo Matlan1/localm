@@ -111,19 +111,27 @@ def _indexed_files(folder: Path) -> set:
     return named
 
 
+def _loaded_by_name(path: Path) -> bool:
+    """Whether a model library opens the pickled file *path* because of its name: weights
+    (``_PICKLED_BIN_NAMES`` with ``.bin``), a language adapter (``adapter.<language>.bin``) or a
+    speaker table (``spk_dict.pt``)."""
+    name = path.name.lower()
+    if name == "spk_dict.pt":
+        return True
+    return path.suffix.lower() == ".bin" and name.startswith((*_PICKLED_BIN_NAMES, "adapter."))
+
+
 def _split_weights(folder: Path) -> tuple[list[Path], list[Path]]:
     """``(checked, unread)`` weight files under *folder*, each in a stable order.
 
-    A pickled file is read by a model loader only under a name the model libraries give
-    weights (``_PICKLED_BIN_NAMES`` with ``.bin``) or when a weight index names it. Every
-    other pickled file beside such weights (a trainer's arguments and optimizer state) is
+    A pickled file is checked when a model library opens it by name (``_loaded_by_name``) or
+    a weight index names it. Every other pickled file beside such weights (a trainer's arguments and optimizer state) is
     ``unread``. A folder with no weights of another kind has its pickled files checked."""
     found = sorted(p for p in folder.rglob("*") if p.is_file() and _named_kind(p))
     indexed = _indexed_files(folder)
 
     def _read(p: Path) -> bool:
-        return (_named_kind(p) != "checkpoint" or p.resolve() in indexed
-                or (p.suffix.lower() == ".bin" and p.name.lower().startswith(_PICKLED_BIN_NAMES)))
+        return _named_kind(p) != "checkpoint" or p.resolve() in indexed or _loaded_by_name(p)
 
     checked = [p for p in found if _read(p)]
     if not checked:

@@ -513,3 +513,12 @@ def test_the_names_of_a_large_model_are_not_text_no_loader_needs(tmp_path):
     tensors = [(n, "I8", [1], 1) for n in names] + [("model.layers.0.empty", "F32", [0], 0)]
     rep = scan_safetensors(write_st(tmp_path / "l.safetensors", tensors))
     assert rep.verdict == "clean", (rep.findings, rep.incomplete)
+
+
+@pytest.mark.parametrize("name", ["adapter.eng.bin", "spk_dict.pt"])
+def test_a_pickled_file_a_library_opens_by_name_is_checked_beside_other_weights(tmp_path, name):
+    folder = tmp_path / "hf"
+    folder.mkdir()
+    write_st(folder / "model.safetensors", TENSORS)
+    write_ckpt(folder / name, b"\x80\x02cos\nsystem\nX\x04\x00\x00\x00echo\x85R.", members=())
+    assert "pickle-runs-code" in codes(model_scan.scan_model_path(folder))
