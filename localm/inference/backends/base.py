@@ -205,6 +205,15 @@ class ModelRefusedError(RuntimeError):
     the CLI prints it as a refusal and exits 1 without offering a bug report."""
 
 
+class CustomCodeRefusedError(ModelRefusedError):
+    """A model folder asks to run Python bundled inside it (``auto_map``) while
+    ``hf_trust_remote_code`` is off. ``code`` names the refusal for a caller that
+    shows the fix; ``setting`` is the config key that allows it."""
+
+    code = "custom_code"
+    setting = "hf_trust_remote_code"
+
+
 class WorkerDiedError(RuntimeError):
     """The model worker process exited during a reply. The runner has already
     logged the phase it died in, so callers that drop the model instance do not
@@ -903,6 +912,12 @@ class BaseBackend(ABC):
         May raise :class:`ModelLoadCancelled` if a cancel event installed via
         :meth:`set_load_cancel` is set during the load (preemptive switching).
         """
+
+    def preflight(self) -> None:  # noqa: B027
+        """Raise the refusals this backend can decide from the model's files and the
+        config alone, with no VRAM reading and no worker. The default refuses nothing.
+        ``load()`` runs it first; ``switch_engine`` runs it before it frees room for a
+        load."""
 
     def set_load_cancel(self, event) -> None:  # noqa: B027
         """Install a ``threading.Event`` that, when set during ``load()``, aborts

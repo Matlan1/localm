@@ -1294,7 +1294,7 @@ jobs:
 
       - name: Proxy tests
         if: steps.scope.outputs.run == 'true'
-        run: node --test --test-force-exit tools/bugreport-proxy/worker.test.mjs tests-js/bugreport-proxy-worker.test.mjs
+        run: node --test --test-force-exit tools/bugreport-proxy/worker.test.mjs tools/bugreport-proxy/attachments.test.mjs tools/bugreport-proxy/retention.test.mjs tools/bugreport-proxy/quota.test.mjs tests-js/bugreport-proxy-worker.test.mjs
 
   # Speech-to-text against the voice stack a user actually gets. Every other job
   # installs `.[dev,rag]`, which has no PyAV or faster-whisper, so the voice
@@ -1365,6 +1365,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           python - <<'PY'
+          import os
           import platform
           import subprocess
           import sys
@@ -1379,11 +1380,17 @@ jobs:
           print(f"CPU: {cpu or platform.processor() or 'unknown'}")
           load = subprocess.run(
               [sys.executable, "-c",
-               "from localm.inference.backends.llamacpp import _loader; _loader.load_lib()"],
+               "from localm.inference.backends.llamacpp import _loader; _loader.load_lib(); "
+               "print('CPU extra buffer types:', _loader.cpu_extra_buffer_type_names())"],
               capture_output=True, text=True, check=False)
           lines = [line for line in (load.stdout + load.stderr).splitlines()
-                   if "CPU backend" in line]
-          print("ggml-cpu build: " + ("; ".join(lines) or f"no CPU backend line (exit {load.returncode})"))
+                   if "CPU backend" in line or "CPU extra buffer types" in line]
+          build = "; ".join(lines) or f"no CPU backend line (exit {load.returncode})"
+          print("ggml-cpu build: " + build)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as f:
+                  f.write(f"native decode: CPU {cpu or 'unknown'}; {build}\n")
           PY
 
       - name: A real prompt decode survives the abort callback

@@ -98,8 +98,8 @@ def cfg(tmp_path, monkeypatch):
 
 def test_staged_pins_reads_the_pins_file_as_text(tmp_path):
     pins = updater_runtime.staged_pins(_tree(tmp_path / "s"))
-    assert pins == {"pinned_tag": "b11928", "rocm_tag": "b1355", "rocm_cpu_tag": "b11908",
-                    "rocm_build": "b1355-cpu-b11908"}
+    assert pins == {"pinned_tag": "b11928", "macos_x64_tag": None, "rocm_tag": "b1355",
+                    "rocm_cpu_tag": "b11908", "rocm_build": "b1355-cpu-b11908"}
 
 
 def test_staged_pins_of_an_older_single_file_layout(tmp_path):
@@ -499,7 +499,7 @@ def test_doctor_flags_a_runtime_behind_the_release_pin(tmp_path, cfg, monkeypatc
     monkeypatch.setattr(doctor, "console", Console(file=out, width=300))
     doctor._check_runtime_matches_release("b11000")
     text = out.getvalue()
-    from localm.setup_llama.pins import _PINNED_TAG
+    _PINNED_TAG = sl.machine_release_tag()
     assert f"ships llama.cpp build {_PINNED_TAG} for vulkan, but b11000" in text
     assert "localm setup-llama --backend vulkan --force" in text
     out.truncate(0)
@@ -822,7 +822,7 @@ def test_only_failed_and_waiting_stop_an_update(state, stops):
 def test_doctor_names_a_kept_runtime_and_how_to_try_again(tmp_path, cfg, monkeypatch):
     import importlib
     import localm.setup_llama as sl
-    from localm.setup_llama.pins import _PINNED_TAG
+    _PINNED_TAG = sl.machine_release_tag()
     doctor = importlib.import_module("localm.cli.doctor")
     monkeypatch.setattr(sl, "_repo_runtime_lib", lambda: _lib(tmp_path / "inst"))
     lib = _provision(tmp_path / "inst", "vulkan", "b11000")
@@ -886,3 +886,87 @@ def test_a_missing_visual_cpp_runtime_does_not_roll_the_runtime_back(install):
     assert "Microsoft Visual C++ Redistributable" in status["note"]
     assert "localm setup-llama" in status["note"]
     assert _marker(install) == "amd-rocm b1355-cpu-b11908"
+
+
+# ------------------------------ an Intel Mac ----------------------------------
+# Every decision about "this release's build" gives an Intel Mac _MACOS_X64_TAG.
+
+_PINS_OLD_MAC = '_ROCM_TAG = "b1400"\n_ROCM_CPU_TAG = "b13029"\n_PINNED_TAG = "b13029"\n'
+_PINS_NEW_MAC = ('_ROCM_TAG = "b1404"\n_ROCM_CPU_TAG = "b13170"\n_PINNED_TAG = "b13361"\n'
+                 '_MACOS_X64_TAG = "b13170"\n')
+
+
+@pytest.fixture
+def mac(monkeypatch):
+    """This process runs as macOS on *mac.arch* ("x64" unless a test changes it)."""
+    from localm import hwdetect
+
+    class Mac:
+        arch = "x64"
+    m = Mac()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: m.arch)
+    return m
+
+
+def test_staged_pins_reads_the_intel_mac_tag(tmp_path):
+    pins = updater_runtime.staged_pins(_tree(tmp_path / "s", _PINS_NEW_MAC))
+    assert (pins["pinned_tag"], pins["macos_x64_tag"]) == ("b13361", "b13170")
+
+
+@pytest.mark.parametrize("arch, want", [("x64", "b13170"), ("arm64", "b13361")])
+def test_an_update_from_b13029_targets_the_intel_mac_tag_on_an_intel_mac(
+        tmp_path, cfg, mac, arch, want):
+    mac.arch = arch
+    inst = _tree(tmp_path / "inst", _PINS_OLD_MAC)
+    _provision(inst, "cpu", "b13029")
+    p = updater_runtime.plan(_tree(tmp_path / "s", _PINS_NEW_MAC), inst)
+    assert (p["reprovision"], p["target"], p["source"]) == (True, want, "release")
+
+
+def test_a_staged_release_without_an_intel_mac_tag_targets_its_pinned_tag(tmp_path, cfg, mac):
+    inst = _tree(tmp_path / "inst", _PINS_OLD_MAC)
+    _provision(inst, "cpu", "b12939")
+    p = updater_runtime.plan(_tree(tmp_path / "s", _PINS_OLD_MAC), inst)
+    assert p["target"] == "b13029"
+
+
+def test_an_intel_mac_on_its_tag_needs_nothing(tmp_path, cfg, mac):
+    inst = _tree(tmp_path / "inst", _PINS_NEW_MAC)
+    _provision(inst, "cpu", "b13170")
+    assert updater_runtime.plan(_tree(tmp_path / "s", _PINS_NEW_MAC), inst)["reprovision"] is False
+
+
+def test_a_reprovision_an_older_localm_planned_installs_the_intel_mac_tag(tmp_path, cfg, mac):
+    inst = _tree(tmp_path / "inst", _PINS_NEW_MAC, "0.3.6")
+    _provision(inst, "cpu", "b13029")
+    updater_runtime.write_pending({"backend": "cpu", "current": "b13029", "target": "b13361",
+                                   "pins": {"pinned_tag": "b13361"}}, root=inst, version="0.3.6")
+    calls = []
+    status = updater_runtime.finish_pending(
+        root=inst, runner=_fake_setup_llama(inst, "b13170", calls=calls), env={}, wait=5)
+    assert status["state"] == "updated", status
+    assert status["to"] == "b13170"
+    assert _marker(inst) == "cpu b13170"
+    assert [c for c in calls if "setup-llama" in c]
+
+
+def test_doctor_and_the_update_check_take_the_intel_mac_tag_as_current(tmp_path, cfg, mac,
+                                                                         monkeypatch):
+    import importlib
+
+    import localm.setup_llama as sl
+    from localm.setup_llama import versions
+    from rich.console import Console
+    doctor = importlib.import_module("localm.cli.doctor")
+    monkeypatch.setattr(sl, "_repo_runtime_lib", lambda: _lib(tmp_path / "inst"))
+    out = io.StringIO()
+    monkeypatch.setattr(doctor, "console", Console(file=out, width=300))
+    _provision(tmp_path / "inst", "cpu", sl._MACOS_X64_TAG)
+    assert versions.check_runtime_update()["newer"] is False
+    doctor._check_runtime_matches_release(sl._MACOS_X64_TAG)
+    assert "ships" not in out.getvalue()
+    _provision(tmp_path / "inst", "cpu", "b13029")
+    assert versions.check_runtime_update()["target"] == sl._MACOS_X64_TAG
+    doctor._check_runtime_matches_release("b13029")
+    assert f"ships llama.cpp build {sl._MACOS_X64_TAG} for cpu, but b13029" in out.getvalue()

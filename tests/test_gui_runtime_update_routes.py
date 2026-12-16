@@ -110,12 +110,12 @@ def test_check_reports_a_newer_build_available(app, runtime_dir, monkeypatch):
     assert body["installed"] is True
     assert body["backend"] == "vulkan"
     assert body["current"] == "b10300"
-    assert body["target"] == sl._PINNED_TAG
+    assert body["target"] == sl.machine_release_tag()
     assert body["newer"] is True
 
 
 def test_check_reports_up_to_date(app, runtime_dir, monkeypatch):
-    sl._record_provisioned_backend(runtime_dir, "vulkan", build=sl._PINNED_TAG)
+    sl._record_provisioned_backend(runtime_dir, "vulkan", build=sl.machine_release_tag())
 
     with TestClient(app) as client:
         r = client.get("/api/runtime/check")
@@ -458,7 +458,7 @@ def test_rollback_refuses_when_already_running(app, runtime_dir, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 def test_check_reports_a_recorded_choice_that_is_not_installed(app, runtime_dir):
-    sl._record_provisioned_backend(runtime_dir, "vulkan", build=sl._PINNED_TAG)
+    sl._record_provisioned_backend(runtime_dir, "vulkan", build=sl.machine_release_tag())
     sl._record_backend_choice(runtime_dir, "cuda", "the cuda build could not be used here")
     with TestClient(app) as client:
         body = client.get("/api/runtime/check").json()
@@ -468,7 +468,7 @@ def test_check_reports_a_recorded_choice_that_is_not_installed(app, runtime_dir)
 
 
 def test_check_reports_no_choice_when_the_choice_is_installed(app, runtime_dir):
-    sl._record_provisioned_backend(runtime_dir, "cuda", build=sl._PINNED_TAG)
+    sl._record_provisioned_backend(runtime_dir, "cuda", build=sl.machine_release_tag())
     sl._record_backend_choice(runtime_dir, "cuda", "stale")
     with TestClient(app) as client:
         body = client.get("/api/runtime/check").json()
@@ -541,7 +541,7 @@ def test_keep_reports_a_failed_removal_instead_of_success(app, runtime_dir, monk
 
 
 def test_check_reports_the_runtime_localm_loads(app, runtime_dir, monkeypatch):
-    sl._record_provisioned_backend(runtime_dir, "vulkan", build=sl._PINNED_TAG)
+    sl._record_provisioned_backend(runtime_dir, "vulkan", build=sl.machine_release_tag())
     monkeypatch.setattr(sl, "runtime_in_use",
                         lambda: {"dir": "x", "source": "binary_dir", "backend": "hip"})
     with TestClient(app) as client:

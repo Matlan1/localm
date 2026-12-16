@@ -69,6 +69,10 @@ def _file_identity(path: object) -> list:
     return [str(path), st.st_size, st.st_mtime_ns]
 
 
+#: The parts of ``load_fingerprint_parts`` that identify files on disk; the rest are settings.
+FILE_PARTS = ("model", "mmproj", "draft")
+
+
 def load_fingerprint(name: str) -> str:
     """A short digest of what decides whether loading model *name* can work:
     its model and projector files and, while ``spec_source`` is "draft", its
@@ -80,6 +84,20 @@ def load_fingerprint(name: str) -> str:
 
     Never raises. A part that cannot be read contributes the marker
     ``"unreadable"``, so an unreadable state still yields a stable digest."""
+    return fingerprint_of(load_fingerprint_parts(name))
+
+
+def fingerprint_of(parts: dict) -> str:
+    """The digest :func:`load_fingerprint` returns for *parts*
+    (:func:`load_fingerprint_parts`)."""
+    blob = json.dumps(parts, sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def load_fingerprint_parts(name: str) -> dict:
+    """What :func:`load_fingerprint` digests, by name: ``config``, ``runtime``,
+    ``runtime_dir`` and the file identities named in ``FILE_PARTS`` (``draft`` only
+    while ``spec_source`` is "draft"). Never raises."""
     from localm.debuglog import logger
 
     parts: dict = {}
@@ -116,8 +134,7 @@ def load_fingerprint(name: str) -> str:
         except Exception as exc:
             logger.debug("routing latch: draft model unreadable for %s: %s", name, exc)
             parts["draft"] = "unreadable"
-    blob = json.dumps(parts, sort_keys=True, default=str, separators=(",", ":"))
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+    return parts
 
 
 @dataclass(frozen=True)

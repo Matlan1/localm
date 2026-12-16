@@ -119,7 +119,9 @@ def _elf_dynsym(data: bytes) -> list[str]:
 
 
 def _macho_symbols(data: bytes) -> list[str]:
-    """Names from a Mach-O string table (LC_SYMTAB)."""
+    """Names from a Mach-O string table (LC_SYMTAB), without the leading
+    underscore Mach-O puts before every symbol: the names ``getattr`` on a
+    loaded library takes."""
     magic, = struct.unpack_from("<I", data, 0)
     if magic not in (0xFEEDFACF, 0xCFFAEDFE):
         return []
@@ -130,7 +132,8 @@ def _macho_symbols(data: bytes) -> list[str]:
         if cmd == 0x2:  # LC_SYMTAB
             _symoff, _nsyms, stroff, strsize = struct.unpack_from("<IIII", data, off + 8)
             blob = data[stroff:stroff + strsize]
-            return [s.decode("ascii", "replace") for s in blob.split(b"\0") if s]
+            return [s.decode("ascii", "replace").removeprefix("_")
+                    for s in blob.split(b"\0") if s]
         off += cmdsize
     return []
 

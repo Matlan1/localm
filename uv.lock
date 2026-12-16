@@ -673,6 +673,25 @@ wheels = [
 ]
 
 [[package]]
+name = "diffusers"
+version = "0.43.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "filelock" },
+    { name = "huggingface-hub" },
+    { name = "importlib-metadata" },
+    { name = "numpy" },
+    { name = "pillow" },
+    { name = "regex" },
+    { name = "requests" },
+    { name = "safetensors" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/70/73/5c04831659fc448c7cba0cc12b99c1dfed69c3069f93159589c91cee6840/diffusers-0.43.0.tar.gz", hash = "sha256:09b997c0e3ec775caf0604313613f7b64513dae1d54a9a083a4f2112072e539c", size = 5389433, upload-time = "2026-11-12T05:18:33.725Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6f/11/c07b85f2de44a3b554531e8f6d227082faf4cbd2715b0d35fbe64ae202be/diffusers-0.43.0-py3-none-any.whl", hash = "sha256:8afb8ff1b09d693854de0412d8bdc94fc9e6e6e4efefb2386c616f64a4dc9ac6", size = 6518637, upload-time = "2026-11-12T05:18:31.328Z" },
+]
+
+[[package]]
 name = "dill"
 version = "0.4.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1175,6 +1194,19 @@ wheels = [
 ]
 
 [[package]]
+name = "importlib-metadata"
+version = "10.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "lazy-importer" },
+    { name = "zipp" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/a6/91/0ef39e4ef4407de276289a3759977ac3a8cc546f59c55d725750eae3f41b/importlib_metadata-10.2.0.tar.gz", hash = "sha256:9413a2029fd9ca5669d27f1386071bbfe3c7ebca0545692ec975088241fe1d79", size = 72457, upload-time = "2026-11-09T19:09:10.915Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7f/61/0c0fae37eb561d8fddb788cbae0f227051628d70d67498a8a116c1f547d7/importlib_metadata-10.2.0-py3-none-any.whl", hash = "sha256:c7a4bf1c7479601f6b8e437cfc14f4f77028ba62a8f34ae95cd93d9774dfba51", size = 34109, upload-time = "2026-11-09T19:09:09.942Z" },
+]
+
+[[package]]
 name = "importlib-resources"
 version = "7.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1298,6 +1330,15 @@ wheels = [
 ]
 
 [[package]]
+name = "lazy-importer"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d9/23/d2c8308466a6831043ac3518e480c2e1a06b21a13e0a8f6542ab29cf592a/lazy_importer-0.1.0.tar.gz", hash = "sha256:b2e296716ce015c0cd80e57b940e52727c5b934b34b8656d5ce06bdd0ee5fbdd", size = 84008, upload-time = "2026-10-20T00:36:58.369Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0a/28/7ded071d0975dcc6d5d106ffbf7b3ca420f7caa3b8a235fa604b6e37032a/lazy_importer-0.1.0-py3-none-any.whl", hash = "sha256:bd93fab7bef18e842eea02b839410954d37889140dc64ca4d9680aec6880c739", size = 12580, upload-time = "2026-10-20T00:36:57.176Z" },
+]
+
+[[package]]
 name = "lazy-loader"
 version = "0.6"
 source = { registry = "https://pypi.org/simple" }
@@ -1406,7 +1447,7 @@ wheels = [
 
 [[package]]
 name = "localm"
-version = "0.3.6b1"
+version = "0.3.6b2"
 source = { editable = "." }
 dependencies = [
     { name = "certifi" },
@@ -1486,6 +1527,7 @@ gpu = [
     { name = "compressed-tensors" },
     { name = "datasets", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')" },
+    { name = "diffusers" },
     { name = "easydict" },
     { name = "einops" },
     { name = "ftfy" },
@@ -1506,6 +1548,8 @@ gpu = [
     { name = "pretty-midi" },
     { name = "protobuf" },
     { name = "psutil" },
+    { name = "py3langid" },
+    { name = "pypinyin" },
     { name = "rocm", marker = "sys_platform == 'win32'" },
     { name = "rocm-sdk-core", marker = "sys_platform == 'win32'" },
     { name = "rocm-sdk-libraries-gfx103x-all", marker = "sys_platform == 'win32'" },
@@ -1534,6 +1578,7 @@ hf = [
     { name = "compressed-tensors" },
     { name = "datasets", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')" },
+    { name = "diffusers" },
     { name = "easydict" },
     { name = "einops" },
     { name = "ftfy" },
@@ -1553,6 +1598,8 @@ hf = [
     { name = "pretty-midi" },
     { name = "protobuf" },
     { name = "psutil" },
+    { name = "py3langid" },
+    { name = "pypinyin" },
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "sentencepiece" },
@@ -1594,6 +1641,8 @@ requires-dist = [
     { name = "datasets", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=5.1.0" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'gpu')", specifier = ">=0.6.0" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'hf') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'hf')", specifier = ">=0.6.0" },
+    { name = "diffusers", marker = "extra == 'gpu'", specifier = "==0.43.0" },
+    { name = "diffusers", marker = "extra == 'hf'", specifier = "==0.43.0" },
     { name = "easydict", marker = "extra == 'gpu'", specifier = ">=1.13" },
     { name = "easydict", marker = "extra == 'hf'", specifier = ">=1.13" },
     { name = "einops", marker = "extra == 'gpu'", specifier = ">=0.8.2" },
@@ -1649,10 +1698,14 @@ requires-dist = [
     { name = "psutil", marker = "extra == 'gpu'", specifier = ">=7.2.2" },
     { name = "psutil", marker = "extra == 'hf'", specifier = ">=7.2.2" },
     { name = "psutil", marker = "extra == 'monitor'", specifier = ">=7.2.2" },
+    { name = "py3langid", marker = "extra == 'gpu'", specifier = ">=0.4.0,<1" },
+    { name = "py3langid", marker = "extra == 'hf'", specifier = ">=0.4.0,<1" },
     { name = "pydantic", specifier = ">=2.13.5" },
     { name = "pypdf", specifier = ">=7.1.1" },
     { name = "pypdf", marker = "extra == 'dev'", specifier = ">=7.1.1" },
     { name = "pypdf", marker = "extra == 'rag'", specifier = ">=7.1.1" },
+    { name = "pypinyin", marker = "extra == 'gpu'", specifier = ">=0.53,<1" },
+    { name = "pypinyin", marker = "extra == 'hf'", specifier = ">=0.53,<1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
@@ -2583,6 +2636,18 @@ wheels = [
 ]
 
 [[package]]
+name = "py3langid"
+version = "0.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/16/fc/51c88e5ef8346878ae6c09e1f7c86c6e6308c57794723bf423a72ddba4dd/py3langid-0.4.0.tar.gz", hash = "sha256:5924159039b5cc282c2edc10a7ea9363b2099834a0e99ed8d5bea3cc435d7871", size = 4604185, upload-time = "2026-09-02T09:10:53.983Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/69/2d/0eeff2727c970b1d553be70d15ba2d84e3830696c09a79d954c5ae3d5212/py3langid-0.4.0-py3-none-any.whl", hash = "sha256:c25bd038147951ba3a89efe9ec12cc7d2116cb6f311ff8af84ade398a8bc0616", size = 4600605, upload-time = "2026-09-02T09:10:49.54Z" },
+]
+
+[[package]]
 name = "pyarrow"
 version = "26.0.1"
 source = { registry = "https://pypi.org/simple" }
@@ -2762,6 +2827,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/e5/d0/f3a47dbd3f5b0cb678f4b58f0ee38e44eb168b0a9f0e1b462fa946be5a43/pypdf-7.3.1.tar.gz", hash = "sha256:b4ff1c72c540a8491e7bab197e34eb4f21db5d92e4c962a66b1cf4abf336e234", size = 7289174, upload-time = "2026-12-08T10:34:01.965Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/0c/27/855f823c6d03844599493065fe6128070150f623bd009eb1cb6c5aa9f7b3/pypdf-7.3.1-py3-none-any.whl", hash = "sha256:2068a8b29c28e498eb1c1fe531c53ef8f9be323252cb42fb9b3d1d3190ea91c3", size = 437077, upload-time = "2026-12-08T10:34:00.251Z" },
+]
+
+[[package]]
+name = "pypinyin"
+version = "0.55.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/b4/a4/784cf98c09e0dc22776b0d7d8a4a5b761218bcae4608c2416ce1e167c8af/pypinyin-0.55.0.tar.gz", hash = "sha256:b5711b3a0c6f76e67408ec6b2e3c4987a3a806b7c528076e7c7b86fcf0eaa66b", size = 839836, upload-time = "2025-07-20T12:01:50.657Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b9/7b/4cabc76fcc21c3c7d5c671d8783984d30ac9d3bb387c4ba784fca3cdfa3a/pypinyin-0.55.0-py2.py3-none-any.whl", hash = "sha256:d53b1e8ad2cdb815fb2cb604ed3123372f5a28c6f447571244aca36fc62a286f", size = 840203, upload-time = "2025-07-20T12:01:48.535Z" },
 ]
 
 [[package]]
@@ -4114,6 +4188,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/aa/60/d1380025491b300d38571b52101ba9eb0a7f002bc589e9db7b270431651e/zeroconf-0.154.1-cp312-cp312-win32.whl", hash = "sha256:ad39bf29b0618482092bba3cf70372d556f50f1a89dce5ce967182d908055667", size = 958957, upload-time = "2026-12-08T23:43:57.573Z" },
     { url = "https://files.pythonhosted.org/packages/e9/85/671c7ffb1de2e252dc25ed322417df64553c43b57cfee213458cce87b949/zeroconf-0.154.1-cp312-cp312-win_amd64.whl", hash = "sha256:43e50e928db669df37b2da8971ec0705a82a43aea74f1233058a4ec9ad9690ef", size = 1091480, upload-time = "2026-12-08T23:43:58.824Z" },
     { url = "https://files.pythonhosted.org/packages/49/ec/13068f42a991f453163e67ae10600f96181899fd11ef1dad829d09934708/zeroconf-0.154.1-cp312-cp312-win_arm64.whl", hash = "sha256:80a24da03564841c604fd7bd02722595f9e3c20a8a5651720771529e32d012cb", size = 1027597, upload-time = "2026-12-08T23:44:00.068Z" },
+]
+
+[[package]]
+name = "zipp"
+version = "4.1.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/18/05/ba1458dee0ac485b2a01071c1b88f5199fe878a485df482e10e1ef2205cc/zipp-4.1.2.tar.gz", hash = "sha256:cf474b90b07ea932637e17c6b9479de2b2882900b0d311bdaf4f5c000a15a97f", size = 27864, upload-time = "2026-10-21T18:57:04.743Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b8/44/7bd2007260da11cccca29ba2d4c345f1287aa663db38ee7cefeabf6386a5/zipp-4.1.2-py3-none-any.whl", hash = "sha256:b30cb6cd253122169c47de245ca24a86bac2a5d3802ba15bf7ba6414eb9e144d", size = 10581, upload-time = "2026-10-21T18:57:03.79Z" },
 ]
 
 [[package]]

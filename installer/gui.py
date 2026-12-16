@@ -1146,7 +1146,7 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
     def manifest(emit):
         # The data folder was recorded by the data step (prepare_data).
         args = [str(venv_python(ROOT)), "-m", "localm.install_manifest",
-                "record", "--root", ".",
+                "record", "--root", ".", "--note-uv-cache",
                 "--venv", str(ROOT / ".venv"),
                 "--lib-dir", str(ROOT / "runtime" / "localm_llama_runtime" / "lib"),
                 "--shortcut", state.get("shortcut", ""),

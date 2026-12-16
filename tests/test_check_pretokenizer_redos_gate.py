@@ -119,7 +119,7 @@ def problems(redos):
     measured = {name: redos.list_digest(lists[name]) for name in _GUARDED}
 
     def run(vocab, guarded=_GUARDED):
-        return redos.name_problems(vocab, _UNICODE, {n: measured[n] for n in guarded}, safe)
+        return redos.name_problems(vocab, _UNICODE, {n: (measured[n],) for n in guarded}, safe)
     return run
 
 
@@ -167,6 +167,19 @@ def test_a_guarded_list_that_changed_fails(problems):
     assert all("no longer uses the pattern list" in p for p in found)
 
 
+def test_a_guarded_name_on_either_of_its_measured_lists_passes(redos):
+    lists = redos.pattern_lists_by_name(_vocab())
+    safe = {redos.list_digest(lists[n]) for n in ("falcon", "default")}
+    old = {name: redos.list_digest(lists[name]) for name in _GUARDED}
+    changed = _vocab(gpt4o=GPT4O + "|x")
+    new = redos.pattern_lists_by_name(changed)
+    both = {name: (old[name], redos.list_digest(new[name])) for name in _GUARDED}
+    assert redos.name_problems(_vocab(), _UNICODE, both, safe) == []
+    assert redos.name_problems(changed, _UNICODE, both, safe) == []
+    only_old = {name: (old[name],) for name in _GUARDED}
+    assert len(redos.name_problems(changed, _UNICODE, only_old, safe)) == 3
+
+
 def test_a_guarded_name_moved_to_another_list_fails(problems):
     for target in ("FALCON", "KIMI"):
         moved = _vocab().replace(
@@ -182,15 +195,17 @@ def test_a_guarded_name_moved_to_another_list_fails(problems):
 def test_every_guarded_name_has_the_digest_of_its_measured_list(redos):
     from localm.inference.pretokenizer_guard import UNSAFE_PRE_TYPES
     assert set(redos.GUARDED_LISTS) == set(UNSAFE_PRE_TYPES)
-    assert all(len(d) == 16 and int(d, 16) >= 0 for d in redos.GUARDED_LISTS.values())
-    assert not set(redos.GUARDED_LISTS.values()) & set(redos.MEASURED_SAFE_LISTS)
+    digests = [d for ds in redos.GUARDED_LISTS.values() for d in ds]
+    assert all(isinstance(ds, tuple) and ds for ds in redos.GUARDED_LISTS.values())
+    assert all(len(d) == 16 and int(d, 16) >= 0 for d in digests)
+    assert not set(digests) & set(redos.MEASURED_SAFE_LISTS)
 
 
 def test_a_guarded_name_without_a_digest_matches_no_list(redos, monkeypatch):
     monkeypatch.setattr(redos, "GUARDED_LISTS", {})
     lists = redos._guarded_lists()
-    assert lists["gpt-4o"] == ""
-    assert len(redos.name_problems(_vocab(), _UNICODE, {"gpt-4o": ""}, set())) >= 1
+    assert lists["gpt-4o"] == ()
+    assert len(redos.name_problems(_vocab(), _UNICODE, {"gpt-4o": ()}, set())) >= 1
 
 
 def test_a_changed_list_is_not_covered_by_its_old_measurement(problems):

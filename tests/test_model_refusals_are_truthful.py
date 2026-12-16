@@ -100,6 +100,7 @@ def test_a_gguf_llama_cpp_cannot_read_is_named_as_damaged(tmp_path, monkeypatch)
     text = str(caught.value)
     assert "bad-model.gguf" in text
     assert "alignment 3 is not a power of 2" in text
+    assert "llama.cpp could not read it" in text
     assert "setup-llama" not in text and "runtime" not in text.lower()
 
 
@@ -118,7 +119,7 @@ def test_a_gguf_llama_cpp_cannot_open_is_not_called_damaged(tmp_path, monkeypatc
     text = str(caught.value)
     assert not isinstance(caught.value, ModelFileDamagedError)
     assert text.startswith("bad-model.gguf could not be opened")
-    assert '"Permission denied"' in text
+    assert 'llama.cpp reported "Permission denied"' in text
     assert "damaged" not in text and "Download" not in text
     assert "setup-llama" not in text
 

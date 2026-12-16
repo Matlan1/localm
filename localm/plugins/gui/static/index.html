@@ -141,6 +141,7 @@
     <!-- ============ CHAT ============ -->
     <section id="view-chat" class="view active">
       <div id="chat-load-banner" role="status" aria-live="polite" hidden></div>
+      <div id="chat-load-notice" class="load-notices" role="alert" hidden></div>
       <div id="chat-messages"></div>
       <div class="composer-wrap">
         <div id="params">
@@ -389,6 +390,7 @@
     <section id="view-models" class="view">
       <div class="page">
         <h2 data-i18n="models.title">Models</h2>
+        <div id="models-load-notice" class="load-notices" role="alert" hidden></div>
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-blue" data-icon="search"></span>
             <div class="card-head-text"><h3 data-i18n="models.disc.title">Find models</h3></div></div>
@@ -662,6 +664,21 @@
               <div class="music-comfy-only"><label data-i18n="music.keyLabel">Key</label><input type="text" id="music-key" placeholder="e.g. C major" spellcheck="false" data-i18n-placeholder="music.keyPlaceholder"></div>
               <div class="music-comfy-only"><label data-i18n="music.timeSignatureLabel">Beats per bar</label><select id="music-time-signature"><option value="" data-i18n="music.workflowDefault">workflow default</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option></select></div>
               <div class="music-comfy-only"><label data-i18n="music.languageLabel">Vocal language</label><input type="text" id="music-language" maxlength="16" placeholder="e.g. en" spellcheck="false" data-i18n-placeholder="music.languagePlaceholder"></div>
+              <div class="music-v1-only" hidden style="grid-column: 1 / -1"><strong data-i18n="musicV1.heading">ACE-Step v1 sampling</strong></div>
+              <div class="music-v1-only" hidden><label data-i18n="musicV1.sampler">Sampler</label><select id="music-v1-sampler"><option value="" data-i18n="musicV1.default">default</option><option value="euler">euler</option><option value="heun">heun</option><option value="pingpong">pingpong</option></select></div>
+              <div class="music-v1-only" hidden><label data-i18n="musicV1.guidanceType">Guidance type</label><select id="music-v1-guidance-type"><option value="" data-i18n="musicV1.default">default</option><option value="apg">apg</option><option value="cfg">cfg</option><option value="cfg_star">cfg_star</option></select></div>
+              <div class="music-v1-only" hidden><label data-i18n="musicV1.lyricsStrength">Lyrics strength (0 to 10)</label><input type="number" id="music-v1-lyrics-strength" step="0.1" min="0" max="10" placeholder="default" data-i18n-placeholder="musicV1.default"></div>
+              <div class="music-v1-only" hidden><label data-i18n="musicV1.omega">Omega scale</label><input type="number" id="music-v1-omega" step="1" min="-100" max="100" placeholder="default" data-i18n-placeholder="musicV1.default"></div>
+              <div class="music-v1-only" hidden><label data-i18n="musicV1.interval">Guidance interval (0 to 1)</label><input type="number" id="music-v1-interval" step="0.05" min="0" max="1" placeholder="default" data-i18n-placeholder="musicV1.default"></div>
+              <div class="music-v1-only" hidden><label data-i18n="musicV1.decay">Guidance decay (0 to 1)</label><input type="number" id="music-v1-decay" step="0.1" min="0" max="1" placeholder="default" data-i18n-placeholder="musicV1.default"></div>
+              <div class="music-v1-only" hidden><label data-i18n="musicV1.minGuidance">Minimum guidance scale (with decay)</label><input type="number" id="music-v1-min-guidance" step="0.5" min="0" max="100" placeholder="default" data-i18n-placeholder="musicV1.default"></div>
+              <div class="music-v1-only" hidden><label data-i18n="musicV1.textGuidance">Text guidance scale (above 1 with lyric guidance)</label><input type="number" id="music-v1-text-guidance" step="0.5" min="0" max="100" placeholder="default" data-i18n-placeholder="musicV1.default"></div>
+              <div class="music-v1-only" hidden><label data-i18n="musicV1.lyricGuidance">Lyric guidance scale (above 1 with text guidance)</label><input type="number" id="music-v1-lyric-guidance" step="0.5" min="0" max="100" placeholder="default" data-i18n-placeholder="musicV1.default"></div>
+              <div class="music-v1-only" hidden><label class="inline-check"><input type="checkbox" id="music-v1-erg-tag" checked> <span data-i18n="musicV1.ergTag">Weaken the unconditional tags (ERG, text encoder)</span></label></div>
+              <div class="music-v1-only" hidden><label class="inline-check"><input type="checkbox" id="music-v1-erg-lyric" checked> <span data-i18n="musicV1.ergLyric">Weaken the unconditional lyrics (ERG, lyric encoder)</span></label></div>
+              <div class="music-v1-only" hidden><label class="inline-check"><input type="checkbox" id="music-v1-erg-diffusion" checked> <span data-i18n="musicV1.ergDiffusion">Weaken the unconditional attention (ERG, transformer)</span></label></div>
+              <div class="music-v1-only" hidden style="grid-column: 1 / -1"><label data-i18n="musicV1.ossSteps">Step list (runs only these steps of a schedule as long as the highest; euler and pingpong)</label><input type="text" id="music-v1-oss-steps" placeholder="for example 15, 30, 45, 60" data-i18n-placeholder="musicV1.ossPlaceholder"></div>
+              <div class="sub" id="music-v1-inert-note" hidden style="grid-column: 1 / -1"></div>
             </div>
           </details>
           <div id="music-workflow-fields" class="wf-fields" hidden></div>
@@ -814,6 +831,8 @@
           and runs on this machine; without one, results are returned as searched.</div>
           <div class="check-row"><label><input type="checkbox" id="kb-rerank" disabled>
             <span data-i18n="knowledge.rerankCard.toggle">Rerank Knowledge results</span></label></div>
+          <select id="kb-rerank-model" aria-label="Reranker model" data-i18n-aria-label="knowledge.rerank.modelLabel"
+                  style="display:none;max-width:min(340px,100%)" disabled></select>
           <div id="kb-rerank-status" class="sub" data-i18n="knowledge.rerank.status.checking">Checking…</div>
         </div>
         <div class="card">
@@ -1171,6 +1190,15 @@
               <textarea id="bug-desc" rows="3" placeholder="What were you doing?" data-i18n-placeholder="settings.bug.descPlaceholder"></textarea>
               <textarea id="bug-expected" rows="2" placeholder="What did you expect to happen? (optional)" data-i18n-placeholder="settings.bug.expectedPlaceholder"></textarea>
               <textarea id="bug-happened" rows="3" placeholder="What actually happened?" data-i18n-placeholder="settings.bug.happenedPlaceholder"></textarea>
+              <div id="bug-attach" class="bug-attach">
+                <div class="actions">
+                  <button type="button" class="btn-secondary" id="bug-attach-pick" data-i18n="settings.bug.attach.pick">Attach files</button>
+                  <input type="file" id="bug-attach-input" multiple hidden accept=".png,.jpg,.jpeg,.gif,.webp,.json,.txt,.log,.md,.yaml,.yml,.csv" aria-label="Attach files" data-i18n-aria-label="settings.bug.attach.pick">
+                </div>
+                <div id="bug-attach-hint" class="sub">Drop, paste or pick screenshots and files (JSON, text, logs, YAML). Up to 5 files.</div>
+                <div id="bug-attach-list" role="list"></div>
+                <div id="bug-attach-warning" class="sub" hidden data-i18n="settings.bug.attach.warning">Only obvious secrets and personal paths are removed from files. Read each file before you send. A picture cannot be scrubbed: black out anything private.</div>
+              </div>
               <label class="check" data-i18n="settings.bug.includeLogLabel"><input type="checkbox" id="bug-include-log" checked> Attach this session's debug log tail, if one exists (debug mode only; scrubbed, never chat content)</label>
               <label class="check" data-i18n="settings.bug.autoRetryLabel"><input type="checkbox" id="bug-autoretry" checked> Automatically retry if rate limited</label>
               <div class="actions">
@@ -1195,6 +1223,7 @@
               <div id="bug-review" hidden>
                 <div class="sub" data-i18n="settings.bug.reviewHelp">This is the whole report as it will be sent; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.</div>
                 <textarea id="bug-preview" rows="14" readonly aria-label="Bug report to send" data-i18n-aria-label="settings.bug.previewLabel"></textarea>
+                <div id="bug-review-files" hidden></div>
                 <div class="actions">
                   <button class="btn-primary" id="bug-confirm-send" data-i18n="settings.bug.confirmSendButton">Send this report</button>
                   <button class="btn-secondary" id="bug-cancel-send" data-i18n="settings.bug.cancelSendButton">Don't send</button>
@@ -1218,8 +1247,17 @@
             <section class="card settings-section" id="sec-feedback" data-group="system" data-sec-label="Feedback">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="chat"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.feedback.title">Feedback</h3></div></div>
-              <div class="sub" data-i18n="settings.feedback.help">Tell us what you think, or ask a question. Only your text and the localm version are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
+              <div class="sub" data-i18n="settings.feedback.help">Tell us what you think, or ask a question. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
               <textarea id="feedback-text" rows="4" maxlength="50000" placeholder="Your feedback" aria-label="Feedback" data-i18n-aria-label="settings.feedback.title" data-i18n-placeholder="settings.feedback.placeholder"></textarea>
+              <div id="feedback-attach" class="bug-attach">
+                <div class="actions">
+                  <button type="button" class="btn-secondary" id="feedback-attach-pick" data-i18n="settings.bug.attach.pick">Attach files</button>
+                  <input type="file" id="feedback-attach-input" multiple hidden accept=".png,.jpg,.jpeg,.gif,.webp,.json,.txt,.log,.md,.yaml,.yml,.csv" aria-label="Attach files" data-i18n-aria-label="settings.bug.attach.pick">
+                </div>
+                <div id="feedback-attach-hint" class="sub">Drop, paste or pick screenshots and files (JSON, text, logs, YAML). Up to 5 files.</div>
+                <div id="feedback-attach-list" role="list"></div>
+                <div id="feedback-attach-warning" class="sub" hidden data-i18n="settings.bug.attach.warning">Only obvious secrets and personal paths are removed from files. Read each file before you send. A picture cannot be scrubbed: black out anything private.</div>
+              </div>
               <div class="actions">
                 <!-- Shown instead of the send button when no upload endpoint is
                      configured (capabilities.bugreport_upload). -->
@@ -1231,6 +1269,7 @@
               <div id="feedback-review" hidden>
                 <div class="sub" data-i18n="settings.feedback.reviewHelp">This is the whole text as it will be sent. You can change it here before you press Send; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.</div>
                 <textarea id="feedback-preview" rows="10" aria-label="Text to send" data-i18n-aria-label="settings.feedback.previewLabel"></textarea>
+                <div id="feedback-review-files" hidden></div>
                 <div class="actions">
                   <button class="btn-primary" id="feedback-confirm" data-i18n="settings.feedback.confirmSendButton">Send</button>
                   <button class="btn-secondary" id="feedback-cancel" data-i18n="settings.bug.cancelSendButton">Don't send</button>
@@ -1249,8 +1288,17 @@
             <section class="card settings-section" id="sec-suggestion" data-group="system" data-sec-label="Suggestion">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="send"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.suggestion.title">Suggestion</h3></div></div>
-              <div class="sub" data-i18n="settings.suggestion.help">Suggest an improvement or a new feature. Only your text and the localm version are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
+              <div class="sub" data-i18n="settings.suggestion.help">Suggest an improvement or a new feature. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
               <textarea id="suggestion-text" rows="4" maxlength="50000" placeholder="Your suggestion" aria-label="Suggestion" data-i18n-aria-label="settings.suggestion.title" data-i18n-placeholder="settings.suggestion.placeholder"></textarea>
+              <div id="suggestion-attach" class="bug-attach">
+                <div class="actions">
+                  <button type="button" class="btn-secondary" id="suggestion-attach-pick" data-i18n="settings.bug.attach.pick">Attach files</button>
+                  <input type="file" id="suggestion-attach-input" multiple hidden accept=".png,.jpg,.jpeg,.gif,.webp,.json,.txt,.log,.md,.yaml,.yml,.csv" aria-label="Attach files" data-i18n-aria-label="settings.bug.attach.pick">
+                </div>
+                <div id="suggestion-attach-hint" class="sub">Drop, paste or pick screenshots and files (JSON, text, logs, YAML). Up to 5 files.</div>
+                <div id="suggestion-attach-list" role="list"></div>
+                <div id="suggestion-attach-warning" class="sub" hidden data-i18n="settings.bug.attach.warning">Only obvious secrets and personal paths are removed from files. Read each file before you send. A picture cannot be scrubbed: black out anything private.</div>
+              </div>
               <div class="actions">
                 <!-- Shown instead of the send button when no upload endpoint is
                      configured (capabilities.bugreport_upload). -->
@@ -1262,6 +1310,7 @@
               <div id="suggestion-review" hidden>
                 <div class="sub" data-i18n="settings.feedback.reviewHelp">This is the whole text as it will be sent. You can change it here before you press Send; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.</div>
                 <textarea id="suggestion-preview" rows="10" aria-label="Text to send" data-i18n-aria-label="settings.feedback.previewLabel"></textarea>
+                <div id="suggestion-review-files" hidden></div>
                 <div class="actions">
                   <button class="btn-primary" id="suggestion-confirm" data-i18n="settings.feedback.confirmSendButton">Send</button>
                   <button class="btn-secondary" id="suggestion-cancel" data-i18n="settings.bug.cancelSendButton">Don't send</button>

@@ -20,6 +20,7 @@ import dataclasses
 import functools
 import hashlib
 import hmac
+import itertools
 import json
 import os
 import re
@@ -57,6 +58,7 @@ from localm.inference.backends.base import (
     VisionInputError,
 )
 from localm.inference import load_lease, residency, switch_admission
+from localm.inference import load_notices
 from localm.inference.load_lease import LoadBusyError
 from localm.inference.compact import CompactionCache
 from localm.inference.engine import Engine
@@ -87,6 +89,17 @@ class RouteRefused(HTTPException):
         self.fit = fit
         self.reason = fit.ask_reason()
         super().__init__(503, f"'{name}' was not loaded: {self.reason}")
+
+
+class SwitchRefused(HTTPException):
+    """A 503 or 404 of ``switch_engine`` that refuses a load for a reason the switch
+    itself decided (the model's files are missing, a static GPU split is short of
+    VRAM, the VRAM probe stays inconclusive, a backend plugin was disabled while the
+    load ran). ``switch_engine`` keeps one as the model's load notice unless the load
+    was capability-routed. ``momentary`` is False on one whose cause the model's
+    files and settings hold (the notice is then not forgotten when another model loads)."""
+
+    momentary = True
 
 
 class LoadSkipped(HTTPException):
@@ -183,6 +196,11 @@ _server_loop: asyncio.AbstractEventLoop | None = None
 # load-progress callback reads (threading.Event is thread-safe).
 _switch_desired: Optional[str] = None
 _switch_loading: Optional[str] = None
+# Explicit switches are numbered in the order they are made (_switch_picks);
+# _switch_claimed is the number of the newest one that passed its preflight and
+# became _switch_desired.
+_switch_picks = itertools.count(1)
+_switch_claimed = 0
 # Model names a switch_engine call is making resident right now (making room
 # included), with the number of calls for each. Read by /health.
 _loads_in_flight: dict[str, int] = {}
@@ -821,8 +839,9 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
     model, that model becomes ``_last_active_model_name``
     (``_remember_evicted_active``).
 
-    Raises HTTPException 404 when *name* is registered but its files are not
-    found, and 503 when a static split device is short of VRAM, the VRAM probe
+    Raises 404 when *name* is not registered or its files are not found (for a
+    registered model a ``SwitchRefused``, an HTTPException recorded as the model's
+    load notice unless *routed*), and 503 when a static split device is short of VRAM, the VRAM probe
     stays inconclusive, *name* is still being freed by another request, or the
     backend fails to load it. ``LoadSkipped`` (a 503) is raised for
     *skip_if_latched*.
@@ -854,6 +873,12 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
             on_status=_note_stage, allow_embedding=allow_embedding,
             reserve_ctx=reserve_ctx, keep_others=keep_others, own_pins=own_pins,
             claim=claim, ram_ok=ram_ok, spare_busy=spare_busy)
+    except SwitchRefused as exc:
+        if not routed:
+            from localm.inference.backends.base import ModelRefusedError
+            load_notices.record_now(name, ModelRefusedError(str(exc.detail)),
+                                    momentary=exc.momentary)
+        raise
     finally:
         _forget_routing_reading()
         left = _loads_in_flight.get(name, 1) - 1
@@ -962,6 +987,117 @@ def _refuse_while_stopping() -> None:
         raise HTTPException(503, "localm is stopping; no model is loaded.")
 
 
+def _load_failure_http(name: str, exc: BaseException, fingerprint: Optional[str]) -> HTTPException:
+    """Record *exc* as the failed load of *name* in ``_routing_latch`` and return the
+    503 that tells the caller; the one mapping for a load or a preflight that raised."""
+    _routing_latch.record_failure(name, exc, fingerprint=fingerprint)
+    return HTTPException(503, f"Failed to load '{name}': {exc}")
+
+
+def _in_routed_scope(routed: bool, fn):
+    """*fn* as a callable that runs inside ``load_notices.routed_scope(routed)`` on
+    whichever thread calls it."""
+    def run(*args, **kwargs):
+        with load_notices.routed_scope(routed):
+            return fn(*args, **kwargs)
+    return run
+
+
+async def _switch_preflight(loop, name: str, engine, *, record: bool = True,
+                            routed: bool = False) -> None:
+    """Run ``engine.preflight()`` on an executor thread: the refusals decided from
+    the model's files and the config alone. A refusal (``RuntimeError`` or
+    ``OSError``) is recorded as a failed load and raised as the 503 a failed load
+    raises. With *record* False (a model that is loaded already) any exception is
+    raised as that 503 and recorded nowhere. An engine without ``preflight`` is
+    skipped. Reads no VRAM and takes no lease, so nothing is evicted, cancelled or
+    held for a refused model."""
+    run = getattr(engine, "preflight", None)
+    if not callable(run):
+        return
+    fingerprint = await loop.run_in_executor(None, _routing_latch.fingerprint, name) if record else None
+    try:
+        await loop.run_in_executor(None, carry_request_privacy(_in_routed_scope(routed, run)))
+    except (ModelLoadCancelled, LoadBusyError, HTTPException):
+        raise
+    except (RuntimeError, OSError) as exc:
+        if not record:
+            raise HTTPException(503, f"Failed to load '{name}': {exc}") from exc
+        raise _load_failure_http(name, exc, fingerprint) from exc
+    except Exception as exc:
+        if not record:
+            raise HTTPException(503, f"Failed to load '{name}': {type(exc).__name__}: {exc}") from exc
+        _routing_latch.record_failure(name, f"{type(exc).__name__}: {exc}",
+                                      fingerprint=fingerprint)
+        raise
+
+
+async def _switch_preflight_first(name: str, factory, *, routed: bool = False,
+                                  skip_if_latched: bool = False):
+    """Preflight of *name* before this switch claims anything: no cancel of another
+    switch, no stop of media runtimes, no GPU lease. Returns ``(engine, fingerprint)``:
+    the engine it built for the check and the load fingerprint it was built under
+    (``(None, None)`` when the model is loaded already, a resident engine was
+    checked, or the model is not registered), so the load does not build a second
+    one. An engine that cannot be built is recorded as a failed load and raised as
+    the 503 a failed load raises. With *skip_if_latched*, a model routing's latch
+    still skips raises ``LoadSkipped`` before anything else. *routed* marks the engine as loaded for
+    capability routing, not by the user's choice."""
+    loop = asyncio.get_running_loop()
+    resident = _engines.get(name)
+    if resident is not None and _is_reusable(resident):
+        return None, None
+    if skip_if_latched and _routing_latch.failure(name) is not None:
+        latched = await loop.run_in_executor(None, _routing_latch.skipped, [name])
+        if name in latched:
+            raise LoadSkipped(latched[name])
+    if resident is not None:
+        await _switch_preflight(loop, name, resident, routed=routed)
+        return None, None
+    from localm.config import load_registry
+    from localm.model_manager import get_model_info
+    if await loop.run_in_executor(None, get_model_info, name) is None:
+        registry = await loop.run_in_executor(None, load_registry)
+        if registry:
+            raise _missing_files_refusal(name, registry)
+        return None, None
+    fingerprint = await loop.run_in_executor(None, _routing_latch.fingerprint, name)
+    try:
+        built = await loop.run_in_executor(None, factory, name)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if not routed:
+            load_notices.record_now(name, exc)
+        raise _load_failure_http(name, exc, fingerprint) from exc
+    await _switch_preflight(loop, name, built, routed=routed)
+    return built, fingerprint
+
+
+def _missing_files_refusal(name: str, registry: dict) -> HTTPException:
+    """The 404 for *name* whose files cannot be resolved while *registry* is not
+    empty: a ``SwitchRefused`` (kept as the model's load notice) for a registered name,
+    a plain ``HTTPException`` for any other."""
+    exc = (SwitchRefused if name in registry else HTTPException)(
+        404, f"Model files not found: {name}")
+    if isinstance(exc, SwitchRefused):
+        exc.momentary = False
+    return exc
+
+
+async def _switch_reload_allowed(loop, name: str, resident) -> bool:
+    """True when *resident*, a loaded model about to be unloaded to reload it, passes
+    ``preflight`` again. A refusal (a setting or file changed since it loaded) keeps
+    the model as loaded: it is logged and False is returned."""
+    try:
+        await _switch_preflight(loop, name, resident, record=False)
+    except HTTPException as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.info("switch_engine: not reloading '%s', it is used as loaded: %s", name, exc.detail)
+        return False
+    return True
+
+
 async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                                 on_active=None, preempt: bool = True,
                                 force: bool = False, activate: bool = True,
@@ -973,18 +1109,25 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                                 claim: bool = False, ram_ok: bool = False,
                                 spare_busy: bool = False) -> dict:
     """``switch_engine``'s body; takes *lease* before its first VRAM reading."""
-    global _engine_factory, _switch_desired
+    global _engine_factory, _switch_desired, _switch_claimed
 
+    pick = next(_switch_picks) if preempt else 0
     _refuse_while_stopping()
     await _refuse_non_chat_model(name, allow_embedding=allow_embedding)
 
-    if preempt:
-        _routing_loaded.discard(name)
+    pre_built, pre_fingerprint = await _switch_preflight_first(
+        name, make_engine if make_engine is not None else _engine_factory,
+        routed=routed and not preempt, skip_if_latched=skip_if_latched)
 
     if preempt:
-        _switch_desired = name
-        if _switch_cancel is not None and _switch_loading != name:
-            _switch_cancel.set()
+        if pick > _switch_claimed:
+            _switch_claimed = pick
+            _switch_desired = name
+            if _switch_cancel is not None and _switch_loading != name:
+                _switch_cancel.set()
+        elif _switch_desired != name:
+            return _superseded_result(name)
+        _routing_loaded.discard(name)
 
     if make_engine is not None:
         _engine_factory = make_engine
@@ -998,6 +1141,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
             return {"status": "superseded", "model": name, "by": _switch_desired}
         if preempt or claim:
             _routing_loaded.discard(name)
+        if pre_built is not None and pre_fingerprint != await loop.run_in_executor(
+                None, _routing_latch.fingerprint, name):
+            pre_built = None
 
         users_resident = (_is_reusable(_engines.get(name))
                           and name not in _routing_loaded)
@@ -1033,7 +1179,8 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                     raise
                 heal_budget = await _switch_with_backend_need(loop, heal_budget, resident)
                 heal_probe = await _switch_probe_vram(loop, heal_budget)
-            if (_engines.get(name) is resident and _is_reusable(resident)
+            reload_allowed = await _switch_reload_allowed(loop, name, resident)
+            if (reload_allowed and _engines.get(name) is resident and _is_reusable(resident)
                     and _context_grow_due(resident, reserve_ctx, own_pins)):
                 from localm.debuglog import logger as _dbg
                 _dbg.info("switch_engine: reloading '%s' with a %s-token context "
@@ -1061,6 +1208,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                 from localm.debuglog import logger as _dbg
                 _dbg.info("switch_engine: not reloading '%s' for a better placement while "
                           "another load holds the GPU, it is used as loaded", name)
+                _postpone_placement_recheck(resident)
+                heal_budget = None
+            if heal_budget is not None and not await _switch_reload_allowed(loop, name, resident):
                 _postpone_placement_recheck(resident)
                 heal_budget = None
             if heal_budget is not None:
@@ -1096,7 +1246,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
 
         await _switch_free_own_media(loop, name)
 
-        built = None
+        built = pre_built
         reading = None
         if healing is not None:
             budget = heal_budget
@@ -1106,7 +1256,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
             if budget is not None and (budget.check_split_fit or budget.plugin_backend):
                 sized = _engines.get(name)
                 if sized is None:
-                    built = sized = await loop.run_in_executor(None, _engine_factory, name)
+                    sized = built if built is not None else await loop.run_in_executor(
+                        None, _engine_factory, name)
+                    built = sized
                 _apply_requested_context(name, sized, reserve_ctx)
                 reading = _FirstPassReading.open()
                 budget = await _switch_with_backend_need(loop, budget, sized,
@@ -1175,7 +1327,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
             _refuse_while_stopping()
             load_started = time.monotonic()
             interrupted = await _switch_load(loop, name, new_engine, preempt=preempt,
-                                             reading=reading)
+                                             reading=reading, routed=routed and not preempt)
             if interrupted is not None:
                 return interrupted
             _record_load_seconds(new_engine, time.monotonic() - load_started)
@@ -1192,7 +1344,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                 from localm.inference import backend_registry
                 if not backend_registry.has_plugin(backend_plugin):
                     await loop.run_in_executor(None, new_engine.unload)
-                    raise HTTPException(
+                    raise SwitchRefused(
                         503, f"'{name}' was not kept loaded: plugin "
                         f"{backend_plugin!r}, whose backend runs it, was disabled "
                         f"while it loaded.")
@@ -1294,7 +1446,7 @@ def _switch_load_budget(name: str) -> switch_admission.LoadBudget | None:
         m_path, _ = info
         file_size = residency.model_footprint_bytes(m_path)
     elif registry:
-        raise HTTPException(404, f"Model files not found: {name}")
+        raise _missing_files_refusal(name, registry)
     if not registry:
         return None
 
@@ -1695,7 +1847,7 @@ def _context_grow_due(engine, tokens: int, own_pins: int = 0) -> bool:
     capacity = engine.context_capacity()
     if isinstance(capacity, int) and 0 < capacity < tokens:
         return True
-    return _experts_move_due(engine) or _eviction_reload_due(engine)
+    return _eviction_reload_due(engine)
 
 
 def _eviction_reload_due(engine) -> bool:
@@ -1707,18 +1859,6 @@ def _eviction_reload_due(engine) -> bool:
     evicted = live.get("evicted") if isinstance(live, dict) else None
     return (isinstance(evicted, int) and evicted > 0
             and not getattr(engine, "eviction_reload_failed", False))
-
-
-def _experts_move_due(engine) -> bool:
-    """Whether *engine*'s next load keeps more routed-expert layers in system
-    RAM than its loaded one: its backend's ``moe_cpu_floor`` is above the
-    ``effective_n_cpu_moe`` of the loaded placement. Reads state only."""
-    backend = getattr(engine, "_backend", None)
-    floor = getattr(backend, "moe_cpu_floor", 0)
-    if not isinstance(floor, int) or floor <= 0:
-        return False
-    loaded = getattr(backend, "effective_n_cpu_moe", None)
-    return not isinstance(loaded, int) or loaded < floor
 
 
 def _probe_free_reader(probe: switch_admission.VramProbe):
@@ -1830,7 +1970,7 @@ async def _switch_exhaustion_ladder(loop, probe: switch_admission.VramProbe,
 
     final = switch_admission.final_exhaustion_verdict(probe, preempt=preempt, force=force)
     if final == switch_admission.REFUSE_SPLIT_SHORTFALL:
-        raise HTTPException(
+        raise SwitchRefused(
             503, switch_admission.split_shortfall_refusal(budget.name, probe.shortfall))
     if final == switch_admission.CONFIRM_DEGRADED_LOAD:
         return step(switch_admission.RETURN_RESULT,
@@ -2015,8 +2155,8 @@ def _switch_inconclusive_failure(name: str,
             switch_admission.inconclusive_restart_reason(name, attempts))
         if _hang_alarm_instance is not None else False)
     if restarting:
-        return HTTPException(503, switch_admission.inconclusive_restarting_refusal(name))
-    return HTTPException(503, switch_admission.inconclusive_refusal(name, attempts, elapsed))
+        return SwitchRefused(503, switch_admission.inconclusive_restarting_refusal(name))
+    return SwitchRefused(503, switch_admission.inconclusive_refusal(name, attempts, elapsed))
 
 
 # _switch_unload_policy_step's answer when the normal eviction loop goes on
@@ -2731,7 +2871,8 @@ async def _switch_free_victim(loop, victim: str, engine,
 
 
 async def _switch_load(loop, name: str, engine, *, preempt: bool,
-                       reading: Optional[_FirstPassReading] = None) -> Optional[dict]:
+                       reading: Optional[_FirstPassReading] = None,
+                       routed: bool = False) -> Optional[dict]:
     """Run ``engine.load()`` off the event loop with a fresh cancel event,
     through ``_load_for_switch`` with *reading*.
 
@@ -2765,8 +2906,8 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
             return {"status": "superseded", "model": name, "by": _switch_desired}
         fingerprint = await loop.run_in_executor(
             None, _routing_latch.fingerprint, name)
-        await loop.run_in_executor(None, carry_request_privacy(
-            functools.partial(_load_for_switch, engine, reading)))
+        await loop.run_in_executor(None, carry_request_privacy(_in_routed_scope(
+            routed, functools.partial(_load_for_switch, engine, reading))))
     except ModelLoadCancelled as e:
         if preempt and _switch_desired != name:
             return {"status": "superseded", "model": name, "by": _switch_desired}
@@ -2774,8 +2915,7 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
     except (LoadBusyError, HTTPException):
         raise
     except RuntimeError as exc:
-        _routing_latch.record_failure(name, exc, fingerprint=fingerprint)
-        raise HTTPException(503, f"Failed to load '{name}': {exc}") from exc
+        raise _load_failure_http(name, exc, fingerprint) from exc
     except Exception as exc:
         _routing_latch.record_failure(name, f"{type(exc).__name__}: {exc}",
                                       fingerprint=fingerprint)
@@ -3106,8 +3246,7 @@ _GB = 1024 ** 3
 def _announce_load_degraded(name: str, engine, on_status) -> None:
     """Tell the waiting caller, through *on_status*, that the load of *name*
     just committed runs partly on the CPU (``_layers_moved_off_gpu``, or the
-    routed experts of more layers in system RAM, ``_experts_chosen_in_ram``,
-    than an expert move asked for, the backend's ``moe_cpu_floor``;
+    routed experts of layers in system RAM, ``_experts_chosen_in_ram``;
     ``offloaded`` then counts the layers wholly on the GPU) or reads
     its weights from disk (``Engine.mmap_state``: ``mmap_cpu_from_disk``,
     ``mmap_ram_short`` or ``mmap_read_failed``), as a ``load_degraded`` status. Nothing for a load
@@ -3123,9 +3262,7 @@ def _announce_load_degraded(name: str, engine, on_status) -> None:
                          or mmap_state.get("mmap_ram_short")
                          or mmap_state.get("mmap_read_failed"))
         moe = _experts_chosen_in_ram(engine)
-        floor = getattr(getattr(engine, "_backend", None), "moe_cpu_floor", 0)
-        floor = floor if isinstance(floor, int) else 0
-        if not (_layers_moved_off_gpu(engine) or moe > floor or from_disk):
+        if not (_layers_moved_off_gpu(engine) or moe > 0 or from_disk):
             return
         placement = getattr(engine, "gpu_placement", None)
         placement = placement if isinstance(placement, dict) else {}
@@ -3145,9 +3282,9 @@ def _announce_load_degraded(name: str, engine, on_status) -> None:
                    "sent (%s: %s)", name, type(exc).__name__, exc)
 
 
-def _announce_window_short(name: str, have, wanted, on_status) -> None:
+def _announce_window_short(name: Optional[str], have, wanted, on_status) -> None:
     """Tell the waiting caller, through *on_status*, that the context window
-    of *name* holds *have* tokens although *wanted* are needed, as a
+    of *name* (None when it is not known) holds *have* tokens although *wanted* are needed, as a
     ``window_short`` status. A failure building or sending it is logged at
     debug and never fails the request."""
     if on_status is None:
@@ -8270,10 +8407,17 @@ async def _stream_sse_body(
     include_usage: bool = False,
     show_path: Callable[[object], str] = str,
     grammar_dropped: bool = False,
+    retried: bool = False,
     **gen_kwargs,
 ) -> AsyncGenerator[str, None]:
     """Stream the reply to *messages* as SSE ``data:`` lines. An error text is
     rendered with *show_path* (``path_formatter`` for the caller).
+
+    A ``ContextCapacityExceededError`` before any of the reply was made is
+    answered, unless *retried*, by streaming the reply once more after the
+    capacity was read again (:func:`capacity_after_refusal`), with the prompt
+    counted again and compacted when it needs to be; a second refusal ends the
+    stream with it.
 
     The finish chunk of a reply made without its grammar carries
     ``localm_grammar: "dropped"`` (``protocol.grammar_field``): with
@@ -8295,6 +8439,7 @@ async def _stream_sse_body(
     meter = meter or _GenerationMeter()
     chunk_id = chunk_id or make_chunk_id()
     ts = int(time.time())
+    retry_kwargs = dict(gen_kwargs)
     # Reasoning goes to delta.reasoning_content, tool calls to delta.tool_calls,
     # and the stop sequences apply to the visible text only.
     tool_names = gen_kwargs.pop("tool_names", None)
@@ -8349,7 +8494,7 @@ async def _stream_sse_body(
                 prompt_tokens, capacity,
                 encoder_decoder=_engine_is_encoder_decoder(engine),
                 reply_reserve=_engine_reply_reserve(engine),
-                limit=engine_context_limit(engine)[1])
+                limit=context_limit_reason(engine, capacity))
         if refusal:
             if ctx is not None:
                 ctx.outcome = "error"
@@ -8549,6 +8694,18 @@ async def _stream_sse_body(
         for data in _events_sse(events, model_id, chunk_id, ts, lp):
             yield data
 
+    if (isinstance(gen_error, ContextCapacityExceededError) and not completion_parts
+            and not retried):
+        await asyncio.get_running_loop().run_in_executor(None, capacity_after_refusal, engine)
+        async for data in _stream_sse_body(
+                engine, messages, model_id, sem, audit=audit, transcript=transcript,
+                pipeline=pipeline, ctx=ctx, prompt_tokens=None, chunk_id=chunk_id,
+                role_sent=True, meter=meter, include_usage=include_usage,
+                show_path=show_path, grammar_dropped=grammar_dropped, retried=True,
+                **retry_kwargs):
+            yield data
+        return
+
     error_text = ""
     if gen_error is not None:
         error_text = inference_error_text(gen_error, show_path)
@@ -8663,7 +8820,10 @@ async def _stream_sse_completion_body(
     sent as the first text. With *include_usage* the usage moves from the finish
     chunk to a last chunk with empty ``choices``. An error text is rendered with
     *show_path* (``path_formatter`` for the caller). The finish chunk of a reply
-    the engine made without its grammar carries ``protocol.grammar_field``."""
+    the engine made without its grammar carries ``protocol.grammar_field``. A
+    ``ContextCapacityExceededError`` before any of the reply was made is
+    answered by generating once more after the capacity was read again
+    (:func:`capacity_after_refusal`), unless the prompt is then past it."""
     meter = meter or _GenerationMeter()
     chunk_id = make_chunk_id()
     ts = int(time.time())
@@ -8739,13 +8899,29 @@ async def _stream_sse_completion_body(
             if lp_aligner is not None:
                 gen_opts["on_logprobs"] = _on_logprobs
             with stream_stop_check(cancel_event.is_set):
-                gen = engine.chat_stream(messages, on_status=_on_status, **gen_opts)
-                for token in gen:
-                    if cancel_event.is_set():
-                        cut = True
-                        break
-                    produced = True
-                    loop.call_soon_threadsafe(token_queue.put_nowait, token)
+                for attempt in (0, 1):
+                    try:
+                        gen = engine.chat_stream(messages, on_status=_on_status, **gen_opts)
+                        for token in gen:
+                            if cancel_event.is_set():
+                                cut = True
+                                break
+                            produced = True
+                            loop.call_soon_threadsafe(token_queue.put_nowait, token)
+                    except ContextCapacityExceededError:
+                        if attempt or produced:
+                            raise
+                        close = getattr(gen, "close", None)
+                        if callable(close):
+                            close()
+                        gen = None
+                        capacity = capacity_after_refusal(engine)
+                        if (isinstance(capacity, int) and capacity > 0
+                                and isinstance(prompt_tokens, int)
+                                and prompt_tokens > capacity):
+                            raise
+                        continue
+                    break
             if cancel_event.by_server and (cut or not produced):
                 loop.call_soon_threadsafe(
                     token_queue.put_nowait, RuntimeError(residency.SERVER_CANCEL_TEXT))
@@ -9001,7 +9177,8 @@ def context_overflow_detail(prompt_tokens: int, capacity: int,
     reply together. Otherwise *limit* names what keeps the window from growing
     (``Engine.context_reserve_limit``'s reason): "trained" (the model's trained
     window), "n_ctx_max" (the Context window (max) setting with automatic
-    sizing off) or "auto_cap" (the automatic size's ceiling); None when the
+    sizing off) or "auto_cap" (automatic sizing, held to the free memory);
+    None when the
     window could not grow for another reason. The text names settings by
     their Settings label and config key, never a command."""
     if encoder_decoder:
@@ -9021,9 +9198,9 @@ def context_overflow_detail(prompt_tokens: int, capacity: int,
                 "window (max) (n_ctx_max). Start a new chat, or raise that "
                 "setting.")
     if limit == "auto_cap":
-        return (head + f"the {capacity}-token ceiling of the automatic context "
-                "size. Start a new chat, or set Context window (max) "
-                "(n_ctx_max) to 0 for no ceiling.")
+        return (head + f"the {capacity}-token context window the free VRAM and "
+                "system RAM hold. Start a new chat, shorten the conversation, or "
+                "close other programs to free memory.")
     return (head + f"the model's {capacity}-token context window. Start a new "
             "chat or shorten the conversation.")
 
@@ -9087,13 +9264,111 @@ def engine_context_limit(engine) -> tuple[Optional[int], Optional[str]]:
     return answer if isinstance(answer, tuple) and len(answer) == 2 else (None, None)
 
 
+async def fit_context_window(engine, prompt_tokens, declared: Optional[int], messages, *,
+                             on_status: Optional[Callable[[str], None]] = None):
+    """``(engine, capacity)`` for a request of *prompt_tokens* that declares a
+    window of *declared* tokens (0 or None for none), held pinned on resident
+    *engine*. When the prompt with its reply buffer (``compact.reply_reserve``)
+    passes the live context (``Engine.live_context`` ``n_ctx``, else
+    ``Engine.context_capacity``), so the context has to grow, or *declared*
+    passes the capacity, the capacity is read again after the model
+    recomputed its ceiling from the memory available now
+    (``Engine.refresh_context_capacity``, off the event loop): a context grows
+    in place up to it, and a ceiling that fell since it was last read is what
+    the caller compacts or refuses against. A *declared* window is asked of the model's next load
+    (:func:`request_context_window`); one past that ceiling is served with the
+    ceiling, and *on_status* gets a ``window_short`` status once per engine for
+    each larger window (``window_short_said``). A prompt past the ceiling of a
+    model whose backend recomputes it (``refresh_ctx_ceiling``) is left to the
+    caller, which compacts it or refuses it naming the limit: no reload makes
+    room the memory does not have. Only for a backend with no such ceiling
+    does a prompt past the capacity, for which compaction is not the answer
+    (:func:`compaction_avoids_growth`, skipped when a window is declared),
+    reach :func:`grow_context_window`. Then :func:`reload_after_eviction`
+    runs, after :func:`_clear_eviction_reloads`. Returns the engine that
+    answers, holding the request's pin, and its capacity."""
+    from localm.inference.compact import reply_reserve
+    loop = asyncio.get_running_loop()
+    declared = int(declared or 0)
+    capacity = engine.context_capacity()
+    live = getattr(engine, "live_context", None)
+    live_n_ctx = live.get("n_ctx") if isinstance(live, dict) else None
+    window = live_n_ctx if isinstance(live_n_ctx, int) and live_n_ctx > 0 else capacity
+    if isinstance(capacity, int) and capacity > 0 and (
+            declared > capacity
+            or (isinstance(prompt_tokens, int) and isinstance(window, int)
+                and prompt_tokens + reply_reserve(capacity) > min(window, capacity))):
+        refresh = getattr(engine, "refresh_context_capacity", None)
+        if callable(refresh):
+            capacity = await loop.run_in_executor(None, refresh)
+    name = next((n for n, e in _engines.items() if e is engine), None)
+    if declared and name is not None:
+        request_context_window(name, declared)
+    if isinstance(capacity, int) and 0 < capacity < declared:
+        said = getattr(engine, "window_short_said", 0)
+        if not (isinstance(said, int) and declared <= said):
+            engine.window_short_said = declared
+            _announce_window_short(name, capacity, declared, on_status)
+    live = callable(getattr(getattr(engine, "_backend", None), "refresh_ctx_ceiling", None))
+    wanted = None if live else context_window_wanted(engine, prompt_tokens, None, capacity)
+    if wanted is not None and (declared or not await loop.run_in_executor(
+            None, compaction_avoids_growth, engine, messages, prompt_tokens, capacity)):
+        engine = await grow_context_window(engine, wanted, on_status=on_status)
+    _clear_eviction_reloads(engine)
+    engine = await reload_after_eviction(engine, on_status=on_status)
+    return engine, engine.context_capacity()
+
+
+def capacity_after_refusal(engine) -> Optional[int]:
+    """*engine*'s context capacity read again after its model recomputed its
+    ceiling from the memory available now (``Engine.refresh_context_capacity``),
+    for a request the model refused room before any of its reply was made.
+    Logged at INFO. Blocks on the model's worker: call it off the event loop."""
+    from localm.debuglog import logger as _dbg
+    capacity = engine.refresh_context_capacity()
+    _dbg.info("context: the model refused a request room before its reply; trying it "
+              "once more against the ceiling read now (%s tokens)", capacity)
+    return capacity
+
+
+def context_limit_reason(engine, capacity) -> Optional[str]:
+    """What holds *engine*'s context window at *capacity* tokens, for
+    :func:`context_overflow_detail`: ``engine_context_limit``'s reason, except
+    that a *capacity* that reaches the model's trained window (the backend's
+    ``_trained_ctx``) is "trained", and one below the limit that reason names
+    is "auto_cap" (the free memory). Reads the model file's header; never
+    raises (a failure is logged at DEBUG)."""
+    limit, reason = engine_context_limit(engine)
+    trained = getattr(getattr(engine, "_backend", None), "_trained_ctx", None)
+    try:
+        window = trained() if callable(trained) else None
+    except Exception as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("context: trained window of %s unreadable (%s)",
+                   getattr(engine, "display_name", engine), type(exc).__name__)
+        window = None
+    if not isinstance(capacity, int):
+        return reason
+    if isinstance(window, int) and window > 0 and capacity >= window:
+        return "trained"
+    if reason in ("trained", "auto_cap") and isinstance(limit, int) and capacity < limit:
+        return "auto_cap"
+    return reason
+
+
 # Growth targets round up to whole multiples of this many tokens.
 _CONTEXT_GROW_STEP = 4096
 
 
 async def grow_context_window(engine, tokens: int, *,
                               on_status: Optional[Callable[[str], None]] = None):
-    """Reload the resident model of *engine*, which the calling request holds
+    """The last resort for a prompt past the capacity of a model whose backend
+    does not recompute its context ceiling from the memory available
+    (:func:`fit_context_window`); a context grows in place up to that
+    ceiling, so reaching this is a defect, logged at WARNING. It runs at most once per engine
+    (``context_grow_reloaded``).
+
+    Reload the resident model of *engine*, which the calling request holds
     pinned, so its context window holds *tokens* (rounded up to
     ``_CONTEXT_GROW_STEP``, at most ``Engine.context_reserve_limit``), through
     ``switch_engine`` with ``reserve_ctx`` and the request's own pin allowed.
@@ -9132,8 +9407,14 @@ async def grow_context_window(engine, tokens: int, *,
         return engine
     if name is None:
         return engine
-    _dbg.info("context: '%s' has a %s-token window and a request needs %s; "
-              "reloading it with a %s-token window", name, capacity, tokens, target)
+    if getattr(engine, "context_grow_reloaded", False) is True:
+        _announce_window_short(name, capacity, target, on_status)
+        return engine
+    engine.context_grow_reloaded = True
+    _dbg.warning("context: '%s' has a %s-token window and a request needs %s, past the "
+                 "ceiling it grows to in place; reloading it with a %s-token window, which "
+                 "is a defect: a context grows without a reload", name, capacity, tokens,
+                 target)
     previous = getattr(engine, "ctx_reserve", 0)
     was_active = _active_model_name == name
     try:
@@ -9172,6 +9453,7 @@ async def grow_context_window(engine, tokens: int, *,
     if answering is not engine:
         _unpin(engine)
         _pin(answering)
+    answering.context_grow_reloaded = True
     new_capacity = answering.context_capacity()
     if not (isinstance(new_capacity, int) and new_capacity > capacity):
         answering.context_grow_failed = target
@@ -9191,7 +9473,7 @@ _load_seconds_lock = threading.Lock()
 # Reloads each model file may make to bring back memory a context creation
 # pushed out of VRAM, and how many it made, keyed by the backend's
 # ``model_path``. Guarded by _eviction_reloads_lock.
-_EVICTION_RELOADS_MAX = 3
+_EVICTION_RELOADS_MAX = 1
 _eviction_reloads: dict = {}
 _eviction_reloads_lock = threading.Lock()
 
@@ -9266,265 +9548,13 @@ def _last_load_seconds(engine) -> Optional[float]:
         return _load_seconds.get(key)
 
 
-class ExpertMove(NamedTuple):
-    """What a request's context asks of a resident MoE model's expert
-    placement (:func:`expert_move_plan`): the *target* window in tokens, and
-    either the *floor* (layers whose routed experts the reload keeps in system
-    RAM) or the *configured* n_cpu_moe that the plan leaves as set. *window*
-    is the window the floor was sized for (None: the *target*)."""
-    target: int
-    floor: Optional[int]
-    configured: int
-    window: Optional[int] = None
-
-
-def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
-    """How resident *engine* keeps the KV cache of a *tokens*-token context in
-    VRAM, from what its worker reported after its last load or reply
-    (``Engine.live_context``: ``vram_free``, ``kv_per_token``, ``n_ctx``,
-    ``kv_in_vram``, ``compute_live``); None when the report lacks them.
-
-    The target window is *tokens* rounded up to ``_CONTEXT_GROW_STEP``, at
-    most ``Engine.context_capacity``. Its charge is the KV growth over the
-    live context while its KV cache is in VRAM, else the whole target, plus
-    the growth of the compute buffer over ``compute_live``, as the backend's
-    worker measures it for that window (``compute_buffers``; none is charged
-    for a window the worker answered it cannot measure). None when that
-    measurement was not asked (the worker is busy or the model is not
-    loaded): nothing is planned from a guess. None when the charge fits the reported free VRAM
-    (``_sizing.grow_fits``, the rule the worker's context gate keeps), or when
-    the model has no routed experts. For a configured
-    n_cpu_moe (above 0) the plan has no floor and names it. For a load that
-    chooses its own n_cpu_moe (``_trades_experts_for_context``) the floor is
-    the loaded n_cpu_moe plus the fewest further layers whose expert bytes
-    (``_moe_expert_bytes_by_layer``) cover the shortfall for the window one
-    ``_CONTEXT_GROW_STEP`` past the target (at most
-    ``Engine.context_capacity``), or for the target itself when that floor is
-    not possible; None when every expert layer does not cover the target, or
-    for any other load. Reads the model file's header; never raises."""
-    from localm.inference.backends.llamacpp._sizing import grow_fits, grow_shortfall
-    live = getattr(engine, "live_context", None)
-    if not isinstance(live, dict) or not all(
-            isinstance(live.get(k), int) for k in ("vram_free", "kv_per_token", "n_ctx")):
-        return None
-    backend = getattr(engine, "_backend", None)
-    if backend is None:
-        return None
-    try:
-        by_layer = backend._moe_expert_bytes_by_layer()
-    except Exception as exc:
-        from localm.debuglog import logger as _dbg
-        _dbg.debug("expert move: expert sizes unavailable (%s)", type(exc).__name__)
-        return None
-    if not by_layer:
-        return None
-    target = -(-int(tokens) // _CONTEXT_GROW_STEP) * _CONTEXT_GROW_STEP
-    capacity = engine.context_capacity()
-    if isinstance(capacity, int) and capacity > 0:
-        target = min(target, capacity)
-    per_token = live["kv_per_token"]
-    ahead = target + _CONTEXT_GROW_STEP
-    if isinstance(capacity, int) and capacity > 0:
-        ahead = min(ahead, capacity)
-    measure = getattr(backend, "compute_buffers", None)
-    measured: Optional[dict] = {}
-    if callable(measure):
-        try:
-            found = measure([target, ahead])
-            measured = found if isinstance(found, dict) else None
-        except Exception as exc:
-            from localm.debuglog import logger as _dbg
-            _dbg.debug("expert move: compute buffers not measured (%s)", type(exc).__name__)
-            measured = None
-        if measured is None:
-            return None
-    live_compute = live["compute_live"] if isinstance(live.get("compute_live"), int) else 0
-
-    def charge_for(window: int) -> int:
-        kv = ((window - live["n_ctx"]) * per_token if live.get("kv_in_vram")
-              else window * per_token)
-        buffer = measured.get(window) if isinstance(measured, dict) else None
-        return kv + (max(0, buffer - live_compute) if isinstance(buffer, int) else 0)
-    charge = charge_for(target)
-    room = live["vram_free"]
-    if charge <= 0 or grow_fits(charge, room):
-        return None
-    configured = int(getattr(backend, "n_cpu_moe", 0) or 0)
-    if configured > 0:
-        return ExpertMove(target, None, configured)
-    trades = getattr(backend, "_trades_experts_for_context", None)
-    if not callable(trades) or not trades():
-        return None
-    loaded = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
-    for window in dict.fromkeys((ahead, target)):
-        floor = _expert_floor(by_layer, loaded, grow_shortfall(charge_for(window), room))
-        if floor is not None:
-            return ExpertMove(target, floor, 0, window)
-    return None
-
-
-def _expert_floor(by_layer: dict, loaded: int, short: int) -> Optional[int]:
-    """The fewest layers, from *loaded* on, whose routed expert bytes
-    (*by_layer*) cover *short* bytes, as the n_cpu_moe that keeps them in
-    system RAM; None when every expert layer does not cover it."""
-    layer, freed = loaded, 0
-    while freed < short and layer in by_layer:
-        freed += by_layer[layer]
-        layer += 1
-    return layer if freed >= short else None
-
-
-async def move_experts_for_context(engine, tokens: int, *,
-                                   on_status: Optional[Callable[[str], None]] = None):
-    """Reload resident *engine*, which the calling request holds pinned, with
-    the routed experts of more layers in system RAM when its context of
-    *tokens* tokens would otherwise take its worker past the Windows video
-    memory budget (:func:`expert_move_plan`), so the KV cache stays in VRAM.
-
-    First reloads *engine* when a context creation pushed its memory out of
-    VRAM (:func:`reload_after_eviction`). Nothing is moved while another
-    program holds video memory the model needs (:func:`_budget_held_elsewhere`).
-    Returns the engine that answers
-    now, holding the request's pin. Sends
-    *on_status* ``protocol.moving_experts_status``, with the time the model's
-    last load took (:func:`_last_load_seconds`), before such a reload, and
-    not the reload's ``GROWING_CONTEXT_STATUS``; or
-    ``protocol.kv_in_ram_moe_set_status`` when a configured n_cpu_moe leaves
-    no room (nothing is reloaded then; said once per engine for each larger
-    window, ``moe_set_said``). Nothing is reloaded when another
-    request holds *engine*, or when an earlier move for at least that window
-    did not bring it within the budget (the engine's ``expert_move_failed``,
-    set here when the reloaded placement's report still asks for a move, or
-    when the reload raises); the worker then keeps that context's KV cache in
-    system RAM. A reload that raises loads *engine* again with its earlier
-    placement, as :func:`grow_context_window` does. One refused with
-    ``LoadBusyError`` sets no ``expert_move_failed`` and puts the floor back:
-    when *engine* is still loaded it is returned, else it is registered again
-    and loaded as before, and the error is raised only when that fails. Logs
-    the move and its reload time at INFO.
-
-    The expert floor a move set (``Engine.reserve_experts``) is lowered back,
-    for later loads only, when the move did not bring the window within the
-    budget, and when a request needs at most half the window it was set for
-    (``moe_floor_window``, :func:`_lower_expert_floor`)."""
-    from localm.debuglog import logger as _dbg
-    from localm.inference import protocol
-    _clear_eviction_reloads(engine)
-    _lower_expert_floor(engine, tokens)
-    engine = await reload_after_eviction(engine, on_status=on_status)
-    if _budget_held_elsewhere(getattr(engine, "live_context", None)):
-        return engine
-    loop = asyncio.get_running_loop()
-    plan = await loop.run_in_executor(None, expert_move_plan, engine, tokens)
-    if plan is None:
-        return engine
-    if plan.floor is None:
-        said = getattr(engine, "moe_set_said", 0)
-        if on_status is not None and not (isinstance(said, int) and plan.target <= said):
-            engine.moe_set_said = plan.target
-            on_status(protocol.kv_in_ram_moe_set_status(plan.configured, plan.target))
-        return engine
-    failed = getattr(engine, "expert_move_failed", None)
-    if isinstance(failed, int) and plan.target >= failed:
-        return engine
-    if getattr(engine, "active_requests", 0) > 1:
-        return engine
-    name = next((n for n, e in _engines.items() if e is engine), None)
-    if name is None:
-        return engine
-    backend = getattr(engine, "_backend", None)
-    loaded = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
-    previous = int(getattr(backend, "moe_cpu_floor", 0) or 0)
-    if on_status is not None:
-        on_status(protocol.moving_experts_status(plan.floor - loaded, plan.target,
-                                                 _last_load_seconds(engine)))
-    _dbg.info("context: '%s' needs a %s-token window past its video memory budget; "
-              "reloading it with the routed experts of %s layers (it has %s) in system RAM",
-              name, plan.target, plan.floor, loaded)
-    was_active = _active_model_name == name
-    engine.reserve_experts(plan.floor)
-    started = time.monotonic()
-    try:
-        await switch_engine(name, None, preempt=False, activate=False,
-                            reserve_ctx=plan.target, on_status=_without_growing(on_status),
-                            own_pins=1)
-    except LoadBusyError:
-        engine.reserve_experts(previous)
-        if _engines.get(name) is engine and engine.loaded:
-            return engine
-        if _engines.get(name) is None:
-            engine.unloading = False
-            _engines[name] = engine
-        await switch_engine(name, None, preempt=False,
-                            activate=was_active and _active_model_name in (None, name),
-                            on_status=on_status)
-        answering = _engines.get(name)
-        if answering is None or not answering.loaded:
-            raise
-        if answering is not engine:
-            _unpin(engine)
-            _pin(answering)
-        return answering
-    except Exception as exc:
-        _dbg.warning("context: reloading '%s' with the routed experts of %s layers in "
-                     "system RAM failed (%s: %s); loading it again as before", name,
-                     plan.floor, type(exc).__name__, getattr(exc, "detail", exc))
-        engine.reserve_experts(previous)
-        engine.expert_move_failed = plan.target
-        if _engines.get(name) is None:
-            engine.unloading = False
-            _engines[name] = engine
-        await switch_engine(name, None, preempt=False,
-                            activate=was_active and _active_model_name in (None, name),
-                            on_status=on_status)
-    answering = _engines.get(name)
-    if answering is None or not answering.loaded:
-        raise HTTPException(503, f"'{name}' could not be reloaded with its experts in "
-                                 "system RAM; retry the request.")
-    if answering is not engine:
-        _unpin(engine)
-        _pin(answering)
-    now = int(getattr(getattr(answering, "_backend", None), "effective_n_cpu_moe", 0) or 0)
-    again = await loop.run_in_executor(None, expert_move_plan, answering,
-                                       plan.window or plan.target)
-    if now < plan.floor or (again is not None and again.floor is not None):
-        answering.expert_move_failed = plan.target
-        answering.reserve_experts(previous)
-        _dbg.info("context: reloading '%s' with experts in system RAM did not bring a "
-                  "%s-token window within its video memory budget; its KV cache goes to "
-                  "system RAM", name, plan.target)
-    else:
-        answering.moe_floor_window = plan.target
-        _dbg.info("context: reloaded '%s' with the routed experts of %s layers in system "
-                  "RAM in %.1f s", name, now, time.monotonic() - started)
-    return answering
-
-
-def _lower_expert_floor(engine, tokens: int) -> None:
-    """Set *engine*'s expert floor back to 0 for later loads
-    (``Engine.reserve_experts``; the loaded placement stays) when *tokens* is
-    at most half the window a move set it for (``moe_floor_window``, then
-    cleared). Logs a lowering at INFO."""
-    window = getattr(engine, "moe_floor_window", None)
-    if not (isinstance(window, int) and tokens * 2 <= window):
-        return
-    engine.moe_floor_window = None
-    reserve = getattr(engine, "reserve_experts", None)
-    if callable(reserve):
-        reserve(0)
-        from localm.debuglog import logger as _dbg
-        _dbg.info("context: a request needs %s tokens, at most half the %s-token window "
-                  "the routed experts were moved for; the next load places them as before",
-                  tokens, window)
-
-
 async def reload_after_eviction(engine, *,
                                 on_status: Optional[Callable[[str], None]] = None):
     """Reload resident *engine*, which the calling request holds pinned, when
     a context creation pushed its memory out of VRAM
-    (:func:`_eviction_reload_due`), at its current context window: the new
-    load brings the weights back to VRAM and carries the larger margin the
-    worker learned (``GgufBackend.vram_margin``).
+    (:func:`_eviction_reload_due`), at the size of its live context: the new
+    load brings the weights back to VRAM. A last resort: reaching it is
+    a defect, logged at WARNING.
 
     Returns the engine that answers now, holding the request's pin. Nothing
     is reloaded when another request holds *engine*, nor once its model file
@@ -9569,11 +9599,12 @@ async def reload_after_eviction(engine, *,
     if on_status is not None:
         on_status(protocol.evicted_reload_status(evicted // 1024 ** 2,
                                                  _last_load_seconds(engine)))
-    _dbg.info("context: a context creation pushed %d MiB of '%s' out of VRAM; reloading it",
-              evicted // 1024 ** 2, name)
+    _dbg.warning("context: localm used more video memory than Windows gives '%s': a context "
+                 "creation pushed %d MiB of it out of VRAM; reloading it, which is a defect: "
+                 "a context is sized to what VRAM holds", name, evicted // 1024 ** 2)
     was_active = _active_model_name == name
-    capacity = engine.context_capacity()
-    reserve = capacity if isinstance(capacity, int) and capacity > 0 else None
+    live_n_ctx = engine.live_context.get("n_ctx")
+    reserve = live_n_ctx if isinstance(live_n_ctx, int) and live_n_ctx > 0 else None
     try:
         await switch_engine(name, None, preempt=False, activate=False, reserve_ctx=reserve,
                             on_status=_without_growing(on_status), own_pins=1)
@@ -9631,9 +9662,8 @@ def _budget_held_elsewhere(live) -> bool:
 
 def _vram_taken(engine, name: str, on_status) -> bool:
     """Whether a drop of *engine*'s video memory budget by another program's
-    video memory use is under way (:func:`_budget_held_elsewhere`). The model then keeps serving as it is,
-    and Windows moves what it moved out back into VRAM on its own: no reload
-    and no expert move changes its placement. The first time in each such
+    video memory use is under way (:func:`_budget_held_elsewhere`). The model then keeps serving as it is:
+    no reload and no expert move changes its placement. The first time in each such
     drop that Windows moved memory out (``evicted_by`` ``"budget_drop"``) this
     is logged at INFO and *on_status* gets ``protocol.vram_taken_status``
     (``vram_taken_said`` on *engine*, cleared by a call that finds no drop)."""
@@ -9647,8 +9677,8 @@ def _vram_taken(engine, name: str, on_status) -> bool:
         from localm.inference import protocol
         mib = int(live.get("evicted", 0) or 0) // 1024 ** 2
         _dbg.info("context: another program took video memory '%s' was using; Windows "
-                  "moved %d MiB of it to system RAM, so replies run slower until Windows "
-                  "moves it back; localm keeps serving and does not reload it", name, mib)
+                  "moved %d MiB of it to system RAM, so replies run slower while it is "
+                  "there; localm keeps serving and does not reload it", name, mib)
         if on_status is not None:
             on_status(protocol.vram_taken_status(mib))
     return True
@@ -10332,12 +10362,17 @@ async def _complete(
     request=None,
     prompt_tokens: Optional[int] = None,
     grammar_dropped: bool = False,
+    retried: bool = False,
     **gen_kwargs,
 ):
     """The non-streaming chat reply to *messages* as a JSONResponse. A reply
     made without its grammar carries ``protocol.grammar_field``: with
     *grammar_dropped* (the route left out the grammar the request's tools
-    compiled to) or when the engine reports it (``last_grammar_dropped``)."""
+    compiled to) or when the engine reports it (``last_grammar_dropped``). A
+    ``ContextCapacityExceededError`` is answered, unless *retried*, by making
+    the reply once more after the capacity was read again
+    (:func:`capacity_after_refusal`), with the prompt counted again and
+    compacted when it needs to be; a second refusal raises the 413."""
     # Call the engine's real methods directly, with no hasattr-guarded
     # fallbacks: a method-less engine must surface its failure rather than
     # return a fabricated 200.
@@ -10361,6 +10396,7 @@ async def _complete(
     timing: dict = {}
     n_logprobs = gen_kwargs.get("logprobs")
     lp_records: list = []
+    refused: Optional[ContextCapacityExceededError] = None
     _admit_generation(sem, engine)
     async with sem:
         gen_start = time.perf_counter()
@@ -10373,6 +10409,12 @@ async def _complete(
                                         **gen_kwargs)
         except LoadBusyError:
             raise
+        except ContextCapacityExceededError as e:
+            if retried:
+                raise HTTPException(backend_error_status(e) or 413, str(e),
+                                    headers=media_refusal_headers(e)) from e
+            refused = e
+            text = ""
         except _BACKEND_ERROR_TYPES as e:
             # A backend refusal the CALLER can act on (an image this vision model
             # could not process, a grammar the deferred check finally rejected at
@@ -10412,6 +10454,12 @@ async def _complete(
             text = inference_error_text(
                 e, path_formatter(request) if request is not None else str)
         gen_end = time.perf_counter()
+    if refused is not None:
+        await asyncio.get_running_loop().run_in_executor(None, capacity_after_refusal, engine)
+        return await _complete(engine, messages, model_id, sem, audit=audit,
+                               transcript=transcript, pipeline=pipeline, ctx=ctx,
+                               request=request, prompt_tokens=None,
+                               grammar_dropped=grammar_dropped, retried=True, **gen_kwargs)
     first_token_at = timing.get("first_token_at")
     generated = text
 

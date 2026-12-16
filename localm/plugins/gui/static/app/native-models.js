@@ -505,7 +505,7 @@ export function createNativeGenControls({ prefix }) {
 
 /** The music picker: one select per ACE-Step component. A refresh drops a
  *  remembered component the server no longer lists. */
-export function createMusicModelPicker({ mountId }) {
+export function createMusicModelPicker({ mountId, onChange = () => {} }) {
   const storeKey = "localm.nativeModels.music";
   let state = nmLoad(storeKey, {});
   let data = null;
@@ -533,8 +533,25 @@ export function createMusicModelPicker({ mountId }) {
       }
       if (dropped) nmSave(storeKey, state);
     }
+    render();
+  }
+
+  /** Whether the chosen DiT is an ACE-Step v1 checkpoint, which carries its own
+   *  text encoder, VAE and vocoder. */
+  function v1Chosen() {
+    if (!data) return false;
+    if (!state.dit) return data.current_engine === "acestep-v1";
+    const dits = (data.components && data.components.dit) || [];
+    return dits.some((it) => it.name === state.dit && it.engine === "acestep-v1");
+  }
+
+  function render() {
+    const mount = document.getElementById(mountId);
+    if (!mount || !data) return;
+    const comps = data.components || {};
     const box = el("div", "native-models");
     const cur = data.current || {};
+    const inside = v1Chosen();
     for (const key of Object.keys(NM_MUSIC_KEYS)) {
       const items = comps[key] || [];
       const sel = nativeModelSelect(items, state[key] || "",
@@ -544,9 +561,16 @@ export function createMusicModelPicker({ mountId }) {
       sel.onchange = () => {
         if (sel.value) state[key] = sel.value; else delete state[key];
         nmSave(storeKey, state);
+        if (key === "dit") render();
       };
+      if (inside && key !== "dit") {
+        sel.disabled = true;
+        sel.title = t("nativeModels.music.insideCheckpoint");
+      }
       box.appendChild(nmField(t(NM_MUSIC_KEYS[key]), sel));
     }
+    if (inside) box.appendChild(el("div", "sub native-models-v1-note", t("nativeModels.music.insideCheckpoint")));
+    onChange(inside);
     const unsupported = data.unsupported || [];
     if (unsupported.length) {
       const list = el("div", "sub native-models-unsupported");
@@ -562,7 +586,10 @@ export function createMusicModelPicker({ mountId }) {
 
   function choice() {
     const models = {};
-    for (const [k, v] of Object.entries(state)) if (v && NM_MUSIC_KEYS[k]) models[k] = v;
+    const inside = v1Chosen();
+    for (const [k, v] of Object.entries(state)) {
+      if (v && NM_MUSIC_KEYS[k] && !(inside && k !== "dit")) models[k] = v;
+    }
     return Object.keys(models).length ? { native_models: models } : {};
   }
 
@@ -573,7 +600,7 @@ export function createMusicModelPicker({ mountId }) {
     return refresh();
   }
 
-  return { refresh, choice, setModels, get state() { return state; } };
+  return { refresh, choice, setModels, isV1: v1Chosen, get state() { return state; } };
 }
 
 /* ================================================================ */

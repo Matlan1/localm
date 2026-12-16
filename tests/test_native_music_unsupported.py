@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The Music picker lists registered music checkpoints the native backend cannot
-run (ACE-Step v1 all-in-one safetensors) with a reason, instead of hiding them."""
+run (an ACE-Step v1 transformer without its other parts, ACE-Step 1.5 safetensors)
+with a reason, instead of hiding them."""
 
 import json
 import struct
@@ -51,12 +52,21 @@ def _reg(tmp_path):
     }
 
 
-def test_only_the_acestep_v1_checkpoint_is_listed_with_a_reason(tmp_path):
-    out = native_models.unsupported_music(_reg(tmp_path))
-    assert out == [{"name": "ace_step_v1_3.5b.safetensors",
-                    "file": "ace_step_v1_3.5b.safetensors",
+V1_DIT_ONLY = ["model.diffusion_model.genre_embedder.weight",
+               "model.diffusion_model.lyric_embs.weight"]
+
+
+def test_the_acestep_v1_checkpoint_is_runnable_so_it_is_not_listed_as_unsupported(tmp_path):
+    assert native_models.unsupported_music(_reg(tmp_path)) == []
+
+
+def test_a_v1_transformer_without_the_other_parts_names_what_is_missing(tmp_path):
+    p = _safetensors(tmp_path / "dit_only.safetensors", V1_DIT_ONLY)
+    reg = {"dit_only": {"path": str(p), "model_type": "diffusion-unet"}}
+    out = native_models.unsupported_music(reg)
+    assert out == [{"name": "dit_only", "file": "dit_only.safetensors",
                     "reason": native_models.ACESTEP_V1_REASON}]
-    assert "ComfyUI" in out[0]["reason"] and "ACE-Step v1" in out[0]["reason"]
+    assert "text encoder" in out[0]["reason"] and "ComfyUI" not in out[0]["reason"]
 
 
 def _music(path):
@@ -98,8 +108,9 @@ def test_the_music_route_reports_the_unsupported_list(tmp_path, monkeypatch):
     app.include_router(native_models.make_music_router(_Backend()))
     with TestClient(app) as c:
         body = c.get("/api/music/native-models").json()
-    assert [u["name"] for u in body["unsupported"]] == ["ace_step_v1_3.5b.safetensors"]
-    assert body["components"]["dit"][0]["name"] == "acestep-v15-turbo"
+    assert body["unsupported"] == []
+    dits = {row["name"]: row.get("engine") for row in body["components"]["dit"]}
+    assert dits == {"ace_step_v1_3.5b.safetensors": "acestep-v1", "acestep-v15-turbo": None}
 
 
 # One tensor of each group the official ACE-Step 1.5 turbo checkpoint carries, with

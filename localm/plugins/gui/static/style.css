@@ -22,6 +22,8 @@
   --text-dim:  #98a2b4;
   --accent:    #5aa2fb;
   --accent-soft: rgba(90, 162, 251, 0.15);
+  --link:       #5aa2fb;
+  --link-hover: #8cc0ff;
   /* Category hues: color as INFORMATION on nav/section icons (which area each is),
      muted and at a shared lightness so they read as one family, never a rainbow.
      Applied to ICONS only; text and surfaces stay neutral. core=blue, build=green,
@@ -70,6 +72,8 @@
   --text-dim:  #6b7280;
   --accent:    #2563eb;
   --accent-soft: rgba(37, 99, 235, 0.10);
+  --link:       #1d4ed8;
+  --link-hover: #1e3a8a;
   --green:     #15803d;
   --red:       #c2410c;
   --yellow:    #a16207;
@@ -92,6 +96,11 @@
 }
 
 * { box-sizing: border-box; }
+
+/* A link takes the theme's link colour unless a class gives it its own. */
+:where(a:any-link) { color: var(--link); }
+:where(a:any-link:hover, a:any-link:focus-visible) { color: var(--link-hover); }
+:where(a:any-link:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* The hidden attribute always hides, whatever display another rule sets.
    See test_hidden_attribute_beats_every_display_rule. */
@@ -1202,7 +1211,6 @@ pre:hover .canvas-btn { opacity: 1; }
 .confirm-card .exact-banner { margin: 0 0 8px; }
 .coder-job .actions { margin-top: 8px; }
 .coder-job .job-addresses { font-family: var(--mono); }
-.coder-job .job-addresses a { color: var(--accent); }
 .coder-job .job-addresses a:hover { text-decoration: underline; }
 .job-port-card .job-scope, .job-port-card .job-decided { margin-top: 8px; }
 .job-port-card .job-scope select { margin-left: 4px; }
@@ -1420,6 +1428,23 @@ pre:hover .canvas-btn { opacity: 1; }
   animation: load-banner-pulse 1.6s ease-in-out infinite;
 }
 #chat-load-banner[hidden] { display: none; }
+
+.load-notices { display: flex; flex-direction: column; gap: 8px; margin: 8px auto 0; max-width: 720px; }
+.load-notices[hidden] { display: none; }
+.load-notice {
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn, #f59e0b);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--text);
+  font-size: 13px;
+}
+.load-notice h4 { margin: 0 0 4px; font-size: 14px; }
+.load-notice p { margin: 4px 0; }
+.load-notice .load-notice-reason { white-space: pre-wrap; word-break: break-word; }
+.load-notice .actions { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+.setting-spotlight { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 .scan-pick-warn {
   display: flex;
   align-items: flex-start;
@@ -1949,7 +1974,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .scan-mark svg { width: 13px; height: 13px; }
 .scan-mark:hover { opacity: 0.95; }
 /* Each state with something to say has its own colour: green checked with nothing
-   found, blue checked in part, amber could not check everything. */
+   found, amber could not check everything. */
 .scan-mark.scan-mark-clean { color: var(--green); opacity: 0.8; }
 .scan-mark.scan-mark-partial { color: var(--accent); opacity: 0.85; }
 .scan-mark.scan-mark-warn { color: var(--yellow); opacity: 0.95; }
@@ -3397,6 +3422,18 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 #setup-install-python { margin-top: 6px; }
 .setup-lang-part { margin-top: 6px; }
 .setup-lang-part input { width: 100%; }
+
+/* Report a bug: attached files. */
+.bug-attach { margin-top: 8px; }
+.bug-attach-row { border: 1px solid var(--border, #3a3f4b); border-radius: 8px; padding: 8px; margin-top: 8px; }
+.bug-attach-thumb { max-width: 240px; max-height: 160px; display: block; margin-top: 6px; border-radius: 4px; }
+.bug-attach-text { max-height: 160px; overflow: auto; margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; }
+.bug-attach-editor { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.8); padding: 16px; overflow: auto; color: #fff; }
+.bug-attach-editor-stage { position: relative; display: inline-block; margin: 8px 0; }
+.bug-attach-editor-stage img { display: block; max-width: min(100%, 900px); user-select: none; -webkit-user-drag: none; }
+.bug-attach-editor-layer { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+.bug-attach-mark { position: absolute; background: #000; outline: 2px solid #fff; }
+#bug-review-files, #feedback-review-files, #suggestion-review-files { margin-top: 8px; }
 
 /* Workflow inputs on the media pages (app/workflow-fields.js). */
 .wf-fields { margin-top: 10px; }

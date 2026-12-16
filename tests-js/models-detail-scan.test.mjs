@@ -28,7 +28,7 @@ const drain = async () => {
 };
 
 const fresh = (extra) => ({ state: "fresh", verdict: "clean", severity: null, findings: [],
-  incomplete: [], sampled: [], acknowledged: null, scanned_at: "2026-12-10T10:20:30+00:00", ...extra });
+  incomplete: [], not_judged: [], acknowledged: null, scanned_at: "2026-12-10T10:20:30+00:00", ...extra });
 
 const STATES = {
   missing: [{ state: "missing" }, /not scanned/i, "shield"],
@@ -36,7 +36,7 @@ const STATES = {
   pending: [{ state: "pending" }, /not finished/i, "shield"],
   unreadable: [{ state: "unreadable" }, /unreadable/i, "shieldAlert"],
   clean: [fresh(), /nothing found/i, "shieldCheck"],
-  sampled: [fresh({ verdict: "sampled", sampled: ["32 MiB read"] }), /partly checked/i, "shieldHalf"],
+  partial: [fresh({ verdict: "partial", not_judged: ["its tensors were not compared"] }), /partly checked/i, "shieldHalf"],
   incomplete: [fresh({ verdict: "incomplete", incomplete: ["tensor type 142"] }), /scan incomplete/i, "shieldAlert"],
   kept: [fresh({ verdict: "findings", severity: "high", findings: ["data after the last tensor"], acknowledged: "2026-12-10T00:00:00Z" }),
     /kept as is/i, "shieldAlert"],

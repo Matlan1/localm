@@ -132,10 +132,8 @@ loaded, `current`, the model that lacks it, and `needs`, what it lacks in words)
 `load_degraded` (a load that just finished runs partly on the CPU or reads its weights from disk, so generation is slow; its delta also
 carries `status_args` with `model`, `offloaded` and `total`, the layers on the GPU and in all),
 `window_short` (the context window could not grow to what the request needs; `status_args` `have` and `wanted` are the tokens it holds and the request wanted),
-`kv_in_ram` (the KV cache of a context of `status_args` `tokens` tokens is kept in system RAM, so replies run slower),
-`moving_experts` and `moving_experts_timed` (a Mixture-of-Experts model reloads with the routed experts of `layers` more layers in system RAM so the KV cache of a `tokens`-token context stays in VRAM; the timed form also carries `seconds`, how long the model's last load took),
-`kv_in_ram_moe_set` (a configured `n_cpu_moe` leaves no room, so the KV cache of a `tokens`-token context goes to system RAM),
-`vram_taken` (another program's video memory use made Windows move `mib` MB of the model to system RAM; the model keeps serving, slower, until Windows moves it back) and
+`kv_in_ram` (the context grew past what VRAM holds, so the KV cache of its `status_args` `tokens` tokens is kept in system RAM and replies run slower),
+`vram_taken` (another program's video memory use made Windows move `mib` MB of the model to system RAM; the model keeps serving, slower, while that part is in system RAM) and
 `evicted_reload` and `evicted_reload_timed` (Windows moved `mib` MB of the model's GPU memory to system RAM and the model reloads to bring it back; the timed form also carries `seconds`). A streaming request that is compacted
 carries `X-Localm-Context-Compacted: 1`; if the conversation still does not fit
 after compaction, the refusal arrives in the stream as the reply text with
@@ -424,7 +422,7 @@ than to the client.
 
 When the memory plugin is active and recalls facts for a turn, the response also carries an `X-Localm-Memory` header (see [Memory endpoints](#memory-endpoints-memory-plugin)).
 
-When the conversation is too long for the answering model's context window, the server compacts it for that request (older turns summarised, recent ones kept) and the response carries `X-Localm-Context-Compacted: 1`. When compacting cannot make it fit, or the request declares a window with `min_context` or `context_reserve`, the server reloads the model with a larger window first, where the model's settings allow. Only the server's copy is compacted; a client that keeps the history itself can compact its own copy from then on instead of sending the full history every turn.
+When the conversation is too long for the answering model's context window, the server compacts it for that request (older turns summarised, recent ones kept) and the response carries `X-Localm-Context-Compacted: 1`. The context grows in place, without reloading the model, up to what the free VRAM and system RAM hold, so compaction starts only past that ceiling. A window declared with `min_context` or `context_reserve` is what the model's next load is planned for; a loaded model is not reloaded for it, and one past the ceiling is served with the ceiling and a `window_short` status. Only the server's copy is compacted; a client that keeps the history itself can compact its own copy from then on instead of sending the full history every turn.
 
 ### Capability-based model routing
 
@@ -893,9 +891,9 @@ scope) returns registry detail for any registered model: `id`, `object`,
 `active`, `loaded`, `model_type`, plus `model_type_recorded: false` when the
 registry entry records no type, `vision` and `audio_input` when the model's files
 could be inspected, `integrity` (the stored model scan result: `state`, and for a
-fresh result `verdict`, `severity`, `findings`, `incomplete`, `sampled`,
+fresh result `verdict` (`clean`, `partial` when a check could not be made, `findings`, `incomplete`), `severity`, `findings`, `incomplete`, `not_judged` (checks that were not made, with the reason),
 `scanned_at` and `acknowledged`; the same object the GUI's model list carries; for a key
-without the owner scope the notes in `findings`, `incomplete` and `sampled` have the
+without the owner scope the notes in `findings`, `incomplete` and `not_judged` have the
 folders of any host path replaced, as the other routes do) for a model the scan covers, `adapters` when LoRA adapters are applied to the loaded
 model, and `peer_route` when an accepted route forwards it to another instance.
 An unregistered `{id}` is a 404.
@@ -1147,6 +1145,10 @@ present on a headless `localm serve` with no plugins installed, not only under
 | `POST /api/bug-report` | `config:write` | Generate and save a bug report for review. |
 | `POST /api/feedback` | `config:write` | Save feedback or a suggestion for review. |
 | `POST /api/bug-report/send` | `config:write` | File a saved, reviewed report. |
+| `POST /api/bug-report/attachments` | `config:write` | Clean one file for a bug report and keep it in memory until the report is saved. Body `{name, data_b64, group, replaces}`: `group` (optional, 0 to 16 lowercase letters, anything else is a `400`) names the card the file is for, and the limits of one report (5 files, one name once) count the files of a group only; `replaces` (optional) is the id of a file staged in the same group that this file takes the place of in one step, so it does not count against the limits, and when this file is refused the old one stays staged (`400`; an id that is not staged is a `400` too). Returns `{id, name, kind, mime, bytes, sha256, redactions, note, sendable, reason, preview}` (`preview` is the cleaned text, or a `data:` URL of the cleaned picture; `sendable` is false, with `reason`, for a picture while the bug-report server cannot store pictures or is full). `400` with the reason for a file that cannot be attached, `504` when cleaning takes too long. Nothing is written to disk. |
+| `GET /api/bug-report/attachments?group=` | `config:write` | The files staged for a card's group, oldest first, as `{"files": [...]}` with each file in the shape the staging route returns, so a page that was reloaded can show them again. A malformed `group` is a `400`. Each file belongs to the caller that staged it: only that caller, or an owner or admin key, lists, attaches or forgets it, and another caller's file is the same `400` as an unknown id. The list does not contact the bug-report server, so a file is listed as sendable with `checked: false`; the server is asked when a file is attached and when the report is saved. |
+| `DELETE /api/bug-report/attachments/{id}` | `config:write` | Forget a staged file. Returns `{"dropped": true}`. |
+| `GET /api/bug-report/attachments/capability` | `config:write` | What a report can carry: `{text, images, reason, max_files, max_text_bytes, max_image_bytes}`. `images` and `text` are asked of the bug-report server (cached for a minute) and are false, with `reason`, when it cannot store that kind of file or has reached its storage limit; with Network access off no connection is made and both are true. |
 
 **A proxy failure is reported in the body, not the status.** `GET /api/update/check`
 answers `200` with an `error` string when the proxy cannot be reached, rather than
@@ -1218,8 +1220,12 @@ scrape_configs:
 Scope: `config:write`.
 
 Takes a JSON object. Recognised fields are `description` (alias `message`),
-`what_i_expected`, `what_happened`, `include_log` and `client`. It saves the
-report and never files it anywhere.
+`what_i_expected`, `what_happened`, `include_log`, `client` and `attachment_ids`
+(the ids `POST /api/bug-report/attachments` returned, at most 5; their cleaned text
+is kept in a folder beside the saved report, with each picture, named
+in the reply as `files_folder`; an unknown id, a file of a kind the bug-report
+server cannot store, or a report longer than the bug-report server keeps is
+a `400`). It saves the report and never files it anywhere.
 
 - At least one of `description`/`message` or `what_happened` must be non-empty,
   otherwise `400`. `what_i_expected` on its own does NOT satisfy that check.
@@ -1243,9 +1249,11 @@ that of a model registered in place).
 
 Scope: `config:write`.
 
-Takes `{"kind": "feedback" | "suggestion", "text": ...}`. It saves the text with
-the localm version, and nothing else, as `<kind>-<stamp>.md` and never files it
-anywhere. Another `kind` or an empty `text` is a `400`. The response, its path
+Takes `{"kind": "feedback" | "suggestion", "text": ..., "attachment_ids": [...]}`.
+It saves the text with the localm version and the files named by `attachment_ids`
+(as `POST /api/bug-report` takes them: every file in a folder beside the saved text,
+named in the reply as `files_folder`), and nothing else,
+as `<kind>-<stamp>.md` and never files it anywhere. Another `kind` or an empty `text` is a `400`. The response, its path
 scrubbing and the `500`/`504` failures are those of `POST /api/bug-report`.
 
 With `"edited": true`, `text` is the whole text edited on review, saved as it is
@@ -1257,6 +1265,9 @@ the edit is saved that draft is deleted, so text edited out of it does not stay
 on disk. The response then carries `replaced`, and `replace_error` with the
 reason when the draft was left in place (another kind, a changed text, or a
 file that could not be deleted). A `replaces` that is not an object is a `400`.
+An edited text takes no `attachment_ids` (`400`); it keeps the pictures of the draft
+it replaces whose line it still lists, and a line that lists a picture the draft
+does not hold is a `400`.
 
 ### `POST /api/bug-report/send`
 
@@ -1273,13 +1284,16 @@ issue title is the report's own heading.
 - A missing digest, or a filename that is not a bare saved-report name
   (`bug-<stamp>.md`, `feedback-<stamp>.md` or `suggestion-<stamp>.md`), returns `400`. A file that cannot be read returns `404`.
   A file whose text no longer matches the digest returns `409`, and nothing is
-  sent.
+  sent; so does a report that lists a picture which is not saved beside it (or whose
+  saved picture changed), with the reason in the body.
 - Past those checks the response is a `200` carrying `filename` and `maintainer`.
   A failed upload (including one that times out) has `uploaded: false` plus `upload_stage`,
   `upload_message` and `upload_error`; the file stays saved. A rate-limited
   upload additionally sets `rate_limited: true` and `retry_after` in seconds. A
   successful upload sets `uploaded: true` and, when the proxy returned one,
-  `issue_url`.
+  `issue_url`. A send that carries pictures has a longer deadline than one without: 60 seconds
+  plus one second per 100 KB of pictures, at most 300 seconds; a send that passes it files
+  nothing and says so.
 
 The optional `client` object is reduced server-side before it is written into
 the report, so a client cannot inflate a report with arbitrary content.
@@ -1370,6 +1384,10 @@ The events route replays the whole log and then follows it as server-sent events
 `data: {"type": "log", "line": "..."}` per line, then `data: {"type": "end", "ok",
 "installed", "failed", "error"}`, with `: keepalive` comments between; it is a 404
 when no install was ever started for that plugin.
+
+### `POST /api/models/convert`
+
+Scope `models:write`. Body `{"model": "<name>", "mode": "copy" | "in_place"}`. Converts a model whose weight types llama.cpp cannot read (see [models.md](models.md#weight-formats-llamacpp-cannot-read)) as a job and returns `{"job_id": "..."}`; follow it at `GET /api/jobs/{job_id}/events`. `copy` writes a converted copy beside the model file and registers it; `in_place` replaces the file once the new one is written and checked. The last progress event has phase `done` and the `name` of the model to load. `409` when the model needs no conversion or a conversion is running. In `GET /api/models`, such a model carries `conversion: "needed"`, and `POST /api/models/load` answers `{"status": "confirm_required", "reason": "needs_conversion"}` instead of loading it.
 
 ### `POST /api/models/packages/plan` / `POST /api/models/packages/install` / `GET /api/models/packages/install/events`
 
@@ -1488,7 +1506,7 @@ and `vector_dim`.
 | `POST /api/rag/collections/{name}/repair` | Re-index every rebuildable document (mirrors `localm rag repair`). Upload-only documents cannot be rebuilt (the uploaded bytes are never retained) and are reported, not silently dropped. Returns `{"needs_confirm": true, ...}` instead of starting a job when repairing without embeddings would remove existing vectors; re-POST with `confirm: true` to proceed (without it, an embedder that fails part way ends the job with an error and leaves the existing embeddings in place). The job log names the sources that no longer exist on disk. Body: `embed` (default true), `confirm`. Returns `{"job_id": ...}` otherwise; 400 when the collection has no documents or every document was uploaded. For a key other than the owner's, each source is re-checked against that key's indexing policy, as `.../add` checks it; a refused source is skipped and named in the job log. |
 | `POST /api/rag/collections/{name}/remove-doc` | Remove one indexed document (`{"path": ...}`) from a collection. Returns `{"status": "removed", "path"}`; 404 if it is not indexed there. |
 | `POST /api/rag/extract` | Extract plain text from an uploaded chat attachment, entirely in memory (30 MB cap). Body: `filename`, `content_b64`, `max_chars` (omit for the whole text; otherwise clamped to 500 to 200000). Returns `{"filename", "text", "chars", "truncated"}`; 400 for invalid base64, 413 over 30 MB, 422 when no text can be extracted. Not used by collection indexing. The GUI's Chat and Coder attachments use `POST /api/chat/extract` instead: the same request and answer, served by the built-in chat plugin (`chat` scope), so it works without this plugin. |
-| `GET /api/rag/rerank` | Whether Knowledge results are reranked. Returns `{"enabled", "installed", "model", "candidates", "note"}`: the `rag_rerank` setting, the registered reranker names, the reranker a query would use (null when none), how many hits it would see, and why a wanted rerank cannot run. Never loads a model. |
+| `GET /api/rag/rerank` | Whether Knowledge results are reranked. Returns `{"enabled", "installed", "model", "candidates", "note", "configured", "can_change"}`: the `rag_rerank` setting, the registered reranker names, the reranker a query would use (null when none), how many hits it would see, why a wanted rerank cannot run, the `rag_rerank_model` setting ("" when none is named; a key without owner rights gets "(set by the owner)" for a value that is not a registered model name) and whether the caller may change these settings (`config:write`). Never loads a model. |
 | `GET /api/rag/embedding` | Current embedding-model config and availability: `{"model", "default", "internal", "installed", "dim", "error", "gpu_fallback_reason", "status", "can_download"}`, with `status` one of `ready`, `not_installed` and `unknown`. Never loads a model; 504 if the embedder state cannot be read. A non-owner caller gets a withheld/generic answer for a model that is not one of localm's known internal ones or a registered model. |
 | `POST /api/rag/embedding/download` | One-time download of the currently-configured embedding model, for when it is not on disk yet (it is fetched automatically on first use only under `net_mode: allow`, so under `ask` this is how it gets downloaded, and under `off` it works with `net_allow_model_downloads` on). Needs `config:write` - the same scope that governs `net_mode` itself. Writes nothing to config; `net_mode: off` refuses it with a 409 unless `net_allow_model_downloads` is on. Returns `{"job_id", "model"}`, or `{"status": "already_installed", "model"}` when the model is on disk; 403 without `config:write`, 409 when the configured model is not one of the internal downloadable ones. See [network.md](network.md). |
 | `POST /api/rag/embedding` | Select the embedding model (and install it, if it is one of localm's known internal models and not yet on disk). Two-step by `confirm`: without it, this is a dry run - no job starts, and the response is `{"needs_confirm": true, "model", "collections", "note"}` describing what switching would affect. Re-POST with `confirm: true` to actually switch; that starts a job and returns `{"job_id": ...}`. Changing the model requires an owner (admin-scoped) key (403 otherwise, for the dry run too); an empty `model`, and a model that cannot be the embedding model (the same refusal as `PATCH /v1/config`), are a 400, and a second setup while one is running is a 409. |

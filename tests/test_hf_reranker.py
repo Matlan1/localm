@@ -14,6 +14,7 @@ import importlib.util
 import json
 
 import pytest
+from pathlib import Path
 
 from localm.config import load_registry
 from localm.inference import reranker
@@ -491,6 +492,40 @@ class TestFailedRestart:
             reranker.get_reranker(hf.model_path)
         assert "worker exited during load" in str(again.value)
         assert hf._backend.loads == 1
+
+    def test_a_failed_restart_leaves_a_load_notice(self, tmp_path):
+        from localm.inference import load_notices
+        load_notices.reset()
+        hf = self._resident(tmp_path)
+        with pytest.raises(reranker.RerankerUnavailableError):
+            hf.rerank([("q", "d")])
+        try:
+            notice = load_notices._NOTICES[Path(hf.model_path).name]
+            assert "worker exited during load" in notice.reason
+            assert notice.kind == "reranker"
+        finally:
+            load_notices.reset()
+
+    def test_a_restart_that_works_clears_the_notice_of_the_earlier_failure(self, tmp_path):
+        from localm.inference import load_notices
+        from localm.inference.backends.base import ModelRefusedError
+        load_notices.reset()
+        hf = self._resident(tmp_path)
+        name = Path(hf.model_path).name
+        load_notices.record(name, ModelRefusedError("worker exited during load"),
+                            fingerprint="f", kind="reranker")
+
+        class _Restarts(_FailingBackend):
+            def load(self):
+                self.loads += 1
+
+        hf._backend = _Restarts()
+        try:
+            hf._restart()
+            assert hf._backend.loads == 1
+            assert name not in load_notices._NOTICES
+        finally:
+            load_notices.reset()
 
 
 def _build_reward_model(folder):

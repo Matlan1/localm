@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The job card reads on both themes (the address uses the accent token, Stop is
-// the themed danger button) and a turn that reasoned and then called a tool
+// The job card reads on both themes (the address uses the theme's link colour,
+// Stop is the themed danger button) and a turn that reasoned and then called a tool
 // shows "Thoughts", not "Thinking...", once it is over.
 
 import { test } from "node:test";
@@ -10,13 +10,14 @@ import { loadApp } from "./harness.mjs";
 
 const css = readFileSync(new URL("../localm/plugins/gui/static/style.css", import.meta.url), "utf8");
 
-test("the job card's address is an accent-coloured link and Stop is the themed danger button", () => {
+test("the job card's address is a link in the theme's link colour and Stop is the themed danger button", () => {
   const { window } = loadApp();
   const row = window.buildCoderJobRow({ id: "job_s", label: "x", state: "running",
     disposition: "with_run", ports: [{ url: "http://localhost:8080" }] });
   const link = row.querySelector(".job-addresses a");
   assert.ok(link && row.classList.contains("coder-job"));
-  assert.match(css, /\.coder-job \.job-addresses a \{ color: var\(--accent\); \}/);
+  assert.match(css, /:where\(a:any-link\) \{ color: var\(--link\); \}/);
+  assert.doesNotMatch(css, /\.job-addresses a[^{]*\{[^}]*color:/);
   const stop = row.querySelector("button[data-action=stop]");
   assert.ok(stop.classList.contains("btn-secondary") && stop.classList.contains("btn-danger"),
             "Stop must carry the themed button classes: " + stop.className);

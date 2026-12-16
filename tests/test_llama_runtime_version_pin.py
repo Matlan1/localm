@@ -61,7 +61,7 @@ def test_provision_returns_the_tag_it_installed(monkeypatch, tmp_path, home):
                         lambda tag, repo=sl._UPSTREAM_REPO: _release_listing(tag))
     monkeypatch.setattr(sl, "_fetch_verified", lambda url, target, sha, what: None)
 
-    assert sl._provision_backend("vulkan", tmp_path, None, False) == sl._PINNED_TAG
+    assert sl._provision_backend("vulkan", tmp_path, None, False) == sl.machine_release_tag()
 
 
 def test_recording_the_tag_costs_no_release_lookup_at_all(monkeypatch, tmp_path, home):
@@ -85,9 +85,9 @@ def test_recording_the_tag_costs_no_release_lookup_at_all(monkeypatch, tmp_path,
 
     tag = sl._provision_backend("vulkan", tmp_path, None, False)
 
-    assert tag == sl._PINNED_TAG
+    assert tag == sl.machine_release_tag()
     assert calls == [], "a default provision must not resolve upstream's newest"
-    assert listings == [sl._PINNED_TAG], (
+    assert listings == [sl.machine_release_tag()], (
         f"exactly one asset listing, for the pin; got {listings}")
 
 
@@ -185,7 +185,7 @@ def test_tag_for_installs_the_confirmed_pin_with_no_user_choice(monkeypatch, hom
         lambda: pytest.fail("the default path must not query upstream at all"))
     assert sl.pinned_tag() is None
     assert sl.tracks_latest() is False
-    assert sl._tag_for("vulkan") == sl._PINNED_TAG
+    assert sl._tag_for("vulkan") == sl.machine_release_tag()
 
 
 def test_tag_for_tracks_latest_only_when_the_user_opted_in(monkeypatch, home):
@@ -444,9 +444,9 @@ def test_an_unsafe_pin_STORED_IN_CONFIG_never_reaches_a_url(planted, monkeypatch
 
     tag = sl._provision_backend("vulkan", tmp_path, None, False)
 
-    assert resolved == [sl._PINNED_TAG], (
+    assert resolved == [sl.machine_release_tag()], (
         f"the planted value must never be resolved against; got {resolved}")
-    assert tag == sl._PINNED_TAG
+    assert tag == sl.machine_release_tag()
     assert planted not in "".join(resolved)
     assert "ignoring the stored llama.cpp pin" in capsys.readouterr().out, (
         "an ignored pin must be said out loud, not silently dropped")
@@ -706,9 +706,9 @@ def test_cli_bare_run_records_the_resolved_tag(monkeypatch, tmp_path, cli_runner
     res = cli_runner.invoke(sl.main, ["-y"])
 
     assert res.exit_code == 0, res.output
-    assert sl._provisioned_build(target) == sl._PINNED_TAG
+    assert sl._provisioned_build(target) == sl.machine_release_tag()
     assert [(e["backend"], e["tag"]) for e in sl.runtime_history()] == [
-        ("vulkan", sl._PINNED_TAG)]
+        ("vulkan", sl.machine_release_tag())]
 
 
 def _updater_argv():
@@ -760,8 +760,8 @@ def test_update_reprovision_actually_reprovisions_when_backend_matches(
     res = cli_runner.invoke(sl.main, _updater_argv())
 
     assert res.exit_code == 0, res.output
-    assert tags == [sl._PINNED_TAG], "the updater's re-invocation must resolve a release"
-    assert sl._provisioned_build(target) == sl._PINNED_TAG, (
+    assert tags == [sl.machine_release_tag()], "the updater's re-invocation must resolve a release"
+    assert sl._provisioned_build(target) == sl.machine_release_tag(), (
         "a 'runtime'-class update must actually re-provision, not keep the old build")
 
 
@@ -803,7 +803,7 @@ def test_cli_tag_default_returns_to_the_confirmed_pin(monkeypatch, tmp_path, cli
 
     assert res.exit_code == 0, res.output
     assert sl.tracks_latest() is False and sl.pinned_tag() is None
-    assert tags == [sl._PINNED_TAG], "and it installs the confirmed build"
+    assert tags == [sl.machine_release_tag()], "and it installs the confirmed build"
 
 
 # --------------------------------------------------------------------------- #
@@ -835,7 +835,7 @@ def test_check_runtime_update_compares_against_the_confirmed_pin_by_default(
     result = sl.check_runtime_update()
 
     assert result == {"installed": True, "backend": "vulkan", "current": "b10300",
-                      "target": sl._PINNED_TAG, "newer": True, "pinned": None,
+                      "target": sl.machine_release_tag(), "newer": True, "pinned": None,
                       "previous": None}
 
 
@@ -855,12 +855,12 @@ def test_check_runtime_update_compares_against_latest_when_tracking(
 
 def test_check_runtime_update_reports_up_to_date_when_matching(monkeypatch, tmp_path, home):
     monkeypatch.setattr(sl, "_repo_runtime_lib", lambda: tmp_path)
-    sl._record_provisioned_backend(tmp_path, "vulkan", build=sl._PINNED_TAG)
+    sl._record_provisioned_backend(tmp_path, "vulkan", build=sl.machine_release_tag())
 
     result = sl.check_runtime_update()
 
     assert result["newer"] is False
-    assert result["current"] == result["target"] == sl._PINNED_TAG
+    assert result["current"] == result["target"] == sl.machine_release_tag()
 
 
 def test_check_runtime_update_prefers_the_pin_over_a_release_lookup(
@@ -917,4 +917,4 @@ def test_check_runtime_update_never_raises_on_an_unreadable_config(monkeypatch, 
     result = sl.check_runtime_update()
 
     assert result["pinned"] is None
-    assert result["target"] == sl._PINNED_TAG
+    assert result["target"] == sl.machine_release_tag()

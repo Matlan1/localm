@@ -5,12 +5,13 @@
 // --- ES module imports ---
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
-import { $, GIB, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
+import { bugAttachmentIds, bugAttachmentsBlocked, offerBugLeaveOut, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewFiles, stagedFiles } from "../app/bugreport-attachments.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
-import { refreshModels, showKeyGate, switchModel, toastLoadResult } from "../app/models-sidebar.js";
+import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadFailure, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
 
@@ -465,7 +466,7 @@ export async function refreshModelsPage() {
     const data = await r.json();
     models = (data && Array.isArray(data.models)) ? data.models : [];
     _modelsSnapshot = models;
-    _showScanMarks = data.show_scan_marks !== false;
+    setScanMarkSettings(data);
   } catch (e) {
     if (myGen !== _modelsRenderGen) return;
     box.replaceChildren(el("div", "sub", t("models.loadException", { message: e.message })));
@@ -606,6 +607,8 @@ export async function refreshModelsPage() {
     }
     const integrityBadge = integrityBadgeFor(m);
     if (integrityBadge) nameLine.appendChild(integrityBadge);
+    const convertBadge = conversionBadge(m);
+    if (convertBadge) nameLine.appendChild(convertBadge);
     const visBadge = visionBadge(m.vision);
     if (visBadge) nameLine.appendChild(visBadge);
     for (const b of adapterBadgeSpecs(m)) {
@@ -743,7 +746,7 @@ export async function refreshModelsPage() {
               refreshPerfEstimate();
             }
           } catch (e) {
-            toast(t("models.use.loadFailed", { message: e.message }), true);
+            await toastLoadFailure(m.name, "models.use.loadFailed", e);
             refreshModelsPage();
           } finally { use.disabled = false; use.textContent = prevLabel; }
         };
@@ -1081,36 +1084,29 @@ const MOE_LABEL = { confirmed: "models.moe.confirmed", likely: "models.moe.likel
 const CAP_LABEL = { vision: "models.cap.vision" };
 const CAP_TITLE = { vision: "models.cap.visionTitle" };
 
-// Whether the quiet scan marks are drawn (the "Show model scan marks" setting,
-// models_show_scan_marks, sent with every /api/models answer). It hides only the
-// marks of a model checked clean, not scanned and partly checked. A finding, a scan
-// that did not finish or could not check everything, an unreadable scan result and
-// a model kept as is always show: the states the load warns about.
-let _showScanMarks = true;
-
-// How each scan state that is not a finding looks: the icon shape, the colour
-// class, and whether the mark shows with the setting off. A plain grey shield is
-// not scanned or not finished; green with a check is checked with nothing found;
-// a blue half shield is checked in part; an amber alert shield is a scan that
-// could not vouch for the model or a result that cannot be read; a dimmed alert
-// shield is a finding the user kept.
+// How each scan state that is not a finding looks: the icon shape and the colour
+// class. A plain grey shield is not scanned or not finished; green with a check is
+// checked with nothing found; a half-filled shield is partly checked; an amber
+// alert shield is a scan that could not vouch for the model or a result that cannot
+// be read; a dimmed alert shield is a finding the user kept. Which of them a list
+// draws is scanMarkShown's (models-sidebar.js).
 const SCAN_MARK_LOOK = {
-  clean: { icon: "shieldCheck", cls: "scan-mark-clean", always: false },
-  missing: { icon: "shield", cls: "", always: false },
-  stale: { icon: "shield", cls: "", always: false },
-  pending: { icon: "shield", cls: "", always: true },
-  sampled: { icon: "shieldHalf", cls: "scan-mark-partial", always: false },
-  incomplete: { icon: "shieldAlert", cls: "scan-mark-warn", always: true },
-  unreadable: { icon: "shieldAlert", cls: "scan-mark-warn", always: true },
-  kept: { icon: "shieldAlert", cls: "scan-mark-kept", always: true },
+  clean: { icon: "shieldCheck", cls: "scan-mark-clean" },
+  partial: { icon: "shieldHalf", cls: "scan-mark-partial" },
+  missing: { icon: "shield", cls: "" },
+  stale: { icon: "shield", cls: "" },
+  pending: { icon: "shield", cls: "" },
+  incomplete: { icon: "shieldAlert", cls: "scan-mark-warn" },
+  unreadable: { icon: "shieldAlert", cls: "scan-mark-warn" },
+  kept: { icon: "shieldAlert", cls: "scan-mark-kept" },
 };
 
 // The small icon for a scan state that is not a finding. Its tooltip and its
-// accessible name are the state's label, detail lines and hint. Null while the
-// marks are switched off, unless the state always shows or *always* is set.
+// accessible name are the state's label, detail lines and hint. Null when lists
+// do not draw it, unless *always* is set.
 function integrityMark(state, labelKey, lines, hintKey, vars, always) {
   const look = SCAN_MARK_LOOK[state];
-  if (!_showScanMarks && !look.always && !always) return null;
+  if (!always && !scanMarkShown(state)) return null;
   const label = t(labelKey);
   const text = label + "\n" + (lines.length ? lines.join("\n") + "\n" : "") + "\n" + t(hintKey, vars);
   const mark = iconEl(look.icon, look.cls ? "scan-mark " + look.cls : "scan-mark");
@@ -1157,12 +1153,13 @@ function integrityDescribe(m) {
   if (res.state === "stale") return d("stale", "models.integrity.notScanned", [], "models.integrity.staleHint");
   if (res.state === "pending") return d("pending", "models.integrity.pending", [], "models.integrity.pendingHint");
   if (res.state !== "fresh") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
-  if (res.verdict === "sampled") return d("sampled", "models.integrity.sampled", res.sampled || [], "models.integrity.sampledHint");
   if (res.verdict === "incomplete") return d("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint");
   if (res.verdict === "clean") {
     const on = scannedOn(res.scanned_at);
-    return d("clean", "models.integrity.clean", on ? [t("models.integrity.scannedOn", { when: on })] : [], "models.integrity.cleanHint");
+    return d("clean", "models.integrity.clean", on ? [t("models.integrity.scannedOn", { when: on })] : [],
+      "models.integrity.cleanHint");
   }
+  if (res.verdict === "partial") return d("partial", "models.integrity.partial", res.not_judged || [], "models.integrity.partialHint");
   if (res.verdict !== "findings") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
   const lines = res.findings || [];
   if (res.acknowledged) return d("kept", "models.integrity.kept", lines, "models.integrity.keptHint");
@@ -1179,6 +1176,7 @@ function integrityBadgeFor(m, always) {
   if (d.state !== "unsafe" && d.state !== "check") {
     return integrityMark(d.state, d.labelKey, d.lines, d.hintKey, d.vars, always);
   }
+  if (!always && !scanMarkShown(d.state === "unsafe" ? "unsafe-file" : "check-file")) return null;
   const badge = el("button", "job-state " + (d.state === "unsafe" ? "st-error" : "st-warn"), t(d.labelKey));
   badge.type = "button";
   badge.title = d.lines.join("\n") + "\n\n" + t(d.hintKey, d.vars);
@@ -1196,6 +1194,24 @@ function integrityBadgeFor(m, always) {
     refreshModelsPage();
   };
   return badge;
+}
+
+/** A Convert button for a model llama.cpp cannot read until it is converted,
+ *  or null for every other model. */
+function conversionBadge(m) {
+  if (m.conversion !== "needed") return null;
+  const button = el("button", "btn-secondary", t("models.convert.button"));
+  button.type = "button";
+  button.title = t("models.convert.hint");
+  button.onclick = async () => {
+    button.disabled = true;
+    const ready = await askAndConvert(m.name, t("models.convert.hint"), (pct) => {
+      button.textContent = t("models.convert.progress", { pct });
+    });
+    if (ready) toast(t("models.convert.done", { model: ready }));
+    refreshModelsPage();
+  };
+  return button;
 }
 
 // The "Integrity scan" row of the model detail: the mark (always drawn), its
@@ -1290,13 +1306,13 @@ export function vramBasisCaption(totalBytes, gpuInfo) {
  *  across every device. A rough client-side suggestion; the server's own fit
  *  badges (`m.fit`/`f.fit`) are the authoritative numbers, and a real split load
  *  applies its own per-device VRAM check (gpu_split_shortfall). Uses the same
- *  need-math as the fit badge (weights * 1.10 + ~1.5 GB overhead). Enables
+ *  need-math as the fit badge (weights * 1.10 + ~3.3 GB overhead). Enables
  *  nothing - it only points at the "Split across GPUs" control. */
 export function splitFitHint(sizeBytes, gpus) {
   if (!sizeBytes || !Array.isArray(gpus) || gpus.length < 2) return "";
   const frees = gpus.map((g) => (typeof g.free === "number" ? g.free : g.total));
   if (frees.some((f) => typeof f !== "number")) return "";
-  const need = sizeBytes * 1.10 + 1.5e9;   // same basis as the fit badge (fit_label)
+  const need = sizeBytes * 1.10 + 3.3e9;   // same basis as the fit badge (fit_label)
   const largest = Math.max(...frees);
   const total = frees.reduce((a, b) => a + b, 0);
   if (need <= largest || need > total) return "";
@@ -1435,7 +1451,11 @@ function discRepoRow(m, gpus) {
   if (fmts.includes("hf")) {
     if (m.size_bytes) {
       head.appendChild(el("span", "disc-hf-size", fmtSize(m.size_bytes)));
-      if (m.fit) head.appendChild(el("span", "fit " + m.fit, t(FIT_TEXT[m.fit])));
+      if (m.fit) {
+        const fitBadge = el("span", "fit " + m.fit, t(FIT_TEXT[m.fit]));
+        fitBadge.title = t("models.fit.estimateTitle");
+        head.appendChild(fitBadge);
+      }
       if (m.exceeds_memory) head.appendChild(el("span", "sub split-hint", t("models.fit.exceedsMemory")));
       // "fits"/"tight" already account for a configured split (the server sums
       // capacity across it - see discover.vram_capacity), so no split hint.
@@ -1645,7 +1665,7 @@ export async function discoverSearch() {
     const gpuInfo = await _gpuInfo();
     if (gen !== _discSearchGen) return;
     $("disc-vram").textContent = data.vram.total
-      ? vramBasisCaption(data.vram.total, gpuInfo)
+      ? vramBasisCaption(data.vram.fit_total || data.vram.total, gpuInfo)
       : t("models.disc.noGpuVram");
     // Show the HF-runtime hint only when HF is actually being searched and the
     // runtime is missing (backend flag comes from the server probe).
@@ -1737,7 +1757,11 @@ export async function discoverFiles(repo, filesBox, btn, gpus, detectedType) {
       const desc = `${(f.size_bytes / GIB).toFixed(1)} GB` +
         (f.n_parts > 1 ? ` (${f.n_parts} parts)` : "");
       row.appendChild(el("span", "mono", desc));
-      if (f.fit) row.appendChild(el("span", "fit " + f.fit, t(FIT_TEXT[f.fit])));
+      if (f.fit) {
+        const fitBadge = el("span", "fit " + f.fit, t(FIT_TEXT[f.fit]));
+        fitBadge.title = t("models.fit.estimateTitle");
+        row.appendChild(fitBadge);
+      }
       // "fits"/"tight" already account for a configured split, so no split hint.
       const splitHint = (f.fit === "fits" || f.fit === "tight")
         ? "" : splitFitHint(f.vram_bytes ?? f.size_bytes, gpus);
@@ -2098,7 +2122,7 @@ export async function refreshInstancesCard() {
   fitTable(box);
 }
 window.refreshInstancesCard = refreshInstancesCard;
-window.setShowScanMarks = (on) => { _showScanMarks = on !== false; };
+window.setShowScanMarks = (on, unsafe) => setScanMarkSettings({ show_scan_marks: on, show_unsafe_flag: unsafe });
 
 // File a bug report from Settings. "Save report" writes an editable markdown
 // report to the data folder (safe snapshot, optional log tail - never secrets or
@@ -2134,6 +2158,7 @@ function _showBugReview(markdown) {
   } else {
     _showBugSendAnyway(false);
     if (panel) panel.hidden = true;
+    showReviewFiles(null);
     if (preview) preview.value = "";
     if (upBtn && _bugUploadWasHidden !== null) upBtn.hidden = _bugUploadWasHidden;
     _bugUploadWasHidden = null;
@@ -2148,6 +2173,7 @@ function _showBugSendAnyway(show) {
 }
 
 function _clearBugFields() {
+  clearBugAttachments();
   $("bug-desc").value = "";
   if ($("bug-expected")) $("bug-expected").value = "";
   if ($("bug-happened")) $("bug-happened").value = "";
@@ -2176,6 +2202,8 @@ export async function submitBugReport(review) {
   // Either "what were you doing" or "what happened" alone is enough to save,
   // mirroring the server's own "description or what_happened" check.
   if (!desc && !happened) { toast(t("settings.bug.describeFirst"), true); return; }
+  const blocked = bugAttachmentsBlocked();
+  if (blocked) { toast(blocked, true); offerBugLeaveOut(() => submitBugReport(review)); return; }
   const includeLog = !!($("bug-include-log") && $("bug-include-log").checked);
   const saveBtn = $("bug-send"), upBtn = $("bug-upload");
   if (saveBtn) saveBtn.disabled = true;
@@ -2197,11 +2225,16 @@ export async function submitBugReport(review) {
       method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaders() },
       body: JSON.stringify({ description: desc, what_i_expected: expected,
-        what_happened: happened, include_log: includeLog, client }),
+        what_happened: happened, include_log: includeLog, client,
+        attachment_ids: bugAttachmentIds() }),
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.detail || r.statusText);
     const where = data.path || data.filename || t("settings.bug.unnamedReport");
+    const sentFiles = stagedFiles();
+    const filesNote = data.files_folder
+      ? " " + t("settings.bug.filesFolder", { folder: data.files_folder }) : "";
+    clearBugAttachments();
     // Stash the saved report so "Download report" can hand it to the tester.
     _lastBugReport = data.report_markdown
       ? { markdown: data.report_markdown, filename: data.filename || "bug-report.md" }
@@ -2210,9 +2243,10 @@ export async function submitBugReport(review) {
     if (review && data.report_markdown && data.report_sha256 && data.filename) {
       _reviewedBugReport = { filename: data.filename, sha256: data.report_sha256, where };
       _showBugReview(data.report_markdown);
+      showReviewFiles(sentFiles);
       if (out) {
         out.hidden = false;
-        out.textContent = t("settings.bug.reviewPrompt", { where });
+        out.textContent = t("settings.bug.reviewPrompt", { where }) + filesNote;
       }
       return;
     }
@@ -2223,7 +2257,7 @@ export async function submitBugReport(review) {
       } else {
         const maintainerSuffix = data.maintainer
           ? t("settings.bug.maintainerSuffix", { maintainer: data.maintainer }) : "";
-        out.textContent = t("settings.bug.saved", { where }) + maintainerSuffix;
+        out.textContent = t("settings.bug.saved", { where }) + maintainerSuffix + filesNote;
       }
     }
     if (!review && data.saved) _clearBugFields();
@@ -2429,6 +2463,7 @@ renderRecentErrors();
 document.addEventListener("localm:language", () => renderRecentErrors());
 if ($("recent-errors-clear")) $("recent-errors-clear").onclick = () => clearRecentGuiErrors();
 
+initBugAttachments();
 if ($("bug-send")) $("bug-send").onclick = () => submitBugReport(false);
 if ($("bug-upload")) $("bug-upload").onclick = () => submitBugReport(true);
 if ($("bug-confirm-send")) $("bug-confirm-send").onclick = () => sendReviewedBugReport();
@@ -3535,6 +3570,8 @@ function initFeedbackCard(kind) {
   const at = (part) => $(`${kind}-${part}`);
   const text = at("text"), result = at("result"), save = at("save"), upload = at("upload");
   if (!text) return;
+  const files = createAttachmentArea(kind, `sec-${kind}`);
+  files.init();
   // The saved text on review ({ filename, sha256, where, shown }) and whether
   // sending is offered. ``shown`` is the text the review box was filled with.
   let reviewed = null;
@@ -3546,6 +3583,7 @@ function initFeedbackCard(kind) {
     for (const b of buttons) b.disabled = on;
     text.readOnly = on || !!reviewed;
     at("preview").readOnly = on;
+    if (at("attach-pick")) at("attach-pick").disabled = on || !!reviewed;
   };
   const say = (message) => { result.hidden = false; result.textContent = message; };
   const layout = () => {
@@ -3553,9 +3591,11 @@ function initFeedbackCard(kind) {
     save.hidden = canUpload || !!reviewed;
     upload.hidden = !canUpload || !!reviewed;
     text.readOnly = working || !!reviewed;
+    if (at("attach-pick")) at("attach-pick").disabled = working || !!reviewed;
   };
   const close = () => {
     reviewed = null;
+    files.showReview(null);
     at("preview").value = "";
     at("anyway").hidden = true;
     layout();
@@ -3565,27 +3605,34 @@ function initFeedbackCard(kind) {
     const body = text.value.trim();
     if (reviewed) return;
     if (!body) { toast(t("settings.feedback.empty"), true); return; }
+    const blocked = files.blocked();
+    if (blocked) { toast(blocked, true); files.offerLeaveOut(() => submit(review)); return; }
     busy(true);
     try {
       const r = await fetch("/api/feedback", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders() },
-        body: JSON.stringify({ kind, text: body }),
+        body: JSON.stringify({ kind, text: body, attachment_ids: files.ids() }),
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.detail || r.statusText);
       const where = data.path || data.filename || t("settings.bug.unnamedReport");
+      const sentFiles = files.files();
+      const filesNote = data.files_folder
+        ? " " + t("settings.bug.filesFolder", { folder: data.files_folder }) : "";
+      files.clear();
       if (review && data.report_markdown && data.report_sha256 && data.filename) {
         reviewed = { filename: data.filename, sha256: data.report_sha256, where,
           shown: data.report_markdown };
         at("preview").value = data.report_markdown;
-        say(t("settings.feedback.reviewPrompt", { where }));
+        files.showReview(sentFiles);
+        say(t("settings.feedback.reviewPrompt", { where }) + filesNote);
       } else if (review) {
         result.hidden = false;
         showInlineError(result, t("settings.bug.reviewUnavailable", { where }));
       } else {
         say(t("settings.bug.saved", { where }) + (data.maintainer
-          ? t("settings.bug.maintainerSuffix", { maintainer: data.maintainer }) : ""));
+          ? t("settings.bug.maintainerSuffix", { maintainer: data.maintainer }) : "") + filesNote);
         text.value = "";
       }
     } catch (e) {
@@ -3622,6 +3669,7 @@ function initFeedbackCard(kind) {
     reviewed = { filename: data.filename, sha256: data.report_sha256, where,
       shown: data.report_markdown };
     at("preview").value = data.report_markdown;
+    files.refreshReview(data.report_markdown);
     if (data.text_changed !== false) {
       say(t("settings.feedback.editChanged", { where }));
       return false;

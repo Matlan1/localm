@@ -874,7 +874,8 @@ DEFAULT_CONFIG: dict = {
     # guard, not a cost control.
     "max_tokens": 4096,
     "confirm_remove": True,   # ask before localm rm deletes files
-    "models_show_scan_marks": True,   # the quiet model-scan icons in the GUI model list
+    "models_show_scan_marks": False,  # model-scan shields and the check button in model lists
+    "models_show_unsafe_flag": True,  # the unsafe-file flag in model lists while the shields are off
     # Sidebar wordmark, shared by web GUI and desktop launcher (picker writes,
     # launcher reads). One of: local-m (LocaL white + M blue, default),
     # loca-lm (Loca white + LM blue), localm (lowercase, m blue). Console
@@ -1503,15 +1504,33 @@ def _logger():
 # (write a temp file in the same dir, fsync, then os.replace - readers see only
 # the old or the new complete file, never a torn one) and make every read
 # crash-proof (fall back to the .bak snapshot, then to the default).
-# LOCK ORDER: _rmw_lock (outer) -> <name>.lock file -> _io_lock (inner). _io_lock
-# is the leaf: nothing is acquired while it is held. Readers take only _io_lock.
+# LOCK ORDER: _rmw_lock (outer) -> <name>.lock file -> _write_lock -> _io_lock
+# (inner). _io_lock is the leaf: nothing is acquired while it is held. Readers
+# take only _io_lock.
 _io_lock = threading.RLock()
+
+# Serializes the writes of config.json and registry.json within this process.
+# Held across a write's whole wait for a file another program holds open, while
+# _io_lock is released during that wait (_pause_releasing_io_lock). LOCK ORDER:
+# _rmw_lock -> <name>.lock file -> _write_lock -> _io_lock.
+_write_lock = threading.RLock()
+_io_lock_free = threading.Condition(_io_lock)
+
+
+def _pause_releasing_io_lock(seconds: float) -> None:
+    """Sleep *seconds*. When the calling thread holds _io_lock, the lock is
+    released for the sleep, at every nesting level, and taken back after it."""
+    if _io_lock._is_owned():  # type: ignore[attr-defined]
+        with _io_lock_free:
+            _io_lock_free.wait(seconds)
+    else:
+        time.sleep(seconds)
 
 # Serializes update_config()/update_registry() read-modify-write callers within
 # this process; held across the cross-process lock wait, which _io_lock is not.
 # Re-entrant: a same-thread nested call passes through and fails at
 # _cross_process_lock's token check. LOCK ORDER: _rmw_lock (outer) ->
-# <name>.lock file -> _io_lock (inner).
+# <name>.lock file -> _write_lock -> _io_lock (inner).
 _rmw_lock = threading.RLock()
 
 
@@ -1815,7 +1834,7 @@ def _copy_to_backup(path: Path, bak: Path) -> None:
                 if attempt == _REPLACE_RETRIES - 1 or not _is_transient_permission_error(e):
                     raise
                 _transient_backoff(attempt)
-        _replace_atomic(tmp, bak)
+        _replace_atomic(tmp, bak, pause=_pause_releasing_io_lock)
     except BaseException:
         try:
             tmp.unlink()
@@ -1859,7 +1878,7 @@ def _atomic_write_json(path: Path, data) -> None:
                     # recovered from: keep it under its own name instead.
                     kept = path.with_name(
                         f"{path.name}.unreadable-{time.strftime('%Y%m%d-%H%M%S')}")
-                    _replace_atomic(path, kept)
+                    _replace_atomic(path, kept, pause=_pause_releasing_io_lock)
                     print(f"[localm] {path.name} could not be read; kept it as "
                           f"{kept.name} and left {bak.name} unchanged.", file=sys.stderr)
                 else:
@@ -1872,7 +1891,7 @@ def _atomic_write_json(path: Path, data) -> None:
                 # real permission error), noted on stderr rather than raised.
                 print(f"[localm] note: could not refresh {path.name}.bak ({e}); "
                       "the main write still succeeded.", file=sys.stderr)
-        _replace_atomic(tmp, path)
+        _replace_atomic(tmp, path, pause=_pause_releasing_io_lock)
     except BaseException:
         # _replace_atomic consumes tmp on success; on any failure BEFORE that,
         # remove our unique temp so a failed write leaves no orphan behind.
@@ -2338,7 +2357,7 @@ def save_config(cfg: dict) -> None:
     default-value fix applies to existing installs. See _user_delta for the
     exact rules and the migration of old full-dump files."""
     ensure_dirs()
-    with _io_lock:
+    with _write_lock, _io_lock:
         previous = _read_json(CONFIG_FILE, {})
         delta = _config_for_disk(cfg, _set_keys(previous))
         _atomic_write_json(CONFIG_FILE, delta)
@@ -2388,9 +2407,9 @@ def update_config(mutator: Callable[[dict], None]) -> dict:
     load_config()/save_config() pair wherever a lost update would matter."""
     from localm import model_ids
     ensure_dirs()
-    # LOCK ORDER: _rmw_lock -> config.json.lock -> _io_lock. See
+    # LOCK ORDER: _rmw_lock -> config.json.lock -> _write_lock -> _io_lock. See
     # test_reader_is_not_blocked_by_a_writer_waiting_on_the_cross_process_lock.
-    with _rmw_lock, _cross_process_lock(CONFIG_FILE) as lock, _io_lock:
+    with _rmw_lock, _cross_process_lock(CONFIG_FILE) as lock, _write_lock, _io_lock:
         cfg = copy.deepcopy(DEFAULT_CONFIG)   # deep: see load_config (nested dicts)
         stored, read_ok = _read_json_checked(CONFIG_FILE, {})
         if not read_ok:
@@ -2513,7 +2532,7 @@ def save_registry(reg: dict) -> None:
     ensure_dirs()
     model_ids.ensure_ids(reg)
     model_ids.follow_bases(reg, model_ids.build_index(reg))
-    with _io_lock:
+    with _write_lock, _io_lock:
         _atomic_write_json(REGISTRY_FILE, reg)
     _refill_after_write()
 
@@ -2551,9 +2570,9 @@ def update_registry(mutator: Callable[[dict], None]) -> dict:
     beyond the atomic write it already has.)"""
     from localm import model_ids
     ensure_dirs()
-    # LOCK ORDER: _rmw_lock -> registry.json.lock -> _io_lock. See
+    # LOCK ORDER: _rmw_lock -> registry.json.lock -> _write_lock -> _io_lock. See
     # test_reader_is_not_blocked_by_a_writer_waiting_on_the_cross_process_lock.
-    with _rmw_lock, _cross_process_lock(REGISTRY_FILE) as lock, _io_lock:
+    with _rmw_lock, _cross_process_lock(REGISTRY_FILE) as lock, _write_lock, _io_lock:
         reg, state = _read_json_state(REGISTRY_FILE, {})
         if state == READ_UNREADABLE:
             # Same refusal as update_config, and the loss here is worse: this

@@ -122,7 +122,6 @@ def test_every_music_entry_is_classified_as_music_by_the_one_classifier(reg):
 def test_the_music_list_names_the_safetensors_files_it_cannot_run(reg):
     out = {u["name"]: u["reason"] for u in native_models.unsupported_music(reg)}
     assert out == {"ace_step_transformer": native_models.ACESTEP_V1_REASON,
-                   "ace_step_v1_3.5b.safetensors": native_models.ACESTEP_V1_REASON,
                    "acestep-v15-dit-safetensors": native_models.ACESTEP_15_SAFETENSORS_REASON}
 
 

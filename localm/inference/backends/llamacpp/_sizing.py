@@ -25,8 +25,9 @@ import logging
 import os
 import re
 import sys
+import threading
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 from localm.console import console
 from localm.vram import VRAM_OVERHEAD_BYTES
@@ -60,6 +61,10 @@ def embedder_ctx_reservation_bytes() -> int:
 # Free system RAM an auto full-offload load must have beyond its host-resident
 # weights for them to be read into memory instead of memory-mapped.
 HOST_RAM_HEADROOM_BYTES = 2 * 1024 ** 3
+
+# Free system RAM a growing context, and a host copy of KV state, leave beyond
+# what they take.
+CTX_RAM_MARGIN_BYTES = 256 * 1024 ** 2
 
 # Bytes per vocabulary entry per batch row of the MTP draft context: its
 # logits (4) and the buffers of its backend draft sampler (8).
@@ -284,6 +289,19 @@ VRAM_MARGIN_STEP_BYTES = 256 * 1024 ** 2
 VRAM_MARGIN_MAX_SHARE = 0.25
 
 
+# The idle video memory budget the parent read for this load, handed to the
+# worker (:func:`set_idle_cap_handoff`); None reads it where the sizing runs.
+_idle_cap_handoff: Optional[int] = None
+
+
+def set_idle_cap_handoff(cap: Optional[int]) -> None:
+    """Make *cap* bytes (the idle video memory budget the parent read for the
+    GPU this process loads on) the cap every sizing in this process uses; None
+    (or anything but a positive int) reads it again where the sizing runs."""
+    global _idle_cap_handoff
+    _idle_cap_handoff = cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else None
+
+
 def vram_margin_cap(total: Optional[int]) -> Optional[int]:
     """The largest learned margin for a GPU with *total* bytes of video
     memory: ``VRAM_MARGIN_MAX_SHARE`` of it; None when *total* is not a
@@ -302,12 +320,7 @@ def capped_vram_margin(margin: int, cap: Optional[int]) -> tuple[int, bool]:
     return (cap, True) if margin > cap else (int(margin), False)
 
 
-def learned_vram_margin(margin: int, budget: int, usage: int) -> int:
-    """*margin* raised, when it is smaller, to the gap between *budget* and
-    *usage* (the Windows video memory budget the context gate read before a
-    context creation that pushed memory out of VRAM, and the usage that
-    creation was to reach) plus :data:`VRAM_MARGIN_STEP_BYTES`."""
-    return max(int(margin), int(budget) - int(usage) + VRAM_MARGIN_STEP_BYTES)
+
 
 
 def describe_mmap_decision(setting, decision: MmapDecision) -> str:
@@ -381,12 +394,6 @@ def grow_fits(charge: int, free: int) -> bool:
     return charge <= free
 
 
-def grow_shortfall(charge: int, free: int) -> int:
-    """The bytes by which *charge* exceeds *free* (0 when it fits, see
-    :func:`grow_fits`)."""
-    return max(0, charge - free)
-
-
 class VramSizingMixin:
     """VRAM measurement, preflight checks, and GPU-layer/context auto-sizing.
 
@@ -408,6 +415,7 @@ class VramSizingMixin:
     model_path: str
     n_ctx: int
     n_gpu_layers: int
+    n_ctx_max: Optional[int]
 
     # Rough VRAM headroom for KV cache + compute buffers beyond model weights,
     # single-sourced from localm.vram.
@@ -633,7 +641,95 @@ class VramSizingMixin:
                        "counts only the probe's own process and could not be "
                        "corrected)")
             return None
-        return corrected if corrected is not None else free_raw
+        return cls._within_idle_cap(corrected if corrected is not None else free_raw, total)
+
+    # ``(cap, held, source)`` of the last :meth:`_within_idle_cap` reading that
+    # lowered a free figure, None when the last one did not.
+    _idle_cap_note: Optional[tuple] = None
+    # The note of the last :meth:`_within_idle_cap` of the calling thread.
+    _idle_cap_thread = threading.local()
+
+    @classmethod
+    def _idle_vram_cap(cls, total: Optional[int]) -> Optional[tuple[int, str]]:
+        """``(cap, source)``: the most dedicated video memory Windows lets a
+        process keep resident on the adapter a load runs on (*total* its
+        device's VRAM in bytes), at most *total*, and where it was read; the
+        parent's handed-over figure when this process was given one. None off
+        Windows and when no reader holding little video memory can read the
+        adapter's budget (``gpu_usage.adapter_idle_budget``, through the probe
+        daemon when this process holds more than that). Never raises."""
+        if not isinstance(total, int) or total <= 0:
+            return None
+        handed = _idle_cap_handoff
+        if isinstance(handed, int) and handed > 0:
+            return min(total, handed), "handed over by the parent"
+        try:
+            from localm.gpu_usage import adapter_idle_budget
+            from localm.inference.backends.llamacpp import _loader
+            reading = adapter_idle_budget(total, remote=_loader.adapter_budgets_isolated)
+        except Exception as e:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("idle video memory budget unavailable (%s)", type(e).__name__)
+            return None
+        if reading is None:
+            return None
+        source = reading.source + (" (a higher budget read earlier)" if reading.raised else "")
+        return min(total, reading.budget), source
+
+    @classmethod
+    def fit_ceiling(cls, total: Optional[int]) -> Optional[int]:
+        """*total*, the video memory of the GPU a load runs on, lowered to the
+        most of it Windows lets a process keep resident on that adapter
+        (:meth:`_idle_vram_cap`, the figure a load is planned against), for a
+        badge that grades a file against the card. *total* unchanged where that
+        budget is not readable, off Windows, and for a combined total of
+        several GPUs. Never raises."""
+        if not isinstance(total, int):
+            return total
+        found = cls._idle_vram_cap(total)
+        return min(total, found[0]) if found is not None else total
+
+    def _idle_cap_for_worker(self, gpu_layers: int,
+                             total: Optional[int] = None) -> Optional[int]:
+        """The idle video memory budget (:meth:`_idle_vram_cap`) in bytes of the
+        GPU a load with *gpu_layers* layers on it runs on, read while this
+        process holds none, for the worker's context gate; None for a CPU-only
+        load and where it is not readable. *total* is that device's VRAM in
+        bytes when the caller already holds it; without it the device is
+        probed."""
+        if gpu_layers == 0:
+            return None
+        if not total:
+            total = self._total_vram_bytes()
+        found = self._idle_vram_cap(total)
+        return found[0] if found is not None else None
+
+    @classmethod
+    def _within_idle_cap(cls, free: int, total: Optional[int]) -> int:
+        """*free* bytes less what the card holds beyond the idle video memory
+        budget (:meth:`_idle_vram_cap`): ``total - cap``, as a buffer past the
+        budget lands in shared system memory whatever the driver still reports
+        free. *free* unchanged, and the reason logged at DEBUG, where the cap is
+        not readable or is at least *total*; never below 0. The bytes it takes
+        off are kept in ``_idle_cap_note`` and, for the calling thread, in
+        ``_idle_cap_thread.note``."""
+        from localm.debuglog import logger as _dbg
+        cls._idle_cap_note = None
+        cls._idle_cap_thread.note = None
+        found = cls._idle_vram_cap(total)
+        if found is None or total is None:
+            _dbg.debug("free-vram read: no idle video memory budget, sized against the "
+                       "driver's free figure")
+            return free
+        cap, source = found
+        held = int(total) - cap
+        if held <= 0:
+            return free
+        cls._idle_cap_note = (cap, held, source)
+        cls._idle_cap_thread.note = cls._idle_cap_note
+        _dbg.debug("free-vram read: %d bytes free less %d bytes the idle video memory "
+                   "budget (%d of %d bytes, %s) takes off", free, held, cap, total, source)
+        return max(0, free - held)
 
     @staticmethod
     def _device_global_free_bytes(total: Optional[int]) -> Optional[int]:
@@ -767,6 +863,10 @@ class VramSizingMixin:
         A 2+-GPU load with no combined reading is therefore unmeasurable rather
         than sized against one of its devices.
 
+        With ``devices`` 1 (the one discrete GPU beside integrated ones) *free*
+        is lowered by the idle video memory budget (:meth:`_within_idle_cap`);
+        on 2+ devices it is the summed driver reading.
+
         Never raises: a failure to fetch a combined reading is surfaced at
         debug and answered as "no combined reading"."""
         from localm.inference.backends.llamacpp import _loader
@@ -782,6 +882,8 @@ class VramSizingMixin:
                 devices = info.get("devices") or 0
                 if devices < 1 or free is None or total is None:
                     return None, None, 0
+                if devices == 1:
+                    free = cls._within_idle_cap(int(free), int(total))
                 return int(free), int(total), int(devices)
             from localm.discover import GPU_PROBE_OK, vram_capacity
             try:
@@ -1296,19 +1398,19 @@ class VramSizingMixin:
         """The context ceiling of a load placed by *placement*: with ctx_auto,
         the largest window every device still holds once the configured
         embedder's expected footprint is shared among them
-        (``Placement.max_ctx``), clamped to ``_AUTO_CTX_MAX`` unless
-        n_ctx_max is 0, rounded down to whole KiB of tokens and floored at
-        ``_AUTO_CTX_MIN`` and :meth:`_ctx_reserve_tokens`; without ctx_auto,
-        n_ctx_max as configured. A placement that leaves layers on the CPU is
-        also held to the window whose KV cache for those layers fits free
-        system RAM (:meth:`_ram_ctx_tokens`), the reserved window included.
+        (``Placement.max_ctx``), rounded down to whole KiB of tokens and
+        floored at ``_AUTO_CTX_MIN`` and :meth:`_ctx_reserve_tokens`; without
+        ctx_auto, n_ctx_max as configured. A placement that leaves layers on
+        the CPU is also held to the window whose KV cache for those layers fits
+        free system RAM (:meth:`_ram_ctx_tokens`), the reserved window
+        included. The ceiling is then the larger of that window and the window
+        whose whole KV cache fits free system RAM (:meth:`_ceiling_past_vram`).
         None for a model that keeps no KV cache."""
         if self._keeps_no_kv_cache():
             return None
         n_ctx_max = getattr(self, "n_ctx_max", None)
         if not getattr(self, "ctx_auto", False):
             return n_ctx_max
-        unlimited = n_ctx_max == 0
         share = -(-embedder_ctx_reservation_bytes() // max(1, len(placement.loads)))
         tokens = placement.max_ctx(self.n_ctx, reserve_each=share)
         if tokens is None:
@@ -1333,12 +1435,10 @@ class VramSizingMixin:
                     floor = min(floor, (ram // 1024) * 1024)
                     source += " and free RAM"
         tokens = (tokens // 1024) * 1024
-        if not unlimited:
-            tokens = min(self._AUTO_CTX_MAX, tokens)
         tokens = int(max(self._AUTO_CTX_MIN, floor, tokens))
-        extra = "; no max (n_ctx_max=0)" if unlimited else ""
+        tokens, source = self._ceiling_past_vram(tokens, placement.n_gpu_layers, source)
         console.print(f"[dim]  ctx auto : window may grow to {tokens:,} tokens "
-                      f"({source}{extra})[/dim]")
+                      f"({source})[/dim]")
         return tokens
 
     @staticmethod
@@ -1620,6 +1720,20 @@ class VramSizingMixin:
             draft = int(getattr(self, "_draft_kv_per_token_cached", 0) or 0)
         return (self._mtp_draft_kv_per_token() + self._mtp_draft_score_per_token()
                 + draft)
+
+    def _spec_kv_ram_per_token(self) -> int:
+        """Bytes per token of context the draft model's KV cache takes in system
+        RAM: its KV bytes per token while a draft model is configured, not on
+        the GPU (``draft_model_on_gpu`` False) and, once the model is loaded,
+        still held by its draft source (``_llm._source.loaded``), else 0."""
+        if getattr(self, "draft_model_on_gpu", True):
+            return 0
+        source = getattr(getattr(self, "_llm", None), "_source", None)
+        if source is not None and not getattr(source, "loaded", True):
+            return 0
+        if not self._draft_model_charge_bytes():
+            return 0
+        return int(getattr(self, "_draft_kv_per_token_cached", 0) or 0)
 
     def _mtp_draft_score_per_token(self) -> int:
         """The MTP draft context's attention-score bytes per token of context
@@ -2103,7 +2217,10 @@ class VramSizingMixin:
         so without the input-layer tensors and the routed experts this load's
         n_cpu_moe pins; only the offloaded fraction of them below 99 layers),
         plus the KV cache for ``self.n_ctx`` tokens, plus ``overhead``
-        (:meth:`_gpu_fixed_bytes`)."""
+        (:meth:`_gpu_fixed_bytes`). On one GPU they are the runtime's figures for
+        the load (:meth:`_measured_read`) where it answers: ``need`` the device
+        bytes of weights, KV cache and compute buffers plus what no breakdown
+        shows, ``kv_cache`` the context's, ``overhead`` the rest."""
         free, total, split_devices = self._split_free_total_bytes()
         if free is None:
             free = self._free_vram_bytes()
@@ -2111,6 +2228,12 @@ class VramSizingMixin:
                 return None
             total = self._total_vram_bytes()
             split_devices = 1   # single-device reading - the flat overhead
+        if split_devices == 1 and gpu_layers > 0:
+            figures = self._measured_read(gpu_layers, self._load_n_cpu_moe(), int(self.n_ctx))
+            if figures is not None:
+                extra = self._measured_extra_bytes(figures.compute)
+                return (figures.device + extra, free, total, split_devices,
+                        figures.context, figures.compute + extra)
         model_bytes = self._effective_model_bytes_for_vram()
         kv_cache = self.n_ctx * self._kv_bytes_per_token()
         if gpu_layers >= self._DEFAULT_GPU_LAYERS:
@@ -2189,7 +2312,7 @@ class VramSizingMixin:
     def _vram_margin(self) -> int:
         """The dedicated video memory a context must leave free below the
         Windows video memory budget: the ``vram_margin`` this load was given or
-        learned since (``learned_vram_margin``), at least
+        learned since from a crash, at least
         :data:`VRAM_MARGIN_BYTES`. 0 means none was learned: the budget is not
         checked."""
         given = getattr(self, "vram_margin", None)
@@ -2237,8 +2360,9 @@ class VramSizingMixin:
 
         A charge of zero or less (a shrink, or a same-size recreate with the KV
         cache in VRAM and no larger compute buffer) answers True. The only limit
-        is the free VRAM read now (:func:`grow_fits`); this process's Windows
-        video memory budget is not consulted.
+        is the free VRAM read now less what Windows moved of this model out of
+        VRAM (:meth:`_free_vram_to_grow`, :func:`grow_fits`); this process's
+        Windows video memory budget is not consulted.
 
         The charge depends on WHERE the currently-resident KV lives. When it is
         in VRAM, only the NET growth is charged: recreation frees that KV back to
@@ -2263,9 +2387,7 @@ class VramSizingMixin:
         # Combined split budget first (per-layer KV spreads across the split
         # devices with the weights - see _check_vram). Inside the worker the
         # helper answers (None, None, 0) without probing.
-        free, _split_total, _split_devices = self._split_free_total_bytes()
-        if free is None:
-            free = self._free_vram_bytes()
+        free = self._free_vram_to_grow(settle=True)
         if free is None:
             return None  # can't measure (no torch / no GPU) - keep the default (VRAM)
         parts = self._ctx_grow_charge(n_ctx, current_ctx, gpu_layers)
@@ -2281,9 +2403,12 @@ class VramSizingMixin:
         self._grow_prediction = (int(n_ctx), int(free), int(charge), bool(in_vram))
         if _dbg.isEnabledFor(logging.DEBUG):
             measured = self._compute_target[1] if self._compute_target else None
+            from localm.gpu_usage import process_vram_budget
+            reading = process_vram_budget()
             _dbg.debug("ctx-grow fit: target=%d free=%d per_token=%d kv=%d compute=%d "
-                       "(measured %s) charge=%d kv_in_ram=%s -> KV in %s", n_ctx, free,
-                       per_token, kv_charge, compute, measured, charge, kv_in_ram,
+                       "(measured %s) charge=%d kv_in_ram=%s budget=%s usage=%s -> KV in %s",
+                       n_ctx, free, per_token, kv_charge, compute, measured, charge, kv_in_ram,
+                       reading[0] if reading else None, reading[1] if reading else None,
                        "VRAM" if in_vram else "system RAM")
         if in_vram:
             return True
@@ -2322,7 +2447,8 @@ class VramSizingMixin:
                    free, charge, free - charge, after if after is not None else -1, logged)
 
     def _ctx_grow_charge(self, n_ctx: int, current_ctx: int,
-                         gpu_layers: int) -> Optional[tuple[int, int, bool]]:
+                         gpu_layers: int, measure: bool = True
+                         ) -> Optional[tuple[int, int, bool]]:
         """``(kv_charge, per_token, kv_in_ram)`` for growing the live context to
         *n_ctx* tokens with *gpu_layers* layers on the GPU: the bytes of KV
         cache that must newly land in VRAM (the compute buffer is
@@ -2333,7 +2459,15 @@ class VramSizingMixin:
         The charge depends on WHERE the live KV lives (the recreate frees it
         first): in VRAM, only the NET growth over *current_ctx* is charged; in
         system RAM, the FULL target is. *current_ctx* 0 means not told, and the
-        base n_ctx stands in."""
+        base n_ctx stands in.
+
+        The figures are the runtime's own for the contexts involved
+        (:meth:`_ctx_grow_measured`) where the loaded model can read them; else
+        the estimate: the KV bytes per token of the layers on the GPU. With
+        *measure* False no context is created to read them."""
+        measured = self._ctx_grow_measured(n_ctx, current_ctx, measure)
+        if measured is not None:
+            return measured
         # Only the offloaded layers keep their KV in VRAM, so a partial load is
         # charged only its GPU share.
         per_token = self._kv_bytes_per_token()
@@ -2348,21 +2482,73 @@ class VramSizingMixin:
         charge = n_ctx * per_token if kv_in_ram else (n_ctx - current) * per_token
         return charge, per_token, kv_in_ram
 
-    def _compute_growth_bytes(self, n_ctx: int) -> int:
+    def _ctx_grow_measured(self, n_ctx: int, current_ctx: int,
+                           measure: bool = True
+                           ) -> Optional[tuple[int, int, bool]]:
+        """:meth:`_ctx_grow_charge` from the runtime's memory breakdown of a
+        context of *n_ctx* cells and of the live one (``LlamaCpp.measure_breakdown``:
+        KV cache and recurrent state on the device, of the layers that are on
+        it), plus the draft context's KV cache per token. With *measure* False
+        the figures come from the breakdowns already read
+        (``LlamaCpp.context_bytes_estimate``). Cell counts are llama.cpp's
+        padded ones (``LlamaCpp.padded_cells``). None when the loaded model
+        cannot be asked, a read fails, fewer than two sizes were read for an
+        estimate, or the model keeps no KV cache on the device; the caller
+        then charges its estimate. Never raises."""
+        llm = getattr(self, "_llm", None)
+        read: Any = getattr(llm, "measure_breakdown" if measure
+                            else "context_bytes_estimate", None)
+        if not callable(read):
+            return None
+        from . import _measured
+        from .llama import LlamaCpp
+        kv_in_ram = getattr(llm, "_offload_kqv", True) is False
+        current = max(int(current_ctx), self.n_ctx)
+        def context_bytes(cells: int) -> Optional[int]:
+            got: Any = read(cells)
+            if not measure:
+                return got
+            if got.figures is None:
+                return None
+            return _measured.device_figures(got.figures).context
+        try:
+            target_bytes = context_bytes(int(n_ctx))
+            live_bytes = 0 if kv_in_ram else context_bytes(current)
+            if target_bytes is None or live_bytes is None:
+                return None
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("context growth not read from the runtime (%s)", type(exc).__name__)
+            return None
+        cells = (LlamaCpp.padded_cells(n_ctx)
+                 - (0 if kv_in_ram else LlamaCpp.padded_cells(current)))
+        charge = max(0, target_bytes - live_bytes)
+        if charge <= 0 or cells <= 0:
+            return None
+        spec = self._spec_kv_per_token()
+        return charge + spec * cells, charge // cells + spec, kv_in_ram
+
+    def _compute_growth_bytes(self, n_ctx: int, measure: bool = True) -> int:
         """Bytes the compute buffer of a context of *n_ctx* tokens adds to the
         live context's: the buffer llama.cpp reserves for *n_ctx* cells,
         measured before the context is created (``LlamaCpp.measure_compute_buffer``),
         less the live context's logged one (all of it when that was not logged),
-        never below 0. 0 when the target cannot be measured, with one WARNING
-        per load: the charge is then the KV cache alone. Never raises."""
+        never below 0. With *measure* False it creates no measuring context
+        when the sizes measured so far give an estimate
+        (``LlamaCpp.compute_buffer_estimate``). 0 when the target cannot be
+        measured, with one WARNING per load: the charge is then the KV cache
+        alone. Never raises."""
         llm = getattr(self, "_llm", None)
-        measure = getattr(llm, "measure_compute_buffer", None)
-        if not callable(measure):
+        measure_fn = getattr(llm, "measure_compute_buffer", None)
+        if not callable(measure_fn):
             return 0
         target: Optional[int]
         live: Optional[int]
         try:
-            found = measure(int(n_ctx))
+            estimate = getattr(llm, "compute_buffer_estimate", None)
+            found = estimate(int(n_ctx)) if not measure and callable(estimate) else None
+            if found is None:
+                found = measure_fn(int(n_ctx))
             logged = getattr(llm, "compute_buffer_bytes", lambda: None)()
             target = found if isinstance(found, int) else None
             live = logged if isinstance(logged, int) else None
@@ -2470,7 +2656,7 @@ class VramSizingMixin:
         (:meth:`_cpu_held_weight_bytes`, the whole file when that count fails,
         plus :meth:`_cpu_draft_weight_bytes` and :meth:`_cpu_projector_bytes`;
         with no block on the GPU also the
-        recurrent state) and :data:`HOST_RAM_HEADROOM_BYTES`, and never fewer
+        recurrent state) and :data:`CTX_RAM_MARGIN_BYTES`, and never fewer
         than fit beside the weights without the headroom, up to
         ``_AUTO_CTX_FALLBACK``, so the answer never falls as available RAM
         rises. 0 when the weights alone leave no room; None when available RAM
@@ -2488,8 +2674,218 @@ class VramSizingMixin:
             held += self._recurrent_state_vram_bytes()
         per_token = max(1, ram_per_token)
         spare = max(0, available - held)
-        return max((spare - HOST_RAM_HEADROOM_BYTES) // per_token,
+        return max((spare - CTX_RAM_MARGIN_BYTES) // per_token,
                    min(spare // per_token, self._AUTO_CTX_FALLBACK))
+
+    def _spill_ctx_tokens(self, gpu_layers: int) -> Optional[int]:
+        """Tokens of context whose WHOLE KV cache, the draft source's KV bytes
+        per token included, fits available system RAM beside the weights a load
+        with *gpu_layers* on the GPU keeps there (:meth:`_ram_ctx_tokens`): the
+        window a context reaches with its KV cache in system RAM. None when
+        available RAM cannot be read or the model keeps no KV per token."""
+        per_token = self._kv_bytes_per_token() + self._spec_kv_per_token()
+        if per_token <= 0:
+            return None
+        return self._ram_ctx_tokens(gpu_layers, per_token)
+
+    def _host_kv_bytes(self, n_ctx: int, offload_kqv: bool) -> int:
+        """Bytes of system RAM the KV cache of an *n_ctx*-token context takes:
+        the whole KV cache and the draft source's KV when *offload_kqv* is
+        False, no layer is on the GPU or the runtime has no GPU backend
+        (``runtime_has_no_gpu``), else the share of the layers left on the CPU
+        (:meth:`_kv_shares`); and in every case the KV cache of a draft model
+        kept in system RAM (:meth:`_spec_kv_ram_per_token`)."""
+        if n_ctx <= 0:
+            return 0
+        per_token = self._kv_bytes_per_token()
+        draft_ram = int(n_ctx) * self._spec_kv_ram_per_token()
+        gpu_layers = self._ctx_gpu_layers()
+        if not offload_kqv or gpu_layers == 0 or getattr(self, "runtime_has_no_gpu", False):
+            return int(n_ctx) * (per_token + self._spec_kv_per_token()) + draft_ram
+        vram, _ram = self._kv_shares(gpu_layers)
+        return int(n_ctx) * (per_token - int(per_token * vram)) + draft_ram
+
+    def _weights_to_bring_in(self) -> int:
+        """Bytes of memory-mapped weights computed in system RAM that are not
+        resident yet and take RAM once they are read: as the worker last
+        reported them (``live_context`` ``weights_to_load``), 0 when it did
+        not. The worker measures them (``GgufWorker._weights_to_bring_in``)."""
+        context = getattr(self, "live_context", None)
+        value = context.get("weights_to_load") if isinstance(context, dict) else None
+        return int(value) if isinstance(value, int) and value > 0 else 0
+
+    def ram_holds_context(self, n_ctx: int, offload_kqv: bool, carried_tokens: int,
+                          current_ctx: int, current_offload_kqv: bool) -> str:
+        """Whether available system RAM holds a new context of *n_ctx* tokens
+        whose KV cache is placed by *offload_kqv*, replacing a live context of
+        *current_ctx* tokens placed by *current_offload_kqv* (0 when there is
+        none; its RAM share is freed by the replacement), with a host copy of
+        *carried_tokens* tokens of KV state taken before the free and released
+        after it. Charged: the copy plus the growth of the RAM share
+        (:meth:`_host_kv_bytes`), against available RAM
+        (:func:`ram_reading`) less the memory-mapped weights still to be read
+        (:meth:`_weights_to_bring_in`) and :data:`CTX_RAM_MARGIN_BYTES`,
+        never below 0: a recreate that charges nothing always fits.
+
+        Returns ``"fits"``, ``"fits_without_carry"`` (only the copy does not
+        fit) or ``"no"``. ``"fits"`` when available RAM cannot be read. Never
+        raises."""
+        try:
+            _total, available = ram_reading()
+        except Exception as exc:  # contracted not to raise - surface if it does
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("ctx RAM check: reading system RAM raised %s", type(exc).__name__)
+            return "fits"
+        if available is None:
+            return "fits"
+        room = max(0, int(available) - self._weights_to_bring_in() - CTX_RAM_MARGIN_BYTES)
+        growth = max(0, self._host_kv_bytes(n_ctx, offload_kqv)
+                     - self._host_kv_bytes(current_ctx, current_offload_kqv))
+        copy = max(0, int(carried_tokens)) * (self._kv_bytes_per_token()
+                                              + self._spec_kv_per_token()
+                                              + self._spec_kv_ram_per_token())
+        if growth + copy <= room:
+            return "fits"
+        if growth <= room:
+            return "fits_without_carry"
+        return "no"
+
+    def _vram_pushed_out(self, settle: bool = False) -> int:
+        """Bytes of the loaded model's video memory Windows holds in shared
+        system memory now instead of VRAM, read settled with *settle*. 0
+        here; the GGUF worker answers it from its own readings."""
+        return 0
+
+    def _free_vram_to_grow(self, settle: bool = False) -> Optional[int]:
+        """Free VRAM a live context may grow into: the split budget first,
+        else :meth:`_free_vram_bytes`, less :meth:`_vram_pushed_out` (read
+        settled with *settle*; at least 0). None when free VRAM cannot be
+        read. Logs the subtraction at DEBUG when something is pushed out."""
+        free, _total, _devices = self._split_free_total_bytes()
+        if free is None:
+            free = self._free_vram_bytes()
+        if free is None:
+            return None
+        out = int(self._vram_pushed_out(settle) or 0)
+        if out > 0:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("free-vram to grow: %d free less %d of this model pushed out of "
+                       "VRAM = %d", int(free), out, max(0, int(free) - out))
+        return max(0, int(free) - out)
+
+    def _vram_window_now(self, live_n_ctx: int, live_offload_kqv: bool) -> Optional[int]:
+        """The largest context, in whole KiB of tokens, that the context-growth
+        gate (:meth:`_check_context_fit`) would place with its KV cache in VRAM
+        now, grown from a live context of *live_n_ctx* tokens placed by
+        *live_offload_kqv*: the charge of growing to it
+        (:meth:`_ctx_grow_charge` for that window; the whole KV cache when the
+        live one is in system RAM) plus the compute buffer growth measured for
+        it (:meth:`_compute_growth_bytes`) within the free VRAM read now less
+        what Windows moved of this model out of VRAM (:meth:`_free_vram_to_grow`,
+        :func:`grow_fits`). The first window tried is the
+        free VRAM over the bytes per token; one that does not fit is lowered by
+        its excess over those bytes, at most four times, and *live_n_ctx* is
+        answered when none fits. None with no layer on a GPU, when free VRAM
+        cannot be read or when the model keeps no per-token KV on the GPU."""
+        gpu_layers = self._ctx_gpu_layers()
+        if gpu_layers == 0:
+            return None
+        free = self._free_vram_to_grow()
+        if free is None:
+            return None
+        parts = self._ctx_grow_charge(int(live_n_ctx), int(live_n_ctx), gpu_layers,
+                                      measure=False)
+        if parts is None:
+            return None
+        per_token = parts[1]
+        live = int(live_n_ctx)
+        base = live if live_offload_kqv else 0
+        window = ((base + max(0, int(free)) // per_token) // 1024) * 1024
+        for _ in range(4):
+            if window <= live:
+                return max(0, window)
+            grown = self._ctx_grow_charge(window, live, gpu_layers, measure=False)
+            if grown is None:
+                return None
+            kv_charge, _per_token, charged_whole = grown
+            if not live_offload_kqv and not charged_whole:
+                kv_charge += live * per_token
+            charge = kv_charge + self._compute_growth_bytes(window, measure=False)
+            if grow_fits(charge, int(free)):
+                return window
+            over = charge - int(free)
+            window = ((window - (over + per_token - 1) // per_token) // 1024) * 1024
+        return live
+
+    def live_ctx_ceiling(self, live_n_ctx: int, live_offload_kqv: bool) -> Optional[int]:
+        """The automatic context ceiling of a loaded model now, with a live
+        context of *live_n_ctx* tokens placed by *live_offload_kqv*: with a
+        layer on a GPU, the larger of the window VRAM holds now
+        (:meth:`_vram_window_now`; :attr:`ctx_vram_window` when free VRAM
+        cannot be read) and the window
+        whose whole KV cache, the
+        draft source's included, fits the available system RAM plus the RAM the
+        live context's KV cache already takes (:meth:`_host_kv_bytes`), less
+        the memory-mapped weights still to be read (:meth:`_weights_to_bring_in`)
+        and :data:`CTX_RAM_MARGIN_BYTES`, rounded down to whole KiB of tokens, at
+        most the model's trained window and never below *live_n_ctx*; with no
+        layer on a GPU (or ``runtime_has_no_gpu``), that system-RAM window
+        alone. None without ``ctx_auto``,
+        without :attr:`ctx_vram_window`, when available RAM cannot be read, or
+        when the model keeps no KV per token."""
+        if not getattr(self, "ctx_auto", False) or self.ctx_vram_window is None:
+            return None
+        per_token = (self._kv_bytes_per_token() + self._spec_kv_per_token()
+                     + self._spec_kv_ram_per_token())
+        if per_token <= 0:
+            return None
+        _total, available = ram_reading()
+        if available is None:
+            return None
+        room = (int(available) + self._host_kv_bytes(live_n_ctx, live_offload_kqv)
+                - self._weights_to_bring_in() - CTX_RAM_MARGIN_BYTES)
+        spill = (max(0, room) // per_token // 1024) * 1024
+        on_gpu = (self._ctx_gpu_layers() != 0
+                  and not getattr(self, "runtime_has_no_gpu", False))
+        if on_gpu:
+            vram = self._vram_window_now(live_n_ctx, live_offload_kqv)
+            if vram is None:
+                vram = int(self.ctx_vram_window)
+            ceiling = max(vram, spill)
+        else:
+            ceiling = spill
+        trained = self._trained_ctx()
+        if trained:
+            ceiling = min(ceiling, trained)
+        return max(int(live_n_ctx), ceiling)
+
+    # The window the last automatic ceiling found for the KV cache where the
+    # load places it, before the system-RAM window was compared
+    # (_ceiling_past_vram); None before any.
+    ctx_vram_window: Optional[int] = None
+
+    def _ceiling_past_vram(self, window: int, gpu_layers: int,
+                           source: str) -> tuple[int, str]:
+        """``(ceiling, source)`` for an automatic ceiling whose KV cache, where
+        the load places it, holds *window* tokens: the larger of *window* and
+        the window whose whole KV cache fits free system RAM
+        (:meth:`_spill_ctx_tokens` for *gpu_layers*, rounded down to whole KiB
+        of tokens; compared only when *gpu_layers* puts a layer on the GPU),
+        at most the model's trained window (:meth:`_trained_ctx`) and never
+        below ``n_ctx``. *source* gets ``", past it in free RAM"`` when the
+        system-RAM window is the larger. Sets :attr:`ctx_vram_window` to
+        *window*."""
+        self.ctx_vram_window = int(window)
+        ceiling = int(window)
+        on_gpu = gpu_layers != 0 and not getattr(self, "runtime_has_no_gpu", False)
+        spill = self._spill_ctx_tokens(gpu_layers) if on_gpu else None
+        if spill is not None and (spill // 1024) * 1024 > ceiling:
+            ceiling = (spill // 1024) * 1024
+            source += ", past it in free RAM"
+        trained = self._trained_ctx()
+        if trained:
+            ceiling = max(int(self.n_ctx), min(ceiling, trained))
+        return ceiling, source
 
     def _auto_ctx_sized(self, capped: bool = True,
                         split_budget: Optional[tuple[int, int]] = None
@@ -2585,27 +2981,45 @@ class VramSizingMixin:
                            ) -> Optional[int]:
         """The context ceiling to use for this load (auto or configured).
 
-        ctx_auto sizes the ceiling from the free memory the KV cache lands in
-        (:meth:`_auto_ctx_sized`) and prints where it came from. n_ctx_max==0
-        means the user asked for NO fixed ceiling; combined with ctx_auto that
-        lifts the conservative _AUTO_CTX_MAX safety clamp so the window can use
-        the full budget. When ctx_auto is off, n_ctx_max is used verbatim
-        (0/None already mean unlimited downstream). ``split_budget`` is passed
-        to :meth:`_auto_ctx_max`. A model that keeps no KV cache (a diffusion
-        model) gets None: its fixed window is reported by the worker at load."""
+        ctx_auto sizes the ceiling from the free memory the KV cache can use:
+        the window where the load places the KV cache (:meth:`_auto_ctx_sized`,
+        without its _AUTO_CTX_MAX clamp) or, when larger, the window whose whole
+        KV cache fits free system RAM (:meth:`_ceiling_past_vram`), and prints
+        where it came from; n_ctx_max is not read then. When ctx_auto is off,
+        n_ctx_max is used verbatim (0/None already mean unlimited downstream).
+        ``split_budget`` is passed to :meth:`_auto_ctx_sized`. A model that
+        keeps no KV cache (a diffusion model) gets None: its fixed window is
+        reported by the worker at load."""
         if self._keeps_no_kv_cache():
             return None
         if self.ctx_auto:
-            unlimited = (self.n_ctx_max == 0)
-            auto, source = self._auto_ctx_sized(capped=not unlimited,
-                                                split_budget=split_budget)
-            extra = "; no max (n_ctx_max=0)" if unlimited else ""
+            window, source = self._auto_ctx_sized(capped=False, split_budget=split_budget)
+            auto, source = self._ceiling_past_vram(window, self._ctx_gpu_layers(), source)
             console.print(
                 f"[dim]  ctx auto : window may grow to {auto:,} tokens "
-                f"({source}{extra})[/dim]"
+                f"({source})[/dim]"
             )
-            return auto
-        return self.n_ctx_max
+            return self._within_window(auto)
+        return self._within_window(self.n_ctx_max)
+
+    def _within_window(self, ceiling: Optional[int]) -> Optional[int]:
+        """*ceiling* held to the window the model is correct in
+        (:meth:`_window_limit`), which also bounds an unlimited (0 or None) one."""
+        limit = self._window_limit()
+        window = limit[0] if limit else None
+        if not window:
+            return ceiling
+        return min(ceiling, window) if ceiling else window
+
+    def _window_limit(self) -> Optional[tuple]:
+        """``(tokens or None, plain-words reason)`` from
+        ``gguf_window_limit`` for this model, memoised per instance, or None
+        when the model is correct over its whole declared context."""
+        if not hasattr(self, "_window_limit_cache"):
+            from localm.model_manager.gguf import gguf_window_limit
+            path = getattr(self, "model_path", None)
+            self._window_limit_cache = gguf_window_limit(Path(path)) if path else None
+        return self._window_limit_cache
 
     # The "offload everything" sentinel: n_gpu_layers left at this value means
     # the user did NOT pin a specific layer count, so auto may size it.
@@ -2651,23 +3065,25 @@ class VramSizingMixin:
                 value = None
             self._trained_ctx_cache = (int(value) if isinstance(value, int)
                                        and value > 0 else None)
+            limit = self._window_limit()
+            if limit and limit[0]:
+                self._trained_ctx_cache = min(self._trained_ctx_cache or limit[0], limit[0])
         return self._trained_ctx_cache
 
     def ctx_reserve_limit(self) -> tuple[Optional[int], Optional[str]]:
         """``(tokens, reason)``: the largest context window a load of this
         model may keep usable, and what sets it: "trained" (the model's
         trained window, :meth:`_trained_ctx`), "n_ctx_max" (ctx_auto off with
-        ``n_ctx_max`` set) or "auto_cap" (ctx_auto on with ``n_ctx_max`` not 0,
-        ``_AUTO_CTX_MAX``), the smallest of those that apply; ``(None, None)``
-        when none does."""
+        ``n_ctx_max`` set) or "auto_cap" (ctx_auto on, ``_AUTO_CTX_MAX``), the
+        smallest of those that apply; ``(None, None)`` when none does. It bounds
+        the window a load is planned for, not the context ceiling."""
         limits = []
         trained = self._trained_ctx()
         if trained:
             limits.append((trained, "trained"))
         n_ctx_max = getattr(self, "n_ctx_max", None)
         if getattr(self, "ctx_auto", False):
-            if n_ctx_max != 0:
-                limits.append((self._AUTO_CTX_MAX, "auto_cap"))
+            limits.append((self._AUTO_CTX_MAX, "auto_cap"))
         elif n_ctx_max:
             limits.append((int(n_ctx_max), "n_ctx_max"))
         if not limits:
@@ -2684,21 +3100,6 @@ class VramSizingMixin:
         if limit:
             want = min(want, limit)
         return max(n_ctx, want)
-
-    def _apply_moe_cpu_floor(self, budget: _AutoLayerBudget) -> _AutoLayerBudget:
-        """*budget* with ``moe_cpu_layers`` raised to the backend's
-        ``moe_cpu_floor`` (at most the model's routed-expert layers) when this
-        load chooses its own n_cpu_moe (:meth:`_trades_experts_for_context`)
-        and keeps every layer on the GPU; *budget* unchanged otherwise."""
-        floor = int(getattr(self, "moe_cpu_floor", 0) or 0)
-        if (floor <= budget.moe_cpu_layers or budget.layers < self._DEFAULT_GPU_LAYERS
-                or not self._trades_experts_for_context()):
-            return budget
-        by_layer = self._moe_expert_bytes_by_layer()
-        floor = min(floor, max(by_layer) + 1)
-        if floor <= budget.moe_cpu_layers:
-            return budget
-        return budget._replace(moe_cpu_layers=floor)
 
     def _trades_experts_for_context(self) -> bool:
         """True when this load chooses its n_cpu_moe itself for a model with
@@ -2722,15 +3123,75 @@ class VramSizingMixin:
             return self._ctx_reserve_tokens()
         return int(self.n_ctx)
 
-    def _full_offload_parts(self, split_devices: int) -> tuple[int, int, int]:
+    # Why the runtime's memory breakdown was not used, per reason, once each.
+    _measured_refusals: set = set()
+
+    def _measured_read(self, gpu_layers: int, n_cpu_moe: int, n_ctx: int):
+        """The video memory a load of this model with *gpu_layers* layers on the
+        GPU, *n_cpu_moe* layers' routed experts in system RAM and a context of
+        *n_ctx* cells holds, as the runtime reports it
+        (``_measured.Measured``), or None when it cannot be read: the host class
+        has no ``_measure_params``, the load is not on one GPU, or the runtime
+        gave no answer. A refusal is logged once per reason at WARNING and the
+        caller sizes from its estimate. Blocks for a model handle load unless
+        the figures are kept, so not for an event loop thread."""
+        build = getattr(self, "_measure_params", None)
+        if build is None:
+            return None
+        params = build(int(gpu_layers), int(n_cpu_moe), int(n_ctx))
+        if params is None:
+            return None
+        from . import _measured
+        figures, why = _measured.read(params, int(n_ctx))
+        if figures is None and why not in VramSizingMixin._measured_refusals:
+            VramSizingMixin._measured_refusals.add(why)
+            from localm.debuglog import logger as _dbg
+            from localm.inference.backends.weight_scale import weight_scale_refusal
+            report = _dbg.info if weight_scale_refusal(why) is not None else _dbg.warning
+            report("gpu sizing: the memory this load needs is not read from the "
+                   "runtime, so it is sized from estimates: %s", why)
+        return figures
+
+    def _measured_extra_bytes(self, compute: int) -> int:
+        """Video memory a load on one GPU is charged beside the weights, KV
+        cache and compute buffers of its breakdown, whose compute buffers are
+        *compute* bytes: the draft source (:meth:`_spec_extra_vram_bytes`), the
+        projector (:meth:`_projector_vram_bytes`), LoRA adapters and the
+        reserve for the GPU runtime. The reserve is
+        ``_measured.runtime_context_bytes`` where that is not 0; else whatever
+        brings *compute* up to ``_VRAM_OVERHEAD_BYTES``, and at least
+        ``_measured.RUNTIME_CONTEXT_BYTES``."""
+        from . import _measured
+        reserve = (_measured.runtime_context_bytes()
+                   or max(int(self._VRAM_OVERHEAD_BYTES) - int(compute),
+                          _measured.RUNTIME_CONTEXT_BYTES))
+        return (self._spec_extra_vram_bytes() + self._projector_vram_bytes()
+                + self._adapter_bytes() + reserve)
+
+    def _full_offload_parts(self, split_devices: int,
+                            free: Optional[int] = None) -> tuple[int, int, int]:
         """``(model, kv, overhead)`` bytes a full GPU offload of this load
-        charges: the VRAM-resident weights with the CONFIGURED n_cpu_moe
-        (``_vram_model_bytes``; never an automatic choice of an earlier
-        load), the KV cache for :meth:`_plan_kv_tokens` tokens, and
-        :meth:`_gpu_fixed_bytes` for *split_devices* devices (the compute
-        overhead, the draft source, the recurrent state and the projector)."""
-        model = self._vram_model_bytes(int(getattr(self, "n_cpu_moe", 0) or 0))
-        kv = self._plan_kv_tokens() * self._kv_bytes_per_token()
+        charges, for the CONFIGURED n_cpu_moe (never an automatic choice of an
+        earlier load) and :meth:`_plan_kv_tokens` tokens of context.
+
+        On one GPU they are the runtime's own figures for that load
+        (:meth:`_measured_read`): the weights on the device, the KV cache and
+        recurrent state, and the compute buffers plus what no breakdown shows
+        (:meth:`_measured_extra_bytes`). Where the runtime cannot answer, and on
+        a split, they are the estimate: ``_vram_model_bytes``, the KV cache for
+        every layer, and :meth:`_gpu_fixed_bytes` for *split_devices* devices
+        (the flat compute overhead, the draft source, the recurrent state and
+        the projector). With *free*, the runtime is not asked when the weights
+        on the device alone are more than it: the estimate answers."""
+        n_cpu_moe = int(getattr(self, "n_cpu_moe", 0) or 0)
+        tokens = self._plan_kv_tokens()
+        if split_devices <= 1 and (free is None or self._vram_model_bytes(n_cpu_moe) <= free):
+            figures = self._measured_read(self._DEFAULT_GPU_LAYERS, n_cpu_moe, tokens)
+            if figures is not None:
+                return (figures.model, figures.context,
+                        figures.compute + self._measured_extra_bytes(figures.compute))
+        model = self._vram_model_bytes(n_cpu_moe)
+        kv = tokens * self._kv_bytes_per_token()
         return model, kv, self._gpu_fixed_bytes(split_devices)
 
     def full_offload_vram_bytes(self) -> Optional[int]:
@@ -2776,6 +3237,121 @@ class VramSizingMixin:
 
     def _auto_gpu_layers_budget(self, reading: Optional[tuple[int, Optional[int]]] = None
                                 ) -> Optional[_AutoLayerBudget]:
+        """:meth:`_layers_budget` with the room of :meth:`_apply_context_room`:
+        the placement an auto load uses."""
+        return self._apply_context_room(self._layers_budget(reading))
+
+    # Tokens of context the expert placement keeps room for when the context
+    # window is not one the user set.
+    _CONTEXT_ROOM_TOKENS = 32768
+    # True when the user set the context window of this load: a load argument,
+    # or n_ctx or ctx_reserve stored in the config.
+    context_set_by_user = False
+    # Tokens the last placement kept room for beyond its planned window, else None.
+    context_room_tokens_kept: Optional[int] = None
+
+    def _context_room_tokens(self) -> int:
+        """Tokens of context the expert placement of this load keeps room for:
+        :meth:`_plan_kv_tokens`, and for a load that chooses its own n_cpu_moe
+        and whose window the user did not set, at least
+        ``_CONTEXT_ROOM_TOKENS``, at most :meth:`ctx_reserve_limit`."""
+        planned = self._plan_kv_tokens()
+        if self.context_set_by_user or not self._trades_experts_for_context():
+            return planned
+        room = self._CONTEXT_ROOM_TOKENS
+        limit, _reason = self.ctx_reserve_limit()
+        if limit:
+            room = min(room, limit)
+        return max(planned, room)
+
+    def _room_charge(self, n_cpu_moe: int, tokens: int,
+                     overhead: int) -> tuple[int, int, int]:
+        """``(model, kv, overhead)`` of every layer on the GPU with the routed
+        experts of *n_cpu_moe* layers in system RAM and *tokens* of context:
+        the runtime's figures, else the weights of the file, *tokens* at the KV
+        bytes per token and *overhead*."""
+        figures = self._measured_read(self._DEFAULT_GPU_LAYERS, n_cpu_moe, tokens)
+        if figures is not None:
+            return (figures.model, figures.context,
+                    figures.compute + self._measured_extra_bytes(figures.compute))
+        return (self._vram_model_bytes(n_cpu_moe), tokens * self._kv_bytes_per_token(),
+                overhead)
+
+    def _ram_holds_experts(self, n_cpu_moe: int) -> bool:
+        """Whether system RAM holds the weights a full offload with the experts
+        of *n_cpu_moe* layers in it keeps there (the ``decide_use_mmap`` answer
+        for an automatic load reads them into memory). True when a figure it
+        needs cannot be read. Never raises."""
+        try:
+            host, read, per_token = self._mmap_byte_counts(
+                self._DEFAULT_GPU_LAYERS, True, n_cpu_moe)
+            if host is None:
+                return True
+            total, available = self._ram_reading()
+            if available is None:
+                return True
+            decision = self._mmap_decision_for(
+                "auto", self._DEFAULT_GPU_LAYERS, True, host, read, per_token, total,
+                available, self._commit_reading(), self._mmap_plain_bytes(host, True))
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("context room: RAM check failed (%s)", type(exc).__name__)
+            return True
+        return decision.use_mmap is False
+
+    def _apply_context_room(self, budget: Optional[_AutoLayerBudget]
+                            ) -> Optional[_AutoLayerBudget]:
+        """*budget* with more layers' routed experts in system RAM, so that
+        :meth:`_context_room_tokens` tokens of context fit video memory beside
+        the weights and the compute buffers for that window. When that window
+        does not fit with every layer's experts in RAM, the largest window that
+        does; when system RAM does not hold the further experts, as many as it
+        holds, logged once at INFO. *budget* unchanged for a load on several
+        GPUs or with layers on the CPU, when no further room is asked for, or
+        when no larger window than the planned one can be kept. Sets
+        ``context_room_tokens_kept``."""
+        self.context_room_tokens_kept = None
+        if (budget is None or budget.split_devices != 1 or budget.model <= 0
+                or budget.layers < self._DEFAULT_GPU_LAYERS):
+            return budget
+        tokens = self._context_room_tokens()
+        planned = self._plan_kv_tokens()
+        if tokens <= planned:
+            return budget
+        by_layer = self._moe_expert_bytes_by_layer()
+        all_layers = max(by_layer) + 1
+        per_layer = max(1, sum(by_layer.values()) // len(by_layer))
+        base = budget.moe_cpu_layers
+        n = base
+        model, kv, overhead = self._room_charge(n, tokens, budget.overhead)
+        for _ in range(all_layers):
+            short = model + kv + overhead - budget.free
+            if short <= 0 or n >= all_layers:
+                break
+            n = min(all_layers, n + max(1, -(-short // per_layer)))
+            model, kv, overhead = self._room_charge(n, tokens, budget.overhead)
+        held = n
+        while held > base and not self._ram_holds_experts(held):
+            held -= 1
+        if held < n:
+            from localm.debuglog import logger as _dbg
+            _dbg.info("context room: %s: the routed experts of %d layers stay in system "
+                      "RAM, not %d, as RAM holds no more", Path(self.model_path).name,
+                      held, n)
+            n = held
+            model, kv, overhead = self._room_charge(n, tokens, budget.overhead)
+        if model + kv + overhead > budget.free:
+            per_token = max(1, kv // tokens)
+            fitting = (budget.free - model - overhead) // per_token // 1024 * 1024
+            tokens = min(tokens, int(fitting))
+            if tokens <= planned:
+                return budget
+            model, kv, overhead = self._room_charge(n, tokens, budget.overhead)
+        self.context_room_tokens_kept = tokens
+        return budget._replace(moe_cpu_layers=n, model=model, kv=kv, overhead=overhead)
+
+    def _layers_budget(self, reading: Optional[tuple[int, Optional[int]]] = None
+                       ) -> Optional[_AutoLayerBudget]:
         """The full computation behind ``_auto_gpu_layers()``: the same
         layer-count decision, plus the free/total/model/kv/overhead breakdown
         a partial-offload notice needs to name the actual cause. None under
@@ -2828,6 +3404,11 @@ class VramSizingMixin:
             total = self._total_vram_bytes()
             split_devices = 1                 # single-device reading - the flat overhead
         self._sizing_margin_held = 0
+        self._sizing_cap_held = 0
+        if reading is None and split_devices == 1:
+            note = getattr(type(self)._idle_cap_thread, "note", None)
+            if note is not None:
+                self._sizing_cap_held = int(note[1])
         if split_devices == 1 and reading is None:
             free = self._free_within_budget(free, total)
         if self._model_bytes() <= 0:
@@ -2838,7 +3419,7 @@ class VramSizingMixin:
         # Only the EXISTENCE check above needs the raw file size; an n_cpu_moe
         # load's pinned expert weights never draw on this budget.
         auto_moe = int(getattr(self, "n_cpu_moe", 0) or 0) <= 0
-        model, kv, overhead = self._full_offload_parts(split_devices)
+        model, kv, overhead = self._full_offload_parts(split_devices, free)
         split_checked = False
         if auto_moe and split_devices >= 2 and self._moe_expert_bytes_by_layer():
             split_checked, fitting = self._split_fitting_n_cpu_moe(free, kv, overhead)
@@ -2858,6 +3439,11 @@ class VramSizingMixin:
             all_layers = max(by_layer) + 1
             if split_devices < 2:
                 fitting = self._smallest_fitting_n_cpu_moe(free, kv, overhead)
+                if fitting is not None:
+                    fitting, figures = self._measured_moe_fit(free, fitting, all_layers)
+                    if figures is not None:
+                        model, kv = figures.model, figures.context
+                        overhead = figures.compute + self._measured_extra_bytes(figures.compute)
             elif (not split_checked
                   and free >= self._vram_model_bytes(all_layers) + kv + overhead):
                 fitting = all_layers
@@ -2884,10 +3470,74 @@ class VramSizingMixin:
             fraction = min(max(weight_budget / weights, 0.0), 1.0)
             layer_count = self._cached_layer_count() or self._ASSUMED_LAYERS
             layers = max(0, min(self._DEFAULT_GPU_LAYERS, int(fraction * layer_count)))
+        if split_devices == 1:
+            found = self._measured_layer_fit(free, max(layers, 1), moe_cpu_layers)
+            if found is not None:
+                layers, figures = found
+                if figures is not None:
+                    model, kv = figures.model, figures.context
+                    overhead = figures.compute + self._measured_extra_bytes(figures.compute)
         if layers == 0:
             moe_cpu_layers = 0
         return _AutoLayerBudget(layers, free, total, model, kv, overhead, split_devices,
                                 moe_cpu_layers=moe_cpu_layers)
+
+    def _measured_moe_fit(self, free: int, n_cpu_moe: int, all_layers: int):
+        """``(n_cpu_moe, figures)``: *n_cpu_moe*, the estimate of the fewest
+        layers whose routed experts stay in system RAM for every layer to fit
+        *free*, checked against the runtime's figures for it
+        (:meth:`_measured_read`) and raised by the experts of as many layers as
+        the shortfall takes while they do not fit, within
+        ``_measured.MAX_PROBES`` reads. ``(None, figures)`` when even every
+        layer's experts in system RAM do not fit; ``(n_cpu_moe, None)``, the
+        count last reached, when the runtime cannot be read or the reads end
+        before a count fits."""
+        from . import _measured
+        by_layer = self._moe_expert_bytes_by_layer()
+        per_layer = max(1, sum(by_layer.values()) // max(1, len(by_layer)))
+        tokens = self._plan_kv_tokens()
+        figures = None
+        for _ in range(_measured.MAX_PROBES):
+            figures = self._measured_read(self._DEFAULT_GPU_LAYERS, n_cpu_moe, tokens)
+            if figures is None:
+                return n_cpu_moe, None
+            short = figures.device + self._measured_extra_bytes(figures.compute) - free
+            if short <= 0:
+                return n_cpu_moe, figures
+            if n_cpu_moe >= all_layers:
+                return None, figures
+            n_cpu_moe = min(all_layers, n_cpu_moe + max(1, -(-short // per_layer)))
+        return n_cpu_moe, None
+
+    def _measured_layer_fit(self, free: int, guess: int, n_cpu_moe: int):
+        """``(layers, figures)``: the most layers whose figures read from the
+        runtime (:meth:`_measured_read`, at the :meth:`_plan_kv_tokens` window
+        and *n_cpu_moe* layers' routed experts in system RAM) fit *free*,
+        starting from the estimate *guess*; ``(0, None)`` when none fits. None
+        when the runtime cannot be read or the model's layer count is unknown,
+        and the caller keeps its estimate. A count of every layer is read as the
+        full offload (``_DEFAULT_GPU_LAYERS``), and answered as it."""
+        total_layers = self._cached_layer_count()
+        if not total_layers:
+            return None
+        from . import _measured
+        tokens = self._plan_kv_tokens()
+
+        def probe(layers: int):
+            count = self._DEFAULT_GPU_LAYERS if layers >= total_layers else layers
+            return self._measured_read(count, n_cpu_moe, tokens)
+
+        def adds(layers: int) -> int:
+            held = self._cpu_held_weight_bytes(layers, n_cpu_moe)
+            after = self._cpu_held_weight_bytes(layers + 1, n_cpu_moe)
+            return 0 if held is None or after is None else max(0, held - after)
+        found = _measured.fit_layers(free, total_layers, probe, guess,
+                                     extra=lambda figures: self._measured_extra_bytes(
+                                         figures.compute),
+                                     adds=adds)
+        if found is not None and found[0] >= total_layers:
+            return self._DEFAULT_GPU_LAYERS, found[1]
+        return found
 
     def _auto_gpu_layers(self) -> Optional[int]:
         """Pick how many layers to offload to the GPU from free VRAM, or None when
@@ -2920,6 +3570,10 @@ class VramSizingMixin:
         (d) none of the above: the KV cache for the configured context is
             what tips an otherwise-fitting model over the free budget.
 
+        Before all of them: a placement with routed experts in system RAM that
+        keeps room for a context window (``context_room_tokens_kept``) names
+        that window's KV cache and the settings that choose another window.
+
         Before (b): when the Windows video memory budget, less the learned
         margin, lowered the free reading (``_sizing_margin_held``) and the model
         with its KV cache would fit without that, the learned margin is named
@@ -2932,6 +3586,11 @@ class VramSizingMixin:
         to the cross-process blindness that only affects a FREE reading, so
         the caveat is reported False for case (a)."""
         total = budget.total
+        kept = self.context_room_tokens_kept
+        if kept and budget.moe_cpu_layers > 0:
+            return (f"the KV cache for that context takes {budget.kv / 1024**3:.1f} of "
+                    f"the {budget.free / 1024**3:.1f} GB of video memory used; set n_ctx "
+                    f"or ctx_reserve to choose the window yourself"), False
         if total is not None and budget.model + budget.overhead > total:
             where = (
                 f"the {budget.split_devices} GPUs in the configured split only "
@@ -2950,6 +3609,13 @@ class VramSizingMixin:
                 else:
                     need += " with every expert on the GPU"
             return need, False
+        cap_held = int(getattr(self, "_sizing_cap_held", 0) or 0)
+        if (cap_held > 0 and total is not None
+                and budget.model + budget.kv <= budget.free + cap_held):
+            return (f"Windows lets this GPU keep {(total - cap_held) / 1024**3:.1f} of "
+                    f"{total / 1024**3:.1f} GB of video memory resident (its video memory "
+                    f"budget); a buffer past that is moved to shared system memory, so "
+                    f"{budget.free / 1024**3:.1f} GB are used for it"), False
         held = int(getattr(self, "_sizing_margin_held", 0) or 0)
         if (held > 0 and total is not None
                 and budget.model + budget.kv <= budget.free + held):
@@ -2990,6 +3656,8 @@ class VramSizingMixin:
                   "n_cpu_moe": self._load_n_cpu_moe(),
                   "n_cpu_moe_auto": bool(budget is not None
                                          and budget.moe_cpu_layers > 0)}
+        if self.context_room_tokens_kept:
+            record["room_ctx"] = self.context_room_tokens_kept
         if budget is not None:
             record.update(free_bytes=budget.free, total_bytes=budget.total,
                           model_bytes=budget.model, kv_bytes=budget.kv,
@@ -3397,7 +4065,6 @@ class VramSizingMixin:
                        "n_gpu_layers=%s", self.n_gpu_layers)
             self._record_gpu_sizing("unmeasurable", self.n_gpu_layers)
             return self.n_gpu_layers
-        budget = self._apply_moe_cpu_floor(budget)
         if budget.moe_cpu_layers > 0:
             self.effective_n_cpu_moe = budget.moe_cpu_layers
         auto = budget.layers
@@ -3417,7 +4084,8 @@ class VramSizingMixin:
         from rich.markup import escape
         from localm.debuglog import logger as _dbg
         if auto >= self._DEFAULT_GPU_LAYERS:
-            window = budget.kv // max(1, self._kv_bytes_per_token())
+            window = (self.context_room_tokens_kept
+                      or budget.kv // max(1, self._kv_bytes_per_token()))
             room = (f", keeping room for a {window:,}-token context"
                     if window > self.n_ctx else "")
             what = (f"every layer on the GPU; the routed experts of "

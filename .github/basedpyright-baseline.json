@@ -408,16 +408,6 @@
                 }
             }
         ],
-        "./localm/bugreport/transport.py": [
-            {
-                "code": "reportRedeclaration",
-                "range": {
-                    "startColumn": 18,
-                    "endColumn": 24,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./localm/cli/chat.py": [
             {
                 "code": "reportArgumentType",
@@ -1410,22 +1400,6 @@
                     "endColumn": 25,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 46,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 46,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
             }
         ],
         "./localm/inference/backends/llamacpp/_abi.py": [
@@ -1922,22 +1896,6 @@
             {
                 "code": "reportAttributeAccessIssue",
                 "range": {
-                    "startColumn": 30,
-                    "endColumn": 39,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportAttributeAccessIssue",
-                "range": {
-                    "startColumn": 20,
-                    "endColumn": 29,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportAttributeAccessIssue",
-                "range": {
                     "startColumn": 20,
                     "endColumn": 37,
                     "lineCount": 1
@@ -2122,14 +2080,6 @@
                 "range": {
                     "startColumn": 37,
                     "endColumn": 52,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 54,
-                    "endColumn": 67,
                     "lineCount": 1
                 }
             },
@@ -2639,14 +2589,6 @@
             },
             {
                 "code": "reportOptionalMemberAccess",
-                "range": {
-                    "startColumn": 24,
-                    "endColumn": 28,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportAttributeAccessIssue",
                 "range": {
                     "startColumn": 24,
                     "endColumn": 28,

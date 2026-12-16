@@ -66,6 +66,7 @@ EXPECTED_ROUTES = {
     ("POST", "/api/models/adapters/detach"): S.MODELS_WRITE,
     ("POST", "/api/models/type"): S.MODELS_WRITE,
     ("POST", "/api/models/integrity/keep"): S.MODELS_WRITE,
+    ("POST", "/api/models/convert"): S.MODELS_WRITE,
     ("POST", "/api/models/relocate"): S.MODELS_WRITE,
     ("GET", "/api/discover/search"): S.MODELS_READ,
     ("GET", "/api/discover/files"): S.MODELS_READ,
@@ -271,6 +272,7 @@ def _requests_for(app):
         ("POST", "/api/models/adapters/detach", {"adapter": "nope"}),
         ("POST", "/api/models/type", {"model": "nope", "model_type": "llm"}),
         ("POST", "/api/models/integrity/keep", {"model": "nope"}),
+        ("POST", "/api/models/convert", {"model": "nope", "mode": "copy"}),
         ("POST", "/api/models/relocate", {"model": "nope", "new_path": "Z:/x.gguf"}),
         ("GET", "/api/discover/search?q=x", None),
         ("GET", "/api/discover/files?repo=a/b", None),
@@ -456,7 +458,7 @@ class TestModelsList:
     def test_shape_rows_and_missing_markers(self, harness):
         with TestClient(harness.app) as c:
             data = c.get("/api/models").json()
-        assert set(data) == {"models", "active", "show_scan_marks"}
+        assert set(data) == {"models", "active", "show_scan_marks", "show_unsafe_flag"}
         assert data["active"] == "m-a"
         rows = {row["name"]: row for row in data["models"]}
         assert list(rows) == ["m-a", "m-b"]
@@ -613,6 +615,22 @@ class TestLoad:
         with TestClient(harness.app) as c:
             r = c.post("/api/models/load", json={"model": "m-b"})
         assert r.status_code == 500
+
+    def test_a_refused_switch_keeps_its_503_and_its_reason(self, harness):
+        from fastapi import HTTPException
+        harness.state.switch_error = HTTPException(503, "Failed to load 'm-b': needs custom code")
+        with TestClient(harness.app) as c:
+            r = c.post("/api/models/load", json={"model": "m-b"})
+        assert r.status_code == 503
+        assert r.json()["detail"] == "Failed to load 'm-b': needs custom code"
+
+    def test_a_busy_load_lease_is_a_503_with_retry_after(self, harness):
+        from localm.inference.load_lease import LoadBusyError
+        harness.state.switch_error = LoadBusyError("another load holds the GPU", retry_after_s=7)
+        with TestClient(harness.app) as c:
+            r = c.post("/api/models/load", json={"model": "m-b"})
+        assert r.status_code == 503
+        assert r.headers["retry-after"] == "7"
 
 
 class TestUnload:

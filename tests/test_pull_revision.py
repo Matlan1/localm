@@ -22,6 +22,7 @@ import pytest
 from localm import model_manager as mm
 from localm.model_manager import pull as pull_mod
 from tests._net_config import set_config
+from tests.conftest import make_console_wide_and_plain
 
 COMMIT = "a" * 40
 OTHER_COMMIT = "b" * 40
@@ -226,7 +227,8 @@ class TestPullAtARevision:
         assert hub.info_calls == []
         assert hub.downloads == [("o/r", "w.safetensors", None)]
 
-    def test_list_shows_the_revision_beside_the_source(self, hub, capsys):
+    def test_list_shows_the_revision_beside_the_source(self, hub, capsys, monkeypatch):
+        make_console_wide_and_plain(monkeypatch)
         mm.pull_model("o/r@4.0bpw:w.safetensors", name="m", model_type="llm")
         capsys.readouterr()
         mm.list_models()

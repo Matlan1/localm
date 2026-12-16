@@ -1077,10 +1077,10 @@ def test_a_failure_while_restoring_the_packages_puts_them_back_and_says_so(insta
     helper = inst / "localm" / "updater_components.py"
     helper.write_text(helper.read_text(encoding="utf-8").replace(
         "    errors = []\n    for name in changed:\n        if name in now:\n"
-        "            shutil.rmtree(site_now",
+        "            folder = site_now",
         "    raise ValueError('restore helper broke')\n"
         "    errors = []\n    for name in changed:\n        if name in now:\n"
-        "            shutil.rmtree(site_now"), encoding="utf-8")
+        "            folder = site_now"), encoding="utf-8")
     assert "restore helper broke" in helper.read_text(encoding="utf-8")
     out = _run_script(inst, home, "rollback_update.py", "--yes")
     assert (inst / "VERSION").read_text(encoding="utf-8") == "0.3.2"

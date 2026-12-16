@@ -228,8 +228,8 @@ CORE_FIELDS: list = [
                  step=512, tier=Tier.CONFIG_WRITE),
     SettingField("n_ctx_max", Widget.NUMBER, "Context window (max)",
                  "Largest the window may grow to while Auto-size context from VRAM is "
-                 "off (0 = unlimited). With it on, only 0 matters: it lifts the "
-                 "65536-token auto cap. Bigger needs more VRAM.",
+                 "off (0 = unlimited). With it on, the window grows to what free VRAM "
+                 "and system RAM hold and this setting is not used.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=1048576,
                  step=512, tier=Tier.CONFIG_WRITE),
     SettingField("n_ctx_grow", Widget.NUMBER, "Context growth step",
@@ -237,8 +237,8 @@ CORE_FIELDS: list = [
                  group="Engine", applies=Applies.NEXT_LOAD, min=256, max=1048576,
                  step=256, tier=Tier.CONFIG_WRITE),
     SettingField("ctx_auto", Widget.TOGGLE, "Auto-size context from VRAM",
-                 "Pick the context ceiling from free GPU memory at load time "
-                 "instead of the fixed Context window (max).",
+                 "Pick the context ceiling from free GPU memory and system RAM, checked "
+                 "again as a chat grows, instead of the fixed Context window (max).",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     # Label carries "(next load)" because the Live tuning card in the SAME nav
     # group has its own "GPU layers (running model)" (index.html) - two controls
@@ -861,7 +861,13 @@ CORE_FIELDS: list = [
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("models_show_scan_marks", Widget.TOGGLE,
                  "Show model scan marks",
-                 "Shield by each model: green checked clean, grey not scanned, blue partly checked. Off hides those three. A finding, an unfinished or incomplete scan, an unreadable result or kept model always shows.",
+                 "Scan shields and the check file button in model lists. Off, only unsafe files are flagged. "
+                 "Scanning, details, localm list, the API and load warnings or refusals stay as they are.",
+                 group="Models", tier=Tier.CONFIG_WRITE),
+    SettingField("models_show_unsafe_flag", Widget.TOGGLE,
+                 "Show models flagged unsafe",
+                 "With Show model scan marks off, still flag unsafe files in model lists. Off shows nothing "
+                 "about the scan in any list. Load warnings and refusals stay as they are.",
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("autoprune_missing_models", Widget.TOGGLE,
                  "Auto-remove entries for missing files",

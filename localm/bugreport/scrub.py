@@ -169,7 +169,7 @@ _AUTH_HEADER_RE = re.compile(
 # prefix included), a whole ``[...]`` array, or an unquoted run with an
 # optional leading scheme word; the unquoted run stops at the JSON structural
 # characters, so a redaction never eats the rest of the object. A value that
-# already reads ``<redacted>`` is left as it is.
+# already reads ``<redacted>`` (bare or quoted) is left as it is.
 _JSON_SECRET_RE = re.compile(
     r"(?i)([\"'](?:"
     r"(?:[A-Za-z0-9_-]*[_-])?(?:api[_-]?key|token|secret|password|passwd|pwd"
@@ -180,7 +180,7 @@ _JSON_SECRET_RE = re.compile(
     # The leading ``\s*`` is load-bearing: the ``\s*`` inside the name group can
     # give the separator space back on backtracking, so without it the guard is
     # tested one character too late and matches nothing.
-    r"(?=\S)(?!<redacted>)"
+    r"(?=\S)(?!<redacted>)(?![\"']<redacted>[\"'](?=[\s,}\]]|$))"
     r"(?!\s*[\"']?(?:true|false|none|null|nil|yes|no|on|off|enabled|disabled|[01])"
     r"[\"']?\s*(?:[,}\]]|$))"
     r"(?:[A-Za-z]?\"(?:[^\"\\\r\n]|\\.)*\"?|[A-Za-z]?'(?:[^'\\\r\n]|\\.)*'?"

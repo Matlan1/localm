@@ -83,7 +83,10 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         The returned dict's `free` is withheld unless the reading is BOTH fresh
         and device-global (sysstats._vram_reading_trusted, the same gate
         /api/vram-estimate and /api/stats apply). `total` is a static hardware
-        fact and stands even under a stale or process-scoped probe."""
+        fact and stands even under a stale or process-scoped probe. The second
+        value is the ceiling a fit badge grades against: `total` lowered to the
+        video memory Windows lets a process keep resident
+        (VramSizingMixin.fit_ceiling), the figure a load is planned against."""
         from localm.discover import vram_capacity
         from localm.sysstats import _vram_reading_trusted
         loop = asyncio.get_running_loop()
@@ -93,7 +96,12 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         vram = {"total": info.get("total")}
         if _vram_reading_trusted(info, status):
             vram["free"] = info.get("free")
-        return vram, vram.get("total")
+        from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+        ceiling = await loop.run_in_executor(
+            get_plugin_executor(), VramSizingMixin.fit_ceiling, vram.get("total"))
+        if ceiling != vram.get("total"):
+            vram["fit_total"] = ceiling
+        return vram, ceiling
 
     @app.get("/api/discover/search", dependencies=[Depends(require_scope(scopes.MODELS_READ))])
     async def discover_search(request: Request, q: str = "", limit: int = 20,

@@ -10,6 +10,9 @@
 //   GET  /update/releases        installable app releases[UPDATE_GITHUB_TOKEN]
 //   GET  /update/release?version=V  one release's meta  [UPDATE_GITHUB_TOKEN]
 //   GET  /update/download?id=N   stream a build asset   [UPDATE_GITHUB_TOKEN]
+//   GET  /attachments            picture storage limits  [SHARED_SECRET, ATTACHMENTS bucket]
+//   POST /attachments            store one picture       [SHARED_SECRET, ATTACHMENTS bucket]
+//   GET  /a/<key>.<png|jpg|txt>  serve a stored file     [no secret; only filed files]
 //
 // No token ships in the app. The issue token cannot read code; the SEPARATE update
 // token can read releases/contents but cannot write. The shared secret gates the
@@ -17,18 +20,30 @@
 //
 // Deploy + secrets: see README.md.
 import { isPrereleaseTag, tagAtMost } from "./versionorder.js";
+import { capability, uploadPicture, beginAttachments, servePicture } from "./attachments.js";
+import { retentionSweep } from "./retention.js";
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
     try {
       if (request.method === "POST" && (path === "/" || path === "/report")) {
-        return await fileReport(request, env);
+        return await fileReport(request, env, ctx);
       }
       if (request.method === "GET" && path === "/issues") {
         return await listIssues(request, env, url);
+      }
+      if (path === "/attachments" && (request.method === "GET" || request.method === "POST")) {
+        const authorized = secretOk(request, env);
+        const out = request.method === "GET"
+          ? await capability(env, authorized)
+          : await uploadPicture(request, env, authorized);
+        return json(out.body, out.status);
+      }
+      if ((request.method === "GET" || request.method === "HEAD") && path.startsWith("/a/")) {
+        return await servePicture(request, env, path.slice(3), Date.now(), ctx);
       }
       if (request.method === "GET" && path === "/update") {
         return await latestRelease(request, env, url);
@@ -62,7 +77,20 @@ export default {
       return json({ error: "proxy error", request_id: rid }, 500);
     }
   },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runRetentionSweep(env));
+  },
 };
+
+async function runRetentionSweep(env) {
+  if (!env.ATTACHMENTS) return;
+  await retentionSweep(env, async () => {
+    const auth = await issueToken(env);
+    if (auth.error) console.error("retention sweep: no issue token", auth.error.status);
+    return auth;
+  });
+}
 
 // ----------------------------- gates ------------------------------------
 
@@ -186,7 +214,7 @@ function base64url(bytes) {
 
 // --------------------------- bug report ---------------------------------
 
-async function fileReport(request, env) {
+async function fileReport(request, env, ctx) {
   if (!secretOk(request, env)) return json({ error: "unauthorized" }, 401);
   // Spam control: the report endpoint ships ENABLED in every localm install and its
   // client token is public, so throttle issue creation PER CLIENT IP. The binding is
@@ -224,21 +252,48 @@ async function fileReport(request, env) {
   }
   const auth = await issueToken(env);
   if (auth.error) return auth.error;
-  const report = full.slice(0, 60000);
+  let report = full.slice(0, 60000);
+  let pictures = null;
+  if (payload.attachments !== undefined && !(Array.isArray(payload.attachments) && payload.attachments.length === 0)) {
+    pictures = await beginAttachments(payload.attachments, env, secretOk(request, env),
+      request.headers.get("cf-connecting-ip") || "unknown");
+    if (pictures.error) return json(pictures.error.body, pictures.error.status);
+    report += pictures.block;
+  }
   const issue = { title, body: (type ? FEEDBACK_NOTE : REPORTER_NOTE) + report };
   const labels = (env.ISSUE_LABELS || "").split(",").map((s) => s.trim()).filter(Boolean);
   if (!type) labels.push(BUG_LABEL);
   else if (Object.hasOwn(TYPE_LABELS, type)) labels.push(TYPE_LABELS[type]);
   if (labels.length) issue.labels = [...new Set(labels)];
-  const gh = await ghFetch(auth.token, `/repos/${env.TARGET_REPO}/issues`, {
-    method: "POST", body: JSON.stringify(issue),
-  });
+  let gh;
+  try {
+    gh = await ghFetch(auth.token, `/repos/${env.TARGET_REPO}/issues`, {
+      method: "POST", body: JSON.stringify(issue),
+    });
+  } catch (e) {
+    if (pictures) await finishing(ctx, pictures.rollback());
+    throw e;
+  }
   if (!gh.ok) {
+    if (pictures) await finishing(ctx, pictures.rollback());
     const detail = (await gh.text().catch(() => "")).slice(0, 500);
     return json({ error: "GitHub rejected the issue", status: gh.status, detail }, 502);
   }
-  const data = await gh.json();
-  return json({ ok: true, url: data.html_url, number: data.number }, 201);
+  let data = null;
+  try { data = await gh.json(); } catch (e) {
+    console.error("issue reply was not JSON", (e && e.message) || String(e));
+  }
+  const number = data && Number.isInteger(data.number) ? data.number : null;
+  if (pictures) await finishing(ctx, pictures.commit(number));
+  if (!data || number === null) return json({ ok: true, filed: true, url: null, number: null }, 201);
+  return json({ ok: true, url: data.html_url, number }, 201);
+}
+
+// Awaits *work* and also hands it to ctx.waitUntil, so the commit or rollback of a report's
+// pictures finishes even when the client goes away and the request is cancelled.
+async function finishing(ctx, work) {
+  if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work.catch(() => {}));
+  await work;
 }
 
 // Prepended to the body of every issue this proxy files: a bug report's, and that of
@@ -677,7 +732,7 @@ function json(obj, status = 200) {
 
 function cors(resp) {
   resp.headers.set("Access-Control-Allow-Origin", "*");
-  resp.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  resp.headers.set("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
   resp.headers.set("Access-Control-Allow-Headers", "Content-Type, X-Localm-Token");
   return resp;
 }

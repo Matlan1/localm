@@ -1202,7 +1202,16 @@ def system_stats(*, wait_first_vram: bool = False) -> dict:
     out.update(_cpu_ram())
     out.update(_vram(wait_first=wait_first_vram))
     out.update(_gpu_util())
+    out.update(_conversion())
     return out
+
+
+def _conversion() -> dict:
+    """``{"converting": {"model", "pct"}}`` while this process converts a model
+    file, else empty."""
+    module = sys.modules.get("localm.model_manager.gguf_repack")
+    running = module.current_conversion() if module is not None else None
+    return {"converting": running} if running else {}
 
 
 STATS_REPLY_BUDGET_S = 1.5   # longest the stats route waits for system_stats() before
@@ -1226,6 +1235,7 @@ def cached_stats() -> dict:
     util = _gpu_util_last
     if util is not None:
         out["gpu"] = {"percent": util}
+    out.update(_conversion())
     return out
 
 
@@ -1246,7 +1256,7 @@ def prewarm() -> None:
 # per-token cost read from the model's GGUF header and falls back to
 # GgufBackend._bytes_per_token's size-class rule when no header could be read.
 # Approximate: callers should label it an estimate.
-from localm.vram import VRAM_OVERHEAD_BYTES as _VRAM_OVERHEAD_BYTES
+from localm.vram import VRAM_ESTIMATE_OVERHEAD_BYTES as _VRAM_OVERHEAD_BYTES
 
 
 def estimate_vram(model_bytes: int, n_ctx: int,

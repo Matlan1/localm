@@ -448,3 +448,204 @@ def test_a_stream_ends_when_its_key_is_revoked(app, server, monkeypatch):
         assert not r.is_alive(), "the stream stayed open after its key was revoked"
     finally:
         r.close(expect_drop=True)
+
+
+# ------------------------------------------------------------ load notices
+
+@pytest.fixture
+def notice(monkeypatch):
+    from localm.inference import load_notices
+    from localm.inference.routing_latch import load_fingerprint
+    load_notices.reset()
+
+    def put(model="m", reason="'m' requires custom code", exc=None):
+        from localm.inference.backends.base import CustomCodeRefusedError
+        load_notices.record(model, exc or CustomCodeRefusedError(reason),
+                            fingerprint=load_fingerprint(model))
+    yield put
+    load_notices.reset()
+
+
+def _notice_frames(reader):
+    return [ev for _, ev in reader.frames("load_notices")]
+
+
+def test_a_new_connection_always_gets_one_notice_frame_even_an_empty_one(app, server, notice):
+    r = Reader(server.url)
+    r.start()
+    try:
+        assert r.wait_for(lambda: _notice_frames(r))
+        assert _notice_frames(r)[0]["notices"] == []
+    finally:
+        r.close()
+
+
+def test_a_load_notice_is_pushed_to_an_open_tab(app, server, notice):
+    r = Reader(server.url)
+    r.start()
+    try:
+        assert r.wait_for(lambda: r.frames("stats"))
+        notice()
+        livefeed.kick("test")
+        assert r.wait_for(lambda: any(ev["notices"] for ev in _notice_frames(r)))
+        [item] = [ev for ev in _notice_frames(r) if ev["notices"]][-1]["notices"]
+        assert item["model"] == "m" and item["code"] == "custom_code"
+        assert item["fix"] == {"kind": "setting", "key": "hf_trust_remote_code"}
+        assert item["owner"] is True
+    finally:
+        r.close()
+
+
+def test_a_key_without_the_models_scope_gets_no_notice(app, server, notice):
+    from localm import auth
+    narrow = auth.create_key("narrow", [S.MCP])["key"]
+    r = Reader(server.url, _hdr(narrow))
+    r.start()
+    try:
+        assert r.wait_for(lambda: r.frames("stats"))
+        notice(reason="secret reason")
+        livefeed.kick("test")
+        time.sleep(0.6)
+        assert "secret reason" not in "\n".join(line for _, line in r.lines)
+        assert not any(ev["notices"] for ev in _notice_frames(r))
+    finally:
+        r.close()
+
+
+def test_a_notice_reason_is_path_scrubbed_for_a_non_owner(app, server, notice, tmp_path):
+    from localm import auth
+    key = auth.create_key("reader", [S.MODELS_READ])["key"]
+    r = Reader(server.url, _hdr(key))
+    r.start()
+    try:
+        assert r.wait_for(lambda: r.frames("stats"))
+        notice(reason=f"cannot read {tmp_path / 'private' / 'model.gguf'}")
+        livefeed.kick("test")
+        assert r.wait_for(lambda: any(ev["notices"] for ev in _notice_frames(r)))
+        item = [ev for ev in _notice_frames(r) if ev["notices"]][-1]["notices"][0]
+        assert str(tmp_path) not in item["reason"] and "model.gguf" in item["reason"]
+        assert item["owner"] is False
+    finally:
+        r.close()
+
+
+def test_the_notice_list_route_returns_what_the_stream_pushes(app, notice):
+    notice()
+    with TestClient(app) as c:
+        body = c.get("/api/load-notices").json()
+    assert [n["model"] for n in body["notices"]] == ["m"]
+    assert body["notices"][0]["owner"] is True
+
+
+def test_the_notice_list_route_needs_the_models_read_scope(app, notice):
+    from localm import auth
+    notice()
+    narrow = auth.create_key("narrow", [S.MCP])["key"]
+    with TestClient(app) as c:
+        assert c.get("/api/load-notices", headers=_hdr(narrow)).status_code == 403
+
+
+def test_a_notice_names_the_model_the_failed_switch_unloaded(app, notice, monkeypatch):
+    from localm.inference import http_server as hs
+    notice()
+    monkeypatch.setattr(hs, "_last_active_model_name", "was-loaded")
+    with TestClient(app) as c:
+        assert c.get("/api/load-notices").json()["notices"][0]["previous"] == "was-loaded"
+    monkeypatch.setattr(hs, "_last_active_model_name", None)
+    with TestClient(app) as c:
+        assert c.get("/api/load-notices").json()["notices"][0]["previous"] is None
+
+
+def test_a_non_owner_gets_the_model_name_without_a_folder_path(app, notice, tmp_path):
+    from localm import auth
+    key = auth.create_key("reader", [S.MODELS_READ])["key"]
+    notice(model=str(tmp_path / "private" / "my-embedder.gguf"))
+    with TestClient(app) as c:
+        item = c.get("/api/load-notices", headers=_hdr(key)).json()["notices"][0]
+    assert str(tmp_path) not in item["model"] and "my-embedder.gguf" in item["model"]
+
+
+def test_a_notice_whose_settings_changed_is_listed_as_stale_while_its_model_is_registered(
+        app, notice, monkeypatch):
+    from localm.plugins.gui.routes import load_notices as route
+    notice()
+    monkeypatch.setattr(route, "load_fingerprint", lambda model: "changed")
+    monkeypatch.setattr(route, "get_model_info", lambda model: {"name": model})
+    with TestClient(app) as c:
+        [item] = c.get("/api/load-notices").json()["notices"]
+    assert item["model"] == "m" and item["stale"] is True
+
+
+def test_a_stale_notice_of_a_model_that_is_no_longer_registered_is_not_listed(
+        app, notice, monkeypatch):
+    from localm.plugins.gui.routes import load_notices as route
+    notice()
+    monkeypatch.setattr(route, "load_fingerprint", lambda model: "changed")
+    monkeypatch.setattr(route, "get_model_info", lambda model: None)
+    with TestClient(app) as c:
+        assert c.get("/api/load-notices").json()["notices"] == []
+
+
+def test_dismissing_a_notice_forgets_it_for_every_page(app, notice):
+    from localm.inference import load_notices
+    notice(model="m")
+    notice(model="other", reason="'other' requires custom code")
+    with TestClient(app) as c:
+        sent = c.post("/api/load-notices/dismiss", json={"model": "m"})
+        assert sent.status_code == 200 and sent.json() == {"dismissed": True}
+        assert [n["model"] for n in c.get("/api/load-notices").json()["notices"]] == ["other"]
+        assert c.post("/api/load-notices/dismiss", json={"model": "m"}).json() == {"dismissed": False}
+    assert set(load_notices._NOTICES) == {"other"}
+
+
+def test_dismissing_by_the_name_the_caller_was_shown_forgets_the_notice(app, notice, monkeypatch):
+    from localm.inference import load_notices
+    from localm.inference import http_server as hs
+    notice(model="/secret/dir/m.gguf")
+    monkeypatch.setattr(hs, "path_formatter", lambda request: (lambda text: text.replace("/secret/dir/", "")))
+    with TestClient(app) as c:
+        assert c.post("/api/load-notices/dismiss", json={"model": "m.gguf"}).json() == {"dismissed": True}
+    assert load_notices._NOTICES == {}
+
+
+def test_an_embedder_notice_is_listed_only_while_that_embedding_model_is_configured(
+        app, monkeypatch):
+    from localm.inference import load_notices
+    from localm.inference.backends.base import ModelRefusedError
+    load_notices.reset()
+    load_notices.record("old-embedder", ModelRefusedError("cut short"), fingerprint="f",
+                        kind="embedder")
+    monkeypatch.setattr("localm.plugins.gui.routes.load_notices.load_fingerprint", lambda m: "f")
+    from localm import config
+    real = config.load_config
+    cfg = {"embedding_model": "old-embedder"}
+    monkeypatch.setattr(config, "load_config", lambda: {**real(), **cfg})
+    try:
+        with TestClient(app) as c:
+            assert [n["model"] for n in c.get("/api/load-notices").json()["notices"]] == ["old-embedder"]
+            cfg["embedding_model"] = " old-embedder "
+            assert [n["model"] for n in c.get("/api/load-notices").json()["notices"]] == ["old-embedder"]
+            cfg["embedding_model"] = "new-embedder"
+            assert c.get("/api/load-notices").json()["notices"] == []
+    finally:
+        load_notices.reset()
+
+
+def test_only_a_chat_notice_offers_the_model_that_was_unloaded(app, monkeypatch):
+    from localm.inference import load_notices
+    from localm.inference.backends.base import ModelRefusedError
+    from localm.inference import http_server as hs
+    load_notices.reset()
+    monkeypatch.setattr("localm.plugins.gui.routes.load_notices.load_fingerprint", lambda m: "f")
+    monkeypatch.setattr(hs, "_last_active_model_name", "Small")
+    for model, kind in (("Big", "chat"), ("an-embedder", "embedder")):
+        load_notices.record(model, ModelRefusedError("no"), fingerprint="f", kind=kind)
+    from localm import config
+    real = config.load_config
+    monkeypatch.setattr(config, "load_config", lambda: {**real(), "embedding_model": "an-embedder"})
+    try:
+        with TestClient(app) as c:
+            got = {n["model"]: n["previous"] for n in c.get("/api/load-notices").json()["notices"]}
+    finally:
+        load_notices.reset()
+    assert got == {"Big": "Small", "an-embedder": None}

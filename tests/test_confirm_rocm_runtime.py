@@ -489,6 +489,7 @@ def test_child_environment_points_everything_under_the_work_directory(tmp_path, 
         assert confirm.under(env[key], tmp_path), key
     first, second = env["PYTHONPATH"].split(";" if sys.platform == "win32" else ":")[:2]
     assert Path(first) == tmp_path / "runtime-pkg" and Path(second) == confirm.REPO
+    assert Path(env[confirm.RUNTIME_LIB_ENV]) == tmp_path / "runtime-pkg" / "localm_llama_runtime" / "lib"
 
 
 def test_prepare_workdir_copies_the_products_runtime_package(tmp_path):
@@ -550,6 +551,53 @@ def test_kill_tree_stops_a_process_and_its_children():
     finally:
         if parent.poll() is None:
             parent.kill()
+
+
+def _runtime_dir_probe(tmp_path, redirect: bool) -> dict:
+    code = textwrap.dedent(f"""
+        import importlib.util, json
+        spec = importlib.util.spec_from_file_location("confirm", r"{_SCRIPTS / 'confirm_rocm_runtime.py'}")
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        if {redirect!r}:
+            mod.use_workdir_runtime()
+        from localm import setup_llama as sl
+        from localm import runtime_location
+        print(json.dumps({{"installer": str(sl._repo_runtime_lib()),
+                          "loader": str(runtime_location.runtime_lib_dir())}}))
+    """)
+    r = subprocess.run([sys.executable, "-c", code], env=confirm.child_env(tmp_path),
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr[-1500:]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def test_a_child_installs_and_loads_the_runtime_under_the_work_directory(tmp_path):
+    confirm.prepare_workdir(tmp_path)
+    control = _runtime_dir_probe(tmp_path, redirect=False)
+    assert not confirm.under(control["installer"], tmp_path), (
+        "without the redirect the checkout's own runtime folder wins over the copy on PYTHONPATH")
+    got = _runtime_dir_probe(tmp_path, redirect=True)
+    want = tmp_path / "runtime-pkg" / "localm_llama_runtime" / "lib"
+    assert Path(got["installer"]) == Path(got["loader"]) == want
+
+
+def test_the_inference_worker_is_pointed_at_the_runtime_under_the_work_directory(tmp_path, monkeypatch):
+    lib = tmp_path / "runtime-pkg" / "localm_llama_runtime" / "lib"
+    monkeypatch.setenv(confirm.RUNTIME_LIB_ENV, str(lib))
+    monkeypatch.delenv("LLAMA_CPP_LIB", raising=False)
+    confirm.point_worker_at_workdir_runtime()
+    assert os.environ["LLAMA_CPP_LIB"] == str(lib)
+    from localm.inference.backends.llamacpp import _loader
+    assert _loader._candidate_dirs()[0] == lib, "the worker's loader looks there first"
+    monkeypatch.delenv(confirm.RUNTIME_LIB_ENV)
+    with pytest.raises(RuntimeError, match=confirm.RUNTIME_LIB_ENV):
+        confirm.point_worker_at_workdir_runtime()
+
+
+def test_a_child_without_the_runtime_folder_variable_refuses_to_run(monkeypatch):
+    monkeypatch.delenv(confirm.RUNTIME_LIB_ENV, raising=False)
+    with pytest.raises(RuntimeError, match=confirm.RUNTIME_LIB_ENV):
+        confirm.use_workdir_runtime()
 
 
 def test_a_stage_that_wrote_nothing_is_reported_with_the_log_tail(tmp_path):

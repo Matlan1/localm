@@ -318,7 +318,8 @@ def test_loading_an_engine_kicks_the_feed_after_the_load_ends_either_way(recorde
 
     def fake(fail):
         e = types.SimpleNamespace(
-            _load_lock=threading.RLock(),
+            _load_lock=threading.RLock(), display_name="fake",
+            _notice_fingerprint=lambda: "", _note_failed_load=lambda exc, fingerprint: None,
             _backend=types.SimpleNamespace(loaded=False), loading=False)
 
         def _load_locked():
@@ -327,6 +328,9 @@ def test_loading_an_engine_kicks_the_feed_after_the_load_ends_either_way(recorde
                 raise RuntimeError("load failed")
         e._load_locked = _load_locked
         e._load_guard = contextlib.nullcontext
+        e._notice_parts = lambda: None
+        e._failed_load_fingerprint = lambda before: ""
+        e._kept_load = types.MethodType(Engine._kept_load, e)
         return e
 
     Engine.load(fake(False))
@@ -440,43 +444,33 @@ def test_a_restarted_sampler_does_not_serve_the_reading_from_before_it_stopped()
     run(go())
 
 
-def test_every_direct_backend_load_in_engine_is_followed_by_a_kick():
-    """Engine.load() kicks in its finally block. The two other places that load
-    the backend (the embed path and the chat reload) call it through
-    ``_load_backend`` directly and so need a kick of their own."""
+def test_every_backend_load_in_engine_goes_through_the_kicking_helper():
+    """``Engine._kept_load`` kicks the feed; load, the embed path and the chat
+    reload hand their loader to it and never call one themselves."""
     import ast
     import inspect
 
     from localm.inference import engine
 
-    tree = ast.parse(inspect.getsource(engine))
-    bad, seen = [], 0
-
-    def is_backend_load(node):
-        return (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
-                and ast.unparse(node.value.func) in ("self._backend.load",
-                                                       "self._load_backend"))
-
-    def is_kick(node):
-        return (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
-                and ast.unparse(node.value.func) == "_livefeed.kick")
-
-    for fn in ast.walk(tree):
-        if not isinstance(fn, ast.FunctionDef) or fn.name in ("_load_locked",
-                                                               "_load_backend"):
+    loaders = {"self._load_locked", "self._load_backend",
+               "self._reload_with_adapters", "self._backend.load"}
+    bodies = {"_load_locked", "_load_backend", "_reload_with_adapters"}
+    handed, bad = 0, []
+    for fn in ast.walk(ast.parse(inspect.getsource(engine))):
+        if not isinstance(fn, ast.FunctionDef) or fn.name in bodies:
             continue
+        wrapped = {id(arg) for node in ast.walk(fn)
+                   if isinstance(node, ast.Call)
+                   and ast.unparse(node.func) == "self._kept_load"
+                   for arg in node.args}
         for node in ast.walk(fn):
-            for field in ("body", "orelse", "finalbody"):
-                stmts = getattr(node, field, None)
-                if not isinstance(stmts, list):
-                    continue
-                for i, st in enumerate(stmts):
-                    if is_backend_load(st):
-                        seen += 1
-                        if i + 1 >= len(stmts) or not is_kick(stmts[i + 1]):
-                            bad.append((fn.name, st.lineno))
-    assert seen >= 2, "the sentinel found no direct backend loads; it is looking in the wrong place"
-    assert bad == [], f"a direct backend load with no kick after it: {bad}"
+            if isinstance(node, ast.Attribute) and ast.unparse(node) in loaders:
+                if id(node) in wrapped:
+                    handed += 1
+                else:
+                    bad.append((fn.name, node.lineno))
+    assert handed >= 3, "the sentinel found too few loads; it is looking in the wrong place"
+    assert bad == [], f"a backend load that bypasses _kept_load: {bad}"
 
 
 def test_loading_an_embedder_kicks_the_feed(recorder, monkeypatch, tmp_path):

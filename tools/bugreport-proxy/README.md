@@ -214,3 +214,157 @@ GitHub call shape with `fetch` stubbed) is covered by
 ```sh
 node --test tools/bugreport-proxy/worker.test.mjs
 ```
+
+## Pictures and files
+
+A bug report can carry up to 5 files, screenshots (PNG or JPEG) and text files (JSON, log, text,
+Markdown, YAML or CSV, sent as `text/plain`), 4 MB each. The issue shows a picture and links a text
+file (`- [workflow.json](link) (31 KB)`), never its contents. They need the `ATTACHMENTS`
+R2 bucket, the `QUOTA` D1 database, `PUBLIC_BASE_URL` and `SHARED_SECRET`; without any of them, or
+while the database cannot be read, the picture routes answer 503 and a report that names files
+is refused with `filed: false` (a report without files is filed as always, and never touches D1
+or R2).
+
+### Setup, in this order, from the `tools/bugreport-proxy` folder
+
+1. Create the bucket: `wrangler r2 bucket create localm-bugreport-attachments`
+2. Create the database: `wrangler d1 create localm-bugreport-quota`, then uncomment the
+   `[[d1_databases]]` block in `wrangler.toml` and put the id it printed in it.
+3. Create the four tables: `wrangler d1 execute localm-bugreport-quota --remote --file=schema.sql`
+   (the file is in this folder; without the tables every picture route answers 503). On a
+   deployment that already runs an older Worker, run it again before the deploy: it only adds the
+   tables that are missing (`daily` and `keys` are new), and every statement is safe to repeat.
+4. Deploy: `wrangler deploy` (the bucket and the database must exist first; the deploy also
+   creates the two rate-limit bindings of `wrangler.toml`).
+
+There is no picture secret to set: the Worker makes its own random key the first time it needs one
+and keeps it in the `keys` table of the database. It signs the keys of uploads and of filed
+pictures, so a key this Worker did not make costs no storage call and no counter. Deleting the
+database makes the links of every filed picture stop working.
+
+### Routes
+
+- `GET /attachments` (secret): the limits and the status of the last retention sweep
+  (`last_sweep`, `sweep_age_hours`). An older Worker answers 404 here.
+- `POST /attachments` (secret): one raw file per request, with `Content-Length`,
+  `X-Localm-Mime` (`image/png`, `image/jpeg` or `text/plain`), `X-Localm-Sha256` (hex) and
+  `X-Localm-Name`. R2 verifies the digest, the Worker checks the picture signature and trailer or
+  that a text file is UTF-8 without a NUL byte (422 otherwise), and the object is stored under
+  `pending/<key>` (a text file with the content type `text/plain; charset=utf-8`), where the
+  key is signed by the Worker. Charged to the rate limit once per started megabyte under the
+  `att:<ip>` key.
+- `POST /` with `attachments: [{key, name, mime, sha256}]`: a key that is not one of this Worker's
+  upload keys is refused (422) before any storage or counter call; each pending key is claimed for this
+  report (a key is used by one report only; the claim is a row in the `claims` table that lapses after
+  10 minutes while the report is filed, and is kept for 4 days when the pending upload could not be
+  deleted), each picture is copied to a fresh signed `a/<key>` object, a retention record `i/<id>` is
+  written, the issue is filed with an `## Attached files` block appended (a picture as an image, a text
+  file as one link line with its size, its name escaped for markdown), and the record gets the issue
+  number.
+  Once the issue exists, whatever GitHub's reply says, the pending uploads are deleted and their bytes
+  are given back to the counters; a reply that is not JSON still answers 201 with `filed: true` and no
+  number, and the sweep gives the record its number later. If GitHub refuses, this request's copies
+  and record are deleted and the claims are given back, so the same uploads can be filed again.
+- `GET` / `HEAD /a/<key>.<png|jpg|txt>` (no secret, supports `Range` and `If-None-Match`): serves only
+  filed files, a text file always as `text/plain; charset=utf-8` whatever its name or content, with
+  `nosniff` and a locked-down content security policy, cacheable for a day.
+  `pending/` is never served. A key this Worker did not sign is a 404 with no storage or counter call;
+  a key found missing is remembered for 10 minutes by the isolate; one caller asking for one picture
+  more than the rate limit allows (the `view:<ip>:<key>` key, so many readers behind one proxy
+  address are not throttled together) gets a 429, and so does one address asking for pictures more
+  than 300 times a minute over all of them (the `VIEW_RATE_LIMIT` binding, key `viewall:<ip>`). A GET
+  without `Range` is first looked up in the data centre's cache (`caches.default`): a hit, and a 304
+  when its ETag matches `If-None-Match`, costs no R2 read and no view. A picture deleted from the
+  bucket can stay in that cache for up to a day. Cloudflare documents the Cache API as
+  working on custom domains; on a `workers.dev` address it may do nothing, so nothing here depends on
+  it: the day's share of views below is what bounds the reads.
+
+### The daily sweep and retention
+
+A daily cron (`scheduled`) first does the cleanup that needs no GitHub call: every upload in
+`pending/` older than a day, every `a/` object no record names older than 2 days, and every expired
+claim, is deleted (R2 deletes up to 1000 keys per call); each step has its own error handling and a
+step that fails is named in the status `error`, and a missing GitHub token does not stop it. The
+bucket is listed by prefix and page by page (R2 may return fewer than 1000 objects a page when
+metadata is asked for, so every loop follows `truncated`): `pending/` first, so abandoned uploads are
+cleared whatever else the bucket holds, then the records `i/`, then `a/` from where the last run
+stopped. A run reads at most 10 pages; the position in `a/` is kept in `sweep/state.json`, so a large
+bucket is finished over several runs (`pass` in the status says `continues` or `complete`) and the
+byte counters are reconciled when a pass completes. The orphan step judges an `a/` object only
+against a complete record list, and is skipped, with an error in the status, when the records were not
+read completely or any record names no pictures (so a listing without metadata deletes nothing).
+
+Then it deletes a picture `GRACE_DAYS` (7) days after its issue closed. A reopened issue within the
+grace keeps its pictures. A deleted issue ages out after 7 days of consecutive 404s; a run that cannot
+see the repository, or where most lookups return 404, deletes nothing. A record whose issue number
+could not be written is resolved after 2 days, at most 60 records a run (newest first, the window
+moving on each day): the sweep reads the newest issues and gives the record the number of the issue
+that links its pictures; when the issues read reach back to the record's age, or down to issue 1, and
+none links them, the record and its pictures are deleted; when they do not reach back, or the list is
+empty or cannot be read, the record is kept. Closed issues are read in up to 5 pages of 100 (the most
+recently updated), which settles every record whose issue is among them without a lookup, and their
+pictures are deleted before any single lookup is made. For the rest, at most 15 single issue lookups
+run per sweep and which records get them rotates by day.
+
+A run makes at most 44 subrequests (every R2, D1 and GitHub call counts), which fits the 50 a
+Worker may make per invocation on the Workers Free plan; the bucket listing reads at most 10 pages of
+1000 objects, page by page. What does not fit is left to the next run (at most 50 records deleted per
+run, the rest next day). The sweep writes `sweep/last.json`, which `GET /attachments` reports.
+Deleted pictures are removed from the bucket; copies already cached by browsers, the data centre cache
+(up to a day) or GitHub's image proxy can outlive that. To remove a picture at once, delete its object
+from the bucket by hand (`wrangler r2 object delete localm-bugreport-attachments/a/<key>`).
+
+Rollback caution: a Worker version without these routes cannot serve `/a/` links already filed.
+
+### The picture quota (never above the R2 free tier)
+
+R2 has no spending limit of its own, so the Worker refuses before it spends. Every R2 call a
+picture route makes is reserved first in a D1 table by one atomic batch, and a reserve that would pass
+a cap is refused: `POST /attachments` and a report that names pictures answer 507
+`{reason: "quota"}`; a report without pictures is not touched. A month's caps (Worker variables
+`QUOTA_CAP_*`, never accepted above the free tier): 4 GB stored, 1 GB of unfiled uploads, 400,000
+Class A, 1,000,000 Class B for uploads and reports, 3,000,000 Class B for views (a lease of 20 reads at
+a time). A day's share (`QUOTA_CAP_DAILY_CLASS_A`, `QUOTA_CAP_DAILY_CLASS_B_WRITES`,
+`QUOTA_CAP_DAILY_VIEWS`, never above the month's cap): a fiftieth of the Class A cap (8,000
+operations), a sixtieth of the Class B write cap (16,667 reads and writes) and a thirtieth of the view
+cap (100,000 views), so one day of misuse, a replayed upload key included, cannot spend a month and
+the rest of the month is still served.
+Without the `QUOTA` binding, or when D1 fails, the picture routes answer 503 and store nothing.
+`GET /attachments` reports `accepting` (false from 90% of the month's or the day's share) and the
+sweep reconciles the stored bytes to what the bucket holds once a day. What the quota cannot stop:
+Worker requests themselves (every view, cached or not, every refused upload and every unsigned key
+is a request), Workers Logs ingestion (sampled at 5%), and R2 calls made by anything other than this
+Worker; a budget alert on the account is the backstop for those.
+
+### Plans and limits
+
+The Worker is built for the free plans; the paid plan only raises the limits.
+
+| | Workers Free | Workers Paid |
+|---|---|---|
+| Requests | 100,000 a day | 10 million a month included, then $0.30 per million |
+| CPU time per request | 10 ms | 30 million ms a month included |
+| Subrequests (R2, D1, GitHub calls) per invocation | 50 | 10,000 |
+| D1 rows written | 100,000 a day | 50 million a month included |
+| D1 queries per invocation (a batch counts as one) | 50 | 1,000 |
+
+- D1 rows written, worst case: every reserve writes the month's row and the day's, and the three
+  tables are `WITHOUT ROWID`, so a row write is one row and no index is written. A report with 5
+  pictures writes at most 3 rows per Class A operation, a counter read 2, a view lease of 20 views 2.
+  A day at its three shares is at most 8,000 x 3 + 16,667 x 2 + 5,000 x 2 rows plus those of the
+  sweep, under 70,000 rows: under 70% of the 100,000 rows a day of D1 Free (a test adds this up from the
+  statements). A month of days at their shares is at most 2.02 million rows, 4.0% of the 50 million
+  the paid plan includes. A refused reserve writes no row.
+- When D1 refuses (the free daily limit is passed; queries fail until 00:00 UTC): text reports are
+  filed as always (they never touch D1); an upload or a report with pictures answers 503 and says it
+  was not filed, so the app shows the problem and the person can send without the picture; a picture
+  that is not in the data centre cache answers 503 with `Retry-After` until D1 is back.
+- When Workers Free passes 100,000 requests a day, Cloudflare answers further requests with an error
+  until 00:00 UTC, for every route of this Worker, bug reports and the update check included. The
+  quota cannot prevent that because it counts R2 operations, not requests; on the free plan keep
+  `QUOTA_CAP_DAILY_VIEWS` low (20,000 is plenty) and put a Cloudflare rate-limiting rule on the
+  `/a/` path if the Worker has a zone. Someone who takes the shared secret out of the app can use up
+  a day's uploads; text reports still arrive and it ends at 00:00 UTC.
+- On Workers Paid, past the included requests the charge is $0.30 per million; a Workers spending
+  limit (Cloudflare dashboard, Workers spend management) blocks new invocations at a threshold you
+  set, and an email alert warns without blocking.

@@ -19,17 +19,16 @@ def _finding(i=0, severity=SEVERITY_HIGH):
 
 
 def _record(report):
-    return model_scan.result_record(report, None, False)
+    return model_scan.result_record(report, None)
 
 
 REPORTS = {
     "clean": ScanReport(path="x"),
-    "sampled": ScanReport(path="x", sampled=["read 32 MiB of 1 GiB"]),
     "incomplete": ScanReport(path="x", incomplete=["a check could not run"]),
-    "incomplete and sampled": ScanReport(path="x", incomplete=["i"], sampled=["s"]),
+    "clean with checks not made": ScanReport(path="x", not_judged=["the tensors it uses were not compared"]),
     "one finding": ScanReport(path="x", findings=[_finding()]),
     "medium finding": ScanReport(path="x", findings=[_finding(0, SEVERITY_MEDIUM)]),
-    "finding and notes": ScanReport(path="x", findings=[_finding()], incomplete=["i"], sampled=["s"]),
+    "finding and notes": ScanReport(path="x", findings=[_finding()], incomplete=["i"]),
     "exactly the stored maximum": ScanReport(path="x", findings=[_finding(i) for i in range(20)]),
     "more findings than are stored": ScanReport(path="x", findings=[_finding(i) for i in range(35)]),
 }
@@ -60,9 +59,10 @@ INCONSISTENT = {
     "clean with a finding count": _with("clean", finding_count=3),
     "clean with a finding listed and no count": _with("clean", findings=F),
     "clean with an incomplete note": _with("clean", incomplete=["i"]),
-    "clean with a sampling note": _with("clean", sampled=["s"]),
     "clean with a severity": _with("clean", severity=SEVERITY_HIGH),
     "clean with a boolean count": _with("clean", finding_count=False),
+    "clean with checks not made that are not text": _with("clean", not_judged=[3]),
+    "clean with checks not made that are not a list": _with("clean", not_judged="x"),
     "findings with none listed": _with("one finding", findings=[], finding_count=0),
     "findings with a count of 0": _with("one finding", finding_count=0),
     "findings with a count above what is listed": _with("one finding", finding_count=4),
@@ -71,9 +71,9 @@ INCONSISTENT = {
     "incomplete with no note": _with("incomplete", incomplete=[]),
     "incomplete with a finding": _with("incomplete", findings=F, finding_count=1, severity=SEVERITY_HIGH),
     "incomplete with a count": _with("incomplete", finding_count=2),
-    "sampled with no note": _with("sampled", sampled=[]),
-    "sampled with an incomplete note": _with("sampled", incomplete=["i"]),
-    "sampled with a finding": _with("sampled", findings=F, finding_count=1, severity=SEVERITY_HIGH),
+    "clean with a check not made": _with("clean", not_judged=["x"]),
+    "partly checked with no check named": _with("clean with checks not made", not_judged=[]),
+    "partly checked with a finding": _with("clean with checks not made", findings=F, finding_count=1),
     "pending with a count": _with("clean", verdict=model_scan.VERDICT_PENDING, finding_count=1),
     "pending with a note": _with("clean", verdict=model_scan.VERDICT_PENDING, incomplete=["i"]),
 }
@@ -94,9 +94,9 @@ def test_a_record_whose_parts_disagree_with_its_verdict_reads_as_unreadable(name
     assert model_scan.pick_warning(entry, path, "m"), "a pick warns about it"
 
 
-def test_a_clean_looking_record_with_a_finding_is_not_green_for_a_real_model(tmp_path):
+def test_a_clean_looking_record_with_a_finding_is_not_green_for_a_real_model(tmp_path, loader_accepts):
     path = write_gguf(tmp_path / "m.gguf", basic_tensors(), template="{{ messages }}")
-    rec = model_scan.result_record(model_scan.scan_model_path(path), model_scan.file_stamp(path), False)
+    rec = model_scan.result_record(model_scan.scan_model_path(path), model_scan.file_stamp(path))
     assert rec["verdict"] == "clean" and model_scan.state_words(
         model_scan.integrity_summary({"path": str(path), model_scan.INTEGRITY_KEY: rec}, path)) == (
         "checked, nothing found", "ok")
@@ -104,3 +104,54 @@ def test_a_clean_looking_record_with_a_finding_is_not_green_for_a_real_model(tmp
     rec["finding_count"] = 1
     entry = {"path": str(path), model_scan.INTEGRITY_KEY: rec}
     assert model_scan.state_words(model_scan.integrity_summary(entry, path)) == ("scan record unreadable", "warn")
+
+
+def test_a_record_written_before_checks_that_were_not_made_were_stored_still_reads_as_fresh():
+    rec = _record(REPORTS["clean"])
+    del rec["not_judged"]
+    assert model_scan._record_valid(rec)
+    pending = model_scan.pending_record(None)
+    assert pending["not_judged"] == [] and model_scan._record_valid(pending)
+
+
+def test_a_record_an_older_scanner_stored_with_the_sampled_verdict_reads_as_not_scanned(tmp_path):
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors(), template="{{ messages }}")
+    older = {"scanner": 2, "verdict": "sampled", "severity": None, "findings": [], "finding_count": 0,
+             "codes": [], "incomplete": [], "sampled": ["32 MiB of the weight data was read"],
+             "stamp": model_scan.file_stamp(path), "scanned_at": "2026-12-10T10:20:30Z"}
+    entry = {"path": str(path), model_scan.INTEGRITY_KEY: older}
+    state, _ = model_scan.integrity_state(entry, path)
+    assert state == model_scan.STATE_STALE
+    summary = model_scan.integrity_summary(entry, path)
+    assert summary == {"state": "stale"}
+    assert model_scan.state_words(summary) == ("not scanned", "dim")
+    assert model_scan.problem_state(summary) is None
+
+
+def test_a_check_that_was_not_made_reads_as_partly_checked_on_every_surface(tmp_path):
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors(), template="{{ messages }}")
+    report = ScanReport(path=str(path), not_judged=["the tensors it uses were not compared"])
+    rec = model_scan.result_record(report, model_scan.file_stamp(path))
+    entry = {"path": str(path), model_scan.INTEGRITY_KEY: rec}
+    summary = model_scan.integrity_summary(entry, path)
+    assert rec["verdict"] == "partial" and summary["not_judged"] == report.not_judged
+    assert model_scan.state_words(summary) == ("partly checked", "dim")
+    assert model_scan.problem_state(summary) is None and model_scan.pick_warning(entry, path, "m") is None
+
+
+@pytest.mark.parametrize("report, stays", [
+    (REPORTS["one finding"], True), (REPORTS["incomplete"], True),
+    (REPORTS["clean"], False), (REPORTS["clean with checks not made"], False),
+])
+def test_a_new_scanner_keeps_showing_a_problem_and_forgets_only_that_nothing_was_found(tmp_path, report, stays):
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors(), template="{{ messages }}")
+    rec = model_scan.result_record(report, model_scan.file_stamp(path))
+    rec["scanner"] = model_scan.SCANNER_VERSION - 1
+    entry = {"path": str(path), model_scan.INTEGRITY_KEY: rec}
+    state, shown = model_scan.integrity_state(entry, path)
+    assert state == (model_scan.STATE_FRESH if stays else model_scan.STATE_STALE)
+    assert shown.get("outdated", False) is stays
+    if stays:
+        assert model_scan.load_warning_for(entry, path, "m")
+        path.write_bytes(path.read_bytes() + bytes(8))
+        assert model_scan.integrity_state(entry, path)[0] == model_scan.STATE_STALE

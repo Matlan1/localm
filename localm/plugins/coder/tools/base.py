@@ -5,6 +5,7 @@ subprocess-execution primitive (``run_subprocess``, CODER-2)."""
 
 from __future__ import annotations
 
+import codecs
 import logging
 import os
 import stat
@@ -14,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional, Union
+from typing import Callable, Iterable, Optional, Union
 
 from localm import pathsafe
 
@@ -131,7 +132,7 @@ def _partial_on_timeout(exc) -> str:
         if not data:
             continue
         if isinstance(data, (bytes, bytearray)):
-            data = data.decode("utf-8", errors="replace")
+            data = decode_command_output(data)
         data = data.strip()
         if data:
             parts.append(label + data)
@@ -518,6 +519,118 @@ def platform_shell(command: str) -> Union[list, str]:
     return ["/bin/sh", "-c", command]
 
 
+def shell_name() -> str:
+    """The shell :func:`platform_shell` starts: ``cmd.exe`` on Windows, else the
+    program ``/bin/sh`` is, by its resolved name when it is a link
+    (``/bin/sh (dash)``)."""
+    form = platform_shell("")
+    if isinstance(form, str):
+        return form.split()[0] + ".exe"
+    shell = form[0]
+    real = os.path.basename(os.path.realpath(shell))
+    return shell if real == os.path.basename(shell) else f"{shell} ({real})"
+
+
+def system_name() -> str:
+    """The operating system commands run on: ``Windows``, ``Linux``, ``macOS``,
+    or what ``platform.system()`` reports."""
+    import platform
+    name = platform.system() or sys.platform
+    return {"Darwin": "macOS"}.get(name, name)
+
+
+def shell_facts(file_tools: Iterable[str] = ()) -> str:
+    """The text that tells the model the system its commands run on and the
+    shell that runs them; then, when *file_tools* (names of the coder's own
+    tools for finding, listing and reading files) is not empty, to use those
+    instead of a command; and on Windows which commands to use there."""
+    text = (f"Commands run on {system_name()}, through {shell_name()} unless a "
+            f"plain command names a program found on the PATH.")
+    tools = list(file_tools)
+    if tools:
+        named = tools[0] if len(tools) == 1 else ", ".join(tools[:-1]) + " and " + tools[-1]
+        text += f" To find, list or read files, use {named}, not a command."
+    if sys.platform == "win32":
+        text += (" Use Windows commands (dir, type, findstr, where, copy, del) and "
+                 "cmd.exe syntax: Unix commands such as ls, cat, grep, head or "
+                 "rm -rf are missing unless installed, and find is a different "
+                 "Windows program.")
+    return text
+
+
+COMMAND_OUTPUT_FALLBACK = "oem" if sys.platform == "win32" else "utf-8"
+
+
+def command_env(env: Optional[dict] = None) -> dict:
+    """The environment of a command the coder runs: ``user_command_env(env)``,
+    plus ``PYTHONIOENCODING=utf-8`` on Windows when neither
+    ``PYTHONIOENCODING`` nor ``PYTHONUTF8`` is set in it, so a Python program
+    writes its standard streams into localm's pipes as UTF-8. ``open()`` and
+    every other default of the program are left as they are."""
+    from localm.config import user_command_env
+    env = user_command_env(env)
+    if sys.platform == "win32" and not {"PYTHONIOENCODING", "PYTHONUTF8"} & {
+            k.upper() for k in env}:
+        env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def _decode_piece(data: bytes, final: bool) -> tuple[str, bytes]:
+    """*data* as text, and the bytes of an unfinished UTF-8 character at its end
+    (empty when *final*). UTF-8 when the bytes are valid UTF-8, else the
+    whole piece in ``COMMAND_OUTPUT_FALLBACK`` (the OEM code page on Windows,
+    which cmd.exe and console programs write into a pipe) with any byte that
+    has no character there replaced."""
+    decoder = codecs.getincrementaldecoder("utf-8")("strict")
+    try:
+        text = decoder.decode(data, final)
+    except UnicodeDecodeError:
+        return data.decode(COMMAND_OUTPUT_FALLBACK, "replace"), b""
+    return text, decoder.getstate()[0]
+
+
+def _decode_line(line: bytes) -> str:
+    """A whole line *line* as UTF-8 when it is valid UTF-8, else in
+    ``COMMAND_OUTPUT_FALLBACK`` with any byte that has no character there
+    replaced."""
+    try:
+        return line.decode("utf-8")
+    except UnicodeDecodeError:
+        return line.decode(COMMAND_OUTPUT_FALLBACK, "replace")
+
+
+class CommandOutputDecoder:
+    """Incremental decoder of a command's output pipe: each line is UTF-8 when
+    it is valid UTF-8, else ``COMMAND_OUTPUT_FALLBACK``. Text up to the last
+    complete character is returned at once; only an unfinished UTF-8 character
+    waits for the next chunk."""
+
+    def __init__(self) -> None:
+        self._pending = b""
+
+    def decode(self, chunk: bytes, final: bool = False) -> str:
+        data = self._pending + chunk
+        whole = codecs.getincrementaldecoder("utf-8")("strict")
+        try:
+            text = whole.decode(data, final)
+        except UnicodeDecodeError:
+            pass
+        else:
+            self._pending = whole.getstate()[0]
+            return text
+        parts = data.split(b"\n")
+        out = [_decode_line(line + b"\n") for line in parts[:-1]]
+        tail, self._pending = _decode_piece(parts[-1], final)
+        out.append(tail)
+        return "".join(out)
+
+
+def decode_command_output(raw: bytes | bytearray) -> str:
+    """*raw*, a command's whole output, decoded as :class:`CommandOutputDecoder`
+    does."""
+    return CommandOutputDecoder().decode(bytes(raw), final=True)
+
+
 # How often a running subprocess is checked against its cancel token.
 _CANCEL_POLL_SECONDS = 0.25
 
@@ -592,8 +705,7 @@ def run_subprocess(
     the result then carries the output read so far.
     """
     argv = platform_shell(argv_or_cmd) if shell_wrap else argv_or_cmd
-    from localm.config import user_command_env
-    env = user_command_env(env)
+    env = command_env(env)
     return _run_cancellable(argv, cwd, timeout=timeout, env=env, cancel=cancel,
                             idle_timeout=idle_timeout)
 
@@ -614,8 +726,9 @@ def _read_pipe(stream, sink: bytearray, last_output: Optional[list] = None) -> N
 
 
 def _decode_output(raw: bytearray) -> str:
-    """Decode captured pipe bytes as UTF-8 text with universal newlines."""
-    return bytes(raw).decode("utf-8", errors="replace").replace(
+    """Decode captured pipe bytes (:func:`decode_command_output`) with
+    universal newlines."""
+    return decode_command_output(raw).replace(
         "\r\n", "\n").replace("\r", "\n")
 
 

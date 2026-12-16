@@ -59,6 +59,11 @@ from localm.bugreport.scrub import (
     _scrub_home, _scrub_url_creds, _QUERY_SECRET_RE, _HEADER_SECRET_RE, _AUTH_HEADER_RE, _JSON_SECRET_RE,
     _scrub_query_and_header_secrets, _BEARER_RE, _APIKEY_RE, _scrub_secrets,
 )
+from localm.bugreport.attachments import (
+    Attachment, AttachmentRefused, STAGED, Staging, check_batch, ensure_sendable,
+    file_capability, file_line, file_lines, load_files, remove_sidecar, report_section, safe_name,
+    sanitize, save_sidecar, sidecar_dir, strip_file_lines, unsendable_reason,
+)
 from localm.bugreport.diagnostics import (
     _localm_version, _runtime_libs, _NOT_DETECTED, _gpu_inventory, collect_diagnostics,
     _SAFE_CONFIG_KEYS, _REPORTED_DISTS, _loaded_model_info, _runtime_state,
@@ -79,11 +84,11 @@ from localm.bugreport.assembly import (
 )
 from localm.bugreport.persistence import (
     save_report, _SAVE_REPORT_LOCK, save_user_report, read_saved_report, report_digest,
-    save_feedback, saved_report_kind, remove_feedback_draft,
+    save_feedback, saved_report_kind, remove_feedback_draft, load_saved_files, saved_files_folder,
 )
 from localm.bugreport.transport import (
     _MAX_PREFILL_BODY, _truncate_body, mailto_url, upload_config, upload_available,
-    _retry_after_from, _classify_url_error, upload_report,
+    _retry_after_from, _classify_url_error, upload_report, attachments_supported, send_budget_s,
 )
 from localm.bugreport.consent import (
     report_failure, offer_to_send,
@@ -116,6 +121,10 @@ _armed_instance_id = None   # instance_id of the last arm_crash_guard() in THIS 
 _diagnostic_sources = {}
 
 __all__ = [
+    "Attachment", "AttachmentRefused", "STAGED", "Staging", "check_batch", "ensure_sendable",
+    "file_capability", "file_line", "file_lines", "load_files", "remove_sidecar", "report_section",
+    "safe_name", "sanitize", "save_sidecar", "sidecar_dir", "strip_file_lines", "unsendable_reason",
+    "attachments_supported", "send_budget_s",
     "_all_crash_markers", "_all_crash_stopping_records", "_APIKEY_RE", "_AUTH_HEADER_RE",
     "_app_state_lines", "arm_crash_guard", "_armed_instance_id", "armed_instance_id",
     "_BEARER_RE", "build_report", "stdin_is_interactive", "check_and_report_prior_crash",
@@ -141,7 +150,7 @@ __all__ = [
     "without_edit_note", "read_saved_report", "report_digest",
     "_REPORTED_DISTS", "_retry_after_from", "_ring_activity", "_runtime_libs",
     "_runtime_state", "_SAFE_CONFIG_KEYS", "_safe_config_subset", "save_report",
-    "_SAVE_REPORT_LOCK", "save_user_report", "save_feedback", "saved_report_kind", "remove_feedback_draft", "_scrub_home",
+    "_SAVE_REPORT_LOCK", "save_user_report", "save_feedback", "saved_report_kind", "remove_feedback_draft", "load_saved_files", "saved_files_folder", "_scrub_home",
     "_scrub_query_and_header_secrets", "_scrub_secrets", "_scrub_url_creds",
     "_strip_report_footer", "report_for_review", "_trace_path_for_marker", "_trace_path_for_stopping_record",
     "_TRACE_REPORT_LIMIT", "trim_trace_for_report", "_truncate_body",

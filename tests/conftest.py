@@ -854,13 +854,18 @@ def close_coder_sessions():
 def _process_stop_flags_start_clear():
     """Every test starts with the process-wide stop flags clear: a test that ran
     ``serve_stdio`` or a shutdown path to its end leaves ``PROCESS_ENDING`` and the
-    coder's reflection-abandon flag set for the rest of the run."""
+    coder's reflection-abandon flag set for the rest of the run, and a test that
+    unloaded the bundled plugins leaves the memory plugin's stop flag set, which
+    makes ``synthesize_memory`` skip its vector backfill."""
     vram = sys.modules.get("localm.vram")
     if vram is not None:
         vram.PROCESS_ENDING.clear()
     reflections = sys.modules.get("localm.plugins.coder.agent.session")
     if reflections is not None:
         reflections._abandoning.clear()
+    memory = sys.modules.get("localm.plugins.builtin.memory.plug")
+    if memory is not None:
+        memory._stop.clear()
     yield
 
 
@@ -899,9 +904,19 @@ def _restore_gpu_visibility_env():
 
 
 @pytest.fixture(autouse=True)
+def _no_runtime_breakdown(monkeypatch):
+    """Load sizing reads the memory a load needs from the runtime through the
+    probe daemon (``VramSizingMixin._measured_read``); tests size from the
+    estimate unless they restore it, whatever runtime the machine has."""
+    from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+    monkeypatch.setattr(VramSizingMixin, "_measured_read", lambda self, *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_adapter_vram_budget(monkeypatch):
     """Load sizing lowers free VRAM to the adapter's Windows video memory
-    budget (``gpu_usage.adapter_vram_budget``) and keeps learned margins per
+    budget (``gpu_usage.adapter_vram_budget``, ``gpu_usage.adapter_idle_budget``)
+    and keeps learned margins per
     adapter name (``gpu_usage.adapter_name``); tests see neither unless they
     set them, whatever GPU the machine running them has. The once-per-process
     "GPU could not be named" line (``gguf._no_adapter_said``) starts unsaid in
@@ -909,6 +924,8 @@ def _no_adapter_vram_budget(monkeypatch):
     import sys
     from localm import gpu_usage
     monkeypatch.setattr(gpu_usage, "adapter_vram_budget", lambda total=None: None)
+    monkeypatch.setattr(gpu_usage, "adapter_idle_budget",
+                        lambda total=None, remote=None: None)
     monkeypatch.setattr(gpu_usage, "adapter_name", lambda total=None: None)
     gguf = sys.modules.get("localm.inference.backends.gguf")
     if gguf is not None:
@@ -1314,3 +1331,11 @@ def free_loopback_port() -> int:
         return sock.getsockname()[1]
     finally:
         sock.close()
+
+
+@pytest.fixture
+def loader_accepts(monkeypatch):
+    """The llama.cpp runtime's answer for a file under test is "accepted", on a machine with a
+    runtime and without one: the scan asks it about every GGUF."""
+    from localm.model_manager import unread_tensors
+    monkeypatch.setattr(unread_tensors, "ask_loader", lambda path: unread_tensors.LoaderAnswer("accepted"))
