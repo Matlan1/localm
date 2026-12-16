@@ -227,3 +227,12 @@ def test_read_breakdown_refuses_an_export_with_no_known_layout(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     out = bd.read_breakdown(1, logged_compute=[], lib=_Lib())
     assert out.figures is None and "no known map layout" in out.why
+
+
+@pytest.mark.parametrize("logged, fits", [
+    ([("CPU", 10000000), ("CPU", 10216544)], True),
+    ([("CPU", 20216544)], False),
+])
+def test_each_logged_compute_line_brings_its_own_rounding(logged, fits):
+    figures = {"CPU": bd.BufferFigures(0, 0, 20226048)}
+    assert (bd.check_breakdown(figures, logged) == "") is fits

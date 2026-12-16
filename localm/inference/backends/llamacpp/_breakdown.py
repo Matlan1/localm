@@ -182,23 +182,27 @@ def check_breakdown(figures: dict, logged_compute: list) -> str:
     """The first failed content check of *figures* ({name: BufferFigures}), or
     "" when all hold: every buffer type with compute bytes has the compute
     buffer line the context creation logged (*logged_compute*, ``[(name,
-    bytes)]``) at the same size, to the log's rounding, every logged line has
+    bytes)]``) at the same size, to the log's rounding of each of its lines,
+    every logged line has
     its entry, and no figure exceeds 1 TiB."""
     if not logged_compute:
         return "the context creation logged no compute buffer line to check against"
-    logged = {}
+    logged: dict = {}
+    lines: dict = {}
     for name, size in logged_compute:
         logged[name] = logged.get(name, 0) + size
+        lines[name] = lines.get(name, 0) + 1
     for name, fig in figures.items():
         if max(fig) > _MAX_FIGURE_BYTES:
             return "%s reports an implausible %d bytes" % (name, max(fig))
-        if fig.compute and abs(fig.compute - logged.get(name, 0)) > _LOG_ROUNDING_BYTES:
+        rounding = _LOG_ROUNDING_BYTES * max(1, lines.get(name, 0))
+        if fig.compute and abs(fig.compute - logged.get(name, 0)) > rounding:
             return "%s compute is %d bytes but the runtime logged %d" % (
                 name, fig.compute, logged.get(name, 0))
     for name, size in logged.items():
         got = figures.get(name)
-        if size > _LOG_ROUNDING_BYTES and (got is None
-                                           or abs(got.compute - size) > _LOG_ROUNDING_BYTES):
+        rounding = _LOG_ROUNDING_BYTES * lines[name]
+        if size > rounding and (got is None or abs(got.compute - size) > rounding):
             return "the runtime logged a %d byte compute buffer for %s that the map lacks" % (
                 size, name)
     return ""
