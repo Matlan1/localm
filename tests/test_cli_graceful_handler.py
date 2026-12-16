@@ -34,6 +34,12 @@ def _group():
     def usage_cmd():
         raise click.ClickException("you used it wrong")
 
+    @g.command("busy")
+    def busy_cmd():
+        from localm.storekit import StoreFileBusy
+        raise StoreFileBusy(13, "config.json could not be replaced: try again",
+                            "/data/config.json")
+
     return g
 
 
@@ -108,3 +114,13 @@ def test_broken_pipe_passes_through_without_reporting(tmp_path, monkeypatch):
     assert reported == []                   # NOT reported as a bug
     assert "Sorry -" not in res.output
     assert "localm failed" not in res.output
+
+
+def test_a_busy_store_file_is_an_error_line_without_a_report(tmp_path, monkeypatch):
+    monkeypatch.setattr("localm.config.home_dir", lambda: tmp_path)
+    monkeypatch.setenv("LOCALM_KEEP_DIAGNOSTICS", "1")
+    res = CliRunner().invoke(_group(), ["busy"])
+    assert res.exit_code == 1
+    assert "Error: config.json could not be replaced: try again" in res.output
+    assert "Sorry -" not in res.output
+    assert not list((tmp_path / "bug-reports").glob("*.md"))
