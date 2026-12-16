@@ -181,6 +181,19 @@ def test_a_journal_line_cut_off_at_the_end_is_ignored_and_a_damaged_one_is_refus
     assert uc._clear_moved_aside(venv) is False
 
 
+def test_a_deeply_nested_journal_line_is_a_damaged_line_not_a_crash(tmp_path):
+    venv = tmp_path / ".venv"
+    aside = tmp_path / ".venv.localm-replaced" / "repair-1"
+    uc._journal_write(venv, {"move": [str(venv / "a"), str(aside / "0-a")]})
+    journal = tmp_path / ".venv.localm-replaced" / uc._JOURNAL
+    nested = b"[" * 200000
+    journal.write_bytes(journal.read_bytes() + nested)
+    assert len(uc.aside_pending(venv)) == 1
+    journal.write_bytes(nested + b"\n" + journal.read_bytes())
+    with pytest.raises(OSError, match="damaged at line 1"):
+        uc.aside_pending(venv)
+
+
 def test_a_journal_that_names_files_outside_the_venv_or_a_copy_elsewhere_is_refused(tmp_path):
     venv = tmp_path / ".venv"
     aside = tmp_path / ".venv.localm-replaced" / "repair-1"

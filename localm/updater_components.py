@@ -1459,14 +1459,14 @@ def aside_state(venv: Path) -> dict:
             entry = json.loads(line)
             if not isinstance(entry, dict):
                 raise ValueError("not an entry")
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:
             if n != len(lines) - 1:
                 raise OSError(f"the journal {_journal_path(venv)} is damaged at line {n + 1}: {e}") from e
             cut = _CUT_MOVE.search(line)
             if cut:
                 try:
                     state["moves"].append(tuple(json.loads(f'"{g}"') for g in cut.groups()))
-                except ValueError:
+                except (ValueError, RecursionError):
                     pass
             continue
         move = entry.get("move")
