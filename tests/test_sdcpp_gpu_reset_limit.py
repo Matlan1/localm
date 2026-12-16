@@ -172,6 +172,7 @@ def test_the_real_windows_adapter_query_runs():
     for a in adapters:
         assert a.compute_preemption is None or a.compute_preemption in (0, DMA, DISPATCH, GROUP,
                                                                         THREAD, SHADER)
+    assert any(a.luid and a.luid.startswith("0x") for a in adapters)
 
 
 # --------------------------------------------------------------------------- #

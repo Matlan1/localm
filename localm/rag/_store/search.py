@@ -96,6 +96,10 @@ def refers_to_conversation(text: str) -> bool:
 #: or a chunk stored without a vector.
 LEXICAL_RELEVANCE_COVERAGE = 0.6
 
+#: The coverage a chunk judged on keywords must reach when it ranks below the
+#: top chunks (see ``DEEP_RELEVANCE_FLOORS``).
+DEEP_LEXICAL_RELEVANCE_COVERAGE = 0.75
+
 #: Distinct query words a chunk must contain to pass on that coverage, unless
 #: the whole query is a single word.
 LEXICAL_RELEVANCE_MIN_TERMS = 2
@@ -130,8 +134,9 @@ class _CollectionSearch:
         below it, so a chunk that clears the floor is returned even when chunks
         that fail it rank above it by the blend: the raw cosine
         floors in ``RELEVANCE_FLOORS`` for the collection's embedding model, or
-        ``LEXICAL_RELEVANCE_COVERAGE`` of the query's words (``BM25.coverage``)
-        for a chunk with no calibrated cosine. A query that ``refers_to_conversation``
+        ``LEXICAL_RELEVANCE_COVERAGE`` of the query's words (``BM25.coverage``,
+        leaving out a word of ``bm25.QUESTION_WORDS`` that no chunk holds;
+        ``DEEP_LEXICAL_RELEVANCE_COVERAGE`` below the top chunks) for a chunk with no calibrated cosine. A query that ``refers_to_conversation``
         keeps only hits over the strong cosine floor, and none without one. A
         query unrelated to the collection then returns [].
 
@@ -263,8 +268,9 @@ class _CollectionSearch:
         calibrated cosine is judged by ``RELEVANCE_FLOORS`` among the first
         *measured* members of *order* (all when None) and by
         ``DEEP_RELEVANCE_FLOORS`` after them, where an embedding model with no
-        deep floors keeps none; a chunk without one is judged on keywords
-        wherever it ranks."""
+        deep floors keeps none; a chunk without one is judged on keywords, by
+        ``LEXICAL_RELEVANCE_COVERAGE`` among those first members and by
+        ``DEEP_LEXICAL_RELEVANCE_COVERAGE`` after them."""
         if not order:
             return []
         floors = deep = None
@@ -280,11 +286,12 @@ class _CollectionSearch:
                               "keywords", self.name, self.embedding_model())
         vectors = self._vectors or []
         coverage = index.coverage(text, order)
+        keyword_coverage = index.coverage(text, order, skip_unheld_question_words=True)
         matched = index.matched_terms(text, order)
         single_word = len(tokenize(text)) == 1
         head = len(order) if measured is None else measured
 
-        def passes(rank: int, i: int, cov: float, terms: int) -> bool:
+        def passes(rank: int, i: int, cov: float, held: float, terms: int) -> bool:
             if floors is not None and i < len(vectors) and vectors[i]:
                 judged_by = floors if rank < head else deep
                 if judged_by is None:
@@ -293,12 +300,14 @@ class _CollectionSearch:
                 if conversational:
                     return cosines[i] >= strong
                 return cosines[i] >= strong or (cosines[i] >= weak and cov >= need)
-            return (not conversational and cov >= LEXICAL_RELEVANCE_COVERAGE
+            wanted = (LEXICAL_RELEVANCE_COVERAGE if rank < head
+                      else DEEP_LEXICAL_RELEVANCE_COVERAGE)
+            return (not conversational and held >= wanted
                     and (terms >= LEXICAL_RELEVANCE_MIN_TERMS or single_word))
 
-        keep = [i for rank, (i, cov, terms)
-                in enumerate(zip(order, coverage, matched, strict=True))
-                if passes(rank, i, cov, terms)]
+        keep = [i for rank, (i, cov, held, terms)
+                in enumerate(zip(order, coverage, keyword_coverage, matched, strict=True))
+                if passes(rank, i, cov, held, terms)]
         if len(keep) < len(order):
             _log.debug("RAG collection %r: %d of %d hit(s) below the relevance "
                        "floor (%s%s)", self.name, len(order) - len(keep), len(order),

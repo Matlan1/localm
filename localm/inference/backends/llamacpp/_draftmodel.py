@@ -254,16 +254,8 @@ class DraftModelSource(CountedSource):
         model = self._model
         if model is None:
             return "draft-context-refused"
-        cp = api.llama_context_default_params()
-        cp.n_ctx = n_ctx
-        cp.n_batch = min(n_ctx, DRAFT_CONTEXT_BATCH)
-        cp.n_ubatch = cp.n_batch
-        cp.offload_kqv = offload_kqv and self.on_gpu
         llm = self._llm
-        apply_kv_cache_type(cp, getattr(llm, "_kv_cache_type", None) if llm is not None else None)
-        if self._n_threads is not None:
-            cp.n_threads = self._n_threads
-            cp.n_threads_batch = self._n_threads
+        cp = self._context_params(n_ctx, offload_kqv and self.on_gpu)
         ctx, _ = _alloc_guard.create_with_ram_retry(
             lambda params: api.llama_init_from_model(model, params), cp)
         if not ctx:
@@ -276,6 +268,53 @@ class DraftModelSource(CountedSource):
         if self._sampler is None:
             self._sampler = _greedy_chain()
         return ""
+
+    def _context_params(self, n_ctx: int, offload_kqv: bool):
+        """The parameters of a draft context of *n_ctx* cells with the KV cache
+        on the device when *offload_kqv*."""
+        from .llama import api
+        cp = api.llama_context_default_params()
+        cp.n_ctx = n_ctx
+        cp.n_batch = min(n_ctx, DRAFT_CONTEXT_BATCH)
+        cp.n_ubatch = cp.n_batch
+        cp.offload_kqv = offload_kqv
+        llm = self._llm
+        apply_kv_cache_type(cp, getattr(llm, "_kv_cache_type", None) if llm is not None else None)
+        if self._n_threads is not None:
+            cp.n_threads = self._n_threads
+            cp.n_threads_batch = self._n_threads
+        return cp
+
+    _probe_params = None
+    _probe_path = None
+    _probe_keepalive = None
+    _probe_ptr = None
+
+    def set_probe(self, params, path: str, keepalive) -> None:
+        """Record what a ``no_alloc`` handle of the draft model loads with:
+        *params* (None for none), the file at *path*, and *keepalive*, the arrays
+        *params* points at."""
+        self._probe_params = params
+        self._probe_path = path
+        self._probe_keepalive = keepalive
+
+    def breakdown(self, n_ctx: int):
+        """The memory breakdown (``_breakdown.BreakdownRead``) of a draft context
+        of *n_ctx* cells with the KV cache on the device, read on a ``no_alloc``
+        handle of the draft model; None when no handle or context can be made."""
+        from .llama import api
+        llm = self._llm
+        if llm is None:
+            return None
+        if not self._probe_ptr:
+            params, self._probe_params = self._probe_params, None
+            if params is None or self._probe_path is None:
+                return None
+            self._probe_ptr = api.llama_model_load_from_file(self._probe_path, params)
+            if not self._probe_ptr:
+                return None
+        return llm._breakdown_of(self._probe_ptr, self._context_params(n_ctx, True),
+                                 "the %d-cell draft context" % n_ctx)
 
     def _context_out_of_step(self) -> bool:
         """Whether the draft context must be recreated to match the target's
@@ -317,6 +356,10 @@ class DraftModelSource(CountedSource):
         model, self._model = self._model, None
         if model is not None:
             api.llama_model_free(model)
+        probe, self._probe_ptr = self._probe_ptr, None
+        if probe:
+            api.llama_model_free(probe)
+        self._probe_params = self._probe_keepalive = None
 
     def on_step_seconds(self, drafted: Optional[int], seconds: float) -> None:
         """``CountedSource.on_step_seconds``, except for a step whose proposal

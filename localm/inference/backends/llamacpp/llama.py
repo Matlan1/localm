@@ -4595,26 +4595,104 @@ class LlamaCpp:
         cp = self._main_context_params(n_ctx, True, rollback=True)
         _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
         with _ctx():
-            position = _logtap.mark()
-            with _alloc_guard.suspended():
-                ctx = api.llama_init_from_model(probe, cp)
-            if not ctx:
-                return _breakdown.BreakdownRead(None, "the %d-cell context could not be created" % n_ctx)
-            try:
-                result = _breakdown.read_breakdown(
-                    ctx, logged_compute=_logtap.lines_since(position))
-            finally:
-                api.llama_free(ctx)
+            result = self._breakdown_of(probe, cp, "the %d-cell context" % n_ctx)
+        if result is None:
+            return _breakdown.BreakdownRead(None, "the %d-cell context could not be created" % n_ctx)
         if result.figures is None and result.why not in self._breakdown_refusals:
             self._breakdown_refusals.add(result.why)
             from localm.debuglog import logger
             logger.warning("llama.cpp (%s): the memory a context needs is not read from the "
-                           "runtime, so sizing falls back to estimates: %s",
-                           _runtime_name(), result.why)
+                           "runtime: %s", _runtime_name(), result.why)
         self._breakdown_measured[n_ctx] = result
         while len(self._breakdown_measured) > self._COMPUTE_MEASURED_KEPT:
             del self._breakdown_measured[next(iter(self._breakdown_measured))]
         return result
+
+    @staticmethod
+    def _breakdown_of(model, cp, what: str):
+        """The checked memory breakdown (``_breakdown.BreakdownRead``) of a
+        context made from *model* (a ``no_alloc`` handle) with *cp* and freed
+        again, or None when that context (*what*, named in the DEBUG log) cannot
+        be created."""
+        from . import _breakdown
+        position = _logtap.mark()
+        with _alloc_guard.suspended():
+            ctx = api.llama_init_from_model(model, cp)
+        if not ctx:
+            from localm.debuglog import logger
+            logger.debug("llama.cpp: %s could not be created on a metadata-only handle", what)
+            return None
+        try:
+            return _breakdown.read_breakdown(ctx, logged_compute=_logtap.lines_since(position))
+        finally:
+            api.llama_free(ctx)
+
+    def draft_breakdown(self, n_ctx: int) -> Optional[dict]:
+        """``{buffer type name: (context bytes, compute bytes)}`` that the draft
+        contexts of this load (the MTP draft context, a draft model on the GPU)
+        hold at *n_ctx* cells with their KV cache on the device, read from
+        contexts created on metadata-only handles and freed again; {} when no
+        draft context takes video memory, None when one that does cannot be
+        read. Kept per *n_ctx*, the last ``_COMPUTE_MEASURED_KEPT`` of them.
+        Never raises."""
+        n_ctx = int(n_ctx)
+        if self._draft_breakdown_measured is None:
+            self._draft_breakdown_measured = {}
+        source = getattr(self, "_source", None)
+        read = getattr(source, "breakdown", None)
+        mtp = bool(getattr(self, "_mtp_ctx_ptr", None))
+        drafting = callable(read) and bool(source.loaded and source.on_gpu)
+        key = (n_ctx, mtp, drafting)
+        if key in self._draft_breakdown_measured:
+            return self._draft_breakdown_measured[key]
+        try:
+            reads = []
+            _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
+            if mtp:
+                probe = self._probe_model()
+                if probe is None:
+                    return None
+                with _ctx():
+                    reads.append(self._breakdown_of(
+                        probe, self._mtp_context_params(n_ctx, True),
+                        "the %d-cell MTP draft context" % n_ctx))
+            if drafting:
+                with _ctx():
+                    reads.append(read(n_ctx))
+            totals: dict = {}
+            for got in reads:
+                if got is None or got.figures is None:
+                    return None
+                for name, (_model, context, compute) in got.figures.items():
+                    held = totals.get(name, (0, 0))
+                    totals[name] = (held[0] + int(context), held[1] + int(compute))
+        except Exception as exc:
+            from localm.debuglog import logger
+            logger.debug("draft context breakdown not read (%s)", type(exc).__name__)
+            return None
+        self._draft_breakdown_measured[key] = totals
+        while len(self._draft_breakdown_measured) > self._COMPUTE_MEASURED_KEPT:
+            del self._draft_breakdown_measured[next(iter(self._draft_breakdown_measured))]
+        return totals
+
+    def live_compute_by_buffer(self) -> Optional[dict]:
+        """``{buffer type name: bytes}`` of the compute buffers the live
+        context and the live draft contexts hold now on each device, or None
+        when one of them cannot be read. Must not run while another thread
+        decodes on them. Never raises."""
+        from . import _breakdown
+        contexts = [self._ctx_ptr, getattr(self, "_mtp_ctx_ptr", None),
+                    getattr(getattr(self, "_source", None), "_ctx", None)]
+        totals: dict = {}
+        for ctx in contexts:
+            if not ctx:
+                continue
+            held = _breakdown.read_live_compute_by_buffer(ctx)
+            if held is None:
+                return None
+            for name, size in held.items():
+                totals[name] = totals.get(name, 0) + size
+        return totals
 
     # Most compute buffer sizes measure_compute_buffer keeps, the oldest dropped first.
     _COMPUTE_MEASURED_KEPT = 32
@@ -4687,6 +4765,7 @@ class LlamaCpp:
     _probe_keepalive = None
     _compute_measured = None
     _breakdown_measured = None
+    _draft_breakdown_measured = None
     _breakdown_refusals: set = set()
     _compute_unparsed_warned = False
 
@@ -5441,6 +5520,8 @@ class LlamaCpp:
             source.disable("draft-load-failed")
             return
         source._model = model
+        source.set_probe(_probe_model_params(mp) if on_gpu else None, path,
+                         _tensor_split_keepalive)
         mismatch = draft_vocab_mismatch(target_vocab, native_vocab_view(api, model))
         if mismatch:
             logger.warning("draft model %s does not share this model's vocabulary (%s)",
@@ -5562,22 +5643,12 @@ class LlamaCpp:
         model = self._model_ptr
         if model is None or not api.llama_model_mtp_support(model)[0]:
             return "no-mtp-graph"
-        cp_mtp = api.llama_context_default_params()
-        if not hasattr(cp_mtp, "ctx_type"):
+        cp_mtp = self._mtp_context_params(n_ctx, offload_kqv, n_threads)
+        if cp_mtp is None:
             # Without ctx_type this build cannot be ASKED for an MTP context, so
             # llama_init_from_model would hand back a second ordinary decoder
             # with its own uncharged KV cache.
             return "no-ctx-type-field"
-        from ._structs import LLAMA_CONTEXT_TYPE_MTP
-        cp_mtp.ctx_type = LLAMA_CONTEXT_TYPE_MTP
-        cp_mtp.n_ctx = n_ctx
-        cp_mtp.n_batch = min(n_ctx, _MTP_DRAFT_BATCH)
-        cp_mtp.n_ubatch = cp_mtp.n_batch
-        cp_mtp.offload_kqv = offload_kqv
-        apply_kv_cache_type(cp_mtp, self._kv_cache_type)
-        if n_threads is not None:
-            cp_mtp.n_threads = n_threads
-            cp_mtp.n_threads_batch = n_threads
         if quiet is None:
             quiet = contextlib.nullcontext
         with quiet():
@@ -5604,6 +5675,25 @@ class LlamaCpp:
         self._queued_tokens = []
         self._attach_backend_draft_sampler()
         return ""
+
+    def _mtp_context_params(self, n_ctx: int, offload_kqv: bool,
+                            n_threads: Optional[int] = None):
+        """The parameters of an MTP draft context of *n_ctx* cells, or None when
+        the runtime's parameters have no ``ctx_type`` field."""
+        cp = api.llama_context_default_params()
+        if not hasattr(cp, "ctx_type"):
+            return None
+        from ._structs import LLAMA_CONTEXT_TYPE_MTP
+        cp.ctx_type = LLAMA_CONTEXT_TYPE_MTP
+        cp.n_ctx = n_ctx
+        cp.n_batch = min(n_ctx, _MTP_DRAFT_BATCH)
+        cp.n_ubatch = cp.n_batch
+        cp.offload_kqv = offload_kqv
+        apply_kv_cache_type(cp, self._kv_cache_type)
+        if n_threads is not None:
+            cp.n_threads = n_threads
+            cp.n_threads_batch = n_threads
+        return cp
 
     def _attach_backend_draft_sampler(self) -> None:
         """Have the draft context pick its greedy draft inside llama_decode.

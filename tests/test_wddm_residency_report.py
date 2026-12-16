@@ -337,12 +337,15 @@ class TestProcessPagedVram:
     def test_dxgi_usage_less_dedicated_per_adapter(self, dxgi, wddm, want):
         with patch(DXGI, return_value=dxgi), patch(BY, return_value=wddm), \
                 patch.object(sys, "platform", "win32"):
-            assert tuple(gpu_usage.process_paged_vram()) == want
+            got = gpu_usage.process_paged_vram()
+        assert tuple(got)[:5] == want
+        assert sum(got.by_adapter.values()) == got.paged
+        assert set(got.by_adapter) == {luid for luid, r in dxgi.items() if r[1] > 0}
 
     def test_a_process_without_video_memory_has_nothing_moved_out(self):
         with patch(DXGI, return_value={"a0": (14 * GB, 0)}), patch(BY, return_value={}), \
                 patch.object(sys, "platform", "win32"):
-            assert tuple(gpu_usage.process_paged_vram()) == (0, 0, 0, 0, "")
+            assert tuple(gpu_usage.process_paged_vram()) == (0, 0, 0, 0, "", {})
 
     @pytest.mark.parametrize("platform, dxgi, wddm, why", [
         ("linux", {"a0": (14 * GB, 13 * GB)}, {"a0": (10 * GB, 4 * GB)},

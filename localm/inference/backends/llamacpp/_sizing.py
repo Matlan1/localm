@@ -26,6 +26,7 @@ import os
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
@@ -2391,6 +2392,12 @@ class VramSizingMixin:
         if cards is not None:
             self._check_compute_held()
             return self._split_grow_fits(n_ctx, cards, hint)
+        names = self._split_load_cards()
+        if names:
+            self._warn_split_unchecked(
+                n_ctx, "the memory each of the GPUs this model is split over (%s) needs for "
+                "it could not be read from llama.cpp" % ", ".join(names))
+            return None
         # Combined split budget first (per-layer KV spreads across the split
         # devices with the weights - see _check_vram). Inside the worker the
         # helper answers (None, None, 0) without probing.
@@ -2436,18 +2443,49 @@ class VramSizingMixin:
                 f"{n_ctx:,}", charge / 1024**3, free / 1024**3, blind_note)
         return False
 
+    def _split_load_cards(self) -> list[str]:
+        """The GPUs the loaded model's weights are on, when there are two or
+        more: the device buffer names of llama.cpp's load report
+        (``weight_placement``), else the placement this load was given
+        (``gpu_devices``). [] for a load on one GPU or none."""
+        llm = getattr(self, "_llm", None)
+        placed = getattr(llm, "weight_placement", None) or []
+        names = sorted({str(b.get("backend")) for b in placed
+                        if not b.get("is_ram") and b.get("mib", 0) > 0})
+        if not placed:
+            devices = getattr(self, "gpu_devices", None) or []
+            names = ["llama.cpp device %s" % d.get("slot") for d in devices]
+        return names if len(names) >= 2 else []
+
+    _split_unchecked_warned = False
+    _split_draft_unread_warned = False
+
+    def _warn_split_unchecked(self, n_ctx: int, why: str) -> None:
+        """One WARNING per load that a context growth of a split model was not
+        checked against its GPUs' free VRAM, *why* being the reason."""
+        if self._split_unchecked_warned:
+            return
+        self._split_unchecked_warned = True
+        from localm.debuglog import logger as _dbg
+        _dbg.warning(
+            "large context (%s tokens): the context growth was not checked against the "
+            "free VRAM of each GPU, because %s. The KV cache stays in VRAM, and moves to "
+            "system RAM only if creating the context fails.", f"{n_ctx:,}", why)
+
     def _split_grow_by_card(self, n_ctx: int, current_ctx: int) -> Optional[dict[str, int]]:
         """``{device buffer name: bytes}`` that growing the live context to
-        *n_ctx* tokens adds on each GPU, for a load whose KV cache spreads over
-        two or more GPUs; None for any other load or when the runtime's memory
+        *n_ctx* tokens adds on each GPU, for a load on two or more GPUs; None for any other load or when the runtime's memory
         breakdown (``LlamaCpp.measure_breakdown``) of the target cannot be read.
 
         Each card is charged its KV cache, recurrent state and compute buffer of
-        the target context, less those of the live context (*current_ctx*, the
-        base n_ctx when larger or not told) when the live KV cache is in VRAM.
-        When the live KV cache is in system RAM, or the live breakdown cannot be
-        read, the whole target is charged. The draft source's bytes per token
-        (:meth:`_spec_kv_per_token`) are charged to every card. Never raises."""
+        the target context and of the draft contexts at that size
+        (``LlamaCpp.draft_breakdown``), less what it holds now: with the live KV
+        cache in VRAM (*current_ctx*, the base n_ctx when larger or not told)
+        the same figures for the live context, else the compute buffers of the
+        live contexts (``LlamaCpp.live_compute_by_buffer``). A figure that cannot
+        be read is taken as holding nothing. When the draft contexts cannot be
+        read, their KV bytes per token (:meth:`_spec_kv_per_token`) are charged
+        to every card, with one WARNING per load. Never raises."""
         llm = getattr(self, "_llm", None)
         read: Any = getattr(llm, "measure_breakdown", None)
         if not callable(read):
@@ -2459,106 +2497,239 @@ class VramSizingMixin:
             target = got.figures
             if not target:
                 return None
-            cards = [name for name, (_m, c, _k) in target.items()
-                     if not is_host_buffer(name) and c > 0]
+            cards = [name for name, figures in target.items()
+                     if not is_host_buffer(name) and any(figures)]
             if len(cards) < 2:
                 return None
             kv_in_ram = getattr(llm, "_offload_kqv", True) is False
             current = max(int(current_ctx), self.n_ctx)
-            live_read: Any = None if kv_in_ram else read(current)
-            live = None if live_read is None else live_read.figures
-            cells = LlamaCpp.padded_cells(n_ctx) - (
-                0 if live is None else LlamaCpp.padded_cells(current))
-            spec = self._spec_kv_per_token() * max(0, cells)
+            draft_read: Any = getattr(llm, "draft_breakdown", None)
+            draft = draft_read(int(n_ctx)) if callable(draft_read) else {}
+            held: dict[str, int] = {}
+            live = None
+            draft_live: Optional[dict] = {}
+            if kv_in_ram:
+                now_read: Any = getattr(llm, "live_compute_by_buffer", None)
+                held = (now_read() if callable(now_read) else None) or {}
+            else:
+                live = read(current).figures
+                for name, (_lm, ctx_bytes, compute) in (live or {}).items():
+                    held[name] = int(ctx_bytes) + int(compute)
+                draft_live = draft_read(current) if callable(draft_read) else {}
+            unread = draft is None or draft_live is None
+            spec = 0
+            if unread:
+                cells = LlamaCpp.padded_cells(n_ctx) - (
+                    0 if live is None else LlamaCpp.padded_cells(current))
+                spec = self._spec_kv_per_token() * max(0, cells)
+                draft, draft_live = {}, {}
         except Exception as exc:
             from localm.debuglog import logger as _dbg
             _dbg.debug("per-card context growth not read from the runtime (%s)",
                        type(exc).__name__)
             return None
+        if unread and not self._split_draft_unread_warned:
+            self._split_draft_unread_warned = True
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("the memory the draft context needs on each GPU could not be read "
+                         "from llama.cpp, so its whole KV cache is counted on every GPU.")
         charges: dict[str, int] = {}
         for name in cards:
             _m, ctx_bytes, compute = target[name]
-            held = 0
-            if live is not None and name in live:
-                _lm, live_ctx, live_compute = live[name]
-                held = int(live_ctx) + int(live_compute)
-            charges[name] = max(0, int(ctx_bytes) + int(compute) - held) + spec
+            need = int(ctx_bytes) + int(compute) + sum((draft or {}).get(name, (0, 0)))
+            has = held.get(name, 0) + sum((draft_live or {}).get(name, (0, 0)))
+            charges[name] = max(0, need - has) + spec
         return charges
 
-    @staticmethod
-    def _split_card_free(names: list) -> Optional[dict[str, int]]:
-        """``{device name: free bytes}`` of the GPUs named *names* (llama.cpp's
-        device names, which are also their buffer type names), read through the
-        crash-isolated probe daemon (``_loader.gpu_devices_isolated``). Where
-        that reading counts only the reading process's allocations
-        (``gpu_usage.raw_reading_is_process_scoped``), each card's free bytes
-        are its total less the usage of every process
-        (``gpu_usage.device_global_used_bytes``, paired by PCI bus). None when
-        any named card is missing from the reading or cannot be read or
-        corrected. Never raises."""
+    @classmethod
+    def _split_card_reading(cls, names: list
+                            ) -> Optional[tuple[dict[str, int], dict[str, str]]]:
+        """``({device name: free bytes}, {device name: PCI id})`` of the GPUs
+        named *names* (llama.cpp's device names, which are also their buffer
+        type names), read through the crash-isolated probe daemon
+        (``_loader.gpu_devices_isolated``). Where that reading counts only the
+        reading process's allocations, each card's free bytes are no more than
+        its total less the usage of every process: on Windows from the adapter
+        memory counters at the card's PCI address for a Vulkan device
+        (:meth:`_wddm_used_by_card`), and from
+        ``gpu_usage.device_global_used_bytes`` for a HIP one. Each is lowered by
+        what the card's idle video memory budget keeps from a process
+        (:meth:`_split_budget_held`). None when any named card is missing from
+        the reading or cannot be read or corrected. Never raises."""
         try:
             from localm.inference.backends.llamacpp import _loader
             inventory = _loader.gpu_devices_isolated()
             if not inventory:
                 return None
             by_name = {d.get("name"): d for d in inventory if isinstance(d, dict)}
-            found: list[dict] = []
+            found: dict[str, dict] = {}
             for name in names:
                 d = by_name.get(name)
                 if d is None or not isinstance(d.get("total"), int) or d["total"] <= 0:
                     return None
-                found.append(d)
+                found[name] = d
+            pci = {n: str(d.get("device_id") or "") for n, d in found.items()}
+            free = {n: max(0, int(d["free"])) for n, d in found.items()}
             from localm.gpu_usage import device_global_used_bytes, raw_reading_is_process_scoped
-            if not raw_reading_is_process_scoped():
-                return {n: max(0, int(d["free"])) for n, d in zip(names, found, strict=True)}
-            entries = []
-            for d in found:
-                bus_id = str(d.get("device_id") or "").split(":")
-                if len(bus_id) < 3:
-                    return None
-                entries.append({"index": d["index"], "total": d["total"],
-                                "pci_bus_id": int(bus_id[-2], 16)})
-            used = device_global_used_bytes(entries)
-            if any(d["index"] not in used for d in found):
+            used: Optional[dict[str, int]] = {}
+            if sys.platform == "win32" and any(n.startswith("Vulkan") for n in names):
+                used = cls._wddm_used_by_card(pci)
+            elif raw_reading_is_process_scoped():
+                entries = []
+                for d in found.values():
+                    address = cls._pci_address(str(d.get("device_id") or ""))
+                    if address is None:
+                        return None
+                    entries.append({"index": d["index"], "total": d["total"],
+                                    "pci_bus_id": address[0]})
+                by_index = device_global_used_bytes(entries)
+                used = ({n: int(by_index[d["index"]]) for n, d in found.items()}
+                        if all(d["index"] in by_index for d in found.values()) else None)
+            if used is None:
                 return None
-            return {n: max(0, int(d["total"]) - int(used[d["index"]]))
-                    for n, d in zip(names, found, strict=True)}
+            for n, d in found.items():
+                if n in used:
+                    free[n] = max(0, min(free[n], int(d["total"]) - used[n]))
+                free[n] = max(0, free[n] - cls._split_budget_held(int(d["total"])))
+            return free, pci
         except Exception as exc:
             from localm.debuglog import logger as _dbg
             _dbg.debug("per-card free video memory not read (%s)", type(exc).__name__)
             return None
 
-    _split_unchecked_warned = False
+    @staticmethod
+    def _pci_address(device_id: str) -> Optional[tuple[int, int, int]]:
+        """``(bus, device, function)`` of the PCI id *device_id*
+        (``[domain:]bus:device.function``, hexadecimal), or None."""
+        parts = re.split(r"[:.]", device_id)
+        if len(parts) < 3:
+            return None
+        try:
+            bus, device, function = (int(p, 16) for p in parts[-3:])
+        except ValueError:
+            return None
+        return bus, device, function
+
+    @classmethod
+    def _wddm_used_by_card(cls, pci: dict) -> Optional[dict[str, int]]:
+        """``{device name: bytes}`` of video memory every process holds on each
+        card of *pci* (``{device name: PCI id}``), from Windows' adapter memory
+        counters of the adapter at that PCI address. None when a card has no
+        such adapter or counter."""
+        from localm.gpu_usage import adapter_memory_usage
+        rows = adapter_memory_usage()
+        if not rows:
+            return None
+        addresses = cls._adapter_pci_addresses()
+        used: dict[str, int] = {}
+        for name, device_id in pci.items():
+            address = cls._pci_address(device_id)
+            mine = [int(r.get("dedicated", 0)) for r in rows
+                    if address is not None and addresses.get(r.get("luid")) == address]
+            if not mine:
+                return None
+            used[name] = sum(mine)
+        return used
+
+    @staticmethod
+    def _split_budget_held(total: int) -> int:
+        """The bytes of a card of *total* video memory that Windows' idle video
+        memory budget keeps from one process (``gpu_usage.adapter_idle_budget``);
+        0 off Windows or when that budget cannot be read."""
+        from localm.gpu_usage import adapter_idle_budget
+        from localm.inference.backends.llamacpp import _loader
+        reading = adapter_idle_budget(total, remote=_loader.adapter_budgets_isolated)
+        return 0 if reading is None else max(0, total - reading.budget)
+
+    # Seconds one per-card reading answers further checks of the same live context.
+    _SPLIT_READING_TTL_S = 2.0
+    _split_reading_kept: Optional[tuple] = None
+
+    def _split_cards_now(self, names: list) -> Optional[tuple]:
+        """:meth:`_split_card_reading` of *names*, kept for
+        :data:`_SPLIT_READING_TTL_S` seconds while the live context is the same
+        one. A failed reading is kept the same way."""
+        llm = getattr(self, "_llm", None)
+        key = (tuple(names), getattr(llm, "_ctx_ptr", None),
+               getattr(llm, "_ctx_capacity", None), getattr(llm, "_offload_kqv", None))
+        kept = self._split_reading_kept
+        if (kept is not None and kept[0] == key
+                and time.monotonic() - kept[1] < self._SPLIT_READING_TTL_S):
+            return kept[2]
+        reading = self._split_card_reading(names)
+        self._split_reading_kept = (key, time.monotonic(), reading)
+        return reading
+
+    def _vram_pushed_out_by_adapter(self, settle: bool = False) -> dict:
+        """``{adapter LUID: bytes}`` of :meth:`_vram_pushed_out` on each adapter.
+        {} here; the GGUF worker answers it from its own readings."""
+        return {}
+
+    @staticmethod
+    def _adapter_pci_addresses() -> dict:
+        """``{adapter LUID: (bus, device, function)}`` of the Windows graphics
+        adapters that have a PCI address; {} when they cannot be listed."""
+        from localm.media.sdcpp import gpureset
+        try:
+            adapters = gpureset.Host().adapters()
+        except OSError:
+            return {}
+        return {a.luid: (a.bus, a.device, a.function) for a in adapters
+                if a.luid and a.bus is not None}
+
+    def _split_pushed_out(self, names: list, pci: dict) -> dict[str, int]:
+        """The bytes of :meth:`_vram_pushed_out` on each of the cards *names*
+        (*pci* their PCI ids). What Windows moved out of an adapter is counted
+        on the card at that adapter's PCI address, on no card when the address
+        is another one, and on every card when the adapter's address is not
+        known."""
+        by_adapter = self._vram_pushed_out_by_adapter(True)
+        if not by_adapter:
+            total = int(self._vram_pushed_out(True) or 0)
+            return {n: total for n in names}
+        out = {n: 0 for n in names}
+        if not any(by_adapter.values()):
+            return out
+        addresses = self._adapter_pci_addresses()
+        cards = {n: a for n in names
+                 if (a := self._pci_address(pci.get(n, ""))) is not None}
+        for luid, moved in by_adapter.items():
+            address = addresses.get(luid)
+            on = [n for n in names if address is not None and cards.get(n) == address]
+            if not on and (address is None or len(cards) < len(names)):
+                on = list(names)
+            for name in on:
+                out[name] += int(moved)
+        return out
 
     def _split_grow_fits(self, n_ctx: int, charges: dict[str, int],
                          hint: bool = True) -> Optional[bool]:
         """:meth:`_check_context_fit` for a load spread over several GPUs:
         True when every card's growth (*charges*, :meth:`_split_grow_by_card`)
-        fits that card's free VRAM (:meth:`_split_card_free`) less what Windows
-        moved of this model out of VRAM (:meth:`_vram_pushed_out`), False when
-        any card's does not, with the once-per-session system-RAM warning naming
-        that card unless *hint* is False. None, with one WARNING per load, when
-        a card's free VRAM cannot be read."""
+        fits that card's free VRAM (:meth:`_split_cards_now`) less what Windows
+        moved of this model out of that card (:meth:`_split_pushed_out`), False
+        when any card's does not, with the once-per-session system-RAM warning
+        naming that card unless *hint* is False. None, with one WARNING per
+        load, when a card's free VRAM cannot be read."""
         from localm.debuglog import logger as _dbg
         names = sorted(charges)
-        free = self._split_card_free(names)
-        if free is None:
-            if not self._split_unchecked_warned:
-                self._split_unchecked_warned = True
-                _dbg.warning(
-                    "large context (%s tokens): the free VRAM of each GPU this model is "
-                    "split over (%s) could not be read, so the context grows with its "
-                    "KV cache in VRAM unchecked.", f"{n_ctx:,}", ", ".join(names))
+        reading = self._split_cards_now(names)
+        if reading is None:
+            self._warn_split_unchecked(
+                n_ctx, "the free VRAM of each GPU this model is split over (%s) could not "
+                "be read" % ", ".join(names))
             return None
-        out = int(self._vram_pushed_out(True) or 0)
-        room = {n: max(0, free[n] - out) for n in names}
+        free, pci = reading
+        out = self._split_pushed_out(names, pci)
+        room = {n: max(0, free[n] - out[n]) for n in names}
         short = [n for n in names if not grow_fits(charges[n], room[n])]
         in_vram = not short
         self._grow_prediction = (int(n_ctx), int(sum(room.values())),
                                  int(sum(charges.values())), bool(in_vram))
-        _dbg.debug("ctx-grow fit per card: target=%d %s pushed_out=%d -> KV in %s", n_ctx,
-                   " ".join(f"{n}:charge={charges[n]},free={room[n]}" for n in names),
-                   out, "VRAM" if in_vram else "system RAM")
+        _dbg.debug("ctx-grow fit per card: target=%d %s -> KV in %s", n_ctx,
+                   " ".join(f"{n}:charge={charges[n]},free={free[n]},pushed_out={out[n]}"
+                            for n in names),
+                   "VRAM" if in_vram else "system RAM")
         if in_vram:
             return True
         if hint and not self._ram_kv_hint_shown:

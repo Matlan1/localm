@@ -17,7 +17,8 @@ from pathlib import Path
 import pytest
 
 from localm.rag.bm25 import BM25, stem
-from localm.rag._store.search import DEEP_RELEVANCE_FLOORS
+from localm.rag._store.search import (DEEP_LEXICAL_RELEVANCE_COVERAGE,
+                                      DEEP_RELEVANCE_FLOORS)
 from localm.rag.store import (LEXICAL_RELEVANCE_COVERAGE, RELEVANCE_FLOORS,
                               Collection, refers_to_conversation)
 
@@ -561,3 +562,70 @@ class TestContextRouteAndCli:
         assert "(no relevant matches)" in bare.output
         assert "sync.md" in withctx.output
         assert (bare.exit_code, withctx.exit_code) == (0, 0), bare.output + withctx.output
+
+
+class TestQuestionWordsNoFileHolds:
+    """Three short files, keyword search only: the words of a question that no
+    file holds do not outweigh the words the answering file does hold."""
+
+    FILES = {
+        "bakery.md": "Pelican Bakery opens at 6:15 every morning. The signature pastry "
+                     "is the almond kringle, priced at 4.50 euro. Owner: Tobias "
+                     "Rindfleisch.",
+        "mountain.md": "Mount Tarnelle is 3,412 meters tall and was first climbed by "
+                       "the Orsini expedition in 1921.",
+        "reactor.md": "The Zorblax-9 reactor was commissioned in 1987 at the "
+                      "Quillfeather Station. Its coolant is liquid helium-3. Chief "
+                      "engineer: Marta Vennholm.",
+    }
+
+    def _coll(self, tmp_path):
+        coll = Collection("kb", base=tmp_path / "rag").create()
+        coll.add_uploads([{"filename": n, "data": t.encode()}
+                          for n, t in self.FILES.items()])
+        return Collection("kb", base=tmp_path / "rag")
+
+    @pytest.mark.parametrize("question", [
+        "How much does the almond kringle cost and when does the bakery open?",
+        "When does the bakery open?",
+        "How much does the almond kringle cost and what time does the bakery open?",
+    ])
+    def test_a_question_the_bakery_file_answers_finds_it(self, tmp_path, question):
+        hits = self._coll(tmp_path).query(question, k=4, relevant_only=True)
+        assert [h["text"] for h in hits] == [self.FILES["bakery.md"]]
+
+    @pytest.mark.parametrize("question", [
+        "How do I oil a bicycle chain?",
+        "how much does a flight to Rome cost and when does it leave",
+        "How do I change the coolant in my car engine?",
+        "Who was the first person to climb Everest and in which year?",
+        "How much does a new electric car cost and how far can it drive?",
+        "when does the bank open in the morning",
+        "what is the signature of the owner on this contract",
+        "How tall was the first skyscraper in meters?",
+    ])
+    def test_a_question_no_file_answers_returns_nothing(self, tmp_path, question):
+        assert self._coll(tmp_path).query(question, k=4, relevant_only=True) == []
+
+    def test_an_asking_word_a_file_holds_still_counts(self):
+        idx = BM25(["the kringle is much loved", "other text entirely"])
+        assert idx.matched_terms("how much kringle", [0]) == [2]
+        assert idx.coverage("how much kringle", [0], skip_unheld_question_words=True) == [1.0]
+
+    def test_an_asking_word_no_file_holds_is_not_counted(self):
+        idx = BM25(["the kringle is loved", "other text entirely"])
+        assert idx.coverage("how much kringle", [0])[0] < 0.5
+        assert idx.coverage("how much kringle", [0], skip_unheld_question_words=True) == [1.0]
+        assert idx.coverage("how much", [0], skip_unheld_question_words=True) == [0.0]
+
+
+class TestKeywordChunksBelowTheTop:
+    def test_a_lower_ranked_chunk_needs_more_of_the_words(self, tmp_path):
+        coll = _collection(tmp_path)
+        q = "web search web search rocm runtime gpu zeppelin"
+        texts = [c["text"] for c in coll._chunks]
+        cov = coll._lexical_index().coverage(q, [texts.index(GPU)])[0]
+        assert LEXICAL_RELEVANCE_COVERAGE <= cov < DEEP_LEXICAL_RELEVANCE_COVERAGE, cov
+        assert _texts(coll.query(q, k=1)) == [WEB]
+        assert coll.query(q, k=1, relevant_only=True) == []
+        assert _texts(coll.query(q, k=4, relevant_only=True)) == [GPU]

@@ -56,14 +56,16 @@ _INTEL_ENGINE_PREFIXES = ("rcs", "ccs")
 class Adapter:
     """A Windows graphics adapter: its PCI bus, device and function numbers
     (None when it has none), its name, whether it is a software or
-    display-only adapter, and its compute preemption granularity
-    (``COMPUTE_PREEMPTION_*``, None when the adapter did not report it)."""
+    display-only adapter, its compute preemption granularity
+    (``COMPUTE_PREEMPTION_*``, None when the adapter did not report it) and its
+    LUID as ``gpu_usage._luid_key`` writes it."""
     bus: Optional[int]
     device: Optional[int]
     function: Optional[int]
     name: str
     software: bool
     compute_preemption: Optional[int]
+    luid: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,8 @@ def _windows_adapters() -> list[Adapter]:
     import ctypes
     from ctypes import wintypes
 
+    from localm.gpu_usage import _luid_key
+
     gdi = ctypes.WinDLL("gdi32")
 
     class _Luid(ctypes.Structure):
@@ -209,7 +213,8 @@ def _windows_adapters() -> list[Adapter]:
                 name=str(name).strip(),
                 software=flags is not None and (bool(flags & _ADAPTERTYPE_SOFTWARE)
                                                 or not flags & _ADAPTERTYPE_RENDER),
-                compute_preemption=int(caps.ComputePreemptionGranularity) if has_caps else None))
+                compute_preemption=int(caps.ComputePreemptionGranularity) if has_caps else None,
+                luid=_luid_key(infos[i].AdapterLuid.HighPart, infos[i].AdapterLuid.LowPart)))
     finally:
         for i in range(listing.NumAdapters):
             gdi.D3DKMTCloseAdapter(ctypes.byref(_CloseAdapter(infos[i].hAdapter)))
