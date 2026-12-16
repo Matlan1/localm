@@ -216,7 +216,7 @@ def test_a_recall_is_logged_at_info_with_the_file_and_how_to_reset(tmp_path, mon
         _backend(tmp_path)._recall_vram_margin()
     lines = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO
              and r.getMessage().startswith("gguf: keeping")
-             and "learned from a push-out" in r.getMessage()]
+             and "learned from a %s" % vram_margins.DEATH_GPU_FAULT in r.getMessage()]
     assert lines and str(tmp_path / "vram_margins.json") in lines[0]
     assert "delete that file to reset" in lines[0]
 

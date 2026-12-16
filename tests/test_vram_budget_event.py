@@ -188,9 +188,9 @@ class TestTheWorker:
     def test_the_push_out_is_logged_once_however_far_it_grows(self, monkeypatch, caplog):
         import logging
         caplog.set_level(logging.INFO, logger="localm")
-        r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB}
+        r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB, "others": 1 * GIB}
         w = _worker_with(monkeypatch, r)
-        r.update(budget=7 * GIB)
+        r.update(budget=7 * GIB, others=8 * GIB)
         for shared in (2, 3, 4):
             r.update(shared=shared * GIB)
             w._observe_budget()
