@@ -11,6 +11,7 @@ Naming convention mirrors the C API exactly (llama_xyz → llama_xyz).
 from __future__ import annotations
 
 import ctypes
+import sys
 from typing import Any, Optional
 
 from ._loader import load_lib
@@ -128,10 +129,42 @@ def llama_sampler_chain_default_params() -> LlamaSamplerChainParams:
 #  Model loading / freeing
 # ---------------------------------------------------------------------------
 
+_amx_said = False
+
+
+def keep_weights_out_of_amx(params) -> bool:
+    """On Windows, set *params*' ``use_extra_bufts`` to False when the loaded
+    runtime's CPU device offers the ``AMX`` buffer type
+    (``_loader.cpu_extra_buffer_type_names``): that buffer type releases its
+    ``_aligned_malloc`` block with ``free()``, which corrupts the heap when the
+    model is freed (llama.cpp issue 33655). Logged at DEBUG once per process.
+    Returns True when it turned the extra buffer types off; False off Windows,
+    without the field, when it is already off, or when the runtime offers no
+    AMX buffer type or the list cannot be read. Never raises."""
+    global _amx_said
+    if sys.platform != "win32" or not getattr(params, "use_extra_bufts", False):
+        return False
+    from ._loader import cpu_extra_buffer_type_names
+    names = cpu_extra_buffer_type_names()
+    if not names or "AMX" not in names:
+        return False
+    params.use_extra_bufts = False
+    if not _amx_said:
+        _amx_said = True
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("model load: the CPU offers the AMX weight buffer type (%s); its free "
+                   "corrupts the heap on Windows (llama.cpp issue 33655), so weights load "
+                   "without the CPU extra buffer types", ", ".join(names))
+    return True
+
+
 def llama_model_load_from_file(
     path: str,
     params,
 ) -> Optional[ctypes.c_void_p]:
+    """``llama_model_load_from_file`` for *path* with *params*, a layout of the
+    loaded build (``llama_model_default_params``; TypeError for another),
+    after :func:`keep_weights_out_of_amx`."""
     cls = _model_params_class()
     if not isinstance(params, cls):
         # Passing another layout's class by value would marshal main_gpu and
@@ -141,6 +174,7 @@ def llama_model_load_from_file(
             f"model params are {type(params).__name__} but the loaded llama "
             f"runtime uses {cls.__name__}; build them with "
             "_api.llama_model_default_params()")
+    keep_weights_out_of_amx(params)
     fn = _bind(
         "llama_model_load_from_file",
         LlamaModel,
