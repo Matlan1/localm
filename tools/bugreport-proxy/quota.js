@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Hard limits below the R2 free tier for the picture storage. One D1 table holds the
-// counters of the current calendar month (UTC); every R2 call a picture route makes is
-// reserved here before it is made, and a reserve that would pass a limit is refused.
-// No D1 binding, or any D1 error, refuses: a Worker without the counter stores nothing.
+// counters of the current calendar month (UTC) and a second the operations and views of the
+// current day (UTC); every R2 call a picture route makes is reserved here before it is made,
+// and a reserve that would pass a month's or a day's limit is refused. No D1 binding, or any
+// D1 error, refuses: a Worker without the counter stores nothing.
 
 export const FREE_TIER = { bytes: 10 * 1024 ** 3, classA: 1000000, classB: 10000000 };
 export const DEFAULT_CAPS = {
@@ -13,6 +14,11 @@ export const DEFAULT_CAPS = {
   classBWrites: 1000000,
   classBViews: 3000000,
 };
+// A day may use at most 1/DAILY_OPS_DIVISOR of the month's Class A cap and
+// 1/DAILY_VIEWS_DIVISOR of the month's view cap, so one day of misuse cannot spend a month's
+// budget, and one day's D1 writes stay inside the 100,000 rows a day of the D1 free plan.
+export const DAILY_OPS_DIVISOR = 15;
+export const DAILY_VIEWS_DIVISOR = 30;
 export const LEASE_SIZE = 20;
 export const ACCEPTING_FRACTION = 0.9;
 const STATUS_TTL_MS = 60000;
@@ -25,7 +31,8 @@ export const CLAIM_KEEP_MS = 4 * 86400000;
 export const SCHEMA_SQL =
   "CREATE TABLE IF NOT EXISTS quota (period TEXT PRIMARY KEY, bytes INTEGER NOT NULL, " +
   "pending INTEGER NOT NULL, a INTEGER NOT NULL, bw INTEGER NOT NULL, bv INTEGER NOT NULL); " +
-  "CREATE TABLE IF NOT EXISTS claims (key TEXT PRIMARY KEY, until INTEGER NOT NULL, owner TEXT NOT NULL)";
+  "CREATE TABLE IF NOT EXISTS claims (key TEXT PRIMARY KEY, until INTEGER NOT NULL, owner TEXT NOT NULL); " +
+  "CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, a INTEGER NOT NULL, bv INTEGER NOT NULL)";
 
 export const SQL_CLAIM =
   "INSERT INTO claims (key, until, owner) VALUES (?1, ?2, ?3) " +
@@ -39,10 +46,15 @@ export const SQL_INHERIT =
   "INSERT OR IGNORE INTO quota (period, bytes, pending, a, bw, bv) " +
   "SELECT ?1, bytes, pending, 0, 0, 0 FROM quota ORDER BY period DESC LIMIT 1";
 export const SQL_SEED = "INSERT OR IGNORE INTO quota (period, bytes, pending, a, bw, bv) VALUES (?1, 0, 0, 0, 0, 0)";
+export const SQL_SEED_DAY = "INSERT OR IGNORE INTO daily (day, a, bv) VALUES (?1, 0, 0)";
 export const SQL_RESERVE =
   "UPDATE quota SET bytes = bytes + ?2, pending = pending + ?3, a = a + ?4, bw = bw + ?5, bv = bv + ?6 " +
   "WHERE period = ?1 AND bytes + ?2 <= ?7 AND pending + ?3 <= ?8 AND a + ?4 <= ?9 " +
-  "AND bw + ?5 <= ?10 AND bv + ?6 <= ?11 RETURNING bytes";
+  "AND bw + ?5 <= ?10 AND bv + ?6 <= ?11 " +
+  "AND COALESCE((SELECT a + ?4 <= ?12 AND bv + ?6 <= ?13 FROM daily WHERE day = ?14), 1) RETURNING bytes";
+export const SQL_DAY_ADD = "UPDATE daily SET a = a + ?2, bv = bv + ?3 WHERE day = ?1 AND changes() = 1";
+export const SQL_DAY_ROW = "SELECT a, bv FROM daily WHERE day = ?1";
+export const SQL_PRUNE_DAILY = "DELETE FROM daily WHERE day < ?1";
 export const SQL_SPEND = "UPDATE quota SET a = a + ?2, bw = bw + ?3, bv = bv + ?4 WHERE period = ?1";
 export const SQL_RELEASE =
   "UPDATE quota SET bytes = MAX(0, bytes - ?2), pending = MAX(0, pending - ?3) WHERE period = ?1";
@@ -55,8 +67,21 @@ export function periodOf(now = Date.now()) {
   return new Date(now).toISOString().slice(0, 7);
 }
 
+// The day key of *now*: "YYYY-MM-DD" in UTC.
+export function dayOf(now = Date.now()) {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+// The most one day may reserve under *caps*: { a, bv }.
+export function dailyCaps(caps) {
+  return { a: caps.dayA, bv: caps.dayBv };
+}
+
 // The caps in force: each Worker variable, when it is a positive integer inside the free
-// tier, else the default. The classB budgets together stay inside the free tier too.
+// tier, else the default. The classB budgets together stay inside the free tier too. The
+// day's share of Class A operations (QUOTA_CAP_DAILY_CLASS_A) and of views
+// (QUOTA_CAP_DAILY_VIEWS) defaults to the month's cap divided by DAILY_OPS_DIVISOR and
+// DAILY_VIEWS_DIVISOR and is never above the month's cap.
 export function capsFrom(env) {
   const caps = { ...DEFAULT_CAPS };
   const read = (name, key, max) => {
@@ -77,27 +102,36 @@ export function capsFrom(env) {
     caps.classBWrites = DEFAULT_CAPS.classBWrites;
     caps.classBViews = DEFAULT_CAPS.classBViews;
   }
+  caps.dayA = Math.ceil(caps.classA / DAILY_OPS_DIVISOR);
+  caps.dayBv = Math.min(caps.classBViews, Math.max(LEASE_SIZE, Math.ceil(caps.classBViews / DAILY_VIEWS_DIVISOR)));
+  read("QUOTA_CAP_DAILY_CLASS_A", "dayA", caps.classA);
+  read("QUOTA_CAP_DAILY_VIEWS", "dayBv", caps.classBViews);
   return caps;
 }
 
-// Reserves *want* ({bytes, pending, a, bw, bv}, each default 0) against the caps, atomically:
-// the three statements run as one D1 batch (one transaction). Returns { ok: true },
-// { ok: false, reason: "quota" } when a cap would be passed, or { ok: false, reason:
-// "unavailable" } when there is no binding or D1 failed. Never throws.
+// Reserves *want* ({bytes, pending, a, bw, bv}, each default 0) against the month's caps and,
+// for Class A operations and views, the day's share, atomically: the statements run as one D1
+// batch (one transaction). Returns { ok: true }, { ok: false, reason: "quota" } when a cap
+// would be passed, or { ok: false, reason: "unavailable" } when there is no binding or D1
+// failed. Never throws.
 export async function reserve(env, want, now = Date.now()) {
   const db = env.QUOTA;
   if (!db) return { ok: false, reason: "unavailable" };
   const w = { bytes: 0, pending: 0, a: 0, bw: 0, bv: 0, ...want };
   const c = capsFrom(env);
   const p = periodOf(now);
+  const d = dayOf(now);
+  const dc = dailyCaps(c);
+  const daily = w.a > 0 || w.bv > 0;
   try {
-    const res = await db.batch([
-      db.prepare(SQL_INHERIT).bind(p),
-      db.prepare(SQL_SEED).bind(p),
-      db.prepare(SQL_RESERVE).bind(p, w.bytes, w.pending, w.a, w.bw, w.bv,
-        c.bytes, c.pending, c.classA, c.classBWrites, c.classBViews),
-    ]);
-    const rows = res[2] && res[2].results;
+    const statements = [db.prepare(SQL_INHERIT).bind(p), db.prepare(SQL_SEED).bind(p)];
+    if (daily) statements.push(db.prepare(SQL_SEED_DAY).bind(d));
+    const at = statements.length;
+    statements.push(db.prepare(SQL_RESERVE).bind(p, w.bytes, w.pending, w.a, w.bw, w.bv,
+      c.bytes, c.pending, c.classA, c.classBWrites, c.classBViews, dc.a, dc.bv, d));
+    if (daily) statements.push(db.prepare(SQL_DAY_ADD).bind(d, w.a, w.bv));
+    const res = await db.batch(statements);
+    const rows = res[at] && res[at].results;
     return Array.isArray(rows) && rows.length === 1 ? { ok: true } : { ok: false, reason: "quota" };
   } catch (e) {
     console.error("quota reserve failed", (e && e.message) || String(e));
@@ -149,11 +183,17 @@ export async function keepClaims(env, keys, owner, until) {
   }
 }
 
-// Deletes the claims whose lease has run out. Best effort; never throws.
+// Deletes the claims whose lease has run out and the day rows older than two days. Best effort;
+// never throws.
 export async function pruneClaims(env, now = Date.now()) {
   const db = env.QUOTA;
   if (!db) return;
-  try { await db.prepare(SQL_PRUNE_CLAIMS).bind(now).run(); } catch (e) {
+  try {
+    await db.batch([
+      db.prepare(SQL_PRUNE_CLAIMS).bind(now),
+      db.prepare(SQL_PRUNE_DAILY).bind(dayOf(now - 2 * 86400000)),
+    ]);
+  } catch (e) {
     console.error("claim prune failed", (e && e.message) || String(e));
   }
 }
@@ -228,7 +268,9 @@ export async function status(env, now = Date.now()) {
   } else {
     try {
       const row = await db.prepare(SQL_LATEST).first();
+      const today = await db.prepare(SQL_DAY_ROW).bind(dayOf(now)).first();
       const c = capsFrom(env);
+      const dc = dailyCaps(c);
       const thisMonth = row && row.period === periodOf(now);
       const used = row
         ? { bytes: row.bytes, pending: row.pending, a: thisMonth ? row.a : 0,
@@ -238,7 +280,8 @@ export async function status(env, now = Date.now()) {
         || used.pending >= c.pending * ACCEPTING_FRACTION
         || used.a >= c.classA * ACCEPTING_FRACTION
         || used.bw >= c.classBWrites * ACCEPTING_FRACTION
-        || used.bv >= c.classBViews * ACCEPTING_FRACTION;
+        || used.bv >= c.classBViews * ACCEPTING_FRACTION
+        || (today && (today.a >= dc.a * ACCEPTING_FRACTION || today.bv >= dc.bv * ACCEPTING_FRACTION));
       value = full ? { accepting: false, reason: "quota" } : { accepting: true, reason: "" };
     } catch (e) {
       console.error("quota status failed", (e && e.message) || String(e));

@@ -21,10 +21,10 @@
 // Deploy + secrets: see README.md.
 import { isPrereleaseTag, tagAtMost } from "./versionorder.js";
 import { capability, uploadPicture, beginAttachments, servePicture } from "./attachments.js";
-import { recordSweepFailure, retentionSweep } from "./retention.js";
+import { retentionSweep } from "./retention.js";
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -43,7 +43,7 @@ export default {
         return json(out.body, out.status);
       }
       if ((request.method === "GET" || request.method === "HEAD") && path.startsWith("/a/")) {
-        return await servePicture(request, env, path.slice(3));
+        return await servePicture(request, env, path.slice(3), Date.now(), ctx);
       }
       if (request.method === "GET" && path === "/update") {
         return await latestRelease(request, env, url);
@@ -85,13 +85,11 @@ export default {
 
 async function runRetentionSweep(env) {
   if (!env.ATTACHMENTS) return;
-  const auth = await issueToken(env);
-  if (auth.error) {
-    console.error("retention sweep: no issue token", auth.error.status);
-    await recordSweepFailure(env, `no issue token (status ${auth.error.status})`);
-    return;
-  }
-  await retentionSweep(env, auth.token);
+  await retentionSweep(env, async () => {
+    const auth = await issueToken(env);
+    if (auth.error) console.error("retention sweep: no issue token", auth.error.status);
+    return auth;
+  });
 }
 
 // ----------------------------- gates ------------------------------------
@@ -281,9 +279,14 @@ async function fileReport(request, env) {
     const detail = (await gh.text().catch(() => "")).slice(0, 500);
     return json({ error: "GitHub rejected the issue", status: gh.status, detail }, 502);
   }
-  const data = await gh.json();
-  if (pictures) await pictures.commit(data.number);
-  return json({ ok: true, url: data.html_url, number: data.number }, 201);
+  let data = null;
+  try { data = await gh.json(); } catch (e) {
+    console.error("issue reply was not JSON", (e && e.message) || String(e));
+  }
+  const number = data && Number.isInteger(data.number) ? data.number : null;
+  if (pictures) await pictures.commit(number);
+  if (!data || number === null) return json({ ok: true, filed: true, url: null, number: null }, 201);
+  return json({ ok: true, url: data.html_url, number }, 201);
 }
 
 // Prepended to the body of every issue this proxy files: a bug report's, and that of

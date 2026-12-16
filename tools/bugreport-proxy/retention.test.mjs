@@ -201,7 +201,7 @@ test("a listing failure deletes nothing, orphans included, and the status says w
   b.failList = true;
   const { status } = await sweep(b, { closed: [{ number: 2, closed_at: iso(NOW - 30 * DAY) }] });
   assert.ok(has(b, `a/${key(1)}`) && has(b, `a/${key(9)}`));
-  assert.match(status.error, /list failed/);
+  assert.match(status.error, /cleanup failed: listing/);
 });
 
 test("a picture no record names is deleted after 2 days and kept before; a recorded one is kept", async () => {
@@ -416,7 +416,7 @@ test("the sweep sets the byte counters to what the bucket holds and counts its o
   const row = d1.row("2026-12");
   assert.equal(row.bytes, 2 + 40);
   assert.equal(row.pending, 40);
-  assert.ok(row.a >= 3, "the listings and the status write are counted as Class A");
+  assert.ok(row.a >= 2, "the listing and the status write are counted as Class A");
 });
 
 test("a failing counter does not stop the sweep from deleting, and the status says it did not reconcile", async () => {
@@ -509,7 +509,124 @@ test("unnumbered records are resolved at most MAX_NUMBERLESS a run and the rest 
   allIssues.push({ number: 5, created_at: iso(NOW - 60 * DAY), body: "old" });
   const open = Object.fromEntries(allIssues.map((it) => [it.number, { state: "open" }]));
   const first = await sweep(b, { allIssues, issues: open });
-  assert.equal(first.status.healed, MAX_NUMBERLESS);
-  const second = await sweep(b, { allIssues, issues: open }, NOW + DAY);
-  assert.equal(second.status.healed, 40);
+  assert.ok(first.status.healed > 0 && first.status.healed <= MAX_NUMBERLESS, "bounded by the run's budget");
+  let healed = first.status.healed;
+  for (let day = 1; day <= 12 && healed < total; day++) {
+    const next = await sweep(b, { allIssues, issues: open }, NOW + day * DAY);
+    assert.ok(next.status.healed <= MAX_NUMBERLESS);
+    healed += next.status.healed;
+  }
+  assert.equal(healed, total, "the rest follows on the next days");
+});
+
+// ------------------- cleanup without GitHub, the run budget, paging -------------------
+
+async function sweepWith(bucket, world, token, { now = NOW, extra = {} } = {}) {
+  const gh = github(world);
+  const orig = globalThis.fetch;
+  globalThis.fetch = gh.impl;
+  const origLog = console.log;
+  const origError = console.error;
+  console.log = () => {};
+  console.error = () => {};
+  try {
+    const status = await retentionSweep({ ATTACHMENTS: bucket, TARGET_REPO: "Matlan1/localm", ...extra }, token, now);
+    return { status, calls: gh.calls };
+  } finally { globalThis.fetch = orig; console.log = origLog; console.error = origError; }
+}
+
+function seedLoose(bucket, name, { uploadedAgo }) {
+  bucket.store.set(name, {
+    bytes: new Uint8Array([1, 2]), httpMetadata: {}, customMetadata: {}, uploaded: new Date(NOW - uploadedAgo * DAY),
+  });
+}
+
+test("cleanup deletes old unfiled uploads and unnamed pictures although no GitHub token can be had", async () => {
+  const b = makeBucket();
+  seedLoose(b, `pending/${key(1)}`, { uploadedAgo: 3 });
+  seedLoose(b, `pending/${key(2)}`, { uploadedAgo: 0 });
+  seedLoose(b, `a/${key(3)}`, { uploadedAgo: 5 });
+  const { status, calls } = await sweepWith(b, {}, async () => ({ error: { status: 502 } }));
+  assert.ok(!has(b, `pending/${key(1)}`) && has(b, `pending/${key(2)}`));
+  assert.ok(!has(b, `a/${key(3)}`));
+  assert.equal(status.pending_deleted, 1);
+  assert.equal(status.orphans_deleted, 1);
+  assert.match(status.error, /no issue token \(status 502\)/);
+  assert.deepEqual(calls, [], "no GitHub call was made");
+});
+
+test("the scheduled run cleans up although the Worker has no GitHub credentials at all", async () => {
+  const b = makeBucket();
+  b.store.set(`pending/${key(1)}`, {
+    bytes: new Uint8Array([1, 2]), httpMetadata: {}, customMetadata: {}, uploaded: new Date(Date.now() - 3 * DAY),
+  });
+  const waits = [];
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    await worker.scheduled({}, { ATTACHMENTS: b, TARGET_REPO: "Matlan1/localm" }, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+  } finally { console.error = orig; }
+  assert.ok(!has(b, `pending/${key(1)}`));
+  const last = JSON.parse(new TextDecoder().decode(b.store.get("sweep/last.json").bytes));
+  assert.match(last.error, /no issue token/);
+});
+
+test("when a record names no pictures the orphan step is skipped and says so, so a listing without metadata deletes nothing", async () => {
+  const b = makeBucket();
+  seed(b, { rid: "r1", issue: 5, keys: [key(1)] });
+  seed(b, { rid: "blank", issue: 6, keys: [] });
+  seedLoose(b, `a/${key(9)}`, { uploadedAgo: 9 });
+  seedLoose(b, `pending/${key(8)}`, { uploadedAgo: 3 });
+  const { status } = await sweep(b, { issues: { 5: { state: "open" }, 6: { state: "open" } } });
+  assert.ok(has(b, `a/${key(9)}`), "the unnamed picture stays");
+  assert.ok(has(b, `a/${key(1)}`));
+  assert.equal(status.orphans_deleted, 0);
+  assert.match(status.error, /orphans skipped/);
+  assert.ok(!has(b, `pending/${key(8)}`), "the unfiled upload is still cleaned");
+});
+
+test("a run makes at most 50 subrequests however many records there are", async () => {
+  const b = makeBucket();
+  const d1 = makeD1();
+  const issues = {};
+  for (let i = 0; i < 200; i++) { seed(b, { rid: `r${i}`, issue: 1000 + i, keys: [key(i + 1)], createdAgo: 20 }); issues[1000 + i] = { state: "open" }; }
+  const { status, calls } = await sweepWith(b, { issues }, "tok", { extra: { QUOTA: d1 } });
+  const total = b.calls.length + calls.length + d1.batches + d1.statements;
+  assert.ok(total <= 50, `${total} subrequests`);
+  assert.ok(calls.filter((u) => /\/issues\/\d+$/.test(u)).length <= MAX_LOOKUPS);
+  assert.equal(status.reconciled, true);
+});
+
+test("closed issues' pictures are deleted in one call, before any lookup, and the budget leaves lookups for the rest", async () => {
+  const b = makeBucket();
+  const closed = [];
+  const issues = {};
+  for (let i = 0; i < 60; i++) {
+    seed(b, { rid: `c${i}`, issue: 2000 + i, keys: [key(i + 1)], createdAgo: 30 });
+    closed.push({ number: 2000 + i, closed_at: iso(NOW - 10 * DAY) });
+  }
+  for (let i = 0; i < 40; i++) { seed(b, { rid: `o${i}`, issue: 3000 + i, keys: [key(500 + i)], createdAgo: 30 }); issues[3000 + i] = { state: "open" }; }
+  const { status, calls } = await sweepWith(b, { closed, issues });
+  assert.equal(status.deleted_issues, 50, "at most MAX_RECORD_DELETES a run");
+  assert.deepEqual(b.deleteCalls, [100], "fifty pictures and fifty records in one call");
+  const firstDelete = b.calls.findIndex((c) => c[0] === "delete");
+  assert.ok(firstDelete >= 0);
+  assert.ok(calls.some((u) => /\/issues\/\d+$/.test(u)), "lookups were still made after the deletion");
+  const again = await sweepWith(b, { closed, issues });
+  assert.equal(again.status.deleted_issues, 10, "the rest is carried over to the next run");
+});
+
+test("a bucket with more pages than a run reads is not cleaned of orphans or reconciled, and says so", async () => {
+  const { MAX_LIST_PAGES } = await import("./retention.js");
+  const b = makeBucket({ pageSize: 5 });
+  const d1 = makeD1();
+  for (let i = 0; i < 40; i++) seed(b, { rid: `r${i}`, issue: 10 + i, keys: [key(i + 1)] });
+  seedLoose(b, `a/${key(900)}`, { uploadedAgo: 9 });
+  assert.ok(b.store.size > MAX_LIST_PAGES * 5);
+  const { status } = await sweepWith(b, { issues: {} }, "tok", { extra: { QUOTA: d1 } });
+  assert.ok(has(b, `a/${key(900)}`));
+  assert.equal(status.reconciled, false);
+  assert.match(status.error, /listing incomplete/);
+  assert.equal(b.calls.filter((c) => c[0] === "list").length, MAX_LIST_PAGES);
 });

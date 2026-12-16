@@ -15,6 +15,7 @@ export const ATTACH_TYPES = { "image/png": "png", "image/jpeg": "jpg" };
 export const KEY_RE = /^[0-9a-f]{32}$/;
 const SHA_RE = /^[0-9a-f]{64}$/;
 const MB = 1048576;
+export const MIN_KEY_SECRET = 16;
 const SIGNATURE_BYTES = 16;
 const TRAILER_BYTES = 12;
 const PNG_HEAD = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -39,6 +40,9 @@ export function attachmentsGate(env, authorized) {
   }
   if (!env.SHARED_SECRET) return reply(503, { error: "attachments disabled: set SHARED_SECRET" });
   if (!env.PICTURE_KEY_SECRET) return reply(503, { error: "attachments disabled: set PICTURE_KEY_SECRET" });
+  if (String(env.PICTURE_KEY_SECRET).length < MIN_KEY_SECRET) {
+    return reply(503, { error: `attachments disabled: PICTURE_KEY_SECRET must be at least ${MIN_KEY_SECRET} characters` });
+  }
   if (!authorized) return reply(401, { error: "unauthorized" });
   return null;
 }
@@ -63,23 +67,24 @@ async function macKey(secret) {
   return macKeyCache.key;
 }
 
-async function macOf(env, random) {
+async function macOf(env, random, kind) {
   const sig = await crypto.subtle.sign("HMAC", await macKey(String(env.PICTURE_KEY_SECRET)),
-    textEncoder.encode(`a:${random}`));
+    textEncoder.encode(`${kind}:${random}`));
   return Array.from(new Uint8Array(sig).slice(0, 4), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// A key for an a/ object: 24 random hex digits followed by 8 digits of an HMAC of them under
-// PICTURE_KEY_SECRET, so a key this Worker did not make is told apart without any storage call.
-export async function signedKey(env) {
+// A key of *kind* ("a" for an a/ object, "p" for a pending/ upload): 24 random hex digits
+// followed by 8 digits of an HMAC of them under PICTURE_KEY_SECRET, so a key this Worker did
+// not make, or one of the other kind, is told apart without any storage call.
+export async function signedKey(env, kind = "a") {
   const random = randomKey().slice(0, KEY_RANDOM_CHARS);
-  return random + await macOf(env, random);
+  return random + await macOf(env, random, kind);
 }
 
-// True when *key* (32 hex digits) was made by signedKey with this Worker's secret.
-export async function keyIsSigned(env, key) {
+// True when *key* (32 hex digits) was made by signedKey of the same *kind* with this Worker's secret.
+export async function keyIsSigned(env, key, kind = "a") {
   if (!KEY_RE.test(key) || !env.PICTURE_KEY_SECRET) return false;
-  const want = await macOf(env, key.slice(0, KEY_RANDOM_CHARS));
+  const want = await macOf(env, key.slice(0, KEY_RANDOM_CHARS), kind);
   let diff = 0;
   for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ key.charCodeAt(KEY_RANDOM_CHARS + i);
   return diff === 0;
@@ -166,7 +171,7 @@ export async function capability(env, authorized, now = Date.now()) {
   });
 }
 
-// Raw-body upload of one picture into pending/<random key>.
+// Raw-body upload of one picture into pending/<signed key>.
 export async function uploadPicture(request, env, authorized) {
   const gate = attachmentsGate(env, authorized);
   if (gate) return gate;
@@ -190,7 +195,7 @@ export async function uploadPicture(request, env, authorized) {
   const bucket = env.ATTACHMENTS;
   const got = await reserve(env, { bytes: size, pending: size, a: 1, bw: 3 });
   if (!got.ok) return quotaReply(got);
-  const key = randomKey();
+  const key = await signedKey(env, "p");
   const stored = `pending/${key}`;
   try {
     await bucket.put(stored, request.body, {
@@ -248,9 +253,10 @@ async function writeRecord(bucket, rid, copies, created, issue) {
 // rollback() } where block is the markdown to append to the issue body; commit also deletes
 // the pending uploads and gives their bytes back. Or { error: { status, body } } (422 for a
 // picture that does not match or was already used, 429 past the rate limit, 507 or 503 when
-// the quota refuses, 502 for a storage failure; the body of each says filed: false). Each step
-// reserves only the operations it is about to make: the reads before the claim, the writes
-// after every key checked out and was claimed. *ip* names the caller for the rate limit.
+// the quota refuses, 502 for a storage failure; the body of each says filed: false). A key this
+// Worker did not sign as an upload is refused before any storage or counter call. Each step
+// reserves only the operations it is about to make: one read per head, the writes after every
+// key checked out and was claimed. *ip* names the caller for the rate limit.
 export async function beginAttachments(entries, env, authorized, ip = "unknown") {
   const gate = attachmentsGate(env, authorized);
   if (gate) return { error: reply(gate.status, { ...gate.body, filed: false }) };
@@ -275,16 +281,19 @@ export async function beginAttachments(entries, env, authorized, ip = "unknown")
   try {
     const parsed = parseEntries(entries);
     const n = parsed.length;
+    for (const p of parsed) {
+      if (!(await keyIsSigned(env, p.key, "p"))) throw new Refused("a picture was not uploaded or does not match");
+    }
     if (env.RATE_LIMIT) {
       for (let i = 0; i < n; i++) {
         const { success } = await env.RATE_LIMIT.limit({ key: `att:${ip}` });
         if (!success) throw new Refused("rate limited: too many pictures from your network, please wait", 429);
       }
     }
-    const reads = await reserve(env, { bw: n });
-    if (!reads.ok) { refusal = reads; throw new Refused("quota"); }
     let actual = 0;
     for (const p of parsed) {
+      const read = await reserve(env, { bw: 1 });
+      if (!read.ok) { refusal = read; throw new Refused("quota"); }
       const head = await bucket.head(`pending/${p.key}`);
       const meta = head && head.customMetadata;
       if (!head || !meta || meta.mime !== p.mime || meta.sha256 !== p.sha256 || head.size > ATTACH_MAX_BYTES) {
@@ -336,8 +345,9 @@ export async function beginAttachments(entries, env, authorized, ip = "unknown")
     block: "\n\n## Attached pictures\n\n" + lines.join("\n") + "\n",
     rollback,
     async commit(number) {
+      const known = Number.isInteger(number) ? number : null;
       for (let attempt = 1; attempt <= 3; attempt++) {
-        try { await writeRecord(bucket, rid, copies, created, number); break; } catch (e) {
+        try { await writeRecord(bucket, rid, copies, created, known); break; } catch (e) {
           console.error("retention record update failed", rid, attempt, (e && e.message) || String(e));
         }
       }
@@ -381,17 +391,31 @@ function rememberGone(key, now) {
 // matches the extension; pending/ and every other prefix are unreachable. A key this Worker
 // did not sign is a 404 with no storage or counter call; a key found missing is remembered
 // for ten minutes in this isolate; one caller asking for one picture more often than the
-// rate limit allows gets a 429. 503 while the quota does not allow the read.
-export async function servePicture(request, env, file, now = Date.now()) {
+// rate limit allows gets a 429. A plain GET (no Range, no conditional header) is first looked up
+// in the Cloudflare cache of the data centre, where a hit costs no read and no view; a full
+// 200 answer from the bucket is stored there through *ctx*.waitUntil. 503 while the quota (the
+// month's views and the day's share of them) does not allow the read.
+export async function servePicture(request, env, file, now = Date.now(), ctx = null) {
   const m = /^([0-9a-f]{32})\.(png|jpg)$/.exec(file);
   const missing = () => new Response("not found", { status: 404 });
   if (!m || !env.ATTACHMENTS) return missing();
-  if (!env.PICTURE_KEY_SECRET) return unavailable("unavailable");
+  if (String(env.PICTURE_KEY_SECRET || "").length < MIN_KEY_SECRET) return unavailable("unavailable");
   if (!(await keyIsSigned(env, m[1]))) return missing();
   const until = gone.get(m[1]);
   if (until !== undefined) {
     if (until > now) return missing();
     gone.delete(m[1]);
+  }
+  const cache = request.method === "GET" && !request.headers.has("range") && !request.headers.has("if-none-match")
+    && !request.headers.has("if-modified-since") ? edgeCache() : null;
+  const cacheKey = cache ? new Request(new URL(`/a/${file}`, request.url).toString(), { method: "GET" }) : null;
+  if (cache) {
+    try {
+      const hit = await cache.match(cacheKey);
+      if (hit) return hit;
+    } catch (e) {
+      console.error("picture cache read failed", (e && e.message) || String(e));
+    }
   }
   if (env.RATE_LIMIT) {
     const ip = request.headers.get("cf-connecting-ip") || "unknown";
@@ -400,7 +424,7 @@ export async function servePicture(request, env, file, now = Date.now()) {
       return new Response("too many requests", { status: 429, headers: { "Retry-After": "60" } });
     }
   }
-  const view = await takeView(env);
+  const view = await takeView(env, now);
   if (!view.ok) return unavailable(view.reason);
   const bucket = env.ATTACHMENTS;
   const stored = `a/${m[1]}`;
@@ -426,7 +450,7 @@ export async function servePicture(request, env, file, now = Date.now()) {
     "Content-Type": type,
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; sandbox",
-    "Cache-Control": "public, max-age=31536000, immutable",
+    "Cache-Control": `public, max-age=${PICTURE_MAX_AGE_S}`,
     "Accept-Ranges": "bytes",
   });
   if (obj.httpEtag) headers.set("ETag", obj.httpEtag);
@@ -439,5 +463,18 @@ export async function servePicture(request, env, file, now = Date.now()) {
     headers.set("Content-Range", `bytes ${obj.range.offset}-${obj.range.offset + length - 1}/${obj.size}`);
   }
   headers.set("Content-Length", String(length));
-  return new Response(request.method === "HEAD" ? null : obj.body, { status, headers });
+  const out = new Response(request.method === "HEAD" ? null : obj.body, { status, headers });
+  if (cache && status === 200 && ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(cache.put(cacheKey, out.clone()).catch((e) => {
+      console.error("picture cache write failed", (e && e.message) || String(e));
+    }));
+  }
+  return out;
+}
+
+export const PICTURE_MAX_AGE_S = 86400;
+
+// The data centre's cache, or null where the runtime has none.
+function edgeCache() {
+  return (typeof caches !== "undefined" && caches && caches.default) || null;
 }

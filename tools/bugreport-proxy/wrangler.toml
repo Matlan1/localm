@@ -29,9 +29,10 @@ head_sampling_rate = 0.05
 binding = "ATTACHMENTS"
 bucket_name = "localm-bugreport-attachments"
 
-# The picture quota (quota.js): a D1 database that holds the month's counters. Create it
-# once (`wrangler d1 create localm-bugreport-quota`), put its id below and uncomment, then
-# create its tables with `wrangler d1 execute localm-bugreport-quota --remote --file=schema.sql`.
+# The picture quota (quota.js): a D1 database that holds the month's and the day's counters.
+# Create it once (`wrangler d1 create localm-bugreport-quota`), put its id below and uncomment,
+# then create its tables with `wrangler d1 execute localm-bugreport-quota --remote --file=schema.sql`
+# (run from this folder), before the deploy that carries the binding.
 # Without this binding, or without the tables, the picture routes refuse and no byte is stored.
 # [[d1_databases]]
 # binding = "QUOTA"
@@ -49,7 +50,11 @@ TARGET_REPO = "Matlan1/localm"
 # Optional caps of the picture quota, each a positive integer inside the R2 free tier; a
 # larger or invalid value is ignored. Defaults: 4 GB stored, 1 GB of it unfiled uploads,
 # 400000 Class A, 1000000 Class B for uploads and reports, 3000000 Class B for views.
+# A day may use a fifteenth of the Class A cap and a thirtieth of the view cap; each can be set
+# lower (never above the month's cap), for example on the Workers Free plan:
 # QUOTA_CAP_BYTES = "4294967296"
+# QUOTA_CAP_DAILY_CLASS_A = "26667"
+# QUOTA_CAP_DAILY_VIEWS = "20000"
 # The origin pictures are served from; the links in an issue are built from it.
 PUBLIC_BASE_URL = "https://localm-bugreport-proxy.localm.workers.dev"
 # Optional: comma-separated extra labels for every issue, beside the one its type gets

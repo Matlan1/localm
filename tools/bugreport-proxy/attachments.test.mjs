@@ -503,7 +503,7 @@ test("serve: a filed picture comes back with the fixed headers", async () => {
   assert.equal(res.headers.get("content-type"), "image/png");
   assert.equal(res.headers.get("x-content-type-options"), "nosniff");
   assert.equal(res.headers.get("content-security-policy"), "default-src 'none'; sandbox");
-  assert.equal(res.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(res.headers.get("cache-control"), "public, max-age=86400");
   assert.equal(res.headers.get("accept-ranges"), "bytes");
   assert.ok(res.headers.get("etag"));
   assert.deepEqual([...new Uint8Array(await res.arrayBuffer())], [...png]);
@@ -546,7 +546,7 @@ test("serve: needs no shared secret, so GitHub's image proxy can fetch it", asyn
 
 // --------------------------------- the quota ---------------------------------
 
-const TINY = { QUOTA_CAP_BYTES: "1000", QUOTA_CAP_PENDING_BYTES: "1000", QUOTA_CAP_CLASS_A: "100", QUOTA_CAP_CLASS_B_WRITES: "100", QUOTA_CAP_CLASS_B_VIEWS: "100" };
+const TINY = { QUOTA_CAP_BYTES: "1000", QUOTA_CAP_PENDING_BYTES: "1000", QUOTA_CAP_CLASS_A: "100", QUOTA_CAP_CLASS_B_WRITES: "100", QUOTA_CAP_CLASS_B_VIEWS: "100", QUOTA_CAP_DAILY_CLASS_A: "100", QUOTA_CAP_DAILY_VIEWS: "100" };
 
 test("quota: an upload past the byte cap is a 507 with the reason, the body is never stored, and a text report still files", async () => {
   const bucket = makeBucket();
@@ -707,17 +707,66 @@ test("quota: an unsatisfiable range answers 416 with the object's size", async (
 
 const counters = (env) => env.QUOTA.rows()[0];
 
-test("report: pictures that were never uploaded cost only the reads that were made, no write", async () => {
-  const env = envWith(makeBucket());
+test("report: pictures whose keys this Worker never made cost no storage call and no counter", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
   const made = Array.from({ length: 5 }, (_, i) => ({
     key: String(i).repeat(32), mime: "image/png", sha256: "a".repeat(64), name: "x.png" }));
   const { res, body } = await postWithPictures(env, made);
   assert.equal(res.status, 422);
   assert.equal(body.filed, false);
+  assert.deepEqual(bucket.calls, [], "no storage call");
+  assert.equal(env.QUOTA.rows().length, 0, "no counter was touched");
+});
+
+test("report: a signed key whose upload is gone costs one read, and the filing stops there", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const { signedKey } = await import("./attachments.js");
+  const gone = await Promise.all(Array.from({ length: 5 }, async () => ({
+    key: await signedKey(env, "p"), mime: "image/png", sha256: "a".repeat(64), name: "x.png" })));
+  const { res } = await postWithPictures(env, gone);
+  assert.equal(res.status, 422);
   const row = counters(env);
-  assert.equal(row.a, 0, "no Class A write was reserved");
-  assert.equal(row.bw, 5, "the five reads that were made stay counted");
-  assert.equal(row.bytes, 0);
+  assert.equal(row.bw, 1, "one head was made and one read counted");
+  assert.equal(row.a, 0);
+});
+
+test("report: thousands of reports of made-up keys do not lock uploads for the month", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket, { QUOTA_CAP_CLASS_B_WRITES: "40", QUOTA_CAP_CLASS_B_VIEWS: "40" });
+  const made = Array.from({ length: 5 }, (_, i) => ({
+    key: String(i).repeat(32), mime: "image/png", sha256: "a".repeat(64), name: "x.png" }));
+  for (let i = 0; i < 60; i++) {
+    const { res } = await postWithPictures(env, made);
+    assert.equal(res.status, 422, "each is refused as invalid, never as a full store");
+  }
+  const { res, body } = await upload(env, makePng());
+  assert.equal(res.status, 201, "a real upload still works");
+  const filed = await postWithPictures(env, [{ key: body.key, mime: "image/png", sha256: sha256Hex(makePng()), name: "shot.png" }]);
+  assert.equal(filed.res.status, 201);
+});
+
+test("an a/ key is not accepted as an upload key, and an upload key is not served", async () => {
+  const { signedKey, keyIsSigned } = await import("./attachments.js");
+  const env = envWith(makeBucket());
+  const up = await signedKey(env, "p");
+  const a = await signedKey(env, "a");
+  assert.equal(await keyIsSigned(env, up, "p"), true);
+  assert.equal(await keyIsSigned(env, up, "a"), false);
+  assert.equal(await keyIsSigned(env, a, "p"), false);
+  const { res, body } = await upload(env, makePng());
+  assert.equal(res.status, 201);
+  assert.equal(await keyIsSigned(env, body.key, "p"), true);
+});
+
+test("a PICTURE_KEY_SECRET shorter than 16 characters disables every picture route", async () => {
+  const env = envWith(makeBucket(), { PICTURE_KEY_SECRET: "short" });
+  const { res, body } = await upload(env, makePng());
+  assert.equal(res.status, 503);
+  assert.match(body.error, /at least 16/);
+  const served = await worker.fetch(new Request(`${BASE}/a/${"a".repeat(32)}.png`), env);
+  assert.equal(served.status, 503);
 });
 
 test("report: nine of ten reports filed at once with one key keep only the winner's writes counted", async () => {
@@ -827,4 +876,126 @@ test("the schema file creates the same two tables as the schema the Worker is te
   const norm = (t) => t.replace(/\s+/g, " ").replace(/; ?/g, ";").trim().replace(/;$/, "");
   assert.equal(norm(readFileSync(new URL("schema.sql", dir), "utf8")), norm(SCHEMA_SQL));
   assert.match(readFileSync(new URL("README.md", dir), "utf8"), /d1 execute localm-bugreport-quota --remote --file=schema\.sql/);
+});
+
+// --------------------- the day's share, the data centre cache, the issue reply ---------------------
+
+test("serve: the day's share of views refuses past the share and the next day starts again", async () => {
+  const { servePicture, resetServeCache } = await import("./attachments.js");
+  const { resetLease } = await import("./quota.js");
+  resetLease();
+  resetServeCache();
+  const { env, aKey } = await filedPicture();
+  const small = { ...env, QUOTA_CAP_DAILY_VIEWS: "20" };
+  const t = Date.now();
+  let ok = 0;
+  for (let i = 0; i < 25; i++) {
+    const res = await servePicture(new Request(`${BASE}/a/${aKey}.png`), small, `${aKey}.png`, t);
+    if (res.status === 200) ok += 1; else assert.equal(res.status, 503);
+  }
+  assert.equal(ok, 20, "one day serves its share and no more");
+  const next = await servePicture(new Request(`${BASE}/a/${aKey}.png`), small, `${aKey}.png`, t + 86400000);
+  assert.equal(next.status, 200, "the next day has its own share");
+  resetLease();
+});
+
+test("serve: a repeat view of a plain GET is answered from the data centre cache with no read and no view", async () => {
+  const { resetServeCache } = await import("./attachments.js");
+  const { resetLease } = await import("./quota.js");
+  resetLease();
+  resetServeCache();
+  const { bucket, env, png, aKey } = await filedPicture();
+  const stored = new Map();
+  const seen = [];
+  globalThis.caches = { default: {
+    match: async (req) => { seen.push("match"); const hit = stored.get(req.url); return hit ? hit.clone() : undefined; },
+    put: async (req, res) => { seen.push("put"); stored.set(req.url, res); },
+  } };
+  try {
+    const waits = [];
+    const ctx = { waitUntil: (p) => waits.push(p) };
+    bucket.calls.length = 0;
+    const first = await worker.fetch(new Request(`${BASE}/a/${aKey}.png`), env, ctx);
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("cache-control"), "public, max-age=86400");
+    assert.deepEqual([...new Uint8Array(await first.arrayBuffer())], [...png]);
+    await Promise.all(waits);
+    assert.deepEqual(seen, ["match", "put"]);
+    const reads = bucket.calls.filter((c) => c[0] === "get").length;
+    const views = counters(env).bv;
+    const second = await worker.fetch(new Request(`${BASE}/a/${aKey}.png`), env, ctx);
+    assert.equal(second.status, 200);
+    assert.deepEqual([...new Uint8Array(await second.arrayBuffer())], [...png]);
+    assert.equal(bucket.calls.filter((c) => c[0] === "get").length, reads, "no storage read");
+    assert.equal(counters(env).bv, views, "no view counted");
+    seen.length = 0;
+    const ranged = await worker.fetch(new Request(`${BASE}/a/${aKey}.png`, { headers: { range: "bytes=0-9" } }), env, ctx);
+    assert.equal(ranged.status, 206);
+    const head = await worker.fetch(new Request(`${BASE}/a/${aKey}.png`, { method: "HEAD" }), env, ctx);
+    assert.equal(head.status, 200);
+    assert.deepEqual(seen, [], "a range request and a HEAD never touch the cache");
+  } finally { delete globalThis.caches; resetLease(); }
+});
+
+test("report: an issue reply that is not JSON still commits the pictures and says the report was filed", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const good = await uploaded(env);
+  const restore = stubFetch(async () => new Response("<html>created</html>", { status: 201 }));
+  let res;
+  try {
+    res = await worker.fetch(reportRequest({ title: "t", body: SKELETON, attachments: [good] }), env);
+  } finally { restore(); }
+  assert.equal(res.status, 201);
+  const body = await res.json();
+  assert.equal(body.filed, true);
+  assert.equal(body.number, null);
+  assert.equal(keysUnder(bucket, "pending/").length, 0, "the pending upload was consumed");
+  assert.equal(keysUnder(bucket, "a/").length, 1);
+  const record = bucket.store.get(keysUnder(bucket, "i/")[0]);
+  assert.equal(record.customMetadata.issue, "");
+  const again = await postWithPictures(env, [good]);
+  assert.equal(again.res.status, 422, "the same upload cannot file a second issue");
+});
+
+test("report: a text report without pictures is filed while the quota database is down", async () => {
+  const env = envWith(makeBucket());
+  const good = await uploaded(env);
+  env.QUOTA.failOn = true;
+  const restore = stubFetch(githubOk());
+  let res;
+  try { res = await worker.fetch(reportRequest({ title: "t", body: SKELETON }), env); } finally { restore(); }
+  assert.equal(res.status, 201);
+  const withPicture = await postWithPictures(env, [good]);
+  assert.equal(withPicture.res.status, 503);
+  assert.equal(withPicture.body.filed, false);
+});
+
+test("D1 writes stay at 3 rows or fewer per Class A operation, as the README states", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const total = () => env.QUOTA.db.prepare("SELECT total_changes() AS n").get().n;
+  const filing = async (n) => {
+    const entries = [];
+    for (let i = 0; i < n; i++) entries.push(await uploaded(env, makePng(40 + i), { name: `p${i}.png` }));
+    return postWithPictures(env, entries);
+  };
+  assert.equal((await filing(1)).res.status, 201);
+  for (const n of [1, 3, 5]) {
+    const rowsBefore = total();
+    const aBefore = counters(env).a;
+    assert.equal((await filing(n)).res.status, 201);
+    const rows = total() - rowsBefore;
+    const ops = counters(env).a - aBefore;
+    assert.ok(ops > 0 && rows / ops <= 3, `${n} pictures: ${rows} rows for ${ops} operations`);
+  }
+  const rowsBefore = total();
+  const aBefore = counters(env).a;
+  const origError = console.error;
+  console.error = () => {};
+  try {
+    const { res } = await upload(env, makePng(), { sha: "0".repeat(64) });
+    assert.equal(res.status, 422);
+  } finally { console.error = origError; }
+  assert.ok((total() - rowsBefore) / (counters(env).a - aBefore) <= 3, "a failed upload too");
 });

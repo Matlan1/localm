@@ -3,6 +3,11 @@
 // Daily sweep that deletes the pictures of closed issues. Records i/<id> (written
 // by attachments.js before an issue exists) name the a/ keys of one report in their
 // customMetadata: keys, created, issue (number or empty), missing_since.
+//
+// One run makes at most SUBREQUEST_BUDGET subrequests (every R2, D1 and GitHub call), which fits
+// the 50 a Worker may make per invocation on the Workers Free plan. The order is: the bucket
+// listing (page by page), the cleanup that needs no GitHub, the GitHub steps, then the
+// deletions that end a run. What does not fit is left to the next run.
 
 import { meterBucket, pruneClaims, readCounters, reconcile, spend } from "./quota.js";
 
@@ -15,8 +20,42 @@ export const DELETE_BATCH = 1000;
 export const MAX_ISSUE_PAGES = 5;
 export const MAX_CLOSED_PAGES = 5;
 export const PENDING_AGE_DAYS = 1;
+// Subrequests one run may make; a Worker on the Workers Free plan may make 50 per invocation.
+export const SUBREQUEST_BUDGET = 44;
+// Pages of 1000 objects one run lists; a bucket that needs more is not cleaned of orphans or
+// reconciled until a run can read all of it.
+export const MAX_LIST_PAGES = 10;
+const LIST_PAGE = 1000;
+// Calls kept back for the end of a run: the deletion of closed issues' pictures, the counter
+// reconciliation, the status file and the operation counter.
+const END_RESERVE = 5;
+const TOKEN_CALLS = 2;
 const DAY = 86400000;
 const HOUR = 3600000;
+
+class OutOfBudget extends Error {}
+
+class Budget {
+  constructor(limit = SUBREQUEST_BUDGET) { this.limit = limit; this.used = 0; }
+  // Counts *n* calls; false (and nothing counted) when they do not fit the budget.
+  take(n = 1) {
+    if (this.used + n > this.limit) return false;
+    this.used += n;
+    return true;
+  }
+  // Calls still available before the END_RESERVE.
+  left() { return Math.max(0, this.limit - this.used - END_RESERVE); }
+  has(n = 1) { return this.left() >= n; }
+}
+
+// *bucket* with every call counted in *budget*; a call past the budget throws OutOfBudget.
+function limited(bucket, budget) {
+  const wrap = (fn) => (...args) => {
+    if (!budget.take()) throw new OutOfBudget("run budget used up");
+    return fn.apply(bucket, args);
+  };
+  return { put: wrap(bucket.put), list: wrap(bucket.list), get: wrap(bucket.get), head: wrap(bucket.head), delete: wrap(bucket.delete) };
+}
 
 function ghHeaders(token) {
   return {
@@ -27,19 +66,9 @@ function ghHeaders(token) {
   };
 }
 
-function ghGet(token, path) {
+function ghGet(token, path, budget) {
+  if (!budget.take()) throw new OutOfBudget("run budget used up");
   return fetch(`https://api.github.com${path}`, { method: "GET", headers: ghHeaders(token) });
-}
-
-async function listAll(bucket, options) {
-  const out = [];
-  let cursor;
-  do {
-    const page = await bucket.list({ ...options, cursor });
-    out.push(...page.objects);
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
-  return out;
 }
 
 function ageMs(iso, now) {
@@ -47,21 +76,17 @@ function ageMs(iso, now) {
   return Number.isFinite(t) ? now - t : null;
 }
 
-async function deleteRecord(bucket, record) {
-  if (record.keys.length) await bucket.delete(record.keys.map((key) => `a/${key}`));
-  await bucket.delete(record.name);
-}
-
-// Deletes *keys* in calls of at most DELETE_BATCH keys. Returns how many were deleted; a call
-// that fails is logged under *what* and its keys are tried again by the next run.
+// Deletes *keys* in calls of at most DELETE_BATCH keys. Returns the keys of the calls that
+// succeeded; a call that fails is logged under *what* and its keys are tried again by the next run.
 async function deleteKeys(bucket, keys, what, failed) {
-  let removed = 0;
+  const removed = [];
   for (let i = 0; i < keys.length; i += DELETE_BATCH) {
     const chunk = keys.slice(i, i + DELETE_BATCH);
     try {
       await bucket.delete(chunk);
-      removed += chunk.length;
+      removed.push(...chunk);
     } catch (e) {
+      if (e instanceof OutOfBudget) throw e;
       failed.push(what);
       console.error(`${what} delete failed`, chunk.length, (e && e.message) || String(e));
     }
@@ -72,13 +97,14 @@ async function deleteKeys(bucket, keys, what, failed) {
 const KEY_LINK = /\/a\/([0-9a-f]{32})\.(?:png|jpg)\b/g;
 
 // The issue number that links each picture key, read from the newest issues down to one
-// created at or before *oldest* (ms). complete is true only when the list was read back to
-// an item created at or before *oldest*, or down to number 1 (nothing older exists); a short
-// or empty answer alone is not proof, so a key found nowhere is then not called unlinked.
-async function issuesLinkingKeys(env, token, oldest) {
+// created at or before *oldest* (ms), at most *maxPages* pages. complete is true only when the
+// list was read back to an item created at or before *oldest*, or down to number 1 (nothing
+// older exists); a short or empty answer alone is not proof, so a key found nowhere is then not
+// called unlinked.
+async function issuesLinkingKeys(env, token, oldest, maxPages, budget) {
   const found = new Map();
-  for (let page = 1; page <= MAX_ISSUE_PAGES; page++) {
-    const res = await ghGet(token, `/repos/${env.TARGET_REPO}/issues?state=all&sort=created&direction=desc&per_page=100&page=${page}`);
+  for (let page = 1; page <= maxPages; page++) {
+    const res = await ghGet(token, `/repos/${env.TARGET_REPO}/issues?state=all&sort=created&direction=desc&per_page=100&page=${page}`, budget);
     if (!res.ok) return { found, complete: false };
     const arr = await res.json();
     if (!Array.isArray(arr)) return { found, complete: false };
@@ -100,26 +126,30 @@ async function issuesLinkingKeys(env, token, oldest) {
 // Gives a record with no issue number its number from the issue that links its pictures,
 // and deletes the record and its pictures when no issue links them. Only records older
 // than ORPHAN_AGE_DAYS are looked at, at most MAX_NUMBERLESS a run (newest first, the window
-// moving on by a day's worth each day); when the issue list was not read back far enough
-// nothing is deleted.
-async function resolveNumberless(env, token, bucket, records, now, status) {
+// moving on by a day's worth each day) and at most as many as the run budget allows; when the
+// issue list was not read back far enough nothing is deleted.
+async function resolveNumberless(env, token, bucket, records, now, status, budget, forget) {
   const all = records.filter((r) => {
     if (r.issue !== null || r.keys.length === 0) return false;
     const age = ageMs(r.created, now);
     return age !== null && age >= ORPHAN_AGE_DAYS * DAY;
   }).sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
   if (!all.length) return;
+  const pages = Math.min(MAX_ISSUE_PAGES, Math.floor(budget.left() / 3));
+  if (pages < 1) { status.skipped += all.length; return; }
   const from = (Math.floor(now / DAY) * MAX_NUMBERLESS) % all.length;
   const due = [...all.slice(from), ...all.slice(0, from)].slice(0, MAX_NUMBERLESS);
   const oldest = Math.min(...due.map((r) => Date.parse(r.created))) - HOUR;
   let result;
   try {
-    result = await issuesLinkingKeys(env, token, oldest);
+    result = await issuesLinkingKeys(env, token, oldest, pages, budget);
   } catch (e) {
+    if (e instanceof OutOfBudget) return;
     console.error("issue list for unnumbered records failed", (e && e.message) || String(e));
     return;
   }
   for (const r of due) {
+    if (!budget.has(1)) { status.skipped += 1; continue; }
     const number = r.keys.map((k) => result.found.get(k)).find((n) => n !== undefined);
     try {
       if (number !== undefined) {
@@ -129,121 +159,191 @@ async function resolveNumberless(env, token, bucket, records, now, status) {
         r.issue = number;
         status.healed += 1;
       } else if (result.complete) {
-        await deleteRecord(bucket, r);
-        records.splice(records.indexOf(r), 1);
-        status.unlinked_deleted += 1;
+        if (await deleteRecords(bucket, [r], status, forget)) {
+          records.splice(records.indexOf(r), 1);
+          status.unlinked_deleted += 1;
+        }
       }
     } catch (e) {
+      if (e instanceof OutOfBudget) return;
       console.error("unnumbered record update failed", r.name, (e && e.message) || String(e));
     }
   }
 }
 
-// Runs one sweep with the installation token *token*; always writes sweep/last.json.
-// Returns the status object it wrote.
+// Deletes the pictures and the records of *list* together, in calls of at most DELETE_BATCH
+// keys. Returns how many records were deleted; a call that fails is logged and its records are
+// found again by the next run.
+async function deleteRecords(bucket, list, status, onGone) {
+  const failed = [];
+  const names = list.flatMap((r) => [...r.keys.map((key) => `a/${key}`), r.name]);
+  const done = new Set(await deleteKeys(bucket, names, "record", failed));
+  let removed = 0;
+  for (const r of list) {
+    if (done.has(r.name)) {
+      removed += 1;
+      if (onGone) onGone(r);
+      status.deleted_issues += 1;
+      status.deleted_files += r.keys.length;
+      console.log("retention: deleted pictures of issue", r.issue, r.keys.length);
+    } else {
+      status.skipped += 1;
+    }
+  }
+  return removed;
+}
+
+// Runs one sweep; always writes sweep/last.json. *token* is the installation token, or a
+// function that returns { token } or { error: { status } } when the GitHub steps need it. The
+// cleanup that needs no GitHub runs first and does not depend on the token. Returns the status
+// object it wrote.
 export async function retentionSweep(env, token, now = Date.now()) {
+  const budget = new Budget();
   const counts = { a: 0, bw: 0, bv: 0 };
-  const bucket = meterBucket(env.ATTACHMENTS, counts);
-  const metered = { ...env, ATTACHMENTS: bucket };
-  const before = await readCounters(env);
+  const metered = meterBucket(env.ATTACHMENTS, counts);
+  const bucket = limited(metered, budget);
+  const work = { ...env, ATTACHMENTS: bucket };
+  const getAuth = typeof token === "function" ? token : async () => ({ token });
   const status = {
     at: new Date(now).toISOString(), examined: 0, deleted_issues: 0, deleted_files: 0,
     skipped: 0, orphans_deleted: 0, pending_deleted: 0, healed: 0, unlinked_deleted: 0, reconciled: false, error: null,
   };
+  const note = (message) => {
+    status.error = [status.error, message].filter(Boolean).join("; ").slice(0, 200);
+  };
+  budget.take();
+  const before = await readCounters(env);
+  const held = { bytes: 0, pending: 0, complete: false };
   try {
-    await sweep(metered, token, now, status);
+    await sweep(work, getAuth, now, status, budget, held, note);
   } catch (e) {
-    status.error = [status.error, String((e && e.message) || e)].filter(Boolean).join("; ").slice(0, 200);
-    console.error("retention sweep failed", (e && e.stack) || String(e));
+    if (e instanceof OutOfBudget) {
+      note("run budget used up, the rest continues in the next run");
+    } else {
+      note(String((e && e.message) || e));
+      console.error("retention sweep failed", (e && e.stack) || String(e));
+    }
   }
-  if (before) status.reconciled = await reconcileBytes(env, bucket, before, now);
+  if (before && held.complete) {
+    budget.take();
+    status.reconciled = await reconcile(env, { bytes: held.bytes, pending: held.pending }, before, now);
+  }
   try {
-    await bucket.put("sweep/last.json", JSON.stringify(status), { httpMetadata: { contentType: "application/json" } });
+    budget.take();
+    await metered.put("sweep/last.json", JSON.stringify(status), { httpMetadata: { contentType: "application/json" } });
   } catch (e) {
     console.error("sweep status write failed", (e && e.message) || String(e));
   }
+  budget.take();
   await spend(env, counts, now);
   return status;
 }
 
-// Lists the whole bucket and sets the byte counters to what it holds (see quota.reconcile).
-// Returns true when the counters were written; false, logged, when the listing or the
-// counter failed.
-async function reconcileBytes(env, bucket, before, now) {
-  try {
-    const all = await listAll(bucket, {});
-    let bytes = 0;
-    let pending = 0;
-    for (const o of all) {
-      bytes += o.size || 0;
-      if (o.key.startsWith("pending/")) pending += o.size || 0;
+// Lists the whole bucket page by page, at most MAX_LIST_PAGES pages, keeping only what the
+// cleanup needs: the records, the keys and sizes of the a/ objects, the overdue uploads under
+// pending/, the bytes held. complete is false when the bucket has more pages than a run reads.
+async function scanBucket(bucket, now) {
+  const scan = {
+    records: [], aSizes: new Map(), overdue: new Map(), named: new Set(), keyless: 0,
+    bytes: 0, pending: 0, complete: false, pages: 0,
+  };
+  let cursor;
+  do {
+    if (scan.pages >= MAX_LIST_PAGES) return scan;
+    const page = await bucket.list({ cursor, limit: LIST_PAGE, include: ["customMetadata"] });
+    scan.pages += 1;
+    for (const o of page.objects) {
+      const size = o.size || 0;
+      scan.bytes += size;
+      const old = (days) => o.uploaded && now - new Date(o.uploaded).getTime() >= days * DAY;
+      if (o.key.startsWith("pending/")) {
+        scan.pending += size;
+        if (old(PENDING_AGE_DAYS)) scan.overdue.set(o.key, size);
+      } else if (o.key.startsWith("a/")) {
+        scan.aSizes.set(o.key.slice(2), { size, old: old(ORPHAN_AGE_DAYS) });
+      } else if (o.key.startsWith("i/")) {
+        const meta = o.customMetadata || {};
+        const keys = String(meta.keys || "").split(",").filter((k) => /^[0-9a-f]{32}$/.test(k));
+        if (keys.length === 0) scan.keyless += 1;
+        for (const k of keys) scan.named.add(k);
+        scan.records.push({
+          name: o.key, keys,
+          issue: /^\d+$/.test(meta.issue || "") ? Number(meta.issue) : null,
+          created: meta.created || "",
+          missing_since: meta.missing_since || "",
+          meta,
+        });
+      }
     }
-    return await reconcile(env, { bytes, pending }, before, now);
-  } catch (e) {
-    console.error("quota reconcile listing failed", (e && e.message) || String(e));
-    return false;
-  }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  scan.complete = true;
+  return scan;
 }
 
-async function listRecords(bucket) {
-  const objects = await listAll(bucket, { prefix: "i/", include: ["customMetadata"] });
-  return objects.map((o) => {
-    const meta = o.customMetadata || {};
-    return {
-      name: o.key,
-      keys: String(meta.keys || "").split(",").filter((k) => /^[0-9a-f]{32}$/.test(k)),
-      issue: /^\d+$/.test(meta.issue || "") ? Number(meta.issue) : null,
-      created: meta.created || "",
-      missing_since: meta.missing_since || "",
-      meta,
-    };
-  });
-}
-
-// The cleanup that needs no GitHub call: unfiled uploads older than PENDING_AGE_DAYS, a/
-// objects no record names older than ORPHAN_AGE_DAYS, and expired claims. Each step has its
-// own error handling; every overdue object is deleted in this run. Returns the names of the
-// steps that failed.
-async function cleanup(env, now, status) {
+async function sweep(env, getAuth, now, status, budget, held, note) {
   const bucket = env.ATTACHMENTS;
   const failed = [];
+  let scan;
   try {
-    const overdue = (await listAll(bucket, { prefix: "pending/" }))
-      .filter((o) => o.uploaded && now - new Date(o.uploaded).getTime() >= PENDING_AGE_DAYS * DAY)
-      .map((o) => o.key);
-    status.pending_deleted = await deleteKeys(bucket, overdue, "pending", failed);
+    scan = await scanBucket(bucket, now);
   } catch (e) {
-    failed.push("pending");
-    console.error("pending cleanup failed", (e && e.message) || String(e));
+    if (e instanceof OutOfBudget) throw e;
+    failed.push("listing");
+    console.error("bucket listing failed", (e && e.message) || String(e));
   }
-  try {
-    const records = await listRecords(bucket);
-    const named = new Set(records.flatMap((r) => r.keys));
-    const stale = (await listAll(bucket, { prefix: "a/" }))
-      .filter((o) => o.uploaded && now - new Date(o.uploaded).getTime() >= ORPHAN_AGE_DAYS * DAY
-        && !named.has(o.key.slice(2)))
-      .map((o) => o.key);
-    status.orphans_deleted = await deleteKeys(bucket, stale, "orphan", failed);
-  } catch (e) {
-    failed.push("orphan");
-    console.error("orphan cleanup failed", (e && e.message) || String(e));
+  let freed = 0;
+  let freedPending = 0;
+  if (scan) {
+    const records = scan.records;
+    try {
+      const gone = await deleteKeys(bucket, [...scan.overdue.keys()], "pending", failed);
+      status.pending_deleted = gone.length;
+      for (const key of gone) { freed += scan.overdue.get(key); freedPending += scan.overdue.get(key); }
+    } catch (e) {
+      if (e instanceof OutOfBudget) throw e;
+      failed.push("pending");
+    }
+    if (!scan.complete) {
+      failed.push("listing incomplete");
+    } else if (scan.keyless > 0) {
+      failed.push("orphans skipped, a record names no pictures");
+    } else {
+      const stale = [...scan.aSizes].filter(([key, v]) => v.old && !scan.named.has(key)).map(([key]) => `a/${key}`);
+      const gone = await deleteKeys(bucket, stale, "orphan", failed);
+      status.orphans_deleted = gone.length;
+      for (const name of gone) freed += scan.aSizes.get(name.slice(2)).size;
+    }
+    if (budget.take()) await pruneClaims(env, now);
+    if (failed.length) note(`cleanup failed: ${[...new Set(failed)].join(", ")}`);
+    if (scan.complete) {
+      held.bytes = Math.max(0, scan.bytes - freed);
+      held.pending = Math.max(0, scan.pending - freedPending);
+      held.complete = true;
+    }
+    await githubSteps(env, getAuth, bucket, records, scan, now, status, budget, held, note);
+  } else if (failed.length) {
+    note(`cleanup failed: ${[...new Set(failed)].join(", ")}`);
   }
-  await pruneClaims(env, now);
-  return failed;
 }
 
-async function sweep(env, token, now, status) {
-  const bucket = env.ATTACHMENTS;
-  const failed = await cleanup(env, now, status);
-  if (failed.length) status.error = `cleanup failed: ${[...new Set(failed)].join(", ")}`;
-  const repo = await ghGet(token, `/repos/${env.TARGET_REPO}`);
+// The steps that need GitHub: closed issues, unnumbered records, lookups of open ones. The
+// pictures of the closed issues found first are deleted before any lookup is made, the rest at
+// the end.
+async function githubSteps(env, getAuth, bucket, records, scan, now, status, budget, held, note) {
+  if (!budget.take(TOKEN_CALLS)) throw new OutOfBudget("run budget used up");
+  const auth = await getAuth();
+  if (auth.error) {
+    note(`no issue token (status ${auth.error.status})`);
+    return;
+  }
+  const token = auth.token;
+  const repo = await ghGet(token, `/repos/${env.TARGET_REPO}`, budget);
   if (repo.status !== 200) throw new Error(`repository lookup returned ${repo.status}`);
 
-  const records = await listRecords(bucket);
-
   const closed = new Map();
-  for (let page = 1; page <= MAX_CLOSED_PAGES; page++) {
-    const closedList = await ghGet(token, `/repos/${env.TARGET_REPO}/issues?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`);
+  for (let page = 1; page <= MAX_CLOSED_PAGES && budget.has(1); page++) {
+    const closedList = await ghGet(token, `/repos/${env.TARGET_REPO}/issues?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`, budget);
     if (!closedList.ok) break;
     const arr = await closedList.json();
     if (!Array.isArray(arr)) break;
@@ -253,28 +353,45 @@ async function sweep(env, token, now, status) {
     if (arr.length < 100) break;
   }
 
-  const toDelete = [];
-  const deleteOnNotFound = [];
-  let lookups = 0;
-  let notFound = 0;
-  await resolveNumberless(env, token, bucket, records, now, status);
+  const forget = (r) => {
+    for (const k of r.keys) {
+      const v = scan.aSizes.get(k);
+      if (v) held.bytes = Math.max(0, held.bytes - v.size);
+    }
+  };
+  const remove = async (list) => {
+    status.skipped += Math.max(0, list.length - MAX_RECORD_DELETES);
+    const slice = list.slice(0, MAX_RECORD_DELETES);
+    if (slice.length) await deleteRecords(bucket, slice, status, forget);
+  };
+
+  await resolveNumberless(env, token, bucket, records, now, status, budget, forget);
+
+  const closedDeletes = [];
   const lookupQueue = [];
   for (const r of records) {
     status.examined += 1;
     if (r.issue === null || r.keys.length === 0) { status.skipped += 1; continue; }
     if (closed.has(r.issue)) {
       const age = ageMs(closed.get(r.issue), now);
-      if (age !== null && age >= GRACE_DAYS * DAY) toDelete.push(r);
+      if (age !== null && age >= GRACE_DAYS * DAY) closedDeletes.push(r);
       continue;
     }
     lookupQueue.push(r);
   }
+  await remove(closedDeletes);
+
+  const toDelete = [];
+  const deleteOnNotFound = [];
+  let lookups = 0;
+  let notFound = 0;
   const start = lookupQueue.length ? (Math.floor(now / DAY) * MAX_LOOKUPS) % lookupQueue.length : 0;
   for (const r of [...lookupQueue.slice(start), ...lookupQueue.slice(0, start)]) {
-    if (lookups >= MAX_LOOKUPS) { status.skipped += 1; continue; }
+    if (lookups >= MAX_LOOKUPS || !budget.has(2)) { status.skipped += 1; continue; }
     lookups += 1;
     let res;
-    try { res = await ghGet(token, `/repos/${env.TARGET_REPO}/issues/${r.issue}`); } catch (e) {
+    try { res = await ghGet(token, `/repos/${env.TARGET_REPO}/issues/${r.issue}`, budget); } catch (e) {
+      if (e instanceof OutOfBudget) { status.skipped += 1; continue; }
       console.error("issue lookup failed", r.issue, (e && e.message) || String(e));
       status.skipped += 1;
       continue;
@@ -307,19 +424,7 @@ async function sweep(env, token, now, status) {
   } else {
     toDelete.push(...deleteOnNotFound);
   }
-
-  for (const r of toDelete.slice(0, MAX_RECORD_DELETES)) {
-    try {
-      await deleteRecord(bucket, r);
-      status.deleted_issues += 1;
-      status.deleted_files += r.keys.length;
-      console.log("retention: deleted pictures of issue", r.issue, r.keys.length);
-    } catch (e) {
-      status.skipped += 1;
-      console.error("retention delete failed", r.issue, (e && e.message) || String(e));
-    }
-  }
-  status.skipped += Math.max(0, toDelete.length - MAX_RECORD_DELETES);
+  await remove(toDelete);
 }
 
 // Writes sweep/last.json for a sweep that could not run, so the capability answer shows it.

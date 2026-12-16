@@ -104,13 +104,14 @@ export function makeBucket({ pageSize = 1000 } = {}) {
       }
       for (const k of keys) store.delete(k);
     },
-    async list({ prefix = "", cursor, include } = {}) {
+    async list({ prefix = "", cursor, include, limit } = {}) {
       calls.push(["list", prefix]);
       if (bucket.failList) throw new Error("list failed");
       const keys = [...store.keys()].filter((k) => k.startsWith(prefix)).sort();
       const start = cursor ? Number(cursor) : 0;
-      const page = keys.slice(start, start + bucket.pageSize);
-      const next = start + bucket.pageSize;
+      const size = Math.min(limit || bucket.pageSize, bucket.pageSize);
+      const page = keys.slice(start, start + size);
+      const next = start + size;
       return {
         objects: page.map((k) => {
           const o = store.get(k);

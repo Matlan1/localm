@@ -20,6 +20,7 @@ const P2 = "2027-01";
 const SMALL = {
   QUOTA_CAP_BYTES: "100", QUOTA_CAP_PENDING_BYTES: "50", QUOTA_CAP_CLASS_A: "3",
   QUOTA_CAP_CLASS_B_WRITES: "4", QUOTA_CAP_CLASS_B_VIEWS: "5",
+  QUOTA_CAP_DAILY_CLASS_A: "3", QUOTA_CAP_DAILY_VIEWS: "5",
 };
 
 beforeEach(() => { resetLease(); resetStatusCache(); });
@@ -201,15 +202,77 @@ test("meterBucket counts put and list as Class A, get and head as Class B, and d
   assert.deepEqual(counts, { a: 2, bw: 2, bv: 0 });
 });
 
-test("a refused reserve writes no row, and an accepted one writes exactly one", async () => {
+test("a refused reserve writes no row, and an accepted one writes the month's row and the day's", async () => {
   const d1 = makeD1();
   const env = envOf(d1, SMALL);
   const changes = () => d1.db.prepare("SELECT total_changes() AS c").get().c;
   await reserve(env, { a: 1 }, T1);
   const afterFirst = changes();
   assert.deepEqual(await reserve(env, { a: 1 }, T1), { ok: true });
-  assert.equal(changes() - afterFirst, 1);
+  assert.equal(changes() - afterFirst, 2);
   const before = changes();
   assert.deepEqual(await reserve(env, { a: 1000 }, T1), { ok: false, reason: "quota" });
   assert.equal(changes(), before);
+});
+
+// ------------------------------- the day's share -------------------------------
+
+const DAY_MS = 86400000;
+const totalChanges = (d1) => d1.db.prepare("SELECT total_changes() AS n").get().n;
+
+test("the day's default share is a fifteenth of the Class A cap and a thirtieth of the view cap", () => {
+  const caps = capsFrom({});
+  assert.equal(caps.dayA, Math.ceil(DEFAULT_CAPS.classA / 15));
+  assert.equal(caps.dayBv, 100000);
+  assert.equal(capsFrom({ QUOTA_CAP_DAILY_CLASS_A: "7" }).dayA, 7);
+  assert.equal(capsFrom({ QUOTA_CAP_CLASS_A: "50", QUOTA_CAP_DAILY_CLASS_A: "900" }).dayA, 4, "never above the month's cap");
+});
+
+test("a day cannot reserve more than its share, a refusal leaves the month alone, and the next day starts again", async () => {
+  const d1 = makeD1();
+  const env = envOf(d1, { QUOTA_CAP_CLASS_A: "150" });
+  assert.deepEqual(await reserve(env, { a: 10 }, T1), { ok: true });
+  assert.deepEqual(await reserve(env, { a: 1 }, T1), { ok: false, reason: "quota" });
+  assert.equal(d1.row(P1).a, 10, "the refused reserve did not reach the month");
+  assert.deepEqual({ ...d1.db.prepare("SELECT a, bv FROM daily").get() }, { a: 10, bv: 0 });
+  assert.deepEqual(await reserve(env, { a: 10 }, T1 + DAY_MS), { ok: true });
+  assert.equal(d1.row(P1).a, 20);
+});
+
+test("a refusal by the month's cap does not add to the day", async () => {
+  const d1 = makeD1();
+  const env = envOf(d1, SMALL);
+  assert.deepEqual(await reserve(env, { a: 2 }, T1), { ok: true });
+  assert.deepEqual(await reserve(env, { a: 2 }, T1), { ok: false, reason: "quota" });
+  assert.equal(d1.db.prepare("SELECT a FROM daily").get().a, 2);
+});
+
+test("views stop at the day's share, so one day cannot spend the month's views", async () => {
+  const d1 = makeD1();
+  const env = envOf(d1, { QUOTA_CAP_CLASS_B_VIEWS: "6000" });
+  assert.equal(capsFrom(env).dayBv, 200);
+  let ok = 0;
+  for (let i = 0; i < 400; i++) if ((await takeView(env, T1)).ok) ok += 1;
+  assert.equal(ok, 200);
+  resetLease();
+  assert.equal((await takeView(env, T1 + DAY_MS)).ok, true);
+});
+
+test("an operation or a view lease writes two rows (the month and the day), a read counter one", async () => {
+  const d1 = makeD1();
+  const env = envOf(d1);
+  await reserve(env, { a: 1 }, T1);
+  const base = totalChanges(d1);
+  await reserve(env, { a: 1 }, T1);
+  assert.equal(totalChanges(d1) - base, 2);
+  const b2 = totalChanges(d1);
+  await reserve(env, { bw: 1 }, T1);
+  assert.equal(totalChanges(d1) - b2, 1);
+});
+
+test("status stops accepting from 90% of the day's share", async () => {
+  const d1 = makeD1();
+  const env = envOf(d1, { QUOTA_CAP_CLASS_A: "150" });
+  await reserve(env, { a: 9 }, T1);
+  assert.deepEqual(await status(env, T1), { accepting: false, reason: "quota" });
 });
