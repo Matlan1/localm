@@ -1188,6 +1188,9 @@ export const I18N_EN = {
   "knowledge.rerank.downloadStatus": "Reranker download {status}",
   "knowledge.rerank.downloaded": "Reranker model downloaded",
   "knowledge.rerank.download": "Download the reranker",
+  "knowledge.rerank.modelLabel": "Reranker model",
+  "knowledge.rerank.choose": "Choose a reranker",
+  "knowledge.rerank.optionNotInstalled": "{name} (not an installed reranker)",
   "knowledge.rerank.skipped": "Knowledge results were not reranked: {note}",
   "knowledge.embed.status.lastError": "  Last error: {error}",
   "knowledge.embed.status.notSetUp":

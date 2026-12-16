@@ -156,7 +156,7 @@ def rerank_plan(cfg: Optional[dict] = None, *,
         if len(installed) > 1:
             return RerankPlan(None, candidates, None,
                               f"several rerankers are installed ({', '.join(installed)}); "
-                              "choose one in Settings > Plugins > Reranker model")
+                              "choose one on the Knowledge page or set rag_rerank_model")
     try:
         name, fn = make_rerank_fn(model)
     except reranker.RerankerModelError as e:

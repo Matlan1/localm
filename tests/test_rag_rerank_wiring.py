@@ -270,7 +270,30 @@ class TestStatusRoute:
         with TestClient(rag_app) as c:
             body = c.get("/api/rag/rerank").json()
         assert body == {"enabled": True, "installed": ["qwen"], "model": "qwen",
-                        "candidates": 30, "note": None}
+                        "candidates": 30, "note": None,
+                        "configured": "", "can_change": True}
+
+    def test_it_reports_a_configured_name_that_is_not_installed(
+            self, rag_app, home):
+        from fastapi.testclient import TestClient
+        _set(home, rag_rerank_model="ghost")
+        with TestClient(rag_app) as c:
+            body = c.get("/api/rag/rerank").json()
+        assert body["configured"] == "ghost" and body["model"] is None
+
+    def test_a_key_without_config_write_may_not_change_the_settings(
+            self, rag_app, home, monkeypatch):
+        from fastapi.testclient import TestClient
+        from localm import auth
+        owner = "owner-key-rerank-status-route"
+        monkeypatch.setenv("LOCALM_API_KEY", owner)
+        scoped = auth.create_key("reader", ["rag"], plugin_scopes=["rag"])["key"]
+        with TestClient(rag_app) as c:
+            seen = {key: c.get("/api/rag/rerank",
+                               headers={"Authorization": f"Bearer {key}"})
+                    for key in (owner, scoped)}
+        assert seen[owner].json()["can_change"] is True
+        assert seen[scoped].json()["can_change"] is False
 
     def test_it_explains_an_off_switch_and_a_missing_reranker(
             self, rag_app, home, fake_reranker):
