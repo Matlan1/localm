@@ -27,7 +27,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterator, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional, Sequence
 
 from localm.console import console
 
@@ -344,7 +344,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         parallel_slots: ParallelSetting = 1,
         kv_cache_type: str = "f16",
         ctx_reserve: int = 0,
-        moe_cpu_floor: int = 0,
         vram_margin: Optional[int] = None,
     ) -> None:
         self.model_path = str(Path(model_path).resolve())
@@ -392,9 +391,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self.ctx_auto = ctx_auto         # derive n_ctx_max from free VRAM/RAM at load
         # Context window the load keeps usable (VramSizingMixin._ctx_reserve_tokens).
         self.ctx_reserve = max(0, int(ctx_reserve or 0))
-        # The fewest layers whose routed experts a load that chooses its own
-        # n_cpu_moe keeps in system RAM (VramSizingMixin._apply_moe_cpu_floor).
-        self.moe_cpu_floor = max(0, int(moe_cpu_floor or 0))
         # Auto-size how many layers go on the GPU from free VRAM at load, only
         # when n_gpu_layers is left at its everything default. An explicit -g is
         # never overridden.
@@ -409,8 +405,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # {"n_ctx", "kv_in_vram"} of the worker's live context, from the load
         # report and each reply's done envelope. None before a load reports it.
         self.live_context: Optional[dict] = None
-        # The largest margin below its video memory budget a worker of this
-        # backend reported (live_context "vram_margin"), passed to every load.
+        # The margin kept below the video memory budget, learned from a model
+        # process that died of a video memory fault; passed to every load.
         self.vram_margin: Optional[int] = vram_margin if isinstance(vram_margin, int) else None
         # Replies this backend finished with a done envelope.
         self.replies_done = 0
@@ -1054,6 +1050,46 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             if reason is not None:
                 raise AdapterLoadError(f"LoRA adapter {name} cannot be applied: {reason}")
 
+    def _measure_params(self, gpu_layers: int, n_cpu_moe: int, n_ctx: int) -> Optional[dict]:
+        """The worker parameters of a load of this model with *gpu_layers* layers
+        on the GPU, *n_cpu_moe* layers' routed experts in system RAM and a
+        context of *n_ctx* cells, as the runtime's memory breakdown asks for
+        them (``_measured.read``); None where the breakdown does not describe the
+        load: a CPU-only load, a diffusion model and a placement over several
+        GPUs, which the placement plan sizes per device."""
+        if gpu_layers == 0 or self.is_diffusion or getattr(self, "_gpu_placement", None):
+            return None
+        params: dict[str, Any] = dict(
+            model_path=self._load_path or self.model_path,
+            mmproj_path=None,
+            n_ctx=n_ctx,
+            n_gpu_layers=gpu_layers,
+            n_ctx_max=n_ctx,
+            n_ctx_grow=self.n_ctx_grow,
+            n_cpu_moe=n_cpu_moe,
+            mtp_enabled=self.mtp_enabled,
+            use_mmap=False,
+        )
+        if self.adapters:
+            params["adapters"] = [[p, s] for p, s in self.adapters]
+        if self.mtp_draft_tokens is not None:
+            params["mtp_draft_tokens"] = int(self.mtp_draft_tokens)
+        source = getattr(self, "spec_source", None)
+        if source is not None and source != ("mtp" if self.mtp_enabled else "off"):
+            params["spec_source"] = source
+        if getattr(self, "spec_draft_tokens", None) is not None:
+            params["spec_draft_tokens"] = int(self.spec_draft_tokens or 0)
+        if self.parallel_copies > 1:
+            params["n_parallel"] = self.parallel_copies
+        if self.kv_cache_type != "f16":
+            params["kv_cache_type"] = self.kv_cache_type
+        if self._MOE_CACHE_BYTES > 0:
+            params["moe_cache_size"] = self._MOE_CACHE_BYTES
+        from localm.config import load_config
+        if load_config().get("gguf_unpin_host_weights") is True:
+            params["no_host"] = True
+        return params
+
     def _load_native(self) -> None:
         """Load by spawning an isolated worker process and handing it the
         already-resolved parameters (see the module docstring). Preflight sizing
@@ -1116,7 +1152,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         from localm.discover import (configured_split_placement,
                                      default_split_main_gpu, fit_main_gpu,
                                      resolve_auto_split_ratios, resolve_gpu_split,
-                                     single_gpu_placement)
+                                     resolve_load_gpu_index, single_gpu_placement)
         self._split_fit_note = ""
         self._fit_source_index = {}
         self.load_gpu_index = None
@@ -1259,7 +1295,12 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             from localm.debuglog import logger as _dbg
             _dbg.warning("context window limited: %s", self.window_limit_note)
 
-        params = dict(
+        load_gpu_total = None
+        if gpu_layers != 0 and vram_before:
+            load_index = resolve_load_gpu_index(gpus=vram_before, quiet=True)
+            load_gpu_total = next((g.get("total") for g in vram_before
+                                   if g.get("index") == load_index), None)
+        params: dict[str, Any] = dict(
             model_path=self._load_path or self.model_path,
             mmproj_path=self.mmproj_path,       # vision via mtmd, in the child
             n_ctx=n_ctx_load,
@@ -1274,8 +1315,13 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             mtp_enabled=self.mtp_enabled,
             use_mmap=mmap_decision.use_mmap,
             vram_margin=self.vram_margin,
-            vram_margin_cap=self._vram_margin_cap,
+            vram_idle_cap=self._idle_cap_for_worker(gpu_layers, load_gpu_total),
         )
+        if self.ctx_auto and ctx_max is not None and self.ctx_vram_window is not None:
+            params["ctx_auto"] = True
+            params["ctx_vram_window"] = int(self.ctx_vram_window)
+        if self.runtime_has_no_gpu:
+            params["runtime_has_no_gpu"] = True
         if self.adapters:
             params["adapters"] = [[p, s] for p, s in self.adapters]
         if self.mtp_draft_tokens is not None:
@@ -1287,7 +1333,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             params["spec_draft_model"] = getattr(self, "spec_draft_model", None)
             params["spec_draft_gpu"] = bool(getattr(self, "draft_model_on_gpu", True))
         if getattr(self, "spec_draft_tokens", None) is not None:
-            params["spec_draft_tokens"] = int(self.spec_draft_tokens)
+            params["spec_draft_tokens"] = int(self.spec_draft_tokens or 0)
         if main_gpu is not None:
             params["main_gpu"] = main_gpu
         if gpu_devices is not None:
@@ -1376,7 +1422,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # offload. Static model metadata, written regardless of privacy mode.
         context = meta.get("context")
         self.live_context = context if isinstance(context, dict) else None
-        self._keep_vram_margin(self.live_context)
+        self._follow_ctx_ceiling(self.live_context)
         n_layers = meta.get("n_layers")
         if isinstance(n_layers, int) and n_layers > 0:
             from localm.model_meta import store_n_layers
@@ -1796,7 +1842,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         cap that applies is logged at WARNING), when that is larger than the
         current one, and keep it for later runs (``vram_margins.remember``,
         for the GPU ``_recall_vram_margin`` named, learned from *source*,
-        ``vram_margins.PUSH_OUT`` when None); ``_vram_margin_saved`` says
+        ``vram_margins.DEATH_GPU_FAULT`` when None); ``_vram_margin_saved`` says
         whether the file holds it. Returns whether the margin was raised."""
         from localm.inference.backends.llamacpp._sizing import capped_vram_margin
         margin, capped = capped_vram_margin(margin, getattr(self, "_vram_margin_cap", None))
@@ -1811,7 +1857,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         from localm.inference import vram_margins
         gpu = getattr(self, "_vram_gpu_name", None)
         self._vram_margin_saved = (vram_margins.remember(self.model_path, gpu, margin,
-                                                         source or vram_margins.PUSH_OUT)
+                                                         source or vram_margins.DEATH_GPU_FAULT)
                                    or (vram_margins.recall(self.model_path, gpu) or 0) >= margin)
         return True
 
@@ -1834,15 +1880,54 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             return self.live_context
         if isinstance(context, dict):
             self.live_context = context
-            self._keep_vram_margin(context)
+            self._follow_ctx_ceiling(context)
         return self.live_context
 
-    def _keep_vram_margin(self, context: Optional[dict]) -> None:
-        """Raise the margin (:meth:`_raise_vram_margin`) to *context*'s
-        ``vram_margin`` (a worker's live_context)."""
-        margin = context.get("vram_margin") if isinstance(context, dict) else None
-        if isinstance(margin, int):
-            self._raise_vram_margin(margin)
+    def refresh_ctx_ceiling(self) -> Optional[int]:
+        """Ask the worker for its ``live_context`` now, on every platform and
+        placement, keep it as ``live_context`` and follow its ``ctx_ceiling``
+        (:meth:`_follow_ctx_ceiling`). Returns ``effective_ctx_max``. A worker
+        busy with a reply leaves ``live_context`` as last reported, and the
+        ceiling is recomputed here from it and the system RAM available now
+        (``live_ctx_ceiling``); a failed request (logged at DEBUG) leaves both
+        as last reported."""
+        runner = getattr(self, "_runner", None)
+        if runner is None:
+            return self.effective_ctx_max
+        try:
+            context = runner.live_context()
+        except RunnerBusy:
+            last = self.live_context
+            if isinstance(last, dict) and isinstance(last.get("n_ctx"), int):
+                try:
+                    ceiling = self.live_ctx_ceiling(
+                        last["n_ctx"], last.get("kv_in_vram", True) is not False)
+                except Exception as exc:
+                    from localm.debuglog import logger as _dbg
+                    _dbg.debug("gguf: context ceiling not recomputed (%s)",
+                               type(exc).__name__)
+                    ceiling = None
+                self._follow_ctx_ceiling({"ctx_ceiling": ceiling})
+            return self.effective_ctx_max
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("gguf: context ceiling not refreshed (%s)", type(exc).__name__)
+            return self.effective_ctx_max
+        if isinstance(context, dict):
+            self.live_context = context
+            self._follow_ctx_ceiling(context)
+        return self.effective_ctx_max
+
+    def _follow_ctx_ceiling(self, context: Optional[dict]) -> None:
+        """Set ``effective_ctx_max`` to *context*'s ``ctx_ceiling`` (a
+        worker's live_context) when it is a positive int, except for a
+        diffusion or encoder-decoder model, whose fixed window stays."""
+        ceiling = context.get("ctx_ceiling") if isinstance(context, dict) else None
+        if (not isinstance(ceiling, int) or ceiling <= 0
+                or getattr(self, "_diffusion_loaded", False)
+                or getattr(self, "encoder_decoder", False)):
+            return
+        self.effective_ctx_max = ceiling
 
     def _learn_from_crash(self, failure: BaseException) -> None:
         """After the worker died before a reply's first token
@@ -2079,20 +2164,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # Not loaded yet, or the worker is mid-stream - chars/4 heuristic. A genuine
         # RPC failure (worker crash or timeout) propagates instead.
         return max(1, len(text) // 4)
-
-    def compute_buffers(self, windows: list[int]) -> Optional[dict]:
-        """``{window: bytes}``: the device compute buffer llama.cpp reserves for
-        a context of each of *windows* cells, measured by the worker before such
-        a context is created; a window it cannot measure is left out. None when
-        nothing was asked: the model is not loaded or the worker is busy
-        streaming."""
-        if self.loaded and self._runner is not None:
-            try:
-                return self._runner.compute_buffers(list(windows))
-            except RunnerBusy:
-                from localm.debuglog import logger as _dbg
-                _dbg.debug("gguf compute_buffers: worker busy with a live stream")
-        return None
 
     def count_messages_tokens_exact(self, messages: list[dict]) -> Optional[int]:
         """The token count of *messages* formatted with the model's chat template
@@ -2351,7 +2422,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             context = done.get("context")
             if isinstance(context, dict):
                 self.live_context = context
-                self._keep_vram_margin(context)
+                self._follow_ctx_ceiling(context)
             grammar_failed = self._note_grammar_fault(done, grammar, grammar_lazy)
             if done.get("chatml_fallback_reason") and not self._chatml_fallback:
                 # First time this model has needed the ChatML fallback: latch it and

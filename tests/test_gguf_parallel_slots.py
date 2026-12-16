@@ -443,3 +443,44 @@ def test_an_exclusive_wait_not_cancelled_enters_the_section(kind, message):
         with pytest.raises(RuntimeError, match=message):
             list(_run_exclusive_caller(kind, llm))
     assert llm._slots.given == [stream_stop_requested]
+
+
+class _BudgetSlots:
+    """Slots whose every reply runs to the budget it was submitted with."""
+
+    def submit(self, prompt, budget, sampler, **kw):
+        class _Stream:
+            finish_reason = "length"
+
+            def __iter__(self):
+                return iter(range(budget))
+
+            def close(self):
+                pass
+        return _Stream()
+
+
+@pytest.mark.parametrize("trimmed_first", [True, False])
+def test_two_replies_at_once_each_say_only_their_own_budget_cut(trimmed_first):
+    llm = _llm()
+    llm._slots = _BudgetSlots()
+    llm._n_ctx_max = 4096
+    llm._ctx_ceiling_by_memory = True
+    said = {"trimmed": [], "whole": []}
+    asks = {"trimmed": (list(range(1, 3001)), 2000), "whole": (list(range(1, 11)), 50)}
+    order = ["trimmed", "whole"] if trimmed_first else ["whole", "trimmed"]
+    with patch.object(llama_mod, "_build_sampler", return_value=object()), \
+            patch.object(llama_mod, "api"):
+        gens = {}
+        for name in order:
+            prompt, budget = asks[name]
+            gens[name] = llm._generate(prompt, budget, 0.0, 40, 0.9, 1.0,
+                                       on_status=said[name].append)
+            next(gens[name])
+        counts = {name: 1 + len(list(gens[name])) for name in order}
+    assert counts == {"trimmed": 4096 - 3000 - 64, "whole": 50}
+
+    def _short(name):
+        return [s.args for s in said[name] if getattr(s, "code", None) == "window_short"]
+    assert [a["wanted"] for a in _short("trimmed")] == [str(3000 + 2000 + 64)]
+    assert _short("whole") == []

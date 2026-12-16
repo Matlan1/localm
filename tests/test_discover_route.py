@@ -444,6 +444,37 @@ def test_hf_result_fit_reflects_combined_split_capacity(gui_app, monkeypatch):
     assert r2.json()["results"][0]["fit"] == "too-big"
 
 
+def test_hf_result_fit_is_graded_against_the_budget_windows_offers_the_card(
+        gui_app, monkeypatch):
+    """A result that fits the card's 16 GB but not the 15 GB of it Windows lets a
+    process keep resident badges "too-big", and the response names the figure
+    the badges were graded against."""
+    from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+    app, disc = gui_app
+
+    def spy(query, limit=20, formats=("gguf",), model_types=None):
+        return [{"id": "org/edge", "downloads": 1, "likes": 0, "updated": "",
+                 "formats": ["hf"], "size_bytes": 11_400_000_000}]   # need ~= 15.4e9
+
+    monkeypatch.setattr(disc, "hf_search", spy)
+    monkeypatch.setattr(disc, "hf_backend_available", lambda: True)
+    monkeypatch.setattr(disc, "vram_info", _vram_dict_stub(
+        {"total": 16_000_000_000, "free": 16_000_000_000,
+         "free_scope": disc.FREE_SCOPE_DEVICE}))
+    monkeypatch.setattr(VramSizingMixin, "_idle_vram_cap",
+                        classmethod(lambda cls, total: (None if total is None
+                                                        else (15_000_000_000, "this process"))))
+    with TestClient(app) as c:
+        body = c.get("/api/discover/search?q=x&formats=hf", headers=_hdr()).json()
+    assert body["vram"]["total"] == 16_000_000_000
+    assert body["vram"]["fit_total"] == 15_000_000_000
+    assert body["results"][0]["fit"] == "too-big"
+    monkeypatch.setattr(VramSizingMixin, "_idle_vram_cap", classmethod(lambda cls, total: None))
+    with TestClient(app) as c:
+        body = c.get("/api/discover/search?q=x&formats=hf", headers=_hdr()).json()
+    assert "fit_total" not in body["vram"] and body["results"][0]["fit"] == "tight"
+
+
 def _psutil_import_raises(monkeypatch, exc):
     """Make `import psutil` raise *exc*, as a half-initialised psutil does."""
     import builtins

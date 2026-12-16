@@ -106,32 +106,31 @@ class HttpEngine:
         model is not loaded)."""
         return max(1, len(text or "") // 4)
 
-    def context_capacity(self) -> Optional[int]:
-        """The loaded model's RESOLVED context ceiling from the server's
-        /v1/config (VRAM-derived under ctx_auto), cached after the first
-        successful fetch. Best-effort: None on any error."""
-        if getattr(self, "_ctx_capacity_cached", False):
-            return self._ctx_capacity
-        cap = None
+    def context_capacity(self, refresh: bool = False) -> Optional[int]:
+        """The loaded model's context ceiling from the server's /v1/config
+        (``effective_ctx_max``), read on every call, since the server's ceiling
+        follows the memory available; with *refresh*, the server recomputes it
+        from the memory available now first (``?refresh=1``). A failed read
+        returns the last ceiling read, or None when none was. Best-effort:
+        never raises."""
         try:
             import requests
-            resp = requests.get(f"{self._base}/config",
+            resp = requests.get(f"{self._base}/config" + ("?refresh=1" if refresh else ""),
                                 headers=self._headers(), timeout=15,
                                 allow_redirects=False)
             if resp.status_code == 200:
                 v = resp.json().get("effective_ctx_max")
                 if isinstance(v, int) and v > 0:
-                    cap = v
-        except Exception:
-            cap = None
-        # Cache ONLY a successful resolution (matching the docstring). A
-        # transient / early failure - the model not loaded yet, a non-200, a
-        # network blip - must not permanently latch None; a later call retries
-        # once /v1/config can answer.
-        if cap is not None:
-            self._ctx_capacity = cap
-            self._ctx_capacity_cached = True
-        return cap
+                    self._ctx_capacity = v
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("http engine: /config not read (%s)", type(exc).__name__)
+        return getattr(self, "_ctx_capacity", None)
+
+    def refresh_context_capacity(self) -> Optional[int]:
+        """:meth:`context_capacity` after the server recomputed its context
+        ceiling from the memory available now (``/v1/config?refresh=1``)."""
+        return self.context_capacity(refresh=True)
 
     # --- chat --------------------------------------------------------------- #
     def _headers(self) -> dict:

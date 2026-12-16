@@ -459,7 +459,18 @@ class TestContextCeilingFollowsTheFit:
                        _config(gpu_split_indices=None, main_gpu_index=None),
                        ctx_max=None)
         assert sorted(params["gpu_split_ratios"]) == [0, 1]
-        assert params["n_ctx_max"] == self._expected(b, 100_000_000, 2)
+        assert params["ctx_vram_window"] == self._expected(b, 100_000_000, 2)
+        assert params["n_ctx_max"] >= params["ctx_vram_window"]
+
+    @pytest.mark.parametrize("has_gpu", [False, True])
+    def test_a_runtime_with_no_gpu_backend_tells_the_worker(self, tmp_path, has_gpu):
+        b = self._fit_backend(tmp_path)
+        gpus = self._readings([60_000_000, 30_000_000])
+        with mock.patch("localm.discover.native_backend_has_gpu", return_value=has_gpu):
+            params = _load(b, gpus, _registry(gpus),
+                           _config(gpu_split_indices=None, main_gpu_index=None),
+                           ctx_max=None)
+        assert params.get("runtime_has_no_gpu", False) is (not has_gpu)
 
     def test_a_one_gpu_fit_sizes_the_context_from_that_gpu(self, tmp_path):
         b = self._fit_backend(tmp_path)
@@ -468,7 +479,8 @@ class TestContextCeilingFollowsTheFit:
                        _config(gpu_split_indices=None, main_gpu_index=None),
                        ctx_max=None)
         assert params["gpu_split_ratios"] == {0: 1.0}
-        assert params["n_ctx_max"] == self._expected(b, 60_000_000, 1)
+        assert params["ctx_vram_window"] == self._expected(b, 60_000_000, 1)
+        assert params["n_ctx_max"] >= params["ctx_vram_window"]
 
     def test_a_default_split_that_fits_still_counts_every_gpu(self, tmp_path):
         b = self._fit_backend(tmp_path)
@@ -477,4 +489,5 @@ class TestContextCeilingFollowsTheFit:
                        _config(gpu_split_indices=None, main_gpu_index=None),
                        ctx_max=None)
         assert params["gpu_split_ratios"] is None
-        assert params["n_ctx_max"] == self._expected(b, 2 * 10 ** 9, 2)
+        assert params["ctx_vram_window"] == self._expected(b, 2 * 10 ** 9, 2)
+        assert params["n_ctx_max"] >= params["ctx_vram_window"]

@@ -380,7 +380,7 @@ def test_fit_of_a_moe_model_too_big_for_vram_is_experts_in_ram():
     total = 16_000_000_000
     assert discover.fit_label(int(20e9), total) == "too-big"
     assert discover.fit_label(int(20e9), total, moe=True) == "experts-in-ram"
-    assert discover.fit_label(int(10e9), total, moe=True) == "fits"
+    assert discover.fit_label(int(9e9), total, moe=True) == "fits"
 
 
 # --------------------------------------------------------------------------- #

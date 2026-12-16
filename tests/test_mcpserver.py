@@ -1762,6 +1762,26 @@ class TestModelDiscoveryTools:
         out = json.loads(r["result"]["content"][0]["text"])
         assert out[0]["fit"] == "fits"
 
+    def test_list_model_files_fit_is_graded_against_the_budget_windows_offers_the_card(self):
+        """The same file is "tight" against the card's 16 GB and "too-big"
+        against the 15 GB of it Windows lets a process keep resident."""
+        from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+        server, _ = _server()
+        files = [{"file": "model.Q8_0.gguf", "quant": "Q8_0",
+                  "size_bytes": 11_400_000_000, "n_parts": 1}]
+        with patch("localm.discover.hf_gguf_files", return_value=files), \
+             patch("localm.discover.list_gpus", return_value=[
+                 {"index": 0, "name": "A", "total": 16_000_000_000,
+                  "free": 16_000_000_000}]):
+            with patch.object(VramSizingMixin, "_idle_vram_cap",
+                              classmethod(lambda cls, total: None)):
+                plain = self._call(server, "list_model_files", {"repo": "owner/repo"})
+            with patch.object(VramSizingMixin, "_idle_vram_cap",
+                              classmethod(lambda cls, total: (15_000_000_000, "this process"))):
+                capped = self._call(server, "list_model_files", {"repo": "owner/repo"})
+        assert json.loads(plain["result"]["content"][0]["text"])[0]["fit"] == "tight"
+        assert json.loads(capped["result"]["content"][0]["text"])[0]["fit"] == "too-big"
+
     def test_list_model_files_surfaces_discover_error(self):
         server, _ = _server()
         from localm.discover import DiscoverError

@@ -259,3 +259,51 @@ def test_a_trailing_fragment_never_reaches_the_final_text_a_one_shot_run_returns
                 runner.finish_agent(agent)
             assert '{"nam' not in result.response
             assert result.as_dict()["response"] == result.response
+
+
+@pytest.mark.parametrize("window_short, says, not_says", [
+    (False, "reply length limit", "context window could not grow"),
+    (True, "the context window could not grow to hold it", "reply length limit"),
+])
+def test_a_call_cut_at_the_end_of_the_context_says_so(tmp_path, window_short, says, not_says):
+    fmt, model = tf.TOOL_FORMAT_JSON, "stub-model"
+    agent = _agent(tmp_path, fmt, model, max_turns=20)
+    _replies_were(agent.backend)
+    agent.backend.last_window_short = window_short
+    result = _run(agent, "write big.py", [(HALF_CALLS[fmt], "length")] * 10)
+    assert "kept ending before the call was complete" in result
+    assert says in result and not_says not in result
+
+
+@pytest.mark.parametrize("window_short", [False, True])
+def test_the_note_for_a_cut_call_names_the_window_when_it_could_not_grow(tmp_path, window_short):
+    fmt, model = tf.TOOL_FORMAT_JSON, "stub-model"
+    agent = _agent(tmp_path, fmt, model, max_turns=20)
+    _replies_were(agent.backend)
+    agent.backend.last_window_short = window_short
+    _run(agent, "write big.py", [(HALF_CALLS[fmt], "length"), "Done."])
+    notes = [u for u in _users(agent) if "was NOT run" in u]
+    assert notes
+    if window_short:
+        assert "the context window could not grow to hold it" in notes[0]
+        assert "reply limit" not in notes[0] and "tokens long" not in notes[0]
+    else:
+        assert "context window" not in notes[0]
+
+
+@pytest.mark.parametrize("window_short", [False, True])
+def test_a_cut_answer_names_the_window_when_it_could_not_grow(tmp_path, window_short):
+    fmt, model = tf.TOOL_FORMAT_JSON, "stub-model"
+    agent = _agent(tmp_path, fmt, model, max_turns=20)
+    _replies_were(agent.backend)
+    agent.backend.last_window_short = window_short
+    result = _run(agent, "explain it", [("A long answer that goes on", "length")] * 10)
+    notes = [u for u in _users(agent) if u.startswith("[reply length]")]
+    assert notes
+    if window_short:
+        assert all("the context window could not grow to hold it" in n for n in notes)
+        assert not any("reply length limit" in n for n in notes)
+        assert "[cut off: the context window could not grow" in result
+    else:
+        assert all("reply length limit" in n for n in notes)
+        assert "context window" not in result

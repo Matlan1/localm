@@ -199,6 +199,9 @@ def llama_init_from_model(
 ) -> Optional[ctypes.c_void_p]:
     """A new context for *model*, or None when the runtime refuses. Sets
     ``params.swa_full`` to True on the caller's *params* before creating it.
+    A device allocation past the video memory this process may keep resident is
+    refused while the context is created (``_alloc_guard.alloc_guard``, off
+    inside ``_alloc_guard.suspended``), which returns None.
     Raises TypeError when *params* is not the loaded build's layout."""
     cls = _context_params_class()
     if not isinstance(params, cls):
@@ -221,11 +224,17 @@ def llama_init_from_model(
         LlamaModel,
         cls,
     )
-    result = fn(model, params)
+    from ._alloc_guard import alloc_guard, note_created
+    with alloc_guard() as guarded:
+        result = fn(model, params)
+    if result:
+        note_created(result, guarded)
     return result if result else None
 
 
 def llama_free(ctx: ctypes.c_void_p) -> None:
+    from ._alloc_guard import note_free
+    note_free(ctx)
     _bind("llama_free", None, LlamaContext)(ctx)
 
 

@@ -22,6 +22,10 @@ _VALID_POLICIES = ("auto", "always", "never")
 # compute buffers. The GGUF backend preflights, sysstats.estimate_vram and
 # discover.fit_label all derive their value from here.
 VRAM_OVERHEAD_BYTES = int(1.5e9)
+# KV cache plus compute buffers the estimates charge beyond the weights where no
+# model is at hand to measure: the fit badge of a file not yet on disk and
+# ``sysstats.estimate_vram``.
+VRAM_ESTIMATE_OVERHEAD_BYTES = int(3.3e9)
 # Safety factor the fit badge applies to on-disk weight size.
 VRAM_WEIGHT_FACTOR = 1.10
 

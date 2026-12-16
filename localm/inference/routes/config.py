@@ -157,6 +157,14 @@ def register(app: FastAPI, ctx) -> None:
                 in netpolicy.NET_MODES)
         # Resolved context ceiling (VRAM-derived when ctx_auto) - the GUI
         # bases its compaction threshold on this, not the static config.
+        # ?refresh=1 recomputes it from the memory available now first.
+        refresh = getattr(_hs._engine, "refresh_context_capacity", None) if _hs._engine else None
+        if request.query_params.get("refresh") == "1" and callable(refresh):
+            try:
+                await run_in_threadpool(refresh)
+            except Exception as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.debug("config: context ceiling not refreshed (%s)", type(exc).__name__)
         eff_ctx = getattr(_hs._engine, "effective_ctx_max", None) if _hs._engine else None
         cfg["effective_ctx_max"] = eff_ctx if isinstance(eff_ctx, int) else None
         # The model that ceiling belongs to.

@@ -590,7 +590,8 @@ class HTTPBackend(BaseLLMBackend):
 
     Every request to a localm server carries ``context_reserve``
     (``AGENT_CONTEXT_RESERVE``), the context window an agent session needs;
-    the server reloads a model with a smaller window when its settings allow.
+    a model's next load is planned for it, and a loaded model grows its context
+    in place.
     """
 
     # Tokens of context window an agent session asks a localm server for.
@@ -716,12 +717,14 @@ class HTTPBackend(BaseLLMBackend):
     if TYPE_CHECKING:
         _last_usage: dict
         last_reply_compacted: bool
+        last_window_short: bool
         _last_reasoning: str
         last_finish_reason: str
         last_grammar_dropped: bool
     else:
         _last_usage = _PerThread({})
         last_reply_compacted = _PerThread(False)
+        last_window_short = _PerThread(False)
         _last_reasoning = _PerThread("")
         last_finish_reason = _PerThread("")
         last_grammar_dropped = _PerThread(False)
@@ -995,6 +998,32 @@ class HTTPBackend(BaseLLMBackend):
                 f"({type(exc).__name__})")
         self._ctx_capacity_cached = latch
         return self._ctx_capacity
+
+    def refresh_context_capacity(self) -> Optional[int]:
+        """The context ceiling a localm server recomputes from the memory
+        available now (``/v1/config?refresh=1``), kept as this backend's
+        ``context_capacity()`` when it belongs to this backend's model. Any
+        other server, a refused or failed request (logged at DEBUG), or a
+        ceiling of another model leaves ``context_capacity()`` as it was and
+        returns it."""
+        if not self._is_local_server:
+            return self.context_capacity()
+        try:
+            resp = self._get(f"{self._base_url}/config?refresh=1")
+            body = resp.json() if resp.ok else {}
+        except Exception as exc:
+            from localm.debuglog import logger
+            logger.debug("coder context: refreshing the window failed (%s)",
+                         type(exc).__name__)
+            return self.context_capacity()
+        v = body.get("effective_ctx_max")
+        reported = body.get("effective_ctx_model", self._model)
+        mine = (reported == self._model or body.get("effective_ctx_model_key") == self._model
+                or self._model in ("", "localm"))
+        if mine and isinstance(v, int) and not isinstance(v, bool) and v > 0:
+            self._ctx_capacity = v
+            self._ctx_capacity_cached = True
+        return self.context_capacity()
 
     def count_prompt_tokens(self, messages: list[dict]) -> Optional[int]:
         """The tokens *messages* (the system prompt first) take as a prompt of
@@ -1652,6 +1681,7 @@ class HTTPBackend(BaseLLMBackend):
         self.last_finish_reason = ""
         self.last_grammar_dropped = False
         self.last_reply_compacted = False
+        self.last_window_short = False
         _reasoning_parts: list[str] = []
         _last_piece = ""
         # Accumulate streaming native tool_calls: index → {name, arguments_buf}
@@ -1721,6 +1751,8 @@ class HTTPBackend(BaseLLMBackend):
                 status = delta.get("status")
                 if delta.get("status_code") == "compacting":
                     self.last_reply_compacted = True
+                if delta.get("status_code") == "window_short":
+                    self.last_window_short = True
                 if status and on_status is not None:
                     try:
                         code = delta.get("status_code")

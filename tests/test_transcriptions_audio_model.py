@@ -311,6 +311,28 @@ class TestWhatTheModelReceives:
         _post(client)
         assert state.engine.calls[0][1]["max_tokens"] == 96
 
+    def test_a_prompt_past_the_window_asks_for_the_ceiling_memory_allows(self, client, state):
+        engine = _Engine(tokens=5000, capacity=4096)
+        refreshed = []
+
+        def refresh():
+            refreshed.append(True)
+            engine.capacity = 8192
+            return engine.capacity
+        engine.refresh_context_capacity = refresh
+        state.engine = engine
+        assert _post(client).status_code == 200
+        assert refreshed == [True]
+        assert 0 < engine.calls[0][1]["max_tokens"] <= 8192 - 5000
+
+    def test_a_prompt_past_the_refreshed_ceiling_is_413(self, client, state):
+        engine = _Engine(tokens=5000, capacity=4096)
+        engine.refresh_context_capacity = lambda: 4096
+        state.engine = engine
+        resp = _post(client)
+        assert resp.status_code == 413
+        assert engine.calls == []
+
     def test_the_engine_is_pinned_during_the_call_and_released_after(self, client, state):
         r = _post(client)
         assert r.status_code == 200

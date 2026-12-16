@@ -511,7 +511,7 @@ def load_degraded_status(model: str, offloaded, total,
 
 KV_IN_RAM_STATUS = ("The KV cache of this {tokens}-token context is kept in system RAM: "
                     "it does not fit the GPU memory free for localm, so replies run "
-                    "slower, often at half speed or less. A shorter conversation, a lower n_ctx_max or "
+                    "slower, often at half speed or less. A shorter conversation or "
                     "closing other programs that use the GPU brings full speed back")
 
 
@@ -523,31 +523,7 @@ def kv_in_ram_status(tokens: int) -> StatusText:
     return StatusText(KV_IN_RAM_STATUS.format(**args), "kv_in_ram", args)
 
 
-MOVING_EXPERTS_STATUS = ("Reloading the model with the routed experts of {layers} more "
-                         "layer(s) in system RAM, so the KV cache of a {tokens}-token "
-                         "context stays in VRAM: replies run about 2% slower per layer, "
-                         "far faster than with the KV cache in system RAM")
-
-
-MOVING_EXPERTS_TIME = ". The last load of this model took {seconds} s"
-
-
-def moving_experts_status(layers: int, tokens: int,
-                          seconds: Optional[float] = None) -> StatusText:
-    """MOVING_EXPERTS_STATUS for a reload that keeps the routed experts of
-    *layers* more layers in system RAM so a *tokens*-token context keeps its
-    KV cache in VRAM, as a StatusText with code ``moving_experts`` and args
-    ``layers`` and ``tokens``. With *seconds* above 0, the time the model's
-    last load took, the text ends with MOVING_EXPERTS_TIME, the code is
-    ``moving_experts_timed`` and the args also carry ``seconds``, rounded to
-    whole seconds."""
-    args = {"layers": str(int(layers)), "tokens": f"{int(tokens):,}"}
-    text = MOVING_EXPERTS_STATUS.format(**args)
-    if seconds is None or seconds <= 0:
-        return StatusText(text, "moving_experts", args)
-    args["seconds"] = str(max(1, round(seconds)))
-    return StatusText(text + MOVING_EXPERTS_TIME.format(seconds=args["seconds"]),
-                      "moving_experts_timed", args)
+LAST_LOAD_TIME = ". The last load of this model took {seconds} s"
 
 
 EVICTED_RELOAD_STATUS = ("Windows moved {mib} MB of the model's GPU memory to system RAM, "
@@ -559,7 +535,7 @@ def evicted_reload_status(mib: int, seconds: Optional[float] = None) -> StatusTe
     """EVICTED_RELOAD_STATUS for a reload of a model of which a context
     creation pushed *mib* MB out of VRAM, as a StatusText with code
     ``evicted_reload`` and arg ``mib``. With *seconds* above 0, the time the
-    model's last load took, the text ends with MOVING_EXPERTS_TIME, the code
+    model's last load took, the text ends with LAST_LOAD_TIME, the code
     is ``evicted_reload_timed`` and the args also carry ``seconds``, rounded
     to whole seconds."""
     args = {"mib": f"{int(mib):,}"}
@@ -567,13 +543,13 @@ def evicted_reload_status(mib: int, seconds: Optional[float] = None) -> StatusTe
     if seconds is None or seconds <= 0:
         return StatusText(text, "evicted_reload", args)
     args["seconds"] = str(max(1, round(seconds)))
-    return StatusText(text + MOVING_EXPERTS_TIME.format(seconds=args["seconds"]),
+    return StatusText(text + LAST_LOAD_TIME.format(seconds=args["seconds"]),
                       "evicted_reload_timed", args)
 
 
 VRAM_TAKEN_STATUS = ("Another program is using video memory this model was using, so Windows "
-                     "moved {mib} MB of the model to system RAM and replies run slower until "
-                     "Windows moves it back")
+                     "moved {mib} MB of the model to system RAM and replies run slower "
+                     "while it is there")
 
 
 def vram_taken_status(mib: int) -> StatusText:
@@ -582,22 +558,6 @@ def vram_taken_status(mib: int) -> StatusText:
     StatusText with code ``vram_taken`` and arg ``mib``."""
     args = {"mib": f"{int(mib):,}"}
     return StatusText(VRAM_TAKEN_STATUS.format(**args), "vram_taken", args)
-
-
-KV_IN_RAM_MOE_SET_STATUS = ("n_cpu_moe is set to {n_cpu_moe} in the settings, so localm does "
-                            "not move more routed experts to system RAM on its own: the KV "
-                            "cache of a {tokens}-token context will not fit the GPU memory "
-                            "free for localm and goes to system RAM, where replies run slower, "
-                            "often at half speed or less. Set n_cpu_moe to 0 (automatic) to "
-                            "let localm move expert layers instead, about 2% slower per layer")
-
-
-def kv_in_ram_moe_set_status(n_cpu_moe: int, tokens: int) -> StatusText:
-    """KV_IN_RAM_MOE_SET_STATUS for a configured *n_cpu_moe* that leaves a
-    *tokens*-token context's KV cache no room in VRAM, as a StatusText with
-    code ``kv_in_ram_moe_set`` and args ``n_cpu_moe`` and ``tokens``."""
-    args = {"n_cpu_moe": str(int(n_cpu_moe)), "tokens": f"{int(tokens):,}"}
-    return StatusText(KV_IN_RAM_MOE_SET_STATUS.format(**args), "kv_in_ram_moe_set", args)
 
 
 def window_short_status(have: int, wanted: int) -> StatusText:
@@ -641,9 +601,6 @@ STATUS_ARGS_BY_CODE: dict[str, tuple[str, ...]] = {
     "load_degraded": ("model", "offloaded", "total"),
     "window_short": ("have", "wanted"),
     "kv_in_ram": ("tokens",),
-    "moving_experts": ("layers", "tokens"),
-    "moving_experts_timed": ("layers", "tokens", "seconds"),
-    "kv_in_ram_moe_set": ("n_cpu_moe", "tokens"),
     "evicted_reload": ("mib",),
     "evicted_reload_timed": ("mib", "seconds"),
     "vram_taken": ("mib",),
@@ -655,8 +612,8 @@ STATUS_ARGS_BY_CODE: dict[str, tuple[str, ...]] = {
 # page's WARN_STATUS_CODES lists the same codes.
 WARN_STATUS_CODES: frozenset[str] = frozenset({
     "vision_cpu_retry", "audio_cpu_retry", "loading_beside",
-    "load_degraded", "window_short", "kv_in_ram", "moving_experts", "moving_experts_timed",
-    "kv_in_ram_moe_set", "evicted_reload", "evicted_reload_timed", "vram_taken",
+    "load_degraded", "window_short", "kv_in_ram", "evicted_reload", "evicted_reload_timed",
+    "vram_taken",
 })
 
 

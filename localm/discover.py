@@ -11,8 +11,9 @@ same override an explicit ``localm pull`` respects.
 
 "Fits your VRAM" badges compare against TOTAL VRAM, not currently-free VRAM:
 the active chat model occupies the GPU while you browse, and it will be
-unloaded before the new one loads. The estimate mirrors the GGUF backend's
-preflight: weights + ~1.5 GB overhead for KV cache and compute buffers.
+unloaded before the new one loads. The estimate is weights + ~3.3 GB overhead
+for KV cache and compute buffers; the GGUF backend reads the exact figure from
+the runtime when a model is loaded.
 """
 
 from __future__ import annotations
@@ -80,7 +81,7 @@ _ANY_TYPE = "__any__"
 # and weight safety factor GgufBackend._check_vram / sysstats.estimate_vram use,
 # so the fit badge and the loader agree on "does it fit". Kept as module-level
 # names so the value has one home while fit_label still reads a local constant.
-from localm.vram import VRAM_OVERHEAD_BYTES as _OVERHEAD_BYTES
+from localm.vram import VRAM_ESTIMATE_OVERHEAD_BYTES as _OVERHEAD_BYTES
 from localm.vram import VRAM_WEIGHT_FACTOR as _WEIGHT_FACTOR
 
 # Single-sourced from model_manager.gguf, the same verified llama.cpp

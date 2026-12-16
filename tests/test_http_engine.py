@@ -215,27 +215,25 @@ def test_remote_model_status_distinguishes_no_model_from_cannot_read(monkeypatch
     assert remote_model_status("http://x/v1") == ("unknown", None)
 
 
-def test_context_capacity_fetches_and_caches(monkeypatch):
+def test_context_capacity_follows_the_server(monkeypatch):
     eng = HttpEngine("http://x/v1", token="t", model="m")
     calls = []
+    ceilings = iter([8192, 196608])
 
     def fake_get(url, headers=None, timeout=None, allow_redirects=True):
         calls.append((url, headers))
         r = MagicMock()
         r.status_code = 200
-        r.json = lambda: {"effective_ctx_max": 8192}
+        value = next(ceilings)
+        r.json = lambda: {"effective_ctx_max": value}
         return r
 
     monkeypatch.setattr("requests.get", fake_get)
-    # First fetch: calls requests.get
     assert eng.context_capacity() == 8192
-    assert len(calls) == 1
     assert calls[0][0] == "http://x/v1/config"
     assert calls[0][1]["Authorization"] == "Bearer t"
-
-    # Second fetch: uses cached value
-    assert eng.context_capacity() == 8192
-    assert len(calls) == 1
+    assert eng.context_capacity() == 196608
+    assert len(calls) == 2
 
 
 def test_context_capacity_degrades_gracefully_on_error(monkeypatch):
@@ -247,8 +245,6 @@ def test_context_capacity_degrades_gracefully_on_error(monkeypatch):
     monkeypatch.setattr("requests.get", lambda *a, **k: r)
     assert eng.context_capacity() is None
 
-    # Reset cache
-    eng._ctx_capacity_cached = False
     # Network exception
     def boom(*a, **k):
         raise Exception("refused")
@@ -287,3 +283,19 @@ def test_chat_stream_a_normal_finish_does_not_raise(monkeypatch):
     import requests
     monkeypatch.setattr(requests, "post", lambda *a, **k: r)
     assert list(eng.chat_stream([{"role": "user", "content": "hi"}])) == ["ok"]
+
+
+def test_refresh_asks_the_server_to_recompute_the_ceiling(monkeypatch):
+    eng = HttpEngine("http://x/v1", token="t", model="m")
+    urls = []
+
+    def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+        urls.append(url)
+        r = MagicMock()
+        r.status_code = 200
+        r.json = lambda: {"effective_ctx_max": 98304}
+        return r
+
+    monkeypatch.setattr("requests.get", fake_get)
+    assert eng.refresh_context_capacity() == 98304
+    assert urls == ["http://x/v1/config?refresh=1"]

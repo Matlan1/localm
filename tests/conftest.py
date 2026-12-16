@@ -904,9 +904,19 @@ def _restore_gpu_visibility_env():
 
 
 @pytest.fixture(autouse=True)
+def _no_runtime_breakdown(monkeypatch):
+    """Load sizing reads the memory a load needs from the runtime through the
+    probe daemon (``VramSizingMixin._measured_read``); tests size from the
+    estimate unless they restore it, whatever runtime the machine has."""
+    from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+    monkeypatch.setattr(VramSizingMixin, "_measured_read", lambda self, *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_adapter_vram_budget(monkeypatch):
     """Load sizing lowers free VRAM to the adapter's Windows video memory
-    budget (``gpu_usage.adapter_vram_budget``) and keeps learned margins per
+    budget (``gpu_usage.adapter_vram_budget``, ``gpu_usage.adapter_idle_budget``)
+    and keeps learned margins per
     adapter name (``gpu_usage.adapter_name``); tests see neither unless they
     set them, whatever GPU the machine running them has. The once-per-process
     "GPU could not be named" line (``gguf._no_adapter_said``) starts unsaid in
@@ -914,6 +924,8 @@ def _no_adapter_vram_budget(monkeypatch):
     import sys
     from localm import gpu_usage
     monkeypatch.setattr(gpu_usage, "adapter_vram_budget", lambda total=None: None)
+    monkeypatch.setattr(gpu_usage, "adapter_idle_budget",
+                        lambda total=None, remote=None: None)
     monkeypatch.setattr(gpu_usage, "adapter_name", lambda total=None: None)
     gguf = sys.modules.get("localm.inference.backends.gguf")
     if gguf is not None:

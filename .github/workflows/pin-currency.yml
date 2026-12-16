@@ -17,6 +17,13 @@ name: pin currency
 #                        build source and runtime wheels, the ROCm CPU archive, the
 #                        AMD ROCm wheels, the vendored browser libraries), as one
 #                        table in the job summary.
+#   breakdown-contract   when a push to master changes setup_llama._PINNED_TAG (or on
+#                        dispatch): provisions the pinned CPU runtime with
+#                        `localm setup-llama --backend cpu`, fetches the tiny GGUF
+#                        macos-smoke.yml uses, and runs
+#                        scripts/check_llama_breakdown_contract.py on windows-latest
+#                        and ubuntu-latest, one job per OS. Never on the weekly
+#                        cron.
 #   candidate-preflight  dispatch-only, given `candidate_tag`: runs the llama.cpp
 #                        bump pre-flight scripts against that tag on
 #                        windows-latest, which carries the MSVC toolchain the
@@ -164,6 +171,76 @@ jobs:
             exit 0
           fi
           exit "$rc"
+
+  breakdown-contract:
+    name: memory breakdown contract (${{ matrix.os }})
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    env:
+      MODEL_URL: https://huggingface.co/ggml-org/tiny-llamas/resolve/99dd1a73db5a37100bd4ae633f4cfce6560e1567/stories260K.gguf
+      MODEL_SHA256: 047bf46455a544931cff6fef14d7910154c56afbc23ab1c5e56a72e69912c04b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Did this push change the llama.cpp pin
+        id: pin
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          elif git diff HEAD^ HEAD -U0 -- localm/setup_llama/pins.py | grep -Eq '^[+-]_PINNED_TAG = '; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "the llama.cpp pin did not change in this push; nothing to check"
+          fi
+
+      - if: steps.pin.outputs.changed == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - if: steps.pin.outputs.changed == 'true'
+        name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+
+      - if: steps.pin.outputs.changed == 'true'
+        name: Install
+        shell: bash
+        run: |
+          pip install --require-hashes --no-deps -r .github/requirements/editable.txt
+          uv export --quiet --locked --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
+          pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"
+          pip install --no-deps --no-build-isolation -e .
+
+      - if: steps.pin.outputs.changed == 'true'
+        name: Provision the pinned CPU runtime
+        shell: bash
+        run: localm setup-llama --backend cpu
+
+      - if: steps.pin.outputs.changed == 'true'
+        name: Fetch the tiny GGUF
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/tiny.gguf" "$MODEL_URL"
+          python -c "import hashlib, os, sys; h = hashlib.sha256(open(os.environ['RUNNER_TEMP'] + '/tiny.gguf', 'rb').read()).hexdigest(); sys.exit(0 if h == os.environ['MODEL_SHA256'] else 'model digest ' + h)"
+
+      - if: steps.pin.outputs.changed == 'true'
+        name: The runtime's memory breakdown reads as the real context reports it
+        shell: bash
+        env:
+          LOCALM_HOME: ${{ runner.temp }}/localm-breakdown-home
+        run: |
+          mkdir -p "$LOCALM_HOME"
+          python scripts/check_llama_breakdown_contract.py --model "$RUNNER_TEMP/tiny.gguf" | tee breakdown.log
+          grep -q "^PASS" breakdown.log
 
   candidate-preflight:
     name: bump pre-flight for the candidate tag

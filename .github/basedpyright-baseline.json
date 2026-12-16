@@ -1400,22 +1400,6 @@
                     "endColumn": 25,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 46,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 46,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
             }
         ],
         "./localm/inference/backends/llamacpp/_abi.py": [
@@ -2102,14 +2086,6 @@
             {
                 "code": "reportArgumentType",
                 "range": {
-                    "startColumn": 54,
-                    "endColumn": 67,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
                     "startColumn": 61,
                     "endColumn": 76,
                     "lineCount": 1
@@ -2613,14 +2589,6 @@
             },
             {
                 "code": "reportOptionalMemberAccess",
-                "range": {
-                    "startColumn": 24,
-                    "endColumn": 28,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportAttributeAccessIssue",
                 "range": {
                     "startColumn": 24,
                     "endColumn": 28,

@@ -1960,8 +1960,12 @@ ws     ::= [ \t\n\r]*
         (``_ctx_window_tokens``) and the warning says it is assumed, for a
         backend with ``assume_ctx_window``; any other backend (a localm server
         included, which compacts for itself until its first reply reports its
-        window) is not compacted ahead of the server. A reply the server
-        compacted compacts the history at once. When the history is still over
+        window) is not compacted ahead of the server. Before compacting, a
+        backend that recomputes its window from the memory available now
+        (``refresh_context_capacity``) is asked to: a prompt the refreshed
+        window holds is not compacted, and one it does not is compacted to the
+        refreshed window, smaller or larger. A reply the server compacted compacts
+        the history at once. When the history is still over
         the high bound afterwards, warns once per session that the window is
         too small (on the console in an interactive session, else as an
         ``info`` event)."""
@@ -1984,6 +1988,23 @@ ws     ::= [ \t\n\r]*
             if prompt <= high:
                 self._compact_futile = False
                 return
+            refresh = None if assumed else getattr(self.backend, "refresh_context_capacity", None)
+            if callable(refresh):
+                try:
+                    grown = refresh()
+                except Exception as exc:
+                    logger.debug("coder context: refreshing the window failed (%s)",
+                                 type(exc).__name__)
+                    grown = None
+                if (isinstance(grown, int) and not isinstance(grown, bool) and grown > 0
+                        and grown != window):
+                    window = grown
+                    high, low = self._compaction_bounds(window)
+                    logger.debug("coder context: the window is now %d, high bound %d",
+                                 window, high)
+                    if prompt <= high:
+                        self._compact_futile = False
+                        return
         self._compact_to(low, window,
                          summarise=not getattr(self, "_compact_futile", False))
         expected = self._prompt_tokens_now()
@@ -1999,8 +2020,8 @@ ws     ::= [ \t\n\r]*
             else:
                 text = (f"The model's context window ({window:,} tokens) is too small for "
                         f"this session: after compacting, the next request still needs "
-                        f"about {expected:,} tokens. Free some VRAM or load a smaller "
-                        "model so the window can grow, or raise n_ctx_max.")
+                        f"about {expected:,} tokens. Close other programs to free memory "
+                        "or load a smaller model so the window can grow.")
             if interactive and getattr(self, "on_event", None) is None:
                 _agent.print_warning(text)
             else:

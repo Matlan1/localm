@@ -2087,12 +2087,36 @@ class _LoopMixin:
         self._reply_limit = want
         return want, "", window is not None and bool(prompt)
 
+    def _cut_by_window(self) -> bool:
+        """True when the backend reported that the last reply ended because the
+        context window could not grow to hold it (``last_window_short``)."""
+        return getattr(self.backend, "last_window_short", False) is True
+
     def _cut_answer_turn(self, response: str, interactive: bool, st) -> tuple[bool, str]:
         """Answer a reply with no call that the length limit cut: the limit
         grows (``_raise_reply_limit``) and the model is asked to send the reply
         again, whole; when it cannot grow, to answer shorter and put long text
-        into a file in parts. Counts toward ``_MAX_TOOL_REPAIRS`` unless the
+        into a file in parts. A reply cut because the context window could not
+        grow (``_cut_by_window``) leaves the limit as it is and asks for a
+        shorter answer in parts. Counts toward ``_MAX_TOOL_REPAIRS`` unless the
         limit grew within a known window. Returns ``(False, "")``."""
+        if self._cut_by_window():
+            st.cut_answer_count += 1
+            self._add_assistant(response)
+            self._audit.notice("answer_cut_off",
+                               "the context window could not grow to hold the reply")
+            self._emit("info", text=(
+                "the reply was cut off: the context window could not grow to hold it"))
+            if interactive:
+                _agent.print_warning(
+                    "  The reply was cut off: the context window could not grow to "
+                    "hold it. The model was told.")
+            self._add_user(
+                "[reply length] Your reply was cut off: the context window could not "
+                "grow to hold it, there is no more memory for it. Give a shorter "
+                "answer. Code or other long text goes into a file, not into the "
+                "reply. " + _SPLIT_ADVICE)
+            return (False, "")
         before = self._reply_limit_in_force()
         now, ceiling, measured = self._raise_reply_limit()
         if not (now and measured):
@@ -2194,6 +2218,23 @@ class _LoopMixin:
                     "that call was NOT run. The reply limit is unchanged. Write the "
                     "call whole, with no turn marker or role name inside it, and "
                     "end the reply right after it.")
+        if self._cut_by_window():
+            self._audit.notice("call_cut_off",
+                               f"the context window could not grow to hold a {name} call")
+            self._emit("info", text=(
+                f"the reply ended in the middle of a {name} call, so it was not run: "
+                "the context window could not grow to hold it"))
+            if interactive:
+                _agent.print_warning(
+                    f"  The reply ended in the middle of a {name} call, so it was "
+                    "not run: the context window could not grow to hold it. The "
+                    "model was told.")
+            return ("[tool-call format] Your reply ended in the middle of the "
+                    f"{name} call, before it was complete, so that call was NOT run: "
+                    "the context window could not grow to hold it, there is no more "
+                    "memory for it. Do not send the same long call again, and do not "
+                    "shorten what you meant to write to make it fit: do it in smaller "
+                    "steps, each one a complete call. " + _SPLIT_ADVICE)
         before = self._reply_limit_in_force()
         now, ceiling, measured = self._raise_reply_limit()
         self._cut_raised_limit = bool(now) and measured
@@ -2348,8 +2389,10 @@ class _LoopMixin:
                 and not looks_like_tool_attempt(response, tool_names)):
             if st.cut_answer_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
                 return self._cut_answer_turn(response, interactive, st)
-            response = (response.rstrip() + "\n\n[cut off: this answer reached the "
-                        "reply length limit and ends here]")
+            response = (response.rstrip() + (
+                "\n\n[cut off: the context window could not grow to hold this answer, "
+                "it ends here]" if self._cut_by_window() else
+                "\n\n[cut off: this answer reached the reply length limit and ends here]"))
 
         # The exit-code oracle runs FIRST among the finish gates, before the
         # self-graded nudge and the reviewer, so a failing check goes straight
@@ -2481,7 +2524,10 @@ class _LoopMixin:
                 f"the run ended on a tool call that could not be used after "
                 f"{tries} attempts")
             by_limit = ""
-            if cut_off and getattr(self, "_reply_finish", "") == "length":
+            if (cut_off and getattr(self, "_reply_finish", "") == "length"
+                    and self._cut_by_window()):
+                by_limit = ": the context window could not grow to hold it"
+            elif cut_off and getattr(self, "_reply_finish", "") == "length":
                 in_force = self._reply_limit_in_force()
                 by_limit = (f": each reply reached the reply length limit of {in_force} "
                             "tokens" if in_force else
