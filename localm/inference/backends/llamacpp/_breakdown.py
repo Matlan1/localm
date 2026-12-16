@@ -208,6 +208,22 @@ def check_breakdown(figures: dict, logged_compute: list) -> str:
     return ""
 
 
+def count_shared_compute_once(figures: dict, logged_compute: list) -> dict:
+    """*figures* with the compute bytes of a buffer type that logged the same
+    size more than once divided by the number of its lines: llama.cpp's
+    estimate for a metadata-only model counts a compute buffer shared by
+    several backends of one buffer type once per backend, each logging it,
+    while a real context holds it once. See test_a_shared_compute_buffer_is_counted_once."""
+    sizes: dict = {}
+    for name, size in logged_compute:
+        sizes.setdefault(name, []).append(size)
+    out = dict(figures)
+    for name, lines in sizes.items():
+        if len(lines) > 1 and len(set(lines)) == 1 and name in out:
+            out[name] = out[name]._replace(compute=out[name].compute // len(lines))
+    return out
+
+
 def _bind(lib, symbol: str, layout: str):
     """The breakdown function of *lib* with a return type of the map's size, so
     the call's return slot follows the platform's own convention."""
@@ -267,7 +283,7 @@ def read_breakdown(ctx, *, logged_compute: list, lib=None) -> BreakdownRead:
         why = check_breakdown(figures, logged_compute)
         if why:
             return BreakdownRead(None, why)
-        return BreakdownRead(figures, "")
+        return BreakdownRead(count_shared_compute_once(figures, logged_compute), "")
     except Exception as exc:
         return BreakdownRead(None, "reading the breakdown failed (%s: %s)" % (
             type(exc).__name__, exc))

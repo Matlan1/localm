@@ -236,3 +236,15 @@ def test_read_breakdown_refuses_an_export_with_no_known_layout(monkeypatch):
 def test_each_logged_compute_line_brings_its_own_rounding(logged, fits):
     figures = {"CPU": bd.BufferFigures(0, 0, 20226048)}
     assert (bd.check_breakdown(figures, logged) == "") is fits
+
+
+@pytest.mark.parametrize("logged, compute", [
+    ([("CPU", 10108144), ("CPU", 10108144)], 10108144),
+    ([("CPU", 10108144), ("CPU", 10108143)], 20216288),
+    ([("CPU", 20216288)], 20216288),
+])
+def test_a_shared_compute_buffer_is_counted_once(logged, compute):
+    figures = {"CPU": bd.BufferFigures(5, 6, 20216288), "MTL0": bd.BufferFigures(1, 2, 3)}
+    got = bd.count_shared_compute_once(figures, logged)
+    assert got["CPU"] == bd.BufferFigures(5, 6, compute)
+    assert got["MTL0"] == figures["MTL0"]

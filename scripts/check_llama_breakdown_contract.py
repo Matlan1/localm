@@ -50,14 +50,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"the model did not load: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     try:
+        live_lines = _logtap.lines_since(position)
         live_compute: dict[str, int] = {}
-        for name, size in _logtap.lines_since(position):
+        for name, size in live_lines:
             live_compute[name] = live_compute.get(name, 0) + size
         live_model_mib = sum(b["mib"] for b in llm.weight_placement)
         read = llm.measure_breakdown(n_ctx)
         from localm.inference.backends.llamacpp import _breakdown
-        live_read = _breakdown.read_breakdown(
-            llm._ctx_ptr, logged_compute=_logtap.lines_since(position))
+        live_read = _breakdown.read_breakdown(llm._ctx_ptr, logged_compute=live_lines)
     finally:
         llm.close()
     if read.figures is None:
