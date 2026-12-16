@@ -89,6 +89,8 @@ class ToolCall:
     invented: bool = False
     # The error the call is answered with instead of being run ("" to run it).
     refused: str = ""
+    # The path key of the kept lines of a cut write_file this call was joined to.
+    kept_key: str = ""
 
 
 # ---------------------------------------------------------------------------

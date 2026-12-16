@@ -1082,6 +1082,7 @@ class _LoopMixin:
             self._typed_now = task
         note = "" if interactive else self._unconfirmable_note()
         self._add_user_with_plan_note(compose(message, note) if note else message)
+        self.__dict__.pop("_kept_writes", None)
         return self._with_kept_report(self._loop(interactive=interactive))
 
     def _always_denied(self) -> list[str]:
@@ -1151,7 +1152,7 @@ class _LoopMixin:
             self._review_task = user_input
         self._typed_now = typed
         self._add_user_with_plan_note(compose(user_input, attachments) if attachments else user_input)
-        return self._loop(interactive=True)
+        return self._with_kept_report(self._loop(interactive=True))
 
     def _with_episodes(self, task: str) -> str:
         """Prepend relevant past lessons (episodic memory) to *task*, if any.
@@ -1579,12 +1580,15 @@ class _LoopMixin:
                 request = getattr(self, "_last_user_request", "") or ""
                 as_command = (demands_action(request)
                               and names_a_tool_as_command(leftover, tool_names))
+                stalled_end = ""
                 if cut_off and st.partial_notice_count < _MAX_TOOL_REPAIRS:
                     self._kept_stalled = ""
                     result_blocks.append(self._cut_off_note(cut_off, interactive, leftover))
                     # A cut that grew the limit within a known window does not count toward the cap.
                     if self._kept_stalled:
                         self._kept_stalled = ""
+                        stalled_end = result_blocks[-1].replace(
+                            "[tool-call format] Your ", "The model's ", 1)
                         st.partial_notice_count = _MAX_TOOL_REPAIRS
                     elif not self._cut_raised_limit:
                         st.partial_notice_count += 1
@@ -1671,7 +1675,7 @@ class _LoopMixin:
 
                 # A breaker that trips for the first time nudges: its note goes
                 # in with the results and the run goes on.
-                breaker_msg = self._check_post_batch_breakers()
+                breaker_msg = self._check_post_batch_breakers() or stalled_end or None
                 result_blocks.extend(self._take_breaker_nudges(repeat_nudge))
 
                 # Feed all results back as a user message, compressing large
@@ -2322,8 +2326,10 @@ class _LoopMixin:
         content, _complete = fmt.progress_value(text, "content")
         kept_writes = self.__dict__.setdefault("_kept_writes", {})
         key = cut_writes.path_key(path)
-        before = kept_writes.get(key) or cut_writes.Kept()
-        kept = cut_writes.keep_more(before, content or "")
+        before = kept_writes.get(key) or cut_writes.Kept(
+            target=cut_writes.file_state(self.cwd / path))
+        start = cut_writes.progress_start_line(text) if before.text else None
+        kept = cut_writes.keep_more(before, content or "", start)
         if not kept.text:
             return ""
         folder = self._kept_folder()
@@ -2350,20 +2356,26 @@ class _LoopMixin:
                 f"call for {path}, so the file is NOT written yet. Its first {count} "
                 "line(s) are kept; the last of them are:\n"
                 f"{tail}\n"
-                f"Send write_file for {path} again with start_line {count + 1} and ONLY "
-                f"the lines from line {count + 1} on, as one complete call: they are "
-                "added to the kept lines and the whole file is written then. Do not "
-                f"send the kept lines again.{cut}")
+                f"Send write_file for {path} again with start_line {count + 1}, written "
+                f"before the content, and ONLY the lines from line {count + 1} on as "
+                "the content, as one complete call: they are added to the kept lines "
+                f"and the whole file is written then. Do not send the kept lines again.{cut}")
 
     def _kept_folder(self):
         """The folder of this session's kept lines in localm's data dir
-        (``coder-kept/<session id>``), or None in privacy mode or when the data
-        dir cannot be named."""
+        (``coder/kept/<session id>``), or None in privacy mode or when the data
+        dir cannot be named. The first call of a session deletes the kept lines
+        of every session older than ``cut_writes.MAX_AGE_S``
+        (``cut_writes.prune``)."""
         if self.mode == SessionMode.PRIVACY:
             return None
         try:
             from localm.config import home_dir
-            return home_dir() / "coder-kept" / str(getattr(self, "_checkpoint_id", "") or "run")
+            root = home_dir() / "coder" / "kept"
+            if not self.__dict__.get("_kept_pruned"):
+                self._kept_pruned = True
+                cut_writes.prune(root)
+            return root / str(getattr(self, "_checkpoint_id", "") or "run")
         except Exception as exc:
             from localm.debuglog import logger
             logger.warning("coder: kept lines stay in memory only: %r", exc)
@@ -2373,7 +2385,8 @@ class _LoopMixin:
         """Replace the cut call at the end of the last assistant message in the
         history with a stand-in naming *path*, the *count* lines kept of it and
         their last lines *tail*, so the cut text does not stay in the context.
-        Nothing when that message holds no call opener of the tool format."""
+        Nothing when the start of that call is not found
+        (``cut_writes.call_start``)."""
         msgs = getattr(self, "_messages", None)
         if not isinstance(msgs, list):
             return
@@ -2381,10 +2394,8 @@ class _LoopMixin:
             if msg.get("role") != "assistant" or not isinstance(msg.get("content"), str):
                 continue
             body = msg["content"]
-            found = [body.rfind(o) for o in self.tool_format.openers if o in body]
-            if found:
-                last = max(found)
-                start = min(p for p in found if last - 32 <= p <= last)
+            start = cut_writes.call_start(body, self.tool_format.openers, path)
+            if start is not None:
                 msg["content"] = (body[:start] + f"[a write_file call for {path} was cut "
                                   f"off here; its first {count} line(s) are kept, ending "
                                   f"with:\n{tail}]")
@@ -2393,10 +2404,16 @@ class _LoopMixin:
     def _join_kept_write(self, call):
         """*call* with the lines kept of an earlier cut ``write_file`` of its path
         put in front of its content (``cut_writes.join``, its ``start_line``
-        consumed) and that kept part dropped; when the join cannot tell where
-        the content goes, *call* with ``refused`` set to a request for
-        ``start_line`` and the kept part left. *call* unchanged for any other
-        call or a path with nothing kept."""
+        consumed, an int or a string of digits) and that kept part dropped. An
+        empty content uses the content held from a call that was asked for its
+        ``start_line`` (``Kept.held``). When the join cannot tell where the
+        content goes, or ``start_line`` is no line number, *call* gets
+        ``refused`` (a request for ``start_line`` with an empty content) and its
+        content is held. A kept part whose target file changed since it was kept
+        (another tool wrote it) is dropped and *call* runs as sent. A joined
+        *call* names its kept part in ``kept_key``; that part is dropped only
+        once the call ran without an error. *call* unchanged for any other call
+        or a path with nothing kept."""
         if getattr(call, "name", "") != "write_file":
             return call
         args = getattr(call, "args", None)
@@ -2408,26 +2425,44 @@ class _LoopMixin:
         content = args.get("content")
         if kept is None or not isinstance(content, str):
             return call
-        start = args.get("start_line")
-        joined, why = cut_writes.join(kept, content, start if isinstance(start, int) else None)
+        if kept.target is not None and cut_writes.file_state(
+                self.cwd / args["path"]) != kept.target:
+            from localm.debuglog import logger
+            logger.info("coder: %s changed since its write_file was cut; its %d kept "
+                        "line(s) are dropped", args["path"], kept.lines)
+            self._drop_kept(key)
+            return call
+        if content == "" and kept.held is not None:
+            content = kept.held
+        start, ok = cut_writes.line_number(args.get("start_line"))
+        joined, why = (cut_writes.join(kept, content, start) if ok
+                       else (None, f"start_line {args.get('start_line')!r} is no line number"))
         if joined is None:
+            if content:
+                kept.held = content
             call.refused = (
                 f"write_file for {args['path']} was not run: {kept.lines} line(s) of it "
-                f"are kept from the cut call, and {why}. Send it again with start_line, "
-                "the number of the line its content starts at "
-                f"({kept.lines + 1} for the line after the kept ones).")
+                f"are kept from the cut call, and {why}. The content you sent is held. "
+                f"Send write_file for {args['path']} again with start_line, the number of "
+                "the line that content starts at (1 when it is the whole file, "
+                f"{kept.lines + 1} when it follows the kept lines), and an empty content: "
+                "the held content is used.")
             return call
         call.args = {k: v for k, v in args.items() if k != "start_line"}
         call.args["content"] = joined
-        del kept_writes[key]
-        if kept.stored is not None:
+        call.kept_key = key
+        return call
+
+    def _drop_kept(self, key: str) -> None:
+        """Forget the kept part of path *key* and delete its file, if any."""
+        kept = (self.__dict__.get("_kept_writes") or {}).pop(key, None)
+        if kept is not None and kept.stored is not None:
             try:
                 kept.stored.unlink(missing_ok=True)
             except OSError as exc:
                 from localm.debuglog import logger
                 logger.warning("coder: the kept lines file %s was not deleted: %r",
                                kept.stored, exc)
-        return call
 
     def _with_kept_report(self, answer: str) -> str:
         """*answer* followed by a line for every ``write_file`` still cut off at
@@ -4327,6 +4362,8 @@ class _LoopMixin:
                             print_tool_error(call.name, result.output)
                     else:
                         result = self._execute_tool(call, interactive=interactive)
+                        if getattr(call, "kept_key", "") and result.ok:
+                            self._drop_kept(call.kept_key)
                     result_blocks.append(self._result_block(call, result))
                     if call.name == "exit_plan_mode":
                         after_plan_verdict = True
