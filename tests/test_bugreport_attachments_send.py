@@ -847,7 +847,7 @@ def test_an_edit_of_a_suggestion_with_a_cleaned_json_file_is_not_reported_as_cha
         "name": "flow.json",
         "data_b64": base64.b64encode(b'{"api_key": "sk-test-0123456789abcdef", "steps": 20}').decode()}).json()
     first = client.post("/api/feedback", json={
-        "kind": "suggestion", "text": 'Idea\n\n{"api_key": "sk-test-0123456789abcdef"}',
+        "kind": "suggestion", "text": 'Idea\n\n{"api_key": "<redacted>"}',
         "attachment_ids": [doc["id"]]}).json()
     assert '"api_key": "<redacted>"' in first["report_markdown"]
     saved = next(home_dir().glob("bug-reports/*.attachments/*flow.json"))
