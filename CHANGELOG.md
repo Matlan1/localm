@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- `localm update --help` no longer says `--rollback` restores a backup. An update keeps no backup once it is done, so `--rollback` downloads and installs again the version the last update replaced, as `--to` does, and needs the update channel; only the backup an update by localm 0.3.2 to 0.3.4b4 left is restored from disk. The help and the CLI reference now say so.
+
 ## [0.3.6] - 2026-12-16
 
 ### Added

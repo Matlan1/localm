@@ -160,6 +160,50 @@ def test_update_rollback(monkeypatch):
     assert steps == ["runtime", "components"], "the parts follow the restored version"
 
 
+
+def _rollback_help() -> str:
+    cmd = main.commands["update"]
+    opt = next(p for p in cmd.params if p.name == "do_rollback")
+    return " ".join(str(opt.help).split())
+
+
+def test_rollback_help_describes_what_rollback_does_after_an_update(monkeypatch):
+    """After an update carried out by the program its build ships there is no backup;
+    `localm update --rollback` installs the replaced version again, and its --help
+    says so instead of promising a restore from a backup."""
+    import json
+    import time
+
+    from localm import _version
+    from localm.config import home_dir
+    from localm.update_mechanism import applier
+    monkeypatch.setattr(_version, "read_version", lambda: "0.3.6")
+    monkeypatch.setattr(updater, "available", lambda: False)
+    updates = home_dir() / "updates"
+    updates.mkdir(parents=True, exist_ok=True)
+    (updates / applier.RESULT).write_text(json.dumps(
+        {"state": "new", "from": "0.3.5", "to": "0.3.6", "at": time.time()}),
+        encoding="utf-8")
+
+    info = updater.rollback_info()
+    assert info["reinstall"] and info["backup"] is None and info["version"] == "0.3.5"
+    r = CliRunner().invoke(main, ["update", "--rollback"])
+    assert r.exit_code == 1
+    assert "install 0.3.5 again" in " ".join(r.output.split())
+
+    help_text = _rollback_help()
+    assert "from the last update backup" not in help_text
+    assert "installed again" in help_text and "--to" in help_text
+    full = CliRunner().invoke(main, ["update", "--help"])
+    assert "installed again" in " ".join(full.output.split())
+
+
+def test_rollback_help_names_the_backup_an_older_update_left(monkeypatch):
+    """The backup of an update an older localm carried out is restored from disk;
+    --help names that case too."""
+    assert "restored from disk" in _rollback_help()
+
+
 # ------------------------------ issues ----------------------------------
 
 def test_issues_list(monkeypatch):
