@@ -4426,6 +4426,9 @@ class LlamaCpp:
     # True while the live context was made with the KV cache in system RAM
     # after the video memory guard refused it in VRAM (_init_context).
     _kv_downgraded = False
+    # Bytes of the live context the guard knowingly let be created outside video
+    # memory (_init_context).
+    _born_outside = 0
 
     def _recreate_slots_context(self, target: int, offload_kqv: bool) -> None:
         """Replace the context with an empty one of *target* cells for the slot
@@ -4442,7 +4445,9 @@ class LlamaCpp:
         (:func:`_paged_gpu_bytes`, :meth:`_spill_moved`) is more than
         ``_KV_SPILL_BYTES`` above its reading before the old context was freed
         is logged at WARNING: Windows moved part of the model's memory to
-        system RAM, and replies run slower. The bytes moved are kept as
+        system RAM, and replies run slower. Bytes of the new context the video
+        memory guard let be created outside video memory are not counted as
+        moved. The bytes moved are kept as
         ``memory_pushed_out`` and the video memory budget and usage read
         right after (``gpu_usage.process_vram_budget``, None when unreadable)
         as ``pushed_out_reading``, until the model is reloaded; each such
@@ -4481,7 +4486,7 @@ class LlamaCpp:
                 f"Not enough memory to create a {target:,}-token context; the "
                 f"{previous:,}-token context is kept.") from refused
         after = _paged_gpu_bytes() if before is not None else None
-        moved = self._spill_moved(target, before, after)
+        moved = max(0, self._spill_moved(target, before, after) - self._born_outside)
         if moved > self._KV_SPILL_BYTES:
             from localm.gpu_usage import process_vram_budget
             self.memory_pushed_out = max(self.memory_pushed_out, moved)
@@ -4680,6 +4685,7 @@ class LlamaCpp:
             return api.llama_init_from_model(model, params)
         ctx, in_ram = _alloc_guard.create_with_ram_retry(create, cp, ram_holds_kv)
         self._kv_downgraded = in_ram
+        self._born_outside = _alloc_guard.born_outside
         if ctx:
             self._record_compute(marks[-1])
         return ctx

@@ -645,3 +645,14 @@ def test_the_cap_a_thread_read_is_not_taken_over_by_another_threads_reading(monk
     t.start()
     t.join()
     assert seen == [None] and VramSizingMixin._idle_cap_thread.note == mine is not None
+
+
+def test_bytes_let_be_created_outside_are_remembered_for_that_creation_only(gpu):
+    def create(params):
+        with G.alloc_guard():
+            ok = gpu.alloc(50_000 * MIB) != 0
+        return 0xC0DE if ok or G._suspended else None
+    assert G.create_with_ram_retry(create, _params(False)) == (0xC0DE, True)
+    assert G.born_outside == 50_000 * MIB
+    assert G.create_with_ram_retry(lambda params: 0xC0DE, _params(True)) == (0xC0DE, False)
+    assert G.born_outside == 0

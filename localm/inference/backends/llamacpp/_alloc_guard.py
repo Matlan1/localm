@@ -44,6 +44,10 @@ from ._weight_pieces import _ALLOC_BUFFER, BufferType, _registry
 # The last block's result, for the code that created the context.
 last: Optional[GuardRead] = None
 
+# Device bytes the last :func:`create_with_ram_retry` knowingly let be created
+# outside video memory, 0 when it did not.
+born_outside = 0
+
 # Open :func:`suspended` blocks; the guard is off while any is open.
 _suspended = 0
 
@@ -324,8 +328,10 @@ def create_with_ram_retry(create, params, ram_holds_kv=None):
     RAM. A NULL the guard did not cause (the driver itself returned NULL) is
     returned as it is and never retried. With *ram_holds_kv*, a callable asked
     before the KV cache is moved to system RAM, a False answer returns the
-    refused NULL as it is."""
-    global last
+    refused NULL as it is. ``born_outside`` holds the bytes the guard refused of
+    an attempt made again without it, else 0."""
+    global last, born_outside
+    born_outside = 0
     from localm.debuglog import logger
     last = None
     ctx = create(params)
@@ -348,6 +354,7 @@ def create_with_ram_retry(create, params, ram_holds_kv=None):
             return ctx, in_ram
     logger.warning("gguf context: %s even with the KV cache in system RAM; creating it "
                    "without the video memory guard", refusal.message())
+    born_outside = sum(size for size, _before in refusal.refused)
     with suspended():
         return create(params), in_ram
 

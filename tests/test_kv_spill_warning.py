@@ -47,6 +47,18 @@ def test_a_context_within_vram_is_not_warned(caplog):
     assert not [r for r in caplog.records if "system RAM" in r.getMessage()]
 
 
+@pytest.mark.parametrize("delta_mib, moved_mib", [(1600, 0), (1800, 600)])
+def test_bytes_the_guard_let_be_created_outside_are_not_counted_as_moved(
+        monkeypatch, delta_mib, moved_mib):
+    def create(create_params, params, ram_holds_kv=None):
+        monkeypatch.setattr(llama_mod._alloc_guard, "born_outside", 1200 * MIB)
+        return create_params(params), False
+    monkeypatch.setattr(llama_mod._alloc_guard, "create_with_ram_retry", create)
+    llm, _created = _rebuild([300 * MIB, (300 + delta_mib) * MIB])
+    assert llm.memory_pushed_out == moved_mib * MIB
+    assert llm.pushed_out_events == (1 if moved_mib else 0)
+
+
 @pytest.mark.parametrize("offload_kqv,readings", [(False, []), (True, [None])])
 def test_no_reading_or_a_kv_cache_in_ram_by_choice_is_not_checked(offload_kqv, readings):
     _llm, created = _rebuild(readings, offload_kqv)

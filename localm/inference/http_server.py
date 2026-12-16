@@ -9320,7 +9320,7 @@ _load_seconds_lock = threading.Lock()
 # Reloads each model file may make to bring back memory a context creation
 # pushed out of VRAM, and how many it made, keyed by the backend's
 # ``model_path``. Guarded by _eviction_reloads_lock.
-_EVICTION_RELOADS_MAX = 3
+_EVICTION_RELOADS_MAX = 1
 _eviction_reloads: dict = {}
 _eviction_reloads_lock = threading.Lock()
 
