@@ -3933,6 +3933,8 @@ export const I18N_EN = {
   "loadNotice.customCode.askOwner": "Only the person who runs this localm can allow it (Settings > Model, or `localm config hf_trust_remote_code true`).",
   "loadNotice.customCode.afterAllowing": "After you allow it, load the model again.",
   "loadNotice.staleNote": "The settings changed since this was refused. Load the model again to try.",
+  "loadNotice.text.needs_conversion": "This model file has to be converted before it can run.",
+  "loadNotice.action.convert": "Convert the model",
   "loadNotice.text.damaged": "This model file is damaged, or it is not a model. Download it again, or remove it.",
   "loadNotice.text.files_missing": "Files of this model are missing. Download it again, or remove it.",
   "loadNotice.text.unreadable": "localm cannot open this model's file. Check that it still exists, that your account may read it and that no other program is using it.",

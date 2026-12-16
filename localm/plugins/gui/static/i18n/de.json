@@ -3540,6 +3540,8 @@
   "loadNotice.customCode.askOwner": "Nur die Person, die dieses localm betreibt, kann das erlauben (Einstellungen > Modell, oder `localm config hf_trust_remote_code true`).",
   "loadNotice.customCode.afterAllowing": "Laden Sie das Modell danach erneut.",
   "loadNotice.staleNote": "Die Einstellungen wurden seitdem geändert. Laden Sie das Modell erneut, um es zu versuchen.",
+  "loadNotice.text.needs_conversion": "Diese Modelldatei muss konvertiert werden, bevor sie laufen kann.",
+  "loadNotice.action.convert": "Modell konvertieren",
   "loadNotice.text.damaged": "Diese Modelldatei ist beschädigt oder kein Modell. Laden Sie sie erneut herunter oder entfernen Sie sie.",
   "loadNotice.text.files_missing": "Dateien dieses Modells fehlen. Laden Sie es erneut herunter oder entfernen Sie es.",
   "loadNotice.text.unreadable": "localm kann die Datei dieses Modells nicht öffnen. Prüfen Sie, ob sie noch vorhanden ist, ob Ihr Konto sie lesen darf und ob kein anderes Programm sie benutzt.",

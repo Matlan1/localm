@@ -172,6 +172,7 @@ test("each failure shows a plain sentence and offers one action", () => {
     unreadable: [/cannot open this model's file/, "Try again"],
     unsupported: [/cannot chat with this file/, "Choose another model"],
     reconvert: [/Download a newer conversion/, "Choose another model"],
+    needs_conversion: [/has to be converted/, "Convert the model"],
     newer_runtime: [/newer than the model runtime/, "Check for updates"],
     runtime_missing: [/runtime that runs models is not installed/, "Install the runtime"],
     runtime_broken: [/runtime that runs models did not start/, "Repair the runtime"],

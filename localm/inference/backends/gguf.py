@@ -34,7 +34,8 @@ from localm.console import console
 from .base import (AdapterLoadError, BaseBackend, ModelFileDamagedError,
                    ModelFileNeedsReconversionError,
                    ModelFileUnreadableError, ModelLoadCancelled,
-                   ModelNeedsNewerRuntimeError, NotEnoughMemoryError, PerThread,
+                   ModelNeedsConversionError, ModelNeedsNewerRuntimeError,
+                   ModelRefusedError, NotEnoughMemoryError, PerThread,
                    RuntimeBrokenError, RuntimeCrashError, RuntimeMissingError,
                    SplitModelIncompleteError,
                    PretokenizerUnsafeInputError, PretokenizerUnusableModelError,
@@ -227,9 +228,10 @@ def _load_failure_message(exc: BaseException, hint: str = "") -> str:
     from .llamacpp._loader import runtime_failure_kind
     from .llamacpp._runner import NativeLoadCrashError, UnexpectedLoadError
     reason = str(exc).strip() or type(exc).__name__
+    kind = runtime_failure_kind(reason)
     if reason and reason[-1] not in ".!?":
         reason += "."
-    if isinstance(exc, UnexpectedLoadError):
+    if isinstance(exc, UnexpectedLoadError) and kind is None:
         return (f"The model failed to load because of an unexpected error in "
                 f"localm: {reason}{hint}\n"
                 f"This is not a problem with the llama.cpp runtime; "
@@ -238,7 +240,6 @@ def _load_failure_message(exc: BaseException, hint: str = "") -> str:
         prefix = ("The model failed to load" if exc.phase in ("context", "draft")
                   else "Native llama runtime failed to load")
         return f"{prefix}: {reason}{hint}"
-    kind = runtime_failure_kind(reason)
     if kind == "missing":
         return ("The llama.cpp runtime is not installed, so no model can run."
                 f"{hint}\nInstall it with:  localm setup-llama")
@@ -271,7 +272,7 @@ def _load_failure_error(exc: BaseException, hint: str = "") -> RuntimeError:
     """:func:`_load_failure_message` of a failed native load as the error class
     that names its reason. *hint*, when given, is the VRAM sentence, and makes
     a load llama.cpp refused a lack of memory."""
-    from .llamacpp._loader import runtime_failure_kind
+    from .llamacpp._loader import runtime_failure_kind, vc_runtime_line
     from .llamacpp._runner import NativeLoadCrashError, UnexpectedLoadError
     message = _load_failure_message(exc, hint)
     reason = str(exc).strip()
@@ -279,18 +280,15 @@ def _load_failure_error(exc: BaseException, hint: str = "") -> RuntimeError:
     other = RuntimeError(message)
     # A load notice shows the reason alone, without the commands of the message.
     other.notice_detail = first
-    if isinstance(exc, UnexpectedLoadError):
+    kind = runtime_failure_kind(reason)
+    if isinstance(exc, UnexpectedLoadError) and kind is None:
         return other
     if isinstance(exc, NativeLoadCrashError):
         return RuntimeCrashError(message, detail=first)
-    kind = runtime_failure_kind(reason)
     if kind == "missing":
         return RuntimeMissingError(message)
     if kind == "broken":
-        # The one cause a repair does not fix keeps its own instruction.
-        return RuntimeBrokenError(message, detail=next(
-            (line for line in reason.splitlines() if "Visual C++" in line
-             and not line.startswith("Failed to load ")), ""))
+        return RuntimeBrokenError(message, detail=vc_runtime_line(reason))
     if (hint.strip() or reason.startswith(_CONTEXT_FAILED_MSG)
             or _CPU_BUFFER_FAILURE_RE.search(reason) or _BUFFER_FAILURE_RE.search(reason)):
         return NotEnoughMemoryError(message, detail=hint.strip())
@@ -878,7 +876,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             if reason:
                 raise UnsupportedModelRoleError(reason)
             if gguf_repack.needs_conversion(Path(path)):
-                raise UnsupportedModelRoleError(gguf_repack.needs_conversion_message(path))
+                message = gguf_repack.needs_conversion_message(path)
+                # A conversion of the draft model is not one of this model.
+                if path == self.model_path:
+                    raise ModelNeedsConversionError(message)
+                raise ModelRefusedError(message)
 
     def load(self) -> None:
         # Fresh loaded-model session: re-arm the RAM-offload notice.

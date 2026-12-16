@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Optional
@@ -638,12 +639,27 @@ RUNTIME_MISSING_TEXT = "the llama.cpp runtime is not installed"
 _RUNTIME_UNSETTLED_TEXT = "the runtime cannot be used now"
 
 
+# The error texts of a runtime that starts and cannot be used: the ABI check's
+# summary, and ctypes reporting a function the library does not export.
+_RUNTIME_UNUSABLE_RE = re.compile(
+    r"incompatible struct layout \(ABI mismatch\)"
+    r"|^AttributeError: (?:function '\w{1,128}' not found"
+    r"|[^\r\n]{0,1024}undefined symbol: )")
+
+
+def vc_runtime_line(text: str) -> str:
+    """The line of a ``load_lib`` error that says to install the Microsoft Visual
+    C++ runtime, the one cause a runtime repair does not fix, else ""."""
+    return next((line for line in text.splitlines()
+                 if "Visual C++" in line and not line.startswith("Failed to load ")), "")
+
+
 def runtime_failure_kind(text: str) -> Optional[str]:
-    """"missing" or "broken" when *text* is an error ``load_lib`` raised for a
-    runtime that is not installed or cannot be started, else None."""
+    """"missing" or "broken" when *text* is the error of a load whose runtime is
+    not installed, or is installed and cannot be started or used, else None."""
     if RUNTIME_MISSING_TEXT in text:
         return "missing"
-    if (_RUNTIME_UNSETTLED_TEXT in text
+    if (_RUNTIME_UNSETTLED_TEXT in text or _RUNTIME_UNUSABLE_RE.search(text)
             or text.startswith(f"Failed to load {lib_filename()} from ")):
         return "broken"
     return None

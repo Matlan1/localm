@@ -613,6 +613,13 @@ class UnsupportedModelRoleError(ModelRefusedError):
     notice_code = "unsupported"
 
 
+class ModelNeedsConversionError(UnsupportedModelRoleError):
+    """A load refused because the model file holds weight types that have to be
+    converted before llama.cpp can read them."""
+
+    notice_code = "needs_conversion"
+
+
 class AdapterLoadError(ModelRefusedError):
     """Raised by a load when a LoRA adapter attached to the model cannot be
     applied: its architecture differs from the base's, its file is missing or

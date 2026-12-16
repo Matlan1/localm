@@ -10,11 +10,12 @@ import pytest
 
 from localm.inference import load_notices
 from localm.inference.backends import gguf as gguf_backend
-from localm.inference.backends.base import (ModelFileDamagedError, NotEnoughMemoryError,
-                                            RuntimeBrokenError, RuntimeCrashError,
-                                            RuntimeMissingError)
+from localm.inference.backends.base import (ModelFileDamagedError, ModelRefusedError,
+                                            NotEnoughMemoryError, RuntimeBrokenError,
+                                            RuntimeCrashError, RuntimeMissingError)
 from localm.inference.backends.llamacpp import _loader
-from localm.inference.backends.llamacpp._runner import NativeLoadCrashError
+from localm.inference.backends.llamacpp._runner import (NativeLoadCrashError,
+                                                     UnexpectedLoadError)
 from localm.model_manager.gguf import gguf_damaged_reason
 from tests.test_gguf_architecture_roles import _gguf
 
@@ -54,6 +55,54 @@ def test_a_header_only_the_runtime_can_judge_is_not_called_damaged(tmp_path, con
     path = tmp_path / "odd.gguf"
     path.write_bytes(content)
     assert gguf_damaged_reason(path) is None
+
+
+@pytest.mark.parametrize("version", [1, 4, 0x03000000])
+def test_a_version_the_header_walk_does_not_read_is_not_called_damaged(tmp_path, version):
+    path = tmp_path / "old.gguf"
+    path.write_bytes(b"GGUF" + struct.pack("<I", version) + bytes(3))
+    assert gguf_damaged_reason(path) is None
+
+
+@pytest.mark.parametrize("raised", [
+    RuntimeError("the native llama runtime has an incompatible struct layout (ABI mismatch)"),
+    UnexpectedLoadError("AttributeError: function 'llama_model_load_from_file' not found"),
+    UnexpectedLoadError("AttributeError: /x/libllama.so: undefined symbol: llama_init"),
+])
+def test_a_runtime_that_cannot_be_used_offers_a_repair(raised):
+    assert type(gguf_backend._load_failure_error(raised)) is RuntimeBrokenError
+
+
+def test_an_error_in_localm_is_not_blamed_on_the_runtime():
+    raised = UnexpectedLoadError("AttributeError: 'NoneType' object has no attribute 'x'")
+    assert type(gguf_backend._load_failure_error(raised)) is RuntimeError
+
+
+def test_the_visual_cpp_instruction_reaches_the_notice_of_any_load():
+    load_notices.reset()
+    try:
+        err = RuntimeError(f"Failed to load {_loader.lib_filename()} from x: missing\n"
+                           "Windows does not have the Microsoft Visual C++ runtime this build "
+                           "needs.")
+        notice = load_notices.record("m", err, fingerprint="f")
+        assert notice.code == "runtime_broken" and "Visual C++" in notice.detail
+    finally:
+        load_notices.reset()
+
+
+@pytest.mark.parametrize("draft, code", [(False, "needs_conversion"), (True, "refused")])
+def test_a_file_to_convert_offers_the_conversion_only_for_the_model_itself(
+        tmp_path, monkeypatch, draft, code):
+    from localm.model_manager import gguf_repack
+    model = _gguf(tmp_path / "m.gguf", "llama")
+    other = _gguf(tmp_path / "d.gguf", "llama")
+    kwargs = {"spec_source": "draft", "spec_draft_model": str(other)} if draft else {}
+    backend = gguf_backend.GgufBackend(str(model), **kwargs)
+    target = str(other) if draft else backend.model_path
+    monkeypatch.setattr(gguf_repack, "needs_conversion", lambda p: str(p) == target)
+    with pytest.raises(ModelRefusedError) as caught:
+        backend.preflight()
+    assert caught.value.notice_code == code
 
 
 def test_a_whole_header_is_not_damaged(tmp_path):

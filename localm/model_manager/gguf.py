@@ -2790,8 +2790,11 @@ def _gguf_header_damage(path: Path, size: int) -> Optional[str]:
                 return "the file is empty"
             if f.read(4) != b"GGUF":
                 return "it does not start with the GGUF file signature"
-            if number("<I") == 0:
+            version = number("<I")
+            if version == 0:
                 return "its header declares GGUF version 0"
+            if not gguf_version_supported(version):
+                return None
             tensors, pairs = number("<Q"), number("<Q")
             for _ in range(pairs):
                 skip_string()

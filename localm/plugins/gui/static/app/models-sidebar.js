@@ -357,11 +357,13 @@ const _NOTICE_ACTIONS = {
     run: () => window.installRuntimeFromElsewhere?.() },
   runtime_broken: { label: "repairRuntime", owner: true,
     run: () => window.installRuntimeFromElsewhere?.() },
+  needs_conversion: { label: "convert", owner: true, chat: true,
+    run: (n) => _loadAgain(n.model) },
   newer_runtime: { label: "checkUpdates", owner: true, run: () => {
     _openView("settings");
     window.gotoSettingsSection?.("sec-updates");
   } },
-  no_memory: { label: "contextSize", owner: true,
+  no_memory: { label: "contextSize", owner: true, chat: true,
     run: () => window.gotoSetting?.("n_ctx") },
 };
 

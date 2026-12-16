@@ -22,14 +22,14 @@ from typing import Callable, Optional
 from localm import livefeed
 from localm.debuglog import logger
 from localm.inference.backends.base import CustomCodeRefusedError, ModelRefusedError
-from localm.inference.backends.llamacpp._loader import runtime_failure_kind
+from localm.inference.backends.llamacpp._loader import runtime_failure_kind, vc_runtime_line
 
 
 @dataclass(frozen=True)
 class Notice:
     """One failed or refused load: the model, a ``code`` naming the reason
     ("custom_code", "damaged", "unreadable", "files_missing", "unsupported",
-    "reconvert", "newer_runtime", "runtime_missing", "runtime_broken", "no_memory",
+    "reconvert", "needs_conversion", "newer_runtime", "runtime_missing", "runtime_broken", "no_memory",
     "crash", "refused" for any other refusal or "load_failed" for any other
     failure), the full ``reason`` text, the short technical ``detail`` shown with
     the reason ("" for none), the ``fix`` the GUI offers (``{"kind":
@@ -113,7 +113,8 @@ def record(model: str, exc: BaseException, *, fingerprint: str, kind: str = "cha
         momentary = not isinstance(exc, (ModelRefusedError, FileNotFoundError))
     notice = Notice(model=model, code=code, reason=str(exc), fix=fix, at=time.time(),
                     fingerprint=fingerprint, kind=kind, momentary=momentary,
-                    detail=str(getattr(exc, "notice_detail", "") or ""))
+                    detail=str(getattr(exc, "notice_detail", "") or "")
+                    or (vc_runtime_line(str(exc)) if code == "runtime_broken" else ""))
     with _LOCK:
         _NOTICES[model] = notice
     livefeed.kick("load notice")
