@@ -2089,7 +2089,7 @@ class TestPlacementRecheck:
             engine.active_requests = 1
             return NEED
 
-        monkeypatch.setattr(hs, "_victim_vram_estimate", _estimate_while_pinned)
+        monkeypatch.setattr(hs, "_resident_vram_hold", _estimate_while_pinned)
         b.placement_heal = b.placement_heal._replace(recheck_at=0.0)
 
         asyncio.run(hs.switch_engine("model-b", None, preempt=False))

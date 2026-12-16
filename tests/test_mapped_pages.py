@@ -29,18 +29,16 @@ class TestModelFileNames:
 @pytest.mark.skipif(sys.platform != "win32", reason="the working set release is Windows-only")
 class TestRelease:
     def test_a_read_view_leaves_the_working_set_and_still_reads_back(self, tmp_path):
-        import psutil
         path = tmp_path / "probe-model.gguf"
         data = bytes(range(256)) * (32 * MIB // 256)
         path.write_bytes(data)
         with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
             total = sum(m[i] for i in range(0, len(m), 4096))
-            me = psutil.Process()
-            before = me.memory_full_info()
+            before = _mapped_pages.resident_bytes_of({"probe-model.gguf"})
             released = release_mapped_views({"probe-model.gguf"})
-            after = me.memory_full_info()
+            after = _mapped_pages.resident_bytes_of({"probe-model.gguf"})
             assert released >= 32 * MIB
-            assert (before.rss - before.uss) - (after.rss - after.uss) >= 24 * MIB
+            assert before - after >= 24 * MIB
             assert sum(m[i] for i in range(0, len(m), 4096)) == total
 
     def test_no_view_of_another_file_is_touched(self, tmp_path):
