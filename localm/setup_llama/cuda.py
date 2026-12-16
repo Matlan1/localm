@@ -281,10 +281,10 @@ _CUDA_RUNTIME_PIN = {
         "25bba2dfb01d48a9b59ca474a1ac43c6ebf7011f1b0b8cc44f54eb6ac48a96c3"),
     "nvidia-cublas-cu12": ("12.9.3.13",
         "d7d51055f161b317c7105ddaae90e71eda059026074ffef93cf7cde2886bfe72"),
-    "nvidia-cuda-runtime": ("13.5.37",
-        "df2b79a8852f10d1fef8c848489c49eebb5754051bf870202a862831412b179d"),
-    "nvidia-cublas": ("13.10.1.6",
-        "0f26cf49a81377fd96f519e28fd56c5f638a2581f303d531f60e633fb222e1ea"),
+    "nvidia-cuda-runtime": ("13.5.76",
+        "9b23c3a1cfd00e47ab730c5f74c5ae75521feb803bf4e65b7870e8b6bbff5f13"),
+    "nvidia-cublas": ("13.11.0.59",
+        "f174229685d908a1c98313d1ac6c9acb7e5072d6c8c3830c237deb8ea3789ad8"),
 }
 
 
