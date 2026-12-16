@@ -158,8 +158,18 @@ def test_a_deeply_nested_json_is_refused_before_its_indented_form_is_built(monke
     monkeypatch.setattr(att, "MAX_TEXT_OUT_BYTES", 200_000)
     depth = 400
     body = ("[" * depth + ",".join(["1"] * 3000) + "]" * depth).encode()
+    produced = []
+
+    class Counting(json.JSONEncoder):
+        def iterencode(self, o, _one_shot=False):
+            for chunk in super().iterencode(o, _one_shot):
+                produced.append(len(chunk))
+                yield chunk
+
+    monkeypatch.setattr(att.json, "JSONEncoder", Counting)
     with pytest.raises(att.AttachmentRefused):
         att.sanitize("deep.json", body)
+    assert 0 < sum(produced) < 210_000
 
 
 def test_a_file_accepted_when_it_was_staged_is_never_refused_for_its_size_later():
