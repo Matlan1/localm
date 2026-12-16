@@ -406,3 +406,23 @@ def test_the_model_list_summary_carries_the_checks_that_were_not_made(tmp_path, 
     summary = model_scan.integrity_summary({model_scan.INTEGRITY_KEY: record}, path)
     assert summary["verdict"] == "clean"
     assert "localm adds the missing scale values" in summary["not_judged"][-1]
+
+
+def test_stopping_a_child_that_already_exited_does_not_raise():
+    import subprocess
+    psutil = pytest.importorskip("psutil")
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    ps = psutil.Process(proc.pid)
+    proc.wait()
+
+    class Gone:
+        pid = proc.pid
+        def children(self, recursive=False):
+            raise psutil.NoSuchProcess(proc.pid)
+        def kill(self):
+            raise psutil.NoSuchProcess(proc.pid)
+        def wait(self, timeout=None):
+            raise psutil.NoSuchProcess(proc.pid)
+
+    unread_tensors._stop_tree(psutil, Gone())
+    unread_tensors._stop_tree(psutil, ps)

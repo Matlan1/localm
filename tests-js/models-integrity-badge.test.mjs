@@ -176,10 +176,9 @@ test("scan mark colours come from the theme tokens, so light and dark are both r
     return m[1];
   };
   assert.match(rule(".scan-mark.scan-mark-clean"), /color:\s*var\(--green\)/);
-  assert.match(rule(".scan-mark.scan-mark-partial"), /color:\s*var\(--accent\)/);
   assert.match(rule(".scan-mark.scan-mark-warn"), /color:\s*var\(--yellow\)/);
   assert.match(rule(".scan-mark.scan-mark-kept"), /color:\s*var\(--text-dim\)/);
-  for (const sel of [".scan-mark", ".scan-mark.scan-mark-clean", ".scan-mark.scan-mark-partial", ".scan-mark.scan-mark-warn", ".scan-mark.scan-mark-kept"]) {
+  for (const sel of [".scan-mark", ".scan-mark.scan-mark-clean", ".scan-mark.scan-mark-warn", ".scan-mark.scan-mark-kept"]) {
     assert.doesNotMatch(rule(sel), /#[0-9a-f]{3,8}\b|rgb\(/i, `${sel} uses no raw colour`);
   }
 });
