@@ -308,7 +308,7 @@ class GgufWorker(VramSizingMixin):
                       "evicted": int(getattr(llm, "memory_pushed_out", 0) or 0)}
         tracker = getattr(self, "_budget_tracker", None)
         if tracker is not None:
-            self._observe_budget()
+            self._observe_budget(settle=False)
             if tracker.by_other is not False:
                 if tracker.dropped:
                     live["budget_dropped"] = True
@@ -327,7 +327,8 @@ class GgufWorker(VramSizingMixin):
                       else self.n_gpu_layers)
         if gpu_layers:
             try:
-                parts = self._ctx_grow_charge(live["n_ctx"] + 1, live["n_ctx"], gpu_layers)
+                parts = self._ctx_grow_charge(live["n_ctx"] + 1, live["n_ctx"], gpu_layers,
+                                              measure=False)
             except Exception as exc:
                 from localm.debuglog import logger as _dbg
                 _dbg.debug("live context: KV bytes per token unavailable (%s)",
@@ -629,7 +630,7 @@ class GgufWorker(VramSizingMixin):
         from localm.inference.backends.llamacpp.llama import LlamaCpp
         self._budget_tracker = BudgetDropTracker(LlamaCpp._KV_SPILL_BYTES)
         self._budget_ctx = None
-        self._shared_at_load = self._shared_gpu_bytes()
+        self._shared_at_load = self._shared_gpu_bytes(settle=True)
         self._observe_budget()
         watch = BudgetWatch(self._observe_budget)
         if watch.start():
@@ -639,64 +640,113 @@ class GgufWorker(VramSizingMixin):
             _dbg.debug("gguf worker: no video memory budget notifications; the budget is "
                        "checked at each request instead")
 
-    # Seconds a _video_memory_now reading is reused while the live context stays the same.
+    # Seconds after which a request starts a fresh settled reading in the background.
     _READING_TTL_S = 1.0
 
-    def _video_memory_now(self) -> tuple:
+    def _video_memory_now(self, settle: bool = False) -> tuple:
         """``(paged, others)``: this process's video memory in shared system
         memory (``llama._paged_gpu_bytes``, a ``PagedVram`` or None) and the
         VRAM every other process holds (``llama._other_processes_vram``, bytes
-        or None), both read settled, the larger reading taken when they do
-        not settle. Reused for ``_READING_TTL_S`` while the live context is
-        the same. Never raises."""
+        or None).
+
+        With *settle*, both are read settled now (the larger reading taken
+        when they do not settle) and kept with the live context and the time.
+        Without, it never waits: it answers the kept reading, starting a
+        settled one in the background (:meth:`_settle_in_background`) when the
+        kept one is older than ``_READING_TTL_S`` or from another live
+        context, and with nothing kept one plain reading of each. Never
+        raises."""
         import time
         ctx = getattr(self._llm, "_ctx_ptr", None) if self._llm is not None else None
         kept = getattr(self, "_video_memory_kept", None)
         now = time.monotonic()
-        if kept is not None and kept[0] == ctx and now - kept[1] < self._READING_TTL_S:
-            return kept[2]
+        if not settle:
+            if kept is None or kept[0] != ctx or now - kept[1] >= self._READING_TTL_S:
+                self._settle_in_background()
+                kept = getattr(self, "_video_memory_kept", None)
+            if kept is not None:
+                return kept[2]
         try:
+            from localm.gpu_usage import other_processes_vram, process_paged_vram
             from localm.inference.backends.llamacpp.llama import (
                 _other_processes_vram, _paged_gpu_bytes)
-            got = (_paged_gpu_bytes(max), _other_processes_vram(max))
+            if settle:
+                got = (_paged_gpu_bytes(max), _other_processes_vram(max))
+            else:
+                import sys
+                got = (process_paged_vram() if sys.platform == "win32" else None,
+                       other_processes_vram())
         except Exception as exc:
             from localm.debuglog import logger as _dbg
             _dbg.debug("gguf worker: video memory reading failed (%s)", type(exc).__name__)
             got = (None, None)
-        self._video_memory_kept = (ctx, now, got)
+        if settle:
+            self._video_memory_kept = (ctx, now, got)
         return got
 
-    def _shared_gpu_bytes(self) -> Optional[int]:
-        """This process's video memory in shared system memory now
-        (:meth:`_video_memory_now`), or None when it cannot be read. Never
-        raises."""
-        paged = self._video_memory_now()[0]
+    def _settle_in_background(self) -> None:
+        """Start :meth:`_observe_budget` with a settled reading on a daemon
+        thread, unless one is running. Never raises."""
+        import threading
+        lock = getattr(self, "_settle_lock", None)
+        if lock is None:
+            lock = self._settle_lock = threading.Lock()
+        if not lock.acquire(blocking=False):
+            return
+
+        def _run():
+            try:
+                self._observe_budget(settle=True)
+            except Exception as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.debug("gguf worker: background video memory reading failed (%s)",
+                           type(exc).__name__)
+            finally:
+                lock.release()
+        try:
+            threading.Thread(target=_run, name="video-memory-reading", daemon=True).start()
+        except Exception:
+            lock.release()
+
+    def _shared_gpu_bytes(self, settle: bool = False) -> Optional[int]:
+        """This process's video memory in shared system memory
+        (:meth:`_video_memory_now`, read settled with *settle*), or None when
+        it cannot be read. Never raises."""
+        paged = self._video_memory_now(settle)[0]
         return int(paged.paged) if paged is not None and paged.paged is not None else None
 
-    def _vram_pushed_out(self) -> int:
+    def _vram_pushed_out(self, settle: bool = False) -> int:
         """Bytes of this model's video memory Windows holds in shared system
-        memory now instead of VRAM: this process's shared GPU memory now
-        (:meth:`_shared_gpu_bytes`) above its reading when the budget watch
-        started after the load (``_shared_at_load``). 0 off Windows, for a
-        load with no layer on the GPU, or when either reading is unmeasurable.
-        Never raises."""
+        memory now instead of VRAM: this process's shared GPU memory
+        (:meth:`_shared_gpu_bytes`, read settled with *settle*) above its
+        reading when the budget watch started after the load
+        (``_shared_at_load``). 0 off Windows, for a load with no layer on the
+        GPU, or when either reading is unmeasurable. Never raises."""
         base = getattr(self, "_shared_at_load", None)
         if base is None:
             return 0
-        now = self._shared_gpu_bytes()
+        now = self._shared_gpu_bytes(settle)
         return max(0, now - base) if now is not None else 0
 
-    def _observe_budget(self) -> None:
+    def _observe_budget(self, settle: bool = True) -> None:
         """Read the video memory budget and this process's video memory in
         shared system memory (``llama._paged_gpu_bytes``, without pinned host
         memory; None when it cannot be measured) into the budget tracker: as
         its new base when the live context changed since the last reading,
         else as a later reading. Logs at INFO when a budget drop pushed memory
-        out of VRAM. Never raises."""
+        out of VRAM. With *settle* False (a request's path) it never waits:
+        it uses the kept reading when that is for the live context, else it
+        starts a settled reading in the background and leaves the tracker as
+        it is (:meth:`_video_memory_now`). Never raises."""
         tracker = getattr(self, "_budget_tracker", None)
         llm = self._llm
         if tracker is None or llm is None:
             return
+        if not settle:
+            kept = getattr(self, "_video_memory_kept", None)
+            if kept is None or kept[0] != getattr(llm, "_ctx_ptr", None):
+                self._settle_in_background()
+                return
         from localm.debuglog import logger as _dbg
         try:
             from localm.gpu_usage import process_vram_budget
@@ -704,7 +754,7 @@ class GgufWorker(VramSizingMixin):
         except Exception as exc:
             _dbg.debug("gguf worker: video memory reading failed (%s)", type(exc).__name__)
             return
-        paged, others = self._video_memory_now()
+        paged, others = self._video_memory_now(settle)
         shared = paged.paged if paged is not None else None
         ctx = getattr(llm, "_ctx_ptr", None)
         if ctx != getattr(self, "_budget_ctx", None):

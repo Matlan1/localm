@@ -17,6 +17,7 @@ import collections
 import contextlib
 import ctypes
 import functools
+import math
 import os
 import re
 import statistics
@@ -4570,6 +4571,8 @@ class LlamaCpp:
         found = _logtap.compute_since(position) if ctx else None
         if found is not None:
             self._compute_measured[n_ctx] = found
+            while len(self._compute_measured) > self._COMPUTE_MEASURED_KEPT:
+                del self._compute_measured[next(iter(self._compute_measured))]
         return found
 
     def measure_breakdown(self, n_ctx: int):
@@ -4578,7 +4581,8 @@ class LlamaCpp:
         such a context is created: model, KV cache and recurrent state, and
         compute buffer bytes per buffer type, read from a context created on
         the metadata-only handle (:meth:`measure_compute_buffer`) and freed
-        again. The result is kept per *n_ctx*. ``figures`` is None, with the
+        again. The result is kept per *n_ctx*, the last
+        ``_COMPUTE_MEASURED_KEPT`` of them. ``figures`` is None, with the
         reason in ``why``, when no handle can be made, the context cannot be
         created or a check of the read failed; a failed check is logged once
         per reason at WARNING."""
@@ -4611,7 +4615,52 @@ class LlamaCpp:
                            "runtime, so sizing falls back to estimates: %s",
                            _runtime_name(), result.why)
         self._breakdown_measured[n_ctx] = result
+        while len(self._breakdown_measured) > self._COMPUTE_MEASURED_KEPT:
+            del self._breakdown_measured[next(iter(self._breakdown_measured))]
         return result
+
+    # Most compute buffer sizes measure_compute_buffer keeps, the oldest dropped first.
+    _COMPUTE_MEASURED_KEPT = 32
+
+    @staticmethod
+    def padded_cells(n_ctx: int) -> int:
+        """The cells llama.cpp creates for a context asked at *n_ctx* tokens."""
+        return (int(n_ctx) + 255) // 256 * 256
+
+    def compute_buffer_estimate(self, n_ctx: int) -> Optional[int]:
+        """The compute buffer bytes for a main context of *n_ctx* cells from
+        the sizes :meth:`measure_compute_buffer` measured so far, without
+        creating a context (:meth:`_along_measured`)."""
+        return self._along_measured(self._compute_measured or {}, n_ctx)
+
+    def context_bytes_estimate(self, n_ctx: int) -> Optional[int]:
+        """The device KV cache and recurrent state bytes of a main context of
+        *n_ctx* cells from the breakdowns :meth:`measure_breakdown` read so
+        far, without creating a context (:meth:`_along_measured`)."""
+        from . import _measured
+        sizes = {n: _measured.device_figures(read.figures).context
+                 for n, read in (self._breakdown_measured or {}).items()
+                 if read.figures is not None}
+        return self._along_measured(sizes, n_ctx)
+
+    def _along_measured(self, measured: dict, n_ctx: int) -> Optional[int]:
+        """The bytes for *n_ctx* cells from *measured* (bytes per context
+        size), sizes compared as :meth:`padded_cells`: the measured figure for
+        that cell count, else the straight line through the two measured cell
+        counts nearest to it, rounded up and at least the larger of the two
+        when it lies above both. None with fewer than two measured cell
+        counts."""
+        cells = {self.padded_cells(n): size for n, size in measured.items()}
+        at = self.padded_cells(n_ctx)
+        if at in cells:
+            return cells[at]
+        if len(cells) < 2:
+            return None
+        (a, fa), (b, fb) = sorted(sorted(cells.items(), key=lambda kv: abs(kv[0] - at))[:2])
+        value = fa + (fb - fa) * (at - a) / (b - a)
+        if at > b:
+            value = max(value, fb)
+        return int(math.ceil(value))
 
     def _probe_model(self):
         """The ``no_alloc`` handle of this model (:meth:`measure_compute_buffer`),

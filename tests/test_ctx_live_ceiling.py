@@ -120,7 +120,7 @@ class TestLiveCeiling:
         asked = []
         state = 200 * MIB
 
-        def _charge(self, n_ctx, current_ctx, gpu_layers):
+        def _charge(self, n_ctx, current_ctx, gpu_layers, measure=True):
             asked.append((n_ctx, current_ctx))
             return (n_ctx - current_ctx) * PER_TOKEN + state, PER_TOKEN, False
         monkeypatch.setattr(_sizing.VramSizingMixin, "_ctx_grow_charge", _charge)
@@ -136,7 +136,7 @@ class TestLiveCeiling:
         w = _worker(tmp_path, n_ctx=8192, window=16384)
         w._shared_at_load = 100 * 1024 ** 2
         shared = {"now": 100 * 1024 ** 2}
-        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda: shared["now"]))
+        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda *a: shared["now"]))
         assert w.live_context["ctx_ceiling"] == _kib(8192 + 3 * GIB // PER_TOKEN)
         shared["now"] += 2 * GIB
         assert w.live_context["ctx_ceiling"] == _kib(8192 + GIB // PER_TOKEN)
@@ -150,7 +150,7 @@ class TestLiveCeiling:
         w = _worker(tmp_path, n_ctx=8192, window=65536)
         w._shared_at_load = 0
         shared = {"now": 0}
-        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda: shared["now"]))
+        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda *a: shared["now"]))
         target = 8192 + (3 * GIB // 2) // PER_TOKEN
         assert w._check_context_fit(target, 8192, hint=False) is True
         shared["now"] = 2 * GIB
@@ -163,10 +163,10 @@ class TestLiveCeiling:
         from localm.inference.backends.llamacpp._worker import GgufWorker
         w = _worker(tmp_path)
         w._shared_at_load = base
-        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda: now))
+        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda *a: now))
         assert w._vram_pushed_out() == out
 
-    def test_the_gate_takes_the_larger_side_of_an_unsettled_reading_and_reuses_it(
+    def test_the_gate_takes_the_larger_side_of_an_unsettled_reading_and_a_request_reuses_it(
             self, tmp_path, monkeypatch):
         from localm.gpu_usage import PagedVram
         from localm.inference.backends.llamacpp import llama
@@ -178,10 +178,63 @@ class TestLiveCeiling:
         monkeypatch.setattr(llama, "_paged_gpu_bytes", _paged)
         monkeypatch.setattr(llama, "_other_processes_vram", lambda unsettled=min: None)
         w = _worker(tmp_path)
+        w._settle_in_background = lambda: None
         w._shared_at_load = GIB
-        assert w._vram_pushed_out() == 2 * GIB
+        assert w._vram_pushed_out(settle=True) == 2 * GIB
         assert w._vram_pushed_out() == 2 * GIB
         assert asked == [max]
+
+    def test_a_request_never_waits_for_a_settled_reading(self, tmp_path, monkeypatch):
+        import time
+
+        from localm.gpu_usage import PagedVram
+        from localm.inference.backends.llamacpp import llama
+
+        def _slow(unsettled=min):
+            time.sleep(0.5)
+            return PagedVram(3 * GIB, 0, 0, 0, "")
+        monkeypatch.setattr(llama, "_paged_gpu_bytes", _slow)
+        monkeypatch.setattr(llama, "_other_processes_vram", lambda unsettled=min: None)
+        w = _worker(tmp_path)
+        started = []
+        w._settle_in_background = lambda: started.append(1)
+        w._shared_at_load = GIB
+        w._video_memory_kept = (w._llm._ctx_ptr, 0.0, (PagedVram(2 * GIB, 0, 0, 0, ""), None))
+        t0 = time.monotonic()
+        assert w._vram_pushed_out() == GIB
+        assert time.monotonic() - t0 < 0.1
+        assert started == [1]
+
+    def test_with_nothing_kept_a_request_takes_one_plain_reading(self, tmp_path, monkeypatch):
+        import sys
+
+        from localm.gpu_usage import PagedVram
+        from localm.inference.backends.llamacpp import llama
+        monkeypatch.setattr(sys, "platform", "win32")
+        settled = []
+        monkeypatch.setattr(llama, "_paged_gpu_bytes", lambda u=min: settled.append(1))
+        monkeypatch.setattr(llama, "_other_processes_vram", lambda u=min: settled.append(1))
+        monkeypatch.setattr("localm.gpu_usage.process_paged_vram",
+                            lambda: PagedVram(5 * GIB, 0, 0, 0, ""))
+        monkeypatch.setattr("localm.gpu_usage.other_processes_vram", lambda: GIB)
+        w = _worker(tmp_path)
+        w._settle_in_background = lambda: None
+        w._shared_at_load = GIB
+        assert w._vram_pushed_out() == 4 * GIB
+        assert settled == [] and getattr(w, "_video_memory_kept", None) is None
+
+    def test_the_ceiling_window_creates_no_measuring_context_once_two_sizes_are_known(
+            self, tmp_path, ram):
+        ram["available"] = 0
+        ram["vram"] = GIB
+        made = []
+        w = _worker(tmp_path, n_ctx=8192, window=16384,
+                    measure_compute_buffer=lambda n: made.append(n) or n * 5000,
+                    compute_buffer_bytes=lambda: 0)
+        known = {8192: 8192 * 5000, 12288: 12288 * 5000}
+        w._llm.compute_buffer_estimate = lambda n: known.get(n) or n * 5000
+        assert w.live_context["ctx_ceiling"] > 8192
+        assert made == []
 
     def test_the_shared_gpu_memory_at_load_is_read_when_the_budget_watch_starts(
             self, tmp_path, monkeypatch):
@@ -192,7 +245,7 @@ class TestLiveCeiling:
         monkeypatch.setattr("localm.gpu_usage.BudgetWatch",
                             lambda cb: SimpleNamespace(start=lambda: False))
         monkeypatch.setattr(GgufWorker, "_observe_budget", lambda self: None)
-        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda: 7 * GIB))
+        monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda *a: 7 * GIB))
         w = _worker(tmp_path)
         w._start_budget_watch()
         assert w._shared_at_load == 7 * GIB
@@ -529,3 +582,40 @@ class TestDraftKvInRam:
                             lambda: (64 * GIB, room + CTX_RAM_MARGIN_BYTES))
         assert w.ram_holds_context(8192 + 999, True, 0, 8192, True) == "fits"
         assert w.ram_holds_context(8192 + 1001, True, 0, 8192, True) == "no"
+
+
+class TestComputeBufferEstimate:
+    def _llm(self, measured):
+        from localm.inference.backends.llamacpp.llama import LlamaCpp
+        llm = LlamaCpp.__new__(LlamaCpp)
+        llm._compute_measured = dict(measured)
+        return llm
+
+    def test_a_measured_size_is_answered_as_measured(self):
+        assert self._llm({8192: 100, 16384: 200}).compute_buffer_estimate(8192) == 100
+
+    def test_between_two_sizes_it_follows_the_line(self):
+        assert self._llm({8192: 100, 16384: 200}).compute_buffer_estimate(12288) == 150
+
+    def test_above_the_sizes_it_follows_the_line_and_never_falls(self):
+        assert self._llm({8192: 100, 16384: 200}).compute_buffer_estimate(24576) == 300
+        assert self._llm({8192: 300, 16384: 200}).compute_buffer_estimate(24576) == 200
+
+    def test_with_fewer_than_two_sizes_there_is_no_estimate(self):
+        assert self._llm({8192: 100}).compute_buffer_estimate(12288) is None
+        assert self._llm({}).compute_buffer_estimate(12288) is None
+
+    def test_the_measured_sizes_kept_are_bounded(self, monkeypatch):
+        from localm.inference.backends.llamacpp import llama
+        llm = self._llm({})
+        llm._probe_model = lambda: 1
+        llm._main_context_params = lambda n, kqv: None
+        llm._verbose = True
+        monkeypatch.setattr(llama.api, "llama_init_from_model", lambda probe, cp: 1)
+        monkeypatch.setattr(llama.api, "llama_free", lambda ctx: None)
+        monkeypatch.setattr(llama._logtap, "mark", lambda: 0)
+        monkeypatch.setattr(llama._logtap, "compute_since", lambda pos: 1000)
+        for n in range(1, 41):
+            llm.measure_compute_buffer(n * 1024)
+        assert len(llm._compute_measured) == llama.LlamaCpp._COMPUTE_MEASURED_KEPT
+        assert min(llm._compute_measured) == 9 * 1024

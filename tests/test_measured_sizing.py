@@ -9,10 +9,12 @@ from __future__ import annotations
 import io
 import json
 import logging
+from types import SimpleNamespace
 
 import pytest
 
 from localm.inference.backends.gguf import GgufBackend
+from localm.inference.backends.llamacpp import _breakdown as bd
 from localm.inference.backends.llamacpp import _loader, _measured
 from localm.inference.backends.llamacpp._measured import Measured
 from localm.inference.backends.llamacpp._sizing import VramSizingMixin
@@ -1103,3 +1105,38 @@ def test_a_count_of_every_layer_is_answered_as_the_full_offload(sized, monkeypat
     monkeypatch.setattr(sized, "_measured_read", lambda count, moe, tokens: Measured(1, 1, 1, 0))
     layers, _figures = sized._measured_layer_fit(10 ** 12, 40, 0)
     assert layers == sized._DEFAULT_GPU_LAYERS
+
+
+class _Padded(_Llm):
+    """A runtime that creates cells in steps of 256, as llama.cpp does."""
+
+    def measure_breakdown(self, n):
+        self.asked.append(n)
+        return _Breakdown((n + 255) // 256 * 256 // 64)
+
+
+def test_the_per_token_figure_counts_the_cells_the_runtime_creates(tmp_path):
+    b = _grow_backend(tmp_path, _Padded())
+    charge, per_token, _in_ram = b._ctx_grow_charge(8193, 8192, 99)
+    assert charge == 4 * MIB and per_token == MIB // 64
+
+
+def test_the_window_reads_the_charge_without_creating_a_context(tmp_path, monkeypatch):
+    class Read(_Llm):
+        def context_bytes_estimate(self, n):
+            return n // 64 * MIB
+    llm = Read()
+    b = _grow_backend(tmp_path, llm)
+    charge, per_token, _in_ram = b._ctx_grow_charge(8192, 4096, 99, measure=False)
+    assert charge == 64 * MIB and per_token == MIB // 64 and llm.asked == []
+
+
+def test_context_bytes_are_estimated_from_two_read_sizes():
+    from localm.inference.backends.llamacpp.llama import LlamaCpp
+    llm = LlamaCpp.__new__(LlamaCpp)
+    read = SimpleNamespace(figures={"ROCm0": bd.BufferFigures(0, 1000, 0)})
+    wider = SimpleNamespace(figures={"ROCm0": bd.BufferFigures(0, 3000, 0)})
+    llm._breakdown_measured = {4096: read}
+    assert llm.context_bytes_estimate(8192) is None
+    llm._breakdown_measured = {4096: read, 4097: wider}
+    assert llm.context_bytes_estimate(4608) == 5000

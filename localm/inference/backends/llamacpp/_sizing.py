@@ -2386,7 +2386,7 @@ class VramSizingMixin:
         # Combined split budget first (per-layer KV spreads across the split
         # devices with the weights - see _check_vram). Inside the worker the
         # helper answers (None, None, 0) without probing.
-        free = self._free_vram_to_grow()
+        free = self._free_vram_to_grow(settle=True)
         if free is None:
             return None  # can't measure (no torch / no GPU) - keep the default (VRAM)
         parts = self._ctx_grow_charge(n_ctx, current_ctx, gpu_layers)
@@ -2446,7 +2446,8 @@ class VramSizingMixin:
                    free, charge, free - charge, after if after is not None else -1, logged)
 
     def _ctx_grow_charge(self, n_ctx: int, current_ctx: int,
-                         gpu_layers: int) -> Optional[tuple[int, int, bool]]:
+                         gpu_layers: int, measure: bool = True
+                         ) -> Optional[tuple[int, int, bool]]:
         """``(kv_charge, per_token, kv_in_ram)`` for growing the live context to
         *n_ctx* tokens with *gpu_layers* layers on the GPU: the bytes of KV
         cache that must newly land in VRAM (the compute buffer is
@@ -2461,8 +2462,9 @@ class VramSizingMixin:
 
         The figures are the runtime's own for the contexts involved
         (:meth:`_ctx_grow_measured`) where the loaded model can read them; else
-        the estimate: the KV bytes per token of the layers on the GPU."""
-        measured = self._ctx_grow_measured(n_ctx, current_ctx)
+        the estimate: the KV bytes per token of the layers on the GPU. With
+        *measure* False no context is created to read them."""
+        measured = self._ctx_grow_measured(n_ctx, current_ctx, measure)
         if measured is not None:
             return measured
         # Only the offloaded layers keep their KV in VRAM, so a partial load is
@@ -2479,54 +2481,73 @@ class VramSizingMixin:
         charge = n_ctx * per_token if kv_in_ram else (n_ctx - current) * per_token
         return charge, per_token, kv_in_ram
 
-    def _ctx_grow_measured(self, n_ctx: int, current_ctx: int
+    def _ctx_grow_measured(self, n_ctx: int, current_ctx: int,
+                           measure: bool = True
                            ) -> Optional[tuple[int, int, bool]]:
         """:meth:`_ctx_grow_charge` from the runtime's memory breakdown of a
         context of *n_ctx* cells and of the live one (``LlamaCpp.measure_breakdown``:
         KV cache and recurrent state on the device, of the layers that are on
-        it), plus the draft context's KV cache per token. None when the loaded
-        model cannot be asked, a read fails, or the model keeps no KV cache on
-        the device; the caller then charges its estimate. Never raises."""
+        it), plus the draft context's KV cache per token. With *measure* False
+        the figures come from the breakdowns already read
+        (``LlamaCpp.context_bytes_estimate``). Cell counts are llama.cpp's
+        padded ones (``LlamaCpp.padded_cells``). None when the loaded model
+        cannot be asked, a read fails, fewer than two sizes were read for an
+        estimate, or the model keeps no KV cache on the device; the caller
+        then charges its estimate. Never raises."""
         llm = getattr(self, "_llm", None)
-        measure: Any = getattr(llm, "measure_breakdown", None)
-        if not callable(measure):
+        read: Any = getattr(llm, "measure_breakdown" if measure
+                            else "context_bytes_estimate", None)
+        if not callable(read):
             return None
         from . import _measured
+        from .llama import LlamaCpp
         kv_in_ram = getattr(llm, "_offload_kqv", True) is False
         current = max(int(current_ctx), self.n_ctx)
-        try:
-            target: Any = measure(int(n_ctx))
-            live: Any = None if kv_in_ram else measure(current)
-            if target.figures is None or (live is not None and live.figures is None):
+        def context_bytes(cells: int) -> Optional[int]:
+            got: Any = read(cells)
+            if not measure:
+                return got
+            if got.figures is None:
                 return None
-            target_bytes = _measured.device_figures(target.figures).context
-            live_bytes = 0 if live is None else _measured.device_figures(live.figures).context
+            return _measured.device_figures(got.figures).context
+        try:
+            target_bytes = context_bytes(int(n_ctx))
+            live_bytes = 0 if kv_in_ram else context_bytes(current)
+            if target_bytes is None or live_bytes is None:
+                return None
         except Exception as exc:
             from localm.debuglog import logger as _dbg
             _dbg.debug("context growth not read from the runtime (%s)", type(exc).__name__)
             return None
-        cells = int(n_ctx) - (0 if kv_in_ram else current)
+        cells = (LlamaCpp.padded_cells(n_ctx)
+                 - (0 if kv_in_ram else LlamaCpp.padded_cells(current)))
         charge = max(0, target_bytes - live_bytes)
         if charge <= 0 or cells <= 0:
             return None
         spec = self._spec_kv_per_token()
         return charge + spec * cells, charge // cells + spec, kv_in_ram
 
-    def _compute_growth_bytes(self, n_ctx: int) -> int:
+    def _compute_growth_bytes(self, n_ctx: int, measure: bool = True) -> int:
         """Bytes the compute buffer of a context of *n_ctx* tokens adds to the
         live context's: the buffer llama.cpp reserves for *n_ctx* cells,
         measured before the context is created (``LlamaCpp.measure_compute_buffer``),
         less the live context's logged one (all of it when that was not logged),
-        never below 0. 0 when the target cannot be measured, with one WARNING
-        per load: the charge is then the KV cache alone. Never raises."""
+        never below 0. With *measure* False it creates no measuring context
+        when the sizes measured so far give an estimate
+        (``LlamaCpp.compute_buffer_estimate``). 0 when the target cannot be
+        measured, with one WARNING per load: the charge is then the KV cache
+        alone. Never raises."""
         llm = getattr(self, "_llm", None)
-        measure = getattr(llm, "measure_compute_buffer", None)
-        if not callable(measure):
+        measure_fn = getattr(llm, "measure_compute_buffer", None)
+        if not callable(measure_fn):
             return 0
         target: Optional[int]
         live: Optional[int]
         try:
-            found = measure(int(n_ctx))
+            estimate = getattr(llm, "compute_buffer_estimate", None)
+            found = estimate(int(n_ctx)) if not measure and callable(estimate) else None
+            if found is None:
+                found = measure_fn(int(n_ctx))
             logged = getattr(llm, "compute_buffer_bytes", lambda: None)()
             target = found if isinstance(found, int) else None
             live = logged if isinstance(logged, int) else None
@@ -2728,23 +2749,23 @@ class VramSizingMixin:
             return "fits_without_carry"
         return "no"
 
-    def _vram_pushed_out(self) -> int:
+    def _vram_pushed_out(self, settle: bool = False) -> int:
         """Bytes of the loaded model's video memory Windows holds in shared
-        system memory now instead of VRAM. 0 here; the GGUF worker answers
-        it from its own readings."""
+        system memory now instead of VRAM, read settled with *settle*. 0
+        here; the GGUF worker answers it from its own readings."""
         return 0
 
-    def _free_vram_to_grow(self) -> Optional[int]:
+    def _free_vram_to_grow(self, settle: bool = False) -> Optional[int]:
         """Free VRAM a live context may grow into: the split budget first,
-        else :meth:`_free_vram_bytes`, less :meth:`_vram_pushed_out` (at
-        least 0). None when free VRAM cannot be read. Logs the subtraction
-        at DEBUG when something is pushed out."""
+        else :meth:`_free_vram_bytes`, less :meth:`_vram_pushed_out` (read
+        settled with *settle*; at least 0). None when free VRAM cannot be
+        read. Logs the subtraction at DEBUG when something is pushed out."""
         free, _total, _devices = self._split_free_total_bytes()
         if free is None:
             free = self._free_vram_bytes()
         if free is None:
             return None
-        out = int(self._vram_pushed_out() or 0)
+        out = int(self._vram_pushed_out(settle) or 0)
         if out > 0:
             from localm.debuglog import logger as _dbg
             _dbg.debug("free-vram to grow: %d free less %d of this model pushed out of "
@@ -2771,7 +2792,8 @@ class VramSizingMixin:
         free = self._free_vram_to_grow()
         if free is None:
             return None
-        parts = self._ctx_grow_charge(int(live_n_ctx), int(live_n_ctx), gpu_layers)
+        parts = self._ctx_grow_charge(int(live_n_ctx), int(live_n_ctx), gpu_layers,
+                                      measure=False)
         if parts is None:
             return None
         per_token = parts[1]
@@ -2781,13 +2803,13 @@ class VramSizingMixin:
         for _ in range(4):
             if window <= live:
                 return max(0, window)
-            grown = self._ctx_grow_charge(window, live, gpu_layers)
+            grown = self._ctx_grow_charge(window, live, gpu_layers, measure=False)
             if grown is None:
                 return None
             kv_charge, _per_token, charged_whole = grown
             if not live_offload_kqv and not charged_whole:
                 kv_charge += live * per_token
-            charge = kv_charge + self._compute_growth_bytes(window)
+            charge = kv_charge + self._compute_growth_bytes(window, measure=False)
             if grow_fits(charge, int(free)):
                 return window
             over = charge - int(free)
