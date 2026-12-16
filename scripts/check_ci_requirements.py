@@ -7,7 +7,9 @@ Two checks, both read only:
               .github/requirements/README.md into a temporary directory and
               compares it with the committed file, ignoring the two header lines
               that record the output path. A difference means the committed set
-              no longer matches what the commands produce today.
+              no longer matches what the commands produce today. With
+              ``--keep-pins`` the committed versions are kept where they still
+              satisfy the inputs, so a newer release of a package is no drift.
   advisories  Looks up every pinned name==version in the OSV database (which
               includes the GitHub advisory database) and reports each one that
               has an advisory. A local version label such as ``+cpu`` is dropped
@@ -75,8 +77,13 @@ def _run(cmd: list[str], *, cwd: Path, stdin: str | None = None) -> None:
         raise CheckError(f"{' '.join(cmd)} failed: {exc.stderr.strip()[-600:]}") from exc
 
 
-def regenerate(workdir: Path, uv: str = "uv") -> dict[str, str]:
-    """Rebuild every committed set in *workdir* and return the texts by file name."""
+def regenerate(workdir: Path, uv: str = "uv",
+               keep: dict[str, str] | None = None) -> dict[str, str]:
+    """Rebuild every committed set in *workdir* and return the texts by file name.
+    *keep* maps file names to the sets whose versions uv keeps where they still
+    satisfy the inputs; without it every version is resolved anew."""
+    for name, text in (keep or {}).items():
+        (workdir / name).write_text(text, encoding="utf-8")
     torch_pins = pins((REQUIREMENTS / "torch-cpu.txt").read_text(encoding="utf-8"))
     _run([uv, "pip", "compile", "-", "--no-config", "--no-emit-package", "setuptools",
           "--generate-hashes", "--emit-index-url", *_PLATFORM,
@@ -140,6 +147,8 @@ def advisories(found: dict[str, str],
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--only", choices=("drift", "advisories"))
+    parser.add_argument("--keep-pins", action="store_true",
+                        help="drift: keep the committed versions that still satisfy the inputs")
     parser.add_argument("--requirements-dir", type=Path, default=REQUIREMENTS,
                         help="read the committed sets from this directory")
     args = parser.parse_args(argv)
@@ -152,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
             if uv is None:
                 raise CheckError("uv is not installed")
             with tempfile.TemporaryDirectory() as tmp:
-                fresh = regenerate(Path(tmp), uv)
+                fresh = regenerate(Path(tmp), uv, committed if args.keep_pins else None)
             for name in SETS:
                 lines = drift(committed[name], fresh[name])
                 if lines:

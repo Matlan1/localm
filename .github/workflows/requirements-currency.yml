@@ -7,13 +7,16 @@ name: requirements currency
 #                    commands in .github/requirements/README.md and FAILS when a
 #                    regenerated file differs from the committed one, or when the
 #                    OSV database (which includes the GitHub advisory database)
-#                    lists an advisory against any pinned version.
+#                    lists an advisory against any pinned version. On a push and a
+#                    pull_request the committed versions are kept where they still
+#                    satisfy the inputs (--keep-pins); the weekly run and
+#                    workflow_dispatch compare with the newest versions.
 #
 # Runs on pushes to master that touch the sets, their inputs or this check, on a
 # weekly cron, and on workflow_dispatch. On a pull_request that changes a set, the
 # check or this workflow it runs the drift comparison only (no advisory lookup, so
 # an advisory published against an unrelated pin cannot turn an unrelated PR red):
-# a PR that edits a set must leave it equal to a fresh regeneration. Reads only: no
+# a PR that edits a set must leave it equal to a regeneration of its own versions. Reads only: no
 # write permission, nothing opened or merged. A red run reaches the merge actor
 # through the workflow-failure notification and the commit's red status.
 #
@@ -68,7 +71,9 @@ jobs:
         run: |
           only=()
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            only=(--only drift)
+            only=(--only drift --keep-pins)
+          elif [ "$EVENT_NAME" = "push" ]; then
+            only=(--keep-pins)
           fi
           set +e
           python scripts/check_ci_requirements.py "${only[@]}"

@@ -111,6 +111,23 @@ def test_regenerate_feeds_the_torch_compile_both_committed_torch_pins(monkeypatc
     assert compiles == [f"torch=={committed['torch']}\ntorchvision=={committed['torchvision']}\n"]
 
 
+@pytest.mark.parametrize("flag, kept", [([], False), (["--keep-pins"], True)])
+def test_keep_pins_hands_uv_the_committed_sets(monkeypatch, flag, kept):
+    seen = {}
+
+    def fake_run(cmd, *, cwd, stdin=None):
+        out = Path(cmd[cmd.index("-o") + 1])
+        if out.name in mod.SETS:
+            seen[out.name] = (cwd / out).is_file()
+            if not seen[out.name]:
+                (cwd / out).write_text("click==0.0.1\n", encoding="utf-8")
+
+    monkeypatch.setattr(mod, "_run", fake_run)
+    monkeypatch.setattr(mod.shutil, "which", lambda _name: "uv")
+    assert mod.main(["--only", "drift", *flag]) == (0 if kept else 1)
+    assert seen == dict.fromkeys(mod.SETS, kept)
+
+
 def test_drift_ignores_only_the_header_lines_that_record_the_output_path():
     other_path = SAMPLE.replace("/tmp/aaa/x.txt", "/var/zzz/y.txt")
     assert mod.drift(SAMPLE, other_path) == []
