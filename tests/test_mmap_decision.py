@@ -1281,7 +1281,7 @@ class TestMachinesOfEveryCommonSize:
         (8, 6, 12, 3, "fits_ram"), (8, 3, 12, 5, "fits_commit"),
         (8, 3, 12, 6.5, "exceeds_ram"), (8, 3, 12, 6, "fits_commit"),
         (16, 6, 20, 12, "fits_commit"), (16, 6, 20, 14, "fits_commit"),
-        (16, 6, 20, 14.1, "exceeds_ram"), (16, 12, 14, 12, "exceeds_ram"),
+        (16, 6, 20, 14.1, "exceeds_ram"), (16, 12, 13, 12, "exceeds_ram"),
         (32, 16.6, 38.3, 16.55, "fits_commit"), (32, 12, 40, 28.8, "fits_commit"),
         (32, 12, 40, 30.5, "exceeds_ram"), (32, 12, 20, 18.5, "exceeds_ram"),
         (64, 30, 90, 40, "fits_commit"), (64, 30, 90, 62.1, "exceeds_ram")])

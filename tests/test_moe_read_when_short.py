@@ -325,6 +325,7 @@ def test_commit_available_off_windows_is_available_ram_plus_free_swap(monkeypatc
     monkeypatch.setattr(sysstats.sys, "platform", "linux")
 
     class _Vm:
+        total = 16 * GiB
         available = 5 * GiB
 
     class _Sw:
