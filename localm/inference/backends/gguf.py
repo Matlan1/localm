@@ -787,6 +787,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         if getattr(self, "spec_source", None) == "draft" and self.spec_draft_model:
             read.append(str(self.spec_draft_model))
         for path in read:
+            reason = gguf_repack.unconvertible_message(path)
+            if reason:
+                raise UnsupportedModelRoleError(reason)
             if gguf_repack.needs_conversion(Path(path)):
                 raise UnsupportedModelRoleError(gguf_repack.needs_conversion_message(path))
         # Place the draft model before the target's GPU layers are sized.

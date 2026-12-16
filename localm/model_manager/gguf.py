@@ -4142,7 +4142,7 @@ def _scan_tensor_data(f, regions, rules, report, advance, Finding, HIGH: str) ->
         if _dead_bytes.MEDIUM in entry["found"]:
             count = entry["found"][_dead_bytes.MEDIUM][0]
             more = "at least " if entry["capped"] else ""
-            report.not_judged.append(
+            report.checked.append(
                 f"{label}: {more}{count} block(s) hold content behind a zero scale, as quantizers "
                 "also write for weights too small for their scale; the scan cannot tell that "
                 "from hidden data, so it is counted, not a finding")

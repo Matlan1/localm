@@ -735,6 +735,7 @@ class TestClientSuppliedStringsAreGuarded:
         assert "could not check everything" in _text(reply)
         load.assert_called_once_with("pm")
 
+    @pytest.mark.usefixtures("loader_accepts")
     def test_pull_model_with_a_clean_model_loads(self, all_tools, monkeypatch, tmp_path):
         from localm.config import load_registry
         from localm.model_manager import model_scan

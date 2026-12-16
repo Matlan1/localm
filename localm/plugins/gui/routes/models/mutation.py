@@ -136,6 +136,10 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             raise HTTPException(409, refusal)
         source = Path(ep)
         loop = asyncio.get_running_loop()
+        reason = await loop.run_in_executor(get_plugin_executor(),
+                                            gguf_repack.unconvertible_message, source)
+        if reason:
+            raise HTTPException(409, reason)
         if not await loop.run_in_executor(get_plugin_executor(),
                                           gguf_repack.needs_conversion, source):
             raise HTTPException(409, refusal)

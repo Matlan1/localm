@@ -22,6 +22,7 @@ SEVERITY_MEDIUM = "medium"
 VERDICT_CLEAN = "clean"
 VERDICT_FINDINGS = "findings"
 VERDICT_INCOMPLETE = "incomplete"
+VERDICT_PARTIAL = "partial"
 
 # Bumped when a check or the stored record changes, so a stored result from an
 # older scanner reads as stale.
@@ -84,6 +85,8 @@ class ScanReport:
             return VERDICT_FINDINGS
         if self.incomplete:
             return VERDICT_INCOMPLETE
+        if self.not_judged:
+            return VERDICT_PARTIAL
         return VERDICT_CLEAN
 
     def merge(self, other: ScanReport) -> None:

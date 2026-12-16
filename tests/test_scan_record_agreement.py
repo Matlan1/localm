@@ -71,6 +71,9 @@ INCONSISTENT = {
     "incomplete with no note": _with("incomplete", incomplete=[]),
     "incomplete with a finding": _with("incomplete", findings=F, finding_count=1, severity=SEVERITY_HIGH),
     "incomplete with a count": _with("incomplete", finding_count=2),
+    "clean with a check not made": _with("clean", not_judged=["x"]),
+    "partly checked with no check named": _with("clean with checks not made", not_judged=[]),
+    "partly checked with a finding": _with("clean with checks not made", findings=F, finding_count=1),
     "pending with a count": _with("clean", verdict=model_scan.VERDICT_PENDING, finding_count=1),
     "pending with a note": _with("clean", verdict=model_scan.VERDICT_PENDING, incomplete=["i"]),
 }
@@ -123,3 +126,32 @@ def test_a_record_an_older_scanner_stored_with_the_sampled_verdict_reads_as_not_
     assert summary == {"state": "stale"}
     assert model_scan.state_words(summary) == ("not scanned", "dim")
     assert model_scan.problem_state(summary) is None
+
+
+def test_a_check_that_was_not_made_reads_as_partly_checked_on_every_surface(tmp_path):
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors(), template="{{ messages }}")
+    report = ScanReport(path=str(path), not_judged=["the tensors it uses were not compared"])
+    rec = model_scan.result_record(report, model_scan.file_stamp(path))
+    entry = {"path": str(path), model_scan.INTEGRITY_KEY: rec}
+    summary = model_scan.integrity_summary(entry, path)
+    assert rec["verdict"] == "partial" and summary["not_judged"] == report.not_judged
+    assert model_scan.state_words(summary) == ("partly checked", "dim")
+    assert model_scan.problem_state(summary) is None and model_scan.pick_warning(entry, path, "m") is None
+
+
+@pytest.mark.parametrize("report, stays", [
+    (REPORTS["one finding"], True), (REPORTS["incomplete"], True),
+    (REPORTS["clean"], False), (REPORTS["clean with checks not made"], False),
+])
+def test_a_new_scanner_keeps_showing_a_problem_and_forgets_only_that_nothing_was_found(tmp_path, report, stays):
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors(), template="{{ messages }}")
+    rec = model_scan.result_record(report, model_scan.file_stamp(path))
+    rec["scanner"] = model_scan.SCANNER_VERSION - 1
+    entry = {"path": str(path), model_scan.INTEGRITY_KEY: rec}
+    state, shown = model_scan.integrity_state(entry, path)
+    assert state == (model_scan.STATE_FRESH if stays else model_scan.STATE_STALE)
+    assert shown.get("outdated", False) is stays
+    if stays:
+        assert model_scan.load_warning_for(entry, path, "m")
+        path.write_bytes(path.read_bytes() + bytes(8))
+        assert model_scan.integrity_state(entry, path)[0] == model_scan.STATE_STALE

@@ -27,7 +27,7 @@ from . import folder_code
 from .gguf import PRISMML_TYPES, _starts_with_gguf_magic, scan_gguf, split_gguf_parts
 from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
                             VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
-                            Finding, ScanReport, exception_reason, lint_all_into)
+                            VERDICT_PARTIAL, Finding, ScanReport, exception_reason, lint_all_into)
 from .weight_scan import (PICKLE_SUFFIXES, SAFETENSORS_SUFFIXES, scan_checkpoint,
                           scan_safetensors)
 
@@ -38,7 +38,7 @@ ACK_KEY = "integrity_ack"
 # is interrupted.
 VERDICT_PENDING = "pending"
 _VERDICTS = frozenset({VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
-                       VERDICT_PENDING})
+                       VERDICT_PARTIAL, VERDICT_PENDING})
 
 # States of a stored record (``integrity_state``).
 STATE_FRESH = "fresh"
@@ -98,9 +98,42 @@ def _pickled_bin(path: Path) -> bool:
                                                                           b"\x04", b"\x05"))
 
 
+def _indexed_files(folder: Path) -> set:
+    """The files the ``*.index.json`` weight maps under *folder* name, resolved."""
+    named: set = set()
+    for index in folder.rglob("*.index.json"):
+        try:
+            weight_map = json.loads(index.read_text(encoding="utf-8"))["weight_map"]
+            named.update((index.parent / str(n)).resolve() for n in weight_map.values())
+        except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError,
+                RecursionError):
+            continue  # _missing_shards reports an index that cannot be read.
+    return named
+
+
+def _split_weights(folder: Path) -> tuple[list[Path], list[Path]]:
+    """``(checked, unread)`` weight files under *folder*, each in a stable order.
+
+    A pickled file is read by a model loader only under a name the model libraries give
+    weights (``_PICKLED_BIN_NAMES`` with ``.bin``) or when a weight index names it. Every
+    other pickled file beside such weights (a trainer's arguments and optimizer state) is
+    ``unread``. A folder with no weights of another kind has its pickled files checked."""
+    found = sorted(p for p in folder.rglob("*") if p.is_file() and _named_kind(p))
+    indexed = _indexed_files(folder)
+
+    def _read(p: Path) -> bool:
+        return (_named_kind(p) != "checkpoint" or p.resolve() in indexed
+                or (p.suffix.lower() == ".bin" and p.name.lower().startswith(_PICKLED_BIN_NAMES)))
+
+    checked = [p for p in found if _read(p)]
+    if not checked:
+        return found, []
+    return checked, [p for p in found if not _read(p)]
+
+
 def _folder_weights(folder: Path) -> list[Path]:
     """Every weight file the scan checks under *folder*, in a stable order."""
-    return sorted(p for p in folder.rglob("*") if p.is_file() and _named_kind(p))
+    return _split_weights(folder)[0]
 
 
 def scannable(path: Path) -> bool:
@@ -177,7 +210,7 @@ def _trust_setting() -> bool:
         return False
 
 
-def _scan_folder_code(folder: Path, report: ScanReport) -> None:
+def _scan_folder_code(folder: Path, report: ScanReport, unread: tuple = ()) -> None:
     """Add to *report* what *folder* carries that can run as code, read without
     running anything. Code that will run when the model loads is a finding; code
     localm will not run is listed in ``checked``."""
@@ -213,10 +246,11 @@ def _scan_folder_code(folder: Path, report: ScanReport) -> None:
     if found.adapter_base:
         report.checked.append(f"adapter: transformers fetches its base model {found.adapter_base!r} "
                               "from the Hugging Face Hub when it is not a local folder")
-    if found.unloaded_files:
+    unloaded = [*found.unloaded_files, *(p.relative_to(folder).as_posix() for p in unread)]
+    if unloaded:
         report.checked.append("files localm never loads and did not check: "
-                              + folder_code.listed(found.unloaded_files))
-    if not (found.ships_code or found.adapter_base or found.unloaded_files):
+                              + folder_code.listed(unloaded))
+    if not (found.ships_code or found.adapter_base or unloaded):
         report.checked.append("folder code: none found")
 
 
@@ -329,8 +363,8 @@ def scan_model_path(path: Path, progress=None) -> ScanReport:
             linted = lint_all_into(report, _hf_templates(path, report))
             report.checked.append(f"chat templates linted: {linted}")
             _missing_shards(path, report)
-            _scan_folder_code(path, report)
-            parts = _folder_weights(path)
+            parts, unread = _split_weights(path)
+            _scan_folder_code(path, report, tuple(unread))
         elif _weight_kind(path) == "gguf":
             parts = _gguf_parts(path)
         else:
@@ -444,7 +478,8 @@ def _record_valid(rec) -> bool:
     or severity and a count of 0; ``findings`` carries at least one stored
     finding, a severity, and a count that equals the stored findings or, when
     the stored list was cut at its maximum, exceeds them; ``incomplete`` carries
-    a note, with no findings."""
+    a note, with no findings; ``partial`` carries a ``not_judged`` note, with no
+    findings and no ``incomplete`` note."""
     verdict = rec.get("verdict") if isinstance(rec, dict) else None
     if not isinstance(verdict, str) or verdict not in _VERDICTS:
         return False
@@ -471,6 +506,10 @@ def _record_valid(rec) -> bool:
         return False
     if verdict == VERDICT_INCOMPLETE:
         return bool(incomplete)
+    if verdict == VERDICT_PARTIAL:
+        return bool(rec.get("not_judged")) and not incomplete
+    if verdict == VERDICT_CLEAN:
+        return not incomplete and not rec.get("not_judged")
     return not incomplete
 
 
@@ -488,28 +527,41 @@ def _loader_now(recorded: Optional[str]) -> Optional[str]:
         return "unreadable"
 
 
+def _keeps_a_problem(rec: dict, path: Optional[Path]) -> bool:
+    """Whether *rec* reports findings or an unfinished check of files that are still as it saw
+    them. Such a record stays shown until a new scan replaces it."""
+    return (_record_valid(rec) and rec["verdict"] in (VERDICT_FINDINGS, VERDICT_INCOMPLETE)
+            and (path is None or stamp_current(path, rec.get("stamp"))))
+
+
 def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple[str, Optional[dict]]:
     """``(state, record)`` of the integrity record on registry *entry*:
     ``missing`` (none), ``unreadable`` (not the shape this localm writes),
     ``stale`` (another scanner version, or with *path* given the files changed
     since), ``pending`` (a scan started and did not finish), or ``fresh``.
     *record* is the stored dict for every state but ``missing`` and
-    ``unreadable``. Never raises."""
+    ``unreadable``. A record with findings or an unfinished check of unchanged files stays
+    ``fresh`` after the scanner, the loader or the own-code setting changed, and then carries
+    ``outdated`` (True): only a result with nothing found goes ``stale`` for those. Never
+    raises."""
     rec = entry.get(INTEGRITY_KEY) if isinstance(entry, dict) else None
     if rec is None:
         return STATE_MISSING, None
     if not isinstance(rec, dict):
         return STATE_UNREADABLE, None
     if rec.get("scanner") != SCANNER_VERSION:
+        if _keeps_a_problem(rec, path):
+            return STATE_FRESH, {**rec, "outdated": True}
         return STATE_STALE, rec
     if not _record_valid(rec):
         return STATE_UNREADABLE, None
     if path is not None and not stamp_current(path, rec.get("stamp")):
         return STATE_STALE, rec
-    if rec.get("loader") != _loader_now(rec.get("loader")):
-        return STATE_STALE, rec
-    if (path is not None and path.is_dir() and isinstance(rec.get("hf_trust"), bool)
-            and rec["hf_trust"] != _trust_setting()):
+    if (rec.get("loader") != _loader_now(rec.get("loader"))
+            or (path is not None and path.is_dir() and isinstance(rec.get("hf_trust"), bool)
+                and rec["hf_trust"] != _trust_setting())):
+        if _keeps_a_problem(rec, path):
+            return STATE_FRESH, {**rec, "outdated": True}
         return STATE_STALE, rec
     if rec.get("verdict") == VERDICT_PENDING:
         return STATE_PENDING, rec
@@ -575,6 +627,8 @@ def state_words(summary: Optional[dict]) -> Optional[tuple[str, str]]:
         return "scan incomplete", "warn"
     if verdict == VERDICT_CLEAN:
         return "checked, nothing found", "ok"
+    if verdict == VERDICT_PARTIAL:
+        return "partly checked", "dim"
     if verdict == VERDICT_FINDINGS:
         if summary.get("acknowledged"):
             return "kept as is", "warn"
@@ -677,7 +731,7 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
     once, and store each result on every entry of that path.
 
     With *use_stored*, a path whose stored result is still fresh (same scanner,
-    same file stamps) is not read again. *on_progress* is called while a path is
+    same file stamps) and not ``outdated`` is not read again. *on_progress* is called while a path is
     read, as ``(first_name, index, count, bytes_done, bytes_total)`` with
     *index* counting from 1 over the *count* paths.
     *on_result* is called per path with ``(first_name, path, report_or_None,
@@ -713,8 +767,9 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
         if use_stored:
             for n in entry_names:
                 rec = stored_result(reg.get(n), p)
-                if rec is not None:
+                if rec is not None and not rec.get("outdated"):
                     break
+                rec = None
         if rec is None:
             before = file_stamp(p)
             try:
@@ -807,6 +862,9 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
                     f"'localm scan {name}' on the host; to load it as it is, pull again with "
                     "keep_anyway true"), None
         return None, f"loaded although its integrity scan could not check everything: {why}"
+    if verdict == VERDICT_PARTIAL:
+        return None, ("its integrity scan did not make every check: "
+                      + "; ".join(rec.get("not_judged") or []))
     return None, None
 
 
@@ -1107,6 +1165,9 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
         console.print(f"[green]✓[/green] Integrity scan of [bold]{label}[/bold]: nothing found "
                       "in what it checks (file layout, padding, data after the weights, hidden "
                       "data in the weights it can judge, chat templates)")
+    elif verdict == VERDICT_PARTIAL:
+        console.print(f"[cyan]i[/cyan] Integrity scan of [bold]{label}[/bold] is partly checked: "
+                      "nothing found, and the checks named below were not made")
     elif verdict == VERDICT_INCOMPLETE:
         console.print(f"[yellow]![/yellow] Integrity scan of [bold]{label}[/bold] is incomplete: "
                       "it does not vouch for this model")
@@ -1129,7 +1190,7 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
     for line in record.get("incomplete") or []:
         console.print(f"    [yellow]![/yellow] not checked: {escape(line)}")
     for line in record.get("not_judged") or []:
-        console.print(f"    [dim]not judged: {escape(line)}[/dim]")
+        console.print(f"    [dim]not checked: {escape(line)}[/dim]")
     if verbose and report is not None:
         for line in report.checked:
             console.print(f"    [dim]checked: {escape(line)}[/dim]")

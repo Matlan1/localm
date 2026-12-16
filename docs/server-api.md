@@ -893,7 +893,7 @@ scope) returns registry detail for any registered model: `id`, `object`,
 `active`, `loaded`, `model_type`, plus `model_type_recorded: false` when the
 registry entry records no type, `vision` and `audio_input` when the model's files
 could be inspected, `integrity` (the stored model scan result: `state`, and for a
-fresh result `verdict`, `severity`, `findings`, `incomplete`, `not_judged` (checks that were not made, with the reason),
+fresh result `verdict` (`clean`, `partial` when a check could not be made, `findings`, `incomplete`), `severity`, `findings`, `incomplete`, `not_judged` (checks that were not made, with the reason),
 `scanned_at` and `acknowledged`; the same object the GUI's model list carries; for a key
 without the owner scope the notes in `findings`, `incomplete` and `not_judged` have the
 folders of any host path replaced, as the other routes do) for a model the scan covers, `adapters` when LoRA adapters are applied to the loaded

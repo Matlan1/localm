@@ -49,7 +49,7 @@ def test_a_long_list_of_candidates_is_cut_and_counted(tmp_path, monkeypatch):
 def test_a_model_type_the_runtime_does_not_know_is_not_judged_and_says_nothing_about_the_file(tmp_path, monkeypatch):
     _answer(monkeypatch, LoaderAnswer("unknown_model", reason="unknown model architecture: 'newarch'"))
     report = _check(tmp_path)
-    assert report.findings == [] and report.incomplete == [] and report.verdict == "clean"
+    assert report.findings == [] and report.incomplete == [] and report.verdict == "partial"
     assert "does not know this model type yet" in report.not_judged[0]
     assert "says nothing about the file" in report.not_judged[0]
 
@@ -154,7 +154,7 @@ def test_a_folder_transformers_cannot_build_is_incomplete_with_the_reason(folder
 def test_a_model_type_transformers_does_not_know_is_not_judged_and_says_nothing_about_the_files(folder, monkeypatch):
     answer = unread_tensors.FolderAnswer("failed", reason="ValueError: Unrecognized model in x. Should have a model_type")
     report = _folder_check(folder, monkeypatch, answer)
-    assert report.verdict == "clean" and "does not know this model type yet" in report.not_judged[0]
+    assert report.verdict == "partial" and "does not know this model type yet" in report.not_judged[0]
     assert "nothing about the files" in report.not_judged[0]
 
 
@@ -324,7 +324,7 @@ def test_a_file_the_repair_can_fix_is_not_incomplete_and_the_record_says_the_che
     monkeypatch.setattr(unread_tensors, "run_bounded", lambda *a, **k: _ran(SCALE_ERR))
     path = write_tiny_llama(tmp_path / "nvfp4.gguf", nvfp4=True)
     report = model_scan.scan_model_path(path)
-    assert report.findings == [] and report.incomplete == [] and report.verdict == "clean"
+    assert report.findings == [] and report.incomplete == [] and report.verdict == "partial"
     note = report.not_judged[-1]
     assert "localm adds the missing scale values when it loads the file" in note
     assert "not compared for this file" in note
@@ -404,7 +404,7 @@ def test_the_model_list_summary_carries_the_checks_that_were_not_made(tmp_path, 
     path = write_tiny_llama(tmp_path / "nvfp4.gguf", nvfp4=True)
     record = model_scan.result_record(model_scan.scan_model_path(path), model_scan.file_stamp(path))
     summary = model_scan.integrity_summary({model_scan.INTEGRITY_KEY: record}, path)
-    assert summary["verdict"] == "clean"
+    assert summary["verdict"] == "partial"
     assert "localm adds the missing scale values" in summary["not_judged"][-1]
 
 
@@ -474,3 +474,76 @@ def test_a_runtime_whose_library_cannot_be_read_is_not_asked_and_never_counts_as
     assert "could not be identified" in report.not_judged[0]
     record = {"loader": "llama.cpp none"}
     assert model_scan._loader_now(record["loader"]) == "unreadable" != record["loader"]
+
+
+def _rewrite_weights(folder, extra):
+    from safetensors.torch import load_file, save_file
+    weights = load_file(str(folder / "model.safetensors"))
+    weights.update(extra)
+    save_file(weights, str(folder / "model.safetensors"), metadata={"format": "pt"})
+
+
+@pytest.mark.parametrize("name, kind", [
+    ("model.layers.0.self_attn.rotary_emb.inv_freq", "float"),
+    ("model.layers.0.self_attn.rotary_emb.inv_freq_secret", "float"),
+    ("model.layers.7.self_attn.rotary_emb.inv_freq", "rotary"),
+    ("model.position_ids", "long"),
+])
+def test_a_payload_under_a_name_transformers_ignores_is_still_named(tmp_path, name, kind):
+    torch = pytest.importorskip("torch")
+    folder = _tiny_llama_folder(tmp_path / "m")
+    payload = {"float": lambda: torch.randn(262144), "rotary": lambda: torch.ones(4),
+               "long": lambda: torch.zeros(1_000_000, dtype=torch.int64)}[kind]()
+    _rewrite_weights(folder, {name: payload})
+    report = model_scan.scan_model_path(folder)
+    assert [f.code for f in report.findings] == ["hf-unread-tensors"] and name in report.findings[0].message
+
+
+def test_an_old_checkpoint_with_its_own_rotary_buffers_stays_clean(tmp_path):
+    torch = pytest.importorskip("torch")
+    folder = _tiny_llama_folder(tmp_path / "old")
+    _rewrite_weights(folder, {"model.layers.0.self_attn.rotary_emb.inv_freq": torch.ones(4)})
+    report = model_scan.scan_model_path(folder)
+    assert report.findings == [] and report.not_judged == []
+
+
+def test_the_weights_another_class_of_the_same_model_takes_are_not_named(tmp_path):
+    torch = pytest.importorskip("torch")
+    tr = pytest.importorskip("transformers")
+    config = tr.BertConfig(vocab_size=32, hidden_size=16, intermediate_size=16, num_hidden_layers=1,
+                           num_attention_heads=2, architectures=["BertForMaskedLM"])
+    folder = tmp_path / "bert"
+    tr.BertForMaskedLM(config).save_pretrained(folder)
+    full = tr.BertForPreTraining(config).state_dict()
+    extra = {k: v.clone() for k, v in full.items() if "pooler" in k or "seq_relationship" in k}
+    extra["bert.embeddings.position_ids"] = torch.arange(config.max_position_embeddings)[None]
+    _rewrite_weights(folder, extra)
+    report = model_scan.scan_model_path(folder)
+    assert report.findings == [] and report.not_judged == []
+
+
+@pytest.mark.parametrize("stored, found", [("mask", False), ("noise", True)])
+def test_a_stored_attention_mask_is_accepted_only_when_it_is_one(tmp_path, stored, found):
+    torch = pytest.importorskip("torch")
+    tr = pytest.importorskip("transformers")
+    config = tr.GPT2Config(vocab_size=32, n_positions=16, n_embd=16, n_layer=1, n_head=2)
+    folder = tmp_path / "gpt2"
+    tr.GPT2LMHeadModel(config).save_pretrained(folder)
+    mask = torch.ones(16, 16).tril()[None, None] if stored == "mask" else torch.randn(1, 1, 16, 16)
+    _rewrite_weights(folder, {"transformer.h.0.attn.bias": mask,
+                              "transformer.h.0.attn.masked_bias": torch.tensor(-1e4)})
+    report = model_scan.scan_model_path(folder)
+    assert bool(report.findings) is found, report.findings
+
+
+def test_declared_next_token_layers_are_not_checked_rather_than_flagged(tmp_path, monkeypatch):
+    path = tmp_path / "moe"
+    path.mkdir()
+    (path / "config.json").write_text("{}")
+    monkeypatch.setattr(unread_tensors, "ask_transformers", lambda folder: unread_tensors.FolderAnswer(
+        "answered", (), auxiliary=("model.layers.61.mlp.weight",)))
+    monkeypatch.setattr(unread_tensors, "transformers_identity", lambda: "transformers test")
+    report = ScanReport(path=str(path))
+    unread_tensors.check_hf_folder(path, False, report, Finding, "medium")
+    assert report.findings == [] and report.checked == []
+    assert "next-token prediction layers" in report.not_judged[0]

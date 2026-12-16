@@ -30,11 +30,16 @@ _Q2_0 = 42
 _Q2_0_BLOCK = 18            # f16 scale, then 64 2-bit codes
 _FTYPE_Q2_0 = 41            # llama_ftype of a mostly Q2_0 file
 CONVERTIBLE_TYPES = {142: "PQ2_0", 143: "PTQ1_0", 144: "PQ1_0"}
+# PrismML types no conversion into Q2_0 keeps the values of: each block has its
+# own offset besides its scale, and Q2_0 has no place for one.
+UNCONVERTIBLE_TYPES = {145: "PQ2_0M"}
 
 # The words a converted copy's name carries, and the suffix of a file being
 # written.
 _COPY_MARK = "-converted-Q2_0"
 _TMP_SUFFIX = ".converting"
+# The suffix of an original kept while the parts of a split model are replaced.
+_KEPT_SUFFIX = ".before-converting"
 # The two ways to convert.
 MODES = ("copy", "in_place")
 # Room left on the drive after writing a converted file.
@@ -202,11 +207,11 @@ def runtime_reads_type(ggml_type: int) -> bool:
                 probe = Path(folder, "probe.gguf")
                 _probe_file(probe, ggml_type)
                 answer = unread_tensors.ask_loader(probe)
-            if answer.status == "unavailable":
+            if not answer.answered and key[0] != "llama.cpp none":
                 return False
             refused = (f"tensor type {ggml_type}" in answer.reason
                        or f"invalid ggml type {ggml_type}" in answer.reason)
-            _runtime_reads[key] = not refused
+            _runtime_reads[key] = answer.answered and not refused
     except OSError as exc:
         logger.debug("could not ask the runtime about tensor type %s: %s", ggml_type, type(exc).__name__)
         return False
@@ -245,12 +250,46 @@ def _convertible_types(path: Path) -> set:
         return set()
 
 
+# {(path, size, time of each part): the unconvertible types the model holds}
+_blocked: dict = {}
+
+
+def _unconvertible_types(path: Path) -> frozenset:
+    """The types of ``UNCONVERTIBLE_TYPES`` the model at *path* holds; empty for a file that
+    cannot be read. Answers from memory while the files keep their size and time."""
+    try:
+        parts = _parts(Path(path))
+        key = tuple((str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in parts)
+        held = _blocked.get(key)
+        if held is None:
+            held = frozenset(t.ggml_type for part in parts for t in _layout(part).tensors
+                             if t.ggml_type in UNCONVERTIBLE_TYPES)
+            _blocked[key] = held
+    except (ConversionImpossible, OSError, ValueError):
+        return frozenset()
+    return held
+
+
+def unconvertible_message(path: str | Path, name: Optional[str] = None) -> Optional[str]:
+    """Why the GGUF model at *path* can neither be loaded nor converted: it holds a type of
+    ``UNCONVERTIBLE_TYPES`` that the llama.cpp runtime in use does not read. None otherwise.
+    Never raises."""
+    held = sorted(t for t in _unconvertible_types(Path(path)) if not runtime_reads_type(t))
+    if not held:
+        return None
+    kinds = ", ".join(UNCONVERTIBLE_TYPES[t] for t in held)
+    return (f"{name or Path(path).name} holds PrismML {kinds} tensors. The llama.cpp runtime in use "
+            "cannot read them and localm cannot convert them: each of their blocks stores an offset "
+            "that llama.cpp's 2-bit format has no place for, so no conversion keeps the values. Use "
+            "this model in another format.")
+
+
 def needs_conversion(path: Path) -> bool:
     """Whether the GGUF model at *path* (any part of a split one) holds a tensor
     of a type in ``CONVERTIBLE_TYPES`` that the llama.cpp runtime in use does not
-    read (``runtime_reads_type``). False for a file that cannot be read. Never
-    raises."""
-    if conversion_growth(path) <= 0:
+    read (``runtime_reads_type``) and can be converted. False for a file that cannot
+    be read and for one ``unconvertible_message`` names. Never raises."""
+    if conversion_growth(path) <= 0 or unconvertible_message(path):
         return False
     return not all(runtime_reads_type(t) for t in _convertible_types(path))
 
@@ -489,13 +528,7 @@ def _write_converted(src: Path, targets: dict, cancel, announce, progress, how: 
             digest = _convert_file(part, written[part], _step,
                                    cancel.is_set if cancel is not None else None)
             _check(written[part], part, digest)
-        for part in parts:
-            try:
-                os.replace(written[part], targets[part])
-            except OSError as exc:
-                raise ConversionImpossible(
-                    f"{targets[part].name} could not be put in place ({exc}). Close any "
-                    "program that has it open and convert again.") from exc
+        _put_in_place(written, targets)
     finally:
         _running.pop(src.name, None)
         for tmp in written.values():
@@ -505,12 +538,68 @@ def _write_converted(src: Path, targets: dict, cancel, announce, progress, how: 
                 logger.warning("gguf conversion: could not delete %s (%s)", tmp, exc)
 
 
+def _put_in_place(written: dict, targets: dict) -> None:
+    """Move each written file of *written* to its path in *targets*. All or none: when one
+    cannot be moved, the files already moved are taken out again and the files they replaced
+    are put back. Raises ConversionImpossible, whose text names any file that could not be
+    put back and where its original content is."""
+    placed: list = []
+    several = len(targets) > 1
+    for part, target in targets.items():
+        kept = None
+        try:
+            if several and target.exists():
+                kept = target.with_name(f"{target.name}.{os.getpid()}{_KEPT_SUFFIX}")
+                try:
+                    os.link(target, kept)
+                except OSError:
+                    os.replace(target, kept)
+            os.replace(written[part], target)
+        except OSError as exc:
+            stuck = _take_back([*placed, (target, kept)] if kept else placed)
+            left = f" Not restored: {', '.join(stuck)}." if stuck else " No file of the model was changed."
+            raise ConversionImpossible(
+                f"{target.name} could not be put in place ({exc}).{left} Close any program that has "
+                "it open and convert again.") from exc
+        placed.append((target, kept))
+    for _target, kept in placed:
+        if kept is not None:
+            try:
+                kept.unlink()
+            except OSError as exc:
+                logger.warning("gguf conversion: could not delete %s (%s)", kept, exc)
+
+
+def _take_back(placed: list) -> list:
+    """Undo :func:`_put_in_place` for *placed* ``(target, kept original or None)`` pairs; the
+    descriptions of those that could not be undone."""
+    stuck = []
+    for target, kept in reversed(placed):
+        try:
+            if kept is None:
+                target.unlink(missing_ok=True)
+            else:
+                os.replace(kept, target)
+        except OSError as exc:
+            logger.warning("gguf conversion: could not restore %s (%s)", target, exc)
+            stuck.append(f"{target.name}" + (f" (its original is {kept.name})" if kept else ""))
+    return stuck
+
+
 def _existing_parts(src: Path) -> list[Path]:
     parts = _parts(src)
     missing = [p.name for p in parts if not p.is_file()]
     if missing:
         raise ConversionImpossible(f"{src.name} is missing part(s): {', '.join(missing)}")
     return parts
+
+
+def _refuse_unconvertible(src: Path) -> None:
+    """Raise ConversionImpossible, before anything is written, for a model
+    ``unconvertible_message`` names."""
+    reason = unconvertible_message(src)
+    if reason:
+        raise ConversionImpossible(reason)
 
 
 def convert_to_copy(src: Path, cancel=None, announce: Optional[Callable[[str], None]] = None,
@@ -526,6 +615,7 @@ def convert_to_copy(src: Path, cancel=None, announce: Optional[Callable[[str], N
     ConversionCancelled, or OSError on another I/O failure."""
     src = Path(src)
     parts = _existing_parts(src)
+    _refuse_unconvertible(src)
     with _locked(src, cancel):
         targets = {p: copy_path(p) for p in parts}
         there = [t for t in targets.values() if t.exists()]
@@ -548,6 +638,7 @@ def convert_in_place(src: Path, cancel=None, announce: Optional[Callable[[str], 
     The arguments and what it raises are :func:`convert_to_copy`'s."""
     src = Path(src)
     parts = _existing_parts(src)
+    _refuse_unconvertible(src)
     with _locked(src, cancel):
         if not needs_conversion(src):
             return src

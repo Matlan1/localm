@@ -233,7 +233,8 @@ def test_every_q8_0_block_is_read_and_reported_as_progress(tmp_path):
 def test_a_prism_ternary_tensor_is_sized(tmp_path):
     ternary = ("blk.0.ffn_up.weight", (128, 4), 142, bytes(34 * 4))
     rep = scan_gguf(write_gguf(tmp_path / "t.gguf", [*basic_tensors(), ternary]))
-    assert rep.verdict == "clean", rep.incomplete
+    assert rep.verdict == "partial" and rep.incomplete == [], rep.incomplete
+    assert "PQ2_0" in rep.not_judged[0]
     rep = scan_gguf(write_gguf(tmp_path / "u.gguf", [*basic_tensors(), ternary],
                                trailing=b"MZ" + bytes(64)))
     assert "gguf-trailing-data" in codes(rep)
@@ -771,6 +772,7 @@ def _gui_rows():
     return {m["name"]: m for m in r.json()["models"]}
 
 
+@pytest.mark.usefixtures("loader_accepts")
 def test_an_unreadable_record_is_shown_for_that_model_and_the_list_still_loads(tmp_path):
     from localm.config import update_registry
     _register("u", write_gguf(tmp_path / "u.gguf", basic_tensors()))

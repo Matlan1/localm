@@ -202,7 +202,7 @@ def test_content_behind_a_zero_scale_that_quantizers_also_write_is_counted_not_a
     report = scan_gguf(_gguf_with(tmp_path, 12, bytes(data)))
     assert not report.findings
     assert any("Q4_K" in line and "1 block(s)" in line and "counted, not a finding" in line
-               for line in report.not_judged)
+               for line in report.checked)
 
 
 def test_a_clean_file_reads_every_judged_tensor_and_lists_the_unjudged(tmp_path, quantizer):

@@ -29,6 +29,12 @@ PICKLE_SUFFIXES = (".pth", ".pt", ".ckpt")
 _ST_MAX_HEADER = 100 * 1000 * 1000
 _ST_MAX_METADATA = 4 * 1024 * 1024
 _ST_MAX_NAME = 4096
+# Tensor names are counted as text no loader needs past these: the name bytes of
+# tensors that hold no data; the mean name length of the ones that do; and name
+# bytes that are both over a floor and over 1% of the data.
+_ST_MAX_EMPTY_NAMES = 8 * 1024
+_ST_MEAN_NAME = 256
+_ST_NAMES_FLOOR = 1024 * 1024
 _ST_MAX_DIMS = 64
 _ST_ENTRY_KEYS = frozenset({"dtype", "shape", "data_offsets"})
 _ST_DTYPE_BITS = {
@@ -144,6 +150,7 @@ def scan_safetensors(path: Path) -> ScanReport:
                     "safetensors-header-payload", SEVERITY_MEDIUM,
                     f"{path.name}: {len(extra)} tensor entr(ies) carry more than a dtype, "
                     f"shape and byte range, for example {extra[0]!r}"))
+            _check_st_names(report, path, entries, size - 8 - n)
             data_end = 8 + n + max((e[1] for e in entries), default=0)
             if size > data_end:
                 report.findings.append(Finding(
@@ -156,6 +163,21 @@ def scan_safetensors(path: Path) -> ScanReport:
     except OSError as exc:
         report.incomplete.append(f"{path.name} could not be read ({exc})")
     return report
+
+
+def _check_st_names(report: ScanReport, path: Path, entries: list, data_len: int) -> None:
+    """Add to *report* a finding when the tensor names of *entries* hold more text than any
+    model's names do (``_ST_MAX_EMPTY_NAMES``, ``_ST_MEAN_NAME``, ``_ST_NAMES_FLOOR``)."""
+    total = sum(len(e[2]) for e in entries)
+    empty = [e for e in entries if e[0] == e[1]]
+    empty_bytes = sum(len(e[2]) for e in empty)
+    held = len(entries) - len(empty)
+    if (empty_bytes > _ST_MAX_EMPTY_NAMES or total - empty_bytes > _ST_MEAN_NAME * held + _ST_MAX_EMPTY_NAMES
+            or (total > _ST_NAMES_FLOOR and total * 100 > data_len)):
+        report.findings.append(Finding(
+            "safetensors-name-payload", SEVERITY_HIGH,
+            f"{path.name}: its tensor names hold {_fmt_bytes(total)} of text ({len(entries)} tensors, "
+            f"{len(empty)} of them with no data), far more than a model's names need"))
 
 
 def _check_st_entries(report: ScanReport, path: Path, entries: list, data_len: int) -> None:

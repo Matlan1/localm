@@ -1085,7 +1085,7 @@ const CAP_TITLE = { vision: "models.cap.visionTitle" };
 
 // Whether the quiet scan marks are drawn (the "Show model scan marks" setting,
 // models_show_scan_marks, sent with every /api/models answer). It hides only the
-// marks of a model checked clean and not scanned. A finding, a scan
+// marks of a model checked clean, not scanned and partly checked. A finding, a scan
 // that did not finish or could not check everything, an unreadable scan result and
 // a model kept as is always show: the states the load warns about.
 let _showScanMarks = true;
@@ -1093,11 +1093,12 @@ let _showScanMarks = true;
 // How each scan state that is not a finding looks: the icon shape, the colour
 // class, and whether the mark shows with the setting off. A plain grey shield is
 // not scanned or not finished; green with a check is checked with nothing found;
-// an amber alert shield is a scan that
+// a half-filled shield is partly checked; an amber alert shield is a scan that
 // could not vouch for the model or a result that cannot be read; a dimmed alert
 // shield is a finding the user kept.
 const SCAN_MARK_LOOK = {
   clean: { icon: "shieldCheck", cls: "scan-mark-clean", always: false },
+  partial: { icon: "shieldHalf", cls: "scan-mark-partial", always: false },
   missing: { icon: "shield", cls: "", always: false },
   stale: { icon: "shield", cls: "", always: false },
   pending: { icon: "shield", cls: "", always: true },
@@ -1161,10 +1162,10 @@ function integrityDescribe(m) {
   if (res.verdict === "incomplete") return d("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint");
   if (res.verdict === "clean") {
     const on = scannedOn(res.scanned_at);
-    const skipped = res.not_judged || [];
-    return d("clean", "models.integrity.clean", [...(on ? [t("models.integrity.scannedOn", { when: on })] : []), ...skipped],
-      skipped.length ? "models.integrity.cleanPartHint" : "models.integrity.cleanHint");
+    return d("clean", "models.integrity.clean", on ? [t("models.integrity.scannedOn", { when: on })] : [],
+      "models.integrity.cleanHint");
   }
+  if (res.verdict === "partial") return d("partial", "models.integrity.partial", res.not_judged || [], "models.integrity.partialHint");
   if (res.verdict !== "findings") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
   const lines = res.findings || [];
   if (res.acknowledged) return d("kept", "models.integrity.kept", lines, "models.integrity.keptHint");

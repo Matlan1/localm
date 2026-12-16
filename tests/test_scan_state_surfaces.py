@@ -17,6 +17,8 @@ from tests.test_gguf_integrity_scan import basic_tensors, write_gguf
 
 ACK_AT = "2026-12-10T00:00:00Z"
 
+pytestmark = pytest.mark.usefixtures("loader_accepts")
+
 # state name -> (Scan column text, tone)
 EXPECTED = {
     "not-scanned": ("not scanned", "dim"),

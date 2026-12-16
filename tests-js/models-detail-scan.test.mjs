@@ -36,6 +36,7 @@ const STATES = {
   pending: [{ state: "pending" }, /not finished/i, "shield"],
   unreadable: [{ state: "unreadable" }, /unreadable/i, "shieldAlert"],
   clean: [fresh(), /nothing found/i, "shieldCheck"],
+  partial: [fresh({ verdict: "partial", not_judged: ["its tensors were not compared"] }), /partly checked/i, "shieldHalf"],
   incomplete: [fresh({ verdict: "incomplete", incomplete: ["tensor type 142"] }), /scan incomplete/i, "shieldAlert"],
   kept: [fresh({ verdict: "findings", severity: "high", findings: ["data after the last tensor"], acknowledged: "2026-12-10T00:00:00Z" }),
     /kept as is/i, "shieldAlert"],

@@ -40,12 +40,13 @@ const SUBTLE = {
   unreadable: { state: "unreadable" },
   kept: fresh({ verdict: "findings", severity: "high", findings: ["x"], acknowledged: "2026-12-10T00:00:00Z" }),
   clean: fresh(),
+  partial: fresh({ verdict: "partial", not_judged: ["m.gguf: the tensors it uses were not compared"] }),
   incomplete: fresh({ verdict: "incomplete", incomplete: ["tensor type 142"] }),
 };
 
 const TEXT = {
   missing: /not scanned/i, stale: /not scanned/i, pending: /not finished/i,
-  unreadable: /unreadable/i, kept: /kept/i, clean: /nothing found/i,
+  unreadable: /unreadable/i, kept: /kept/i, clean: /nothing found/i, partial: /partly checked/i,
   incomplete: /scan incomplete/i,
 };
 
@@ -113,9 +114,9 @@ test("integrityBadgeFor: a clean model is a green shield with a check, distinct 
 
 test("integrityBadgeFor: clean, unscanned, incomplete and kept each look different", () => {
   const w = load();
-  const looks = ["clean", "missing", "incomplete", "kept"].map(
+  const looks = ["clean", "missing", "partial", "incomplete", "kept"].map(
     (n) => look(w.integrityBadgeFor({ name: "m", integrity: SUBTLE[n] })));
-  assert.equal(new Set(looks).size, 4, looks.join(" / "));
+  assert.equal(new Set(looks).size, 5, looks.join(" / "));
   const kept = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.kept });
   assert.ok(classes(kept).includes("scan-mark-kept"), "a kept finding is not the plain unscanned shield");
   const incomplete = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.incomplete });
@@ -178,16 +179,18 @@ test("scan mark colours come from the theme tokens, so light and dark are both r
   assert.match(rule(".scan-mark.scan-mark-clean"), /color:\s*var\(--green\)/);
   assert.match(rule(".scan-mark.scan-mark-warn"), /color:\s*var\(--yellow\)/);
   assert.match(rule(".scan-mark.scan-mark-kept"), /color:\s*var\(--text-dim\)/);
-  for (const sel of [".scan-mark", ".scan-mark.scan-mark-clean", ".scan-mark.scan-mark-warn", ".scan-mark.scan-mark-kept"]) {
+  for (const sel of [".scan-mark", ".scan-mark.scan-mark-clean", ".scan-mark.scan-mark-partial", ".scan-mark.scan-mark-warn", ".scan-mark.scan-mark-kept"]) {
     assert.doesNotMatch(rule(sel), /#[0-9a-f]{3,8}\b|rgb\(/i, `${sel} uses no raw colour`);
   }
 });
 
-test("integrityBadgeFor: a clean scan that skipped a check lists it and does not claim a full check", () => {
+test("integrityBadgeFor: a scan that skipped a check is partly checked, lists it and does not claim a full check", () => {
   const w = load();
-  const part = w.integrityBadgeFor({ name: "m", integrity: fresh({ not_judged: ["m.gguf: the tensors it uses were not compared"] }) });
+  const part = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.partial });
   assert.ok(isMark(part));
-  assert.match(part.title, /nothing found/i);
+  assert.ok(classes(part).includes("scan-mark-partial"));
+  assert.equal(iconOf(part), "shieldHalf");
+  assert.match(part.title, /partly checked/i);
   assert.match(part.title, /the tensors it uses were not compared/);
   assert.match(part.title, /were not made for this model/i);
   const full = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.clean });

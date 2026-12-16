@@ -1562,7 +1562,13 @@ def offer_conversion(name: str, path: Path) -> tuple[str, Path]:
 
     from ..model_manager import gguf_repack
 
-    if path.suffix.lower() != ".gguf" or not gguf_repack.needs_conversion(path):
+    if path.suffix.lower() != ".gguf":
+        return name, path
+    reason = gguf_repack.unconvertible_message(path, name)
+    if reason:
+        console.print(f"[red]{escape(reason)}[/red]")
+        sys.exit(1)
+    if not gguf_repack.needs_conversion(path):
         return name, path
     console.print(f"[yellow]{escape(gguf_repack.needs_conversion_message(path, name))}[/yellow]")
     mode = _ask_how_to_convert() if _mm.can_prompt() else None
@@ -1601,6 +1607,10 @@ def convert_cmd(model, mode):
     if path is None:
         console.print(f"[red]No registered model or file named {escape(model)}.[/red]")
         sys.exit(2)
+    reason = gguf_repack.unconvertible_message(path, model)
+    if reason:
+        console.print(f"[red]{escape(reason)}[/red]")
+        sys.exit(1)
     if not gguf_repack.needs_conversion(path):
         console.print(f"{escape(model)} does not need converting: llama.cpp reads it as it is.")
         return
@@ -1803,7 +1813,7 @@ def _sanitize_copy(name: str, src: Path, report, chat_template_file: Optional[st
     check = model_scan.scan_model_path(dst)
     record = model_scan.result_record(check, model_scan.file_stamp(dst))
     model_scan.print_report(dst.name, record, report=check)
-    if record["verdict"] != "clean":
+    if record["verdict"] not in ("clean", "partial"):
         console.print("[red]The copy did not scan clean; it was kept for inspection at "
                       f"{escape(str(dst))}.[/red]")
         return False

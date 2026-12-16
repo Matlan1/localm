@@ -137,6 +137,7 @@ class LoaderAnswer(NamedTuple):
     built: Optional[int] = None
     reason: str = ""
     scale: Optional[tuple] = None
+    answered: bool = True
 
 
 def ask_loader(path) -> LoaderAnswer:
@@ -145,12 +146,14 @@ def ask_loader(path) -> LoaderAnswer:
     cmd = [sys.executable, "-m", "localm.inference.backends.llamacpp._dry_load", str(path)]
     ran = run_bounded(cmd, DRY_LOAD_TIMEOUT, DRY_LOAD_MAX_BYTES, _NO_GPU_ENV)
     if ran.stopped:
-        return LoaderAnswer("unreadable", reason=f"llama.cpp was stopped while reading it: {ran.stopped}")
+        return LoaderAnswer("unreadable", reason=f"llama.cpp was stopped while reading it: {ran.stopped}",
+                            answered=False)
     if ran.code == 3:
-        return LoaderAnswer("unavailable", reason=_first_line(ran.err, "the llama.cpp runtime is not available"))
+        return LoaderAnswer("unavailable", reason=_first_line(ran.err, "the llama.cpp runtime is not available"),
+                            answered=False)
     if "RESULT" not in ran.out:
         return LoaderAnswer("unreadable", reason=f"llama.cpp ended without an answer while reading it "
-                                                  f"(exit code {ran.code})")
+                                                  f"(exit code {ran.code})", answered=False)
     if '"loaded": true' in ran.out:
         return LoaderAnswer("accepted")
     reason = _refusal_reason(ran.err)
@@ -305,6 +308,7 @@ class FolderAnswer(NamedTuple):
     status: str
     unexpected: tuple = ()
     reason: str = ""
+    auxiliary: tuple = ()
 
 
 def ask_transformers(folder) -> FolderAnswer:
@@ -315,13 +319,15 @@ def ask_transformers(folder) -> FolderAnswer:
     cmd = [sys.executable, "-m", "localm.inference.backends._hf_dry_load", str(folder)]
     ran = run_bounded(cmd, HF_DRY_LOAD_TIMEOUT, HF_DRY_LOAD_MAX_BYTES, _NO_GPU_ENV)
     if ran.stopped:
-        return FolderAnswer("failed", reason=f"transformers was stopped while building it: {ran.stopped}")
+        return FolderAnswer("stopped", reason=f"transformers was stopped while building it: {ran.stopped}")
     if ran.code == 3:
         return FolderAnswer("unavailable", reason=_first_line(ran.err, "torch or transformers is not installed"))
     for line in reversed(ran.out.splitlines()):
         if line.startswith("RESULT "):
             try:
-                return FolderAnswer("answered", tuple(_json.loads(line[7:]).get("unexpected_keys", [])))
+                said = _json.loads(line[7:])
+                return FolderAnswer("answered", tuple(said.get("unexpected_keys", [])),
+                                    auxiliary=tuple(said.get("auxiliary_keys", [])))
             except ValueError:
                 break
         if line.startswith("ERROR "):
@@ -364,6 +370,8 @@ def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: s
     answer = ask_transformers(folder)
     if answer.status == "unavailable":
         report.not_judged.append(f"{name}: weights the loader does not use were not checked ({answer.reason})")
+    elif answer.status == "stopped":
+        report.incomplete.append(f"{name}: {answer.reason}")
     elif answer.status == "failed" and _UNKNOWN_TYPE.search(answer.reason):
         report.not_judged.append(f"{name}: the installed transformers does not know this model type yet "
                                  f"({answer.reason}), so which weights it uses could not be compared; this says "
@@ -381,5 +389,9 @@ def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: s
             "hf-unread-tensors", severity,
             f"the weight files hold {count} weight{'s' if count != 1 else ''} the model has no place for, so no "
             f"loader uses {'them' if count != 1 else 'it'}: {_listed(answer.unexpected)}"))
-    else:
+    elif not answer.auxiliary:
         report.checked.append("transformers uses every weight in the files (none is left over)")
+    if answer.auxiliary:
+        report.not_judged.append(f"{name}: {len(answer.auxiliary)} weights belong to the extra next-token "
+                                 "prediction layers the config declares; transformers does not read them, so they "
+                                 f"were not compared: {_listed(answer.auxiliary)}")

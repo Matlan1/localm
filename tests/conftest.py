@@ -1319,3 +1319,11 @@ def free_loopback_port() -> int:
         return sock.getsockname()[1]
     finally:
         sock.close()
+
+
+@pytest.fixture
+def loader_accepts(monkeypatch):
+    """The llama.cpp runtime's answer for a file under test is "accepted", on a machine with a
+    runtime and without one: the scan asks it about every GGUF."""
+    from localm.model_manager import unread_tensors
+    monkeypatch.setattr(unread_tensors, "ask_loader", lambda path: unread_tensors.LoaderAnswer("accepted"))

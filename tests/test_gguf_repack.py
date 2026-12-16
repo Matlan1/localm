@@ -236,6 +236,7 @@ def test_progress_is_reported_while_converting_and_shown_in_the_stats(tmp_path):
     assert "converting" not in sysstats.cached_stats()
 
 
+@pytest.mark.usefixtures("loader_accepts")
 def test_a_registered_copy_is_its_own_model_and_is_scanned(tmp_path):
     from localm.config import load_registry
     from localm.model_manager.convert import convert_registered
@@ -463,3 +464,46 @@ def test_the_real_runtime_answers_for_a_type_it_reads_and_one_no_build_has(tmp_p
     gguf_repack._runtime_reads.clear()
     assert gguf_repack.runtime_reads_type(8) is True
     assert gguf_repack.runtime_reads_type(144) is False
+
+
+@pytest.mark.parametrize("extra", [[], [("blk.0.ffn_down.weight", (64, 1), 144, bytes(10))]])
+def test_a_type_no_conversion_keeps_is_named_and_nothing_is_written(tmp_path, monkeypatch, extra):
+    path = write_gguf(tmp_path / "m.gguf",
+                      [*basic_tensors(), ("blk.0.ffn_up.weight", (128, 1), 145, bytes(36)), *extra])
+    _runtime(monkeypatch, {t: _answer("unknown_model", f"it needs tensor type {t}") for t in (144, 145)})
+    reason = gguf_repack.unconvertible_message(path)
+    assert reason and "PQ2_0M" in reason and "cannot convert" in reason
+    assert gguf_repack.needs_conversion(path) is False
+    before = sorted(p.name for p in tmp_path.iterdir())
+    for convert in (gguf_repack.convert_to_copy, gguf_repack.convert_in_place):
+        with pytest.raises(gguf_repack.ConversionImpossible, match="PQ2_0M"):
+            convert(path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+def test_a_runtime_that_reads_the_type_names_no_obstacle(tmp_path, monkeypatch):
+    path = write_gguf(tmp_path / "m.gguf", [*basic_tensors(), ("blk.0.ffn_up.weight", (128, 1), 145, bytes(36))])
+    _runtime(monkeypatch, {145: _answer("accepted")})
+    assert gguf_repack.unconvertible_message(path) is None
+
+
+def test_a_part_that_cannot_be_replaced_leaves_every_part_as_it_was(tmp_path, monkeypatch):
+    rng = random.Random(3)
+    parts = []
+    for n in (1, 2):
+        tensors = [(f"blk.{n}.ffn_down.weight", (64, 1), 144, struct.pack("<e", 0.5) + rng.randbytes(8))]
+        parts.append(write_gguf(tmp_path / f"s-0000{n}-of-00002.gguf", tensors))
+    before = [p.read_bytes() for p in parts]
+    _runtime(monkeypatch, {144: _answer("unknown_model", "it needs tensor type 144")})
+    real = gguf_repack.os.replace
+
+    def replace(src, dst):
+        if Path(dst) == parts[1] and str(src).endswith(gguf_repack._TMP_SUFFIX):
+            raise PermissionError("in use")
+        return real(src, dst)
+
+    monkeypatch.setattr(gguf_repack.os, "replace", replace)
+    with pytest.raises(gguf_repack.ConversionImpossible, match="No file of the model was changed"):
+        gguf_repack.convert_in_place(parts[0])
+    assert [p.read_bytes() for p in parts] == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(p.name for p in parts)

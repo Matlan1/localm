@@ -456,3 +456,60 @@ def test_scan_has_no_deep_option(tmp_path, cli_runner):
 def test_a_global_that_unpickles_is_high_severity(tmp_path, payload):
     rep = scan_checkpoint(write_ckpt(tmp_path / "l.pth", payload, members=()))
     assert "pickle-runs-code" in codes(rep) and rep.severity == "high"
+
+
+def _trainer_leftovers(folder: Path) -> None:
+    """The pickled files a training run leaves beside its weights, written by the libraries."""
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    pytest.importorskip("accelerate")
+    args = transformers.TrainingArguments(output_dir=str(folder / "out"), use_cpu=True, report_to=[])
+    torch.save(args, folder / "training_args.bin")
+    layer = torch.nn.Linear(2, 2)
+    optimizer = torch.optim.AdamW(layer.parameters())
+    layer(torch.zeros(2)).sum().backward()
+    optimizer.step()
+    torch.save(optimizer.state_dict(), folder / "optimizer.pt")
+    torch.save({"step": 1, "cpu": torch.get_rng_state()}, folder / "rng_state.pth")
+
+
+@pytest.mark.parametrize("weights", ["model.safetensors", "pytorch_model.bin"])
+def test_what_a_trainer_saves_beside_the_weights_is_not_checked_and_not_flagged(tmp_path, weights):
+    folder = tmp_path / "finetune"
+    folder.mkdir()
+    (folder / "tokenizer_config.json").write_text("{}")
+    if weights.endswith(".safetensors"):
+        write_st(folder / weights, TENSORS)
+    else:
+        write_ckpt(folder / weights, members=(("archive/data/0", bytes(8)),))
+    _trainer_leftovers(folder)
+    report = model_scan.scan_model_path(folder)
+    assert report.verdict == "clean", (report.findings, report.incomplete)
+    line = next(c for c in report.checked if c.startswith("files localm never loads and did not check"))
+    assert all(n in line for n in ("training_args.bin", "optimizer.pt", "rng_state.pth"))
+
+
+def test_a_pickled_file_a_weight_index_names_is_checked_whatever_its_name(tmp_path):
+    folder = tmp_path / "hf"
+    folder.mkdir()
+    write_st(folder / "model.safetensors", TENSORS)
+    write_ckpt(folder / "training_args.bin", b"\x80\x02cos\nsystem\nX\x04\x00\x00\x00echo\x85R.", members=())
+    (folder / "pytorch_model.bin.index.json").write_text(json.dumps({"weight_map": {"a": "training_args.bin"}}))
+    assert "pickle-runs-code" in codes(model_scan.scan_model_path(folder))
+
+
+@pytest.mark.parametrize("tensors", [
+    [(f"{i:04}" + "Q" * 4000, "F32", [0], 0) for i in range(500)],
+    [(f"{i:03}" + "Q" * 4000, "I8", [1], 1) for i in range(40)],
+])
+def test_text_stored_as_tensor_names_is_found(tmp_path, tensors):
+    rep = scan_safetensors(write_st(tmp_path / "n.safetensors", [*TENSORS, *tensors]))
+    assert "safetensors-name-payload" in codes(rep), (rep.findings, rep.incomplete)
+
+
+def test_the_names_of_a_large_model_are_not_text_no_loader_needs(tmp_path):
+    names = [f"model.diffusion_model.output_blocks.{i:05}.1.transformer_blocks.0.attn2.processor.to_out.0.lora.down"
+             for i in range(2000)]
+    tensors = [(n, "I8", [1], 1) for n in names] + [("model.layers.0.empty", "F32", [0], 0)]
+    rep = scan_safetensors(write_st(tmp_path / "l.safetensors", tensors))
+    assert rep.verdict == "clean", (rep.findings, rep.incomplete)

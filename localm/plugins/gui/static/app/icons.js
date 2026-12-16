@@ -75,6 +75,7 @@ const APP_ICONS = {
   shield:   iconMarkup('<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/>'),
   // The shield with a check (checked, nothing found), its left half filled (checked in part) and an exclamation mark (could not check everything).
   shieldCheck: iconMarkup('<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>'),
+  shieldHalf:  iconMarkup('<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M12 3v18c-4-2-7-5.5-7-10V6z" fill="currentColor" fill-opacity="0.55" stroke="none"/>'),
   shieldAlert: iconMarkup('<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M12 8v4.5"/><path d="M12 15.5h.01"/>'),
   caret:    iconMarkup('<path d="M12 8l5 8H7z" fill="currentColor" stroke="none"/>'),
 };
