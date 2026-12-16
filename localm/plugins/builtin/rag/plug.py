@@ -1308,13 +1308,19 @@ async def rag_query(name: str, req: RagQueryRequest, request: Request):
 
 
 @_router.get("/api/rag/rerank")
-async def rag_rerank_status():
+async def rag_rerank_status(request: Request):
     """Whether Knowledge results are reranked, for the Knowledge page.
 
     Reads the config and the model registry; never loads a model. ``enabled`` is
     the ``rag_rerank`` setting, ``installed`` the registered reranker names,
     ``model`` the one a query would use (None when it would not rerank) and
-    ``note`` why a wanted rerank cannot run."""
+    ``note`` why a wanted rerank cannot run. ``configured`` is the
+    ``rag_rerank_model`` setting ("" when no reranker is named) and
+    ``can_change`` whether the caller may write these settings."""
+    from localm import scopes
+    from localm.inference import http_server as _hs
+
+    can_change = _hs.caller_grants(request, scopes.CONFIG_WRITE)
     loop = asyncio.get_running_loop()
 
     def _state():
@@ -1323,10 +1329,13 @@ async def rag_rerank_status():
         from localm.rag.rerank import rerank_plan
         cfg = load_config()
         plan = rerank_plan(cfg)
+        named = str(cfg.get("rag_rerank_model") or "").strip()
         return {"enabled": bool(cfg.get("rag_rerank", True)),
                 "installed": reranker.registered_rerankers(),
                 "model": plan.model, "candidates": plan.candidates,
-                "note": plan.note}
+                "note": plan.note,
+                "configured": "" if named == "localm" else named,
+                "can_change": can_change}
 
     return await loop.run_in_executor(get_plugin_executor(), _state)
 

@@ -302,11 +302,14 @@ export async function downloadReranker(btn) {
 }
 
 /** Paint the Reranking card from GET /api/rag/rerank: the toggle (the
- *  rag_rerank setting) and one line saying what retrieval will do. */
+ *  rag_rerank setting), the reranker list (the rag_rerank_model setting, shown
+ *  with several rerankers installed or a configured name not among them) and one
+ *  line saying what retrieval will do. */
 export async function refreshRerankPanel() {
   const statusEl = $("kb-rerank-status");
   const box = $("kb-rerank");
   if (!statusEl || !box) return null;
+  const sel = $("kb-rerank-model");
   let st;
   try {
     const r = await fetch("/api/rag/rerank", { headers: authHeaders() });
@@ -314,12 +317,14 @@ export async function refreshRerankPanel() {
     if (!r.ok) throw new Error(st.detail || r.statusText);
   } catch (e) {
     box.disabled = true;
+    if (sel) sel.disabled = true;
     showInlineError(statusEl, t("knowledge.rerank.statusLoadFailed", { message: e.message }));
     statusEl.style.color = "var(--yellow)";
     return null;
   }
+  if (sel) await paintRerankModels(sel, st);
   box.checked = !!st.enabled;
-  box.disabled = false;
+  box.disabled = st.can_change === false;
   let color = "var(--text-dim)";
   let text;
   if (!st.enabled) {
@@ -345,24 +350,61 @@ export async function refreshRerankPanel() {
   return st;
 }
 
-if ($("kb-rerank")) {
-  $("kb-rerank").onchange = async () => {
-    const box = $("kb-rerank");
-    box.disabled = true;
+async function paintRerankModels(sel, st) {
+  const installed = st.installed || [];
+  const configured = st.configured || "";
+  const missing = !!configured && !installed.includes(configured);
+  const listed = installed.length > 1 || missing;
+  const rows = new Map();
+  if (listed) {
     try {
-      const r = await fetch("/v1/config", {
-        method: "PATCH", headers: authHeaders(),
-        body: JSON.stringify({ rag_rerank: box.checked }),
-      });
-      if (!r.ok) {
-        const e = await r.json().catch(() => ({}));
-        throw new Error(e.detail || r.statusText);
-      }
-    } catch (e) {
-      toast(t("knowledge.rerank.saveFailed", { message: e.message }), true);
-    }
-    await refreshRerankPanel();
+      const md = await (await fetch("/api/models", { headers: authHeaders() })).json();
+      for (const m of (md.models || [])) rows.set(m.name, m);
+    } catch { /* model rows only add the scan marks */ }
+  }
+  const opts = [];
+  if (!configured) opts.push(["", t("knowledge.rerank.choose")]);
+  if (missing) opts.push([configured, t("knowledge.rerank.optionNotInstalled", { name: configured })]);
+  for (const name of installed) opts.push([name, scanProblemPrefix(rows.get(name)) + name]);
+  sel.replaceChildren();
+  for (const [val, label] of listed ? opts : []) {
+    const o = document.createElement("option");
+    o.value = val;
+    o.textContent = label;
+    if (val === configured) o.selected = true;
+    sel.appendChild(o);
+  }
+  sel.style.display = listed ? "" : "none";
+  sel.disabled = st.can_change === false;
+  sel.onchange = () => {
+    warnOnModelPick(sel.value, rows.get(sel.value) || null, sel);
+    if (sel.value) saveRerankSetting({ rag_rerank_model: sel.value });
   };
+}
+
+/** PATCH one reranking setting, then repaint the card from the server. */
+async function saveRerankSetting(change) {
+  const box = $("kb-rerank");
+  const sel = $("kb-rerank-model");
+  box.disabled = true;
+  if (sel) sel.disabled = true;
+  try {
+    const r = await fetch("/v1/config", {
+      method: "PATCH", headers: authHeaders(),
+      body: JSON.stringify(change),
+    });
+    if (!r.ok) {
+      const e = await r.json().catch(() => ({}));
+      throw new Error(e.detail || r.statusText);
+    }
+  } catch (e) {
+    toast(t("knowledge.rerank.saveFailed", { message: e.message }), true);
+  }
+  await refreshRerankPanel();
+}
+
+if ($("kb-rerank")) {
+  $("kb-rerank").onchange = () => saveRerankSetting({ rag_rerank: $("kb-rerank").checked });
 }
 
 async function applyEmbeddingModel(model) {

@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- With several rerankers installed, you can choose one on the Reranking card of the Knowledge page instead of looking for the setting elsewhere.
+
 ## [0.3.6b2] - 2026-12-16
 
 ### Added
