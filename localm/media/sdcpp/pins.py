@@ -11,9 +11,9 @@ from __future__ import annotations
 
 REPO = "leejet/stable-diffusion.cpp"
 
-TAG = "master-1043-3be2378"
+TAG = "master-1248-c48ce01"
 
-COMMIT = "3be23788fc0c9f35a2c24b1211caae11d4a54dbc"
+COMMIT = "c48ce0100162b7ee95638844b5d21602b5f7f4fc"
 
 _BASE_URL = f"https://github.com/{REPO}/releases/download/{TAG}/"
 
@@ -21,29 +21,29 @@ _BASE_URL = f"https://github.com/{REPO}/releases/download/{TAG}/"
 # or "macos-arm64".
 ASSETS: dict[tuple[str, str], tuple[str, str]] = {
     ("windows", "cpu"): (
-        "sd-master-3be2378-bin-win-cpu-x64.zip",
-        "10ef877a334c97d014e3e23b4bf6c9077f6b78ff9da3bb157664d2103cb1ae0f"),
+        "sd-master-c48ce01-bin-win-cpu-x64.zip",
+        "c9a7932dd6a893b05af6405b4f8636dcb3792c23a13f1c549eb46b7d4762b9a4"),
     ("windows", "vulkan"): (
-        "sd-master-3be2378-bin-win-vulkan-x64.zip",
-        "a5e1fa679561a3bb99b114a8f4a41e67239da29173ff725391ecfa5772e869ee"),
+        "sd-master-c48ce01-bin-win-vulkan-x64.zip",
+        "88d535146a09ba4a3126d1104654169f96c97f5b17bf9771c1979b6dde8bb3b6"),
     ("windows", "cuda"): (
-        "sd-master-3be2378-bin-win-cuda12-x64.zip",
-        "76da083337834ff9c383c5f80a49c8cf7485f8fa28d1fac1ef5ce057bbcb3e51"),
+        "sd-master-c48ce01-bin-win-cuda12-x64.zip",
+        "67370b8a2b784de229973e43e4409afd08329ad57927781206512078ab3936b4"),
     ("windows", "rocm"): (
-        "sd-master-3be2378-bin-win-rocm-10.1.0-x64.zip",
-        "df5ce14e778784ab9f5302aab72bda49c3e4b512f15fea0ad5f32c616e5c5015"),
+        "sd-master-c48ce01-bin-win-rocm-10.1.0-x64.zip",
+        "cf81956e916ec808bcf8c2e65eb3136ba0ddff4b5f0fdcf8df1403b045858be3"),
     ("linux", "cpu"): (
-        "sd-master-3be2378-bin-Linux-Ubuntu-24.04-x86_64.zip",
-        "01e1c773c1bc2a6276952f6dbd13294e58b7255c659b4a770086934c4e8fad3a"),
+        "sd-master-c48ce01-bin-Linux-Ubuntu-24.04-x86_64.zip",
+        "2f084605235aab18d62df206c6edeaa113d7c3029f6643cf6594dae3ec113fc8"),
     ("linux", "vulkan"): (
-        "sd-master-3be2378-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip",
-        "7608901016fb4a348bc5b75c46fc971085dadadf44e6f30daa97301844b1ce2e"),
+        "sd-master-c48ce01-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip",
+        "1941732181fdeef66f864571ccbb2959dccc5eb9099307fba202a01e906bc79f"),
     ("linux", "rocm"): (
-        "sd-master-3be2378-bin-Linux-Ubuntu-24.04-x86_64-rocm-10.1.0.zip",
-        "0058c3547163d455c478ab593653908bfaadaf2d48e4224ad9669e9509b1c67d"),
+        "sd-master-c48ce01-bin-Linux-Ubuntu-24.04-x86_64-rocm-10.1.0.zip",
+        "00a254f6ce2391a97f6f31ec0bf3399e3e40c790ea10cd0580aae44853f80f75"),
     ("macos-arm64", "metal"): (
-        "sd-master-3be2378-bin-Darwin-macOS-26.6.2-arm64.zip",
-        "ec40c7b84d86333ea89a9a52745fce25c3081122f6207a4370f35b504df99252"),
+        "sd-master-c48ce01-bin-Darwin-macOS-26.7.3-arm64.zip",
+        "433e0b33288585e8db454cf8800b99713cc50ce34ced434c72a74e81e8070e55"),
 }
 
 # Extra archives installed into the same directory as the main one.
@@ -57,7 +57,7 @@ EXTRA_ASSETS: dict[tuple[str, str], list[tuple[str, str]]] = {
 #: The release tag whose archives the tables below were read from. A pin bump
 #: that does not re-read them leaves this behind ``TAG``, and
 #: ``tests/test_sdcpp_vendor_routing.py`` fails.
-KERNELS_VERIFIED_TAG = "master-1043-3be2378"
+KERNELS_VERIFIED_TAG = "master-1248-c48ce01"
 
 #: Lowest NVIDIA compute capability the CUDA archive runs on: it carries machine
 #: code and PTX for sm_61, 70, 75, 80, 86, 89, 90, 100 and 120 (Pascal to
