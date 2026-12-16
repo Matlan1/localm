@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The ACE-Step v1 worker process. Runs only inside the child spawned by ``V1Runner``.
 
-Protocol: ``req_q`` carries ``("generate", payload)`` and ``("shutdown", None)``;
+Protocol: ``req_q`` carries ``("generate", payload)``, ``("probe", None)`` (answered with
+``("ok", {"cpu_reason": why PyTorch sees no GPU, or None})``) and ``("shutdown", None)``;
 ``resp_q`` carries ``("progress", dict)``, ``("log", str)`` and exactly one final
 ``("ok", dict)``, ``("cancelled", str)``, ``("error", str)`` or ``("budget_refused", str)``
 per command. ``cancel_event`` set by the parent cancels the job in flight.
@@ -22,6 +23,16 @@ def configure_environment() -> None:
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     os.environ.setdefault("MIOPEN_FIND_MODE", MIOPEN_FIND_MODE)
+
+
+def _probe():
+    """None when PyTorch sees a CUDA or ROCm GPU, else why it does not."""
+    import torch
+
+    if torch.cuda.is_available():
+        return None
+    from .engine import cpu_reason
+    return cpu_reason(torch)
 
 
 def worker_main(req_q, resp_q, cancel_event, crash_trace_path=None, job=None) -> None:
@@ -53,6 +64,12 @@ def worker_main(req_q, resp_q, cancel_event, crash_trace_path=None, job=None) ->
         if cmd is None or cmd[0] == "shutdown":
             return
         name, payload = cmd[0], (cmd[1] if len(cmd) > 1 else None)
+        if name == "probe":
+            try:
+                resp_q.put(("ok", {"cpu_reason": _probe()}))
+            except Exception as e:  # noqa: BLE001
+                resp_q.put(("error", f"{type(e).__name__}: {e}"))
+            continue
         if name != "generate":
             resp_q.put(("error", f"unknown ACE-Step v1 worker command: {name!r}"))
             continue

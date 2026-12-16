@@ -289,7 +289,7 @@ def _comfy_generate(s: dict, tags: str, out_path: Path, *,
 def native_choice_refusal(s: dict, choice: dict) -> Optional[str]:
     """Why a job's native model *choice* cannot apply to settings *s*: it lays over the
     built-in backend's models only. None when *choice* is empty or *s* is the built-in backend."""
-    if not choice or supports(s, "SUPPORTS_JOB_OPTIONS"):
+    if not any(choice.values()) or supports(s, "SUPPORTS_JOB_OPTIONS"):
         return None
     return ("A native model choice (the diffusion model, --diffusion-model, native_models) applies "
             f"to the built-in music backend, but Settings > Media > Music has the backend set to "

@@ -74,6 +74,10 @@ def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
             from localm.media.acestep_v1 import runner, text
             runner.check_dependencies(lyrics=lyrics)
             text.check_lyrics(lyrics)
+            checkpoint = _v1_checkpoint(s)
+            if checkpoint is not None:
+                from localm.media.acestep_v1 import weights
+                weights.check_checkpoint(checkpoint)
         except V1Error as e:
             return str(e)
         return None
@@ -144,11 +148,12 @@ def _model_paths(s: dict) -> dict:
 
 def cpu_reason(s: dict) -> Optional[str]:
     """Why an ACE-Step v1 job of settings *s* will run on the CPU, or None when it will use a
-    GPU: the installed PyTorch has no GPU support, or localm detects no GPU. Reads PyTorch's
-    ``version.py`` and the last GPU reading; imports nothing heavy."""
+    GPU: the installed PyTorch has neither CUDA nor ROCm support, localm detects no GPU, or
+    PyTorch in the ACE-Step v1 worker sees none. Reads PyTorch's ``version.py`` and the last
+    GPU reading, then asks the worker (starting it); this process imports nothing heavy."""
     from localm.media.acestep_v1 import runner
     if runner.torch_build_has_gpu() is False:
-        return "the installed PyTorch has no GPU support"
+        return "the installed PyTorch has neither CUDA nor ROCm support"
     try:
         from localm.discover import vram_capacity
         capacity = vram_capacity()
@@ -156,7 +161,8 @@ def cpu_reason(s: dict) -> Optional[str]:
         return None
     if isinstance(capacity, dict) and capacity.get("total") == 0:
         return "no GPU was detected on this machine"
-    return None
+    from localm.media.acestep_v1 import shared as v1_shared
+    return v1_shared.runtime_cpu_reason()
 
 
 def vram_estimate_bytes(s: dict) -> int:

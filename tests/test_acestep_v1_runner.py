@@ -218,3 +218,33 @@ def test_the_worker_uses_the_fast_convolution_find_mode_unless_the_person_set_on
     _child.configure_environment()
     assert os.environ["MIOPEN_FIND_MODE"] == "NORMAL"
     assert os.environ["HF_HUB_OFFLINE"] == "1" and os.environ["TRANSFORMERS_OFFLINE"] == "1"
+
+
+def test_the_probe_asks_a_real_worker_whether_pytorch_sees_a_gpu():
+    torch = pytest.importorskip("torch")
+    r = runner.V1Runner()
+    try:
+        reason = r.probe()
+        assert (reason is None) == torch.cuda.is_available()
+    finally:
+        r.shutdown()
+
+
+def test_the_first_probe_answer_is_kept_and_a_failed_probe_is_not(monkeypatch):
+    from localm.media.acestep_v1 import shared
+    answers = [runner.V1Error("no worker"), "PyTorch cannot see a GPU"]
+    asked = []
+
+    def probe():
+        asked.append(1)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(shared, "_probed", {})
+    monkeypatch.setattr(shared.runner, "probe", probe)
+    assert shared.runtime_cpu_reason() is None
+    assert shared.runtime_cpu_reason() == "PyTorch cannot see a GPU"
+    assert shared.runtime_cpu_reason() == "PyTorch cannot see a GPU" and len(asked) == 2
+    assert not shared.lock.locked()

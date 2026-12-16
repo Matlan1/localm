@@ -201,14 +201,20 @@ def _windows_ram() -> tuple[int | None, int | None]:
 def commit_available() -> int | None:
     """Bytes this machine can still commit: on Windows ``ullAvailPageFile`` of
     ``GlobalMemoryStatusEx`` (the commit limit, RAM plus page files, less the
-    commit charge), elsewhere psutil's available RAM plus free swap. None when
-    it cannot be read. Never raises; a failed read is logged at debug."""
+    commit charge), elsewhere psutil's available RAM plus free swap, which on
+    Linux a memory limit on this process's cgroup caps (:func:`_cap_to_cgroup`).
+    None when it cannot be read. Never raises; a failed read is logged at debug."""
     try:
         if sys.platform == "win32":
             status = _windows_memory_status()
             return None if status is None else int(status.ullAvailPageFile)
         import psutil
-        return int(psutil.virtual_memory().available) + int(psutil.swap_memory().free)
+        vm = psutil.virtual_memory()
+        free = int(vm.available) + int(psutil.swap_memory().free)
+        if sys.platform.startswith("linux"):
+            _, free = _cap_to_cgroup(int(vm.total), free,
+                                     _cgroup_memory(_CGROUP_ROOT, _PROC_SELF_CGROUP))
+        return free
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("commit_available: read failed: %s", e)

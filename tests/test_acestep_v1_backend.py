@@ -54,6 +54,11 @@ def reg(tmp_path, monkeypatch):
 V1_SETTINGS = {"backend": "native", "native": {"dit": "ace_step_v1_3.5b"}, "plan": True}
 
 
+@pytest.fixture(autouse=True)
+def no_worker_probe(monkeypatch):
+    monkeypatch.setattr(shared, "runtime_cpu_reason", lambda: None)
+
+
 @pytest.fixture
 def calls(monkeypatch):
     counts = {"runner": 0, "kobold_prepare": 0, "kobold_generate": 0}
@@ -256,10 +261,10 @@ def test_a_cpu_only_torch_build_is_announced_before_the_chat_model_would_be_unlo
     monkeypatch.setattr(runner, "torch_build_has_gpu", lambda: False)
     s = music_backend._set_vram_estimate(dict(V1_SETTINGS), {})
     assert s["vram_estimate_bytes"] == 0 and s["swap_policy"] == "never"
-    assert "no GPU support" in s["cpu_reason"]
+    assert "neither CUDA nor ROCm" in s["cpu_reason"]
     lines = []
     ok, _ = native.ensure_available(s, on_progress=lines.append)
-    assert ok and any("run on the CPU because the installed PyTorch has no GPU support" in l
+    assert ok and any("run on the CPU because the installed PyTorch has neither CUDA nor ROCm support" in l
                       and "chat model stays loaded" in l for l in lines)
 
 
@@ -286,15 +291,17 @@ def test_the_torch_build_is_read_from_its_version_file_without_importing_it(tmp_
     for index, (body, expect) in enumerate((("cuda: Optional[str] = '12.4'\nhip: Optional[str] = None\n", True),
                          ("cuda: Optional[str] = None\nhip: Optional[str] = '6.1'\n", True),
                          ("cuda: Optional[str] = None\nhip: Optional[str] = None\n", False),
-                         ("__version__ = '2'\n", None))):
+                         ("__version__ = '2'\n", None),
+                         ("cuda: Optional[str] = None\nhip: Optional[str] = None\nxpu: Optional[str] = '2025'\n", False))):
         folder = tmp_path / str(index)
         folder.mkdir()
         (folder / "version.py").write_text(body, encoding="utf-8")
         (folder / "__init__.py").write_text("", encoding="utf-8")
         spec = types.SimpleNamespace(origin=str(folder / "__init__.py"))
         monkeypatch.setattr(importlib.util, "find_spec", lambda name, _s=spec: _s)
-        monkeypatch.setattr("sys.platform", "linux")
-        assert runner.torch_build_has_gpu() is expect, body
+        for platform in ("linux", "darwin"):
+            monkeypatch.setattr("sys.platform", platform)
+            assert runner.torch_build_has_gpu() is expect, (platform, body)
 
 
 def test_a_native_model_choice_is_refused_on_comfyui_naming_the_setting():
@@ -302,6 +309,7 @@ def test_a_native_model_choice_is_refused_on_comfyui_naming_the_setting():
     assert refused and "--diffusion-model" in refused and "Settings > Media > Music" in refused
     assert "'comfy'" in refused
     assert music_backend.native_choice_refusal({"backend": "comfy"}, {}) is None
+    assert music_backend.native_choice_refusal({"backend": "comfy"}, {"dit": ""}) is None
     assert music_backend.native_choice_refusal({"backend": "native"}, {"dit": "x"}) is None
 
 
@@ -529,3 +537,25 @@ def test_the_native_models_route_reports_the_engine_however_the_settings_name_th
             body = c.get("/api/music/native-models", headers=h).json()
             seen[value] = body["current_engine"]
     assert seen == {path: "acestep-v1", "ace_step_v1_3.5b": "acestep-v1", "": "", "missing": ""}
+
+
+def test_a_gpu_that_pytorch_cannot_see_is_announced_before_the_chat_model_would_be_unloaded(reg, monkeypatch):
+    monkeypatch.setattr(runner, "torch_build_has_gpu", lambda: True)
+    monkeypatch.setattr("localm.discover.vram_capacity", lambda *a, **k: {"total": 8 * 1024 ** 3})
+    monkeypatch.setattr(shared, "runtime_cpu_reason", lambda: "PyTorch cannot see a GPU")
+    s = music_backend._set_vram_estimate(dict(V1_SETTINGS), {})
+    assert s["cpu_reason"] == "PyTorch cannot see a GPU" and s["swap_policy"] == "never"
+    assert s["vram_estimate_bytes"] == 0
+
+
+def test_a_checkpoint_with_a_dtype_the_engine_cannot_read_is_refused_before_the_job(reg, tmp_path):
+    path = Path(reg["ace_step_v1_3.5b"]["path"])
+    header, offset = {"__metadata__": {}}, 0
+    for n in V1_TENSORS:
+        dtype = "F4_X" if n.startswith("model.diffusion_model.") else "F16"
+        header[n] = {"dtype": dtype, "shape": [1], "data_offsets": [offset, offset + 2]}
+        offset += 2
+    raw = json.dumps(header).encode()
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw + b"\x00" * offset)
+    refused = native.refusal(s=dict(V1_SETTINGS))
+    assert refused and "as F4_X" in refused and "genre_embedder" in refused

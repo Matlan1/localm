@@ -4,6 +4,7 @@
 Runs inside the worker process; torch is imported inside the functions that need it.
 """
 
+import gc
 import os
 import time
 import wave
@@ -23,13 +24,17 @@ def estimate_bytes(checkpoint_bytes: int) -> int:
     return checkpoint_bytes + call * constants.DCAE_BYTES_PER_FRAME + SAMPLING_ACTIVATIONS_BYTES
 
 
-def process_bytes() -> int:
+def process_bytes():
     """Memory this process holds that no other process can use: its private bytes on
-    Windows, its unique set size elsewhere."""
-    import psutil
-
-    info = psutil.Process().memory_full_info()
-    return int(getattr(info, "private", None) or info.uss)
+    Windows, its unique set size elsewhere. None when it cannot be read."""
+    try:
+        import psutil
+        info = psutil.Process().memory_full_info()
+        return int(getattr(info, "private", None) or info.uss)
+    except Exception as e:  # noqa: BLE001
+        from localm.debuglog import logger
+        logger.debug("acestep v1: process memory read failed: %s", e)
+        return None
 
 
 def ram_available():
@@ -37,7 +42,9 @@ def ram_available():
     try:
         import psutil
         return int(psutil.virtual_memory().available)
-    except (ImportError, OSError):
+    except Exception as e:  # noqa: BLE001
+        from localm.debuglog import logger
+        logger.debug("acestep v1: free memory read failed: %s", e)
         return None
 
 
@@ -67,14 +74,14 @@ def check_host_memory(commit_bytes, needed_bytes: int) -> None:
     if commit_bytes is not None and commit_bytes < needed_bytes:
         raise V1BudgetRefused(
             f"ACE-Step v1 needs about {needed_bytes / GIB:.1f} GB of system memory to run on the "
-            f"CPU and the machine can commit {commit_bytes / GIB:.1f} GB more; close other "
+            f"CPU and the machine can commit {commit_bytes / GIB:.1f} GB for it; close other "
             "programs or enlarge the page file, then try again")
 
 
 def cpu_reason(torch) -> str:
     """Why *torch* has no GPU to run on: its build has no GPU support, or it cannot see one."""
     if torch.version.cuda is None and getattr(torch.version, "hip", None) is None:
-        return "this PyTorch build has no GPU support"
+        return "this PyTorch build has neither CUDA nor ROCm support"
     return "PyTorch cannot see a GPU (none is installed, or its driver is missing)"
 
 
@@ -135,6 +142,7 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
     ``on_event(kind, data)`` receives ``("log", str)`` and ``("progress", dict)``;
     ``cancel_check()`` returning true raises :class:`V1Cancelled`. Returns the length and
     timings of the job."""
+    before = process_bytes()
     import torch
 
     from .weights import load_components
@@ -151,20 +159,27 @@ def run(payload: dict, cache: dict, on_event, cancel_check) -> dict:
     else:
         dtype = torch.float32
         from .weights import float32_bytes, import_runtime
-        held = _cached_bytes(cache) if cache.get("key") == (payload["model_path"], "cpu",
-                                                            str(dtype)) else 0
-        base = 0
-        if cache.get("components") is None:
-            import_runtime()
-            warm_math(torch)
-            base = process_bytes()
-        to_load = base + max(0, float32_bytes(payload["model_path"]) - held)
-        needed = estimate_bytes(to_load)
+        if cache.get("key") != (payload["model_path"], "cpu", str(dtype)):
+            cache.clear()
+            gc.collect()
+        import_runtime()
+        warm_math(torch)
+        now = process_bytes()
+        to_load = 0 if cache.get("components") is not None else float32_bytes(payload["model_path"])
+        total = (now or 0) + to_load
+        needed = estimate_bytes(total)
         commit = payload.get("commit_bytes")
-        check_host_memory(commit, needed)
-        commit_after_load = None if commit is None else max(0, commit - to_load)
+        available = None if commit is None else commit + (before or 0)
+        check_host_memory(available, needed)
+        commit_after_load = None if available is None else max(0, available - total)
         on_event("log", f"ACE-Step v1 runs on the CPU because {cpu_reason(torch)}: it needs about "
                         f"{needed / GIB:.1f} GB of system memory and is far slower than a GPU.")
+        if commit is None:
+            on_event("log", "The memory check was not run: the memory this machine can still "
+                            "commit cannot be read.")
+        if now is None:
+            on_event("log", "The memory the job already holds cannot be read, so the figure "
+                            "counts the weights and the decode only.")
         ram_free = ram_available()
         if ram_free is not None and ram_free < needed:
             on_event("log", f"Only {ram_free / GIB:.1f} GB of the system memory is free in RAM; the "

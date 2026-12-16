@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Splitting the ACE-Step v1 checkpoint: missing parts, strict loads, tokenizer."""
 
+import json
+import struct
+
 import pytest
 
 from localm.media.acestep_v1 import V1Error, weights
@@ -182,3 +185,62 @@ def test_the_vendored_lyric_encoder_builds_entirely_on_the_requested_device():
                               "meta", torch.bfloat16)
     assert {p.device.type for p in module.parameters()} == {"meta"}
     assert {b.device.type for b in module.buffers()} <= {"meta"}
+
+
+def test_the_checkpoint_file_reads_float8_and_unsigned_tensors(tmp_path):
+    safetensors_torch = pytest.importorskip("safetensors.torch")
+    stored = {"a": torch.tensor([1.0, -2.0], dtype=torch.float32).to(torch.float8_e4m3fn),
+              "b": torch.tensor([4.0, 0.5], dtype=torch.float32).to(torch.float8_e5m2),
+              "c": torch.tensor([1, 65000], dtype=torch.uint16),
+              "d": torch.tensor([7], dtype=torch.uint32)}
+    path = tmp_path / "t.safetensors"
+    safetensors_torch.save_file(stored, str(path))
+    with weights.CheckpointFile(str(path)) as handle:
+        for name, tensor in stored.items():
+            got = handle.get_tensor(name)
+            assert got.dtype == tensor.dtype, name
+            assert torch.equal(got.to(torch.float64), tensor.to(torch.float64)), name
+    safetensors_torch.save_file({"weight": stored["a"].reshape(1, 2)}, str(tmp_path / "w.safetensors"))
+    module = torch.nn.Linear(2, 1, bias=False)
+    with weights.CheckpointFile(str(tmp_path / "w.safetensors")) as handle:
+        weights.load_into(module, handle, "")
+    assert module.weight.detach().tolist() == [[1.0, -2.0]]
+
+
+def _raw_checkpoint(path, header):
+    raw = json.dumps(header).encode()
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw + b"\x00" * 8)
+    return path
+
+
+def test_a_dtype_the_engine_cannot_read_is_refused_by_name_from_the_header(tmp_path):
+    name = weights.DIT_PREFIX + "odd"
+    path = _raw_checkpoint(tmp_path / "v1.safetensors",
+                           {name: {"dtype": "F4_X", "shape": [2], "data_offsets": [0, 1]}})
+    with pytest.raises(weights.V1Error, match="odd as F4_X"):
+        weights.check_checkpoint(path)
+    with weights.CheckpointFile(path) as handle:
+        with pytest.raises(weights.V1Error, match="odd as F4_X"):
+            handle.get_tensor(name)
+    other = _raw_checkpoint(tmp_path / "other.safetensors",
+                            {"unused.x": {"dtype": "F4_X", "shape": [2], "data_offsets": [0, 1]}})
+    weights.check_checkpoint(other)
+
+
+@pytest.mark.parametrize("header", [[1], "x", {"a": 1}])
+def test_a_header_that_is_no_table_of_tensors_is_refused_with_the_file_closed(tmp_path, monkeypatch, header):
+    import builtins
+
+    opened = []
+
+    def spy(*a, **k):
+        opened.append(builtins.open(*a, **k))
+        return opened[-1]
+
+    path = _raw_checkpoint(tmp_path / "bad.safetensors", header)
+    monkeypatch.setattr(weights, "open", spy, raising=False)
+    with pytest.raises(ValueError) as e:
+        weights.CheckpointFile(path)
+    assert opened and opened[0].closed, e
+    with pytest.raises(weights.V1Error, match="header cannot be read"):
+        weights.check_checkpoint(path)

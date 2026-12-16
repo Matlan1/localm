@@ -115,9 +115,9 @@ def cpu_run(monkeypatch, tmp_path):
     payload = {"model_path": str(tmp_path / "v1.safetensors"), "tags": "x", "lyrics": "", "duration": 3.0,
                "seed": 1, "out_path": str(tmp_path / "o.wav"), "options": {}, "needed_bytes": 0}
 
-    def run(*, commit, weights_bytes):
+    def run(*, commit, weights_bytes, cache=None):
         monkeypatch.setattr(weights, "float32_bytes", lambda path: weights_bytes)
-        return engine.run(dict(payload, commit_bytes=commit), {},
+        return engine.run(dict(payload, commit_bytes=commit), {} if cache is None else cache,
                           lambda kind, data: events.append((kind, data)), lambda: False)
 
     return run, events, loaded
@@ -134,10 +134,10 @@ def test_a_cpu_run_counts_what_the_worker_already_holds_against_the_commit_room(
     run, events, loaded = cpu_run
     needed = engine.estimate_bytes(14 * GIB + 3 * GIB)
     with pytest.raises(V1BudgetRefused, match=f"{needed / GIB:.1f} GB"):
-        run(commit=needed - 1, weights_bytes=14 * GIB)
+        run(commit=needed - 3 * GIB - 1, weights_bytes=14 * GIB)
     assert loaded == []
     with pytest.raises(RuntimeError, match="stop after the load"):
-        run(commit=needed, weights_bytes=14 * GIB)
+        run(commit=needed - 3 * GIB, weights_bytes=14 * GIB)
 
 
 def test_a_cpu_run_that_needs_more_than_the_free_ram_says_both_figures(cpu_run, monkeypatch):
@@ -189,7 +189,7 @@ def test_cpu_reason_tells_a_build_without_gpu_support_from_a_gpu_that_cannot_be_
     import types
     no_gpu_build = types.SimpleNamespace(version=types.SimpleNamespace(cuda=None, hip=None))
     gpu_build = types.SimpleNamespace(version=types.SimpleNamespace(cuda="12.4", hip=None))
-    assert "no GPU support" in engine.cpu_reason(no_gpu_build)
+    assert "neither CUDA nor ROCm" in engine.cpu_reason(no_gpu_build)
     assert "cannot see a GPU" in engine.cpu_reason(gpu_build)
 
 
@@ -197,7 +197,7 @@ def test_a_cpu_run_names_its_reason_in_the_announcement(cpu_run):
     run, events, _loaded = cpu_run
     with pytest.raises(RuntimeError):
         run(commit=64 * GIB, weights_bytes=GIB)
-    assert any("because " in n and ("no GPU support" in n or "cannot see a GPU" in n)
+    assert any("because " in n and ("neither CUDA nor ROCm" in n or "cannot see a GPU" in n)
                for kind, n in events if kind == "log"), events
 
 
@@ -210,3 +210,33 @@ def test_tags_past_the_token_limit_are_detected_by_the_truncating_tokenizer():
     tok.enable_truncation(256)
     assert not tok.encode("w1 w2 w3").overflowing
     assert tok.encode(" ".join(["w1"] * 300)).overflowing
+
+
+def test_a_cpu_run_frees_another_checkpoint_before_it_measures(cpu_run, monkeypatch):
+    run, _events, loaded = cpu_run
+    cache = {"key": ("other.safetensors", "cpu", "x"), "components": object()}
+    monkeypatch.setattr(engine, "process_bytes", lambda: 20 * GIB if cache else 3 * GIB)
+    with pytest.raises(RuntimeError, match="stop after the load"):
+        run(commit=1 * GIB, weights_bytes=14 * GIB, cache=cache)
+    assert loaded and cache == {}
+
+
+def test_a_cpu_run_with_unreadable_memory_figures_runs_and_says_what_was_not_checked(cpu_run, monkeypatch):
+    run, events, loaded = cpu_run
+    monkeypatch.setattr(engine, "process_bytes", lambda: None)
+    with pytest.raises(RuntimeError, match="stop after the load"):
+        run(commit=None, weights_bytes=14 * GIB)
+    notes = [data for kind, data in events if kind == "log"]
+    assert loaded and any("memory check was not run" in n for n in notes), notes
+    assert any("counts the weights and the decode only" in n for n in notes), notes
+
+
+def test_a_denied_memory_read_is_none_and_not_an_error(monkeypatch):
+    psutil = pytest.importorskip("psutil")
+
+    def denied(*a, **k):
+        raise psutil.AccessDenied()
+
+    monkeypatch.setattr(psutil, "Process", denied)
+    monkeypatch.setattr(psutil, "virtual_memory", denied)
+    assert engine.process_bytes() is None and engine.ram_available() is None

@@ -22,6 +22,7 @@ from .options import SamplerOptions
 _POLL_INTERVAL = 0.2
 STALL_TIMEOUT = 3600.0
 CANCEL_GRACE = 15.0
+PROBE_TIMEOUT = 300.0
 
 REQUIRED_MODULES = ("torch", "transformers", "diffusers", "tokenizers", "sentencepiece",
                     "safetensors", "scipy", "numpy", "psutil", "google.protobuf")
@@ -41,11 +42,10 @@ def _module_present(module: str) -> bool:
 
 
 def torch_build_has_gpu() -> Optional[bool]:
-    """Whether the installed PyTorch was built with GPU support (CUDA, ROCm, XPU or Apple's
-    Metal), read from its ``version.py`` without importing it; None when it is not installed
-    or the file cannot be read."""
+    """Whether the installed PyTorch was built with CUDA or ROCm, the GPU support this
+    engine runs on, read from its ``version.py`` without importing it; None when it is not
+    installed or the file cannot be read."""
     import re
-    import sys
 
     try:
         spec = importlib.util.find_spec("torch")
@@ -55,10 +55,8 @@ def torch_build_has_gpu() -> Optional[bool]:
         text = (Path(origin).parent / "version.py").read_text(encoding="utf-8")
     except (ImportError, ValueError, OSError):
         return None
-    if sys.platform == "darwin":
-        return True
     found = {m.group(1): m.group(2).strip() for m in
-             re.finditer(r"^(cuda|hip|xpu)\s*(?::[^=]+)?=\s*(.+)$", text, re.MULTILINE)}
+             re.finditer(r"^(cuda|hip)\s*(?::[^=]+)?=\s*(.+)$", text, re.MULTILINE)}
     if not found:
         return None
     return any(v not in ("None", "''", '""') for v in found.values())
@@ -147,6 +145,17 @@ class V1Runner:
                                  args=(self._req_q, self._resp_q, self._cancel, None, self.worker_job),
                                  name="localm-acestep-v1-worker", daemon=True)
         self._proc.start()
+
+    def probe(self, timeout: float = PROBE_TIMEOUT) -> Optional[str]:
+        """Ask the worker whether PyTorch sees a GPU: None when it does, else why not. Starts
+        the worker when none runs. Raises :class:`V1Error` when it cannot be asked."""
+        if not self.is_alive():
+            self.shutdown(grace=0)
+            self._spawn()
+        assert self._req_q is not None and self._cancel is not None
+        self._cancel.clear()
+        self._req_q.put(("probe", None))
+        return self._wait(timeout, None, None).get("cpu_reason")
 
     def _exit_reason(self) -> str:
         from localm._mp_spawn import describe_exit_code

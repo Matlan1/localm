@@ -202,3 +202,17 @@ def test_system_ram_applies_the_own_cgroup_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(sysstats, "_CGROUP_ROOT", tmp_path)
     monkeypatch.setattr(sysstats, "_PROC_SELF_CGROUP", _proc(tmp_path, "0::/app\n"))
     assert sysstats.system_ram() == (512 * 1024 ** 2, 384 * 1024 ** 2)
+
+
+def test_commit_available_is_capped_by_a_container_memory_limit(monkeypatch, tmp_path):
+    psutil = pytest.importorskip("psutil")
+    import types
+    (tmp_path / "memory.max").write_text(f"{8 * GIB}\n")
+    (tmp_path / "memory.current").write_text(f"{2 * GIB}\n")
+    monkeypatch.setattr(psutil, "virtual_memory",
+                        lambda: types.SimpleNamespace(total=64 * GIB, available=40 * GIB))
+    monkeypatch.setattr(psutil, "swap_memory", lambda: types.SimpleNamespace(free=10 * GIB))
+    monkeypatch.setattr(sysstats, "_CGROUP_ROOT", tmp_path)
+    monkeypatch.setattr(sysstats, "_PROC_SELF_CGROUP", tmp_path / "no-such-proc-file")
+    monkeypatch.setattr(sysstats.sys, "platform", "linux")
+    assert sysstats.commit_available() == 6 * GIB

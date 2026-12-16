@@ -41,8 +41,10 @@ class Components:
     lyric_tokenizer: object
 
 _DTYPES = {"F64": "float64", "F32": "float32", "F16": "float16", "BF16": "bfloat16",
-           "I64": "int64", "I32": "int32", "I16": "int16", "I8": "int8", "U8": "uint8",
-           "BOOL": "bool"}
+           "F8_E4M3": "float8_e4m3fn", "F8_E4M3FNUZ": "float8_e4m3fnuz",
+           "F8_E5M2": "float8_e5m2", "F8_E5M2FNUZ": "float8_e5m2fnuz", "C64": "complex64",
+           "I64": "int64", "I32": "int32", "I16": "int16", "I8": "int8",
+           "U64": "uint64", "U32": "uint32", "U16": "uint16", "U8": "uint8", "BOOL": "bool"}
 
 
 class CheckpointFile:
@@ -55,10 +57,13 @@ class CheckpointFile:
         try:
             (size,) = struct.unpack("<Q", self._file.read(8))
             header = json.loads(self._file.read(size))
+            if isinstance(header, dict):
+                header.pop("__metadata__", None)
+            if not isinstance(header, dict) or not all(isinstance(v, dict) for v in header.values()):
+                raise ValueError("the header is not a table of tensors")
         except Exception:
             self._file.close()
             raise
-        header.pop("__metadata__", None)
         self._header = header
         self._base = 8 + size
 
@@ -77,12 +82,18 @@ class CheckpointFile:
     def shape(self, name: str) -> tuple:
         return tuple(self._header[name]["shape"])
 
+    def dtype_name(self, name: str) -> str:
+        """The stored dtype of the tensor *name*, as the file spells it."""
+        return str(self._header[name].get("dtype"))
+
     def get_tensor(self, name: str):
         """The tensor *name* as a CPU tensor of its stored dtype."""
         import torch
 
         entry = self._header[name]
-        dtype = getattr(torch, _DTYPES[entry["dtype"]])
+        dtype = getattr(torch, _DTYPES.get(self.dtype_name(name), ""), None)
+        if dtype is None:
+            raise V1Error(_unreadable(name, self.dtype_name(name)))
         start, end = entry["data_offsets"]
         shape = tuple(entry["shape"])
         if end == start:
@@ -91,7 +102,26 @@ class CheckpointFile:
         self._file.seek(self._base + start)
         if self._file.readinto(buffer) != len(buffer):
             raise V1Error(f"The checkpoint ends before tensor {name} does")
-        return torch.frombuffer(buffer, dtype=dtype).reshape(shape)
+        return torch.frombuffer(buffer, dtype=torch.uint8).view(dtype).reshape(shape)
+
+
+def _unreadable(name: str, dtype_name: str) -> str:
+    return (f"The checkpoint stores the tensor {name} as {dtype_name}, which this PyTorch "
+            "cannot read; use another ACE-Step v1 all-in-one checkpoint")
+
+
+def check_checkpoint(path) -> None:
+    """Raise :class:`V1Error` when the header of the checkpoint at *path* cannot be read, or
+    stores a tensor of a model part in a dtype the engine does not read. Reads the header
+    only and does not import torch."""
+    prefixes = (DIT_PREFIX, UMT5_PREFIX, DCAE_PREFIX, VOCODER_PREFIX, SPIECE_KEY)
+    try:
+        with CheckpointFile(path) as handle:
+            for name in _names(handle):
+                if name.startswith(prefixes) and handle.dtype_name(name) not in _DTYPES:
+                    raise V1Error(_unreadable(name, handle.dtype_name(name)))
+    except (OSError, ValueError, struct.error) as e:
+        raise V1Error(f"The checkpoint header cannot be read: {e}") from e
 
 
 ARENA_MIN_BYTES = 1 << 20

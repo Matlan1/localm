@@ -20,6 +20,7 @@ runner = V1Runner()
 lock = threading.Lock()
 _idle_timer: Optional[threading.Timer] = None
 _timer_lock = threading.Lock()
+_probed: dict = {}
 
 
 def cancel_idle_timer() -> None:
@@ -28,6 +29,26 @@ def cancel_idle_timer() -> None:
         if _idle_timer is not None:
             _idle_timer.cancel()
             _idle_timer = None
+
+
+def runtime_cpu_reason() -> Optional[str]:
+    """Why PyTorch in the worker sees no GPU, or None when it sees one or cannot be asked
+    (a warning is logged). The first answer is kept for the life of this process. Never waits
+    for a running job."""
+    if "reason" in _probed:
+        return _probed["reason"]
+    if not lock.acquire(blocking=False):
+        return None
+    try:
+        _probed["reason"] = runner.probe()
+    except Exception as e:  # noqa: BLE001
+        from localm.debuglog import logger
+        logger.warning("ACE-Step v1: could not ask PyTorch for a GPU: %s: %s", type(e).__name__, e)
+        return None
+    finally:
+        after_job(False)
+        lock.release()
+    return _probed["reason"]
 
 
 def arm_idle_timer(seconds: Optional[float] = None) -> None:

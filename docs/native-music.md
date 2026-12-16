@@ -91,8 +91,9 @@ Paths and model names are owner-only settings. Network (UNC) and device paths ar
   the lyrics strength without lyrics, and the like) does not stop the job: the page greys
   its control with the reason, and the job's log, its answer and the track's details name
   each one.
-- Without a usable GPU (an installed PyTorch built without GPU support, or no GPU) ACE-Step
-  v1 runs on the CPU in float32: it needs about 21 GB of memory the machine can still
+- Without a usable GPU (an installed PyTorch with neither CUDA nor ROCm support, which
+  includes Apple and Intel XPU builds, or one that sees no GPU) ACE-Step v1 runs on the
+  CPU in float32: it needs about 21 GB of memory the machine can still
   commit (the weights, the libraries and the math library's working memory, counted before
   anything loads), is far slower, keeps a loaded chat model loaded, and says which of the
   two cases it is before it starts. It is refused up front, naming both figures, when the
