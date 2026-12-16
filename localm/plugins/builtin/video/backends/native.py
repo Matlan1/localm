@@ -677,7 +677,9 @@ def _decode_tile(info: dict, width: int, height: int, frames: int,
     (``vaetile.device_limit`` on runtime *backend*) and ``version``:
     ``vaetile.hunyuan_decode_tile_size`` for HunyuanVideo, else
     ``vaetile.wan_decode_tile_size`` for the Wan VAE its ``wan_vae_conv``
-    names. Says the tiling through *say* when there is one. None decodes in
+    names; and the smaller of that and ``vaetile.budget_tile`` (the decode's
+    live memory within the VRAM budget the runtime was given), on every
+    runtime. Says the tiling through *say* when there is one. None decodes in
     one piece. Raises ``vaetile.DecodeTooLarge`` when no tile fits the
     device."""
     limit, assumed = vaetile.device_limit(backend, info.get("max_tensor_bytes"))
@@ -687,6 +689,10 @@ def _decode_tile(info: dict, width: int, height: int, frames: int,
     else:
         vae = vaetile.wan_vae(version, info.get("wan_vae_conv"))
         tile = vaetile.wan_decode_tile_size(width, height, frames, limit, vae)
+    room_tile, room_note = vaetile.budget_tile(info, width, height, frames)
+    if room_tile and (not tile or room_tile < tile):
+        say(room_note or "")
+        return room_tile
     if tile and limit:
         say(vaetile.tiling_note(tile, width, height, limit, assumed))
     return tile

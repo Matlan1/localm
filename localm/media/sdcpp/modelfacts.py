@@ -17,6 +17,11 @@ it builds the component (at the commit pinned in ``pins.py``):
 * ``dit_hidden``, ``dit_patch``: HunyuanVideo (``hunyuan.hpp``).
 * ``desc``: ``WanRunner`` (``src/model/diffusion/wan.hpp``), the
   description it logs (``Wan2.1-T2V-1.3B``, ...).
+* ``vae_weight_bytes``: the VAE's weights as the file stores them (a tensor
+  whose element type is not read counts 4 bytes per element), and
+  ``vae_kernel_bytes``: the largest element size of the VAE decoder's tensors
+  (the im2col matrix of a convolution has its kernel's element type), 4 when
+  not read.
 
 Shapes are PyTorch order (``families.read_tensors``); ggml's ``ne[i]`` of a
 rank *r* tensor is ``shape[r - 1 - i]``. A file whose header cannot be read
@@ -178,6 +183,33 @@ def wan_desc(tensors: dict, version: str) -> Optional[str]:
 CHECKPOINT_SUFFIXES = (".pth", ".pt", ".ckpt", ".bin")
 
 
+_VAE_PREFIXES = ("first_stage_model.", "vae.")
+
+
+def vae_tensors(tensors: dict) -> dict:
+    """The VAE tensors of *tensors*: those under a VAE prefix when the file has
+    any (a checkpoint), else all (a VAE file)."""
+    inner = {n: s for n, s in tensors.items() if n.startswith(_VAE_PREFIXES)}
+    return inner or tensors
+
+
+def vae_bytes(tensors: dict, element_bytes: Optional[dict]) -> tuple[int, int]:
+    """``(weight bytes, decoder kernel element bytes)`` of VAE *tensors* (as
+    ``vae_tensors`` gives them) with per-tensor *element_bytes*
+    (``families.read_element_bytes``); an element size not given counts 4."""
+    sizes = element_bytes or {}
+    total, kernel = 0, 0
+    for name, shape in tensors.items():
+        n = 1
+        for d in shape:
+            n *= int(d)
+        e = int(sizes.get(name, 4))
+        total += n * e
+        if "decoder." in name and len(shape) >= 4:
+            kernel = max(kernel, e)
+    return total, kernel or 4
+
+
 def _read(path) -> Optional[dict]:
     """The tensor shapes of the model file at *path*: ``families.read_tensors``,
     and for a zip-format ``.ckpt`` or ``.bin`` checkpoint the same no-unpickling
@@ -195,13 +227,17 @@ def load_facts(ctx: dict, version: str) -> dict:
     ``dit_heads``, ``dit_patch`` and ``desc``, each None when it does not apply
     or cannot be read."""
     out: dict = {"vae_decoder_ch": None, "wan_vae_conv": None, "dit_hidden": None,
-                 "dit_heads": None, "dit_patch": None, "desc": ""}
+                 "dit_heads": None, "dit_patch": None, "desc": "", "vae_weight_bytes": None,
+                 "vae_kernel_bytes": None}
     main = _read(ctx.get("diffusion_model_path") or ctx.get("model_path"))
-    vae = _read(ctx.get("vae_path")) or _read(ctx.get("model_path"))
-    if vae is not None:
+    vae_path = ctx.get("vae_path") if _read(ctx.get("vae_path")) is not None else ctx.get("model_path")
+    vae = _read(vae_path)
+    if vae is not None and vae_path:
         out["wan_vae_conv"] = wan_vae_conv(vae)
         if out["wan_vae_conv"] is None:
             out["vae_decoder_ch"] = vae_decoder_ch(vae)
+        out["vae_weight_bytes"], out["vae_kernel_bytes"] = vae_bytes(
+            vae_tensors(vae), families.read_element_bytes(Path(vae_path)))
     if main is None:
         return out
     dit = diffusion_tensors(main)

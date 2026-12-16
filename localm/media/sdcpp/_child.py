@@ -100,6 +100,7 @@ class _State:
     header_facts: dict = {}
     ctx_fields: dict = {}
     compute_names: tuple = ()
+    conv_direct: dict = {}
     dit_heads: Optional[int] = None
 
 
@@ -172,6 +173,7 @@ _MODEL_DESC_RE = re.compile(r"\AWan\d\.[\dx]-[A-Za-z0-9.]+-[A-Za-z0-9.]+\Z")
 _KL_DECODER_CH_RE = re.compile(r"\bvae decoder: ch = (\d+)")
 _WAN_VAE_CONV_RE = re.compile(r"\bWan VAE convolution type: (2D|3D)\b")
 _FLASH_AUTO_RE = re.compile(r"\bflash attention auto: (\S+) -> (on|off)\b")
+_CONV_DIRECT_RE = re.compile(r"\bconv([23])d direct auto: (\S+) -> (on|off)\b")
 _FLUX_SHAPE_RE = re.compile(
     r"\bflux: .*\bhidden_size = (\d+), num_heads = (\d+)")
 _MMDIT_SHAPE_RE = re.compile(r"\bmmdit: num_layers = (\d+),.*\bhidden_size = (\d+)")
@@ -298,6 +300,9 @@ def _make_callbacks(resp_q):
         if flash:
             _State.flash_auto_by_name = {**_State.flash_auto_by_name,
                                          flash.group(1).lower(): flash.group(2) == "on"}
+        conv = _CONV_DIRECT_RE.search(msg)
+        if conv:
+            _State.conv_direct = {**_State.conv_direct, f"conv{conv.group(1)}d": conv.group(3) == "on"}
         flux = _FLUX_SHAPE_RE.search(msg)
         if flux:
             _State.dit_hidden, _State.dit_heads = int(flux.group(1)), int(flux.group(2))
@@ -529,6 +534,7 @@ def _do_load(payload):
     _State.last_errors = []
     _State.model_desc = ""
     _State.flash_auto_by_name = {}
+    _State.conv_direct = {}
     _State.budgeted = bool(ctx_fields.get("max_vram"))
     _State.ctx_fields = ctx_fields
     _State.paths = tuple(str(v) for k, v in ctx_fields.items()
@@ -569,6 +575,7 @@ def _do_load(payload):
     devices = _compute_devices(lib, payload.get("runtime_dir"))
     names = [str(d["name"]) for d in devices]
     _State.compute_names = tuple(names)
+    budget = _decode_budget(lib, ctx_fields, names)
     return {
         "version": version,
         "desc": _State.model_desc,
@@ -581,7 +588,32 @@ def _do_load(payload):
                                   if ctx_fields.get("control_net_path") else None),
         "compute_devices": devices,
         "max_tensor_bytes": _max_tensor_bytes(lib, payload.get("runtime_dir")),
+        "vae_weight_bytes": facts["vae_weight_bytes"],
+        "vae_kernel_bytes": facts["vae_kernel_bytes"],
+        "decode_budget_bytes": budget,
+        "conv2d_direct": None,
+        "conv3d_direct": None,
     }
+
+
+def _decode_budget(lib, ctx_fields: dict, devices: list) -> Optional[int]:
+    """The VRAM, in bytes, a decode on the first of compute *devices* may use:
+    the ``max_vram`` budget of the load (``vaetile.budget_bytes``), else the
+    device's free memory as the library reports it now
+    (``_binding.device_free_bytes``). None when neither is known."""
+    from . import _binding as b
+    from . import vaetile
+    device = devices[0] if devices else None
+    got = vaetile.budget_bytes(ctx_fields.get("max_vram"), device)
+    if got is not None or device is None:
+        return got
+    try:
+        return b.device_free_bytes(lib, device)
+    except Exception as e:  # noqa: BLE001
+        from localm.debuglog import logger
+        logger.warning("sd.cpp worker: the device memory query failed (%s: %s)",
+                       type(e).__name__, e)
+        return None
 
 
 def _logged_facts() -> dict:
@@ -594,7 +626,9 @@ def _logged_facts() -> dict:
             "desc": _State.model_desc,
             "flash_attn": _module_flash(ctx_fields, "diffusion", names or None),
             "controlnet_flash_attn": (_module_flash(ctx_fields, "controlnet", names or None)
-                                      if ctx_fields.get("control_net_path") else None)}
+                                      if ctx_fields.get("control_net_path") else None),
+            "conv2d_direct": _State.conv_direct.get("conv2d"),
+            "conv3d_direct": _State.conv_direct.get("conv3d")}
 
 
 _MODULE_ALIASES = {"diffusion": {"diffusion", "model", "unet", "dit"},

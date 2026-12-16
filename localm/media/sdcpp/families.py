@@ -327,7 +327,9 @@ def fits_unet_addon(addon: FileInfo, family: Optional[str]) -> bool:
 
 # ---------------------------------------------------------------- headers --
 
-def _read_safetensors(path: Path) -> Optional[dict]:
+def _safetensors_header(path: Path) -> Optional[dict]:
+    """The JSON header of the safetensors file at *path*, or None when it is not
+    one or the header is too large."""
     size = path.stat().st_size
     with open(path, "rb") as f:
         raw = f.read(8)
@@ -340,7 +342,12 @@ def _read_safetensors(path: Path) -> Optional[dict]:
             header = json.loads(f.read(n))
         except RecursionError:
             return None
-    if not isinstance(header, dict):
+    return header if isinstance(header, dict) else None
+
+
+def _read_safetensors(path: Path) -> Optional[dict]:
+    header = _safetensors_header(path)
+    if header is None:
         return None
     out = {}
     for name, meta in header.items():
@@ -358,6 +365,13 @@ def _read_safetensors(path: Path) -> Optional[dict]:
 def _read_gguf(path: Path) -> Optional[tuple[dict, Optional[str]]]:
     """``({name: shape}, architecture)``; shapes in PyTorch order (ggml's
     ``ne`` reversed)."""
+    got = _read_gguf_entries(path)
+    return None if got is None else (got[0], got[2])
+
+
+def _read_gguf_entries(path: Path) -> Optional[tuple[dict, dict, Optional[str]]]:
+    """``({name: shape}, {name: ggml type id}, architecture)`` of the GGUF file at
+    *path*; shapes in PyTorch order (ggml's ``ne`` reversed)."""
     from localm.model_manager.gguf import (_GGUF_TYPE_STRING, _gguf_read_string_stream,
                                            _gguf_skip_value_stream)
     from localm.model_manager.unsupported import gguf_version_supported
@@ -378,16 +392,46 @@ def _read_gguf(path: Path) -> Optional[tuple[dict, Optional[str]]]:
                 arch = _gguf_read_string_stream(f)
             else:
                 _gguf_skip_value_stream(f, vtype)
-        tensors = {}
+        tensors, types = {}, {}
         for _ in range(tensor_count):
             name = _gguf_read_string_stream(f)
             (n_dims,) = struct.unpack("<I", f.read(4))
             if n_dims > _GGUF_MAX_DIMS:
                 return None
             ne = struct.unpack(f"<{n_dims}Q", f.read(8 * n_dims)) if n_dims else ()
-            f.seek(4 + 8, 1)
+            (types[name],) = struct.unpack("<I", f.read(4))
+            f.seek(8, 1)
             tensors[name] = tuple(reversed(ne))
-    return tensors, arch
+    return tensors, types, arch
+
+
+_GGUF_ELEMENT_BYTES = {0: 4, 1: 2, 30: 2}
+_SAFETENSORS_ELEMENT_BYTES = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2, "F8_E4M3": 1,
+                              "F8_E5M2": 1, "I8": 1, "U8": 1}
+
+
+def read_element_bytes(path: Path) -> Optional[dict]:
+    """``{tensor name: bytes per element}`` of the ``.gguf`` or ``.safetensors``
+    file at *path* for its float tensors (F32, F16, BF16, and 8-bit floats in
+    safetensors); a quantized GGUF tensor is left out. None when the header
+    cannot be read or the format is another. Never raises."""
+    try:
+        if path.suffix.lower() == ".gguf":
+            got = _read_gguf_entries(path)
+            if got is None:
+                return None
+            return {n: _GGUF_ELEMENT_BYTES[t] for n, t in got[1].items()
+                    if t in _GGUF_ELEMENT_BYTES}
+        if path.suffix.lower() in (".safetensors", ".sft"):
+            header = _safetensors_header(path)
+            if header is None:
+                return None
+            return {str(n): _SAFETENSORS_ELEMENT_BYTES[m["dtype"]] for n, m in header.items()
+                    if isinstance(m, dict) and m.get("dtype") in _SAFETENSORS_ELEMENT_BYTES}
+    except (OSError, ValueError, TypeError, OverflowError, MemoryError, struct.error,
+            UnicodeDecodeError, RecursionError):
+        return None
+    return None
 
 
 def read_tensors(path: Path, checkpoint_suffixes: tuple[str, ...] = (".pth", ".pt")
