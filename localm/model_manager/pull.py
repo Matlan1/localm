@@ -2660,7 +2660,25 @@ def _pull_gguf_file(
             )
             return False
 
-    model_name = _sanitize_name(name or filename.removesuffix(".gguf"))
+    default_name = filename.removesuffix(".gguf")
+    if in_folder and not _flat_name_is_this_file(base_dir / filename, filename, repo_id,
+                                                 remote, revision):
+        default_name = folder_file_name(remote_dir, filename)
+        folder = repo_folder_dir(base_dir, repo_id, remote_dir)
+        if not _safe_repo_subdir(folder.relative_to(base_dir).as_posix(), base_dir):
+            console.print(f"[red]Unsafe repository path:[/red] {escape(remote)}")
+            return False
+        base_dir = folder
+        stage_dir = base_dir / _REPO_FOLDER_STAGING
+        try:
+            base_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            console.print(f"[red]Cannot create[/red] {escape(str(base_dir))}: {escape(str(e))}")
+            return False
+        console.print(f"[dim]{escape(filename)} goes to {escape(str(base_dir))}, so it keeps "
+                      "its own file apart from other files of that name.[/dim]")
+
+    model_name = _sanitize_name(name or default_name)
     dest = base_dir / filename
 
     if register and _refuse_name_held_by_external_file(model_name, dest):
@@ -2679,6 +2697,57 @@ def _pull_gguf_file(
     except PullInFlight as e:
         console.print(f"[red]Download already in progress:[/red] {escape(str(e))}")
         return False
+
+
+# File names the Hugging Face model layouts give every repository folder; a file of one
+# of these names from a repository folder keeps that folder.
+LAYOUT_FILE_NAMES = frozenset({
+    "model.safetensors", "model.safetensors.index.json", "diffusion_pytorch_model.safetensors",
+    "diffusion_pytorch_model.safetensors.index.json", "pytorch_model.bin",
+    "diffusion_pytorch_model.bin", "config.json", "generation_config.json", "tokenizer.json",
+    "tokenizer_config.json", "special_tokens_map.json", "preprocessor_config.json",
+    "scheduler_config.json", "vocab.json", "merges.txt", "spiece.model", "tokenizer.model",
+    "added_tokens.json",
+})
+
+
+_WEIGHT_FILE_NAMES = frozenset({"model.safetensors", "diffusion_pytorch_model.safetensors",
+                                "pytorch_model.bin", "diffusion_pytorch_model.bin"})
+
+
+def folder_file_name(remote_dir: str, filename: str) -> str:
+    """The registry name a file kept in its repository folder gets by default: the
+    folder's name for its weights file, ``<folder>-<file stem>`` for any other file."""
+    leaf = remote_dir.rsplit("/", 1)[-1]
+    if filename.lower() in _WEIGHT_FILE_NAMES:
+        return leaf
+    return f"{leaf}-{Path(filename).stem}"
+
+
+def repo_folder_dir(base_dir: Path, repo_id: str, remote_dir: str) -> Path:
+    """Where a file from the folder *remote_dir* of *repo_id* is kept under *base_dir*
+    when it does not go to *base_dir* itself: ``<owner>__<repo>/<remote_dir>``."""
+    slug = "__".join(re.sub(r"[^A-Za-z0-9._+-]", "_", part) for part in repo_id.split("/"))
+    return base_dir / slug / Path(*remote_dir.split("/"))
+
+
+def _flat_name_is_this_file(flat: Path, filename: str, repo_id: str, remote: str,
+                            revision: "Optional[HfRevision]") -> bool:
+    """Whether the repository-folder file *remote* of *repo_id* is kept as *flat*
+    (``base_dir/<file name>``): its name is not a ``LAYOUT_FILE_NAMES`` one, and *flat*
+    is free or holds a registry entry from *repo_id* with the digest Hugging Face
+    publishes for *remote*. A name in use by any other file is never reused."""
+    if filename.lower() in LAYOUT_FILE_NAMES:
+        return False
+    if not os.path.lexists(flat):
+        return True
+    digest = _published_digest(repo_id, remote, revision)
+    if not digest:
+        return False
+    reg = _mm.load_registry()
+    return any(str(reg[n].get("source") or "") == f"hf:{repo_id}"
+               and str(reg[n].get("sha256") or "").lower() == digest.lower()
+               for n in model_owners(flat, reg))
 
 
 def _replace_blockers(dest: Path, repo_id: str, revision: Optional[HfRevision],
