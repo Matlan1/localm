@@ -624,6 +624,9 @@ class _EventRelay:
         elif phase == "decoding":
             if phase != self._phase:
                 self._say("Decoding...")
+        elif phase == "encoding":
+            if phase != self._phase:
+                self._say("Encoding the input image...")
         elif phase != self._phase or (steps and step == steps):
             if steps and step == steps:
                 self._say("Loading weights: done")

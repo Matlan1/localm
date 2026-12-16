@@ -219,13 +219,14 @@ def progress_phase(stage: str) -> Optional[str]:
     """The phase the worker reports for a library progress event of *stage*:
     ``sampling`` and ``loading`` as they are, ``tiling`` as ``upscaling``
     during an upscale, ``decoding`` once the request has sampled, else
-    ``loading``; None for a stage the worker does not report."""
+    ``encoding`` (a tiled VAE encode of an input image); None for a stage the
+    worker does not report."""
     if stage in ("sampling", "loading"):
         return stage
     if stage == "tiling":
         if _State.upscaling:
             return "upscaling"
-        return "decoding" if _State.sampled else "loading"
+        return "decoding" if _State.sampled else "encoding"
     return None
 
 
@@ -379,20 +380,26 @@ def _disarm_preview(lib, ctx) -> None:
     _register_progress(lib, ctx)
 
 
+_CANCEL_RESEND_SECONDS = 0.05
+
+
 def _cancel_watcher(cancel_event) -> None:
-    """Forward a parent cancel request to the running generation, once per
-    request: waits for the event, cancels, then waits for the parent to clear it."""
+    """Forward a parent cancel request to the running generation: while the
+    parent's cancel event is set, cancel the generation every
+    ``_CANCEL_RESEND_SECONDS``. The library ignores a cancel that arrives before
+    its run has started executing, so the request is sent again until the parent
+    clears the event."""
     from . import _binding as b
     while True:
         cancel_event.wait()
-        lib, ctx = _State.lib, _State.ctx
-        if lib is not None and ctx is not None and _State.generating:
-            try:
-                lib.sd_cancel_generation(ctx, b.SD_CANCEL_ALL)
-            except Exception:
-                pass
         while cancel_event.is_set():
-            time.sleep(0.05)
+            lib, ctx = _State.lib, _State.ctx
+            if lib is not None and ctx is not None and _State.generating:
+                try:
+                    lib.sd_cancel_generation(ctx, b.SD_CANCEL_ALL)
+                except Exception:
+                    pass
+            time.sleep(_CANCEL_RESEND_SECONDS)
 
 
 def _load_lib(payload):
@@ -792,11 +799,15 @@ def _common_options(b, lib, opts, payload, tensors: list) -> tuple:
 _DEFAULT_STEPS = 20
 
 
-def _run_generation(lib, ctx, call, opts, payload, steps: int):
+def _run_generation(lib, ctx, call, opts, payload, steps: int, cancel_event=None):
     """Run ``call(ctx, opts.ptr, &result)`` (``sd_generate_image`` or
     ``sd_generate_video``) with the cancel state reset and the preview armed
-    for *steps*. Returns ``(status, result handle or None, library error text)``."""
+    for *steps*. Returns ``(status, result handle or None, library error text)``;
+    ``SD_STATUS_CANCELLED`` without calling the library when *cancel_event* is
+    already set."""
     from . import _binding as b
+    if cancel_event is not None and cancel_event.is_set():
+        return b.SD_STATUS_CANCELLED, None, ""
     result = ctypes.c_void_p()
     lib.sd_cancel_generation(ctx, b.SD_CANCEL_RESET)
     _reset_generation_state()
@@ -839,7 +850,7 @@ def _generate_image(payload, cancel_event):
                 if payload.get("strength") is not None:
                     opts.set("strength", float(payload["strength"]))
             status, result, detail = _run_generation(lib, ctx, lib.sd_generate_image, opts,
-                                                     payload, steps)
+                                                     payload, steps, cancel_event)
     finally:
         for t in tensors:
             lib.sd_tensor_free(t)
@@ -969,7 +980,7 @@ def _generate_video(payload, cancel_event):
                             f"{field.replace('_', ' ')} buffer does not match its size") from e
                     opts.set(field, tensors[-1])
             status, result, detail = _run_generation(lib, ctx, lib.sd_generate_video, opts,
-                                                     payload, steps)
+                                                     payload, steps, cancel_event)
     finally:
         for t in tensors:
             lib.sd_tensor_free(t)

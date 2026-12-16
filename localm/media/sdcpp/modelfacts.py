@@ -175,10 +175,16 @@ def wan_desc(tensors: dict, version: str) -> Optional[str]:
     return None
 
 
+CHECKPOINT_SUFFIXES = (".pth", ".pt", ".ckpt", ".bin")
+
+
 def _read(path) -> Optional[dict]:
+    """The tensor shapes of the model file at *path*: ``families.read_tensors``,
+    and for a zip-format ``.ckpt`` or ``.bin`` checkpoint the same no-unpickling
+    reader it uses for ``.pth``. None when there is no file or it cannot be read."""
     if not path:
         return None
-    got = families.read_tensors(Path(path))
+    got = families.read_tensors(Path(path), CHECKPOINT_SUFFIXES)
     return got[0] if got else None
 
 

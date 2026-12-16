@@ -376,3 +376,24 @@ def test_a_build_log_that_agrees_with_the_file_warns_nothing(worker, tmp_path, m
     monkeypatch.setattr(logger, "warning", lambda msg, *a: warned.append(msg % a))
     log_cb(b.SD_LOG_INFO, b"Wan2.1-T2V-1.3B --- wan.hpp:957", None)
     assert _child._checked_facts()["desc"] == "Wan2.1-T2V-1.3B" and warned == []
+
+
+@pytest.mark.parametrize("suffix", [".ckpt", ".bin"])
+def test_a_zip_checkpoint_gives_its_vae_and_diffusion_facts_without_unpickling(
+        tmp_path, monkeypatch, suffix):
+    from tests.test_folder_add_loose_media import write_pth
+    ckpt = write_pth(tmp_path / f"model{suffix}", {
+        "first_stage_model.decoder.conv_in.weight": (512, 4, 3, 3),
+        P + "joint_blocks.0.x_block.attn.qkv.weight": (4608, 1536),
+        P + "joint_blocks.23.x_block.attn.qkv.weight": (4608, 1536),
+        P + "x_embedder.proj.weight": (1536, 16, 2, 2)}, wrapper="state_dict",
+        monkeypatch=monkeypatch)
+    facts = mf.load_facts({"model_path": str(ckpt)}, "SD3.x")
+    assert facts["vae_decoder_ch"] == 128
+    assert (facts["dit_hidden"], facts["dit_heads"]) == (1536, 24)
+
+
+def test_a_legacy_non_zip_checkpoint_gives_no_facts(tmp_path):
+    legacy = tmp_path / "old.ckpt"
+    legacy.write_bytes(b"\x80\x02}q\x00.")
+    assert mf.load_facts({"model_path": str(legacy)}, "SD 1.x")["vae_decoder_ch"] is None

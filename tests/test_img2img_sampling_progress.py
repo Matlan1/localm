@@ -40,7 +40,7 @@ def progress_cb(monkeypatch):
     ("sampling", False, False, "sampling"),
     ("loading", False, False, "loading"),
     ("loading", True, False, "loading"),
-    ("tiling", False, False, "loading"),
+    ("tiling", False, False, "encoding"),
     ("tiling", True, False, "decoding"),
     ("tiling", False, True, "upscaling"),
     ("tiling", True, True, "upscaling"),

@@ -176,3 +176,35 @@ def test_a_video_end_image_and_init_image_reach_the_library(worker):
     assert bytes(sent["init_image"].buf)[:1] == bytes([10])
     assert bytes(sent["end_image"].buf)[:1] == bytes([20])
     assert sent["moe_boundary"] == 0.9 and sent["sample.flow_shift"] == 5.0
+
+
+def test_a_cancel_already_set_skips_the_generation(worker):
+    lib = worker(FakeSdLib())
+    cancel = threading.Event()
+    cancel.set()
+    assert _child._do_generate_image(dict(IMAGE_REQUEST), cancel) == (
+        "cancelled", "Generation cancelled.")
+    assert lib.generated == []
+
+
+def test_a_cancel_before_the_run_executes_is_sent_again_until_it_is_cleared(worker,
+                                                                           monkeypatch):
+    lib = worker(FakeSdLib())
+    monkeypatch.setattr(_child, "_CANCEL_RESEND_SECONDS", 0.01)
+    monkeypatch.setattr(_child._State, "generating", False)
+    cancel = threading.Event()
+    threading.Thread(target=_child._cancel_watcher, args=(cancel,), daemon=True).start()
+    cancel.set()
+    import time
+    time.sleep(0.05)
+    assert b.SD_CANCEL_ALL not in lib.cancel_modes
+    monkeypatch.setattr(_child._State, "generating", True)
+    deadline = time.monotonic() + 2
+    while lib.cancel_modes.count(b.SD_CANCEL_ALL) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert lib.cancel_modes.count(b.SD_CANCEL_ALL) >= 2
+    cancel.clear()
+    time.sleep(0.05)
+    sent = len(lib.cancel_modes)
+    time.sleep(0.05)
+    assert len(lib.cancel_modes) == sent
