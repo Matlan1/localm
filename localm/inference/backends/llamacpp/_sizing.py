@@ -2443,22 +2443,38 @@ class VramSizingMixin:
     # does so (its lazy_read AUTO mode).
     _LAZY_TENSOR = "per_layer_token_embd.weight"
     _LAZY_MIN_BYTES = 4 * 1024 ** 3
+    # The architectures whose loader marks that tensor for reading on demand.
+    _LAZY_ARCHES = frozenset({"qwen4exp", "gemma4", "deepseek41", "hy_v4_flash"})
 
     def _lazy_mapped_bytes(self) -> int:
         """Bytes of the weights llama.cpp keeps file-mapped and reads by rows
-        on demand: ``per_layer_token_embd.weight`` when it is larger than 4 GiB,
-        read from this load's file header (``_gguf_parsed_tensor_entries``); 0
-        when the file has no such tensor or the header cannot be read."""
+        on demand: ``per_layer_token_embd.weight`` of a model whose
+        architecture marks it (:attr:`_LAZY_ARCHES`) when it is larger than
+        4 GiB and lies inside the file's data section, read from this load's
+        file header (``_gguf_parsed_tensor_entries``); 0 otherwise and when the
+        header cannot be read."""
         parsed = self._gguf_parsed_tensor_entries()
         if not parsed:
             return 0
+        try:
+            from localm.model_manager.gguf import gguf_architecture
+            arch = gguf_architecture(Path(self.model_path))
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("lazy table: architecture unreadable (%s)", type(exc).__name__)
+            return 0
+        if arch not in self._LAZY_ARCHES:
+            return 0
         entries, file_size, data_start = parsed
+        data = max(0, int(file_size) - int(data_start))
         for i, (name, offset) in enumerate(entries):
             if name != self._LAZY_TENSOR:
                 continue
-            end = entries[i + 1][1] if i + 1 < len(entries) else file_size - data_start
-            size = max(0, int(end) - int(offset))
-            return size if size > self._LAZY_MIN_BYTES else 0
+            end = entries[i + 1][1] if i + 1 < len(entries) else data
+            if not 0 <= int(offset) <= int(end) <= data:
+                return 0
+            size = int(end) - int(offset)
+            return size if self._LAZY_MIN_BYTES < size < data else 0
         return 0
 
     def _weights_to_bring_in(self) -> int:
