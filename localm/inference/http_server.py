@@ -3130,9 +3130,9 @@ def _announce_load_degraded(name: str, engine, on_status) -> None:
                    "sent (%s: %s)", name, type(exc).__name__, exc)
 
 
-def _announce_window_short(name: str, have, wanted, on_status) -> None:
+def _announce_window_short(name: Optional[str], have, wanted, on_status) -> None:
     """Tell the waiting caller, through *on_status*, that the context window
-    of *name* holds *have* tokens although *wanted* are needed, as a
+    of *name* (None when it is not known) holds *have* tokens although *wanted* are needed, as a
     ``window_short`` status. A failure building or sending it is logged at
     debug and never fails the request."""
     if on_status is None:
@@ -8759,9 +8759,10 @@ async def _stream_sse_completion_body(
                     except ContextCapacityExceededError:
                         if attempt or produced:
                             raise
-                        if gen is not None:
-                            gen.close()
-                            gen = None
+                        close = getattr(gen, "close", None)
+                        if callable(close):
+                            close()
+                        gen = None
                         capacity = capacity_after_refusal(engine)
                         if (isinstance(capacity, int) and capacity > 0
                                 and isinstance(prompt_tokens, int)
@@ -10258,7 +10259,7 @@ async def _complete(
             raise
         except ContextCapacityExceededError as e:
             if retried:
-                raise HTTPException(backend_error_status(e), str(e),
+                raise HTTPException(backend_error_status(e) or 413, str(e),
                                     headers=media_refusal_headers(e)) from e
             refused = e
             text = ""
