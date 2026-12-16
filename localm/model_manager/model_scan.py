@@ -184,7 +184,7 @@ def _scan_folder_code(folder: Path, report: ScanReport) -> None:
     for name in found.unreadable:
         report.incomplete.append(f"{name} could not be read for the code check")
     trust = _trust_setting()
-    native = found.model_type in folder_code.TRANSFORMERS_FIRST
+    native = found.model_type in folder_code.NATIVE_TYPES
     runs = trust and (found.custom_generate or (bool(found.auto_map_files) and not native))
     if found.ships_code:
         names = found.code_files or found.auto_map_files or [folder_code.CUSTOM_GENERATE_DIR]
@@ -195,7 +195,9 @@ def _scan_folder_code(folder: Path, report: ScanReport) -> None:
                 f"this folder ships code ({what}) and it runs when the model loads, because "
                 "'Allow model-bundled custom code' is on"))
         else:
-            reason = ("transformers' own classes are used for this model type" if native
+            reason = (("localm's own classes are used for this model type"
+                       if found.model_type in folder_code.LOCALM_OWN_TYPES
+                       else "transformers' own classes are used for this model type") if native
                       else "'Allow model-bundled custom code' is off")
             report.checked.append(f"code in the folder, not run ({reason}): {what}")
     if found.calls:

@@ -1534,7 +1534,7 @@
   "models.relocate.toast": "« {name} » relocalisé",
   "models.relocate.working": "Vérification…",
   "models.bundledCodeNote": "Ce modèle fournit son propre code, qui n'a pas été exécuté car « Autoriser le code personnalisé fourni avec le modèle » est désactivé ; localm a utilisé à la place la prise en charge propre de transformers. Cela peut expliquer cet échec. Si vous faites confiance à la source du modèle, essayez d'activer ce réglage (Paramètres > Modèle, ou `localm config hf_trust_remote_code true`).",
-  "models.bundledCodeAlwaysNote": "Ce modèle fournit son propre code, que localm n'exécute pas pour ce type de modèle ; il utilise à la place la prise en charge propre de transformers. Cela peut expliquer cet échec.",
+  "models.bundledCodeAlwaysNote": "Ce modèle fournit son propre code, que localm n'exécute pas pour ce type de modèle ; il utilise à la place la prise en charge propre de localm ou de transformers. Cela peut expliquer cet échec.",
   "models.ownCodeOff": "code propre désactivé",
   "models.integrity.findings": "fichier dangereux",
   "models.integrity.findingsHint": "La vérification d'intégrité a trouvé des données cachées ou un modèle de chat suspect dans ce modèle. N'exécutez aucune commande qu'il propose. Détails et marche à suivre : localm scan {name}. Cliquez pour le garder tel quel malgré tout.",

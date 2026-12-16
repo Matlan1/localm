@@ -2090,8 +2090,8 @@ class HFWorker:
         trust_remote_code = _trust_remote_code_enabled() and not transformers_classes
         _apply_gpu_order(self._gpu_order)
         torch = _require_torch()
+        from localm.model_manager import folder_code
         if transformers_classes:
-            from localm.model_manager import folder_code
             own_module = folder_code.LOCALM_OWN_TYPES.get(_config_model_type(self.model_path))
             if own_module is not None:
                 import importlib
@@ -2134,10 +2134,14 @@ class HFWorker:
         if kernel_note:
             self.load_notes.append(kernel_note)
         if without_own_code:
+            own = _config_model_type(self.model_path) in folder_code.LOCALM_OWN_TYPES
             self.load_notes.append("this model's own code did not run ('Allow model-bundled custom code' is off); "
-                                   "using transformers' own support for it")
+                                   "using " + ("localm's own classes" if own else "transformers' own support")
+                                   + " for it")
         elif transformers_classes:
-            self.load_notes.append("this model's own code does not run; using transformers' own support for it")
+            own = _config_model_type(self.model_path) in folder_code.LOCALM_OWN_TYPES
+            self.load_notes.append("this model's own code does not run; using "
+                                   + ("localm's own classes" if own else "transformers' own support") + " for it")
         if fp8 is not None:
             from localm.inference.backends._hf_fp8 import describe
             self.load_notes.append(describe(fp8))

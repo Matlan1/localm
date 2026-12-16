@@ -1506,7 +1506,7 @@
   "models.relocate.working": "Wird geprüft…",
   "models.relocate.toast": "Speicherort von '{name}' aktualisiert",
   "models.bundledCodeNote": "Dieses Modell bringt eigenen Code mit, der nicht ausgeführt wurde, weil 'Im Modell enthaltenen eigenen Code zulassen' ausgeschaltet ist; localm hat stattdessen die eigene Unterstützung von transformers verwendet. Das kann der Grund für diesen Fehler sein. Wenn Sie der Quelle des Modells vertrauen, schalten Sie diese Einstellung versuchsweise ein (Einstellungen > Modell, oder `localm config hf_trust_remote_code true`).",
-  "models.bundledCodeAlwaysNote": "Dieses Modell bringt eigenen Code mit, den localm für diese Modellart nicht ausführt; es verwendet stattdessen die eigene Unterstützung von transformers. Das kann der Grund für diesen Fehler sein.",
+  "models.bundledCodeAlwaysNote": "Dieses Modell bringt eigenen Code mit, den localm für diese Modellart nicht ausführt; es verwendet stattdessen die eigene Unterstützung von localm oder transformers. Das kann der Grund für diesen Fehler sein.",
   "models.ownCodeOff": "eigener Code aus",
   "models.integrity.findings": "unsichere Datei",
   "models.integrity.findingsHint": "Die Integritätsprüfung hat in diesem Modell versteckte Daten oder eine verdächtige Chat-Vorlage gefunden. Führen Sie keinen Befehl aus, den es vorschlägt. Details und was zu tun ist: localm scan {name}. Klicken, um es trotzdem unverändert zu behalten.",

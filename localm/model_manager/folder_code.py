@@ -26,6 +26,9 @@ LOCALM_OWN_TYPES = {
     "ouro": "localm.inference.backends._hf_ouro",
     "qwen": "localm.inference.backends._hf_qwen_v1",
 }
+# Model types that always load on classes localm or transformers provide, whatever
+# ``hf_trust_remote_code`` says.
+NATIVE_TYPES = TRANSFORMERS_FIRST | frozenset(LOCALM_OWN_TYPES)
 # Files that are code or compiled code.
 CODE_SUFFIXES = (".py", ".c", ".cc", ".cpp", ".cu", ".cuh", ".h", ".hpp", ".so", ".dll",
                  ".dylib", ".pyd")

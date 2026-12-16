@@ -132,3 +132,7 @@ def test_auto_tokenizer_loads_the_folder_without_trust_and_chat_uses_chatml(tmp_
                                       add_generation_prompt=True)
     assert text == ("<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n"
                     "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n")
+
+
+def test_a_processor_lookup_of_the_tokenizer_finds_the_tokenizer_itself(tokenizer):
+    assert getattr(tokenizer, "tokenizer", tokenizer) is tokenizer

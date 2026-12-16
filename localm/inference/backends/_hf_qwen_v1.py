@@ -437,15 +437,15 @@ class QWenTokenizer(PreTrainedTokenizer):
                     self.mergeable_ranks[token] = index
         if len(set(self.mergeable_ranks.values())) != len(self.mergeable_ranks):
             raise ValueError(f"{os.path.basename(vocab_file)} gives two tokens one rank")
-        self.tokenizer = tiktoken.Encoding(
+        self._encoding = tiktoken.Encoding(
             "Qwen", pat_str=PAT_STR, mergeable_ranks=self.mergeable_ranks,
             special_tokens=self.special_tokens)
-        if len(self.mergeable_ranks) + len(self.special_tokens) != self.tokenizer.n_vocab:
+        if len(self.mergeable_ranks) + len(self.special_tokens) != self._encoding.n_vocab:
             raise ValueError(f"{os.path.basename(vocab_file)} does not number its tokens "
                              "from 0 without gaps")
         self.decoder = {v: k for k, v in self.mergeable_ranks.items()}
         self.decoder.update({v: k for k, v in self.special_tokens.items()})
-        self.eod_id = self.tokenizer.eot_token
+        self.eod_id = self._encoding.eot_token
         self.im_start_id = self.special_tokens[IMSTART]
         self.im_end_id = self.special_tokens[IMEND]
         if kwargs.get("chat_template") is None:
@@ -453,11 +453,11 @@ class QWenTokenizer(PreTrainedTokenizer):
         super().__init__(**kwargs)
 
     def __len__(self) -> int:
-        return self.tokenizer.n_vocab
+        return self._encoding.n_vocab
 
     @property
     def vocab_size(self) -> int:
-        return self.tokenizer.n_vocab
+        return self._encoding.n_vocab
 
     def get_vocab(self) -> dict:
         return self.mergeable_ranks
@@ -491,7 +491,7 @@ class QWenTokenizer(PreTrainedTokenizer):
     def tokenize(self, text: str, allowed_special: Union[set, str] = "all",
                  disallowed_special: Union[Collection, str] = (), **kwargs) -> list:
         text = unicodedata.normalize("NFC", text)
-        return [self.decoder[t] for t in self.tokenizer.encode(
+        return [self.decoder[t] for t in self._encoding.encode(
             text, allowed_special=allowed_special, disallowed_special=disallowed_special)]
 
     def convert_tokens_to_string(self, tokens) -> str:
@@ -531,7 +531,7 @@ class QWenTokenizer(PreTrainedTokenizer):
             token_ids = [token_ids]
         if skip_special_tokens:
             token_ids = [i for i in token_ids if i < self.eod_id]
-        return self.tokenizer.decode(token_ids, errors=errors or self.errors)
+        return self._encoding.decode(token_ids, errors=errors or self.errors)
 
 
 def register() -> bool:

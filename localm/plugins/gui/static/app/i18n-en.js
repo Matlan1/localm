@@ -1653,7 +1653,7 @@ export const I18N_EN = {
   "models.relocate.working": "Checking…",
   "models.relocate.toast": "Relocated '{name}'",
   "models.bundledCodeNote": "This model ships its own code, which did not run because 'Allow model-bundled custom code' is off; localm used transformers' own support for it instead. That may be why this failed. If you trust the model's source, try turning that setting on (Settings > Model, or `localm config hf_trust_remote_code true`).",
-  "models.bundledCodeAlwaysNote": "This model ships its own code, which localm does not run for this kind of model; it uses transformers' own support for it instead. That may be why this failed.",
+  "models.bundledCodeAlwaysNote": "This model ships its own code, which localm does not run for this kind of model; it uses localm's or transformers' own support for it instead. That may be why this failed.",
   "models.ownCodeOff": "own code off",
   "models.integrity.findings": "unsafe file",
   "models.integrity.findingsHint": "The integrity scan found hidden data or a suspicious chat template in this model. Do not run any command it suggests. Details and what to do: localm scan {name}. Click to keep it as it is anyway.",

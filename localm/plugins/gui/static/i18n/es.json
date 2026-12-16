@@ -1534,7 +1534,7 @@
   "models.relocate.toast": "Se reubicó '{name}'",
   "models.relocate.working": "Comprobando…",
   "models.bundledCodeNote": "Este modelo incluye su propio código, que no se ejecutó porque 'Permitir código propio incluido en el modelo' está desactivado; localm usó en su lugar el soporte propio de transformers. Esa puede ser la causa de este fallo. Si confías en el origen del modelo, prueba a activar ese ajuste (Ajustes > Modelo, o `localm config hf_trust_remote_code true`).",
-  "models.bundledCodeAlwaysNote": "Este modelo incluye su propio código, que localm no ejecuta para este tipo de modelo; usa en su lugar el soporte propio de transformers. Esa puede ser la causa de este fallo.",
+  "models.bundledCodeAlwaysNote": "Este modelo incluye su propio código, que localm no ejecuta para este tipo de modelo; usa en su lugar el soporte propio de localm o de transformers. Esa puede ser la causa de este fallo.",
   "models.ownCodeOff": "código propio desactivado",
   "models.integrity.findings": "archivo inseguro",
   "models.integrity.findingsHint": "La comprobación de integridad encontró datos ocultos o una plantilla de chat sospechosa en este modelo. No ejecute ningún comando que sugiera. Detalles y qué hacer: localm scan {name}. Haga clic para conservarlo tal cual de todos modos.",

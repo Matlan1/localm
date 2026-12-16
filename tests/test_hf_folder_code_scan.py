@@ -40,7 +40,7 @@ def test_an_honest_folder_is_clean_and_says_it_found_no_code(tmp_path, trust):
 
 
 def test_code_that_will_not_run_is_listed_not_a_finding(tmp_path, trust):
-    folder = _folder(tmp_path, {"model_type": "ouro", "auto_map": {"AutoModel": "m.X"}},
+    folder = _folder(tmp_path, {"model_type": "custom_type", "auto_map": {"AutoModel": "m.X"}},
                      {"modeling_x.py": "x = 1\n"})
     report = model_scan.scan_model_path(folder)
     assert report.verdict == VERDICT_CLEAN
@@ -49,7 +49,7 @@ def test_code_that_will_not_run_is_listed_not_a_finding(tmp_path, trust):
 
 def test_code_that_runs_on_load_is_a_finding(tmp_path, trust):
     trust["on"] = True
-    folder = _folder(tmp_path, {"model_type": "ouro", "auto_map": {"AutoModel": "m.X"}},
+    folder = _folder(tmp_path, {"model_type": "custom_type", "auto_map": {"AutoModel": "m.X"}},
                      {"modeling_x.py": "x = 1\n"})
     report = model_scan.scan_model_path(folder)
     assert report.verdict == VERDICT_FINDINGS
@@ -61,6 +61,18 @@ def test_a_model_type_served_by_transformers_is_not_a_finding_with_the_setting_o
     folder = _folder(tmp_path, {"model_type": "kimi_linear", "auto_map": {"AutoModel": "m.X"}},
                      {"modeling_kimi.py": "x = 1\n"})
     assert model_scan.scan_model_path(folder).verdict == VERDICT_CLEAN
+
+
+@pytest.mark.parametrize("model_type", sorted(folder_code.LOCALM_OWN_TYPES))
+@pytest.mark.parametrize("on", [True, False])
+def test_a_model_type_localm_has_classes_for_never_runs_its_code(tmp_path, trust, model_type, on):
+    trust["on"] = on
+    folder = _folder(tmp_path, {"model_type": model_type, "auto_map": {"AutoModel": "m.X"}},
+                     {"modeling_x.py": "x = 1\n"})
+    report = model_scan.scan_model_path(folder)
+    assert report.verdict == VERDICT_CLEAN
+    assert any("modeling_x.py" in line and "localm's own classes are used" in line
+               for line in report.checked)
 
 
 @pytest.mark.parametrize("on, expected", [(True, {"hf-bundled-code"}), (False, set())])

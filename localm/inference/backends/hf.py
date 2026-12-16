@@ -96,7 +96,7 @@ def _has_transformers_support(model_path: str) -> bool:
 
 # Model types whose bundled code targets an older transformers and whose classes in
 # transformers load the same checkpoint: they use those whatever hf_trust_remote_code says.
-_TRANSFORMERS_FIRST = folder_code.TRANSFORMERS_FIRST
+_TRANSFORMERS_FIRST = folder_code.NATIVE_TYPES
 
 
 def _config_model_type(model_path: str):
@@ -131,7 +131,7 @@ BUNDLED_CODE_NOTE = ("This model ships its own code, which did not run because '
 
 
 BUNDLED_CODE_ALWAYS_NOTE = ("This model ships its own code, which localm does not run for this kind of model; it uses "
-                            "transformers' own support for it instead. That may be why this failed.")
+                            "localm's or transformers' own support for it instead. That may be why this failed.")
 
 
 def with_bundled_code_note(model_path: str, err: Exception) -> Exception:

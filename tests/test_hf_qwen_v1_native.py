@@ -158,3 +158,16 @@ def test_a_folder_with_its_own_qwen_code_loads_on_localm_classes_without_trust(t
     with torch.no_grad():
         got = loaded(input_ids=_ids(case), use_cache=False).logits.float()
     assert torch.allclose(got, torch.tensor(case["logits"]), atol=ATOL)
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_setting_never_sends_a_qwen_folder_to_its_own_code(tmp_path, monkeypatch, on):
+    import json
+
+    from localm.inference.backends import hf as hf_backend
+    (tmp_path / "config.json").write_text(json.dumps({
+        "model_type": "qwen", "auto_map": {"AutoModelForCausalLM": "modeling_qwen.QWenLMHeadModel"}}))
+    (tmp_path / "modeling_qwen.py").write_text("x = 1\n")
+    monkeypatch.setattr(hf_backend, "_trust_remote_code_enabled", lambda: on)
+    assert hf_backend.uses_transformers_classes(str(tmp_path)) is True
+    assert hf_backend.runs_without_its_own_code(str(tmp_path)) is False
