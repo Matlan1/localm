@@ -139,6 +139,9 @@ def test_the_agent_compacts_before_the_server_would(window, proj, home):
 
 
 def test_a_codebase_read_file_by_file_is_not_summarised_every_turn(proj, home):
+    """Thirty reads of a 9000-character file in a 16384-token window: the first
+    two compactions only drop old tool output, compaction happens at most 12
+    times, and at most one compaction in three writes a summary."""
     backend = _Backend(window=16384)
     agent = _agent(proj, backend)
     agent._messages = [{"role": "user", "content": "Read every module and explain it."}]
@@ -153,7 +156,7 @@ def test_a_codebase_read_file_by_file_is_not_summarised_every_turn(proj, home):
         if compacted_turns <= 2:
             assert len(backend.summary_calls()) == before, f"summarised at read {i}"
     assert compacted_turns > 2
-    assert summarised_turns <= 3
+    assert summarised_turns <= compacted_turns // 3
     assert compacted_turns <= 12
     high, _low = agent._compaction_bounds(16384)
     assert agent._prompt_tokens_estimate() <= high
