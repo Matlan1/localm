@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from localm.cli import _attach_fallback_note
+from tests._thread_sleep import own_thread_only
 
 
 @pytest.fixture
@@ -208,7 +209,7 @@ def _stub_autostart(monkeypatch, child=None):
     monkeypatch.setattr("localm.instances.attach_target", lambda *a, **k: None)
     monkeypatch.setattr("localm.instances.resolve_root_dir", lambda *a, **k: ".")
     monkeypatch.setattr("subprocess.Popen", fake_popen)
-    monkeypatch.setattr("time.sleep", lambda *a, **k: sleeps.append(1))
+    monkeypatch.setattr("time.sleep", own_thread_only(lambda *a, **k: sleeps.append(1)))
     monkeypatch.setattr("localm.audit.effective_mode", lambda *a, **k: SessionMode.LOG)
     return started, sleeps
 
