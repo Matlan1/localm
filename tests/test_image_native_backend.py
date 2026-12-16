@@ -361,17 +361,16 @@ def test_a_preview_callback_gets_the_frames_and_turns_previews_on(fake_native, t
 def test_a_recovered_decode_is_one_line_in_the_job_log(fake_native, tmp_path):
     runner, s = fake_native
     runner.extra_events = [
-        ("log", 3, "model_manager.cpp:1914 - model manager cannot make enough memory available"),
-        ("log", 4, "ggml_runner.cpp:898 - vae segment 1/1 (graph) failed during weight preparation"),
-        ("log", 4, "vae.hpp:377 - vae decode compute failed"),
-        ("log", 3, "backend_fit.cpp:522 - VAE decode ran out of memory; retrying with spatial "
-                   "tiling")]
+        ("log", 4, "vae graph allocation failed --- execution_engine.cpp:1030"),
+        ("log", 4, "vae segment 1/1 (graph) failed during allocation --- execution_engine.cpp:629"),
+        ("log", 4, "vae decode compute failed --- vae.hpp:396"),
+        ("log", 3, "VAE ran out of memory; retrying with spatial tiling --- backend_fit.cpp:47")]
     lines = []
     ok, _ = native.generate(s, "p", tmp_path / "l.png", write_sidecar=False,
                             on_progress=lines.append)
     assert ok
     assert "Not enough VRAM to decode in one piece; decoding in tiles." in lines
-    assert not any("failed during" in ln or "compute failed" in ln for ln in lines)
+    assert not any("failed" in ln for ln in lines)
 
 
 def test_decode_failures_without_a_recovery_reach_the_job_log_when_it_ends(fake_native, tmp_path):

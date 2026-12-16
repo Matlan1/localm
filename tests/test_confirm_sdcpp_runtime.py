@@ -731,7 +731,7 @@ def test_the_binding_matches_the_real_headers_at_the_pinned_commit(cf, binding):
     assert status == cf.PASS, detail
 
 
-SHIPPED_HEADER = _ROOT / "tests" / "fixtures" / "sdcpp" / "sdcpp-include-c48ce01.h"
+SHIPPED_HEADER = _ROOT / "tests" / "fixtures" / "sdcpp" / "stable-diffusion.h"
 
 
 def test_the_binding_matches_the_stable_diffusion_header_shipped_with_the_tests(
