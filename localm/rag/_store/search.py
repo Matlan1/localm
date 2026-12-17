@@ -36,13 +36,24 @@ RELEVANCE_FLOORS: dict[str, tuple[float, float, float]] = {
     "nomic-embed-text-v1.5": (0.72, 0.56, 0.55),
 }
 
+#: Floors, in the form of ``RELEVANCE_FLOORS``, for a hit that ranks below the
+#: chunks the floors above are measured on (the top *k* by the blend, or the
+#: reranker's candidate pool).
+DEEP_RELEVANCE_FLOORS: dict[str, tuple[float, float, float]] = {
+    "bge-small-en-v1.5": (0.71, 0.64, 0.65),
+    "nomic-embed-text-v1.5": (0.74, 0.60, 0.65),
+}
 
-def calibrated_floors(model: str) -> Optional[tuple[float, float, float]]:
-    """The ``RELEVANCE_FLOORS`` entry for the embedding model recorded as
-    *model*: by that name, else by the sha256 of the file it is registered as,
-    so a known model registered under another name keeps its floors. None for a
-    model that has no measured floors."""
-    floors = RELEVANCE_FLOORS.get(model)
+
+def calibrated_floors(model: str, *, deep: bool = False
+                      ) -> Optional[tuple[float, float, float]]:
+    """The ``RELEVANCE_FLOORS`` entry (``DEEP_RELEVANCE_FLOORS`` with *deep*)
+    for the embedding model recorded as *model*: by that name, else by the
+    sha256 of the file it is registered as, so a known model registered under
+    another name keeps its floors. None for a model that has no measured
+    floors."""
+    table = DEEP_RELEVANCE_FLOORS if deep else RELEVANCE_FLOORS
+    floors = table.get(model)
     if floors is not None or not model:
         return floors
     from localm.config import load_registry
@@ -51,7 +62,7 @@ def calibrated_floors(model: str) -> Optional[tuple[float, float, float]]:
     if not isinstance(entry, dict):
         return None
     known = known_embedding_model_for_sha256(str(entry.get("sha256") or ""))
-    return RELEVANCE_FLOORS.get(known) if known else None
+    return table.get(known) if known else None
 
 
 #: Phrasings that point back at the conversation rather than at a topic
@@ -85,6 +96,10 @@ def refers_to_conversation(text: str) -> bool:
 #: or a chunk stored without a vector.
 LEXICAL_RELEVANCE_COVERAGE = 0.6
 
+#: The coverage a chunk judged on keywords must reach when it ranks below the
+#: top chunks (see ``DEEP_RELEVANCE_FLOORS``).
+DEEP_LEXICAL_RELEVANCE_COVERAGE = 0.75
+
 #: Distinct query words a chunk must contain to pass on that coverage, unless
 #: the whole query is a single word.
 LEXICAL_RELEVANCE_MIN_TERMS = 2
@@ -114,11 +129,15 @@ class _CollectionSearch:
         query can be embedded. ``score`` is that blend, relative to the best
         chunk for this query, so the top hit scores near 1.0 however weak it is.
 
-        With *relevant_only*, each of the top-*k* hits is also checked against
-        an absolute floor and dropped when it falls below it: the raw cosine
+        With *relevant_only*, every scored chunk is also checked against an
+        absolute floor before the top *k* are taken, and dropped when it falls
+        below it, so a chunk that clears the floor is returned even when chunks
+        that fail it rank above it by the blend: the raw cosine
         floors in ``RELEVANCE_FLOORS`` for the collection's embedding model, or
-        ``LEXICAL_RELEVANCE_COVERAGE`` of the query's words (``BM25.coverage``)
-        for a chunk with no calibrated cosine. A query that ``refers_to_conversation``
+        ``LEXICAL_RELEVANCE_COVERAGE`` of the query's words (``BM25.coverage``;
+        ``DEEP_LEXICAL_RELEVANCE_COVERAGE`` below the top chunks), or every
+        query word that some chunk holds together with a phrase of the query
+        (``BM25.shares_phrase``), for a chunk with no calibrated cosine. A query that ``refers_to_conversation``
         keeps only hits over the strong cosine floor, and none without one. A
         query unrelated to the collection then returns [].
 
@@ -178,14 +197,15 @@ class _CollectionSearch:
 
         k = max(1, k)
         pool = k if rerank_fn is None else max(k, rerank_candidates)
-        order = sorted(range(len(scores)), key=lambda i: scores[i],
-                       reverse=True)[:pool]
-        order = [i for i in order if scores[i] > 0]
+        ranked = [i for i in sorted(range(len(scores)), key=lambda i: scores[i],
+                                    reverse=True) if scores[i] > 0]
         gate_min = None
         if relevant_only and rerank_fn is not None and not conversational:
             gate_min = rerank_min_score
         if relevant_only and gate_min is None:
-            order = self._relevant(text, order, index, cosines, conversational)
+            ranked = self._relevant(text, ranked, index, cosines, conversational,
+                                    measured=pool)
+        order = ranked[:pool]
         reranked: dict[int, float] = {}
         if rerank_fn is not None and (len(order) > 1
                                       or (gate_min is not None and order)):
@@ -200,7 +220,8 @@ class _CollectionSearch:
                     order = [i for i in order
                              if reranked[i] >= gate_min or i in agreed]
             elif gate_min is not None:
-                order = self._relevant(text, order, index, cosines, conversational)
+                order = self._relevant(text, ranked, index, cosines, conversational,
+                                       measured=pool)
         order = order[:k]
         return [
             {**self._chunks[i], "score": round(scores[i], 4),
@@ -241,15 +262,23 @@ class _CollectionSearch:
 
     def _relevant(self, text: str, order: list[int], index: BM25,
                   cosines: Optional[list[float]],
-                  conversational: bool) -> list[int]:
+                  conversational: bool, measured: Optional[int] = None) -> list[int]:
         """The members of *order* that clear the absolute relevance floor
         documented on ``query``, in the same order. *conversational* is whether
-        *text* is judged as a reference back to the conversation."""
+        *text* is judged as a reference back to the conversation. A chunk with a
+        calibrated cosine is judged by ``RELEVANCE_FLOORS`` among the first
+        *measured* members of *order* (all when None) and by
+        ``DEEP_RELEVANCE_FLOORS`` after them, where an embedding model with no
+        deep floors keeps none; a chunk without one is judged on keywords, by
+        ``LEXICAL_RELEVANCE_COVERAGE`` among those first members and by
+        ``DEEP_LEXICAL_RELEVANCE_COVERAGE`` after them, or at any rank by holding
+        every query word some chunk holds and a phrase of the query."""
         if not order:
             return []
-        floors = None
+        floors = deep = None
         if cosines is not None and not self.embedding_model_mixed():
             floors = calibrated_floors(self.embedding_model() or "")
+            deep = calibrated_floors(self.embedding_model() or "", deep=True)
             if floors is None:
                 key = (str(self.dir), self.embedding_model())
                 if key not in _WARNED_UNCALIBRATED:
@@ -259,20 +288,31 @@ class _CollectionSearch:
                               "keywords", self.name, self.embedding_model())
         vectors = self._vectors or []
         coverage = index.coverage(text, order)
+        held = index.held_terms(text)
         matched = index.matched_terms(text, order)
         single_word = len(tokenize(text)) == 1
+        head = len(order) if measured is None else measured
 
-        def passes(i: int, cov: float, terms: int) -> bool:
+        def passes(rank: int, i: int, cov: float, terms: int) -> bool:
             if floors is not None and i < len(vectors) and vectors[i]:
-                strong, weak, need = floors
+                judged_by = floors if rank < head else deep
+                if judged_by is None:
+                    return False
+                strong, weak, need = judged_by
                 if conversational:
                     return cosines[i] >= strong
                 return cosines[i] >= strong or (cosines[i] >= weak and cov >= need)
-            return (not conversational and cov >= LEXICAL_RELEVANCE_COVERAGE
-                    and (terms >= LEXICAL_RELEVANCE_MIN_TERMS or single_word))
+            wanted = (LEXICAL_RELEVANCE_COVERAGE if rank < head
+                      else DEEP_LEXICAL_RELEVANCE_COVERAGE)
+            if conversational or not (terms >= LEXICAL_RELEVANCE_MIN_TERMS
+                                      or single_word):
+                return False
+            return cov >= wanted or (
+                terms == held and index.shares_phrase(text, self._chunks[i]["text"]))
 
-        keep = [i for i, cov, terms in zip(order, coverage, matched, strict=True)
-                if passes(i, cov, terms)]
+        keep = [i for rank, (i, cov, terms)
+                in enumerate(zip(order, coverage, matched, strict=True))
+                if passes(rank, i, cov, terms)]
         if len(keep) < len(order):
             _log.debug("RAG collection %r: %d of %d hit(s) below the relevance "
                        "floor (%s%s)", self.name, len(order) - len(keep), len(order),

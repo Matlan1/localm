@@ -80,6 +80,7 @@ class GgufWorker(VramSizingMixin):
     stream_cancel: Optional[threading.Event] = None
     # Shared GPU memory of this process when the budget watch started (_vram_pushed_out).
     _shared_at_load: Optional[int] = None
+    _shared_by_adapter_at_load: Optional[dict] = None
     # Why the last chat_stream ended, and whether it took the grammar-fault
     # retry-without-grammar path (reported in the "done" envelope; the parent
     # owns the persistent latch). With parallel slots, the one that last ran on
@@ -657,6 +658,7 @@ class GgufWorker(VramSizingMixin):
         self._budget_tracker = BudgetDropTracker(LlamaCpp._KV_SPILL_BYTES)
         self._budget_ctx = None
         self._shared_at_load = self._shared_gpu_bytes(settle=True)
+        self._shared_by_adapter_at_load = self._shared_gpu_by_adapter()
         self._observe_budget()
         watch = BudgetWatch(self._observe_budget)
         if watch.start():
@@ -740,6 +742,25 @@ class GgufWorker(VramSizingMixin):
         it cannot be read. Never raises."""
         paged = self._video_memory_now(settle)[0]
         return int(paged.paged) if paged is not None and paged.paged is not None else None
+
+    def _shared_gpu_by_adapter(self, settle: bool = False) -> Optional[dict]:
+        """``{adapter LUID: bytes}`` of :meth:`_shared_gpu_bytes`, or None when
+        it cannot be read. Never raises."""
+        paged = self._video_memory_now(settle)[0]
+        got = getattr(paged, "by_adapter", None)
+        return dict(got) if isinstance(got, dict) else None
+
+    def _vram_pushed_out_by_adapter(self, settle: bool = False) -> dict:
+        """``{adapter LUID: bytes}`` of this process's shared GPU memory on each
+        adapter above its reading when the budget watch started after the load;
+        {} when either reading is unmeasurable. Never raises."""
+        base = self._shared_by_adapter_at_load
+        if base is None:
+            return {}
+        now = self._shared_gpu_by_adapter(settle)
+        if now is None:
+            return {}
+        return {luid: max(0, int(v) - int(base.get(luid, 0))) for luid, v in now.items()}
 
     def _vram_pushed_out(self, settle: bool = False) -> int:
         """Bytes of this model's video memory Windows holds in shared system
@@ -842,6 +863,7 @@ class GgufWorker(VramSizingMixin):
             watch.stop()
         self._budget_tracker = None
         self._shared_at_load = None
+        self._shared_by_adapter_at_load = None
         if self._llm is not None and hasattr(self._llm, "close"):
             try:
                 self._llm.close()

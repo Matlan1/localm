@@ -17,6 +17,8 @@ from pathlib import Path
 import pytest
 
 from localm.rag.bm25 import BM25, stem
+from localm.rag._store.search import (DEEP_LEXICAL_RELEVANCE_COVERAGE,
+                                      DEEP_RELEVANCE_FLOORS)
 from localm.rag.store import (LEXICAL_RELEVANCE_COVERAGE, RELEVANCE_FLOORS,
                               Collection, refers_to_conversation)
 
@@ -113,6 +115,81 @@ class TestCosineFloor:
         everything = _texts(coll.query(q, k=4, embed_fn=embed))
         assert set(everything) == {GPU, SYNC}
         assert _texts(coll.query(q, k=4, embed_fn=embed, relevant_only=True)) == [SYNC]
+
+
+class TestFloorBeforeTopK:
+    """A chunk that clears the floor is returned even when chunks that fail it
+    outrank it on the blend. The top *k* (or the reranker's candidate pool) are
+    judged by ``RELEVANCE_FLOORS``; a chunk ranked below them needs the stricter
+    ``DEEP_RELEVANCE_FLOORS``."""
+
+    Q = "which web search result pages are quoted"
+    DEEP_STRONG = DEEP_RELEVANCE_FLOORS[BGE][0]
+
+    def _embed(self, cos_gpu):
+        return _embedder({self.Q: _query_vec(cos_gpu=cos_gpu,
+                                             cos_web=BGE_WEAK - 0.2)})
+
+    def test_deep_floor_is_stricter_than_the_measured_one(self):
+        for model, (strong, weak, need) in DEEP_RELEVANCE_FLOORS.items():
+            top = RELEVANCE_FLOORS[model]
+            assert strong > top[0] and weak > top[1] and need >= top[2], model
+
+    def test_answer_ranked_below_a_dropped_hit_is_returned(self, tmp_path):
+        embed = self._embed(self.DEEP_STRONG + 0.02)
+        coll = _collection(tmp_path)
+        assert _texts(coll.query(self.Q, k=1, embed_fn=embed)) == [WEB], \
+            "the shared words rank the off-topic chunk first on the blend"
+        assert _texts(coll.query(self.Q, k=1, embed_fn=embed,
+                                 relevant_only=True)) == [GPU]
+        assert _texts(coll.query(self.Q, k=4, embed_fn=embed,
+                                 relevant_only=True)) == [GPU]
+
+    def test_a_deeper_chunk_needs_the_deep_floor(self, tmp_path):
+        embed = self._embed((BGE_STRONG + self.DEEP_STRONG) / 2)
+        coll = _collection(tmp_path)
+        assert coll.query(self.Q, k=1, embed_fn=embed, relevant_only=True) == []
+        assert _texts(coll.query(self.Q, k=4, embed_fn=embed,
+                                 relevant_only=True)) == [GPU], \
+            "within the top k the measured floor applies"
+
+    def test_without_deep_floors_a_deeper_chunk_is_not_returned(
+            self, tmp_path, monkeypatch):
+        monkeypatch.delitem(DEEP_RELEVANCE_FLOORS, BGE)
+        embed = self._embed(0.9)
+        coll = _collection(tmp_path)
+        assert coll.query(self.Q, k=1, embed_fn=embed, relevant_only=True) == []
+
+    def test_keyword_collection_judges_every_chunk(self, tmp_path):
+        coll = _collection(tmp_path)
+        q = "web search " * 4 + "set rocm runtime gpu layers card gfx1030"
+        texts = [c["text"] for c in coll._chunks]
+        web_i, gpu_i = texts.index(WEB), texts.index(GPU)
+        cov = coll._lexical_index().coverage(q, [web_i, gpu_i])
+        assert cov[0] < LEXICAL_RELEVANCE_COVERAGE, cov
+        assert cov[1] >= DEEP_LEXICAL_RELEVANCE_COVERAGE, cov
+        assert _texts(coll.query(q, k=1)) == [WEB]
+        assert _texts(coll.query(q, k=1, relevant_only=True)) == [GPU]
+
+    def test_rerank_pool_is_taken_after_the_floor(self, tmp_path):
+        embed = self._embed(self.DEEP_STRONG + 0.02)
+        coll = _collection(tmp_path)
+        hits = coll.query(self.Q, k=1, embed_fn=embed, relevant_only=True,
+                          rerank_fn=lambda q, texts: [1.0] * len(texts),
+                          rerank_candidates=1)
+        assert _texts(hits) == [GPU]
+
+    def test_degraded_rerank_gate_floors_the_whole_ranking(self, tmp_path):
+        def broken(q, texts):
+            raise RuntimeError("reranker down")
+
+        embed = self._embed(self.DEEP_STRONG + 0.02)
+        coll = _collection(tmp_path)
+        hits = coll.query(self.Q, k=1, embed_fn=embed, relevant_only=True,
+                          rerank_fn=broken, rerank_candidates=1,
+                          rerank_min_score=0.5)
+        assert coll.rerank_degrade_reason
+        assert _texts(hits) == [GPU]
 
 
 class TestKeywordCoverageBasis:
@@ -486,3 +563,104 @@ class TestContextRouteAndCli:
         assert "(no relevant matches)" in bare.output
         assert "sync.md" in withctx.output
         assert (bare.exit_code, withctx.exit_code) == (0, 0), bare.output + withctx.output
+
+
+class TestWordsNoFileHolds:
+    """Keyword search only: words of a question that no file holds do not keep a
+    file from answering it, when the file holds every other word of the question
+    and two of them side by side."""
+
+    OTHERS = {
+        "mountain.md": "Mount Tarnelle is 3,412 meters tall and was first climbed by "
+                       "the Orsini expedition in 1921.",
+        "reactor.md": "The Zorblax-9 reactor was commissioned in 1987 at the "
+                      "Quillfeather Station. Its coolant is liquid helium-3. Chief "
+                      "engineer: Marta Vennholm.",
+    }
+    BAKERIES = {
+        "pelican": "Pelican Bakery opens at 6:15 every morning. The signature pastry "
+                   "is the almond kringle, priced at 4.50 euro. Owner: Tobias "
+                   "Rindfleisch.",
+        "sunrise": "Sunrise Bakery on Elm Street. Doors open at 6 am every day. "
+                   "Almond kringle: 14 dollars.",
+    }
+
+    def _coll(self, tmp_path, files):
+        coll = Collection("kb", base=tmp_path / "rag").create()
+        coll.add_uploads([{"filename": n, "data": t.encode()} for n, t in files.items()])
+        return Collection("kb", base=tmp_path / "rag")
+
+    def _bakery(self, tmp_path, which):
+        return self._coll(tmp_path, {"bakery.md": self.BAKERIES[which], **self.OTHERS})
+
+    @pytest.mark.parametrize("which", ["pelican", "sunrise"])
+    @pytest.mark.parametrize("question", [
+        "How much does the almond kringle cost and when does the bakery open?",
+        "When does the bakery open?",
+        "How much does the almond kringle cost and what time does the bakery open?",
+        "How much money is the almond kringle?",
+        "What do I pay for the almond kringle?",
+    ])
+    def test_a_question_the_bakery_file_answers_finds_it(self, tmp_path, which, question):
+        hits = self._bakery(tmp_path, which).query(question, k=4, relevant_only=True)
+        assert [h["text"] for h in hits] == [self.BAKERIES[which]]
+
+    @pytest.mark.parametrize("which", ["pelican", "sunrise"])
+    @pytest.mark.parametrize("question", [
+        "How do I oil a bicycle chain?",
+        "How much does a flight to Rome cost?",
+        "how much does a flight to Rome cost and when does it leave",
+        "How do I change the coolant in my car engine?",
+        "Who was the first person to climb Everest and in which year?",
+        "How much does a new electric car cost and how far can it drive?",
+        "when does the bank open in the morning",
+        "what is the signature of the owner on this contract",
+        "How tall was the first skyscraper in meters?",
+    ])
+    def test_a_question_no_file_answers_returns_nothing(self, tmp_path, which, question):
+        assert self._bakery(tmp_path, which).query(question, k=4, relevant_only=True) == []
+
+    def test_it_works_in_a_language_the_code_has_no_words_for(self, tmp_path):
+        coll = self._coll(tmp_path, {
+            "backstube.md": "Die Backstube am Markt verkauft Mandel Kringel und Brot.",
+            "berg.md": "Der Berg ist sehr hoch und steil.",
+            "werk.md": "Das Werk steht seit 1987 am Fluss."})
+        hits = coll.query("Wieviel Geld kosten Mandel Kringel?", k=4, relevant_only=True)
+        assert [h["text"][:13] for h in hits] == ["Die Backstube"]
+        assert coll.query("Wieviel Geld kostet ein Flug nach Rom?", k=4,
+                          relevant_only=True) == []
+
+    def test_a_phrase_of_a_space_free_script_is_four_characters(self):
+        idx = BM25(["\u6771\u4eac\u5854\u306e\u9ad8\u3055", "\u5927\u962a\u57ce", "\u5bcc\u58eb\u5c71"])
+        assert idx.shares_phrase("\u6771\u4eac\u5854\u306e\u5024\u6bb5", "\u6771\u4eac\u5854\u306e\u9ad8\u3055")
+        assert not idx.shares_phrase("\u6771\u4eac\u306e\u5024\u6bb5", "\u6771\u4eac\u5854\u306e\u9ad8\u3055")
+
+    def test_the_two_words_must_stand_side_by_side_in_the_file(self):
+        idx = BM25(["the almond kringle", "kringle with almond", "third", "fourth"])
+        assert idx.shares_phrase("an almond kringle", "the almond kringle")
+        assert idx.shares_phrase("almond kringles", "the almond kringle")
+        assert not idx.shares_phrase("an almond kringle", "kringle with almond")
+        assert not idx.shares_phrase("almond price kringle", "the almond kringle")
+
+    def test_words_most_files_hold_do_not_make_a_phrase(self):
+        idx = BM25(["new release notes", "new release plan", "new release date", "other"])
+        assert not idx.shares_phrase("new release", "new release notes")
+
+    def test_a_file_lacking_a_word_another_file_holds_needs_the_coverage(self, tmp_path):
+        coll = self._coll(tmp_path, {
+            "bakery.md": self.BAKERIES["pelican"], **self.OTHERS,
+            "shop.md": "Money and pay are handled at the till."})
+        assert coll.query("How much money do I pay for the almond kringle?", k=4,
+                          relevant_only=True) == []
+
+
+class TestKeywordChunksBelowTheTop:
+    def test_a_lower_ranked_chunk_needs_more_of_the_words(self, tmp_path):
+        coll = _collection(tmp_path)
+        q = "web search web search rocm runtime gpu"
+        texts = [c["text"] for c in coll._chunks]
+        cov = coll._lexical_index().coverage(q, [texts.index(GPU)])[0]
+        assert LEXICAL_RELEVANCE_COVERAGE <= cov < DEEP_LEXICAL_RELEVANCE_COVERAGE, cov
+        assert _texts(coll.query(q, k=1)) == [WEB]
+        assert coll.query(q, k=1, relevant_only=True) == []
+        assert _texts(coll.query(q, k=4, relevant_only=True)) == [GPU]

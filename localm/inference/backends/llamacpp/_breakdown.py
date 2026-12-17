@@ -246,14 +246,15 @@ def _buft_name_fn():
     return fn
 
 
-def read_live_compute(ctx, lib=None) -> Optional[int]:
-    """Bytes the device (not host) compute buffers of the live llama context
-    *ctx* hold now, from ``llama_get_memory_breakdown``: llama.cpp reallocates
-    a compute buffer to the size of the graph in hand, so this can be less than
-    the size its creation logged. None when the read is refused (the same
-    checks as :func:`read_breakdown` except the comparison with the logged
-    size). Must not run while another thread decodes on *ctx*. Never raises;
-    about 100 bytes per buffer type stay allocated per call."""
+def read_live_compute_by_buffer(ctx, lib=None) -> Optional[dict]:
+    """``{buffer type name: bytes}`` of the compute buffers the live llama
+    context *ctx* holds now on each device (not host), from
+    ``llama_get_memory_breakdown``: llama.cpp reallocates a compute buffer to
+    the size of the graph in hand, so this can be less than the size its
+    creation logged. None when the read is refused (the same checks as
+    :func:`read_breakdown` except the comparison with the logged size). Must
+    not run while another thread decodes on *ctx*. Never raises; about 100
+    bytes per buffer type stay allocated per call."""
     try:
         from . import _api as api, _logtap, _symbols
         lib = lib or api.load_lib()
@@ -268,7 +269,7 @@ def read_live_compute(ctx, lib=None) -> Optional[int]:
         entries, _why = parse_map(bytes(_bind(lib, symbol, layout)(ctx).raw), layout)
         if entries is None:
             return None
-        total = 0
+        held: dict = {}
         seen = set()
         for key, _model, _context, compute in entries:
             if safe_read(key, 8) is None:
@@ -279,10 +280,17 @@ def read_live_compute(ctx, lib=None) -> Optional[int]:
                 return None
             seen.add(name)
             if not _logtap.is_host_device(name):
-                total += compute
-        return total
+                held[name] = compute
+        return held
     except Exception:
         return None
+
+
+def read_live_compute(ctx, lib=None) -> Optional[int]:
+    """The sum of :func:`read_live_compute_by_buffer` over every device, or
+    None when that read is refused. Never raises."""
+    held = read_live_compute_by_buffer(ctx, lib)
+    return None if held is None else sum(held.values())
 
 
 def read_breakdown(ctx, *, logged_compute: list, lib=None) -> BreakdownRead:

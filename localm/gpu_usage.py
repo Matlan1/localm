@@ -1572,6 +1572,7 @@ class PagedVram(NamedTuple):
     usage: int
     budget: int
     why: str
+    by_adapter: Optional[dict] = None
 
 
 def process_paged_vram() -> PagedVram:
@@ -1583,7 +1584,8 @@ def process_paged_vram() -> PagedVram:
     over those adapters.
 
     Unlike the WDDM ``Shared Usage`` counter it leaves out pinned host
-    memory. 0 for a process with no DXGI usage. *paged* is None, with what
+    memory. *by_adapter* is ``{luid: paged bytes}`` of those adapters.
+    0 for a process with no DXGI usage. *paged* is None, with what
     was missing in *why*, on every platform but Windows, when the DXGI query
     fails, when the WDDM counters cannot be read, and when an adapter with
     DXGI usage has no WDDM counter instance. Never raises."""
@@ -1605,6 +1607,7 @@ def process_paged_vram() -> PagedVram:
         return PagedVram(None, 0, 0, 0,
                          "no WDDM GPU Process Memory counter for adapter "
                          + ", ".join(missing))
-    paged = sum(max(0, r[1] - wddm[luid][0]) for luid, r in held.items())
-    return PagedVram(paged, sum(wddm[luid][0] for luid in held),
-                     sum(r[1] for r in held.values()), sum(r[0] for r in held.values()), "")
+    by_adapter = {luid: max(0, r[1] - wddm[luid][0]) for luid, r in held.items()}
+    return PagedVram(sum(by_adapter.values()), sum(wddm[luid][0] for luid in held),
+                     sum(r[1] for r in held.values()), sum(r[0] for r in held.values()), "",
+                     by_adapter)

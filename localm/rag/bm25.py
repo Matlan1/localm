@@ -67,6 +67,10 @@ QUERY_FILLER = frozenset(
     .split()
 )
 
+#: Consecutive tokens ``BM25.shares_phrase`` needs when they are single
+#: characters of a space-free script.
+_CJK_PHRASE_CHARS = 4
+
 _STEM_SUFFIXES = ("ing", "ed", "es", "s")
 
 
@@ -188,6 +192,37 @@ class BM25:
         """The counted terms of *query* (see ``coverage``) that no indexed text
         holds in any form ``coverage`` would match."""
         return {term for term in self._counted(query) if not self._variants(term)}
+
+    def held_terms(self, query: str) -> int:
+        """How many counted terms of *query* (see ``coverage``) some indexed
+        text holds."""
+        return len(self._counted(query) - self.unindexed_terms(query))
+
+    def shares_phrase(self, query: str, text: str) -> bool:
+        """Whether two words that stand next to each other in *query* stand next
+        to each other in *text*, in that order, compared by ``stem``. Each of
+        the two is a counted query term, at least three characters long and in
+        no more than half of the indexed texts (in any number of them when
+        there are at most two). Characters of space-free scripts need
+        ``_CJK_PHRASE_CHARS`` in a row instead."""
+        counted = self._counted(query)
+        most = max(2, self._n // 2)
+
+        def distinctive(term: str) -> bool:
+            variants = self._variants(term)
+            return (len(term) >= 3 and term in counted and bool(variants)
+                    and max(len(self._postings[v]) for v in variants) <= most)
+
+        def runs(tokens: list[str], size: int):
+            return zip(*(tokens[i:] for i in range(size)), strict=False)
+
+        asked, held = tokenize(query), tokenize(text)
+        pairs = {tuple(map(stem, run)) for run in runs(asked, 2)
+                 if run[0] != run[1] and all(map(distinctive, run))}
+        chars = {run for run in runs(asked, _CJK_PHRASE_CHARS)
+                 if all(len(c) == 1 and _is_cjk(c) for c in run)}
+        return (any(tuple(map(stem, run)) in pairs for run in runs(held, 2))
+                or any(run in chars for run in runs(held, _CJK_PHRASE_CHARS)))
 
     def _counted(self, query: str) -> set[str]:
         return set(tokenize(query, self._stop_words)) - QUERY_FILLER
