@@ -979,7 +979,11 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
         except (OSError, ValueError) as e:
             raise StepFailed(f"could not use that data folder: {e}") from e
         state["data_dir"] = str(target)
-        emit(f"Data directory: {target}" + (" (portable)" if plan.portable_data else ""))
+        lines = install_manifest().data_dir_lines(target)
+        if plan.portable_data and len(lines) == 1:
+            lines[0] += " (portable)"
+        for line in lines:
+            emit(line)
     steps.append(Step("Recording where data lives", data_dir, key="data-folder"))
 
     def install_localm(emit):
@@ -1849,6 +1853,10 @@ class Wizard:
         ttk.Entry(row, textvariable=self.path_var, width=30).pack(side="left", padx=6)
         ttk.Button(row, text="Browse...", command=self._browse).pack(side="left")
         row.pack(anchor="w", pady=(2, 0))
+        note = install_manifest().env_data_dir_note()
+        if note:
+            ttk.Label(page, text=f"[!] {note}", wraplength=560,
+                      style="Warn.TLabel").pack(anchor="w", pady=(4, 0))
         if self.missing_data:
             ttk.Label(page, text=f"[!] The data folder this install uses, "
                                  f"{self.missing_data}, is not available right now "
@@ -1914,6 +1922,7 @@ class Wizard:
         tk = self.tk
         page = self._page("Installing")
         self.step_label = ttk.Label(page, text="", font=("Segoe UI", 11, "bold"))
+        self.data_label = ttk.Label(page, text="", wraplength=590, style="Dim.TLabel")
         self.bar = ttk.Progressbar(page, mode="determinate")
         self.log = tk.Text(page, height=18, wrap="none", font=("Consolas", 9),
                            **text_options(self.palette))
@@ -2110,6 +2119,7 @@ class Wizard:
         self.install_running = True
         self._show(len(self.pages) - 1)
         self.step_label.pack(anchor="w")
+        self.data_label.pack(anchor="w")
         self.bar.pack(fill="x", pady=(8, 10))
         self.log.pack(side="left", fill="both", expand=True)
         self.log_scroll.pack(side="right", fill="y")
@@ -2324,6 +2334,11 @@ class Wizard:
     def _finish(self, error: Optional[str]) -> None:
         self.install_running = False
         self.bar.configure(value=self.bar["maximum"])
+        if error is None or str(error).startswith("PARTIAL:"):
+            own, _exists = install_manifest().configured_data_dir(ROOT)
+            if own:
+                self.data_label.configure(
+                    text="\n".join(install_manifest().data_dir_lines(own)))
         if error is None:
             self.step_label.configure(text=f"{APP_NAME} is installed.")
             self.status.configure(text="Done.")

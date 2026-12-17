@@ -234,8 +234,18 @@ function setEndImageAvailable(available, why = "", note = "") {
 /* Read the active ComfyUI workflow's own inputs into this page. */
 export async function refreshVideoWorkflowFields() {
   if (videoBackend.active === "native") return;
-  await refreshWorkflowFields("video", "video-workflow-fields", VIDEO_ROLE_COVERED);
-  setEndImageAvailable(workflowTakesRole("video", "end_image"), t("video.endImageNoInput"));
+  const followRoles = () =>
+    setEndImageAvailable(workflowTakesRole("video", "end_image"), t("video.endImageNoInput"));
+  const data = await refreshWorkflowFields("video", "video-workflow-fields", VIDEO_ROLE_COVERED,
+                                           followRoles);
+  if (data === undefined) return;
+  if (data === null) {
+    // The field keeps the state the last answered read gave it.
+    const why = t("video.endImageReadFailed");
+    setEndImageAvailable(!$("video-end-image").disabled, why, why);
+    return;
+  }
+  followRoles();
 }
 workflowPanelHooks.video = refreshVideoWorkflowFields;
 

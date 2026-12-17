@@ -30,6 +30,9 @@ export const modelOverrides = { image: {}, music: {}, video: {} };
 export async function refreshWorkflowPanel(media) {
   // Allowlist the media type before it reaches a selector or a URL.
   if (!MEDIA_PLUGIN_ORDER.includes(media)) return;
+  // The page's Generate card reads the active workflow's inputs itself, at
+  // once: it does not wait on this card's list, ComfyUI model check or render.
+  if (workflowPanelHooks[media]) workflowPanelHooks[media]();
   // Query by data-media, not id: the image page's ids use the "img-" prefix
   // while its media type is "image".
   const box = document.querySelector(`[data-media="${media}"]`);
@@ -65,7 +68,6 @@ export async function refreshWorkflowPanel(media) {
 
   box.appendChild(comfyLaunchRow(media));
   box.appendChild(await comfyModelPicker(media));
-  if (workflowPanelHooks[media]) workflowPanelHooks[media]();
 }
 
 /** "Launch ComfyUI" button: starts (or confirms) the configured ComfyUI for

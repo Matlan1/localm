@@ -2,6 +2,7 @@
 """The routes that list a media plugin's active ComfyUI workflow inputs for the
 media page, and save which of its fields the page shows."""
 
+import hashlib
 import importlib
 import json
 
@@ -31,7 +32,7 @@ def make_inputs_router(media: str, prefix: str, backend, host):
     class ShownRequest(BaseModel):
         keys: list[str]
 
-    def _load():
+    def _load(live: bool = True):
         from localm.config import load_config
         from localm.media.comfy_client import comfy_object_info
         gen = importlib.import_module(_GENERATORS[media])
@@ -40,19 +41,24 @@ def make_inputs_router(media: str, prefix: str, backend, host):
             workflow = json.loads(gen.workflow_path().read_text(encoding="utf-8"))
         except (OSError, ValueError, RecursionError) as e:
             raise ValueError(f"The active workflow cannot be read: {e}") from e
-        info = comfy_object_info(s["api_url"]) if s.get("api_url") else None
+        info = comfy_object_info(s["api_url"]) if live and s.get("api_url") else None
         return s, workflow, info, selected_name(media)
 
     @router.get(f"/api/{prefix}/comfy-inputs")
-    async def _comfy_inputs(request: Request):
+    async def _comfy_inputs(request: Request, live: bool = True):
+        """``live=0`` answers from the workflow file alone, without asking
+        ComfyUI (``fields`` None), so a page can show the inputs at once.
+        ``revision`` changes when the workflow's content does."""
         owner = bool(host.caller_is_owner(request))
 
         def _do():
-            s, workflow, info, name = _load()
+            s, workflow, info, name = _load(live)
             out = describe_inputs(workflow, info,
                                   read_shown_fields(media, name),
                                   owner=owner, media=media)
-            out.update(workflow=name, reachable=info is not None, api_url=s.get("api_url"))
+            text = json.dumps(workflow, sort_keys=True).encode("utf-8", "surrogatepass")
+            out.update(workflow=name, revision=hashlib.sha256(text).hexdigest(),
+                       reachable=info is not None, api_url=s.get("api_url"))
             return out
         try:
             return await run_in_threadpool_bounded(_do, timeout=20.0)

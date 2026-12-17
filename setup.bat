@@ -559,6 +559,7 @@ rem  who wants a shared / other location picks Custom, and it is recorded
 rem  explicitly in localm-home.cfg (asked + recorded, never guessed).
 rem  A repair offers the data folder this install already uses first.
 call :jr begin data-folder
+.venv\Scripts\python -m localm.install_manifest data-note
 .venv\Scripts\python -m localm.install_manifest current-data --root . >nul 2>nul
 set "CURDATA_RC=%errorlevel%"
 if "%CURDATA_RC%"=="3" goto data_folder_unavailable

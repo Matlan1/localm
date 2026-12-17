@@ -777,6 +777,7 @@ portable_home() {
     say "  [!] Could not record the data folder; created ./home anyway."
   fi
 }
+.venv/bin/python -m localm.install_manifest data-note || true
 # A repair offers the data folder this install already uses first.
 KEPT_DATA=0
 cur_rc=0
