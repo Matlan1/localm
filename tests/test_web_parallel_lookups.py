@@ -535,7 +535,7 @@ class TestJobs:
 
         assert webtool.run_chat_with_web(eng, "q", max_rounds=8) == "final"
         assert searched == ["a"]
-        assert len(eng.seen) == 3
+        assert "Use the information already gathered" in eng.seen[2][-1]["content"]
 
     def test_a_put_off_lookup_runs_when_the_job_asks_again(self, home, monkeypatch):
         searched = stub_retrieval(monkeypatch, _ROWS, _PAGES)
