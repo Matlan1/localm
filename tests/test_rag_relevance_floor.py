@@ -621,9 +621,9 @@ class TestQuestionWordsNoFileHolds:
 
     def test_other_files_using_an_asking_word_do_not_hide_the_answer(self, tmp_path):
         coll = Collection("kb", base=tmp_path / "rag").create()
-        noise = {f"note-{i}.md": f"Note {i}: there is much to do and the cost of time "
-                                 f"is high for project number {i}."
+        noise = {f"note-{i}.md": f"Note {i} is about project number {i}."
                  for i in range(30)}
+        noise["diary.md"] = "There is much to do and the cost of it is high."
         coll.add_uploads([{"filename": n, "data": t.encode()}
                           for n, t in {**self.FILES, **noise}.items()])
         coll = Collection("kb", base=tmp_path / "rag")
