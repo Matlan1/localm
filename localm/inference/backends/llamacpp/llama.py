@@ -5692,7 +5692,10 @@ class LlamaCpp:
     def _mtp_context_params(self, n_ctx: int, offload_kqv: bool,
                             n_threads: Optional[int] = None):
         """The parameters of an MTP draft context of *n_ctx* cells, or None when
-        the runtime's parameters have no ``ctx_type`` field."""
+        the loaded model cannot build one or the runtime's parameters have no
+        ``ctx_type`` field."""
+        if not api.llama_model_mtp_support(self._model_ptr)[0]:
+            return None
         cp = api.llama_context_default_params()
         if not hasattr(cp, "ctx_type"):
             return None
