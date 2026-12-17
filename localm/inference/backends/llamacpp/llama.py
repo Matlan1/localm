@@ -4638,8 +4638,8 @@ class LlamaCpp:
         n_ctx = int(n_ctx)
         if self._draft_breakdown_measured is None:
             self._draft_breakdown_measured = {}
-        source = getattr(self, "_source", None)
-        read = getattr(source, "breakdown", None)
+        source: Any = getattr(self, "_source", None)
+        read: Any = getattr(source, "breakdown", None)
         mtp = bool(getattr(self, "_mtp_ctx_ptr", None))
         drafting = callable(read) and bool(source.loaded and source.on_gpu)
         key = (n_ctx, mtp, drafting)

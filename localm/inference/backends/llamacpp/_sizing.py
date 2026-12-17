@@ -2518,15 +2518,17 @@ class VramSizingMixin:
             kv_in_ram = getattr(llm, "_offload_kqv", True) is False
             current = max(int(current_ctx), self.n_ctx)
             draft_read: Any = getattr(llm, "draft_breakdown", None)
-            draft = draft_read(int(n_ctx)) if callable(draft_read) else {}
+            draft: Any = draft_read(int(n_ctx)) if callable(draft_read) else {}
             held: dict[str, int] = {}
             live = None
-            draft_live: Optional[dict] = {}
+            draft_live: Any = {}
             if kv_in_ram:
                 now_read: Any = getattr(llm, "live_compute_by_buffer", None)
-                held = (now_read() if callable(now_read) else None) or {}
+                now_held: Any = now_read() if callable(now_read) else None
+                held = now_held or {}
             else:
-                live = read(current).figures
+                live_got: Any = read(current)
+                live = live_got.figures
                 for name, (_lm, ctx_bytes, compute) in (live or {}).items():
                     held[name] = int(ctx_bytes) + int(compute)
                 draft_live = draft_read(current) if callable(draft_read) else {}
