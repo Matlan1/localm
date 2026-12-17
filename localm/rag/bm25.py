@@ -67,8 +67,8 @@ QUERY_FILLER = frozenset(
     .split()
 )
 
-#: Words that ask for an amount, a price or a time. ``BM25.coverage`` can leave
-#: one that no indexed text holds out of the query's terms.
+#: Words that ask for an amount, a price or a time. ``BM25.coverage`` can count
+#: one only for a text that holds it.
 QUESTION_WORDS = frozenset("cost many much price time".split())
 
 _STEM_SUFFIXES = ("ing", "ed", "es", "s")
@@ -165,25 +165,36 @@ class BM25:
         return out
 
     def coverage(self, query: str, docs: list[int], *,
-                 skip_unheld_question_words: bool = False) -> list[float]:
+                 question_words_only_if_held: bool = False) -> list[float]:
         """IDF-weighted fraction of *query*'s distinct terms that occur in each
         of *docs* (indexes into the indexed texts), in the order given.
 
         Words in ``QUERY_FILLER`` are not counted. A query term matches any indexed term with the same ``stem`` and weighs as the
         rarest of them; a term with no indexed match weighs as much as the
-        rarest possible term. With *skip_unheld_question_words*, a word of
-        ``QUESTION_WORDS`` with no indexed match is not counted. Every value is 0.0 when the query has no counted
+        rarest possible term. With *question_words_only_if_held*, a word of
+        ``QUESTION_WORDS`` is left out of the terms of each doc that does not
+        hold it. Every value is 0.0 when the query has no counted
         terms or the index is empty; otherwise each lies in [0, 1]."""
-        total, weight, _ = self._match(query, docs, skip_unheld_question_words)
-        if not total:
-            return [0.0] * len(docs)
-        return [weight[d] / total for d in docs]
+        total, weight, _, lacked = self._match(query, docs, question_words_only_if_held)
+        return [weight[d] / (total - lacked[d]) if total - lacked[d] > 1e-9 else 0.0
+                for d in docs]
 
     def matched_terms(self, query: str, docs: list[int]) -> list[int]:
         """How many of *query*'s distinct counted terms (see ``coverage``) occur
         in each of *docs*, in the order given."""
-        _, _, count = self._match(query, docs)
+        _, _, count, _ = self._match(query, docs)
         return [count[d] for d in docs]
+
+    def subject_terms(self, query: str) -> int:
+        """How many distinct terms ``coverage`` counts in *query* besides the
+        words of ``QUESTION_WORDS``."""
+        asking = {stem(w) for w in QUESTION_WORDS}
+        return sum(stem(term) not in asking for term in self._counted(query))
+
+    def asks_for_an_amount(self, query: str) -> bool:
+        """Whether *query* holds a word of ``QUESTION_WORDS``."""
+        asking = {stem(w) for w in QUESTION_WORDS}
+        return any(stem(term) in asking for term in tokenize(query))
 
     def counted_terms(self, query: str) -> int:
         """How many distinct terms of *query* ``coverage`` and ``matched_terms``
@@ -206,26 +217,31 @@ class BM25:
                 if v in self._postings and stem(v) == root]
 
     def _match(self, query: str, docs: list[int],
-               skip_unheld_question_words: bool = False):
-        """``(total weight, matched weight per doc, matched term count per doc)``
-        of *query*'s counted terms against *docs*; the total is 0.0 when the
-        query has no counted terms or the index is empty."""
+               question_words_only_if_held: bool = False):
+        """``(total weight, matched weight per doc, matched term count per doc,
+        left-out weight per doc)`` of *query*'s counted terms against *docs*;
+        the total is 0.0 when the query has no counted terms or the index is
+        empty. The left-out weight is that of the ``QUESTION_WORDS`` terms a doc
+        does not hold, with *question_words_only_if_held*, else 0.0."""
         terms = self._counted(query)
         weight = dict.fromkeys(docs, 0.0)
         count = dict.fromkeys(docs, 0)
+        lacked = dict.fromkeys(docs, 0.0)
         if not terms or not self._n:
-            return 0.0, weight, count
+            return 0.0, weight, count, lacked
         unseen = math.log(1 + (self._n + 0.5) / 0.5)
-        asking = {stem(w) for w in QUESTION_WORDS} if skip_unheld_question_words else set()
+        asking = {stem(w) for w in QUESTION_WORDS} if question_words_only_if_held else set()
         total = 0.0
         for term in terms:
             variants = self._variants(term)
-            if not variants and stem(term) in asking:
-                continue
             w = max((self._idf[v] for v in variants), default=unseen)
             total += w
             hit = {i for v in variants for i, _ in self._postings[v] if i in weight}
             for i in hit:
                 weight[i] += w
                 count[i] += 1
-        return total, weight, count
+            if stem(term) in asking:
+                for i in lacked:
+                    if i not in hit:
+                        lacked[i] += w
+        return total, weight, count, lacked

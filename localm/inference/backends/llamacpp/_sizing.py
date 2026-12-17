@@ -2469,8 +2469,8 @@ class VramSizingMixin:
         from localm.debuglog import logger as _dbg
         _dbg.warning(
             "large context (%s tokens): the context growth was not checked against the "
-            "free VRAM of each GPU, because %s. The KV cache stays in VRAM, and moves to "
-            "system RAM only if creating the context fails.", f"{n_ctx:,}", why)
+            "free VRAM of each GPU, because %s. The KV cache stays in VRAM.",
+            f"{n_ctx:,}", why)
 
     def _split_grow_by_card(self, n_ctx: int, current_ctx: int) -> Optional[dict[str, int]]:
         """``{device buffer name: bytes}`` that growing the live context to
@@ -2543,8 +2543,8 @@ class VramSizingMixin:
 
     @classmethod
     def _split_card_reading(cls, names: list
-                            ) -> Optional[tuple[dict[str, int], dict[str, str]]]:
-        """``({device name: free bytes}, {device name: PCI id})`` of the GPUs
+                            ) -> Optional[tuple[dict[str, int], dict[str, str], list]]:
+        """``({device name: free bytes}, {device name: PCI id}, [names])`` of the GPUs
         named *names* (llama.cpp's device names, which are also their buffer
         type names), read through the crash-isolated probe daemon
         (``_loader.gpu_devices_isolated``). Where that reading counts only the
@@ -2554,8 +2554,10 @@ class VramSizingMixin:
         (:meth:`_wddm_used_by_card`), and from
         ``gpu_usage.device_global_used_bytes`` for a HIP one. Each is lowered by
         what the card's idle video memory budget keeps from a process
-        (:meth:`_split_budget_held`). None when any named card is missing from
-        the reading or cannot be read or corrected. Never raises."""
+        (:meth:`_split_budget_held`). The list names the cards whose usage by
+        every process could not be read: their free bytes are the reading
+        process's own figure, at most too high. None when any named card is
+        missing from the reading or cannot be read. Never raises."""
         try:
             from localm.inference.backends.llamacpp import _loader
             inventory = _loader.gpu_devices_isolated()
@@ -2572,26 +2574,30 @@ class VramSizingMixin:
             free = {n: max(0, int(d["free"])) for n, d in found.items()}
             from localm.gpu_usage import device_global_used_bytes, raw_reading_is_process_scoped
             used: Optional[dict[str, int]] = {}
+            uncounted: list = []
             if sys.platform == "win32" and any(n.startswith("Vulkan") for n in names):
                 used = cls._wddm_used_by_card(pci)
+                if used is not None:
+                    uncounted = [n for n in found if n not in used]
             elif raw_reading_is_process_scoped():
                 entries = []
                 for d in found.values():
                     address = cls._pci_address(str(d.get("device_id") or ""))
-                    if address is None:
-                        return None
-                    entries.append({"index": d["index"], "total": d["total"],
-                                    "pci_bus_id": address[0]})
+                    if address is not None:
+                        entries.append({"index": d["index"], "total": d["total"],
+                                        "pci_bus_id": address[0]})
                 by_index = device_global_used_bytes(entries)
-                used = ({n: int(by_index[d["index"]]) for n, d in found.items()}
-                        if all(d["index"] in by_index for d in found.values()) else None)
+                used = {n: int(by_index[d["index"]]) for n, d in found.items()
+                        if d["index"] in by_index}
+                if len(used) < len(found):
+                    uncounted = [n for n in found if n not in used]
             if used is None:
-                return None
+                used, uncounted = {}, list(found)
             for n, d in found.items():
                 if n in used:
                     free[n] = max(0, min(free[n], int(d["total"]) - used[n]))
                 free[n] = max(0, free[n] - cls._split_budget_held(int(d["total"])))
-            return free, pci
+            return free, pci, uncounted
         except Exception as exc:
             from localm.debuglog import logger as _dbg
             _dbg.debug("per-card free video memory not read (%s)", type(exc).__name__)
@@ -2614,8 +2620,8 @@ class VramSizingMixin:
     def _wddm_used_by_card(cls, pci: dict) -> Optional[dict[str, int]]:
         """``{device name: bytes}`` of video memory every process holds on each
         card of *pci* (``{device name: PCI id}``), from Windows' adapter memory
-        counters of the adapter at that PCI address. None when a card has no
-        such adapter or counter."""
+        counters of the adapter at that PCI address. A card with no such adapter
+        or counter is left out; None when the counters cannot be read at all."""
         from localm.gpu_usage import adapter_memory_usage
         rows = adapter_memory_usage()
         if not rows:
@@ -2626,9 +2632,8 @@ class VramSizingMixin:
             address = cls._pci_address(device_id)
             mine = [int(r.get("dedicated", 0)) for r in rows
                     if address is not None and addresses.get(r.get("luid")) == address]
-            if not mine:
-                return None
-            used[name] = sum(mine)
+            if mine:
+                used[name] = sum(mine)
         return used
 
     @staticmethod
@@ -2710,7 +2715,8 @@ class VramSizingMixin:
         moved of this model out of that card (:meth:`_split_pushed_out`), False
         when any card's does not, with the once-per-session system-RAM warning
         naming that card unless *hint* is False. None, with one WARNING per
-        load, when a card's free VRAM cannot be read."""
+        load, when a card's free VRAM cannot be read, or when every card fits
+        but what other programs hold on one of them cannot be read."""
         from localm.debuglog import logger as _dbg
         names = sorted(charges)
         reading = self._split_cards_now(names)
@@ -2719,7 +2725,7 @@ class VramSizingMixin:
                 n_ctx, "the free VRAM of each GPU this model is split over (%s) could not "
                 "be read" % ", ".join(names))
             return None
-        free, pci = reading
+        free, pci, uncounted = reading
         out = self._split_pushed_out(names, pci)
         room = {n: max(0, free[n] - out[n]) for n in names}
         short = [n for n in names if not grow_fits(charges[n], room[n])]
@@ -2731,6 +2737,11 @@ class VramSizingMixin:
                             for n in names),
                    "VRAM" if in_vram else "system RAM")
         if in_vram:
+            if uncounted:
+                self._warn_split_unchecked(
+                    n_ctx, "what other programs hold on %s could not be read"
+                    % ", ".join(uncounted))
+                return None
             return True
         if hint and not self._ram_kv_hint_shown:
             self._ram_kv_hint_shown = True

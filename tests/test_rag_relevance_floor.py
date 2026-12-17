@@ -611,13 +611,42 @@ class TestQuestionWordsNoFileHolds:
     def test_an_asking_word_a_file_holds_still_counts(self):
         idx = BM25(["the kringle is much loved", "other text entirely"])
         assert idx.matched_terms("how much kringle", [0]) == [2]
-        assert idx.coverage("how much kringle", [0], skip_unheld_question_words=True) == [1.0]
+        assert idx.coverage("how much kringle", [0], question_words_only_if_held=True) == [1.0]
 
-    def test_an_asking_word_no_file_holds_is_not_counted(self):
+    def test_an_asking_word_a_text_lacks_is_not_counted_for_it(self):
         idx = BM25(["the kringle is loved", "other text entirely"])
         assert idx.coverage("how much kringle", [0])[0] < 0.5
-        assert idx.coverage("how much kringle", [0], skip_unheld_question_words=True) == [1.0]
-        assert idx.coverage("how much", [0], skip_unheld_question_words=True) == [0.0]
+        assert idx.coverage("how much kringle", [0], question_words_only_if_held=True) == [1.0]
+        assert idx.coverage("how much", [0], question_words_only_if_held=True) == [0.0]
+
+    def test_other_files_using_an_asking_word_do_not_hide_the_answer(self, tmp_path):
+        coll = Collection("kb", base=tmp_path / "rag").create()
+        noise = {f"note-{i}.md": f"Note {i}: there is much to do and the cost of time "
+                                 f"is high for project number {i}."
+                 for i in range(30)}
+        coll.add_uploads([{"filename": n, "data": t.encode()}
+                          for n, t in {**self.FILES, **noise}.items()])
+        coll = Collection("kb", base=tmp_path / "rag")
+        for question in ("How much does the almond kringle cost?",
+                         "How much does the almond kringle cost and when does the "
+                         "bakery open?"):
+            hits = coll.query(question, k=4, relevant_only=True)
+            assert hits and hits[0]["text"] == self.FILES["bakery.md"], question
+
+    @pytest.mark.parametrize("question", [
+        "How much is a kringle?", "How much does the kringle cost?",
+        "What is the price of a kringle?",
+    ])
+    def test_a_price_question_about_one_thing_finds_it(self, tmp_path, question):
+        hits = self._coll(tmp_path).query(question, k=4, relevant_only=True)
+        assert [h["text"] for h in hits] == [self.FILES["bakery.md"]]
+
+    @pytest.mark.parametrize("question", [
+        "How much is a bicycle?", "How much does parking cost?", "What time is it in Rome?",
+    ])
+    def test_a_one_subject_question_about_something_absent_finds_nothing(
+            self, tmp_path, question):
+        assert self._coll(tmp_path).query(question, k=4, relevant_only=True) == []
 
 
 class TestKeywordChunksBelowTheTop:

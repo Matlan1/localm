@@ -249,7 +249,7 @@ def test_a_process_scoped_reading_is_corrected_per_card(monkeypatch):
     monkeypatch.setattr("localm.gpu_usage.device_global_used_bytes", used)
     assert GgufWorker._split_card_reading(["ROCm0", "ROCm1"]) == (
         {"ROCm0": 8384 * MIB, "ROCm1": 500 * MIB},
-        {"ROCm0": "0000:2d:00.0", "ROCm1": "0000:2e:00.0"})
+        {"ROCm0": "0000:2d:00.0", "ROCm1": "0000:2e:00.0"}, [])
     assert [e["pci_bus_id"] for e in asked] == [0x2d, 0x2e]
     assert _worker(_Llm())._check_context_fit(16384, current_ctx=4096) is False
 
@@ -375,9 +375,23 @@ def test_a_vulkan_card_counts_what_other_processes_hold_on_windows(monkeypatch):
         "Vulkan0": 8384 * MIB, "Vulkan1": 500 * MIB}
 
 
-def test_a_vulkan_card_without_an_adapter_counter_is_not_read(monkeypatch):
+def test_a_vulkan_card_without_an_adapter_counter_keeps_the_probes_figure(monkeypatch):
     _vulkan(monkeypatch, [8000])
-    assert GgufWorker._split_card_reading(["Vulkan0", "Vulkan1"]) is None
+    free, _pci, uncounted = GgufWorker._split_card_reading(["Vulkan0", "Vulkan1"])
+    assert free == {"Vulkan0": 8384 * MIB, "Vulkan1": 16000 * MIB}
+    assert uncounted == ["Vulkan1"]
+
+
+@pytest.mark.parametrize("free_mib, answer", [([8000, 8000], None), ([8000, 500], False)],
+                         ids=["fits-the-upper-bound", "short-even-of-the-upper-bound"])
+def test_a_card_whose_other_users_cannot_be_read_is_never_called_fitting(
+        monkeypatch, caplog, free_mib, answer):
+    w = _worker(_Llm())
+    free = {f"ROCm{i}": f * MIB for i, f in enumerate(free_mib)}
+    w._split_card_reading = lambda names: (free, {n: "" for n in names}, ["ROCm1"])
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        assert w._check_context_fit(16384, current_ctx=4096) is answer
+    assert ("what other programs hold on ROCm1" in caplog.text) is (answer is None)
 
 
 def test_the_idle_video_memory_budget_is_kept_free_on_each_card(monkeypatch):

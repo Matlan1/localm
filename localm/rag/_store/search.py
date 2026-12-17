@@ -135,8 +135,8 @@ class _CollectionSearch:
         that fail it rank above it by the blend: the raw cosine
         floors in ``RELEVANCE_FLOORS`` for the collection's embedding model, or
         ``LEXICAL_RELEVANCE_COVERAGE`` of the query's words (``BM25.coverage``,
-        leaving out a word of ``bm25.QUESTION_WORDS`` that no chunk holds;
-        ``DEEP_LEXICAL_RELEVANCE_COVERAGE`` below the top chunks) for a chunk with no calibrated cosine. A query that ``refers_to_conversation``
+        counting a word of ``bm25.QUESTION_WORDS`` only for a chunk that holds
+        it; ``DEEP_LEXICAL_RELEVANCE_COVERAGE`` below the top chunks) for a chunk with no calibrated cosine. A query that ``refers_to_conversation``
         keeps only hits over the strong cosine floor, and none without one. A
         query unrelated to the collection then returns [].
 
@@ -286,9 +286,10 @@ class _CollectionSearch:
                               "keywords", self.name, self.embedding_model())
         vectors = self._vectors or []
         coverage = index.coverage(text, order)
-        keyword_coverage = index.coverage(text, order, skip_unheld_question_words=True)
+        keyword_coverage = index.coverage(text, order, question_words_only_if_held=True)
         matched = index.matched_terms(text, order)
-        single_word = len(tokenize(text)) == 1
+        single_word = (len(tokenize(text)) == 1
+                       or (index.asks_for_an_amount(text) and index.subject_terms(text) == 1))
         head = len(order) if measured is None else measured
 
         def passes(rank: int, i: int, cov: float, held: float, terms: int) -> bool:
