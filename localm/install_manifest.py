@@ -713,6 +713,40 @@ def check_data_dir(root, data_dir) -> Path:
     return target
 
 
+def env_data_dir() -> Optional[Path]:
+    """The data folder the ``LOCALM_HOME`` environment variable names, made
+    absolute the way localm.config.home_dir does; None when it is unset or
+    blank. While it is set, localm uses it instead of the install's own data
+    folder."""
+    env = os.environ.get("LOCALM_HOME", "").strip()
+    if not env:
+        return None
+    return Path(env).expanduser().absolute()
+
+
+def env_data_dir_note() -> str:
+    """What setup says before a data folder is chosen while ``LOCALM_HOME`` is
+    set; "" when it is not."""
+    env_home = env_data_dir()
+    if env_home is None:
+        return ""
+    return (f"LOCALM_HOME is set: LocaLM keeps its data in {env_home}, whatever "
+            "folder is chosen or kept here. The chosen or kept folder is used when "
+            "LOCALM_HOME is not set.")
+
+
+def data_dir_lines(own) -> list:
+    """The lines setup names the data folder localm will use with, given this
+    install's own data folder *own*: LOCALM_HOME's folder while that variable
+    points somewhere else."""
+    env_home = env_data_dir()
+    if env_home is not None and not _same(env_home, own):
+        return [f"Data directory: {env_home} (set by LOCALM_HOME)",
+                f"This install's own data folder, {own}, is used when "
+                "LOCALM_HOME is not set."]
+    return [f"Data directory: {own}"]
+
+
 def prepare_data(root, *, data_dir="", portable=False) -> Path:
     """Create the data folder, point the clone at it, and record ownership.
 
@@ -2617,6 +2651,9 @@ def main(argv=None) -> int:
                                             "set but not available)")
     c.add_argument("--root", default=".")
 
+    sub.add_parser("data-note", help="print what LOCALM_HOME changes about the "
+                                     "data folder (nothing when it is not set)")
+
     u = sub.add_parser("uninstall", help="remove what setup created")
     u.add_argument("--root", default=".")
     u.add_argument("--purge-data", action="store_true",
@@ -2658,6 +2695,12 @@ def main(argv=None) -> int:
             return 1
         print(current)
         return 0 if exists else EXIT_UNAVAILABLE
+    if args.cmd == "data-note":
+        note = env_data_dir_note()
+        if note:
+            print()
+            print(f"  [!] {note}")
+        return 0
     if args.cmd == "prepare-data" and args.keep_current:
         current, exists = configured_data_dir(args.root)
         if not current:
@@ -2693,7 +2736,8 @@ def main(argv=None) -> int:
         except (OSError, ValueError) as e:
             print(f"  [!] Cannot use that data folder: {e}")
             return 1
-        print(f"  Data directory: {target}")
+        for line in data_dir_lines(target):
+            print(f"  {line}")
         return 0
     if args.cmd == "journal":
         if args.action == "reset":

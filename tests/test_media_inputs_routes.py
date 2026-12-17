@@ -52,6 +52,20 @@ def test_comfy_inputs_lists_the_active_workflow_loaders(home, monkeypatch):
     assert data["fields"] is None
 
 
+def test_live_0_answers_from_the_workflow_file_without_asking_comfyui(home, monkeypatch):
+    client = _client(monkeypatch, owner=True)
+    asked = []
+    monkeypatch.setattr(comfy_client, "comfy_object_info",
+                        lambda url, **k: asked.append(url))
+    data = client.get("/api/video/comfy-inputs?live=0").json()
+    assert asked == []
+    assert [m["title"] for m in data["media_inputs"]] == ["Start image", "End image"]
+    assert data["roles"] == {"start_image": True, "end_image": True}
+    assert data["fields"] is None and data["reachable"] is False
+    assert client.get("/api/video/comfy-inputs").json()["revision"] == data["revision"]
+    assert asked == ["http://127.0.0.1:1"]
+
+
 def test_shown_fields_put_round_trips_and_checks_keys(home, monkeypatch):
     info = {"ModelSamplingSD3": {"input": {"required": {"model": ["MODEL"], "shift": ["FLOAT", {"min": 0}]}},
                                  "output": ["MODEL"], "output_name": ["MODEL"], "output_node": False},

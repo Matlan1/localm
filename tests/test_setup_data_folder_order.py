@@ -55,6 +55,18 @@ def test_data_folder_is_chosen_before_the_runtime_is_provisioned(script, comment
     assert chosen[-1] < min(provision)
 
 
+@pytest.mark.parametrize("script", ["setup.bat", "setup.sh"])
+def test_localm_home_is_named_before_the_data_folder_questions(script):
+    lines = [ln.strip() for ln in (ROOT / script).read_text(encoding="utf-8").splitlines()]
+    note = [i for i, ln in enumerate(lines)
+            if ln.endswith("localm.install_manifest data-note")
+            or ln.endswith("localm.install_manifest data-note || true")]
+    asks = [i for i, ln in enumerate(lines)
+            if ln == "rem SETUP-Q: keep-data" or ln == "# SETUP-Q: keep-data"]
+    assert len(note) == 1 and len(asks) == 1, f"{script}: {note} {asks}"
+    assert note[0] < asks[0]
+
+
 @pytest.mark.parametrize("script,plugins", [
     ("setup.bat", r"Scripts\localm plugin setup"),
     ("setup.sh", ".venv/bin/localm plugin setup"),

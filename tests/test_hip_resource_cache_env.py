@@ -88,6 +88,10 @@ def test_a_failing_backend_check_sets_nothing_and_does_not_raise(hip_windows):
 
 def test_the_worker_load_sets_it_before_the_runtime_loads(hip_windows, tmp_path):
     import os
+
+    # The load imports this submodule after the package is replaced below, which
+    # finds it only when it is already imported.
+    import localm.inference.backends.llamacpp._mapped_pages  # noqa: F401
     seen = []
     w = GgufWorker(model_path=str(tmp_path / "m.gguf"), mmproj_path=None, n_ctx=4096,
                    n_gpu_layers=99, n_ctx_max=None, n_ctx_grow=4096, cancel_event=None)

@@ -2483,3 +2483,58 @@ def test_the_problem_report_runs_off_the_window_thread(gui, monkeypatch):
         assert threads and threads[0] is not threading.main_thread()
     finally:
         root.destroy()
+
+
+# --------------------------------------------------------------------------- #
+#  LOCALM_HOME names the folder localm uses, whatever is chosen here           #
+# --------------------------------------------------------------------------- #
+
+def _widget_texts(widget):
+    for child in widget.winfo_children():
+        try:
+            yield str(child.cget("text"))
+        except Exception:
+            pass
+        yield from _widget_texts(child)
+
+
+def test_the_data_step_names_the_folder_localm_home_points_at(gui, tmp_path, monkeypatch):
+    env_home = tmp_path / "from-env"
+    monkeypatch.setenv("LOCALM_HOME", str(env_home))
+    out = []
+    _step(gui, gui.Plan(portable_data=True), "Recording").run(out.append)
+    assert out[0] == f"Data directory: {env_home} (set by LOCALM_HOME)"
+    assert str(tmp_path / "home") in out[1] and "LOCALM_HOME is not set" in out[1]
+
+
+def test_the_data_step_names_the_chosen_folder_without_localm_home(gui, tmp_path, monkeypatch):
+    monkeypatch.delenv("LOCALM_HOME", raising=False)
+    out = []
+    _step(gui, gui.Plan(portable_data=True), "Recording").run(out.append)
+    assert out == [f"Data directory: {tmp_path / 'home'} (portable)"]
+
+
+@pytest.mark.parametrize("env_set", [True, False])
+def test_the_data_folder_page_and_closing_page_name_the_folder(gui, tmp_path, monkeypatch,
+                                                              env_set):
+    tk = pytest.importorskip("tkinter")
+    from tkinter import filedialog, ttk
+    env_home = tmp_path / "from-env"
+    if env_set:
+        monkeypatch.setenv("LOCALM_HOME", str(env_home))
+    else:
+        monkeypatch.delenv("LOCALM_HOME", raising=False)
+    root = build_tk_root(tk.Tk)
+    root.withdraw()
+    try:
+        wizard = gui.Wizard(root, tk, ttk, filedialog)
+        page = dict(wizard.pages)["Where things live"]
+        noted = [t for t in _widget_texts(page) if str(env_home) in t]
+        assert bool(noted) is env_set
+        _step(gui, gui.Plan(portable_data=True), "Recording").run(lambda _l: None)
+        wizard._finish(None)
+        closing = str(wizard.data_label.cget("text"))
+        used = env_home if env_set else tmp_path / "home"
+        assert closing.splitlines()[0].startswith(f"Data directory: {used}")
+    finally:
+        root.destroy()
