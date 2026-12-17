@@ -299,7 +299,11 @@ def test_a_draft_model_is_read_on_its_own_metadata_only_handle(monkeypatch):
                         lambda path, params: loaded.append((path, params)) or 99,
                         raising=False)
     monkeypatch.setattr(llama_mod.api, "llama_model_free", freed.append, raising=False)
-    llm = SimpleNamespace(_breakdown_of=lambda model, cp, what: (model, cp))
+    class _Target:
+        def _breakdown_of(self, model, cp, what):
+            return model, cp
+
+    llm = _Target()
     source = DraftModelSource(llm, ctypes.c_void_p(5), 4)
     source._model = None
     source._context_params = lambda n, kqv: (n, kqv)

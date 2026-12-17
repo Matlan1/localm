@@ -162,11 +162,12 @@ class TestFloorBeforeTopK:
 
     def test_keyword_collection_judges_every_chunk(self, tmp_path):
         coll = _collection(tmp_path)
-        q = "web search web search rocm runtime gpu"
+        q = "web search " * 4 + "set rocm runtime gpu layers card gfx1030"
         texts = [c["text"] for c in coll._chunks]
         web_i, gpu_i = texts.index(WEB), texts.index(GPU)
         cov = coll._lexical_index().coverage(q, [web_i, gpu_i])
-        assert cov[0] < LEXICAL_RELEVANCE_COVERAGE <= cov[1], cov
+        assert cov[0] < LEXICAL_RELEVANCE_COVERAGE, cov
+        assert cov[1] >= DEEP_LEXICAL_RELEVANCE_COVERAGE, cov
         assert _texts(coll.query(q, k=1)) == [WEB]
         assert _texts(coll.query(q, k=1, relevant_only=True)) == [GPU]
 
@@ -622,7 +623,7 @@ class TestQuestionWordsNoFileHolds:
 class TestKeywordChunksBelowTheTop:
     def test_a_lower_ranked_chunk_needs_more_of_the_words(self, tmp_path):
         coll = _collection(tmp_path)
-        q = "web search web search rocm runtime gpu zeppelin"
+        q = "web search web search rocm runtime gpu"
         texts = [c["text"] for c in coll._chunks]
         cov = coll._lexical_index().coverage(q, [texts.index(GPU)])[0]
         assert LEXICAL_RELEVANCE_COVERAGE <= cov < DEEP_LEXICAL_RELEVANCE_COVERAGE, cov
