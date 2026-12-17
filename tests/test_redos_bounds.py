@@ -426,8 +426,8 @@ def test_multiple_fenced_blocks_are_all_found():
 
 def test_session_transcript_uses_the_parser_splitter():
     """session.py must not carry its own copy of the tool_call regex. The
-    primary splitter is strip_tool_calls (the superset that also recognises the
-    fenced and bare-JSON call shapes), which is what the identity check below
+    primary splitter is strip_calls_made (strip_tool_calls, the superset that
+    also recognises the fenced and bare-JSON call shapes, for a stored reply), which is what the identity check below
     asserts; the rest are structural guards against a private regex."""
     import pathlib
 
@@ -438,7 +438,7 @@ def test_session_transcript_uses_the_parser_splitter():
     assert "_TC_RE" not in src, "session.py still defines a private tool_call regex"
     assert "re.compile" not in src and "_re.compile" not in src, \
         "session.py compiled a regex again"
-    assert session_mod.strip_tool_calls is parser_mod.strip_tool_calls
+    assert session_mod.strip_calls_made is parser_mod.strip_calls_made
 
 
 def test_strip_tool_calls_recognises_a_fenced_json_call_with_tool_names():
