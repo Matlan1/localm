@@ -14,7 +14,7 @@ from ..model_manager import (
     list_models, MODEL_TYPES, pull_model, relocate_model,
     remove_model, set_model_type, show_shortcuts, sync_models_dir,
 )
-from ..model_manager.registry import get_operator_model_info
+from ..model_manager.registry import get_operator_model_info, operator_model_name
 from ..console import show_url
 from ._core import (console, main, _complete_model_name,
                     no_server_message, report_server_failure,
@@ -48,6 +48,7 @@ def benchmark(model, gen_tokens, prompts, ctx, gpu_layers):
     from rich.markup import escape
 
     # A registered name or a path on disk (`localm bench <path>`).
+    model = operator_model_name(model)
     info = get_operator_model_info(model)
     if info is None:
         console.print(f"[red]Model not found:[/red] {escape(model)}")
@@ -539,6 +540,7 @@ def bench_mtp(model, gen_tokens, rounds, ctx, gpu_layers, draft_tokens):
     """
     from rich.markup import escape
 
+    model = operator_model_name(model)
     info = get_operator_model_info(model)
     if info is None:
         console.print(f"[red]Model not found:[/red] {escape(model)}")
@@ -592,6 +594,7 @@ def bench_spec(model, source, draft_model, gen_tokens, rounds, ctx, gpu_layers,
 
     if source == "mtp" and draft_tokens is not None and draft_tokens > 3:
         raise click.BadParameter("MTP takes 1-3 draft tokens", param_hint="--draft-tokens")
+    model = operator_model_name(model)
     info = get_operator_model_info(model)
     if info is None:
         console.print(f"[red]Model not found:[/red] {escape(model)}")
@@ -665,6 +668,7 @@ def spec_drafts(model):
     from localm.model_manager import load_registry
     from ..model_manager.gguf import gguf_file_bytes, gguf_vocab_signature
 
+    model = operator_model_name(model)
     info = get_operator_model_info(model)
     if info is None:
         console.print(f"[red]Model not found:[/red] {escape(model)}")

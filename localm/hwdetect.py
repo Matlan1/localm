@@ -236,6 +236,15 @@ def _linux_gpu_names() -> tuple[str, bool]:
     ), ok
 
 
+def _linux_probe_error() -> str:
+    """Why the Linux display-adapter enumeration did not answer: ``lspci``
+    is not installed, or it ran and failed."""
+    if not sysprog.find("lspci"):
+        return ("lspci is not installed (it comes with the pciutils package), "
+                "so the display adapters were not enumerated")
+    return "lspci did not list the display adapters (it failed or timed out)"
+
+
 def detect() -> Detection:
     """Detect GPU vendors present and recommend a default llama.cpp backend.
 
@@ -249,6 +258,7 @@ def detect() -> Detection:
     absence from an unanswered question, which is the difference between "this
     box has no GPU" and "we never got to look"."""
     found: list = []
+    probe_error = "the display-adapter enumeration did not run"
 
     if sys.platform == "win32":
         names, probe_ok = _win_gpu_names()
@@ -260,6 +270,9 @@ def detect() -> Detection:
                 or ("intel" in names and "graphics" in names)):
             found.append("intel")
         src = "win32 video controllers"
+        if not probe_ok:
+            probe_error = ("neither PowerShell nor wmic listed the display adapters "
+                           "(missing, failed or timed out)")
     elif sys.platform == "darwin":
         # Apple Silicon: the GPU is integrated and driven via Metal, which the
         # official llama.cpp macos-arm64 build targets directly.
@@ -284,6 +297,8 @@ def detect() -> Detection:
         if "intel" in names:
             found.append("intel")
         src = "lspci / driver tools"
+        if not probe_ok:
+            probe_error = _linux_probe_error()
 
     # Priority order, de-duplicated.
     ordered = [v for v in VENDORS if v in found]
@@ -294,8 +309,7 @@ def detect() -> Detection:
     return Detection(vendors=ordered, recommended=recommended, source=src,
                      gpu_names=names, probe_ok=probe_ok,
                      gpu_archs=amd_gpu_archs() if "amd" in ordered else [],
-                     probe_error=("" if probe_ok
-                                  else "the display-adapter enumeration did not run"))
+                     probe_error=("" if probe_ok else probe_error))
 
 
 def _rocm_toolkit_present() -> bool:

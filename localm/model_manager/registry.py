@@ -897,6 +897,38 @@ def get_model_info(name: str, *, reg: Optional[dict] = None):
     return None
 
 
+def operator_model_name(name: str, *, reg: Optional[dict] = None) -> str:
+    """The registered name for a model the operator typed on the command line.
+
+    *name* itself when it is registered, names a path on disk, or is not a
+    ``localm pull`` shortcut (MODEL_SHORTCUTS). For a shortcut, the name of the
+    registry entry its pull registered: the entry whose source is the
+    shortcut's Hugging Face repo and whose file has the shortcut's file name.
+    When several entries match, the one named after the file wins; when none
+    does, *name* is returned unchanged.
+    """
+    reg = _mm.load_registry() if reg is None else reg
+    if name in reg or name not in MODEL_SHORTCUTS:
+        return name
+    try:
+        if Path(name).exists():
+            return name
+    except OSError:
+        return name
+    repo, _sep, filename = MODEL_SHORTCUTS[name].partition(":")
+    matches = []
+    for reg_name, entry in reg.items():
+        if not isinstance(entry, dict) or entry.get("source") != f"hf:{repo}":
+            continue
+        epath = _entry_path(entry)
+        if epath is not None and Path(epath).name == filename:
+            matches.append(reg_name)
+    if not matches:
+        return name
+    stem = Path(filename).stem
+    return stem if stem in matches else matches[0]
+
+
 def get_operator_model_info(name: str, *, reg: Optional[dict] = None):
     """get_model_info(), falling back to *name* as a PATH ON DISK when it is not
     registered: a HuggingFace model directory, a GGUF file (a split GGUF resolves
