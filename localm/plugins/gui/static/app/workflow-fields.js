@@ -33,18 +33,30 @@ async function askInputs(url) {
   }
 }
 
-/* Render *data* as the panel of *media*. With *keepTyped*, what was typed into
-   the loader fields already there stays. */
-function paintFields(media, mount, data, keepTyped = false) {
-  const typed = keepTyped
-    ? [...mount.querySelectorAll("[data-wf-loader]")].map((i) => [i.dataset.wfLoader, i.value])
-    : [];
+function paintFields(media, mount, data) {
   workflowFieldsState[media] = data;
   renderWorkflowFields(media, mount);
-  const loaders = [...mount.querySelectorAll("[data-wf-loader]")];
-  for (const [node, value] of typed) {
-    const input = loaders.find((i) => i.dataset.wfLoader === node);
-    if (input) input.value = value;
+}
+
+/* The loader and chosen-field controls of a panel. */
+const CONTROLS = "[data-wf-loader], [data-wf-key]:not(.wf-picker-item)";
+
+/* What each control of *mount* holds, by its loader node or field key. */
+function readControls(mount) {
+  return new Map([...mount.querySelectorAll(CONTROLS)].map((i) =>
+    [i.dataset.wfLoader ?? i.dataset.wfKey, i.type === "checkbox" ? i.checked : i.value]));
+}
+
+/* Put *held* (readControls) back into the controls of *mount* that still
+   exist; a choice a list no longer offers is left at its new value. */
+function restoreControls(mount, held) {
+  for (const input of mount.querySelectorAll(CONTROLS)) {
+    const value = held.get(input.dataset.wfLoader ?? input.dataset.wfKey);
+    if (value === undefined) continue;
+    if (input.type === "checkbox") input.checked = value;
+    else if (input.tagName !== "SELECT" || [...input.options].some((o) => o.value === value)) {
+      input.value = value;
+    }
   }
 }
 
@@ -92,7 +104,7 @@ export async function refreshWorkflowFields(media, mountId, covered = () => fals
     return workflowFieldsState[media];
   }
   const shown = data || fromFile;
-  paintFields(media, mount, shown ? { ...shown, covered } : null, Boolean(fromFile) || kept);
+  paintFields(media, mount, shown ? { ...shown, covered } : null);
   if (!data) sayReadFailed(mount, failure);
   return shown;
 }
@@ -170,9 +182,13 @@ function setShown(media, keys) {
   if (mount) renderWorkflowFields(media, mount);
 }
 
-/** Render the panel of *media* into *mount* from workflowFieldsState. */
+/** Render the panel of *media* into *mount* from workflowFieldsState. While it
+ *  shows the same workflow (name and revision), what its controls hold stays. */
 export function renderWorkflowFields(media, mount) {
   const st = workflowFieldsState[media];
+  const shows = st?.revision ? `${st.workflow}\n${st.revision}` : "";
+  const held = shows && mount.dataset.wfShows === shows ? readControls(mount) : new Map();
+  mount.dataset.wfShows = shows;
   mount.replaceChildren();
   mount.dataset.wfMedia = media;
   if (!st) { mount.hidden = true; return; }
@@ -212,6 +228,7 @@ export function renderWorkflowFields(media, mount) {
     grid.appendChild(box);
   }
   mount.appendChild(grid);
+  restoreControls(mount, held);
 
   if (st.fields === null || st.fields === undefined) {
     // Not said while ComfyUI has not answered yet.

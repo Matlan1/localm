@@ -980,20 +980,24 @@ def register(app: FastAPI, ctx) -> None:
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
     async def update_rollback_ep(request: Request):
         """Go back to the version the last update replaced, then restart in place
-        so its code loads: from the update backup when there is one. Without a backup, after an update the program of
-        its build carried out, the version it replaced is installed again as a chosen
-        release (``updater.rollback_info``'s ``reinstall``), answered as ``/api/update/apply``
-        with a version answers (``needs_confirmation`` "processes" or "unverified"); the
-        optional JSON body ``{allow_unverified, sha256}`` of that form confirms an
-        unverified build. A reply that restored or installed it says ``applied: true``.
-        Needs an owner (admin) key (403
-        otherwise). Restores every part the update replaced, the same as the CLI:
-        the files, the virtual environment as it was before the update's
-        dependency step, the native runtime and the components. The reply,
-        including the ``backup`` path and error texts, is never path-scrubbed.
-        Answers 409 when there is no usable backup or an update or rollback is
-        already running, and 500 when the restore failed partway (the backup is
-        kept)."""
+        so its code loads. Needs an owner (admin) key (403 otherwise).
+
+        When there is an update backup, it is restored: every part the update
+        replaced, the same as the CLI (the files, the virtual environment as it
+        was before the update's dependency step, the native runtime and the
+        components).
+
+        An update carried out by the program its build ships leaves no backup.
+        The version it replaced is then installed again as a chosen release
+        (``reinstall`` in ``updater.rollback_info``). That answers as
+        ``/api/update/apply`` with a version does, including
+        ``needs_confirmation`` "processes" or "unverified"; the optional JSON
+        body ``{allow_unverified, sha256}`` confirms an unverified build.
+
+        A reply that restored or installed it says ``applied: true``. It is never
+        path-scrubbed, neither the ``backup`` path nor error texts. Answers 409
+        when there is no usable backup or an update or rollback is already
+        running, and 500 when the restore failed partway (the backup is kept)."""
         from localm import updater
         from localm.bugreport import LocalmError
         if not _hs.caller_is_operator(request):

@@ -154,7 +154,8 @@ const PAGE = {
 const BUILTIN = { media_inputs: [], roles: { start_image: true, end_image: false }, fields: [], shown: [], reachable: true };
 const STYLE_REF = { node_id: "30", class_type: "LoadImage", kind: "image", title: "Style ref", role: null,
   feeds: [{ node_id: "31", title: "IPAdapter", input_name: "image" }], filled: false, required: true };
-const UPLOADED = { ...BUILTIN, media_inputs: [STYLE_REF], roles: { start_image: true, end_image: true } };
+const UPLOADED = { ...BUILTIN, media_inputs: [STYLE_REF], roles: { start_image: true, end_image: true },
+  workflow: "flf.json", revision: "r1" };
 
 function slowComfyPage(media, state, reads) {
   const { gen } = PAGE[media];
@@ -459,4 +460,58 @@ test("video: a changed workflow of the same name is shown before ComfyUI answers
   const doc = win.document;
   assert.deepEqual(loaderIds(doc, "video"), []);
   assert.equal(doc.querySelector("#video-end-image").disabled, true);
+});
+
+const CHOSEN = { ...structuredClone(FULL), shown: ["6.shift", "11.sampler_name", "7.tile"],
+  fields: [...FLF_INPUTS.fields,
+    { key: "7.tile", node_id: "7", title: "VAE", class_type: "VAEDecode", input_name: "tile",
+      type: "BOOLEAN", current: false, owner_only: false }] };
+
+async function chosenPage(second, fromFile = () => ok(structuredClone({ ...FROM_FILE, revision: second.revision }))) {
+  const answers = [ok(structuredClone(CHOSEN)), ok(structuredClone(second))];
+  const { window: win } = loadAppWithPages({ fetchImpl: scriptedPage(
+    { active: "comfy" }, (n) => answers[n - 1], fromFile) });
+  runScript(win, "refreshVideoBackend();");
+  await drain();
+  const mount = win.document.querySelector("#video-workflow-fields");
+  const control = (key) => mount.querySelector(`[data-wf-key="${key}"]:not(.wf-picker-item)`);
+  control("6.shift").value = "8";
+  control("11.sampler_name").value = "uni_pc";
+  control("7.tile").checked = true;
+  return { win, mount, control };
+}
+
+const sent = (win) => {
+  runScript(win, 'window.__wf = JSON.stringify(collectWorkflowFields("video", {start_image: "s.png", end_image: "e.png"}));');
+  return JSON.parse(win.__wf).workflow_inputs;
+};
+
+test("video: typed values of chosen fields stay when the same workflow is read again", async () => {
+  const { win, mount, control } = await chosenPage(CHOSEN);
+  mount.querySelector('[data-wf-loader="30"]').value = "style.png";
+  runScript(win, "refreshVideoWorkflowFields();");
+  await drain();
+  assert.equal(control("6.shift").value, "8");
+  assert.equal(control("11.sampler_name").value, "uni_pc");
+  assert.equal(control("7.tile").checked, true);
+  assert.deepEqual(sent(win), { 6: { shift: 8 }, 11: { sampler_name: "uni_pc" }, 7: { tile: true } });
+});
+
+test("video: typed values of chosen fields stay when a field is added or removed", async () => {
+  const { win, mount, control } = await chosenPage(CHOSEN);
+  control("7.tile").closest(".wf-field").querySelector(".wf-remove").click();
+  await drain();
+  assert.equal(control("6.shift").value, "8");
+  assert.equal(control("11.sampler_name").value, "uni_pc");
+  assert.equal(control("7.tile"), null);
+});
+
+test("video: a changed workflow takes its own values", async () => {
+  // No file-only answer, so the new one repaints straight over the old controls.
+  const { win, control } = await chosenPage({ ...CHOSEN, revision: "r2" }, () => failed(503, "not now"));
+  runScript(win, "refreshVideoWorkflowFields();");
+  await drain();
+  assert.equal(control("6.shift").value, "5");
+  assert.equal(control("11.sampler_name").value, "euler");
+  assert.equal(control("7.tile").checked, false);
 });
