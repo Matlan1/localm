@@ -1365,23 +1365,7 @@ class _LoopMixin:
                 if (self.turn_budget is not None and not budget_escalated
                         and task_turns > self.turn_budget):
                     budget_escalated = True
-                    if interactive:
-                        print_warning(
-                            f"This task has used {task_turns} turns "
-                            f"(budget: {self.turn_budget}).")
-                    self._emit(
-                        "info",
-                        text=f"Turn budget exceeded ({task_turns}/{self.turn_budget}) - "
-                             "asking the agent to surface blockers instead of guessing.",
-                    )
-                    self._add_user(
-                        f"[turn budget] You have used {task_turns} turns on this "
-                        f"task (budget: {self.turn_budget}). If you are stuck or "
-                        "uncertain, STOP guessing: summarise what you tried, state "
-                        "exactly what is blocking you, and ask for guidance instead "
-                        "of continuing to experiment. If you are genuinely close to "
-                        "done, finish with the minimal remaining steps."
-                    )
+                    self._escalate_budget(task_turns, interactive)
                 elif budget_escalated and asker is None:
                     self._remind_of_budget(task_turns, st)
 
@@ -1794,6 +1778,36 @@ class _LoopMixin:
         if interactive:
             print_info(f"({note})")
         self._emit("info", text=note)
+
+    def _escalate_budget(self, task_turns: int, interactive: bool) -> None:
+        """Past the turn budget: warn on the terminal of an interactive run,
+        emit the info event and tell the model to surface blockers. Each names
+        the budget and the turn limit (``_budget_text``)."""
+        budget_text = self._budget_text()
+        if interactive:
+            _agent.print_warning(
+                f"This task has used {task_turns} turns ({budget_text}).")
+        self._emit(
+            "info",
+            text=f"Turn budget exceeded ({task_turns} turns; {budget_text}) - "
+                 "asking the agent to surface blockers instead of guessing.",
+        )
+        self._add_user(
+            f"[turn budget] You have used {task_turns} turns on this "
+            f"task ({budget_text}). If you are stuck or "
+            "uncertain, STOP guessing: summarise what you tried, state "
+            "exactly what is blocking you, and ask for guidance instead "
+            "of continuing to experiment. If you are genuinely close to "
+            "done, finish with the minimal remaining steps."
+        )
+
+    def _budget_text(self) -> str:
+        """The soft turn budget, with the turn limit when the task has one:
+        ``"soft budget: 5 of the 8-turn limit"``, or ``"soft budget: 5"``."""
+        cap = self._task_turn_cap
+        if cap is None:
+            return f"soft budget: {self.turn_budget}"
+        return f"soft budget: {self.turn_budget} of the {cap}-turn limit"
 
     def _remind_of_budget(self, task_turns: int, st) -> None:
         """Past the turn budget, tell the model how many turns are left: once

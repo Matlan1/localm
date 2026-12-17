@@ -17,7 +17,21 @@ from localm.cli import main
 def test_update_not_configured(monkeypatch):
     monkeypatch.setattr(updater, "available", lambda: False)
     r = CliRunner().invoke(main, ["update"])
-    assert r.exit_code == 0 and "not configured" in r.output
+    assert r.exit_code == 1 and "not configured" in r.output
+
+
+@pytest.mark.parametrize("args", [["update"], ["update", "--check"]])
+def test_an_empty_update_url_fails_the_check(args):
+    # The real config path: update_url and bugreport_upload_url set to "" switch
+    # the updater off, and a script running the check can tell that from "up to
+    # date".
+    config.save_config({**config.load_config(), "update_url": "",
+                        "bugreport_upload_url": ""})
+    assert not updater.available()
+    r = CliRunner().invoke(main, args)
+    assert r.exit_code == 1
+    assert "The updater is not configured" in r.output
+    assert "up to date" not in r.output
 
 
 def test_update_check_up_to_date(monkeypatch):
@@ -182,7 +196,7 @@ def test_issues_one(monkeypatch):
 def test_issues_not_configured(monkeypatch):
     monkeypatch.setattr(issue_tracker, "available", lambda: False)
     r = CliRunner().invoke(main, ["issues"])
-    assert "not configured" in r.output
+    assert r.exit_code == 1 and "not configured" in r.output
 
 
 def test_issues_with_network_off_prints_the_remedy(monkeypatch):

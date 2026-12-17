@@ -4,7 +4,7 @@ import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import NoReturn, Optional
 
 import click
 from rich.panel import Panel
@@ -51,12 +51,30 @@ def _detached_stdio_kwargs() -> dict:
     return kwargs
 
 
+def _exit_model_not_found(model: str) -> NoReturn:
+    """Print that *model* names no registered model and no model on disk, with
+    the commands that list, download or register one, and exit 1."""
+    from rich.markup import escape
+    console.print(f"[red]Model not found:[/red] {escape(model)}")
+    console.print("  [dim]localm list[/dim]              - downloaded models")
+    console.print("  [dim]localm models[/dim]            - GGUF shortcuts")
+    console.print("  [dim]localm pull owner/repo[/dim]   - download HF model")
+    console.print("  [dim]localm pull name[/dim]         - download GGUF shortcut")
+    console.print("  [dim]localm add <path>[/dim]        - register local file/dir")
+    console.print("  [dim]localm run /full/path[/dim]    - use path directly")
+    sys.exit(1)
+
+
 def _attach_fallback_note(no_server: bool, attach_error: Optional[BaseException],
                           autostart_attempted: bool = False,
-                          switch_note: Optional[str] = None) -> Optional[str]:
+                          switch_note: Optional[str] = None,
+                          autostart_exit: Optional[int] = None) -> Optional[str]:
     """The note to print when `localm run` is about to load the model in THIS
     process instead of attaching to a background server, so the fallback is never
     silent. None when the user opted out with --no-server (stay quiet).
+
+    *autostart_exit*, when given, is the exit code of the auto-started server
+    that exited before it came up.
 
     *switch_note*, when given, is returned as is: the running server was asked
     to serve the model and did not (``_serve_requested_model``).
@@ -73,6 +91,10 @@ def _attach_fallback_note(no_server: bool, attach_error: Optional[BaseException]
     if attach_error is not None:
         return (f"Could not attach to a localm server ({attach_error}); loading "
                 "the model in this process.")
+    if autostart_exit is not None:
+        return (f"The background server exited (code {autostart_exit}) before it "
+                "came up; loading the model in this process instead. Run "
+                "`localm serve` to see why it stopped.")
     if autostart_attempted:
         return ("The background server did not come up in time (~20s; a large "
                 "model can take longer to load); loading the model in this "
@@ -532,6 +554,15 @@ def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
         console.print(f"[dim]session mode: {session_mode.value} "
                       f"(audit trail in <data dir>/sessions/)[/dim]")
 
+    # A `localm pull` shortcut names the model its pull registered.
+    if model:
+        from ..model_manager.registry import operator_model_name
+        resolved = operator_model_name(model)
+        if resolved != model:
+            console.print(f"[dim]{escape(model)} is the shortcut for the "
+                          f"registered model {escape(resolved)}[/dim]")
+            model = resolved
+
     # Thin client: ATTACH to the localm server already serving this directory
     # (route chat through its /v1 over HTTP) instead of loading a SECOND in-process
     # copy of the model, mirroring `localm gui`. Default is to attach when a verified
@@ -591,7 +622,13 @@ def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
                     f"[/dim]")
 
     autostart_attempted = False
+    autostart_exit: Optional[int] = None
     if engine is None and not no_server and switch_note is None:
+        # A server is started only for a model this process can resolve: one it
+        # cannot resolve fails here, not after the server exits.
+        from ..model_manager import registry as _registry
+        if model and _registry.get_operator_model_info(model) is None:
+            _exit_model_not_found(model)
         autostart_attempted = True
         console.print("[dim]No server running. Starting one in the background...[/dim]")
         import subprocess
@@ -617,8 +654,8 @@ def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
         kwargs.update(_detached_stdio_kwargs())
 
         try:
-            subprocess.Popen(cmd, **kwargs)
-            # Poll for the server to come up
+            child = subprocess.Popen(cmd, **kwargs)
+            # Poll for the server to come up, until the child exits
             for _ in range(40):
                 time.sleep(0.5)
                 target = instances.attach_target(home_dir(), instances.resolve_root_dir())
@@ -642,25 +679,22 @@ def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
                     console.print(f"[dim]connected to newly started server at "
                                   f"{show_url(target['base_url'])}[/dim]")
                     break
+                autostart_exit = child.poll()
+                if autostart_exit is not None:
+                    break
         except Exception as e:
             attach_error = e
 
     if engine is None:
         _note = _attach_fallback_note(no_server, attach_error, autostart_attempted,
-                                      switch_note=switch_note)
+                                      switch_note=switch_note,
+                                      autostart_exit=autostart_exit)
         if _note:
             console.print(f"[dim]{escape(_note)}[/dim]")
         # A registered name or a path on disk (`localm run /full/path`).
         info = get_operator_model_info(model)
         if info is None:
-            console.print(f"[red]Model not found:[/red] {escape(model)}")
-            console.print("  [dim]localm list[/dim]              - downloaded models")
-            console.print("  [dim]localm models[/dim]            - GGUF shortcuts")
-            console.print("  [dim]localm pull owner/repo[/dim]   - download HF model")
-            console.print("  [dim]localm pull name[/dim]         - download GGUF shortcut")
-            console.print("  [dim]localm add <path>[/dim]        - register local file/dir")
-            console.print("  [dim]localm run /full/path[/dim]    - use path directly")
-            sys.exit(1)
+            _exit_model_not_found(model)
 
         model_path, _display_hint = info
         from .models import offer_conversion
