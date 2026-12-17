@@ -11,7 +11,9 @@ in the same order.
 ``run_lookups``:
 
 - runs at most ``max_parallel`` lookups at once (default ``MAX_PARALLEL``);
-  the rest wait for a free slot, none is dropped;
+  the rest wait for a free slot, none is dropped. All batches of the process
+  run on one pool of ``LOOKUP_WORKERS`` threads; a lookup waiting for a free
+  thread has not started;
 - runs every lookup on its own: one that fails does not stop the others. A
   failed lookup (a search that failed, or a page read that raised) is run
   once more on its own (not after *cancel* is set); when that fails too its outcome names the lookup,
@@ -40,6 +42,7 @@ messages quoting a response) is untrusted and NOT neutralised here.
 from __future__ import annotations
 
 import concurrent.futures
+import os
 import re
 import threading
 import time
@@ -55,6 +58,8 @@ from .providers import is_policy_refusal
 
 #: Lookups one batch runs at the same time.
 MAX_PARALLEL = 4
+#: Lookups all batches of the process run at the same time.
+LOOKUP_WORKERS = 16
 #: Lookups one request to run several may ask for.
 MAX_LOOKUPS = 100
 #: Characters the question or URL of one lookup may have.
@@ -286,6 +291,32 @@ def _run_one(lookup: Lookup, retrieve_fn, fetch_fn,
     return out
 
 
+_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
+_pool_lock = threading.Lock()
+
+
+def _lookup_pool() -> concurrent.futures.ThreadPoolExecutor:
+    """The pool every batch runs its lookups on, created on first use.
+    Nothing running on it may submit to it."""
+    global _pool
+    with _pool_lock:
+        if _pool is None:
+            _pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=LOOKUP_WORKERS, thread_name_prefix="web-lookup")
+        return _pool
+
+
+def _forget_pool_in_child() -> None:
+    """In a child created by ``os.fork()``: drop the inherited pool and lock."""
+    global _pool, _pool_lock
+    _pool = None
+    _pool_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_pool_in_child)
+
+
 def _default_retrieve(query: str) -> EvidenceBundle:
     from localm import web_retrieval
     return web_retrieval.retrieve(query)
@@ -314,12 +345,12 @@ def run_lookups(
     *lookups* order and the next free source number.
 
     *seen* holds the keys of lookups already run before this batch; the key
-    of every lookup this batch starts is added to it. *put_off* holds the keys
+    of every lookup this batch hands to the pool is added to it. *put_off* holds the keys
     of lookups an earlier batch deferred; such a lookup runs when asked again,
     and the key of every lookup this batch defers is added to it. A lookup
     whose target is longer than ``MAX_TARGET_CHARS`` fails without running.
     *on_start* is called
-    with the index of a lookup as it starts, *on_done* with the index and
+    with the index of a lookup once a thread runs it, *on_done* with the index and
     outcome of every lookup as it ends (also for one that did not run), both
     from the calling thread. *retrieve_fn* defaults to ``retrieve``,
     *fetch_fn* to ``netpolicy.fetch_text``. *check* is called while lookups
@@ -382,11 +413,16 @@ def run_lookups(
     if not to_run:
         return [o for o in outcomes if o is not None], next_id
 
-    pool = concurrent.futures.ThreadPoolExecutor(
-        max_workers=max(1, min(int(max_parallel), len(to_run))),
-        thread_name_prefix="web-lookup")
+    pool = _lookup_pool()
     pending: dict = {}
+    unannounced: set = set()
     queue = list(to_run)
+
+    def announce(fut) -> None:
+        unannounced.discard(fut)
+        if on_start is not None:
+            on_start(pending[fut], lookups[pending[fut]])
+
     try:
         while queue or pending:
             if check is not None:
@@ -400,21 +436,30 @@ def run_lookups(
             while queue and len(pending) < max(1, int(max_parallel)):
                 i = queue.pop(0)
                 seen.add(lookups[i].key)
-                if on_start is not None:
-                    on_start(i, lookups[i])
-                pending[pool.submit(_run_one, lookups[i], retrieve_fn,
-                                    fetch_fn, cancel)] = i
-            done, _ = concurrent.futures.wait(
+                fut = pool.submit(_run_one, lookups[i], retrieve_fn,
+                                  fetch_fn, cancel)
+                pending[fut] = i
+                unannounced.add(fut)
+            concurrent.futures.wait(
                 pending, timeout=_POLL_S,
                 return_when=concurrent.futures.FIRST_COMPLETED)
-            for fut in done:
+            # Read before the finished ones, so a lookup that ran on the thread
+            # another one freed is announced after that one ends.
+            running = [fut for fut in unannounced if fut.running()]
+            for fut in [f for f in pending if f.done()]:
+                if fut in unannounced:
+                    announce(fut)
                 i = pending.pop(fut)
                 out = fut.result()
                 if out.bundle is not None and out.status == DONE:
                     next_id = out.bundle.renumber(next_id)
                 finish(i, out)
+            for fut in sorted((f for f in running if f in unannounced),
+                              key=pending.__getitem__):
+                announce(fut)
     finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+        for fut in pending:
+            fut.cancel()
         for i, out in enumerate(outcomes):
             if out is None and i in to_run:
                 finish(i, LookupOutcome(lookups[i], status=CANCELLED,

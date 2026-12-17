@@ -155,7 +155,7 @@ In the chat and in scheduled chat jobs, `web_search` takes a list of questions
 (`{"queries": ["...", "..."]}`, or one `query`) and `fetch_url` a list of
 URLs (`urls`, or one `url`), and a model that writes several tool calls in one
 reply gets all of them run. The lookups of one reply run at the same time, at
-most four at once (the rest wait their turn), and each result keeps its own
+most four at once per reply and sixteen on the whole server (the rest wait their turn), and each result keeps its own
 sources, numbered uniquely over the whole conversation or job run. A lookup
 that fails does not stop the others: it is run once more on its own (a policy
 refusal is not), and when that fails too its result names the lookup and both

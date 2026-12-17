@@ -9,6 +9,7 @@ search provider of ``tests/_web_retrieval_fixtures.py``); no socket is opened.
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import threading
 import time
@@ -132,6 +133,98 @@ class TestConcurrency:
             retrieve_fn=retrieve, fetch_fn=fetch)
         assert outs[1].status == "done" and outs[1].final_url == "https://p/#final"
         assert len(outs[1].text) == batch.FETCH_MAX_CHARS and outs[1].truncated
+
+
+@pytest.fixture
+def small_pool(monkeypatch):
+    """The shared lookup pool rebuilt with the size the test asks for."""
+    built = []
+
+    def make(workers):
+        monkeypatch.setattr(batch, "LOOKUP_WORKERS", workers)
+        monkeypatch.setattr(batch, "_pool", None)
+        built.append(batch._lookup_pool())
+
+    yield make
+    for pool in built:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+class TestSharedPool:
+    def test_a_batch_creates_no_pool_of_its_own(self, monkeypatch):
+        batch.run_lookups(_searches("warm"), retrieve_fn=_bundle)
+        made = []
+        real = concurrent.futures.ThreadPoolExecutor
+
+        class Counting(real):
+            def __init__(self, *args, **kwargs):
+                made.append(kwargs.get("thread_name_prefix"))
+                super().__init__(*args, **kwargs)
+
+        monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", Counting)
+        for name in ("a", "b", "c"):
+            batch.run_lookups(_searches(name), retrieve_fn=_bundle)
+        assert made == []
+
+    def test_batches_running_together_share_the_pools_bound(self, small_pool):
+        small_pool(2)
+        lock = threading.Lock()
+        running, peak = [0], [0]
+
+        def retrieve(q):
+            with lock:
+                running[0] += 1
+                peak[0] = max(peak[0], running[0])
+            time.sleep(0.05)
+            with lock:
+                running[0] -= 1
+            return _bundle(q, 1)
+
+        results = []
+        threads = [threading.Thread(target=lambda p=p: results.extend(
+            batch.run_lookups(_searches(*(f"{p}{i}" for i in range(4))),
+                              retrieve_fn=retrieve)[0])) for p in "ab"]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        assert [o.status for o in results] == ["done"] * 8
+        assert peak[0] == 2
+
+    def test_a_lookup_waiting_for_a_thread_has_not_started(self, small_pool):
+        small_pool(1)
+        events = []
+
+        def retrieve(q):
+            time.sleep(0.3)
+            return _bundle(q, 1)
+
+        batch.run_lookups(
+            _searches("a", "b"), retrieve_fn=retrieve,
+            on_start=lambda i, _lk: events.append(("start", i)),
+            on_done=lambda i, _out: events.append(("done", i)))
+        assert events == [("start", 0), ("done", 0), ("start", 1), ("done", 1)]
+
+    def test_stop_drops_the_lookups_still_waiting_for_a_thread(self, small_pool):
+        small_pool(1)
+        started, release, cancel = (threading.Event() for _ in range(3))
+        ran = []
+
+        def retrieve(q):
+            ran.append(q)
+            started.set()
+            release.wait(5)
+            return _bundle(q)
+
+        stopper = threading.Thread(target=lambda: (started.wait(5), cancel.set()))
+        stopper.start()
+        outs, _ = batch.run_lookups(_searches("a", "b"), cancel=cancel,
+                                    retrieve_fn=retrieve)
+        stopper.join()
+        release.set()
+        batch._lookup_pool().submit(lambda: None).result(5)
+        assert [o.status for o in outs] == ["cancelled", "cancelled"]
+        assert ran == ["a"]
 
 
 class TestSourceIds:
