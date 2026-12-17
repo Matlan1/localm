@@ -46,6 +46,9 @@ SEARCH_FAILED = "failed"
 CHUNK_PAGE = "page"
 CHUNK_SNIPPET = "snippet"
 
+#: How a duplicate source's ``error`` names the source it duplicates.
+SAME_PAGE_PREFIX = "same page as "
+
 
 class SearchProviderError(RuntimeError):
     """The search returned no results, every search service failed, or a
@@ -233,6 +236,26 @@ class EvidenceBundle:
 
     def chunks_for(self, source_id: str) -> list[EvidenceChunk]:
         return [c for c in self.chunks if c.source_id == source_id]
+
+    def renumber(self, first: int) -> int:
+        """Give the sources the ids ``S<first>``, ``S<first+1>``, ... in
+        their current order, and rewrite every chunk's ``source_id`` and
+        every duplicate source's ``same page as`` reference to match.
+        Returns the first id number after the last one given."""
+        first = max(1, int(first))
+        mapping = {s.id: f"S{first + i}" for i, s in enumerate(self.sources)}
+        for s in self.sources:
+            s.id = mapping[s.id]
+            if s.error and s.error.startswith(SAME_PAGE_PREFIX):
+                old = s.error[len(SAME_PAGE_PREFIX):]
+                if old in mapping:
+                    s.error = SAME_PAGE_PREFIX + mapping[old]
+        for i, c in enumerate(self.chunks):
+            if c.source_id in mapping:
+                self.chunks[i] = EvidenceChunk(
+                    source_id=mapping[c.source_id], text=c.text,
+                    score=c.score, offset=c.offset, kind=c.kind)
+        return first + len(self.sources)
 
     def evidence_text(self) -> str:
         """Every chunk's text joined with blank lines, in bundle order."""

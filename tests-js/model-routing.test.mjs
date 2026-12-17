@@ -556,7 +556,7 @@ test("a compacted reply cut at its first tool call still marks the conversation 
   // Like a browser's fetch body: reading after the request was aborted throws AbortError.
   window.readSSE = async (_r, onData) => {
     reads += 1;
-    for (const part of reads === 1 ? [block + "\n", block] : ["done"]) {
+    for (const part of reads === 1 ? [block + "\n", "and then some prose"] : ["done"]) {
       onData(JSON.stringify({ choices: [{ delta: { content: part } }] }));
       if (lastSignal && lastSignal.aborted) {
         throw new window.DOMException("The operation was aborted.", "AbortError");
@@ -565,7 +565,10 @@ test("a compacted reply cut at its first tool call still marks the conversation 
     onData(JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] }));
   };
   let flagWhenCalled;
-  window.runWebCall = async (c) => { flagWhenCalled = c.serverCompacted; };
+  window.runWebLookups = async (c) => {
+    flagWhenCalled = c.serverCompacted;
+    return { events: [], stopped: false };
+  };
   doc.getElementById("p-web").checked = true;
   const conv = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" }] };
   activateConv(window, conv);

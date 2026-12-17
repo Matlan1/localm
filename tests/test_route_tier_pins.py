@@ -334,6 +334,7 @@ _VOICE_PLUGIN_ROUTES = {
 
 _WEB_PLUGIN_ROUTES = {
     ('api', 'POST', '/api/web/fetch'): ('scope:web',),
+    ('api', 'POST', '/api/web/lookups'): ('scope:web',),
     ('api', 'POST', '/api/web/retrieve'): ('scope:web',),
     ('api', 'POST', '/api/web/search'): ('scope:web',),
 }

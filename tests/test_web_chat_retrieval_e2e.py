@@ -156,7 +156,7 @@ def test_fake_model_drives_a_real_web_tool_round_trip_to_a_cited_final_answer(
             "the real page text, not just the snippet, must reach the bundle"
 
         # Re-injection: exactly the text the browser injects
-        # (toolEventPrompt/runWebCall build the same header + prompt_text
+        # (toolEventPrompt builds the same header + prompt_text
         # shape from this same JSON).
         evidence_message = (
             f'[Results of web_search "{calls[0]["args"]["query"]}"] '
