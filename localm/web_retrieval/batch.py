@@ -199,7 +199,7 @@ def refers_to_other_result(lookup: Lookup) -> Optional[str]:
     return None
 
 
-def adds_new(outcome: "LookupOutcome", seen: set) -> bool:
+def adds_new(outcome: LookupOutcome, seen: set) -> bool:
     """True when the finished *outcome* gave something not seen yet: a search
     source URL not returned before, or the text of a page not read before.
     Records what it saw in *seen*. A lookup that did not finish and an empty

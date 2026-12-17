@@ -359,3 +359,14 @@ test("a refused batch request stores one failed result per lookup, naming each",
   assert.deepEqual(toolEvents(r.conv).map((e) => [e.query, e.status, e.error]),
     [["a", "failed", "network access is off"], ["b", "failed", "network access is off"]]);
 });
+
+test("the note shown for a tool call names every question or URL it asks for", () => {
+  const { window } = loadApp();
+  const shown = window.formatToolCalls(
+    call("web_search", { queries: ["vienna weather", "best [first] camera"] }) +
+    call("fetch_url", { urls: ["https://a.example/", "https://b.example/"] }) +
+    call("web_search", { query: "one" }));
+  assert.match(shown, /web search: "vienna weather", "best \[first\] camera"/);
+  assert.match(shown, /read page: https:\/\/a\.example\/, https:\/\/b\.example\//);
+  assert.match(shown, /web search: "one"/);
+});
