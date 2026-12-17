@@ -512,6 +512,8 @@ def test_resume_recap_strips_a_fenced_json_tool_call(tmp_path, monkeypatch):
             'Sure, reading it now.\n'
             '```json\n{"name": "read_file", "args": {"path": "a.py"}}\n```'
         )},
+        {"role": "user", "content": (
+            '<tool_result name="read_file" status="ok">\nx = 1\n</tool_result>')},
     ]
     a.agent._turns = 2
     a.persist_checkpoint()
@@ -542,6 +544,8 @@ def test_resume_recap_strips_a_bare_json_tool_call(tmp_path, monkeypatch):
             'Let me check that file.\n'
             '{"name": "read_file", "args": {"path": "a.py"}}'
         )},
+        {"role": "user", "content": (
+            '<tool_result name="read_file" status="ok">\nx = 1\n</tool_result>')},
         {"role": "assistant", "content": (
             '{"name": "write_file", "args": {"path": "out.py", "content": "x"}}'
         )},

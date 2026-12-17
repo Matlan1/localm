@@ -293,6 +293,8 @@ class TestAgentClose:
                 'Reading it now.\n'
                 '```json\n{"name": "read_file", "args": {"path": "a.py"}}\n```'
             )},
+            {"role": "user", "content": (
+                '<tool_result name="read_file" status="ok">\nx = 1\n</tool_result>')},
         ]
         agent._turns = 1
 

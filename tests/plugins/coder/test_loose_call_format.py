@@ -2228,3 +2228,53 @@ def test_a_placeholder_call_in_the_reasoning_never_runs_unasked(tmp_path):
     agent.run_task("create a.txt")
     assert not (tmp_path / "a.txt").exists()
     assert any("holds only '...'" in t for t in _texts(agent, "user"))
+
+
+# --- the saved record of a call that did not run ----------------------------
+
+def _example_on_the_last_turn(tmp_path):
+    """An agent whose run read a file and then, on its last turn, wrote a call
+    the model called an example, with that last reply."""
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    last = ("I fixed add in calc.py. Next the tests:\n\n"
+            + json.dumps({"name": "run_shell", "parameters": {"command": "echo hi"}}))
+    backend = _Backend([_xml("read_file", path="calc.py"), last, "unused"], check="[example]")
+    agent = _agent(tmp_path, backend, max_turns=2)
+    assert last in agent.run_task("fix add in calc.py")
+    return agent, last
+
+
+def test_the_transcript_shows_an_example_on_the_last_turn_as_it_was_written(tmp_path):
+    agent, last = _example_on_the_last_turn(tmp_path)
+    saved = agent._write_session_markdown(tmp_path / "session.md").read_text(encoding="utf-8")
+    assert last in saved and "  - `run_shell`" not in saved
+    assert "  - `read_file` `calc.py`" in saved
+
+
+def test_the_recap_shows_an_example_on_the_last_turn_as_it_was_written(tmp_path):
+    from localm.plugins.coder import agent as agent_module
+    from localm.plugins.coder.sessions import recap_rows
+    agent, last = _example_on_the_last_turn(tmp_path)
+    rows = recap_rows(agent._messages, set(agent_module.TOOL_REGISTRY), agent._call_schemas())
+    assert last in rows[-1]["text"]
+    assert {"role": "assistant", "text": "(ran read_file, no other output)"} in rows
+
+
+def test_an_example_that_was_sent_back_is_recapped_as_it_was_written(tmp_path):
+    from localm.plugins.coder import agent as agent_module
+    from localm.plugins.coder.sessions import recap_rows
+    example = "A call looks like this:\n" + _loose("run_shell", command="echo hi")
+    messages = [{"role": "user", "content": "show me a call"},
+                {"role": "assistant", "content": example},
+                {"role": "user", "content": "[nothing ran] You said it was an example."}]
+    rows = recap_rows(messages, set(agent_module.TOOL_REGISTRY))
+    assert rows[1] == {"role": "assistant", "text": example}
+
+
+def test_a_loose_call_that_ran_is_still_listed_as_a_call(tmp_path):
+    (tmp_path / "calc.py").write_text("x = 1\n")
+    loose = "Reading it.\n" + _loose("read_file", path="calc.py")
+    agent = _agent(tmp_path, _Backend([loose, "It holds x."]))
+    agent.run_task("what is in calc.py?")
+    saved = agent._write_session_markdown(tmp_path / "session.md").read_text(encoding="utf-8")
+    assert "  - `read_file` `calc.py`" in saved and '"read_file"' not in saved

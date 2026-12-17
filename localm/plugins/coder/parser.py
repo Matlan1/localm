@@ -1828,7 +1828,32 @@ def strip_tool_calls(text: str, tool_names: Optional[set] = None,
     (``<|tool_call>...``) or a malformed explicit fence is NOT cleaned up here and
     still surfaces raw.
     """
+    return strip_calls_made(text, True, tool_names=tool_names, schemas=schemas)
+
+
+def results_follow(messages: list, index: int) -> bool:
+    """True when the message after ``messages[index]`` carries tool results."""
+    if index + 1 >= len(messages):
+        return False
+    after = messages[index + 1]
+    content = after.get("content", "")
+    return (after.get("role") == "user" and isinstance(content, str)
+            and content.lstrip().startswith("<tool_result"))
+
+
+def strip_calls_made(text: str, followed: bool, tool_names: Optional[set] = None,
+                     schemas: Optional[dict] = None) -> tuple[list[ToolCall], str, int]:
+    """:func:`strip_tool_calls` of a stored reply, for a summary of what that
+    reply did; *followed* says whether tool results follow it in the
+    conversation (:func:`results_follow`).
+
+    A loosely written call (``ToolCall.lenient``) runs only once the model said
+    it meant it, and its result then follows the reply. With *followed* False
+    such a call did not run: it is not among the calls returned and stays in
+    the text as the model wrote it."""
     calls = parse_tool_calls(text, tool_names=tool_names, schemas=schemas)
+    if not followed:
+        calls = [c for c in calls if not c.lenient]
     clean = "".join(s for s in split_response(text, calls) if isinstance(s, str))
     leftover, clean = strip_xml_tool_calls(clean, remnants=True)
     return calls, clean, len(leftover)
