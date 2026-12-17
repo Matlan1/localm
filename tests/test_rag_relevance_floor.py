@@ -565,38 +565,50 @@ class TestContextRouteAndCli:
         assert (bare.exit_code, withctx.exit_code) == (0, 0), bare.output + withctx.output
 
 
-class TestQuestionWordsNoFileHolds:
-    """Three short files, keyword search only: the words of a question that no
-    file holds do not outweigh the words the answering file does hold."""
+class TestWordsNoFileHolds:
+    """Keyword search only: words of a question that no file holds do not keep a
+    file from answering it, when the file holds every other word of the question
+    and two of them side by side."""
 
-    FILES = {
-        "bakery.md": "Pelican Bakery opens at 6:15 every morning. The signature pastry "
-                     "is the almond kringle, priced at 4.50 euro. Owner: Tobias "
-                     "Rindfleisch.",
+    OTHERS = {
         "mountain.md": "Mount Tarnelle is 3,412 meters tall and was first climbed by "
                        "the Orsini expedition in 1921.",
         "reactor.md": "The Zorblax-9 reactor was commissioned in 1987 at the "
                       "Quillfeather Station. Its coolant is liquid helium-3. Chief "
                       "engineer: Marta Vennholm.",
     }
+    BAKERIES = {
+        "pelican": "Pelican Bakery opens at 6:15 every morning. The signature pastry "
+                   "is the almond kringle, priced at 4.50 euro. Owner: Tobias "
+                   "Rindfleisch.",
+        "sunrise": "Sunrise Bakery on Elm Street. Doors open at 6 am every day. "
+                   "Almond kringle: 14 dollars.",
+    }
 
-    def _coll(self, tmp_path):
+    def _coll(self, tmp_path, files):
         coll = Collection("kb", base=tmp_path / "rag").create()
-        coll.add_uploads([{"filename": n, "data": t.encode()}
-                          for n, t in self.FILES.items()])
+        coll.add_uploads([{"filename": n, "data": t.encode()} for n, t in files.items()])
         return Collection("kb", base=tmp_path / "rag")
 
+    def _bakery(self, tmp_path, which):
+        return self._coll(tmp_path, {"bakery.md": self.BAKERIES[which], **self.OTHERS})
+
+    @pytest.mark.parametrize("which", ["pelican", "sunrise"])
     @pytest.mark.parametrize("question", [
         "How much does the almond kringle cost and when does the bakery open?",
         "When does the bakery open?",
         "How much does the almond kringle cost and what time does the bakery open?",
+        "How much money is the almond kringle?",
+        "What do I pay for the almond kringle?",
     ])
-    def test_a_question_the_bakery_file_answers_finds_it(self, tmp_path, question):
-        hits = self._coll(tmp_path).query(question, k=4, relevant_only=True)
-        assert [h["text"] for h in hits] == [self.FILES["bakery.md"]]
+    def test_a_question_the_bakery_file_answers_finds_it(self, tmp_path, which, question):
+        hits = self._bakery(tmp_path, which).query(question, k=4, relevant_only=True)
+        assert [h["text"] for h in hits] == [self.BAKERIES[which]]
 
+    @pytest.mark.parametrize("which", ["pelican", "sunrise"])
     @pytest.mark.parametrize("question", [
         "How do I oil a bicycle chain?",
+        "How much does a flight to Rome cost?",
         "how much does a flight to Rome cost and when does it leave",
         "How do I change the coolant in my car engine?",
         "Who was the first person to climb Everest and in which year?",
@@ -605,48 +617,41 @@ class TestQuestionWordsNoFileHolds:
         "what is the signature of the owner on this contract",
         "How tall was the first skyscraper in meters?",
     ])
-    def test_a_question_no_file_answers_returns_nothing(self, tmp_path, question):
-        assert self._coll(tmp_path).query(question, k=4, relevant_only=True) == []
+    def test_a_question_no_file_answers_returns_nothing(self, tmp_path, which, question):
+        assert self._bakery(tmp_path, which).query(question, k=4, relevant_only=True) == []
 
-    def test_an_asking_word_a_file_holds_still_counts(self):
-        idx = BM25(["the kringle is much loved", "other text entirely"])
-        assert idx.matched_terms("how much kringle", [0]) == [2]
-        assert idx.coverage("how much kringle", [0], question_words_only_if_held=True) == [1.0]
+    def test_it_works_in_a_language_the_code_has_no_words_for(self, tmp_path):
+        coll = self._coll(tmp_path, {
+            "backstube.md": "Die Backstube am Markt verkauft Mandel Kringel und Brot.",
+            "berg.md": "Der Berg ist sehr hoch und steil.",
+            "werk.md": "Das Werk steht seit 1987 am Fluss."})
+        hits = coll.query("Wieviel Geld kosten Mandel Kringel?", k=4, relevant_only=True)
+        assert [h["text"][:13] for h in hits] == ["Die Backstube"]
+        assert coll.query("Wieviel Geld kostet ein Flug nach Rom?", k=4,
+                          relevant_only=True) == []
 
-    def test_an_asking_word_a_text_lacks_is_not_counted_for_it(self):
-        idx = BM25(["the kringle is loved", "other text entirely"])
-        assert idx.coverage("how much kringle", [0])[0] < 0.5
-        assert idx.coverage("how much kringle", [0], question_words_only_if_held=True) == [1.0]
-        assert idx.coverage("how much", [0], question_words_only_if_held=True) == [0.0]
+    def test_a_phrase_of_a_space_free_script_is_four_characters(self):
+        idx = BM25(["\u6771\u4eac\u5854\u306e\u9ad8\u3055", "\u5927\u962a\u57ce", "\u5bcc\u58eb\u5c71"])
+        assert idx.shares_phrase("\u6771\u4eac\u5854\u306e\u5024\u6bb5", "\u6771\u4eac\u5854\u306e\u9ad8\u3055")
+        assert not idx.shares_phrase("\u6771\u4eac\u306e\u5024\u6bb5", "\u6771\u4eac\u5854\u306e\u9ad8\u3055")
 
-    def test_other_files_using_an_asking_word_do_not_hide_the_answer(self, tmp_path):
-        coll = Collection("kb", base=tmp_path / "rag").create()
-        noise = {f"note-{i}.md": f"Note {i} is about project number {i}."
-                 for i in range(30)}
-        noise["diary.md"] = "There is much to do and the cost of it is high."
-        coll.add_uploads([{"filename": n, "data": t.encode()}
-                          for n, t in {**self.FILES, **noise}.items()])
-        coll = Collection("kb", base=tmp_path / "rag")
-        for question in ("How much does the almond kringle cost?",
-                         "How much does the almond kringle cost and when does the "
-                         "bakery open?"):
-            hits = coll.query(question, k=4, relevant_only=True)
-            assert hits and hits[0]["text"] == self.FILES["bakery.md"], question
+    def test_the_two_words_must_stand_side_by_side_in_the_file(self):
+        idx = BM25(["the almond kringle", "kringle with almond", "third", "fourth"])
+        assert idx.shares_phrase("an almond kringle", "the almond kringle")
+        assert idx.shares_phrase("almond kringles", "the almond kringle")
+        assert not idx.shares_phrase("an almond kringle", "kringle with almond")
+        assert not idx.shares_phrase("almond price kringle", "the almond kringle")
 
-    @pytest.mark.parametrize("question", [
-        "How much is a kringle?", "How much does the kringle cost?",
-        "What is the price of a kringle?",
-    ])
-    def test_a_price_question_about_one_thing_finds_it(self, tmp_path, question):
-        hits = self._coll(tmp_path).query(question, k=4, relevant_only=True)
-        assert [h["text"] for h in hits] == [self.FILES["bakery.md"]]
+    def test_words_most_files_hold_do_not_make_a_phrase(self):
+        idx = BM25(["new release notes", "new release plan", "new release date", "other"])
+        assert not idx.shares_phrase("new release", "new release notes")
 
-    @pytest.mark.parametrize("question", [
-        "How much is a bicycle?", "How much does parking cost?", "What time is it in Rome?",
-    ])
-    def test_a_one_subject_question_about_something_absent_finds_nothing(
-            self, tmp_path, question):
-        assert self._coll(tmp_path).query(question, k=4, relevant_only=True) == []
+    def test_a_file_lacking_a_word_another_file_holds_needs_the_coverage(self, tmp_path):
+        coll = self._coll(tmp_path, {
+            "bakery.md": self.BAKERIES["pelican"], **self.OTHERS,
+            "shop.md": "Money and pay are handled at the till."})
+        assert coll.query("How much money do I pay for the almond kringle?", k=4,
+                          relevant_only=True) == []
 
 
 class TestKeywordChunksBelowTheTop:

@@ -182,6 +182,29 @@ def test_memory_moved_out_of_an_adapter_without_a_card(monkeypatch, addresses, e
     assert got == {"ROCm0": expected[0] * MIB, "ROCm1": expected[1] * MIB}
 
 
+@pytest.mark.parametrize("by_adapter", [{"other": 600 * MIB}, {}],
+                         ids=["adapter-address-unknown", "no-per-adapter-reading"])
+def test_counting_moved_memory_on_every_card_is_said_once(monkeypatch, caplog, by_adapter):
+    w = _worker(_Llm())
+    _pushed_out(w, monkeypatch, by_adapter, {})
+    w._vram_pushed_out = lambda settle=False: 600 * MIB
+    pci = {"ROCm0": "0000:2d:00.0", "ROCm1": "0000:2e:00.0"}
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        for _ in range(2):
+            assert w._split_pushed_out(["ROCm0", "ROCm1"], pci) == {
+                "ROCm0": 600 * MIB, "ROCm1": 600 * MIB}
+    assert caplog.text.count("counted on each of ROCm0, ROCm1") == 1
+
+
+def test_memory_placed_on_its_card_is_not_reported_as_unplaced(monkeypatch, caplog):
+    w = _worker(_Llm())
+    _pushed_out(w, monkeypatch, {"b": 600 * MIB}, {"b": (0x2e, 0, 0)})
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        w._split_pushed_out(["ROCm0", "ROCm1"], {"ROCm0": "0000:2d:00.0",
+                                                 "ROCm1": "0000:2e:00.0"})
+    assert "counted on each of" not in caplog.text
+
+
 def test_the_worker_reads_what_was_moved_out_of_each_adapter():
     w = _worker(_Llm())
     w._shared_by_adapter_at_load = {"a": 100 * MIB, "b": 100 * MIB}

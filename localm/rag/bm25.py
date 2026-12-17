@@ -67,9 +67,9 @@ QUERY_FILLER = frozenset(
     .split()
 )
 
-#: Words that ask for an amount, a price or a time. ``BM25.coverage`` can count
-#: one only for a text that holds it.
-QUESTION_WORDS = frozenset("cost many much price time".split())
+#: Consecutive tokens ``BM25.shares_phrase`` needs when they are single
+#: characters of a space-free script.
+_CJK_PHRASE_CHARS = 4
 
 _STEM_SUFFIXES = ("ing", "ed", "es", "s")
 
@@ -164,36 +164,24 @@ class BM25:
                 out[i] += idf * (f * (_K1 + 1)) / denom
         return out
 
-    def coverage(self, query: str, docs: list[int], *,
-                 question_words_only_if_held: bool = False) -> list[float]:
+    def coverage(self, query: str, docs: list[int]) -> list[float]:
         """IDF-weighted fraction of *query*'s distinct terms that occur in each
         of *docs* (indexes into the indexed texts), in the order given.
 
         Words in ``QUERY_FILLER`` are not counted. A query term matches any indexed term with the same ``stem`` and weighs as the
         rarest of them; a term with no indexed match weighs as much as the
-        rarest possible term. With *question_words_only_if_held*, a word of
-        ``QUESTION_WORDS`` is left out of the terms of each doc that does not
-        hold it. Every value is 0.0 when the query has no counted
+        rarest possible term. Every value is 0.0 when the query has no counted
         terms or the index is empty; otherwise each lies in [0, 1]."""
-        totals, weight, _ = self._match(query, docs, question_words_only_if_held)
-        return [weight[d] / totals[d] if totals[d] else 0.0 for d in docs]
+        total, weight, _ = self._match(query, docs)
+        if not total:
+            return [0.0] * len(docs)
+        return [weight[d] / total for d in docs]
 
     def matched_terms(self, query: str, docs: list[int]) -> list[int]:
         """How many of *query*'s distinct counted terms (see ``coverage``) occur
         in each of *docs*, in the order given."""
         _, _, count = self._match(query, docs)
         return [count[d] for d in docs]
-
-    def subject_terms(self, query: str) -> int:
-        """How many distinct terms ``coverage`` counts in *query* besides the
-        words of ``QUESTION_WORDS``."""
-        asking = {stem(w) for w in QUESTION_WORDS}
-        return sum(stem(term) not in asking for term in self._counted(query))
-
-    def asks_for_an_amount(self, query: str) -> bool:
-        """Whether *query* holds a word of ``QUESTION_WORDS``."""
-        asking = {stem(w) for w in QUESTION_WORDS}
-        return any(stem(term) in asking for term in tokenize(query))
 
     def counted_terms(self, query: str) -> int:
         """How many distinct terms of *query* ``coverage`` and ``matched_terms``
@@ -205,6 +193,37 @@ class BM25:
         holds in any form ``coverage`` would match."""
         return {term for term in self._counted(query) if not self._variants(term)}
 
+    def held_terms(self, query: str) -> int:
+        """How many counted terms of *query* (see ``coverage``) some indexed
+        text holds."""
+        return len(self._counted(query) - self.unindexed_terms(query))
+
+    def shares_phrase(self, query: str, text: str) -> bool:
+        """Whether two words that stand next to each other in *query* stand next
+        to each other in *text*, in that order, compared by ``stem``. Each of
+        the two is a counted query term, at least three characters long and in
+        no more than half of the indexed texts (in any number of them when
+        there are at most two). Characters of space-free scripts need
+        ``_CJK_PHRASE_CHARS`` in a row instead."""
+        counted = self._counted(query)
+        most = max(2, self._n // 2)
+
+        def distinctive(term: str) -> bool:
+            variants = self._variants(term)
+            return (len(term) >= 3 and term in counted and bool(variants)
+                    and max(len(self._postings[v]) for v in variants) <= most)
+
+        def runs(tokens: list[str], size: int):
+            return zip(*(tokens[i:] for i in range(size)), strict=False)
+
+        asked, held = tokenize(query), tokenize(text)
+        pairs = {tuple(map(stem, run)) for run in runs(asked, 2)
+                 if run[0] != run[1] and all(map(distinctive, run))}
+        chars = {run for run in runs(asked, _CJK_PHRASE_CHARS)
+                 if all(len(c) == 1 and _is_cjk(c) for c in run)}
+        return (any(tuple(map(stem, run)) in pairs for run in runs(held, 2))
+                or any(run in chars for run in runs(held, _CJK_PHRASE_CHARS)))
+
     def _counted(self, query: str) -> set[str]:
         return set(tokenize(query, self._stop_words)) - QUERY_FILLER
 
@@ -215,27 +234,22 @@ class BM25:
                                      for s in ("", "s", "es", "d", "ed", "ing")}
                 if v in self._postings and stem(v) == root]
 
-    def _match(self, query: str, docs: list[int],
-               question_words_only_if_held: bool = False):
-        """``(total weight per doc, matched weight per doc, matched term count
-        per doc)`` of *query*'s counted terms against *docs*; every total is 0.0
-        when the query has no counted terms or the index is empty. With
-        *question_words_only_if_held*, a doc's total leaves out the
-        ``QUESTION_WORDS`` terms it does not hold."""
+    def _match(self, query: str, docs: list[int]):
+        """``(total weight, matched weight per doc, matched term count per doc)``
+        of *query*'s counted terms against *docs*; the total is 0.0 when the
+        query has no counted terms or the index is empty."""
         terms = self._counted(query)
-        total = dict.fromkeys(docs, 0.0)
         weight = dict.fromkeys(docs, 0.0)
         count = dict.fromkeys(docs, 0)
         if not terms or not self._n:
-            return total, weight, count
+            return 0.0, weight, count
         unseen = math.log(1 + (self._n + 0.5) / 0.5)
-        asking = {stem(w) for w in QUESTION_WORDS} if question_words_only_if_held else set()
+        total = 0.0
         for term in terms:
             variants = self._variants(term)
             w = max((self._idf[v] for v in variants), default=unseen)
+            total += w
             hit = {i for v in variants for i, _ in self._postings[v] if i in weight}
-            for i in hit if stem(term) in asking else total:
-                total[i] += w
             for i in hit:
                 weight[i] += w
                 count[i] += 1

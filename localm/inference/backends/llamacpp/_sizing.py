@@ -2459,6 +2459,20 @@ class VramSizingMixin:
 
     _split_unchecked_warned = False
     _split_draft_unread_warned = False
+    _split_pushed_unplaced_warned = False
+
+    def _warn_pushed_out_unplaced(self, moved: int, names: list) -> None:
+        """One WARNING per load that *moved* bytes Windows holds outside VRAM
+        are counted on every GPU of *names*, as the GPU they left is not
+        known."""
+        if self._split_pushed_unplaced_warned:
+            return
+        self._split_pushed_unplaced_warned = True
+        from localm.debuglog import logger as _dbg
+        _dbg.warning(
+            "Windows moved %.2f GB of this model out of video memory and the GPU it left "
+            "could not be told, so the whole amount is counted on each of %s when a "
+            "context grows.", moved / 1024 ** 3, ", ".join(names))
 
     def _warn_split_unchecked(self, n_ctx: int, why: str) -> None:
         """One WARNING per load that a context growth of a split model was not
@@ -2691,6 +2705,8 @@ class VramSizingMixin:
         by_adapter = self._vram_pushed_out_by_adapter(True)
         if not by_adapter:
             total = int(self._vram_pushed_out(True) or 0)
+            if total > 0:
+                self._warn_pushed_out_unplaced(total, names)
             return {n: total for n in names}
         out = {n: 0 for n in names}
         if not any(by_adapter.values()):
@@ -2703,6 +2719,8 @@ class VramSizingMixin:
             on = [n for n in names if address is not None and cards.get(n) == address]
             if not on and (address is None or len(cards) < len(names)):
                 on = list(names)
+                if moved > 0:
+                    self._warn_pushed_out_unplaced(int(moved), names)
             for name in on:
                 out[name] += int(moved)
         return out
