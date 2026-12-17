@@ -175,14 +175,13 @@ class BM25:
         ``QUESTION_WORDS`` is left out of the terms of each doc that does not
         hold it. Every value is 0.0 when the query has no counted
         terms or the index is empty; otherwise each lies in [0, 1]."""
-        total, weight, _, lacked = self._match(query, docs, question_words_only_if_held)
-        return [weight[d] / (total - lacked[d]) if total - lacked[d] > 1e-9 else 0.0
-                for d in docs]
+        totals, weight, _ = self._match(query, docs, question_words_only_if_held)
+        return [weight[d] / totals[d] if totals[d] else 0.0 for d in docs]
 
     def matched_terms(self, query: str, docs: list[int]) -> list[int]:
         """How many of *query*'s distinct counted terms (see ``coverage``) occur
         in each of *docs*, in the order given."""
-        _, _, count, _ = self._match(query, docs)
+        _, _, count = self._match(query, docs)
         return [count[d] for d in docs]
 
     def subject_terms(self, query: str) -> int:
@@ -218,30 +217,26 @@ class BM25:
 
     def _match(self, query: str, docs: list[int],
                question_words_only_if_held: bool = False):
-        """``(total weight, matched weight per doc, matched term count per doc,
-        left-out weight per doc)`` of *query*'s counted terms against *docs*;
-        the total is 0.0 when the query has no counted terms or the index is
-        empty. The left-out weight is that of the ``QUESTION_WORDS`` terms a doc
-        does not hold, with *question_words_only_if_held*, else 0.0."""
+        """``(total weight per doc, matched weight per doc, matched term count
+        per doc)`` of *query*'s counted terms against *docs*; every total is 0.0
+        when the query has no counted terms or the index is empty. With
+        *question_words_only_if_held*, a doc's total leaves out the
+        ``QUESTION_WORDS`` terms it does not hold."""
         terms = self._counted(query)
+        total = dict.fromkeys(docs, 0.0)
         weight = dict.fromkeys(docs, 0.0)
         count = dict.fromkeys(docs, 0)
-        lacked = dict.fromkeys(docs, 0.0)
         if not terms or not self._n:
-            return 0.0, weight, count, lacked
+            return total, weight, count
         unseen = math.log(1 + (self._n + 0.5) / 0.5)
         asking = {stem(w) for w in QUESTION_WORDS} if question_words_only_if_held else set()
-        total = 0.0
         for term in terms:
             variants = self._variants(term)
             w = max((self._idf[v] for v in variants), default=unseen)
-            total += w
             hit = {i for v in variants for i, _ in self._postings[v] if i in weight}
+            for i in hit if stem(term) in asking else total:
+                total[i] += w
             for i in hit:
                 weight[i] += w
                 count[i] += 1
-            if stem(term) in asking:
-                for i in lacked:
-                    if i not in hit:
-                        lacked[i] += w
-        return total, weight, count, lacked
+        return total, weight, count
