@@ -640,12 +640,12 @@ class TestLookupsRoute:
             self, web_client, monkeypatch):
         client, auth = web_client
         monkeypatch.setenv("LOCALM_NET_MODE", "off")
+        other = client.post("/api/web/retrieve", headers=auth, json={"query": "a"})
         ran = []
         monkeypatch.setattr("localm.web_retrieval.retrieve",
                             lambda q, **kw: ran.append(q) or _bundle(q))
         r = client.post("/api/web/lookups", headers=auth, json={
             "calls": [{"name": "web_search", "args": {"query": "a"}}]})
-        other = client.post("/api/web/retrieve", headers=auth, json={"query": "a"})
         assert (r.status_code, other.status_code) == (403, 403)
         assert "net_mode" in r.json()["detail"]
         assert ran == []
