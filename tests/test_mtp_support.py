@@ -1001,12 +1001,12 @@ def test_real_mtp_model_with_a_grammar_drafts_and_matches_mtp_off(real_mtp_model
     elif case == "lazy-tool-call-plain-reply":
         messages = [{"role": "system", "content": _TOOL_SYSTEM},
                     {"role": "user", "content": "Explain in two paragraphs how a fridge works."}]
-        kwargs = dict(grammar=gbnf.TOOL_CALL_SINGLE, grammar_lazy=True,
+        kwargs = dict(grammar=gbnf.TOOL_CALL_MULTI, grammar_lazy=True,
                       grammar_triggers=[gbnf.TOOL_CALL_TRIGGER], temperature=0.0)
     elif case == "lazy-tool-call-called":
         messages = [{"role": "system", "content": _TOOL_SYSTEM},
                     {"role": "user", "content": "Search the web for today's weather in Vienna."}]
-        kwargs = dict(grammar=gbnf.TOOL_CALL_SINGLE, grammar_lazy=True,
+        kwargs = dict(grammar=gbnf.TOOL_CALL_MULTI, grammar_lazy=True,
                       grammar_triggers=[gbnf.TOOL_CALL_TRIGGER], temperature=0.0)
     else:
         messages = [{"role": "system", "content": _TOOL_SYSTEM},

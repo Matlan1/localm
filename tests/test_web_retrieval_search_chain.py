@@ -303,7 +303,8 @@ class TestNoResultsVersusUnreadable:
         t.route("POST", DDG_ENDPOINT, FakeResponse(status=202, text=""))
         t.route("POST", LITE_ENDPOINT, _ok(ddg_no_results(lite=True)))
         assert DefaultSearchProvider().search("q", 5) == []
-        assert 3.0 not in slept
+        # One wait: the bot check holds back the next DuckDuckGo request.
+        assert [round(s, 1) for s in slept] == [3.0]
         assert t.urls() == [DDG_ENDPOINT, LITE_ENDPOINT]
 
     def test_searxng_html_no_results_message_is_empty(self, monkeypatch):
@@ -446,7 +447,8 @@ class TestBudget:
         t.route("GET", BRAVE_SEARCH + "*", FakeResponse(status=429, text=""))
         with pytest.raises(providers.SearchProviderError):
             DefaultSearchProvider().search("q", 5)
-        assert (3.0 in slept) is second_try
+        if second_try:
+            assert 3.0 in slept
         assert t.urls().count(DDG_ENDPOINT) == (2 if second_try else 1)
 
     def test_pacing_one_service_does_not_hold_up_another(self, monkeypatch):

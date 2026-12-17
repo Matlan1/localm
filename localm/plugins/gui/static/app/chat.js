@@ -27,8 +27,11 @@ import { applyCoderRailSide } from "./coder.js";
    control note as a one-line notice (addToolEventRow).
 
    Shape: { kind: "tool", id?, tool: "search"|"fetch"|"note",
-            status: "running"|"done"|"failed"|"denied"|"duplicate"|"skipped",
+            status: "queued"|"running"|"done"|"failed"|"denied"|"duplicate"|
+              "skipped"|"deferred"|"cancelled",
             limit?: the per-message lookup ceiling a "skipped" call hit,
+            attempts?: runs of a lookup (2 when its first attempt failed),
+            first_error?: why the first attempt failed when the second ran,
             query?, url?, started_at?, finished_at?, error?,
             search (done): provider, search_status, search_error, grounding,
               grounding_summary, sources[], chunks[], prompt_text
@@ -159,7 +162,7 @@ export const chat = {
   abort: null,
   busy: false,
   queue: [],
-  webCall: null,     // the running tool event while a web call is in flight, else null
+  webCall: null,     // the running tool event(s) while web lookups are in flight, else null
   attachments: [],   // image attachments: {name, dataUri}
   docs: [],          // document attachments: {name, text, chars, truncated}
   clips: [],         // audio attachments: {name, data (base64), format, size, seconds}
@@ -4031,6 +4034,8 @@ const TOOL_STATUS_KEYS = {
   running: "chat.tool.status.running", done: "chat.tool.status.done",
   failed: "chat.tool.status.failed", denied: "chat.tool.status.denied",
   duplicate: "chat.tool.status.duplicate", skipped: "chat.tool.status.skipped",
+  queued: "chat.tool.status.queued", deferred: "chat.tool.status.deferred",
+  cancelled: "chat.tool.status.cancelled",
 };
 // Catalog keys of the one-line notice shown for a control note, by reason.
 const TOOL_NOTE_NOTICE_KEYS = {
@@ -4081,6 +4086,11 @@ export function toolEventNotice(ev) {
   if (ev.status === "duplicate") return t("chat.tool.notice.duplicate");
   if (ev.status === "denied") return t("chat.tool.notice.denied");
   if (ev.status === "skipped") return t("chat.tool.notice.skipped", { limit: ev.limit ?? "" });
+  if (ev.status === "deferred") return t("chat.tool.notice.deferred");
+  if (ev.status === "cancelled") return t("chat.tool.notice.cancelled");
+  if (ev.status === "done" && ev.first_error) {
+    return t("chat.tool.notice.retried", { error: ev.first_error });
+  }
   return ev.reason === "ignored" ? t("chat.tool.notice.ignored") : "";
 }
 

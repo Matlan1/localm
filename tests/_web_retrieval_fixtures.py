@@ -45,11 +45,14 @@ def allow_public(monkeypatch, **extra_cfg) -> dict:
 
 
 def no_sleep(monkeypatch) -> list[float]:
-    """Make the search providers' request spacing zero and record their
-    retry backoff sleeps instead of sleeping. Returns the recorded list."""
+    """Make the search providers' request spacing zero, start from no earlier
+    request (so a hold-off another test left behind does not apply), and
+    record their retry backoff sleeps instead of sleeping. Returns the
+    recorded list."""
     slept: list[float] = []
     monkeypatch.setattr(
         "localm.web_retrieval.providers._MIN_INTERVAL", 0.0)
+    monkeypatch.setattr("localm.web_retrieval.providers._last_request", {})
     monkeypatch.setattr("localm.web_retrieval.providers._sleep", slept.append)
     return slept
 

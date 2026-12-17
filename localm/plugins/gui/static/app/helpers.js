@@ -602,6 +602,23 @@ export function stripThink(text) {
 export const TOOL_CALL_DELIM =
   String.raw`(?:<\|?\/?tool_call\|?>|\[\/?[Tt][Oo][Oo][Ll]_[Cc][Aa][Ll][Ll]\])`;
 
+// The value of a tool call's query/queries/url/urls argument: one string or an
+// array of strings. String-aware and linear: the text is model output.
+const _CALL_ARG =
+  /"(?:queries|query|urls|url)"\s*:\s*(\[\s*(?:"(?:[^"\\]|\\.)*"\s*(?:,\s*)?)*\]|"[^"]*")/g;
+
+/** The questions or URLs a raw tool-call *block* names, each on one line. */
+function _callArgs(block) {
+  const out = [];
+  for (const m of block.matchAll(_CALL_ARG)) {
+    for (const s of m[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+      const value = s[1].replace(/\s+/g, " ").trim();
+      if (value) out.push(value);
+    }
+  }
+  return out;
+}
+
 /** Replace a raw tool-call block with a compact note. Runs in the DISPLAY and on
  *  the assistant history RE-SENT to the model, so a model never sees its own raw
  *  control tokens echoed back (feeding `<|tool_call>` markers back destabilised
@@ -614,7 +631,8 @@ export function formatToolCalls(text) {
     new RegExp(TOOL_CALL_DELIM + "[\\s\\S]*?" + TOOL_CALL_DELIM, "g"),
     (block) => {
       const name = (block.match(/"name"\s*:\s*"(\w+)"/) || [])[1] || "";
-      const arg = (block.match(/"(?:query|url)"\s*:\s*"([^"]*)"/) || [])[1] || "";
+      const args = _callArgs(block);
+      const arg = args.join(name === "fetch_url" ? ", " : '", "');
       const what =
         name === "web_search" ? t("common.toolCall.webSearch", { arg }) :
         name === "fetch_url"  ? t("common.toolCall.readPage", { arg: arg || "" }) :
