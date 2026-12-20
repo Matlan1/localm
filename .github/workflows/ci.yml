@@ -514,8 +514,11 @@ jobs:
   #   3             the selection exceeds a quarter of the suite: the selector
   #                 runs again at --depth 0 and that selection runs; one still
   #                 wide at depth 0 runs in full (a hub module most tests
-  #                 import); one that is every test file (a conftest.py or
-  #                 dependency-lock change), empty or failed at depth 0 fails
+  #                 import); one that is every test file (a dependency-lock
+  #                 change, or a tests/conftest.py change the selector cannot
+  #                 read by definition: a hook, module-level code, an
+  #                 automatic fixture beyond patching and calling modules of
+  #                 the checkout), empty or failed at depth 0 fails
   #                 the plan job, which means the change needs the `full-ci`
   #                 matrix
   #   anything else the plan job fails: a crashed selector, an empty
