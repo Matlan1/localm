@@ -572,6 +572,7 @@ def test_cpu_ram_returns_empty_without_psutil(monkeypatch):
     """No psutil (the [monitor] extra absent) -> the whole CPU/RAM section is
     simply absent, never an exception."""
     monkeypatch.setitem(sys.modules, "psutil", None)   # import psutil -> raises
+    monkeypatch.setattr(sys, "platform", "win32")      # Linux reads /proc and the cgroup instead
     assert _cpu_ram() == {}
 
 

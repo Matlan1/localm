@@ -57,7 +57,7 @@ DRIVER_XE = "xe"
 DRIVER_I915 = "i915"
 DRIVER_NVIDIA = "nvidia"
 
-SOURCE_TAG = "linux-drm"
+ENTRY_SOURCE = "linux-drm"
 
 _CARD_RE = re.compile(r"card(\d+)$")
 _PCI_ADDRESS_RE = re.compile(r"([0-9a-f]{4,8}):([0-9a-f]{2}):([0-9a-f]{2})\.([0-7])$", re.I)
@@ -895,7 +895,7 @@ def gpu_entries(cards: list) -> list:
     out = []
     for pos, c in enumerate(have):
         entry = {"index": pos, "name": c.name, "total": int(c.total),
-                 "source": SOURCE_TAG, "numbering": NUMBERING, "pci_bus_id": c.bus}
+                 "source": ENTRY_SOURCE, "numbering": NUMBERING, "pci_bus_id": c.bus}
         if c.used is not None:
             entry["free"] = max(0, int(c.total) - int(c.used))
             entry["free_scope"] = "device"
