@@ -2985,6 +2985,7 @@
   "settings.perf.maxResidentPlaceholder": "aucune limite",
   "settings.perf.maxResidentRangeToast": "Modèles résidents max doit être vide ou un nombre entier supérieur ou égal à 1",
   "settings.perf.numberingUnknownHint": "Les numéros de GPU sont indisponibles pour l'instant : la vérification GPU via torch n'a pas répondu, et nvidia-smi numérote les cartes à sa façon. Les choix de GPU sont verrouillés jusqu'à ce que torch réponde.",
+  "settings.perf.numberingDriverHint": "Les numéros de GPU sont indisponibles pour l'instant : la vérification GPU via torch n'a pas répondu, et les cartes sont lues dans les fichiers propres du pilote graphique, qui les numérote à sa façon. Les choix de GPU sont verrouillés jusqu'à ce que torch réponde.",
   "settings.perf.pinnedHelp": "Noms jamais évincés pour faire de la place à un autre modèle. Protège un modèle déjà chargé ; n'en charge jamais un. Enregistré immédiatement.",
   "settings.perf.pinnedLabel": "Modèles épinglés",
   "settings.perf.pinnedPlaceholder": "noms de modèles séparés par des virgules (vide = aucun épinglé)",

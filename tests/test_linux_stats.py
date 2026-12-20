@@ -44,6 +44,10 @@ def linux(monkeypatch, drm):
     monkeypatch.setattr(linux_gpus, "read_cards", read_cards)
     discover._reset_gpu_probe_cache()
     sysstats._reset_vram_probe_cache()
+    for name, value in (("_gpu_util_last", None), ("_gpu_util_last_at", None),
+                        ("_gpu_util_good_at", None), ("_gpu_util_inflight", False),
+                        ("_gpu_busy_by_bus", {})):
+        monkeypatch.setattr(sysstats, name, value)
     return reads
 
 
@@ -293,14 +297,14 @@ def test_nvidia_smi_load_still_wins_where_it_answers(linux, drm, monkeypatch):
 
 
 def test_per_card_loads_are_read_even_where_nvidia_smi_answers(linux, drm, monkeypatch):
-    amd(drm, 0, "0000:03:00.0", busy=42)
+    amd(drm, 0, "0000:03:00.0", busy=63)
     import subprocess
     done = MagicMock(returncode=0, stdout="17\n")
     monkeypatch.setattr(subprocess, "run", MagicMock(return_value=done))
     monkeypatch.setattr(sysprog, "require", lambda name: "/usr/bin/nvidia-smi")
     _probe_load()
     assert sysstats._gpu_util() == {"gpu": {"percent": 17.0}}
-    assert sysstats._card_load(3) == 42.0
+    assert sysstats._card_load(3) == 63.0
 
 
 def test_the_first_reading_waits_for_the_full_probe_when_an_nvidia_card_cannot_be_read(

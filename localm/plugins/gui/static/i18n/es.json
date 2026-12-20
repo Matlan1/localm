@@ -2985,6 +2985,7 @@
   "settings.perf.maxResidentPlaceholder": "sin límite",
   "settings.perf.maxResidentRangeToast": "Máx. de modelos cargados debe estar en blanco o ser un número entero de 1 o más",
   "settings.perf.numberingUnknownHint": "Los números de GPU no están disponibles ahora: la comprobación de GPU mediante torch no respondió, y nvidia-smi numera las tarjetas a su manera. Las opciones de GPU quedan bloqueadas hasta que torch responda.",
+  "settings.perf.numberingDriverHint": "Los números de GPU no están disponibles ahora: la comprobación de GPU mediante torch no respondió, y las tarjetas se leen de los archivos propios del controlador gráfico, que las numera a su manera. Las opciones de GPU quedan bloqueadas hasta que torch responda.",
   "settings.perf.pinnedHelp": "Nombres que nunca se expulsan para hacer sitio a otro modelo. Protege un modelo ya cargado; nunca carga ninguno. Se guarda al instante.",
   "settings.perf.pinnedLabel": "Modelos fijados",
   "settings.perf.pinnedPlaceholder": "nombres de modelos separados por comas (en blanco no fija ninguno)",
