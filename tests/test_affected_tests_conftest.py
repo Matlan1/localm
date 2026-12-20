@@ -356,7 +356,9 @@ def _reset_inner():
     pkg.inner.reset()
     yield
 ''', depth=1)
-    assert _names(selected) == READS | {"test_inner.py", "test_uses_inner.py"} and forced == []
+    assert _names(selected) == READS | {"test_inner.py", "test_uses_inner.py", "test_helper.py"}
+    assert forced == []
+    assert selected["tests/test_uses_inner.py"] == ["imports localm.uses_inner (1 hop(s) from a change)"]
 
 
 def test_a_conftest_that_does_not_parse_on_the_base_side_is_every_test_file(repo):
