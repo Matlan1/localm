@@ -110,3 +110,13 @@ test("vramBasisCaption: empty/failed gpu info -> plain caption, never crashes", 
   assert.match(cap(8 * GIB, { gpus: [], gpu_split_indices: [] }), /your 8 GB VRAM/);
   assert.match(cap(8 * GIB, undefined), /your 8 GB VRAM/, "tolerates missing gpu info");
 });
+
+test("vramBasisCaption: cards numbered by the driver files ignore a saved split and main GPU", () => {
+  const cap = caption();
+  const gpus = [{ index: 0, total: 16 * GIB }, { index: 1, total: 8 * GIB }];
+  const msg = cap(16 * GIB, { gpus, gpu_split_indices: [0, 1], main_gpu_index: 1, index_space: "driver" });
+  assert.match(msg, /main GPU/);
+  assert.doesNotMatch(msg, /combined/);
+  const one = cap(16 * GIB, { gpus: [gpus[0]], gpu_split_indices: [3], index_space: "driver" });
+  assert.match(one, /your 16 GB VRAM/);
+});

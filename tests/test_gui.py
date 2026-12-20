@@ -1570,6 +1570,19 @@ class TestGpusEndpoint:
         assert marked["index_space"] == "nvidia-smi"
         assert "index_space" not in renumbered
 
+    def test_driver_file_numbering_is_reported_as_the_index_space(self, gui_app):
+        app, _ = gui_app
+        fake_gpus = [
+            {"index": i, "name": f"GPU {i}", "total": 24 * 1024 ** 3,
+             "free": 20 * 1024 ** 3, "source": "linux-drm", "numbering": "driver"}
+            for i in (0, 1)]
+        with patch("localm.discover.list_gpus", new=probe_double(fake_gpus)), \
+             patch("localm.discover._native_gpu_index_space_is_opaque", return_value=False), \
+             patch("localm.config.load_config", return_value={"main_gpu_index": 1}):
+            with TestClient(app) as client:
+                data = client.get("/api/gpus").json()
+        assert data["index_space"] == "driver"
+
     def test_empty_when_nothing_detected(self, gui_app):
         app, _ = gui_app
         with patch("localm.discover.list_gpus", new=probe_double([])), \

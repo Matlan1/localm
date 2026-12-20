@@ -112,6 +112,9 @@ def pci_order_index(index: int, gpus: list) -> Optional[int]:
     order KoboldCpp sets (``CUDA_DEVICE_ORDER=PCI_BUS_ID``) before it reads
     ``--usecuda <id>``. None when *index* is not in *gpus* or a device has no
     PCI bus or shares one with another."""
+    from localm.linux_gpus import NUMBERING
+    if any(g.get("numbering") == NUMBERING for g in gpus):
+        return None
     buses = [g.get("pci_bus_id") for g in gpus]
     if not all(isinstance(b, int) and not isinstance(b, bool) for b in buses):
         return None

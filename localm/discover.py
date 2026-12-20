@@ -22,6 +22,7 @@ import ctypes
 import inspect
 import os
 import re
+import sys
 import threading
 import time
 from collections.abc import Sequence
@@ -2438,6 +2439,10 @@ def _list_gpus_probe() -> list:
     except Exception:
         pass
 
+    entries = _linux_driver_gpus()
+    if entries:
+        return entries
+
     # AMD/Windows single-adapter fallback: pair the one registry-reported
     # adapter via ADL/PDH, same source and rule as vram_info()'s registry
     # tier. Runs ONLY when torch itself could not be trusted this round
@@ -2457,6 +2462,30 @@ def _list_gpus_probe() -> list:
     return []
 
 
+def _linux_driver_gpus(cards: list | None = None) -> list:
+    """The list_gpus() entries of the Linux cards whose driver offers a VRAM total
+    (:func:`localm.linux_gpus.gpu_entries`), or ``[]`` off Linux and when none does.
+    Never raises."""
+    if not sys.platform.startswith("linux"):
+        return []
+    try:
+        from localm import linux_gpus
+        return linux_gpus.gpu_entries(
+            cards if cards is not None
+            else linux_gpus.read_cards(nvml=_nvml_wanted(), load=False))
+    except Exception as e:
+        logger.debug("list_gpus: the Linux driver files could not be read (%s: %s)",
+                     type(e).__name__, e)
+        return []
+
+
+def _nvml_wanted() -> bool:
+    """Whether NVIDIA cards are read through NVML: only where there is no
+    nvidia-smi to ask."""
+    from localm import sysprog
+    return sysprog.find("nvidia-smi") is None
+
+
 # How much of the world a GPU entry's "free" actually accounts for. A caller that
 # presents free VRAM as CURRENT FACT (a "will it fit" refusal, a freed-bytes report)
 # must know the difference; a caller that only wants a fit CEILING ("total") does not.
@@ -2472,6 +2501,70 @@ GPU_SOURCE_NVIDIA_SMI = "nvidia-smi"
 # renumbered to torch's device numbers, or left in nvidia-smi's own order.
 GPU_NUMBERING_TORCH = "torch"
 GPU_NUMBERING_NVIDIA_SMI = "nvidia-smi"
+
+# ``source`` tag and ``numbering`` of an entry read from the Linux kernel
+# drivers' own files (:mod:`localm.linux_gpus`). Its ``index`` is that module's
+# own order (largest VRAM first), never a torch or runtime device number.
+GPU_SOURCE_LINUX_DRM = "linux-drm"
+GPU_NUMBERING_DRIVER = "driver"
+
+
+def _own_numbering(gpu) -> bool:
+    """True for a list_gpus() entry whose ``index`` is not torch's device number:
+    one numbered by nvidia-smi on a box where torch numbers the GPUs, or one
+    read from the Linux drivers' files."""
+    numbering = gpu.get("numbering") if isinstance(gpu, dict) else None
+    return numbering in (GPU_NUMBERING_NVIDIA_SMI, GPU_NUMBERING_DRIVER)
+
+
+def load_gpu_entry(gpus, config: Optional[dict] = None, *,
+                   quiet: bool = True) -> Optional[dict]:
+    """The entry of reading *gpus* that the load device's VRAM figures come from,
+    or None when it cannot be told. A reading numbered by torch, nvidia-smi or
+    llama.cpp is matched by :func:`resolve_load_gpu_index`. A reading numbered by
+    the Linux driver files (:data:`GPU_NUMBERING_DRIVER`) cannot be matched to a
+    configured device number: with one card the answer is that card, with several
+    and a GPU choice saved it is None, else the first entry, the card with the most
+    VRAM."""
+    from localm.config import load_config
+    cfg = config if config is not None else load_config()
+    entries = [g for g in gpus or [] if isinstance(g, dict)]
+    if _driver_numbered(entries):
+        if len(entries) > 1 and _device_choice_configured(cfg):
+            return None
+        return entries[0]
+    idx = resolve_load_gpu_index(cfg, gpus=gpus, quiet=quiet)
+    return next((g for g in entries if g.get("index") == idx), None)
+
+
+def load_gpu_total(gpus, config: Optional[dict] = None) -> Optional[int]:
+    """The total VRAM of the load device in reading *gpus* (:func:`load_gpu_entry`),
+    or None when it cannot be told."""
+    entry = load_gpu_entry(gpus, config)
+    return entry.get("total") if entry else None
+
+
+def _driver_numbered(gpus) -> bool:
+    """True when an entry of *gpus* is numbered by the Linux drivers' files
+    (:data:`GPU_NUMBERING_DRIVER`)."""
+    return any(isinstance(g, dict) and g.get("numbering") == GPU_NUMBERING_DRIVER
+               for g in gpus or [])
+
+
+def _index_space_unmatched(gpus) -> bool:
+    """True when the device numbers a user configured (llama.cpp's or torch's)
+    cannot be checked against *gpus*: the runtime's own numbering is opaque to
+    list_gpus(), or *gpus* carries the Linux drivers' own numbering."""
+    return _native_gpu_index_space_is_opaque() or _driver_numbered(gpus)
+
+
+def _own_numbering_text(gpus) -> str:
+    """Why the numbers of the entries of *gpus* cannot be matched to torch's: the
+    sentence naming who numbers them (nvidia-smi, else the Linux drivers' files)."""
+    if any(isinstance(g, dict) and g.get("numbering") == GPU_NUMBERING_NVIDIA_SMI
+           for g in gpus or []):
+        return "nvidia-smi numbers the GPUs its own way"
+    return "the GPU drivers' own files number the GPUs their own way"
 
 # torch's device number of each PCI bus, from the last torch reading in which
 # every GPU reported a distinct bus. Guarded by _gpu_probe_lock.
@@ -2668,7 +2761,8 @@ def nvidia_smi_used_by_bus() -> dict[int, tuple[int, int]]:
         return {}
 
 
-def fresh_device_readings(devices: list, *, nvidia_smi=None) -> list | None:
+def fresh_device_readings(devices: list, *, nvidia_smi=None,
+                          linux_cards: list | None = None) -> list | None:
     """Copies of *devices* (a list_gpus() reading) with each device's ``free`` and
     ``free_scope`` re-read from sources that never import torch, or None when any
     device that reports ``free`` has no such source, or none reports ``free``.
@@ -2676,7 +2770,10 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None) -> list | None:
     Sources, in order: the Windows ADL/PDH device-global reading
     (:func:`localm.gpu_usage.device_global_used_bytes`), then nvidia-smi matched
     on the device's ``pci_bus_id`` (*nvidia_smi*, default
-    :func:`nvidia_smi_used_by_bus`). The re-read ``free`` is device-global and
+    :func:`nvidia_smi_used_by_bus`), then on Linux the drivers' own files matched
+    on the same bus number (*linux_cards*, default
+    :func:`localm.linux_gpus.read_cards`; read only when a device is still
+    unmatched). The re-read ``free`` is device-global and
     tagged ``FREE_SCOPE_DEVICE``. A device without ``free`` is returned as it was."""
     from localm import gpu_usage
     fresh = [dict(d) for d in devices]
@@ -2695,6 +2792,13 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None) -> list | None:
             if (d["index"] not in used and isinstance(bus, int)
                     and not isinstance(bus, bool) and bus in boards):
                 used[d["index"]] = boards[bus][1]
+    if any(d["index"] not in used for d in wanted) and sys.platform.startswith("linux"):
+        for d in wanted:
+            if d["index"] in used:
+                continue
+            u = _linux_used_by_bus(d.get("pci_bus_id"), linux_cards)
+            if u is not None:
+                used[d["index"]] = u
     for d in wanted:
         u = used.get(d["index"])
         if u is None:
@@ -2703,6 +2807,23 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None) -> list | None:
         d["free"] = max(0, min(total, total - int(u)))
         d["free_scope"] = FREE_SCOPE_DEVICE
     return fresh
+
+def _linux_used_by_bus(bus, cards: list | None) -> int | None:
+    """Used VRAM in bytes of the Linux card on PCI bus number *bus*, or None when
+    no card with that number alone has a reading. *cards* is a
+    :func:`localm.linux_gpus.read_cards` result, read now when None."""
+    if not isinstance(bus, int) or isinstance(bus, bool):
+        return None
+    try:
+        from localm import linux_gpus
+        if cards is None:
+            cards = linux_gpus.read_cards(nvml=_nvml_wanted(), load=False)
+        card = linux_gpus.unique_bus_cards(cards).get(bus)
+    except Exception as e:
+        logger.debug("device used VRAM from the Linux driver files unavailable: %s", e)
+        return None
+    return card.used if card is not None else None
+
 
 # Probe budget below which a COLD (not-yet-opened) device-global source is skipped
 # rather than risk overrunning the probe deadline. The cold open costs about
@@ -3159,7 +3280,7 @@ def resolve_main_gpu_index(configured, *, gpus: Optional[list] = None,
     # when the active backend's index space is opaque to list_gpus() (vulkan
     # or sycl): a non-empty result here does not mean it is authoritative for
     # THIS backend's index space.
-    if gpus and not _native_gpu_index_space_is_opaque() and not any(
+    if gpus and not _index_space_unmatched(gpus) and not any(
             g.get("index") == idx for g in gpus):
         (logger.debug if quiet else logger.warning)(
             "main_gpu_index=%d does not match any of the %d GPU(s) detected "
@@ -3286,7 +3407,7 @@ def resolve_gpu_split(configured_indices, configured_ratios=None, *,
 
     if gpus is None:
         gpus = list_gpus()
-    if gpus and not _native_gpu_index_space_is_opaque():
+    if gpus and not _index_space_unmatched(gpus):
         known = {g.get("index") for g in gpus}
         valid = [i for i in deduped if i in known]
         dropped = [i for i in deduped if i not in known]
@@ -3359,7 +3480,7 @@ def single_gpu_index(configured_indices, *, gpus: Optional[list] = None,
         return None
     if gpus is None:
         gpus = list_gpus()
-    if gpus and not _native_gpu_index_space_is_opaque() and not any(
+    if gpus and not _index_space_unmatched(gpus) and not any(
             g.get("index") == idx for g in gpus):
         log("gpu_split_indices names device %d, which is not one of the %d "
             "GPU(s) detected right now; ignoring it", idx, len(gpus))
@@ -3411,7 +3532,11 @@ def resolve_load_gpu_index(config: Optional[dict] = None, *,
     3. :func:`resolve_main_gpu_index` of the configured ``main_gpu_index``.
 
     *gpus*, when given, is the reading every step validates against. With
-    *quiet* the warnings of steps 1 and 3 are logged at DEBUG."""
+    *quiet* the warnings of steps 1 and 3 are logged at DEBUG. The answer is a
+    device number of torch or llama.cpp, so it is never taken from a reading
+    numbered by the Linux driver files (:data:`GPU_NUMBERING_DRIVER`): step 2 skips
+    such a reading, and a configured number comes back unchanged. To pick the
+    entry of a reading, use :func:`load_gpu_entry`."""
     from localm.config import load_config
     cfg = config if config is not None else load_config()
     configured = cfg.get("gpu_split_indices")
@@ -3419,7 +3544,8 @@ def resolve_load_gpu_index(config: Optional[dict] = None, *,
     if single is not None:
         return single
     if not configured and cfg.get("main_gpu_index") is None:
-        lone = _lone_discrete_gpu_index(gpus if gpus is not None else last_gpu_reading())
+        own = gpus if gpus is not None else last_gpu_reading()
+        lone = None if _driver_numbered(own) else _lone_discrete_gpu_index(own)
         if lone is not None and not _native_gpu_index_space_is_opaque():
             return lone
     return resolve_main_gpu_index(cfg.get("main_gpu_index"), gpus=gpus, quiet=quiet)
@@ -3964,9 +4090,8 @@ def resolve_auto_split_ratios(config: Optional[dict] = None, *,
             if status != GPU_PROBE_OK:
                 return _fallback(
                     f"no fresh per-device VRAM reading (probe status {status})")
-        if any(g.get("numbering") == GPU_NUMBERING_NVIDIA_SMI for g in gpus or []):
-            return _fallback("torch did not answer, and nvidia-smi numbers the GPUs "
-                             "its own way")
+        if any(_own_numbering(g) for g in gpus or []):
+            return _fallback(f"torch did not answer, and {_own_numbering_text(gpus)}")
         by_index = {g.get("index"): g for g in gpus}
         for i in idx_list:
             g = by_index.get(i)
@@ -4278,6 +4403,17 @@ def _vram_info_from(gpus: list, status, config: Optional[dict] = None) -> dict:
     def _ret(info: dict):
         return info
 
+    if gpus and _driver_numbered(gpus):
+        cfg = config if config is not None else load_config()
+        g = load_gpu_entry(gpus, cfg)
+        if g is None:
+            return _ret({})
+        out = {"total": g["total"]}
+        if g.get("free") is not None:
+            out["free"] = g["free"]
+            if g.get("free_scope") is not None:
+                out["free_scope"] = g["free_scope"]
+        return _ret(out)
     if gpus:
         idx = resolve_load_gpu_index(config if config is not None else load_config(),
                                      gpus=gpus, quiet=True)
@@ -4464,6 +4600,12 @@ def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
     def _ret(info: dict):
         return (info, status) if return_status else info
 
+    if _driver_numbered(gpus):
+        # A configured split names torch or llama.cpp devices; these cards carry
+        # the drivers' own numbers, so no split can be summed from them.
+        if combined_only:
+            return _ret({})
+        return _vi()
     pairs = resolve_gpu_split(
         cfg.get("gpu_split_indices"), cfg.get("gpu_split_ratios"), gpus=gpus)
     by_index = {g.get("index"): g for g in gpus}
@@ -4839,8 +4981,9 @@ def _torch_split_slots(kept: list, every: list, *, check_runtime: bool = True,
     every kept device is discrete (with a device-global free reading, when
     *check_free_scope*); with *check_runtime*, also when
     :func:`_registry_mismatch` finds no mismatch."""
-    if any(d.get("source") == GPU_SOURCE_NVIDIA_SMI for d in every):
-        return None, "the GPU readings came from nvidia-smi, whose numbering is its own"
+    if any(d.get("source") in (GPU_SOURCE_NVIDIA_SMI, GPU_SOURCE_LINUX_DRM) for d in every):
+        return None, ("the GPU readings came from nvidia-smi or the Linux drivers' files, "
+                      "whose numbering is their own")
     indices = sorted(d.get("index") for d in every if isinstance(d.get("index"), int))
     if indices != list(range(len(every))):
         return None, (f"torch did not report every GPU (indices "
@@ -5099,11 +5242,10 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
             if status != GPU_PROBE_OK or not readings:
                 return None, f"no fresh GPU reading (probe status {status})"
             if ((chosen or cfg.get("main_gpu_index") is not None)
-                    and any(g.get("numbering") == GPU_NUMBERING_NVIDIA_SMI
-                            for g in readings)):
+                    and any(_own_numbering(g) for g in readings)):
                 return None, ("the GPU numbers in the settings cannot be matched to "
                               "the cards right now: torch did not answer, and "
-                              "nvidia-smi numbers the GPUs its own way")
+                              + _own_numbering_text(readings))
             kept = _llama_visible_torch_devices(readings)
             if chosen:
                 by_index = {g.get("index"): g for g in readings}
@@ -5598,6 +5740,8 @@ def resolve_preferred_device(config: Optional[dict] = None, *,
     if not _device_choice_configured(cfg):
         return None                 # nothing configured: do not invent a device
     devices = gpus if gpus is not None else list_gpus()
+    if _driver_numbered(devices):
+        return None                 # the Linux driver files' numbers are not torch's
     by_index = {g.get("index"): g for g in devices}
     if not by_index:
         # No torch-visible device at all, so any index we named would be a guess in an
@@ -5689,9 +5833,8 @@ def hf_gpu_order(config: Optional[dict] = None, *,
             if status != GPU_PROBE_OK:
                 return _not_applied(f"no fresh GPU reading, probe status {status}")
         reading = list(gpus or [])
-        if any(g.get("numbering") == GPU_NUMBERING_NVIDIA_SMI for g in reading):
-            return _not_applied("torch did not answer, and nvidia-smi numbers the "
-                                "GPUs its own way")
+        if any(_own_numbering(g) for g in reading):
+            return _not_applied(f"torch did not answer, and {_own_numbering_text(reading)}")
         present = {g.get("index") for g in reading}
         kept = [i for i in order if i in present]
         if len(kept) < 2 or kept == sorted(kept):

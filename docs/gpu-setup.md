@@ -518,10 +518,68 @@ The live GPU stats localm shows (VRAM and load percent) work on AMD and Intel
 now, not only NVIDIA: NVIDIA reads `nvidia-smi`; AMD reads the driver's own ADL
 sensor for whole-card load (so it is not fooled by ROCm/HIP compute, which does
 not show up on the generic Windows GPU-engine counters); everything else on
-Windows falls back to those generic counters. This is Windows-first: on Linux
-only the NVIDIA reading is currently available. VRAM readings are corrected the
+Windows falls back to those generic counters. VRAM readings are corrected the
 same way, since AMD's own driver query under-reports free VRAM by only counting
 what the current process itself has allocated.
+
+### Where the figures come from on Linux
+
+On Linux every figure of the status bar (CPU, RAM, GPU load, VRAM), of `localm
+gpus`, `localm doctor`, the bug report and the MCP `system_stats` tool is read
+from the graphics driver's own files. That needs no PyTorch, no root and no
+helper program, and it works whether torch is missing, built for another
+vendor or not answering. Each card is paired by its PCI address. All figures
+are the whole card's, counting every program that uses it.
+
+| Card | VRAM total and used | GPU load |
+|---|---|---|
+| AMD (`amdgpu`) | `mem_info_vram_total`, `mem_info_vram_used` | `gpu_busy_percent` |
+| Intel (`xe`, `i915`) | the driver's memory-region query on the render node (`/dev/dri/renderD*`) | the time the GPU was not idle: `gtidle/idle_residency_ms` (xe), `rc6_residency_ms` (i915) |
+| NVIDIA | `nvidia-smi`; without it NVML (`libnvidia-ml.so.1`, shipped with the driver) | `nvidia-smi`; without it NVML |
+
+What the drivers do not offer is left out, never guessed:
+
+- **Intel `i915` shows the total VRAM only.** The driver hands out used VRAM
+  only to a process with `CAP_PERFMON`.
+- **Intel cards without dedicated VRAM** (integrated graphics) have no VRAM
+  figure: they use system memory. Their load is still shown.
+- **A user who may not open the render node** (`/dev/dri/renderD*`, group
+  `render`) gets no Intel VRAM figure; the debug log says so once.
+- **AMD integrated graphics (APUs)** are recognised by the driver's own flag, read
+  from the render node (`/dev/dri/renderD*`). Their memory is the part reserved in
+  the BIOS plus the system memory the GPU can map (`mem_info_gtt_total`), which is
+  what the Vulkan runtime counts; the reserved part alone is never used as the
+  card's size. An APU beside a discrete AMD card is listed after it, and the status
+  bar, the fit badges and the GPU choice use the discrete card.
+- **If the render node cannot be opened**, an AMD card cannot be told from an APU by
+  the flag. A card that has `mem_busy_percent` (the kernel hides it on an APU) is
+  taken as a discrete card; one without it gets no memory figure, because its VRAM
+  file could be only the small reserved part. The debug log says which, once. Add
+  the user to the `render` group to get the figure.
+- **The Intel load is "not idle", not "busy engines".** Per-engine busy needs
+  root.
+- **The open-source `nouveau` driver** offers no VRAM or load file; the card is
+  listed without figures.
+- **A card that is asleep** (runtime power management) is shown as idle and its
+  files are not read where reading would wake it. A card localm has never read is
+  woken once to learn its memory, and a card that sleeps keeps its last figures.
+- **A card with runtime power management is read slowly on purpose.** Every read
+  of an awake card counts as use and delays its sleep by the autosuspend delay, so
+  localm reads such a card (typically a laptop's graphics card) no more often than
+  that delay plus a second; the status bar shows the last figure in between.
+  Memory figures that cost nothing to read are read every time.
+
+With two or more cards the status bar shows one row per card, with the load of
+that card. Without a torch reading the cards are ordered by VRAM, largest first,
+which is the order `localm gpus` shows; these numbers are not the device numbers
+of torch or llama.cpp. Settings > Model locks the GPU pickers while the cards are
+read this way, and a saved GPU choice is not matched to these cards: the status bar
+and the fit checks then use the card with the most VRAM.
+
+A reading that fails once keeps the last good figure for a minute; one that
+stays gone is dropped and the debug log says why. CPU and RAM come from
+`/proc/stat` and `/proc/meminfo` when `psutil` is not installed, and RAM follows
+a memory limit set on a container.
 
 ## HuggingFace Transformers (PyTorch)
 

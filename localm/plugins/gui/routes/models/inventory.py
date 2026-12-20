@@ -858,10 +858,13 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
 
         gpus, probe_status, index_space = await loop.run_in_executor(
             get_plugin_executor(), _read_devices)
-        from localm.discover import GPU_NUMBERING_NVIDIA_SMI
+        from localm.discover import GPU_NUMBERING_DRIVER, GPU_NUMBERING_NVIDIA_SMI
         if index_space is None and any(isinstance(g, dict) and g.get("numbering")
                                        == GPU_NUMBERING_NVIDIA_SMI for g in gpus):
             index_space = "nvidia-smi"
+        if index_space is None and any(isinstance(g, dict) and g.get("numbering")
+                                       == GPU_NUMBERING_DRIVER for g in gpus):
+            index_space = "driver"
         out = {"gpus": gpus,
                "probe_status": probe_status,
                "main_gpu_index": cfg.get("main_gpu_index"),

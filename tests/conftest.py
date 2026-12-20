@@ -1041,6 +1041,19 @@ def _neutralise_quick_vram_seed(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _neutralise_linux_driver_files(monkeypatch):
+    """localm.linux_gpus.read_cards() reads the host's /sys/class/drm. Hardware-free
+    tests must not see the host's cards, so it answers nothing unless a test
+    installs its own reader (tests/test_linux_gpus.py calls the real function
+    through the reference it took at import time)."""
+    from localm import linux_gpus
+    monkeypatch.setattr(linux_gpus, "read_cards", lambda *a, **k: [])
+    linux_gpus.reset_state()
+    yield
+    linux_gpus.reset_state()
+
+
+@pytest.fixture(autouse=True)
 def _neutralise_backend_vram_query():
     """loader.gpu_memory() reads the ACTIVE ggml backend's free VRAM (the signal
     GgufBackend._free_vram_bytes prefers). Once a real_gguf-gated test has RUN

@@ -2648,7 +2648,7 @@ def gpus_cmd():
     if not gpus:
         if status == discover.GPU_PROBE_OK:
             console.print("[dim]No GPUs detected (or VRAM detection is unavailable - "
-                          "no torch, no nvidia-smi).[/dim]")
+                          "no torch, no nvidia-smi, no GPU driver files).[/dim]")
         else:
             console.print(
                 "[yellow]GPU detection timed out[/yellow] before the driver "
@@ -2657,7 +2657,7 @@ def gpus_cmd():
                 "the driver is usually warm on a second try.")
         return
     # In nvidia-smi's own numbering the saved numbers cannot be paired with a card.
-    unmatched = any(g.get("numbering") == discover.GPU_NUMBERING_NVIDIA_SMI for g in gpus)
+    unmatched = any(discover._own_numbering(g) for g in gpus)
     for g in gpus:
         markers = []
         if not unmatched and g["index"] == configured:

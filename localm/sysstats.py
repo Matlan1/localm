@@ -100,30 +100,87 @@ class _CpuMeter:
 _cpu_meter = _CpuMeter()
 
 
-def _cpu_ram() -> dict:
-    """{"cpu": {...}, "ram": {...}} via psutil, or {} when psutil is absent."""
+_PROC_STAT = Path("/proc/stat")
+
+_PROC_STAT_FIELDS = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal",
+                     "guest", "guest_nice")
+
+
+def _proc_stat_times(path: Path = _PROC_STAT, tick: float | None = None):
+    """The aggregate ``cpu`` line of a ``/proc/stat``-format file at *path* as a
+    namedtuple shaped like ``psutil.cpu_times()`` (seconds), or None when it
+    cannot be read or has no such line. The kernel counts in clock ticks of
+    *tick* seconds-per-second (``SC_CLK_TCK`` when None)."""
+    import collections
+    try:
+        text = path.read_text(encoding="ascii", errors="replace")
+        if tick is None:
+            tick = float(os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError, AttributeError):
+        return None
+    for line in text.splitlines():
+        parts = line.split()
+        if parts and parts[0] == "cpu":
+            try:
+                values = [int(p) / tick for p in parts[1:1 + len(_PROC_STAT_FIELDS)]]
+            except ValueError:
+                return None
+            if len(values) < 4:
+                return None
+            values += [0.0] * (len(_PROC_STAT_FIELDS) - len(values))
+            return collections.namedtuple("ProcStatTimes", _PROC_STAT_FIELDS)(*values)
+    return None
+
+
+def _cpu_times():
+    """The CPU time counters: psutil's, else on Linux the kernel's own
+    (:func:`_proc_stat_times`), else None."""
     try:
         import psutil
-    except Exception:
-        return {}
+        return psutil.cpu_times()
+    except Exception as e:
+        if not sys.platform.startswith("linux"):
+            return None
+        times = _proc_stat_times(_PROC_STAT)
+        if times is None:
+            from localm.debuglog import logger
+            logger.debug("cpu stats: neither psutil (%s) nor /proc/stat can be read", e)
+        return times
+
+
+def _cpu_ram() -> dict:
+    """{"cpu": {...}, "ram": {...}}. On Linux, CPU % from :func:`_cpu_times` and RAM
+    from :func:`system_ram` (which works without psutil and honours a container's
+    memory limit); elsewhere both from psutil, or {} when psutil is absent. Each
+    field is absent when it cannot be read."""
+    linux = sys.platform.startswith("linux")
     out: dict = {}
     try:
         # CPU% is derived from our own previous snapshot over a real window, not
         # from psutil's since-last-call global. Non-blocking: cpu_times() is an
         # instantaneous read. The first poll has no baseline, so pct is None and
         # the CPU field is omitted rather than fabricated.
-        pct = _cpu_meter.percent(psutil.cpu_times(), time.monotonic())
+        if linux:
+            times = _cpu_times()
+        else:
+            import psutil
+            times = psutil.cpu_times()
+        pct = _cpu_meter.percent(times, time.monotonic()) if times is not None else None
         if pct is not None:
             out["cpu"] = {"percent": pct}
     except Exception:
         pass
     try:
-        vm = psutil.virtual_memory()
-        out["ram"] = {
-            "used": int(vm.total - vm.available),
-            "total": int(vm.total),
-            "percent": round(float(vm.percent), 1),
-        }
+        if linux:
+            total, available = system_ram()
+        else:
+            import psutil
+            vm = psutil.virtual_memory()
+            total, available = int(vm.total), int(vm.available)
+        if total and available is not None:
+            used = max(0, int(total) - int(available))
+            out["ram"] = {"used": used, "total": int(total),
+                          "percent": round(used / int(total) * 100, 1)}
     except Exception:
         pass
     return out
@@ -613,6 +670,9 @@ _vram_full_at: float | None = None  # monotonic time of the last list_gpus()-dri
                                     # until one has, and again after one that did not.
 _full_status = threading.local()    # .value: probe status of the calling thread's
                                     # last _compute_vram() reading.
+_vram_good_at: float | None = None  # monotonic time of the last reading that had a total.
+_VRAM_HOLD_S = 60.0                 # how long a reading that found nothing is answered
+                                    # by the last one that had a total.
 
 
 _VRAM_PROBE_JOIN_S = 30.0   # list_gpus() bounds a probe at 15 s (_GPU_PROBE_DEADLINE)
@@ -651,13 +711,14 @@ def _reset_vram_probe_cache() -> None:
     ``RuntimeError`` naming the thread when one is still running after that."""
     global _vram_last, _vram_last_at, _vram_inflight, _vram_probe_epoch
     global _vram_ready, _vram_last_is_seed, _vram_full_at, _vram_devices_shown
-    global _vram_probe_claim, _vram_last_claim, _vram_force_full
+    global _vram_probe_claim, _vram_last_claim, _vram_force_full, _vram_good_at
     _join_vram_probes()
     with _vram_lock:
         _vram_force_full = False
         _vram_probe_claim = 0
         _vram_last_claim = 0
         _vram_full_at = None
+        _vram_good_at = None
         _vram_devices_shown = None
         _vram_last = None
         _vram_last_is_seed = False
@@ -667,18 +728,34 @@ def _reset_vram_probe_cache() -> None:
         _vram_ready = threading.Event()
 
 
+def _held_vram(previous: dict | None, good_at: float | None, computed: dict) -> dict | None:
+    """*previous* (a reading with a ``vram`` section) when *computed* has none and
+    *previous* is at most :data:`_VRAM_HOLD_S` old, else None. Past that age the
+    figure is gone and the debug log says so once."""
+    if (not sys.platform.startswith("linux") or computed.get("vram") or not previous
+            or not previous.get("vram") or good_at is None):
+        return None
+    if time.monotonic() - good_at <= _VRAM_HOLD_S:
+        return previous
+    from localm.debuglog import logger
+    logger.debug("_vram: no VRAM reading for %.0f s; the meter drops its figure",
+                 time.monotonic() - good_at)
+    return None
+
+
 def _quick_vram() -> dict:
     """``{"total", "used", "percent"}`` from sources that never touch torch or
     the native runtime, or ``{}`` when they cannot give an unambiguous answer.
 
-    Windows only: the display-adapter registry's total plus the ADL/PDH
+    On Linux: the drivers' own files (:func:`_quick_vram_linux`). On Windows: the display-adapter registry's total plus the ADL/PDH
     device-global used figure, accepted only when
     :func:`localm.gpu_usage.device_global_used_bytes` can pair them with that
     one adapter (exactly one AMD adapter, or exactly one WDDM instance). A box
     where the pairing is a guess answers ``{}`` and waits for the full probe.
     Costs well under a second even cold, against several seconds for the torch
     probe behind :func:`_compute_vram`."""
-    import sys
+    if sys.platform.startswith("linux"):
+        return _quick_vram_linux()
     if sys.platform != "win32":
         return {}
     from localm import discover, gpu_usage
@@ -691,6 +768,30 @@ def _quick_vram() -> dict:
     total = int(entry["total"])
     used = max(0, min(total, int(used)))
     return {"total": total, "used": used, "percent": round(used / total * 100, 1)}
+
+
+def _quick_vram_linux() -> dict:
+    """``{"total", "used"?, "percent"?}`` of the card :func:`localm.discover.vram_info`
+    would pick, from the Linux drivers' own files (:mod:`localm.linux_gpus`), or
+    ``{}`` when no card offers a VRAM total. Used and percent are present when
+    the driver gives used VRAM."""
+    from localm import discover, linux_gpus
+    cards = linux_gpus.read_cards(nvml=discover._nvml_wanted(), load=False)
+    if any(c.driver == linux_gpus.DRIVER_NVIDIA and not c.total for c in cards):
+        return {}
+    entries = discover._linux_driver_gpus(cards)
+    if not entries:
+        return {}
+    info = discover._vram_info_from(entries, discover.GPU_PROBE_OK)
+    total = info.get("total")
+    if not total:
+        return {}
+    out: dict = {"total": int(total)}
+    if info.get("free") is not None:
+        used = max(0, int(total) - int(info["free"]))
+        out["used"] = used
+        out["percent"] = round(used / int(total) * 100, 1)
+    return out
 
 
 def _compute_vram() -> dict:
@@ -714,6 +815,11 @@ def _compute_vram() -> dict:
     from localm.discover import vram_capacity
     info, status = vram_capacity(return_status=True, wait_for_inflight=True)
     _full_status.value = status
+    if not info.get("total"):
+        from localm.discover import _driver_numbered, _vram_info_from, last_known_gpus
+        gpus = last_known_gpus()
+        if _driver_numbered(gpus):
+            info = _vram_info_from(gpus, status, {})
     return _shape_vram(info, status)
 
 
@@ -791,6 +897,9 @@ def _shape_vram(info: dict, status, devices: list | None = None) -> dict:
                 u = max(0, int(t) - int(g["free"]))
                 d["used"] = u
                 d["percent"] = round(u / int(t) * 100, 1)
+            load = _card_load(g.get("pci_bus_id"))
+            if load is not None:
+                d["gpu_percent"] = load
             devices.append(d)
         # Only worth sending when it says something the aggregate does not.
         if len(devices) > 1:
@@ -908,7 +1017,7 @@ def _vram_probe(my_epoch: int) -> None:
     means :func:`_reset_vram_probe_cache` retired it in the meantime, so its
     reading is discarded instead of racing whatever probe holds the slot now."""
     global _vram_inflight, _vram_last, _vram_last_at, _vram_last_is_seed
-    global _vram_full_at, _vram_last_claim
+    global _vram_full_at, _vram_last_claim, _vram_good_at
     with _vram_lock:
         first_ever = _vram_last is None
     if first_ever:
@@ -923,6 +1032,7 @@ def _vram_probe(my_epoch: int) -> None:
                 if _vram_probe_epoch == my_epoch and _vram_last is None:
                     _vram_last = {"vram": quick}
                     _vram_last_is_seed = True
+                    _vram_good_at = time.monotonic()
     computed = None
     full_status = None
     try:
@@ -949,7 +1059,10 @@ def _vram_probe(my_epoch: int) -> None:
             _vram_last = {"vram": {"total": _vram_last["vram"]["total"]}}
             _vram_last_is_seed = False
         elif computed is not None:
-            _vram_last = computed
+            held = _held_vram(_vram_last, _vram_good_at, computed)
+            _vram_last = held if held is not None else computed
+        if computed and computed.get("vram"):
+            _vram_good_at = time.monotonic()
         _vram_last_at = time.monotonic()
         _vram_last_claim = _vram_probe_claim
         _vram_inflight = False
@@ -1073,6 +1186,54 @@ _gpu_util_last: float | None = None      # last successfully read percent
 _gpu_util_last_at: float | None = None   # monotonic time of the last COMPLETED
                                          # attempt, success or failure, so a
                                          # no-nvidia-smi box is throttled too
+_gpu_util_good_at: float | None = None   # monotonic time of the last reading that had a figure
+_gpu_busy_by_bus: dict = {}              # PCI bus number -> load percent of that card
+_gpu_util_drop_told = False                # the debug line about a dropped figure was written
+_GPU_UTIL_HOLD_S = 60.0                  # Linux: how long the last figure stands when the
+                                         # source stops answering
+
+
+def _linux_gpu_load() -> tuple:
+    """``(busiest card's load or None, {bus number: load})`` of the Linux cards,
+    from the drivers' own files (:mod:`localm.linux_gpus`). Never raises."""
+    try:
+        from localm import discover, linux_gpus
+        cards = linux_gpus.read_cards(nvml=discover._nvml_wanted(), memory=False)
+        return linux_gpus.whole_machine_load(cards), linux_gpus.card_loads(cards)
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.debug("_gpu_util: the Linux driver files could not be read (%s: %s)",
+                     type(e).__name__, e)
+        return None, {}
+
+
+def _card_load(bus) -> float | None:
+    """The load percent of the card on PCI bus number *bus* from the last Linux
+    reading, or None."""
+    if not isinstance(bus, int) or isinstance(bus, bool):
+        return None
+    with _gpu_util_lock:
+        fresh = (_gpu_util_good_at is not None
+                 and time.monotonic() - _gpu_util_good_at <= _GPU_UTIL_HOLD_S)
+        return _gpu_busy_by_bus.get(bus) if fresh else None
+
+
+def _gpu_util_current() -> float | None:
+    """The last GPU load figure. On Linux a figure older than
+    :data:`_GPU_UTIL_HOLD_S` is dropped (and the debug log says so once)."""
+    with _gpu_util_lock:
+        last, good_at = _gpu_util_last, _gpu_util_good_at
+    if last is None or not sys.platform.startswith("linux") or good_at is None:
+        return last
+    if time.monotonic() - good_at <= _GPU_UTIL_HOLD_S:
+        return last
+    from localm.debuglog import logger
+    global _gpu_util_drop_told
+    if not _gpu_util_drop_told:
+        _gpu_util_drop_told = True
+        logger.debug("_gpu_util: no GPU load reading for %.0f s; the meter drops its figure",
+                     time.monotonic() - good_at)
+    return None
 
 
 def _gpu_util_probe() -> None:
@@ -1088,7 +1249,8 @@ def _gpu_util_probe() -> None:
     thread - can hang past the stated 4s indefinitely, leaving
     ``_gpu_util_inflight`` stuck True forever. The reading then freezes at its
     last value; nothing user-facing blocks."""
-    global _gpu_util_inflight, _gpu_util_last, _gpu_util_last_at
+    global _gpu_util_inflight, _gpu_util_last, _gpu_util_last_at, _gpu_util_good_at
+    global _gpu_busy_by_bus, _gpu_util_drop_told
     import subprocess
     from localm import sysprog
     pct = None
@@ -1102,16 +1264,26 @@ def _gpu_util_probe() -> None:
             pct = round(float(p.stdout.strip().splitlines()[0].strip()), 1)
     except Exception:
         pass
+    loads = None
+    if sys.platform.startswith("linux"):
+        driver_pct, loads = _linux_gpu_load()
+        if pct is None:
+            pct = driver_pct
     with _gpu_util_lock:
         if pct is not None:
             _gpu_util_last = pct
+            _gpu_util_good_at = time.monotonic()
+            _gpu_util_drop_told = False
+        if loads is not None:
+            _gpu_busy_by_bus = loads
         _gpu_util_last_at = time.monotonic()
         _gpu_util_inflight = False
 
 
 def _gpu_util() -> dict:
-    """{"gpu": {"percent": N}} via nvidia-smi (NVIDIA), or {} on any other box
-    or before the first reading has landed.
+    """{"gpu": {"percent": N}} via nvidia-smi (NVIDIA), on Linux without it the
+    drivers' own files (:mod:`localm.linux_gpus`: the busiest card's load), or {}
+    on any other box or before the first reading has landed.
 
     The non-NVIDIA path is PER VENDOR, not one shared counter. Source order:
     nvidia-smi where it exists, then ADL's own whole-GPU activity sensor on AMD,
@@ -1136,7 +1308,7 @@ def _gpu_util() -> dict:
         if stale and not _gpu_util_inflight:
             _gpu_util_inflight = True
             start_probe = True
-        last = _gpu_util_last
+    last = _gpu_util_current()
     if start_probe:
         try:
             threading.Thread(target=_gpu_util_probe, name="localm-gpu-util-probe",
@@ -1232,7 +1404,7 @@ def cached_stats() -> dict:
     last = _vram_last
     if last:
         out.update(last)
-    util = _gpu_util_last
+    util = _gpu_util_current()
     if util is not None:
         out["gpu"] = {"percent": util}
     out.update(_conversion())
