@@ -175,7 +175,42 @@ def _check_gpu_driver() -> bool:
             first_line = out.splitlines()[0]
             console.print(f"  {_OK_SYM}  {label} GPU: {escape(first_line)}")
             return True
-    return False
+    return _check_linux_driver_cards()
+
+
+def _check_linux_driver_cards() -> bool:
+    """On Linux, list the graphics cards whose kernel driver is amdgpu, xe, i915 or
+    nvidia, read from the drivers' own files (:mod:`localm.linux_gpus`): name,
+    dedicated VRAM when the driver offers it. True when one is listed. Silent
+    off Linux and when there is none."""
+    import sys
+    if not sys.platform.startswith("linux"):
+        return False
+    from rich.markup import escape
+
+    from localm import discover, linux_gpus
+    try:
+        cards = linux_gpus.read_cards(nvml=discover._nvml_wanted())
+    except Exception as e:
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("doctor: the Linux driver files could not be read: %r", e)
+        return False
+    known = (linux_gpus.DRIVER_AMDGPU, linux_gpus.DRIVER_XE, linux_gpus.DRIVER_I915,
+             linux_gpus.DRIVER_NVIDIA)
+    found = False
+    for c in cards:
+        if c.driver not in known:
+            continue
+        found = True
+        gib = 1024 ** 3
+        if c.total:
+            mem = f", {c.total / gib:.1f} GB VRAM"
+        elif c.integrated:
+            mem = ", shares system memory"
+        else:
+            mem = ", VRAM size not offered by the driver"
+        console.print(f"  {_OK_SYM}  GPU ({c.driver}): {escape(c.name)}{mem}")
+    return found
 
 
 def _check_vram_torch() -> bool:

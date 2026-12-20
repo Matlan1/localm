@@ -1,0 +1,693 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Whole-card GPU figures on Linux, read from the kernel drivers' own files.
+
+Needs no torch, no root and no child process, and answers in milliseconds. Every
+figure is the card's own, counting every process, and is paired with its card by
+the PCI address the driver is bound to.
+
+Sources, per driver (the files are documented by the kernel in
+``Documentation/gpu/amdgpu`` and implemented in ``drivers/gpu/drm``):
+
+* ``amdgpu``: ``device/mem_info_vram_total`` and ``device/mem_info_vram_used``
+  (bytes), ``device/gpu_busy_percent`` (the SMU firmware's load of the whole
+  card). A card that is runtime-suspended refuses the load file with EPERM
+  without waking; that reads as 0 %.
+* ``xe`` and ``i915``: the memory-region query of the render node
+  (``DRM_IOCTL_XE_DEVICE_QUERY``, ``DRM_IOCTL_I915_QUERY``) for VRAM, and the
+  idle residency counter (xe ``gtidle/idle_residency_ms``, i915
+  ``gt/gt0/rc6_residency_ms``) for load: the share of time the GT was not idle.
+  i915 reports used VRAM only to a caller with CAP_PERFMON or CAP_SYS_ADMIN.
+  A card with no VRAM region is an integrated one: it has no dedicated VRAM.
+  Every Intel read that can wake the card (the residency counters, opening the
+  render node) happens only while ``power/runtime_status`` says ``active``.
+* ``nvidia`` without nvidia-smi: NVML (``libnvidia-ml.so.1``, shipped with the
+  driver) for name, memory and load.
+
+A figure the driver does not offer is ``None``, never a guess. Every path root and
+every system call is a field of :class:`Sources`, so a test can read a made-up tree.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import dataclasses
+import errno
+import os
+import re
+import struct
+import threading
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+from localm.debuglog import logger
+
+PCI_VENDOR_AMD = 0x1002
+PCI_VENDOR_INTEL = 0x8086
+PCI_VENDOR_NVIDIA = 0x10DE
+
+DRIVER_AMDGPU = "amdgpu"
+DRIVER_XE = "xe"
+DRIVER_I915 = "i915"
+DRIVER_NVIDIA = "nvidia"
+
+SOURCE_TAG = "linux-drm"
+
+_CARD_RE = re.compile(r"card(\d+)$")
+_PCI_ADDRESS_RE = re.compile(r"([0-9a-f]{4,8}):([0-9a-f]{2}):([0-9a-f]{2})\.([0-7])$", re.I)
+
+# Kernel interface constants, compiled from include/uapi/drm/{xe,i915}_drm.h.
+_XE_QUERY_MEM_REGIONS = 1
+_XE_CLASS_VRAM = 1
+_XE_DEVICE_QUERY_IOCTL = 0xC0286440
+_XE_DEVICE_QUERY_FMT = "<QIIQQQ"            # extensions, query, size, data, reserved[2]
+_XE_QUERY_HEADER = 8                        # num_mem_regions, pad
+_XE_REGION_SIZE = 88
+_XE_REGION_FMT = "<HHIQQ"                   # mem_class, instance, min_page_size, total_size, used
+
+_I915_QUERY_MEMORY_REGIONS = 4
+_I915_CLASS_DEVICE = 1
+_I915_QUERY_IOCTL = 0xC0106479
+_I915_QUERY_FMT = "<IIQ"                    # num_items, flags, items_ptr
+_I915_ITEM_FMT = "<QiIQ"                    # query_id, length, flags, data_ptr
+_I915_QUERY_HEADER = 16                     # num_regions, rsvd[3]
+_I915_REGION_SIZE = 88
+_I915_REGION_FMT = "<HHIQQ"                 # class, instance, rsvd0, probed_size, unallocated_size
+
+_CAP_SYS_ADMIN = 21
+_CAP_PERFMON = 38
+
+# Residency counters wrap or reset when the card is powered down; a window longer
+# than this is not trusted.
+_MAX_RESIDENCY_WINDOW_S = 120.0
+
+
+@dataclasses.dataclass
+class Sources:
+    """Where the readings come from. The defaults are the running system."""
+    drm_root: Path = Path("/sys/class/drm")
+    dev_dri: Path = Path("/dev/dri")
+    proc_status: Path = Path("/proc/self/status")
+    pci_ids: tuple = (Path("/usr/share/hwdata/pci.ids"), Path("/usr/share/misc/pci.ids"),
+                      Path("/var/lib/pciutils/pci.ids"))
+    ioctl: Optional[Callable] = None
+    open_node: Optional[Callable] = None
+    close_node: Optional[Callable] = None
+    nvml_loader: Optional[Callable] = None
+    clock: Callable = time.monotonic
+
+
+@dataclasses.dataclass(frozen=True)
+class Card:
+    """One graphics card the kernel lists under ``/sys/class/drm``.
+
+    ``total`` and ``used`` are bytes of dedicated video memory, ``busy`` the whole
+    card's load in percent; each is None when the driver offers no such figure or
+    it could not be read now. ``integrated`` is True or False only when the driver
+    proves it (an Intel card without a VRAM region), else None."""
+    address: str
+    bus: int
+    vendor: int
+    device_id: int
+    driver: str
+    name: str
+    total: Optional[int] = None
+    used: Optional[int] = None
+    busy: Optional[float] = None
+    integrated: Optional[bool] = None
+    asleep: bool = False
+
+
+_lock = threading.Lock()
+_noted: set = set()
+_memory_cache: dict = {}        # address -> {"total", "used", "integrated"}
+_residency: dict = {}           # address -> (monotonic seconds, residency ms)
+_nvml_state: dict = {}          # "lib": the loaded wrapper or None, "tried": bool
+_pci_name_cache: dict = {}
+
+
+def reset_state() -> None:
+    """Forget everything remembered between readings (test hook)."""
+    with _lock:
+        _noted.clear()
+        _memory_cache.clear()
+        _residency.clear()
+        _nvml_state.clear()
+        _pci_name_cache.clear()
+
+
+def _note_once(key: tuple, message: str, *args) -> None:
+    """Write *message* to the debug log the first time *key* is seen."""
+    with _lock:
+        if key in _noted:
+            return
+        _noted.add(key)
+    logger.debug(message, *args)
+
+
+def _read_text(path: Path) -> Optional[str]:
+    try:
+        return path.read_text(encoding="ascii", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def _read_uint(path: Path) -> Optional[int]:
+    """The non-negative integer (decimal, or 0x hex) in the file at *path*, or
+    None when it is missing, unreadable or not one."""
+    text = _read_text(path)
+    if not text:
+        return None
+    try:
+        value = int(text, 0)
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
+def _uevent_fields(device: Path) -> dict:
+    text = _read_text(device / "uevent") or ""
+    fields = {}
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key:
+            fields[key.strip()] = value.strip()
+    return fields
+
+
+def runtime_status(device: Path) -> Optional[str]:
+    """``active``, ``suspended``, ... from ``power/runtime_status`` of the PCI
+    device at *device*, or None when it is not there."""
+    return _read_text(device / "power" / "runtime_status")
+
+
+def _is_asleep(status: Optional[str]) -> bool:
+    return status in ("suspended", "suspending")
+
+
+def _vendor_name(vendor: int) -> str:
+    return {PCI_VENDOR_AMD: "AMD", PCI_VENDOR_INTEL: "Intel",
+            PCI_VENDOR_NVIDIA: "NVIDIA"}.get(vendor, f"PCI vendor {vendor:#06x}")
+
+
+def pci_ids_name(src: Sources, vendor: int, device_id: int) -> Optional[str]:
+    """The device name pci.ids lists for *vendor* and *device_id*, or None."""
+    key = (vendor, device_id)
+    with _lock:
+        if key in _pci_name_cache:
+            return _pci_name_cache[key]
+    found = None
+    want_vendor = f"{vendor:04x}"
+    want_device = f"{device_id:04x}"
+    for path in src.pci_ids:
+        try:
+            handle = open(path, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with handle:
+            in_vendor = False
+            for line in handle:
+                if line.startswith("#") or not line.strip():
+                    continue
+                if not line.startswith("\t"):
+                    if in_vendor:
+                        break
+                    in_vendor = line[:4].lower() == want_vendor
+                elif in_vendor and not line.startswith("\t\t"):
+                    if line[1:5].lower() == want_device:
+                        found = line[5:].strip()
+                        break
+        if found:
+            break
+    with _lock:
+        _pci_name_cache[key] = found
+    return found
+
+
+def _card_name(src: Sources, device: Path, vendor: int, device_id: int, address: str) -> str:
+    product = _read_text(device / "product_name")
+    if product:
+        return product
+    listed = pci_ids_name(src, vendor, device_id)
+    if listed:
+        return f"{_vendor_name(vendor)} {listed}"
+    return f"{_vendor_name(vendor)} GPU {address}"
+
+
+def _drm_cards(drm_root: Path) -> list:
+    """``(number, card directory)`` for each ``cardN`` entry of *drm_root*."""
+    try:
+        entries = list(drm_root.iterdir())
+    except OSError as e:
+        _note_once(("drm-root", str(drm_root)), "linux GPU stats: cannot list %s: %s", drm_root, e)
+        return []
+    out = []
+    for entry in entries:
+        m = _CARD_RE.match(entry.name)
+        if m:
+            out.append((int(m.group(1)), entry))
+    return sorted(out)
+
+
+def read_cards(src: Optional[Sources] = None, *, nvml: bool = True) -> list:
+    """Every card under ``src.drm_root``, each with the figures its driver offers
+    now, in card order. *nvml* False leaves NVIDIA cards without figures (nvidia-smi
+    answers for them). Never raises; a figure that cannot be read is None and the
+    reason is written to the debug log once."""
+    src = src or Sources()
+    cards = []
+    seen = set()
+    for _number, card_dir in _drm_cards(src.drm_root):
+        device = card_dir / "device"
+        fields = _uevent_fields(device)
+        slot = fields.get("PCI_SLOT_NAME") or ""
+        m = _PCI_ADDRESS_RE.match(slot)
+        if not m or slot in seen:
+            continue
+        seen.add(slot)
+        vendor = _read_uint(device / "vendor")
+        device_id = _read_uint(device / "device")
+        if vendor is None or device_id is None:
+            _note_once(("ids", slot), "linux GPU stats: %s has no readable vendor/device id", slot)
+            continue
+        try:
+            card = _read_one(src, card_dir, device, slot, int(m.group(2), 16), vendor, device_id,
+                             fields.get("DRIVER", ""), nvml)
+        except Exception as e:
+            _note_once(("read", slot, type(e).__name__),
+                       "linux GPU stats: reading %s failed (%s: %s)", slot, type(e).__name__, e)
+            continue
+        cards.append(card)
+    return cards
+
+
+def _read_one(src: Sources, card_dir: Path, device: Path, address: str, bus: int,
+              vendor: int, device_id: int, driver: str, nvml: bool = True) -> Card:
+    name = _card_name(src, device, vendor, device_id, address)
+    status = runtime_status(device)
+    asleep = _is_asleep(status)
+    total = used = busy = None
+    integrated: Optional[bool] = None
+    if driver == DRIVER_AMDGPU:
+        total = _read_uint(device / "mem_info_vram_total")
+        used = _read_uint(device / "mem_info_vram_used")
+        busy = _amdgpu_busy(device, address, status)
+        if total is None:
+            _note_once(("amd-total", address),
+                       "linux GPU stats: %s has no readable mem_info_vram_total", address)
+    elif driver in (DRIVER_XE, DRIVER_I915):
+        mem = _intel_memory(src, card_dir, device, address, driver, asleep)
+        total, used, integrated = mem["total"], mem["used"], mem["integrated"]
+        busy = _intel_busy(src, card_dir, device, address, driver, status)
+    elif driver == DRIVER_NVIDIA:
+        nv = _nvidia_read(src, address, asleep) if nvml else None
+        if nv is not None:
+            name = nv.get("name") or name
+            total, used, busy = nv["total"], nv["used"], nv["busy"]
+    else:
+        _note_once(("driver", address, driver),
+                   "linux GPU stats: %s is bound to %r, a driver that offers no VRAM or load "
+                   "file; no figures for it", address, driver or "no driver")
+    if total is not None and used is not None:
+        used = min(used, total)
+    return Card(address=address, bus=bus, vendor=vendor, device_id=device_id, driver=driver,
+                name=name, total=total or None, used=used if total else None, busy=busy,
+                integrated=integrated, asleep=asleep)
+
+
+# --- AMD ---------------------------------------------------------------------
+
+def _amdgpu_busy(device: Path, address: str, status: Optional[str]) -> Optional[float]:
+    """``gpu_busy_percent`` of the amdgpu card at *device*, 0.0 while the card is
+    runtime-suspended (the driver refuses the read with EPERM without waking it),
+    else None with the reason logged once."""
+    path = device / "gpu_busy_percent"
+    try:
+        text = path.read_text(encoding="ascii", errors="replace").strip()
+    except FileNotFoundError:
+        _note_once(("amd-busy-missing", address),
+                   "linux GPU stats: %s has no gpu_busy_percent file; no load figure", address)
+        return None
+    except OSError as e:
+        if e.errno == errno.EPERM and _is_asleep(status):
+            return 0.0
+        _note_once(("amd-busy", address, e.errno),
+                   "linux GPU stats: reading gpu_busy_percent of %s failed (%s)", address, e)
+        return None
+    if not text.isdigit() or int(text) > 100:
+        _note_once(("amd-busy-garbage", address),
+                   "linux GPU stats: gpu_busy_percent of %s holds %r, not a percentage",
+                   address, text[:40])
+        return None
+    return float(int(text))
+
+
+# --- Intel -------------------------------------------------------------------
+
+def _capabilities(src: Sources) -> Optional[int]:
+    text = _read_text(src.proc_status)
+    if not text:
+        return None
+    for line in text.splitlines():
+        if line.startswith("CapEff:"):
+            try:
+                return int(line.split(":", 1)[1].strip(), 16)
+            except ValueError:
+                return None
+    return None
+
+
+def _can_see_i915_used(src: Sources) -> bool:
+    caps = _capabilities(src)
+    if caps is None:
+        return False
+    return bool(caps >> _CAP_PERFMON & 1 or caps >> _CAP_SYS_ADMIN & 1)
+
+
+def _render_node(src: Sources, device: Path) -> Optional[Path]:
+    """The ``/dev/dri/renderD*`` node of the card at *device*."""
+    try:
+        names = sorted(p.name for p in (device / "drm").iterdir() if p.name.startswith("renderD"))
+    except OSError:
+        return None
+    return src.dev_dri / names[0] if names else None
+
+
+def _parse_xe_regions(data: bytes) -> tuple:
+    """``(total, used)`` over the VRAM regions of a ``drm_xe_query_mem_regions``
+    answer; ``(None, None)`` when it has none."""
+    (count,) = struct.unpack_from("<I", data, 0)
+    total = used = 0
+    found = False
+    for i in range(count):
+        off = _XE_QUERY_HEADER + i * _XE_REGION_SIZE
+        if off + _XE_REGION_SIZE > len(data):
+            raise ValueError("the memory-region answer is shorter than its own count")
+        mem_class, _instance, _page, size, in_use = struct.unpack_from(_XE_REGION_FMT, data, off)
+        if mem_class == _XE_CLASS_VRAM:
+            found = True
+            total += size
+            used += in_use
+    return (total, used) if found else (None, None)
+
+
+def _parse_i915_regions(data: bytes, with_used: bool) -> tuple:
+    """``(total, used)`` over the DEVICE regions of a ``drm_i915_query_memory_regions``
+    answer; ``(None, None)`` when it has none; used is None unless *with_used*."""
+    (count,) = struct.unpack_from("<I", data, 0)
+    total = used = 0
+    found = False
+    for i in range(count):
+        off = _I915_QUERY_HEADER + i * _I915_REGION_SIZE
+        if off + _I915_REGION_SIZE > len(data):
+            raise ValueError("the memory-region answer is shorter than its own count")
+        mem_class, _instance, _rsvd, probed, unallocated = struct.unpack_from(
+            _I915_REGION_FMT, data, off)
+        if mem_class == _I915_CLASS_DEVICE:
+            found = True
+            total += probed
+            used += max(0, probed - unallocated)
+    if not found:
+        return None, None
+    return total, (used if with_used else None)
+
+
+def _ioctl_call(src: Sources, fd: int, request: int, buf):
+    if src.ioctl is not None:
+        return src.ioctl(fd, request, buf)
+    import fcntl
+    return fcntl.ioctl(fd, request, buf)
+
+
+def _query_xe(src: Sources, fd: int) -> bytes:
+    """The raw ``DRM_XE_DEVICE_QUERY_MEM_REGIONS`` answer."""
+    sized = bytearray(struct.pack(_XE_DEVICE_QUERY_FMT, 0, _XE_QUERY_MEM_REGIONS, 0, 0, 0, 0))
+    _ioctl_call(src, fd, _XE_DEVICE_QUERY_IOCTL, sized)
+    size = struct.unpack_from("<I", sized, 12)[0]
+    if size < _XE_QUERY_HEADER:
+        raise ValueError(f"the kernel announced {size} bytes of memory regions")
+    data = ctypes.create_string_buffer(size)
+    request = bytearray(struct.pack(_XE_DEVICE_QUERY_FMT, 0, _XE_QUERY_MEM_REGIONS, size,
+                                    ctypes.addressof(data), 0, 0))
+    _ioctl_call(src, fd, _XE_DEVICE_QUERY_IOCTL, request)
+    return data.raw[:size]
+
+
+def _query_i915(src: Sources, fd: int) -> bytes:
+    """The raw ``DRM_I915_QUERY_MEMORY_REGIONS`` answer."""
+    item = bytearray(struct.pack(_I915_ITEM_FMT, _I915_QUERY_MEMORY_REGIONS, 0, 0, 0))
+    item_buf = ctypes.create_string_buffer(bytes(item), len(item))
+    query = bytearray(struct.pack(_I915_QUERY_FMT, 1, 0, ctypes.addressof(item_buf)))
+    _ioctl_call(src, fd, _I915_QUERY_IOCTL, query)
+    length = struct.unpack_from("<i", item_buf.raw, 8)[0]
+    if length < _I915_QUERY_HEADER:
+        raise ValueError(f"the kernel announced {length} bytes of memory regions")
+    data = ctypes.create_string_buffer(length)
+    struct.pack_into(_I915_ITEM_FMT, item_buf, 0, _I915_QUERY_MEMORY_REGIONS, length, 0,
+                     ctypes.addressof(data))
+    _ioctl_call(src, fd, _I915_QUERY_IOCTL, query)
+    return data.raw[:length]
+
+
+def _open_node(src: Sources, path: Path) -> int:
+    if src.open_node is not None:
+        return src.open_node(path)
+    return os.open(path, os.O_RDWR | getattr(os, "O_CLOEXEC", 0))
+
+
+def _close_node(src: Sources, fd: int) -> None:
+    if src.close_node is not None:
+        src.close_node(fd)
+    else:
+        os.close(fd)
+
+
+def _intel_memory(src: Sources, card_dir: Path, device: Path, address: str, driver: str,
+                  asleep: bool) -> dict:
+    """``{"total", "used", "integrated"}`` of an xe or i915 card. The query wakes a
+    sleeping card, so while it sleeps the last answer stands (nothing can change
+    the card's memory use while it sleeps). A card that has never been read is
+    woken once to learn its memory."""
+    with _lock:
+        cached = _memory_cache.get(address)
+    if cached is not None and asleep:
+        return cached
+    node = _render_node(src, device)
+    if node is None:
+        _note_once(("intel-node", address),
+                   "linux GPU stats: %s has no render node under %s/drm; no VRAM figure",
+                   address, device)
+        return cached or {"total": None, "used": None, "integrated": None}
+    try:
+        fd = _open_node(src, node)
+    except OSError as e:
+        _note_once(("intel-open", address, e.errno),
+                   "linux GPU stats: cannot open %s for %s (%s); no VRAM figure. The login "
+                   "user needs access to the render node (the 'render' group).", node, address, e)
+        return cached or {"total": None, "used": None, "integrated": None}
+    try:
+        if driver == DRIVER_XE:
+            total, used = _parse_xe_regions(_query_xe(src, fd))
+        else:
+            with_used = _can_see_i915_used(src)
+            total, used = _parse_i915_regions(_query_i915(src, fd), with_used)
+            if total is not None and not with_used:
+                _note_once(("i915-used", address),
+                           "linux GPU stats: the i915 driver reports used VRAM only to a "
+                           "process with CAP_PERFMON; %s shows its total only", address)
+    except (OSError, ValueError, struct.error) as e:
+        _note_once(("intel-query", address, type(e).__name__),
+                   "linux GPU stats: the memory-region query of %s failed (%s: %s)",
+                   address, type(e).__name__, e)
+        return cached or {"total": None, "used": None, "integrated": None}
+    finally:
+        _close_node(src, fd)
+    out = {"total": total, "used": used, "integrated": total is None}
+    with _lock:
+        _memory_cache[address] = out
+    return out
+
+
+def _residency_file(card_dir: Path, device: Path, driver: str) -> Optional[Path]:
+    if driver == DRIVER_XE:
+        for tile in sorted(device.glob("tile*")):
+            candidate = tile / "gt0" / "gtidle" / "idle_residency_ms"
+            if candidate.exists():
+                return candidate
+        return None
+    for candidate in (card_dir / "gt" / "gt0" / "rc6_residency_ms",
+                      card_dir / "power" / "rc6_residency_ms"):
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _intel_busy(src: Sources, card_dir: Path, device: Path, address: str, driver: str,
+                status: Optional[str]) -> Optional[float]:
+    """The share of the time since the previous call that the GT was not idle, in
+    percent. The first call, and the first after the card woke up, only take the
+    baseline and return None. A sleeping card is 0.0 and is not read (reading the
+    counter would wake it)."""
+    if _is_asleep(status):
+        with _lock:
+            _residency.pop(address, None)
+        return 0.0
+    path = _residency_file(card_dir, device, driver)
+    if path is None:
+        _note_once(("intel-busy-missing", address),
+                   "linux GPU stats: %s has no idle residency counter; no load figure", address)
+        return None
+    ms = _read_uint(path)
+    if ms is None:
+        _note_once(("intel-busy-read", address),
+                   "linux GPU stats: the idle residency counter %s is unreadable; no load "
+                   "figure", path)
+        return None
+    now = src.clock()
+    with _lock:
+        previous = _residency.get(address)
+        _residency[address] = (now, ms)
+    if previous is None:
+        return None
+    window = now - previous[0]
+    if window <= 0 or window > _MAX_RESIDENCY_WINDOW_S or ms < previous[1]:
+        return None
+    idle = (ms - previous[1]) / (window * 1000.0)
+    return round(max(0.0, min(100.0, (1.0 - idle) * 100.0)), 1)
+
+
+# --- NVIDIA without nvidia-smi ------------------------------------------------
+
+class _NvmlMemory(ctypes.Structure):
+    _fields_ = [("total", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong),
+                ("used", ctypes.c_ulonglong)]
+
+
+class _NvmlUtilization(ctypes.Structure):
+    _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
+
+
+class Nvml:
+    """The few NVML calls this module needs, over *lib* (a ``ctypes.CDLL`` of
+    ``libnvidia-ml.so.1``). :meth:`read` answers for one PCI address."""
+
+    def __init__(self, lib) -> None:
+        self._lib = lib
+        lib.nvmlInit_v2.restype = ctypes.c_int
+        lib.nvmlDeviceGetHandleByPciBusId_v2.argtypes = [ctypes.c_char_p,
+                                                         ctypes.POINTER(ctypes.c_void_p)]
+        lib.nvmlDeviceGetHandleByPciBusId_v2.restype = ctypes.c_int
+        lib.nvmlDeviceGetMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(_NvmlMemory)]
+        lib.nvmlDeviceGetMemoryInfo.restype = ctypes.c_int
+        lib.nvmlDeviceGetUtilizationRates.argtypes = [ctypes.c_void_p,
+                                                      ctypes.POINTER(_NvmlUtilization)]
+        lib.nvmlDeviceGetUtilizationRates.restype = ctypes.c_int
+        lib.nvmlDeviceGetName.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint]
+        lib.nvmlDeviceGetName.restype = ctypes.c_int
+        rc = lib.nvmlInit_v2()
+        if rc != 0:
+            raise OSError(f"nvmlInit_v2 returned {rc}")
+
+    def read(self, address: str) -> Optional[dict]:
+        """``{"name", "total", "used", "busy"}`` of the card at PCI *address*, or None."""
+        lib = self._lib
+        handle = ctypes.c_void_p()
+        if lib.nvmlDeviceGetHandleByPciBusId_v2(address.encode("ascii"), ctypes.byref(handle)) != 0:
+            return None
+        mem = _NvmlMemory()
+        if lib.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(mem)) != 0:
+            return None
+        out = {"name": None, "total": int(mem.total), "used": int(mem.used), "busy": None}
+        util = _NvmlUtilization()
+        if lib.nvmlDeviceGetUtilizationRates(handle, ctypes.byref(util)) == 0 and util.gpu <= 100:
+            out["busy"] = float(util.gpu)
+        name = ctypes.create_string_buffer(96)
+        if lib.nvmlDeviceGetName(handle, name, len(name)) == 0:
+            out["name"] = name.value.decode("utf-8", "replace") or None
+        return out
+
+
+def _load_nvml(src: Sources) -> Optional[Nvml]:
+    with _lock:
+        if _nvml_state.get("tried"):
+            return _nvml_state.get("lib")
+        _nvml_state["tried"] = True
+    lib = None
+    try:
+        if src.nvml_loader is not None:
+            raw = src.nvml_loader()
+        else:
+            raw = ctypes.CDLL("libnvidia-ml.so.1")
+        lib = Nvml(raw)
+    except Exception as e:
+        _note_once(("nvml-load",),
+                   "linux GPU stats: NVML (libnvidia-ml.so.1) is not usable (%s: %s); an NVIDIA "
+                   "card then has no VRAM or load figure without nvidia-smi", type(e).__name__, e)
+    with _lock:
+        _nvml_state["lib"] = lib
+    return lib
+
+
+def _nvidia_read(src: Sources, address: str, asleep: bool) -> Optional[dict]:
+    """The NVML reading of the card at *address*; None while it sleeps (NVML would
+    wake it) or when NVML cannot answer for it."""
+    if asleep:
+        return None
+    lib = _load_nvml(src)
+    if lib is None:
+        return None
+    try:
+        got = lib.read(address)
+    except Exception as e:
+        _note_once(("nvml-read", address, type(e).__name__),
+                   "linux GPU stats: NVML read of %s failed (%s: %s)", address,
+                   type(e).__name__, e)
+        return None
+    if got is None:
+        _note_once(("nvml-none", address),
+                   "linux GPU stats: NVML has no answer for %s", address)
+    return got
+
+
+# --- what the callers use -----------------------------------------------------
+
+def unique_bus_cards(cards: list) -> dict:
+    """``{bus number: Card}`` for the cards whose PCI bus number no other card
+    shares. torch and nvidia-smi name a card by its bus number only, so a card
+    whose number is shared cannot be paired with their entry."""
+    count: dict = {}
+    for c in cards:
+        count[c.bus] = count.get(c.bus, 0) + 1
+    return {c.bus: c for c in cards if count[c.bus] == 1}
+
+
+def gpu_entries(cards: list) -> list:
+    """The cards that have a VRAM total as ``discover.list_gpus`` entries:
+    ``index`` (position by total VRAM, largest first, then PCI address),
+    ``name``, ``total``, ``free``, ``pci_bus_id``. The index is this module's own
+    numbering: ``numbering`` is ``"driver"``, never a torch or runtime device
+    number."""
+    have = sorted((c for c in cards if c.total), key=lambda c: (-c.total, c.address))
+    out = []
+    for pos, c in enumerate(have):
+        entry = {"index": pos, "name": c.name, "total": int(c.total),
+                 "source": SOURCE_TAG, "numbering": "driver", "pci_bus_id": c.bus}
+        if c.used is not None:
+            entry["free"] = max(0, int(c.total) - int(c.used))
+            entry["free_scope"] = "device"
+        if c.integrated is not None:
+            entry["integrated"] = c.integrated
+        out.append(entry)
+    return out
+
+
+def card_loads(cards: list) -> dict:
+    """``{bus number: busy percent}`` for the cards with a unique bus number that
+    report a load."""
+    return {bus: c.busy for bus, c in unique_bus_cards(cards).items() if c.busy is not None}
+
+
+def whole_machine_load(cards: list) -> Optional[float]:
+    """The load of the busiest card that reports one, or None."""
+    loads = [c.busy for c in cards if c.busy is not None]
+    return max(loads) if loads else None

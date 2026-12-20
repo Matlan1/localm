@@ -301,3 +301,14 @@ test("hw-stats: the unattributable aggregate GPU% is dropped on a multi-GPU boar
   assert.ok(single.some((t) => /^GPU \d+%$/.test(t)),
     "single-card boards keep the aggregate GPU%");
 });
+
+test("hw-stats: a card that reports its own load shows it in its row", () => {
+  const { window } = loadApp({ fetchImpl: goodFetch() });
+  const stats = JSON.parse(JSON.stringify(MULTI));
+  stats.vram.devices[0].gpu_percent = 87.4;
+  window.renderHwStats(stats);
+  const el = window.document.getElementById("hw-stats");
+  const text = [...el.querySelectorAll("span")].map((s) => s.textContent);
+  assert.deepEqual(text.slice(2), ["GPU 0: 87%", "20.0/24.0 GB", "GPU 1", "2.0/24.0 GB"],
+    "card 0 carries its load, card 1 (no reading) keeps its plain name");
+});

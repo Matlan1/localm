@@ -101,7 +101,7 @@ export function renderHwStats(data) {
     else if (typeof r.percent === "number") add("ram", `RAM ${Math.round(r.percent)}%`);
   }
   // The aggregate GPU% is emitted ONLY on a single-card board: /api/stats sends
-  // one system-wide figure (nvidia-smi, NVIDIA only) with no card attribution.
+  // one system-wide figure with no card attribution.
   // On a multi-card board the per-card rows below stand in for it.
   const multi = !!(data && data.vram && Array.isArray(data.vram.devices)
                    && data.vram.devices.length > 1);
@@ -119,10 +119,10 @@ export function renderHwStats(data) {
     if (multi) {
       v.devices.forEach((d, i) => {
         const label = d.index == null ? `GPU ${i}` : `GPU ${d.index}`;
-        // Column 1 carries the card's IDENTITY, not a utilisation percent:
-        // /api/stats reports gpu.percent as ONE system-wide figure (nvidia-smi,
-        // NVIDIA only), which belongs to no single card.
-        add("gpu", label);
+        // Column 1 carries the card's identity, plus that card's own load when
+        // /api/stats gives one (gpu_percent, from the Linux drivers' files).
+        // gpu.percent is ONE system-wide figure that belongs to no single card.
+        add("gpu", typeof d.gpu_percent === "number" ? `${label}: ${Math.round(d.gpu_percent)}%` : label);
         if (d.used != null) {
           add("vram", `${gib(d.used)}/${gib(d.total)} GB`, `vram-usage ${band(d.used, d.total)}`);
         } else {

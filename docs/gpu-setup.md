@@ -518,10 +518,52 @@ The live GPU stats localm shows (VRAM and load percent) work on AMD and Intel
 now, not only NVIDIA: NVIDIA reads `nvidia-smi`; AMD reads the driver's own ADL
 sensor for whole-card load (so it is not fooled by ROCm/HIP compute, which does
 not show up on the generic Windows GPU-engine counters); everything else on
-Windows falls back to those generic counters. This is Windows-first: on Linux
-only the NVIDIA reading is currently available. VRAM readings are corrected the
+Windows falls back to those generic counters. VRAM readings are corrected the
 same way, since AMD's own driver query under-reports free VRAM by only counting
 what the current process itself has allocated.
+
+### Where the figures come from on Linux
+
+On Linux every figure of the status bar (CPU, RAM, GPU load, VRAM), of `localm
+gpus`, `localm doctor`, the bug report and the MCP `system_stats` tool is read
+from the graphics driver's own files. That needs no PyTorch, no root and no
+helper program, and it works whether torch is missing, built for another
+vendor or not answering. Each card is paired by its PCI address. All figures
+are the whole card's, counting every program that uses it.
+
+| Card | VRAM total and used | GPU load |
+|---|---|---|
+| AMD (`amdgpu`) | `mem_info_vram_total`, `mem_info_vram_used` | `gpu_busy_percent` |
+| Intel (`xe`, `i915`) | the driver's memory-region query on the render node (`/dev/dri/renderD*`) | the time the GPU was not idle: `gtidle/idle_residency_ms` (xe), `rc6_residency_ms` (i915) |
+| NVIDIA | `nvidia-smi`; without it NVML (`libnvidia-ml.so.1`, shipped with the driver) | `nvidia-smi`; without it NVML |
+
+What the drivers do not offer is left out, never guessed:
+
+- **Intel `i915` shows the total VRAM only.** The driver hands out used VRAM
+  only to a process with `CAP_PERFMON`.
+- **Intel cards without dedicated VRAM** (integrated graphics) have no VRAM
+  figure: they use system memory. Their load is still shown.
+- **A user who may not open the render node** (`/dev/dri/renderD*`, group
+  `render`) gets no Intel VRAM figure; the debug log says so once.
+- **AMD integrated graphics** report only the memory reserved for the graphics
+  in the BIOS as VRAM; the shared system memory they also use is not counted.
+- **The Intel load is "not idle", not "busy engines".** Per-engine busy needs
+  root.
+- **The open-source `nouveau` driver** offers no VRAM or load file; the card is
+  listed without figures.
+- **A card that is asleep** (runtime power management) is shown as idle and its
+  files are not read where reading would wake it. A card localm has never read is
+  woken once to learn its memory.
+
+With two or more cards the status bar shows one row per card, with the load of
+that card. Without a torch reading the cards are ordered by VRAM, largest first,
+which is the order `localm gpus` shows; these numbers are not the device numbers
+of torch or llama.cpp, so a saved GPU choice is not matched to them.
+
+A reading that fails once keeps the last good figure for a minute; one that
+stays gone is dropped and the debug log says why. CPU and RAM come from
+`/proc/stat` and `/proc/meminfo` when `psutil` is not installed, and RAM follows
+a memory limit set on a container.
 
 ## HuggingFace Transformers (PyTorch)
 
