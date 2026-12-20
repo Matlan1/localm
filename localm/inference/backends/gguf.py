@@ -1214,7 +1214,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         from localm.discover import (configured_split_placement,
                                      default_split_main_gpu, fit_main_gpu,
                                      resolve_auto_split_ratios, resolve_gpu_split,
-                                     resolve_load_gpu_index, single_gpu_placement)
+                                     load_gpu_entry, single_gpu_placement)
         self._split_fit_note = ""
         self._fit_source_index = {}
         self.load_gpu_index = None
@@ -1359,9 +1359,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
 
         load_gpu_total = None
         if gpu_layers != 0 and vram_before:
-            load_index = resolve_load_gpu_index(gpus=vram_before, quiet=True)
-            load_gpu_total = next((g.get("total") for g in vram_before
-                                   if g.get("index") == load_index), None)
+            load_entry = load_gpu_entry(vram_before)
+            load_gpu_total = load_entry.get("total") if load_entry else None
         params: dict[str, Any] = dict(
             model_path=self._load_path or self.model_path,
             mmproj_path=self.mmproj_path,       # vision via mtmd, in the child

@@ -150,27 +150,104 @@ def test_configured_device_numbers_are_passed_through_not_checked_against_driver
     assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
 
-def test_the_meter_card_is_the_largest_whatever_device_number_is_configured(linux, drm):
+def test_without_a_saved_choice_the_meter_card_is_the_largest(linux, drm):
     gpus = _two_cards(drm)
-    info = discover._vram_info_from(gpus, discover.GPU_PROBE_OK, {"main_gpu_index": 1})
-    assert info["total"] == 16 * GB
-    info = discover._vram_info_from(gpus, discover.GPU_PROBE_OK,
-                                    {"gpu_split_indices": [1]})
-    assert info["total"] == 16 * GB
+    assert discover._vram_info_from(gpus, discover.GPU_PROBE_OK, {})["total"] == 16 * GB
+    assert discover.load_gpu_entry(gpus, {})["total"] == 16 * GB
 
 
-def test_a_configured_split_is_not_summed_over_cards_it_cannot_name(linux, drm):
-    _two_cards(drm)
+def test_with_a_saved_choice_a_driver_numbered_reading_gives_no_total(linux, drm):
+    gpus = _two_cards(drm)
+    for cfg in ({"main_gpu_index": 1}, {"gpu_split_indices": [1]}, {"gpu_split_indices": [0, 1]}):
+        assert discover._vram_info_from(gpus, discover.GPU_PROBE_OK, cfg) == {}
+        assert discover.load_gpu_entry(gpus, cfg) is None
+
+
+def test_a_reading_numbered_by_torch_is_still_matched_by_its_number(linux):
+    torch_numbered = [{"index": 0, "total": 8 * GB, "numbering": "torch"},
+                      {"index": 1, "total": 16 * GB, "numbering": "torch"}]
+    assert discover.load_gpu_entry(torch_numbered, {"main_gpu_index": 1})["total"] == 16 * GB
+    assert discover.load_gpu_entry(torch_numbered, {})["total"] == 8 * GB
+
+
+def test_a_configured_split_is_not_summed_over_cards_it_cannot_name(linux, drm, monkeypatch):
     cfg = {"gpu_split_indices": [0, 1]}
-    summed = discover.vram_capacity(cfg)
-    assert summed["total"] == 16 * GB             # the card of the meter, not 24 GB
+    _driver_reading(monkeypatch, drm, cfg)
+    assert "total" not in discover.vram_capacity(cfg)
     assert discover.vram_capacity(cfg, combined_only=True) == {}
 
 
-def test_the_load_gpu_is_the_first_driver_card_whatever_number_is_saved(linux, drm):
+# --- a saved number comes back unchanged for callers that use it as a device ----------
+
+def test_a_saved_number_is_not_replaced_when_the_reading_is_numbered_by_the_driver(linux, drm):
     gpus = _two_cards(drm)
-    cfg = {"main_gpu_index": 1, "gpu_split_indices": [1]}
-    assert discover.resolve_load_gpu_index(cfg, gpus=gpus, quiet=True) == 0
+    assert discover.resolve_load_gpu_index({"main_gpu_index": 1}, gpus=gpus, quiet=True) == 1
+    assert discover.resolve_load_gpu_index({"gpu_split_indices": [1]}, gpus=gpus, quiet=True) == 1
+    assert discover.resolve_load_gpu_index({}, gpus=gpus, quiet=True) == 0
+
+
+def test_the_lone_discrete_card_step_is_skipped_for_a_driver_numbered_reading(
+        linux, drm, monkeypatch):
+    amd_apu(drm, 0, "0000:0c:00.0")
+    amd(drm, 1, "0000:03:00.0")
+    monkeypatch.setitem(linux_gpus._apu_cache, "0000:0c:00.0", True)
+    monkeypatch.setitem(linux_gpus._apu_cache, "0000:03:00.0", False)
+    gpus = discover.list_gpus()
+    assert gpus[0]["integrated"] is False
+    monkeypatch.setattr(discover, "_lone_discrete_gpu_index", lambda g: 5)
+    assert discover.resolve_load_gpu_index({}, gpus=gpus, quiet=True) == 0
+
+
+def _driver_reading(monkeypatch, drm, cfg=None):
+    gpus = _two_cards(drm)
+    monkeypatch.setattr(discover, "last_gpu_reading", lambda: gpus)
+    from localm import config
+    saved = {"main_gpu_index": 1} if cfg is None else cfg
+    monkeypatch.setattr(config, "load_config", lambda *a, **k: dict(saved))
+    return gpus
+
+
+def test_the_server_reads_the_saved_main_gpu_number_not_a_driver_number(
+        linux, drm, monkeypatch):
+    from localm.inference import http_server
+    _driver_reading(monkeypatch, drm)
+    assert http_server._current_gpu_index() == 1
+
+
+def test_the_torch_read_asks_for_the_saved_card(linux, drm, monkeypatch):
+    import types
+    from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+    _driver_reading(monkeypatch, drm, {"gpu_split_indices": [1]})
+    asked = []
+    cuda = types.SimpleNamespace(
+        is_available=lambda: True, device_count=lambda: 2,
+        mem_get_info=lambda idx: asked.append(idx) or (1 * GB, 8 * GB))
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=cuda, version=None))
+    assert VramSizingMixin._torch_free_total_uncapped() == (1 * GB, 8 * GB)
+    assert asked == [1]
+
+
+def test_another_instance_on_the_saved_card_is_named(linux, drm, monkeypatch):
+    import types
+    from localm import vram
+    _driver_reading(monkeypatch, drm)
+    job = types.SimpleNamespace(push=lambda *a: None, cancel_requested=False)
+    peers = [{"model": "m", "port": 1, "gpu_index": 1}]
+    named = vram.note_other_vram_holders(
+        job, {"backend": "native", "vram_estimate_bytes": 4 * GB}, "image",
+        read_reading=lambda: (GB, True, discover.FREE_SCOPE_DEVICE), list_peers=lambda: peers)
+    assert named == peers
+
+
+def test_the_holder_hint_looks_for_the_saved_card(linux, drm, monkeypatch):
+    from localm import gpu_registry, vram
+    from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+    _driver_reading(monkeypatch, drm)
+    monkeypatch.setattr(vram, "loaded_native_media_runtimes", lambda: [])
+    monkeypatch.setattr(gpu_registry, "list_gpu_peers",
+                        lambda: [{"model": "m", "port": 7, "gpu_index": 1}])
+    monkeypatch.setattr(gpu_registry, "own_status", lambda: None)
+    assert "port 7" in VramSizingMixin._vram_holder_hint(object())
 
 
 def test_media_never_gets_a_driver_card_number_as_a_torch_device(linux, drm):

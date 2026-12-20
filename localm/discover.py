@@ -2517,6 +2517,25 @@ def _own_numbering(gpu) -> bool:
     return numbering in (GPU_NUMBERING_NVIDIA_SMI, GPU_NUMBERING_DRIVER)
 
 
+def load_gpu_entry(gpus, config: Optional[dict] = None, *,
+                   quiet: bool = True) -> Optional[dict]:
+    """The entry of reading *gpus* that the load device's VRAM figures come from,
+    or None when it cannot be told. A reading numbered by torch, nvidia-smi or
+    llama.cpp is matched by :func:`resolve_load_gpu_index`. A reading numbered by
+    the Linux driver files (:data:`GPU_NUMBERING_DRIVER`) cannot be matched to a
+    configured device number: with a GPU choice saved the answer is None, else the
+    first entry, the card with the most VRAM."""
+    from localm.config import load_config
+    cfg = config if config is not None else load_config()
+    entries = [g for g in gpus or [] if isinstance(g, dict)]
+    if _driver_numbered(entries):
+        if _device_choice_configured(cfg):
+            return None
+        return entries[0]
+    idx = resolve_load_gpu_index(cfg, gpus=gpus, quiet=quiet)
+    return next((g for g in entries if g.get("index") == idx), None)
+
+
 def _driver_numbered(gpus) -> bool:
     """True when an entry of *gpus* is numbered by the Linux drivers' files
     (:data:`GPU_NUMBERING_DRIVER`)."""
@@ -3505,24 +3524,20 @@ def resolve_load_gpu_index(config: Optional[dict] = None, *,
     3. :func:`resolve_main_gpu_index` of the configured ``main_gpu_index``.
 
     *gpus*, when given, is the reading every step validates against. With
-    *quiet* the warnings of steps 1 and 3 are logged at DEBUG. A reading numbered
-    by the Linux driver files (:data:`GPU_NUMBERING_DRIVER`) cannot be matched
-    to a configured number: the answer is then its first entry, the card with
-    the most VRAM."""
+    *quiet* the warnings of steps 1 and 3 are logged at DEBUG. The answer is a
+    device number of torch or llama.cpp, so it is never taken from a reading
+    numbered by the Linux driver files (:data:`GPU_NUMBERING_DRIVER`): step 2 skips
+    such a reading, and a configured number comes back unchanged. To pick the
+    entry of a reading, use :func:`load_gpu_entry`."""
     from localm.config import load_config
     cfg = config if config is not None else load_config()
-    own = (gpus if gpus is not None else last_gpu_reading()) or []
-    if _driver_numbered(own):
-        for g in own:
-            if isinstance(g, dict) and isinstance(g.get("index"), int):
-                return g["index"]
-        return 0
     configured = cfg.get("gpu_split_indices")
     single = single_gpu_index(configured, gpus=gpus, quiet=quiet)
     if single is not None:
         return single
     if not configured and cfg.get("main_gpu_index") is None:
-        lone = _lone_discrete_gpu_index(gpus if gpus is not None else last_gpu_reading())
+        own = gpus if gpus is not None else last_gpu_reading()
+        lone = None if _driver_numbered(own) else _lone_discrete_gpu_index(own)
         if lone is not None and not _native_gpu_index_space_is_opaque():
             return lone
     return resolve_main_gpu_index(cfg.get("main_gpu_index"), gpus=gpus, quiet=quiet)
@@ -4381,9 +4396,10 @@ def _vram_info_from(gpus: list, status, config: Optional[dict] = None) -> dict:
         return info
 
     if gpus and _driver_numbered(gpus):
-        # The configured device numbers are torch's or llama.cpp's; these entries
-        # carry the drivers' own, so the card with the most VRAM answers.
-        g = gpus[0]
+        cfg = config if config is not None else load_config()
+        g = load_gpu_entry(gpus, cfg)
+        if g is None:
+            return _ret({})
         out = {"total": g["total"]}
         if g.get("free") is not None:
             out["free"] = g["free"]
