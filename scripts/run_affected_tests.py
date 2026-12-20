@@ -14,8 +14,9 @@ The selector's exit status and output decide what runs:
              still wide at depth 0 (a hub module most tests import) runs in
              full: the selector runs once more at depth 0 with the limit
              lifted to WHOLE_SUITE_SHARE, and pytest runs every file it
-             selects. Only a selection of every test file (a conftest.py or
-             dependency-lock change) exits 1 without running pytest; so does
+             selects. Only a selection of every test file (a dependency-lock change, or a
+             tests/conftest.py change the selector cannot read by definition)
+             exits 1 without running pytest; so does
              a depth-0 retry that selects nothing or fails.
   failed     any other exit status, no output, or a line that is not an
              existing tests/**/test_*.py file: exit 1 without running pytest.

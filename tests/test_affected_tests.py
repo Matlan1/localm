@@ -174,7 +174,8 @@ def test_conftest_and_a_dependency_file_missing_on_either_side_affect_every_test
     for rel in ("tests/conftest.py", "pyproject.toml", "uv.lock"):
         selected = _select(mod, [rel])
         assert set(selected) == set(mod.Graph().test_files) and len(selected) == 10, rel
-        assert all(r == [f"every test file: {rel} changed"] for r in selected.values())
+        why = ": the file is empty or missing on one side" if rel == "tests/conftest.py" else ""
+        assert all(r == [f"every test file: {rel} changed{why}"] for r in selected.values())
 
 
 def test_changed_files_reads_committed_staged_unstaged_and_untracked(repo):

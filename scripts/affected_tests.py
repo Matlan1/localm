@@ -66,8 +66,30 @@ change to the module. The addition is read against the base like a version
 bump: with --files the base is HEAD, so a committed change to the file is not
 seen.
 
-A change to tests/conftest.py affects every test file. So does a change to
-pyproject.toml or uv.lock outside the [project] requirement lists, the
+A change to tests/conftest.py is read by top-level definition, against the
+base, and selects what each added, changed or removed definition can reach:
+  - a fixture that is not automatic, a helper function, a class or a constant:
+    the test files that name it, or name a definition that uses it (through
+    other definitions, transitively), the test files under a conftest.py that
+    names one of them, and the importers of a tests/ helper module that does;
+  - an automatic fixture whose body only imports modules of the checkout,
+    calls monkeypatch.setattr or delattr on them, calls them, and reads or
+    assigns their attributes: the same as a change to those modules, with the
+    same --depth and --max-share as any changed module;
+  - comments, docstrings and blank lines only: the test files that spell
+    conftest.py in a string literal other than a docstring (they read it), which every one of the outcomes above also selects.
+It stays every test file, the reason naming the definition, for a pytest hook
+or plugin setting, a name pytest itself provides, a decorator, option or scope
+other than a function-scoped `@pytest.fixture` with `autouse`, an automatic
+fixture that does more than the list above (the environment, sys, files,
+sockets, threads, time, `request`, `tmp_path`, a name it cannot place) or that
+uses a changed definition, a changed definition used by an automatic fixture, a
+hook or module-level code, a change to module-level code or an import, a name
+defined twice, a file that does not parse on either side, is missing on one,
+or does not differ from the base (a committed change named with --files).
+
+A change to pyproject.toml or uv.lock affects every test file in these cases: a
+change outside the [project] requirement lists, the
 [tool.ruff], [tool.basedpyright], [tool.mutmut] and [tool.uv] tables (a
 change to [tool.mutmut] selects the tests listed in _TOOL_TABLE_READERS), the lock's
 resolution-markers and supported-markers and the locked packages, a change to
@@ -111,6 +133,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import difflib
 import fnmatch
 import functools
@@ -126,7 +149,23 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 _ROUTE_METHODS = {"get", "post", "put", "delete", "patch", "websocket", "api_route"}
-_EVERYTHING = {"tests/conftest.py"}
+_CONFTEST = "tests/conftest.py"
+# The file name a test spells in a string when it reads a conftest.py itself.
+_CONFTEST_READER = re.compile(r"conftest\.py")
+# Fixtures pytest and its plugins provide; a conftest definition under one of
+# these names replaces it for every test and every fixture that asks for it.
+_PYTEST_OWN_FIXTURES = frozenset({
+    "cache", "capfd", "capfdbinary", "caplog", "capsys", "capsysbinary", "capteesys",
+    "doctest_namespace", "monkeypatch", "pytestconfig", "pytester", "record_property",
+    "record_testsuite_property", "record_xml_attribute", "recwarn", "request", "testdir",
+    "tmp_path", "tmp_path_factory", "tmpdir", "tmpdir_factory", "worker_id", "testrun_uid",
+})
+# Names pytest itself reads from a conftest.py.
+_PYTEST_READS = frozenset({"collect_ignore", "collect_ignore_glob"})
+# Calls that build a constant from constants.
+_PURE_CALLS = frozenset({"frozenset", "set", "tuple", "list", "dict"})
+# Module roots an automatic fixture may import and touch.
+_FIXTURE_ROOTS = ("localm", "tests")
 # Packages whose callers import and patch the package itself, which re-exports
 # its submodules' names. Each counts as importing every module its own modules
 # import.
@@ -364,6 +403,7 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_bump_gguf_node_pin.py": "runs the pin scan on a copy in tmp_path",
     "tests/test_dependabot_groups.py": "uses the selector's requirement parsing only",
     "tests/test_run_affected_tests.py": "runs the selector with a stand-in or for one named file",
+    "tests/test_affected_tests_conftest.py": "runs the selector on a repository in tmp_path",
     "tests/test_rollback_standalone.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_update_watchdog.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_update_all_or_nothing.py": "lists the update backup folder of an install in tmp_path",
@@ -1333,23 +1373,472 @@ def follow(graph: Graph, modules: set[str], depth: int, max_share: float | None 
     return hops, held
 
 
+class _Doubt(Exception):
+    """A definition of tests/conftest.py the reader cannot place; the message
+    says why."""
+
+
+def _without_docstring(node: ast.AST) -> ast.AST:
+    """*node* with its docstring left out."""
+    body = getattr(node, "body", None)
+    if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)):
+        node = copy.copy(node)
+        node.body = body[1:] or [ast.Pass()]
+    return node
+
+
+def _pure(node: ast.AST) -> bool:
+    """Whether *node* is a constant built from literals only."""
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return all(_pure(e) for e in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(k is not None and _pure(k) for k in node.keys) and all(_pure(v) for v in node.values)
+    if isinstance(node, ast.UnaryOp):
+        return _pure(node.operand)
+    if isinstance(node, ast.BinOp):
+        return _pure(node.left) and _pure(node.right)
+    if isinstance(node, ast.Call):
+        return (isinstance(node.func, ast.Name) and node.func.id in _PURE_CALLS
+                and all(_pure(a) for a in node.args)
+                and all(kw.arg is not None and _pure(kw.value) for kw in node.keywords))
+    return False
+
+
+def _reads_conftest(text: str) -> bool:
+    """Whether the test file *text* spells conftest.py in a string literal that
+    is not a docstring (a path it reads or loads); a comment or a docstring
+    does not count. A text that does not parse counts when it names the file
+    anywhere."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return bool(_CONFTEST_READER.search(text))
+    docs = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and node.body and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)):
+            docs.add(id(node.body[0].value))
+    return any(isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs
+               and _CONFTEST_READER.search(n.value) for n in ast.walk(tree))
+
+
+def _mutable(value: ast.AST | None) -> bool:
+    """Whether the constant *value* builds a list, dict or set."""
+    return (isinstance(value, (ast.List, ast.Dict, ast.Set))
+            or (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and value.func.id in ("list", "dict", "set")))
+
+
+def _unit_name(stmt: ast.stmt) -> str | None:
+    """The name a top-level definition of a conftest.py defines: a function, a
+    class, or a name assigned a constant; None for any other statement."""
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return stmt.name
+    if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name) and _pure(stmt.value)):
+        return stmt.targets[0].id
+    if (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+            and stmt.value is not None and _pure(stmt.value)):
+        return stmt.target.id
+    return None
+
+
+def _names_in(node: ast.AST) -> set[str]:
+    """Every name *node* spells: names in any context, global declarations,
+    parameters, and string constants that are identifiers (a fixture asked for
+    by name)."""
+    out: set[str] = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Name):
+            out.add(n.id)
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            out.update(n.names)
+        elif isinstance(n, ast.arg):
+            out.add(n.arg)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.isidentifier():
+            out.add(n.value)
+    return out
+
+
+def _conftest_parts(source: str) -> tuple[dict[str, ast.stmt], list[tuple[str, set[str], ast.stmt]]]:
+    """(the definitions of a conftest.py by name, its other top-level
+    statements in order as (dump, the definitions it names that precede it,
+    statement)). Raises _Doubt when a name is defined twice."""
+    units: dict[str, ast.stmt] = {}
+    code: list[tuple[str, set[str], ast.stmt]] = []
+    body = ast.parse(source).body
+    if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)):
+        body = body[1:]
+    for stmt in body:
+        name = _unit_name(stmt)
+        if name is None:
+            code.append((ast.dump(stmt), _names_in(stmt) & units.keys(), stmt))
+        elif name in units:
+            raise _Doubt(f"{name} is defined twice")
+        else:
+            units[name] = stmt
+    return units, code
+
+
+def _fixture_kind(node: ast.stmt) -> str:
+    """"plain" for a constant, a class or an undecorated function, "fixture" or
+    "auto" for a function-scoped `@pytest.fixture` (`autouse=True` for "auto").
+    Raises _Doubt for any other decorator, option or scope."""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return "plain"
+    if not node.decorator_list:
+        return "plain"
+    deco = node.decorator_list[0]
+    call = deco if isinstance(deco, ast.Call) else None
+    func = call.func if call else deco
+    if not (isinstance(node, ast.FunctionDef) and len(node.decorator_list) == 1
+            and isinstance(func, ast.Attribute) and func.attr == "fixture"
+            and isinstance(func.value, ast.Name) and func.value.id == "pytest"
+            and not (call and call.args)):
+        raise _Doubt(f"decorated with {ast.unparse(deco)}")
+    auto = False
+    for kw in (call.keywords if call else []):
+        if kw.arg == "autouse" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, bool):
+            auto = kw.value.value
+        elif kw.arg == "scope" and isinstance(kw.value, ast.Constant) and kw.value.value == "function":
+            continue
+        elif kw.arg == "scope":
+            raise _Doubt(f"fixture scope {ast.unparse(kw.value)}")
+        else:
+            raise _Doubt(f"fixture option {kw.arg}")
+    return "auto" if auto else "fixture"
+
+
+def _local_module(graph: Graph, dotted: str) -> str | None:
+    """The module of the checkout a dotted name is exactly, if it is one the
+    automatic fixtures may touch."""
+    if dotted.split(".", 1)[0] not in _FIXTURE_ROOTS:
+        return None
+    mod = graph.aliases.get(dotted)
+    return None if mod in (None, "localm", "tests", "tests.conftest") else mod
+
+
+def _module_imports(graph: Graph, mod: str) -> set[str]:
+    """The names the source of module *mod* binds by an import, anywhere in it."""
+    names: set[str] = set()
+    try:
+        tree = ast.parse(_read(graph.sources[mod]))
+    except (SyntaxError, ValueError):
+        return names
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.asname or a.name.split(".", 1)[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            names.update(a.asname or a.name for a in node.names)
+    return names
+
+
+def _autouse_modules(fn: ast.stmt, graph: Graph) -> set[str]:
+    """The modules of the checkout the automatic fixture *fn* touches, when its
+    body does nothing else: imports of those modules, `monkeypatch.setattr` and
+    `delattr` on them, calls on them, reads and assignments of their
+    attributes, local names for those, and a bare `yield`. Raises _Doubt with
+    the first thing it does that is not on that list."""
+    if not isinstance(fn, ast.FunctionDef):
+        raise _Doubt("an async automatic fixture")
+    spec = fn.args
+    if spec.vararg or spec.kwarg or spec.kwonlyargs or spec.posonlyargs or spec.defaults:
+        raise _Doubt("it takes parameters beyond fixtures")
+    for arg in spec.args:
+        if arg.arg != "monkeypatch":
+            raise _Doubt(f"it asks for {arg.arg}")
+    patcher = bool(spec.args)
+    modules: set[str] = set()
+    bound: dict[str, str] = {}
+    dotted: dict[str, str] = {}
+    local: set[str] = set()
+
+    def reach(name: str, parts: list[str]) -> None:
+        path = dotted[name]
+        for part in parts:
+            mod = graph.aliases.get(path)
+            if mod is None:
+                return
+            if part in _module_imports(graph, mod):
+                raise _Doubt(f"it reaches {part}, which {path} imports")
+            path = f"{path}.{part}"
+            sub = _local_module(graph, path)
+            if sub:
+                modules.add(sub)
+
+    def known(node: ast.AST) -> bool:
+        parts: list[str] = []
+        while isinstance(node, ast.Attribute):
+            parts.append(node.attr)
+            node = node.value
+        if not isinstance(node, ast.Name):
+            return False
+        if node.id in bound:
+            reach(node.id, parts[::-1])
+        return node.id in bound or node.id in local
+
+    def expr(node: ast.AST) -> None:
+        if isinstance(node, ast.Constant):
+            return
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            if not known(node):
+                raise _Doubt(f"it uses {ast.unparse(node)}")
+        elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            for e in node.elts:
+                expr(e)
+        elif isinstance(node, ast.Dict):
+            if any(k is None for k in node.keys):
+                raise _Doubt("it spreads a mapping")
+            for e in (*node.keys, *node.values):
+                expr(e)
+        elif isinstance(node, ast.Lambda):
+            if not (_pure(node.body) and all(_pure(d) for d in node.args.defaults + node.args.kw_defaults
+                                             if d is not None)):
+                raise _Doubt(f"it installs {ast.unparse(node)}")
+        elif isinstance(node, ast.Call):
+            call(node)
+        else:
+            raise _Doubt(f"it evaluates {ast.unparse(node)}")
+
+    def call(node: ast.Call) -> None:
+        if any(isinstance(a, ast.Starred) for a in node.args) or any(kw.arg is None for kw in node.keywords):
+            raise _Doubt(f"it calls {ast.unparse(node.func)} with unpacked arguments")
+        for a in (*node.args, *(kw.value for kw in node.keywords)):
+            expr(a)
+        func = node.func
+        if patcher and isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) \
+                and func.value.id == "monkeypatch":
+            target = node.args[0] if node.args else None
+            while isinstance(target, ast.Attribute):
+                target = target.value
+            if func.attr not in ("setattr", "delattr") or not (
+                    isinstance(target, ast.Name) and target.id in bound):
+                raise _Doubt(f"it calls {ast.unparse(func)}")
+        elif not known(func):
+            raise _Doubt(f"it calls {ast.unparse(func)}")
+
+    def bind(name: str, mod: str | None, what: str) -> None:
+        if mod is None:
+            raise _Doubt(f"it imports {what}")
+        modules.add(mod)
+        bound[name] = mod
+        dotted[name] = what
+
+    body = list(fn.body)
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+            and isinstance(body[0].value.value, str):
+        body = body[1:]
+    for stmt in body:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if "." in alias.name and not alias.asname:
+                    raise _Doubt(f"it imports {alias.name} without a name of its own")
+                bind(alias.asname or alias.name, _local_module(graph, alias.name), alias.name)
+        elif isinstance(stmt, ast.ImportFrom):
+            if stmt.level or not stmt.module or any(a.name == "*" for a in stmt.names):
+                raise _Doubt(f"it imports from {'.' * stmt.level}{stmt.module or ''}")
+            base = graph.aliases.get(stmt.module) if stmt.module.split(".", 1)[0] in _FIXTURE_ROOTS else None
+            if base is None:
+                raise _Doubt(f"it imports {stmt.module}")
+            for alias in stmt.names:
+                mod = _local_module(graph, f"{stmt.module}.{alias.name}") or _local_module(graph, base)
+                bind(alias.asname or alias.name, mod, f"{stmt.module}.{alias.name}")
+        elif isinstance(stmt, ast.Pass):
+            continue
+        elif isinstance(stmt, ast.Expr):
+            if not (isinstance(stmt.value, ast.Yield) and stmt.value.value is None):
+                expr(stmt.value)
+        elif isinstance(stmt, ast.Assign):
+            expr(stmt.value)
+            for target in stmt.targets:
+                if isinstance(target, ast.Name) and target.id not in bound:
+                    local.add(target.id)
+                elif not (isinstance(target, ast.Attribute) and known(target)):
+                    raise _Doubt(f"it assigns {ast.unparse(target)}")
+        else:
+            raise _Doubt(f"it runs a {type(stmt).__name__} statement")
+    return modules
+
+
+def conftest_reading(old_source: str, new_source: str, graph: Graph, test_text
+                     ) -> tuple[str | None, dict[str, list[str]], set[str]]:
+    """See _read_conftest; a file nested deeper than the reader follows is every
+    test file."""
+    try:
+        return _read_conftest(old_source, new_source, graph, test_text)
+    except RecursionError:
+        return "it nests deeper than the reader follows", {}, set()
+
+
+def _read_conftest(old_source: str, new_source: str, graph: Graph, test_text
+                   ) -> tuple[str | None, dict[str, list[str]], set[str]]:
+    """What a change to the root tests/conftest.py reaches, read by top-level
+    definition: (why it is every test file or None, {test file: reasons}, the
+    modules an automatic fixture touches that the change added, changed or
+    removed). The two texts are the base's and the checkout's.
+
+    A definition added, changed or removed selects the test files that name it
+    and the ones that name a definition using it, transitively, plus the files
+    under a conftest.py or the modules of tests/ that name one of those; an
+    automatic fixture that only imports, patches and calls the modules of the
+    checkout also counts as a change to those modules. Only comments,
+    docstrings and blank lines select the test files that name conftest.py.
+    It is every test file when the file is missing on either side, does not
+    differ from the base, does not parse, defines a name twice, or when a
+    changed definition is a pytest hook or plugin setting, replaces a fixture
+    pytest provides, has a decorator, option or scope other than a
+    function-scoped `@pytest.fixture` with `autouse`, is an automatic fixture
+    that does anything beyond the list above, or is used by one, by a hook or
+    by module-level code; and when module-level code or an import changed."""
+    if not old_source or not new_source:
+        return "the file is empty or missing on one side", {}, set()
+    if old_source == new_source:
+        return "it does not differ from the base, so the change cannot be read", {}, set()
+    try:
+        old_units, old_code = _conftest_parts(old_source)
+        new_units, new_code = _conftest_parts(new_source)
+    except (SyntaxError, ValueError):
+        return "it does not parse on one side", {}, set()
+    except _Doubt as why:
+        return str(why), {}, set()
+    old_shape, new_shape = [c[:2] for c in old_code], [c[:2] for c in new_code]
+    if old_shape != new_shape:
+        at = next((i for i, pair in enumerate(zip(old_shape, new_shape, strict=False)) if pair[0] != pair[1]),
+                  min(len(old_shape), len(new_shape)))
+        verb, stmt = (("added", new_code[at][2]) if len(new_code) > len(old_code) else
+                      ("removed", old_code[at][2]) if len(new_code) < len(old_code) else
+                      ("changed", new_code[at][2]))
+        return f"module-level code {verb}: {ast.unparse(stmt).splitlines()[0][:60]}", {}, set()
+
+    def shape(unit: ast.stmt | None) -> str | None:
+        return None if unit is None else ast.dump(_without_docstring(unit))
+
+    changed = {name: ("added" if name not in old_units else "removed" if name not in new_units
+                      else "changed")
+               for name in sorted(old_units.keys() | new_units.keys())
+               if shape(old_units.get(name)) != shape(new_units.get(name))}
+    users = {name: f"{name}, which {_CONFTEST} {how}" for name, how in changed.items()}
+    mutable = {n for units in (old_units, new_units) for n, u in units.items()
+               if isinstance(u, (ast.Assign, ast.AnnAssign)) and _mutable(u.value)}
+    modules: set[str] = set()
+    for name in changed:
+        try:
+            if name.startswith("pytest_") or name in _PYTEST_READS:
+                raise _Doubt("it is a pytest hook or a setting pytest reads")
+            if name in _PYTEST_OWN_FIXTURES:
+                raise _Doubt("it replaces the fixture pytest provides under that name")
+            for unit in (old_units.get(name), new_units.get(name)):
+                if unit is None:
+                    continue
+                if any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(unit)):
+                    raise _Doubt("it assigns state shared through a global declaration")
+                shared = sorted(_names_in(unit) & mutable - {name})
+                if shared:
+                    raise _Doubt(f"it uses {shared[0]}, a mutable constant other definitions read")
+                if _fixture_kind(unit) == "auto":
+                    modules |= _autouse_modules(unit, graph)
+        except _Doubt as why:
+            return f"{name}: {why}", {}, set()
+    every = old_units.keys() | new_units.keys()
+    named = {n: set().union(*(_names_in(u) for u in (old_units.get(n), new_units.get(n))
+                              if u is not None)) & every for n in every}
+    grown = True
+    while grown:
+        grown = False
+        for name in sorted(every - users.keys()):
+            used = sorted(named[name] & users.keys())
+            if not used:
+                continue
+            try:
+                kinds = {_fixture_kind(u) for u in (old_units.get(name), new_units.get(name))
+                         if u is not None}
+            except _Doubt as why:
+                return f"{name}: {why}", {}, set()
+            if name.startswith("pytest_") or "auto" in kinds:
+                return f"{used[0]}: used by {name}, which runs around every test", {}, set()
+            users[name] = f"{name}, which uses {used[0]}"
+            grown = True
+    for _, _, stmt in (*old_code, *new_code):
+        hit = sorted(_names_in(stmt) & users.keys())
+        if hit:
+            return f"{hit[0]}: used by module-level code", {}, set()
+
+    spelled = {n: re.compile(r"(?<!\w)" + re.escape(n) + r"(?!\w)") for n in users}
+    seen: set[str] = set()
+    tests: dict[str, list[str]] = {}
+    for t in graph.test_files:
+        text = test_text(t)
+        why = [f"names {label}" for n, label in users.items() if spelled[n].search(text)]
+        seen.update(n for n in users if spelled[n].search(text))
+        if _reads_conftest(text):
+            why.append("names conftest.py, which changed")
+        if why:
+            tests[t] = why
+    for mod, rel in graph.sources.items():
+        if not rel.startswith("tests/") or rel == _CONFTEST:
+            continue
+        text = test_text(rel)
+        hit = [label for n, label in users.items() if spelled[n].search(text)]
+        seen.update(n for n in users if spelled[n].search(text))
+        if not hit:
+            continue
+        if rel.endswith("/conftest.py"):
+            folder = rel.rsplit("/", 1)[0] + "/"
+            for t in graph.test_files:
+                if t.startswith(folder):
+                    tests.setdefault(t, []).append(f"every test file under {folder}: its conftest.py names {hit[0]}")
+        else:
+            modules.add(mod)
+    for name in changed:
+        if not any(_fixture_kind(u) == "fixture" for u in (old_units.get(name), new_units.get(name))
+                   if u is not None):
+            continue
+        reach_of = {name}
+        grown = True
+        while grown:
+            grown = False
+            for other, uses in named.items():
+                if other not in reach_of and uses & reach_of:
+                    reach_of.add(other)
+                    grown = True
+        if not reach_of & seen:
+            return (f"{name}: no test file or tests/ module names it, so it may replace a fixture a "
+                    "plugin provides"), {}, set()
+    return None, tests, modules
+
+
 def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HEAD",
            max_share: float | None = None,
            held: dict[str, float] | None = None,
-           reach: dict[str, int] | None = None) -> dict[str, list[str]]:
+           reach: dict[str, int] | None = None,
+           forced: list[str] | None = None) -> dict[str, list[str]]:
     """{test file: reasons} for the test files *changed* affects. With
     *max_share*, the importers of the changed modules that the most test files
     import are left out until the selection fits that share of the test
     files, as `follow` describes; the left-out importers and their shares go
     into *held* when a dict is passed, and the number of test files each
-    changed or affected distribution selects into *reach*."""
+    changed or affected distribution selects into *reach*; when tests/conftest.py
+    makes the selection every test file, what forces it goes into *forced*."""
     reasons: dict[str, list[str]] = {}
 
     def add(test: str, why: str) -> None:
         reasons.setdefault(test, []).append(why)
 
     test_text = functools.cache(_read)
-    whole = [c for c in changed if c in _EVERYTHING]
+    whole: list[str] = []
+    conftest_tests: dict[str, list[str]] = {}
+    conftest_modules: set[str] = set()
+    forcing: list[str] = []
+    if _CONFTEST in changed:
+        why_every, conftest_tests, conftest_modules = conftest_reading(
+            _read_at(base_ref, _CONFTEST), _read(_CONFTEST), graph, test_text)
+        if why_every:
+            forcing.append(f"{_CONFTEST} changed: {why_every}")
     listed = [c for c in changed if c in _DEPENDENCY_FILES]
     dependency_reasons: dict[str, list[str]] = {}
     if listed:
@@ -1360,10 +1849,12 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
                 reach.clear()
         else:
             dependency_reasons = found
-    if whole:
-        which = ", ".join(sorted(whole))
+    if whole or forcing:
+        which = ", ".join([f"{w} changed" for w in sorted(whole)] + forcing)
         for t in graph.test_files:
-            add(t, f"every test file: {which} changed")
+            add(t, f"every test file: {which}")
+        if forced is not None:
+            forced.extend(forcing)
         return reasons
 
     bump_files, versions = version_bump(changed, base_ref)
@@ -1401,7 +1892,12 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
     facades: set[str] = set()
     needles: list[tuple[str, re.Pattern[str]]] = []
     routes: set[str] = set()
-    for rel in changed:
+    for t, whys in conftest_tests.items():
+        for why in whys:
+            add(t, why)
+    for rel in [*(c for c in changed if c != _CONFTEST),
+                *(graph.sources[m] for m in sorted(conftest_modules)
+                  if graph.sources[m] not in changed)]:
         if rel in graph.test_imports:
             add(rel, "changed")
             continue
@@ -1502,8 +1998,9 @@ def _run(args) -> int:
         changed, base_ref = changed_files(args.base)
     held: dict[str, float] = {}
     reach: dict[str, int] = {}
+    forced: list[str] = []
     reasons = select(changed, graph, depth=args.depth, base_ref=base_ref,
-                     max_share=args.max_share, held=held, reach=reach)
+                     max_share=args.max_share, held=held, reach=reach, forced=forced)
     selected = sorted(reasons)
     total = len(graph.test_files)
     share = len(selected) / total if total else 0.0
@@ -1518,6 +2015,8 @@ def _run(args) -> int:
         print(_NOTHING_AFFECTED)
     print(f"{len(selected)} of {total} test files affected by {len(changed)} changed file(s)",
           file=sys.stderr)
+    for why in forced:
+        print(f"every test file: {why}", file=sys.stderr)
     for mod, mod_share in sorted(held.items()):
         print(f"not followed: {mod}, which {mod_share:.0%} of the test files import, so "
               f"following it would exceed --max-share {args.max_share:.0%}", file=sys.stderr)
