@@ -775,8 +775,11 @@ def _quick_vram_linux() -> dict:
     would pick, from the Linux drivers' own files (:mod:`localm.linux_gpus`), or
     ``{}`` when no card offers a VRAM total. Used and percent are present when
     the driver gives used VRAM."""
-    from localm import discover
-    entries = discover._linux_driver_gpus()
+    from localm import discover, linux_gpus
+    cards = linux_gpus.read_cards(nvml=discover._nvml_wanted(), load=False)
+    if any(c.driver == linux_gpus.DRIVER_NVIDIA and not c.total for c in cards):
+        return {}
+    entries = discover._linux_driver_gpus(cards)
     if not entries:
         return {}
     info = discover._vram_info_from(entries, discover.GPU_PROBE_OK)
@@ -1189,7 +1192,7 @@ def _linux_gpu_load() -> tuple:
     from the drivers' own files (:mod:`localm.linux_gpus`). Never raises."""
     try:
         from localm import discover, linux_gpus
-        cards = linux_gpus.read_cards(nvml=discover._nvml_wanted())
+        cards = linux_gpus.read_cards(nvml=discover._nvml_wanted(), memory=False)
         return linux_gpus.whole_machine_load(cards), linux_gpus.card_loads(cards)
     except Exception as e:
         from localm.debuglog import logger
@@ -1255,8 +1258,10 @@ def _gpu_util_probe() -> None:
     except Exception:
         pass
     loads = None
-    if pct is None and sys.platform.startswith("linux"):
-        pct, loads = _linux_gpu_load()
+    if sys.platform.startswith("linux"):
+        driver_pct, loads = _linux_gpu_load()
+        if pct is None:
+            pct = driver_pct
     with _gpu_util_lock:
         if pct is not None:
             _gpu_util_last = pct

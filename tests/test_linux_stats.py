@@ -3,17 +3,23 @@
 made-up driver trees, with torch missing, built for another vendor or not answering."""
 
 import sys
-import threading
 import time
 from unittest.mock import MagicMock
 
 import pytest
 
 from localm import discover, linux_gpus, sysstats, sysprog
-from tests.test_linux_gpus import GB, Sources, amd, drm, intel, make_card  # noqa: F401
+from tests.test_linux_gpus import GB, Sources, amd, intel, make_card
 
 _REAL_READ_CARDS = linux_gpus.read_cards       # conftest stubs the module attribute per test
 _REAL_QUICK_VRAM = sysstats._quick_vram
+
+
+@pytest.fixture
+def drm(tmp_path):
+    root = tmp_path / "drm"
+    root.mkdir()
+    return root
 
 
 @pytest.fixture
@@ -32,9 +38,9 @@ def linux(monkeypatch, drm):
     monkeypatch.setattr(gpu_usage, "adapter_utilisation", lambda: {})
     reads = []
 
-    def read_cards(src=None, *, nvml=True):
-        reads.append(nvml)
-        return _REAL_READ_CARDS(Sources(drm_root=drm, pci_ids=()), nvml=nvml)
+    def read_cards(src=None, **kw):
+        reads.append(kw.get("nvml", True))
+        return _REAL_READ_CARDS(Sources(drm_root=drm, pci_ids=()), **kw)
     monkeypatch.setattr(linux_gpus, "read_cards", read_cards)
     discover._reset_gpu_probe_cache()
     sysstats._reset_vram_probe_cache()
@@ -119,6 +125,41 @@ def test_a_card_from_the_driver_files_is_never_a_torch_device_number(linux, drm)
     assert "drivers' own files" in discover._own_numbering_text([gpu])
     assert "nvidia-smi numbers" in discover._own_numbering_text(
         [{"numbering": discover.GPU_NUMBERING_NVIDIA_SMI}])
+
+
+# --- numbers a user configured never name a card of the driver files --------------
+
+def _two_cards(drm):
+    amd(drm, 0, "0000:03:00.0", total=8 * GB, used=1 * GB, busy=10)
+    amd(drm, 1, "0000:0c:00.0", total=16 * GB, used=4 * GB, busy=20)
+    return discover.list_gpus()
+
+
+def test_configured_device_numbers_are_passed_through_not_checked_against_driver_cards(
+        linux, drm, caplog):
+    gpus = _two_cards(drm)
+    with caplog.at_level("WARNING", logger="localm"):
+        assert discover.resolve_main_gpu_index(5, gpus=gpus) == 5
+        assert discover.single_gpu_index([4], gpus=gpus) == 4
+        assert [i for i, _ in discover.resolve_gpu_split([0, 6], gpus=gpus)] == [0, 6]
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_the_meter_card_is_the_largest_whatever_device_number_is_configured(linux, drm):
+    gpus = _two_cards(drm)
+    info = discover._vram_info_from(gpus, discover.GPU_PROBE_OK, {"main_gpu_index": 1})
+    assert info["total"] == 16 * GB
+    info = discover._vram_info_from(gpus, discover.GPU_PROBE_OK,
+                                    {"gpu_split_indices": [1]})
+    assert info["total"] == 16 * GB
+
+
+def test_a_configured_split_is_not_summed_over_cards_it_cannot_name(linux, drm):
+    _two_cards(drm)
+    cfg = {"gpu_split_indices": [0, 1]}
+    summed = discover.vram_capacity(cfg)
+    assert summed["total"] == 16 * GB             # the card of the meter, not 24 GB
+    assert discover.vram_capacity(cfg, combined_only=True) == {}
 
 
 # --- fresh readings of a kept device list ------------------------------------
@@ -249,6 +290,27 @@ def test_nvidia_smi_load_still_wins_where_it_answers(linux, drm, monkeypatch):
     monkeypatch.setattr(sysprog, "require", lambda name: "/usr/bin/nvidia-smi")
     _probe_load()
     assert sysstats._gpu_util() == {"gpu": {"percent": 17.0}}
+
+
+def test_per_card_loads_are_read_even_where_nvidia_smi_answers(linux, drm, monkeypatch):
+    amd(drm, 0, "0000:03:00.0", busy=42)
+    import subprocess
+    done = MagicMock(returncode=0, stdout="17\n")
+    monkeypatch.setattr(subprocess, "run", MagicMock(return_value=done))
+    monkeypatch.setattr(sysprog, "require", lambda name: "/usr/bin/nvidia-smi")
+    _probe_load()
+    assert sysstats._gpu_util() == {"gpu": {"percent": 17.0}}
+    assert sysstats._card_load(3) == 42.0
+
+
+def test_the_first_reading_waits_for_the_full_probe_when_an_nvidia_card_cannot_be_read(
+        linux, drm, monkeypatch):
+    amd(drm, 0, "0000:03:00.0")
+    make_card(drm, 1, vendor=0x10DE, device=0x2684, driver="nvidia", address="0000:01:00.0")
+    monkeypatch.setattr(sysprog, "find", lambda name: "/usr/bin/nvidia-smi")
+    assert sysstats._quick_vram_linux() == {}
+    monkeypatch.setattr(sysprog, "find", lambda name: None)
+    assert sysstats._quick_vram_linux() == {}      # NVML has no library here either
 
 
 # --- a reading that fails once ---------------------------------------------------

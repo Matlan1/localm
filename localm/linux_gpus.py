@@ -19,9 +19,15 @@ Sources, per driver (the files are documented by the kernel in
   i915 reports used VRAM only to a caller with CAP_PERFMON or CAP_SYS_ADMIN.
   A card with no VRAM region is an integrated one: it has no dedicated VRAM.
   Every Intel read that can wake the card (the residency counters, opening the
-  render node) happens only while ``power/runtime_status`` says ``active``.
+  render node) happens only while ``power/runtime_status`` says ``active``; a card
+  that was never read is woken once to learn its memory.
 * ``nvidia`` without nvidia-smi: NVML (``libnvidia-ml.so.1``, shipped with the
-  driver) for name, memory and load.
+  driver) for name, memory and load, read like the Intel counters.
+
+A read of a card that is active marks it busy again, which delays its runtime
+suspend by the autosuspend delay. On a card with runtime power management
+(``power/control`` is ``auto``, the laptop case) the reads that do this are made no
+more often than that delay plus a second, and the last figure stands in between.
 
 A figure the driver does not offer is ``None``, never a guess. Every path root and
 every system call is a field of :class:`Sources`, so a test can read a made-up tree.
@@ -81,6 +87,13 @@ _CAP_PERFMON = 38
 # than this is not trusted.
 _MAX_RESIDENCY_WINDOW_S = 120.0
 
+# Autosuspend delay assumed when a card does not say (amdgpu's own is 5 s).
+_DEFAULT_AUTOSUSPEND_MS = 5000
+# NVML is asked again this long after it failed to load, and left alone this long
+# after a call into it did not return.
+_NVML_RETRY_S = 60.0
+_NVML_CALL_TIMEOUT_S = 5.0
+
 
 @dataclasses.dataclass
 class Sources:
@@ -121,8 +134,11 @@ class Card:
 _lock = threading.Lock()
 _noted: set = set()
 _memory_cache: dict = {}        # address -> {"total", "used", "integrated"}
-_residency: dict = {}           # address -> (monotonic seconds, residency ms)
-_nvml_state: dict = {}          # "lib": the loaded wrapper or None, "tried": bool
+_residency: dict = {}           # (address, counter file) -> (monotonic seconds, residency ms)
+_throttled: dict = {}           # (address, figure) -> (monotonic seconds, value)
+_nvml_cache: dict = {}          # address -> the last NVML answer for it
+_nvml_state: dict = {}          # "lib": the loaded wrapper or None, "failed_at", "wedged_until"
+_nvml_load_lock = threading.Lock()
 _pci_name_cache: dict = {}
 
 
@@ -132,6 +148,8 @@ def reset_state() -> None:
         _noted.clear()
         _memory_cache.clear()
         _residency.clear()
+        _throttled.clear()
+        _nvml_cache.clear()
         _nvml_state.clear()
         _pci_name_cache.clear()
 
@@ -183,6 +201,39 @@ def runtime_status(device: Path) -> Optional[str]:
 
 def _is_asleep(status: Optional[str]) -> bool:
     return status in ("suspended", "suspending")
+
+
+def _pm_interval(device: Path) -> float:
+    """Seconds between the reads of the card at *device* that mark it busy: its
+    autosuspend delay plus a second when runtime power management is on
+    (``power/control`` is ``auto``), else 0 (read every time)."""
+    if _read_text(device / "power" / "control") != "auto":
+        return 0.0
+    text = _read_text(device / "power" / "autosuspend_delay_ms")
+    try:
+        ms = int(text) if text else _DEFAULT_AUTOSUSPEND_MS
+    except ValueError:
+        ms = _DEFAULT_AUTOSUSPEND_MS
+    if ms <= 0:
+        ms = _DEFAULT_AUTOSUSPEND_MS
+    return ms / 1000.0 + 1.0
+
+
+def _throttled_call(src: Sources, address: str, figure: str, interval: float,
+                    fn: Callable):
+    """``fn()``, or the value it gave less than *interval* seconds ago for the same
+    card and *figure*."""
+    if interval <= 0:
+        return fn()
+    now = src.clock()
+    with _lock:
+        hit = _throttled.get((address, figure))
+    if hit is not None and now - hit[0] < interval:
+        return hit[1]
+    value = fn()
+    with _lock:
+        _throttled[(address, figure)] = (src.clock(), value)
+    return value
 
 
 def _vendor_name(vendor: int) -> str:
@@ -249,10 +300,12 @@ def _drm_cards(drm_root: Path) -> list:
     return sorted(out)
 
 
-def read_cards(src: Optional[Sources] = None, *, nvml: bool = True) -> list:
+def read_cards(src: Optional[Sources] = None, *, nvml: bool = True, memory: bool = True,
+               load: bool = True) -> list:
     """Every card under ``src.drm_root``, each with the figures its driver offers
     now, in card order. *nvml* False leaves NVIDIA cards without figures (nvidia-smi
-    answers for them). Never raises; a figure that cannot be read is None and the
+    answers for them). *memory* False leaves out the VRAM figures and *load* False the
+    load, so a caller that wants one does not make the reads of the other. Never raises; a figure that cannot be read is None and the
     reason is written to the debug log once."""
     src = src or Sources()
     cards = []
@@ -272,7 +325,7 @@ def read_cards(src: Optional[Sources] = None, *, nvml: bool = True) -> list:
             continue
         try:
             card = _read_one(src, card_dir, device, slot, int(m.group(2), 16), vendor, device_id,
-                             fields.get("DRIVER", ""), nvml)
+                             fields.get("DRIVER", ""), nvml, memory, load)
         except Exception as e:
             _note_once(("read", slot, type(e).__name__),
                        "linux GPU stats: reading %s failed (%s: %s)", slot, type(e).__name__, e)
@@ -282,28 +335,45 @@ def read_cards(src: Optional[Sources] = None, *, nvml: bool = True) -> list:
 
 
 def _read_one(src: Sources, card_dir: Path, device: Path, address: str, bus: int,
-              vendor: int, device_id: int, driver: str, nvml: bool = True) -> Card:
+              vendor: int, device_id: int, driver: str, nvml: bool = True,
+              memory: bool = True, load: bool = True) -> Card:
     name = _card_name(src, device, vendor, device_id, address)
     status = runtime_status(device)
     asleep = _is_asleep(status)
+    interval = 0.0 if asleep else _pm_interval(device)
     total = used = busy = None
     integrated: Optional[bool] = None
     if driver == DRIVER_AMDGPU:
-        total = _read_uint(device / "mem_info_vram_total")
-        used = _read_uint(device / "mem_info_vram_used")
-        busy = _amdgpu_busy(device, address, status)
-        if total is None:
-            _note_once(("amd-total", address),
-                       "linux GPU stats: %s has no readable mem_info_vram_total", address)
+        if memory:
+            total = _read_uint(device / "mem_info_vram_total")
+            used = _read_uint(device / "mem_info_vram_used")
+            if total is None:
+                _note_once(("amd-total", address),
+                           "linux GPU stats: %s has no readable mem_info_vram_total", address)
+        if load:
+            busy = _throttled_call(src, address, "busy", interval,
+                                   lambda: _amdgpu_busy(device, address, status))
     elif driver in (DRIVER_XE, DRIVER_I915):
-        mem = _intel_memory(src, card_dir, device, address, driver, asleep)
-        total, used, integrated = mem["total"], mem["used"], mem["integrated"]
-        busy = _intel_busy(src, card_dir, device, address, driver, status)
+        if memory:
+            mem = _throttled_call(
+                src, address, "memory", interval,
+                lambda: _intel_memory(src, card_dir, device, address, driver, asleep))
+            total, used, integrated = mem["total"], mem["used"], mem["integrated"]
+        if load:
+            busy = _throttled_call(
+                src, address, "busy", interval,
+                lambda: _intel_busy(src, card_dir, device, address, driver, status))
     elif driver == DRIVER_NVIDIA:
-        nv = _nvidia_read(src, address, asleep) if nvml else None
+        nv = None
+        if nvml and (memory or load):
+            nv = _throttled_call(src, address, "nvml", interval,
+                                 lambda: _nvidia_read(src, address, asleep))
         if nv is not None:
             name = nv.get("name") or name
-            total, used, busy = nv["total"], nv["used"], nv["busy"]
+            if memory:
+                total, used = nv["total"], nv["used"]
+            if load:
+                busy = nv["busy"]
     else:
         _note_once(("driver", address, driver),
                    "linux GPU stats: %s is bound to %r, a driver that offers no VRAM or load "
@@ -508,52 +578,57 @@ def _intel_memory(src: Sources, card_dir: Path, device: Path, address: str, driv
     return out
 
 
-def _residency_file(card_dir: Path, device: Path, driver: str) -> Optional[Path]:
+def _residency_files(card_dir: Path, device: Path, driver: str) -> list:
+    """The idle-residency counter of every GT of the Intel card: xe
+    ``tile*/gt*/gtidle/idle_residency_ms`` under *device*; i915
+    ``gt/gt*/rc6_residency_ms`` under *card_dir*, else its ``power/rc6_residency_ms``."""
     if driver == DRIVER_XE:
-        for tile in sorted(device.glob("tile*")):
-            candidate = tile / "gt0" / "gtidle" / "idle_residency_ms"
-            if candidate.exists():
-                return candidate
-        return None
-    for candidate in (card_dir / "gt" / "gt0" / "rc6_residency_ms",
-                      card_dir / "power" / "rc6_residency_ms"):
-        if candidate.exists():
-            return candidate
-    return None
+        return sorted(p for p in device.glob("tile*/gt*/gtidle/idle_residency_ms") if p.is_file())
+    found = sorted(p for p in card_dir.glob("gt/gt*/rc6_residency_ms") if p.is_file())
+    if found:
+        return found
+    legacy = card_dir / "power" / "rc6_residency_ms"
+    return [legacy] if legacy.is_file() else []
 
 
 def _intel_busy(src: Sources, card_dir: Path, device: Path, address: str, driver: str,
                 status: Optional[str]) -> Optional[float]:
-    """The share of the time since the previous call that the GT was not idle, in
-    percent. The first call, and the first after the card woke up, only take the
-    baseline and return None. A sleeping card is 0.0 and is not read (reading the
-    counter would wake it)."""
+    """The share of the time since the previous call that the busiest GT of the card
+    was not idle, in percent. The first call, and the first after the card woke up,
+    only take the baseline and return None. A sleeping card is 0.0 and is not read
+    (reading the counter would wake it)."""
     if _is_asleep(status):
         with _lock:
-            _residency.pop(address, None)
+            for key in [k for k in _residency if k[0] == address]:
+                del _residency[key]
         return 0.0
-    path = _residency_file(card_dir, device, driver)
-    if path is None:
+    paths = _residency_files(card_dir, device, driver)
+    if not paths:
         _note_once(("intel-busy-missing", address),
                    "linux GPU stats: %s has no idle residency counter; no load figure", address)
         return None
-    ms = _read_uint(path)
-    if ms is None:
-        _note_once(("intel-busy-read", address),
-                   "linux GPU stats: the idle residency counter %s is unreadable; no load "
-                   "figure", path)
-        return None
-    now = src.clock()
-    with _lock:
-        previous = _residency.get(address)
-        _residency[address] = (now, ms)
-    if previous is None:
-        return None
-    window = now - previous[0]
-    if window <= 0 or window > _MAX_RESIDENCY_WINDOW_S or ms < previous[1]:
-        return None
-    idle = (ms - previous[1]) / (window * 1000.0)
-    return round(max(0.0, min(100.0, (1.0 - idle) * 100.0)), 1)
+    best: Optional[float] = None
+    for path in paths:
+        ms = _read_uint(path)
+        if ms is None:
+            _note_once(("intel-busy-read", address, path.name),
+                       "linux GPU stats: the idle residency counter %s is unreadable; no load "
+                       "figure from it", path)
+            continue
+        now = src.clock()
+        key = (address, str(path))
+        with _lock:
+            previous = _residency.get(key)
+            _residency[key] = (now, ms)
+        if previous is None:
+            continue
+        window = now - previous[0]
+        if window <= 0 or window > _MAX_RESIDENCY_WINDOW_S or ms < previous[1]:
+            continue
+        idle = (ms - previous[1]) / (window * 1000.0)
+        busy = round(max(0.0, min(100.0, (1.0 - idle) * 100.0)), 1)
+        best = busy if best is None else max(best, busy)
+    return best
 
 
 # --- NVIDIA without nvidia-smi ------------------------------------------------
@@ -607,45 +682,95 @@ class Nvml:
         return out
 
 
+def _bounded(fn: Callable, seconds: float):
+    """``fn()`` run on its own daemon thread and waited for at most *seconds*; raises
+    TimeoutError when it has not returned by then (the thread is left to finish)
+    and re-raises what *fn* raised."""
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            box["value"] = fn()
+        except BaseException as e:
+            box["error"] = e
+    thread = threading.Thread(target=run, name="localm-nvml", daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        raise TimeoutError(f"no answer within {seconds:.0f} s")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
 def _load_nvml(src: Sources) -> Optional[Nvml]:
-    with _lock:
-        if _nvml_state.get("tried"):
-            return _nvml_state.get("lib")
-        _nvml_state["tried"] = True
-    lib = None
-    try:
-        if src.nvml_loader is not None:
-            raw = src.nvml_loader()
-        else:
-            raw = ctypes.CDLL("libnvidia-ml.so.1")
-        lib = Nvml(raw)
-    except Exception as e:
-        _note_once(("nvml-load",),
-                   "linux GPU stats: NVML (libnvidia-ml.so.1) is not usable (%s: %s); an NVIDIA "
-                   "card then has no VRAM or load figure without nvidia-smi", type(e).__name__, e)
-    with _lock:
-        _nvml_state["lib"] = lib
-    return lib
+    """The loaded NVML wrapper, or None while it cannot be used. A load that failed
+    is tried again after :data:`_NVML_RETRY_S`; callers wait for a load in progress."""
+    with _nvml_load_lock:
+        with _lock:
+            lib = _nvml_state.get("lib")
+            failed_at = _nvml_state.get("failed_at")
+            wedged_until = _nvml_state.get("wedged_until")
+        now = src.clock()
+        if lib is not None:
+            return lib
+        if wedged_until is not None and now < wedged_until:
+            return None
+        if failed_at is not None and now - failed_at < _NVML_RETRY_S:
+            return None
+        try:
+            def load():
+                raw = src.nvml_loader() if src.nvml_loader is not None \
+                    else ctypes.CDLL("libnvidia-ml.so.1")
+                return Nvml(raw)
+            lib = _bounded(load, _NVML_CALL_TIMEOUT_S)
+        except Exception as e:
+            _note_once(("nvml-load",),
+                       "linux GPU stats: NVML (libnvidia-ml.so.1) is not usable (%s: %s); an "
+                       "NVIDIA card then has no VRAM or load figure without nvidia-smi; it is "
+                       "tried again every %.0f s", type(e).__name__, e, _NVML_RETRY_S)
+            with _lock:
+                _nvml_state["failed_at"] = now
+                if isinstance(e, TimeoutError):
+                    _nvml_state["wedged_until"] = now + _NVML_RETRY_S
+            return None
+        with _lock:
+            _nvml_state["lib"] = lib
+            _nvml_state.pop("failed_at", None)
+        return lib
 
 
 def _nvidia_read(src: Sources, address: str, asleep: bool) -> Optional[dict]:
-    """The NVML reading of the card at *address*; None while it sleeps (NVML would
-    wake it) or when NVML cannot answer for it."""
-    if asleep:
-        return None
+    """The NVML reading of the card at *address*. While the card sleeps (NVML would
+    wake it) the last answer stands with a load of 0; a card never read is read once.
+    None when NVML cannot answer for it."""
+    with _lock:
+        cached = _nvml_cache.get(address)
+    if asleep and cached is not None:
+        return dict(cached, busy=0.0)
     lib = _load_nvml(src)
     if lib is None:
-        return None
+        return dict(cached, busy=None) if cached is not None else None
+    with _lock:
+        wedged = _nvml_state.get("wedged_until")
+    if wedged is not None and src.clock() < wedged:
+        return dict(cached, busy=None) if cached is not None else None
     try:
-        got = lib.read(address)
+        got = _bounded(lambda: lib.read(address), _NVML_CALL_TIMEOUT_S)
     except Exception as e:
+        if isinstance(e, TimeoutError):
+            with _lock:
+                _nvml_state["wedged_until"] = src.clock() + _NVML_RETRY_S
         _note_once(("nvml-read", address, type(e).__name__),
                    "linux GPU stats: NVML read of %s failed (%s: %s)", address,
                    type(e).__name__, e)
-        return None
+        return dict(cached, busy=None) if cached is not None else None
     if got is None:
         _note_once(("nvml-none", address),
                    "linux GPU stats: NVML has no answer for %s", address)
+        return dict(cached, busy=None) if cached is not None else None
+    with _lock:
+        _nvml_cache[address] = dict(got)
     return got
 
 

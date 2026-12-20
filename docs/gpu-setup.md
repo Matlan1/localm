@@ -553,12 +553,19 @@ What the drivers do not offer is left out, never guessed:
   listed without figures.
 - **A card that is asleep** (runtime power management) is shown as idle and its
   files are not read where reading would wake it. A card localm has never read is
-  woken once to learn its memory.
+  woken once to learn its memory, and a card that sleeps keeps its last figures.
+- **A card with runtime power management is read slowly on purpose.** Every read
+  of an awake card counts as use and delays its sleep by the autosuspend delay, so
+  localm reads such a card (typically a laptop's graphics card) no more often than
+  that delay plus a second; the status bar shows the last figure in between.
+  Memory figures that cost nothing to read are read every time.
 
 With two or more cards the status bar shows one row per card, with the load of
 that card. Without a torch reading the cards are ordered by VRAM, largest first,
 which is the order `localm gpus` shows; these numbers are not the device numbers
-of torch or llama.cpp, so a saved GPU choice is not matched to them.
+of torch or llama.cpp. Settings > Model locks the GPU pickers while the cards are
+read this way, and a saved GPU choice is not matched to these cards: the status bar
+and the fit checks then use the card with the most VRAM.
 
 A reading that fails once keeps the last good figure for a minute; one that
 stays gone is dropped and the debug log says why. CPU and RAM come from

@@ -2471,7 +2471,8 @@ def _linux_driver_gpus(cards: list | None = None) -> list:
     try:
         from localm import linux_gpus
         return linux_gpus.gpu_entries(
-            cards if cards is not None else linux_gpus.read_cards(nvml=_nvml_wanted()))
+            cards if cards is not None
+            else linux_gpus.read_cards(nvml=_nvml_wanted(), load=False))
     except Exception as e:
         logger.debug("list_gpus: the Linux driver files could not be read (%s: %s)",
                      type(e).__name__, e)
@@ -2514,6 +2515,20 @@ def _own_numbering(gpu) -> bool:
     read from the Linux drivers' files."""
     numbering = gpu.get("numbering") if isinstance(gpu, dict) else None
     return numbering in (GPU_NUMBERING_NVIDIA_SMI, GPU_NUMBERING_DRIVER)
+
+
+def _driver_numbered(gpus) -> bool:
+    """True when an entry of *gpus* is numbered by the Linux drivers' files
+    (:data:`GPU_NUMBERING_DRIVER`)."""
+    return any(isinstance(g, dict) and g.get("numbering") == GPU_NUMBERING_DRIVER
+               for g in gpus or [])
+
+
+def _index_space_unmatched(gpus) -> bool:
+    """True when the device numbers a user configured (llama.cpp's or torch's)
+    cannot be checked against *gpus*: the runtime's own numbering is opaque to
+    list_gpus(), or *gpus* carries the Linux drivers' own numbering."""
+    return _native_gpu_index_space_is_opaque() or _driver_numbered(gpus)
 
 
 def _own_numbering_text(gpus) -> str:
@@ -2775,7 +2790,7 @@ def _linux_used_by_bus(bus, cards: list | None) -> int | None:
     try:
         from localm import linux_gpus
         if cards is None:
-            cards = linux_gpus.read_cards(nvml=_nvml_wanted())
+            cards = linux_gpus.read_cards(nvml=_nvml_wanted(), load=False)
         card = linux_gpus.unique_bus_cards(cards).get(bus)
     except Exception as e:
         logger.debug("device used VRAM from the Linux driver files unavailable: %s", e)
@@ -3238,7 +3253,7 @@ def resolve_main_gpu_index(configured, *, gpus: Optional[list] = None,
     # when the active backend's index space is opaque to list_gpus() (vulkan
     # or sycl): a non-empty result here does not mean it is authoritative for
     # THIS backend's index space.
-    if gpus and not _native_gpu_index_space_is_opaque() and not any(
+    if gpus and not _index_space_unmatched(gpus) and not any(
             g.get("index") == idx for g in gpus):
         (logger.debug if quiet else logger.warning)(
             "main_gpu_index=%d does not match any of the %d GPU(s) detected "
@@ -3365,7 +3380,7 @@ def resolve_gpu_split(configured_indices, configured_ratios=None, *,
 
     if gpus is None:
         gpus = list_gpus()
-    if gpus and not _native_gpu_index_space_is_opaque():
+    if gpus and not _index_space_unmatched(gpus):
         known = {g.get("index") for g in gpus}
         valid = [i for i in deduped if i in known]
         dropped = [i for i in deduped if i not in known]
@@ -3438,7 +3453,7 @@ def single_gpu_index(configured_indices, *, gpus: Optional[list] = None,
         return None
     if gpus is None:
         gpus = list_gpus()
-    if gpus and not _native_gpu_index_space_is_opaque() and not any(
+    if gpus and not _index_space_unmatched(gpus) and not any(
             g.get("index") == idx for g in gpus):
         log("gpu_split_indices names device %d, which is not one of the %d "
             "GPU(s) detected right now; ignoring it", idx, len(gpus))
@@ -4356,6 +4371,16 @@ def _vram_info_from(gpus: list, status, config: Optional[dict] = None) -> dict:
     def _ret(info: dict):
         return info
 
+    if gpus and _driver_numbered(gpus):
+        # The configured device numbers are torch's or llama.cpp's; these entries
+        # carry the drivers' own, so the card with the most VRAM answers.
+        g = gpus[0]
+        out = {"total": g["total"]}
+        if g.get("free") is not None:
+            out["free"] = g["free"]
+            if g.get("free_scope") is not None:
+                out["free_scope"] = g["free_scope"]
+        return _ret(out)
     if gpus:
         idx = resolve_load_gpu_index(config if config is not None else load_config(),
                                      gpus=gpus, quiet=True)
@@ -4542,6 +4567,12 @@ def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
     def _ret(info: dict):
         return (info, status) if return_status else info
 
+    if _driver_numbered(gpus):
+        # A configured split names torch or llama.cpp devices; these cards carry
+        # the drivers' own numbers, so no split can be summed from them.
+        if combined_only:
+            return _ret({})
+        return _vi()
     pairs = resolve_gpu_split(
         cfg.get("gpu_split_indices"), cfg.get("gpu_split_ratios"), gpus=gpus)
     by_index = {g.get("index"): g for g in gpus}

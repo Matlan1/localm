@@ -516,11 +516,26 @@ def test_nvidia_card_is_left_to_nvidia_smi_when_nvml_is_not_wanted(drm):
     assert lib.asked == []
 
 
-def test_a_sleeping_nvidia_card_is_not_asked(drm):
+def test_a_sleeping_nvidia_card_keeps_its_last_figures_and_is_not_asked_again(drm):
+    nvidia(drm)
+    lib = FakeNvmlLib()
+    s = src(drm, nvml_loader=lambda: lib)
+    assert _read_cards(s)[0].total == 24 * GB
+    (drm / "card0" / "device" / "power" / "runtime_status").write_text("suspended\n")
+    asked = len(lib.asked)
+    [card] = _read_cards(s)
+    assert len(lib.asked) == asked
+    assert (card.total, card.used, card.busy, card.asleep) == (24 * GB, 4 * GB, 0.0, True)
+
+
+def test_a_sleeping_nvidia_card_never_read_is_asked_once_to_learn_its_memory(drm):
     nvidia(drm, runtime="suspended")
     lib = FakeNvmlLib()
-    [card] = _read_cards(src(drm, nvml_loader=lambda: lib))
-    assert card.total is None and lib.asked == []
+    s = src(drm, nvml_loader=lambda: lib)
+    assert _read_cards(s)[0].total == 24 * GB
+    asked = len(lib.asked)
+    _read_cards(s)
+    assert len(lib.asked) == asked
 
 
 def test_missing_nvml_library_is_no_figure_and_said_once(drm, caplog):
@@ -559,3 +574,158 @@ def test_ioctl_numbers_and_struct_sizes_match_the_kernel_headers():
     assert struct.calcsize(linux_gpus._I915_ITEM_FMT) == 24
     assert (linux_gpus._XE_REGION_SIZE, linux_gpus._I915_REGION_SIZE) == (88, 88)
     assert (linux_gpus._XE_QUERY_HEADER, linux_gpus._I915_QUERY_HEADER) == (8, 16)
+
+
+# --- what a caller asks for --------------------------------------------------
+
+def test_memory_false_makes_none_of_the_memory_reads(drm, tmp_path):
+    amd(drm, 0, "0000:03:00.0")
+    intel(drm, 1, address="0000:04:00.0")
+    kernel = FakeKernel(_xe_answer([(1, 12 * GB, 3 * GB)]), "xe")
+    cards = _read_cards(kernel_src(drm, kernel, tmp_path), memory=False)
+    assert kernel.calls == 0 and kernel.opened == []
+    assert all(c.total is None and c.used is None for c in cards)
+    assert cards[0].busy == 37.0
+
+
+def test_load_false_reads_no_load_file_and_no_counter(drm, tmp_path, monkeypatch):
+    amd(drm, 0, "0000:03:00.0")
+    card = intel(drm, 1, address="0000:04:00.0")
+    xe_residency(card, 5000)
+    reads = []
+    real = pathlib.Path.read_text
+
+    def read_text(self, *a, **k):
+        reads.append(self.name)
+        return real(self, *a, **k)
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    kernel = FakeKernel(_xe_answer([(1, 12 * GB, 3 * GB)]), "xe")
+    cards = _read_cards(kernel_src(drm, kernel, tmp_path), load=False)
+    assert "gpu_busy_percent" not in reads and "idle_residency_ms" not in reads
+    assert all(c.busy is None for c in cards)
+    assert cards[0].total == 16 * GB
+
+
+# --- keeping a card with runtime power management asleep ------------------------
+
+def pm(drm_card, control="auto", delay=5000):
+    power = drm_card / "device" / "power"
+    (power / "control").write_text(control + "\n")
+    (power / "autosuspend_delay_ms").write_text(f"{delay}\n")
+
+
+def test_a_card_with_runtime_pm_is_read_no_more_often_than_its_autosuspend_delay(drm, monkeypatch):
+    card = amd(drm, busy=10)
+    pm(card)
+    clock = Clock()
+    s = dataclasses_replace(src(drm), clock=clock)
+    busy_file = card / "device" / "gpu_busy_percent"
+    assert _read_cards(s)[0].busy == 10.0
+    busy_file.write_text("90\n")
+    clock.now += 2.0
+    assert _read_cards(s)[0].busy == 10.0          # inside 5 s + 1 s: the last figure stands
+    clock.now += 4.5
+    assert _read_cards(s)[0].busy == 90.0          # past it: read again
+
+
+def test_a_card_without_runtime_pm_is_read_every_time(drm):
+    card = amd(drm, busy=10)
+    pm(card, control="on")
+    clock = Clock()
+    s = dataclasses_replace(src(drm), clock=clock)
+    assert _read_cards(s)[0].busy == 10.0
+    (card / "device" / "gpu_busy_percent").write_text("90\n")
+    clock.now += 0.5
+    assert _read_cards(s)[0].busy == 90.0
+
+
+def test_a_card_that_does_not_state_a_delay_is_throttled_by_the_default(drm):
+    card = amd(drm, busy=10)
+    (card / "device" / "power" / "control").write_text("auto\n")
+    clock = Clock()
+    s = dataclasses_replace(src(drm), clock=clock)
+    _read_cards(s)
+    (card / "device" / "gpu_busy_percent").write_text("90\n")
+    clock.now += 5.5
+    assert _read_cards(s)[0].busy == 10.0
+    clock.now += 1.0
+    assert _read_cards(s)[0].busy == 90.0
+
+
+def test_the_intel_memory_query_is_throttled_too(drm, tmp_path):
+    card = intel(drm, address="0000:03:00.0")
+    pm(card, delay=10000)
+    clock = Clock()
+    kernel = FakeKernel(_xe_answer([(1, 12 * GB, 3 * GB)]), "xe")
+    s = dataclasses_replace(kernel_src(drm, kernel, tmp_path), clock=clock)
+    _read_cards(s)
+    calls = kernel.calls
+    clock.now += 5.0
+    _read_cards(s)
+    assert kernel.calls == calls
+    clock.now += 7.0
+    _read_cards(s)
+    assert kernel.calls > calls
+
+
+# --- every GT of an Intel card ---------------------------------------------------
+
+def test_the_load_of_an_xe_card_is_the_busiest_of_its_gts(drm, tmp_path):
+    card = intel(drm, address="0000:03:00.0")
+    clock = Clock()
+    s = dataclasses_replace(kernel_src(
+        drm, FakeKernel(_xe_answer([(1, 12 * GB, 3 * GB)]), "xe"), tmp_path), clock=clock)
+    for gt, ms in ((0, 1000), (1, 1000)):
+        path = card / "device" / "tile0" / f"gt{gt}" / "gtidle" / "idle_residency_ms"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{ms}\n")
+    _read_cards(s)
+    clock.now += 2.0
+    (card / "device" / "tile0" / "gt0" / "gtidle" / "idle_residency_ms").write_text("3000\n")
+    (card / "device" / "tile0" / "gt1" / "gtidle" / "idle_residency_ms").write_text("1500\n")
+    assert _read_cards(s)[0].busy == 75.0           # gt0 idle all window, gt1 idle a quarter
+
+
+# --- NVML that does not answer ------------------------------------------------------
+
+def test_nvml_that_failed_to_load_is_tried_again_after_the_retry_time(drm):
+    nvidia(drm)
+    clock = Clock()
+    outcomes = [OSError("driver not up yet"), FakeNvmlLib()]
+
+    def loader():
+        got = outcomes.pop(0)
+        if isinstance(got, Exception):
+            raise got
+        return got
+    s = dataclasses_replace(src(drm, nvml_loader=loader), clock=clock)
+    assert _read_cards(s)[0].total is None
+    clock.now += 10.0
+    assert _read_cards(s)[0].total is None          # not yet
+    clock.now += 60.0
+    assert _read_cards(s)[0].total == 24 * GB
+
+
+def test_an_nvml_call_that_never_returns_does_not_hold_the_caller(drm, monkeypatch):
+    import threading
+    nvidia(drm)
+    release = threading.Event()
+    lib = FakeNvmlLib()
+    real = lib.nvmlDeviceGetMemoryInfo
+
+    def stuck(handle, ref):
+        release.wait(30)
+        return real(handle, ref)
+    lib.nvmlDeviceGetMemoryInfo = stuck
+    monkeypatch.setattr(linux_gpus, "_NVML_CALL_TIMEOUT_S", 0.3)
+    clock = Clock()
+    s = dataclasses_replace(src(drm, nvml_loader=lambda: lib), clock=clock)
+    started = __import__("time").monotonic()
+    try:
+        assert _read_cards(s)[0].total is None
+        assert __import__("time").monotonic() - started < 5.0
+        asked = len(lib.asked)
+        assert _read_cards(s)[0].total is None
+        assert len(lib.asked) == asked               # left alone until the wedge time passes
+    finally:
+        release.set()

@@ -190,7 +190,7 @@ def _check_linux_driver_cards() -> bool:
 
     from localm import discover, linux_gpus
     try:
-        cards = linux_gpus.read_cards(nvml=discover._nvml_wanted())
+        cards = linux_gpus.read_cards(nvml=discover._nvml_wanted(), load=False)
     except Exception as e:
         from localm.debuglog import logger as _dbg
         _dbg.debug("doctor: the Linux driver files could not be read: %r", e)

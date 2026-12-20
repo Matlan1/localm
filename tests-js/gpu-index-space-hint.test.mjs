@@ -151,6 +151,24 @@ test("index_space nvidia-smi: the GPU choices are locked and the hint says why",
   assert.match(hint(doc).textContent, /torch did not answer/);
 });
 
+test("index_space driver: the GPU choices are locked and the hint names the driver files", async () => {
+  const calls = [];
+  const gpus = [
+    { index: 0, name: "AMD Radeon", total: 16 * GIB, free: 12 * GIB },
+    { index: 1, name: "AMD Radeon", total: 8 * GIB, free: 7 * GIB },
+  ];
+  const { window } = loadApp({ fetchImpl: makeFetch(calls, { gpus, indexSpace: "driver" }) });
+  const doc = window.document;
+  const list = doc.getElementById("perf-gpu-split-list");
+  assert.ok(await waitFor(() => doc.getElementById("perf-gpu-select-row").hidden === false));
+  assert.ok(await waitFor(() => list.querySelectorAll("input[type=checkbox]").length === 2));
+  assert.equal(doc.getElementById("perf-main-gpu").disabled, true, "Main GPU is locked");
+  assert.ok([...list.querySelectorAll("input[type=checkbox]")].every((cb) => cb.disabled),
+            "every split checkbox is locked");
+  assert.ok(await waitFor(() => hintVisible(doc)), "the shared hint is visible");
+  assert.match(hint(doc).textContent, /graphics driver's own files/);
+});
+
 test("no index_space: the GPU choices are not locked", async () => {
   const calls = [];
   const gpus = [
