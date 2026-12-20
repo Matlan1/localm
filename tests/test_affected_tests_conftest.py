@@ -52,7 +52,10 @@ def _reset_a():
 
 _FILES = {
     "localm/__init__.py": "",
-    "localm/mod_a.py": "def reset():\n    return 1\n",
+    "localm/mod_a.py": "import os\n\n\ndef reset():\n    return os.sep and 1\n",
+    "localm/pkg/__init__.py": "",
+    "localm/pkg/inner.py": "def reset():\n    return 3\n",
+    "tests/test_inner.py": "import localm.pkg.inner\n\n\ndef test_inner():\n    assert localm.pkg.inner\n",
     "localm/mod_b.py": "def reset():\n    return 2\n",
     "localm/mod_c.py": "from localm import mod_a\n",
     "tests/conftest.py": _BASE,
@@ -299,6 +302,20 @@ _AUTO = '\n\n@pytest.fixture(autouse=True)\ndef _probe({params}):\n{body}\n    y
      ("_reset_a", "scope")),
     (_BASE + "\n\n@pytest.fixture(autouse=True)\nasync def _async_probe():\n    yield\n",
      ("_async_probe", "async")),
+    (_BASE + "\n\n@pytest.fixture\ndef anyio_backend():\n    return 'trio'\n",
+     ("anyio_backend", "no test file")),
+    (_BASE + "\ncollect_ignore = ['test_a.py']\n", ("collect_ignore", "pytest reads")),
+    (_BASE + _AUTO.format(params="", body="    import localm.mod_a\n    localm.mod_a.reset()"),
+     ("_probe", "without a name")),
+    (_BASE + _AUTO.format(params="", body="    from localm import mod_a\n    mod_a.os.environ.clear()"),
+     ("_probe", "reaches os")),
+    (_BASE + _AUTO.format(params="monkeypatch", body="    from localm import mod_a\n"
+                          "    target = 'os.path.exists'\n"
+                          "    monkeypatch.setattr(target, lambda *a, **k: True)"),
+     ("_probe", "monkeypatch.setattr")),
+    (_BASE + "\nX = " + " + ".join(["1"] * 1200) + "\n", ("nests deeper",)),
+    (_BASE + "\n\ndef bump():\n    global LIMIT\n    LIMIT += 1\n", ("bump", "global")),
+    (_BASE + "\nCOUNT = [0]\n\n\ndef bump():\n    COUNT[0] += 1\n", ("bump", "mutable constant")),
     ("def broken(:\n", ("does not parse",)),
 ], ids=lambda v: v[0].strip().splitlines()[-1][:40] if isinstance(v, str) else "")
 def test_everything_else_stays_every_test_file_and_names_the_definition(repo, new, needles):
@@ -320,6 +337,24 @@ def test_a_changed_definition_used_by_a_hook_module_code_or_an_automatic_fixture
         repo, extra, user):
     _commit_base(repo, _BASE + extra)
     _every(repo, (_BASE + extra).replace("LIMIT = 10", "LIMIT = 11"), "LIMIT", user)
+
+
+def test_a_change_to_the_module_docstring_selects_only_the_files_naming_conftest(repo):
+    _commit_base(repo, '"""Doc."""\n' + _BASE)
+    selected, forced = _edit(repo, '"""A different doc."""\n' + _BASE)
+    assert _names(selected) == READS and forced == []
+
+
+def test_an_attribute_chain_down_to_a_submodule_counts_as_a_change_to_it(repo):
+    selected, forced = _edit(repo, _BASE + '''
+
+@pytest.fixture(autouse=True)
+def _reset_inner():
+    from localm import pkg
+    pkg.inner.reset()
+    yield
+''')
+    assert _names(selected) == READS | {"test_inner.py"} and forced == []
 
 
 def test_a_conftest_that_does_not_parse_on_the_base_side_is_every_test_file(repo):

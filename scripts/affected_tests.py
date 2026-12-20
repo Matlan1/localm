@@ -160,6 +160,8 @@ _PYTEST_OWN_FIXTURES = frozenset({
     "record_testsuite_property", "record_xml_attribute", "recwarn", "request", "testdir",
     "tmp_path", "tmp_path_factory", "tmpdir", "tmpdir_factory", "worker_id", "testrun_uid",
 })
+# Names pytest itself reads from a conftest.py.
+_PYTEST_READS = frozenset({"collect_ignore", "collect_ignore_glob"})
 # Calls that build a constant from constants.
 _PURE_CALLS = frozenset({"frozenset", "set", "tuple", "list", "dict"})
 # Module roots an automatic fixture may import and touch.
@@ -1424,6 +1426,13 @@ def _reads_conftest(text: str) -> bool:
                and _CONFTEST_READER.search(n.value) for n in ast.walk(tree))
 
 
+def _mutable(value: ast.AST | None) -> bool:
+    """Whether the constant *value* builds a list, dict or set."""
+    return (isinstance(value, (ast.List, ast.Dict, ast.Set))
+            or (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and value.func.id in ("list", "dict", "set")))
+
+
 def _unit_name(stmt: ast.stmt) -> str | None:
     """The name a top-level definition of a conftest.py defines: a function, a
     class, or a name assigned a constant; None for any other statement."""
@@ -1461,7 +1470,11 @@ def _conftest_parts(source: str) -> tuple[dict[str, ast.stmt], list[tuple[str, s
     statement)). Raises _Doubt when a name is defined twice."""
     units: dict[str, ast.stmt] = {}
     code: list[tuple[str, set[str], ast.stmt]] = []
-    for stmt in ast.parse(source).body:
+    body = ast.parse(source).body
+    if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)):
+        body = body[1:]
+    for stmt in body:
         name = _unit_name(stmt)
         if name is None:
             code.append((ast.dump(stmt), _names_in(stmt) & units.keys(), stmt))
@@ -1510,6 +1523,21 @@ def _local_module(graph: Graph, dotted: str) -> str | None:
     return None if mod in (None, "localm", "tests", "tests.conftest") else mod
 
 
+def _module_imports(graph: Graph, mod: str) -> set[str]:
+    """The names the source of module *mod* binds by an import, anywhere in it."""
+    names: set[str] = set()
+    try:
+        tree = ast.parse(_read(graph.sources[mod]))
+    except (SyntaxError, ValueError):
+        return names
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.asname or a.name.split(".", 1)[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            names.update(a.asname or a.name for a in node.names)
+    return names
+
+
 def _autouse_modules(fn: ast.stmt, graph: Graph) -> set[str]:
     """The modules of the checkout the automatic fixture *fn* touches, when its
     body does nothing else: imports of those modules, `monkeypatch.setattr` and
@@ -1527,12 +1555,32 @@ def _autouse_modules(fn: ast.stmt, graph: Graph) -> set[str]:
     patcher = bool(spec.args)
     modules: set[str] = set()
     bound: dict[str, str] = {}
+    dotted: dict[str, str] = {}
     local: set[str] = set()
 
+    def reach(name: str, parts: list[str]) -> None:
+        path = dotted[name]
+        for part in parts:
+            mod = graph.aliases.get(path)
+            if mod is None:
+                return
+            if part in _module_imports(graph, mod):
+                raise _Doubt(f"it reaches {part}, which {path} imports")
+            path = f"{path}.{part}"
+            sub = _local_module(graph, path)
+            if sub:
+                modules.add(sub)
+
     def known(node: ast.AST) -> bool:
+        parts: list[str] = []
         while isinstance(node, ast.Attribute):
+            parts.append(node.attr)
             node = node.value
-        return isinstance(node, ast.Name) and (node.id in bound or node.id in local)
+        if not isinstance(node, ast.Name):
+            return False
+        if node.id in bound:
+            reach(node.id, parts[::-1])
+        return node.id in bound or node.id in local
 
     def expr(node: ast.AST) -> None:
         if isinstance(node, ast.Constant):
@@ -1565,8 +1613,11 @@ def _autouse_modules(fn: ast.stmt, graph: Graph) -> set[str]:
         func = node.func
         if patcher and isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) \
                 and func.value.id == "monkeypatch":
-            if func.attr not in ("setattr", "delattr") or not node.args \
-                    or isinstance(node.args[0], ast.Constant):
+            target = node.args[0] if node.args else None
+            while isinstance(target, ast.Attribute):
+                target = target.value
+            if func.attr not in ("setattr", "delattr") or not (
+                    isinstance(target, ast.Name) and target.id in bound):
                 raise _Doubt(f"it calls {ast.unparse(func)}")
         elif not known(func):
             raise _Doubt(f"it calls {ast.unparse(func)}")
@@ -1576,6 +1627,7 @@ def _autouse_modules(fn: ast.stmt, graph: Graph) -> set[str]:
             raise _Doubt(f"it imports {what}")
         modules.add(mod)
         bound[name] = mod
+        dotted[name] = what
 
     body = list(fn.body)
     if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
@@ -1584,8 +1636,9 @@ def _autouse_modules(fn: ast.stmt, graph: Graph) -> set[str]:
     for stmt in body:
         if isinstance(stmt, ast.Import):
             for alias in stmt.names:
-                bind(alias.asname or alias.name.split(".", 1)[0], _local_module(graph, alias.name),
-                     alias.name)
+                if "." in alias.name and not alias.asname:
+                    raise _Doubt(f"it imports {alias.name} without a name of its own")
+                bind(alias.asname or alias.name, _local_module(graph, alias.name), alias.name)
         elif isinstance(stmt, ast.ImportFrom):
             if stmt.level or not stmt.module or any(a.name == "*" for a in stmt.names):
                 raise _Doubt(f"it imports from {'.' * stmt.level}{stmt.module or ''}")
@@ -1614,6 +1667,16 @@ def _autouse_modules(fn: ast.stmt, graph: Graph) -> set[str]:
 
 def conftest_reading(old_source: str, new_source: str, graph: Graph, test_text
                      ) -> tuple[str | None, dict[str, list[str]], set[str]]:
+    """See _read_conftest; a file nested deeper than the reader follows is every
+    test file."""
+    try:
+        return _read_conftest(old_source, new_source, graph, test_text)
+    except RecursionError:
+        return "it nests deeper than the reader follows", {}, set()
+
+
+def _read_conftest(old_source: str, new_source: str, graph: Graph, test_text
+                   ) -> tuple[str | None, dict[str, list[str]], set[str]]:
     """What a change to the root tests/conftest.py reaches, read by top-level
     definition: (why it is every test file or None, {test file: reasons}, the
     modules an automatic fixture touches that the change added, changed or
@@ -1660,15 +1723,24 @@ def conftest_reading(old_source: str, new_source: str, graph: Graph, test_text
                for name in sorted(old_units.keys() | new_units.keys())
                if shape(old_units.get(name)) != shape(new_units.get(name))}
     users = {name: f"{name}, which {_CONFTEST} {how}" for name, how in changed.items()}
+    mutable = {n for units in (old_units, new_units) for n, u in units.items()
+               if isinstance(u, (ast.Assign, ast.AnnAssign)) and _mutable(u.value)}
     modules: set[str] = set()
     for name in changed:
         try:
-            if name.startswith("pytest_"):
-                raise _Doubt("it is a pytest hook or plugin setting")
+            if name.startswith("pytest_") or name in _PYTEST_READS:
+                raise _Doubt("it is a pytest hook or a setting pytest reads")
             if name in _PYTEST_OWN_FIXTURES:
                 raise _Doubt("it replaces the fixture pytest provides under that name")
             for unit in (old_units.get(name), new_units.get(name)):
-                if unit is not None and _fixture_kind(unit) == "auto":
+                if unit is None:
+                    continue
+                if any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(unit)):
+                    raise _Doubt("it assigns state shared through a global declaration")
+                shared = sorted(_names_in(unit) & mutable - {name})
+                if shared:
+                    raise _Doubt(f"it uses {shared[0]}, a mutable constant other definitions read")
+                if _fixture_kind(unit) == "auto":
                     modules |= _autouse_modules(unit, graph)
         except _Doubt as why:
             return f"{name}: {why}", {}, set()
@@ -1697,10 +1769,12 @@ def conftest_reading(old_source: str, new_source: str, graph: Graph, test_text
             return f"{hit[0]}: used by module-level code", {}, set()
 
     spelled = {n: re.compile(r"(?<!\w)" + re.escape(n) + r"(?!\w)") for n in users}
+    seen: set[str] = set()
     tests: dict[str, list[str]] = {}
     for t in graph.test_files:
         text = test_text(t)
         why = [f"names {label}" for n, label in users.items() if spelled[n].search(text)]
+        seen.update(n for n in users if spelled[n].search(text))
         if _reads_conftest(text):
             why.append("names conftest.py, which changed")
         if why:
@@ -1710,6 +1784,7 @@ def conftest_reading(old_source: str, new_source: str, graph: Graph, test_text
             continue
         text = test_text(rel)
         hit = [label for n, label in users.items() if spelled[n].search(text)]
+        seen.update(n for n in users if spelled[n].search(text))
         if not hit:
             continue
         if rel.endswith("/conftest.py"):
@@ -1719,6 +1794,21 @@ def conftest_reading(old_source: str, new_source: str, graph: Graph, test_text
                     tests.setdefault(t, []).append(f"every test file under {folder}: its conftest.py names {hit[0]}")
         else:
             modules.add(mod)
+    for name in changed:
+        if not any(_fixture_kind(u) == "fixture" for u in (old_units.get(name), new_units.get(name))
+                   if u is not None):
+            continue
+        reach_of = {name}
+        grown = True
+        while grown:
+            grown = False
+            for other, uses in named.items():
+                if other not in reach_of and uses & reach_of:
+                    reach_of.add(other)
+                    grown = True
+        if not reach_of & seen:
+            return (f"{name}: no test file or tests/ module names it, so it may replace a fixture a "
+                    "plugin provides"), {}, set()
     return None, tests, modules
 
 
