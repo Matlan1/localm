@@ -2536,6 +2536,13 @@ def load_gpu_entry(gpus, config: Optional[dict] = None, *,
     return next((g for g in entries if g.get("index") == idx), None)
 
 
+def load_gpu_total(gpus, config: Optional[dict] = None) -> Optional[int]:
+    """The total VRAM of the load device in reading *gpus* (:func:`load_gpu_entry`),
+    or None when it cannot be told."""
+    entry = load_gpu_entry(gpus, config)
+    return entry.get("total") if entry else None
+
+
 def _driver_numbered(gpus) -> bool:
     """True when an entry of *gpus* is numbered by the Linux drivers' files
     (:data:`GPU_NUMBERING_DRIVER`)."""

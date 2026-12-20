@@ -214,6 +214,24 @@ def test_the_server_reads_the_saved_main_gpu_number_not_a_driver_number(
     assert http_server._current_gpu_index() == 1
 
 
+def test_the_load_total_is_not_the_total_of_another_card(linux, drm, monkeypatch):
+    gpus = _driver_reading(monkeypatch, drm)
+    assert discover.load_gpu_total(gpus) is None
+    assert discover.load_gpu_total(gpus, {}) == 16 * GB
+
+
+def test_the_gguf_load_takes_its_device_total_from_load_gpu_total():
+    import ast
+    import inspect
+    from localm.inference.backends import gguf
+    tree = ast.parse(inspect.getsource(gguf))
+    called = [n.func.id for n in ast.walk(tree)
+              if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    assert "load_gpu_total_of" in called
+    assert "load_index" not in names
+
+
 def test_the_torch_read_asks_for_the_saved_card(linux, drm, monkeypatch):
     import types
     from localm.inference.backends.llamacpp._sizing import VramSizingMixin
