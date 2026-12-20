@@ -55,6 +55,8 @@ _FILES = {
     "localm/mod_a.py": "import os\n\n\ndef reset():\n    return os.sep and 1\n",
     "localm/pkg/__init__.py": "",
     "localm/pkg/inner.py": "def reset():\n    return 3\n",
+    "localm/uses_inner.py": "import localm.pkg.inner\n",
+    "tests/test_uses_inner.py": "import localm.uses_inner\n\n\ndef test_uses_inner():\n    assert localm.uses_inner\n",
     "tests/test_inner.py": "import localm.pkg.inner\n\n\ndef test_inner():\n    assert localm.pkg.inner\n",
     "localm/mod_b.py": "def reset():\n    return 2\n",
     "localm/mod_c.py": "from localm import mod_a\n",
@@ -353,8 +355,8 @@ def _reset_inner():
     from localm import pkg
     pkg.inner.reset()
     yield
-''')
-    assert _names(selected) == READS | {"test_inner.py"} and forced == []
+''', depth=1)
+    assert _names(selected) == READS | {"test_inner.py", "test_uses_inner.py"} and forced == []
 
 
 def test_a_conftest_that_does_not_parse_on_the_base_side_is_every_test_file(repo):
