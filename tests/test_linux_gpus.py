@@ -150,12 +150,12 @@ def test_a_file_the_user_may_not_read_is_no_figure_not_idle(drm, monkeypatch):
 
 
 def test_integrated_and_discrete_amd_cards_list_the_larger_one_first(drm):
-    amd(drm, 0, "0000:0c:00.0", total=512 * 1024 ** 2, used=100 * 1024 ** 2, device=0x164E)
-    amd(drm, 1, "0000:03:00.0")
+    amd(drm, 0, "0000:03:00.0", total=512 * 1024 ** 2, used=100 * 1024 ** 2, device=0x164E)
+    amd(drm, 1, "0000:0c:00.0")
     entries = linux_gpus.gpu_entries(_read_cards(src(drm)))
     assert [e["total"] for e in entries] == [16 * GB, 512 * 1024 ** 2]
     assert [e["index"] for e in entries] == [0, 1]
-    assert [e["pci_bus_id"] for e in entries] == [3, 12]
+    assert [e["pci_bus_id"] for e in entries] == [12, 3]
 
 
 def test_two_cards_load_by_bus_and_the_busiest_is_the_machine_load(drm):
