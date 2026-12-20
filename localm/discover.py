@@ -3505,9 +3505,18 @@ def resolve_load_gpu_index(config: Optional[dict] = None, *,
     3. :func:`resolve_main_gpu_index` of the configured ``main_gpu_index``.
 
     *gpus*, when given, is the reading every step validates against. With
-    *quiet* the warnings of steps 1 and 3 are logged at DEBUG."""
+    *quiet* the warnings of steps 1 and 3 are logged at DEBUG. A reading numbered
+    by the Linux driver files (:data:`GPU_NUMBERING_DRIVER`) cannot be matched
+    to a configured number: the answer is then its first entry, the card with
+    the most VRAM."""
     from localm.config import load_config
     cfg = config if config is not None else load_config()
+    own = (gpus if gpus is not None else last_gpu_reading()) or []
+    if _driver_numbered(own):
+        for g in own:
+            if isinstance(g, dict) and isinstance(g.get("index"), int):
+                return g["index"]
+        return 0
     configured = cfg.get("gpu_split_indices")
     single = single_gpu_index(configured, gpus=gpus, quiet=quiet)
     if single is not None:
@@ -5707,6 +5716,8 @@ def resolve_preferred_device(config: Optional[dict] = None, *,
     if not _device_choice_configured(cfg):
         return None                 # nothing configured: do not invent a device
     devices = gpus if gpus is not None else list_gpus()
+    if _driver_numbered(devices):
+        return None                 # the Linux driver files' numbers are not torch's
     by_index = {g.get("index"): g for g in devices}
     if not by_index:
         # No torch-visible device at all, so any index we named would be a guess in an

@@ -51,11 +51,51 @@ def make_card(root, number, *, vendor, device, driver, address, files=None, runt
 
 def amd(root, number=0, address="0000:03:00.0", *, total=16 * GB, used=4 * GB, busy=37,
         device=0x7550, runtime="active", **kw):
-    files = {"mem_info_vram_total": total, "mem_info_vram_used": used}
+    files = {"mem_info_vram_total": total, "mem_info_vram_used": used, "mem_busy_percent": 0}
+    files.update(kw.pop("extra", {}))
     if busy is not None:
         files["gpu_busy_percent"] = busy
     return make_card(root, number, vendor=0x1002, device=device, driver="amdgpu",
                      address=address, files=files, runtime=runtime, **kw)
+
+
+def amd_apu(root, number=0, address="0000:0c:00.0", *, vram=512 * 1024 ** 2, vram_used=100 * 1024 ** 2,
+            gtt=15 * GB, gtt_used=2 * GB, **kw):
+    """An amdgpu card as the kernel lists an APU: a small carve-out, a GTT, no
+    ``mem_busy_percent``, a render node."""
+    card = amd(root, number, address, total=vram, used=vram_used, render="renderD128", **kw)
+    dev = card / "device"
+    (dev / "mem_busy_percent").unlink()
+    (dev / "mem_info_gtt_total").write_text(f"{gtt}\n")
+    (dev / "mem_info_gtt_used").write_text(f"{gtt_used}\n")
+    return card
+
+
+class FakeAmdKernel:
+    """Answers AMDGPU_INFO_DEV_INFO with the FUSION flag set or clear."""
+
+    def __init__(self, fusion, error=None):
+        self.fusion, self.error, self.calls, self.opened = fusion, error, 0, []
+
+    def open_node(self, path):
+        self.opened.append(path)
+        return 9
+
+    def close_node(self, fd):
+        pass
+
+    def ioctl(self, fd, request, buf):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        assert request == 0x40206445
+        pointer, size, query = struct.unpack_from("<QII", bytes(buf))
+        assert (size, query) == (440, 0x16)
+        ctypes.memmove(pointer + 136, struct.pack("<Q", 1 if self.fusion else 0), 8)
+
+
+def amd_src(drm, kernel, tmp_path):
+    return kernel_src(drm, kernel, tmp_path)
 
 
 @pytest.fixture
@@ -67,6 +107,7 @@ def drm(tmp_path):
 
 def src(drm, **kw):
     kw.setdefault("pci_ids", ())
+    kw.setdefault("dev_dri", drm.parent / "no-dev-dri")
     return Sources(drm_root=drm, **kw)
 
 
@@ -377,6 +418,52 @@ def xe_residency(card, ms):
     path = card / "device" / "tile0" / "gt0" / "gtidle" / "idle_residency_ms"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"{ms}\n")
+
+
+def test_an_idle_xe_card_stays_idle_when_readers_ask_a_moment_apart(drm, tmp_path):
+    card = intel(drm, address="0000:03:00.0")
+    clock = Clock()
+    s = dataclasses_replace(kernel_src(
+        drm, FakeKernel(_xe_answer([(1, 12 * GB, 3 * GB)]), "xe"), tmp_path), clock=clock)
+    xe_residency(card, 5000)
+    _read_cards(s)
+    for _ in range(3):
+        clock.now += 2.5
+        xe_residency(card, int((clock.now - 1000.0) * 1000) + 5000)   # idle all the time
+        assert _read_cards(s)[0].busy == 0.0
+        clock.now += 0.0004
+        xe_residency(card, int((clock.now - 1000.0) * 1000) + 5000)
+        assert _read_cards(s)[0].busy == 0.0                          # answered, not recomputed
+        _read_cards(s, load=False)
+        _read_cards(s, memory=False)
+
+
+def test_a_busy_xe_card_stays_busy_when_readers_ask_a_moment_apart(drm, tmp_path):
+    card = intel(drm, address="0000:03:00.0")
+    clock = Clock()
+    s = dataclasses_replace(kernel_src(
+        drm, FakeKernel(_xe_answer([(1, 12 * GB, 3 * GB)]), "xe"), tmp_path), clock=clock)
+    xe_residency(card, 5000)
+    _read_cards(s)
+    clock.now += 2.5
+    xe_residency(card, 5000)                          # never idle
+    assert _read_cards(s)[0].busy == 100.0
+    clock.now += 0.0004
+    xe_residency(card, 5000)
+    assert _read_cards(s)[0].busy == 100.0
+
+
+def test_a_reader_that_wants_no_load_leaves_the_baseline_alone(drm, tmp_path):
+    card = intel(drm, address="0000:03:00.0")
+    clock = Clock()
+    s = dataclasses_replace(kernel_src(
+        drm, FakeKernel(_xe_answer([(1, 12 * GB, 3 * GB)]), "xe"), tmp_path), clock=clock)
+    xe_residency(card, 5000)
+    _read_cards(s)
+    clock.now += 2.0
+    xe_residency(card, 5500)
+    _read_cards(s, load=False)
+    assert _read_cards(s)[0].busy == 75.0             # idle 500 ms of 2000 ms
 
 
 def test_xe_load_is_the_share_of_the_window_the_gt_was_not_idle(drm, tmp_path):
@@ -729,3 +816,80 @@ def test_an_nvml_call_that_never_returns_does_not_hold_the_caller(drm, monkeypat
         assert len(lib.asked) == asked               # left alone until the wedge time passes
     finally:
         release.set()
+
+
+# --- AMD APU ---------------------------------------------------------------------
+
+def test_an_amd_apu_is_integrated_and_counts_its_carve_out_plus_gtt(drm, tmp_path):
+    amd_apu(drm)
+    kernel = FakeAmdKernel(True)
+    [card] = _read_cards(amd_src(drm, kernel, tmp_path))
+    assert card.integrated is True
+    assert card.total == 512 * 1024 ** 2 + 15 * GB
+    assert card.used == 100 * 1024 ** 2 + 2 * GB
+
+
+def test_an_amd_discrete_card_keeps_only_its_vram(drm, tmp_path):
+    amd(drm, render="renderD128", extra={"mem_info_gtt_total": 30 * GB, "mem_info_gtt_used": GB})
+    [card] = _read_cards(amd_src(drm, FakeAmdKernel(False), tmp_path))
+    assert (card.integrated, card.total, card.used) == (False, 16 * GB, 4 * GB)
+
+
+def test_the_apu_flag_is_asked_once_per_card(drm, tmp_path):
+    amd_apu(drm)
+    kernel = FakeAmdKernel(True)
+    s = amd_src(drm, kernel, tmp_path)
+    for _ in range(3):
+        _read_cards(s)
+    assert kernel.calls == 1
+
+
+def test_an_apu_that_cannot_be_asked_and_hides_mem_busy_percent_has_no_memory_figure(
+        drm, tmp_path, caplog):
+    amd_apu(drm)
+    kernel = FakeAmdKernel(True, error=PermissionError(13, "denied"))
+    with caplog.at_level("DEBUG", logger="localm"):
+        [card] = _read_cards(amd_src(drm, kernel, tmp_path))
+        _read_cards(amd_src(drm, kernel, tmp_path))
+    assert (card.total, card.used, card.integrated) == (None, None, None)
+    assert len([r for r in caplog.records if "may be an APU" in r.getMessage()]) == 1
+
+
+def test_a_card_that_cannot_be_asked_but_has_mem_busy_percent_is_taken_as_discrete(drm, tmp_path):
+    amd(drm, render="renderD128")
+    kernel = FakeAmdKernel(False, error=OSError(5, "io"))
+    [card] = _read_cards(amd_src(drm, kernel, tmp_path))
+    assert (card.total, card.used, card.integrated) == (16 * GB, 4 * GB, None)
+
+
+def test_an_amd_card_without_a_render_node_is_judged_by_mem_busy_percent(drm):
+    amd_apu(drm).joinpath("device", "drm").rename(drm / "gone")
+    [card] = _read_cards(src(drm))
+    assert card.total is None
+    amd(drm, 1, "0000:04:00.0")
+    cards = _read_cards(src(drm))
+    assert [c.total for c in cards] == [None, 16 * GB]
+
+
+def test_an_apu_without_a_gtt_file_has_no_memory_figure(drm, tmp_path):
+    card = amd_apu(drm)
+    (card / "device" / "mem_info_gtt_total").unlink()
+    [read] = _read_cards(amd_src(drm, FakeAmdKernel(True), tmp_path))
+    assert (read.total, read.integrated) == (None, True)
+
+
+def test_an_apu_beside_a_discrete_card_comes_after_it_whatever_its_size(drm, tmp_path):
+    amd_apu(drm, 0, "0000:0c:00.0", gtt=60 * GB)
+    amd(drm, 1, "0000:03:00.0", render="renderD129")
+
+    class Both(FakeAmdKernel):
+        def ioctl(self, fd, request, buf):
+            self.fusion = fd == 9
+            return super().ioctl(fd, request, buf)
+    kernel = Both(True)
+
+    s = amd_src(drm, kernel, tmp_path)
+    s = dataclasses_replace(s, open_node=lambda path: 9 if str(path).endswith("renderD128") else 10)
+    entries = linux_gpus.gpu_entries(_read_cards(s))
+    assert [e["total"] for e in entries] == [16 * GB, 512 * 1024 ** 2 + 60 * GB]
+    assert [e["integrated"] for e in entries] == [False, True]

@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from localm import discover, linux_gpus, sysstats, sysprog
-from tests.test_linux_gpus import GB, Sources, amd, intel, make_card
+from tests.test_linux_gpus import GB, Sources, amd, amd_apu, intel, make_card
 
 _REAL_READ_CARDS = linux_gpus.read_cards       # conftest stubs the module attribute per test
 _REAL_QUICK_VRAM = sysstats._quick_vram
@@ -40,7 +40,8 @@ def linux(monkeypatch, drm):
 
     def read_cards(src=None, **kw):
         reads.append(kw.get("nvml", True))
-        return _REAL_READ_CARDS(Sources(drm_root=drm, pci_ids=()), **kw)
+        return _REAL_READ_CARDS(
+            Sources(drm_root=drm, pci_ids=(), dev_dri=drm.parent / "no-dev-dri"), **kw)
     monkeypatch.setattr(linux_gpus, "read_cards", read_cards)
     discover._reset_gpu_probe_cache()
     sysstats._reset_vram_probe_cache()
@@ -164,6 +165,73 @@ def test_a_configured_split_is_not_summed_over_cards_it_cannot_name(linux, drm):
     summed = discover.vram_capacity(cfg)
     assert summed["total"] == 16 * GB             # the card of the meter, not 24 GB
     assert discover.vram_capacity(cfg, combined_only=True) == {}
+
+
+def test_the_load_gpu_is_the_first_driver_card_whatever_number_is_saved(linux, drm):
+    gpus = _two_cards(drm)
+    cfg = {"main_gpu_index": 1, "gpu_split_indices": [1]}
+    assert discover.resolve_load_gpu_index(cfg, gpus=gpus, quiet=True) == 0
+
+
+def test_media_never_gets_a_driver_card_number_as_a_torch_device(linux, drm):
+    gpus = _two_cards(drm)
+    assert discover.resolve_preferred_device({"main_gpu_index": 1}, gpus=gpus) is None
+    assert discover.resolve_preferred_device({"gpu_split_indices": [0, 1]}, gpus=gpus) is None
+    assert discover.visible_device_order({"main_gpu_index": 1}, gpus=gpus) is None
+
+
+def test_the_kobold_pci_order_is_not_taken_from_driver_numbers(linux, drm):
+    from localm.media.koboldcpp import server
+    gpus = _two_cards(drm)
+    assert server.pci_order_index(1, gpus) is None
+    torch_numbered = [{"index": 0, "pci_bus_id": 12}, {"index": 1, "pci_bus_id": 3}]
+    assert server.pci_order_index(0, torch_numbered) == 1
+
+
+# --- AMD built-in graphics ---------------------------------------------------------
+
+def _is_apu(monkeypatch, *addresses, apu=True):
+    for address in addresses:
+        monkeypatch.setitem(linux_gpus._apu_cache, address, apu)
+
+
+def test_a_laptop_with_a_small_carve_out_is_not_badged_too_big(linux, drm, monkeypatch):
+    amd_apu(drm, 0, "0000:0c:00.0", vram=512 * 1024 ** 2, gtt=15 * GB)
+    _is_apu(monkeypatch, "0000:0c:00.0")
+    info = discover.vram_capacity({})
+    assert info["total"] == 512 * 1024 ** 2 + 15 * GB
+    for size in (1 * GB, 2 * GB, 5 * GB):
+        assert discover.fit_label(size, info["total"]) == "fits"
+
+
+def test_the_discrete_card_beside_a_built_in_chip_is_the_meter_and_the_capacity(
+        linux, drm, monkeypatch):
+    amd_apu(drm, 0, "0000:0c:00.0", gtt=60 * GB)
+    amd(drm, 1, "0000:03:00.0", total=16 * GB, used=4 * GB)
+    _is_apu(monkeypatch, "0000:0c:00.0")
+    _is_apu(monkeypatch, "0000:03:00.0", apu=False)
+    gpus = discover.list_gpus()
+    assert [g["total"] for g in gpus] == [16 * GB, 512 * 1024 ** 2 + 60 * GB]
+    assert discover.vram_capacity({})["total"] == 16 * GB
+    assert discover.resolve_load_gpu_index({}, gpus=gpus, quiet=True) == 0
+    quick = sysstats._quick_vram_linux()
+    assert quick["total"] == 16 * GB
+
+
+def test_two_discrete_cards_beside_a_built_in_chip_do_not_add_the_chip(linux, drm, monkeypatch):
+    amd_apu(drm, 0, "0000:0c:00.0", gtt=60 * GB)
+    amd(drm, 1, "0000:03:00.0", total=16 * GB, used=1 * GB)
+    amd(drm, 2, "0000:04:00.0", total=8 * GB, used=1 * GB)
+    _is_apu(monkeypatch, "0000:0c:00.0")
+    _is_apu(monkeypatch, "0000:03:00.0", "0000:04:00.0", apu=False)
+    assert discover.vram_capacity({})["total"] == 24 * GB
+
+
+def test_a_built_in_chip_whose_kind_cannot_be_read_gives_no_capacity_not_the_carve_out(
+        linux, drm):
+    amd_apu(drm, 0, "0000:0c:00.0", vram=512 * 1024 ** 2)
+    assert discover.list_gpus() == []
+    assert discover.fit_label(2 * GB, (discover.vram_capacity({}) or {}).get("total")) == ""
 
 
 # --- fresh readings of a kept device list ------------------------------------

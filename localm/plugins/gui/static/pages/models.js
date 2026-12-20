@@ -1237,12 +1237,16 @@ async function _gpuInfo() {
       gpus: Array.isArray(data.gpus) ? data.gpus : [],
       gpu_split_indices: Array.isArray(data.gpu_split_indices) ? data.gpu_split_indices : [],
       main_gpu_index: Number.isInteger(data.main_gpu_index) ? data.main_gpu_index : null,
+      index_space: typeof data.index_space === "string" ? data.index_space : null,
     };
   } catch { return { gpus: [], gpu_split_indices: [] }; }
 }
 
 /** The GPU array alone, for the split hint and row rendering. */
-async function _splitGpus() { return (await _gpuInfo()).gpus; }
+async function _splitGpus() {
+  const info = await _gpuInfo();
+  return info.index_space === "driver" ? [] : info.gpus;
+}
 
 /** Caption naming what the fit-badge VRAM number is. Mirrors
  *  discover.vram_capacity: the number is COMBINED when 2+ configured split
@@ -1255,6 +1259,10 @@ async function _splitGpus() { return (await _gpuInfo()).gpus; }
 export function vramBasisCaption(totalBytes, gpuInfo) {
   const gib = (totalBytes / GIB).toFixed(0);
   const gpus = Array.isArray(gpuInfo?.gpus) ? gpuInfo.gpus : [];
+  if (gpuInfo?.index_space === "driver") {
+    return gpus.length > 1 ? t("models.vramBasis.mainGpu", { gib, count: gpus.length })
+                           : t("models.vramBasis.single", { gib });
+  }
   const rawSplit = Array.isArray(gpuInfo?.gpu_split_indices) ? gpuInfo.gpu_split_indices : [];
   // Dedup and keep only indices that map to a detected device - the same
   // resolve_gpu_split validation vram_capacity() applies.
@@ -1657,7 +1665,7 @@ export async function discoverSearch() {
     if (data.results.some((m) => m.moe === "likely")) {
       box.appendChild(el("div", "sub moe-legend", t("models.disc.moeLegend")));
     }
-    for (const m of data.results) box.appendChild(discRepoRow(m, gpuInfo.gpus));
+    for (const m of data.results) box.appendChild(discRepoRow(m, gpuInfo.index_space === "driver" ? [] : gpuInfo.gpus));
   } catch (e) {
     if (gen !== _discSearchGen) return;
     box.replaceChildren(el("div", "sub", t("models.disc.searchFailed", { message: e.message })));

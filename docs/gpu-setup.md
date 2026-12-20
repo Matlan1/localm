@@ -545,8 +545,17 @@ What the drivers do not offer is left out, never guessed:
   figure: they use system memory. Their load is still shown.
 - **A user who may not open the render node** (`/dev/dri/renderD*`, group
   `render`) gets no Intel VRAM figure; the debug log says so once.
-- **AMD integrated graphics** report only the memory reserved for the graphics
-  in the BIOS as VRAM; the shared system memory they also use is not counted.
+- **AMD integrated graphics (APUs)** are recognised by the driver's own flag, read
+  from the render node (`/dev/dri/renderD*`). Their memory is the part reserved in
+  the BIOS plus the system memory the GPU can map (`mem_info_gtt_total`), which is
+  what the Vulkan runtime counts; the reserved part alone is never used as the
+  card's size. An APU beside a discrete AMD card is listed after it, and the status
+  bar, the fit badges and the GPU choice use the discrete card.
+- **If the render node cannot be opened**, an AMD card cannot be told from an APU by
+  the flag. A card that has `mem_busy_percent` (the kernel hides it on an APU) is
+  taken as a discrete card; one without it gets no memory figure, because its VRAM
+  file could be only the small reserved part. The debug log says which, once. Add
+  the user to the `render` group to get the figure.
 - **The Intel load is "not idle", not "busy engines".** Per-engine busy needs
   root.
 - **The open-source `nouveau` driver** offers no VRAM or load file; the card is

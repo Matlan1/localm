@@ -83,9 +83,22 @@ _I915_REGION_FMT = "<HHIQQ"                 # class, instance, rsvd0, probed_siz
 _CAP_SYS_ADMIN = 21
 _CAP_PERFMON = 38
 
+# AMDGPU_INFO_DEV_INFO through DRM_IOCTL_AMDGPU_INFO: struct drm_amdgpu_info is
+# {u64 return_pointer; u32 return_size; u32 query; 16 bytes of union} (32 bytes);
+# struct drm_amdgpu_info_device is 440 bytes with u64 ids_flags at offset 136.
+_AMD_INFO_IOCTL = 0x40206445
+_AMD_INFO_FMT = "<QII16x"
+_AMD_INFO_DEV_INFO = 0x16
+_AMD_DEV_INFO_SIZE = 440
+_AMD_IDS_FLAGS_OFFSET = 136
+_AMD_IDS_FLAGS_FUSION = 0x01
+
 # Residency counters wrap or reset when the card is powered down; a window longer
 # than this is not trusted.
 _MAX_RESIDENCY_WINDOW_S = 120.0
+# The counters tick in milliseconds; a shorter window than this is noise, so the
+# baseline stays and the last figure is answered.
+_MIN_RESIDENCY_WINDOW_S = 1.0
 
 # Autosuspend delay assumed when a card does not say (amdgpu's own is 5 s).
 _DEFAULT_AUTOSUSPEND_MS = 5000
@@ -117,7 +130,9 @@ class Card:
     ``total`` and ``used`` are bytes of dedicated video memory, ``busy`` the whole
     card's load in percent; each is None when the driver offers no such figure or
     it could not be read now. ``integrated`` is True or False only when the driver
-    proves it (an Intel card without a VRAM region), else None."""
+    proves it (an Intel card without a VRAM region, an AMD card's FUSION flag), else
+    None. An AMD APU's ``total`` and ``used`` count its dedicated carve-out plus the
+    system memory the GPU maps (GTT), the memory the Vulkan runtime counts."""
     address: str
     bus: int
     vendor: int
@@ -134,7 +149,8 @@ class Card:
 _lock = threading.Lock()
 _noted: set = set()
 _memory_cache: dict = {}        # address -> {"total", "used", "integrated"}
-_residency: dict = {}           # (address, counter file) -> (monotonic seconds, residency ms)
+_apu_cache: dict = {}           # address -> True when the amdgpu card is an APU
+_residency: dict = {}           # (address, counter file) -> (monotonic seconds, residency ms, last load)
 _throttled: dict = {}           # (address, figure) -> (monotonic seconds, value)
 _nvml_cache: dict = {}          # address -> the last NVML answer for it
 _nvml_state: dict = {}          # "lib": the loaded wrapper or None, "failed_at", "wedged_until"
@@ -147,6 +163,7 @@ def reset_state() -> None:
     with _lock:
         _noted.clear()
         _memory_cache.clear()
+        _apu_cache.clear()
         _residency.clear()
         _throttled.clear()
         _nvml_cache.clear()
@@ -345,11 +362,7 @@ def _read_one(src: Sources, card_dir: Path, device: Path, address: str, bus: int
     integrated: Optional[bool] = None
     if driver == DRIVER_AMDGPU:
         if memory:
-            total = _read_uint(device / "mem_info_vram_total")
-            used = _read_uint(device / "mem_info_vram_used")
-            if total is None:
-                _note_once(("amd-total", address),
-                           "linux GPU stats: %s has no readable mem_info_vram_total", address)
+            total, used, integrated = _amd_memory(src, device, address)
         if load:
             busy = _throttled_call(src, address, "busy", interval,
                                    lambda: _amdgpu_busy(device, address, status))
@@ -578,6 +591,80 @@ def _intel_memory(src: Sources, card_dir: Path, device: Path, address: str, driv
     return out
 
 
+def _amd_is_apu(src: Sources, device: Path, address: str) -> Optional[bool]:
+    """Whether the amdgpu card at *device* is an APU, from the FUSION flag of the
+    driver's ``AMDGPU_INFO_DEV_INFO`` answer on its render node. The answer is kept
+    for the life of the process. None when the render node cannot be opened or the
+    query fails (said once). Opening the node wakes a sleeping card, once."""
+    with _lock:
+        known = _apu_cache.get(address)
+    if known is not None:
+        return known
+    node = _render_node(src, device)
+    if node is None:
+        _note_once(("amd-node", address),
+                   "linux GPU stats: %s has no render node under %s/drm; whether it is an APU "
+                   "is not known", address, device)
+        return None
+    try:
+        fd = _open_node(src, node)
+    except OSError as e:
+        _note_once(("amd-open", address, e.errno),
+                   "linux GPU stats: cannot open %s for %s (%s); whether it is an APU is not "
+                   "known. The login user needs access to the render node (the 'render' "
+                   "group).", node, address, e)
+        return None
+    try:
+        out = ctypes.create_string_buffer(_AMD_DEV_INFO_SIZE)
+        request = bytearray(struct.pack(_AMD_INFO_FMT, ctypes.addressof(out),
+                                        _AMD_DEV_INFO_SIZE, _AMD_INFO_DEV_INFO))
+        _ioctl_call(src, fd, _AMD_INFO_IOCTL, request)
+        (flags,) = struct.unpack_from("<Q", out.raw, _AMD_IDS_FLAGS_OFFSET)
+    except (OSError, ValueError, struct.error) as e:
+        _note_once(("amd-query", address, type(e).__name__),
+                   "linux GPU stats: the device-info query of %s failed (%s: %s); whether it "
+                   "is an APU is not known", address, type(e).__name__, e)
+        return None
+    finally:
+        _close_node(src, fd)
+    apu = bool(flags & _AMD_IDS_FLAGS_FUSION)
+    with _lock:
+        _apu_cache[address] = apu
+    return apu
+
+
+def _amd_memory(src: Sources, device: Path, address: str) -> tuple:
+    """``(total, used, integrated)`` of an amdgpu card. A discrete card gives its
+    VRAM. An APU gives its carve-out plus its GTT, what the runtimes can use. A card
+    whose kind is not known (no render node access) and that has no
+    ``mem_busy_percent`` (the kernel hides it on an APU) gives no memory figure: its
+    VRAM file would be the small carve-out of an APU."""
+    total = _read_uint(device / "mem_info_vram_total")
+    used = _read_uint(device / "mem_info_vram_used")
+    if total is None:
+        _note_once(("amd-total", address),
+                   "linux GPU stats: %s has no readable mem_info_vram_total", address)
+        return None, None, None
+    apu = _amd_is_apu(src, device, address)
+    if apu is None and not (device / "mem_busy_percent").exists():
+        _note_once(("amd-unknown-kind", address),
+                   "linux GPU stats: %s may be an APU (no mem_busy_percent) and the render node "
+                   "cannot tell; its VRAM file would be only the carve-out, so no memory "
+                   "figure for it", address)
+        return None, None, None
+    if not apu:
+        return total, used, apu
+    gtt_total = _read_uint(device / "mem_info_gtt_total")
+    gtt_used = _read_uint(device / "mem_info_gtt_used")
+    if gtt_total is None:
+        _note_once(("amd-gtt", address),
+                   "linux GPU stats: the APU %s has no readable mem_info_gtt_total; no memory "
+                   "figure for it", address)
+        return None, None, True
+    whole_used = None if used is None or gtt_used is None else used + gtt_used
+    return total + gtt_total, whole_used, True
+
+
 def _residency_files(card_dir: Path, device: Path, driver: str) -> list:
     """The idle-residency counter of every GT of the Intel card: xe
     ``tile*/gt*/gtidle/idle_residency_ms`` under *device*; i915
@@ -593,9 +680,11 @@ def _residency_files(card_dir: Path, device: Path, driver: str) -> list:
 
 def _intel_busy(src: Sources, card_dir: Path, device: Path, address: str, driver: str,
                 status: Optional[str]) -> Optional[float]:
-    """The share of the time since the previous call that the busiest GT of the card
-    was not idle, in percent. The first call, and the first after the card woke up,
-    only take the baseline and return None. A sleeping card is 0.0 and is not read
+    """The share of the time since the baseline that the busiest GT of the card was
+    not idle, in percent. The baseline moves only when at least
+    :data:`_MIN_RESIDENCY_WINDOW_S` has passed; a call before that answers the last
+    figure. The first call, and the first after the card woke up, only take the
+    baseline and return None. A sleeping card is 0.0 and is not read
     (reading the counter would wake it)."""
     if _is_asleep(status):
         with _lock:
@@ -619,15 +708,20 @@ def _intel_busy(src: Sources, card_dir: Path, device: Path, address: str, driver
         key = (address, str(path))
         with _lock:
             previous = _residency.get(key)
-            _residency[key] = (now, ms)
-        if previous is None:
-            continue
-        window = now - previous[0]
-        if window <= 0 or window > _MAX_RESIDENCY_WINDOW_S or ms < previous[1]:
-            continue
-        idle = (ms - previous[1]) / (window * 1000.0)
-        busy = round(max(0.0, min(100.0, (1.0 - idle) * 100.0)), 1)
-        best = busy if best is None else max(best, busy)
+            busy = None
+            if previous is None:
+                _residency[key] = (now, ms, None)
+            else:
+                window = now - previous[0]
+                if 0 <= window < _MIN_RESIDENCY_WINDOW_S:
+                    busy = previous[2]
+                else:
+                    if window <= _MAX_RESIDENCY_WINDOW_S and ms >= previous[1]:
+                        idle = (ms - previous[1]) / (window * 1000.0)
+                        busy = round(max(0.0, min(100.0, (1.0 - idle) * 100.0)), 1)
+                    _residency[key] = (now, ms, busy)
+        if busy is not None:
+            best = busy if best is None else max(best, busy)
     return best
 
 
@@ -786,17 +880,22 @@ def unique_bus_cards(cards: list) -> dict:
     return {c.bus: c for c in cards if count[c.bus] == 1}
 
 
+NUMBERING = "driver"
+
+
 def gpu_entries(cards: list) -> list:
     """The cards that have a VRAM total as ``discover.list_gpus`` entries:
-    ``index`` (position by total VRAM, largest first, then PCI address),
+    ``index`` (position: cards that are not integrated first, each group by total
+    memory, largest first, then PCI address),
     ``name``, ``total``, ``free``, ``pci_bus_id``. The index is this module's own
     numbering: ``numbering`` is ``"driver"``, never a torch or runtime device
     number."""
-    have = sorted((c for c in cards if c.total), key=lambda c: (-c.total, c.address))
+    have = sorted((c for c in cards if c.total),
+                  key=lambda c: (c.integrated is True, -c.total, c.address))
     out = []
     for pos, c in enumerate(have):
         entry = {"index": pos, "name": c.name, "total": int(c.total),
-                 "source": SOURCE_TAG, "numbering": "driver", "pci_bus_id": c.bus}
+                 "source": SOURCE_TAG, "numbering": NUMBERING, "pci_bus_id": c.bus}
         if c.used is not None:
             entry["free"] = max(0, int(c.total) - int(c.used))
             entry["free_scope"] = "device"
