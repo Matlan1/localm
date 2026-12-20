@@ -276,6 +276,9 @@ _AUTO = '\n\n@pytest.fixture(autouse=True)\ndef _probe({params}):\n{body}\n    y
      ("_probe", "localm.nothing_here")),
     (_BASE + _AUTO.format(params="", body="    import requests\n    requests.get('x')"),
      ("_probe", "requests")),
+    (_BASE + _AUTO.format(params="monkeypatch", body="    from localm import mod_a\n"
+                          "    monkeypatch.setitem(mod_a, 'k', 1)"),
+     ("_probe", "monkeypatch.setitem")),
     (_BASE + _AUTO.format(params="", body="    from localm import mod_a\n    mod_a.reset(*[1])"),
      ("_probe", "unpacked")),
     (_BASE + _AUTO.format(params="", body="    from localm import mod_a\n    mod_a.reset(open('x'))"),
