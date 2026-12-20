@@ -786,7 +786,7 @@ def _quick_vram_linux() -> dict:
     total = info.get("total")
     if not total:
         return {}
-    out = {"total": int(total)}
+    out: dict = {"total": int(total)}
     if info.get("free") is not None:
         used = max(0, int(total) - int(info["free"]))
         out["used"] = used
@@ -1183,6 +1183,7 @@ _gpu_util_last_at: float | None = None   # monotonic time of the last COMPLETED
                                          # no-nvidia-smi box is throttled too
 _gpu_util_good_at: float | None = None   # monotonic time of the last reading that had a figure
 _gpu_busy_by_bus: dict = {}              # PCI bus number -> load percent of that card
+_gpu_util_drop_told = False                # the debug line about a dropped figure was written
 _GPU_UTIL_HOLD_S = 60.0                  # Linux: how long the last figure stands when the
                                          # source stops answering
 
@@ -1222,8 +1223,9 @@ def _gpu_util_current() -> float | None:
     if time.monotonic() - good_at <= _GPU_UTIL_HOLD_S:
         return last
     from localm.debuglog import logger
-    if not getattr(_gpu_util_current, "_told", False):
-        _gpu_util_current._told = True
+    global _gpu_util_drop_told
+    if not _gpu_util_drop_told:
+        _gpu_util_drop_told = True
         logger.debug("_gpu_util: no GPU load reading for %.0f s; the meter drops its figure",
                      time.monotonic() - good_at)
     return None
@@ -1243,7 +1245,7 @@ def _gpu_util_probe() -> None:
     ``_gpu_util_inflight`` stuck True forever. The reading then freezes at its
     last value; nothing user-facing blocks."""
     global _gpu_util_inflight, _gpu_util_last, _gpu_util_last_at, _gpu_util_good_at
-    global _gpu_busy_by_bus
+    global _gpu_busy_by_bus, _gpu_util_drop_told
     import subprocess
     from localm import sysprog
     pct = None
@@ -1266,7 +1268,7 @@ def _gpu_util_probe() -> None:
         if pct is not None:
             _gpu_util_last = pct
             _gpu_util_good_at = time.monotonic()
-            _gpu_util_current._told = False
+            _gpu_util_drop_told = False
         if loads is not None:
             _gpu_busy_by_bus = loads
         _gpu_util_last_at = time.monotonic()

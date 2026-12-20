@@ -46,7 +46,7 @@ def linux(monkeypatch, drm):
     sysstats._reset_vram_probe_cache()
     for name, value in (("_gpu_util_last", None), ("_gpu_util_last_at", None),
                         ("_gpu_util_good_at", None), ("_gpu_util_inflight", False),
-                        ("_gpu_busy_by_bus", {})):
+                        ("_gpu_busy_by_bus", {}), ("_gpu_util_drop_told", False)):
         monkeypatch.setattr(sysstats, name, value)
     return reads
 
