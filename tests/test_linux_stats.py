@@ -195,7 +195,10 @@ def test_the_lone_discrete_card_step_is_skipped_for_a_driver_numbered_reading(
     gpus = discover.list_gpus()
     assert gpus[0]["integrated"] is False
     monkeypatch.setattr(discover, "_lone_discrete_gpu_index", lambda g: 5)
+    monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: False)
     assert discover.resolve_load_gpu_index({}, gpus=gpus, quiet=True) == 0
+    torch_numbered = [{"index": 0, "total": GB, "numbering": "torch"}]
+    assert discover.resolve_load_gpu_index({}, gpus=torch_numbered, quiet=True) == 5
 
 
 def _driver_reading(monkeypatch, drm, cfg=None):
