@@ -280,6 +280,13 @@ _AUTO = '\n\n@pytest.fixture(autouse=True)\ndef _probe({params}):\n{body}\n    y
      ("_probe", "unpacked")),
     (_BASE + _AUTO.format(params="", body="    from localm import mod_a\n    mod_a.reset(open('x'))"),
      ("_probe", "open")),
+    (_BASE + _AUTO.format(params="monkeypatch", body="    from localm import mod_a\n"
+                          "    monkeypatch.setattr(mod_a, 'reset', lambda: open('x'))"),
+     ("_probe", "lambda")),
+    (_BASE + _AUTO.format(params="", body="    from localm import mod_a\n    thing.attr = mod_a"),
+     ("_probe", "assigns thing.attr")),
+    (_BASE + _AUTO.format(params="", body="    from localm import mod_a\n    mod_a.reset(1 if LIMIT else 2)"),
+     ("_probe", "evaluates")),
     (_BASE.replace("    mod_a.reset()\n    yield", "    mod_a.reset()\n    helper(2)\n    yield"),
      ("_reset_a", "helper")),
     (_BASE.replace("    return x\n", "    return x + 0\n").replace(
