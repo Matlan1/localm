@@ -815,6 +815,11 @@ def _compute_vram() -> dict:
     from localm.discover import vram_capacity
     info, status = vram_capacity(return_status=True, wait_for_inflight=True)
     _full_status.value = status
+    if not info.get("total"):
+        from localm.discover import _driver_numbered, _vram_info_from, last_known_gpus
+        gpus = last_known_gpus()
+        if _driver_numbered(gpus):
+            info = _vram_info_from(gpus, status, {})
     return _shape_vram(info, status)
 
 

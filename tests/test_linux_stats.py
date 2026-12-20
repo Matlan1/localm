@@ -163,6 +163,23 @@ def test_with_a_saved_choice_a_driver_numbered_reading_gives_no_total(linux, drm
         assert discover.load_gpu_entry(gpus, cfg) is None
 
 
+def test_one_driver_card_is_the_load_card_whatever_is_saved(linux, drm):
+    amd(drm, 0, "0000:03:00.0")
+    gpus = discover.list_gpus()
+    assert len(gpus) == 1
+    for cfg in ({"main_gpu_index": 0}, {"main_gpu_index": 3}, {"gpu_split_indices": [1]}):
+        assert discover.load_gpu_entry(gpus, cfg)["total"] == 16 * GB
+        assert discover._vram_info_from(gpus, discover.GPU_PROBE_OK, cfg)["total"] == 16 * GB
+
+
+def test_the_meter_still_shows_the_cards_when_a_saved_choice_cannot_be_matched(
+        linux, drm, monkeypatch):
+    _driver_reading(monkeypatch, drm)
+    vram = sysstats._compute_vram()["vram"]
+    assert vram["total"] == 16 * GB
+    assert [d["total"] for d in vram["devices"]] == [16 * GB, 8 * GB]
+
+
 def test_a_reading_numbered_by_torch_is_still_matched_by_its_number(linux):
     torch_numbered = [{"index": 0, "total": 8 * GB, "numbering": "torch"},
                       {"index": 1, "total": 16 * GB, "numbering": "torch"}]

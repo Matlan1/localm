@@ -2523,13 +2523,14 @@ def load_gpu_entry(gpus, config: Optional[dict] = None, *,
     or None when it cannot be told. A reading numbered by torch, nvidia-smi or
     llama.cpp is matched by :func:`resolve_load_gpu_index`. A reading numbered by
     the Linux driver files (:data:`GPU_NUMBERING_DRIVER`) cannot be matched to a
-    configured device number: with a GPU choice saved the answer is None, else the
-    first entry, the card with the most VRAM."""
+    configured device number: with one card the answer is that card, with several
+    and a GPU choice saved it is None, else the first entry, the card with the most
+    VRAM."""
     from localm.config import load_config
     cfg = config if config is not None else load_config()
     entries = [g for g in gpus or [] if isinstance(g, dict)]
     if _driver_numbered(entries):
-        if _device_choice_configured(cfg):
+        if len(entries) > 1 and _device_choice_configured(cfg):
             return None
         return entries[0]
     idx = resolve_load_gpu_index(cfg, gpus=gpus, quiet=quiet)
