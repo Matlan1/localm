@@ -120,7 +120,7 @@ dependencies = [
     # Patch releases of the locked version; the installers take the exact versions from uv.lock.
     "tree-sitter~=0.27.0",
     "tree-sitter-c~=0.24.2",
-    "tree-sitter-c-sharp~=0.24.0",
+    "tree-sitter-c-sharp>=0.24,<0.26",
     "tree-sitter-cpp~=0.23.4",
     "tree-sitter-go~=0.25.0",
     "tree-sitter-java~=0.23.5",
