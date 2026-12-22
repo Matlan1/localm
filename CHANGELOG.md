@@ -42,6 +42,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **The vision projector of a model stored elsewhere is saved in localm's models folder** instead of beside your file, and a file in a linked models folder that localm did not put there is not rewritten when it needs a repair.
 - **`--redownload` asks before it replaces a file that is not on the model list.** Without a terminal it leaves the file.
 - **Deleting an unfinished download keeps files you put into its folder.**
+- **An embedding model localm downloads on first use is in the model list at once**, with the repository it came from as its source. It used to appear after the next scan as a local file.
 
 ## [0.3.6] - 2026-12-16
 

@@ -471,7 +471,8 @@ def _record_resolve_success(spec: str) -> None:
 
 def resolve_embedding_model_path(*, allow_download: Optional[bool] = None,
                                   on_progress=None,
-                                  spec: Optional[str] = None) -> Optional[str]:
+                                  spec: Optional[str] = None,
+                                  list_as: Optional[str] = None) -> Optional[str]:
     """Resolve the configured embedding model to a GGUF path, or None.
 
     *spec*, when given, is resolved instead of the ``embedding_model`` config
@@ -479,6 +480,9 @@ def resolve_embedding_model_path(*, allow_download: Optional[bool] = None,
 
     ``on_progress(text)``, when given, receives a line every few seconds while
     a known model downloads, naming the bytes received so far.
+
+    A downloaded model is added to the model list as *list_as*, by default under its
+    file name.
 
     Order: an explicit filesystem path -> a registered model name -> a known key
     (downloaded into <home>/models/embeddings if missing and the net policy allows).
@@ -600,7 +604,7 @@ def resolve_embedding_model_path(*, allow_download: Optional[bool] = None,
             return str(dest)
         logger.warning("%s; fetching it again", damaged)
     result = _download_known(spec, repo, filename, dest, allow_download,
-                             on_progress=on_progress)
+                             on_progress=on_progress, list_as=list_as)
     if result:
         _record_resolve_success(spec)
     return result
@@ -857,10 +861,35 @@ def _download_pinned(name: str, repo: str, filename: str, dest: Path,
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def _list_downloaded(path: Path, repo: str, digest: Optional[str],
+                     list_as: Optional[str]) -> None:
+    """Add the embedding model just downloaded to *path* to the model list, with *repo* as
+    its source, the way the scan of the models folder lists it. An entry the file has
+    already is only marked as localm's own. Never raises: the model works without an
+    entry, and the next scan lists it."""
+    from localm.model_manager import registry as models
+    try:
+        if models.find_aliases_by_path(path, models._mm.load_registry()):
+            models.mark_placed([path])
+            return
+        if models.gguf_unusable_reason(path) is not None or not models._has_gguf_magic(path):
+            return
+        kind, meta = models._detect_local_model_type(path, is_gguf=True, is_hf=False)
+        name = models._unique_registry_name(models._mm.load_registry(),
+                                            list_as or models._gguf_model_stem(path))
+        models._register(name, path, f"hf:{repo}", sha256=digest, model_type=kind,
+                         architecture=meta.get("architecture"),
+                         expert_count=meta.get("expert_count"))
+    except Exception as e:
+        logger.warning("the embedding model %s was downloaded but could not be added to the "
+                       "model list: %s", path.name, e)
+
+
 def _download_known(name: str, repo: str, filename: str, dest: Path,
                     allow_download: Optional[bool], *,
-                    on_progress=None) -> Optional[str]:
-    """Fetch a known embedding GGUF, gated by the network policy.
+                    on_progress=None, list_as: Optional[str] = None) -> Optional[str]:
+    """Fetch a known embedding GGUF, gated by the network policy, and add it to the
+    model list (:func:`_list_downloaded`).
 
     Every failure path also records into ``last_error()``; both policy
     branches below route through the SAME ``_set_resolve_outcome`` choke
@@ -933,14 +962,19 @@ def _download_known(name: str, repo: str, filename: str, dest: Path,
             f"the embedding model {name}", on_progress or _no_progress)}
         pin = _EMBEDDING_PINS.get((repo, filename))
         if pin is not None:
-            return _download_pinned(name, repo, filename, dest, pin, extra)
+            path = _download_pinned(name, repo, filename, dest, pin, extra)
+            _list_downloaded(dest, repo, pin[1], list_as)
+            return path
         got = hf_hub_download(repo, filename, local_dir=str(dest.parent),
                               endpoint=_HF_ENDPOINT, token=get_hf_token(), **extra)
         # hf may nest under the repo dir; normalise to dest.
         got_p = Path(got)
         if got_p.resolve() != dest.resolve() and got_p.is_file():
-            return str(got_p)
-        return str(dest) if dest.is_file() else (str(got_p) if got_p.is_file() else None)
+            dest = got_p
+        if not dest.is_file():
+            return None
+        _list_downloaded(dest, repo, None, list_as)
+        return str(dest)
     except Exception as e:
         _record_resolve_failure(
             name, f"embedding model {name!r} download failed ({e}); lexical-only")

@@ -190,7 +190,11 @@ def setup_embeddings(model, yes=False):
     kept = (f" The embedding model stays {escape(current or DEFAULT_EMBEDDING_MODEL)}."
             if switching else "")
     console.print(f"Installing embedding model: [bold cyan]{escape(name)}[/bold cyan]")
-    path = resolve_embedding_model_path(allow_download=True, spec=name)
+    from localm.config import load_registry
+    from ..model_manager import _sanitize_name
+    listed_name = _sanitize_name(f"embedding-{name}")
+    was_listed = listed_name in load_registry()
+    path = resolve_embedding_model_path(allow_download=True, spec=name, list_as=listed_name)
     if not path:
         why = last_error()
         console.print(
@@ -222,10 +226,8 @@ def setup_embeddings(model, yes=False):
         # have (never silently override an existing choice).
         from ..inference.embedder import _EMBEDDING_PINS, _embeddings_dir
         if p.parent == _embeddings_dir().resolve():
-            from localm.config import load_registry
-            from ..model_manager import find_aliases_by_path, _register, _sanitize_name
+            from ..model_manager import find_aliases_by_path, _register
             if not find_aliases_by_path(p, load_registry()):
-                reg_name = _sanitize_name(f"embedding-{name}")
                 known = KNOWN_EMBEDDING_MODELS.get(name)
                 pin = _EMBEDDING_PINS.get(known) if known else None
                 digest = None
@@ -233,9 +235,10 @@ def setup_embeddings(model, yes=False):
                     from ..inference.embedder import file_sha256
                     if file_sha256(p) == pin[1].lower():
                         digest = pin[1]
-                _register(reg_name, p, source="setup-embeddings", model_type="embedding",
+                _register(listed_name, p, source="setup-embeddings", model_type="embedding",
                           sha256=digest)
-                synced_note = (f"\nRegistered as [bold]{escape(reg_name)}[/bold] "
+            if listed_name in load_registry() and not was_listed:
+                synced_note = (f"\nRegistered as [bold]{escape(listed_name)}[/bold] "
                                "(type 'embedding') - visible in `localm list` / the GUI.")
     except Exception as e:
         # Best-effort visibility sync only - the embedding model itself is
