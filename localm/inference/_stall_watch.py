@@ -922,7 +922,7 @@ _LOG_TEXT = {
     "blocked-native": "a call into native code held Python",
     "switching": "several threads kept Python busy",
     "unproven-thread": "Python did not run",
-    "unseen": "Python did not run",
+    "unseen": "the server stood still",
 }
 
 _CAUSE_TEXT = {
