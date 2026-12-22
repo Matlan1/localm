@@ -2317,6 +2317,16 @@ export function fmtDuration(sec) {
   return `${s}s`;
 }
 
+/** The file name a server URL's path ends in, percent-decoded; "" when the
+ *  path ends in none or *url* cannot be read. */
+export function fileNameFromURL(url) {
+  let last = "";
+  try { last = new URL(url, location.origin).pathname.split("/").pop() || ""; }
+  catch { return ""; }
+  try { return decodeURIComponent(last); }
+  catch { return last; }
+}
+
 /** Fetch an auth-protected image into an object URL. */
 export async function fetchImageURL(path) {
   const r = await fetch(path, { headers: authHeaders() });
@@ -2397,6 +2407,73 @@ export function confirmDangerAsync(title, message, confirmLabel) {
       if ($("modal").style.display === "none") finish(false);
     }, 200);
   });
+}
+
+/** How often a page waiting for a file to be saved looks again, in ms. */
+const SAVING_POLL_MS = 500;
+
+/** What localm's app window is writing: ``{count, failed, files?}``, read with
+ *  *look*. A server that cannot be asked counts as writing nothing. */
+async function savingState(look) {
+  try {
+    const r = await look();
+    if (!r.ok) return { count: 0, failed: 0 };
+    const d = await r.json();
+    return { count: d.count || 0, failed: d.failed || 0, files: d.files };
+  } catch { return { count: 0, failed: 0 }; }
+}
+
+/** The question's sentence for the files of the saving *state*. */
+function stillSavingText(state) {
+  const names = state.files || [];
+  if (state.count === 1) {
+    return names.length ? t("common.saving.one", { name: names[0] }) : t("common.saving.oneUnnamed");
+  }
+  return names.length
+    ? t("common.saving.several", { names: names.join(", ") })
+    : t("common.saving.count", { count: state.count });
+}
+
+/** Before stopping, restarting or updating localm: when its app window is
+ *  writing files, ask whether to wait for them or to quit anyway, and resolve
+ *  once nothing is being written any more. Resolves true to go on, false when
+ *  a save failed (nothing quits then) or the files could not be cancelled.
+ *  Nothing being written: true at once, without a question. Closing the
+ *  question counts as waiting. *base* is where this server, or another
+ *  instance through it, answers what it is writing. */
+export async function okToQuit(base = "/v1/server/saving") {
+  const look = () => fetch(base, { headers: authHeaders() });
+  let state = await savingState(look);
+  if (!state.count) return true;
+  const failedBefore = state.failed;
+  let choice;
+  let asking = true;
+  chooseAsync(t("common.saving.title"), stillSavingText(state),
+    [{ key: "quit", label: t("common.saving.quit"), danger: true }],
+    { cancelLabel: t("common.saving.wait") })
+    .then((key) => { choice = key || "wait"; });
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, SAVING_POLL_MS));
+    if (choice === "quit") {
+      const r = await fetch(`${base}/cancel`, { method: "POST", headers: authHeaders() })
+        .catch(() => null);
+      const d = r && r.ok ? await r.json().catch(() => null) : null;
+      if (d && !d.count) return true;
+      toast(t("common.saving.cancelFailed"), true);
+      return false;
+    }
+    if (choice === "wait" && asking) {
+      asking = false;
+      toast(t("common.saving.waiting"));
+    }
+    state = await savingState(look);
+    const failed = state.failed > failedBefore;
+    if (failed || !state.count) {
+      if (choice === undefined) closeModal();
+      if (failed) toast(t("common.saving.failed"), true);
+      return !failed;
+    }
+  }
 }
 
 /** Ask with the in-page modal and resolve to the key of the button chosen,

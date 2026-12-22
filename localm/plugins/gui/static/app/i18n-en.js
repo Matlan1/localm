@@ -102,6 +102,16 @@ export const I18N_EN = {
   "common.imageProxy.cancelled": "The question about {origin} was closed without an answer, so nothing was loaded.",
   "common.modal.cancel": "Cancel",
   "common.modal.ok": "OK",
+  "common.saving.title": "Still saving",
+  "common.saving.one": "{name} is still being saved.",
+  "common.saving.oneUnnamed": "A file is still being saved.",
+  "common.saving.several": "{names} are still being saved.",
+  "common.saving.count": "{count} files are still being saved.",
+  "common.saving.wait": "Wait",
+  "common.saving.quit": "Quit anyway",
+  "common.saving.waiting": "LocaLM goes on as soon as the file is saved.",
+  "common.saving.failed": "A file could not be saved, so LocaLM keeps running.",
+  "common.saving.cancelFailed": "The file could not be cancelled, so LocaLM keeps running.",
   "common.modelDownload.bodyNoSize":
     "This workflow needs '{filename}', which isn't installed.",
   "common.modelDownload.foundOnHf":

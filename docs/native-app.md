@@ -71,6 +71,21 @@ apps (`%APPDATA%\pywebview` or `%USERPROFILE%\pywebview` on Windows,
 data folder is being deleted, the uninstaller lists it so you can delete it by
 hand.
 
+**Saving files.** A download in the app window (a gallery image, track or clip, a
+coder file, a bug report, the download entry of an audio or video player) opens a
+save dialog. On Linux it offers the file's name in your Downloads folder, asks
+before replacing a file, and shows a message when the file cannot be written.
+
+**Quitting while a file is still being saved.** LocaLM asks first, with **Wait**
+and **Quit anyway**. Wait keeps it running until the file is saved and then
+quits; if the save fails it says so and stays open. Quit anyway cancels the save
+and removes the partial file. The question appears where you quit from: in the
+window when you close it, in the page for Stop, Restart and Update now (in any
+browser), and in the terminal for `localm stop`, which without a terminal waits
+for the file up to `--timeout` and then stops. Closing the window to the tray
+keeps saving and asks nothing. Ending the process from outside (the task
+manager, `kill`) still loses the file.
+
 This is a separate control surface from the tray/status window described below:
 with the `desktop` extra installed, both can be visible at once - a tray icon or
 status window for Open/Copy address/View logs/Restart/Stop, and the app window

@@ -357,6 +357,7 @@ async function runVideoJob(start) {
       player.controls = true;
       player.style.width = "100%";
       reportMediaLoadFailure(player, t("video.mediaWhat"));
+      player.dataset.downloadName = end.result;
       player.src = await fetchImageURL(
         "/api/video/file/" + encodeURIComponent(end.result));
       $("video-result").appendChild(player);

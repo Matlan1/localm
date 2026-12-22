@@ -7,6 +7,9 @@
                                       `same_install: false`, read-only.
   POST /api/instances/{id}/stop    - stop ONE OTHER instance OF THIS INSTALL by
                                       id or id prefix.
+  GET  /api/instances/{id}/saving         - the files that instance's app window
+  POST /api/instances/{id}/saving/cancel    is writing, and cancel them: what a
+                                      page asks before it stops the instance.
 
 Listing spans installs; stopping does not. An instance of another install is
 found through the machine-wide coordination registry, which records no attach
@@ -91,6 +94,51 @@ def register(app: FastAPI, ctx) -> None:
                               f":{row.get('port', '?')}")
             out.append(row)
         return {"instances": out}
+
+    def ask_instance(instance_id: str, method: str, path: str) -> dict:
+        """The answer of the instance *instance_id* to ``/v1/server/saving``
+        *path*; ``{"count": 0, "failed": 0}`` when it cannot be asked (no single
+        live instance of this install, or one that does not answer), which
+        leaves its stop as it would be without the question."""
+        import requests
+
+        from localm import instances
+        from localm.bindhost import is_own_address, self_connect_host, url_host
+        from localm.config import home_dir
+        from localm.debuglog import logger
+        from localm.selfclient import self_request
+
+        matches = [e for e in instances.list_entries(home_dir())
+                   if str(e.get("instance_id", "")).startswith(instance_id)]
+        if len(matches) == 1:
+            entry = matches[0]
+            dial = self_connect_host(entry.get("host"))
+            base_url = (f"{entry.get('scheme', 'http')}://{url_host(dial)}:"
+                        f"{entry.get('port')}/v1")
+            if is_own_address(dial) and instances.default_probe(entry, timeout=2.0):
+                try:
+                    resp = self_request(method, path, base_url=base_url, timeout=10,
+                                        instance_token=entry.get("token"))
+                    if resp.status_code == 200:
+                        return resp.json()
+                    logger.debug("instance stop: %s answered %s about files being "
+                                 "saved", base_url, resp.status_code)
+                except (requests.RequestException, ValueError):
+                    logger.debug("instance stop: %s could not be asked about files "
+                                 "being saved", base_url, exc_info=True)
+        return {"count": 0, "failed": 0}
+
+    @app.get("/api/instances/{instance_id}/saving",
+             dependencies=[Depends(require_scope(scopes.ADMIN))])
+    def instance_saving_ep(instance_id: str):
+        """What ``GET /v1/server/saving`` of the instance *instance_id* answers."""
+        return ask_instance(instance_id, "GET", "/server/saving")
+
+    @app.post("/api/instances/{instance_id}/saving/cancel",
+              dependencies=[Depends(require_scope(scopes.ADMIN))])
+    def instance_saving_cancel_ep(instance_id: str):
+        """What ``POST /v1/server/saving/cancel`` of *instance_id* answers."""
+        return ask_instance(instance_id, "POST", "/server/saving/cancel")
 
     @app.post("/api/instances/{instance_id}/stop",
               dependencies=[Depends(require_scope(scopes.ADMIN))])
