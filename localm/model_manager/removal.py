@@ -115,6 +115,7 @@ class Removed:
     names: list = field(default_factory=list)          # off the list
     deleted: list = field(default_factory=list)        # paths
     kept: list = field(default_factory=list)           # (name, path) whose files stay
+    renamed: dict = field(default_factory=dict)        # name -> the one it is kept under
     failed: list = field(default_factory=list)         # (name, why): still listed
     freed: int = 0
 
@@ -142,20 +143,22 @@ _DOWNLOADED = ("hf:", "civitai:", "http://", "https://", "setup-embeddings")
 def is_ours(path: Path, reg: Optional[dict] = None) -> bool:
     """Whether localm put the model *path* into the models folder, by what the list says:
     an entry (also of a kept model) names a download as its source or carries ``placed``.
-    A projector counts too when localm recorded where it downloaded it from. A model the
+    A projector counts too when localm brought it in with its model or recorded where it
+    downloaded it from. A model the
     scan only found there is not."""
     from .pull import _mmproj_origin_path
     reg = reg if reg is not None else _mm.load_registry()
     want = _norm(Path(path).resolve())
-    for entry in [*reg.values(), *(r["entry"] for r in model_store.read()["kept"].values()
-                                   if isinstance(r, dict) and isinstance(r.get("entry"), dict))]:
-        epath = _mm._entry_path(entry)
-        if epath is None or not (entry.get("placed") is True
-                                 or str(entry.get("source", "")).startswith(_DOWNLOADED)):
+    for entry in [*reg.values(), *(r["entry"] for r in model_store.kept_models(reg).values())]:
+        if not isinstance(entry, dict):
             continue
-        with suppress(OSError, ValueError):
-            if _norm(Path(epath).resolve()) == want:
-                return True
+        loaded = str(entry.get("source", "")).startswith(_DOWNLOADED)
+        for key, ours in (("path", loaded or entry.get("placed") is True),
+                            ("mmproj", entry.get("mmproj_placed") is True)):
+            there = _mm._entry_path(entry, key) if ours else None
+            with suppress(OSError, ValueError):
+                if there is not None and _norm(Path(there).resolve()) == want:
+                    return True
     return "mmproj" in Path(path).name.lower() and _mmproj_origin_path(Path(path)).is_file()
 
 
@@ -526,6 +529,7 @@ def remove(names: Iterable[str], *, delete_files: bool = False,
     saw: with another one nothing happens and :class:`PlanChanged` is raised. A model
     that cannot be deleted stays listed and is named in ``failed``; the others go on."""
     names = list(dict.fromkeys(names))
+    model_store.fix_names(_mm.load_registry())
     p = plan(names)
     if expect is not None and p.id != expect:
         raise PlanChanged("The model files or names changed since this was shown. Nothing was "
@@ -603,10 +607,12 @@ def _unlist_unit(models: list, done: Removed) -> None:
         raise RemovalError(f"{first.name} is not on the list; its files are at {first.path}")
     stays = first.outcome in (DELETE, OUTSIDE, LINKED) and _resolves(first.path)
 
+    kept_as: dict = {}
+
     def _apply(reg: dict) -> None:
         for m in models:
             if m.listed and m.name in reg and stays:
-                model_store.keep(m.name, reg[m.name], Path(m.path))
+                kept_as[m.name] = model_store.keep(m.name, reg[m.name], Path(m.path), reg)
         _drop_names(reg, [m.name for m in models])
 
     _mm.update_registry(_apply)
@@ -614,6 +620,8 @@ def _unlist_unit(models: list, done: Removed) -> None:
         done.names.append(m.name)
         if m.outcome != CORRUPT and m.outcome != MISSING:
             done.kept.append((m.name, m.path))
+            if kept_as.get(m.name, m.name) != m.name:
+                done.renamed[m.name] = kept_as[m.name]
     if first.outcome in (OUTSIDE, MISSING) and first.path is not None:
         _drop_copies(first.path)
 

@@ -2827,17 +2827,18 @@ def _register(
 
 
 def mark_placed(paths: Iterable[Path]) -> None:
-    """Set ``placed`` on every entry whose path is one of *paths*: localm copied, moved or
-    extracted that model into the models folder. A failure is logged; the model then
+    """Set ``placed`` on every entry whose path is one of *paths*, and ``mmproj_placed`` where
+    its projector is: localm copied, moved or extracted them into the models folder. A failure is logged; the model then
     counts as one that was only found there (:func:`removal.is_ours`)."""
     try:
         there = {os.path.normcase(str(Path(p).resolve())) for p in paths}
 
         def _apply(reg: dict) -> None:
             for entry in reg.values():
-                epath = _entry_path(entry)
-                if epath is not None and os.path.normcase(str(Path(epath).resolve())) in there:
-                    entry["placed"] = True
+                for field, mark in (("path", "placed"), ("mmproj", "mmproj_placed")):
+                    epath = _entry_path(entry, field)
+                    if epath is not None and os.path.normcase(str(Path(epath).resolve())) in there:
+                        entry[mark] = True
         if there:
             _mm.update_registry(_apply)
     except (OSError, ValueError, TimeoutError) as e:
@@ -5851,7 +5852,8 @@ def _free_models_name(filename: str) -> Path:
 
 
 def _extract_gguf_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo,
-                         source_name: str) -> "tuple[Path, Optional[str]]":
+                         source_name: str,
+                         written: list[Path]) -> "tuple[Path, Optional[str]]":
     """Unpack the GGUF member *info* of *archive* into the models folder under its
     base name; returns ``(path, sha256)``.
 
@@ -5912,6 +5914,7 @@ def _extract_gguf_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo,
                 dest = _free_models_name(filename)
             try:
                 placing.put_new(part, dest)
+                written.append(dest)
                 return dest, sha
             except FileExistsError:
                 continue
@@ -5934,6 +5937,7 @@ def _add_local_llamafile(path: Path, name: Optional[str], on_duplicate: str,
     cannot be extracted."""
     from rich.markup import escape
 
+    written: list[Path] = []
     with open_capped_zip(path) as archive:
         members = [i for i in archive.infolist()
                    if not i.is_dir() and i.filename.lower().endswith(".gguf")]
@@ -5946,8 +5950,8 @@ def _add_local_llamafile(path: Path, name: Optional[str], on_duplicate: str,
         console.print(f"[dim]{escape(path.name)} is a llamafile; extracting its model "
                       f"into {escape(str(_mm.MODELS_DIR))}...[/dim]")
         try:
-            model_files = [_extract_gguf_member(archive, i, path.name) for i in models]
-            projector_files = [_extract_gguf_member(archive, i, path.name)
+            model_files = [_extract_gguf_member(archive, i, path.name, written) for i in models]
+            projector_files = [_extract_gguf_member(archive, i, path.name, written)
                                for i in projectors] if len(models) == 1 else []
             if projectors and len(models) > 1:
                 console.print(f"[yellow]{escape(path.name)} holds several models; its "
@@ -5972,7 +5976,7 @@ def _add_local_llamafile(path: Path, name: Optional[str], on_duplicate: str,
             architecture=meta.get("architecture"),
             expert_count=meta.get("expert_count"),
         ) or registered_any
-    mark_placed(file for file, _digest in (*model_files, *projector_files))
+    mark_placed(written)
     return registered_any
 
 

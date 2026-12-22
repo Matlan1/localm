@@ -81,14 +81,37 @@ def update(change: Callable[[dict], None]) -> None:
 
 def _kept_row(name: str, entry: dict, path: Path) -> dict:
     st = None if path.is_dir() else model_files.stamp(path)
-    return {"name": name, "entry": dict(entry), "at": _spelled(path),
+    return {"name": name, "was": name, "entry": dict(entry), "at": _spelled(path),
             "stamp": list(st) if st else None}
 
 
-def keep(name: str, entry: dict, path: Path) -> None:
-    """Remember that the model *entry* was taken off the list as *name* and its files stay."""
+def keep(name: str, entry: dict, path: Path, reg: dict) -> str:
+    """Remember that the model *entry*, listed in *reg* as *name*, is taken off the list and
+    its files stay. Returns the name it has from now on: *name*, or a free one when another
+    kept model has that. A name once given to a kept model never moves to another one."""
     row = _kept_row(name, entry, path)
-    update(lambda d: d["kept"].__setitem__(key(path), row))
+
+    def _keep(d: dict) -> None:
+        _fix_names(d, reg)
+        others = {r["name"] for k, r in d["kept"].items()
+                  if k != key(path) and isinstance(r, dict) and isinstance(r.get("name"), str)}
+        row["name"] = _free_name(name, others | (set(reg) - {name}))
+        d["kept"][key(path)] = row
+    update(_keep)
+    return row["name"]
+
+
+def _fix_names(d: dict, reg: dict) -> None:
+    for k, shown in _named(d["kept"], reg).items():
+        if d["kept"][k]["name"] != shown["name"]:
+            d["kept"][k] = {**d["kept"][k], "name": shown["name"], "was": shown["was"]}
+
+
+def fix_names(reg: dict) -> None:
+    """Write down the names :func:`kept_models` shows, so that they stay when a name in
+    *reg* becomes free."""
+    if any(read()["kept"].get(k, {}).get("name") != r["name"] for k, r in kept_models(reg).items()):
+        update(lambda d: _fix_names(d, reg))
 
 
 def forget(paths: Iterable[Path]) -> dict:
@@ -130,7 +153,10 @@ def kept_models(reg: Optional[dict] = None) -> dict[str, dict]:
     rows = read()["kept"]
     if not rows:
         return {}
-    reg = reg if reg is not None else _mm.load_registry()
+    return _named(rows, reg if reg is not None else _mm.load_registry())
+
+
+def _named(rows: dict, reg: dict) -> dict:
     listed = set()
     for entry in reg.values():
         epath = _mm._entry_path(entry)
@@ -148,7 +174,8 @@ def kept_models(reg: Optional[dict] = None) -> dict[str, dict]:
         now = model_files.stamp(kept_path(k)) if row.get("stamp") else None
         if now is not None and list(now) != row["stamp"]:
             continue
-        out[k] = {**row, "was": row["name"], "name": _free_name(row["name"], taken)}
+        out[k] = {**row, "was": str(row.get("was") or row["name"]),
+                  "name": _free_name(row["name"], taken)}
         taken.add(out[k]["name"])
     return out
 
@@ -162,6 +189,7 @@ def _free_name(name: str, taken: set) -> str:
 
 def tidy(reg: dict) -> None:
     """Drop the rows :func:`kept_models` no longer counts."""
+    fix_names(reg)
     valid = kept_models(reg)
     if set(read()["kept"]) - set(valid):
         update(lambda d: d.__setitem__("kept", {k: v for k, v in d["kept"].items() if k in valid}))

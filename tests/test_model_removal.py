@@ -391,6 +391,29 @@ def test_a_kept_model_gets_a_name_of_its_own_when_its_name_is_used_again(home):
     assert not old.exists() and new.exists() and names() == {"m"}
 
 
+def test_the_name_of_a_kept_model_never_moves_to_another_one(home):
+    old, new = _kept_and_listed(home)
+    assert rm("m").exit_code == 0
+    assert {k["name"]: k["path"] for k in removal.kept_list()} == {"m-2": old, "m": new}
+    assert rm("m", "--delete-files").exit_code == 0
+    assert old.exists() and not new.exists()
+    assert rm("m", "--delete-files").exit_code == 1
+    assert old.exists() and [k["name"] for k in removal.kept_list()] == ["m-2"]
+
+
+def test_a_model_kept_under_another_name_says_so(home):
+    first = gguf(home / "models" / "z" / "m.gguf")
+    mm._register("m", first)
+    rm("m")
+    mm._register("other", gguf(home / "models" / "a" / "x.gguf"))
+    mm.rename_model("other", "m")
+    model_store.update(lambda d: d["kept"].update(
+        {k: {**r, "name": "m"} for k, r in d["kept"].items()}))
+    result = rm("m")
+    by_name = {k["name"]: k["path"].name for k in removal.kept_list()}
+    assert by_name == {"m-2": "m.gguf", "m": "x.gguf"}, result.output
+
+
 def test_two_kept_models_of_one_name_are_both_reachable(home):
     old, new = _kept_and_listed(home)
     assert rm("m").exit_code == 0
@@ -673,6 +696,40 @@ def test_the_projector_of_an_outside_model_is_saved_in_the_models_folder(home, t
     assert mm.load_registry()["vis"]["mmproj"] == str(home / "models" / "mmproj-Vis.gguf")
 
 
+def test_another_file_in_place_of_a_kept_download_is_not_localms_own(linked):
+    path = gguf(linked / "m.gguf")
+    mm._register("m", path, "hf:o/r")
+    rm("m")
+    with open(gguf(path, "qwen2"), "ab") as f:
+        f.write(b"\0" * 64)
+    os.utime(path, (time.time() - 900, time.time() - 900))
+    mm.sync_models_dir(backfill_mmproj=False)
+    rm("m", "--delete-files")
+    assert path.exists() and "placed" not in model_store.read()["kept"]["m.gguf"]["entry"]
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_llamafile_marks_only_what_it_wrote(linked, tmp_path, there):
+    import zipfile
+    source = gguf(tmp_path / "model.gguf")
+    if there:
+        (linked / "model.gguf").write_bytes(source.read_bytes())
+    with zipfile.ZipFile(tmp_path / "x.llamafile", "w") as z:
+        z.write(source, "model.gguf")
+    assert mm.add_local(str(tmp_path / "x.llamafile"))
+    [entry] = mm.load_registry().values()
+    assert entry.get("placed") is (None if there else True)
+
+
+def test_a_projector_brought_in_with_its_model_goes_with_it(linked, tmp_path):
+    gguf(tmp_path / "src" / "mmproj-v.gguf", "clip")
+    gguf(tmp_path / "src" / "v.gguf")
+    assert mm.add_local(str(tmp_path / "src"), store="copy")
+    assert {p.name for p in linked.rglob("*.gguf")} == {"v.gguf", "mmproj-v.gguf"}
+    assert rm("v", "--delete-files").exit_code == 0
+    assert list(linked.rglob("*.gguf")) == []
+
+
 def test_marking_all_models_covers_what_is_there_now_and_nothing_later(linked):
     listed, kept = gguf(linked / "a" / "listed.gguf"), gguf(linked / "b" / "kept.gguf")
     mm.sync_models_dir(backfill_mmproj=False)
@@ -704,7 +761,8 @@ def test_only_the_owner_sees_and_sets_what_a_linked_folder_allows(linked):
     from localm.inference.http_server import create_app
     owner = auth.generate_key()
     auth.set_api_key(owner)
-    scoped = auth.create_key("scoped", [scopes.CONFIG_READ, scopes.CONFIG_WRITE])["key"]
+    scoped = auth.create_key("scoped", [scopes.CONFIG_READ, scopes.CONFIG_WRITE],
+                             allow_privileged=True)["key"]
     with TestClient(create_app(None)) as c:
         def ask(key, method, url, **kw):
             return c.request(method, url, headers={"Authorization": f"Bearer {key}"}, **kw)

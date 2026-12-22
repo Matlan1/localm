@@ -70,7 +70,8 @@ def result_lines(done: removal.Removed, delete_files: bool) -> list[str]:
     kept = dict(done.kept)
     for name in done.names:
         if name in kept:
-            out.append(f"Removed {name} from the list. Its files stay: {kept[name]}")
+            out.append(f"Removed {name} from the list. Its files stay: {kept[name]}"
+                       + (f" (kept under the name {done.renamed[name]})" if name in done.renamed else ""))
         else:
             out.append(f"Removed {name}")
     if done.kept and not delete_files:
@@ -88,6 +89,9 @@ def print_result(done: removal.Removed, delete_files: bool) -> None:
         if name in kept:
             console.print(f"[green]✓[/green] Removed [bold]{escape(name)}[/bold] from the list. "
                           f"[dim]Its files stay: {escape(str(kept[name]))}[/dim]")
+            if name in done.renamed:
+                console.print(f"  It is kept under the name [bold]{escape(done.renamed[name])}[/bold], "
+                              f"another kept model is named {escape(name)}.")
         else:
             console.print(f"[green]✓[/green] Removed [bold]{escape(name)}[/bold]")
     if done.freed:
