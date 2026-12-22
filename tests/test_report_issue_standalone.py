@@ -856,10 +856,12 @@ _MARKER_SAMPLES = (
     "2026-07-13 15:24:50,000 DEBUG   localm.memory: memory consolidation: decision for x",
     "2026-07-13 15:24:50,000 DEBUG   localm.rag: rag index: notes.md",
     "2026-07-13 15:24:50,000 DEBUG   localm.rag: rag extract identity: a.zip member b",
+    "2026-07-13 15:24:50,000 DEBUG   localm: jobs web tools: [('web_search', {'query': 'x'})]",
 )
 _NON_CONTENT_SAMPLES = (
     "2026-07-13 15:24:50,000 WARNING localm.rag: rag index degrade: no embedder",
     "2026-07-13 15:24:50,000 DEBUG   localm.jobs: jobs web tool: web_search",
+    "2026-07-13 15:24:50,000 DEBUG   localm: jobs web tools: ['web_search']",
     "2026-07-13 15:24:50,000 DEBUG   localm: GET /api/stats 200",
 )
 
@@ -889,6 +891,30 @@ def test_powershell_content_marker_matches_every_log_digest_content_sample():
     for s in _NON_CONTENT_SAMPLES:
         assert not is_content(s), s
         assert not ps_re.search(s), f"the PowerShell marker flags a benign line: {s!r}"
+
+
+def test_powershell_cuts_the_same_content_lines_as_the_log_digest():
+    digest = _load_shipped_log_digest()
+    text = (_MOD_PATH.parent / "report_issue.ps1").read_text(encoding="utf-8")
+    pattern = re.search(r"^\$contentRecords = '([^']*)'$", text, re.M)[1]
+    kept = ["2026-07-13 15:24:49,000 ERROR   localm: boom", "  File x.py, line 1",
+            "2026-07-13 15:24:51,000 DEBUG   localm: after"]
+    content = [f"2026-07-13 15:24:50,000 DEBUG   {digest.CONTENT_LOGGER}: reply:",
+               digest.CONTENT_LINE_PREFIX + "secret"]
+    lines = [kept[0], *content, *kept[1:]]
+    assert digest.withhold_content(lines) == kept
+    assert re.sub(pattern, "", "\r\n".join(lines)).split("\r\n") == kept
+
+
+def test_powershell_content_marker_matches_an_older_grammar_trace():
+    ps_re = re.compile(_ps1_content_marker())
+    for line in ("Grammar still awaiting trigger after token 5 (`x`)",
+                 "Grammar triggered on token 5 (`x`)",
+                 "Grammar triggered on regex: 'x<tool_call>'"):
+        assert ps_re.search("2026-07-13 15:24:50,000 DEBUG   localm: a\r\n" + line), line
+    for line in ("Grammar still awaiting trigger after token 5",
+                 "Grammar triggered on regex"):
+        assert not ps_re.search(line), line
 
 
 @pytest.mark.skipif(os.name != "nt",
@@ -921,6 +947,18 @@ class TestPowerShellReporterLogAttachment:
         assert _CANARY not in out, out
         assert "it holds chat content" in report, report
         assert "Recent log tail" not in report, report
+
+    def test_a_content_record_is_cut_and_the_tail_attached(self, tmp_path):
+        out, report = self._run(
+            tmp_path,
+            "2026-07-13 15:24:50,000 WARNING localm: job ab (music) failed: RuntimeError\n"
+            "2026-07-13 15:24:50,001 WARNING localm.content: job ab (music) failure "
+            f"cause: {_CANARY}\n  |> {_CANARY}\n"
+            "2026-07-13 15:24:51,000 ERROR   localm.server: request failed: boom\n")
+        assert _CANARY not in report, report
+        assert _CANARY not in out, out
+        assert "job ab (music) failed: RuntimeError" in report, report
+        assert "request failed: boom" in report, report
 
     def test_log_without_chat_content_attaches_its_tail(self, tmp_path):
         out, report = self._run(
