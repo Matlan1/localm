@@ -48,6 +48,7 @@ from .registry import _detect_local_model_type, _media_component_type, _sanitize
 from .registry import find_aliases_by_path
 from .registry import model_owners
 from .registry import names_using_projector
+from .model_store import note_placed
 from .registry import SNAPSHOT_CLAIM as _SNAPSHOT_CLAIM
 from .registry import replacement_records
 from . import placing
@@ -2077,6 +2078,7 @@ def _download_mmproj_file(repo_id: str, remote_name: str, dest: Path, base_dir: 
                 if not _recorded_from_elsewhere(f, repo_id)))
             logger.warning("%s could not be used; the new file is %s", taken, dest)
     _record_mmproj_origin(dest, repo_id, remote_name, actual)
+    note_placed([dest, _mmproj_origin_path(dest)])
     return dest
 
 
@@ -2173,7 +2175,8 @@ def _repoint_unrecorded_projector(model_path: Path, plain: Path, fetched: Path) 
 
 
 def _maybe_fetch_repo_mmproj(repo_id: str, filename: str, base_dir: Path, *,
-                             speech: bool = False, wait: bool = True) -> Optional[Path]:
+                             speech: bool = False, wait: bool = True,
+                             model_dir: Optional[Path] = None) -> Optional[Path]:
     """Auto-attach companion: look for a vision projector shipped in the SAME
     HF repo as *filename* and fetch it too.
 
@@ -2183,8 +2186,10 @@ def _maybe_fetch_repo_mmproj(repo_id: str, filename: str, base_dir: Path, *,
     when the listing WAS read, *filename* looks like a vision-language release
     by name, and no usable projector is among the files.
 
-    *wait* is passed to :func:`_fetch_projector`.
+    *wait* is passed to :func:`_fetch_projector`. The model lies in *model_dir*,
+    *base_dir* when None; the projector is saved in *base_dir*.
     """
+    model_path = (model_dir or base_dir) / filename
     # repo_id/filename/candidate/e all come from a REMOTE repo and none is
     # charset-restricted, so all are escaped. `candidate` sits directly inside
     # an OPEN [yellow]...[/yellow] tag below, where an unescaped value is
@@ -2193,7 +2198,7 @@ def _maybe_fetch_repo_mmproj(repo_id: str, filename: str, base_dir: Path, *,
     files = _hf_repo_files(repo_id)
     if files is None:
         return None
-    candidate = _pick_mmproj_from_listing(files, filename, base_dir, speech=speech)
+    candidate = _pick_mmproj_from_listing(files, filename, model_path.parent, speech=speech)
     if candidate is None:
         if _mm._looks_like_vision_gguf_name(repo_id, filename):
             console.print(
@@ -2206,7 +2211,7 @@ def _maybe_fetch_repo_mmproj(repo_id: str, filename: str, base_dir: Path, *,
         return None
 
     try:
-        dest = _fetch_projector(repo_id, candidate, base_dir, base_dir / filename,
+        dest = _fetch_projector(repo_id, candidate, base_dir, model_path,
                                 f"Pulling projector (mmproj): {escape(candidate)}", wait)
     except Exception as e:
         console.print(
@@ -2232,7 +2237,7 @@ def _maybe_fetch_repo_mmproj(repo_id: str, filename: str, base_dir: Path, *,
             "projector (GGUF metadata check failed) - not attaching it.[/yellow]"
         )
         return None
-    _repoint_unrecorded_projector(base_dir / filename, base_dir / candidate, dest)
+    _repoint_unrecorded_projector(model_path, base_dir / candidate, dest)
     return dest
 
 
@@ -2264,7 +2269,8 @@ def backfill_mmproj_for_entry(entry: dict, path: Path) -> Optional[Path]:
     Runs the same-repo lookup a fresh pull does (``_maybe_fetch_repo_mmproj``),
     driven by the ``source`` the entry already recorded (``hf:<repo_id>``), so
     an existing registry entry gets the same auto-attach and hard-verify
-    treatment. The model itself is not re-downloaded.
+    treatment. The model itself is not re-downloaded. The projector of a model whose
+    folder localm may not change is saved in the models folder.
 
     Returns the fetched and verified projector Path for the caller to record,
     or None when *entry* is not a candidate, is blocked by policy, or nothing
@@ -2289,8 +2295,10 @@ def backfill_mmproj_for_entry(entry: dict, path: Path) -> Optional[Path]:
     if not repo_id:
         return None
     from localm.model_manager.gguf import gguf_architecture, gguf_is_tts_architecture
+    from localm.model_manager.removal import may_rewrite
     return _maybe_fetch_repo_mmproj(
-        repo_id, path.name, path.parent,
+        repo_id, path.name, path.parent if may_rewrite(path) else _mm.MODELS_DIR,
+        model_dir=path.parent,
         speech=gguf_is_tts_architecture(gguf_architecture(path)), wait=False)
 
 
@@ -2786,11 +2794,15 @@ def _redownload_refused(parts: "list[str]", base_dir: Path, repo_id: str,
         if _projector_replace_refused(dest, f"hf:{repo_id}"):
             return True
         taken = _replace_blockers(dest, repo_id, revision, model_name)
-        if not taken:
+        if not taken and model_owners(dest):
             continue
         published = digests.get(part)
         if published and _verify_digest(
                 dest, purpose="to check the file already here").lower() == published.lower():
+            continue
+        if not taken:
+            if _unlisted_replace_refused(dest):
+                return True
             continue
         console.print(
             f"[red]Refusing to replace {escape(part)}:[/red] it is registered as "
@@ -2899,7 +2911,7 @@ def _pull_gguf_file_locked(
                 "name. To keep both, pull a file of this repository that has "
                 "another name. To use this one instead, remove the other first, "
                 "which deletes its file "
-                f"({' and '.join('localm rm ' + escape(n) for n, _ in taken)}), "
+                f"({' and '.join(f'localm rm {escape(n)} --delete-files' for n, _ in taken)}), "
                 "then pull again."
             )
             return False
@@ -3219,6 +3231,7 @@ def _pull_gguf_file_locked(
                    if replaced and not isinstance(e, placing.NotPutBack) else "")
                 + "The download is kept and continues from there.")
             return False
+        note_placed(base_dir / p for p in held.files)
         if filename in replaced:
             _note_replaced_bytes(dest, verify_digest)
             if _mmproj_origin_path(dest).exists():
@@ -3521,6 +3534,7 @@ def _refetch_snapshot_files(repo_id: str, dest: Path, names: list[str], repo_sib
         return (f"the new files could not be moved into place ({e}): a running model or "
                 "another program may be using the old ones. Unload the model and pull "
                 "again; the download is kept")
+    note_placed(dest / n for n in names)
     shutil.rmtree(stage, ignore_errors=True)
     return None
 
@@ -4013,6 +4027,8 @@ def _pull_hf_snapshot_locked(
     if adopted:
         claimed = None
     if claimed == ("", None) and redownload:
+        if _unlisted_replace_refused(dest):
+            return False
         console.print(
             f"[yellow]--redownload:[/yellow] fetching into {escape(str(dest))}, which holds "
             "files localm cannot match to a repo or revision.")
@@ -4048,6 +4064,8 @@ def _pull_hf_snapshot_locked(
                 f"be registered as '{escape(model_name)}'[/yellow] (see message above). "
                 "Retry with a different -n name, or 'localm alias' it in.")
             return False
+        if repo_siblings is not None:
+            _mm.record_files(dest, [str(s.rfilename) for s in repo_siblings])
         _clear_snapshot_claim(dest)
         return True
     repairing = bool(damaged) or (
@@ -4268,6 +4286,8 @@ def _pull_hf_snapshot_locked(
         if unchecked:
             _note_unverified(repo_id, unchecked)
 
+    if not keep_until_complete:
+        note_placed(dest / n for n in names)
     _warn_if_repo_ships_code(dest, repo_id)
     # _register_with_dedup, the same dedup-aware registration _pull_gguf_file
     # routes through.
@@ -4293,6 +4313,7 @@ def _pull_hf_snapshot_locked(
             "different -n name, or 'localm alias' it in."
         )
         return False
+    _mm.record_files(dest, names)
     _clear_snapshot_claim(dest)
     _report_success(
         f"[green]✓[/green] [bold]{escape(model_name)}[/bold] downloaded to "
@@ -5171,7 +5192,7 @@ def _url_redownload_refused(dest: Path, url: str) -> bool:
         return True
     others = _url_owners(dest, url)
     if not others:
-        return False
+        return _unlisted_replace_refused(dest)
     console.print(
         f"[red]Refusing to replace {escape(dest.name)}:[/red] it is registered as "
         f"{_civitai_registered_as(others)}, and {escape(url)} would change what that "
@@ -5327,6 +5348,7 @@ def _finish_url_pull(url: str, name: str, dest: Path, part_file: Path, identity:
         os.utime(part_file)
         with _digest_forgotten(dest if replacing else None):
             placing.put(part_file, dest, old)
+        note_placed([dest])
     except FileExistsError:
         with contextlib.suppress(OSError):
             atomic_write(record, json.dumps(identity))
@@ -5580,6 +5602,7 @@ def _finish_civitai_pull(part_file: Path, dest: Path, verify_digest: Optional[st
     try:
         with _digest_forgotten(dest if replacing else None):
             placing.put(part_file, dest, old)
+        note_placed([dest])
     except FileExistsError:
         console.print(
             f"[red]Download kept aside:[/red] a file named {escape(filename)} appeared or "
@@ -5625,6 +5648,26 @@ def _civitai_owners(dest: Path) -> "list[tuple[str, str]]":
     a part."""
     reg = _mm.load_registry()
     return [(n, str(reg[n].get("source") or "")) for n in model_owners(dest, reg)]
+
+
+def _unlisted_replace_refused(dest: Path) -> bool:
+    """True when ``--redownload`` must leave the file or model folder *dest*: no model on
+    the list uses it, and the user did not agree to replace it. Asks at a terminal;
+    where nobody can answer it stays."""
+    from rich.markup import escape
+    if not os.path.lexists(dest) or dest.is_dir() and not _folder_has_files(dest):
+        return False
+    reg = _mm.load_registry()
+    if model_owners(dest, reg) or names_using_projector(dest, reg):
+        return False
+    console.print(f"[yellow]{escape(str(dest))} is there already and is not on the model "
+                  "list.[/yellow]")
+    if _mm.can_prompt():
+        import click
+        if click.confirm("  Replace it with the download?", default=False):
+            return False
+    console.print("[dim]It was left as it is. Move it away or delete it, then pull again.[/dim]")
+    return True
 
 
 def _projector_replace_refused(dest: Path, source: str) -> bool:
@@ -5809,7 +5852,7 @@ def _print_digest_name_in_use(part: str, on_disk: str, published: str,
         "registry name. To keep both, pull a file of this "
         "repository that has another name. To use this one "
         "instead, remove the other first, which deletes its file "
-        f"({' and '.join('localm rm ' + escape(n) for n, _ in taken)}), "
+        f"({' and '.join(f'localm rm {escape(n)} --delete-files' for n, _ in taken)}), "
         "then pull again."
     )
 
@@ -5869,10 +5912,9 @@ def _civitai_next_step(others: "list[tuple[str, str]]") -> str:
     from rich.markup import escape
     if not others:
         return "Pull again with --redownload to replace it."
-    removals = " and ".join(f"localm rm {escape(n)}" for n, _ in others)
-    return (f"Remove it from the registry first ({removals}, which deletes that file "
-            "unless you move it out of the folder before), then pull again with "
-            "--redownload to replace the file.")
+    removals = " and ".join(f"localm rm {escape(n)} --delete-files" for n, _ in others)
+    return (f"Delete that model first ({removals}), or move its file out of the folder, "
+            "then pull again.")
 
 
 def _civitai_unproven_reason(dest: Path, resolved: Any,
@@ -5919,7 +5961,7 @@ def _civitai_refuse_replacing(dest: Path, resolved: Any) -> bool:
         return True
     others = [o for o in _civitai_owners(dest) if o[1] != resolved.source_tag]
     if not others:
-        return False
+        return _unlisted_replace_refused(dest)
     console.print(
         f"[red]Refusing to replace {escape(str(dest))}:[/red] it is registered "
         f"as {_civitai_registered_as(others)}, and {escape(resolved.source_tag)} "

@@ -20,47 +20,121 @@ from localm.plugins.gui.routes.models._context import (ModelRouteContext,
                                                        resident_engine)
 from localm.plugins.gui.web import (AdapterAttachRequest, AdapterDetachRequest,
                                     AliasRequest, ModelConvertRequest, IntegrityKeepRequest, RelocateModelRequest,
-                                    RemoveModelRequest, RenameModelRequest,
+                                    PutBackModelRequest, RemoveModelRequest, RenameModelRequest,
                                     SetTypeRequest)
 
 
 def register(app: FastAPI, context: ModelRouteContext) -> None:
-    active_model = context.active_model
     jobs = context.jobs
+
+    async def _removal_plan(names: list[str]):
+        from localm.model_manager import removal
+        if not names:
+            raise HTTPException(400, "No model named")
+        try:
+            return await asyncio.get_running_loop().run_in_executor(
+                get_plugin_executor(), removal.plan, names)
+        except removal.RemovalError as e:
+            raise HTTPException(404, str(e)) from e
+
+    @app.post("/api/models/remove/preview",
+              dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
+    async def model_remove_preview(req: RemoveModelRequest, request: Request):
+        """What removing the models does; changes nothing. ``models`` holds per model its
+        ``outcome`` (``delete``: its files can be deleted; ``shared``, ``outside``,
+        ``linked``, ``missing``, ``corrupt``: they stay), ``path``, ``files``, ``size``,
+        ``used_by``, ``unknown`` (weight files in its folder that are not its own),
+        ``projector_used_by`` and ``projector_of``. ``projectors`` are the vision projectors
+        that go too. Pass ``id`` back as ``preview_id``."""
+        plan = await _removal_plan(req.names())
+        show = _hs.path_formatter(request)
+
+        def _files(items) -> list:
+            return [{"path": show(f.path), "size": f.size, "frees_space": f.frees} for f in items]
+
+        return {"id": plan.id, "size": plan.size, "models": [{
+            "name": m.name, "outcome": m.outcome,
+            "path": show(m.path) if m.path is not None else None,
+            "files": _files(m.files), "size": m.size, "used_by": m.used_by,
+            "unknown": m.unknown, "projector_used_by": m.projector_used_by,
+            "projector_of": m.projector_of, "listed": m.listed,
+            "loaded": bool(getattr(_hs._engines.get(m.name), "loaded", False)),
+        } for m in plan.models], "projectors": [
+            {"path": show(p), "files": _files(items),
+             "outside": all(m.outcome == "outside" for m in plan.models if m.projector == p)}
+            for p, items in plan.projectors.items()]}
 
     @app.post("/api/models/remove", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
     async def model_remove(req: RemoveModelRequest, request: Request):
-        registry = _require_registered(req.model)
-        if req.model == active_model():
-            raise HTTPException(409, "Cannot remove the active model - switch first")
-        # A model can be resident in VRAM (loaded) without being the ACTIVE one.
-        # Without this guard, removing a background-loaded model deletes the file out
-        # from under a live Engine that still has it open or mmap'd.
-        engine = _hs._engines.get(req.model)
-        if engine is not None and engine.loaded:
-            raise HTTPException(409, "Cannot remove a loaded model - unload it first")
-        # Both guards above ask whether a loaded engine is keyed under this NAME,
-        # which misses a model renamed by the separate `localm rename` process. Ask
-        # instead whether any live engine holds THAT FILE. Off the event loop because
-        # it resolves registry paths.
-        loop = asyncio.get_running_loop()
-        hold = await loop.run_in_executor(
-            get_plugin_executor(), _hs.loaded_engine_holding_model_file,
-            req.model, registry)
-        if hold is not None:
-            # Two different refusals: "still loaded as X" is a fact, while a cautious
-            # refusal means a path could not be resolved.
-            if hold.reason is None:
-                detail = (f"Cannot remove '{req.model}' - its file is still "
-                          f"loaded as '{hold.key}'. Unload it first.")
-            else:
-                detail = (f"Cannot remove '{req.model}' - '{hold.key}' is "
-                          f"loaded and {hold.reason}, so it cannot be ruled "
-                          f"out as holding this file. Unload it first.")
-            raise HTTPException(409, detail)
-        job = jobs.start_cli("remove", ["rm", req.model, "--yes"],
+        """Take models off the list, as a job. Their files stay unless ``delete_files`` is
+        true; then the files of each model whose preview says ``delete`` are deleted. 409
+        when a loaded model has one of those files open, or when they are not what
+        ``preview_id`` showed. With ``unload`` the loaded models are unloaded first:
+        ``{"status": "confirm_required", "detail"}`` asks to repeat with ``force``
+        because one is busy."""
+        names = req.names()
+        plan = await _removal_plan(names)
+        if req.preview_id is not None and req.preview_id != plan.id:
+            raise HTTPException(409, "The model files or names changed since this was shown. "
+                                     "Nothing was removed; look at it again.")
+        if req.unload:
+            for m in plan.models:
+                if not m.listed:
+                    continue
+                result = await _hs.unload_one_model(m.name, force=req.force)
+                if result.get("status") in ("confirm_required", "in_use"):
+                    return {"status": "confirm_required", "model": m.name,
+                            "detail": result.get("detail") or f"{m.name} is in use."}
+        if req.delete_files:
+            await _refuse_held(plan)
+        flags = ["--delete-files"] if req.delete_files else []
+        job = jobs.start_cli("remove", ["rm", "--yes", *flags, "--expect", plan.id, "--", *names],
                              owner=principal_id(request))
         return {"job_id": job.id}
+
+    async def _refuse_held(plan) -> None:
+        """409 when a model loaded in this server has a file open that would be deleted."""
+        from localm.config import load_registry
+        registry = load_registry()
+        loop = asyncio.get_running_loop()
+        for m in plan.models:
+            if m.outcome != "delete":
+                continue
+            # Compared by file, not by name: a rename in another process does not change
+            # the name a model was loaded under. Off the event loop: it resolves paths.
+            hold = await loop.run_in_executor(
+                get_plugin_executor(), _hs.loaded_engine_holding_model_file,
+                m.name, registry, True)
+            if hold is None:
+                continue
+            if hold.reason is None:
+                raise HTTPException(409, f"Cannot delete the files of '{m.name}' - they are still "
+                                         f"loaded as '{hold.key}'. Unload it first.")
+            raise HTTPException(409, f"Cannot delete the files of '{m.name}' - '{hold.key}' is "
+                                     f"loaded and {hold.reason}, so it cannot be ruled out as "
+                                     f"holding this file. Unload it first.")
+
+    @app.get("/api/models/kept", dependencies=[Depends(require_scope(scopes.MODELS_READ))])
+    async def kept_models(request: Request):
+        """The models taken off the list whose files are still in localm's folder:
+        ``{"models": [{"name", "path", "size", "deletable"}]}``."""
+        from localm.model_manager import removal
+        rows = await asyncio.get_running_loop().run_in_executor(
+            get_plugin_executor(), removal.kept_list)
+        show = _hs.path_formatter(request)
+        return {"models": [{**row, "path": show(row["path"])} for row in rows]}
+
+    @app.post("/api/models/kept/put-back",
+              dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
+    async def put_back_model(req: PutBackModelRequest):
+        """List a kept model again, as it was. 404 when there is none of that name."""
+        from localm.model_manager import removal
+        try:
+            name = await asyncio.get_running_loop().run_in_executor(
+                get_plugin_executor(), removal.put_back, req.model)
+        except removal.RemovalError as e:
+            raise HTTPException(404, str(e)) from e
+        return {"status": "listed", "model": name}
 
     @app.post("/api/models/alias", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
     async def model_alias(req: AliasRequest):

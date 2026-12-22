@@ -18,7 +18,7 @@ Tools exposed (always, unless noted):
     list_model_files - a repo's GGUF files with quant/size/VRAM-fit (read-only)
     pull_model       - download + register + (optionally) load a GGUF
     setup_embeddings - install the on-device embedding model
-    remove_model     - remove a model, deleting its file if under the models dir (destructive)
+    remove_model     - take models off the list, with delete_files also delete their files (destructive)
     run_doctor       - run localm doctor and return the report (read-only)
     list_plugins     - engine plugins and their active state (read-only)
     install_plugin / enable_plugin / disable_plugin - manage engine plugins

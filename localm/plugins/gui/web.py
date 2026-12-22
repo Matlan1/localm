@@ -26,7 +26,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from localm import pathsafe
 from localm.bindhost import is_loopback_host as _is_loopback_host  # noqa: F401  (re-export for back-compat)
@@ -556,6 +556,21 @@ class ComfySourceLookupRequest(BaseModel):
 
 
 class RemoveModelRequest(BaseModel):
+    """``model`` or ``models``. Without ``delete_files`` the files stay. ``preview_id`` is the
+    ``id`` of the preview the user confirmed. With ``unload`` loaded models are unloaded
+    first; ``force`` stops requests that run on them."""
+    model: str | None = None
+    models: list[str] = Field(default_factory=list, max_length=1000)
+    delete_files: StrictBool = False
+    preview_id: str | None = None
+    unload: StrictBool = False
+    force: StrictBool = False
+
+    def names(self) -> list[str]:
+        return list(dict.fromkeys([*([self.model] if self.model else []), *self.models]))
+
+
+class PutBackModelRequest(BaseModel):
     model: str
 
 

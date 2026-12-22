@@ -612,7 +612,8 @@ def register(app: FastAPI, ctx) -> None:
         "/api/push": "localm has no model registry to push to.",
         "/api/create": "Modelfile creation is not supported; register a GGUF with "
                        "`localm pull <path or spec>`.",
-        "/api/delete": "remove a model with `localm rm <model>` or the GUI.",
+        "/api/delete": "take a model off the list with `localm rm <model>`, delete its files too "
+                       "with `localm rm <model> --delete-files`, or use the GUI.",
     }
 
     def _refusal(path: str):

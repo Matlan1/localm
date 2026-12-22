@@ -628,3 +628,153 @@ def _unlink_read_only_too(path: Path, keeper: Path) -> None:
             os.chmod(path, mode)
         elif shared:
             os.chmod(keeper, mode)
+
+
+# --------------------------------------------------------------- deleting files
+
+class FileInUse(OSError):
+    """A file that was to be deleted cannot be: ``filename`` names it."""
+
+
+_DELETE, _READ_ATTRIBUTES = 0x00010000, 0x0080
+_SHARE_ALL, _OPEN_EXISTING, _OPEN_LINK_ITSELF = 0x7, 3, 0x00200000
+_BACKUP_SEMANTICS = 0x02000000
+_DISPOSITION, _DISPOSITION_EX = 4, 21
+_EX_DELETE_NOW = 0x1 | 0x2 | 0x10       # delete, name gone at once, read-only too
+
+
+def _kernel32():
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                              wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    k.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                             wintypes.DWORD]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    return k
+
+
+def _long(path: Path) -> str:
+    text = os.path.abspath(path)
+    if len(text) < 248 or text.startswith("\\\\?\\"):
+        return text
+    return "\\\\?\\UNC" + text[1:] if text.startswith("\\\\") else "\\\\?\\" + text
+
+
+class HeldForDelete:
+    """The files *paths*, which nobody else may start to use until this is closed.
+
+    On Windows entering opens every one for deleting, which the system refuses for a
+    file any program has open or mapped, and keeps them open; :meth:`delete` deletes
+    through those handles. Elsewhere the system lets a used file be deleted, so
+    entering only checks that their folders can be written. Entering raises
+    :class:`FileInUse` with nothing deleted. A link is deleted itself, never what it
+    leads to."""
+
+    def __init__(self, paths: Iterable[Path]) -> None:
+        self._paths = [Path(p) for p in paths]
+        self._handles: list = []
+
+    def __enter__(self) -> HeldForDelete:
+        try:
+            for p in self._paths:
+                self._hold(p)
+        except BaseException:
+            self._close()
+            raise
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._close()
+
+    def _hold(self, path: Path) -> None:
+        if sys.platform != "win32":
+            if not os.path.lexists(path):
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+            if not os.access(path.parent, os.W_OK | os.X_OK):
+                raise FileInUse(errno.EACCES, "its folder cannot be written", str(path))
+            return
+        handle = _kernel32().CreateFileW(
+            _long(path), _DELETE | _READ_ATTRIBUTES, _SHARE_ALL, None, _OPEN_EXISTING,
+            _OPEN_LINK_ITSELF | _BACKUP_SEMANTICS, None)
+        if handle in (None, ctypes.c_void_p(-1).value):
+            code = ctypes.get_last_error()
+            if code in (2, 3):
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+            raise FileInUse(errno.EACCES, "another program is using it" if code in (32, 33, 1224)
+                            else ctypes.FormatError(code).strip(), str(path))
+        self._handles.append(handle)
+
+    def delete(self) -> tuple[list[Path], list[tuple[Path, str]]]:
+        """Delete the files. ``(deleted, [(path, why it is still there)])``."""
+        gone: list[Path] = []
+        left: list[tuple[Path, str]] = []
+        for i, path in enumerate(self._paths):
+            try:
+                if sys.platform == "win32":
+                    self._delete_open(i)
+                else:
+                    os.unlink(path)
+                gone.append(path)
+            except OSError as e:
+                left.append((path, e.strerror or str(e)))
+        return gone, left
+
+    def _delete_open(self, i: int) -> None:
+        k, handle = _kernel32(), self._handles[i]
+        flags = ctypes.c_ulong(_EX_DELETE_NOW)
+        if not k.SetFileInformationByHandle(handle, _DISPOSITION_EX, ctypes.byref(flags),
+                                            ctypes.sizeof(flags)):
+            path = self._paths[i]
+            mode = os.lstat(path).st_mode
+            if not mode & _stat.S_IWRITE and not os.path.islink(path):
+                os.chmod(path, mode | _stat.S_IWRITE)
+            yes = ctypes.c_byte(1)
+            if not k.SetFileInformationByHandle(handle, _DISPOSITION, ctypes.byref(yes), 1):
+                code = ctypes.get_last_error()
+                raise OSError(errno.EACCES, ctypes.FormatError(code).strip(), str(path))
+        k.CloseHandle(handle)
+        self._handles[i] = None
+
+    def _close(self) -> None:
+        if self._handles:
+            k = _kernel32()
+            for h in self._handles:
+                if h is not None:
+                    k.CloseHandle(h)
+        self._handles = []
+
+
+def own_folders(home: Path) -> set[str]:
+    """The folders localm itself makes in its data folder *home*, and *home*, as
+    ``os.path.normcase`` strings: never removed when the last model in one is deleted."""
+    from .. import install_manifest
+    from ..media import managed_comfy
+    models, comfy = home / "models", home / managed_comfy._MODELS_DIRNAME
+    folders = {home, models / "embeddings", *(home / n for n in install_manifest.DATA_DIRS),
+               *(comfy / n for n in managed_comfy._MODEL_FOLDER_TYPES)}
+    return {os.path.normcase(str(f)) for f in folders} | {
+        os.path.normcase(str(f.resolve())) for f in folders}
+
+
+def remove_empty_folders(folder: Path, keep: set[str]) -> None:
+    """Remove *folder* and the folders in it when they are empty, except the ones in
+    *keep* (:func:`own_folders`). A folder that holds anything stays; so does one that
+    cannot be removed."""
+    from .model_files import is_link
+    if is_link(folder) or not folder.is_dir():
+        return
+    try:
+        with os.scandir(folder) as entries:
+            below = [Path(e.path) for e in entries
+                     if e.is_dir(follow_symlinks=False) and not is_link(e)]
+    except OSError:
+        return
+    for f in below:
+        remove_empty_folders(f, keep)
+    if os.path.normcase(str(folder)) not in keep:
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass

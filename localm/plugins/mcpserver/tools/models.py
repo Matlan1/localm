@@ -288,52 +288,57 @@ def build(engines: EngineCache) -> dict[str, dict]:
             for name, engine in list(getattr(engines, "_engines", {}).items())
             if getattr(engine, "loaded", False)
         ]
-        return engine_holding_model_file(model, reg, candidates)
+        from localm.inference.http_server import _other_loaded_models
+        candidates += _other_loaded_models()
+        return engine_holding_model_file(model, reg, candidates, ignore_other_names=True)
 
     def remove_model(args: dict) -> dict:
-        model = args.get("model", "")
-        if not model:
-            return _text_result("'model' is required", is_error=True)
-        from localm.model_manager import remove_model as _rm
+        names = [args["model"]] if isinstance(args.get("model"), str) and args["model"] else []
+        more = args.get("models")
+        if more is not None and not (isinstance(more, list)
+                                     and all(isinstance(m, str) for m in more)):
+            return _text_result("'models' must be a list of model names", is_error=True)
+        names = list(dict.fromkeys([*names, *(more or [])]))
+        if not names:
+            return _text_result("'model' or 'models' is required", is_error=True)
+        delete_files = bool_arg(args, "delete_files", False)
+        preview = bool_arg(args, "preview", False)
         from localm.config import load_registry
-        reg = load_registry()
-        if model not in reg:
-            return _text_result(f"Model not found: {model}", is_error=True)
-
-        # Removing a registered model DELETES ITS FILE when that file lives in
-        # the models dir, and nothing downstream of here asks whether anything
-        # is still using it: model_manager.remove_model is the same code path
-        # `localm rm` runs, with no server and no engine map in front of it.
-        # Both holders are checked here - the engines resident in this process,
-        # and any running server - and either one refuses.
-        hold = _local_hold(model, reg)
-        if hold is not None:
-            if hold.reason is None:
-                why = f"this MCP server still has its file loaded as {hold.key!r}"
-            else:
-                why = (f"this MCP server has {hold.key!r} loaded and "
-                       f"{hold.reason}, so it cannot be ruled out as holding "
-                       f"this file")
-            return _text_result(
-                f"Refusing to remove {model!r}: {why}. Removing it would "
-                f"delete the model file while it is in use. Unload it first "
-                f"(or restart this MCP server), then try again.",
-                is_error=True)
+        from localm.model_manager import removal, removal_text
         from localm.selfclient import remote_hold_reason
-        remote = remote_hold_reason(model)
-        if remote is not None:
-            return _text_result(
-                f"Refusing to remove {model!r}: {remote}. Removing it could "
-                f"delete the model file while it is in use. Unload it there "
-                f"(or stop that server), then try again.",
-                is_error=True)
-
+        reg = load_registry()
+        try:
+            plan = removal.plan(names, reg)
+        except removal.RemovalError as e:
+            return _text_result(str(e), is_error=True)
+        if preview:
+            return _text_result("Nothing was changed. This would happen:\n"
+                                + "\n".join(removal_text.plan_lines(plan, delete_files)))
+        # This server, and any other running one, may have a file open that is deleted.
+        for m in plan.models if delete_files else []:
+            if m.outcome != removal.DELETE:
+                continue
+            hold = _local_hold(m.name, reg)
+            why = None
+            if hold is not None:
+                why = (f"this MCP server still has its file loaded as {hold.key!r}"
+                       if hold.reason is None else
+                       f"this MCP server has {hold.key!r} loaded and {hold.reason}, so it "
+                       f"cannot be ruled out as holding this file")
+            why = why or remote_hold_reason(m.name)
+            if why:
+                return _text_result(
+                    f"Refusing to delete the files of {m.name!r}: {why}. Unload it there first "
+                    f"(localm unload {m.name}, or restart this MCP server), then try again.",
+                    is_error=True)
         with _quiet_stdout():
             try:
-                _rm(model)
+                done = removal.remove(names, delete_files=delete_files, expect=plan.id)
+                removal.prune_music_conversions()
             except Exception as e:
-                return _text_result(f"Failed to remove model: {e}", is_error=True)
-        return _text_result(f"Model '{model}' successfully removed.")
+                return _text_result(f"Failed to remove: {e}", is_error=True)
+        return _text_result("\n".join(removal_text.result_lines(done, delete_files)),
+                            is_error=bool(done.failed))
 
     return {
         "list_models": {
@@ -416,15 +421,25 @@ def build(engines: EngineCache) -> dict[str, dict]:
             "handler": setup_embeddings,
         },
         "remove_model": {
-            "description": "Remove a model from the registry (and delete the file if it's in <data dir>/models/).",
+            "description": "Take models off the list; their files stay. With delete_files true "
+                           "also delete the files, for good: only files in localm's own folder, "
+                           "and only when no other listed name uses them. A model stored "
+                           "elsewhere only leaves the list. preview true reports what would "
+                           "happen and changes nothing. The result names what was deleted and "
+                           "what was kept.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "model": {"type": "string", "description": "Registered model name to remove"}
+                    "model": {"type": "string", "description": "Name of the model to remove"},
+                    "models": {"type": "array", "items": {"type": "string"},
+                               "description": "Names of several models to remove in one step"},
+                    "delete_files": {"type": "boolean",
+                                     "description": "Also delete the model's files (default false)"},
+                    "preview": {"type": "boolean",
+                                "description": "Only report what would happen (default false)"},
                 },
-                "required": ["model"],
             },
-            # Deletes the model file on disk - declare it so an MCP client can prompt
+            # Can delete files on disk - declare it so an MCP client can prompt
             # for confirmation before calling (confirmation belongs at the client).
             "annotations": {"destructiveHint": True, "title": "Remove model"},
             "handler": remove_model,

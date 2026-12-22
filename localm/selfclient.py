@@ -128,12 +128,12 @@ def read_stall_stacks(scheme: str, port, instance_token: Optional[str] = None,
 def read_model_file_hold(scheme: str, port, model: str,
                          instance_token: Optional[str] = None,
                          bind_host: Optional[str] = None) -> tuple:
-    """Ask a running localm server whether one of ITS loaded engines is holding
-    the file that removing *model* would delete. Returns ``(state, payload)``.
+    """Ask a running localm server whether one of ITS loaded models has a file of
+    *model* open, other names of that file or not. Returns ``(state, payload)``.
 
     *state* is one of:
       ``"ok"``           - payload is the parsed body: ``{"held": bool, ...}``
-      ``"absent"``       - that server does not have *model* registered at all
+      ``"absent"``       - that server has *model* neither listed nor kept off the list
       ``"unauthorized"`` - the server wants a key this client does not have
       ``"unsupported"``  - the server has no hold route (an older localm)
       ``"http"``         - some other HTTP status; payload is the code
@@ -159,7 +159,7 @@ def read_model_file_hold(scheme: str, port, model: str,
     # quote with no safe characters: a "/" in a registry name must not
     # re-point the request at a different route.
     url = (f"{scheme}://{host}:{port}"
-           f"/v1/models/{quote(model, safe='')}/hold")
+           f"/v1/models/{quote(model, safe='')}/hold?all_names=true")
     headers = resolve_bearer_headers(instance_token)
     try:
         r = requests.get(url, headers=headers, timeout=5,
@@ -196,9 +196,38 @@ def read_model_file_hold(scheme: str, port, model: str,
     return "ok", body
 
 
+def _local_servers(isolated: bool = False) -> list:
+    """The running localm servers of this data folder, with *isolated* also the
+    ``--isolated`` ones, each with the attach token a keyless server's middleware asks
+    for. The token is used for the request only, never displayed."""
+    from localm import instances
+    from localm.config import home_dir
+    rows = instances.snapshot(home_dir(), include_token=True)
+    return rows + instances.list_hold_markers(home_dir()) if isolated else rows
+
+
+def _address(row: dict) -> str:
+    from localm.bindhost import self_connect_host, url_host
+    return (row.get("scheme", "http") + "://" + url_host(self_connect_host(row.get("host")))
+            + ":" + str(row.get("port")))
+
+
+def remote_loaded_at(model: str) -> Optional[str]:
+    """The address of a running localm server that has *model* loaded, or None. A server
+    that does not answer is passed over."""
+    for e in _local_servers():
+        if not e.get("alive"):
+            continue
+        state, payload = read_model_file_hold(
+            e.get("scheme", "http"), e.get("port"), model, e.get("token"), e.get("host"))
+        if state == "ok" and payload.get("held") and not payload.get("reason"):
+            return _address(e)
+    return None
+
+
 def remote_hold_reason(model: str) -> Optional[str]:
-    """Ask every OTHER running localm instance whether it holds the file that
-    removing *model* would delete. Returns None only when every discovered
+    """Ask every OTHER running localm instance whether it holds a file that
+    deleting the files of *model* would delete. Returns None only when every discovered
     instance POSITIVELY RULES ITSELF OUT; otherwise a ready-to-print reason
     naming which instance could not be ruled out (or could not be asked).
 
@@ -221,20 +250,9 @@ def remote_hold_reason(model: str) -> Optional[str]:
     With no server running at all, nothing is left to loop over and this
     returns None.
     """
-    from localm import instances
-    from localm.bindhost import self_connect_host, url_host
-    from localm.config import home_dir
-
-    # include_token=True: each instance is asked over HTTP, which needs the
-    # attach token a genuinely open (keyless) instance's middleware requires.
-    # The token is used for the request only, never displayed.
-    rows = instances.snapshot(home_dir(), include_token=True)
-    rows = rows + instances.list_hold_markers(home_dir())
-    for e in rows:
+    for e in _local_servers(isolated=True):
         scheme = e.get("scheme", "http")
-        where = (scheme + "://"
-                 + url_host(self_connect_host(e.get("host")))
-                 + ":" + str(e.get("port")))
+        where = _address(e)
         if not e.get("alive"):
             # snapshot() has already reaped entries whose pid has died, so a
             # listed instance that failed its identity check is a live process

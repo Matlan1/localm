@@ -4576,15 +4576,17 @@ async def rename_registered_model(model: str, new_name_raw: str) -> dict:
             "notes": notes}
 
 
-def loaded_engine_holding_model_file(model: str, registry: dict | None = None):
-    """Whether removing registry entry *model* would delete a file that a LOADED
-    engine in THIS PROCESS is holding. Returns None only when that is
+def loaded_engine_holding_model_file(model: str, registry: dict | None = None,
+                                     ignore_other_names: bool = False):
+    """Whether deleting the files of *model* would delete a file that a LOADED model
+    in THIS PROCESS is holding. Returns None only when that is
     POSITIVELY RULED OUT; otherwise a
     :class:`~localm.model_manager.registry.ModelFileHold` naming the engine
     responsible.
 
     Turns this process's residents (``_engines`` plus the ``_engine``
-    singleton, which can hold a startup engine outside the map) into
+    singleton, which can hold a startup engine outside the map, and the embedding,
+    reranker and speech models) into
     ``(key, model_path)`` pairs and delegates the actual hold policy to
     :func:`localm.model_manager.registry.engine_holding_model_file` - the
     single implementation shared with the MCP server's own ``EngineCache``,
@@ -4608,7 +4610,18 @@ def loaded_engine_holding_model_file(model: str, registry: dict | None = None):
             and not any(e is _engine for _, e in engines)):
         engines.append((getattr(_engine, "display_name", "") or model, _engine))
     candidates = [(k, getattr(e, "model_path", None)) for k, e in engines]
-    return engine_holding_model_file(model, reg, candidates)
+    candidates += _other_loaded_models()
+    return engine_holding_model_file(model, reg, candidates, ignore_other_names)
+
+
+def _other_loaded_models() -> list:
+    """``(what it is, path)`` of the embedding, reranker and speech models loaded here."""
+    from localm.inference import embedder, reranker, speech
+    rer, tts = reranker.reranker_info(), speech.speech_info()
+    found = [("the embedding model", embedder.loaded_path()),
+             ("the reranker", rer["path"] if rer else None),
+             ("the speech model", tts["path"] if tts else None)]
+    return [(what, path) for what, path in found if path]
 
 
 def _sanitize_client_context(raw) -> dict:

@@ -478,6 +478,7 @@ def repair_in_place(src: Path, cancel=None,
     src = Path(src)
     if split_gguf_parts(src.name) is not None:
         raise ScaleRepairImpossible(f"{src.name} is one part of a split model")
+    from .model_store import rewriting
     count = len(weights_missing_scale(src))
     if count == 0:
         raise ScaleRepairImpossible(f"{src.name} has no weight that lacks a scale tensor")
@@ -502,7 +503,8 @@ def repair_in_place(src: Path, cancel=None,
                 src, tmp, (lambda: cancel.is_set()) if cancel is not None else None)
             _fsync_directory(src.parent)
             try:
-                os.replace(tmp, src)
+                with rewriting([src]):
+                    os.replace(tmp, src)
             except OSError as exc:
                 raise ScaleRepairImpossible(f"{src.name} could not be replaced ({exc})") from exc
             _fsync_directory(src.parent)
@@ -524,13 +526,13 @@ def repair_model_file(src: Path, cancel=None,
                       announce: Optional[Callable[[str], None]] = None) -> RepairedCopy:
     """The file to load in place of the refused GGUF *src*: *src* itself, rewritten
     with its scales (:func:`repair_in_place`), when it lies in localm's own model
-    store (``registry.is_owned_model_path``) and can be rewritten; otherwise the
+    folder (``removal.may_rewrite``) and can be rewritten; otherwise the
     repaired copy under the cache folder (:func:`ensure_repaired_copy`), which
     leaves *src* unchanged. A file in the store that cannot be rewritten falls
     back to the copy, with a warning. Raises what the two raise."""
-    from . import registry
+    from . import removal
     src = Path(src)
-    if registry.is_owned_model_path(src):
+    if removal.may_rewrite(src):
         try:
             return repair_in_place(src, cancel, announce)
         except (ScaleRepairImpossible, OSError) as exc:

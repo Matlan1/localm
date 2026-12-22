@@ -1260,5 +1260,5 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
             console.print("      keep it as it is:      on the Models page, click the flag on "
                           "the model's card and choose Keep anyway", soft_wrap=True)
         elif can_keep:
-            console.print(f"      remove the model:      localm rm {label}")
+            console.print(f"      delete the model:      localm rm {label} --delete-files")
             console.print(f"      keep it as it is:      localm scan {label} --keep-anyway")

@@ -22,7 +22,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import threading
 import time
 import uuid
@@ -762,9 +761,13 @@ def _raise_walk_error(error: OSError) -> None:
 
 def _finished_bytes(folder: Path) -> int:
     """Bytes of the finished files in *folder*: everything outside a
-    ``.cache`` folder except the download claim marker. Raises OSError when
-    any entry cannot be read."""
+    ``.cache`` folder except the download claim marker; only the downloaded ones when
+    the download recorded which they are. Raises OSError when any entry cannot be read."""
+    from .model_files import downloaded
     from .pull import _SNAPSHOT_CLAIM
+    own = downloaded(folder)
+    if own:
+        return sum(os.lstat(folder / n).st_size for n in own)
     total = 0
     for root, dirs, names in os.walk(folder, onerror=_raise_walk_error):
         dirs[:] = [d for d in dirs if d != ".cache"]
@@ -804,7 +807,7 @@ def _delete_partials(rec: dict) -> tuple[int, list[Path]]:
     download. Returns ``(bytes freed, files that could not be deleted)``."""
     from .pull import (_SNAPSHOT_LOCK_WAIT_SECONDS, _delete_hf_temp_files,
                        _hold_download_lock, _part_lock, _part_record_path,
-                       _snapshot_bytes_on_disk, _snapshot_dest_lock)
+                       _snapshot_dest_lock)
     freed = 0
     left: list[Path] = []
     loc = _locate(rec)
@@ -842,12 +845,31 @@ def _delete_partials(rec: dict) -> tuple[int, list[Path]]:
                     raise DownloadComplete(
                         f"{name} is a complete download that is not registered; "
                         "resume it to register it, or dismiss it. Its files were not deleted.")
-                size = _snapshot_bytes_on_disk(folder)
-                shutil.rmtree(folder)
-                freed += size
+                freed += _delete_unfinished_snapshot(folder, left)
             elif folder.is_dir():
                 freed += _delete_hf_temp_files(folder, None)
     return freed, left
+
+
+def _delete_unfinished_snapshot(folder: Path, left: list[Path]) -> int:
+    """Delete what an unfinished full-repo download put into *folder*: the files recorded
+    as downloaded, everything in its ``.cache`` and the claim marker, then the folder when
+    it is empty. Any other file stays and is logged. Returns the bytes freed."""
+    from .model_files import downloaded, walk
+    from .placing import remove_empty_folders
+    from .pull import _SNAPSHOT_CLAIM
+    own = {*downloaded(folder), _SNAPSHOT_CLAIM}
+    freed = 0
+    other = []
+    for rel in list(walk(folder)):
+        if rel in own or rel.startswith(".cache/"):
+            freed += _unlink_checked(folder / rel, left)
+        else:
+            other.append(rel)
+    if other:
+        logger.warning("left in %s, not part of the download: %s", folder, ", ".join(other[:20]))
+    remove_empty_folders(folder, set())
+    return freed
 
 
 def _is_civitai_dest(rec: dict, parent: Path) -> bool:

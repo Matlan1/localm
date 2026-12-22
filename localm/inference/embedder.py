@@ -852,6 +852,8 @@ def _download_pinned(name: str, repo: str, filename: str, dest: Path,
                 f"the downloaded embedding model {name!r} has sha256 {actual}, not the "
                 f"pinned {pin[1]}; it was not kept")
         os.replace(got, dest)
+        from localm.model_manager.model_store import note_placed
+        note_placed([dest])
         return str(dest)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -938,6 +940,8 @@ def _download_known(name: str, repo: str, filename: str, dest: Path,
                               endpoint=_HF_ENDPOINT, token=get_hf_token(), **extra)
         # hf may nest under the repo dir; normalise to dest.
         got_p = Path(got)
+        from localm.model_manager.model_store import note_placed
+        note_placed([got_p])
         if got_p.resolve() != dest.resolve() and got_p.is_file():
             return str(got_p)
         return str(dest) if dest.is_file() else (str(got_p) if got_p.is_file() else None)

@@ -12,7 +12,7 @@ from ..config import (ConfigLockTimeout, HOME_DIR, find_binary_dir, load_config,
                       registry_lock_busy, update_config)
 from ..model_manager import (
     list_models, MODEL_TYPES, pull_model, relocate_model,
-    remove_model, set_model_type, show_shortcuts, sync_models_dir,
+    set_model_type, show_shortcuts, sync_models_dir,
 )
 from ..model_manager.registry import get_operator_model_info, operator_model_name
 from ..console import show_url
@@ -1322,6 +1322,23 @@ def list_cmd(type):
     if n:
         console.print(f"[yellow]{n} interrupted download(s)[/yellow] - see: "
                       "localm pull --list-interrupted")
+    _print_kept_models()
+
+
+def _print_kept_models() -> None:
+    from rich.markup import escape
+    from ..model_manager import removal, removal_text
+    try:
+        kept = removal.kept_list()
+    except OSError as e:
+        logger.warning("could not read the models kept off the list: %s", e)
+        return
+    if kept:
+        names = ", ".join(escape(k["name"]) for k in kept)
+        console.print(f"[dim]{len(kept)} model(s) kept on disk, not listed "
+                      f"({removal_text.size_text(sum(k['size'] for k in kept))}): {names}. "
+                      "localm add PATH lists one again, localm rm NAME --delete-files deletes "
+                      "its files.[/dim]", soft_wrap=True)
 
 
 @main.command("relocate")
@@ -1362,91 +1379,83 @@ def set_type_cmd(model, model_type):
 
 
 @main.command()
-@click.argument("model", shell_complete=_complete_model_name)
+@click.argument("models", nargs=-1, required=True, metavar="MODEL...",
+                shell_complete=_complete_model_name)
+@click.option("--delete-files", is_flag=True,
+              help="Also delete the model's files. Only files in localm's own folder are "
+                   "deleted, for good; there is no recycle bin.")
 @click.option("-y", "--yes", is_flag=True, help="Skip confirmation.")
-def rm(model, yes):
-    """Remove a model from the registry (and delete the file if it's in <data dir>).
+@click.option("--expect", default=None, hidden=True,
+              help="Internal: the id of the preview the user confirmed.")
+def rm(models, delete_files, yes, expect):
+    """Take models off the list. Their files stay.
 
-    The confirmation prompt describes exactly what will happen (delete vs
-    unregister-only). Disable it permanently with:
+    With --delete-files the files of a model are deleted too, when they lie in localm's
+    own folder and no other name uses them. A model stored elsewhere only leaves the list.
+
+    The confirmation says for each model what happens. Disable it permanently with:
     localm config confirm_remove false
 
-    Refuses when a running localm server still has the model's file loaded,
-    whether or not --yes was passed - this one-shot process shares no memory
-    with a server, so it has nothing of its own to check and asks over HTTP.
+    --delete-files refuses while a running localm server has the model loaded, with or
+    without --yes.
+
+    \b
+    Examples:
+      localm rm my-model
+      localm rm old-model other-model --delete-files
     """
     from rich.markup import escape
 
-    from localm.config import load_registry
-    from ..model_manager import (
-        _entry_path, find_aliases_by_path, is_owned_model_path)
-    from ..selfclient import remote_hold_reason
+    from ..model_manager import removal, removal_text
+    from ..selfclient import remote_hold_reason, remote_loaded_at
 
-    reg = load_registry()
-    if model not in reg:
-        console.print(f"[red]Not found:[/red] {escape(model)}")
+    try:
+        plan = removal.plan(models)
+    except removal.RemovalError as e:
+        console.print(f"[red]{escape(str(e))}[/red]")
         sys.exit(1)
-    if model in reg:
-        reason = remote_hold_reason(model)
-        if reason is not None:
-            console.print(
-                f"[red]Refusing to remove '{escape(model)}':[/red] "
-                f"{escape(reason)}. Removing it could delete the model "
-                f"file while it is in use. Unload it there (or stop that "
-                f"server), then try again.")
-            sys.exit(1)
-
-    cfg = load_config()
-    if not yes and cfg.get("confirm_remove", True):
-        if model in reg:
-            epath = _entry_path(reg[model])
-            if epath is None:
-                # A malformed / corrupt entry: no valid file to describe, and
-                # reg[model]["path"] would itself raise. Confirm a plain drop;
-                # remove_model then clears the corrupt name.
-                click.confirm(
-                    f"Remove corrupt registry entry '{model}'?", abort=True)
-            else:
-                path = Path(epath)
-                others = [a for a in find_aliases_by_path(path, reg) if a != model]
-                if others:
-                    detail = (f"unregisters the name only - file kept, "
-                              f"still registered as: {', '.join(others)}")
-                # Same predicate as remove_model's delete gate, via the one
-                # shared helper, so this prompt cannot promise a deletion the
-                # gate will not perform.
-                elif is_owned_model_path(path):
-                    if path.exists():
-                        size = path.stat().st_size / 1024**3 if path.is_file() else None
-                        size_s = f" ({size:.1f} GB)" if size else ""
-                        detail = f"PERMANENTLY deletes {path}{size_s}"
-                    else:
-                        # Owned but already gone: remove_model's `owned and
-                        # path.exists()` gate skips the delete, so this is a
-                        # name-only drop.
-                        detail = "unregisters the name only (the file is already missing)"
-                else:
-                    detail = "unregisters the name only (file is outside <data dir>/models)"
-                click.confirm(f"Remove '{model}'? This {detail}. Continue?", abort=True)
-        else:
-            click.confirm(f"Remove '{model}'?", abort=True)
-    if not remove_model(model):
+    unlisted = [m.name for m in plan.models if not m.listed]
+    if unlisted and not delete_files:
+        console.print(f"{escape(', '.join(unlisted))}: already off the list. To delete the files: "
+                      f"localm rm {escape(' '.join(unlisted))} --delete-files")
         sys.exit(1)
-    _prune_music_conversions()
+    loaded_at = {}
+    for m in plan.models:
+        if delete_files and m.outcome == removal.DELETE:
+            reason = remote_hold_reason(m.name)
+            if reason is not None:
+                console.print(
+                    f"[red]Refusing to delete the files of '{escape(m.name)}':[/red] "
+                    f"{escape(reason)}. Unload it there (localm unload {escape(m.name)}) or stop "
+                    "that server, then try again.")
+                sys.exit(1)
+        elif not delete_files and m.outcome not in (removal.CORRUPT, removal.MISSING):
+            loaded_at[m.name] = remote_loaded_at(m.name)
 
-
-def _prune_music_conversions() -> None:
-    """Remove the ACE-Step 1.5 conversions whose source is no longer registered."""
-    from rich.markup import escape
-    from localm.config import load_registry
-    from localm.media.koboldcpp import convert15
-    registered = [str(e.get("path")) for e in load_registry().values()
-                  if isinstance(e, dict) and e.get("path")]
-    for path in convert15.prune(registered):
+    if not yes and load_config().get("confirm_remove", True):
+        for text in removal_text.plan_lines(plan, delete_files):
+            console.print(escape(text), highlight=False, soft_wrap=True)
+        if delete_files and plan.size:
+            console.print(f"{removal_text.size_text(plan.size)} are deleted for good.")
+        click.confirm("Continue?", abort=True)
+    try:
+        done = removal.remove(models, delete_files=delete_files, expect=expect or plan.id)
+    except removal.RemovalError as e:
+        console.print(f"[red]{escape(str(e))}[/red]")
+        sys.exit(1)
+    removal_text.print_result(done, delete_files)
+    for name, where in loaded_at.items():
+        if where and name in done.names:
+            console.print(f"[yellow]{escape(name)} is still loaded in the localm server at "
+                          f"{escape(where)}.[/yellow] To unload it: localm unload {escape(name)}")
+    if done.kept and not delete_files:
+        console.print("[dim]To list a model again: localm add PATH. To delete its files: "
+                      "localm rm NAME --delete-files[/dim]")
+    for path in removal.prune_music_conversions():
         if path.suffix == ".gguf":
             console.print(f"[dim]Removed its converted copy {escape(path.name)}.[/dim]")
-
-
+    if done.failed:
+        sys.exit(1)
 
 
 @main.command()
@@ -1830,6 +1839,8 @@ def _sanitize_copy(name: str, src: Path, report, chat_template_file: Optional[st
         console.print(f"Writing {escape(str(dst))} ...")
         write_gguf_sanitized(src, dst, chat_template=template,
                              replace_template=bool(chat_template_file or drop_chat_template))
+        from ..model_manager.model_store import note_placed
+        note_placed([dst])
     except (OSError, ValueError) as exc:
         console.print(f"[red]The sanitized copy was not written:[/red] {escape(str(exc))}")
         return False
@@ -1842,7 +1853,7 @@ def _sanitize_copy(name: str, src: Path, report, chat_template_file: Optional[st
         return False
     console.print(f"[green]✓[/green] Sanitized copy written: {escape(str(dst))}\n"
                   f"  register it:    localm add \"{escape(str(dst))}\" --name {escape(name)}-sanitized\n"
-                  f"  remove the old: localm rm {escape(name)}")
+                  f"  delete the old: localm rm {escape(name)} --delete-files")
     return True
 
 

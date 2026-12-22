@@ -631,6 +631,8 @@ def convert_to_copy(src: Path, cancel=None, announce: Optional[Callable[[str], N
                                        "move or delete it, then convert again")
         _write_converted(src, targets, cancel, announce, progress,
                          "Your file is not changed.")
+        from .model_store import note_placed
+        note_placed(targets.values())
     return copy_path(src)
 
 
@@ -647,6 +649,8 @@ def convert_in_place(src: Path, cancel=None, announce: Optional[Callable[[str], 
     with _locked(src, cancel):
         if not needs_conversion(src):
             return src
-        _write_converted(src, {p: p for p in parts}, cancel, announce, progress,
-                         "The file is replaced only once the new one is written and checked.")
+        from .model_store import rewriting
+        with rewriting(parts):
+            _write_converted(src, {p: p for p in parts}, cancel, announce, progress,
+                             "The file is replaced only once the new one is written and checked.")
     return src

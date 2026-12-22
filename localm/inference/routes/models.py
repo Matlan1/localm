@@ -356,9 +356,10 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.get("/v1/models/{model_id}/hold", include_in_schema=False,
              dependencies=[Depends(require_scope(scopes.MODELS_READ))])
-    async def model_file_hold(model_id: str):
-        """Whether a LOADED engine in THIS server is holding the file that
-        removing *model_id* would delete.
+    async def model_file_hold(model_id: str, all_names: bool = False):
+        """Whether a LOADED model in THIS server is holding a file that deleting the
+        files of *model_id* (listed, or kept off the list) would delete. With
+        *all_names* also when another name still uses the file.
 
         Exists for a caller in ANOTHER PROCESS. ``localm rm`` and the MCP
         ``remove_model`` tool delete registry entries without ever contacting a
@@ -381,8 +382,10 @@ def register(app: FastAPI, ctx) -> None:
         localm processes, not part of the OpenAI-compatible surface.
         """
         from localm.config import load_registry
+        from localm.model_manager import model_store
         registry = load_registry()
-        if model_id not in registry:
+        if model_id not in registry and all(
+                row["name"] != model_id for row in model_store.kept_models(registry).values()):
             raise HTTPException(404, f"Model not registered: {model_id}")
         # Off the event loop: the guard resolves registry paths, and a UNC
         # entry blocks in the SMB redirector (same reason model_detail offloads
@@ -390,7 +393,7 @@ def register(app: FastAPI, ctx) -> None:
         loop = asyncio.get_running_loop()
         hold = await loop.run_in_executor(
             get_plugin_executor(), _hs.loaded_engine_holding_model_file,
-            model_id, registry)
+            model_id, registry, all_names)
         if hold is None:
             return {"held": False}
         return {"held": True, "key": hold.key, "reason": hold.reason}
