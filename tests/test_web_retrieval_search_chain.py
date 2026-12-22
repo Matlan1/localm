@@ -465,7 +465,7 @@ class TestBudget:
         try:
             assert entered.wait(2)
             started = time.monotonic()
-            providers._pace("brave")
+            providers._pace("brave", "api.search.brave.com")
             assert time.monotonic() - started < 1.0
         finally:
             release.set()

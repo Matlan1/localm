@@ -485,7 +485,7 @@ class TestJobLimits:
         assert sum(len(m["content"]) for m in last) <= 20_000
 
     def test_results_that_cannot_fit_fail_naming_the_context(self, job):
-        engine = _Engine(room=3_000)
+        engine = _Engine(room=2_500)
         with pytest.raises(ContextCapacityExceededError, match="do not fit"):
             job(engine, ceiling=0, size=6_000)
 
