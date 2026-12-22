@@ -1155,7 +1155,8 @@ def describe_inputs(workflow: dict, info, shown: list, *, owner: bool,
     """The page's view of *workflow*: ``media_inputs`` (each loader with its title,
     kind, role, what it feeds, whether it is filled and required; never ComfyUI's
     input folder listing), ``roles`` (``{start_image, end_image}`` -> whether the
-    workflow can take that image), ``fields`` (settable inputs, or None when
+    workflow can take that image; None when none was found and ComfyUI's node list
+    could not be read, so it cannot be told), ``fields`` (settable inputs, or None when
     ComfyUI's node list could not be read; a field :func:`non_owner_field` leaves
     to the owner is marked ``owner_only`` and left out for a non-owner, whose
     fields carry their non-owner bounds), ``shown`` (saved keys that
@@ -1167,7 +1168,10 @@ def describe_inputs(workflow: dict, info, shown: list, *, owner: bool,
         loaders.append({k: m[k] for k in ("node_id", "class_type", "kind", "title", "role",
                                           "feeds", "filled", "required")})
     slots = role_slots(workflow, info)
-    roles = {r: r in slots or any(m["role"] == r for m in loaders) for r in IMAGE_ROLES}
+    # Without ComfyUI's node list a role that was not found may still exist.
+    unfound = None if info is None else False
+    roles = {r: True if r in slots or any(m["role"] == r for m in loaders) else unfound
+             for r in IMAGE_ROLES}
     fields = None
     if info is not None:
         fields = []

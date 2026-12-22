@@ -1842,9 +1842,10 @@ class Wizard:
 
         ttk.Label(page, text="Models and data",
                   font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Radiobutton(page, text="Inside this folder - delete it and "
-                                   "everything is gone",
-                        value=True, variable=self.portable_var).pack(anchor="w")
+        ttk.Style(self.root).configure("Wrap.TRadiobutton", wraplength=560)
+        ttk.Radiobutton(page, text=spec.DATA_PORTABLE_TEXT, value=True,
+                        variable=self.portable_var,
+                        style="Wrap.TRadiobutton").pack(anchor="w")
         ttk.Label(page, text=str(ROOT / "home"), style="Dim.TLabel",
                   wraplength=560).pack(anchor="w", padx=(22, 0))
         row = ttk.Frame(page)

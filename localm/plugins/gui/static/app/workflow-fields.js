@@ -71,8 +71,8 @@ function sayReadFailed(mount, failure) {
  *  what ComfyUI says about them; a panel that already shows ComfyUI's answer for
  *  the same workflow keeps it until the new one. *covered(loader)* says whether a page field
  *  already covers a loader (start and end image fields); *painted()* runs after
- *  the first of those renders. Returns the answer rendered last; null when both
- *  reads failed; undefined, having changed nothing further, when a later read
+ *  the first of those renders. Returns the answer rendered last, with
+ *  *readFailed* set when the ComfyUI read failed; null when both reads failed; undefined, having changed nothing further, when a later read
  *  or clear of *media* has replaced this one. A failed read is said on the
  *  panel. */
 export async function refreshWorkflowFields(media, mountId, covered = () => false,
@@ -101,12 +101,12 @@ export async function refreshWorkflowFields(media, mountId, covered = () => fals
   if (read !== fieldsRead[media]) return undefined;
   if (!data && kept) {
     sayReadFailed(mount, failure);
-    return workflowFieldsState[media];
+    return { ...workflowFieldsState[media], readFailed: true };
   }
   const shown = data || fromFile;
   paintFields(media, mount, shown ? { ...shown, covered } : null);
   if (!data) sayReadFailed(mount, failure);
-  return shown;
+  return data || (shown && { ...shown, readFailed: true });
 }
 
 /** Hide the panel of *media* (another backend runs). */

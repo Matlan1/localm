@@ -3485,6 +3485,7 @@
   "video.endImageNative": "La usan los modelos de primer y último fotograma y de imagen a vídeo (Wan FLF2V e I2V, Wan 2.2 I2V A14B, Wan 2.2 TI2V 5B con imagen inicial, Hunyuan Video, LTX-AV); otros modelos la rechazan.",
   "video.endImageNoInput": "El flujo de trabajo activo no tiene entrada de imagen final.",
   "video.endImageReadFailed": "No se pudo comprobar si el flujo de trabajo activo admite una imagen final.",
+  "video.endImageUnknown": "Inicia ComfyUI para ver si este flujo de trabajo admite una imagen final.",
   "workflowFields.title": "Entradas del flujo de trabajo",
   "workflowFields.keepsWorkflowFile": "mantiene el archivo del flujo de trabajo",
   "workflowFields.imagePlaceholder": "una imagen generada o un archivo subido",

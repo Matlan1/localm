@@ -122,7 +122,7 @@ The fp16 encoder (`umt5_xxl_fp16.safetensors`, ~11 GB) also works but uses more 
 
 ### GUI
 
-The **Video** page has the full form (prompt, negative, duration, fps, resolution, seed, steps, CFG, optional start and end image), a streamed job log, an inline player, and a history with play, move-to-folder, and delete actions. The End image field is for first-last-frame workflows; it is disabled with a note when the active workflow has no end image input, and on the native backend until it supports one. With ComfyUI, a **Workflow inputs** panel lists every other image, audio or video input of the active workflow by its title and what it feeds, and **Add field** picks any other setting of the workflow (a shift, a sampler, a frame count) to show and change; the fields you add are kept for that workflow.
+The **Video** page has the full form (prompt, negative, duration, fps, resolution, seed, steps, CFG, optional start and end image), a streamed job log, an inline player, and a history with play, move-to-folder, and delete actions. The End image field is for first-last-frame workflows; it is disabled with a note when the active workflow has no end image input, and on the native backend until it supports one. While ComfyUI cannot be asked and the workflow file alone does not show such an input, the field stays usable and says that ComfyUI must run to know. With ComfyUI, a **Workflow inputs** panel lists every other image, audio or video input of the active workflow by its title and what it feeds, and **Add field** picks any other setting of the workflow (a shift, a sampler, a frame count) to show and change; the fields you add are kept for that workflow.
 
 ### Chat
 

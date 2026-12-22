@@ -3485,6 +3485,7 @@
   "video.endImageNative": "Utilisée par les modèles première et dernière image et image vers vidéo (Wan FLF2V et I2V, Wan 2.2 I2V A14B, Wan 2.2 TI2V 5B avec une image de départ, Hunyuan Video, LTX-AV) ; les autres modèles la refusent.",
   "video.endImageNoInput": "Le workflow actif n'a pas d'entrée d'image de fin.",
   "video.endImageReadFailed": "Impossible de vérifier si le workflow actif accepte une image de fin.",
+  "video.endImageUnknown": "Démarrez ComfyUI pour voir si ce workflow accepte une image de fin.",
   "workflowFields.title": "Entrées du workflow",
   "workflowFields.keepsWorkflowFile": "garde le fichier du workflow",
   "workflowFields.imagePlaceholder": "une image générée ou un fichier envoyé",

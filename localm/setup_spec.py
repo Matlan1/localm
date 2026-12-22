@@ -111,6 +111,11 @@ QUESTIONS: tuple = (
 
 _BY_ID = {q.id: q for q in QUESTIONS}
 
+# The portable data folder choice: setup.bat and setup.sh print it, the
+# window's data folder page shows it.
+DATA_PORTABLE_TEXT = ("Portable: your models, chats and settings are kept inside the LocaLM folder "
+                      "(in home). If you delete the LocaLM folder, they are deleted too.")
+
 # The tooling-store and uv-install wording every variant shows: setup.bat and
 # setup.sh print it, the window's first page shows it.
 TOOLING_STORE_TEXT = ("Keep localm's Python tooling (uv itself, its runtime, and downloads) "

@@ -814,7 +814,8 @@ fi
 if [ "$KEPT_DATA" != 1 ]; then
 say ""
 say "  Where should localm keep its data (models, config, logs, images)?"
-say "    [1] Portable (./home) - self-contained; delete this folder and it is all gone"
+say "    [1] Portable: your models, chats and settings are kept inside the LocaLM folder"
+say "        (in home). If you delete the LocaLM folder, they are deleted too."
 say "    [2] Custom path       - a folder you choose (e.g. a shared models drive)"
 # SETUP-Q: data-folder
 dpick="$(ask_pick "  Pick 1 or 2 [1]: " 1 2)"

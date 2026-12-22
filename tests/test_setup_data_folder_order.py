@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from localm import setup_spec as spec
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -65,6 +67,29 @@ def test_localm_home_is_named_before_the_data_folder_questions(script):
             if ln == "rem SETUP-Q: keep-data" or ln == "# SETUP-Q: keep-data"]
     assert len(note) == 1 and len(asks) == 1, f"{script}: {note} {asks}"
     assert note[0] < asks[0]
+
+
+def _printed(script: str) -> str:
+    """The text *script* prints, its echo or say lines joined into one string."""
+    out = []
+    for line in (ROOT / script).read_text(encoding="utf-8").splitlines():
+        found = re.match(r'\s*(?:echo |say ")(.*?)"?\s*$', line)
+        if found:
+            out.append(found.group(1))
+    return " ".join(" ".join(out).split())
+
+
+@pytest.mark.parametrize("script", ["setup.bat", "setup.sh"])
+def test_the_consoles_word_the_portable_data_choice_as_the_window_does(script):
+    assert "[1] " + spec.DATA_PORTABLE_TEXT + " [2] " in _printed(script)
+
+
+def test_the_window_shows_the_spec_wording_of_the_portable_data_choice():
+    text = (ROOT / "installer" / "gui.py").read_text(encoding="utf-8")
+    assert "spec.DATA_PORTABLE_TEXT" in text
+    assert spec.DATA_PORTABLE_TEXT == (
+        "Portable: your models, chats and settings are kept inside the LocaLM folder "
+        "(in home). If you delete the LocaLM folder, they are deleted too.")
 
 
 @pytest.mark.parametrize("script,plugins", [
