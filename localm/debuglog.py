@@ -108,6 +108,43 @@ def debug_content_enabled() -> bool:
         return False   # fail-safe: no chat content on disk
 
 
+def log_content(msg: str, *args, level: int = logging.DEBUG) -> bool:
+    """Write chat content to the debug log when :func:`debug_content_enabled`
+    says so, and return whether it did. The record goes to the content logger
+    with every further line prefixed, which is what keeps it out of a bug
+    report. Every log line that holds chat content is written with this."""
+    if not debug_content_enabled():
+        return False
+    _write_content(level, msg, args)
+    return True
+
+
+def _content_names() -> tuple[str, str]:
+    """``(CONTENT_LOGGER, CONTENT_LINE_PREFIX)`` of ``_log_digest``."""
+    from localm._log_digest import CONTENT_LINE_PREFIX, CONTENT_LOGGER
+    return CONTENT_LOGGER, CONTENT_LINE_PREFIX
+
+
+def _write_content(level: int, msg: str, args: tuple) -> None:
+    name, prefix = _content_names()
+    text = msg % args if args else msg
+    logging.getLogger(name).log(level, "%s", ("\n" + prefix).join(text.splitlines()))
+
+
+def native_content_allowed() -> bool:
+    """Whether a native runtime message carrying generated text may be kept in
+    the debug log. While a :func:`dedup_native_stderr` scope is open its
+    redaction state decides (a scope redacts for a privacy request queued
+    beside others); with none open :func:`debug_content_enabled` does."""
+    if not debug_enabled():
+        return False
+    with _dedup_scopes_lock:
+        scopes = list(_dedup_scopes)
+    if scopes:
+        return not any(scope.redact for scope in scopes)
+    return debug_content_enabled()
+
+
 def honor_env_debug() -> None:
     """Open the debug log file when debug was requested via the LOCALM_DEBUG env
     var (e.g. ``LOCALM_DEBUG=1 localm run ...``), not only via the ``--debug``
@@ -1158,9 +1195,18 @@ class _GrammarTraceFolder:
     payload removed (``Grammar still awaiting trigger after token <id>``,
     ``Grammar triggered on token <id>`` or ``Grammar triggered on regex``,
     followed by the line's own trailing "\\r"), at the moment the record is
-    recognised and in order with *forward*."""
+    recognised and in order with *forward*.
+
+    A line marked as chat content (``_log_digest.CONTENT_LINE_PREFIX``) is
+    consumed, so it never reaches a live view.
+
+    A record already written without its payload (the same three first lines,
+    nothing after them) is counted and passed to *redacted* the same way."""
 
     _TRACE_PREFIX = "Grammar "
+    _STRIPPED = re.compile(
+        r"Grammar (?:still awaiting trigger after token -?\d+"
+        r"|(triggered on) (?:token -?\d+|regex))$")
     _AWAITING = "Grammar still awaiting trigger after token "
     _AWAITING_ID = re.compile(r"(-?\d+) \(`")
     _AWAITING_CLOSER = "`)"
@@ -1181,6 +1227,8 @@ class _GrammarTraceFolder:
         self._held: list = []
 
     def feed(self, line: str) -> None:
+        if line.startswith(_content_names()[1]):
+            return
         text = line.rstrip("\r")
         if self._closer is not None:
             self._continuations += 1
@@ -1205,6 +1253,17 @@ class _GrammarTraceFolder:
             self._forward(line)
 
     def _start(self, text: str, line: str) -> bool:
+        stripped = self._STRIPPED.match(text)
+        if stripped:
+            if stripped.group(1):
+                self._record_awaiting()
+                self._record("Grammar triggered on "
+                             + ("regex" if text.endswith("regex") else "token"))
+            else:
+                self._awaiting += 1
+            if self._redacted is not None:
+                self._redacted(line)
+            return True
         if text.startswith(self._AWAITING):
             opening = self._AWAITING_ID.match(text, len(self._AWAITING))
             if opening is None:

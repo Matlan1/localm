@@ -824,10 +824,9 @@ def _log_progress(text: str) -> None:
     ``rag index degrade:`` prefix, so they reach the always-on activity ring
     and a bug report; the non-finite form is logged without the document's
     name. Every other line names a document or path, so it is logged at
-    DEBUG only: verbatim under the ``rag index:`` prefix when
-    ``debuglog.debug_content_enabled()`` allows content in the debug log
-    (the run-log digest withholds that prefix), otherwise as a fixed line
-    with the identity withheld. DEBUG never enters the activity ring.
+    DEBUG only: verbatim as debug-log content (``debuglog.log_content``, which
+    a bug report leaves out) when the debug log may hold content, otherwise as
+    a fixed line with the identity withheld. DEBUG never enters the activity ring.
 
     Paired with the job stream push rather than replaced by it - see
     ``_job_progress``."""
@@ -838,10 +837,8 @@ def _log_progress(text: str) -> None:
         logger.warning("rag index degrade: embeddings had non-finite (NaN/inf) "
                        "values for a document - indexing it lexical-only")
         return
-    from localm.debuglog import debug_content_enabled
-    if debug_content_enabled():
-        logger.debug("rag index: %s", text)
-    else:
+    from localm.debuglog import log_content
+    if not log_content("rag index: %s", text):
         logger.debug("rag index progress (document identity withheld)")
 
 

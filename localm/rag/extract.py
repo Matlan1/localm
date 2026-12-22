@@ -835,14 +835,12 @@ def _archive_log():
 def _archive_identity_debug(msg: str, *args) -> None:
     """Log an archive-member or document identity detail at DEBUG.
 
-    Verbatim, under the ``rag extract identity:`` prefix, when
-    ``debuglog.debug_content_enabled()`` allows content in the debug log;
+    Verbatim, as debug-log content (``debuglog.log_content``) under the
+    ``rag extract identity:`` prefix, when the debug log may hold content;
     otherwise a fixed line with the identity withheld. DEBUG records never
     enter the always-on activity ring (INFO and above only)."""
-    from localm.debuglog import debug_content_enabled
-    if debug_content_enabled():
-        _archive_log().debug("rag extract identity: " + msg, *args)
-    else:
+    from localm.debuglog import log_content
+    if not log_content("rag extract identity: " + msg, *args):
         _archive_log().debug("rag extract identity withheld")
 
 
