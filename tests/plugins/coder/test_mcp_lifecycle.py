@@ -43,8 +43,8 @@ SERVER = textwrap.dedent("""\
         kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
                   "stderr": subprocess.DEVNULL}
         if sys.platform == "win32":
-            kwargs["creationflags"] = (subprocess.DETACHED_PROCESS if detached
-                                       else subprocess.CREATE_NO_WINDOW)
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | (
+                subprocess.CREATE_NEW_PROCESS_GROUP if detached else 0)
         elif detached == "session":
             kwargs["start_new_session"] = True
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
