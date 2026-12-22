@@ -377,8 +377,8 @@ def test_the_coder_web_tools_send_nothing_once_the_run_is_cancelled(tmp_path, lo
                                         ("web_search", {"query": "q"})])
 def test_the_coder_hands_its_cancel_state_to_the_web_tools(tmp_path, monkeypatch,
                                                            name, args):
-    from localm.plugins.coder import Agent
-    from localm.plugins.coder.parsing import ToolCall
+    from localm.plugins.coder.agent import Agent
+    from localm.plugins.coder.parser import ToolCall
     from localm.plugins.coder.tools.registry import TOOL_REGISTRY
     from localm.plugins.coder.tools.base import ToolResult
     from tests.test_coder_safe_share import _StubBackend
@@ -389,6 +389,7 @@ def test_the_coder_hands_its_cancel_state_to_the_web_tools(tmp_path, monkeypatch
         seen.append(_cancelled)
         return ToolResult.success("ok")
 
+    monkeypatch.setenv("LOCALM_NET_MODE", "allow")
     monkeypatch.setattr(TOOL_REGISTRY[name], "fn", spy)
     agent = Agent(_StubBackend(), cwd=tmp_path)
     agent._execute_tool(ToolCall(name=name, args=dict(args), raw="", start=0, end=0),
