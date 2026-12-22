@@ -1692,6 +1692,22 @@ pre:hover .canvas-btn { opacity: 1; }
 .settings-views button:focus-visible, .settings-nav-link:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
+.settings-help-length { margin: 0; color: var(--text-dim); font-size: 13px; }
+.settings-help-select { width: auto; margin: 0 0 0 -6px; padding: 6px 8px; font-size: 13px; }
+/* How much explanation shows. A .setting-help with a short form is followed by its
+   .setting-short, which also carries the button that opens the full text. */
+.settings-help-off .setting-help, .settings-help-off .setting-short,
+.settings-help-full .setting-short,
+.settings-help-short .setting-help.has-short:not(.open),
+.setting-help[hidden] + .setting-short,
+.setting-help.open + .setting-short .setting-short-text { display: none; }
+.setting-help-more {
+  padding: 0; border: 0; background: none; color: var(--accent);
+  font: inherit; cursor: pointer;
+}
+.setting-help-more:hover { text-decoration: underline; }
+.setting-help-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.setting-short-text { margin-right: 6px; }
 .settings-nav {
   display: flex; flex-wrap: wrap; gap: 0 2px; border-bottom: 1px solid var(--border);
 }

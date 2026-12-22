@@ -18,6 +18,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Coder MCP servers can set their own time limits, `startup_timeout` and `tool_timeout`, and a server that runs out of time says which limit it hit and how to raise it. The default start limit is now 60 seconds, so a first `npx` run has time to download.
 - **Settings has three views: Basic, Advanced and Custom.** Basic shows the settings most people need and says how many more there are, Advanced shows everything, and in Custom you tick the settings you want to see. The search still covers every setting in every view, and your view is remembered. New installs start in Basic; after an update everything shows as before until you choose.
 - **Settings uses the whole width.** The sections moved from a column on the left to a row on top that stays in view while you scroll. The light and dark theme can now be chosen under Settings > System > Appearance too.
+- **You choose how much Settings explains.** Off shows labels only, Short one plain line per setting with the full text one click away, Detailed the texts as before. The search still finds a setting by its full text.
 
 ### Fixed
 

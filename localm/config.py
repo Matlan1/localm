@@ -891,6 +891,10 @@ DEFAULT_CONFIG: dict = {
     "settings_view": "basic",
     # The settings and cards ticked for the "custom" view, by their name on the page.
     "settings_custom": [],
+    # How much explanation the Settings page shows, as a SETTINGS_HELP_IDS id: "off"
+    # (labels only), "short" (one line) or "full". A config.json from a version
+    # without this key reads as "full" (_CONFIG_STEPS).
+    "settings_help": "short",
     # A background image behind chat messages: "" or a data:image URI. See
     # settings_schema.py's _validate_background_value / _AVATAR_DATA_URI_RE.
     "chat_background": "",
@@ -2011,6 +2015,7 @@ _CONFIG_STEPS: tuple = (
     _config_rename(("gui_proxy_remote_images",), ("gui_proxy_remote_images",),
                    _map_remote_image_value),
     _config_add("settings_view", "advanced"),
+    _config_add("settings_help", "full"),
 )
 CURRENT_CONFIG_VERSION = len(_CONFIG_STEPS)
 

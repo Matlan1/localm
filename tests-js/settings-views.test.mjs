@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { loadAppWithPages, runScript } from "./harness.mjs";
+
+const CSS = readFileSync(new URL("../localm/plugins/gui/static/style.css", import.meta.url), "utf-8");
 
 // The Basic | Advanced | Custom views of the Settings page, driven through the real
 // buttons of index.html.
@@ -11,7 +14,7 @@ const F = (key, group, extra = {}) => ({
   group, owner: "core", default: "", ...extra,
 });
 
-function fields(view, custom) {
+function fields(view, custom, help = "full") {
   const list = [
     F("binary_dir", "Engine"),
     F("n_ctx", "Engine", { widget: "number", default: 4096 }),
@@ -28,6 +31,7 @@ function fields(view, custom) {
   if (view !== undefined) {
     list.push(F("settings_view", "General", { widget: "hidden", default: view }));
     list.push(F("settings_custom", "General", { widget: "hidden", default: custom || [] }));
+    list.push(F("settings_help", "General", { widget: "hidden", default: help }));
   }
   return list;
 }
@@ -39,13 +43,13 @@ const MEDIA = { plugins: ["image", "music"].map((plugin) => ({
 
 let PATCHES = [];
 
-function makeFetch({ view, custom, plugins, patchStatus = 200 }) {
+function makeFetch({ view, custom, help, plugins, patchStatus = 200 }) {
   const json = (data, status = 200) => ({
     ok: status < 400, status, statusText: String(status), json: async () => data, text: async () => "",
   });
   return async (url, opts = {}) => {
     const method = opts.method || "GET";
-    if (url === "/v1/config/schema") return json({ fields: fields(view, custom) });
+    if (url === "/v1/config/schema") return json({ fields: fields(view, custom, help) });
     if (url === "/v1/config" && method === "PATCH") {
       PATCHES.push(JSON.parse(opts.body));
       return json({}, patchStatus);
@@ -400,4 +404,79 @@ test("a part offered after the page was drawn shows in the view it belongs to", 
   $("app-update-block").hidden = false;
   await drain();
   assert.ok(shown("c:app-update"));
+});
+
+// jsdom applies the display rules of a style sheet that is in the document.
+function withStyles(doc) {
+  const style = doc.createElement("style");
+  style.textContent = CSS.split("}").map((r) => r + "}")
+    .filter((r) => r.includes("setting-") && !r.includes("@media")).join("\n");
+  doc.head.appendChild(style);
+  return (node) => doc.defaultView.getComputedStyle(node).display !== "none";
+}
+
+test("explanations show in full, as one line, or not at all", async () => {
+  const { doc, item, $, win } = await setup({ view: "advanced", help: "short" });
+  const visible = withStyles(doc);
+  const full = item("f:temperature").querySelector(".setting-help");
+  const short = item("f:temperature").querySelector(".setting-short");
+  const look = () => [visible(full), visible(short)];
+  assert.equal(full.textContent, "Randomness of replies. Lower is more focused; higher is more varied and creative.");
+  assert.equal(short.querySelector(".setting-short-text").textContent, "Lower is more focused, higher is more creative.");
+  assert.equal($("settings-help").value, "short");
+  assert.deepEqual(look(), [false, true]);
+
+  const more = short.querySelector("button");
+  more.click();
+  assert.deepEqual(look(), [true, true]);
+  assert.equal(visible(short.querySelector(".setting-short-text")), false, "the full text replaces the short one");
+  assert.equal(more.textContent, "Less");
+  assert.equal(more.getAttribute("aria-expanded"), "true");
+  more.click();
+  assert.deepEqual(look(), [false, true]);
+
+  const choose = (v) => {
+    $("settings-help").value = v;
+    $("settings-help").dispatchEvent(new win.Event("change", { bubbles: true }));
+  };
+  choose("off");
+  assert.deepEqual(look(), [false, false]);
+  choose("full");
+  assert.deepEqual(look(), [true, false]);
+  await drain();
+  assert.deepEqual(PATCHES, [{ settings_help: "off" }, { settings_help: "full" }]);
+});
+
+test("the search finds a setting by its full text at every length", async () => {
+  for (const help of ["off", "short", "full"]) {
+    const { shown, search } = await setup({ view: "basic", help });
+    search("randomness of replies");
+    assert.ok(shown("f:temperature"), help);
+    search("more creative");
+    assert.ok(shown("f:temperature"), `${help}: the short text counts too`);
+    search("detailed more less");
+    assert.equal(shown("f:temperature"), false, "the button is not part of the text");
+  }
+});
+
+test("a text without a short form shows in full at Short", async () => {
+  const { doc, item } = await setup({ view: "advanced", help: "short" });
+  const visible = withStyles(doc);
+  const node = item("m:image:native_steps");
+  const row = node.ownerDocument.createElement("div");
+  doc.defaultView.__row = row;
+  runScript(doc.defaultView, "{ const f = el('div', 'sub', 'From a plugin.'); window.__none = shortHelpFor(f, ''); window.__row.append(f); }");
+  node.append(row);
+  assert.equal(doc.defaultView.__none, null);
+  assert.ok(visible(row.firstChild));
+});
+
+test("More opens a text while editing without ticking the setting", async () => {
+  const { item, $ } = await setup({ view: "custom", custom: ["f:mode"], help: "short" });
+  $("settings-view-edit").click();
+  const more = item("f:temperature").querySelector(".setting-help-more");
+  assert.equal(more.closest("[inert]"), null);
+  more.click();
+  assert.equal(item("f:temperature").querySelector(":scope > .view-tick").checked, false);
+  assert.equal(more.getAttribute("aria-expanded"), "true");
 });

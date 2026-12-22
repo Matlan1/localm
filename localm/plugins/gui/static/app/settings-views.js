@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* localm GUI - the Basic | Advanced | Custom views of the Settings page. */
+/* localm GUI - the Basic | Advanced | Custom views of the Settings page and the length
+   of its explanations. */
 "use strict";
 
 // --- ES module imports ---
@@ -61,6 +62,10 @@ export let _settingsViewEditing = false;
 // Names shown on top of the view because a link led to them.
 export let _settingsRevealed = new Set();
 
+export const SETTINGS_HELP_LENGTHS = ["off", "short", "full"];
+// How much explanation shows. "full" until the first schema answer names one.
+export let _settingsHelp = "full";
+
 let _settingsViewOnServer = false;
 let _settingsViewSaves = 0;
 let _settingsViewSaved = Promise.resolve();
@@ -83,14 +88,44 @@ export function adoptSettingsView(fields) {
   if (_settingsViewSaves || _settingsTickTimer) return;
   const view = fields.find((f) => f.key === "settings_view");
   const custom = fields.find((f) => f.key === "settings_custom");
-  _settingsViewOnServer = !!(view && custom);
-  let stored = _settingsViewOnServer ? { view: view.default, custom: custom.default } : null;
+  const help = fields.find((f) => f.key === "settings_help");
+  _settingsViewOnServer = !!(view && custom && help);
+  let stored = _settingsViewOnServer
+    ? { view: view.default, custom: custom.default, help: help.default } : null;
   if (!stored) {
     try { stored = JSON.parse(safeStorageGet(SETTINGS_VIEW_KEY) || "null"); }
     catch { stored = null; }
   }
   _settingsView = stored && SETTINGS_VIEWS.includes(stored.view) ? stored.view : "advanced";
   _settingsTicks = new Set(stored && Array.isArray(stored.custom) ? stored.custom : []);
+  _settingsHelp = stored && SETTINGS_HELP_LENGTHS.includes(stored.help) ? stored.help : "full";
+  paintSettingsHelp();
+}
+
+/** Run the PATCH of *body()* after the ones before it. A failed save says so with
+ *  the text *failedKey* and leaves the page as it is. */
+function patchSettingsChoice(body, failedKey) {
+  _settingsViewSaves += 1;
+  _settingsViewSaved = _settingsViewSaved.then(async () => {
+    try {
+      const r = await fetch("/v1/config", {
+        method: "PATCH", headers: authHeaders(), body: JSON.stringify(body()),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    } catch (e) {
+      console.warn("localm: a choice on the Settings page could not be saved:", e);
+      toast(t(failedKey), true);
+    } finally {
+      _settingsViewSaves -= 1;
+    }
+  });
+  return _settingsViewSaved;
+}
+
+/** Keep the view, the ticks and the length of the explanations in this browser. */
+function keepSettingsChoiceHere() {
+  safeStorageSet(SETTINGS_VIEW_KEY, JSON.stringify(
+    { view: _settingsView, custom: [..._settingsTicks], help: _settingsHelp }));
 }
 
 /** Store the view and the ticks: on the server for the owner, else in this
@@ -99,27 +134,10 @@ export function adoptSettingsView(fields) {
 export function storeSettingsView() {
   clearTimeout(_settingsTickTimer);
   _settingsTickTimer = null;
-  if (!_settingsViewOnServer) {
-    safeStorageSet(SETTINGS_VIEW_KEY,
-      JSON.stringify({ view: _settingsView, custom: [..._settingsTicks] }));
-    return Promise.resolve();
-  }
-  _settingsViewSaves += 1;
-  _settingsViewSaved = _settingsViewSaved.then(async () => {
-    try {
-      const r = await fetch("/v1/config", {
-        method: "PATCH", headers: authHeaders(),
-        body: JSON.stringify({ settings_view: _settingsView, settings_custom: [..._settingsTicks] }),
-      });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    } catch (e) {
-      console.warn("localm: the settings view could not be saved:", e);
-      toast(t("settings.view.saveFailed"), true);
-    } finally {
-      _settingsViewSaves -= 1;
-    }
-  });
-  return _settingsViewSaved;
+  if (!_settingsViewOnServer) { keepSettingsChoiceHere(); return Promise.resolve(); }
+  return patchSettingsChoice(
+    () => ({ settings_view: _settingsView, settings_custom: [..._settingsTicks] }),
+    "settings.view.saveFailed");
 }
 
 /** Switch to *view* and store it. Leaves Edit and drops what a link revealed. */
@@ -209,6 +227,7 @@ function syncSettingTick(node) {
   tick.setAttribute("aria-label", t("settings.view.tick", { name: settingItemTitle(node) }));
   for (const child of node.children) {
     if (child === tick || child.inert || child.hasAttribute("inert")) continue;
+    if (child.classList.contains("setting-help") || child.classList.contains("setting-short")) continue;
     child.inert = true;
     child.setAttribute("inert", "");
     child.dataset.viewInert = "1";
@@ -217,7 +236,7 @@ function syncSettingTick(node) {
     node.dataset.viewTickable = "1";
     node.addEventListener("click", (e) => {
       const box = node.querySelector(":scope > .view-tick");
-      if (box && e.target !== box) box.click();
+      if (box && e.target !== box && !e.target.closest(".setting-help-more")) box.click();
     });
   }
 }
@@ -278,6 +297,62 @@ export function applySettingsView(content, { searching, gated, unsaved, pluginOn
   content.classList.toggle("view-editing", _settingsViewEditing);
   paintSettingsViewControl();
   return kept;
+}
+
+/* ---------------- The length of the explanations ---------------- */
+
+/** Show the explanations at the length in force. The full text stays in the page at
+ *  every length, so the search always covers it. */
+export function paintSettingsHelp() {
+  const page = $("view-settings");
+  if (!page) return;
+  for (const n of SETTINGS_HELP_LENGTHS) {
+    page.classList.toggle("settings-help-" + n, n === _settingsHelp);
+  }
+  const pick = $("settings-help");
+  if (pick) pick.value = _settingsHelp;
+  for (const more of page.querySelectorAll(".setting-help-more")) {
+    more.textContent = t(more.getAttribute("aria-expanded") === "true" ? "settings.help.less" : "settings.help.more");
+  }
+}
+
+/** Choose the length *length* of the explanations and store it. */
+export function setSettingsHelp(length) {
+  if (!SETTINGS_HELP_LENGTHS.includes(length)) return;
+  _settingsHelp = length;
+  for (const n of document.querySelectorAll("#view-settings .setting-help.open")) closeSettingHelp(n);
+  paintSettingsHelp();
+  if (!_settingsViewOnServer) keepSettingsChoiceHere();
+  else patchSettingsChoice(() => ({ settings_help: _settingsHelp }), "settings.help.saveFailed");
+}
+
+function closeSettingHelp(full) {
+  full.classList.remove("open");
+  const more = full.nextElementSibling && full.nextElementSibling.querySelector(".setting-help-more");
+  if (!more) return;
+  more.textContent = t("settings.help.more");
+  more.setAttribute("aria-expanded", "false");
+}
+
+/** Mark *full*, the element with an explanation, and return the element with its
+ *  short form *short*, to be placed right after it. Null without a short form: *full*
+ *  then shows at every length but Off. */
+export function shortHelpFor(full, short) {
+  full.classList.add("setting-help");
+  if (!short) return null;
+  full.classList.add("has-short");
+  const row = el("div", "sub setting-short");
+  const more = el("button", "setting-help-more", t("settings.help.more"));
+  more.type = "button";
+  more.setAttribute("aria-expanded", "false");
+  more.onclick = () => {
+    if (full.classList.contains("open")) { closeSettingHelp(full); return; }
+    full.classList.add("open");
+    more.textContent = t("settings.help.less");
+    more.setAttribute("aria-expanded", "true");
+  };
+  row.append(el("span", "setting-short-text", short), more);
+  return row;
 }
 
 /* ---------------- One page for the Custom view ---------------- */
@@ -402,5 +477,8 @@ export function setupSettingsViews(redraw) {
       if (changes.some((c) => c.target.matches(parts) && (c.oldValue === null) === c.target.hidden)) redraw();
     }).observe(content, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["hidden"] });
   }
+  const pick = $("settings-help");
+  if (pick) pick.onchange = () => setSettingsHelp(pick.value);
   paintSettingsViewControl();
+  paintSettingsHelp();
 }

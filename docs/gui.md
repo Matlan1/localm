@@ -152,6 +152,8 @@ Everything here is stored in `config.json` in the data directory; each card save
 - **Advanced:** everything.
 - **Custom:** your own choice. **Edit** shows every setting and card with a tick box; **Done** leaves the ticked ones, all on one page.
 
+**Explanations** beside it chooses how much text stands under each setting: **Off** (labels only), **Short** (one line, with **More** for the full text) or **Detailed**. A new install starts with Short.
+
 The search box matches a term against every setting in every view, and a link from another page always shows the setting it leads to; what is not part of your view is marked. A setting with an unsaved change stays visible until you save it. The owner's view is saved on the server, so it is the same in every browser; for any other key it is kept in the browser. A new install starts in Basic, an install updated from a version without the views in Advanced.
 
 The settings are grouped into seven sections:

@@ -13,7 +13,7 @@ import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-
 import { showView } from "../app/tabs.js";
 import { nativeModelSelect } from "../app/native-models.js";
 import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
-import { adoptSettingsView, applySettingsView, paintSettingsViewFoot, paintSettingsViewNote, revealSettings, settingItemName, settingsViewStacked, setupSettingsViews, stackSettings, unstackSettings } from "../app/settings-views.js";
+import { adoptSettingsView, applySettingsView, paintSettingsViewFoot, paintSettingsViewNote, revealSettings, settingItemName, shortHelpFor, settingsViewStacked, setupSettingsViews, stackSettings, unstackSettings } from "../app/settings-views.js";
 
 /* ================================================================ */
 /*  Settings page                                                    */
@@ -286,6 +286,16 @@ function fieldCatalogText(field, part, fallback) {
   return tOrFirst(keys, fallback);
 }
 
+/** Add the explanation of *field* to its row *wrap*, with its short form when the
+ *  catalog has one. */
+function appendFieldHelp(wrap, field) {
+  if (!field.help) return;
+  const full = el("div", "sub", fieldCatalogText(field, "help", field.help));
+  wrap.appendChild(full);
+  const short = shortHelpFor(full, fieldCatalogText(field, "short", ""));
+  if (short) wrap.appendChild(short);
+}
+
 /** Build one labelled control for a schema field. Returns { field, read } or
  *  null for HIDDEN fields (never rendered). */
 let _settingControlSeq = 0;
@@ -536,7 +546,7 @@ export function buildSettingControl(field) {
           markSettingDirty(boxes[0]);
         };
         wrap.appendChild(box);
-        if (field.help) wrap.appendChild(el("div", "sub", fieldCatalogText(field, "help", field.help)));
+        appendFieldHelp(wrap, field);
         const optionsCtrl = { field, node: wrap, read, write, shown: read() };
         for (const c of boxes) _controlByNode.set(c, optionsCtrl);
         return optionsCtrl;
@@ -606,7 +616,7 @@ export function buildSettingControl(field) {
       };
       wrap.appendChild(list);
       wrap.appendChild(add);
-      if (field.help) wrap.appendChild(el("div", "sub", fieldCatalogText(field, "help", field.help)));
+      appendFieldHelp(wrap, field);
       const listCtrl = { field, node: wrap, read, write, shown: read() };
       _controlByNode.set(list, listCtrl);
       return listCtrl;
@@ -750,7 +760,7 @@ export function buildSettingControl(field) {
   } else {
     wrap.appendChild(input);
   }
-  if (field.help) wrap.appendChild(el("div", "sub", fieldCatalogText(field, "help", field.help)));
+  appendFieldHelp(wrap, field);
   // The server port: show the LIVE bound port when it is known and differs
   // from the persisted default above (an explicit -p override, or an
   // auto-bump onto a different free port never gets written back to disk).
@@ -1503,6 +1513,9 @@ function filterTextOf(root, skipFields, parts = []) {
     if (node.nodeType === 3) { parts.push(node.nodeValue); continue; }   // text
     if (node.nodeType !== 1) continue;                                    // element
     if (filterHiddenFromUser(node)) continue;
+    if (node.classList.contains("setting-help-more")) continue;
+    if (node.classList.contains("setting-short") && node.previousElementSibling
+        && filterHiddenFromUser(node.previousElementSibling)) continue;
     if (skipFields && node.dataset && node.dataset.fieldKey) continue;
     filterTextOf(node, skipFields, parts);
   }

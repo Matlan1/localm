@@ -907,6 +907,12 @@
               <button type="button" data-view="custom" aria-pressed="false" data-i18n="settings.view.custom">Custom</button>
             </div>
             <button type="button" id="settings-view-edit" class="btn-secondary" hidden></button>
+            <label class="settings-help-length" for="settings-help"><span data-i18n="settings.help.label">Explanations</span></label>
+            <select id="settings-help" class="settings-help-select">
+              <option value="off" data-i18n="settings.help.off">Off</option>
+              <option value="short" data-i18n="settings.help.short">Short</option>
+              <option value="full" data-i18n="settings.help.full">Detailed</option>
+            </select>
           </div>
           <nav id="settings-nav" class="settings-nav" aria-label="Settings sections"
                data-i18n-aria-label="settings.sections"></nav>
