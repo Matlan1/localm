@@ -338,7 +338,8 @@ export function buildSettingControl(field) {
       for (const opt of field.options || []) {
         const o = document.createElement("option");
         o.value = opt;
-        o.textContent = opt === "" ? t("settings.field.inheritOption") : opt;
+        o.textContent = opt === "" ? t("settings.field.inheritOption")
+          : fieldCatalogText(field, `option.${opt}`, opt);
         input.appendChild(o);
       }
       input.value = value == null ? "" : String(value);
@@ -760,6 +761,9 @@ export function buildSettingControl(field) {
       ? t("settings.field.livePort.unknownValue", { port: field.live_port })
       : t("settings.field.livePort.knownValue", { port: field.live_port, value });
     wrap.appendChild(el("div", "sub", msg));
+  }
+  if (field.linked_folder) {
+    wrap.appendChild(el("div", "sub", t("settings.field.linkedModelsDelete.folder", { path: field.linked_folder })));
   }
   if (field.link) {
     const link = el("a", "settings-field-link",

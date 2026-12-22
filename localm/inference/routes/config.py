@@ -197,11 +197,19 @@ def register(app: FastAPI, ctx) -> None:
         min, max) with each non-secret field's current value as its `default`.
         Secret fields never carry a value. Owner-only fields are omitted for a
         non-owner caller; writing them through ``PATCH /v1/config`` is refused
-        with 403 regardless."""
+        with 403 regardless. ``linked_models_delete`` carries ``linked_folder``, the
+        folder the models folder leads to, when that is a link."""
         from localm.config import load_config
+        from localm.model_manager import removal
         from localm.settings_schema import schema_json
         is_owner = _hs.caller_is_operator(request)
-        return {"fields": schema_json(values=load_config(), is_owner=is_owner)}
+        fields = schema_json(values=load_config(), is_owner=is_owner)
+        for f in fields:
+            if f["key"] == removal.LINKED_KEY:
+                folder = removal.linked_models_folder()
+                if folder is not None:
+                    f["linked_folder"] = str(folder)
+        return {"fields": fields}
 
     @app.patch("/v1/config", dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
     async def patch_config(body: dict, request: Request):

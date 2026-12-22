@@ -523,3 +523,26 @@ def test_the_projector_of_an_outside_model_is_saved_in_the_models_folder(home, t
     mm.sync_models_dir()
     assert {p.name for p in (tmp_path / "x").iterdir()} == {"Vis.gguf"}
     assert mm.load_registry()["vis"]["mmproj"] == str(home / "models" / "mmproj-Vis.gguf")
+
+
+# ------------------------------------------------------------------- the owner's setting
+
+def test_only_the_owner_sees_and_sets_what_a_linked_folder_allows(linked):
+    from fastapi.testclient import TestClient
+    from localm import auth, scopes
+    from localm.inference.http_server import create_app
+    owner = auth.generate_key()
+    auth.set_api_key(owner)
+    scoped = auth.create_key("scoped", [scopes.CONFIG_READ, scopes.CONFIG_WRITE])["key"]
+    with TestClient(create_app(None)) as c:
+        def ask(key, method, url, **kw):
+            return c.request(method, url, headers={"Authorization": f"Bearer {key}"}, **kw)
+        fields = {f["key"]: f for f in ask(owner, "GET", "/v1/config/schema").json()["fields"]}
+        assert fields[removal.LINKED_KEY]["linked_folder"] == str(linked)
+        assert removal.LINKED_KEY not in ask(scoped, "GET", "/v1/config/schema").text
+        body = {removal.LINKED_KEY: "all"}
+        assert ask(scoped, "PATCH", "/v1/config", json=body).status_code == 403
+        assert removal.linked_setting() == "placed"
+        assert ask(owner, "PATCH", "/v1/config", json={removal.LINKED_KEY: "yes"}).status_code == 400
+        assert ask(owner, "PATCH", "/v1/config", json=body).status_code == 200
+        assert removal.linked_setting() == "all"

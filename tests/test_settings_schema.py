@@ -315,6 +315,8 @@ def test_admin_only_keys_lists_the_owner_only_settings():
         | PRIVACY_OWNER_KEYS | GUARD_OWNER_KEYS | LOAD_PATH_OWNER_KEYS
         | HOST_PATH_OWNER_KEYS | _NEWLY_OWNER_ONLY
         | {"hf_trust_remote_code"}
+        # linked_models_delete decides which files on the host may be deleted.
+        | {"linked_models_delete"}
         | {"net_allow_private", "cors_origins"}
         # allowed_hosts decides which Host names the DNS-rebinding guard accepts.
         | {"allowed_hosts"}

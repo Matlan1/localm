@@ -855,10 +855,17 @@ CORE_FIELDS: list = [
                  group="Embeddings", applies=Applies.NEXT_LOAD,
                  min=0, max=999, step=1, tier=Tier.CONFIG_WRITE),
     SettingField("confirm_remove", Widget.TOGGLE,
-                 "Confirm before deleting models",
-                 "Ask for confirmation before `localm rm` deletes a model's "
-                 "files on disk. The Remove button on the Models page always asks.",
+                 "Confirm before removing models",
+                 "Ask for confirmation before `localm rm` removes a model or deletes "
+                 "its files. The Remove button on the Models page always asks.",
                  group="Models", tier=Tier.CONFIG_WRITE),
+    # admin_only: decides which files on this machine localm may delete.
+    SettingField("linked_models_delete", Widget.SELECT, "Deleting in a linked models folder",
+                 "Used only when the models folder is a link to another folder. placed: localm "
+                 "deletes only models it downloaded or copied in itself. all: every model in it "
+                 "can be deleted. none: localm deletes nothing there.",
+                 group="Models", tier=Tier.OWNER,
+                 options=["placed", "all", "none"]),
     SettingField("models_show_scan_marks", Widget.TOGGLE,
                  "Show model scan marks",
                  "Scan shields and the check file button in model lists. Off, only unsafe files are flagged. "

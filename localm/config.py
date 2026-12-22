@@ -873,7 +873,8 @@ DEFAULT_CONFIG: dict = {
     # most of it reasoning, so 1024 cut answers mid-thought; this is a runaway
     # guard, not a cost control.
     "max_tokens": 4096,
-    "confirm_remove": True,   # ask before localm rm deletes files
+    "confirm_remove": True,   # ask before localm rm removes a model
+    "linked_models_delete": "placed",  # what may be deleted when models/ is a link: placed, all, none
     "models_show_scan_marks": False,  # model-scan shields and the check button in model lists
     "models_show_unsafe_flag": True,  # the unsafe-file flag in model lists while the shields are off
     # Sidebar wordmark, shared by web GUI and desktop launcher (picker writes,
