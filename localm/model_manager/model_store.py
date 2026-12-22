@@ -16,7 +16,7 @@ from typing import Any, Callable, Iterable, Optional
 
 import localm.model_manager as _mm  # read package-patchable names at call time
 
-from .. import storekit
+from localm import storekit
 from ..debuglog import logger
 from . import model_files
 
