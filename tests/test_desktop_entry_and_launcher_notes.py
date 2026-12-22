@@ -112,7 +112,7 @@ def test_menu_entry_gui_prefers_the_branded_binary(tmp_path, monkeypatch):
     (bindir / "LocaLM").write_bytes(b"")
     monkeypatch.setattr(setup_spec.os, "access", lambda p, mode: Path(p).name == "LocaLM")
     keys = _entry_lines(setup_spec.menu_entry("gui", tmp_path))
-    assert _parse_exec(keys["Exec"]) == [(bindir / "LocaLM").as_posix(), "-m", "localm", "gui"]
+    assert _parse_exec(keys["Exec"]) == [(bindir / "LocaLM").as_posix(), "-P", "-m", "localm", "gui"]
     monkeypatch.setattr(setup_spec.os, "access", lambda p, mode: False)
     keys = _entry_lines(setup_spec.menu_entry("gui", tmp_path))
     assert _parse_exec(keys["Exec"]) == [(bindir / "localm").as_posix(), "gui"]
@@ -138,7 +138,7 @@ def test_applaunch_desktop_file_uses_the_same_quoting():
         exec_path=PurePosixPath("/home/a b/.venv/bin/LocaLM"),
         workdir=PurePosixPath("/home/a b"), icon=None)
     keys = _entry_lines(text)
-    assert _parse_exec(keys["Exec"]) == ["/home/a b/.venv/bin/LocaLM", "-m", "localm", "gui"]
+    assert _parse_exec(keys["Exec"]) == ["/home/a b/.venv/bin/LocaLM", "-P", "-m", "localm", "gui"]
 
 
 # --------------------------------------------------------------------------- #

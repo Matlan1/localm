@@ -333,6 +333,8 @@ def _localm_command(name: str, args: list[str]) -> Optional[str]:
     if name == "uv" and argv[:1] == ["run"] and len(argv) > 1:
         return _localm_command(_sg._base(argv[1]), argv[2:])
     if name in _PYTHON_NAMES:
+        while argv and argv[0] in ("-P", "-I", "-u", "-B", "-E", "-s", "-S"):
+            argv = argv[1:]
         if len(argv) >= 2 and argv[0] == "-m" and argv[1].casefold() == "localm":
             argv = argv[2:]
         else:

@@ -173,12 +173,13 @@ def _run_probe_subprocess(patterns: list[str]) -> list[str] | None:
     verify" as unsafe either way."""
     import json as _json
 
+    from localm import selfcmd
     from localm._mp_spawn import interpreter_for_localm_children
 
     try:
         proc = subprocess.Popen(
-            [interpreter_for_localm_children(), "-u", "-m",
-             "localm.inference._hf_tokenizer_probe"],
+            selfcmd.module_argv("localm.inference._hf_tokenizer_probe",
+                                python=interpreter_for_localm_children(), flags=("-u",)),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, bufsize=1,
         )

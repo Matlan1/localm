@@ -11,7 +11,6 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -143,7 +142,8 @@ class LoaderAnswer(NamedTuple):
 def ask_loader(path) -> LoaderAnswer:
     """What the llama.cpp runtime says about the GGUF file *path*, from a metadata-only load in
     a child process of its own with no GPU, a time limit and a memory limit. Never raises."""
-    cmd = [sys.executable, "-m", "localm.inference.backends.llamacpp._dry_load", str(path)]
+    from localm import selfcmd
+    cmd = selfcmd.module_argv("localm.inference.backends.llamacpp._dry_load", str(path))
     ran = run_bounded(cmd, DRY_LOAD_TIMEOUT, DRY_LOAD_MAX_BYTES, _NO_GPU_ENV)
     if ran.stopped:
         return LoaderAnswer("unreadable", reason=f"llama.cpp was stopped while reading it: {ran.stopped}",
@@ -318,7 +318,8 @@ def ask_transformers(folder) -> FolderAnswer:
     parameter for, from a no-weights model build in a child process of its own with no GPU, a time
     limit and a memory limit. Never raises."""
     import json as _json
-    cmd = [sys.executable, "-m", "localm.inference.backends._hf_dry_load", str(folder)]
+    from localm import selfcmd
+    cmd = selfcmd.module_argv("localm.inference.backends._hf_dry_load", str(folder))
     ran = run_bounded(cmd, HF_DRY_LOAD_TIMEOUT, HF_DRY_LOAD_MAX_BYTES, _NO_GPU_ENV)
     if ran.stopped:
         return FolderAnswer("stopped", reason=f"transformers was stopped while building it: {ran.stopped}")

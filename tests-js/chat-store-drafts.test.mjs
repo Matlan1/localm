@@ -637,7 +637,7 @@ test("a draft, its attachments and the queue survive a reload of the tab", async
   win.chat.queue.push({ text: "queued words", attachments: [], docs: [], clips: [], convId: "c2" });
   assert.ok(await waitFor(() => rowsOf(b).length === 3), JSON.stringify(rowsOf(b)));
   await leave(win);
-  assert.ok(rowsOf(b).every((r) => r.owner === null), "the page gave its rows up");
+  assert.ok(await waitFor(() => rowsOf(b).every((r) => r.owner === null)), "the page gave its rows up");
 
   const again = await boot(server, b);
   await open(again, "One");

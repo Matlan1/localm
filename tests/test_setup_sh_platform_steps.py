@@ -227,7 +227,7 @@ def test_choice_1_and_the_default_open_the_launcher(tmp_path, answer):
 
 
 @pytest.mark.parametrize("branded, target", [
-    pytest.param(True, "/.venv/bin/LocaLM -m localm gui", marks=pytest.mark.skipif(
+    pytest.param(True, "/.venv/bin/LocaLM -P -m localm gui", marks=pytest.mark.skipif(
         os.name == "nt", reason="a native Windows Python cannot see a bash path")),
     (False, "/.venv/bin/localm gui"),
 ])

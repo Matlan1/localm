@@ -529,10 +529,13 @@ function _unseenStall() {
 
 function _stallText(s) {
   const key = s.kind === "loop" ? "activity.stall.loop"
+    : s.cause === "python-idle" ? "activity.stall.idle"
     : s.kind === "system" ? "activity.stall.system"
+    : s.cause === "unseen" ? "activity.stall.unseen"
     : s.cause === "blocked-native" ? "activity.stall.native"
     : s.cause === "unproven-thread" ? "activity.stall.unproven" : "activity.stall.gil";
-  return t(key, { seconds: Math.round(s.seconds), where: s.where });
+  const where = s.kind === "system" ? s.where : s.brief || s.where;
+  return t(key, { seconds: Math.round(s.seconds), where });
 }
 
 // Toast each stall that has ended and was not toasted before.

@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from localm import hwdetect
+from localm import hwdetect, selfcmd
 from localm._mp_spawn import real_base_python
 from localm.config import load_config
 from localm.debuglog import logger
@@ -305,8 +305,8 @@ def _fetch_at_commit(repo: str, dest: Path, commit: str,
 
 def _pip_install(managed_python: Path, args: list, on_progress: ProgressCb,
                  timeout: int) -> tuple:
-    return _run([str(managed_python), "-m", "pip", "install",
-                 "--disable-pip-version-check", *args],
+    return _run(selfcmd.foreign_argv(str(managed_python), "pip", "install",
+                                     "--disable-pip-version-check", *args),
                 on_progress=on_progress, timeout=timeout)
 
 
@@ -437,7 +437,7 @@ def provision_fresh(cfg: Optional[dict] = None, *, on_progress: ProgressCb = Non
         # then fails with WinError 2.
         venv_python = real_base_python() or sys.executable
         _say("Creating a fresh localm venv ...")
-        ok, out = _run([str(venv_python), "-m", "venv", str(root / "venv")],
+        ok, out = _run(selfcmd.module_argv("venv", str(root / "venv"), python=str(venv_python)),
                        on_progress=on_progress, timeout=300)
         if not ok or not paths.venv_python.is_file():
             return _fail(f"Could not create the managed venv: {_tail(out)}")

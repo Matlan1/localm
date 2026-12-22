@@ -191,7 +191,7 @@ def test_the_app_shortcut_prefers_the_branded_exe_in_an_awkward_folder(tmp_path,
     _run_probe(folder, probe, {"W26_DESKTOP": str(desktop)})
     info = _read_shortcut(desktop / "LocaLM.lnk")
     assert info["target"] == str(exe), info
-    assert info["args"] == "-m localm gui", info
+    assert info["args"] == "-P -m localm gui", info
 
 
 @pytest.mark.parametrize("name", ["plain", "it's here", "a^b!c", "a&b'c!d%e^f (g)"])

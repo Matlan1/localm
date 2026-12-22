@@ -24,6 +24,8 @@ import sys
 
 import pytest
 
+from localm import selfcmd
+
 
 def _live():
     """The conftest globals of the guard installed in THIS session."""
@@ -68,6 +70,9 @@ def test_it_blocks_an_install_into_this_interpreter():
     # a fully qualified uv install aimed at this interpreter
     ["uv", "pip", "install", "--python", sys.executable, "faster-whisper>=1.2.1"],
     [sys.executable, "-m", "pip", "install", "x>=1"],
+    # the launches localm.selfcmd builds
+    selfcmd.module_argv("pip", "install", "x>=1"),
+    selfcmd.foreign_argv(sys.executable, "pip", "install", "x>=1"),
     # No explicit target: uv without --python, and the bare pip shims found on
     # PATH. Under the suite, PATH leads to the venv running it.
     ["uv", "pip", "install", "somepkg"],

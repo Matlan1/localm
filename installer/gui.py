@@ -73,6 +73,7 @@ def _update_gate() -> None:
 if __name__ == "__main__":
     os.environ["LOCALM_SETUP"] = "1"
     _update_gate()
+from localm import selfcmd  # noqa: E402
 from localm import setup_spec as spec  # noqa: E402
 
 APP_NAME = "LocaLM"
@@ -1221,7 +1222,7 @@ def make_shortcut(plan: Plan, emit: Callable[[str], None]) -> str:
     if IS_WINDOWS:
         exe = ROOT / ".venv" / "localm-app" / "LocaLM.exe"
         if plan.shortcut == "gui" and exe.exists():
-            target, args = str(exe), "-m localm gui"
+            target, args = str(exe), " ".join(selfcmd.argv("gui", python=str(exe))[1:])
         elif plan.shortcut == "gui":
             target, args = str(venv_bin(ROOT) / "localm.exe"), "gui"
         else:

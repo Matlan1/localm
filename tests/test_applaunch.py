@@ -73,7 +73,7 @@ def test_desktop_entry_has_required_keys():
     assert text.startswith("[Desktop Entry]")
     assert "Name=LocaLM" in text
     assert "Type=Application" in text
-    assert "Exec=/opt/venv/bin/LocaLM -m localm gui" in text
+    assert "Exec=/opt/venv/bin/LocaLM -P -m localm gui" in text
     assert "Path=/opt/clone" in text
     assert "Icon=/opt/clone/assets/localm.svg" in text
     assert "Terminal=false" in text
@@ -457,5 +457,5 @@ class TestLinuxLauncherKeepsTheLocalmCommand:
         assert not any("did not start standalone" in n for n in res.notes)
         desktop = (repo / f"{applaunch.APP_NAME}.desktop").read_text(encoding="utf-8")
         from localm import setup_spec
-        want = setup_spec.desktop_exec([str(Path(sys.executable)), "-m", "localm", "gui"])
+        want = setup_spec.desktop_exec([str(Path(sys.executable)), "-P", "-m", "localm", "gui"])
         assert f"Exec={want}" in desktop

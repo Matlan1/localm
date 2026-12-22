@@ -2,7 +2,8 @@
 """The nightly and weekly crons of .github/workflows/ci.yml.
 
 The nightly cron runs exactly test, gui-tests, optional-stacks, lint,
-voice-stack and proxy-tests; the weekly cron keeps every job it ran before. A pull request
+voice-stack, proxy-tests and native-decode, behind the changes job that may skip
+them; it fires on every day but Monday, when the weekly cron runs them. A pull request
 without a label runs no pin-currency check. Each job's `if:` is evaluated here, from
 the real workflow text, under each trigger, by a small evaluator for the
 GitHub Actions expression subset the file uses.
@@ -19,11 +20,12 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
-NIGHTLY = "23 3 * * *"
+NIGHTLY = "23 3 * * 0,2-6"
 WEEKLY = "37 6 * * 1"
 
 NIGHTLY_JOBS = {"test-shard", "test", "gui-tests", "optional-stacks", "lint", "voice-stack",
                 "proxy-tests", "native-decode"}
+GATE = "changes"
 WEEKLY_JOBS = NIGHTLY_JOBS | {
     "abi-check", "comfyui-pin-check", "llama-rocm-pin-check",
     "mutation-scope", "mutation-run", "mutation-test", "web-search-canary", "voice-stack",
@@ -144,7 +146,21 @@ def _scenario(event: str, schedule: str = "", labels: tuple = (), run_abi: bool 
     }
 
 
+def _needs(job: dict) -> list[str]:
+    needs = job.get("needs", [])
+    return [needs] if isinstance(needs, str) else needs
+
+
+def _ancestors(jobs: dict, name: str) -> set[str]:
+    found: set[str] = set()
+    for need in _needs(jobs[name]):
+        found |= {need} | _ancestors(jobs, need)
+    return found
+
+
 def _jobs_that_run(scenario: dict) -> set[str]:
+    """The jobs that start. An `if` without a status function carries an implicit
+    success(): every job before it in the needs chain must have run."""
     jobs = _load()["jobs"]
     ran: set[str] = set()
     for _ in range(len(jobs)):
@@ -152,9 +168,12 @@ def _jobs_that_run(scenario: dict) -> set[str]:
             if name in ran:
                 continue
             ctx = dict(scenario)
-            for need in job.get("needs", []):
+            for need in _needs(job):
                 ctx[f"needs.{need}.result"] = "success" if need in ran else "skipped"
             cond = job.get("if")
+            checks_status = re.search(r"(cancelled|always)\(\)", str(cond))
+            if not checks_status and not _ancestors(jobs, name) <= ran:
+                continue
             if cond is None or _Eval(str(cond), ctx).run():
                 ran.add(name)
     return ran
@@ -185,7 +204,32 @@ def test_no_other_workflow_shares_a_cron_slot():
 
 
 def test_the_nightly_run_runs_exactly_the_matrix_jobs_and_lint():
-    assert _jobs_that_run(_scenario("schedule", NIGHTLY)) == NIGHTLY_JOBS
+    assert _jobs_that_run(_scenario("schedule", NIGHTLY)) == NIGHTLY_JOBS | {GATE}
+
+
+def test_a_nightly_run_with_nothing_new_runs_only_the_gate():
+    scenario = {**_scenario("schedule", NIGHTLY), "needs.changes.outputs.run": "false"}
+    assert _jobs_that_run(scenario) == {GATE}
+
+
+@pytest.mark.parametrize("answer", ["true", "", None])
+def test_a_nightly_run_without_a_no_from_the_gate_runs_everything(answer):
+    scenario = {**_scenario("schedule", NIGHTLY), "needs.changes.outputs.run": answer}
+    assert _jobs_that_run(scenario) == NIGHTLY_JOBS | {GATE}
+
+
+@pytest.mark.parametrize("event,schedule", [
+    ("schedule", WEEKLY), ("workflow_dispatch", ""), ("pull_request", ""), ("push", ""),
+])
+def test_the_gate_runs_on_no_other_trigger(event, schedule):
+    assert GATE not in _jobs_that_run(_scenario(event, schedule))
+
+
+def test_the_evaluator_skips_a_job_behind_a_skipped_one_without_a_status_function():
+    """Control: the implicit success() that would drop a gated job on a pull request."""
+    jobs = {"a": {"if": "github.event_name == 'schedule'"}, "b": {"needs": "a"},
+            "c": {"needs": "b", "if": "!cancelled()"}}
+    assert _ancestors(jobs, "c") == {"a", "b"}
 
 
 def test_the_weekly_run_runs_everything_it_ran_before_the_split():

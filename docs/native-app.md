@@ -71,6 +71,21 @@ apps (`%APPDATA%\pywebview` or `%USERPROFILE%\pywebview` on Windows,
 data folder is being deleted, the uninstaller lists it so you can delete it by
 hand.
 
+**Saving files.** A download in the app window (a gallery image, track or clip, a
+coder file, a bug report, the download entry of an audio or video player) opens a
+save dialog. On Linux it offers the file's name in your Downloads folder, asks
+before replacing a file, and shows a message when the file cannot be written.
+
+**Quitting while a file is still being saved.** LocaLM asks first, with **Wait**
+and **Quit anyway**. Wait keeps it running until the file is saved and then
+quits; if the save fails it says so and stays open. Quit anyway cancels the save
+and removes the partial file. The question appears where you quit from: in the
+window when you close it, in the page for Stop, Restart and Update now (in any
+browser), and in the terminal for `localm stop`, which without a terminal waits
+for the file up to `--timeout` and then stops. Closing the window to the tray
+keeps saving and asks nothing. Ending the process from outside (the task
+manager, `kill`) still loses the file.
+
 This is a separate control surface from the tray/status window described below:
 with the `desktop` extra installed, both can be visible at once - a tray icon or
 status window for Open/Copy address/View logs/Restart/Stop, and the app window
@@ -97,7 +112,7 @@ localm make-launcher --force    # rebuild (use after a Python upgrade)
 
 - **Windows** creates `<venv>\localm-app\LocaLM.exe` (`<venv>` is wherever
   localm is installed - `.venv` for a source checkout, your own environment
-  for `pip install localm`) and launches it as `LocaLM.exe -m localm gui`.
+  for `pip install localm`) and launches it as `LocaLM.exe -P -m localm gui`.
   Task Manager then shows `LocaLM.exe` as a single process (no `python.exe`).
   `setup.bat` points the desktop shortcut at it.
 - **Linux** creates `<venv>/bin/LocaLM` and writes a `LocaLM.desktop` you can
@@ -112,7 +127,7 @@ spawns modes through `LocaLM.exe` when it is built, so the Web GUI's console-les
 background-app path shows LocaLM, not python. When the Web GUI is launched as
 `LocaLM.exe` in its own console (a double-click or the launcher's own console), it
 hides that console once the server is up - the tray and status window are the
-surface - so it runs like a real background app. Running `LocaLM.exe -m localm gui`
+surface - so it runs like a real background app. Running `LocaLM.exe -P -m localm gui`
 inside an existing terminal leaves that terminal visible.
 
 ## What it actually is

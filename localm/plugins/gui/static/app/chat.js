@@ -6,7 +6,7 @@
 "use strict";
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
-import { $, applyChatBackground, authHeaders, autoGrow, CHAT_SURFACE_HEADERS, confirmDanger, copyImageBlob, copyTextWithFeedback, el, fetchImageURL, INSTANCE_ID_KEY, INSTANCE_SCOPED_KEYS, promptText, readStoredJSON, reconcileInstanceId, renderMarkdown, revealFilledAdvanced, safeAvatarImageSrc, scrubMarkers, stripAsrPrefix, stripThink, toast, updateAdvancedCount } from "./helpers.js";
+import { $, applyChatBackground, authHeaders, autoGrow, CHAT_SURFACE_HEADERS, confirmDanger, copyImageBlob, copyTextWithFeedback, el, fetchImageURL, fileNameFromURL, INSTANCE_ID_KEY, INSTANCE_SCOPED_KEYS, promptText, readStoredJSON, reconcileInstanceId, renderMarkdown, revealFilledAdvanced, safeAvatarImageSrc, scrubMarkers, stripAsrPrefix, stripThink, toast, updateAdvancedCount } from "./helpers.js";
 import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js";
 import { t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
@@ -3619,8 +3619,8 @@ export function imageFilename(url) {
       const m = url.match(/^data:image\/([a-z0-9.+-]+)/i);
       return "localm-image." + (m ? m[1].replace("jpeg", "jpg") : "png");
     }
-    const base = new URL(url, location.origin).pathname.split("/").pop();
-    return base && base.includes(".") ? base : "localm-image.png";
+    const base = fileNameFromURL(url);
+    return base.includes(".") ? base : "localm-image.png";
   } catch { return "localm-image.png"; }
 }
 
@@ -3963,6 +3963,7 @@ export function addMessageRow(container, role, text, opts = {}) {
     const player = document.createElement("audio");
     player.controls = true;
     player.style.width = "100%";
+    player.dataset.downloadName = clip.name || "localm-audio." + (clip.format || "wav");
     try {
       player.src = audioBlobUrl(clip);
       wrap.appendChild(player);
@@ -3977,6 +3978,7 @@ export function addMessageRow(container, role, text, opts = {}) {
     const player = document.createElement("audio");
     player.controls = true;
     player.style.width = "100%";
+    player.dataset.downloadName = fileNameFromURL(url);
     // bearer-protected file - fetch as a blob with auth headers
     fetchImageURL(url).then((u) => (player.src = u)).catch(() => player.remove());
     body.appendChild(player);
@@ -3987,6 +3989,7 @@ export function addMessageRow(container, role, text, opts = {}) {
     player.controls = true;
     player.style.width = "100%";
     player.style.borderRadius = "8px";
+    player.dataset.downloadName = fileNameFromURL(url);
     fetchImageURL(url).then((u) => (player.src = u)).catch(() => player.remove());
     body.appendChild(player);
   }
@@ -4807,17 +4810,21 @@ export function audioMime(format) {
 
 const _clipUrls = new Map();
 
+/** What makes two clips the same one: the file name and the audio data. */
+const clipKey = (clip) => `${clip.name || ""}\u0000${clip.data}`;
+
 /** A blob: URL playing *clip*, created once per distinct clip and reused by
  *  every render. The page CSP allows media only from 'self' and blob:, so a
  *  data: URL is refused by the browser. */
 export function audioBlobUrl(clip) {
-  let url = _clipUrls.get(clip.data);
+  const key = clipKey(clip);
+  let url = _clipUrls.get(key);
   if (url) return url;
   const bin = atob(clip.data);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   url = URL.createObjectURL(new Blob([bytes], { type: audioMime(clip.format) }));
-  _clipUrls.set(clip.data, url);
+  _clipUrls.set(key, url);
   return url;
 }
 
@@ -4826,12 +4833,12 @@ export function audioBlobUrl(clip) {
 export function pruneClipUrls(conv) {
   const keep = new Set();
   for (const m of (conv && conv.messages) || []) {
-    for (const c of msgAudioClips(m)) keep.add(c.data);
+    for (const c of msgAudioClips(m)) keep.add(clipKey(c));
   }
-  for (const [data, url] of _clipUrls) {
-    if (keep.has(data)) continue;
+  for (const [key, url] of _clipUrls) {
+    if (keep.has(key)) continue;
     URL.revokeObjectURL(url);
-    _clipUrls.delete(data);
+    _clipUrls.delete(key);
   }
 }
 

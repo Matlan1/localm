@@ -14,10 +14,14 @@ server from running.
 from __future__ import annotations
 
 import importlib
+import json
+import mimetypes
 import ntpath
 import os
 import sys
 import threading
+import time
+import unicodedata
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -318,6 +322,408 @@ def _fix_qt_edit_menu() -> str:
     return ""
 
 
+_QT_DOWNLOAD_MARK = "_localm_downloads"
+#: What Chromium appends to a file's name while it is writing it.
+_QT_PARTIAL_SUFFIX = ".download"
+#: How long the download handler waits for the page to name a player's file.
+_QT_PAGE_ANSWER_MS = 2000
+#: How the name of a file Chromium collects a download's data in begins. It is
+#: made apart from the file the user chose, in the download folder, or in the
+#: system temporary folder where there is no download folder.
+_QT_TEMP_PREFIX = ".org.chromium.Chromium."
+
+
+# The files the app window is writing: download request -> file name, the
+# requests asked to be cancelled, and how many writes have failed so far.
+# Written on the Qt thread, read from any thread, always under _saving_lock.
+_saving: dict = {}
+_cancel_requested: set = set()
+_save_failures = 0
+# What to run once nothing is being saved, asked for off the Qt thread; the Qt
+# thread takes it and shows the question.
+_question_wanted: list = []
+_saving_lock = threading.Lock()
+# download request -> (the folders Chromium may collect its data in, the files
+# noted there). Qt thread only, and the thread that ran the window once its loop
+# has ended.
+_temp_files: dict = {}
+#: How often the Qt thread looks at a cancel request and at an open question.
+_QT_WATCH_MS = 200
+
+
+def saving_files() -> tuple[list[str], int]:
+    """The names of the files the app window is writing right now, and how many
+    writes have failed since this process started. Both are empty and unchanging
+    without an app window."""
+    with _saving_lock:
+        return list(_saving.values()), _save_failures
+
+
+def cancel_saving(timeout: float = 5.0) -> int:
+    """Cancel every file the app window is writing and wait up to *timeout*
+    seconds for the partial files to be gone. Returns how many are still being
+    written. Must not be called on the Qt thread, which does the cancelling."""
+    with _saving_lock:
+        _cancel_requested.update(_saving)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and saving_files()[0]:
+        time.sleep(0.05)
+    return len(saving_files()[0])
+
+
+def quit_when_saved(proceed: Callable[[], None]) -> bool:
+    """For a quit control that is not in the app window's page: when files are
+    being written, ask in the app window and run *proceed* once nothing is being
+    written any more, and return True. False, with nothing done, when no file is
+    being written. *proceed* runs on the Qt thread. Callable from any thread."""
+    with _saving_lock:
+        if not _saving:
+            return False
+        _question_wanted.append(proceed)
+    return True
+
+
+def _saving_done(download: Any, failed: bool) -> None:
+    global _save_failures
+    with _saving_lock:
+        if _saving.pop(download, None) is not None and failed:
+            _save_failures += 1
+        _cancel_requested.discard(download)
+    _temp_files.pop(download, None)
+
+
+def _open_temp_files(folders: tuple) -> set:
+    """The Chromium download files in *folders* that this process holds open.
+    Empty where ``/proc/self/fd`` cannot be read."""
+    found: set = set()
+    try:
+        handles = os.listdir("/proc/self/fd")
+    except OSError:
+        return found
+    real = {os.path.realpath(folder) for folder in folders}
+    for handle in handles:
+        try:
+            path = os.readlink(os.path.join("/proc/self/fd", handle))
+        except OSError:
+            # The handle was closed after it was listed.
+            continue
+        head, tail = os.path.split(path)
+        if head in real and tail.startswith(_QT_TEMP_PREFIX) and os.path.exists(path):
+            found.add(path)
+    return found
+
+
+def _note_temp_files(download: Any, folders: tuple) -> None:
+    """Remember as *download*'s the Chromium files in *folders* that are open now
+    and are no other download's. A download that already has one gets no more."""
+    _, files = _temp_files.setdefault(download, (folders, set()))
+    if not files:
+        known: set = set().union(*(taken for _, taken in _temp_files.values()))
+        files.update(_open_temp_files(folders) - known)
+
+
+def _remove_temp_files(download: Any) -> None:
+    """Remove the files noted as *download*'s and forget them."""
+    for path in _temp_files.pop(download, ((), ()))[1]:
+        _remove_partial(path)
+
+
+def _qt_cancel(download: Any) -> None:
+    """Cancel *download* from the Qt thread and remove the file its data was
+    collected in; forget a download that no longer exists."""
+    if download in _temp_files:
+        _note_temp_files(download, _temp_files[download][0])
+        _remove_temp_files(download)
+    try:
+        download.cancel()
+    except RuntimeError:
+        _saving_done(download, False)
+
+
+def _safe_file_name(value: Any) -> str:
+    """*value* as a bare file name: the last component of a string, without
+    control characters or text direction overrides. "" when nothing usable is
+    left."""
+    if not isinstance(value, str):
+        return ""
+    name = value.replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(c for c in name
+                   if unicodedata.category(c) != "Cc"
+                   and not ("\u202a" <= c <= "\u202e" or "\u2066" <= c <= "\u2069")).strip()
+    return "" if name in (".", "..") else name
+
+
+def _fit_file_name(folder: str, name: str) -> str:
+    """*name*, shortened so that *folder*'s file system can also hold the file
+    Chromium writes first (``<name>.download``). The extension is kept."""
+    try:
+        longest = os.pathconf(folder, "PC_NAME_MAX")  # type: ignore[attr-defined]
+    except (AttributeError, OSError, ValueError):
+        longest = 255
+    limit = longest - len(_QT_PARTIAL_SUFFIX)
+    if len(name.encode("utf-8", "replace")) <= limit:
+        return name
+    stem, ext = os.path.splitext(name)
+    if len(ext.encode("utf-8", "replace")) >= limit:
+        stem, ext = name, ""
+    room = limit - len(ext.encode("utf-8", "replace"))
+    return stem.encode("utf-8", "replace")[:room].decode("utf-8", "ignore") + ext
+
+
+def _qt_player_name(qt: Any, page: Any, url: str) -> str:
+    """The ``data-download-name`` of the audio or video element on *page* that
+    plays *url*, cleaned by _safe_file_name; "" when there is none or the page
+    does not answer in time. Runs a nested Qt event loop while it waits."""
+    loop = qt.QtCore.QEventLoop()
+    answers: list = []
+
+    def answered(value):
+        answers.append(value)
+        loop.quit()
+
+    page.runJavaScript(
+        "(Array.from(document.querySelectorAll('audio,video'))"
+        f".find((m) => m.src === {json.dumps(url)})?.dataset.downloadName) || ''",
+        answered)
+    qt.QtCore.QTimer.singleShot(_QT_PAGE_ANSWER_MS, loop.quit)
+    if not answers:
+        loop.exec()
+    return _safe_file_name(answers[0]) if answers else ""
+
+
+def _qt_suggested_name(qt: Any, download: Any) -> str:
+    """The file name to offer for *download*. A blob download the page gave no
+    name (the built-in audio and video controls) takes the player's
+    ``data-download-name``, or else gets the extension of its type."""
+    name = download.downloadFileName()
+    url = download.url()
+    if url.scheme() != "blob":
+        return name
+    blob_id = url.path().rsplit("/", 1)[-1]
+    if os.path.splitext(name)[0] != blob_id:
+        return name
+    named = _qt_player_name(qt, download.page(), url.toString())
+    return named or blob_id + (mimetypes.guess_extension(download.mimeType()) or "")
+
+
+def _qt_download_message(qt: Any, window: Any, text: str) -> None:
+    """Show *text* in a warning box over *window*, without blocking."""
+    box = qt.QMessageBox(qt.QMessageBox.Icon.Warning, window.windowTitle(), text,
+                         parent=window)
+    box.setTextFormat(qt.QtCore.Qt.TextFormat.PlainText)
+    box.show()
+
+
+def _qt_save_download(qt: Any, window: Any, download: Any) -> None:
+    """Ask where to save *download* and start writing it there, or cancel it.
+    A download that then fails is shown in a warning box."""
+    folder = download.downloadDirectory()
+    collected_in = (folder, os.environ.get("TMPDIR") or "/tmp")
+    _note_temp_files(download, collected_in)
+    name = _qt_suggested_name(qt, download)
+    if not os.path.isdir(folder):
+        folder = os.path.expanduser("~")
+    path, _ = qt.QFileDialog.getSaveFileName(
+        window, window.localization["global.saveFile"],
+        os.path.join(folder, _fit_file_name(folder, name)))
+    # The dialog runs its own event loop, in which the download can be destroyed.
+    try:
+        download.state()
+    except RuntimeError:
+        logger.debug("appface: a download was gone when its save dialog closed")
+        _temp_files.pop(download, None)
+        return
+    if not path:
+        _temp_files.pop(download, None)
+        download.cancel()
+        return
+    _note_temp_files(download, collected_in)
+    folder, name = os.path.split(path)
+    timer = qt.QtCore.QTimer(window)
+    cancelled = threading.Event()
+
+    def finished():
+        state = download.state().name
+        # Qt does not finish a request it could still resume.
+        if not (download.isFinished() or state == "DownloadInterrupted"):
+            return
+        with _saving_lock:
+            if download not in _saving:
+                return
+        if state == "DownloadCancelled":
+            # Chromium removes the partial file after it reports the cancel, so
+            # the file stays counted until a later look finds it gone.
+            partial = os.path.join(folder, name + _QT_PARTIAL_SUFFIX)
+            if not cancelled.is_set():
+                cancelled.set()
+                return
+            _remove_partial(partial)
+            if os.path.exists(partial):
+                return
+        timer.stop()
+        if state == "DownloadInterrupted":
+            _remove_temp_files(download)
+        _saving_done(download, state == "DownloadInterrupted")
+        if not download.isFinished():
+            _qt_cancel(download)
+        if state == "DownloadInterrupted":
+            logger.warning("appface: a download could not be saved (%s)",
+                           download.interruptReason().name)
+            _qt_download_message(qt, window, f"Could not save {name}\nin {folder}\n\n"
+                                 f"{download.interruptReasonString()}")
+
+    def watch():
+        try:
+            download.state()
+        except RuntimeError:
+            # Destroyed before it finished: it counts as a save that failed.
+            timer.stop()
+            logger.warning("appface: a download was destroyed while it was being saved")
+            _remove_temp_files(download)
+            _saving_done(download, not cancelled.is_set())
+            return
+        finished()
+        with _saving_lock:
+            wanted = download in _cancel_requested
+            proceed = _question_wanted.pop() if _question_wanted else None
+            _question_wanted.clear()
+        if proceed is not None:
+            _ask_before_closing(window.uid, proceed)
+        if wanted:
+            _qt_cancel(download)
+
+    download.setDownloadDirectory(folder)
+    download.setDownloadFileName(name)
+    download.isFinishedChanged.connect(finished)
+    with _saving_lock:
+        _saving[download] = name
+    timer.timeout.connect(watch)
+    timer.start(_QT_WATCH_MS)
+    download.accept()
+
+
+def _remove_partial(path: str) -> None:
+    """Remove a file of a cancelled download, when it is still there."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logger.warning("appface: a cancelled download's partial file could not be "
+                       "removed (%s, errno %s)", type(e).__name__, e.errno)
+
+
+def _fix_qt_downloads() -> str:
+    """Make pywebview's Qt backend save downloads.
+
+    Its handler calls ``setPath``, which PyQt6's download request does not
+    have, so every download is dropped. Replaces
+    BrowserView.on_download_requested by one that offers the file's name in a
+    save dialog, writes it where the user chose and shows why a write failed.
+    Idempotent. Returns "" when the handler is in place and a short reason when
+    it could not be installed; never raises. Call before webview.start(), on
+    the thread that imports the Qt backend."""
+    try:
+        qt: Any = importlib.import_module("webview.platforms.qt")
+        if not getattr(qt, "is_webengine", False):
+            return "the Qt backend is not QtWebEngine"
+        view_cls = qt.BrowserView
+        if getattr(view_cls, _QT_DOWNLOAD_MARK, False):
+            return ""
+        for needed in (view_cls.on_download_requested, qt.QFileDialog,
+                       qt.QMessageBox, qt.QtCore):
+            if needed is None:
+                raise AttributeError("the Qt backend lacks a download part")
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+    def _on_download(self, download):
+        try:
+            _qt_save_download(qt, self, download)
+        except Exception as e:
+            # Logs the exception type and errno only.
+            logger.warning("appface: a download could not be saved (%s, errno %s)",
+                           type(e).__name__, getattr(e, "errno", None))
+            try:
+                if download.state().name == "DownloadRequested":
+                    _temp_files.pop(download, None)
+                    download.cancel()
+                _qt_download_message(qt, self, "Could not save the file.")
+            except Exception as again:
+                logger.warning("appface: the download failure could not be shown (%s)",
+                               type(again).__name__)
+
+    view_cls.on_download_requested = _on_download
+    setattr(view_cls, _QT_DOWNLOAD_MARK, True)
+    return ""
+
+
+def _still_saving_text(names: list[str]) -> str:
+    """The question's sentence for the files *names* still being written."""
+    if len(names) == 1:
+        return f"{names[0]} is still being saved."
+    return f"{', '.join(names[:-1])} and {names[-1]} are still being saved."
+
+
+# The open "still being saved" question of the app window: [box, timer, proceed],
+# or None.
+_close_question: Optional[list] = None
+
+
+def _ask_before_closing(window_uid: str, proceed: Callable[[], None]) -> None:
+    """Ask in the app window *window_uid* whether to wait for the files being
+    written or to quit anyway, without blocking the window. *proceed* runs once
+    nothing is being written any more: after the saves completed (Wait, or no
+    answer) or after they were cancelled (Quit anyway), or at once when nothing
+    is being written now. A save that fails closes the question and *proceed*
+    does not run. One question at a time: asking again while it is open, or after
+    Wait, shows the same question and the newest *proceed* replaces the earlier
+    one. Call on the Qt thread."""
+    global _close_question
+    if _close_question is not None:
+        _close_question[2] = proceed
+        _close_question[0].show()
+        _close_question[0].raise_()
+        return
+    names, failed_before = saving_files()
+    if not names:
+        proceed()
+        return
+    qt: Any = importlib.import_module("webview.platforms.qt")
+    window = qt.BrowserView.instances[window_uid]
+    box = qt.QMessageBox(qt.QMessageBox.Icon.Question, window.windowTitle(),
+                         _still_saving_text(names), parent=window)
+    box.setTextFormat(qt.QtCore.Qt.TextFormat.PlainText)
+    wait = box.addButton("Wait", qt.QMessageBox.ButtonRole.AcceptRole)
+    quit_anyway = box.addButton("Quit anyway", qt.QMessageBox.ButtonRole.DestructiveRole)
+    box.setEscapeButton(wait)
+
+    def cancel_all():
+        with _saving_lock:
+            downloads = list(_saving)
+        for download in downloads:
+            _qt_cancel(download)
+
+    quit_anyway.clicked.connect(cancel_all)
+    timer = qt.QtCore.QTimer(window)
+
+    def look():
+        global _close_question
+        names_left, failed = saving_files()
+        if names_left and failed == failed_before:
+            return
+        timer.stop()
+        box.hide()
+        asked, _close_question = _close_question, None
+        if failed == failed_before and asked is not None:
+            asked[2]()
+
+    timer.timeout.connect(look)
+    _close_question = [box, timer, proceed]
+    box.show()
+    timer.start(_QT_WATCH_MS)
+
+
 def _is_network_path(path: str) -> bool:
     """Whether *path* is on a network location (a UNC path or a mapped network
     drive). Windows only; False elsewhere or when the drive type is unknown."""
@@ -466,14 +872,21 @@ def run_native_window(url: str, name: str = "LocaLM", *,
         return False
 
     hidden_by_user = threading.Event()
-    if hide_on_close:
-        _native_window_may_really_close.clear()
+    _native_window_may_really_close.clear()
 
-        def _on_closing():
-            # False vetoes the close (args.Cancel = True), matching the
-            # WM_DELETE_WINDOW override used elsewhere in this module.
-            if _native_window_may_really_close.is_set():
-                return True
+    def _quit_and_close():
+        _native_window_may_really_close.set()
+        if hide_on_close and on_quit is not None:
+            # Off the closing-event's own thread, so the close is not blocked.
+            threading.Thread(target=on_quit, daemon=True).start()
+        window.destroy()
+
+    def _on_closing():
+        # False vetoes the close (args.Cancel = True), matching the
+        # WM_DELETE_WINDOW override used elsewhere in this module.
+        if _native_window_may_really_close.is_set():
+            return True
+        if hide_on_close:
             try:
                 from localm.config import load_config
                 quit_on_close = bool(
@@ -482,17 +895,23 @@ def run_native_window(url: str, name: str = "LocaLM", *,
                 logger.debug("appface: reading desktop_window_quit_on_close "
                              "failed, defaulting to hide", exc_info=True)
                 quit_on_close = False
-            if quit_on_close:
-                if on_quit is not None:
-                    # Off the closing-event's own thread, so the close is not
-                    # blocked.
-                    threading.Thread(target=on_quit, daemon=True).start()
-                return True   # allow the real close - the app is stopping
-            hidden_by_user.set()
-            window.hide()
-            return False
+            if not quit_on_close:
+                hidden_by_user.set()
+                window.hide()
+                return False
+        if saving_files()[0]:
+            try:
+                _ask_before_closing(window.uid, _quit_and_close)
+                return False
+            except Exception as e:
+                logger.warning("appface: could not ask about the file being saved "
+                               "(%s); closing", type(e).__name__)
+        if hide_on_close and on_quit is not None:
+            # Off the closing-event's own thread, so the close is not blocked.
+            threading.Thread(target=on_quit, daemon=True).start()
+        return True   # allow the real close
 
-        window.events.closing += _on_closing
+    window.events.closing += _on_closing
 
     loaded = {"v": False}
     loop_ended = threading.Event()
@@ -533,6 +952,11 @@ def run_native_window(url: str, name: str = "LocaLM", *,
         if menu_problem:
             logger.warning("appface: the app window has no right-click menu (%s); "
                            "Ctrl+C, Ctrl+V and Ctrl+A still work in it", menu_problem)
+        saving_problem = _fix_qt_downloads()
+        if saving_problem:
+            logger.warning("appface: the app window cannot save downloads (%s); "
+                           "the Export button and other file saves will do "
+                           "nothing in it", saving_problem)
     download_problem = _allow_window_downloads(webview)
     if download_problem:
         logger.warning("appface: downloads could not be enabled in the app "
@@ -558,6 +982,8 @@ def run_native_window(url: str, name: str = "LocaLM", *,
             return False
         finally:
             _native_window = None
+            for download in list(_temp_files):
+                _remove_temp_files(download)
         # Re-reads the event for a page that loaded since the helper last looked.
         return loaded["v"] or bool(window.events.loaded.wait(timeout=0))
     finally:

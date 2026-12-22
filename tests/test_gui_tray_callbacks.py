@@ -12,6 +12,7 @@ and leaves the real per-instance marker armed. _do_restart also loses its port,
 letting the re-exec'd server land on a different one.
 """
 
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -21,6 +22,26 @@ from localm.plugins.gui.cli import _tray_callbacks
 def _app(instance_id="abc123", instance_port=8642):
     return SimpleNamespace(state=SimpleNamespace(
         instance_id=instance_id, instance_port=instance_port))
+
+
+def test_stop_and_restart_wait_for_a_file_the_window_is_saving(monkeypatch):
+    from localm import appface
+    held = []
+    monkeypatch.setattr(appface, "quit_when_saved",
+                        lambda proceed: held.append(proceed) or True)
+    hs = MagicMock()
+    on_restart, on_stop = _tray_callbacks(MagicMock(), hs)
+    on_restart()
+    on_stop()
+    hs._do_restart.assert_not_called()
+    hs._do_shutdown.assert_not_called()
+    for proceed in held:
+        proceed()
+    for thread in threading.enumerate():
+        if thread is not threading.current_thread() and thread.daemon:
+            thread.join(timeout=2)
+    hs._do_restart.assert_called_once()
+    hs._do_shutdown.assert_called_once()
 
 
 def test_on_restart_forwards_the_real_instance_id_and_port():

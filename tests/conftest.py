@@ -546,6 +546,11 @@ def _installs_into_this_interpreter(cmd):
         return None
 
     head = _stem(argv[0])
+    # A launcher of localm.selfcmd reads as the plain ``-m`` run it stands for.
+    if len(argv) > 3 and argv[1] == "-c" and "runpy.run_module" in argv[2]:
+        argv = [argv[0], "-m", *argv[3:]]
+    while len(argv) > 1 and argv[1] in ("-P", "-I"):
+        argv = [argv[0], *argv[2:]]
     rest = [a.lower() for a in argv[1:]]
     target = None
     bare = os.path.dirname(argv[0]) == ""     # found via PATH, not a real path

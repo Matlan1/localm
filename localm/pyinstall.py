@@ -96,8 +96,11 @@ def _option_value(args: list, i: int, names: tuple):
 
 def requirement_files(cmd: Iterable) -> list:
     """The requirement and constraint file arguments (``-r`` / ``--requirement``
-    / ``-c`` / ``--constraint``) of the install command *cmd*, as written."""
+    / ``-c`` / ``--constraint``) of the install command *cmd*, as written. What stands
+    before its ``pip`` word belongs to the program that runs pip and is not read."""
     args = [str(a) for a in cmd]
+    if "pip" in args:
+        args = args[args.index("pip"):]
     return [v for i in range(len(args))
             if (v := _option_value(args, i, _REQ_OPTIONS)) is not None]
 

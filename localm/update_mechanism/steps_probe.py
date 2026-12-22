@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from http.client import HTTPConnection, HTTPException
 from typing import Optional
 
-from . import steps_update
+from . import shared, steps_update
 
 LIMIT_S = 180.0
 _REASON_CHARS = 600
@@ -39,7 +39,8 @@ def probe(python, root, *, version: str, home, env: Mapping, update_id: str = ""
         return _version_of(python, root, version=version, env=child_env, flags=flags,
                            limit_s=limit_s)
     try:
-        proc = subprocess.Popen([str(python), "-m", "localm", "_update-probe"], cwd=str(root),
+        proc = subprocess.Popen(shared.selfcmd.argv("_update-probe", python=str(python)),
+                                cwd=str(root),
                                 env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                 errors="replace", **flags)
@@ -86,7 +87,7 @@ def _version_of(python, root, *, version: str, env: Mapping, flags: dict,
                 limit_s: float) -> Optional[str]:
     """:func:`probe` of a release without ``_update-probe``."""
     try:
-        done = subprocess.run([str(python), "-m", "localm", "--version"], cwd=str(root),
+        done = subprocess.run(shared.selfcmd.argv("--version", python=str(python)), cwd=str(root),
                               env=dict(env), stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, encoding="utf-8", errors="replace",
                               timeout=limit_s, **flags)

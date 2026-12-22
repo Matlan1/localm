@@ -24,13 +24,15 @@ on:
   #   workflow_dispatch   runs the matrix unconditionally, plus every
   #                  mutation shard (and so the mutation-test gate); never on
   #                  push.
-  #   schedule       two crons. The nightly one ("23 3 * * *") runs test,
-  #                  gui-tests, optional-stacks, lint, voice-stack and
-  #                  proxy-tests on master. The weekly one ("37 6 * * 1") runs
-  #                  those plus every job that is weekly only: the mutation
-  #                  shards and gate, abi-check, web-search-canary and the two
-  #                  pin checks. A weekly-only job tests
-  #                  github.event.schedule == '37 6 * * 1'.
+  #   schedule       two crons, on master. The nightly one
+  #                  ("23 3 * * 0,2-6", every day but Monday) runs test,
+  #                  gui-tests, optional-stacks, lint, voice-stack, proxy-tests
+  #                  and native-decode, and only when the changes job finds
+  #                  something new to test. The weekly one ("37 6 * * 1",
+  #                  Monday) always runs those plus every job that is weekly
+  #                  only: the mutation shards and gate, abi-check,
+  #                  web-search-canary and the two pin checks. A weekly-only job
+  #                  tests github.event.schedule == '37 6 * * 1'.
   #
   # THE LABEL GATE IS THE WHOLE MECHANISM. Do not remove the `full-ci`
   # condition on the test job and do not widen the push paths filter; either
@@ -57,7 +59,7 @@ on:
     types: [opened, synchronize, reopened, labeled]
   push:
     # NARROW, DELIBERATE EXCEPTION to the no-automatic-CI policy above,
-    # decided 2026-08-19: schedule (weekly) + a paths filter on
+    # decided 2026-08-19: the scheduled runs + a paths filter on
     # localm/inference/backends/llamacpp/** and localm/setup_llama/** +
     # workflow_dispatch. NOT on every push.
     #
@@ -105,8 +107,9 @@ on:
     # of the ABI-drift check and of the mutation gate. The minute stays off
     # the top of the hour, where GitHub drops scheduled runs under load. (#860)
     - cron: "37 6 * * 1"
-    # Nightly, 03:23 UTC, on master: test, gui-tests, optional-stacks and lint.
-    - cron: "23 3 * * *"
+    # 03:23 UTC, every day but Monday, on master: the test jobs, behind the
+    # changes job.
+    - cron: "23 3 * * 0,2-6"
 
 concurrency:
   # Supersede a run whose commit has already been replaced by a newer push to
@@ -135,6 +138,29 @@ permissions:
   contents: read
 
 jobs:
+  # Says run=false when nothing this workflow tests changed since its last
+  # green scheduled run. Skipped on every other trigger, which leaves the jobs
+  # behind it running.
+  changes:
+    name: anything new to test?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'schedule' && github.event.schedule == '23 3 * * 0,2-6'
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/schedule_gate.py --workflow ci.yml
+
   # The test matrix is split in two. test-shard runs one slice of the suite per
   # (OS, shard) job; test gathers the slices of one OS, checks they cover the
   # suite exactly once, and gates on the COMBINED coverage. tests/_shard.py
@@ -149,10 +175,11 @@ jobs:
     # A wedged pytest run makes no progress and never exits, so without this the
     # job holds a runner for GitHub's 360-minute default.
     timeout-minutes: 45
+    needs: changes
     if: >-
+      !cancelled() && needs.changes.outputs.run != 'false' &&
       github.event_name != 'push' &&
-      (github.event_name != 'pull_request' ||
-       contains(github.event.pull_request.labels.*.name, 'full-ci'))
+      (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     strategy:
       # Do not cancel the other OS on the first failure: a Linux-only break is
       # exactly the signal this matrix exists to surface, so let Windows finish.
@@ -247,15 +274,14 @@ jobs:
     # process spawning) must be caught here, not by a user on the other OS.
     name: lint + hygiene + tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    needs: [test-shard]
+    needs: [changes, test-shard]
     timeout-minutes: 20
     # Runs after a shard failed so the report still names what ran. See
     # test_the_test_job_cannot_pass_over_a_failed_shard.
     if: >-
-      !cancelled() &&
+      !cancelled() && needs.changes.outputs.run != 'false' &&
       github.event_name != 'push' &&
-      (github.event_name != 'pull_request' ||
-       contains(github.event.pull_request.labels.*.name, 'full-ci'))
+      (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     strategy:
       fail-fast: false
       matrix:
@@ -380,7 +406,10 @@ jobs:
     # scope step below: every repository file a tests-js test reads, checked by
     # test_every_file_a_gui_test_reads_is_inside_the_gui_tests_scope), the
     # Windows host skips its steps.
-    if: github.event_name != 'push'
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.run != 'false' &&
+      github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -438,7 +467,10 @@ jobs:
     runs-on: ubuntu-latest
     # Cheap and independent of the Python suite: runs on every PR, not only
     # under the `full-ci` label that gates the two-platform test matrix.
-    if: github.event_name != 'push'
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.run != 'false' &&
+      github.event_name != 'push'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -475,6 +507,21 @@ jobs:
             echo "::error::The baseline lists type errors that no longer occur. Run basedpyright and commit .github/basedpyright-baseline.json."
             exit 1
           }
+
+      # The Linux app window's downloads, in a real QtWebEngine window on Qt's
+      # offscreen platform. The desktop extra installed above carries Qt; these
+      # are system libraries it loads. LOCALM_REQUIRE_OPTIONAL turns a skip for
+      # a missing package into a failure.
+      - name: Linux app window downloads (real Qt window)
+        env:
+          LOCALM_REQUIRE_OPTIONAL: "*"
+          QTWEBENGINE_DISABLE_SANDBOX: "1"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libfontconfig1 \
+            libxkbcommon0 libxkbfile1 libdbus-1-3 libnss3 libasound2t64 libxcomposite1 \
+            libxdamage1 libxrandr2 libxtst6 libxi6
+          python -m pytest tests/test_appface_qt_downloads_window.py -q -rs -m "not integration"
 
       # Static analysis of the workflow files themselves. --offline keeps it
       # free of network and of any token. It exits non-zero rather than
@@ -1276,10 +1323,10 @@ jobs:
     name: update proxy tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    needs: changes
     if: >-
-      github.event_name == 'pull_request' ||
-      github.event_name == 'schedule' ||
-      github.event_name == 'workflow_dispatch'
+      !cancelled() && needs.changes.outputs.run != 'false' &&
+      (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     steps:
       # fetch-depth: 2 so a pull request's merge commit has its base as HEAD^1.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -1324,10 +1371,10 @@ jobs:
     name: native decode (${{ matrix.os }}, real GGUF through the slot scheduler)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    needs: changes
     if: >-
-      github.event_name == 'pull_request' ||
-      github.event_name == 'schedule' ||
-      github.event_name == 'workflow_dispatch'
+      !cancelled() && needs.changes.outputs.run != 'false' &&
+      (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:
@@ -1427,10 +1474,10 @@ jobs:
     name: voice stack (real decode, newest allowed PyAV and faster-whisper)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    needs: changes
     if: >-
-      github.event_name == 'pull_request' ||
-      github.event_name == 'schedule' ||
-      github.event_name == 'workflow_dispatch'
+      !cancelled() && needs.changes.outputs.run != 'false' &&
+      (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     steps:
       # fetch-depth: 2 so a pull request's merge commit has its base as HEAD^1.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -1514,10 +1561,10 @@ jobs:
     name: optional stacks (tests that need torch, transformers, ... must run, not skip)
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    needs: changes
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'schedule' ||
-      github.event_name == 'pull_request'
+      !cancelled() && needs.changes.outputs.run != 'false' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'pull_request')
     env:
       LOCALM_REQUIRE_OPTIONAL: torch,transformers,tokenizers,accelerate,psutil,PIL,pypdf,numpy,soundfile,av,packaging,xgrammar
     steps:

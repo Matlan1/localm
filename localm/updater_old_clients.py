@@ -1148,7 +1148,7 @@ def _says_version(python: str, root, version: str, env: dict) -> Optional[str]:
     import subprocess
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
-        done = subprocess.run([python, "-m", "localm", "--version"], cwd=str(root), env=env,
+        done = subprocess.run([python, "-P", "-m", "localm", "--version"], cwd=str(root), env=env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=_VERSION_LIMIT_S,
                               **flags)
@@ -1211,7 +1211,7 @@ def start_previous(root, *, old: str, argv: list, say: Say, warn: Say, marker: s
         say(f"localm already answers on port {port}, so it was not started again.")
         return 0
     say(f"Starting localm {old} with the same command: localm {' '.join(argv)}".rstrip())
-    return _run([program, "-m", "localm", *argv], env, os.getcwd(), warn)
+    return _run([program, "-P", "-m", "localm", *argv], env, os.getcwd(), warn)
 
 
 def _port_of(argv: list) -> Optional[int]:
@@ -1387,7 +1387,7 @@ def _start_after_watchdogs(payload: dict) -> int:
                               program=program, port=port)
     say(f"The update watchdog of localm {old} did not put localm {old} back; starting localm "
         f"{installed or new} again with the same command.")
-    return _run([program, "-m", "localm", *argv], _env(marker), os.getcwd(), say)
+    return _run([program, "-P", "-m", "localm", *argv], _env(marker), os.getcwd(), say)
 
 
 def _starter_main() -> int:

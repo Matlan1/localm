@@ -220,7 +220,7 @@ def test_a_saved_report_that_is_not_utf8_is_a_read_error(client):
     ("# My own heading\nbody", "My own heading"),
     ("no heading at all\n", "user-reported issue"),
     ("# localm bug report:   \n", "user-reported issue"),
-    ("# localm bug report: " + "x" * 300, "x" * 120),
+    ("# localm bug report: " + "x" * 300, "x" * 117 + "..."),
 ])
 def test_report_title_from_markdown(text, title):
     assert bugreport.report_title_from_markdown(text) == title

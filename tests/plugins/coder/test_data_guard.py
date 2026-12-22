@@ -79,6 +79,7 @@ def _shell(cmd: str, cwd: Path, home: Path):
     ("localm key rm abc123 --yes", "localm key"),
     ("localm key show --reveal", "localm key"),
     ("python -m localm key generate", "localm key"),
+    ("python -P -m localm key generate", "localm key"),
     ("uv run localm config require_auth false", "localm config"),
     ("localm --debug config bind_host 0.0.0.0", "localm config"),
     ("localm config anthropic_api_key", "localm config"),

@@ -463,6 +463,7 @@ async function runMusicJob(start) {
       player.controls = true;
       player.style.width = "100%";
       reportMediaLoadFailure(player, t("music.mediaWhat"));
+      player.dataset.downloadName = end.result;
       player.src = await fetchImageURL(
         "/api/music/file/" + encodeURIComponent(end.result));
       $("music-result").appendChild(player);

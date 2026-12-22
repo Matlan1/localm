@@ -139,6 +139,29 @@ def register(app: FastAPI, ctx) -> None:
                          instance_id=getattr(app.state, "instance_id", None))
         return {"restarting": True}
 
+    @app.get("/v1/server/saving", dependencies=[Depends(_hs._require_auth)])
+    async def server_saving_ep(request: Request):
+        """The files localm's app window is writing right now, asked before
+        stopping, restarting or updating: ``{"count": n, "failed": k}``, with
+        ``files`` (their names) for a caller that may stop the server
+        (config:write). ``failed`` counts the writes that failed since the server
+        started, so a caller that waits can tell a finished save from a failed
+        one. Without an app window both are 0."""
+        from localm import appface
+        names, failed = appface.saving_files()
+        reply: dict = {"count": len(names), "failed": failed}
+        if _hs.caller_grants(request, scopes.CONFIG_WRITE):
+            reply["files"] = names
+        return reply
+
+    @app.post("/v1/server/saving/cancel",
+              dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
+    async def server_saving_cancel_ep():
+        """Cancel every file localm's app window is writing and remove the
+        partial files. Returns ``{"count": n}``, the files still being written."""
+        from localm import appface
+        return {"count": await run_in_threadpool(appface.cancel_saving)}
+
     @app.get("/v1/server/stall-stacks",
              dependencies=[Depends(require_scope(scopes.ADMIN))])
     async def server_stall_stacks_ep():

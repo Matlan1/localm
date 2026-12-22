@@ -87,7 +87,7 @@ SECRET_KEY=<redacted> key=visible monkey=visible
 ```
 
 ## Server stall (the server stopped answering)
-The stall watch recorded this when the server froze: what it was doing, whether the process itself kept running, the memory, paging and GPU state of the PC, the log lines around it, and every thread's stack (the event loop thread first; threads with the same stack are grouped):
+The stall watch recorded this when the server froze: what it was doing, whether the process itself kept running, the memory, paging and GPU state of the PC, the log lines around it, and every thread's stack (the event loop thread first; idle threads in one line each):
 ```
 Thread 0x0001 (most recent call first):
   File "~/models/private-model.gguf", line 5 in wait

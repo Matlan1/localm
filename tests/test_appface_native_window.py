@@ -427,17 +427,25 @@ def test_run_native_window_allows_close_and_calls_on_quit_when_setting_is_on(mon
     window.hide.assert_not_called()
 
 
-def test_run_native_window_hide_on_close_false_skips_the_veto_entirely(monkeypatch):
+def test_run_native_window_hide_on_close_false_closes_without_hiding(monkeypatch):
     """The attach-path shape: this process owns no server to keep alive, so
-    its window must just close normally - no hide, no config lookup, no
-    on_quit registration at all."""
+    its window just closes - no hide, no config lookup, no on_quit."""
     monkeypatch.delitem(sys.modules, "pytest", raising=False)
     fake, window = _fake_webview(loaded=True, start_sleep=0.05)
     monkeypatch.setitem(sys.modules, "webview", fake)
 
-    appface.run_native_window("http://127.0.0.1:8642/", hide_on_close=False)
+    quit_called = threading.Event()
+    monkeypatch.setattr("localm.config.load_config",
+                        lambda: {"desktop_window_mode": "auto"})
+    appface.run_native_window("http://127.0.0.1:8642/", hide_on_close=False,
+                              on_quit=quit_called.set)
+    monkeypatch.setattr("localm.config.load_config",
+                        lambda: pytest.fail("the close must not read the config"))
 
-    assert window.events.closing.handlers == []
+    [handler] = window.events.closing.handlers
+    assert handler() is True
+    window.hide.assert_not_called()
+    assert not quit_called.wait(timeout=0.2)
 
 
 def test_run_native_window_returns_false_and_never_raises_when_create_window_fails(monkeypatch):
@@ -914,7 +922,7 @@ def test_a_pywebview_without_the_download_setting_still_opens_the_window(
 
     with caplog.at_level(logging.WARNING, logger="localm"):
         assert appface.run_native_window("http://127.0.0.1:8642/") is True
-    assert any("download" in r.getMessage().lower() for r in caplog.records
+    assert any("downloads could not be enabled" in r.getMessage() for r in caplog.records
                if r.levelno >= logging.WARNING)
 
 

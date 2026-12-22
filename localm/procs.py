@@ -72,6 +72,11 @@ _CONSOLE_HOSTS = frozenset({"conhost.exe", "openconsole.exe"})
 #: The browser process of localm's own app window.
 _APP_WINDOW = "msedgewebview2.exe"
 _POSIX_GRACE_S = 5.0
+#: The module of the process that ends what the coder's MCP servers started once the
+#: coder has ended.
+WATCHER_MODULE = "localm.plugins.coder.mcp_watch"
+#: How long :func:`end_others` leaves that process to do so once nothing else is left.
+_WATCHER_GRACE_S = 5.0
 #: How long a file that cannot be read is tried again.
 _PATIENCE_S = 2.0
 
@@ -708,6 +713,22 @@ def start(args, *, purpose: str, **kwargs):
     return proc
 
 
+def record(pid: int, *, purpose: str):
+    """Record the running process *pid*, a program of localm that this process started
+    through another one and that does not import localm, as *purpose* (see
+    :func:`start`). Returns its :class:`Entry`, or None when this process keeps no
+    records or *pid* does not run."""
+    me = current()
+    if me is None:
+        return None
+    row = _process(pid)
+    if not row or row == _UNKNOWN:
+        return None
+    entry = Entry(pid, _text(row[1]), purpose, me.key)
+    _write(_PLACE, entry, replace=False)
+    return entry
+
+
 def _own_children() -> set:
     table = _table()
     return {(pid, _text(row[1])) for pid, row in table.items() if row[0] == os.getpid()}
@@ -1333,7 +1354,10 @@ def end_others(install=None, *, timeout: float = 20.0,
     localm command that waits for this one among them), what this one started, and
     *spare* (entries or pids, or a function that gets the entries of all running processes,
     oldest first, and says which). What any other spared process started is not spared.
-    Watchdogs end first. A process that starts meanwhile is
+    Watchdogs end first. An MCP process watcher (:data:`WATCHER_MODULE`) is left to do
+    its work and end by itself; it is ended only if it still runs
+    :data:`_WATCHER_GRACE_S` after everything else has gone, or through most of
+    *timeout*. A process that starts meanwhile is
     ended as well, unless its starter was ended in the same moment and it has no file:
     then nothing names it. A process whose file cannot be read is waited for through most
     of *timeout* and then ended alone: what it started may be a program of the user.
@@ -1347,7 +1371,7 @@ def end_others(install=None, *, timeout: float = 20.0,
     install = os.fspath(install or root())
     if not _folder(install)[0]:
         return []
-    begun = time.monotonic()
+    begun = quiet = time.monotonic()
     asked: dict = {}
     me = os.getpid()
     while True:
@@ -1362,8 +1386,16 @@ def end_others(install=None, *, timeout: float = 20.0,
             spared.update(_starters(pid, install, table))
         rest = [e for e in entries if e.pid not in spared]
         now = time.monotonic()
+        # A watcher and the venv program that ends it when it is ended.
+        held = {e.pid for e in rest if e.purpose == WATCHER_MODULE}
+        for pid in tuple(held):
+            held.update(_starters(pid, install, table))
+        if any(e.pid not in held for e in rest):
+            quiet = now
+        if now - quiet >= _WATCHER_GRACE_S or now - begun >= 0.7 * timeout:
+            held = set()
         for entry in sorted(rest, key=lambda e: "watchdog" not in e.purpose):
-            if entry.users is None and now - begun < 0.7 * timeout:
+            if entry.pid in held or (entry.users is None and now - begun < 0.7 * timeout):
                 continue
             first = asked.setdefault(entry.key, now)
             _end(entry, now - first >= _POSIX_GRACE_S)
@@ -1378,3 +1410,187 @@ def end_others(install=None, *, timeout: float = 20.0,
                 entry.in_the_way += ({"path": path, "pid": entry.pid, "name": name},)
             return rest
         time.sleep(0.1)
+
+# --------------------------------------------------------------------------- #
+#  What a child of this process has started                                    #
+# --------------------------------------------------------------------------- #
+
+def key_of(pid: int):
+    """``(pid, start)`` of the running process *pid*, or None when it is not running
+    or the system does not say."""
+    row = _process(pid)
+    if not row or row == _UNKNOWN:
+        return None
+    return (pid, _text(row[1]))
+
+
+class Descendants:
+    """A program this process started and every process below it, to be ended with it.
+
+    *root* is its :func:`key_of`. *session* is its session off Windows (read from
+    the system when not given). Members are remembered, so one whose parent has
+    ended since is still ended. Each process is named by pid and start time, so a
+    reused pid is never reached.
+
+    What a member left behind when it ended is found too: on Windows because a
+    handle to each member is held until its children are members, so no other
+    process gets its pid; off Windows when the root leads a process group, by
+    that group. A member that has ended and been looked at is dropped. After
+    :meth:`close` nothing is added. Threads may share one object."""
+
+    def __init__(self, root: tuple, session=None) -> None:
+        import threading
+        self.root = root
+        self.members: set = set()
+        self.closed = False
+        self._lock = threading.Lock()
+        self._handles: dict = {}
+        self.group = False
+        if sys.platform != "win32":
+            try:
+                self.group = os.getpgid(root[0]) == root[0]
+            except OSError:
+                pass
+        if session is None:
+            session = 0
+            if sys.platform != "win32":
+                try:
+                    session = os.getsid(root[0])
+                except OSError:
+                    pass
+        self.session = session
+        self.add(root)
+
+    def add(self, key: tuple) -> bool:
+        """Remember the process *key*; False when it already is a member or the
+        object is closed."""
+        with self._lock:
+            if self.closed or key in self.members:
+                return False
+            self.members.add(key)
+            if sys.platform == "win32":
+                handle = _win_open(key[0], 0x1000)      # QUERY_LIMITED_INFORMATION
+                if handle:
+                    row = _win_row(handle)
+                    if row != _UNKNOWN and _text(row[1]) == key[1]:
+                        self._handles[key] = handle
+                    else:
+                        _win_close(handle)
+            return True
+
+    def close(self) -> None:
+        """Release what the object holds of the system."""
+        with self._lock:
+            self.closed = True
+            while self._handles:
+                _win_close(self._handles.popitem()[1])
+
+    def refresh(self) -> None:
+        """Add every process that now runs below a member. Raises OSError when the
+        processes of this system cannot be listed."""
+        table = _table()
+        children = _children(table)
+        root, since = self.root[0], _number(self.root[1])
+        todo = [pid for pid, start in tuple(self.members)
+                if _state(pid, start, table) is True]
+
+        def add(pid: int) -> None:
+            if pid != os.getpid() and self.add((pid, _text(table[pid][1]))):
+                todo.append(pid)
+
+        # The start time of each member that has ended and whose pid is still held.
+        ended = {pid: _number(start) for pid, start in tuple(self._handles) if pid not in table}
+        if ended:
+            for pid, row in table.items():
+                began = ended.get(row[0])
+                if began is not None and row[1] >= began:
+                    add(pid)
+        # The group is the root's only while no other process has the root's pid.
+        if self.group and since is not None and (
+                root not in table or _text(table[root][1]) == self.root[1]):
+            found = root in table
+            for pid, row in table.items():
+                try:
+                    if pid != root and os.getpgid(pid) == root:
+                        found = True
+                        if row[1] >= since:
+                            add(pid)
+                except OSError:
+                    continue
+            if not found:       # an empty group: the number is free for another
+                self.group = False
+        while todo:
+            above = todo.pop()
+            for pid in children.get(above, ()):
+                if pid in table and above in table and _proven(above, pid, table):
+                    add(pid)
+        # A member that had ended when the processes were listed starts nothing
+        # more, and what it started is a member now.
+        for key in tuple(self.members):
+            row = table.get(key[0])
+            if key != self.root and (row is None or _text(row[1]) != key[1]) \
+                    and _state(key[0], key[1], table) is False:
+                self._drop(key)
+
+    def _drop(self, key: tuple) -> None:
+        with self._lock:
+            self.members.discard(key)
+            handle = self._handles.pop(key, None)
+            if handle:
+                _win_close(handle)
+
+    def doomed(self) -> "builtins.list[tuple]":
+        """The running members to end: all but a program that was opened for the
+        user and what that started. Such a program is, on Windows, one that shows a
+        window, and elsewhere one in a session of its own. The root is never spared.
+        Raises OSError when the processes of this system cannot be listed."""
+        table = _table()
+        alive_ = {pid: start for pid, start in tuple(self.members)
+                  if _state(pid, start, table) is True}
+        windows = _win_windows() if sys.platform == "win32" else None
+        session = self.session
+        if sys.platform != "win32" and self.root[0] in alive_:
+            try:
+                session = os.getsid(self.root[0])
+            except OSError:
+                pass
+
+        def for_user(pid: int) -> bool:
+            if sys.platform == "win32":
+                return windows is not None and pid in windows
+            try:
+                return bool(session) and os.getsid(pid) != session
+            except OSError:
+                return False
+
+        out = []
+        for pid, start in alive_.items():
+            at, spared = pid, False
+            while at != self.root[0]:
+                if for_user(at):
+                    spared = True
+                    break
+                above = table[at][0] if at in table else 0
+                if above not in alive_ or above not in table or not _proven(above, at, table):
+                    break
+                at = above
+            if not spared:
+                out.append((pid, start))
+        return out
+
+    def end(self, grace: float = 1.0) -> None:
+        """End the doomed members (:meth:`doomed`): at once on Windows, elsewhere
+        with SIGTERM and, *grace* seconds later, SIGKILL. Raises OSError when the
+        processes of this system cannot be listed."""
+        import time
+        doomed = self.doomed()
+        for pid, start in doomed:
+            _end(Entry(pid, start, "tool"), False)
+        if sys.platform == "win32":
+            return
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline and any(_state(*k) is True for k in doomed):
+            time.sleep(0.02)
+        for pid, start in doomed:
+            if _state(pid, start) is True:
+                _end(Entry(pid, start, "tool"), True)

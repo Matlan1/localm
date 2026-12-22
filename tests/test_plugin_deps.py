@@ -277,7 +277,7 @@ def test_run_pip_never_runs_a_bare_uv_when_none_is_found(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     ok, _out = deps._run_pip(["x>=1"], on_progress=lines.append)
     assert ok is True and len(calls) == 1
-    assert calls[0][0] == sys.executable and calls[0][1:3] == ["-m", "pip"]
+    assert calls[0][0] == sys.executable and calls[0][1:4] == ["-P", "-m", "pip"]
     assert any("uv not found" in line for line in lines)
 
 

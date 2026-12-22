@@ -2012,7 +2012,7 @@ def _ask_torch_probe_child(timeout: float) -> Optional[list]:
     active. How long the child took is logged at debug level, whatever it
     answered."""
     import subprocess
-    from localm import comgr_temp
+    from localm import comgr_temp, selfcmd
     from localm._mp_spawn import interpreter_for_localm_children
     comgr_temp.watch()
     started = time.monotonic()
@@ -2021,8 +2021,8 @@ def _ask_torch_probe_child(timeout: float) -> Optional[list]:
             if _torch_probe_holds > 0:
                 return None
             proc = subprocess.Popen(
-                [interpreter_for_localm_children(), "-u", "-m",
-                 "localm._torch_gpu_probe"],
+                selfcmd.module_argv("localm._torch_gpu_probe",
+                                    python=interpreter_for_localm_children(), flags=("-u",)),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             _torch_probe_procs.add(proc)

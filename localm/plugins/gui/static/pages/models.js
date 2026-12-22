@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
-import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { bugAttachmentIds, bugAttachmentsBlocked, offerBugLeaveOut, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewFiles, stagedFiles } from "../app/bugreport-attachments.js";
@@ -1970,6 +1970,7 @@ if ($("server-restart")) {
   $("server-restart").onclick = () => {
     confirmDanger(t("settings.server.restartTitle"), t("settings.server.restartBody"),
       t("settings.server.restartConfirm"), async () => {
+        if (!(await okToQuit())) return;
         const before = window.fetchWhoami ? await window.fetchWhoami() : null;
         try {
           const r = await fetch("/v1/server/restart",
@@ -1996,6 +1997,7 @@ if ($("server-shutdown")) {
   $("server-shutdown").onclick = () => {
     confirmDanger(t("settings.server.shutdownTitle"), t("settings.server.shutdownBody"),
       t("settings.server.shutdownConfirm"), async () => {
+        if (!(await okToQuit())) return;
         try {
           const r = await fetch("/v1/server/shutdown",
                                 { method: "POST", headers: authHeaders() });
@@ -2077,6 +2079,8 @@ export async function refreshInstancesCard() {
         t("settings.instances.stopBody", { address: inst.address, dir }),
         t("settings.instances.stop"), async () => {
           stopBtn.disabled = true;
+          const saving = `/api/instances/${encodeURIComponent(inst.instance_id)}/saving`;
+          if (!(await okToQuit(saving))) { stopBtn.disabled = false; return; }
           try {
             const resp = await fetch(
               `/api/instances/${encodeURIComponent(inst.instance_id)}/stop`,
@@ -2581,6 +2585,7 @@ async function _agreeToProcesses(d, out) {
 export async function updateApply() {
   const out = $("update-status"), btn = $("update-apply");
   if (btn) btn.disabled = true;
+  if (!(await okToQuit())) { if (btn) btn.disabled = false; return; }
   if (out) { out.hidden = false; out.textContent = t("settings.update.downloading"); }
   try {
     const before = window.fetchWhoami ? await window.fetchWhoami() : null;
@@ -2684,6 +2689,7 @@ export async function updateListVersions() {
 async function _postSelectedVersion(rel, extra) {
   const out = $("update-version-status"), btn = $("update-install-version");
   if (btn) btn.disabled = true;
+  if (!(await okToQuit())) { if (btn) btn.disabled = false; return; }
   if (out) { out.hidden = false; out.textContent = t("settings.update.installing", { version: rel.version }); }
   try {
     const before = window.fetchWhoami ? await window.fetchWhoami() : null;
@@ -2809,6 +2815,7 @@ export async function updateRollback() {
   confirmDanger(t("settings.rollback.confirmTitle"), t("settings.rollback.confirmBody"),
     t("settings.rollback.confirmLabel"), async () => {
       if (btn) btn.disabled = true;
+      if (!(await okToQuit())) { if (btn) btn.disabled = false; return; }
       if (out) { out.hidden = false; out.textContent = t("settings.rollback.rollingBack"); }
       try {
         const d = await _postRollback(out, {});
@@ -2910,6 +2917,7 @@ window.__localmPartsCheck = updatePartsCheck;
 export async function updateRepair() {
   const out = $("update-repair-status"), btn = $("update-repair");
   if (btn) btn.disabled = true;
+  if (!(await okToQuit())) { if (btn) btn.disabled = false; return; }
   if (out) { out.hidden = false; out.textContent = t("settings.parts.repairing"); }
   try {
     const r = await fetch("/api/update/repair", { method: "POST", headers: authHeaders() });

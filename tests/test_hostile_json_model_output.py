@@ -139,7 +139,7 @@ for line in sys.stdin:
 
 @pytest.mark.parametrize("kind", ["deep", "bigint"])
 def test_mcp_client_reader_survives_hostile_lines_from_the_server(kind, monkeypatch):
-    monkeypatch.setattr("localm.plugins.coder.mcp._INIT_TIMEOUT", 8)
+    monkeypatch.setattr("localm.plugins.coder.mcp._START_TIMEOUT", 8)
     server = MCPServer("hostile", sys.executable, ["-c", _MCP_SERVER, kind])
     try:
         server.start()

@@ -6,7 +6,6 @@ event-loop hang traces matched to a run.
 from __future__ import annotations
 
 import localm.bugreport as _br
-from localm.pathscrub import compact_stack_text
 
 
 # Outer safety cap on how much of the raw log FILE is even read before digesting -
@@ -159,15 +158,42 @@ def _recent_log_tail(home=None, pid=None, max_chars: int = 6000) -> str:
 _HANG_TRACE_MAX_AGE_S = 24 * 3600
 
 
+def _hang_file_texts(home, pid) -> list:
+    """The texts of the hang files of process *pid* under *home* (None: this
+    install's logs folder) no older than ``_HANG_TRACE_MAX_AGE_S``, oldest first."""
+    import time as _time
+    from pathlib import Path as _P
+    if home is None:
+        from localm.debuglog import logs_dir
+        d = logs_dir()
+    else:
+        d = _P(home) / "logs"
+    if not d.is_dir() or pid is None:
+        return []
+    cutoff = _time.time() - _HANG_TRACE_MAX_AGE_S
+    found = sorted((p.stat().st_mtime, p) for p in d.glob(f"hang_*_{pid}.log"))
+    texts = [p.read_text(encoding="utf-8", errors="replace") for at, p in found if at >= cutoff]
+    return [t for t in texts if t.strip()]
+
+
+def run_freezes(home=None, *, pid=None) -> list:
+    """The freezes of process *pid*'s run (``freezes.Freeze``), oldest first; []
+    when none was recorded or its files cannot be read. Never raises."""
+    from localm.bugreport.freezes import parse_freezes
+    try:
+        return parse_freezes(_hang_file_texts(home, pid))
+    except Exception:
+        from localm.debuglog import logger
+        logger.debug("bugreport: the hang files could not be read", exc_info=True)
+        return []
+
+
 def _recent_hang_traces_result(home=None, max_chars: int = 8000, *, pid=None) -> tuple:
-    """The event-loop hang trace captured by the run being reported
-    (``<logs>/hang_<date>_<pid>.log``), if the always-on stall watchdog captured
-    one - every thread's stack at the moment the server froze, which is exactly
-    what diagnoses an intermittent "it hung" report. A trace longer than
-    *max_chars* keeps its first two thirds (where the loop first stuck) and its
-    last third (the evidence block). Frame lines are shortened by
-    pathscrub.compact_stack_text, then home paths are scrubbed. Empty when
-    that run captured no freeze. Never raises.
+    """The freezes captured by the run being reported, from all of its hang files
+    (``<logs>/hang_<date>_<pid>.log``): the newest one with its stacks, cut to
+    about *max_chars*, then one line per earlier freeze
+    (``freezes.render_freezes``). Home paths are scrubbed. Empty when that run
+    captured no freeze. Never raises.
 
     Matched to *pid* - the run this report is about - the same way
     _recent_log_tail already matches its log, and additionally bounded by
@@ -192,31 +218,9 @@ def _recent_hang_traces_result(home=None, max_chars: int = 8000, *, pid=None) ->
     and *trace* is "" (a trace is never returned unscrubbed). Never raises.
     ``_recent_hang_traces`` returns the trace alone."""
     try:
-        import time as _time
-        from pathlib import Path as _P
-        if home is None:
-            from localm.debuglog import logs_dir
-            d = logs_dir()
-        else:
-            d = _P(home) / "logs"
-        if not d.is_dir() or pid is None:
-            return "", ""
-        cutoff = _time.time() - _HANG_TRACE_MAX_AGE_S
-        traces = sorted(
-            (p for p in d.glob(f"hang_*_{pid}.log") if p.stat().st_mtime >= cutoff),
-            key=lambda p: p.stat().st_mtime, reverse=True)
-        if not traces:
-            return "", ""
-        text = traces[0].read_text(encoding="utf-8", errors="replace").strip()
-        if not text:
-            return "", ""
-        scrubbed = _br._scrub_secrets(compact_stack_text(text))
-        if len(scrubbed) > max_chars:
-            head = max_chars * 2 // 3
-            scrubbed = (scrubbed[:head]
-                        + "\n... (trace truncated - full stacks in the hang_*.log file) ...\n"
-                        + scrubbed[-(max_chars - head):])
-        return scrubbed, ""
+        from localm.bugreport.freezes import parse_freezes, render_freezes
+        freezes = parse_freezes(_hang_file_texts(home, pid))
+        return _br._scrub_secrets(render_freezes(freezes, max_chars, _br._scrub_secrets)), ""
     except Exception as e:
         from localm.debuglog import logger
         logger.warning("bugreport: the hang trace could not be read or scrubbed", exc_info=True)

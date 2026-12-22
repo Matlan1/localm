@@ -56,8 +56,10 @@ def test_every_shard_runs_the_same_pytest_selection_the_split_is_defined_over():
 
 def test_the_gathering_job_runs_after_the_shards_and_under_the_same_label_gate():
     jobs = _jobs()
-    assert jobs["test"]["needs"] == ["test-shard"]
-    assert _norm(jobs["test"]["if"]) == "!cancelled() && " + _norm(jobs["test-shard"]["if"])
+    assert jobs["test"]["needs"] == ["changes", "test-shard"]
+    assert "needs.changes.outputs.run != 'false'" in jobs["test-shard"]["if"]
+    assert jobs["test-shard"]["needs"] == "changes"
+    assert _norm(jobs["test"]["if"]) == _norm(jobs["test-shard"]["if"])
     assert "full-ci" in jobs["test-shard"]["if"]
     assert jobs["test"]["strategy"]["matrix"]["os"] == jobs["test-shard"]["strategy"]["matrix"]["os"]
     assert jobs["test-shard"]["strategy"]["fail-fast"] is False

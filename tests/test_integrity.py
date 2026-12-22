@@ -756,7 +756,7 @@ def test_repair_installs_a_changed_runtime_again_and_exits_0(install, provision)
     assert f"Installed the cpu runtime {state['build']} again" in r.output, r.output
     assert "2 file(s)" in r.output, r.output
     (cmd,) = state["calls"]
-    assert cmd[1:6] == ["-m", "localm", "setup-llama", "--backend", "cpu"]
+    assert cmd[1:7] == ["-P", "-m", "localm", "setup-llama", "--backend", "cpu"]
     assert "--force" in cmd and "--yes" in cmd and "--tag" not in cmd
     assert (lib / "llama.dll").read_bytes() == b"L" * 1000
     assert integrity.check(full=True)["count"] == 0

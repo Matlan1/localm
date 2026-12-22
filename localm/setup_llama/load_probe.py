@@ -17,6 +17,7 @@ from typing import Optional
 import click
 
 import localm.setup_llama as _sl
+from localm import selfcmd
 
 _EXC_HEADER_RE = re.compile(
     r"^(?:[\w.]+\.)?\w*(?:Error|Exception|Warning|Interrupt|Exit)(?::|\s|\Z)")
@@ -212,7 +213,7 @@ class LoadTestNotRun(click.ClickException):
 def _run_probe(code: str, *args: str, env: Optional[dict] = None, limit_s: int = 120):
     """Run the load test *code* in a fresh interpreter. Raises subprocess.TimeoutExpired,
     and OSError when the interpreter could not be started."""
-    return subprocess.run([sys.executable, "-c", code, *args], capture_output=True, text=True,
+    return subprocess.run(selfcmd.code_argv(code, *args), capture_output=True, text=True,
                           timeout=limit_s, env=env, creationflags=_NO_WINDOW)
 
 

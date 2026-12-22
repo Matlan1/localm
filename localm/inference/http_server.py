@@ -4804,8 +4804,8 @@ async def _hang_heartbeat_loop() -> None:
 
 
 def _stall_trace_writer(path_fn):
-    """A ``StallWatch`` trace sink appending each native dump to one hang trace
-    file, ``path_fn()`` called once, on the first dump."""
+    """A ``StallWatch`` trace sink appending each stall record to one hang trace
+    file, ``path_fn()`` called once, on the first record."""
     state: dict = {}
 
     def _write(text: str) -> None:
@@ -4813,10 +4813,7 @@ def _stall_trace_writer(path_fn):
         if path is None:
             path = state["path"] = path_fn()
         with open(path, "a", encoding="utf-8", errors="backslashreplace") as fh:
-            fh.write(f"\n===== LOCALM STALL WATCH: native dump while Python was "
-                     f"blocked (pid {os.getpid()}, "
-                     f"{time.strftime('%Y-%m-%d %H:%M:%S')}) =====\n")
-            fh.write(text)
+            fh.write(f"\n{text}\n")
     return _write
 
 
@@ -7298,18 +7295,21 @@ def _make_lifespan():
                 from localm.debuglog import logger as _dbg
                 _dbg.debug("hang watchdog startup failed (continuing): %s", e)
 
-        # Stall watch: a native dump on a GIL-held stall plus an in-memory record
-        # of every stall (kind, length, code location) for GET /api/activity.
-        # The raw dump goes to the hang trace file only under the stack-dump
-        # thread's gate above; otherwise it stays in memory. Skipped under pytest
-        # and with LOCALM_HANG_WATCHDOG=0.
+        # Stall watch: an in-memory record of every stall (kind, length, code
+        # location) for GET /api/activity, and a helper process that reads the
+        # threads from outside while Python is blocked. The records and the
+        # helper's readings go to hang trace files only under the stack-dump
+        # thread's gate above; otherwise they stay in memory. Skipped under
+        # pytest and with LOCALM_HANG_WATCHDOG=0.
         stall_watch = None
         if _hw_active() and "pytest" not in sys.modules:
             try:
+                from localm.debuglog import freeze_snapshot_path
                 from localm.inference import _stall_watch as _sw
+                may_write = _hw_verbose() or _diagnostics_allowed()
                 trace_sink = (_stall_trace_writer(
                     (lambda: hang_path) if hang_path is not None else _hw_path)
-                    if (_hw_verbose() or _diagnostics_allowed()) else None)
+                    if may_write else None)
                 stall_watch = _sw.StallWatch(
                     threshold=_hw_secs(),
                     heartbeat_gap=lambda: (
@@ -7317,6 +7317,7 @@ def _make_lifespan():
                         else time.monotonic() - _hb_monotonic),
                     loop_thread=threading.get_ident(),
                     trace_sink=trace_sink,
+                    snapshot_file=freeze_snapshot_path if may_write else None,
                     server_activity=lambda: stall_server_activity(
                         getattr(app.state, "jobs", None))).start()
                 _sw.set_active(stall_watch)

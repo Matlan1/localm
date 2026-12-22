@@ -16,6 +16,7 @@ on:
       - "localm/hwdetect*"
       - "localm/instances.py"
       - "localm/procs.py"
+      - "localm/selfcmd.py"
       - "localm/sysprog.py"
       - "localm/updater.py"
       - "localm/uv_tool.py"
@@ -35,7 +36,32 @@ permissions:
   contents: read
 
 jobs:
+  # Says run=false when nothing this workflow tests changed since its last
+  # green scheduled run. Skipped on every other trigger, which leaves the jobs
+  # behind it running.
+  changes:
+    name: anything new to test?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'schedule'
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/schedule_gate.py --workflow macos-smoke.yml
+
   macos-smoke:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     name: macOS smoke (Apple Silicon, install + doctor + Metal pick + serve)
     runs-on: macos-15
     timeout-minutes: 45
@@ -200,6 +226,7 @@ jobs:
           tests/test_hwdetect_recommended_is_legacy.py
           tests/test_setup_llama_backend_marker.py
           tests/test_setup_llama_backends.py
+          tests/test_selfcmd.py
           -m "not integration" -q -rs
 
       - name: Process record, start identity, host id and download locks on macOS

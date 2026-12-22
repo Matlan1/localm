@@ -312,15 +312,15 @@ class World:
 
     def _run(self, cmd, *args, **kwargs):
         cmd = [str(c) for c in cmd]
-        if len(cmd) >= 3 and cmd[1] == "-c" and cmd[2] == sl._LOAD_PROBE_CODE:
+        if cmd[1:4] == ["-P", "-c", sl._LOAD_PROBE_CODE]:
             self.probe_calls += 1
             rc, err = self.probes.pop(0) if self.probes else (0, "")
             return subprocess.CompletedProcess(cmd, rc, "", err)
-        if len(cmd) >= 3 and cmd[1] == "-c" and cmd[2] == sl._GPU_LOAD_PROBE_CODE:
+        if cmd[1:4] == ["-P", "-c", sl._GPU_LOAD_PROBE_CODE]:
             self.gpu_probe_calls += 1
             rc, out = self.gpu_probes.pop(0) if self.gpu_probes else (0, "")
             return subprocess.CompletedProcess(cmd, rc, out, "")
-        if len(cmd) >= 3 and cmd[1] == "-c" and cmd[2] == cpu_backend_select._SCORE_PROBE:
+        if cmd[1:4] == ["-P", "-c", cpu_backend_select._SCORE_PROBE]:
             name = Path(kwargs["env"]["LOCALM_CPU_TIER_CANDIDATE"]).name
             score = self.cpu_scores.get(name)
             verdict = {"score": score, "error": None if score is not None else "could not load"}

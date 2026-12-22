@@ -1580,9 +1580,10 @@ def test_the_applier_is_copied_with_the_modules_its_own_build_names(tmp_path):
         shared.copy_applier(build, tmp_path / "b")
     (build / "update_mechanism" / "shared.py").unlink()
     (build / "updater_components.py").write_text("", encoding="utf-8")
+    (build / "selfcmd.py").write_text("", encoding="utf-8")
     shared.copy_applier(build, tmp_path / "c")
     assert sorted(p.name for p in (tmp_path / "c").glob("*.py")) == [
-        "_apply_update.py", "procs.py", "update_package.py", "updater_components.py"]
+        "_apply_update.py", "procs.py", "selfcmd.py", "update_package.py", "updater_components.py"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the update window of a desktop start is POSIX only")
