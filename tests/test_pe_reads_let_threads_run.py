@@ -5,6 +5,7 @@ block, and find what a search of the whole file finds."""
 from __future__ import annotations
 
 import io
+import logging
 import random
 import struct
 import sys
@@ -88,6 +89,13 @@ def test_both_searches_read_the_file_that_way(tmp_path, monkeypatch):
     monkeypatch.setattr(card_family, "_targets_in", lambda fh: seen.append(fh.read()) or {"gfx1"})
     assert card_family.runtime_kernel_targets(tmp_path) == {"gfx1"}
     assert seen == [b"MZ gfx1201 "]
+
+
+def test_an_empty_gpu_library_cannot_be_read(tmp_path, caplog):
+    (tmp_path / "ggml-hip.dll").write_bytes(b"")
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        assert card_family.runtime_kernel_targets(tmp_path) is None
+    assert "the file is empty" in caplog.text
 
 
 def test_a_near_match_is_found_without_a_large_read(opened, monkeypatch):

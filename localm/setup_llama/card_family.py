@@ -51,6 +51,8 @@ def runtime_kernel_targets(binary_dir: Path) -> Optional[set[str]]:
         try:
             if not lib.is_file():
                 continue
+            if not lib.stat().st_size:
+                raise OSError("the file is empty")
             with open(lib, "rb") as fh:
                 return _targets_in(fh)
         except OSError as e:
