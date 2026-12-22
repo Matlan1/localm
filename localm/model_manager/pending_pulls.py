@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Iterator, NamedTuple, Optional
 
 import localm.model_manager as _mm
-from localm import instances
+from localm import instances, models_folder
 
 from ..debuglog import logger
 
@@ -100,8 +100,8 @@ def _same_pull(old: dict, request: dict, target: Optional[tuple]) -> bool:
 
 
 def records_dir() -> Path:
-    """The folder holding the records: beside the models folder."""
-    return _mm.MODELS_DIR.parent / RECORDS_DIR_NAME
+    """The folder holding the records, in the data folder."""
+    return models_folder.data_folder(_mm.MODELS_DIR) / RECORDS_DIR_NAME
 
 
 def _record_path(pull_id: str) -> Path:

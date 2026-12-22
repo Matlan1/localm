@@ -1,0 +1,459 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Whose the files in the models folder are, on real folders: who owns what in a new, a
+shared and an existing data folder, what the scan lists, and what removing deletes on
+each surface."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from click.testing import CliRunner
+
+import localm.config as config
+import localm.install_manifest as im
+import localm.model_manager as mm
+from localm import models_folder as mf
+from localm.model_manager import registry as reg_mod
+
+
+def gguf(path: Path) -> Path:
+    """A small GGUF the scan accepts, last written an hour ago."""
+    def text(s: str) -> bytes:
+        return struct.pack("<Q", len(s)) + s.encode()
+    head = (b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", 1, 1)
+            + text("general.architecture") + struct.pack("<I", 8) + text("llama")
+            + text("token_embd.weight") + struct.pack("<I", 1) + struct.pack("<Q", 256)
+            + struct.pack("<IQ", 0, 0))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(head + b"\0" * (-len(head) % 32) + os.urandom(4096))
+    old = time.time() - 3600
+    os.utime(path, (old, old))
+    return path
+
+
+def link(place: Path, target: Path) -> None:
+    """*place* leads to *target*: a junction on Windows, a symbolic link elsewhere."""
+    target.mkdir(parents=True, exist_ok=True)
+    place.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(place))
+    else:
+        place.symlink_to(target, target_is_directory=True)
+
+
+@pytest.fixture
+def use(tmp_path, monkeypatch):
+    """``use(home)`` makes *home* the data folder, as a start of localm would."""
+    from localm import instances
+    monkeypatch.setattr(instances, "snapshot", lambda *a, **kw: [])
+
+    def _use(home: Path) -> Path:
+        own = mf.own_folder(home)
+        for mod in (config, mm):
+            monkeypatch.setattr(mod, "HOME_DIR", home)
+            monkeypatch.setattr(mod, "MODELS_DIR", own)
+            monkeypatch.setattr(mod, "REGISTRY_FILE", home / "registry.json")
+        monkeypatch.setattr(reg_mod, "REGISTRY_FILE", home / "registry.json")
+        monkeypatch.setattr(config, "CONFIG_FILE", home / "config.json")
+        config.ensure_dirs()
+        return own
+    return _use
+
+
+def scan() -> dict:
+    mm.sync_models_dir(backfill_mmproj=False)
+    return {n: Path(e["path"]).resolve() for n, e in config.load_registry().items()}
+
+
+# ---------------------------------------------------------------- whose folder
+
+def _files(home: Path, *names: str) -> Path:
+    for n in names:
+        (home / n).parent.mkdir(parents=True, exist_ok=True)
+        (home / n).write_text("{}", encoding="utf-8")
+    return home
+
+
+@pytest.mark.parametrize("names, shared", [
+    ([], False),
+    (["config.json", "logs/a.log", "tmp/x", "locks/y", "pending-pulls/z"], False),
+    (["desktop.ini", "lost+found/x", "$RECYCLE.BIN/x"], False),
+    (["settings.json", "bin/lms.exe"], True),
+    (["Llama-Q4.gguf"], True),
+    (["models/pub/repo/T.gguf"], True),
+    ([".localm-data", "Llama.gguf", "models/T.gguf"], False),
+    (["registry.json", "notes.txt", "models/T.gguf"], False),
+    (["registry.json.bak", "notes.txt", "models/T.gguf"], False),
+])
+def test_what_a_first_start_makes_of_a_data_folder(tmp_path, use, names, shared):
+    home = _files(tmp_path / "home", *names)
+    own = use(home)
+    assert own == (home / "models" / "localm" if shared else home / "models")
+    # The answer stays when the signs it was read from are gone, or others appear.
+    _files(home, "registry.json", ".localm-data", "of-somebody-else.txt")
+    assert mf.own_folder(home) == own
+
+
+def test_an_empty_models_folder_is_localms_and_a_link_to_an_empty_one_is_not(tmp_path, use):
+    (tmp_path / "a" / "models").mkdir(parents=True)
+    assert use(tmp_path / "a") == tmp_path / "a" / "models"
+    link(tmp_path / "b" / "models", tmp_path / "drive")
+    assert use(tmp_path / "b") == tmp_path / "b" / "models" / "localm"
+    assert (tmp_path / "drive" / "localm").is_dir()
+
+
+def test_an_answer_that_cannot_be_read_means_shared(tmp_path, use):
+    home = _files(tmp_path / "home", "registry.json")
+    use(home)
+    (home / mf.FILE).write_text("{broken", encoding="utf-8")
+    assert mf.is_shared(mf.own_folder(home))
+
+
+def test_a_copied_data_folder_keeps_the_answer(tmp_path, use):
+    home = _files(tmp_path / "home", "models/T.gguf")
+    use(home)
+    config.update_registry(lambda r: None)
+    shutil.copytree(home, tmp_path / "copy")
+    assert mf.is_shared(mf.own_folder(tmp_path / "copy"))
+
+
+@pytest.mark.parametrize("command", [["info"], ["list"], ["doctor", "--help"], ["config"]])
+def test_every_first_command_leaves_the_right_answer(tmp_path, command):
+    home = _files(tmp_path / "home", "models/pub/repo/T.gguf")
+    env = {**os.environ, "LOCALM_HOME": str(home), "PYTHONUTF8": "1"}
+    subprocess.run([sys.executable, "-m", "localm", *command], env=env, capture_output=True,
+                   timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert mf.own_folder(home) == home / "models" / "localm"
+    _files(home, "registry.json")
+    assert mf.own_folder(home) == home / "models" / "localm"
+
+
+def test_setup_keeps_the_answer_before_it_writes_its_own_note(tmp_path, capsys):
+    shared, empty = _files(tmp_path / "AI", "models/T.gguf"), tmp_path / "new"
+    for clone, folder in (("one", shared), ("two", empty)):
+        (tmp_path / clone).mkdir()
+        assert im.main(["prepare-data", "--root", str(tmp_path / clone),
+                        "--data-dir", str(folder)]) == 0
+    out = capsys.readouterr().out
+    assert mf.is_shared(mf.own_folder(shared)) and not mf.is_shared(mf.own_folder(empty))
+    assert out.count("Models in this folder stay where they are.") == 1
+
+
+def test_locks_and_records_stay_in_the_data_folder(tmp_path, use):
+    from localm.model_manager import pending_pulls, pull
+    from localm.inference import embedder
+    home = _files(tmp_path / "home", "models/T.gguf")
+    own = use(home)
+    for path in (pull._part_lock_dir("x"), pull._snapshot_lock_path("x"),
+                 pending_pulls.records_dir(), reg_mod.replacement_records()):
+        assert home in path.parents and home / "models" not in path.parents
+    assert embedder._embeddings_dir() == mf.own_folder(config.home_dir()) / "embeddings"
+    assert own.is_dir()
+
+
+# ---------------------------------------------------------------- the scan
+
+@pytest.fixture
+def shared(tmp_path, use):
+    """A shared data folder: another program's model in ``models``, one directly in the
+    data folder, a folder model with the user's notes, and one localm copied in."""
+    home = tmp_path / "home"
+    gguf(home / "models" / "pub" / "repo" / "Theirs-Q4.gguf")
+    gguf(home / "Loose-Q4.gguf")
+    fine = home / "models" / "Finetune"
+    _files(fine, "config.json", "tokenizer.json", "notes.txt")
+    (fine / "config.json").write_text('{"architectures": ["LlamaForCausalLM"], "model_type": "llama"}')
+    (fine / "model.safetensors").write_bytes(b"\x02\0\0\0\0\0\0\0{}" + b"x" * 999)
+    use(home)
+    assert mm.add_local(str(gguf(tmp_path / "dl" / "Mine-Q4.gguf")), store="copy")
+    assert set(scan()) == {"Theirs-Q4", "Loose-Q4", "Finetune", "Mine-Q4"}
+    return home
+
+
+def test_a_shared_folder_is_listed_and_new_models_appear(shared):
+    listed = scan()
+    assert listed["Mine-Q4"].parent == (shared / "models" / "localm").resolve()
+    gguf(shared / "models" / "other" / "New-Q4.gguf")
+    gguf(shared / "comfyui-models" / "unet" / "Flux-Q4.gguf")
+    assert set(scan()) - set(listed) == {"New-Q4"}
+
+
+def test_off_the_list_stays_off_until_it_changes_or_is_put_back(shared):
+    entry = config.load_registry()["Theirs-Q4"]
+    mm.remove_models(["Theirs-Q4", "Loose-Q4"])
+    assert set(scan()) == {"Finetune", "Mine-Q4"}
+    rows = mf.off_list(shared)
+    assert set(rows) == {"models/pub/repo/Theirs-Q4.gguf", "Loose-Q4.gguf"}
+    assert mm.put_back_on_list("models/pub/repo/Theirs-Q4.gguf") == "Theirs-Q4"
+    assert config.load_registry()["Theirs-Q4"] == entry
+    gguf(shared / "Loose-Q4.gguf").write_bytes(
+        (shared / "Loose-Q4.gguf").read_bytes() + b"more")
+    os.utime(shared / "Loose-Q4.gguf", (1.7e9, 1.7e9))
+    assert "Loose-Q4" in scan()
+
+
+def test_adding_a_model_that_is_off_the_list_brings_it_back(shared):
+    mm.remove_models(["Theirs-Q4"])
+    assert mm.add_local(str(shared / "models" / "pub" / "repo" / "Theirs-Q4.gguf"))
+    assert mf.off_list(shared) == {} and "Theirs-Q4" in scan()
+
+
+def test_a_link_that_leads_nowhere_is_named_and_no_folder_is_made(tmp_path, use, capsys):
+    home = tmp_path / "home"
+    link(home / "models", tmp_path / "drive")
+    use(home)
+    shutil.rmtree(tmp_path / "drive")
+    config._dirs_made.clear()
+    config.ensure_dirs()
+    assert not (home / "models").exists()
+    said = f"Your models folder is not connected: {os.path.realpath(home / 'models')}"
+    assert mm.sync_models_dir(backfill_mmproj=False).note.startswith(said)
+    assert mm.pull_model("owner/repo:file.gguf") is False
+    assert mm.add_local(str(gguf(tmp_path / "x.gguf")), store="copy") is False
+    assert not (tmp_path / "drive").exists()
+
+
+# ---------------------------------------------------------------- removing
+
+def files(root: Path) -> set:
+    return {p.relative_to(root).as_posix() for p in root.rglob("*")
+            if p.is_file() and p.suffix in (".gguf", ".safetensors", ".txt")}
+
+
+@pytest.mark.parametrize("delete_file, gone", [
+    (None, {"models/localm/Mine-Q4.gguf"}),
+    (False, set()),
+    (True, {"models/localm/Mine-Q4.gguf", "models/pub/repo/Theirs-Q4.gguf",
+            "models/Finetune/model.safetensors", "models/Finetune/notes.txt"}),
+])
+def test_what_removing_deletes_in_a_shared_folder(shared, delete_file, gone):
+    names = ["Theirs-Q4", "Loose-Q4", "Finetune", "Mine-Q4"]
+    before = files(shared)
+    plan = mm.plan_removal(names, delete_file)
+    assert files(shared) == before
+    done = mm.remove_models(names, delete_file)
+    assert before - files(shared) == gone
+    assert [(m.name, m.deletes) for m in done] == [(m.name, m.deletes) for m in plan]
+    assert {m.name for m in plan if m.choice} == {"Theirs-Q4", "Finetune"}
+    assert config.load_registry() == {} and scan() == {}
+
+
+def test_a_dropped_model_in_localms_own_folder_goes(tmp_path, use):
+    own = use(tmp_path / "home")
+    gguf(own / "Dropped-Q4.gguf")
+    assert set(scan()) == {"Dropped-Q4"}
+    assert mm.remove_models(["Dropped-Q4"])[0].deletes
+    assert files(own) == set()
+
+
+def test_an_existing_shared_folder_deletes_as_before(tmp_path, use):
+    home = tmp_path / "home"
+    link(home / "models", tmp_path / "drive")
+    _files(home, "registry.json")
+    gguf(tmp_path / "drive" / "Theirs-Q4.gguf")
+    use(home)
+    scan()
+    assert mm.remove_models(["Theirs-Q4"])[0].deletes
+    assert files(tmp_path / "drive") == set()
+
+
+def test_two_names_of_one_file_removed_together_delete_it(tmp_path, use):
+    own = use(tmp_path / "home")
+    gguf(own / "A-Q4.gguf")
+    scan()
+    assert mm.alias_model("A-Q4", "second")
+    assert [m.deletes for m in mm.plan_removal(["A-Q4"])] == [False]
+    assert [m.deletes for m in mm.plan_removal(["A-Q4", "second"])] == [True, True]
+    mm.remove_models(["A-Q4"])
+    assert files(own) == {"A-Q4.gguf"} and mf.off_list(tmp_path / "home") == {}
+    mm.remove_models(["second"])
+    assert files(own) == set()
+
+
+def test_a_loaded_model_is_held_when_all_its_names_go(tmp_path, use):
+    own = use(tmp_path / "home")
+    path = gguf(own / "A-Q4.gguf")
+    scan()
+    mm.alias_model("A-Q4", "second")
+    reg, loaded = config.load_registry(), [("A-Q4", str(path))]
+    hold = reg_mod.engine_holding_model_file
+    assert hold("A-Q4", reg, loaded) is None
+    assert hold("A-Q4", reg, loaded, going=["A-Q4", "second"]) is not None
+
+
+def test_a_loaded_model_in_a_shared_folder_is_held_when_its_file_is_to_go(shared):
+    reg = config.load_registry()
+    loaded = [("Theirs-Q4", reg["Theirs-Q4"]["path"])]
+    hold = reg_mod.engine_holding_model_file
+    assert hold("Theirs-Q4", reg, loaded) is None
+    assert hold("Theirs-Q4", reg, loaded, delete_file=True) is not None
+
+
+def test_a_split_model_goes_whole_or_not_at_all(tmp_path, use, monkeypatch):
+    own = use(tmp_path / "home")
+    parts = {gguf(own / f"Big-Q4-0000{i}-of-00002.gguf").name for i in (1, 2)}
+    name = next(iter(scan()))
+    real = Path.rename
+
+    def _second_is_open(self, target):
+        if self.name.startswith("Big-Q4-00002"):
+            raise PermissionError(13, "in use", str(self))
+        return real(self, target)
+    with monkeypatch.context() as m:
+        m.setattr(Path, "rename", _second_is_open)
+        done = mm.remove_models([name])
+    assert done[0].error.startswith("Nothing deleted, the file is in use: ")
+    assert files(own) == parts and name in config.load_registry()
+    mm.remove_models([name])
+    assert files(own) == set()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="an open file can be renamed elsewhere")
+def test_a_part_another_program_holds_open_stops_everything(tmp_path, use):
+    own = use(tmp_path / "home")
+    parts = [gguf(own / f"Big-Q4-0000{i}-of-00002.gguf") for i in (1, 2)]
+    name = next(iter(scan()))
+    with open(parts[1], "rb"):
+        assert mm.remove_models([name])[0].error
+    assert files(own) == {p.name for p in parts}
+
+
+def test_always_belongs_to_the_folder_the_link_leads_to(tmp_path, use):
+    home = tmp_path / "home"
+    link(home / "models", tmp_path / "one")
+    use(home)
+    mf.set_always(home, True)
+    assert mf.always(home)
+    os.rmdir(home / "models") if sys.platform == "win32" else (home / "models").unlink()
+    link(home / "models", tmp_path / "two")
+    assert not mf.always(home)
+
+
+# ---------------------------------------------------------------- the surfaces
+
+def _rm(*args: str, answer: str = "y\n"):
+    from localm.cli import main
+    done = CliRunner().invoke(main, ["rm", *args], input=answer)
+    return done.exit_code, " ".join(done.output.split())
+
+
+def test_the_command_says_what_happens_and_does_it(shared):
+    before = files(shared)
+    code, out = _rm("Theirs-Q4", "Mine-Q4", answer="n\n")
+    assert code == 1 and files(shared) == before
+    assert "Remove 2 models?" in out
+    assert out.index("Mine-Q4: Deleted from your disk:") < out.index(
+        "Theirs-Q4: Only taken off the list, the file stays:")
+    code, out = _rm("Theirs-Q4", "Mine-Q4")
+    assert code == 0 and before - files(shared) == {"models/localm/Mine-Q4.gguf"}
+    assert "Removed 'Theirs-Q4'. The file stays:" in out and "Removed 'Mine-Q4'. Deleted:" in out
+
+
+def test_the_command_deletes_in_a_shared_folder_only_when_told(shared):
+    mf.set_always(shared, True)
+    before = files(shared)
+    assert _rm("Theirs-Q4", "--yes")[0] == 0 and files(shared) == before
+    assert _rm("Finetune", "--yes", "--delete-files")[0] == 0
+    assert before - files(shared) == {"models/Finetune/model.safetensors",
+                                      "models/Finetune/notes.txt"}
+
+
+def test_an_unknown_name_stops_the_command_before_anything_goes(shared):
+    before = files(shared)
+    code, out = _rm("Mine-Q4", "nobody", "--yes")
+    assert code == 1 and "Not found: nobody" in out and files(shared) == before
+
+
+def test_the_mcp_tool_deletes_in_a_shared_folder_only_when_told(shared):
+    from localm.plugins.mcpserver.server import EngineCache, build_tools
+    remove = build_tools(EngineCache(default_model=None), enable_images=False,
+                         enable_coder=False)["remove_model"]["handler"]
+    before = files(shared)
+    said = remove({"model": "Theirs-Q4"})["content"][0]["text"]
+    assert said.startswith("Removed 'Theirs-Q4'. The file stays: ") and files(shared) == before
+    assert remove({"model": "Finetune", "delete_file": "yes"}).get("isError")
+    said = remove({"model": "Finetune", "delete_file": True})["content"][0]["text"]
+    assert said.startswith("Removed 'Finetune'. Deleted: ")
+    assert not (shared / "models" / "Finetune").exists()
+
+
+@pytest.fixture
+def web(shared, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import localm.inference.http_server as hs
+    from localm.plugins.gui.routes.models import mutation
+    app, calls = FastAPI(), []
+    jobs = SimpleNamespace(start_cli=lambda kind, args, **kw: (
+        calls.append(args), SimpleNamespace(id="j"))[1])
+    mutation.register(app, SimpleNamespace(active_model=lambda: None, jobs=jobs))
+    owner = SimpleNamespace(yes=True)
+    monkeypatch.setattr(hs, "caller_is_operator", lambda request: owner.yes)
+    with TestClient(app) as client:
+        yield SimpleNamespace(client=client, calls=calls, owner=owner, home=shared)
+
+
+def test_the_route_previews_and_passes_the_choice_on(web):
+    names = ["Theirs-Q4", "Mine-Q4"]
+    r = web.client.post("/api/models/remove", json={"models": names, "preview": True}).json()
+    assert [(m["name"], m["deletes"], m["choice"]) for m in r["models"]] == [
+        ("Theirs-Q4", False, True), ("Mine-Q4", True, False)]
+    assert r["always"] is False and web.calls == []
+    for sent, args in ((None, []), (True, ["--delete-files"]), (False, ["--keep-files"])):
+        assert web.client.post("/api/models/remove", json={
+            "models": names, "delete_file": sent}).status_code == 200
+        assert web.calls[-1] == ["rm", *names, "--yes", *args]
+    web.client.post("/api/models/remove", json={"model": "Mine-Q4", "always": True})
+    assert web.calls[-1] == ["rm", "Mine-Q4", "--yes"] and mf.always(web.home)
+
+
+def test_only_the_owner_can_delete_in_a_shared_folder(web):
+    web.owner.yes = False
+    ask = {"model": "Theirs-Q4"}
+    r = web.client.post("/api/models/remove", json={**ask, "preview": True}).json()
+    assert r["models"][0]["path"] is None and r["models"][0]["choice"] is False
+    for more in ({"delete_file": True}, {"always": True}):
+        assert web.client.post("/api/models/remove", json={**ask, **more}).status_code == 403
+    assert web.client.post("/api/models/remove", json=ask).status_code == 200
+
+
+def test_the_route_puts_a_model_back_on_the_list(web):
+    mm.remove_models(["Theirs-Q4"])
+    rows = web.client.get("/api/models/off-list").json()["models"]
+    assert rows == [{"key": "models/pub/repo/Theirs-Q4.gguf", "name": "Theirs-Q4"}]
+    assert web.client.post("/api/models/put-back", json={"key": rows[0]["key"]}).json() == {
+        "model": "Theirs-Q4"}
+    assert web.client.post("/api/models/put-back", json={"key": "models/no"}).status_code == 404
+
+
+# ---------------------------------------------------------------- uninstall
+
+@pytest.mark.parametrize("portable", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+def test_uninstall_leaves_what_is_not_localms_in_a_shared_folder(tmp_path, portable, linked):
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    home = clone / "home" if portable else tmp_path / "AI"
+    models = home / "models"
+    if linked:
+        link(models, tmp_path / "drive")
+    gguf(models / "Theirs-Q4.gguf")
+    im.prepare_data(clone, data_dir="" if portable else str(home), portable=portable)
+    gguf(mf.own_folder(home) / "Mine-Q4.gguf")
+    _files(home, "config.json", "tmp/x", "locks/y")
+
+    im.uninstall(clone, purge_data=True, force=True)
+
+    assert (models / "Theirs-Q4.gguf").exists() and not (models / "localm").exists()
+    for gone in ("config.json", mf.FILE, "tmp", "locks"):
+        assert not (home / gone).exists(), gone

@@ -556,7 +556,19 @@ class ComfySourceLookupRequest(BaseModel):
 
 
 class RemoveModelRequest(BaseModel):
-    model: str
+    # One name, or several in *models*.
+    model: str | None = None
+    models: list[str] = []
+    # Delete files in a shared models folder too (true), or none at all (false).
+    delete_file: bool | None = None
+    # Only say what would happen.
+    preview: bool = False
+    # Remember delete_file=true for this models folder, or end that.
+    always: bool | None = None
+
+
+class PutBackModelRequest(BaseModel):
+    key: str
 
 
 class UnloadModelRequest(BaseModel):

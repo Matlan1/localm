@@ -5,7 +5,7 @@ does.
 The prompt and the real delete gate in remove_model() share ONE predicate:
 path.is_relative_to(MODELS_DIR). A str(path).startswith(str(MODELS_DIR)) test
 also matches a SIBLING directory, so an entry at <data dir>/models-old/x.gguf
-would be announced as "PERMANENTLY deletes" when remove_model would in fact
+would be announced as "Deleted from your disk" when remove_model would in fact
 only unregister the name.
 
 These tests run the REAL CLI command against a REAL registry file and a REAL
@@ -25,8 +25,8 @@ import localm.model_manager as model_manager
 from localm.cli.models import rm
 from localm.model_manager import is_owned_model_path
 
-_DELETE_TEXT = "PERMANENTLY deletes"
-_KEEP_TEXT = "unregisters the name only"
+_DELETE_TEXT = "Deleted from your disk"
+_KEEP_TEXT = "Only taken off the list"
 
 
 @pytest.fixture
@@ -145,8 +145,7 @@ def test_owned_but_already_missing_file_is_not_called_outside_models(home):
 
     assert _DELETE_TEXT not in out, out
     assert _KEEP_TEXT in out, out
-    assert "outside <data dir>/models" not in out, out
-    assert "already missing" in out, out
+    assert "there is no file" in out, out
 
 
 def test_alias_still_wins_over_the_owned_branch(home):
@@ -162,5 +161,5 @@ def test_alias_still_wins_over_the_owned_branch(home):
     out = _run_rm("one")
 
     assert _DELETE_TEXT not in out, out
-    assert "still registered as" in out, out
+    assert "the file stays" in out, out
     assert target.exists()

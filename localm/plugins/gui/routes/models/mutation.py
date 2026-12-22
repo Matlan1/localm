@@ -9,17 +9,18 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
-from localm import pathsafe
+from localm import models_folder, pathsafe
 from localm import scopes
 from localm.inference.http_server import (principal_id, require_fs_host,
                                           require_scope)
 import localm.inference.http_server as _hs
 from localm.executor import get_plugin_executor
+import localm.model_manager as _mm
 from localm.plugins.gui.routes.models._context import (ModelRouteContext,
                                                        _require_registered,
                                                        resident_engine)
 from localm.plugins.gui.web import (AdapterAttachRequest, AdapterDetachRequest,
-                                    AliasRequest, ModelConvertRequest, IntegrityKeepRequest, RelocateModelRequest,
+                                    AliasRequest, ModelConvertRequest, IntegrityKeepRequest, PutBackModelRequest, RelocateModelRequest,
                                     RemoveModelRequest, RenameModelRequest,
                                     SetTypeRequest)
 
@@ -30,13 +31,42 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
 
     @app.post("/api/models/remove", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
     async def model_remove(req: RemoveModelRequest, request: Request):
-        registry = _require_registered(req.model)
-        if req.model == active_model():
+        names = list(dict.fromkeys(req.models or ([req.model] if req.model else [])))
+        if not names:
+            raise HTTPException(422, "Name at least one model")
+        registry: dict | None = None
+        for name in names:
+            registry = _require_registered(name, registry)
+        owner = _hs.caller_is_operator(request)
+        home = models_folder.data_folder(_mm.MODELS_DIR)
+        loop = asyncio.get_running_loop()
+        if req.preview:
+            plan = await loop.run_in_executor(
+                get_plugin_executor(), _mm.plan_removal, names, req.delete_file, registry)
+            return {"models": [{
+                "name": m.name, "path": str(m.path) if owner and m.path else None,
+                "size_bytes": m.size, "exists": m.exists, "deletes": m.deletes,
+                "choice": m.choice and owner} for m in plan],
+                "always": owner and models_folder.always(home)}
+        if not owner and (req.always is not None or req.delete_file
+                          and models_folder.is_shared(_mm.MODELS_DIR)):
+            raise HTTPException(403, "Only the owner can delete files in this folder.")
+        for name in names:
+            await _refuse_loaded(name, names, req.delete_file, registry)
+        if req.always is not None:
+            models_folder.set_always(home, req.always)
+        kept = {True: ["--delete-files"], False: ["--keep-files"]}.get(req.delete_file, [])
+        job = jobs.start_cli("remove", ["rm", *names, "--yes", *kept],
+                             owner=principal_id(request))
+        return {"job_id": job.id}
+
+    async def _refuse_loaded(name: str, names: list, delete_file: bool | None, registry):
+        if name == active_model():
             raise HTTPException(409, "Cannot remove the active model - switch first")
         # A model can be resident in VRAM (loaded) without being the ACTIVE one.
         # Without this guard, removing a background-loaded model deletes the file out
         # from under a live Engine that still has it open or mmap'd.
-        engine = _hs._engines.get(req.model)
+        engine = _hs._engines.get(name)
         if engine is not None and engine.loaded:
             raise HTTPException(409, "Cannot remove a loaded model - unload it first")
         # Both guards above ask whether a loaded engine is keyed under this NAME,
@@ -46,21 +76,32 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         loop = asyncio.get_running_loop()
         hold = await loop.run_in_executor(
             get_plugin_executor(), _hs.loaded_engine_holding_model_file,
-            req.model, registry)
+            name, registry, names, delete_file)
         if hold is not None:
             # Two different refusals: "still loaded as X" is a fact, while a cautious
             # refusal means a path could not be resolved.
             if hold.reason is None:
-                detail = (f"Cannot remove '{req.model}' - its file is still "
+                detail = (f"Cannot remove '{name}' - its file is still "
                           f"loaded as '{hold.key}'. Unload it first.")
             else:
-                detail = (f"Cannot remove '{req.model}' - '{hold.key}' is "
+                detail = (f"Cannot remove '{name}' - '{hold.key}' is "
                           f"loaded and {hold.reason}, so it cannot be ruled "
                           f"out as holding this file. Unload it first.")
             raise HTTPException(409, detail)
-        job = jobs.start_cli("remove", ["rm", req.model, "--yes"],
-                             owner=principal_id(request))
-        return {"job_id": job.id}
+
+    @app.get("/api/models/off-list", dependencies=[Depends(require_scope(scopes.MODELS_READ))])
+    async def models_off_list():
+        """The models taken off the list whose files stay in a folder localm looks through."""
+        rows = models_folder.off_list(models_folder.data_folder(_mm.MODELS_DIR))
+        return {"models": [{"key": k, "name": r.get("name")} for k, r in rows.items()]}
+
+    @app.post("/api/models/put-back", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
+    async def model_put_back(req: PutBackModelRequest):
+        name = await asyncio.get_running_loop().run_in_executor(
+            get_plugin_executor(), _mm.put_back_on_list, req.key)
+        if name is None:
+            raise HTTPException(404, "This model is not off the list")
+        return {"model": name}
 
     @app.post("/api/models/alias", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
     async def model_alias(req: AliasRequest):

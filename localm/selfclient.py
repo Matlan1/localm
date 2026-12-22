@@ -9,7 +9,7 @@ keyless mode) and ``verify=localm.tls.requests_verify(url)``.
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Optional, Sequence
 from urllib.parse import urlsplit
 
 import requests
@@ -127,7 +127,9 @@ def read_stall_stacks(scheme: str, port, instance_token: Optional[str] = None,
 
 def read_model_file_hold(scheme: str, port, model: str,
                          instance_token: Optional[str] = None,
-                         bind_host: Optional[str] = None) -> tuple:
+                         bind_host: Optional[str] = None,
+                         going: Sequence[str] = (),
+                         delete_file: Optional[bool] = None) -> tuple:
     """Ask a running localm server whether one of ITS loaded engines is holding
     the file that removing *model* would delete. Returns ``(state, payload)``.
 
@@ -148,9 +150,10 @@ def read_model_file_hold(scheme: str, port, model: str,
     exists and nothing loaded has its file open.
 
     *instance_token* and *bind_host* carry the same meanings as in
-    :func:`read_activity`.
+    :func:`read_activity`; *going* and *delete_file* as in
+    :func:`localm.model_manager.registry.engine_holding_model_file`.
     """
-    from urllib.parse import quote
+    from urllib.parse import quote, urlencode
 
     from localm import tls as _tls
     from localm.auth import resolve_bearer_headers
@@ -160,6 +163,11 @@ def read_model_file_hold(scheme: str, port, model: str,
     # re-point the request at a different route.
     url = (f"{scheme}://{host}:{port}"
            f"/v1/models/{quote(model, safe='')}/hold")
+    asked = [("going", n) for n in going if n != model]
+    if delete_file is not None:
+        asked.append(("delete_file", str(delete_file).lower()))
+    if asked:
+        url += "?" + urlencode(asked)
     headers = resolve_bearer_headers(instance_token)
     try:
         r = requests.get(url, headers=headers, timeout=5,
@@ -196,11 +204,14 @@ def read_model_file_hold(scheme: str, port, model: str,
     return "ok", body
 
 
-def remote_hold_reason(model: str) -> Optional[str]:
+def remote_hold_reason(model: str, going: Sequence[str] = (),
+                       delete_file: Optional[bool] = None) -> Optional[str]:
     """Ask every OTHER running localm instance whether it holds the file that
     removing *model* would delete. Returns None only when every discovered
     instance POSITIVELY RULES ITSELF OUT; otherwise a ready-to-print reason
-    naming which instance could not be ruled out (or could not be asked).
+    naming which instance could not be ruled out (or could not be asked). *going* are
+    the names removed together with *model*, *delete_file* is
+    :func:`localm.model_manager.registry.remove_models`'s.
 
     Each instance is asked over :func:`read_model_file_hold`. Every outcome
     that is not an answer is a refusal, and the returned message says which
@@ -243,7 +254,7 @@ def remote_hold_reason(model: str) -> Optional[str]:
                     f"answer an identity check, so whether it has this "
                     f"model loaded could not be established")
         state, payload = read_model_file_hold(
-            scheme, e.get("port"), model, e.get("token"), e.get("host"))
+            scheme, e.get("port"), model, e.get("token"), e.get("host"), going, delete_file)
         if state == "ok":
             if not payload.get("held"):
                 continue          # this server positively ruled itself out

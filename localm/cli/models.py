@@ -8,11 +8,11 @@ from typing import Any, Optional
 
 import click
 
-from ..config import (ConfigLockTimeout, HOME_DIR, find_binary_dir, load_config,
+from ..config import (ConfigLockTimeout, HOME_DIR, MODELS_DIR, find_binary_dir, load_config,
                       registry_lock_busy, update_config)
 from ..model_manager import (
     list_models, MODEL_TYPES, pull_model, relocate_model,
-    remove_model, set_model_type, show_shortcuts, sync_models_dir,
+    plan_removal, remove_models, set_model_type, show_shortcuts, sync_models_dir,
 )
 from ..model_manager.registry import get_operator_model_info, operator_model_name
 from ..console import show_url
@@ -1362,14 +1362,18 @@ def set_type_cmd(model, model_type):
 
 
 @main.command()
-@click.argument("model", shell_complete=_complete_model_name)
+@click.argument("models", metavar="MODEL...", nargs=-1, required=True,
+                shell_complete=_complete_model_name)
 @click.option("-y", "--yes", is_flag=True, help="Skip confirmation.")
-def rm(model, yes):
-    """Remove a model from the registry (and delete the file if it's in <data dir>).
+@click.option("--delete-files", "delete_file", flag_value="yes",
+              help="Also delete files in a shared models folder.")
+@click.option("--keep-files", "delete_file", flag_value="no", hidden=True,
+              help="Internal: delete no file.")
+def rm(models, yes, delete_file):
+    """Remove models from the list, and their files from localm's own folder.
 
-    The confirmation prompt describes exactly what will happen (delete vs
-    unregister-only). Disable it permanently with:
-    localm config confirm_remove false
+    The question says for each model whether its file is deleted. Disable it
+    permanently with: localm config confirm_remove false
 
     Refuses when a running localm server still has the model's file loaded,
     whether or not --yes was passed - this one-shot process shares no memory
@@ -1378,61 +1382,42 @@ def rm(model, yes):
     from rich.markup import escape
 
     from localm.config import load_registry
-    from ..model_manager import (
-        _entry_path, find_aliases_by_path, is_owned_model_path)
     from ..selfclient import remote_hold_reason
 
+    names = list(dict.fromkeys(models))
+    delete = {"yes": True, "no": False}.get(delete_file)
     reg = load_registry()
-    if model not in reg:
-        console.print(f"[red]Not found:[/red] {escape(model)}")
+    missing = [n for n in names if n not in reg]
+    if missing:
+        console.print(f"[red]Not found:[/red] {escape(', '.join(missing))}")
         sys.exit(1)
-    if model in reg:
-        reason = remote_hold_reason(model)
+    for name in names:
+        reason = remote_hold_reason(name, names, delete)
         if reason is not None:
             console.print(
-                f"[red]Refusing to remove '{escape(model)}':[/red] "
+                f"[red]Refusing to remove '{escape(name)}':[/red] "
                 f"{escape(reason)}. Removing it could delete the model "
                 f"file while it is in use. Unload it there (or stop that "
                 f"server), then try again.")
             sys.exit(1)
 
-    cfg = load_config()
-    if not yes and cfg.get("confirm_remove", True):
-        if model in reg:
-            epath = _entry_path(reg[model])
-            if epath is None:
-                # A malformed / corrupt entry: no valid file to describe, and
-                # reg[model]["path"] would itself raise. Confirm a plain drop;
-                # remove_model then clears the corrupt name.
-                click.confirm(
-                    f"Remove corrupt registry entry '{model}'?", abort=True)
-            else:
-                path = Path(epath)
-                others = [a for a in find_aliases_by_path(path, reg) if a != model]
-                if others:
-                    detail = (f"unregisters the name only - file kept, "
-                              f"still registered as: {', '.join(others)}")
-                # Same predicate as remove_model's delete gate, via the one
-                # shared helper, so this prompt cannot promise a deletion the
-                # gate will not perform.
-                elif is_owned_model_path(path):
-                    if path.exists():
-                        size = path.stat().st_size / 1024**3 if path.is_file() else None
-                        size_s = f" ({size:.1f} GB)" if size else ""
-                        detail = f"PERMANENTLY deletes {path}{size_s}"
-                    else:
-                        # Owned but already gone: remove_model's `owned and
-                        # path.exists()` gate skips the delete, so this is a
-                        # name-only drop.
-                        detail = "unregisters the name only (the file is already missing)"
-                else:
-                    detail = "unregisters the name only (file is outside <data dir>/models)"
-                click.confirm(f"Remove '{model}'? This {detail}. Continue?", abort=True)
+    if not yes and load_config().get("confirm_remove", True):
+        plan = plan_removal(names, delete, reg)
+        if len(plan) == 1:
+            question = (f"Remove '{names[0]}'? {plan[0].text()}." if plan[0].path
+                        else f"Remove corrupt registry entry '{names[0]}'?")
         else:
-            click.confirm(f"Remove '{model}'?", abort=True)
-    if not remove_model(model):
-        sys.exit(1)
+            plan.sort(key=lambda m: not m.deletes)
+            question = "\n".join([f"Remove {len(plan)} models?",
+                                  *(f"  {m.name}: {m.text()}" for m in plan)]) + "\n"
+        click.confirm(f"{question} Continue?", abort=True)
+    done = remove_models(names, delete)
+    for item in done:
+        console.print(escape(item.result()), style="red" if item.error else None,
+                      soft_wrap=True)
     _prune_music_conversions()
+    if any(item.error for item in done):
+        sys.exit(1)
 
 
 def _prune_music_conversions() -> None:
@@ -2260,7 +2245,7 @@ def info():
               if _is_portable_home(HOME_DIR) else "standard")
     temp_path = temp_dir_in_use(HOME_DIR)
     temp_s = escape(str(temp_path)) if temp_path else "system temp folder"
-    rows = (("models dir", escape(str(HOME_DIR / "models"))),
+    rows = (("models dir", escape(str(MODELS_DIR))),
             ("registry", escape(str(HOME_DIR / "registry.json"))),
             ("config", escape(str(HOME_DIR / "config.json"))),
             ("binaries", binaries_s), ("install", mode_s), ("temp dir", temp_s))

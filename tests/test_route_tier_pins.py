@@ -92,6 +92,8 @@ _GUI_ROUTES = {
     ('api', 'POST', '/api/models/pulls/interrupted/{pull_id}/resume'): ('scope:models:write',),
     ('api', 'POST', '/api/models/pulls/orphans/{orphan_id}/delete'): ('scope:models:write',),
     ('api', 'POST', '/api/models/relocate'): ('scope:models:write',),
+    ('api', 'GET', '/api/models/off-list'): ('scope:models:read',),
+    ('api', 'POST', '/api/models/put-back'): ('scope:models:write',),
     ('api', 'POST', '/api/models/remove'): ('scope:models:write',),
     ('api', 'POST', '/api/models/rename'): ('scope:models:write',),
     ('api', 'GET', '/api/models/roles'): ('scope:models:read',),

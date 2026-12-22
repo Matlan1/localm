@@ -275,7 +275,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
             "items; a RAG collection built with another model, or without one, "
             "stays lexical until re-embedded ('localm rag reembed <name>').")
 
-    def _local_hold(model: str, reg: dict):
+    def _local_hold(model: str, reg: dict, delete_file: bool | None):
         """Whether an engine resident in THIS process is holding *model*'s file.
 
         The MCP server keeps its own residents (chat, embed and the coder tool
@@ -288,13 +288,16 @@ def build(engines: EngineCache) -> dict[str, dict]:
             for name, engine in list(getattr(engines, "_engines", {}).items())
             if getattr(engine, "loaded", False)
         ]
-        return engine_holding_model_file(model, reg, candidates)
+        return engine_holding_model_file(model, reg, candidates, (), delete_file)
 
     def remove_model(args: dict) -> dict:
         model = args.get("model", "")
         if not model:
             return _text_result("'model' is required", is_error=True)
-        from localm.model_manager import remove_model as _rm
+        delete_file = args.get("delete_file")
+        if delete_file is not None and not isinstance(delete_file, bool):
+            return _text_result("'delete_file' must be true or false", is_error=True)
+        from localm.model_manager import remove_models as _rm
         from localm.config import load_registry
         reg = load_registry()
         if model not in reg:
@@ -306,7 +309,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
         # `localm rm` runs, with no server and no engine map in front of it.
         # Both holders are checked here - the engines resident in this process,
         # and any running server - and either one refuses.
-        hold = _local_hold(model, reg)
+        hold = _local_hold(model, reg, delete_file)
         if hold is not None:
             if hold.reason is None:
                 why = f"this MCP server still has its file loaded as {hold.key!r}"
@@ -320,7 +323,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
                 f"(or restart this MCP server), then try again.",
                 is_error=True)
         from localm.selfclient import remote_hold_reason
-        remote = remote_hold_reason(model)
+        remote = remote_hold_reason(model, (), delete_file)
         if remote is not None:
             return _text_result(
                 f"Refusing to remove {model!r}: {remote}. Removing it could "
@@ -330,10 +333,12 @@ def build(engines: EngineCache) -> dict[str, dict]:
 
         with _quiet_stdout():
             try:
-                _rm(model)
+                done = _rm([model], delete_file)
             except Exception as e:
                 return _text_result(f"Failed to remove model: {e}", is_error=True)
-        return _text_result(f"Model '{model}' successfully removed.")
+        if not done:
+            return _text_result(f"Model not found: {model}", is_error=True)
+        return _text_result(done[0].result(), is_error=bool(done[0].error))
 
     return {
         "list_models": {
@@ -416,11 +421,12 @@ def build(engines: EngineCache) -> dict[str, dict]:
             "handler": setup_embeddings,
         },
         "remove_model": {
-            "description": "Remove a model from the registry (and delete the file if it's in <data dir>/models/).",
+            "description": "Remove a model from the list. Its file is deleted when it lies in localm's own models folder.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "model": {"type": "string", "description": "Registered model name to remove"}
+                    "model": {"type": "string", "description": "Registered model name to remove"},
+                    "delete_file": {"type": "boolean", "description": "Also delete a file in a shared models folder. Ask the user first."},
                 },
                 "required": ["model"],
             },

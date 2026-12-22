@@ -33,7 +33,7 @@ def _register_copy(name: str, entry: dict, copy: Path) -> str:
 
     for other, data in load_registry().items():
         path = _entry_path(data)
-        if path and Path(path) == copy:
+        if path and Path(path).resolve() == copy.resolve():
             return other
     added = {}
 
@@ -59,8 +59,8 @@ def convert_registered(name: str, mode: str, cancel=None,
     has no file."""
     from localm.config import load_registry
 
-    from . import _entry_path, model_scan
-    from .registry import forget_stored_digest
+    from . import MODELS_DIR, _entry_path, model_scan
+    from .registry import forget_stored_digest, is_shared_model_path
 
     if mode not in gguf_repack.MODES:
         raise ValueError(f"mode must be one of {', '.join(gguf_repack.MODES)}")
@@ -75,7 +75,9 @@ def convert_registered(name: str, mode: str, cancel=None,
             forget_stored_digest(part)
         result = name
     else:
-        copy = gguf_repack.convert_to_copy(source, cancel, announce, progress)
+        copy = gguf_repack.convert_to_copy(
+            source, cancel, announce, progress,
+            folder=MODELS_DIR if is_shared_model_path(source) else None)
         result = _register_copy(name, entry, copy)
     try:
         model_scan.scan_registered([result])

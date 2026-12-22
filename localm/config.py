@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional, TypeVar, cast
 
-from localm import _home_cfg, comgr_temp, hiprtc_std, mgmt_events
+from localm import _home_cfg, comgr_temp, hiprtc_std, mgmt_events, models_folder
 from localm.storekit import (  # noqa: F401  (re-exported: callers use config.<name>)
     READ_ABSENT,
     READ_CURRENT,
@@ -653,7 +653,8 @@ def temp_dir_in_use(home: Optional[Path] = None) -> Optional[Path]:
 
 
 HOME_DIR = _detect_home()
-MODELS_DIR = HOME_DIR / "models"
+# localm's own folder: <data>/models, or <data>/models/localm in a shared one.
+MODELS_DIR = models_folder.own_folder(HOME_DIR)
 REGISTRY_FILE = HOME_DIR / "registry.json"
 CONFIG_FILE = HOME_DIR / "config.json"
 contain_hf_cache()
@@ -1478,7 +1479,17 @@ def _mkdir_or_explain(path: Path, *, is_home: bool) -> None:
 
 
 def ensure_dirs() -> None:
+    """Make the data folder and localm's models folder, and keep whose models folder it
+    is before anything is written there. A models folder that is a link leading nowhere
+    is left as it is (:func:`models_folder.not_connected`)."""
     _mkdir_or_explain(HOME_DIR, is_home=True)
+    if (HOME_DIR, MODELS_DIR) not in _dirs_made:
+        try:
+            models_folder.remember(HOME_DIR, MODELS_DIR)
+        except OSError as e:
+            _logger().warning("could not write %s: %s", HOME_DIR / models_folder.FILE, e)
+    if models_folder.not_connected(HOME_DIR):
+        return
     _mkdir_or_explain(MODELS_DIR, is_home=False)
     _dirs_made.add((HOME_DIR, MODELS_DIR))
 

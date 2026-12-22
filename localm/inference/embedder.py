@@ -276,8 +276,9 @@ def pooling_name(value: Optional[int]) -> str:
 
 
 def _embeddings_dir() -> Path:
+    from localm import models_folder
     from localm.config import home_dir
-    return home_dir() / "models" / "embeddings"
+    return models_folder.own_folder(home_dir()) / "embeddings"
 
 
 _URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+://")

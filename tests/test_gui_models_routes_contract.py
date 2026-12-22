@@ -59,6 +59,8 @@ EXPECTED_ROUTES = {
     ("POST", "/api/media/{kind}/preflight"): S.MODELS_WRITE,
     ("POST", "/api/models/pull-comfy-source"): S.MODELS_WRITE,
     ("POST", "/api/models/comfy-source/lookup"): S.MODELS_WRITE,
+    ("GET", "/api/models/off-list"): S.MODELS_READ,
+    ("POST", "/api/models/put-back"): S.MODELS_WRITE,
     ("POST", "/api/models/remove"): S.MODELS_WRITE,
     ("POST", "/api/models/alias"): S.MODELS_WRITE,
     ("POST", "/api/models/rename"): S.MODELS_WRITE,
@@ -935,7 +937,7 @@ class TestRemove:
 
     def test_a_live_engine_holding_the_file_under_another_name_is_409(self, harness, monkeypatch):
         monkeypatch.setattr(_hs, "loaded_engine_holding_model_file",
-                            lambda model, registry=None: SimpleNamespace(key="alias-of-b", reason=None))
+                            lambda model, *a: SimpleNamespace(key="alias-of-b", reason=None))
         with TestClient(harness.app) as c:
             r = c.post("/api/models/remove", json={"model": "m-b"})
         assert r.status_code == 409

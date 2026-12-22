@@ -1,0 +1,238 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Whose the files in the models folder are.
+
+localm's own folder is ``<data>/models``. In a shared install it is
+``<data>/models/localm``: one that was new when its ``models`` was a link or held files,
+or when its data folder held anything that is not localm's. ``models-folder.json`` in
+the data folder keeps that answer, the models taken off the list whose files stay, and
+the choice "always do this for this folder".
+
+Stdlib and :mod:`localm.storekit` only at module level: configuration imports it."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Callable, Optional
+
+from localm.storekit import atomic_write, store_lock
+
+FILE = "models-folder.json"
+MODELS = "models"
+OWN = "localm"
+
+DATA_MARKER = ".localm-data"
+
+# The top-level names localm itself creates inside its data folder. In a data
+# folder that already existed before setup, only these (and the marker) are
+# removed by "delete saved data". Kept in sync with the package by
+# test_data_entries_cover_every_data_dir_child.
+DATA_FILES = frozenset({
+    "config.json", "registry.json", "instance_id.txt", "auth.key", "auth.json",
+    "auth.kdf.json", "sessions.json", "model_source_credentials.json",
+    "model_meta.json", "runtime_breakdowns.json", "coder-projects.json", "coder-hook-trust.json",
+    "coder-job-choices.json", "prompts.json",
+    "launcher.json", "chat-memory.md", "model_refs.migrated", "models-folder.json",
+})
+DATA_DIRS = frozenset({
+    "models", "cache", "logs", "run", "sessions", "bug-reports", "tls", "updates",
+    "plugins", "rag", "memory", "chats", "coder", "checkpoints", "jobs",
+    "activity", "uploads", "share_inbox", "gui_images", "gui_video", "gui_music",
+    "gallery_index", "workflows", "mcp-images", "comfyui", "comfyui-models",
+    "skills", "app-window", "runtimes", "voices", "tmp", "locks", "pending-pulls",
+})
+DATA_ENTRIES = frozenset({DATA_MARKER}) | DATA_FILES | DATA_DIRS
+_DATA_PATTERNS = ("comfy-launch-*.log", "comfy-launched-*.json")
+
+# Files only a data folder localm has used holds.
+_USED = ("registry.json", "registry.json.bak", DATA_MARKER)
+# Names the system puts into a folder by itself, in lower case.
+_SYSTEM_NAMES = frozenset({"desktop.ini", "thumbs.db", ".ds_store", "lost+found",
+                           "$recycle.bin", "system volume information"})
+
+
+def is_data_entry(name: str) -> bool:
+    """Whether *name* is a top-level entry localm creates in its data folder:
+    one of DATA_ENTRIES, a ``comfy-launch-*.log`` or ``comfy-launched-*.json``, or the ``.lock`` / ``.bak`` /
+    ``.<suffix>.tmp`` companion of one of localm's own files."""
+    import fnmatch
+    if name in DATA_ENTRIES:
+        return True
+    if any(fnmatch.fnmatchcase(name, p) for p in _DATA_PATTERNS):
+        return True
+    for f in DATA_FILES:
+        if name in (f + ".lock", f + ".bak") or (
+                name.startswith(f + ".") and name.endswith(".tmp")):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- whose folder
+
+def is_link(path) -> bool:
+    """Whether *path* is a symbolic link, a junction, or the place of a mounted drive or
+    folder."""
+    path = str(path)
+    isjunction = getattr(os.path, "isjunction", lambda _p: False)
+    return (os.path.islink(path) or isjunction(path) or os.path.ismount(path)
+            or _mounted(path))
+
+
+def _mounted(path: str) -> bool:
+    """Whether Linux lists *path* as a mount, also one of a folder on the same disk."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as f:
+            places = [line.split(" ")[4] for line in f if line.count(" ") > 4]
+    except OSError:
+        return False
+    here = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(path))),
+                        os.path.basename(path))
+    return here in (re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), p) for p in places)
+
+
+def not_connected(home: Path) -> bool:
+    """Whether the models folder is a link that leads nowhere."""
+    return os.path.lexists(home / MODELS) and not (home / MODELS).exists()
+
+
+def not_connected_text(home: Path) -> str:
+    """What the user is told while the models folder leads nowhere, else an empty string."""
+    return (f"Your models folder is not connected: {os.path.realpath(home / MODELS)}"
+            if not_connected(home) else "")
+
+
+def _foreign(home: Path) -> bool:
+    """Whether *home* holds anything that is neither localm's nor the system's."""
+    return any(not is_data_entry(n) and n.lower() not in _SYSTEM_NAMES
+               for n in os.listdir(home))
+
+
+def is_shared(own: Path) -> bool:
+    """Whether localm's own folder *own* lies in a models folder it shares."""
+    return own.name == OWN and own.parent.name == MODELS
+
+
+def data_folder(own: Path) -> Path:
+    """The data folder localm's own folder *own* belongs to."""
+    return own.parent.parent if is_shared(own) else own.parent
+
+
+def own_folder(home: Path) -> Path:
+    """localm's own folder in the data folder *home*: the kept answer, else what the
+    folder shows now. A folder that cannot be looked into counts as shared."""
+    kept = _read(home)
+    models = home / MODELS
+    if "shared" in kept:
+        shared = bool(kept["shared"])
+    elif any((home / n).exists() for n in _USED):
+        shared = False
+    else:
+        try:
+            shared = (is_link(models) or models.is_dir() and any(models.iterdir())
+                      or home.is_dir() and _foreign(home))
+        except OSError:
+            shared = True
+    return models / OWN if shared else models
+
+
+def remember(home: Path, own: Path) -> None:
+    """Keep the answer that *own* is localm's folder, and whether ``models`` is a link
+    now, unless an answer is kept already."""
+    if "shared" not in _read(home):
+        answer = {"shared": is_shared(own), "link": is_link(home / MODELS)}
+        _change(home, lambda d: d.update({**answer, **d}))
+
+
+# ---------------------------------------------------------------- the file
+
+def _read(home: Path) -> dict:
+    """What is kept for *home*; ``{"shared": True}`` when it cannot be read."""
+    try:
+        data = json.loads((home / FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
+        return {"shared": True}
+    return data if isinstance(data, dict) else {"shared": True}
+
+
+def _change(home: Path, change: Callable[[dict], object]) -> None:
+    with store_lock(home / FILE):
+        data = _read(home)
+        change(data)
+        atomic_write(home / FILE, json.dumps(data, indent=2) + "\n")
+
+
+# ---------------------------------------------------------------- off the list
+
+def key(home: Path, path) -> Optional[str]:
+    """*path* as ``models/...`` or as a path in the data folder *home*, whatever a link
+    leads to; None when it lies in neither."""
+    real = os.path.realpath(path)
+    for root, name in ((home / MODELS, MODELS), (home, "")):
+        base = os.path.realpath(root)
+        try:
+            inside = os.path.commonpath([base, real]) == os.path.commonpath([base])
+        except ValueError:
+            continue
+        if inside and os.path.normcase(real) != os.path.normcase(base):
+            return Path(name, os.path.relpath(real, base)).as_posix()
+    return None
+
+
+def _stamp(path: Path) -> Optional[list]:
+    """The size of the file or folder *path* and its newest time; None when it is gone."""
+    try:
+        files = [path] if path.is_file() else [p for p in path.rglob("*") if p.is_file()]
+        stats = [p.stat() for p in files]
+    except OSError:
+        return None
+    return [sum(s.st_size for s in stats), int(max(s.st_mtime for s in stats))] if stats else None
+
+
+def off_list(home: Path) -> dict:
+    """``{key: {"name", "entry", "stamp"}}`` of the models taken off the list."""
+    rows = _read(home).get("off_list")
+    return {k: r for k, r in rows.items() if isinstance(r, dict)
+            and isinstance(r.get("entry"), dict)} if isinstance(rows, dict) else {}
+
+
+def off_paths(home: Path) -> set:
+    """The real paths of the models off the list that have not changed since."""
+    return {os.path.realpath(home / k) for k, r in off_list(home).items()
+            if _stamp(home / k) == r.get("stamp") is not None}
+
+
+def take_off(home: Path, path, name: str, entry: dict) -> None:
+    """Keep the model at *path* off the list; *name* and *entry* bring it back."""
+    k = key(home, path)
+    if k is not None:
+        row = {"name": name, "entry": entry, "stamp": _stamp(home / k)}
+        _change(home, lambda d: d.setdefault("off_list", {}).update({k: row}))
+
+
+def forget(home: Path, path) -> None:
+    """Drop the model at *path* from the ones off the list."""
+    rows = off_list(home)
+    k = key(home, path) if rows else None
+    if k in rows:
+        _change(home, lambda d: d.get("off_list", {}).pop(k, None))
+
+
+# ---------------------------------------------------------------- always
+
+def always(home: Path) -> bool:
+    """Whether files in the shared models folder are to be deleted as a rule, chosen for
+    the folder ``models`` leads to now."""
+    return _read(home).get("always") == os.path.realpath(home / MODELS)
+
+
+def set_always(home: Path, on: bool) -> None:
+    value = os.path.realpath(home / MODELS) if on else None
+    if always(home) != on:
+        _change(home, lambda d: d.update(always=value))

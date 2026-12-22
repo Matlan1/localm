@@ -4,6 +4,7 @@ resumable downloads, hashing-on-the-wire, and GUI progress streaming."""
 
 import localm.model_manager as _mm  # read package-patchable names at call time
 from localm import instances
+from localm import models_folder
 
 import contextlib
 import errno
@@ -1164,6 +1165,10 @@ def _pull_model_unscanned(
     # charset-validated anywhere upstream, so both are escaped. `actual` is a
     # hashlib hexdigest and is escaped too.
     from rich.markup import escape
+    away = models_folder.not_connected_text(models_folder.data_folder(_mm.MODELS_DIR))
+    if away and dest_dir is None:
+        console.print(f"[red]{escape(away)}[/red]")
+        return False
     local: Optional[Path] = None
     try:
         local = Path(model_spec).expanduser()
@@ -3625,7 +3630,7 @@ def _snapshot_lock_path(model_name: str) -> Path:
     *model_name*: beside the models dir, in ``locks/``, so deleting the folder
     never touches it. The name is lower-cased because a case-insensitive
     filesystem resolves two spellings of a folder to one."""
-    return _mm.MODELS_DIR.parent / "locks" / ("snapshot-" + model_name.lower() + ".lock")
+    return models_folder.data_folder(_mm.MODELS_DIR) / "locks" / ("snapshot-" + model_name.lower() + ".lock")
 
 
 @contextlib.contextmanager
@@ -4411,7 +4416,7 @@ def _part_lock_dir(filename: str) -> Path:
     has already been through ``_safe_models_filename``, so it is a single path
     component and cannot escape this directory.
     """
-    return _mm.MODELS_DIR.parent / "locks" / ("pull-" + filename + ".lock")
+    return models_folder.data_folder(_mm.MODELS_DIR) / "locks" / ("pull-" + filename + ".lock")
 
 
 _LOCK_STAGING_PREFIX = ".pull-acq-"

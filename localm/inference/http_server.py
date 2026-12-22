@@ -4576,7 +4576,8 @@ async def rename_registered_model(model: str, new_name_raw: str) -> dict:
             "notes": notes}
 
 
-def loaded_engine_holding_model_file(model: str, registry: dict | None = None):
+def loaded_engine_holding_model_file(model: str, registry: dict | None = None,
+                                     going=(), delete_file: bool | None = None):
     """Whether removing registry entry *model* would delete a file that a LOADED
     engine in THIS PROCESS is holding. Returns None only when that is
     POSITIVELY RULED OUT; otherwise a
@@ -4590,8 +4591,9 @@ def loaded_engine_holding_model_file(model: str, registry: dict | None = None):
     single implementation shared with the MCP server's own ``EngineCache``,
     so the two processes cannot independently drift on the same question.
 
-    Pass *registry* to reuse a load the caller has already done. Does
-    filesystem I/O, so callers on the event loop run it in the executor.
+    Pass *registry* to reuse a load the caller has already done. *going* and
+    *delete_file* go to that function. Does filesystem I/O, so callers on the event loop
+    run it in the executor.
     """
     from localm.config import load_registry
     from localm.model_manager.registry import engine_holding_model_file
@@ -4608,7 +4610,7 @@ def loaded_engine_holding_model_file(model: str, registry: dict | None = None):
             and not any(e is _engine for _, e in engines)):
         engines.append((getattr(_engine, "display_name", "") or model, _engine))
     candidates = [(k, getattr(e, "model_path", None)) for k, e in engines]
-    return engine_holding_model_file(model, reg, candidates)
+    return engine_holding_model_file(model, reg, candidates, going, delete_file)
 
 
 def _sanitize_client_context(raw) -> dict:

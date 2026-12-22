@@ -37,8 +37,9 @@ uninstall treats a journaled shortcut or command it never got to record as if it
 been recorded (through the same checks). A step that was begun but never finished
 while it could touch the user's profile is reported as a note.
 
-Stdlib only, plus ``localm._home_cfg`` and, inside the function that lists the files to
-remove, ``localm.procs`` (stdlib only themselves).
+Stdlib only, plus ``localm._home_cfg``, ``localm.models_folder`` (the names localm uses in
+its data folder) and, inside the function that lists the files to remove, ``localm.procs``;
+these need the stdlib only themselves.
 """
 
 from __future__ import annotations
@@ -54,13 +55,14 @@ import time
 from pathlib import Path
 from typing import Iterable, Optional
 
-from localm import _home_cfg
+from localm import _home_cfg, models_folder
+from localm.models_folder import (  # noqa: F401  (re-exported)
+    DATA_DIRS, DATA_ENTRIES, DATA_FILES, DATA_MARKER, is_data_entry)
 
 MANIFEST_NAME = ".localm-install.json"
 PENDING_NAME = ".localm-uninstall-pending"
 JOURNAL_NAME = ".localm-setup-journal"
 SETUP_TMP_NAME = ".localm-setup-tmp"
-DATA_MARKER = ".localm-data"
 HOME_CFG_NAME = _home_cfg.NAME
 PORTABLE_HOME = "home"
 SCHEMA_VERSION = 3
@@ -93,32 +95,12 @@ _SHORTCUT_NAMES = ("localm.lnk", "localm.desktop")
 _SHIM_NAMES = ("localm", "localm.cmd")
 _LAUNCHER_DESKTOP = "LocaLM.desktop"
 
-# The top-level names localm itself creates inside its data folder. In a data
-# folder that already existed before setup, only these (and the marker) are
-# removed by "delete saved data". Kept in sync with the package by
-# test_data_entries_cover_every_data_dir_child.
-DATA_FILES = frozenset({
-    "config.json", "registry.json", "instance_id.txt", "auth.key", "auth.json",
-    "auth.kdf.json", "sessions.json", "model_source_credentials.json",
-    "model_meta.json", "runtime_breakdowns.json", "coder-projects.json", "coder-hook-trust.json",
-    "coder-job-choices.json", "prompts.json",
-    "launcher.json", "chat-memory.md", "model_refs.migrated",
-})
-DATA_DIRS = frozenset({
-    "models", "cache", "logs", "run", "sessions", "bug-reports", "tls", "updates",
-    "plugins", "rag", "memory", "chats", "coder", "checkpoints", "jobs",
-    "activity", "uploads", "share_inbox", "gui_images", "gui_video", "gui_music",
-    "gallery_index", "workflows", "mcp-images", "comfyui", "comfyui-models",
-    "skills", "app-window", "runtimes", "voices",
-})
-DATA_ENTRIES = frozenset({DATA_MARKER}) | DATA_FILES | DATA_DIRS
-_DATA_PATTERNS = ("comfy-launch-*.log", "comfy-launched-*.json")
 # LocaLM entries whose names other programs use too. In a data folder with no
 # record of what was in it before LocaLM ("legacy"), these are kept.
 _LEGACY_KEPT = frozenset({
     "models", "cache", "logs", "plugins", "workflows", "skills", "memory",
     "comfyui", "run", "jobs", "checkpoints", "uploads", "updates", "tls",
-    "runtimes", "voices", "config.json", "registry.json",
+    "runtimes", "voices", "tmp", "locks", "config.json", "registry.json",
 })
 
 _ALL_KEYS = ("venv", "lib_dir", "lib_entries", "home_cfg", "data_dir",
@@ -128,22 +110,6 @@ _ALL_KEYS = ("venv", "lib_dir", "lib_entries", "home_cfg", "data_dir",
              "uv_cache_dir",
              "uv_dir", "uv_exe", "uv_shared_installed", "path_dir", "command_shim",
              "path_modified")
-
-
-def is_data_entry(name: str) -> bool:
-    """Whether *name* is a top-level entry localm creates in its data folder:
-    one of DATA_ENTRIES, a ``comfy-launch-*.log`` or ``comfy-launched-*.json``, or the ``.lock`` / ``.bak`` /
-    ``.<suffix>.tmp`` companion of one of localm's own files."""
-    import fnmatch
-    if name in DATA_ENTRIES:
-        return True
-    if any(fnmatch.fnmatchcase(name, p) for p in _DATA_PATTERNS):
-        return True
-    for f in DATA_FILES:
-        if name in (f + ".lock", f + ".bak") or (
-                name.startswith(f + ".") and name.endswith(".tmp")):
-            return True
-    return False
 
 
 def manifest_path(root) -> Path:
@@ -803,6 +769,7 @@ def prepare_data(root, *, data_dir="", portable=False) -> Path:
                               and _uses_folder(i["path"], target))]
     marker["installs"].append({"path": str(root), "host": _this_host()})
     target.mkdir(parents=True, exist_ok=True)
+    models_folder.remember(target, models_folder.own_folder(target))
     _write_marker(target, marker)
     if portable:
         if cfg.exists():
@@ -1745,12 +1712,16 @@ def _plan(root: Path, m: Optional[dict], *, purge_data: bool,
             items.append(_Item(d, "data", "refuse", reason))
             info["delete"] = False
             continue
-        if mode == "owned":
+        own_models = models_folder.own_folder(dp)
+        shared = models_folder.is_shared(own_models)
+        if shared and own_models.is_dir():
+            items.append(_Item(own_models, "data-entry", "remove"))
+        if mode == "owned" and not shared:
             items.append(_Item(d, "data", "remove"))
             for par in sorted(parents, key=len, reverse=True):
                 items.append(_Item(par, "empty-dir", "remove"))
             continue
-        foreign = set(pre or [])
+        foreign = set(pre or []) | ({models_folder.MODELS} if shared else set())
         try:
             names = sorted(e.name for e in os.scandir(dp))
         except OSError as e:
@@ -2738,6 +2709,9 @@ def main(argv=None) -> int:
             return 1
         for line in data_dir_lines(target):
             print(f"  {line}")
+        own = models_folder.own_folder(target)
+        if models_folder.is_shared(own):
+            print(f"  Models in this folder stay where they are. New ones go into {own}.")
         return 0
     if args.cmd == "journal":
         if args.action == "reset":

@@ -24,11 +24,13 @@ from pathlib import PurePosixPath
 from pathlib import PureWindowsPath
 from typing import Any
 from typing import Callable
+from typing import Collection
 from typing import NamedTuple
 from typing import Optional
 from typing import Sequence
 from rich.table import Table
 from .. import model_ids
+from .. import models_folder
 from ..config import REGISTRY_FILE
 from ..config import load_config
 from ..config import update_config
@@ -37,6 +39,7 @@ from . import placing
 from ._shared import _emit_progress
 from ._shared import _verify_digest
 from ._shared import console
+from ._transfer import format_size
 from .gguf import _SPLIT_GGUF_RE
 from .gguf import _find_model_units
 from .gguf import _scan_model_units
@@ -2816,6 +2819,7 @@ def _register(
     # Atomic read-modify-write so a concurrent registry writer (GUI thread,
     # a parallel pull, sync_models_dir) can't clobber this entry.
     _mm.update_registry(lambda reg: reg.__setitem__(name, entry))
+    models_folder.forget(_data_folder(), path)
 
 
 def _local_hf_folder(path: str) -> bool:
@@ -3148,7 +3152,8 @@ def sync_models_dir(prune: Optional[bool] = None, *,
                      backfill_mmproj: bool = True) -> ModelSyncResult:
     """Reconcile the registry with the models directory.
 
-    Scans ``MODELS_DIR`` for models that aren't registered yet - GGUF files
+    Scans ``MODELS_DIR``, and the folders localm shares (``_scan_roots``), for models that
+    aren't registered yet and were not taken off the list - GGUF files
     (split GGUFs are registered by their first part) and HuggingFace model
     directories (``config.json`` plus weights or a tokenizer) - and registers
     them. The scan descends ``import_max_depth`` folder levels (at least two),
@@ -3181,7 +3186,7 @@ def sync_models_dir(prune: Optional[bool] = None, *,
     _put_back_replacements()
     reg = _mm.load_registry()
 
-    known = set()
+    known: set[str] = set()
     for entry in reg.values():
         p = _entry_path(entry)   # skip malformed entries; never crash the sync
         if p is None:
@@ -3191,13 +3196,16 @@ def sync_models_dir(prune: Optional[bool] = None, *,
         except OSError:
             continue
 
+    known |= models_folder.off_paths(_data_folder())
     added = 0
-    if _mm.MODELS_DIR.is_dir():
+    for root, left_out in _scan_roots():
+        if not root.is_dir():
+            continue
         # At least two levels, so HF dirs directly under the models folder are
         # always found.
         gguf_first_parts, hf_dirs = _find_model_units(
-            _mm.MODELS_DIR, max_depth=max(2, _import_max_depth()), skip_hidden=True,
-            skip_dirs=known)
+            root, max_depth=max(2, _import_max_depth()), skip_hidden=True,
+            skip_dirs=known | left_out)
 
         for child in hf_dirs:
             try:
@@ -3441,6 +3449,10 @@ def sync_models_dir(prune: Optional[bool] = None, *,
             "explicitly with --mmproj."
         )
         note = f"{note} {blocked_note}".strip() if note else blocked_note
+
+    from rich.markup import escape
+    away = escape(models_folder.not_connected_text(_data_folder()))
+    note = f"{away} {note}".strip()
 
     return ModelSyncResult(
         added=added, flagged=flagged, restored=restored, pruned=pruned,
@@ -3865,7 +3877,7 @@ class _Placed(NamedTuple):
 
 def replacement_records() -> Path:
     """Where :func:`placing.place_files` keeps its records."""
-    return _mm.MODELS_DIR.parent / "locks" / "replacing"
+    return models_folder.data_folder(_mm.MODELS_DIR) / "locks" / "replacing"
 
 
 class _Placement:
@@ -4819,10 +4831,10 @@ def is_owned_model_path(path, models_root: Optional[Path] = None) -> bool:
         return False
 
 
-def resolve_deletion_target(path) -> Optional[Path]:
+def resolve_deletion_target(path, delete_file: Optional[bool] = None) -> Optional[Path]:
     """The RESOLVED file (or directory) that removing a registry entry pointing
     at *path* would actually DELETE, or None when the removal drops the name
-    only and leaves the bytes alone.
+    only and leaves the bytes alone. *delete_file* as in :func:`remove_models`.
 
     Split out of :func:`remove_model`'s own gate below so that a caller which
     has to decide, BEFORE the removal runs, whether a file is about to be
@@ -4838,7 +4850,7 @@ def resolve_deletion_target(path) -> Optional[Path]:
     :func:`find_aliases_by_path` before this is consulted (remove_model does
     exactly that, and returns early).
 
-    Returns None for a path outside <data dir>/models (never ours to delete),
+    Returns None for a path outside localm's own folder (unless *delete_file* reaches it),
     for one that is already gone, and for one that cannot be resolved at all -
     in every case there is no deletion for a caller to guard against.
     """
@@ -4850,7 +4862,7 @@ def resolve_deletion_target(path) -> Optional[Path]:
         # not one anything is willing to delete under, so it is not a deletion
         # target either.
         return None
-    if is_owned_model_path(target) and target.exists():
+    if _may_go(target, delete_file) and target.exists():
         return target
     return None
 
@@ -4867,11 +4879,15 @@ class ModelFileHold(NamedTuple):
 
 
 def engine_holding_model_file(
-        model: str, registry: dict,
-        candidates) -> Optional["ModelFileHold"]:
+        model: str, registry: dict, candidates,
+        going: Collection[str] = (),
+        delete_file: Optional[bool] = None) -> Optional["ModelFileHold"]:
     """Whether removing registry entry *model* would delete a file one of
     *candidates* is holding. Returns None only when that is POSITIVELY RULED
     OUT; otherwise a :class:`ModelFileHold` naming the candidate responsible.
+
+    *going* are the names removed together with *model*, *delete_file* is
+    :func:`remove_models`'s.
 
     *candidates* is an iterable of ``(key, model_path)`` pairs describing what
     is resident RIGHT NOW - already filtered to loaded engines by the caller.
@@ -4940,9 +4956,9 @@ def engine_holding_model_file(
         return ModelFileHold(
             resident[0][0],
             "this model's registered file path could not be resolved")
-    if any(a != model for a in find_aliases_by_path(path, registry)):
+    if any(a != model and a not in going for a in find_aliases_by_path(path, registry)):
         return None
-    target = resolve_deletion_target(path)
+    target = resolve_deletion_target(path, delete_file)
     if target is None:
         # Reached only for the two CERTAIN cases now: the file is outside
         # <data dir>/models, or it is already gone. Either way the removal
@@ -4999,94 +5015,199 @@ def _rmtree_writable(path: Path) -> None:
         shutil.rmtree(path, onerror=lambda f, p, e: _retry(f, p, e[1]))
 
 
-def remove_model(name: str) -> bool:
-    # escape(): reachable via `POST /api/models/remove`, which spawns
-    # `localm rm <model> --yes` and re-pushes its stdout into the GUI
-    # job/activity log verbatim - so every print in this function is shown
-    # inside the GUI, not just a terminal.
-    from rich.markup import escape
+class Removal(NamedTuple):
+    """What removing one name from the list does, or did. *path* is the real place of its
+    file or folder, None for an entry without a usable path; *error* says why nothing was
+    done."""
+    name: str
+    path: Optional[Path] = None
+    size: int = 0
+    exists: bool = False
+    deletes: bool = False       # its files go
+    choice: bool = False        # in a shared models folder: *delete_file* decides
+    error: str = ""
 
-    reg = _mm.load_registry()
-    if name not in reg:
+    def text(self) -> str:
+        """The one line that says what happens to the file."""
+        if self.deletes:
+            return f"Deleted from your disk: {self.path} ({format_size(self.size)})"
+        if self.exists:
+            return ("Only taken off the list, the file stays: "
+                    f"{self.path} ({format_size(self.size)})")
+        return f"Only taken off the list, there is no file: {self.path}"
+
+    def result(self) -> str:
+        """The one line that says what was done."""
+        if self.error:
+            return self.error
+        kept = f" The file stays: {self.path}" if self.exists else ""
+        return f"Removed '{self.name}'." + (f" Deleted: {self.path}" if self.deletes else kept)
+
+
+def is_shared_model_path(path) -> bool:
+    """Whether *path* lies in a models folder localm shares, outside localm's own part."""
+    own = _mm.MODELS_DIR
+    return (models_folder.is_shared(own) and not is_owned_model_path(path)
+            and is_owned_model_path(path, own.parent.resolve()))
+
+
+def _may_go(path, delete_file: Optional[bool]) -> bool:
+    """Whether removing the last name of the model at *path* deletes its files."""
+    if delete_file is None:
+        return is_owned_model_path(path)
+    return delete_file and (is_owned_model_path(path) or is_shared_model_path(path))
+
+
+def _model_files(target: Path) -> list[Path]:
+    """The folder *target*, or every part of the GGUF *target* that is there."""
+    if target.is_dir():
+        return [target]
+    parts = split_gguf_parts(target.name) or [target.name]
+    return [p for p in (target.parent / part for part in parts) if p.exists()]
+
+
+def _size_on_disk(files: list[Path]) -> int:
+    total = 0
+    for p in files:
+        with suppress(OSError):
+            inside = [p] if p.is_file() else [f for f in p.rglob("*") if f.is_file()]
+            total += sum(f.stat().st_size for f in inside)
+    return total
+
+
+def plan_removal(names: Sequence[str], delete_file: Optional[bool] = None,
+                 reg: Optional[dict] = None) -> list[Removal]:
+    """What :func:`remove_models` would do for *names*, in order; changes nothing. Names
+    that are not on the list are left out."""
+    reg = _mm.load_registry() if reg is None else reg
+    names = [n for n in dict.fromkeys(names) if n in reg]
+    plan = []
+    for name in names:
+        epath = _entry_path(reg[name])
+        try:
+            real = logical_model_path(Path(epath)) if epath else None
+            last = real is not None and set(find_aliases_by_path(real, reg)) <= set(names)
+        except (OSError, ValueError):
+            real, last = None, False
+        if real is None:
+            plan.append(Removal(name))
+            continue
+        exists = real.exists()
+        plan.append(Removal(
+            name, real, _size_on_disk(_model_files(real)), exists,
+            deletes=exists and last and _may_go(real, delete_file),
+            choice=exists and last and is_shared_model_path(real)))
+    return plan
+
+
+def _delete_files(target: Path) -> None:
+    """Delete the model at *target* with all its files, or none of them: each gets
+    another name first. Raises OSError, with every name put back, when one is in use."""
+    aside: list[tuple[Path, Path]] = []
+    try:
+        for p in _model_files(target):
+            q = p.with_name(f"{TRANSFER_TEMP_PREFIX}{secrets.token_hex(4)}-{p.name}.removing")
+            p.rename(q)
+            aside.append((q, p))
+        for q, _p in aside:
+            if q.is_dir():
+                _rmtree_writable(q)
+            else:
+                q.chmod(_stat.S_IWRITE | _stat.S_IREAD)
+                q.unlink()
+    except OSError:
+        for q, p in reversed(aside):
+            if q.exists():
+                q.rename(p)
+        raise
+
+
+def remove_models(names: Sequence[str], delete_file: Optional[bool] = None) -> list[Removal]:
+    """Take *names* off the list and return what was done for each.
+
+    The files of a model go with its last name when they lie in localm's own folder; in a
+    models folder localm shares only when *delete_file* is True; never when it is False.
+    A model whose files stay in a folder the scan looks through is kept off the list."""
+    from .gguf_scale_repair import remove_repaired_copy
+    done: list[Removal] = []
+    gone: set[Path] = set()
+    for item in plan_removal(names, delete_file):
+        real = item.path
+        if item.deletes and real is not None and real not in gone:
+            refused = _removal_refused(real) if is_owned_model_path(real) else None
+            if refused is None and (is_owned_model_path(real) or is_shared_model_path(real)):
+                try:
+                    _delete_files(real.resolve())
+                    gone.add(real)
+                except OSError as e:
+                    logger.warning("could not delete %s: %s", real, e)
+                    refused = f"Nothing deleted, the file is in use: {real}"
+            if refused is not None:
+                done.append(item._replace(deletes=False, error=refused))
+                continue
+        entry: dict = {}
+
+        def _drop(reg: dict, name: str = item.name, entry: dict = entry) -> None:
+            stored = reg.get(name)
+            entry.update(stored if isinstance(stored, dict) else {})
+            _pop_model_entry(reg, name)
+        _mm.update_registry(_drop)
+        if real is not None and not find_aliases_by_path(real):
+            remove_repaired_copy(real)
+            if not item.deletes and item.exists and _scanned(real):
+                models_folder.take_off(_data_folder(), real, item.name, entry)
+        done.append(item)
+    return done
+
+
+def remove_model(name: str) -> bool:
+    """Remove the one model *name* as :func:`remove_models` does and print the result.
+    False when it is not on the list or nothing could be done."""
+    from rich.markup import escape
+    done = remove_models([name])
+    if not done:
         console.print(f"[red]Not found:[/red] {escape(name)}")
         return False
-
-    epath = _entry_path(reg[name])
-    if epath is None:
-        # A malformed / corrupt entry (hand-edited registry, half-written state,
-        # a shape from another version): there is no valid file to consider
-        # deleting, so just drop the NAME. This is the CLI recovery path for a
-        # registry that `localm list` / `add` would otherwise choke on - without
-        # it, a single bad entry could only be cleared by hand-editing the JSON.
-        _mm.update_registry(lambda r: _pop_model_entry(r, name))
-        console.print(f"[green]✓[/green] Removed corrupt entry [bold]{escape(name)}[/bold]")
-        return True
-
-    path = Path(epath)
-
-    # Alias-aware: if other names still point at this file, only unregister
-    # this name - never delete a file out from under another alias.
-    other_aliases = [a for a in find_aliases_by_path(path, reg) if a != name]
-    if other_aliases:
-        _mm.update_registry(lambda r: _pop_model_entry(r, name))   # atomic RMW
-        console.print(
-            f"[green]✓[/green] Removed [bold]{escape(name)}[/bold] "
-            f"[dim](file kept - still registered as: "
-            f"{', '.join(escape(a) for a in other_aliases)})[/dim]"
-        )
-        return True
-
-    # Only delete files that live inside <data dir>/models/ - never touch
-    # externally registered paths (Ollama blobs, user model dirs, etc.). This
-    # gate stands immediately in front of shutil.rmtree / unlink, and it has to
-    # hold on a path that was NOT written by this process, so it goes through
-    # the single resolving definition rather than a local test (see
-    # is_owned_model_path). It is resolve_deletion_target because a caller
-    # standing in front of this deletion - the server's remove route, which
-    # spawns it in a child process - must be able to ask the same question and
-    # get the same answer.
-    #
-    # Every operation below runs on the RESOLVED path, because that is the path
-    # the ownership decision was made about. Deciding on one and deleting via
-    # the other is an escape: a registry entry naming a symlink OUTSIDE the
-    # models folder that points INTO it resolves as owned, and the split-GGUF
-    # branch then unlinks `path.parent / part` - siblings of the LINK, outside
-    # the folder the gate just authorised.
-    refused = _removal_refused(path.resolve()) if is_owned_model_path(path) else None
-    if refused is not None:
-        console.print(f"[red]Cannot remove {escape(name)}:[/red] {escape(refused)}")
-        return False
-    target = resolve_deletion_target(path)
-    # is_owned_model_path is asked AGAIN here, even though a non-None target
-    # already means it answered True inside the helper. A destructive sink keeps
-    # its authorization inline and dominating at the sink rather than inheriting
-    # it from a helper's return contract: an edit that gave
-    # resolve_deletion_target one more reason to return a path would otherwise
-    # widen what rmtree/unlink touch. The repeat costs one resolve of an
-    # already-resolved path.
-    if target is not None and is_owned_model_path(target):
-        if target.is_dir():
-            _rmtree_writable(target)
-            # target: the on-disk path, whose filename component can come from
-            # a remote HF repo's own filenames (pull.py) - not a safe charset.
-            console.print(f"[dim]Deleted {escape(str(target))}[/dim]")
-        else:
-            # Split GGUF: remove every sibling part, not just the registered one
-            siblings = split_gguf_parts(target.name) or [target.name]
-            for part in siblings:
-                part_path = target.parent / part
-                if part_path.exists():
-                    part_path.unlink()
-                    console.print(f"[dim]Deleted {escape(str(part_path))}[/dim]")
-    elif path.exists():
-        console.print("[dim]Unregistered (file not deleted - lives outside <data dir>/models)[/dim]")
-    from .gguf_scale_repair import remove_repaired_copy
-    remove_repaired_copy(path)
-    _mm.update_registry(lambda r: _pop_model_entry(r, name))       # atomic RMW
-    console.print(f"[green]✓[/green] Removed [bold]{escape(name)}[/bold]")
-    return True
+    console.print(escape(done[0].result()), style="red" if done[0].error else None)
+    return not done[0].error
 
 
+def _data_folder() -> Path:
+    return models_folder.data_folder(_mm.MODELS_DIR)
+
+
+def _scan_roots() -> list[tuple[Path, set[str]]]:
+    """The folders :func:`sync_models_dir` looks through, each with the folders it leaves
+    out there: localm's own, and in a shared install the shared models folder and the data
+    folder too."""
+    own = _mm.MODELS_DIR
+    if not models_folder.is_shared(own):
+        return [(own, set())]
+    data = _data_folder()
+    return [(own, set()), (own.parent, {str(own.resolve())}),
+            (data, {str((data / n).resolve()) for n in models_folder.DATA_DIRS})]
+
+
+def _scanned(path: Path) -> bool:
+    """Whether the scan would list the model at *path* again."""
+    return any(is_owned_model_path(path, root.resolve()) for root, _skip in _scan_roots())
+
+
+def put_back_on_list(key: str) -> Optional[str]:
+    """Put the model *key* of :func:`models_folder.off_list` back on the list under its
+    name, or a free one, and return that name; None when it is not there."""
+    row = models_folder.off_list(_data_folder()).get(key)
+    if row is None:
+        return None
+    path = _data_folder() / key
+    names: list[str] = []
+
+    def _add(reg: dict) -> None:
+        names.append(_unique_registry_name(reg, str(row.get("name") or path.stem)))
+        reg[names[0]] = row["entry"]
+    _mm.update_registry(_add)
+    models_folder.forget(_data_folder(), path)
+    return names[0]
 
 
 # The only legal shape of an Ollama blob filename, after ':' -> '-' normalisation.
@@ -6520,6 +6641,11 @@ def add_local(
     p = logical_model_path(Path(path_str))
     if not p.exists():
         console.print(f"[red]Not found:[/red] {escape(path_str)}")
+        return False
+
+    away = models_folder.not_connected_text(_data_folder()) if store else ""
+    if away:
+        console.print(f"[red]{escape(away)}[/red]")
         return False
 
     # Ollama model store (holds manifests/ and blobs/) -> every GGUF model in it
