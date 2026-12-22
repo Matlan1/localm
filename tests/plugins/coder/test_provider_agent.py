@@ -241,6 +241,10 @@ def test_the_record_is_in_no_log_and_goes_with_the_checkpoint(
         agent._checkpoint_path.read_text(encoding="utf-8"))
     assert FILE_TEXT not in caplog.text
     assert "signature" not in caplog.text and "encrypted_content" not in caplog.text
+    from localm.bugreport.assembly import build_report
+    report = build_report("the coder misbehaved", context={})
+    assert FILE_TEXT not in report
+    assert "signature" not in report and "encrypted_content" not in report
     agent.clear_checkpoint()
     assert not agent._checkpoint_path.exists()
 
