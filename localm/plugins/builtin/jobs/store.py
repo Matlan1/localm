@@ -339,7 +339,8 @@ class JobStore:
             return {}, extras    # genuinely absent: an empty store is correct
         raw = None
         try:
-            raw = retry_refused(lambda: self._defs_file.read_text(encoding="utf-8"))
+            raw = retry_refused(lambda: self._defs_file.read_text(encoding="utf-8"),
+                                path=self._defs_file)
             data = json.loads(raw)
         except OSError as e:
             # Unreadable (locked / IO error): do NOT collapse to empty, or the next

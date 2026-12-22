@@ -116,7 +116,7 @@ def _load() -> list:
     hold a JSON list, raises so callers can fail CLOSED (lookup treats a load failure as 'no valid session')."""
     path = sessions_file()
     try:
-        st = retry_refused(path.stat)
+        st = retry_refused(path.stat, path=path)
     except FileNotFoundError:
         return []
     except OSError:
@@ -127,7 +127,7 @@ def _load() -> list:
     if _CACHE["mtime"] == key and _CACHE["records"] is not None:
         return _CACHE["records"]
     try:
-        data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8")))  # ValueError on corrupt
+        data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8"), path=path))  # ValueError on corrupt
     except RecursionError as e:
         raise ValueError("sessions file is nested too deeply") from e
     if not isinstance(data, list):

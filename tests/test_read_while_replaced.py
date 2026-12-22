@@ -29,6 +29,7 @@ def transient(monkeypatch):
     the waits between retries take no time."""
     monkeypatch.setattr(storekit, "_is_transient_permission_error", lambda e: True)
     monkeypatch.setattr(storekit, "_transient_backoff", lambda attempt: None)
+    monkeypatch.setattr(storekit, "_no_wait_until", {})
 
 
 def _refuse(monkeypatch, target: Path, times: int, *, after: int = 0) -> list:
@@ -104,6 +105,32 @@ def test_a_keystore_that_stays_refused_accepts_no_key(monkeypatch, transient):
     key = _limited_key()
     _refuse(monkeypatch, auth.keystore_file(), _ALWAYS)
     assert auth.key_grant(key, record_use=False) is None
+
+
+def test_a_file_that_stays_refused_is_waited_for_once_not_on_every_read(monkeypatch, transient):
+    key = _limited_key()
+    waits = []
+    monkeypatch.setattr(storekit, "_transient_backoff", waits.append)
+    refused = _refuse(monkeypatch, auth.keystore_file(), _ALWAYS)
+
+    assert auth.key_grant(key, record_use=False) is None
+    assert len(waits) == storekit._REPLACE_RETRIES - 1
+    assert auth.key_grant(key, record_use=False) is None
+    assert len(waits) == storekit._REPLACE_RETRIES - 1, "the second read waited again"
+    assert len(refused) == storekit._REPLACE_RETRIES + 1
+
+    storekit._no_wait_until[str(auth.keystore_file())] = 0.0    # the pause is over
+    assert auth.key_grant(key, record_use=False) is None
+    assert len(waits) == 2 * (storekit._REPLACE_RETRIES - 1)
+
+
+def test_a_read_that_succeeds_ends_the_pause(monkeypatch, transient):
+    target = config.HOME_DIR / "some.json"
+    step, _ = _raising(storekit._REPLACE_RETRIES, PermissionError(13, "busy"))
+    with pytest.raises(PermissionError):
+        storekit.retry_refused(step, path=target)
+    assert storekit.retry_refused(step, path=target) == "read"
+    assert str(target) not in storekit._no_wait_until
 
 
 def test_scopes_and_folder_limit_come_from_one_read(monkeypatch, transient):

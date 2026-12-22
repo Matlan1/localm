@@ -612,12 +612,26 @@ def _transient_backoff(attempt: int) -> None:
     time.sleep(min(_REPLACE_BACKOFF * (attempt + 1), _REPLACE_BACKOFF_CAP))
 
 
-def retry_refused(step: Callable[[], _T]) -> _T:
+# Seconds after a wait for a file ran out during which it is tried only once.
+_GAVE_UP_PAUSE_S = 10.0
+_no_wait_until: dict[str, float] = {}
+
+
+def retry_refused(step: Callable[[], _T], *, path: Optional[Path] = None) -> _T:
     """``step()``, retried with a bounded backoff (about 1 s in all) while a
     transient Windows ``PermissionError`` refuses it: another process replacing
     the file or holding it open. Every read of a file that is replaced while it
     can be read goes through this. The last refusal, any refusal on POSIX and
-    every other error are raised."""
+    every other error are raised.
+
+    *path* names the file *step* reads. Once a wait for it has run out, the next
+    10 s try it only once, so a file another program keeps open costs one wait,
+    not one per read; a read that succeeds ends that."""
+    name = None if path is None else str(path)
+    if name is not None and time.monotonic() < _no_wait_until.get(name, 0.0):
+        value = step()
+        _no_wait_until.pop(name, None)
+        return value
     for attempt in range(_REPLACE_RETRIES - 1):
         try:
             return step()
@@ -625,7 +639,12 @@ def retry_refused(step: Callable[[], _T]) -> _T:
             if not _is_transient_permission_error(e):
                 raise
             _transient_backoff(attempt)
-    return step()
+    try:
+        return step()
+    except PermissionError as e:
+        if name is not None and _is_transient_permission_error(e):
+            _no_wait_until[name] = time.monotonic() + _GAVE_UP_PAUSE_S
+        raise
 
 
 def _is_transient_permission_error(e: OSError) -> bool:

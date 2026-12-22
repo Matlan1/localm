@@ -771,7 +771,7 @@ def _load_owner_kdf() -> list:
     from localm.storekit import retry_refused
     path = owner_kdf_file()
     try:
-        data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8")))
+        data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8"), path=path))
     except FileNotFoundError:
         return []
     except (OSError, ValueError, RecursionError) as e:
@@ -1111,7 +1111,7 @@ def _load_keystore() -> list:
     from localm.storekit import _warn_unreadable_once, retry_refused
     path = keystore_file()
     try:
-        data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8")))
+        data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8"), path=path))
     except FileNotFoundError:
         return []
     except PermissionError as e:

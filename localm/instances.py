@@ -400,7 +400,7 @@ def _load_entry(path) -> Optional[dict]:
     """The entry in *path*, or None for a missing file or unusable content.
     Raises ``OSError`` for a file that is there and cannot be read."""
     try:
-        data = json.loads(retry_refused(lambda: Path(path).read_text(encoding="utf-8")))
+        data = json.loads(retry_refused(lambda: Path(path).read_text(encoding="utf-8"), path=path))
     except FileNotFoundError:
         return None  # missing entry is the normal case; do not log
     except UnicodeDecodeError:
