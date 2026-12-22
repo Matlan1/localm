@@ -377,6 +377,7 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
                                                        "checks every command line in the docs"),
     "tests/test_export_openapi.py": (("docs/*",), "lists every docs page against the site navigation"),
     "tests/test_ci_schedule_split.py": (_WORKFLOWS, "reads every workflow"),
+    "tests/test_schedule_gate.py": (_WORKFLOWS, "reads every workflow"),
     "tests/test_supply_chain_workflows.py": (_WORKFLOWS, "checks the action pins of every workflow"),
     "tests/test_workflow_pip_installs_are_hash_pinned.py": (
         _WORKFLOWS + (".github/requirements/*",), "checks every workflow and requirement set"),
