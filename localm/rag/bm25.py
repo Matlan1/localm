@@ -63,7 +63,7 @@ ENGLISH_STOP_WORDS = frozenset(
 #: query terms (they say how something is asked, not what it is about).
 QUERY_FILLER = frozenset(
     "about again anything describe explain hello hey hi how just know mean meant "
-    "ok okay please something tell thank thanks thing things want why work works"
+    "many much ok okay please something tell thank thanks thing things want why work works"
     .split()
 )
 
