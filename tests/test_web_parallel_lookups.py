@@ -520,7 +520,7 @@ class TestSharedRateLimit:
         providers._pace("svc", "svc.example")          # another caller, right after
         assert slept and slept[0] == pytest.approx(providers._BOT_CHECK_WAIT, abs=0.01)
         slept.clear()
-        clock[0] += providers._MIN_INTERVAL
+        clock[0] = providers._last_request["svc"] + providers._MIN_INTERVAL   # past the spacing
         providers._pace("svc", "lite.svc.example")
         assert slept == [], "another address of the service is not held up"
 
