@@ -350,8 +350,10 @@ class TestSnapshotRecord:
         return folder
 
     def test_delete_removes_a_folder_this_pull_created(self, home, monkeypatch, dead_pid):
+        from huggingface_hub._local_folder import write_download_metadata
         monkeypatch.setattr(mm, "load_registry", lambda: {})
         folder = self._stopped(home, True, dead_pid)
+        write_download_metadata(folder, "config.json", "a" * 40, "e0")
         [view] = pending_pulls.list_interrupted()
         assert pending_pulls.delete_interrupted(view["id"]) > 0
         assert not folder.exists()

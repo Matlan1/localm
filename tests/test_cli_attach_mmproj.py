@@ -190,8 +190,8 @@ def test_run_mmproj_note_names_an_audio_projector(home, tmp_path):
 def test_rm_of_an_unknown_name_exits_1_without_prompting(home):
     result = CliRunner().invoke(rm, ["nope"])
     assert result.exit_code == 1
-    assert "Not found" in result.output
-    assert "Remove" not in result.output.replace("Not found", "")
+    assert "Model not found: nope" in result.output
+    assert "Remove" not in result.output and "Continue?" not in result.output
 
 
 def test_rm_of_an_unknown_name_with_yes_exits_1(home):

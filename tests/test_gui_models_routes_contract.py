@@ -357,7 +357,7 @@ class TestScopeEnforcement:
                 if EXPECTED_ROUTES[key] != S.MODELS_WRITE:
                     continue
                 r = _send(c, method, path, body, writer)
-                if key in HOST_FS_ROUTES:
+                if key in HOST_FS_ROUTES | OWNER_ROUTES:
                     assert r.status_code == 403, f"{method} {path}: {r.status_code}"
                 else:
                     assert r.status_code != 403, f"{method} {path}: {r.status_code}"
