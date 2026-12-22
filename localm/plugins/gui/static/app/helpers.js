@@ -2417,7 +2417,7 @@ const SAVING_LOOKS_LOST = 60;
 
 /** What localm's app window is writing: ``{count, failed, files?}``, read with
  *  *look*; null when the server cannot be asked. */
-async function savingState(look) {
+async function lookAtSaving(look) {
   try {
     const r = await look();
     if (!r.ok) return null;
@@ -2447,7 +2447,7 @@ function stillSavingText(state) {
  *  instance through it, answers what it is writing. */
 export async function okToQuit(base = "/v1/server/saving") {
   const look = () => fetch(base, { headers: authHeaders() });
-  let state = await savingState(look);
+  let state = await lookAtSaving(look);
   if (!state || !state.count) return true;
   const failedBefore = state.failed;
   let lost = 0;
@@ -2471,7 +2471,7 @@ export async function okToQuit(base = "/v1/server/saving") {
       asking = false;
       toast(t("common.saving.waiting"));
     }
-    state = await savingState(look);
+    state = await lookAtSaving(look);
     if (!state) {
       lost += 1;
       if (lost < SAVING_LOOKS_LOST) continue;

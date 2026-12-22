@@ -40,7 +40,8 @@ async function setup(state) {
   const toasts = [];
   window.__toasts = toasts;
   runScript(window, "confirmDanger = (title, body, label, go) => go();");
-  const acted = () => server.calls.filter((c) => c.startsWith("POST ") && !c.includes("/saving"));
+  const acted = () => server.calls.filter((c) => c.startsWith("POST ") && !c.includes("/saving")
+    && !c.includes("/api/gui-error"));
   const buttons = () => [...window.document.querySelectorAll("#modal-body button")];
   const shown = () => window.document.getElementById("modal").style.display !== "none";
   return { window, server, acted, buttons, shown };

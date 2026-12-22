@@ -67,7 +67,7 @@ for (const [api, run] of [["music", "runMusicJob"], ["video", "runVideoJob"]]) {
 
 test("the gallery's card and detail players carry the file's name", async () => {
   const fetchImpl = async (url) => {
-    if (String(url) === "/api/music/history") return ok({ music: [{ name: NAME, meta: {} }] });
+    if (String(url) === "/api/music/history") return ok({ tracks: [{ name: NAME, meta: {} }] });
     return ok({});
   };
   const { window } = loadAppWithPages({ fetchImpl });
