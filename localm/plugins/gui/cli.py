@@ -1357,7 +1357,7 @@ def ctrl_c_saving_message(names: list) -> str:
             "Press Ctrl+C again to quit anyway.")
 
 
-#: A press this soon after the saving message counts as the press before it.
+#: A press this soon after the one that was acted on counts as that press.
 _SAME_PRESS_S = 1.0
 #: Seconds between two looks of the thread that stops the server or waits for a
 #: save.
@@ -1366,7 +1366,8 @@ _CTRL_C_POLL_S = 0.2
 
 def _end_now() -> None:
     """End this process without the rest of the stop: clear the crash marker,
-    end the child processes and private media runs, then exit."""
+    end the child processes, the ComfyUI localm started and private media runs,
+    remove the held media, then exit."""
     import os
 
     _console_close_cleanup()
@@ -1374,9 +1375,13 @@ def _end_now() -> None:
     try:
         from localm.inference import http_server as hs
         from localm.jobmanager import terminate_children_for_exit
+        from localm.media import held
+        from localm.media.comfy_client import stop_all_spawned_comfy
 
         hs._end_private_media_runs()
         terminate_children_for_exit()
+        stop_all_spawned_comfy()
+        held.discard_all()
     except Exception:
         logger.warning("gui: ending child processes at a forced stop failed",
                        exc_info=True)
@@ -1390,8 +1395,9 @@ class _CtrlC:
 
     Nothing being saved: the server stops as on SIGTERM. A file being saved: the
     message of ctrl_c_saving_message is printed, the server stops once the save
-    is done, and stays running when it fails; a further press, a second or more
-    later, cancels the save and stops. A press while stopping ends the process."""
+    is done, and stays running when it fails; a further press cancels the save
+    and stops. A press while stopping ends the process. A press within a second
+    of the one acted on does nothing."""
 
     def __init__(self, server_thread: threading.Thread, *, end_now=_end_now,
                  clock=time.monotonic):
@@ -1407,9 +1413,10 @@ class _CtrlC:
         from localm import appface
 
         with self._lock:
+            if self._state != "idle" and self._clock() - self._told_at < _SAME_PRESS_S:
+                return
+            self._told_at = self._clock()
             if self._state == "waiting":
-                if self._clock() - self._told_at < _SAME_PRESS_S:
-                    return
                 self._state = "stopping"
                 self._start(self._cancel_and_stop)
                 return
@@ -1418,7 +1425,6 @@ class _CtrlC:
                 if names:
                     self._state = "waiting"
                     self._say(ctrl_c_saving_message(names))
-                    self._told_at = self._clock()
                     self._start(self._wait_for_save, failed_before)
                 else:
                     self._state = "stopping"

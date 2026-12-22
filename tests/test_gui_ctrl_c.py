@@ -47,6 +47,15 @@ class _Window:
         monkeypatch.setattr(appface, "cancel_saving", cancel)
 
 
+@pytest.fixture(autouse=True)
+def _no_thread_outlives_its_test():
+    yield
+    for thread in threading.enumerate():
+        if thread.name == "localm-ctrl-c":
+            thread.join(5)
+            assert not thread.is_alive(), "a Ctrl+C thread is still running"
+
+
 @pytest.fixture
 def said(monkeypatch):
     out = io.StringIO()
@@ -85,14 +94,20 @@ def test_a_press_before_the_server_has_started_is_not_lost(monkeypatch, said):
     assert not server.thread.is_alive()
 
 
-def test_a_press_while_stopping_ends_the_process(monkeypatch, said):
+def test_a_later_press_while_stopping_ends_the_process_and_a_double_tap_does_not(
+        monkeypatch, said):
     server = _Server(monkeypatch)
     _Window(monkeypatch)
-    handler, ends, _ = _ctrl_c(server)
+    server.thread.start()
+    handler, ends, now = _ctrl_c(server)
     handler.press()
+    now[0] += 0.5
+    handler.press()
+    assert ends == []
+    now[0] += 1.0
     handler.press()
     assert ends == [True]
-    server.asked.set()
+    server.thread.join(5)
 
 
 def test_a_file_being_saved_is_named_and_the_server_stops_once_it_is_saved(monkeypatch, said):
@@ -160,9 +175,12 @@ def test_a_forced_end_clears_the_marker_before_anything_else(monkeypatch):
     monkeypatch.setattr(hs, "_end_private_media_runs", lambda: done.append("media"))
     monkeypatch.setattr("localm.jobmanager.terminate_children_for_exit",
                         lambda: done.append("jobs"))
+    monkeypatch.setattr("localm.media.comfy_client.stop_all_spawned_comfy",
+                        lambda: done.append("comfy"))
+    monkeypatch.setattr("localm.media.held.discard_all", lambda: done.append("held"))
     monkeypatch.setattr("os._exit", lambda code: done.append(code))
     cli._end_now()
-    assert done == ["marker", "media", "jobs", 130]
+    assert done == ["marker", "media", "jobs", "comfy", "held", 130]
 
 
 # ------------------------------------------------- taking Ctrl+C from the library

@@ -10760,7 +10760,6 @@ def run_advertised(app, host: str, port: int, *, mode: str,
             # with an https redirect; a plain bind closes a TLS connection opened
             # on its port. In debug mode uvicorn logs at "info" so the console
             # shows requests.
-            _stopping_announced.clear()
             portmux.run_server(app, host=host, port=port, log_level=log_level,
                                ssl_certfile=ssl_certfile, ssl_keyfile=ssl_keyfile)
         finally:
@@ -10769,6 +10768,7 @@ def run_advertised(app, host: str, port: int, *, mode: str,
             # process here: the caller's own finally still closes a tray icon
             # and an mDNS advertisement.
             _announce_stopping()
+            _stopping_announced.clear()
             _shutdown_teardown(
                 instance_id=getattr(getattr(app, "state", None),
                                     "instance_id", None))

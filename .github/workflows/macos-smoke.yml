@@ -20,6 +20,7 @@ on:
       - "localm/appface.py"
       - "localm/portmux.py"
       - "localm/plugins/gui/cli.py"
+      - "tests/test_gui_ctrl_c_window.py"
       - "localm/sysprog.py"
       - "localm/updater.py"
       - "localm/uv_tool.py"
