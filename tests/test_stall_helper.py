@@ -489,7 +489,9 @@ def test_without_a_helper_every_freeze_between_two_polls_is_recorded(monkeypatch
                                 (now - 1.0, now - 0.3)])
         assert _wait_for(lambda: len(w.records()) == 3, 5), w.records()
         time.sleep(0.5)
-        assert sorted(r["seconds"] for r in w.records()) == [0.7, 0.8, 0.9]
+        assert [r["seconds"] for r in w.records()] == [0.8, 0.9, 0.7]
+        assert not any("of CPU" in r["where"] or "although the process did" in r["where"]
+                       for r in w.records()), "one reading was used for several freezes"
     finally:
         w.stop()
 

@@ -127,6 +127,43 @@ def test_every_other_thread_that_is_not_idle_is_named():
     assert "other thread" not in rec["where"]
 
 
+def test_a_thread_picked_by_its_cpu_time_is_a_guess_too():
+    """Its stack is from after the stall, and CPU time is no proof that it held Python."""
+    rec = _classify({LOOP: IDLE_LOOP, WORKER: IDLE_WORKER}, holder=WORKER, basis="cpu",
+                    used=12.0, busy=True, schedule=RAN)
+    assert (rec["kind"], rec["cause"]) == ("gil", "unproven-thread")
+    assert rec["where"].startswith("most likely thread t31bc, which used 12.0 s of CPU; afterwards")
+    assert "held Python" not in rec["where"]
+    _says_nothing_unmeasured(rec)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the native timer is a Windows one")
+def test_a_clock_that_was_set_proves_nothing_about_the_process(monkeypatch):
+    probe = ev.ScheduleProbe()
+    try:
+        probe.arm(0.1)
+        time.sleep(0.4)
+        assert ev.schedule_verdict(probe.read())["stopped"] is False
+        real = time.time
+        monkeypatch.setattr(ev.time, "time", lambda: real() + 30)
+        assert probe.read() is None
+    finally:
+        monkeypatch.undo()
+        probe.close()
+
+
+def test_the_length_of_a_loop_stall_does_not_follow_the_clock(monkeypatch):
+    gaps = [5.0, 5.0, 0.0]
+    w = sw.StallWatch(threshold=0.4, heartbeat_gap=lambda: gaps.pop(0), loop_thread=None)
+    monkeypatch.setattr(w, "_collect_loop", lambda at, seconds: {})
+    w._check_loop()
+    w._check_loop()
+    real = time.time
+    monkeypatch.setattr(sw.time, "time", lambda: real() - 60)
+    w._check_loop()
+    assert w.records()[0]["seconds"] == pytest.approx(5.0, abs=0.3)
+
+
 def test_a_loop_running_python_is_the_cause_when_nothing_names_a_holder():
     rec = _classify({LOOP: BUSY_LOOP, WORKER: IDLE_WORKER}, holder=LOOP, basis="guess",
                     schedule=RAN)
@@ -191,12 +228,12 @@ def test_an_idle_loop_with_nothing_running_is_not_called_busy_or_idle_python():
     """The threads were read after the stall, so what held it up can be gone."""
     rec = _classify({LOOP: IDLE_LOOP, WORKER: IDLE_WORKER}, schedule=RAN)
     assert (rec["kind"], rec["cause"]) == ("gil", "unseen")
-    assert rec["where"].startswith("a thread held Python; which one could not be seen")
+    assert rec["where"].startswith("Python did not run although the process did")
     assert "the event loop thread was idle in" in rec["where"] and "_poll" in rec["where"]
     _says_nothing_unmeasured(rec)
     rec = _classify({LOOP: IDLE_LOOP, WORKER: IDLE_WORKER})
     assert (rec["kind"], rec["cause"]) == ("gil", "unseen")
-    assert rec["where"].startswith("a thread held Python or the process did not run")
+    assert rec["where"].startswith("Python did not run; whether the process itself did could not")
     _says_nothing_unmeasured(rec)
 
 
@@ -534,7 +571,7 @@ def test_the_threads_that_watch_the_server_are_never_a_guess(monkeypatch):
     awake = [("D:/app/localm/inference/http_server.py", 4902, "_run")]
     monkeypatch.setattr(sw, "live_frames", lambda: {LOOP: IDLE_LOOP, WORKER: awake})
     monkeypatch.setattr(sw, "thread_names", lambda: {WORKER: (name, True)})
-    for name, where in (("localm-hang-watchdog", "which one could not be seen"),
+    for name, where in (("localm-hang-watchdog", "what held it up could not be seen"),
                         ("a-worker", "most likely thread a-worker")):
         w = _watch()
         w._probe.read = lambda: {"due_s": 1.5, "fired_after_s": 1.5, "age_s": 9.0}

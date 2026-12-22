@@ -430,6 +430,10 @@ def _close_live_probes() -> None:
 atexit.register(_close_live_probes)
 
 
+#: Seconds the PC's clock and the monotonic one may differ over a stall.
+_CLOCK_SLACK_S = 0.5
+
+
 class ScheduleProbe:
     """Tells whether this process ran while Python was blocked. A one-shot
     native timer (a Windows timer-queue timer whose callback is the system's
@@ -460,6 +464,7 @@ class ScheduleProbe:
         _pin(self._buf)
         self._addr: Optional[int] = None
         self._armed = 0.0
+        self._armed_mono = 0.0
         self._due = 0.0
         if sys.platform == "win32" and ctypes.sizeof(ctypes.c_void_p) == 8:
             try:
@@ -484,7 +489,7 @@ class ScheduleProbe:
                 return
             self._buf.value = 0
             self._due = due_s
-            self._armed = time.time()
+            self._armed, self._armed_mono = time.time(), time.monotonic()
             handle = w.wintypes.HANDLE()
             # WT_EXECUTEINTIMERTHREAD | WT_EXECUTEONLYONCE
             if not w.k32.CreateTimerQueueTimer(ctypes.byref(handle), None, self._addr,
@@ -514,15 +519,18 @@ class ScheduleProbe:
         """``{"due_s", "fired_after_s", "age_s"}`` for the timer armed last:
         *fired_after_s* is when it fired after being armed (None when it has
         not fired), *age_s* is how long ago it was armed. None when
-        unavailable or never armed."""
+        unavailable, never armed, or when the PC's clock was set since then."""
         if not self.available or not self._armed:
+            return None
+        age = time.monotonic() - self._armed_mono
+        if abs(time.time() - self._armed - age) > _CLOCK_SLACK_S:
             return None
         fired = self._buf.value
         after = None
         if fired:
             after = fired / 1e7 - _EPOCH_FILETIME_S - self._armed
         return {"due_s": self._due, "fired_after_s": after,
-                "age_s": time.time() - self._armed}
+                "age_s": age}
 
     def close(self) -> None:
         """Delete the timer and make ``arm`` a no-op. Safe to call more than

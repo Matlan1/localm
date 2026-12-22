@@ -8,11 +8,11 @@ Three kinds of stall are recorded:
   Python thread runs.
 * LOOP: the event loop thread runs one long piece of code while other threads
   keep running.
-* SYSTEM: nothing in Python was running. The event loop sat in its own idle
-  wait (or every thread waited) and no thread used CPU, because the whole
-  process was not scheduled (the PC stalled, for example while Windows paged
-  other programs out to load a model, or the process was suspended) or no
-  Python thread had work. ``_classify`` tells the cases apart.
+* SYSTEM: the whole process was not scheduled (the PC stalled, for example while
+  Windows paged other programs out to load a model, or the process was
+  suspended), or the GIL's own record showed that no thread held it.
+
+``_classify`` tells the cases apart.
 
 A keeper thread gives a sign of life every *poll* seconds to a small helper
 process (``_stall_link``, ``_stall_helper``). It needs the GIL for that, so the
@@ -461,6 +461,7 @@ class StallWatch:
         self._ticker = _Ticker(min(poll, _TICK_S), self._stop)
         self._recorded = 0.0
         self._open_loop: Optional[dict] = None
+        self._open_loop_from = 0.0
         self._names: dict = {}
         self._loop_suspect = False
 
@@ -582,15 +583,17 @@ class StallWatch:
                     self._ticker.settle()
                     gaps += self._ticker.take(self._recorded)
                     self._recorded = time.monotonic()
-                    told: list = []
+                    stalls: list = []
                     for shot, end in shots or [[None, None]]:
                         seconds, began = _exact_span(
                             end["gap_s"] if shot is not None and end else away, gaps, shot)
-                        told.append((began, began + seconds))
-                        self._gil_stall(seconds, began, cur[1], shot, end)
-                    for a, b in gaps if alone else []:
-                        if b - a >= self.threshold and all(b <= t[0] or a >= t[1] for t in told):
-                            self._gil_stall(b - a, a, cur[1])
+                        stalls.append((began, seconds, shot, end))
+                    stalls += [(a, b - a, None, None) for a, b in (gaps if alone else [])
+                               if b - a >= self.threshold
+                               and all(b <= t[0] or a >= t[0] + t[1] for t in stalls)]
+                    for began, seconds, shot, end in sorted(stalls, key=lambda t: t[0]):
+                        self._gil_stall(seconds, began, cur[1] if len(stalls) == 1 else None,
+                                        shot, end)
                 else:
                     self._link.busy()
                     self._check_loop()
@@ -625,10 +628,10 @@ class StallWatch:
         return live_frames(), thread_names(), "after", note
 
     def _schedule(self, away: float, shot: Optional[dict],
-                  end: Optional[dict]) -> Optional[dict]:
-        """Whether this process ran during the stall: from the native timer, else
-        from what the helper saw, None when neither can tell."""
-        verdict = _ev.schedule_verdict(self._probe.read())
+                  end: Optional[dict], *, timer: bool = True) -> Optional[dict]:
+        """Whether this process ran during the stall: from the native timer (unless
+        *timer* is false), else from what the helper saw, None when neither can tell."""
+        verdict = _ev.schedule_verdict(self._probe.read()) if timer else None
         if verdict is not None or shot is None:
             return verdict
         if shot.get("stopped"):
@@ -646,11 +649,13 @@ class StallWatch:
                 "text": "the freeze helper, a process of its own, ran on time and the system "
                         "had not stopped this process"}
 
-    def _gil_stall(self, away: float, began: float, cpu_before: dict,
+    def _gil_stall(self, away: float, began: float, cpu_before: Optional[dict],
                    shot: Optional[dict] = None, end: Optional[dict] = None) -> None:
         """Record a stall of *away* seconds that began at *began* (monotonic).
         *shot* and *end* are the helper's messages about it (None: none came); their
-        times count from the last sign of life and are moved to *began*.
+        times count from the last sign of life and are moved to *began*. *cpu_before* is
+        the CPU time per thread from before it; None when that reading and the native
+        timer cover more than this stall, and neither is used then.
 
         The holder is the thread the GIL's own record named (``read``), else the
         thread that used at least half of *away* in CPU time (``cpu``), else
@@ -672,7 +677,8 @@ class StallWatch:
         _load_source(threads)
         entries = thread_entries(threads, self._loop_thread, names)
         cpu_after = self._cpu.read()
-        spent = {t: cpu_after[t] - cpu_before.get(t, 0.0) for t in threads if t in cpu_after}
+        spent = {} if cpu_before is None else {
+            t: cpu_after[t] - cpu_before.get(t, 0.0) for t in threads if t in cpu_after}
         read = source == "helper" and shot is not None and shot["consistent"]
         holder, basis = None, None
         if read and shot["locked"] and shot["holder"] in threads:
@@ -686,11 +692,12 @@ class StallWatch:
         if source == "after":
             active = [t for t in active
                       if (names.get(t) or ("",))[0] not in _WATCHING_THREADS]
-        ended = [t for t in active if cpu_after and t not in cpu_after]
+        alive = sys._current_frames()
+        ended = [t for t in active if t not in alive]
         if holder is None and source == "after" and active:
             active.sort(key=lambda t: (t not in ended, not keeps_gil(threads[t][0], cached=True)))
             holder, basis = active[0], "guess"
-        schedule = self._schedule(away, shot, end)
+        schedule = self._schedule(away, shot, end, timer=cpu_before is not None)
         used, over = spent.get(holder), away
         if basis == "read" and end and end.get("held_by") != next(
                 row["native"] for row in shot["threads"] if row["ident"] == holder):
@@ -742,8 +749,8 @@ class StallWatch:
         event loop thread), ``proc_cpu`` (CPU seconds of the process or None).
 
         * ``system``, cause ``not-scheduled``: the whole process did not run.
-        * ``gil``, cause ``thread-cpu`` or ``blocked-native``: the holder is known
-          and used the CPU, or did not.
+        * ``gil``, cause ``thread-cpu`` or ``blocked-native``: the GIL's own record named
+          the holder, and it used the CPU, or did not.
         * ``gil``, cause ``switching``: the GIL kept changing hands; no thread is named
           as the holder.
         * ``system``, cause ``python-idle``: the GIL record said that no thread held it.
@@ -774,14 +781,13 @@ class StallWatch:
                 facts["busy"] and basis != "guess"):
             return out("system", "not-scheduled", loop_frames,
                        f"{schedule['text']}{loop_text}", "the whole process did not run")
-        if basis in ("read", "cpu"):
+        if basis == "read":
             code = _own_line(held)
             brief = f"{brief_place(held)} ({who})"
             if facts["busy"]:
                 used = facts["used"]
                 how = f"used {used:.1f} s of CPU" if used else "was running Python code"
-                if basis == "read":
-                    how += f" and held Python{facts['held']}"
+                how += f" and held Python{facts['held']}"
             else:
                 used = facts["used"]
                 cpu = ("" if used is None else " without using the CPU" if used < 0.1 else
@@ -806,6 +812,11 @@ class StallWatch:
                        "no thread was running Python")
         ran = "" if schedule is not None else (
             "; whether the process itself ran could not be measured here")
+        if basis == "cpu":
+            return out("gil", "unproven-thread", held,
+                       f"most likely {who}, which used {facts['used']:.1f} s of CPU; afterwards it "
+                       f"was in {describe(held)}{loop_text}{others}",
+                       f"{who} (afterwards in {brief_place(held)})")
         if holder is not None and facts["ended"] and (facts["proc_cpu"] or 0) >= 0.5 * seconds:
             return out("gil", "unproven-thread", held,
                        f"most likely {who}: it ended after running in {describe(held)}; "
@@ -823,10 +834,11 @@ class StallWatch:
             return out("gil", "unproven-thread", held,
                        f"most likely {who} in {describe(held)}{also}{loop_text}{ran}",
                        f"{brief_place(held)} ({who})")
-        what = ("a thread held Python; which one could not be seen" if schedule is not None else
-                "a thread held Python or the process did not run, which could not be measured here")
+        what = ("Python did not run although the process did" if schedule is not None else
+                "Python did not run; whether the process itself did could not be measured here")
         return out("gil", "unseen", loop_frames,
-                   f"{what}: no thread stood out when they were read{loop_text}",
+                   f"{what}; what held it up could not be seen: no thread stood out "
+                   f"afterwards{loop_text}",
                    "what held it up could not be seen")
 
     def _collect_loop(self, at: float, seconds: float) -> dict:
@@ -860,6 +872,7 @@ class StallWatch:
                 if frames and event_loop_idles(frames[0]):
                     where += " (its idle wait: the loop was not running Python code)"
                 at = time.time() - gap
+                self._open_loop_from = time.monotonic() - gap
                 rec = {"id": _new_id(), "at": at,
                        "seconds": round(gap, 1), "kind": "loop", "cause": "loop-running",
                        "where": where, "brief": brief_place(frames),
@@ -876,7 +889,7 @@ class StallWatch:
             return
         self._loop_suspect = False
         if rec is not None:
-            seconds = time.time() - rec["at"]
+            seconds = time.monotonic() - self._open_loop_from
             evidence = self._collect_loop(rec["at"], seconds)
             with self._lock:
                 rec["seconds"] = round(seconds, 1)
@@ -913,7 +926,7 @@ _LOG_TEXT = {
 }
 
 _CAUSE_TEXT = {
-    "thread-cpu": "a thread used the CPU for the stall",
+    "thread-cpu": "a thread held the GIL and used the CPU for the stall",
     "loop-running": "the event loop thread was running Python code",
     "blocked-native": "a thread stayed inside a call that keeps the GIL and used little or no "
                       "CPU; the process itself kept running",
