@@ -2893,13 +2893,17 @@ def _set_path(entry: dict, path: str, own: bool) -> None:
 
 def record_files(folder: Path, names: Sequence[str]) -> None:
     """Store *names* (relative to *folder*) as the files of every model registered as
-    *folder*: the repository's own list, for a model that was downloaded."""
+    *folder*: the repository's own list, for a model that was downloaded. Files of an
+    earlier download that are still there stay on it, unless localm found the folder."""
     present = sorted(n for n in {str(n) for n in names} if (folder / n).is_file())
 
     def _apply(reg: dict) -> None:
         for n in find_aliases_by_path(folder, reg):
             if isinstance(reg.get(n), dict):
-                reg[n]["files"] = present
+                old = reg[n].get("files")
+                kept = old if isinstance(old, list) and reg[n].get("placed") is not False else []
+                reg[n]["files"] = sorted({*present, *(f for f in kept if isinstance(f, str)
+                                                      and (folder / f).is_file())})
     _mm.update_registry(_apply)
 
 
@@ -3099,10 +3103,10 @@ def _tag_companion_parts(reg: dict) -> None:
 def _file_list(folder: Path) -> Optional[list[str]]:
     """The files of the model in *folder* for its entry; None while a download into it or a
     replacement of its files is not finished."""
-    from .model_files import by_name, downloaded
+    from .model_files import recognised
     if _in_unfinished_pull(folder) or _being_replaced(folder):
         return None
-    return sorted({*downloaded(folder), *by_name(folder)})
+    return recognised(folder)
 
 
 def _fill_file_lists(reg: dict) -> None:

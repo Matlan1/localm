@@ -155,14 +155,18 @@ def downloaded(folder: Path) -> list[str]:
     return sorted(out)
 
 
+def recognised(folder: Path) -> list[str]:
+    """The files of the model in *folder* as they are now: :func:`downloaded` and
+    :func:`by_name` together."""
+    return sorted({*downloaded(folder), *by_name(folder)})
+
+
 def model_files(folder: Path, recorded: Optional[Iterable[str]] = None) -> list[str]:
     """The files in *folder*, ``/``-separated relative to it, that belong to its model:
-    *recorded* (the list stored with the entry), else those :func:`downloaded` and
-    :func:`by_name` find. What huggingface_hub and localm keep there about the
+    *recorded* (the list stored with the entry), else the :func:`recognised` ones. What huggingface_hub and localm keep there about the
     download, and the side files a desktop leaves, belong to it too; the originals a
     cut-off replacement set aside (``.localm-old-*``) never do."""
-    names = ({str(n) for n in recorded} if recorded is not None
-             else {*downloaded(folder), *by_name(folder)})
+    names = set(recognised(folder)) if recorded is None else {str(n) for n in recorded}
     out = []
     for rel in walk(folder):
         first = rel.split("/", 1)[0].casefold()

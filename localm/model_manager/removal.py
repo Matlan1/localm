@@ -240,11 +240,15 @@ def may_rewrite(path: Path) -> bool:
 def entry_files(entry: dict, path: Path) -> list[Path]:
     """The files of the model *entry* at *path* that exist: the GGUF with its split parts,
     or what belongs to the model in a folder (:func:`model_files.model_files`). The list
-    recorded in the entry counts only in the folders that hold models."""
+    recorded in the entry counts only in the folders that hold models; for a model that is
+    no download of a repository, the files recognised now count as well."""
     if path.is_dir():
         recorded = entry.get("files") if _in_model_folders(path) else None
-        return [path / rel for rel in model_files.model_files(
-            path, recorded if isinstance(recorded, list) else None)]
+        if not isinstance(recorded, list):
+            recorded = None
+        elif not str(entry.get("source", "")).startswith("hf:"):
+            recorded = [*recorded, *model_files.recognised(path)]
+        return [path / rel for rel in model_files.model_files(path, recorded)]
     parts = _mm.split_gguf_parts(path.name) or [path.name]
     return [path.parent / p for p in parts if os.path.lexists(path.parent / p)]
 

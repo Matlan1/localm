@@ -688,6 +688,38 @@ def test_the_recorded_file_list_of_a_download_counts(home):
     assert not folder.exists()
 
 
+def test_files_that_arrive_after_a_folder_was_listed_belong_to_the_model(home):
+    folder = hf(home / "models" / "Copied")
+    (folder / "model.safetensors").rename(folder / "model-00001-of-00002.safetensors")
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert names() == {"Copied"}
+    (folder / "model-00002-of-00002.safetensors").write_bytes(b"x" * 3000)
+    (folder / "model.safetensors.index.json").write_text("{}")
+    assert rm("Copied", "--delete-files").exit_code == 0
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_files_of_an_earlier_download_stay_on_the_list_of_a_download(home, found):
+    folder = hf(home / "models" / "Repo")
+    (folder / "old.weights").write_bytes(b"x")
+    mm._register("Repo", folder, "hf:o/r")
+    mm.update_registry(lambda r: r["Repo"].update(
+        {"files": ["config.json", "old.weights", "gone.bin"], **({"placed": False} if found else {})}))
+    mm.record_files(folder, ["config.json", "model.safetensors", "tokenizer.json"])
+    assert mm.load_registry()["Repo"]["files"] == sorted(
+        ["config.json", "model.safetensors", "tokenizer.json", *([] if found else ["old.weights"])])
+
+
+def test_a_file_added_to_a_download_is_not_part_of_it(home):
+    folder = hf(home / "models" / "Repo")
+    mm._register("Repo", folder, "hf:o/r")
+    mm.record_files(folder, ["config.json", "model.safetensors", "tokenizer.json"])
+    (folder / "adapter_model.safetensors").write_bytes(b"mine")
+    rm("Repo", "--delete-files")
+    assert [p.name for p in folder.iterdir()] == ["adapter_model.safetensors"]
+
+
 def test_originals_a_cut_off_replacement_set_aside_are_not_the_models(tmp_path):
     folder = hf(tmp_path / "m")
     (folder / ".localm-old-1").mkdir()
