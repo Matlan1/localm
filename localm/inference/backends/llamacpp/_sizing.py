@@ -68,6 +68,10 @@ HOST_RAM_HEADROOM_BYTES = 2 * 1024 ** 3
 # what they take.
 CTX_RAM_MARGIN_BYTES = 256 * 1024 ** 2
 
+# Compute buffer bytes released below their reserved size from which the growth
+# check logs a WARNING; below it the log line is DEBUG.
+COMPUTE_RELEASED_WARN_BYTES = 64 * 1024 ** 2
+
 # Bytes per vocabulary entry per batch row of the MTP draft context: its
 # logits (4) and the buffers of its backend draft sampler (8).
 MTP_DRAFT_BYTES_PER_VOCAB_ROW = 12
@@ -3099,7 +3103,8 @@ class VramSizingMixin:
     def _check_compute_held(self) -> int:
         """Bytes of the live context's compute buffer that llama.cpp released
         below the size its creation logged (``LlamaCpp.compute_buffer_released``),
-        logged at WARNING when above 0: the growth checks count the logged size
+        logged at WARNING from ``COMPUTE_RELEASED_WARN_BYTES`` and at DEBUG below
+        it: the growth checks count the logged size
         as held, so released bytes read as free VRAM until the next larger batch
         takes them back. 0 without a model or a reading. Never raises."""
         llm = getattr(self, "_llm", None)
@@ -3111,6 +3116,10 @@ class VramSizingMixin:
         if not isinstance(got, int) or got <= 0:
             return 0
         from localm.debuglog import logger
+        if got < COMPUTE_RELEASED_WARN_BYTES:
+            logger.debug("context: the compute buffer holds %d bytes less than llama.cpp "
+                         "reserved for it at creation", got)
+            return got
         logger.warning("context: the compute buffer holds %d MiB less than llama.cpp "
                        "reserved for it at creation; free video memory reads that much "
                        "too high until the next prompt batch takes it back", got >> 20)
