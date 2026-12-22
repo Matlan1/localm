@@ -480,6 +480,7 @@ class Watcher:
 
     def __init__(self, send) -> None:
         self._send = send
+        self._texts: queue.Queue = queue.Queue()
         self._inbox: queue.Queue = queue.Queue()
         self._source = None
         self._reader = None
@@ -714,22 +715,33 @@ class Watcher:
         return "\n".join(out)
 
     def _write_file(self, text: str) -> None:
-        if not self._file:
-            return
-        try:
-            with open(self._file, "a", encoding="utf-8", errors="backslashreplace") as fh:
-                fh.write(text + "\n")
-        except OSError as e:
-            self._send({"t": "note", "text": f"the snapshot was not written to disk "
-                                             f"({type(e).__name__})"})
+        """Hand *text* to the thread that writes the file, so a disk that does not
+        answer holds up nothing else."""
+        if self._file:
+            self._texts.put(text)
+
+    def write_texts(self) -> None:
+        """Write what ``_write_file`` queues, for ever."""
+        while True:
+            text = self._texts.get()
+            try:
+                with open(self._file, "a", encoding="utf-8", errors="backslashreplace") as fh:
+                    fh.write(text + "\n")
+            except OSError as e:
+                self._send({"t": "note", "text": f"the snapshot was not written to disk "
+                                                 f"({type(e).__name__})"})
+            finally:
+                self._texts.task_done()
 
     def _server_gone(self) -> None:
-        """Note the server's end after a snapshot that no sign of life followed."""
+        """Note the server's end after a snapshot that no sign of life followed, and
+        wait until everything is on disk."""
         if self._open_snapshot and self._source.ended(3.0):
             after = time.monotonic() - self._open_snapshot
             self._write_file(f"===== LOCALM FREEZE SNAPSHOT: the server process ended "
                              f"{after:.0f} s after this snapshot (pid {self._pid}, freeze "
                              f"{self._freeze['id'] if self._freeze else '?'}) =====")
+        self._texts.join()
 
 
 def _normal_memory_priority() -> None:
@@ -751,8 +763,9 @@ def _ignore_terminal_signals() -> None:
 
 
 def main() -> None:
-    """Run until standard input ends. Standard output has a thread of its own, so
-    a server that does not read cannot hold up the watching."""
+    """Run until standard input ends. Standard output and the file have a thread
+    each, so neither a server that does not read nor a busy disk holds up the
+    watching."""
     _ignore_terminal_signals()
     if sys.platform == "win32":
         _normal_memory_priority()
@@ -772,6 +785,7 @@ def main() -> None:
     threading.Thread(target=write, name="write", daemon=True).start()
     threading.Thread(target=watcher.feed, args=(sys.stdin.buffer,), name="read",
                      daemon=True).start()
+    threading.Thread(target=watcher.write_texts, name="file", daemon=True).start()
     watcher.run()
     os._exit(0)
 

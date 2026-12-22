@@ -143,6 +143,11 @@ class HelperLink:
         #: The helper's process id, None when none runs or it has not said it yet.
         self.pid: Optional[int] = None
 
+    @property
+    def running(self) -> bool:
+        """Whether a helper was started and has not ended or been given up."""
+        return self._proc is not None
+
     # -- lifetime ------------------------------------------------------------ #
 
     def start(self, names: dict) -> None:

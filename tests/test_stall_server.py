@@ -69,6 +69,7 @@ def test_a_blocked_event_loop_is_named(run, name, func):
     assert len(recs) == 1, recs
     assert recs[0]["kind"] == "loop"
     assert f"in {func}" in recs[0]["frames"][0], recs[0]
+    assert "idle wait" not in recs[0]["where"], recs[0]["where"]
 
 
 def test_the_helper_is_gone_with_its_server(run):

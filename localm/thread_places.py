@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import linecache
 import re
+import threading
 
 #: (file name, function) of stdlib frames a thread sits in while it waits with
 #: the GIL released.
@@ -16,6 +17,12 @@ _WAIT_SITES = frozenset({
     ("queue.py", "get"), ("selectors.py", "select"),
     ("windows_events.py", "_poll"), ("windows_events.py", "select"),
     ("thread.py", "_worker"), ("connection.py", "_exhaustive_wait"),
+})
+
+#: Those of them in which an event loop waits for its next event.
+_LOOP_WAIT_SITES = frozenset({
+    ("selectors.py", "select"), ("windows_events.py", "_poll"),
+    ("windows_events.py", "select"),
 })
 
 #: (file name, function) of localm's own frames and its window toolkits' that wait
@@ -37,20 +44,50 @@ _WAIT_LINE = re.compile(
 _HOLDING_LINE = re.compile(r"\bos\.utime\(|\bjson\.dumps?\(|\bPyDLL\(")
 
 
-def source_line(frame) -> str:
-    """The source line *frame* stands on, "" when the file cannot be read."""
+def source_line(frame, *, cached: bool = False) -> str:
+    """The source line *frame* stands on, "" when the file cannot be read. With
+    *cached* no file is read: "" unless ``load_lines`` or an earlier call did."""
+    if cached and frame[0] not in linecache.cache:
+        return ""
     return linecache.getline(frame[0], frame[1]).strip()
 
 
-def waits(frame) -> bool:
+def load_lines(frames: list, timeout: float) -> bool:
+    """Read the source files of *frames* for ``cached`` calls, waiting at most
+    *timeout* seconds for the disk. True when all were read; what is still missing
+    then arrives later."""
+    files = {f[0] for f in frames if f[0] not in linecache.cache}
+    if not files:
+        return True
+
+    def read() -> None:
+        for file in files:
+            linecache.getline(file, 1)
+
+    thread = threading.Thread(target=read, name="localm-source-lines", daemon=True)
+    thread.start()
+    thread.join(timeout)
+    return not thread.is_alive()
+
+
+def waits(frame, *, cached: bool = False) -> bool:
     """Whether a thread whose innermost frame is *frame* waits with the GIL
-    released, by the frame's place or by the call on its source line."""
+    released, by the frame's place or by the call on its source line (*cached*: see
+    ``source_line``)."""
     path, _line, func = frame
     return ((path.replace("\\", "/").rsplit("/", 1)[-1], func)
             in _WAIT_SITES | _LOCALM_WAIT_SITES
-            or bool(_WAIT_LINE.search(source_line(frame))))
+            or bool(_WAIT_LINE.search(source_line(frame, cached=cached))))
 
 
-def keeps_gil(frame) -> bool:
-    """Whether *frame* stands on a call known to keep the GIL."""
-    return bool(_HOLDING_LINE.search(source_line(frame)))
+def event_loop_idles(frame) -> bool:
+    """Whether an event loop thread whose innermost frame is *frame* waits for its
+    next event, not in a call that blocks it."""
+    path, _line, func = frame
+    return (path.replace("\\", "/").rsplit("/", 1)[-1], func) in _LOOP_WAIT_SITES
+
+
+def keeps_gil(frame, *, cached: bool = False) -> bool:
+    """Whether *frame* stands on a call known to keep the GIL (*cached*: see
+    ``source_line``)."""
+    return bool(_HOLDING_LINE.search(source_line(frame, cached=cached)))

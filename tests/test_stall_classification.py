@@ -212,7 +212,9 @@ def test_localms_own_source_line_is_the_short_cause(monkeypatch):
     from localm import comgr_temp
     source = open(comgr_temp.__file__, encoding="utf-8").read().splitlines()
     number = next(i for i, row in enumerate(source, 1) if "def sweep(" in row)
-    text = sw.brief_place([(comgr_temp.__file__, number, "sweep")])
+    frames = [(comgr_temp.__file__, number, "sweep")]
+    sw._load_source({1: frames})
+    text = sw.brief_place(frames)
     code = source[number - 1].strip()
     assert text == f"{code[:80]}{'...' if len(code) > 80 else ''} in localm/comgr_temp.py:{number}"
 

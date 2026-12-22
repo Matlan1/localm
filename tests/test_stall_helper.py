@@ -76,7 +76,7 @@ def link():
 def _ready(one) -> bool:
     def answered():
         one.receive()
-        return one.ready or one.pid is None
+        return one.ready or not one.running
     _wait_for(answered, 20)
     return one.ready
 
@@ -431,6 +431,7 @@ def watcher(tmp_path):
     w._file = str(tmp_path / "snap.log")
     thread = threading.Thread(target=w.run, daemon=True)
     thread.start()
+    threading.Thread(target=w.write_texts, daemon=True).start()
     w._inbox.put({"t": "beat"})
     yield w, server, sent, Path(w._file)
     w._inbox.put({"t": "stop"})
@@ -458,6 +459,37 @@ def test_one_freeze_is_read_once_and_the_next_one_again(watcher):
     assert end["held_by"] == 5 and end["held_to"] - end["held_from"] >= 0.5
     w._inbox.put({"t": "beat"})
     assert _wait_for(lambda: server.reads == 2, 3)
+
+
+def test_a_disk_that_does_not_answer_holds_up_only_the_file(watcher, monkeypatch):
+    w, server, sent, _file = watcher
+    gate = threading.Event()
+    monkeypatch.setattr(sh, "open", lambda *a, **k: gate.wait(30) and open(*a, **k),
+                        raising=False)
+    try:
+        assert _wait_for(lambda: server.reads == 1, 3)
+        assert _wait_for(lambda: any(m["t"] == "snapshot" for m in sent), 1)
+        w._inbox.put({"t": "resumed"})
+        assert _wait_for(lambda: any(m["t"] == "end" for m in sent), 1)
+    finally:
+        gate.set()
+
+
+def test_a_disk_that_does_not_answer_does_not_hold_up_the_record(watch, monkeypatch):
+    from localm import thread_places
+    gate = threading.Event()
+    monkeypatch.setattr(thread_places.linecache, "getline",
+                        lambda *a: gate.wait(30) and "" or "")
+    monkeypatch.setattr(thread_places.linecache, "cache", {})
+    w = watch(trace_sink=lambda text: gate.wait(30))
+    try:
+        t = threading.Thread(target=_hold_gil, args=(1200,))
+        t.start()
+        t.join()
+        assert _wait_for(lambda: w.records(), 6)
+        assert "in _hold_gil" in w.records()[0]["frames"][0]
+    finally:
+        gate.set()
 
 
 def test_a_helper_that_was_late_itself_first_takes_what_waits(watcher, monkeypatch):

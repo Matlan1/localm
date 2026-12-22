@@ -53,7 +53,7 @@ from localm.inference._stall_helper import THREAD_FRAMES as _THREAD_FRAMES
 from localm.inference._stall_helper import frame_line, thread_header, thread_label
 from localm.inference._stall_link import HelperLink
 from localm.pathscrub import short_code_path as short_path
-from localm.thread_places import keeps_gil, source_line, waits
+from localm.thread_places import event_loop_idles, keeps_gil, load_lines, source_line, waits
 
 #: Seconds the keeper waits for the helper's account of a stall that is over.
 _END_WAIT_S = 2.0
@@ -65,6 +65,9 @@ _KEEP = 8
 _FRAMES_KEPT = 12
 
 _THREAD_RE = re.compile(r"^(?:Current thread|Thread) (0x[0-9a-fA-F]+)")
+
+#: Seconds the keeper waits for source files a busy disk does not give.
+_SOURCE_WAIT_S = 1.0
 
 #: Characters of a source line quoted in a record.
 _SOURCE_CHARS = 80
@@ -226,8 +229,15 @@ def _short_entries(entries: list) -> list:
 
 
 def _waiting(frames: list) -> bool:
-    """Whether a thread with these *frames* waits with the GIL released."""
-    return not frames or waits(frames[0])
+    """Whether a thread with these *frames* waits with the GIL released, by what
+    ``_load_source`` has read."""
+    return not frames or waits(frames[0], cached=True)
+
+
+def _load_source(threads: dict) -> None:
+    """Read the source line every thread in *threads* stands on, as far as the disk
+    gives them within ``_SOURCE_WAIT_S``."""
+    load_lines([frames[0] for frames in threads.values() if frames], _SOURCE_WAIT_S)
 
 
 def _frame_text(frame) -> str:
@@ -256,7 +266,7 @@ def describe(frames: list) -> str:
 def _own_line(frames: list) -> str:
     """The source line the innermost of *frames* stands on when it is localm's own
     code, cut to ``_SOURCE_CHARS``; else ""."""
-    code = source_line(frames[0]) if frames and _own_code(frames[0]) else ""
+    code = source_line(frames[0], cached=True) if frames and _own_code(frames[0]) else ""
     return code[:_SOURCE_CHARS] + "..." if len(code) > _SOURCE_CHARS else code
 
 
@@ -542,6 +552,7 @@ class StallWatch:
         the helper read them (it wrote them to its own file)."""
         threads, names, source, note = self._stacks_of(shot)
         threads.pop(threading.get_ident(), None)
+        _load_source(threads)
         entries = thread_entries(threads, self._loop_thread, names)
         cpu_after = self._cpu.read()
         spent = {t: cpu_after[t] - cpu_before.get(t, 0.0) for t in threads if t in cpu_after}
@@ -557,7 +568,7 @@ class StallWatch:
         active = [t for t, frames in threads.items() if not _waiting(frames)]
         ended = [t for t in active if cpu_after and t not in cpu_after]
         if holder is None and source == "after" and active:
-            active.sort(key=lambda t: (t not in ended, not keeps_gil(threads[t][0])))
+            active.sort(key=lambda t: (t not in ended, not keeps_gil(threads[t][0], cached=True)))
             holder, basis = active[0], "guess"
         schedule = self._schedule(away, shot, end)
         used, over = spent.get(holder), away
@@ -587,10 +598,10 @@ class StallWatch:
                     "frames": [_frame_text(f) for f in rec["frames"][:_FRAMES_KEPT]],
                     "threads": _short_entries(entries), "evidence": evidence,
                     "ongoing": False})
-        self._write_trace(render_record(rec, stacks=source != "helper"))
         self._add(rec)
         logger.warning("server stall (%s): %s for %.1f s: %s", rec["cause"],
                        _LOG_TEXT.get(rec["cause"], "the server stopped"), away, rec["where"])
+        self._write_trace(render_record(rec, stacks=source != "helper"))
 
     def _write_trace(self, text: str) -> None:
         """Give *text* to the trace sink, when there is one."""
@@ -724,10 +735,12 @@ class StallWatch:
             if rec is None:
                 stacks = live_frames()
                 stacks.pop(threading.get_ident(), None)
+                self._link.busy()
+                _load_source(stacks)
                 frames = ([] if self._loop_thread is None
                           else stacks.get(self._loop_thread, []))[:_FRAMES_KEPT]
                 where = describe(frames)
-                if frames and _waiting(frames):
+                if frames and event_loop_idles(frames[0]):
                     where += " (its idle wait: the loop was not running Python code)"
                 at = time.time() - gap
                 rec = {"id": _new_id(), "at": at,
