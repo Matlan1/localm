@@ -88,8 +88,9 @@ def test_the_files_of_the_run_make_a_report_that_names_each_freeze(run):
     files = sorted((home / "logs").glob("hang_*.log"))
     pid = int(files[0].stem.rsplit("_", 1)[1])
     found = run_freezes(home, pid=pid)
+    assert not any(f.open_end for f in found), (
+        (home / "helper-messages.txt").read_text("utf-8"), [f.began for f in found])
     held = next(f for f in found if _records(said, "c")[0]["id"] in f.ids)
     assert {b.kind for b in held.blocks} >= {"FREEZE SNAPSHOT", "STALL WATCH"}
     assert "hold_gil_in_a_c_call" in "\n".join(b.text for b in held.blocks)
     assert "loop_in_python" in "\n".join(b.text for b in found[-1].blocks)
-    assert not any(f.open_end for f in found)

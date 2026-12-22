@@ -24,8 +24,8 @@ the server started, which ends at once, and runs in a session of its own.
 Messages are one JSON object per line. From the server: ``hello`` (see
 ``Watcher.hello``), then ``beat``, ``busy``, ``idle``, ``resumed``, ``names`` and
 ``stop``. To the server: ``ready`` or ``unavailable`` with a reason, ``alive``
-after every tenth beat, ``snapshot`` during a freeze and ``end`` after
-``resumed``. The end of standard input ends this process.
+after every tenth beat, ``snapshot`` during a freeze and ``end`` with
+the first message after one, or after ``resumed``. The end of standard input ends this process.
 """
 
 from __future__ import annotations
@@ -374,6 +374,11 @@ class Reader:
             raise LayoutError("the GIL record is not where this Python keeps it")
         return bool(gil.locked), gil.last_holder or 0, gil.switch_number
 
+    def gil_wanted(self) -> bool:
+        """Whether a thread has waited for the GIL longer than the switch interval
+        and its holder has not let go of it since."""
+        return bool(self._struct(_Interp, self._interp).gil_drop_request)
+
     def native_id(self, state_at: int) -> int:
         """The system's id of the thread whose thread state is at *state_at*."""
         state = self._struct(_ThreadState, state_at)
@@ -493,6 +498,7 @@ class Watcher:
         self._file = None
         self._beats = 0
         self._armed = False
+        self._greeted = False
         self._last = 0.0
         self._last_at = 0.0
         self._settle = 0
@@ -546,7 +552,7 @@ class Watcher:
             self._reader = None
             self._send({"t": "unavailable", "reason": str(e)})
         else:
-            self._armed = True
+            self._armed = self._greeted = True
             self._last, self._last_at = time.monotonic(), time.time()
             self._send({"t": "ready"})
 
@@ -576,7 +582,7 @@ class Watcher:
         kind = message.get("t")
         if kind == "names":
             self._take_names(message)
-        if kind == "resumed":
+        if kind == "resumed" or self._freeze is not None:
             self._end_freeze()
         self._freeze = None
         self._armed = kind in ("beat", "idle") or (self._armed and kind == "names")
@@ -622,13 +628,19 @@ class Watcher:
             self._look(now)
 
     def _look(self, now: float) -> None:
-        if not self._armed or self._reader is None:
+        """Read the server when it is frozen. After ``beat`` a missing sign of life
+        is one, whatever the reason. After ``busy`` or ``resumed`` the server's own
+        readings may be slow, so it is one only when a thread kept the GIL from
+        another that waited for it, for the threshold."""
+        if self._reader is None or not self._greeted:
             return
         away = now - self._last
         if away < 2 * self._poll:
             return
         self._sample_gil(now)
-        if away >= self._threshold and self._freeze is None:
+        held = self._hold is not None and self._hold["wanted"] and (
+            self._hold["to"] - self._hold["from"] >= self._threshold - 3 * self._poll)
+        if away >= self._threshold and self._freeze is None and (self._armed or held):
             self._take_snapshot(away)
 
     def _sample_gil(self, now: float) -> None:
@@ -640,7 +652,10 @@ class Watcher:
                 native = self._reader.native_id(state[1]) if state[0] else 0
                 self._hold = {
                     "state": state, "from": now - self._last, "native": native,
+                    "wanted": True,
                     "cpu_from": self._source.thread_cpu(native) if native else None}
+            self._hold["wanted"] = bool(self._hold["wanted"] and self._hold["native"]
+                                        and self._reader.gil_wanted())
         except (LayoutError, ReadRefused):
             self._hold = None
             return
@@ -669,7 +684,7 @@ class Watcher:
         self._send(message)
 
     def _end_freeze(self) -> None:
-        """Answer ``resumed``: how long the server gave no sign of life, and the
+        """Tell the server after a freeze, or when it asks with ``resumed``: how long the server gave no sign of life, and the
         longest time over which one thread kept the GIL (``held_by``, its native id,
         0 when the GIL was free) with the CPU seconds it used in it."""
         hold = self._longest
@@ -778,6 +793,7 @@ def main() -> None:
             while True:
                 out.write(json.dumps(outbox.get()).encode("ascii") + b"\n")
                 out.flush()
+                outbox.task_done()
         except (OSError, ValueError):
             return
 
@@ -786,7 +802,15 @@ def main() -> None:
     threading.Thread(target=watcher.feed, args=(sys.stdin.buffer,), name="read",
                      daemon=True).start()
     threading.Thread(target=watcher.write_texts, name="file", daemon=True).start()
-    watcher.run()
+    try:
+        watcher.run()
+    except Exception as e:
+        outbox.put({"t": "unavailable",
+                    "reason": f"the freeze helper failed ({type(e).__name__}: {e})"})
+        end = time.monotonic() + 5
+        while outbox.unfinished_tasks and time.monotonic() < end:
+            time.sleep(0.02)
+        os._exit(1)
     os._exit(0)
 
 

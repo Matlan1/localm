@@ -353,6 +353,41 @@ def test_a_refused_reading_leaves_the_server_alone_and_says_why():
     assert source == "after" and source_note == note
 
 
+def test_no_freeze_is_missed_whenever_it_begins(watch):
+    """Freezes that begin at every moment of the keeper's round, its own readings
+    made slow enough to be hit."""
+    real = sw._ev.system_sample
+    try:
+        sw._ev.system_sample = lambda: (time.sleep(0.08), real())[1]
+        w = watch()
+        for n in range(12):
+            time.sleep(0.4 + n * 0.017)
+            t = threading.Thread(target=_hold_gil, args=(1100,))
+            t.start()
+            t.join()
+            assert _wait_for(lambda n=n: len(w.records()) >= min(n + 1, 8), 5), n
+            assert "in _hold_gil" in w.records()[-1]["frames"][0], n
+            assert w.records()[-1]["source"] == "helper", w.records()[-1]["source_note"]
+        assert len({r["id"] for r in w.records()}) == 8
+    finally:
+        sw._ev.system_sample = real
+
+
+def test_slow_work_of_the_keeper_is_no_freeze(watch, monkeypatch, tmp_path, caplog):
+    """The keeper needs longer than the threshold for its own readings, as while
+    the PC loads a large file: no freeze, no snapshot, and the slow reading is
+    named."""
+    file = tmp_path / "snap.log"
+    w = watch(snapshot_file=lambda: file)
+    real = sw._ev.system_sample
+    caplog.set_level("DEBUG")
+    monkeypatch.setattr(sw._ev, "system_sample", lambda: (time.sleep(1.2), real())[1])
+    time.sleep(4)
+    assert w.records() == [] and not file.exists()
+    assert w.helper_ready
+    assert "its own readings were slow" in caplog.text and "system state 1.2 s" in caplog.text
+
+
 def test_a_helper_that_is_killed_is_noticed_and_started_again(watch, monkeypatch):
     w = watch()
     pid = w._link.pid
@@ -368,6 +403,18 @@ def test_a_helper_that_is_killed_is_noticed_and_started_again(watch, monkeypatch
     monkeypatch.setattr(sl, "_RESTART_AFTER_S", 0.0)
     assert _wait_for(lambda: w.helper_ready, 20), w.helper_note
     assert w._link.pid != pid
+
+
+def test_a_helper_that_fails_says_why(link, monkeypatch, tmp_path):
+    source = Path(sh.__file__).read_text(encoding="utf-8")
+    mark = "        away = now - self._last\n"
+    assert source.count(mark) == 1
+    (tmp_path / "_stall_helper.py").write_text(
+        source.replace(mark, '        raise RuntimeError("broken here")\n'), encoding="utf-8")
+    monkeypatch.setattr(sl, "__file__", str(tmp_path / "_stall_link.py"))
+    one = link()
+    assert _wait_for(lambda: one.receive() == [] and not one.running, 20)
+    assert "broken here" in one.reason
 
 
 def _suspend(pid: int) -> None:
@@ -397,10 +444,13 @@ class _Server:
     """What a ``Watcher`` sees of a server that holds still."""
 
     def __init__(self):
-        self.reads = 0
+        self.reads, self.wanted = 0, True
 
     def gil(self):
         return True, 4096, 7
+
+    def gil_wanted(self):
+        return self.wanted
 
     def native_id(self, _at):
         return 5
@@ -427,6 +477,7 @@ def watcher(tmp_path):
     w = sh.Watcher(sent.append)
     server = _Server()
     w._reader = w._source = server
+    w._greeted = True
     w._threshold, w._poll, w._step = 0.4, 0.05, 0.02
     w._file = str(tmp_path / "snap.log")
     thread = threading.Thread(target=w.run, daemon=True)
@@ -439,8 +490,20 @@ def watcher(tmp_path):
     thread.join(5)
 
 
+def test_a_freeze_that_begins_while_the_keeper_works_is_found(watcher):
+    """The keeper has said ``busy`` and cannot go on: a thread keeps the GIL."""
+    w, server, sent, _file = watcher
+    w._inbox.put({"t": "busy"})
+    assert _wait_for(lambda: server.reads == 1, 3)
+    w._inbox.put({"t": "beat"})
+    assert _wait_for(lambda: any(m["t"] == "end" for m in sent), 3)
+    assert next(m for m in sent if m["t"] == "end")["held_by"] == 5
+
+
 def test_a_busy_keeper_is_not_a_freeze(watcher):
+    """One thread runs Python code all the time and nobody waits for the GIL."""
     w, server, _sent, _file = watcher
+    server.wanted = False
     w._inbox.put({"t": "busy"})
     time.sleep(1.0)
     assert server.reads == 0

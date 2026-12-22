@@ -66,6 +66,9 @@ _FRAMES_KEPT = 12
 
 _THREAD_RE = re.compile(r"^(?:Current thread|Thread) (0x[0-9a-fA-F]+)")
 
+#: Seconds of its own readings after which the keeper names the slow one.
+_SLOW_ROUND_S = 1.0
+
 #: Seconds the keeper waits for source files a busy disk does not give.
 _SOURCE_WAIT_S = 1.0
 
@@ -446,10 +449,24 @@ class StallWatch:
         with self._lock:
             self._records.append(record)
 
-    def _arm(self) -> None:
+    def _arm(self) -> tuple:
+        """Take the readings a later stall is compared with, then give the sign of
+        life. Returns (when it was given, CPU seconds per thread before it). A
+        reading that took long is named in the debug log."""
+        steps = [("start", time.monotonic())]
+        cpu = self._cpu.read()
+        steps.append(("CPU per thread", time.monotonic()))
+        self._names = native_names()
         self._probe.arm(self.threshold / 2)
+        steps.append(("native timer", time.monotonic()))
         self._samples.append(_ev.system_sample())
+        steps.append(("system state", time.monotonic()))
         self._link.beat(self._names)
+        if steps[-1][1] - steps[0][1] > _SLOW_ROUND_S:
+            logger.debug("stall watch: its own readings were slow: %s", ", ".join(
+                f"{name} {at - before:.1f} s"
+                for (_, before), (name, at) in zip(steps, steps[1:], strict=False)))
+        return time.monotonic(), cpu
 
     def _sample_before(self, at: float) -> Optional[dict]:
         """The newest system sample taken before epoch second *at*."""
@@ -460,7 +477,10 @@ class StallWatch:
 
     def _run(self) -> None:
         """Each poll: take what the helper read, record a stall when one is over,
-        then take a CPU reading and give the next sign of life. A poll that comes
+        then take a CPU reading and give the next sign of life. The helper expects
+        one only while this thread waits for its next poll: ``busy`` or ``resumed``
+        comes first and ``beat`` last, so slow work in between is no freeze; one that
+        begins in between is found by the helper from the GIL's own record. A poll that comes
         *threshold* seconds after the last sign of life without a snapshot (no
         helper, or the helper did not run either) records a stall from the stacks
         of this moment."""
@@ -468,24 +488,27 @@ class StallWatch:
             self._gpu.request()
             self._names = native_names()
             self._link.start(self._names)
-            cur = (time.monotonic(), self._cpu.read())
-            self._arm()
+            cur = self._arm()
             while not self._stop.wait(self.poll):
                 away = time.monotonic() - cur[0]
-                shot = next((m for m in self._link.receive() if m["t"] == "snapshot"), None)
+                shot, end = None, None
+                for message in self._link.receive():
+                    if message["t"] == "snapshot":
+                        shot, end = message, None
+                    elif shot is not None:
+                        end = message
                 if shot is not None or away >= self.threshold:
-                    end = None
-                    if self._link.ready:
+                    if self._link.ready and end is None:
                         self._link.resumed()
                         later, end = self._link.wait_end(_END_WAIT_S)
                         shot = shot or later
+                    if shot is not None and end is not None:
+                        away = end["gap_s"]
                     self._gil_stall(away, cur[1], shot, end)
                 else:
+                    self._link.busy()
                     self._check_loop()
-                cpu = self._cpu.read()
-                self._names = native_names()
-                cur = (time.monotonic(), cpu)
-                self._arm()
+                cur = self._arm()
         except Exception:
             logger.warning("stall watch stopped after an error", exc_info=True)
         finally:
@@ -714,7 +737,6 @@ class StallWatch:
         """The evidence of a LOOP stall that began at epoch second *at* and has
         lasted *seconds*; the keeper ran throughout, so this process was
         scheduled."""
-        self._link.busy()
         verdict = {"stopped": False, "late_s": 0.0,
                    "text": "the stall watch thread kept running, so this process was "
                            "scheduled; only the event loop was blocked"}
@@ -735,7 +757,6 @@ class StallWatch:
             if rec is None:
                 stacks = live_frames()
                 stacks.pop(threading.get_ident(), None)
-                self._link.busy()
                 _load_source(stacks)
                 frames = ([] if self._loop_thread is None
                           else stacks.get(self._loop_thread, []))[:_FRAMES_KEPT]

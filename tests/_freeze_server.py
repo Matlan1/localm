@@ -47,6 +47,30 @@ def _wait(pred, seconds):
     return False
 
 
+def _log_the_messages(path):
+    """Write every message between the server and its helper to *path*."""
+    from localm.inference._stall_link import HelperLink
+    take, send, drop = HelperLink._take, HelperLink._send, HelperLink._drop
+    began = time.monotonic()
+    out = open(path, "w", encoding="utf-8", buffering=1)
+
+    def note(*words):
+        out.write(f"{time.monotonic() - began:.2f} {' '.join(map(str, words))}\n")
+
+    def logged_take(self, message, into):
+        note("<", {k: v for k, v in message.items() if k != "threads"})
+        return take(self, message, into)
+
+    def logged_send(self, message):
+        send(self, message)
+        note(">", message["t"], "unsent", len(self._out))
+
+    def logged_drop(self, reason):
+        note("dropped:", reason)
+        return drop(self, reason)
+    HelperLink._take, HelperLink._send, HelperLink._drop = logged_take, logged_send, logged_drop
+
+
 def _drive():
     from localm.inference import _stall_watch as sw
     from localm.inference import http_server as hs
@@ -83,6 +107,7 @@ if __name__ == "__main__":
     from localm import appface
     from localm.cli import main
     appface.start_app_face = lambda *a, **k: None
+    _log_the_messages("helper-messages.txt")
     threading.Thread(target=_drive, name="freeze-driver", daemon=True).start()
     sys.argv = ["localm", "gui", "--no-model", "--no-browser", "--isolated", "--port", sys.argv[1]]
     main()
