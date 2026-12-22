@@ -26,7 +26,7 @@ def _home(tmp_path, monkeypatch):
 
 def _key(scopes):
     from localm import auth
-    return auth.create_key("k", scopes)["key"]
+    return auth.create_key("k", scopes, allow_privileged=True)["key"]
 
 
 def _bearer(key):

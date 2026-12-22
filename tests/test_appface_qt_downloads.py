@@ -352,7 +352,7 @@ def test_an_error_in_the_handler_is_shown_and_logged_without_the_path(backend, t
         backend.request(download)
     assert download.calls == ["cancel"]
     assert [b.shown for b in backend.boxes] == [True]
-    assert "OSError" in caplog.text and "13" in caplog.text
+    assert "PermissionError" in caplog.text and "13" in caplog.text
     assert "secret chat title" not in caplog.text and str(tmp_path) not in caplog.text
 
 
