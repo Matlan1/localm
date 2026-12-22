@@ -449,6 +449,13 @@ def test_the_setting_decides_what_goes_from_a_linked_folder(linked, tmp_path, se
     assert names() == set()
 
 
+def test_a_download_source_in_the_list_does_not_make_a_file_localms(linked):
+    path = gguf(linked / "older.gguf")
+    mm._register("older", path, "hf:o/r")
+    rm("older", "--delete-files")
+    assert path.exists() and names() == set()
+
+
 def test_a_file_changed_by_another_program_is_not_localms_any_more(linked, tmp_path):
     assert mm.add_local(str(gguf(tmp_path / "src" / "own.gguf")), store="copy")
     own = linked / "own.gguf"
