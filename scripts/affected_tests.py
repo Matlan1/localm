@@ -216,6 +216,8 @@ _BUILTIN_PLUGINS = ("localm/plugins/builtin/*",)
 _WORKFLOWS = (".github/workflows/*",)
 _RERANK_CORPUS = ("tests/fixtures/rag_rerank_eval/*",)
 _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
+    "tests/plugins/coder/test_providers.py": (
+        ("localm/plugins/*.py",), "reads every plugin module for base URLs and default models"),
     "tests/test_amx_weights_windows.py": (_LOCALM_PY, "reads every localm/*.py for direct model loads"),
     "tests/test_measured_sizing.py": (
         ("localm/inference/backends/llamacpp/*.py",), "parses the llama.cpp binding's modules"),
@@ -410,6 +412,7 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_bugreport_email_redaction.py": "the report script lists home/logs, which is not tracked",
     "tests/test_bugreport_host_redaction.py": "the report script lists home/logs, which is not tracked",
     "tests/test_bugreport_scrub_parity.py": "the report script lists home/logs, which is not tracked",
+    "tests/test_standalone_reporters_known_keys.py": "the report script lists home/logs, which is not tracked",
     "tests/test_report_issue_net_mode.py": "lists the bug-reports folder of a clone in tmp_path",
     "tests/test_bugreport_stdin_interactive.py": "the report script lists home/logs, which is not tracked",
     "tests/test_report_issue_standalone.py": "the report script lists home/logs, which is not tracked",

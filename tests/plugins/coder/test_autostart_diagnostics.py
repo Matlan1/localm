@@ -195,8 +195,10 @@ class TestWhereAnAutoStartedServersOutputGoes:
 
 
 @pytest.mark.usefixtures("open_gate")
-def test_a_backend_built_from_url_assumes_a_window_and_a_preset_does_not():
+def test_a_backend_built_from_url_assumes_a_window_and_a_preset_does_not(monkeypatch):
     import click
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-a-real-key")
 
     from localm.plugins.coder.backends.http import make_openai_backend
     from localm.plugins.coder.cli._main import _build_backend
