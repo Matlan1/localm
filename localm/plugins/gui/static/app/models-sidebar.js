@@ -1583,13 +1583,17 @@ export async function refreshModels() {
       placeholder.value = "";
       const notLoaded = !modelCache.active && !!modelCache.resumable && !peerRoute;
       const loadingNow = _announcedLoading(!!peerRoute);
+      // The active model has no option of its own when it was taken off the list while loaded.
+      const offList = !peerRoute && !!modelCache.active
+        && !modelCache.models.some((m) => m.active || m.name === modelCache.active);
       placeholder.textContent = loadingNow
         ? t("sidebar.status.loading", { model: loadingNow })
+        : offList ? modelCache.active
         : notLoaded
           ? t("sidebar.modelNotLoaded", { model: modelCache.resumable })
           : t("sidebar.noModelLoaded");
       placeholder.disabled = true;
-      if (!willServe || notLoaded || loadingNow) placeholder.selected = true;
+      if (!willServe || notLoaded || loadingNow || offList) placeholder.selected = true;
       modelSelect.appendChild(placeholder);
       for (const m of modelCache.models) {
         const opt = document.createElement("option");

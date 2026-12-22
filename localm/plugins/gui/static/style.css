@@ -2358,6 +2358,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .remove-model p { margin: 2px 0; }
 .remove-files { margin: 4px 0; padding-left: 18px; }
 .remove-files .mono, .remove-model .mono { overflow-wrap: anywhere; font-size: 12px; }
+#models-remove-selected { margin-left: auto; }
 .models-kept { margin-top: 10px; font-size: 13px; color: var(--text-dim); }
 .models-kept summary { cursor: pointer; }
 .kept-model { display: flex; gap: 10px; align-items: center; padding: 6px 0; flex-wrap: wrap; }

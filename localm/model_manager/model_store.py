@@ -32,12 +32,20 @@ def store_path() -> Path:
 def key(path: Path) -> str:
     """How *path* is written down: relative to the models folder when it lies there, so
     a data folder that is moved keeps its records, else in full."""
+    return _folded(_spelled(path))
+
+
+def _spelled(path: Path) -> str:
     real = Path(path).resolve()
     try:
-        rel = real.relative_to(_mm.MODELS_DIR.resolve())
+        return real.relative_to(_mm.MODELS_DIR.resolve()).as_posix()
     except ValueError:
-        return os.path.normcase(str(real))
-    return os.path.normcase(str(rel)).replace("\\", "/")
+        return str(real)
+
+
+def _folded(text: str) -> str:
+    folded = os.path.normcase(text)
+    return folded if os.path.isabs(text) else folded.replace("\\", "/")
 
 
 def _shaped(data: Any) -> dict:
@@ -122,7 +130,8 @@ class rewriting:
 
 def _kept_row(name: str, entry: dict, path: Path) -> dict:
     st = None if path.is_dir() else model_files.stamp(path)
-    return {"name": name, "entry": dict(entry), "stamp": list(st) if st else None}
+    return {"name": name, "entry": dict(entry), "at": _spelled(path),
+            "stamp": list(st) if st else None}
 
 
 def keep(name: str, entry: dict, path: Path) -> None:
@@ -142,8 +151,11 @@ def forget(paths: Iterable[Path]) -> None:
     update(_drop)
 
 
-def kept_path(k: str) -> Path:
-    p = Path(k)
+def kept_path(k: str, row: Optional[dict] = None) -> Path:
+    """The path of the kept model with the key *k*; spelled as on disk when its *row* is
+    given."""
+    at = (row or {}).get("at")
+    p = Path(at if isinstance(at, str) and _folded(at) == k else k)
     return p if p.is_absolute() else _mm.MODELS_DIR.resolve() / p
 
 

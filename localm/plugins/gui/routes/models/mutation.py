@@ -79,8 +79,6 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                                      "Nothing was removed; look at it again.")
         if req.unload:
             for m in plan.models:
-                if not m.listed:
-                    continue
                 result = await _hs.unload_one_model(m.name, force=req.force)
                 if result.get("status") in ("confirm_required", "in_use"):
                     return {"status": "confirm_required", "model": m.name,

@@ -259,7 +259,7 @@ def _resolve_names(names: Iterable[str], reg: dict) -> list[tuple]:
         if name in reg:
             out.append((name, reg[name], None))
         elif name in kept:
-            out.append((name, kept[name][1]["entry"], model_store.kept_path(kept[name][0])))
+            out.append((name, kept[name][1]["entry"], model_store.kept_path(*kept[name])))
         else:
             raise RemovalError(f"Model not found: {name}")
     return out
@@ -573,13 +573,14 @@ def put_back(name: str) -> str:
     if found is None:
         raise RemovalError(f"No kept model is named {name}.")
     k, row = found
-    if not model_store.kept_path(k).exists():
-        raise RemovalError(f"The files of {name} are not there: {model_store.kept_path(k)}")
+    path = model_store.kept_path(k, row)
+    if not path.exists():
+        raise RemovalError(f"The files of {name} are not there: {path}")
     got: list = []
 
     def _apply(r: dict) -> None:
         new = name if name not in r else _unique_registry_name(r, name)
-        r[new] = {**row["entry"], "path": str(model_store.kept_path(k))}
+        r[new] = {**row["entry"], "path": str(path)}
         r[new].pop("missing", None)
         got.append(new)
     _mm.update_registry(_apply)
@@ -594,7 +595,7 @@ def kept_list(reg: Optional[dict] = None) -> list[dict]:
     root = _mm.MODELS_DIR.resolve()
     out = []
     for k, row in model_store.kept_models(reg).items():
-        path = model_store.kept_path(k)
+        path = model_store.kept_path(k, row)
         if not {root, _home()} & set(path.parents) or not path.exists():
             continue
         files = entry_files(row["entry"], path)

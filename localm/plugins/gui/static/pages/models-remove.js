@@ -155,7 +155,7 @@ export function askRemoval(plan) {
       resolve(value);
     };
     const title = plan.models.length === 1
-      ? t("models.remove.confirmTitle", { name: plan.models[0].name })
+      ? t(listed ? "models.remove.confirmTitle" : "models.remove.keptTitle", { name: plan.models[0].name })
       : tn("models.remove.confirmMany", plan.models.length);
     openModal(title, (body) => {
       const list = el("div", "remove-list");
@@ -169,7 +169,8 @@ export function askRemoval(plan) {
       body.appendChild(list);
       if (listed) body.appendChild(el("p", "", t("models.remove.explainKeep")));
       if (deletes.length) {
-        body.appendChild(el("p", "", t("models.remove.explainDelete", { size: _removalSize(plan.size) })));
+        body.appendChild(el("p", "", t(listed ? "models.remove.explainDelete"
+          : "models.remove.keptExplain", { size: _removalSize(plan.size) })));
       }
       const row = el("div", "actions");
       const cancel = el("button", "btn-secondary", t("common.modal.cancel"));

@@ -4726,7 +4726,7 @@ onLanguageReload(() => {
 });
 
 
-initModelRemoval({ formatSize: fmtSize, refresh: () => refreshModelsPage() });
+initModelRemoval({ formatSize: fmtBytes, refresh: () => refreshModelsPage() });
 
 /** Show the Remove dialog for the model *name*. *btn* shows the progress. */
 export function removeModelWithConfirm(name, btn) {

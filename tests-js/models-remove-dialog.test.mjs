@@ -15,13 +15,13 @@ function planned(name, over = {}) {
     used_by: [], unknown: [], projector_used_by: [], projector_of: [], listed: true, loaded: false, ...over };
 }
 
-function setup({ rows = ["a", "b"], plans = {}, kept = [], remove } = {}) {
+function setup({ rows = ["a", "b"], plans = {}, kept = [], remove, active = null } = {}) {
   const calls = [];
   const fetchImpl = async (url, opts = {}) => {
     const u = String(url);
     const body = opts.body ? JSON.parse(opts.body) : null;
     if (u === "/api/models" || u.startsWith("/api/models?")) {
-      return ok({ active: null, models: rows.map((name) => ({ name, model_type: "llm", size_bytes: 5 })) });
+      return ok({ active, models: rows.map((name) => ({ name, model_type: "llm", size_bytes: 5 })) });
     }
     if (u === "/api/models/kept") return ok({ models: kept });
     if (opts.method === "POST") calls.push({ u, body });
@@ -148,4 +148,11 @@ test("kept models are named with put back, and with delete files only where that
   s.button("Put back", rows[1]).onclick();
   await sleep(30);
   assert.deepEqual(s.calls.at(-1), { u: "/api/models/kept/put-back", body: { model: "k2" } });
+});
+
+test("a loaded model that is off the list is still named in the sidebar", async () => {
+  const s = setup({ active: "gone-from-list" });
+  await s.win.refreshModelsPage();
+  const select = s.doc.getElementById("model-select");
+  assert.equal(select.selectedOptions[0].textContent, "gone-from-list");
 });

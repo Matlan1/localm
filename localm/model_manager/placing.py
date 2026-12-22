@@ -641,6 +641,8 @@ _SHARE_ALL, _OPEN_EXISTING, _OPEN_LINK_ITSELF = 0x7, 3, 0x00200000
 _BACKUP_SEMANTICS = 0x02000000
 _DISPOSITION, _DISPOSITION_EX = 4, 21
 _EX_DELETE_NOW = 0x1 | 0x2 | 0x10       # delete, name gone at once, read-only too
+_EX_DELETE_ON_CLOSE = 0x1 | 0x10        # refused for a file that is mapped into memory
+_NO_SUCH_CALL = (1, 50, 87)             # the file system does not know _DISPOSITION_EX
 
 
 def _kernel32():
@@ -705,6 +707,28 @@ class HeldForDelete:
             raise FileInUse(errno.EACCES, "another program is using it" if code in (32, 33, 1224)
                             else ctypes.FormatError(code).strip(), str(path))
         self._handles.append(handle)
+        self._refuse_mapped(handle, path)
+
+    def _refuse_mapped(self, handle, path: Path) -> None:
+        """Raise :class:`FileInUse` when a program has *path* mapped into memory, also one
+        that closed the file since: mark it for deleting on close, then take that back."""
+        k = _kernel32()
+
+        def mark(cls: int, value) -> int:
+            done = k.SetFileInformationByHandle(handle, cls, ctypes.byref(value), ctypes.sizeof(value))
+            return 0 if done else ctypes.get_last_error()
+
+        code = mark(_DISPOSITION_EX, ctypes.c_ulong(_EX_DELETE_ON_CLOSE))
+        if code in _NO_SUCH_CALL:
+            if not os.lstat(path).st_mode & _stat.S_IWRITE:
+                return
+            code = mark(_DISPOSITION, ctypes.c_byte(1))
+            back = mark(_DISPOSITION, ctypes.c_byte(0))
+        else:
+            back = mark(_DISPOSITION_EX, ctypes.c_ulong(0))
+        if code or back:
+            raise FileInUse(errno.EACCES, "another program is using it" if code in (5, 32, 1224)
+                            else ctypes.FormatError(code or back).strip(), str(path))
 
     def delete(self) -> tuple[list[Path], list[tuple[Path, str]]]:
         """Delete the files. ``(deleted, [(path, why it is still there)])``."""

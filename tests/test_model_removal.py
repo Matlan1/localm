@@ -152,7 +152,7 @@ def test_another_file_under_a_kept_name_is_listed(home):
 
 
 def test_put_back_restores_the_whole_entry(home):
-    mm._register("m", gguf(home / "models" / "m.gguf"), "hf:o/r", sha256="ab" * 32,
+    mm._register("m", gguf(home / "models" / "Repo-Name" / "M-Q4.gguf"), "hf:o/r", sha256="ab" * 32,
                  model_type="embedding", type_user_set=True)
     entry = mm.load_registry()["m"]
     rm("m")
@@ -283,6 +283,20 @@ def test_no_program_can_open_a_file_between_the_check_and_the_delete(tmp_path):
             open(files[1], "rb")
         assert held.delete() == (files, [])
     assert not any(f.exists() for f in files)
+
+
+@pytest.mark.skipif(not WINDOWS, reason="only Windows refuses to delete a file in use")
+def test_a_file_that_is_only_mapped_counts_as_in_use(tmp_path):
+    import mmap
+    files = [gguf(tmp_path / n) for n in ("a", "b")]
+    with open(files[1], "rb") as f:
+        view = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    with pytest.raises(placing.FileInUse) as caught, placing.HeldForDelete(files):
+        pass
+    assert all(f.exists() for f in files) and caught.value.filename == str(files[1])
+    view.close()
+    with placing.HeldForDelete(files) as held:
+        assert held.delete() == (files, [])
 
 
 def test_a_read_only_file_is_deleted(home):
