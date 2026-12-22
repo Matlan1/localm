@@ -87,6 +87,9 @@ HOST_FS_ROUTES = {
     ("POST", "/api/models/pull-comfy-source"),
 }
 
+# Routes only the owner may use: any other key gets a 403 whatever its scopes.
+OWNER_ROUTES = {("POST", "/api/models/mark-own")}
+
 _REGISTRY = {
     "m-a": {"path": "Z:/nonexistent/a.gguf", "source": "local"},
     "m-b": {"path": "Z:/nonexistent/b.gguf", "source": "hf", "model_type": "llm"},
@@ -271,6 +274,10 @@ def _requests_for(app):
         ("POST", "/api/models/comfy-source/lookup",
          {"filename": "x.pth", "class_type": "VAELoader", "input_name": "vae_name"}),
         ("POST", "/api/models/remove", {"model": "nope"}),
+        ("POST", "/api/models/remove/preview", {"model": "nope"}),
+        ("GET", "/api/models/kept", None),
+        ("POST", "/api/models/kept/put-back", {"model": "nope"}),
+        ("POST", "/api/models/mark-own", None),
         ("POST", "/api/models/alias", {"model": "nope", "alias": "x"}),
         ("POST", "/api/models/rename", {"model": "nope", "new_name": "x"}),
         ("POST", "/api/models/adapters/attach", {"adapter": "nope", "base": "nope"}),
@@ -335,6 +342,9 @@ class TestScopeEnforcement:
                 if EXPECTED_ROUTES[_route_key(method, path)] != S.MODELS_WRITE:
                     continue
                 r = _send(c, method, path, body, writer)
+                if (method, path) in OWNER_ROUTES:
+                    assert r.status_code == 403, f"{method} {path}: {r.status_code} {r.text}"
+                    continue
                 assert r.status_code != 403, f"{method} {path}: {r.status_code} {r.text}"
                 assert r.status_code < 500, f"{method} {path}: {r.status_code} {r.text}"
 

@@ -705,10 +705,25 @@ class TestRemovingAModelThatWasBeingReplaced:
         assert split.versions() == [None, None] and mm.load_registry() == {}
 
     def test_a_folder_too(self, lib, printed):
-        _really_killed(lib, _FIRST_IS_ASIDE)
         mm._register("snap", lib.base)
+        mm.record_files(lib.base, HAD)
+        _really_killed(lib, _FIRST_IS_ASIDE)
         assert mm.remove_model("snap", delete_files=True) is True
         assert not lib.base.exists() and placing.unfinished(lib.records) == []
+
+    @pytest.mark.parametrize("how", ["listed", "scanned"])
+    def test_a_folder_listed_half_way_gets_no_list_of_its_files(self, lib, printed, how):
+        if how == "scanned":
+            mm._register("snap", lib.base)
+            mm.update_registry(lambda r: r["snap"].pop("files"))
+        _really_killed(lib, _FIRST_IS_ASIDE)
+        if how == "scanned":
+            mm.update_registry(mm.registry._fill_file_lists)
+        else:
+            mm._register("snap", lib.base)
+        assert "files" not in mm.load_registry()["snap"]
+        assert mm.remove_model("snap", delete_files=True) is True
+        assert not (lib.base / "config.json").exists() and mm.load_registry() == {}
 
     def test_it_is_refused_when_that_fails_or_a_pull_runs(self, split, printed, monkeypatch):
         self._killed(split, monkeypatch)

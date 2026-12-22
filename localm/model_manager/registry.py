@@ -2815,9 +2815,9 @@ def _register(
             entry.setdefault("architecture", part.architecture)
             if part.part_of:
                 entry["part_of"] = part.part_of
-    if path.is_dir():
-        from .model_files import by_name, downloaded
-        entry["files"] = sorted({*downloaded(path), *by_name(path)})
+    files = _file_list(path) if path.is_dir() else None
+    if files is not None:
+        entry["files"] = files
     # Atomic read-modify-write so a concurrent registry writer (GUI thread,
     # a parallel pull, sync_models_dir) can't clobber this entry.
     def _put(reg: dict) -> None:
@@ -3096,18 +3096,26 @@ def _tag_companion_parts(reg: dict) -> None:
                 entry["part_of"] = part_of
 
 
-def _fill_file_lists(reg: dict) -> None:
-    """Give each folder model without a list of its files (listed before localm kept one)
-    that list."""
+def _file_list(folder: Path) -> Optional[list[str]]:
+    """The files of the model in *folder* for its entry; None while a download into it or a
+    replacement of its files is not finished."""
     from .model_files import by_name, downloaded
+    if _in_unfinished_pull(folder) or _being_replaced(folder):
+        return None
+    return sorted({*downloaded(folder), *by_name(folder)})
+
+
+def _fill_file_lists(reg: dict) -> None:
+    """Give each folder model without a list of its files that list."""
     for entry in reg.values():
         epath = _entry_path(entry)
         if epath is None or isinstance(entry.get("files"), list) or not _entry_is_folder(entry):
             continue
         folder = Path(epath)
         try:
-            if folder.is_dir():
-                entry["files"] = sorted({*downloaded(folder), *by_name(folder)})
+            files = _file_list(folder) if folder.is_dir() else None
+            if files is not None:
+                entry["files"] = files
         except OSError as e:
             logger.debug("cannot list the files of %s: %s", folder, e)
 
