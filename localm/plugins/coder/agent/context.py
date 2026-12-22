@@ -5,6 +5,7 @@ and message assembly. Mixed into Agent."""
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import itertools
 import json
@@ -28,7 +29,7 @@ from .constants import (
     _COMPACT_KEEP_OUTPUT_RATIO, _COMPACT_TARGET_RATIO,
     _DEFAULT_CTX_TOKENS,
 )
-from localm.textguard import compose, slice_guarded
+from localm.textguard import compose, compose_join, slice_guarded
 
 _JSON_WS = " \t\r\n"
 
@@ -955,6 +956,11 @@ class _ContextMixin:
         _episode_store: Any
         _system_prompt: str
         gen_kwargs: dict
+        _memory: str
+        _custom_instructions: str
+        on_event: Any
+
+        def _native_tool_defs(self) -> list: ...
 
         @property
         def disabled_tools(self) -> frozenset: ...
@@ -3582,6 +3588,24 @@ ws     ::= [ \t\n\r]*
 
         return bool(self._provider_record() is not None and str(self._memory)
                     and not _project_trusted(self.cwd))
+
+    def _begin_provider_batch(self, calls: list) -> list:
+        """Note that *calls* are about to run, and return each one's name and
+        arguments as asked for."""
+        record = self._provider_record()
+        if record is not None:
+            record.begin()
+        return [(c.name, copy.deepcopy(c.args)) for c in calls]
+
+    def _answer_provider_batch(self, asked: list, combined: str, blocks: list) -> None:
+        """Give the record the answer *combined* to the batch *asked* for,
+        *blocks* being one result per call and then the harness's notes."""
+        record = self._provider_record()
+        if record is not None:
+            record.answer(
+                str(combined),
+                [(name, args, block) for (name, args), block in zip(asked, blocks, strict=False)],
+                str(compose_join("\n\n", blocks[len(asked):])))
 
     def _after_provider_call(self) -> None:
         """Say what the last provider call has to say: its notices, and that the

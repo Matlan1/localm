@@ -1433,7 +1433,7 @@ class HTTPBackend(BaseLLMBackend):
     _notices: _PerThread = _PerThread({})
 
     def _say_once(self, key: str, text: str) -> None:
-        said = self.__dict__.setdefault("_said", set())
+        said = vars(self).setdefault("_said", set())
         if key not in said:
             said.add(key)
             self._notices = {**self._notices, key: text}
@@ -1446,7 +1446,7 @@ class HTTPBackend(BaseLLMBackend):
     def _model_facts(self) -> dict:
         """What Anthropic's models endpoint states for this model, asked once per
         model; {} when it cannot be read."""
-        cache = self.__dict__.setdefault("_facts", {})
+        cache = vars(self).setdefault("_facts", {})
         if self._model not in cache:
             facts: dict = {}
             answered = False
@@ -1555,7 +1555,7 @@ class HTTPBackend(BaseLLMBackend):
             setting = self._refused_setting(detail, body)
             if not setting or self._refuses(setting):
                 break
-            self.__dict__.setdefault("_refused", set()).add((self._model, setting))
+            vars(self).setdefault("_refused", set()).add((self._model, setting))
             if setting != "inline":
                 self._say_once(f"refused:{setting}", f"{self._model} does not accept "
                                f"{setting}; it was left out.")

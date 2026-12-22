@@ -4,7 +4,6 @@ parallel tool dispatch. Mixed into Agent (see core.py)."""
 
 from __future__ import annotations
 
-import copy
 import os
 import re
 import time
@@ -903,6 +902,11 @@ class _LoopMixin:
         def plan_mode(self) -> bool: ...
 
         def _add_user_with_plan_note(self, content) -> None: ...
+
+        # Set by Agent (core.py) through _ContextMixin.
+        def _begin_provider_batch(self, calls: list) -> list: ...
+        def _answer_provider_batch(self, asked: list, combined: str, blocks: list) -> None: ...
+        def _after_provider_call(self) -> None: ...
         def _end_plan_autorun(self) -> None: ...
 
         # Set by Agent (core.py) through _ExecutionMixin.
@@ -1506,10 +1510,7 @@ class _LoopMixin:
 
                 # Execute tools - run non-destructive batches in parallel
                 writes_before = self._write_total()
-                record = self._provider_record()
-                if record is not None:
-                    record.begin()
-                asked = [(c.name, copy.deepcopy(c.args)) for c in calls]
+                asked = self._begin_provider_batch(calls)
                 try:
                     result_blocks = self._execute_tools(calls, interactive=interactive)
                 finally:
@@ -1679,11 +1680,7 @@ class _LoopMixin:
                 # outputs when the context is filling up
                 result_blocks = self._compress_results(result_blocks)
                 combined = compose_join("\n\n", result_blocks)
-                if record is not None:
-                    record.answer(
-                        str(combined),
-                        [(name, args, b) for (name, args), b in zip(asked, result_blocks, strict=False)],
-                        str(compose_join("\n\n", result_blocks[len(calls):])))
+                self._answer_provider_batch(asked, combined, result_blocks)
                 self._add_user(combined)
 
                 if breaker_msg is not None:

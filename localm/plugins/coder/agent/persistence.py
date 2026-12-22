@@ -83,6 +83,9 @@ class _PersistenceMixin:
         mode: Any
         _audit: Any
 
+        def _instruction_inputs(self) -> str: ...
+        def _provider_record(self) -> Optional[ProviderRecord]: ...
+
         @property
         def disabled_tools(self) -> frozenset: ...
 
