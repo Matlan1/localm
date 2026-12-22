@@ -265,11 +265,11 @@ def register(app: FastAPI, ctx) -> None:
                     "plugin's own endpoint (/v1/tts/config, /v1/media/config/"
                     "<plugin>, /api/plugins/<name>/enable), which validates the "
                     "value and enforces its own permission.")
-        # Model-source credentials (hf_token, civitai_api_key) are not in
+        # Stored credentials (CREDENTIAL_KEYS: tokens and API keys) are not in
         # DEFAULT_CONFIG and must never reach config.json: popped out of body and
         # validated here, then written to their own owner-only file after
         # update_config below returns. The admin_only check above already covers
-        # authorization for these two keys.
+        # authorization for these keys.
         from localm.model_source_credentials import (CREDENTIAL_KEYS,
                                                      check_credentials_readable,
                                                      credentials_path,
@@ -365,7 +365,8 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(409, str(e)) from e
         if cred_updates:
             try:
-                await run_in_threadpool(set_credentials, cred_updates)
+                save_warnings.extend(
+                    await run_in_threadpool(set_credentials, cred_updates))
             except ConfigUnreadable as e:
                 raise HTTPException(409, _credentials_not_saved(str(e), bool(validated))) from e
             except OSError as e:

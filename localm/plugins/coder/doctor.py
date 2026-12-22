@@ -13,6 +13,7 @@ Statuses: ``ok`` (healthy), ``info`` (nothing wrong, worth knowing), ``warn``
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -90,6 +91,33 @@ def check_model(backend) -> Check:
                      f"{model}: server reachable but does not list this model "
                      f"({len(models)} listed)")
     return Check("model", OK, f"{model}: server reachable")
+
+
+def check_key(backend) -> Optional[Check]:
+    """Where an online provider's API key comes from; None for any other
+    server."""
+    source_of = getattr(backend, "provider_key_source", None)
+    found = cast("Optional[tuple]", source_of() if callable(source_of) else None)
+    if found is None:
+        return None
+    from localm.model_source_credentials import env_name
+    provider, source = found
+    setting = provider.credential_key
+    variable = env_name(setting)
+    if source == "saved":
+        return Check("key", OK, f"{provider.label} API key: the saved key")
+    if source == "env":
+        return Check("key", OK, f"{provider.label} API key: the {variable} "
+                                "environment variable")
+    if source == "session":
+        return Check("key", OK, f"{provider.label} API key: given for this session")
+    if source == "unreadable":
+        used = (f"using {variable}" if os.environ.get(variable, "").strip()
+                else f"and {variable} is not set")
+        return Check("key", WARN, f"{provider.label} API key: the saved keys cannot "
+                                  f"be read; {used}")
+    return Check("key", FAIL, f"no {provider.label} API key: save one with "
+                              f"`localm config {setting}` or set {variable}")
 
 
 def check_tools(backend) -> Check:
@@ -328,6 +356,7 @@ def run_doctor(work_dir: Path, backend, *, verify_cmd=None,
     check_verify."""
     checks: list[Check] = []
     checks += _guard("model", lambda: check_model(backend))
+    checks += _guard("key", lambda: check_key(backend) or [])
     checks += _guard("tool-calls", lambda: check_tools(backend))
     checks += _guard("context",
                      lambda: check_context(backend, work_dir, project_map))

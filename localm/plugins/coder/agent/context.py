@@ -3432,8 +3432,8 @@ ws     ::= [ \t\n\r]*
                     self._audit.llm(result, tokens=self._total_tokens, reasoning=reasoning)
                     return result
             except CoderAuthError as e:
-                import sys
                 import os
+                from localm.bugreport import stdin_is_interactive
                 from ..display import print_error
                 import getpass
 
@@ -3445,7 +3445,7 @@ ws     ::= [ \t\n\r]*
                     ) from e
 
                 # Cannot prompt for a key if there's no TTY or we are in CI
-                if not sys.stdin.isatty() or os.environ.get("CI"):
+                if not stdin_is_interactive() or os.environ.get("CI"):
                     raise
 
                 print_error(str(e))

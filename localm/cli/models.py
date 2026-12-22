@@ -2551,11 +2551,22 @@ def cancel_cmd(operation_id):
     console.print("[dim]Confirm with[/dim] localm status")
 
 
+def _stdin_is_terminal() -> bool:
+    """Whether a person can answer a prompt: input is a terminal, on Windows a
+    console, which the NUL device is not."""
+    from localm.bugreport import stdin_is_interactive
+    return stdin_is_interactive()
+
+
 @main.command("config")
 @click.argument("key")
-@click.argument("value")
+@click.argument("value", required=False)
 def config_cmd(key, value):
     """Set a persistent configuration value.
+
+    A saved token or API key can be given without a value: localm then asks for
+    it without showing what you type, so it stays out of your shell history. An
+    empty value ("") removes it.
 
     \b
     Examples:
@@ -2564,24 +2575,35 @@ def config_cmd(key, value):
       localm config temperature 0.7
       localm config main_gpu_index 1
       localm config hf_token hf_xxx
+      localm config anthropic_api_key
     """
     from rich.markup import escape
 
     from localm.config import ConfigUnreadable
     from localm.model_source_credentials import CREDENTIAL_KEYS, set_credentials
     from localm.settings_schema import validate_update
-    # hf_token / civitai_api_key are not config.json keys (see
-    # settings_schema.py's comment above their SettingField entries): route them
-    # to their own owner-only file instead of validate_update/update_config, and
-    # never echo the value back.
+    # Tokens and API keys are not config.json keys (see settings_schema.py's
+    # comment above their SettingField entries): route them to their own
+    # owner-only file instead of validate_update/update_config, and never echo
+    # the value back.
     if key in CREDENTIAL_KEYS:
+        if value is None:
+            if not _stdin_is_terminal():
+                raise click.UsageError(
+                    f"Give a value for {key}, or run this in a terminal to be "
+                    "asked for it.")
+            value = click.prompt(key, hide_input=True)
         try:
-            set_credentials({key: value})
+            warnings = set_credentials({key: value})
         except (ValueError, ConfigUnreadable) as e:
             raise click.ClickException(str(e)) from e
         action = "cleared" if not value.strip() else "updated"
         console.print(f"[green]✓[/green] {escape(str(key))} {action}")
+        for warning in warnings:
+            console.print(f"[yellow]{escape(warning)}[/yellow]")
         return
+    if value is None:
+        raise click.UsageError("Missing argument 'VALUE'.")
     try:
         validated = validate_update({key: value})
     except ValueError as e:

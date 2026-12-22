@@ -2214,6 +2214,12 @@ export const I18N_EN = {
   "settings.field.civitaiApiKey.label": "CivitAI API key",
   "settings.field.civitaiApiKey.help": "Optional: raises rate limits and unlocks gated/login-required CivitAI models. Blank = anonymous access. Falls back to the CIVITAI_API_KEY environment variable.",
   "settings.field.civitaiApiKey.link.label": "Get a key (Account, then API Keys)",
+  "settings.field.anthropicApiKey.label": "Anthropic API key",
+  "settings.field.anthropicApiKey.help": "For Claude in the terminal coder (localm coder --anthropic). Blank uses the ANTHROPIC_API_KEY environment variable.",
+  "settings.field.anthropicApiKey.link.label": "Get a key",
+  "settings.field.openaiApiKey.label": "OpenAI API key",
+  "settings.field.openaiApiKey.help": "For OpenAI models in the terminal coder (localm coder --online). Blank uses the OPENAI_API_KEY environment variable.",
+  "settings.field.openaiApiKey.link.label": "Get a key",
 
   // Settings > schema fields: Chat
   "settings.field.chatSystemPrompt.label": "Default system prompt",

@@ -149,6 +149,7 @@ def test_the_credential_write_of_a_config_save_runs_off_the_event_loop(client, m
             seen.append("loop")
         except RuntimeError:
             seen.append("thread")
+        return []
 
     monkeypatch.setattr("localm.model_source_credentials.set_credentials", spy)
     r = c.patch("/v1/config", headers=_owner(), json={"hf_token": "hf_abcdefghijklmnop"})

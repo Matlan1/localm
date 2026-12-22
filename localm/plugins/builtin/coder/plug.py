@@ -77,9 +77,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
+from localm.model_source_credentials import env_name
 from localm.pathsafe import confined_file as _confined_file
 from localm.pathsafe import is_unc_or_device_path as _is_unc_or_device_path
 from localm.plugins.coder.backends.base import ModelSwitchUnsupported
+from localm.plugins.coder.providers import PROVIDERS
 from localm.plugins.coder.sessions import CoderSession, SessionUnavailable
 from localm.plugins.coder.turn_limit import MAX_EXTEND
 from localm.executor import get_plugin_executor
@@ -413,14 +415,8 @@ _BACKEND_MODES = ("local", "url", "openai", "anthropic")
 # GUI-supplied destination - but all three still pass netpolicy below, because
 # net_mode=off means the user disabled network access, and that must hold for a
 # provider we picked just as much as for one they typed.
-_PROVIDER_BASE = {
-    "openai": "https://api.openai.com/v1",
-    "anthropic": "https://api.anthropic.com/v1",
-}
-_PROVIDER_ENV = {
-    "openai": "OPENAI_API_KEY",
-    "anthropic": "ANTHROPIC_API_KEY",
-}
+_PROVIDER_BASE = {name: p.base_url for name, p in PROVIDERS.items()}
+_PROVIDER_ENV = {name: env_name(p.credential_key) for name, p in PROVIDERS.items()}
 
 
 def _url_leaves_machine(url: str) -> bool:
