@@ -837,6 +837,9 @@ def _delete_partials(rec: dict) -> tuple[int, list[Path]]:
                     or current.name.lower() != name.lower()):
                 logger.warning("not deleting %s: it is no longer a folder in the "
                                "models folder", folder)
+            elif (models_folder.became_link(models_folder.data_folder(_mm.MODELS_DIR))
+                  and not (folder / _mm.registry.SNAPSHOT_CLAIM).is_file()):
+                logger.warning("not deleting %s: localm's marker is not in it", folder)
             elif created and folder.is_dir() and not _snapshot_is_registered(folder):
                 if _snapshot_looks_complete(folder, (rec.get("snapshot") or {}).get("size")):
                     raise DownloadComplete(

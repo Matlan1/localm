@@ -59,8 +59,8 @@ def convert_registered(name: str, mode: str, cancel=None,
     has no file."""
     from localm.config import load_registry
 
-    from . import MODELS_DIR, _entry_path, model_scan
-    from .registry import forget_stored_digest, is_shared_model_path
+    from . import MODELS_DIR, _entry_path, model_scan, placing
+    from .registry import forget_stored_digest, is_shared_model_path, may_delete
 
     if mode not in gguf_repack.MODES:
         raise ValueError(f"mode must be one of {', '.join(gguf_repack.MODES)}")
@@ -70,14 +70,19 @@ def convert_registered(name: str, mode: str, cancel=None,
         raise gguf_repack.ConversionImpossible(f"{name} has no model file")
     source = Path(path)
     if mode == "in_place":
+        own = may_delete(source)
         gguf_repack.convert_in_place(source, cancel, announce, progress)
         for part in gguf_repack._parts(source):
             forget_stored_digest(part)
+            if own:
+                placing.note_own(part)
         result = name
     else:
         copy = gguf_repack.convert_to_copy(
             source, cancel, announce, progress,
             folder=MODELS_DIR if is_shared_model_path(source) else None)
+        for part in gguf_repack._parts(copy):
+            placing.note_own(part)
         result = _register_copy(name, entry, copy)
     try:
         model_scan.scan_registered([result])

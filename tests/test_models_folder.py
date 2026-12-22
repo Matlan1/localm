@@ -338,6 +338,161 @@ def test_always_belongs_to_the_folder_the_link_leads_to(tmp_path, use):
     assert not mf.always(home)
 
 
+# ---------------------------------------------------------------- a link made later
+
+def unlink(place: Path) -> None:
+    os.rmdir(place) if sys.platform == "win32" else place.unlink()
+
+
+@pytest.fixture
+def moved(tmp_path, use):
+    """An own models folder with two models, moved to another drive and linked."""
+    home = tmp_path / "home"
+    own = use(home)
+    gguf(own / "Old-Q4.gguf")
+    fine = _files(own / "Folder", "config.json", "tokenizer.json", "read.txt")
+    (fine / "config.json").write_text('{"architectures": ["LlamaForCausalLM"], "model_type": "llama"}')
+    (fine / "model.safetensors").write_bytes(b"\x02\0\0\0\0\0\0\0{}" + b"x" * 999)
+    assert set(scan()) == {"Old-Q4", "Folder"}
+    shutil.move(own, tmp_path / "big")
+    link(home / "models", tmp_path / "big")
+    assert use(home) == own
+    return home
+
+
+def deletes(*names: str) -> dict:
+    return {m.name: (m.deletes, m.choice) for m in mm.plan_removal(names)}
+
+
+def test_nothing_changes_for_localms_own_models_after_a_later_link(moved, tmp_path):
+    assert deletes("Old-Q4", "Folder") == {"Old-Q4": (True, False), "Folder": (True, False)}
+    assert mm.add_local(str(gguf(tmp_path / "dl" / "New-Q4.gguf")), store="copy")
+    assert deletes("New-Q4") == {"New-Q4": (True, False)}
+    assert all(m.deletes for m in mm.remove_models(["Old-Q4", "Folder", "New-Q4"]))
+    assert files(tmp_path / "big") == set()
+
+
+def test_what_another_program_puts_there_after_the_link_stays(moved, tmp_path):
+    gguf(tmp_path / "big" / "Theirs-Q4.gguf")
+    assert "Theirs-Q4" in scan()
+    scan()
+    assert deletes("Theirs-Q4") == {"Theirs-Q4": (False, True)}
+    mm.remove_models(["Theirs-Q4"])
+    assert (tmp_path / "big" / "Theirs-Q4.gguf").exists() and "Theirs-Q4" not in scan()
+
+
+def test_models_listed_by_an_older_version_are_noted_after_the_update(tmp_path, use):
+    home = tmp_path / "home"
+    old = gguf(home / "models" / "Old-Q4.gguf")
+    _files(home, ".localm-data")
+    (home / "registry.json").write_text(
+        '{"Old-Q4": {"path": "%s", "source": "hf:o/r"}}' % old.as_posix())
+    use(home)
+    scan()
+    shutil.move(home / "models", tmp_path / "big")
+    link(home / "models", tmp_path / "big")
+    use(home)
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+
+
+@pytest.mark.parametrize("change", ["size", "time", "extra file", "never noted"])
+def test_a_model_that_is_not_as_noted_is_not_localms(moved, tmp_path, change):
+    name, big = ("Folder" if change == "extra file" else "Old-Q4"), tmp_path / "big"
+    if change == "size":
+        (big / "Old-Q4.gguf").write_bytes((big / "Old-Q4.gguf").read_bytes() + b"x")
+        os.utime(big / "Old-Q4.gguf", (time.time() - 3600,) * 2)
+    elif change == "time":
+        os.utime(big / "Old-Q4.gguf", (1.7e9, 1.7e9))
+    elif change == "extra file":
+        _files(big / "Folder", "sub/theirs.txt")
+    else:
+        mf._change(moved, lambda d: d.pop("notes"))
+    assert deletes(name) == {name: (False, True)}
+
+
+@pytest.mark.skipif(not hasattr(os.stat_result, "st_birthtime"), reason="no creation time")
+def test_an_original_once_copied_in_is_not_localms(tmp_path, use):
+    home, theirs = tmp_path / "home", tmp_path / "MyModels"
+    original = gguf(theirs / "Qwen-Q4.gguf")
+    time.sleep(2.5)
+    own = use(home)
+    shutil.copy2(original, own / "Qwen-Q4.gguf")
+    scan()
+    shutil.rmtree(own)
+    link(home / "models", theirs)
+    use(home)
+    assert deletes("Qwen-Q4") == {"Qwen-Q4": (False, True)}
+
+
+def test_a_link_made_while_localm_runs_counts(tmp_path, use):
+    home = tmp_path / "home"
+    own = use(home)
+    own.rmdir()
+    link(home / "models", tmp_path / "lms")
+    gguf(tmp_path / "lms" / "Theirs-Q4.gguf")
+    scan()
+    assert deletes("Theirs-Q4") == {"Theirs-Q4": (False, True)}
+
+
+def test_removing_the_link_and_making_it_again_changes_nothing(moved, tmp_path, use):
+    unlink(moved / "models")
+    use(moved)
+    scan()
+    (moved / "models").rmdir()
+    link(moved / "models", tmp_path / "big")
+    use(moved)
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+
+
+def test_paths_are_kept_through_models_and_survive_a_move_of_the_target(moved, tmp_path, use):
+    assert mm.add_local(str(gguf(tmp_path / "dl" / "New-Q4.gguf")), store="copy")
+    kept = {n: e["path"] for n, e in config.load_registry().items()}
+    assert all(Path(p).is_relative_to(moved / "models") for p in kept.values()), kept
+    unlink(moved / "models")
+    shutil.move(tmp_path / "big", tmp_path / "bigger")
+    link(moved / "models", tmp_path / "bigger")
+    use(moved)
+    assert set(scan()) == set(kept) and all(Path(p).exists() for p in kept.values())
+
+
+def test_localm_replaces_only_its_own_files_after_a_link(moved, tmp_path):
+    from localm.model_manager import placing
+    big = tmp_path / "big"
+    theirs = gguf(big / "Theirs-Q4.gguf")
+    for dest, mine in ((big / "Old-Q4.gguf", True), (theirs, False)):
+        new, before = gguf(tmp_path / "new.gguf"), dest.read_bytes()
+        try:
+            placing.put_over(new, moved / "models" / dest.name, placing.stamp(dest))
+        except FileExistsError:
+            assert not mine
+        assert (dest.read_bytes() == before) is not mine
+        assert mm.may_delete(moved / "models" / dest.name) is mine
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_deleting_an_unfinished_download_spares_another_programs_folder(moved, tmp_path, marked):
+    from localm.model_manager import pending_pulls
+    folder = _files(tmp_path / "big" / "Repo", "config.json", "part.bin")
+    if marked:
+        (folder / reg_mod.SNAPSHOT_CLAIM).write_text('{"repo": "o/Repo"}', encoding="utf-8")
+    pending_pulls._delete_partials({"files": [], "parts": [], "snapshot": {
+        "dir": str(moved / "models" / "Repo"), "name": "Repo", "created": True, "size": 10**9}})
+    assert folder.is_dir() is not marked
+
+
+def test_repair_in_place_only_of_localms_own_files(moved, tmp_path, monkeypatch):
+    from localm.model_manager import gguf_scale_repair as repair
+    theirs = gguf(tmp_path / "big" / "Theirs-Q4.gguf")
+    asked = []
+    monkeypatch.setattr(repair, "repair_in_place", lambda src, *a: (
+        asked.append(Path(src).name), repair.RepairedCopy(Path(src), 0, True, True, 1))[1])
+    monkeypatch.setattr(repair, "ensure_repaired_copy", lambda src, *a:
+                        repair.RepairedCopy(Path(src), 0, True, True, 1))
+    for path in (tmp_path / "big" / "Old-Q4.gguf", theirs):
+        repair.repair_model_file(moved / "models" / path.name)
+    assert asked == ["Old-Q4.gguf"]
+
+
 # ---------------------------------------------------------------- the surfaces
 
 def _rm(*args: str, answer: str = "y\n"):

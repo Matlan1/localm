@@ -4,23 +4,27 @@
 localm's own folder is ``<data>/models``. In a shared install it is
 ``<data>/models/localm``: one that was new when its ``models`` was a link or held files,
 or when its data folder held anything that is not localm's. ``models-folder.json`` in
-the data folder keeps that answer, the models taken off the list whose files stay, and
-the choice "always do this for this folder".
+the data folder keeps that answer, the models taken off the list whose files stay, the
+choice "always do this for this folder", and notes of localm's own files, which tell them
+from others' when ``models`` became a link later.
 
 Stdlib and :mod:`localm.storekit` only at module level: configuration imports it."""
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Iterator, Optional
 
 from localm.storekit import atomic_write, store_lock
 
 FILE = "models-folder.json"
+logger = logging.getLogger("localm")
+
 MODELS = "models"
 OWN = "localm"
 
@@ -166,6 +170,72 @@ def _change(home: Path, change: Callable[[dict], object]) -> None:
         data = _read(home)
         change(data)
         atomic_write(home / FILE, json.dumps(data, indent=2) + "\n")
+
+
+def through(own: Path) -> Optional[Callable[[str], str]]:
+    """How a path is written that lies where the link ``models`` leads to: through
+    ``models``. None when ``models`` is no link."""
+    models = str(data_folder(own) / MODELS)
+    if not is_link(models):
+        return None
+    real = os.path.realpath(models)
+
+    def write(path: str) -> str:
+        inside = (os.path.normcase(path[:len(real)]) == os.path.normcase(real)
+                  and path[len(real):][:1] in ("/", os.sep))
+        return models + path[len(real):] if inside else path
+    return write
+
+
+# ---------------------------------------------------------------- notes of localm's files
+
+def became_link(home: Path) -> bool:
+    """Whether ``models`` was localm's own folder and is a link now."""
+    return _read(home).get("link") is False and is_link(home / MODELS)
+
+
+def _marks(home: Path, paths: Iterable[Path]) -> Iterator[tuple[str, list]]:
+    """``(key, [size, time, creation time])`` of each file among *paths* and in the folders
+    among them that lies in ``models``, hidden ones left out. 0 for a creation time the
+    system does not give."""
+    for path in paths:
+        top = key(home, path) or ""
+        if not top.startswith(MODELS + "/"):
+            continue
+        for f in [path] if path.is_file() else path.rglob("*"):
+            k = top if f == path else f"{top}/{f.relative_to(path).as_posix()}"
+            if f.is_file() and not any(part.startswith(".") for part in k.split("/")):
+                st = f.stat()
+                yield k, [st.st_size, st.st_mtime, getattr(st, "st_birthtime", 0)]
+
+
+def note(home: Path, paths: Iterable[Path], *, own: bool = False) -> None:
+    """Note the files *paths*, and those in the folders among them, as localm's. After
+    ``models`` became a link only with *own*: localm put them there itself. What cannot be
+    noted is logged; it counts as another program's then."""
+    kept = _read(home)
+    if kept.get("shared") or kept.get("link") is not False or not own and became_link(home):
+        return
+    old = kept.get("notes") or {}
+    try:
+        new = {k: m for k, m in _marks(home, paths) if old.get(k) != m}
+        if new:
+            _change(home, lambda d: d.setdefault("notes", {}).update(new))
+    except OSError as e:
+        logger.warning("could not note localm's own model files: %s", e)
+
+
+def noted(home: Path, paths: Iterable[Path]) -> bool:
+    """Whether every file of the model *paths* is as noted: its size, its time (within two
+    seconds), and not made earlier. False when one was never noted or cannot be read."""
+    notes = _read(home).get("notes") or {}
+    try:
+        now = list(_marks(home, paths))
+    except OSError:
+        return False
+    return bool(now) and all(
+        k in notes and m[0] == notes[k][0] and abs(m[1] - notes[k][1]) <= 2
+        and m[2] >= notes[k][2] - 2 for k, m in now)
 
 
 # ---------------------------------------------------------------- off the list

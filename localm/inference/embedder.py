@@ -603,6 +603,8 @@ def resolve_embedding_model_path(*, allow_download: Optional[bool] = None,
     result = _download_known(spec, repo, filename, dest, allow_download,
                              on_progress=on_progress)
     if result:
+        from localm.model_manager.placing import note_own
+        note_own(Path(result))
         _record_resolve_success(spec)
     return result
 

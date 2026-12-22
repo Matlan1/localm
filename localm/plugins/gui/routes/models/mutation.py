@@ -48,8 +48,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 "size_bytes": m.size, "exists": m.exists, "deletes": m.deletes,
                 "choice": m.choice and owner} for m in plan],
                 "always": owner and models_folder.always(home)}
-        if not owner and (req.always is not None or req.delete_file
-                          and models_folder.is_shared(_mm.MODELS_DIR)):
+        if not owner and (req.always is not None or req.delete_file and any(
+                m.choice for m in await loop.run_in_executor(
+                    get_plugin_executor(), _mm.plan_removal, names, True, registry))):
             raise HTTPException(403, "Only the owner can delete files in this folder.")
         for name in names:
             await _refuse_loaded(name, names, req.delete_file, registry)

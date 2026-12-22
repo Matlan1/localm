@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 from typing import Iterable, NamedTuple, Optional
 
+from .. import models_folder
 from ..debuglog import logger
 
 # Under a destination folder: where a single file of a repository, or a whole one, is
@@ -146,7 +147,26 @@ def _rename_exclusive(src: Path, dest: Path) -> bool:
     raise OSError(code, os.strerror(code), str(src), None, str(dest))
 
 
+def _is_others(path: Path) -> bool:
+    """Whether *path* is a file of another program in a models folder localm shares. One in
+    a folder localm is still downloading is not."""
+    import localm.model_manager as _mm
+    return _mm.is_shared_model_path(path) and not _mm.registry._in_unfinished_pull(path)
+
+
+def note_own(path: Path) -> None:
+    """Note the file or folder *path*, which localm put there or changed, as localm's."""
+    import localm.model_manager as _mm
+    models_folder.note(models_folder.data_folder(_mm.MODELS_DIR), [path], own=True)
+
+
 def put_new(src: Path, dest: Path) -> None:
+    """:func:`_put_new`, and note *dest* as localm's own."""
+    _put_new(src, dest)
+    note_own(dest)
+
+
+def _put_new(src: Path, dest: Path) -> None:
     """Give the file or folder *src* the name *dest* instead of its own. Raises
     FileExistsError, with nothing changed, when *dest* exists. Where no system call
     renames without replacing, a file is linked and its old name removed; where links do
@@ -220,10 +240,12 @@ def only_name(path: Path) -> bool:
 
 def put_over(src: Path, dest: Path, old: tuple | None) -> None:
     """Put the file *src* in place of *dest*, which must still be the file *old* (its
-    :func:`stamp`). Raises FileExistsError, with nothing changed, when it is not."""
-    if old is None or stamp(dest) != old:
+    :func:`stamp`) and localm's. Raises FileExistsError, with nothing changed, when it is
+    not."""
+    if old is None or stamp(dest) != old or _is_others(dest):
         raise _exists(dest)
     os.replace(src, dest)
+    note_own(dest)
 
 
 def put(src: Path, dest: Path, old: tuple | None) -> None:
@@ -336,7 +358,7 @@ def place_files(files: dict[str, Path], base: Path, old: dict[str, tuple | None]
             final.parent.mkdir(parents=True, exist_ok=True)
             if was is not None:
                 at = os.lstat(final)
-                if stamp(final) != was:
+                if stamp(final) != was or _is_others(final):
                     raise _exists(final)
                 put_new(final, kept / str(i))
                 moved = os.lstat(kept / str(i))

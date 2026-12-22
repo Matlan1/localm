@@ -2820,6 +2820,7 @@ def _register(
     # a parallel pull, sync_models_dir) can't clobber this entry.
     _mm.update_registry(lambda reg: reg.__setitem__(name, entry))
     models_folder.forget(_data_folder(), path)
+    models_folder.note(_data_folder(), _model_files(path))
 
 
 def _local_hf_folder(path: str) -> bool:
@@ -3450,6 +3451,8 @@ def sync_models_dir(prune: Optional[bool] = None, *,
         )
         note = f"{note} {blocked_note}".strip() if note else blocked_note
 
+    listed = [Path(p) for e in _mm.load_registry().values() if (p := _entry_path(e))]
+    models_folder.note(_data_folder(), [f for p in listed if p.exists() for f in _model_files(p)])
     from rich.markup import escape
     away = escape(models_folder.not_connected_text(_data_folder()))
     note = f"{away} {note}".strip()
@@ -5045,16 +5048,26 @@ class Removal(NamedTuple):
 
 
 def is_shared_model_path(path) -> bool:
-    """Whether *path* lies in a models folder localm shares, outside localm's own part."""
+    """Whether the model at *path* lies in a models folder localm shares and is not
+    localm's: outside localm's own part, or, when the folder became a link later, not as
+    localm noted it."""
     own = _mm.MODELS_DIR
-    return (models_folder.is_shared(own) and not is_owned_model_path(path)
-            and is_owned_model_path(path, own.parent.resolve()))
+    if models_folder.is_shared(own):
+        return not is_owned_model_path(path) and is_owned_model_path(path, own.parent.resolve())
+    home = _data_folder()
+    return (is_owned_model_path(path) and models_folder.became_link(home)
+            and not models_folder.noted(home, _model_files(Path(path))))
+
+
+def may_delete(path) -> bool:
+    """Whether localm may delete, rewrite or replace the model at *path* unasked."""
+    return is_owned_model_path(path) and not is_shared_model_path(path)
 
 
 def _may_go(path, delete_file: Optional[bool]) -> bool:
     """Whether removing the last name of the model at *path* deletes its files."""
     if delete_file is None:
-        return is_owned_model_path(path)
+        return may_delete(path)
     return delete_file and (is_owned_model_path(path) or is_shared_model_path(path))
 
 

@@ -2581,6 +2581,7 @@ def update_registry(mutator: Callable[[dict], None]) -> dict:
     beyond the atomic write it already has.)"""
     from localm import model_ids
     ensure_dirs()
+    written = models_folder.through(MODELS_DIR)
     # LOCK ORDER: _rmw_lock -> registry.json.lock -> _write_lock -> _io_lock. See
     # test_reader_is_not_blocked_by_a_writer_waiting_on_the_cross_process_lock.
     with _rmw_lock, _cross_process_lock(REGISTRY_FILE) as lock, _write_lock, _io_lock:
@@ -2602,6 +2603,10 @@ def update_registry(mutator: Callable[[dict], None]) -> dict:
         previous = {name: {k: entry.get(k) for k in ("id", model_ids.FORMER_KEY)}
                     for name, entry in reg.items() if isinstance(entry, dict)}
         mutator(reg)
+        for entry in reg.values() if written else ():
+            for field in ("path", "mmproj"):
+                if isinstance(entry, dict) and isinstance(entry.get(field), str):
+                    entry[field] = written(entry[field])
         model_ids.ensure_ids(reg, previous)
         model_ids.follow_bases(reg, model_ids.build_index(reg))
         lock.assert_held()

@@ -524,15 +524,17 @@ def repair_model_file(src: Path, cancel=None,
                       announce: Optional[Callable[[str], None]] = None) -> RepairedCopy:
     """The file to load in place of the refused GGUF *src*: *src* itself, rewritten
     with its scales (:func:`repair_in_place`), when it lies in localm's own model
-    store (``registry.is_owned_model_path``) and can be rewritten; otherwise the
+    store (``registry.may_delete``) and can be rewritten; otherwise the
     repaired copy under the cache folder (:func:`ensure_repaired_copy`), which
     leaves *src* unchanged. A file in the store that cannot be rewritten falls
     back to the copy, with a warning. Raises what the two raise."""
-    from . import registry
+    from . import placing, registry
     src = Path(src)
-    if registry.is_owned_model_path(src):
+    if registry.may_delete(src):
         try:
-            return repair_in_place(src, cancel, announce)
+            repaired = repair_in_place(src, cancel, announce)
+            placing.note_own(src)
+            return repaired
         except (ScaleRepairImpossible, OSError) as exc:
             logger.warning("gguf scale repair: %s; writing a repaired copy in the cache "
                            "folder instead", exc)
