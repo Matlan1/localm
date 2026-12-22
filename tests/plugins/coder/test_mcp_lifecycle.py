@@ -798,3 +798,8 @@ def test_the_group_of_a_reused_pid_is_left_alone(monkeypatch):
     monkeypatch.setattr(os, "getpgid", lambda pid: _NOBODY, raising=False)
     tree.refresh()
     assert tree.members == {root}
+
+
+def test_the_update_knows_the_watcher_by_its_module_name():
+    from localm.plugins.coder import mcp_watch
+    assert procs.WATCHER_MODULE == mcp_watch.__name__

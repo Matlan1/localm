@@ -91,7 +91,7 @@ class Watcher:
                            "another", self._proc.poll())
         try:
             self._proc = subprocess.Popen(
-                [sys.executable, "-P", "-m", procs.WATCHER_MODULE],
+                [sys.executable, "-P", "-m", "localm.plugins.coder.mcp_watch"],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", **_new_group_kwargs())
         except OSError as e:
