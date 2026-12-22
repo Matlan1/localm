@@ -569,6 +569,62 @@ def test_a_freeze_the_helper_did_not_read_is_recorded_at_once_and_only_once(monk
         w.stop()
 
 
+def test_a_late_snapshot_that_comes_as_an_answer_is_dropped_with_its_end(monkeypatch):
+    """The helper answers for the freeze before the one that is asked about."""
+    w = _watch_without_helper(monkeypatch)
+    w._link.ready = True
+    answers: list = []
+    monkeypatch.setattr(w._link, "wait_end",
+                        lambda timeout: answers.pop() if answers else (None, None))
+    w.start()
+    try:
+        time.sleep(0.5)
+        now = time.monotonic()
+        w._ticker._gaps.append((now - 2, now))
+        assert _wait_for(lambda: len(w.records()) == 1, 3)
+        time.sleep(0.3)
+        answers.append((
+            {"t": "snapshot", "id": "1-1", "at": time.time() - 2, "mono": now - 2, "after_s": 0.5,
+             "took_ms": 1.0, "late_s": 0.0, "stopped": False, "consistent": True,
+             "locked": False, "holder": None, "moving": False, "threads": []},
+            {"t": "end", "id": "1-1", "gap_s": 2.0, "late_s": 0.0, "held_from": None,
+             "held_to": None, "held_by": None, "held_cpu": None}))
+        time.sleep(0.6)
+        later = time.monotonic()
+        w._ticker._gaps.append((later - 0.55, later))
+        assert _wait_for(lambda: len(w.records()) == 2, 3) and not answers
+        time.sleep(0.3)
+        assert [(r["source"], r["seconds"]) for r in w.records()] == [
+            ("after", 2.0), ("after", pytest.approx(0.55, abs=0.06))]
+    finally:
+        w.stop()
+
+
+def test_a_freeze_with_one_short_moment_in_it_is_one_freeze():
+    split = [(10.0, 17.0), (17.0, 24.0)]
+    assert sw._joined(split, 10.0) == [(10.0, 24.0)]
+    apart = [(10.0, 17.0), (17.25, 24.0)]
+    assert sw._joined(apart, 10.0) == apart
+
+
+def test_a_slow_pc_with_many_short_gaps_is_no_freeze():
+    slow = [(n * 0.75, n * 0.75 + 0.75) for n in range(40)]
+    assert sw._joined(slow, 10.0) == slow
+
+
+def test_without_a_helper_a_freeze_with_one_short_moment_in_it_is_recorded(monkeypatch):
+    w = _watch_without_helper(monkeypatch)
+    w.start()
+    try:
+        time.sleep(0.5)
+        now = time.monotonic()
+        w._ticker._gaps.extend([(now - 0.8, now - 0.4), (now - 0.4, now)])
+        assert _wait_for(lambda: w.records(), 3)
+        assert [r["seconds"] for r in w.records()] == [0.8]
+    finally:
+        w.stop()
+
+
 @pytest.mark.parametrize("hold", [1300, 1900])
 def test_a_short_freeze_that_begins_during_the_readings_is_recorded(watch, monkeypatch, hold):
     """Shorter than two polls, so the helper does not read it."""
