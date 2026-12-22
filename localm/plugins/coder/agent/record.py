@@ -1,0 +1,305 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""What one agent thread has sent to and received from Anthropic or OpenAI.
+
+A :class:`ProviderRecord` holds the provider request's ``system`` text, ``tools``
+and ``items``. Requests are built from it alone. :meth:`ProviderRecord.sync`
+brings it up to date with the agent's text history: new messages are appended, a
+history cut at its end cuts the record there, and any other change to earlier
+messages starts the record again from one user message holding the history.
+No item already followed by a reply is ever changed.
+
+*api* is the provider's module object: ``name``, ``user``, ``assistant``,
+``reply``, ``results``, ``declare``, ``offers``, ``change``, ``merge`` and
+``is_change``.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from typing import Any, Optional
+
+_STOPPED_NOTE = "[Your previous reply was stopped before it was finished. It began:]"
+_TRANSCRIPT_HEADER = "The session so far, as text:"
+_NOT_RUN = "[not run]"
+_INTERRUPTED = "[interrupted: the outcome is unknown]"
+
+
+def _digest(role: str, content: str) -> str:
+    return hashlib.sha256(f"{role}\0{content}".encode("utf-8", "replace")).hexdigest()
+
+
+def _same_call(name: str, args: Any) -> str:
+    return name + "\0" + json.dumps(args, sort_keys=True, default=str)
+
+
+def _plain(message: dict) -> tuple[str, str]:
+    content = message.get("content", "")
+    if isinstance(content, list):
+        content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return str(message.get("role", "user")), str(content)
+
+
+def _transcript(history: list[tuple[str, str]]) -> str:
+    parts = [_TRANSCRIPT_HEADER]
+    parts.extend(f"[{role}]\n{content}" for role, content in history)
+    return "\n\n".join(parts)
+
+
+def _pair_results(calls: list, executed: list, unrun: str) -> list[tuple[str, str]]:
+    """``(call_id, result text)`` for every call of a reply. *executed* holds
+    ``(name, args, result text)`` of the calls that ran."""
+    ran: dict[str, str] = {}
+    for name, args, block in executed:
+        ran.setdefault(_same_call(name, args), block)
+    merged = [block for name, _args, block in executed if name == "edit_files"]
+    first: dict[str, str] = {}
+    merged_into = ""
+    out = []
+    for call_id, name, args in calls:
+        key = _same_call(name, args)
+        if key in first:
+            text = f"[the same call as {first[key]}: see its result]"
+        elif key in ran:
+            text = ran[key]
+        elif name == "edit_file" and merged:
+            if merged_into:
+                text = f"[part of the change reported in the result of {merged_into}]"
+            else:
+                text, merged_into = merged[0], call_id
+        else:
+            text = unrun
+        first.setdefault(key, call_id)
+        out.append((call_id, text))
+    return out
+
+
+class ProviderRecord:
+    """The record of one agent thread. Not thread-safe."""
+
+    def __init__(self, api) -> None:
+        self.api = api
+        self.system = ""
+        self.tools: list[dict] = []
+        self.offered: set[str] = set()
+        self.items: list[dict] = []
+        #: True when the last :meth:`sync` started the record again.
+        self.restarted = False
+        self._defined: set[str] = set()
+        self._mirror: list[list] = []
+        self._calls: list[list] = []
+        self._reply_text: Optional[str] = None
+        self._finished: list[list] = []
+        self._answer: Optional[tuple] = None
+        self._notes: list[str] = []
+        self._instructions: list[str] = []
+        self._open = False
+        self._stale = False
+
+    # ------------------------------------------------------------ the writers
+
+    def request_started(self) -> None:
+        """A request is going out; no reply to it has arrived."""
+        self._open = True
+
+    def add_reply(self, raw: list, *, text: str, calls: list) -> None:
+        """A completed reply: *raw* as received, *text* its visible text,
+        *calls* its tool calls as ``(id, name, args)``."""
+        self.items.extend(self.api.reply(raw))
+        self._reply_text = text
+        self._calls = [[i, n, a] for i, n, a in calls]
+        self._finished = []
+        self._answer = None
+        self._open = False
+
+    def finished(self, name: str, args: Any, block: str) -> None:
+        """One call of the last reply finished with *block*."""
+        self._finished.append([name, args, str(block)])
+
+    def answer(self, content: str, executed: list, extra: str = "") -> None:
+        """The history message *content* answers the last reply's calls:
+        *executed* is ``(name, args, result text)`` per call that ran and
+        *extra* the text that follows the results."""
+        self._answer = (_digest("user", str(content)),
+                        [[n, a, str(b)] for n, a, b in executed], str(extra))
+
+    def instruct(self, text: str) -> None:
+        """Send *text* as an instruction with the next request."""
+        self._instructions.append(str(text))
+
+    def invalidate(self) -> None:
+        """Make the next :meth:`sync` start the record again."""
+        self._stale = True
+
+    def copy(self) -> ProviderRecord:
+        """An independent record with the same contents."""
+        other = ProviderRecord(self.api)
+        for name, value in self.__dict__.items():
+            if name != "api":
+                setattr(other, name, copy.deepcopy(value))
+        return other
+
+    # ------------------------------------------------------------ bringing up to date
+
+    def sync(self, system: str, history: list[dict], tools: list, offered: set) -> None:
+        """Bring the record up to date with *history* (the agent's messages
+        without the system message). *tools* are the definitions of every
+        enabled tool and *offered* the names the model may call now; *system*
+        is used when the record starts or starts again."""
+        messages = [_plain(m) for m in history]
+        self.restarted = False
+        common = 0
+        while (common < min(len(self._mirror), len(messages))
+               and self._mirror[common][0:2] == [messages[common][0],
+                                                 _digest(*messages[common])]):
+            common += 1
+        if self._stale:
+            self._start(system, messages, tools, offered)
+            return
+        if common < len(self._mirror):
+            if common < len(messages):
+                self._start(system, messages, tools, offered)
+                return
+            self._cut(common)
+        if not self.items and not self._mirror:
+            if len(messages) > 1:
+                self._start(system, messages, tools, offered)
+                return
+            self._declare(system, tools, offered)
+        for role, content in messages[common:]:
+            self._consume(role, content)
+        self._place_changes(tools, offered)
+
+    def _declare(self, system: str, tools: list, offered: set) -> None:
+        self.system = str(system)
+        self.tools = self.api.declare(tools, offered)
+        self.offered = self.api.offers(tools, offered)
+        self._defined = set()
+
+    def _start(self, system: str, messages: list, tools: list, offered: set) -> None:
+        had = bool(self.items) or len(messages) > 1
+        self.items = []
+        self._calls, self._finished, self._notes, self._instructions = [], [], [], []
+        self._reply_text = self._answer = None
+        self._open = self._stale = False
+        self._declare(system, tools, offered)
+        if messages:
+            alone = len(messages) == 1 and messages[0][0] == "user"
+            self.items = self.api.user(messages[0][1] if alone else _transcript(messages))
+        self._mirror = [[role, _digest(role, content), len(self.items), sorted(self.offered)]
+                        for role, content in messages]
+        self.restarted = had
+
+    def _cut(self, keep: int) -> None:
+        end = self._mirror[keep - 1][2] if keep else 0
+        if keep:
+            self.offered = set(self._mirror[keep - 1][3])
+        del self.items[end:]
+        del self._mirror[keep:]
+        self._calls, self._finished, self._notes = [], [], []
+        self._reply_text = self._answer = None
+        self._open = False
+
+    def _consume(self, role: str, content: str) -> None:
+        digest = _digest(role, content)
+        if role == "assistant":
+            if self._reply_text is not None:
+                said, sent = self._reply_text.strip(), content.rstrip()
+                if said and sent != said and sent.endswith(said):
+                    self._notes.append(sent[:-len(said)].strip())
+                self._reply_text = None
+            elif self._open:
+                self._notes.append(f"{_STOPPED_NOTE}\n{content}")
+                self._open = False
+            elif content:
+                self.items.extend(self.api.assistant(content))
+        else:
+            self._add_user_side(digest, content)
+        self._mirror.append([role, digest, len(self.items), sorted(self.offered)])
+
+    def _add_user_side(self, digest: str, content: str) -> None:
+        self._reply_text = None
+        self._open = False
+        held = []
+        while self.items and self.api.is_change(self.items[-1]):
+            held.insert(0, self.items.pop())
+        notes, self._notes = self._notes, []
+        if self._calls:
+            if self._answer is not None and self._answer[0] == digest:
+                _d, executed, extra = self._answer
+                pairs = _pair_results(self._calls, executed, _NOT_RUN)
+            else:
+                pairs = _pair_results(self._calls, self._finished, _INTERRUPTED)
+                extra = content
+            after = "\n\n".join(p for p in (*notes, extra) if p)
+            self.items.extend(self.api.results(pairs, after))
+            self._calls = []
+        else:
+            for note in notes:
+                self.items.extend(self.api.user(note))
+            if content:
+                self.items.extend(self.api.user(content))
+        self._answer, self._finished = None, []
+        self.items.extend(held)
+
+    def _place_changes(self, tools: list, offered: set) -> None:
+        """Append the tool and instruction changes not yet sent, when the last
+        item is one a change may follow."""
+        if not self.items or self.api.is_reply_tail(self.items[-1]):
+            return
+        now = self.api.offers(tools, offered)
+        declared = {self.api.tool_name(t) for t in self.tools} | self._defined
+        by_name = {t["function"]["name"]: t for t in tools}
+        added = [n for n in by_name if n in now and n not in self.offered]
+        removed = sorted(self.offered - now)
+        definitions = [by_name[n] for n in added if n not in declared]
+        references = [n for n in added if n in declared]
+        instructions, self._instructions = self._instructions, []
+        self.offered = now
+        self._defined |= {t["function"]["name"] for t in definitions}
+        change = self.api.change(instructions, definitions, references, removed)
+        if not change:
+            return
+        if self.api.is_change(self.items[-1]):
+            self.items[-1:] = self.api.merge(self.items[-1], change)
+        else:
+            self.items.extend(change)
+
+    # ------------------------------------------------------------ on disk
+
+    def to_dict(self) -> dict:
+        """The record as JSON values."""
+        return copy.deepcopy({
+            "api": self.api.name, "system": self.system, "tools": self.tools,
+            "offered": sorted(self.offered), "defined": sorted(self._defined),
+            "items": self.items, "mirror": self._mirror, "calls": self._calls,
+            "reply_text": self._reply_text, "finished": self._finished,
+            "notes": self._notes, "instructions": self._instructions})
+
+    @classmethod
+    def from_dict(cls, data: Any, api) -> Optional[ProviderRecord]:
+        """The record :meth:`to_dict` wrote for *api*, or None for anything
+        else."""
+        lists = ("tools", "offered", "defined", "items", "mirror", "calls", "finished",
+                 "notes", "instructions")
+        if not (isinstance(data, dict) and data.get("api") == api.name
+                and isinstance(data.get("system"), str)
+                and all(isinstance(data.get(k), list) for k in lists)):
+            return None
+        if not (all(isinstance(i, dict) for i in data["items"] + data["tools"])
+                and all(isinstance(m, list) and len(m) == 4 and isinstance(m[2], int)
+                        and isinstance(m[3], list) for m in data["mirror"])
+                and all(isinstance(c, list) and len(c) == 3
+                        for c in data["calls"] + data["finished"])):
+            return None
+        data = copy.deepcopy(data)
+        record = cls(api)
+        record.system = data["system"]
+        record.tools, record.items = data["tools"], data["items"]
+        record.offered, record._defined = set(data["offered"]), set(data["defined"])
+        record._mirror, record._calls = data["mirror"], data["calls"]
+        record._finished = data["finished"]
+        record._notes, record._instructions = data["notes"], data["instructions"]
+        text = data.get("reply_text")
+        record._reply_text = text if isinstance(text, str) else None
+        return record
