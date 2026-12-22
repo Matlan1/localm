@@ -57,14 +57,29 @@ if [ -z "$tok" ] && [ -f "$cfg" ]; then
   tok="$(sed -n 's/.*"bugreport_upload_token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg" | head -1)"
 fi
 
-# Strip the account name, URL credentials, credential-named parameters, header
+# ri_home_cfg prints the path of config.json in the data dir localm uses:
+# LOCALM_HOME, else (in a clone) the first line of localm-home.cfg (relative to
+# the clone), else ./home.
+ri_home_cfg() {
+  local home
+  home="$(printf '%s' "${LOCALM_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  if [ -z "$home" ] && [ -f pyproject.toml ] && [ -f localm-home.cfg ]; then
+    home="$(perl -ne 'if ($. == 1) { s/\A\xEF\xBB\xBF// } s/^\s+|\s+$//g; if (length) { print; exit }' localm-home.cfg 2>/dev/null)"
+  fi
+  [ -n "$home" ] || home="$PWD/home"
+  case "$home" in "~"|"~/"*) home="${HOME}${home#\~}" ;; esac
+  printf '%s' "$home/config.json"
+}
+
+# Strip the saved and environment Anthropic and OpenAI keys, the account name,
+# URL credentials, credential-named parameters, header
 # lines and JSON keys, bearer tokens, API keys and email addresses other than
 # RI_EMAIL from stdin, line by line. The same rules, in the same order, as
 # _scrub_secrets in localm/bugreport/scrub.py. Returns non-zero, printing
 # nothing, when perl is not available.
 scrub() {
   command -v perl >/dev/null 2>&1 || return 1
-  perl -CS -e "$(cat <<'PERL'
+  RI_KEYFILE="${ri_keyfile:-}" perl -CS -e "$(cat <<'PERL'
     use strict;
     use warnings;
     my $home = $ENV{HOME} // '';
@@ -97,8 +112,28 @@ scrub() {
       return $tok if $maint ne '' && $addr !~ /[^\x00-\x7f]/ && lc($addr) eq lc($maint);
       return $lead . '<redacted-email>' . $trail;
     }
+    my @keys = ($ENV{ANTHROPIC_API_KEY}, $ENV{OPENAI_API_KEY});
+    my $keyfile = $ENV{RI_KEYFILE} // '';
+    if ($keyfile ne '' && -e $keyfile) {
+      if (open(my $fh, '<:raw', $keyfile)) {
+        local $/;
+        my $json = <$fh> // '';
+        close $fh;
+        for my $name ('anthropic_api_key', 'openai_api_key') {
+          next unless $json =~ /"$name"\s*:\s*"((?:[^"\\]|\\.)*)"/;
+          (my $v = $1) =~ s/\\(.)/$1/g;
+          push @keys, $v;
+        }
+      } else {
+        print STDERR "The saved API keys could not be read, so they are not removed from this report.\n";
+      }
+    }
+    @keys = sort { length($b) <=> length($a) }
+            grep { length($_) >= 8 }
+            map { (my $k = $_ // '') =~ s/^\s+|\s+\z//g; $k } @keys;
     while (my $t = <STDIN>) {
       my $nl = ($t =~ s/\n\z//) ? "\n" : '';
+      for my $k (@keys) { $t =~ s/\Q$k\E/<redacted>/g; }
       if ($home ne '') {
         (my $fwd = $home) =~ tr{\\}{/};
         (my $dbl = $home) =~ s{\\}{\\\\}g;
@@ -136,6 +171,9 @@ fi
 printf '  One line - what went wrong? '; IFS= read -r summary || summary=""
 summary="$(printf '%s' "$summary" | tr '[:cntrl:]' ' ')"
 [ -n "$(printf '%s' "$summary" | tr -d '[:space:]')" ] || summary="localm would not start"
+# The store file whose saved keys scrub removes.
+ri_keyfile="$(ri_home_cfg)"
+ri_keyfile="${ri_keyfile%config.json}model_source_credentials.json"
 if ! summary="$(printf '%s\n' "$summary" | RI_EMAIL="$email" scrub)" || [ -z "$summary" ]; then
   echo "  Cannot remove personal details from the report here (perl is not installed),"
   echo "  so nothing was sent. Please email a short description to ${email}."
@@ -159,19 +197,8 @@ net_off_remedy="Turn it on in Settings > Server & network > Network access, or r
 # config.json is absent; an unset or unknown value, or a file that is not a JSON
 # object, means ask), or unknown when neither file exists, or one is present and
 # cannot be read the way localm reads it (strict UTF-8 JSON, with or without a
-# BOM), where localm itself turns network access off. The data dir is
-# LOCALM_HOME, else (in a clone) the first line of localm-home.cfg (relative to
-# the clone), else ./home.
-ri_home_cfg() {
-  local home
-  home="$(printf '%s' "${LOCALM_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-  if [ -z "$home" ] && [ -f pyproject.toml ] && [ -f localm-home.cfg ]; then
-    home="$(perl -ne 'if ($. == 1) { s/\A\xEF\xBB\xBF// } s/^\s+|\s+$//g; if (length) { print; exit }' localm-home.cfg 2>/dev/null)"
-  fi
-  [ -n "$home" ] || home="$PWD/home"
-  case "$home" in "~"|"~/"*) home="${HOME}${home#\~}" ;; esac
-  printf '%s' "$home/config.json"
-}
+# BOM), where localm itself turns network access off. The data dir is the one
+# ri_home_cfg names.
 
 # ri_cfg_string KEY prints "set<TAB><value>" when the data dir's config.json
 # (or its .bak when config.json is absent) holds a string for KEY, so a blank

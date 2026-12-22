@@ -87,6 +87,7 @@ VISIBLE_FIELD_GROUP = {
     "model_autoswitch": "Models", "import_max_depth": "Models",
     "confirm_remove": "Models", "models_show_scan_marks": "Models", "models_show_unsafe_flag": "Models", "autoprune_missing_models": "Models",
     "hf_token": "Models", "civitai_api_key": "Models",
+    "anthropic_api_key": "Coder", "openai_api_key": "Coder",
     "chat_system_prompt": "Chat", "temperature": "Chat", "top_p": "Chat",
     "top_k": "Chat", "repeat_penalty": "Chat", "coding_repeat_penalty": "Chat",
     "max_tokens": "Chat",

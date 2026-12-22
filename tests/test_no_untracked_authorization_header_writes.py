@@ -73,9 +73,10 @@ latter would flag these two as violations:
                                  the standalone coder CLI's own HTTP backend,
                                  targeting an arbitrary (possibly remote,
                                  possibly a different install's) server via
-                                 --api-key/$LOCALM_API_KEY/a placeholder.
-                                 Legitimately env/flag-scoped, not a self-call
-                                 to THIS install.
+                                 --api-key/$LOCALM_API_KEY/a placeholder, or,
+                                 for a provider's own base URL, that provider's
+                                 key. Legitimately env/flag-scoped, not a
+                                 self-call to THIS install.
 
   localm/plugins/gui/cli.py, _mount_remote_gui()
                                  asks a SIBLING localm instance (found via
@@ -212,7 +213,7 @@ _REVIEWED_SITES = {
     ("localm/inference/http_engine.py", "remote_model_status", "f'Bearer {token}'"),
     ("localm/inference/http_engine.py", "remote_model_identity", "f'Bearer {token}'"),
     ("localm/inference/server_switch.py", "switch_server_model", "f'Bearer {token}'"),
-    ("localm/plugins/coder/backends/http.py", "HTTPBackend._headers", "f'Bearer {self._api_key}'"),
+    ("localm/plugins/coder/backends/http.py", "HTTPBackend._headers", "f'Bearer {key}'"),
     ("localm/plugins/coder/jobs_remote.py", "RemoteJobs.headers", "f'Bearer {self.token}'"),
     ("localm/plugins/gui/cli.py", "_mount_remote_gui", "f'Bearer {token}'"),
     ("localm/discover.py", "_hf_auth_headers", "f'Bearer {token}'"),

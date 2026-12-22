@@ -357,13 +357,10 @@ def reviewer_for_agent(agent_backend, mode, restricted: bool, force: bool = Fals
                     f"network policy refused the {low} reviewer ({refusal}); "
                     "reviewing with the local model instead.")
                 return _local_same_model()
-            if low == "openai":
-                b = make_openai_backend(model=rmodel or "gpt-4o", pinned=True,
-                                        gate_mode=_gate_mode(mode))
-            else:
-                b = make_anthropic_backend(model=rmodel or "claude-opus-4-5",
-                                           pinned=True,
-                                           gate_mode=_gate_mode(mode))
+            factory = (make_openai_backend if low == "openai"
+                       else make_anthropic_backend)
+            b = factory(model=rmodel or None, pinned=True,
+                        gate_mode=_gate_mode(mode))
             return Reviewer(b, heterogeneous=True)
 
         if low.startswith("http://") or low.startswith("https://"):

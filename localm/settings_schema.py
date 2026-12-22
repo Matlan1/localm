@@ -895,6 +895,16 @@ CORE_FIELDS: list = [
                  group="Models", tier=Tier.OWNER, secret=True,
                  link=("https://civitai.com/user/account",
                        "Get a key (Account, then API Keys)")),
+    SettingField("anthropic_api_key", Widget.SECRET, "Anthropic API key",
+                 "For Claude in the terminal coder (localm coder --anthropic). Blank "
+                 "uses the ANTHROPIC_API_KEY environment variable.",
+                 group="Coder", owner="coder", tier=Tier.OWNER, secret=True,
+                 link=("https://platform.claude.com/keys/api-keys", "Get a key")),
+    SettingField("openai_api_key", Widget.SECRET, "OpenAI API key",
+                 "For OpenAI models in the terminal coder (localm coder --online). "
+                 "Blank uses the OPENAI_API_KEY environment variable.",
+                 group="Coder", owner="coder", tier=Tier.OWNER, secret=True,
+                 link=("https://platform.openai.com/api-keys", "Get a key")),
     # ---- Plugins ----
     SettingField("suggest_plugins", Widget.TOGGLE,
                  "Suggest installing a plugin for its command",

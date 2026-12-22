@@ -12,8 +12,9 @@
 * a shell command naming one of those paths (also as ``$LOCALM_HOME/...`` and
   in a ``--opt=value`` flag), deleting, moving or changing the permissions of a
   folder that contains one, running ``localm key <sub>`` (any subcommand except
-  ``list``) or ``localm config <key> <value>``, or running a nested shell
-  (``sh -c``, ``cmd /c``, ``powershell -Command``) whose command line does.
+  ``list``), ``localm config <key> <value>`` or ``localm config <credential
+  key>``, or running a nested shell (``sh -c``, ``cmd /c``, ``powershell
+  -Command``) whose command line does.
 
 :func:`protected_file` answers the same question for one resolved path; the
 sweep tools (grep, search_replace) skip such files.
@@ -326,8 +327,8 @@ def protected_file(path: Path, home: Optional[Path] = None, *,
 
 def _localm_command(name: str, args: list[str]) -> Optional[str]:
     """A label when *name* (a shell_guard ``_argv`` base name) with *args* runs
-    ``localm key <sub>`` (not ``list``) or ``localm config <key> <value>``,
-    also through ``python -m localm`` and ``uv run``."""
+    ``localm key <sub>`` (not ``list``), ``localm config <key> <value>`` or
+    ``localm config <credential key>``, also through ``python -m localm`` and ``uv run``."""
     argv = list(args)
     if name == "uv" and argv[:1] == ["run"] and len(argv) > 1:
         return _localm_command(_sg._base(argv[1]), argv[2:])
@@ -343,8 +344,12 @@ def _localm_command(name: str, args: list[str]) -> Optional[str]:
         return None
     if ops[0].casefold() == "key" and (len(ops) < 2 or ops[1].casefold() != "list"):
         return "localm's API keys (localm key)"
-    if ops[0].casefold() == "config" and len(ops) >= 3:
-        return "localm's settings (localm config)"
+    if ops[0].casefold() == "config" and len(ops) >= 2:
+        from localm.model_source_credentials import CREDENTIAL_KEYS
+        # A token or API key can be given without a value: localm then asks
+        # for it at a terminal.
+        if len(ops) >= 3 or ops[1] in CREDENTIAL_KEYS:
+            return "localm's settings (localm config)"
     return None
 
 

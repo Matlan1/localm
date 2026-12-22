@@ -494,14 +494,40 @@ def stdin_is_interactive() -> bool:
         return False
 
 
+_keys_warning_shown = False
+
+
+def saved_and_env_keys() -> list:
+    """The Anthropic and OpenAI keys in the environment and in the data dir's
+    model_source_credentials.json, longest first, those of 8 characters or more.
+    Warns once on stderr when that file exists and cannot be read."""
+    global _keys_warning_shown
+    found = [os.environ.get("ANTHROPIC_API_KEY"), os.environ.get("OPENAI_API_KEY")]
+    try:
+        path = localm_home() / "model_source_credentials.json"
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            found += [data.get("anthropic_api_key"), data.get("openai_api_key")]
+    except (OSError, ValueError, AttributeError, RecursionError):
+        if not _keys_warning_shown:
+            _keys_warning_shown = True
+            print("The saved API keys could not be read, so they are not removed "
+                  "from this report.", file=sys.stderr)
+    values = {v.strip() for v in found if isinstance(v, str)}
+    return sorted((v for v in values if len(v) >= 8), key=len, reverse=True)
+
+
 def scrub(text: str) -> str:
-    """Strip the account name from any path, any obvious credential and every
-    email address other than MAINTAINER_EMAIL from free text before it is
-    shown or sent. A privacy scrub must fail safe: if it cannot
-    run it must NOT pass the text through as if scrubbed, so the home-root strip
-    below ALWAYS runs (it never depends on Path.home succeeding)."""
+    """Strip the Anthropic and OpenAI keys, the account name from any path, any
+    obvious credential and every email address other than MAINTAINER_EMAIL from
+    free text before it is shown or sent. A privacy scrub must fail safe: if it
+    cannot run it must NOT pass the text through as if scrubbed, so the
+    home-root strip below ALWAYS runs (it never depends on Path.home
+    succeeding)."""
     if not text:
         return text
+    for key in saved_and_env_keys():
+        text = text.replace(key, "<redacted>")
     # Replace the real home dir first (as given, forward-slash and
     # doubled-backslash forms), when resolvable.
     try:

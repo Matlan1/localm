@@ -413,8 +413,17 @@ def _scrub_hosts(text: str) -> str:
     return _scrub_own_names(text, _own_host_names())
 
 
+def _scrub_known_secrets(text: str) -> str:
+    """*text* with every value ``known_secrets`` returns replaced."""
+    from localm.model_source_credentials import known_secrets
+    for value in known_secrets():
+        text = text.replace(value, "<redacted>")
+    return text
+
+
 def _scrub_secrets(text: str) -> str:
-    """Run every scrubber over untrusted text: home paths (username), URL
+    """Run every scrubber over untrusted text: the provider API keys localm
+    knows, home paths (username), URL
     ``user:pass@`` credentials, credential-named query params / header lines,
     bearer / API-key tokens, email addresses other than the maintainer's, and
     machine names (``_scrub_hosts``).
@@ -424,6 +433,7 @@ def _scrub_secrets(text: str) -> str:
     in."""
     if not text:
         return text
+    text = _scrub_known_secrets(text)
     text = _scrub_home(text)
     text = _scrub_url_creds(text)
     text = _BEARER_RE.sub(r"\1<redacted>", text)
