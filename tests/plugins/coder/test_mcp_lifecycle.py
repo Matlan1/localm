@@ -134,7 +134,7 @@ def _starts(tmp_path):
 
 
 def _child_key(tmp_path):
-    key = procs.key_of(int((tmp_path / "child").read_text(encoding="utf-8")))
+    key = procs.key_of(int(_wait_for(tmp_path / "child")))
     assert key is not None, "the stand-in server's child is not running"
     return key
 
