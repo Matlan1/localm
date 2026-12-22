@@ -7,20 +7,27 @@ whose closing hangs up the program's session.
 """
 
 import os
+import select
 import subprocess
 import sys
 import threading
 
 
-def _drain(fd):
+def _drain(fd, stop=None):
+    """Read *fd* on a thread until it ends, or until the event *stop* is set.
+    With *stop*, no read is waiting on *fd* once the thread has ended."""
     def read():
         try:
-            while os.read(fd, 4096):
-                pass
+            while stop is None or not stop.is_set():
+                if stop is not None and not select.select([fd], [], [], 0.05)[0]:
+                    continue
+                if not os.read(fd, 4096):
+                    break
         except OSError:
             pass
     thread = threading.Thread(target=read, daemon=True)
     thread.start()
+    return thread
 
 
 if sys.platform == "win32":
@@ -130,12 +137,16 @@ else:
                 argv, stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
                 preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
             os.close(slave)
-            _drain(self._master)
+            self._stop = threading.Event()
+            self._reader = _drain(self._master, self._stop)
 
         def close(self):
             """Close the terminal."""
             if self._master is not None:
                 master, self._master = self._master, None
+                # A read in progress would keep the terminal open.
+                self._stop.set()
+                self._reader.join(5)
                 os.close(master)
 
         def ended(self, seconds):

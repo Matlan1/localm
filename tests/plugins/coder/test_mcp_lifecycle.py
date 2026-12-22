@@ -768,7 +768,7 @@ def test_a_closed_tree_is_not_given_back_to_the_watcher(monkeypatch):
 
 
 # Process ids no system hands out.
-_NOBODY = 4_000_000_000
+_NOBODY = 2_000_000_000
 
 
 def _table_of(monkeypatch, *rows):
