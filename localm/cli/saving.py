@@ -15,6 +15,7 @@ import click
 from rich.markup import escape
 
 from ..debuglog import logger
+from ..loopback_http import local_request
 
 #: Seconds between two looks while waiting for a save.
 _POLL_S = 0.5
@@ -26,15 +27,16 @@ def _state(url: str, headers: dict, verify: Any) -> Optional[dict]:
     import requests
 
     try:
-        resp = requests.get(f"{url}/v1/server/saving", headers=headers, timeout=5,
-                            verify=verify, allow_redirects=False)
+        resp = local_request("GET", f"{url}/v1/server/saving", headers=headers,
+                             timeout=5, verify=verify)
         if resp.status_code == 200:
             data = resp.json()
             return {"count": int(data.get("count") or 0),
                     "failed": int(data.get("failed") or 0),
                     "files": data.get("files")}
         logger.debug("stop: %s answered %s about files being saved", url, resp.status_code)
-    except (requests.RequestException, ValueError, TypeError, AttributeError):
+    except (requests.RequestException, ValueError, TypeError, AttributeError,
+            RecursionError):
         logger.debug("stop: %s could not be asked about files being saved", url,
                      exc_info=True)
     return None
@@ -45,8 +47,8 @@ def _cancel(url: str, headers: dict, verify: Any) -> None:
     import requests
 
     try:
-        requests.post(f"{url}/v1/server/saving/cancel", headers=headers, timeout=10,
-                      verify=verify, allow_redirects=False)
+        local_request("POST", f"{url}/v1/server/saving/cancel", headers=headers,
+                      timeout=10, verify=verify)
     except requests.RequestException:
         logger.debug("stop: %s could not be asked to cancel its saves", url,
                      exc_info=True)

@@ -123,7 +123,7 @@ def register(app: FastAPI, ctx) -> None:
                         return resp.json()
                     logger.debug("instance stop: %s answered %s about files being "
                                  "saved", base_url, resp.status_code)
-                except (requests.RequestException, ValueError):
+                except (requests.RequestException, ValueError, RecursionError):
                     logger.debug("instance stop: %s could not be asked about files "
                                  "being saved", base_url, exc_info=True)
             raise HTTPException(502, "That instance did not answer about files being saved.")
