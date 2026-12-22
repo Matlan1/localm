@@ -630,8 +630,6 @@ def pooled_server(name: str, spec: dict, cwd: Optional[Path] = None,
     with _POOL_LOCK:
         if stops is None:
             stops = _POOL_STOPS
-        elif stops != _POOL_STOPS:
-            raise MCPError(stopped)
         server = _POOL.get(key)
         new = server is None
         if server is None:
