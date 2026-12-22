@@ -2161,7 +2161,6 @@
   "settings.companion.kindLan": "Wi-Fi / LAN",
   "settings.companion.kindTailscale": "Tailscale",
   "settings.companion.pairingHelp": "Associez un téléphone : ouvrez LocaLM sur le téléphone, touchez <b>Scanner le code QR</b> sur l'écran de bienvenue et visez ce code pour copier la clé propriétaire (accès complet), sans rien saisir. Pour une clé limitée, utilisez Clés et appareils.",
-  "settings.companion.pairingHelp.short": "Scannez-le avec le téléphone : il reçoit ainsi un accès complet.",
   "settings.companion.title": "Application compagnon",
   "settings.diagnostics.allPassed": "Les {ran} vérifications actives ont réussi. Cela ne couvre que les sondes actives, pas tout votre système.",
   "settings.diagnostics.couldNotRun": "Les vérifications n'ont pas pu être exécutées : {error}",

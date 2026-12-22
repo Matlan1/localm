@@ -1950,7 +1950,6 @@
   "settings.companion.kindLan": "WLAN / LAN",
   "settings.companion.kindTailscale": "Tailscale",
   "settings.companion.pairingHelp": "Telefon koppeln: LocaLM auf dem Telefon öffnen, auf dem Einrichtungsbildschirm auf <b>QR-Code scannen</b> tippen und damit auf diesen Code richten, um den Owner-Schlüssel (voller Zugriff) zu übernehmen - ohne Abtippen. Für einen eingeschränkten Schlüssel nutzen Sie Schlüssel & Geräte.",
-  "settings.companion.pairingHelp.short": "Mit dem Handy scannen: Es bekommt damit vollen Zugriff.",
   "settings.companion.title": "Begleit-App",
   "settings.diagnostics.allPassed": "Alle {ran} aktiven Prüfungen waren erfolgreich. Dies deckt nur die aktiven Tests ab, nicht alles an Ihrem System.",
   "settings.diagnostics.couldNotRun": "Die Prüfungen konnten nicht ausgeführt werden: {error}",

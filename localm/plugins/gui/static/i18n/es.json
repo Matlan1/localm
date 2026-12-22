@@ -2161,7 +2161,6 @@
   "settings.companion.kindLan": "Wi-Fi / LAN",
   "settings.companion.kindTailscale": "Tailscale",
   "settings.companion.pairingHelp": "Vincula un móvil: abre LocaLM en el móvil, toca <b>Escanear código QR</b> en la pantalla de bienvenida y apunta a este código para copiar la clave de propietario (acceso total), sin escribir nada. Para una clave limitada, usa Claves y dispositivos.",
-  "settings.companion.pairingHelp.short": "Escanéalo con el móvil: así recibe acceso total.",
   "settings.companion.title": "App complementaria",
   "settings.diagnostics.allPassed": "Las {ran} comprobaciones activas se superaron. Esto cubre solo las pruebas activas, no todo lo relativo a tu sistema.",
   "settings.diagnostics.couldNotRun": "No se pudieron ejecutar las comprobaciones: {error}",

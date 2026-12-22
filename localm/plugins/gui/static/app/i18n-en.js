@@ -3169,7 +3169,6 @@ export const I18N_EN = {
   "settings.companion.help.short": "How to open localm on your phone.",
   "settings.companion.pairingHelp":
     "Pair a phone: open LocaLM on the phone, tap <b>Scan QR code</b> on the onboarding screen, and point it at this code to copy the owner key (full access) over - no typing. For a limited key, use Keys & devices.",
-  "settings.companion.pairingHelp.short": "Scan it with your phone: this gives it full access.",
   "settings.companion.installButton": "Install as app",
   "settings.companion.installHint": "Use your browser's <b>Install app</b> / <b>Add to Home screen</b> to pin LocaLM as an app.",
   "settings.companion.iosTitle": "Add to Home Screen (iPhone / iPad):",
