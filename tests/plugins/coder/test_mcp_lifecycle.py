@@ -1,0 +1,368 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""
+The time limits, crash handling and process-tree end of the coder's MCP servers,
+with real stand-in servers as child processes. No child opens a window.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import textwrap
+import time
+
+import pytest
+
+from localm import procs
+from localm.plugins.coder import mcp as mcp_mod
+from localm.plugins.coder.mcp import MCPError, MCPServer, register_mcp_tools
+from localm.plugins.coder.tools import TOOL_REGISTRY
+
+from .mcp_terminal import Terminal
+
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# argv: mode, state folder. The folder takes "starts" (one line per start) and
+# "child" (the pid of the process the server started).
+SERVER = textwrap.dedent("""\
+    import json, os, pathlib, subprocess, sys, time
+
+    mode, state = sys.argv[1], pathlib.Path(sys.argv[2])
+    if sys.platform != "win32":
+        import signal
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)   # inherited by the child
+    with open(state / "starts", "a", encoding="utf-8") as f:
+        f.write("x\\n")
+    first = len((state / "starts").read_text(encoding="utf-8").splitlines()) == 1
+
+    def send(obj):
+        sys.stdout.write(json.dumps(obj) + "\\n")
+        sys.stdout.flush()
+
+    def start_child(detached):
+        kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+                  "stderr": subprocess.DEVNULL}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = (subprocess.DETACHED_PROCESS if detached
+                                       else subprocess.CREATE_NO_WINDOW)
+        elif detached == "session":
+            kwargs["start_new_session"] = True
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                                 **kwargs)
+        (state / "child").write_text(str(child.pid), encoding="utf-8")
+
+    if mode == "exit_at_start":
+        sys.stderr.write("no licence\\n")
+        sys.exit(4)
+
+    for line in sys.stdin:
+        msg = json.loads(line)
+        method, mid = msg.get("method"), msg.get("id")
+        if mode == "silent_start":
+            continue
+        if method == "initialize":
+            if mode.startswith("child"):
+                start_child({"child": False, "child_detached": True,
+                             "child_session": "session"}[mode.split(":")[0]])
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+        elif method == "tools/list":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [
+                {"name": "go", "description": "go", "inputSchema": {}}]}})
+            if mode == "exit_idle" and first:
+                time.sleep(0.5)
+                os._exit(5)
+        elif method == "tools/call":
+            if mode == "crash_once" and first:
+                sys.stderr.write("segfault in plugin\\n")
+                sys.stderr.flush()
+                os._exit(3)
+            if mode == "crash_output_held" and first:
+                subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"],
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                os._exit(3)
+            if mode == "slow_call":
+                time.sleep(30)
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "content": [{"type": "text", "text": "went"}], "isError": False}})
+    if mode.endswith(":stays"):
+        time.sleep(120)
+""")
+
+
+@pytest.fixture(autouse=True)
+def _no_pool_left():
+    mcp_mod.stop_pooled_servers()
+    yield
+    mcp_mod.stop_pooled_servers()
+    TOOL_REGISTRY.pop("mcp_s_go", None)
+
+
+def _spec(tmp_path, mode, **limits):
+    script = tmp_path / "server.py"
+    script.write_text(SERVER, encoding="utf-8")
+    return {"command": sys.executable, "args": [str(script), mode, str(tmp_path)],
+            **limits}
+
+
+def _starts(tmp_path):
+    return len((tmp_path / "starts").read_text(encoding="utf-8").splitlines())
+
+
+def _child_key(tmp_path):
+    key = procs.key_of(int((tmp_path / "child").read_text(encoding="utf-8")))
+    assert key is not None, "the stand-in server's child is not running"
+    return key
+
+
+def _gone(key, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if procs.key_of(key[0]) != key:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _end(key):
+    if procs.key_of(key[0]) == key:
+        procs._end(procs.Entry(*key, "tool"), True)
+
+
+# ------------------------------------------------------------------ #
+#  Limits                                                             #
+# ------------------------------------------------------------------ #
+
+def test_the_start_limit_is_named_with_the_key_that_raises_it(tmp_path):
+    server = MCPServer.from_spec("s", _spec(tmp_path, "silent_start", startup_timeout=1),
+                                 tmp_path)
+    started = time.monotonic()
+    with pytest.raises(MCPError) as exc:
+        server.start()
+    assert time.monotonic() - started < 15
+    text = str(exc.value)
+    assert "start limit of 1s" in text and "startup_timeout = <seconds>" in text
+    assert "[mcp.servers.s]" in text
+    assert not server.alive
+
+
+def test_the_tool_limit_is_named_with_the_key_that_raises_it(tmp_path):
+    server = MCPServer.from_spec("s", _spec(tmp_path, "slow_call", tool_timeout=1), tmp_path)
+    server.start()
+    try:
+        res = server.call_tool("go", {})
+    finally:
+        server.stop()
+    assert not res.ok
+    assert "tool limit of 1s" in res.output and "tool_timeout = <seconds>" in res.output
+
+
+@pytest.mark.parametrize("key", ["startup_timeout", "tool_timeout"])
+@pytest.mark.parametrize("value", ["90", 0, -5, True, float("inf"), [1]])
+def test_a_limit_that_is_not_a_positive_number_starts_nothing(tmp_path, key, value):
+    server = MCPServer.from_spec("s", _spec(tmp_path, "ok", **{key: value}), tmp_path)
+    with pytest.raises(MCPError, match=key):
+        server.start()
+    assert not (tmp_path / "starts").exists()
+
+
+def test_the_limits_are_part_of_the_pool_key(tmp_path):
+    base = {"command": "c"}
+    keys = {mcp_mod._spec_key("s", spec, tmp_path) for spec in (
+        base, {**base, "startup_timeout": 5}, {**base, "tool_timeout": 5})}
+    assert len(keys) == 3
+
+
+# ------------------------------------------------------------------ #
+#  A server that exits                                                #
+# ------------------------------------------------------------------ #
+
+def _register(tmp_path, mode, **kwargs):
+    names, warnings = register_mcp_tools(tmp_path, servers={"s": _spec(tmp_path, mode)},
+                                         **kwargs)
+    assert (names, warnings) == (["mcp_s_go"], [])
+    return TOOL_REGISTRY["mcp_s_go"]
+
+
+@pytest.mark.parametrize("mode", ["crash_once", "crash_output_held"])
+def test_a_crash_is_reported_at_once_and_the_next_call_starts_the_server(tmp_path, mode):
+    tool = _register(tmp_path, mode)
+    started = time.monotonic()
+    crashed = tool.fn(tmp_path)
+    assert time.monotonic() - started < 10, "the crash waited out a limit"
+    assert not crashed.ok and "exited with code 3" in crashed.output
+    if mode == "crash_once":
+        assert "segfault in plugin" in crashed.output
+    again = tool.fn(tmp_path)
+    assert again.ok and again.output == "went", again.output
+    assert _starts(tmp_path) == 2
+
+
+def test_a_later_session_keeps_the_tools_of_a_server_that_exited(tmp_path):
+    tool = _register(tmp_path, "crash_once")
+    assert not tool.fn(tmp_path).ok
+    assert _register(tmp_path, "crash_once") is tool
+    assert tool.fn(tmp_path).ok
+
+
+def test_a_server_that_exits_during_start_says_so_at_once(tmp_path):
+    server = MCPServer.from_spec("s", _spec(tmp_path, "exit_at_start"), tmp_path)
+    started = time.monotonic()
+    with pytest.raises(MCPError) as exc:
+        server.start()
+    assert time.monotonic() - started < 10
+    assert "exited with code 4" in str(exc.value) and "no licence" in str(exc.value)
+
+
+class _Heard:
+    def __init__(self):
+        self.messages = []
+
+    def hear(self, message):
+        self.messages.append(message)
+
+
+def test_an_exit_between_calls_is_reported_when_it_happens(tmp_path):
+    heard = _Heard()
+    tool = _register(tmp_path, "exit_idle", on_exit=heard.hear)
+    deadline = time.monotonic() + 20
+    while not heard.messages and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert heard.messages and "exited on its own (exit code 5)" in heard.messages[0]
+    assert tool.fn(tmp_path).ok
+
+
+def test_a_server_the_coder_stops_is_not_reported_as_exited(tmp_path):
+    heard = _Heard()
+    _register(tmp_path, "ok", on_exit=heard.hear)
+    mcp_mod.stop_pooled_servers()
+    time.sleep(0.5)
+    assert heard.messages == []
+
+
+# ------------------------------------------------------------------ #
+#  What a server started                                              #
+# ------------------------------------------------------------------ #
+
+@pytest.mark.parametrize("mode", ["child", "child:stays", "child_detached"])
+def test_stop_ends_what_the_server_started(tmp_path, mode):
+    server = MCPServer.from_spec("s", _spec(tmp_path, mode), tmp_path)
+    server.start()
+    child = _child_key(tmp_path)
+    try:
+        server.stop()
+        assert _gone(child), "the server's child outlived stop()"
+    finally:
+        _end(child)
+
+
+def test_stop_leaves_a_program_opened_for_the_user(tmp_path, monkeypatch):
+    mode = "child" if sys.platform == "win32" else "child_session"
+    server = MCPServer.from_spec("s", _spec(tmp_path, mode), tmp_path)
+    server.start()
+    child = _child_key(tmp_path)
+    try:
+        if sys.platform == "win32":
+            monkeypatch.setattr(procs, "_win_windows", lambda: {child[0]})
+        server.stop()
+        assert not _gone(child, seconds=2), "a program that shows a window was ended"
+    finally:
+        _end(child)
+
+
+# The coder here is a process of its own that starts the server and then waits
+# to be killed or to have its terminal closed. It runs no code of its own at
+# either. The server ignores the closing of its input.
+CODER = textwrap.dedent("""\
+    import json, os, pathlib, sys, time
+    from localm.plugins.coder.mcp import pooled_server
+
+    spec = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+    server = pooled_server("s", spec, pathlib.Path(sys.argv[2]))
+    ready = pathlib.Path(sys.argv[3])
+    ready.with_suffix(".new").write_text(str(server._proc.pid), encoding="utf-8")
+    os.replace(ready.with_suffix(".new"), ready)
+    time.sleep(120)
+""")
+
+
+def _coder_argv(tmp_path):
+    spec_file = tmp_path / "spec.json"
+    spec_file.write_text(json.dumps(_spec(tmp_path, "child:stays")), encoding="utf-8")
+    return [sys.executable, "-P", "-c", CODER, str(spec_file), str(tmp_path),
+            str(tmp_path / "ready")]
+
+
+def _server_and_child(tmp_path, running):
+    deadline = time.monotonic() + 60
+    ready = tmp_path / "ready"
+    while not ready.exists():
+        assert running() and time.monotonic() < deadline, "the coder did not get ready"
+        time.sleep(0.1)
+    keys = [procs.key_of(int(ready.read_text(encoding="utf-8"))), _child_key(tmp_path)]
+    assert all(keys)
+    return keys
+
+
+def test_a_killed_coder_leaves_nothing_behind(tmp_path):
+    with open(tmp_path / "coder.log", "wb") as log:
+        coder = subprocess.Popen(_coder_argv(tmp_path), stdout=log, stderr=log,
+                                 creationflags=_NO_WINDOW)
+    keys = []
+    try:
+        keys = _server_and_child(tmp_path, lambda: coder.poll() is None)
+        coder.kill()
+        coder.wait(timeout=10)
+        assert all(_gone(k, seconds=40) for k in keys), "a process outlived the killed coder"
+    finally:
+        coder.kill()
+        coder.wait(timeout=10)
+        for key in keys:
+            if key:
+                _end(key)
+
+
+def test_closing_the_terminal_leaves_nothing_behind(tmp_path):
+    """The user closes the terminal window `localm coder` runs in."""
+    coder = Terminal(_coder_argv(tmp_path))
+    keys = []
+    try:
+        keys = _server_and_child(tmp_path, lambda: not coder.ended(0))
+        coder.close()
+        assert coder.ended(30), "the program outlived its terminal"
+        assert all(_gone(k, seconds=40) for k in keys), "a process outlived the terminal"
+    finally:
+        coder.kill()
+        for key in keys:
+            if key:
+                _end(key)
+
+
+def test_stopping_does_not_wait_for_a_server_that_is_still_starting(tmp_path):
+    import threading
+    spec = _spec(tmp_path, "silent_start", startup_timeout=60)
+    failures = []
+
+    def start():
+        try:
+            mcp_mod.pooled_server("s", spec, tmp_path)
+        except MCPError as e:
+            failures.append(str(e))
+
+    thread = threading.Thread(target=start, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not (tmp_path / "starts").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    began = time.monotonic()
+    mcp_mod.stop_pooled_servers()
+    thread.join(20)
+    assert time.monotonic() - began < 20 and not thread.is_alive()
+    assert failures
+
+
+def test_the_server_exit_path_stops_the_pooled_servers(monkeypatch):
+    from localm.plugins.coder import sessions
+    calls = []
+    monkeypatch.setattr(mcp_mod, "stop_pooled_servers", lambda: calls.append(1))
+    sessions.close_all_for_exit(timeout_s=1, lesson_timeout_s=0)
+    assert calls == [1]

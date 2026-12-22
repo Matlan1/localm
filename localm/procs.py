@@ -1378,3 +1378,103 @@ def end_others(install=None, *, timeout: float = 20.0,
                 entry.in_the_way += ({"path": path, "pid": entry.pid, "name": name},)
             return rest
         time.sleep(0.1)
+
+# --------------------------------------------------------------------------- #
+#  What a child of this process has started                                    #
+# --------------------------------------------------------------------------- #
+
+def key_of(pid: int):
+    """``(pid, start)`` of the running process *pid*, or None when it is not running
+    or the system does not say."""
+    row = _process(pid)
+    if not row or row == _UNKNOWN:
+        return None
+    return (pid, _text(row[1]))
+
+
+class Descendants:
+    """A program this process started and every process below it, to be ended with it.
+
+    *root* is its :func:`key_of`. *session* is its session off Windows (read from
+    the system when not given). Members are remembered, so one whose parent has
+    ended since is still ended. Each process is named by pid and start time, so a
+    reused pid is never reached. Threads may share one object."""
+
+    def __init__(self, root: tuple, session=None) -> None:
+        self.root = root
+        self.members = {root}
+        if session is None:
+            session = 0
+            if sys.platform != "win32":
+                try:
+                    session = os.getsid(root[0])
+                except OSError:
+                    pass
+        self.session = session
+
+    def refresh(self) -> None:
+        """Add every process that now runs below a member. Raises OSError when the
+        processes of this system cannot be listed."""
+        table = _table()
+        children = _children(table)
+        todo = [pid for pid, start in tuple(self.members)
+                if _state(pid, start, table) is True]
+        while todo:
+            above = todo.pop()
+            for pid in children.get(above, ()):
+                if pid == os.getpid() or pid not in table or not _proven(above, pid, table):
+                    continue
+                key = (pid, _text(table[pid][1]))
+                if key not in self.members:
+                    self.members.add(key)
+                    todo.append(pid)
+
+    def doomed(self) -> list:
+        """The running members to end: all but a program that was opened for the
+        user and what that started. Such a program is, on Windows, one that shows a
+        window, and elsewhere one in a session of its own. The root is never spared.
+        Raises OSError when the processes of this system cannot be listed."""
+        table = _table()
+        alive_ = {pid: start for pid, start in tuple(self.members)
+                  if _state(pid, start, table) is True}
+        windows = _win_windows() if sys.platform == "win32" else None
+
+        def for_user(pid: int) -> bool:
+            if sys.platform == "win32":
+                return windows is not None and pid in windows
+            try:
+                return bool(self.session) and os.getsid(pid) != self.session
+            except OSError:
+                return False
+
+        out = []
+        for pid, start in alive_.items():
+            at, spared = pid, False
+            while at != self.root[0]:
+                if for_user(at):
+                    spared = True
+                    break
+                above = table[at][0] if at in table else 0
+                if above not in alive_ or above not in table or not _proven(above, at, table):
+                    break
+                at = above
+            if not spared:
+                out.append((pid, start))
+        return out
+
+    def end(self, grace: float = 1.0) -> None:
+        """End the doomed members (:meth:`doomed`): at once on Windows, elsewhere
+        with SIGTERM and, *grace* seconds later, SIGKILL. Raises OSError when the
+        processes of this system cannot be listed."""
+        import time
+        doomed = self.doomed()
+        for key in doomed:
+            _end(Entry(*key, "tool"), False)
+        if sys.platform == "win32":
+            return
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline and any(_state(*k) is True for k in doomed):
+            time.sleep(0.02)
+        for key in doomed:
+            if _state(*key) is True:
+                _end(Entry(*key, "tool"), True)

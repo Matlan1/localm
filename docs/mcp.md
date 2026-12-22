@@ -253,10 +253,34 @@ trusted = true
 
 Each `[mcp.servers.NAME]` table declares:
 
-- `command`: the executable to run (must be on PATH or an absolute path)
+- `command`: the program to run: a name on PATH, or a path. See [On Windows](#on-windows)
 - `args`: command-line arguments (optional)
 - `env` (optional): a table of environment variables to set for the server process, merged on top of the coder's own environment - see [Permission errors in MCP tools](#permission-errors-in-mcp-tools) below
 - `trusted` (optional, default false): if true, every tool this server offers runs without confirmation; if false, every one of its tools (whatever it actually does) is treated as destructive and triggers a confirmation prompt - see [Security: trusted vs. untrusted](#security-trusted-vs-untrusted) below
+- `startup_timeout` (optional, default 60): seconds the server has to start and list its tools. A first `npx` run downloads the package and can need more
+- `tool_timeout` (optional, default 120): seconds one tool call may take
+
+Both time limits are numbers above 0. A call or a start that runs out of time says which limit it hit and where to raise it.
+
+### On Windows
+
+`npx`, `npm` and many other tools are `.cmd` files. The coder starts a `.cmd` or `.bat` server through `cmd.exe` and quotes every argument so that it arrives as written. An argument with a line break cannot be passed to a batch file and is refused.
+
+A script file is not a program. A `command` such as `server.js`, `server.py` or `server.ps1`, or a batch file that opens a script through its file association, is refused: set `command` to the interpreter and put the script first in `args`:
+
+```toml
+[mcp.servers.files]
+command = "node"
+args = ["server.js"]
+```
+
+A batch file server of a project on a network share starts in the Windows folder, because `cmd.exe` cannot use a network folder; the coder says so when it starts it.
+
+### When a server stops or crashes
+
+When the coder ends, it ends every server it started and every process that server started, also when the coder is killed. A program a server opened for you stays open: on Windows one that shows a window (your browser for a sign-in, for example), on Linux and macOS one that runs in a session of its own.
+
+A server that exits on its own is reported at once, with its exit code and last error lines. The next call to one of its tools starts it again.
 
 ### How tools appear
 

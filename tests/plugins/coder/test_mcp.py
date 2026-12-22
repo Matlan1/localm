@@ -397,7 +397,7 @@ class TestPooledServers:
             mcp_mod.stop_pooled_servers()
         assert not first.alive
 
-    def test_a_dead_pooled_server_is_replaced(self, tmp_path, fake_server_path):
+    def test_a_dead_pooled_server_is_started_again(self, tmp_path, fake_server_path):
         from localm.plugins.coder import mcp as mcp_mod
         self._config(tmp_path, fake_server_path)
         mcp_mod.stop_pooled_servers()
@@ -405,11 +405,10 @@ class TestPooledServers:
             register_mcp_tools(tmp_path)
             first = TOOL_REGISTRY["mcp_fake_add"].fn._mcp_server
             first.stop()
-            TOOL_REGISTRY.pop("mcp_fake_add", None)
             names, warnings = register_mcp_tools(tmp_path)
             assert names == ["mcp_fake_add"] and warnings == []
             second = TOOL_REGISTRY["mcp_fake_add"].fn._mcp_server
-            assert second is not first and second.alive
+            assert second is first and second.alive
         finally:
             TOOL_REGISTRY.pop("mcp_fake_add", None)
             mcp_mod.stop_pooled_servers()
