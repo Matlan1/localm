@@ -23,8 +23,9 @@ picks changes up on its next scheduler tick.
 from __future__ import annotations
 
 import sys
+import time
 from datetime import datetime
-from typing import NoReturn
+from typing import NoReturn, Optional
 
 import click
 
@@ -291,10 +292,60 @@ def _run_on_server(job_id: str, url: str, entry: dict):
     return body
 
 
+#: Seconds a stop waits for the run to end before it says it is still ending.
+_STOP_WAIT_S = 10.0
+
+
 def _say_stopped(name: str) -> NoReturn:
     """Say that the run was stopped and exit 130."""
     _safe_echo(f"Stopped this run of {name}. Its schedule is unchanged.", err=True)
     sys.exit(130)
+
+
+def _say_stopping(name: str) -> None:
+    """Say that the stop was taken but the run has not ended yet."""
+    _safe_echo(f"Stopping {name}. It ends once its current step is finished.")
+
+
+def _run_ended(job_id: str, servers: list) -> bool:
+    """True once none of *servers* (``(base_url, registry_entry)``) runs
+    *job_id*, asked for up to ``_STOP_WAIT_S`` seconds. False when one still
+    does, or cannot be asked."""
+    deadline = time.monotonic() + _STOP_WAIT_S
+    while True:
+        states = [_running_there(job_id, url, entry) for url, entry in servers]
+        if all(state is False for state in states):
+            return True
+        if None in states or time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+
+
+def _running_there(job_id: str, url: str, entry: dict) -> Optional[bool]:
+    """Whether the server at *url* runs *job_id*, or None when it does not say."""
+    from urllib.parse import quote
+
+    import requests
+
+    from localm import tls
+    from localm.auth import resolve_bearer_headers
+    from localm.loopback_http import local_request
+
+    try:
+        resp = local_request(
+            "GET", f"{url}/api/jobs/{quote(job_id, safe='')}",
+            headers=resolve_bearer_headers(entry.get("token")), timeout=(10, 10),
+            verify=tls.requests_verify(url))
+        if resp.status_code == 404:
+            return False
+        body = resp.json() if resp.ok else None
+    except (requests.RequestException, ValueError, RecursionError) as e:
+        _safe_echo(f"Could not ask the localm server at {url} whether the run "
+                   f"ended ({e}).", err=True)
+        return None
+    if not isinstance(body, dict):
+        return None
+    return body.get("running") is not None
 
 
 def _stop_on_server(job_id: str, url: str, entry: dict) -> str:
@@ -351,9 +402,17 @@ def job_stop(job_id):
     if job is None:
         click.echo(f"No such job: {job_id}", err=True)
         sys.exit(1)
-    outcomes = [_stop_on_server(job_id, url, entry) for url, entry in _all_servers()]
-    if "stopping" in outcomes:
-        _safe_echo(f"Stopped this run of {job.name}. Its schedule is unchanged.")
+    stopping, outcomes = [], []
+    for url, entry in _all_servers():
+        outcome = _stop_on_server(job_id, url, entry)
+        outcomes.append(outcome)
+        if outcome == "stopping":
+            stopping.append((url, entry))
+    if stopping:
+        if _run_ended(job_id, stopping):
+            _safe_echo(f"Stopped this run of {job.name}. Its schedule is unchanged.")
+        else:
+            _say_stopping(job.name)
         return
     if "failed" not in outcomes:
         click.echo("No localm server is running this job. A 'localm job run' in a "
@@ -386,7 +445,10 @@ def job_run(job_id):
                 _safe_echo("The run could not be stopped; it may still finish in "
                            "the server.", err=True)
                 sys.exit(1)
-            _say_stopped(job.name)
+            if _run_ended(job_id, [server]):
+                _say_stopped(job.name)
+            _say_stopping(job.name)
+            return
         if result is not None:
             if result.get("status") == "stopped":
                 _safe_echo(result.get("output", ""))

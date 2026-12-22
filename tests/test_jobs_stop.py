@@ -323,6 +323,7 @@ def test_cli_stop_asks_every_server_and_says_when_none_runs_it(home, monkeypatch
         return "stopping" if url == "http://two" else "not running"
 
     monkeypatch.setattr(cli, "_stop_on_server", answer)
+    monkeypatch.setattr(cli, "_running_there", lambda job_id, url, entry: False)
     done = CliRunner().invoke(cli.main, ["stop", job.id])
     assert done.exit_code == 0, done.output
     assert asked == ["http://one", "http://two"]
@@ -332,6 +333,25 @@ def test_cli_stop_asks_every_server_and_says_when_none_runs_it(home, monkeypatch
     none = CliRunner().invoke(cli.main, ["stop", job.id])
     assert none.exit_code == 1
     assert "No localm server is running this job." in none.output
+
+
+@pytest.mark.parametrize("answers, said", [
+    ([True, True, False], "Stopped this run of nightly."),
+    ([True] * 1000, "Stopping nightly. It ends once its current step is finished."),
+    ([None], "Stopping nightly. It ends once its current step is finished."),
+])
+def test_stopped_is_only_said_once_the_run_has_ended(home, monkeypatch, answers, said):
+    job = _job()
+    monkeypatch.setattr(cli, "_all_servers", lambda: [("http://one", {})])
+    monkeypatch.setattr(cli, "_stop_on_server", lambda *a: "stopping")
+    monkeypatch.setattr(cli, "_STOP_WAIT_S", 1.2)
+    states = list(answers)
+    monkeypatch.setattr(cli, "_running_there",
+                        lambda *a: states.pop(0) if len(states) > 1 else states[0])
+    done = CliRunner().invoke(cli.main, ["stop", job.id])
+    assert done.exit_code == 0, done.output
+    assert said in done.output
+    assert done.output.count("Stopped this run") == (1 if said.startswith("Stopped") else 0)
 
 
 def test_ctrl_c_on_a_run_in_its_own_process_records_it_as_stopped(home, monkeypatch):
@@ -363,6 +383,7 @@ def test_ctrl_c_on_a_run_in_a_server_stops_it_there(home, monkeypatch):
     monkeypatch.setattr(cli, "_run_on_server", interrupted)
     monkeypatch.setattr(cli, "_stop_on_server",
                         lambda job_id, url, entry: stopped.append(url) or "stopping")
+    monkeypatch.setattr(cli, "_running_there", lambda job_id, url, entry: False)
     done = CliRunner().invoke(cli.main, ["run", job.id])
     assert done.exit_code == 130, done.output
     assert stopped == ["http://one"]

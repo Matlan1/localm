@@ -640,3 +640,73 @@ test("a result without a routing note shows no routing line", async () => {
   assert.match(win.document.getElementById("view-jobs").textContent, /the result text/);
   assert.equal(win.document.querySelector(".job-routing"), null);
 });
+
+const RUNNING = { ...JOB, running: { started: Date.now() / 1000 - 125, stopping: false } };
+
+async function openJobs(env) {
+  const toasts = [];
+  const mod = await importJobs();
+  await mod.register({ toast: (m, e) => toasts.push([m, !!e]), authHeaders: () => ({}) });
+  env.win.onViewShown("jobs");
+  await settle();
+  const button = (action) => env.win.document.querySelector(`button[data-action="${action}"]`);
+  return { toasts, button, view: env.win.document.getElementById("view-jobs") };
+}
+
+test("a running job shows how long it runs and offers Stop instead of Run now", async () => {
+  const env = makeEnv({ jobs: [{ ...RUNNING }] });
+  const { button, view } = await openJobs(env);
+  assert.match(view.textContent, /running, 2 min/);
+  assert.equal(button("run"), null);
+  assert.equal(button("stop").textContent, "Stop");
+  assert.equal(button("stop").title, "Ends this run. The job and its schedule stay.");
+});
+
+test("Stop says stopping until the run is gone, then stopped, once", async () => {
+  const jobs = [{ ...RUNNING }];
+  const env = makeEnv({ jobs });
+  const { toasts, button } = await openJobs(env);
+  button("stop").click();
+  await settle();
+  await settle();
+  assert.ok(env.calls.some((c) => c.method === "POST" && c.url === "/api/jobs/abc123/stop"));
+  assert.equal(button("stop").textContent, "Stopping...");
+  assert.equal(button("stop").disabled, true);
+  assert.deepEqual(toasts, [], "nothing is called stopped while the run is still there");
+
+  jobs[0] = { ...JOB, last_status: "stopped" };
+  env.win.onViewShown("jobs");
+  await settle();
+  env.win.onViewShown("jobs");
+  await settle();
+  assert.deepEqual(toasts, [['Job "Nightly digest" stopped', false]]);
+  assert.equal(button("stop"), null);
+  assert.equal(button("run").textContent, "Run now");
+});
+
+test("a stopped run in the history says so and keeps its text", async () => {
+  const env = makeEnv({ results: [{ result_id: "r2", status: "stopped", output: "so far",
+                                    error: null, started: 1700000000, finished: 1700000180 }] });
+  const { button, view } = await openJobs(env);
+  button("results").click();
+  await settle();
+  await settle();
+  assert.match(view.textContent, /Stopped by hand after 3 min\. Anything it had already saved stays\./);
+  assert.match(view.textContent, /so far/);
+  assert.ok(view.querySelector(".job-state.st-stopped"));
+});
+
+test("Run now while another run is shown names the running job", async () => {
+  const other = { ...RUNNING, id: "other", name: "Weekly report" };
+  const env = makeEnv({ jobs: [{ ...JOB }, other] });
+  const plain = env.win.fetch;
+  global.fetch = env.win.fetch = async (url, opts = {}) =>
+    /\/abc123\/run$/.test(url)
+      ? { ok: false, status: 409, json: async () => ({ detail: "A job run is already in progress." }) }
+      : plain(url, opts);
+  const { toasts, button } = await openJobs(env);
+  button("run").click();
+  await settle();
+  await settle();
+  assert.deepEqual(toasts, [['"Weekly report" is running. Stop it or wait.', true]]);
+});

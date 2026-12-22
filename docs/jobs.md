@@ -1,7 +1,7 @@
 # Scheduled jobs
 
 > Scheduled jobs are provided by the `jobs` plugin. The GUI **Jobs** tab, the
-> in-app scheduler, and the seven `/api/jobs` routes listed below appear only
+> in-app scheduler, and the eight `/api/jobs` routes listed below appear only
 > when it is installed and enabled (`localm plugin install jobs`). The plugin
 > has no pip extra. Two other paths under the same prefix,
 > `/api/jobs/{id}/events` and `/api/jobs/{id}/cancel`, belong to a different
@@ -29,7 +29,7 @@ Three things to know up front:
   job runs as soon as its interval has elapsed, and a cron job back-fires only a
   slot missed within the last 24 hours; a slot missed longer ago is skipped.
 - **The CLI, GUI, and API share one on-disk store.** `localm job ...`,
-  the Jobs page, and the seven `/api/jobs` routes below all read and write the
+  the Jobs page, and the eight `/api/jobs` routes below all read and write the
   same files under `<data dir>/jobs/`. A change made from the terminal is picked up by a
   running server on its next tick.
 - **Run results are explicit user data.** Like generated images, a job's
@@ -63,6 +63,7 @@ localm job show <job_id>        # full definition: schedule, prompt, cwd/scope, 
 localm job run <job_id>         # run once now and record the result
 localm job results <job_id> [--limit N] [--offset N]  # past run results, newest first
 localm job disable <job_id>     # keep it but stop it firing
+localm job stop <job_id>        # end the run that is under way; the job stays
 localm job enable <job_id>
 localm job remove <job_id>      # delete the job and its stored results
 ```
@@ -98,7 +99,9 @@ the run fails and says to start `localm serve` or `localm gui`.
 The **Jobs** tab (visible once the plugin is enabled) lists every job with its
 schedule and last result. From there you can create a job (chat, coder, or a
 knowledge re-sync, interval or cron), enable or disable it, run it now, and
-browse each job's past run results. There is no edit action in the GUI; to
+browse each job's past run results. While a run is under way the job shows how
+long it has been running and offers **Stop** (see [Stopping a run](#stopping-a-run)).
+There is no edit action in the GUI; to
 change a job's schedule or prompt, delete it and add it again, or use
 `PUT /api/jobs/{id}` directly. See [gui.md](gui.md).
 
@@ -124,6 +127,7 @@ even exists.
 | `PUT /api/jobs/{id}` | Update a job. Fields left out keep their value; `model`, `cwd` and `scope` sent as `null` are cleared (a coder job still needs a `cwd`). |
 | `DELETE /api/jobs/{id}` | Delete a job and its results. Deleting a shell-enabled job needs the owner key or a `coder:full` key, like editing or running one. A run that finishes after its job was deleted records nothing. |
 | `POST /api/jobs/{id}/run` | Run the job now and record the result (`result_id` is null when the job was deleted while it ran). `409` if another run (this job or another) is already in progress in the server, so runs inside one server never stack model loads. `localm job run` uses this route when a server is running for the same data folder and directory, so the run shares the server's loaded model and its one-run-at-a-time guard. |
+| `POST /api/jobs/{id}/stop` | Ask the running run of the job to stop (see [Stopping a run](#stopping-a-run)). Answers `{"status": "stopping"}`, or `409` when this server is not running the job. Stopping a shell-enabled job needs the owner key or a `coder:full` key. |
 | `GET /api/jobs/{id}/results` | Past run results, newest first. Paginated with `?limit=` (default 100, max 1000) and `?offset=`. |
 
 A create/update body carries: `name`, `task_kind` (`chat`, `coder`, `memory`, or
@@ -162,9 +166,33 @@ outside those folders. At run time such a job re-syncs under its creating key's
 folders, and is not run (an error result is recorded) when they no longer cover
 the collection.
 
+## Stopping a run
+
+A run that is under way can be stopped from the Jobs tab, with
+`localm job stop <job_id>`, with `POST /api/jobs/{id}/stop`, or from the
+server's operations list (the Activity list, `localm status` and
+`localm cancel <id>`). Ctrl+C on `localm job run` stops the run as well.
+
+The run is recorded in the job's history as `stopped`, with the text it had
+written. The job and its schedule are not changed, and the run does not start
+again by itself: the next one comes at its next scheduled time.
+
+A stop does not undo what the run already did (saved facts, edited files, sent
+requests). It takes effect at once between two pieces of a reply, but:
+
+- while the model is still loading, once it has loaded;
+- before the first piece of a reply from a coder job or from another localm
+  server, at that first piece;
+- during a knowledge re-sync, after the file it is on. The files that run had
+  indexed are not kept and are indexed again by the next run.
+
+`localm job stop` asks every running server of the same data folder. A run
+started with `localm job run` while no server was running is in that terminal
+only: end it with Ctrl+C there.
+
 ## Two things live under `/api/jobs`
 
-Two unrelated things answer under this prefix, and they are meant to. The seven
+Two unrelated things answer under this prefix, and they are meant to. The eight
 routes above are this plugin's: they manage recurring task DEFINITIONS in a
 store on disk, and once an API key is configured every one of them is gated on
 the `jobs` capability.
@@ -332,7 +360,10 @@ jobs until the next tick.
 - **A job never fires.** Schedules only advance while the server process is alive
   (see above) - keep `localm serve`/`localm gui` running, or run it on a machine
   that stays up. Confirm the job is enabled and its next-run time is in the future.
-- **Stop a job.** Disable or delete it from the Jobs tab or with `localm job`.
+- **Stop a job.** To end a run that is under way, see
+  [Stopping a run](#stopping-a-run). To keep a job from firing again, disable or
+  delete it from the Jobs tab or with `localm job`; neither ends a run that has
+  already started.
 - **The job store was corrupt.** If `<data dir>/jobs/`'s definitions file fails
   to parse (a crash mid-write, a damaged filesystem), localm does not lose your
   jobs silently: the corrupt file is copied aside as
