@@ -2294,7 +2294,7 @@ def _commands(p: dict, root: Path):
         return
     if p["name"] == "koboldcpp":
         yield from (selfcmd.argv("setup-music", "--backend",
-                                 _KOBOLD_BUILD_BACKEND.get(b, b), "--no-models", "--no-test")
+                                 str(_KOBOLD_BUILD_BACKEND.get(b, b)), "--no-models", "--no-test")
                     for b in p["items"])
         return
     if p["name"] == "comfyui":
