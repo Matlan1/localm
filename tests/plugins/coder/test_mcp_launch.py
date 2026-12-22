@@ -95,11 +95,14 @@ def test_what_starts_today_is_passed_through_unchanged(tmp_path, command):
 
 @windows_only
 def test_an_exe_on_path_wins_over_a_batch_file_in_an_earlier_folder(tmp_path, monkeypatch):
-    _echo_batch(tmp_path / "bin", "python.cmd")
-    env = {**os.environ,
-           "PATH": str(tmp_path / "bin") + os.pathsep + os.environ.get("PATH", "")}
-    monkeypatch.setenv("PATH", env["PATH"])
-    assert launch("python", [], env, cwd=tmp_path) == (["python"], None)
+    _echo_batch(tmp_path / "bin", "helper.cmd")
+    later = tmp_path / "later"
+    later.mkdir()
+    (later / "helper.exe").write_bytes(b"MZ")
+    path = str(tmp_path / "bin") + os.pathsep + str(later)
+    env = {**os.environ, "PATH": path}
+    monkeypatch.setenv("PATH", path)
+    assert launch("helper", [], env, cwd=tmp_path) == (["helper"], None)
 
 
 @windows_only
