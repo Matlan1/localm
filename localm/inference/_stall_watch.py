@@ -654,8 +654,9 @@ class StallWatch:
         """Record a stall of *away* seconds that began at *began* (monotonic).
         *shot* and *end* are the helper's messages about it (None: none came); their
         times count from the last sign of life and are moved to *began*. *cpu_before* is
-        the CPU time per thread from before it; None when that reading and the native
-        timer cover more than this stall, and neither is used then.
+        the CPU time per thread from before it; None when the readings taken before it
+        cover other stalls too: it, the system sample and the native timer are not used
+        then.
 
         The holder is the thread the GIL's own record named (``read``), else the
         thread that used at least half of *away* in CPU time (``cpu``), else
@@ -706,7 +707,7 @@ class StallWatch:
             used, over = end["held_cpu"], end["held_to"] - end["held_from"]
         busy = holder is not None and ((used or 0.0) >= 0.5 * max(over, 0.1)
                                        or bool(basis == "read" and shot["moving"]))
-        before = self._sample_before(at)
+        before = self._sample_before(at) if cpu_before is not None else None
         evidence = _ev.collect(before=before, at=at, seconds=away, verdict=schedule,
                                server=self._server_activity, gpu=self._gpu.read)
         facts = {"holder": holder, "basis": basis, "busy": busy, "free": read and holder is None,
@@ -815,7 +816,8 @@ class StallWatch:
         if basis == "cpu":
             return out("gil", "unproven-thread", held,
                        f"most likely {who}, which used {facts['used']:.1f} s of CPU; afterwards it "
-                       f"was in {describe(held)}{loop_text}{others}",
+                       f"was in {describe(held)}"
+                       f"{'' if holder == self._loop_thread else loop_text}{others}",
                        f"{who} (afterwards in {brief_place(held)})")
         if holder is not None and facts["ended"] and (facts["proc_cpu"] or 0) >= 0.5 * seconds:
             return out("gil", "unproven-thread", held,
@@ -926,13 +928,12 @@ _LOG_TEXT = {
 }
 
 _CAUSE_TEXT = {
-    "thread-cpu": "a thread held the GIL and used the CPU for the stall",
+    "thread-cpu": "a thread held the GIL and used the CPU",
     "loop-running": "the event loop thread was running Python code",
-    "blocked-native": "a thread stayed inside a call that keeps the GIL and used little or no "
-                      "CPU; the process itself kept running",
+    "blocked-native": "a thread stayed inside a call that keeps the GIL",
     "switching": "several threads ran Python code in turn; none kept the GIL",
-    "unproven-thread": "not proven; the likeliest thread is named, from what the threads did "
-                       "after the stall",
+    "unproven-thread": "not proven; the likeliest thread is named, from its CPU time or from "
+                       "what the threads did after the stall",
     "unseen": "not known; no thread stood out when they were read after the stall",
     "not-scheduled": "the whole process was not scheduled (the PC or the process "
                      "stalled), not only Python",

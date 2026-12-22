@@ -72,6 +72,7 @@ def test_cpu_that_was_measured_is_never_called_none():
                     used=4.0, seconds=10.0, schedule=RAN)
     assert rec["cause"] == "blocked-native"
     assert "held Python and used 4.0 s of CPU" in rec["where"]
+    assert "CPU" not in sw._CAUSE_TEXT["blocked-native"]
     assert "without using the CPU" not in rec["where"]
 
 
@@ -135,6 +136,23 @@ def test_a_thread_picked_by_its_cpu_time_is_a_guess_too():
     assert rec["where"].startswith("most likely thread t31bc, which used 12.0 s of CPU; afterwards")
     assert "held Python" not in rec["where"]
     _says_nothing_unmeasured(rec)
+    rec = _classify({LOOP: IDLE_LOOP}, holder=LOOP, basis="cpu", used=12.0, busy=True,
+                    schedule=RAN)
+    assert rec["where"].count("the event loop thread") == 1
+
+
+def test_a_stall_without_readings_of_its_own_shows_none(monkeypatch):
+    """Two stalls in one round: what was read before and after covers both."""
+    monkeypatch.setattr(sw, "live_frames", lambda: {LOOP: IDLE_LOOP, WORKER: IDLE_WORKER})
+    seen = []
+    real = ev.collect
+    monkeypatch.setattr(ev, "collect", lambda **k: seen.append(k) or real(**k))
+    w = _watch()
+    w._samples.append(ev.system_sample())
+    w._gil_stall(12.0, time.monotonic() - 12.0, None)
+    assert seen[0]["before"] is None and seen[0]["verdict"] is None
+    w._gil_stall(12.0, time.monotonic() - 12.0, {})
+    assert seen[1]["before"] is not None
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the native timer is a Windows one")
