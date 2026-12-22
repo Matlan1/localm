@@ -697,8 +697,9 @@ def _attach_to_running(console, *, model, project, force_new: bool, isolated: bo
                        api_mode: bool, no_browser: bool) -> bool:
     """Attach to a localm already running for this project instead of starting one.
 
-    Returns False when a new server should start: with --new or --isolated, or
-    when instances.find_attachable finds nothing for the project root.
+    Returns False when a new server should start: with --new or --isolated, in a
+    restarted server (LOCALM_RESTART_IN_PROGRESS is set), or when
+    instances.find_attachable finds nothing for the project root.
     Otherwise prints the attach, asks an instance whose mode is not "full" to
     mount its GUI (_mount_remote_gui) unless *api_mode* is set, prints its
     address, opens it unless --no-browser (_open_attached) and returns True.
@@ -708,11 +709,13 @@ def _attach_to_running(console, *, model, project, force_new: bool, isolated: bo
     option given on the command line conflicts with the running instance
     (_attach_conflicts), and after the open when the named model is not
     served."""
+    import os
+
     from localm import instances
     from localm.config import home_dir
     from localm.console import show_url
     root_dir = instances.resolve_root_dir(override=project)
-    if force_new or isolated:
+    if force_new or isolated or os.environ.get("LOCALM_RESTART_IN_PROGRESS"):
         return False
     existing = instances.find_attachable(home_dir(), root_dir)
     if not existing:

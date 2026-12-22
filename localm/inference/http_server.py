@@ -7044,8 +7044,9 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
     one writes it into its file at the gate of ``localm/__init__.py``, which removes
     the variable, so that an update matches it to the server it restarted from.
 
-    When os.execv raises, ``os.environ`` is put back as it was, the entry is written
-    back and the error re-raised."""
+    When os.execv raises, ``os.environ`` is put back as it was,
+    ``LOCALM_RESTART_IN_PROGRESS`` is removed, the entry is written back and the error
+    re-raised."""
     import os
     import sys
 
@@ -7076,6 +7077,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
+        os.environ.pop("LOCALM_RESTART_IN_PROGRESS", None)
         try:
             instances.restore_own(removed)
         except Exception:

@@ -263,7 +263,9 @@ def argv_with_port(args: list, port: Optional[int]) -> list:
     *port*: every ``-p`` / ``--port`` option (``-p 8642``, ``-p8642``,
     ``--port 8642``, ``--port=8642``) is removed and a single ``-p <port>`` is
     appended, so a process that is relaunched repeatedly does not accumulate
-    one more ``-p`` each time. With a falsy *port*, a copy of *args* is
+    one more ``-p`` each time. A ``gui`` or ``serve`` command also gets ``--new``,
+    so the relaunched server starts on its own port and does not attach to
+    another server of the folder. With a falsy *port*, a copy of *args* is
     returned unchanged."""
     if not port:
         return list(args)
@@ -279,6 +281,8 @@ def argv_with_port(args: list, port: Optional[int]) -> list:
         if arg.startswith("--port=") or (arg.startswith("-p") and arg[2:].isdigit()):
             continue
         kept.append(arg)
+    if kept[:1] in (["gui"], ["serve"]) and "--new" not in kept:
+        kept.append("--new")
     return kept + ["-p", str(port)]
 
 
