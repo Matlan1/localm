@@ -102,9 +102,16 @@ NO_LOCALM = {"launcher.pyw:_spawn_detached:Popen": "a window of the launcher"}
 #: a session of its own. The localm in it records itself.
 TERMINAL = {"launcher.pyw:_open_terminal:Popen": "terminal program"}
 RECORDED = "localm/procs.py:start:Popen"
+#: A helper that is started, goes on in a session of its own and is recorded with
+#: procs.record under the process id it reports: {site: the function that records it}.
+RECORDED_AFTER = {
+    "localm/inference/_stall_link.py:HelperLink.start:Popen": "HelperLink._greet",
+    "localm/inference/_stall_helper.py:detach:fork": None,
+}
 #: Every place that starts a long-lived or detached program that does not import localm.
 STARTED = {
     "launcher.pyw": 1,
+    "localm/inference/_stall_link.py": 1,
     "localm/media/comfy_client.py": 1,
     "localm/media/koboldcpp/_proc.py": 4,
     "localm/media/koboldcpp/runtime.py": 1,
@@ -252,13 +259,22 @@ def found() -> dict:
 
 def test_every_start_site_is_recorded_or_named():
     known = {RECORDED, *LOCALM, *LOCALM_ELSEWHERE, *TOOLS, *USERS, *USERS_DEFAULT, *NO_LOCALM,
-             *TERMINAL}
+             *TERMINAL, *RECORDED_AFTER}
     now = found()
     assert set(now) - known == set(), (
         "These places start a program that localm would not know of. Start a long-lived or "
         "detached one with localm.procs.start; name one that imports localm, a tool that is "
         "waited for or a program of the user in this file.")
     assert known - set(now) == set(), "These places start nothing any more: remove them here."
+
+
+def test_a_helper_that_detaches_is_recorded_when_it_reports_itself():
+    records = {k: v for k, v in RECORDED_AFTER.items() if v is not None}
+    assert records
+    for key, where in records.items():
+        calls = [_dotted(c.func) for c in ast.walk(_function(_split(key)[0], where))
+                 if isinstance(c, ast.Call)]
+        assert "procs.record" in calls and "self._proc.wait" in calls, key
 
 
 def test_one_function_starts_one_program():
