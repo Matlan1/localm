@@ -6,7 +6,6 @@ its ``Watcher`` a stand-in for the server."""
 
 from __future__ import annotations
 
-import ast
 import ctypes
 import json
 import os
@@ -1007,19 +1006,6 @@ def test_a_stack_that_moves_is_given_only_as_far_as_both_readings_agree():
     assert sh.common_outer(a, b) == [["x.py", 20, "run"]]
     assert sh.common_outer(a, a) == a
     assert sh.common_outer(a, []) == []
-
-
-# -- nothing in the server walks frames without the GIL ---------------------- #
-
-def test_no_localm_code_arms_a_dump_that_runs_without_the_gil():
-    found = []
-    for path in (ROOT / "localm").rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-                    and node.value.id == "faulthandler"
-                    and node.attr in ("dump_traceback_later", "register")):
-                found.append(f"{path.relative_to(ROOT)}:{node.lineno}")
-    assert found == []
 
 
 _ENDING = '''

@@ -129,3 +129,14 @@ def test_every_faulthandler_enable_takes_all_threads_from_the_helper():
                 and value.func.id == "fault_trace_all_threads"):
             bad.append(f"{where}:{node.lineno}")
     assert bad == []
+
+
+def test_no_localm_code_arms_a_dump_that_runs_without_the_gil():
+    found = []
+    for path in (REPO / "localm").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                    and node.value.id == "faulthandler"
+                    and node.attr in ("dump_traceback_later", "register")):
+                found.append(f"{path.relative_to(REPO)}:{node.lineno}")
+    assert found == []
