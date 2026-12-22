@@ -373,8 +373,10 @@ def _dependency_versions() -> dict:
 
 
 def _ring_activity() -> list:
-    """The in-memory recent-activity buffer, or [] if unavailable. Never raises."""
+    """The in-memory recent-activity buffer without its chat-content records,
+    or [] if unavailable. Never raises."""
     try:
+        from localm._log_digest import withhold_content
         from localm.debuglog import recent_activity
         lines = recent_activity()
         try:
@@ -397,6 +399,6 @@ def _ring_activity() -> list:
             # A missing or unreadable pre-restart log leaves the in-memory
             # activity on its own.
             pass
-        return lines
+        return withhold_content(lines)
     except Exception:
         return []

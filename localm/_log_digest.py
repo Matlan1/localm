@@ -21,12 +21,14 @@ This module:
   * If the digest is still over the size budget, trims from the OLDEST
     benign content first and never drops an error record silently - when
     even that is not enough it states how many earlier errors were omitted.
-  * Drops every record that is a known debug_content_enabled()-gated write -
-    e.g. the GGUF backend's raw (pre-scrub) model reply - BEFORE anything
-    else touches it, so chat content can never survive collapsing, budget
-    fitting, or being promoted to an ERROR record by its own text. See
-    _CONTENT_MARKER_RES: a fixed marker on each KNOWN write site, not a
-    scrubber over arbitrary prose.
+  * Drops chat content BEFORE anything else touches it, so it can never
+    survive collapsing, budget fitting, or being promoted to an ERROR record by
+    its own text. debuglog.log_content writes it to the CONTENT_LOGGER with
+    every further line prefixed CONTENT_LINE_PREFIX, so exactly those lines go
+    (withhold_content) and every other line stays. A log written by an older
+    version has no such label: there a record is known by the wording of its
+    line (_CONTENT_MARKER_RES) and everything after it is distrusted
+    (_drop_content_records).
   * Collapses a long RUN of near-duplicate lines WITHIN one benign record's
     own continuation lines, not just across records. Raw native (ggml/CUDA/
     HIP) stderr has no "TIMESTAMP LEVEL NAME:" prefix of its own, so a long
@@ -75,10 +77,33 @@ _CONTINUATION_ERROR_SIGNAL_RE = re.compile(
 # A run shorter than this is left expanded.
 _MIN_RUN_TO_COLLAPSE = 3
 
-# Debug-level writes gated on debuglog.debug_content_enabled(), i.e. carrying raw
-# chat content rather than operational data. A record matching any of these is
-# dropped whole in build_digest, before collapsing or error-promotion. Each
-# pattern anchors to a known write site's stable prefix, not to prose content.
+# The logger every chat-content record is written to, and the prefix of every
+# line of such a record after its first.
+CONTENT_LOGGER = "localm.content"
+CONTENT_LINE_PREFIX = "  |> "
+
+# llama.cpp's lazy-grammar trace with its generated text, as older versions
+# wrote it (a line with no header of its own). The group names the record.
+_GRAMMAR_TRACE_RE = re.compile(
+    r"^Grammar (?:(?P<awaiting>still awaiting trigger after token -?\d+ \(`)"
+    r"|(?P<token>triggered on token -?\d+ \(`)"
+    r"|(?P<regex>triggered on regex: \x27))")
+# What ends the one token an awaiting or token record holds.
+_TRACE_CLOSER = "`)"
+# Most further lines one awaiting record is taken to have.
+_GRAMMAR_TRACE_MAX_LINES = 64
+# A line llama.cpp, ggml or the runtime prints on its own account, which ends a
+# trace record.
+_NATIVE_LINE_RE = re.compile(
+    r"^(?:ggml|llama|gguf|sched|load|decode)\w*:|GGML_ASSERT|CUDA error|^Windows fatal exception")
+# The start of the text a regex trigger on a tool call holds: llama.cpp prints
+# from the trigger's match on.
+_TOOL_CALL_OPEN = "<tool_call>"
+
+# The wording of the content lines in a log written without CONTENT_LOGGER. A
+# record matching any of these is dropped whole in build_digest, before
+# collapsing or error-promotion. Each pattern anchors to a write site's stable
+# prefix, not to prose content.
 _CONTENT_MARKER_RES = (
     # llama.py's _decode_stream() logs "raw model output:" and the reply. The
     # reply rides in as unleveled continuation lines, so anchoring to
@@ -92,6 +117,7 @@ _CONTENT_MARKER_RES = (
     # "jobs web tool: %s %s" (tool name plus the model-derived args dict); the
     # privacy-mode sibling logs the tool name alone. Matched structurally.
     re.compile(r"\bjobs web tool: \S+ \{"),
+    re.compile(r"\bjobs web tools: \[\("),
     # http_server.py's _log_assembled_prompt(): "assembled chat prompt (%d
     # message(s)):\n%s" - the count is on the header line, the messages ride
     # in as continuation lines below it.
@@ -115,6 +141,81 @@ _CONTENT_MARKER_RES = (
     # WARNING sibling for the same event never uses this prefix.
     re.compile(r"\brag extract identity: "),
 )
+
+
+def _without_grammar_trace(lines: list[str]) -> tuple[list[str], int]:
+    """*lines* without the lazy-grammar trace records that carry generated text,
+    and how many records went.
+
+    An awaiting record runs to the line that closes its token, and so does a
+    regex-triggered one that starts at a tool call (its closer is a quote); a
+    token-triggered one to the first closer, and what llama.cpp prints after it
+    on that line is kept. Any other regex-triggered record can hold much
+    generated text, closers included, so it runs on until a technical line. A
+    log header, a traceback or a line of llama.cpp's own ends every record and
+    is kept."""
+    kept: list[str] = []
+    records, further = 0, 0
+    inside: Optional[str] = None
+    for line in lines:
+        if inside is not None:
+            further += 1
+            if (_LOG_LINE_RE.match(line) or _TRACEBACK_MARKER in line
+                    or _NATIVE_LINE_RE.search(line)):
+                inside = None
+            elif inside == "regex":
+                continue
+            elif inside == "token":
+                at = line.find(_TRACE_CLOSER)
+                if at < 0:
+                    continue
+                inside, line = None, line[at + len(_TRACE_CLOSER):]
+                if not line:
+                    continue
+            else:
+                closer = "'" if inside == "call" else _TRACE_CLOSER
+                if line.endswith(closer) or further >= _GRAMMAR_TRACE_MAX_LINES:
+                    inside = None
+                continue
+        while True:
+            m = _GRAMMAR_TRACE_RE.match(line)
+            if not m:
+                kept.append(line)
+                break
+            records += 1
+            further = 0
+            inside = m.lastgroup
+            payload = line[m.end():]
+            if inside == "regex" and payload.startswith(_TOOL_CALL_OPEN):
+                inside = "call"
+            if ((inside == "awaiting" and payload.endswith(_TRACE_CLOSER))
+                    or (inside == "call" and payload.endswith("'"))):
+                inside = None
+            if inside != "token" or _TRACE_CLOSER not in payload:
+                break
+            inside, line = None, payload.split(_TRACE_CLOSER, 1)[1]
+            if not line:
+                break
+    return kept, records
+
+
+def _content_line(line: str) -> bool:
+    if line.startswith(CONTENT_LINE_PREFIX):
+        return True
+    m = _LOG_LINE_RE.match(line)
+    return bool(m) and m.group(2) == CONTENT_LOGGER
+
+
+def withhold_content(entries: list[str]) -> list[str]:
+    """*entries* (log lines, or activity-buffer entries of one or more lines)
+    without the lines of CONTENT_LOGGER records. An entry left with no line is
+    dropped."""
+    kept = []
+    for entry in entries:
+        lines = [ln for ln in entry.split("\n") if not _content_line(ln)]
+        if lines:
+            kept.append("\n".join(lines))
+    return kept
 
 
 def is_content_record(rec: LogRecord) -> bool:
@@ -403,11 +504,18 @@ def build_digest(text: str, *, max_chars: int = 6000, start_tainted: bool = Fals
     _drop_content_records - pass True when *text* may itself start mid-record
     (a truncated tail), with the latest header timestamp of the cut-off part."""
     try:
-        records = parse_records(text)
+        lines = text.splitlines()
+        unlabelled = withhold_content(lines)
+        labelled = sum(1 for ln in lines
+                       if _content_line(ln) and not ln.startswith(CONTENT_LINE_PREFIX))
+        unlabelled, traced = _without_grammar_trace(unlabelled)
+        labelled += traced
+        records = parse_records("\n".join(unlabelled))
         if not records:
-            return ""
+            return _content_withheld_notice(labelled) if labelled else ""
         records, withheld = _drop_content_records(
             records, start_tainted=start_tainted, start_floor=start_floor)
+        withheld += labelled
         notice = _content_withheld_notice(withheld) if withheld else ""
         if not records:
             return notice
