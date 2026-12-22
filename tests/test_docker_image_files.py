@@ -144,7 +144,7 @@ class TestEntrypointCudaCheck:
         python = stubbin / "python"
         python.write_text(
             "#!/bin/sh\n"
-            'case "$2" in\n'
+            'case "$*" in\n'
             f'  *cuda_container_check*) echo ran >> "{log}"; echo "stub: $STUB_CUDA_MESSAGE" >&2;'
             ' exit "$STUB_CUDA_RC" ;;\n'
             f'  *) exec "{sys.executable}" "$@" ;;\n'

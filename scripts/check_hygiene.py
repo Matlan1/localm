@@ -2573,6 +2573,7 @@ def unsafe_shell_launches(text: str) -> list[int]:
 def _child_python_start_violations(tracked: list[Path]) -> list[str]:
     """Launches of a Python without -P or -I in shipped files, beyond the pinned ones."""
     found: dict[str, list[int]] = {}
+    scanned: set[str] = set()
     for path in tracked:
         rel = path.relative_to(REPO).as_posix() if path.is_absolute() else path.as_posix()
         python = rel in _SHIPPED_PY_SCRIPTS or (
@@ -2581,6 +2582,7 @@ def _child_python_start_violations(tracked: list[Path]) -> list[str]:
             "/" not in rel or rel.startswith(("docker/", "scripts/")))
         if not (python or shell) or not (REPO / rel).is_file():
             continue
+        scanned.add(rel)
         text = (REPO / rel).read_text(encoding="utf-8", errors="replace")
         if shell:
             lines = unsafe_shell_launches(text)
@@ -2594,7 +2596,7 @@ def _child_python_start_violations(tracked: list[Path]) -> list[str]:
             found[rel] = lines
     problems = []
     for rel, (count, _why) in sorted(_CHILD_START_BY_HAND.items()):
-        if (REPO / rel).is_file() and len(found.get(rel, ())) < count:
+        if rel in scanned and len(found.get(rel, ())) < count:
             problems.append(f"{rel}: _CHILD_START_BY_HAND allows {count} launches without -P "
                             f"or -I and {len(found.get(rel, ()))} are there; lower the count")
     for rel, lines in sorted(found.items()):
