@@ -33,6 +33,7 @@ import time
 from difflib import SequenceMatcher
 from typing import Callable, Optional
 
+from localm.cancellation import Cancelled
 from localm.textnorm import strip_think
 
 from .clauses import STEM_CHARS, self_statement_stems, stems
@@ -203,7 +204,7 @@ def _call_model(complete: Complete, prompt: str) -> str:
     the original exception, when the call raises."""
     try:
         return complete(prompt) or ""
-    except _WritesForbidden:
+    except (_WritesForbidden, Cancelled):
         raise
     except Exception as e:
         raise ConsolidationModelError(f"{type(e).__name__}: {e}") from e
@@ -416,6 +417,8 @@ def judge_episode(complete: Complete, summary: str) -> bool:
         return True
     try:
         raw = complete(_JUDGE_PROMPT + summary[:MAX_TEXT_LEN] + "\n=== end ===\n") or ""
+    except Cancelled:
+        raise
     except Exception:
         return True
     for line in strip_think(str(raw)).strip().splitlines():

@@ -939,7 +939,8 @@ class _ContextMixin:
         # Set by Agent (core.py), which this class is mixed into.
         cwd: Path
         backend: Any
-        stream_unseen: bool
+        @property
+        def stream_unseen(self) -> bool: ...
         @property
         def stop_pending(self) -> bool: ...
         confirm_handler: Any

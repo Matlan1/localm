@@ -52,7 +52,12 @@ def _list_as_operation(job, stop):
     manager = getattr(state, "jobs", None)
     if not isinstance(manager, JobManager):
         return None
-    entry = manager.track("scheduled-job", owner=job.owner, label=job.name,
+    # A job with no owner is listed for the owner key only once a key exists,
+    # as its routes need the jobs scope.
+    from localm import auth
+    from localm.media import held
+    owner = job.owner or (held.OWNER_ONLY if auth.any_key_configured() else None)
+    entry = manager.track("scheduled-job", owner=owner, label=job.name,
                           on_cancel=stop)
 
     def finished(status: str) -> None:

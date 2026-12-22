@@ -30,6 +30,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALM_NET_MODE", "off")
     monkeypatch.delenv("LOCALM_API_KEY", raising=False)
     monkeypatch.delenv("LOCALM_REQUIRE_AUTH", raising=False)
+    # Loading the jobs plugin sets the tracker; this puts it back after a test.
+    monkeypatch.setattr(runner, "_run_tracker", None)
     return tmp_path
 
 
@@ -90,7 +92,7 @@ def test_a_reply_is_ended_between_tokens_and_kept(home):
     before = time.time()
     result = runner.run_job(job, engine=engine)
     assert result["status"] == "stopped"
-    assert result["output"] == "abc"
+    assert result["output"] == "abcd", "what had arrived is kept"
     assert result["error"] is None
     assert engine.closed and "e" not in engine.produced
     kept = JobStore().get(job.id)
@@ -180,6 +182,47 @@ def test_a_coder_run_is_cancelled_and_recorded_as_stopped(home, tmp_path, monkey
     assert seen == {"stream_unseen": True, "cancel": "the run was stopped"}
 
 
+def test_a_coder_run_stopped_before_it_starts_is_still_closed(home, tmp_path, monkeypatch):
+    work = tmp_path / "proj"
+    work.mkdir()
+    job = _job(task_kind="coder", prompt="x", cwd=str(work))
+    seen = []
+
+    class FakeAgent:
+        def __init__(self, backend, cwd, **kw):
+            assert runner.stop_run(job.id) is True
+
+        def cancel(self, reason="cancelled"):
+            seen.append("cancel")
+
+        def run_task(self, prompt):
+            seen.append("run")
+            return "ran"
+
+        def close(self):
+            seen.append("close")
+
+    monkeypatch.setattr(runner, "_coder_backend", lambda j: object())
+    import localm.plugins.coder.agent as agent_mod
+    monkeypatch.setattr(agent_mod, "Agent", FakeAgent)
+    assert runner.run_job(job, engine=None)["status"] == "stopped"
+    assert "run" not in seen and seen[-1] == "close"
+
+
+@pytest.mark.parametrize("call", ["extract", "judge"])
+def test_a_stop_is_not_taken_for_a_failed_memory_call(call):
+    from localm.memory import consolidate
+
+    def complete(prompt):
+        raise RunStopped()
+
+    with pytest.raises(RunStopped):
+        if call == "extract":
+            consolidate.summarize_session(complete, "a session")
+        else:
+            consolidate.judge_episode(complete, "an episode")
+
+
 def test_a_reply_nobody_sees_is_streamed_when_asked(tmp_path):
     from localm.plugins.coder.agent import Agent
     from localm.plugins.coder.backends.base import BaseLLMBackend
@@ -205,6 +248,9 @@ def test_a_reply_nobody_sees_is_streamed_when_asked(tmp_path):
     agent.stream_unseen = True
     assert agent._call_llm([{"role": "user", "content": "x"}], interactive=False) == "piece"
     assert asked == ["stream"]
+    child = Agent(Backend(), cwd=tmp_path)
+    child.parent = agent
+    assert child.stream_unseen is True
 
 
 def test_the_operations_list_entry_cancels_the_run_and_ends_with_it(home):
@@ -219,6 +265,18 @@ def test_the_operations_list_entry_cancels_the_run_and_ends_with_it(home):
     manager.end_tracked(entry, "cancelled")
     row = next(r for r in manager.snapshot() if r["id"] == entry.id)
     assert row["status"] == "cancelled" and row["finished_at"] is not None
+
+
+def test_an_ownerless_run_is_listed_for_the_owner_key_only_once_keys_exist(home, monkeypatch):
+    from localm import auth
+    from localm.media import held
+    app = _app(home)
+    for keys, owner in ((False, None), (True, held.OWNER_ONLY)):
+        monkeypatch.setattr(auth, "any_key_configured", lambda keys=keys: keys)
+        finished = plug._list_as_operation(_job(), lambda: None)
+        [entry] = [r for r in app.state.jobs.snapshot() if r["status"] == "running"]
+        assert app.state.jobs.get(entry["id"]).owner == owner
+        finished("stopped")
 
 
 def _app(home):

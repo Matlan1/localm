@@ -534,10 +534,18 @@ def _complete(engine, messages: list, *, grammar_pair=None,
                 if close is not None:
                     close()
     except KeyboardInterrupt:
-        raise RunStopped(_final_answer("".join(parts))) from None
+        raise RunStopped(_text_so_far(parts)) from None
     if stop_requested():
-        raise RunStopped(_final_answer("".join(parts)))
+        raise RunStopped(_text_so_far(parts))
     return "".join(parts).strip()
+
+
+def _text_so_far(parts: list) -> str:
+    """The visible text of a reply that was cut off by a stop: its pieces
+    without reasoning and provenance tags."""
+    from localm.textguard import strip_provenance_tags
+    from localm.textnorm import strip_think
+    return strip_provenance_tags(strip_think("".join(parts))).strip()
 
 
 def _final_answer(reply: str) -> str:

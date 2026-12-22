@@ -1205,17 +1205,15 @@ def _run_coder(job: Job, *, engine=None) -> str:
         live.agent = agent
         if live.revoked is not None:
             agent.cancel(live.revoked)
-        if live.stopped:
-            raise RunStopped()
     # The reply is streamed although nothing shows it, so that a stop ends it
     # between two tokens.
     agent.stream_unseen = True
     import requests
     try:
         try:
-            out = (agent.run_task(job.prompt) or "").strip()
             if live is not None and live.stopped:
-                raise RunStopped(out)
+                raise RunStopped()
+            out = (agent.run_task(job.prompt) or "").strip()
         except requests.exceptions.ConnectionError as e:
             raise RuntimeError(
                 "A coder job runs through a localm server and none answered. "
@@ -1245,6 +1243,8 @@ def _run_coder(job: Job, *, engine=None) -> str:
         if job_lines:
             text = "\n".join(f"[background job] {line}" for line in job_lines)
             out = f"{out}\n\n{text}" if out else text
+        if live is not None and live.stopped:
+            raise RunStopped(out)
         denied = tuple(getattr(agent, "denied_unconfirmed", ()))
         if denied or getattr(agent, "last_run_ok", True) is False:
             from localm.plugins.coder.runner import describe_denied
