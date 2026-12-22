@@ -330,6 +330,12 @@ export function stackSettings(content, groups) {
 // Redraws the page after a change made here. Set by setupSettingsViews.
 let _settingsViewRedraw = () => {};
 
+/** Focus the button of the view in force. For a button that its own click removes. */
+function focusSettingsView() {
+  const pressed = document.querySelector('#settings-views [aria-pressed="true"]');
+  if (pressed) pressed.focus();
+}
+
 /** Mark the pressed view button and label the Edit button. */
 export function paintSettingsViewControl() {
   for (const b of document.querySelectorAll("#settings-views [data-view]")) {
@@ -354,7 +360,7 @@ export function paintSettingsViewNote(searching = false) {
     const box = emptyState("settings", t("settings.view.empty"), t("settings.view.emptyHint"));
     const start = el("button", "btn-secondary", t("settings.view.startBasic"));
     start.type = "button";
-    start.onclick = () => { startCustomFromBasic(); _settingsViewRedraw(); };
+    start.onclick = () => { startCustomFromBasic(); _settingsViewRedraw(); focusSettingsView(); };
     box.appendChild(start);
     note.replaceChildren(box);
   } else {
@@ -375,13 +381,13 @@ export function paintSettingsViewFoot(count) {
   show.onclick = () => {
     setSettingsView("advanced");
     _settingsViewRedraw();
-    const pressed = document.querySelector('#settings-views [aria-pressed="true"]');
-    if (pressed) pressed.focus();
+    focusSettingsView();
   };
   foot.replaceChildren(el("span", "", tn("settings.view.more", count)), show);
 }
 
-/** Wire the view control. *redraw()* applies the view to the page. */
+/** Wire the view control. *redraw()* applies the view to the page; it also runs when a
+ *  card or a part of one is offered or withdrawn after the page was drawn. */
 export function setupSettingsViews(redraw) {
   _settingsViewRedraw = redraw;
   for (const b of document.querySelectorAll("#settings-views [data-view]")) {
@@ -389,5 +395,12 @@ export function setupSettingsViews(redraw) {
   }
   const edit = $("settings-view-edit");
   if (edit) edit.onclick = () => { setSettingsViewEditing(!_settingsViewEditing); redraw(); };
+  const content = $("settings-content");
+  if (content) {
+    const parts = ".settings-section, [data-view-item], [data-view-with], [data-view-box]";
+    new MutationObserver((changes) => {
+      if (changes.some((c) => c.target.matches(parts) && (c.oldValue === null) === c.target.hidden)) redraw();
+    }).observe(content, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["hidden"] });
+  }
   paintSettingsViewControl();
 }

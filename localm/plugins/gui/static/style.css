@@ -1670,7 +1670,8 @@ pre:hover .canvas-btn { opacity: 1; }
 #settings-content .filter-hidden { display: none !important; }
 /* Stays in view while the page scrolls; the negative offset is the page's own top
    padding. scroll-padding keeps what is scrolled to or focused clear of it. */
-.settings-page { scroll-padding-top: 150px; }
+.settings-page { scroll-padding-top: 120px; }
+@media (max-width: 1180px) { .settings-page { scroll-padding-top: 190px; } }
 .settings-head {
   position: sticky; top: -28px; z-index: 5; background: var(--bg);
   padding-top: 8px; margin-bottom: 12px;

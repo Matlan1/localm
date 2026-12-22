@@ -1608,7 +1608,8 @@ export function clearSettingsFilter() {
 }
 
 /** Show one top-level GROUP: activate every section assigned to it that the view in
- *  force has something in, hide the rest, then highlight its nav link. The Custom
+ *  force has something in, hide the rest, then highlight its nav link. Null, when no
+ *  group has anything to show, leaves only the notes of the view. The Custom
  *  view shows every group on one page and highlights none. Sections stay `.active` in DOM order, so a
  *  group renders its members stacked. Conditionally-hidden members (Updates/Issues
  *  via the `hidden` attribute, the owner-gated keys card via `.sec-hidden`) are
@@ -1741,8 +1742,7 @@ export function buildSettingsNav() {
     nav.appendChild(link);
     if (focused === g.id) link.focus();
   }
-  const target = settingsTargetGroup(content);
-  if (target) showSettingsGroup(target);
+  showSettingsGroup(settingsTargetGroup(content));
 }
 
 // The nav labels are built from the catalog, so they are redrawn when the
@@ -2472,8 +2472,7 @@ export async function refreshSettingsPage() {
   // is deliberately idempotent rather than a replacement for it, because the
   // sections the builders below append need the nav rebuilt once they exist.
   syncSettingsView($("settings-content"));
-  const activeNow = settingsTargetGroup($("settings-content"));
-  if (activeNow) showSettingsGroup(activeNow);
+  showSettingsGroup(settingsTargetGroup($("settings-content")));
 
   // Per-plugin Media (ComfyUI) config: one "Media" section (its own top-level
   // nav group) with a compact managed-ComfyUI panel on top and one subsection
@@ -2659,9 +2658,11 @@ export async function buildMediaSection(form, fields) {
   // coexistence field (comfy_target) it needs to be useful - a compact box of
   // its own, ahead of the three per-plugin boxes.
   const targetField = (fields || []).find(f => f.key === "comfy_target");
-  const managed = el("div", "media-comfy-box");
-  managed.dataset.viewItem = "c:comfy";
-  panel.appendChild(managed);
+  const managedBox = el("div", "media-comfy-box");
+  managedBox.dataset.viewItem = "c:comfy";
+  const managed = el("div");
+  managedBox.appendChild(managed);
+  panel.appendChild(managedBox);
   renderManagedComfyPanel(managed, { targetField });
 
   // SHARED media settings: every remaining visible group="Media" schema field

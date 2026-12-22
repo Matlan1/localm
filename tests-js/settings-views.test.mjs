@@ -281,12 +281,16 @@ test("an unsaved edit stays visible in every view until it is saved", async () =
 });
 
 test("Custom without a tick says what to do and can start from Basic", async () => {
-  const { press, shown, $ } = await setup({ view: "basic" });
+  const { press, shown, $, doc } = await setup({ view: "basic" });
 
   press("custom");
   assert.match($("settings-view-note").textContent, /Nothing chosen yet/);
   assert.equal(shown("f:temperature"), false);
+  assert.equal(doc.querySelectorAll("#settings-content .settings-section.active").length, 0,
+    "no card is left without its settings");
+  assert.equal($("settings-view-foot").hidden, true);
   $("settings-view-note").querySelector("button").click();
+  assert.equal(doc.activeElement.dataset.view, "custom", "the keyboard focus is not lost");
   await drain();
   assert.ok(shown("f:temperature") && shown("f:net_mode") && shown("r:theme"));
   const last = PATCHES[PATCHES.length - 1];
@@ -381,4 +385,19 @@ test("the theme row and the sidebar button change the same theme", async () => {
   assert.equal(doc.documentElement.dataset.theme, "light");
   $("theme-toggle").click();
   assert.equal(row.value, "dark");
+});
+
+test("a part offered after the page was drawn shows in the view it belongs to", async () => {
+  const { shown, $, groups } = await setup({ view: "custom", custom: ["c:app-update"] });
+  $("app-update-block").hidden = true;
+  await drain();
+  assert.equal(groups().includes("system"), false, "nothing to show: no section");
+
+  $("app-parts-block").hidden = false;
+  await drain();
+  assert.ok(groups().includes("system"));
+  assert.ok($("sec-updates").classList.contains("active"));
+  $("app-update-block").hidden = false;
+  await drain();
+  assert.ok(shown("c:app-update"));
 });

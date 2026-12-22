@@ -1067,7 +1067,7 @@
             <div class="settings-section key-warn" id="owner-key-downgrade-warning"
                  data-group="security" hidden></div>
 
-            <section class="card settings-section" id="owner-key-card" data-view-item="c:owner-key-card" data-group="security" data-sec-label="Owner key">
+            <section class="card settings-section" id="owner-key-card" data-group="security" data-view-item="c:owner-key-card" data-sec-label="Owner key">
               <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="key"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.ownerKey.title">Owner key</h3></div></div>
               <div class="sub" data-i18n="settings.ownerKey.intro">The one key that grants full access to this server - the
@@ -1091,7 +1091,7 @@
               <div class="sub" data-i18n="settings.ownerKey.removeHelp">Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected) or Require an API key is on (everyone is refused until a key is set).</div>
             </section>
 
-            <section class="card settings-section" id="keys-card" data-view-item="c:keys-card" data-group="security" data-sec-label="Keys &amp; devices">
+            <section class="card settings-section" id="keys-card" data-group="security" data-view-item="c:keys-card" data-sec-label="Keys &amp; devices">
               <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="key"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.keys.title">Keys &amp; devices</h3></div></div>
               <div class="sub" data-i18n-rich="settings.keys.intro">Mint a named, scope-limited key to pair another device
@@ -1119,7 +1119,7 @@
               <div id="keys-list" class="keys-list"></div>
             </section>
 
-            <section class="card settings-section" id="sec-signin" data-view-item="c:sec-signin" data-group="security" data-sec-label="Sign in on this device">
+            <section class="card settings-section" id="sec-signin" data-group="security" data-view-item="c:sec-signin" data-sec-label="Sign in on this device">
               <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="key"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.signIn.title">Sign in on this device</h3></div></div>
               <div class="sub" data-i18n="settings.signIn.intro">Save an API key on this device (a secure cookie) so you stay signed in.
@@ -1131,7 +1131,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-companion" data-view-item="c:sec-companion" data-group="server" data-sec-label="Companion app">
+            <section class="card settings-section" id="sec-companion" data-group="server" data-view-item="c:sec-companion" data-sec-label="Companion app">
               <div class="card-head"><span class="ic cat-ic cat-cyan" data-icon="web"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.companion.title">Companion app</h3></div></div>
               <div class="sub" data-i18n="settings.companion.help">This app talks only to the server that served it. To use LocaLM on your
@@ -1161,7 +1161,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-server" data-view-item="c:sec-server" data-group="server" data-sec-label="Server controls">
+            <section class="card settings-section" id="sec-server" data-group="server" data-view-item="c:sec-server" data-sec-label="Server controls">
               <div class="card-head"><span class="ic cat-ic cat-cyan" data-icon="refresh"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.server.title">Server controls</h3></div></div>
               <div class="sub" data-i18n="settings.server.help">Control this LocaLM server from here instead of force-closing
@@ -1178,7 +1178,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-instances" data-view-item="c:sec-instances" data-group="server" data-sec-label="Other running instances">
+            <section class="card settings-section" id="sec-instances" data-group="server" data-view-item="c:sec-instances" data-sec-label="Other running instances">
               <div class="card-head"><span class="ic cat-ic cat-cyan" data-icon="folder"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.instances.title">Other running instances</h3></div></div>
               <div class="sub" data-i18n-rich="settings.instances.help">Each <code>localm gui</code>/<code>localm serve</code> you start
@@ -1191,7 +1191,7 @@
               <div id="instances-list"></div>
             </section>
 
-            <section class="card settings-section" id="sec-privacy-data" data-view-item="c:sec-privacy-data" data-group="privacy" data-sec-label="Your data">
+            <section class="card settings-section" id="sec-privacy-data" data-group="privacy" data-view-item="c:sec-privacy-data" data-sec-label="Your data">
               <div class="card-head"><span class="ic cat-ic cat-green" data-icon="memory"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.privacyData.title">Your data</h3></div></div>
               <div class="sub" data-i18n="settings.privacyData.help">Erase every saved conversation: in this browser, and on the server too when the server keeps them. This cannot be undone. Memory facts, generated images, music and video, coder sessions and logs are not touched. In privacy mode the server's conversation store is closed, so conversations it kept earlier stay until you delete them with chat persistence on.</div>
@@ -1204,7 +1204,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-recent-errors" data-view-item="c:sec-recent-errors" data-group="system" data-sec-label="Recent errors">
+            <section class="card settings-section" id="sec-recent-errors" data-group="system" data-view-item="c:sec-recent-errors" data-sec-label="Recent errors">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="warning"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.recentErrors.title">Recent errors</h3></div></div>
               <div class="sub" data-i18n="settings.recentErrors.help">The last five error messages this page showed, newest first. In privacy mode the list is kept only until the page is reloaded.</div>
@@ -1215,7 +1215,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-bugreport" data-view-item="c:sec-bugreport" data-group="system" data-sec-label="Report a bug">
+            <section class="card settings-section" id="sec-bugreport" data-group="system" data-view-item="c:sec-bugreport" data-sec-label="Report a bug">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="send"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.bug.title">Report a bug</h3></div></div>
               <div class="sub" data-i18n="settings.bug.help">Describe what went wrong. We save an editable report to your
@@ -1280,7 +1280,7 @@
                  RELEASED version history is fetched from /api/changelog (which
                  strips the in-progress section) and rendered in the shared modal
                  via the same DOMPurify markdown path as chat. -->
-            <section class="card settings-section" id="sec-feedback" data-view-item="c:sec-feedback" data-group="system" data-sec-label="Feedback">
+            <section class="card settings-section" id="sec-feedback" data-group="system" data-view-item="c:sec-feedback" data-sec-label="Feedback">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="chat"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.feedback.title">Feedback</h3></div></div>
               <div class="sub" data-i18n="settings.feedback.help">Tell us what you think, or ask a question. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
@@ -1321,7 +1321,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-suggestion" data-view-item="c:sec-suggestion" data-group="system" data-sec-label="Suggestion">
+            <section class="card settings-section" id="sec-suggestion" data-group="system" data-view-item="c:sec-suggestion" data-sec-label="Suggestion">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="send"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.suggestion.title">Suggestion</h3></div></div>
               <div class="sub" data-i18n="settings.suggestion.help">Suggest an improvement or a new feature. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
@@ -1362,7 +1362,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-changelog" data-view-item="c:sec-changelog" data-group="system" data-sec-label="Changelog">
+            <section class="card settings-section" id="sec-changelog" data-group="system" data-view-item="c:sec-changelog" data-sec-label="Changelog">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="clock"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.changelog.title">Changelog</h3></div></div>
               <div class="sub" data-i18n="settings.changelog.help">See what changed in each localm release - the full version
@@ -1600,7 +1600,7 @@
                  a claim nothing here measured. The rows are rendered from the
                  endpoint's own `covers` list rather than typed here, so the UI can
                  never fall out of step with what the server actually ran. -->
-            <section class="card settings-section" id="sec-diagnostics" data-view-item="c:sec-diagnostics" data-group="system" data-sec-label="Diagnostics">
+            <section class="card settings-section" id="sec-diagnostics" data-group="system" data-view-item="c:sec-diagnostics" data-sec-label="Diagnostics">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="check"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.diagnostics.title">Diagnostics</h3></div></div>
               <div class="sub" data-i18n-rich="settings.diagnostics.help">Run localm's active self-checks - the same ones
@@ -1623,7 +1623,7 @@
               <div id="model-scan-checks" class="doctor-checks"></div>
             </section>
 
-            <section class="card settings-section" id="sec-issues" data-view-item="c:sec-issues" data-group="system" data-sec-label="Issues" hidden>
+            <section class="card settings-section" id="sec-issues" data-group="system" data-view-item="c:sec-issues" data-sec-label="Issues" hidden>
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="book"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.issues.title">Issues</h3></div></div>
               <div class="sub" data-i18n="settings.issues.help">The reports you sent from this install (read-only) - see
@@ -1634,7 +1634,7 @@
               <div id="issues-list" class="sub"></div>
             </section>
 
-            <section class="card settings-section" id="sec-logs" data-view-item="c:sec-logs" data-group="system" data-sec-label="Logs">
+            <section class="card settings-section" id="sec-logs" data-group="system" data-view-item="c:sec-logs" data-sec-label="Logs">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="file"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.logs.title">Logs</h3></div></div>
               <div class="sub" data-i18n="settings.logs.help">Copy every log file of this running instance into a folder you
@@ -1646,7 +1646,7 @@
               <div id="logs-result" class="sub" role="status" aria-live="polite" hidden></div>
             </section>
 
-            <section class="card settings-section" id="sec-uploads" data-view-item="c:sec-uploads" data-group="system" data-sec-label="Upload files">
+            <section class="card settings-section" id="sec-uploads" data-group="system" data-view-item="c:sec-uploads" data-sec-label="Upload files">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="attach"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.uploads.title">Upload files</h3></div></div>
               <div class="sub" data-i18n-rich="settings.uploads.help">Send files from this device or your phone into localm's

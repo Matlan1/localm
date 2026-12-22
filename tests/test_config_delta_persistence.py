@@ -96,7 +96,8 @@ def test_explicit_non_default_value_is_preserved(config_file):
     c["ctx_auto"] = False                     # falsy user value survives too
     cfg.save_config(c)
     stored = _stored(config_file)
-    assert stored == {"port": 9999, "ctx_auto": False}
+    assert stored == {"port": 9999, "ctx_auto": False,
+                      "config_version": cfg.CURRENT_CONFIG_VERSION}
     assert cfg.load_config()["port"] == 9999
     assert cfg.load_config()["ctx_auto"] is False
 
@@ -146,7 +147,8 @@ def test_nested_user_block_is_written_verbatim(config_file):
 
 def test_update_config_writes_the_delta(config_file):
     cfg.update_config(lambda c: c.update({"n_ctx": 2048}))
-    assert _stored(config_file) == {"n_ctx": 2048}
+    assert _stored(config_file) == {"n_ctx": 2048,
+                                    "config_version": cfg.CURRENT_CONFIG_VERSION}
     # The mutator and return value still see the full merged dict.
     result = cfg.update_config(lambda c: None)
     for key in cfg.DEFAULT_CONFIG:

@@ -2353,14 +2353,17 @@ def _set_keys(stored) -> set:
 
 def _config_for_disk(cfg: dict, written=()) -> dict:
     """The dict config.json stores for *cfg*: its user-set delta (_user_delta), the
-    ``_KEPT_WHEN_SET`` keys in *written*, and the ``model_refs`` of the model names
-    in both."""
+    ``_KEPT_WHEN_SET`` keys in *written*, the ``model_refs`` of the model names in
+    both, and the ``config_version``, which a file written for the first time gets
+    here. Empty when there is nothing to store."""
     from localm import model_ids
     cfg = dict(cfg)
     written = set(written) - _unset_blank_choices(cfg)
     delta = _user_delta(cfg)
     delta.update({k: cfg[k] for k in _KEPT_WHEN_SET.intersection(written) if k in cfg})
     model_ids.attach_refs(delta, model_ids.config_names(delta), model_index())
+    if delta:
+        delta.setdefault(CONFIG_VERSION_KEY, CURRENT_CONFIG_VERSION)
     return delta
 
 
