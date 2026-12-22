@@ -492,13 +492,15 @@ def _failure_place(err: BaseException) -> str:
     place = _localm_frame(err)
     parts = [f"at {place}"] if place else []
     seen = {id(err)}
+    link = err
     while True:
-        err = err.__cause__ or (None if err.__suppress_context__ else err.__context__)
-        if err is None or id(err) in seen:
+        cause = link.__cause__ or (None if link.__suppress_context__ else link.__context__)
+        if cause is None or id(cause) in seen:
             return ", ".join(parts)
-        seen.add(id(err))
-        place = _localm_frame(err)
-        parts.append(f"caused by {type(err).__name__}" + (f" at {place}" if place else ""))
+        seen.add(id(cause))
+        link = cause
+        place = _localm_frame(link)
+        parts.append(f"caused by {type(link).__name__}" + (f" at {place}" if place else ""))
 
 
 def log_job_end(job: Job, err: Optional[BaseException] = None) -> None:
