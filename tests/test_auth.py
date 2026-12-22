@@ -926,24 +926,22 @@ def test_create_key_rag_roots_defaults_to_empty_and_round_trips(auth):
     assert by_name["s"]["rag_roots"] == ["D:/shared/docs", "D:/other"]
 
 
-def test_rag_roots_for_unknown_or_missing_token_is_default(auth):
-    assert auth.rag_roots_for("") == []
-    assert auth.rag_roots_for(None) == []
-    assert auth.rag_roots_for("not-a-real-key") == []
-    assert auth.rag_roots_for("not-a-real-key", default=["fallback"]) == ["fallback"]
+def test_an_unknown_or_missing_token_is_granted_nothing(auth):
+    for token in ("", None, "   ", "not-a-real-key"):
+        assert auth.key_grant(token) is None
 
 
-def test_rag_roots_for_reads_the_stored_list(auth):
+def test_a_grant_carries_the_stored_folder_list(auth):
     made = auth.create_key("s", ["chat"], rag_roots=["D:/shared"])
-    assert auth.rag_roots_for(made["key"]) == ["D:/shared"]
+    assert auth.key_grant(made["key"]).rag_roots == ["D:/shared"]
     plain = auth.create_key("p", ["chat"])
-    assert auth.rag_roots_for(plain["key"]) == []        # legacy/unset -> unrestricted
+    assert auth.key_grant(plain["key"]).rag_roots == []   # legacy/unset -> no per-key limit
 
 
-def test_rag_roots_for_revoked_key_falls_back_to_default(auth):
+def test_a_revoked_key_is_granted_nothing(auth):
     made = auth.create_key("s", ["chat"], rag_roots=["D:/shared"])
     auth.revoke_key(made["id"])
-    assert auth.rag_roots_for(made["key"]) == []          # gone -> the safe default
+    assert auth.key_grant(made["key"]) is None
 
 
 # --------------------------------------------------------------------------- #
@@ -1367,17 +1365,15 @@ def test_create_key_record_shape(auth):
         assert auth.create_key(blank, ["chat"])["name"] == "key"
 
 
-def test_legacy_record_attributes_fall_back_to_the_callers_default(auth):
+def test_a_legacy_record_without_attributes_has_no_host_access(auth):
     _write_keystore(auth, [{"id": "legacy1", "hash": _sha256_hex("legacy-token")}])
-    assert auth.fs_access_for("legacy-token", default="host") == "host"
-    assert auth.rag_roots_for("legacy-token", default=["/srv/docs"]) == ["/srv/docs"]
-    assert auth.verify("legacy-token") == set()
+    grant = auth.key_grant("legacy-token")
+    assert (grant.scopes, grant.fs_access, grant.rag_roots) == (set(), "none", [])
 
 
 def test_fs_access_defaults_to_none(auth):
-    assert auth.fs_access_for("") == "none"
-    assert auth.fs_access_for(None) == "none"
-    assert auth.fs_access_for("unknown-token") == "none"
+    made = auth.create_key("p", ["chat"])
+    assert auth.key_grant(made["key"]).fs_access == "none"
     assert auth.norm_fs_access("bogus") == "none"
 
 

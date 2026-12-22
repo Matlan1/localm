@@ -36,7 +36,7 @@ import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Callable
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from localm.debuglog import logger
 from localm.storeformat import StoreFormatTooNew, check_stamp
@@ -768,9 +768,10 @@ def _load_owner_kdf() -> list:
     derivation aid, not a credential: it holds no plaintext, and nothing
     AUTHENTICATES from it (the owner key is verified by plaintext ct_equal against
     auth.key). The damage is SURFACED and repaired instead of being fatal."""
+    from localm.storekit import retry_refused
     path = owner_kdf_file()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8")))
     except FileNotFoundError:
         return []
     except (OSError, ValueError, RecursionError) as e:
@@ -1097,9 +1098,9 @@ def keystore_readable() -> bool:
 
 def _load_keystore() -> list:
     """The keystore's object entries (any other entry is skipped), or [] when
-    the file is absent, corrupt, or unreadable. For a plain READ - verify(),
-    list_keys(), fs_access_for(), rag_roots_for(), key_hash_live(),
-    scopes_for_key_hash() - failing toward
+    the file is absent, corrupt, or unreadable. A read refused while the file is
+    being replaced is retried. For a plain READ - key_grant(),
+    list_keys(), key_hash_live(), scopes_for_key_hash() - failing toward
     "no match" is the safe direction, so this never needs ``read_ok`` and
     deliberately does NOT go through ``_load_keystore_checked()``/
     ``storekit.read_json_checked()``: that pre-checks ``Path.is_file()``, and
@@ -1107,8 +1108,15 @@ def _load_keystore() -> list:
     test_the_gate_answer_does_not_depend_on_the_filesystem.
     A read-modify-write must use ``_load_keystore_for_write`` instead, which
     refuses rather than silently emptying the store."""
+    from localm.storekit import _warn_unreadable_once, retry_refused
+    path = keystore_file()
     try:
-        data = json.loads(keystore_file().read_text(encoding="utf-8"))
+        data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return []
+    except PermissionError as e:
+        _warn_unreadable_once(path, e)
+        return []
     except (OSError, ValueError, RecursionError):
         return []
     return _keystore_records(data) if isinstance(data, list) else []
@@ -1169,18 +1177,6 @@ def norm_fs_access(level: Optional[str]) -> str:
     return lv if lv in FS_ACCESS_LEVELS else "none"
 
 
-def fs_access_for(token: str, default: str = "none") -> str:
-    """The stored host-filesystem-access level for the key behind *token*, or
-    *default* if the key is unknown or has no level recorded (a legacy key minted
-    before this attribute existed defaults to the safe 'none')."""
-    if not token or not token.strip():
-        return default
-    rec = _find_keystore_record(token.strip(), _load_keystore())
-    if rec is None:
-        return default
-    return norm_fs_access(rec.get("fs_access", default))
-
-
 def norm_rag_roots(roots) -> list:
     """Coerce *roots* to a clean, order-preserving, de-duplicated list of
     folder-path strings for a key's per-key RAG-indexing allowlist; anything
@@ -1205,23 +1201,6 @@ def norm_rag_roots(roots) -> list:
             seen.add(r)
             out.append(r)
     return out
-
-
-def rag_roots_for(token: str, default: Optional[list] = None) -> list:
-    """The stored per-key RAG-indexing folder allowlist for the key behind
-    *token*, or *default* (``[]`` if not given) if the key is unknown or has no
-    list recorded. A legacy key minted before this attribute existed, and any
-    key that never had one set, resolves to the safe default of NO per-key
-    restriction - it falls back to the global policy, same "absent means
-    unrestricted-by-this-field" shape as ``fs_access_for``'s legacy default."""
-    if default is None:
-        default = []
-    if not token or not token.strip():
-        return default
-    rec = _find_keystore_record(token.strip(), _load_keystore())
-    if rec is None:
-        return default
-    return norm_rag_roots(rec.get("rag_roots", default))
 
 
 def list_keys() -> list:
@@ -1646,9 +1625,27 @@ def _touch_last_used(key_hash: str) -> None:
         logger.debug("last_used stamp failed (non-fatal): %s", e)
 
 
+class KeyGrant(NamedTuple):
+    """What a presented key may do. *fs_access* is the host filesystem access
+    level; *rag_roots* is the per-key folder limit, empty for no limit of the
+    key's own. An ADMIN key has ``"host"`` and no limit."""
+
+    scopes: set
+    fs_access: str
+    rag_roots: list
+
+
 def verify(presented: Optional[str], *, record_use: bool = True) -> Optional[set]:
-    """Resolve a presented bearer token to the set of scopes it grants, or None
-    if it matches nothing. The owner key grants ADMIN (every scope).
+    """The scopes of :func:`key_grant`, or None if the token matches nothing."""
+    grant = key_grant(presented, record_use=record_use)
+    return None if grant is None else grant.scopes
+
+
+def key_grant(presented: Optional[str], *, record_use: bool = True) -> Optional[KeyGrant]:
+    """Resolve a presented bearer token to what it grants, or None if it matches
+    nothing. The owner key grants ADMIN (every scope). Scopes, filesystem access
+    and folder limit all come from one read of the keystore, so a caller that
+    needs more than the scopes asks here and never reads the key a second time.
 
     *record_use* stamps the key's last_used. Pass False for a check made by the
     key's own minter (not a device presenting it), so the key does not show as
@@ -1659,7 +1656,7 @@ def verify(presented: Optional[str], *, record_use: bool = True) -> Optional[set
     presented = presented.strip()
     owner = get_api_key()
     if ct_equal(presented, owner):
-        return {S.ADMIN}
+        return KeyGrant({S.ADMIN}, "host", [])
     rec = _find_keystore_record(presented, _load_keystore())
     if rec is None:
         return None
@@ -1672,4 +1669,8 @@ def verify(presented: Optional[str], *, record_use: bool = True) -> Optional[set
         _mark_record_alg(rec.get("id"), _ALG_FAST)
     if record_use:
         _touch_last_used(str(rec.get("hash", "")))
-    return set(rec.get("scopes", []))
+    held = set(rec.get("scopes", []))
+    if S.ADMIN in held:
+        return KeyGrant(held, "host", [])
+    return KeyGrant(held, norm_fs_access(rec.get("fs_access", "none")),
+                    norm_rag_roots(rec.get("rag_roots", [])))

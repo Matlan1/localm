@@ -32,7 +32,7 @@ from typing import Optional
 
 from localm.auth import ct_equal
 from localm.debuglog import logger
-from localm.storekit import BEST_EFFORT_LOCK_TIMEOUT
+from localm.storekit import BEST_EFFORT_LOCK_TIMEOUT, retry_refused
 
 # Absolute lifetime matches the browser cookie cap (~400 days). Idle lifetime
 # prunes a session unused for that long. On loopback a fresh session is re-minted
@@ -116,7 +116,7 @@ def _load() -> list:
     hold a JSON list, raises so callers can fail CLOSED (lookup treats a load failure as 'no valid session')."""
     path = sessions_file()
     try:
-        st = path.stat()
+        st = retry_refused(path.stat)
     except FileNotFoundError:
         return []
     except OSError:
@@ -127,7 +127,7 @@ def _load() -> list:
     if _CACHE["mtime"] == key and _CACHE["records"] is not None:
         return _CACHE["records"]
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))  # ValueError on corrupt
+        data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8")))  # ValueError on corrupt
     except RecursionError as e:
         raise ValueError("sessions file is nested too deeply") from e
     if not isinstance(data, list):

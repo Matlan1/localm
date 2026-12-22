@@ -31,6 +31,7 @@ from typing import Optional
 from localm import model_ids
 from localm.config import model_index
 from localm.pathsafe import is_unc_or_device_path
+from localm.storekit import replace_atomic, retry_refused
 
 # Process-wide lock serialising the read-modify-write of jobs.json. The scheduler
 # records results from a worker thread (run_in_executor) while route handlers
@@ -338,7 +339,7 @@ class JobStore:
             return {}, extras    # genuinely absent: an empty store is correct
         raw = None
         try:
-            raw = self._defs_file.read_text(encoding="utf-8")
+            raw = retry_refused(lambda: self._defs_file.read_text(encoding="utf-8"))
             data = json.loads(raw)
         except OSError as e:
             # Unreadable (locked / IO error): do NOT collapse to empty, or the next
@@ -457,7 +458,7 @@ class JobStore:
         # destination is retried only when the first attempt did not happen.
         from localm.config import restrict_file_perms
         ok = restrict_file_perms(tmp)
-        os.replace(tmp, self._defs_file)
+        replace_atomic(tmp, self._defs_file)
         if not ok:
             restrict_file_perms(self._defs_file)
 

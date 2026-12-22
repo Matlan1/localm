@@ -31,7 +31,7 @@ def register(app: FastAPI, ctx) -> None:
         session id). The response body returns the ``csrf`` token (an HMAC of the
         session, NOT a cookie) for the client to send as ``X-CSRF-Token`` on writes.
         401 on a bad key; 400 in open mode (nothing to log into)."""
-        from localm.auth import any_key_configured, verify
+        from localm.auth import any_key_configured, key_grant
         presented = None
         try:
             body = await request.json()
@@ -49,7 +49,7 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(
                 400, "This server runs in open mode (no API key configured); "
                 "there is nothing to log into.")
-        # verify() reads the keystore and can take the cross-process lock on it
+        # key_grant() reads the keystore and can take the cross-process lock on it
         # (last-used stamping, legacy-row marking), so it runs off the event loop.
         def _record_failed():
             from localm import config, mgmt_events
@@ -60,22 +60,17 @@ def register(app: FastAPI, ctx) -> None:
         if not presented:
             await run_in_threadpool(_record_failed)
             raise HTTPException(401, "Invalid API key")
-        held = await run_in_threadpool(verify, presented)
-        if held is None:
+        grant = await run_in_threadpool(key_grant, presented)
+        if grant is None:
             await run_in_threadpool(_record_failed)
             raise HTTPException(401, "Invalid API key")
         # Mint an OPAQUE server-side session; the cookie carries the session id,
         # never the raw key. The scope/identity/fs-access snapshot is taken now, so
         # the session stays valid across a key roll.
-        from localm import scopes as S
-        from localm.auth import _hash_key, _is_owner_key, fs_access_for, rag_roots_for
+        from localm.auth import _hash_key, _is_owner_key
+        held, fs, rag_roots = grant
 
         def _snapshot():
-            fs = "host" if S.ADMIN in held else fs_access_for(presented, "none")
-            # Same "owner is never confined by a per-credential field" shape as
-            # fs: an ADMIN session snapshots [] (unrestricted), never a stored
-            # per-key list, exactly like effective_rag_roots resolves it live.
-            rag_roots = [] if S.ADMIN in held else rag_roots_for(presented, [])
             # Record WHETHER THE OWNER KEY minted this session, while that is
             # still provable. key_hash freezes the key's VALUE, and an owner-key
             # roll leaves sessions alive, so afterwards the frozen hash matches
@@ -84,11 +79,11 @@ def register(app: FastAPI, ctx) -> None:
             # compare against the live owner key: a POSITIVE proof that reads no
             # keystore, so a corrupt auth.json cannot flip it, and holding ADMIN
             # cannot earn it.
-            return (fs, rag_roots, _hash_key(presented), _is_owner_key(presented))
+            return (_hash_key(presented), _is_owner_key(presented))
 
-        # The keystore reads and the owner key's scrypt derivation (which can
-        # write auth.kdf.json under its cross-process lock) run off the event loop.
-        fs, rag_roots, key_hash, owner_key_minted = await run_in_threadpool(_snapshot)
+        # The owner key's scrypt derivation (which can write auth.kdf.json under
+        # its cross-process lock) runs off the event loop.
+        key_hash, owner_key_minted = await run_in_threadpool(_snapshot)
         sid = await run_in_threadpool(
             lambda: _hs.start_session(request, response, scopes=held,
                                       key_hash=key_hash, fs_access=fs,

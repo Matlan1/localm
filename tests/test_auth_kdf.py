@@ -159,7 +159,7 @@ def test_legacy_keystore_record_verifies_and_is_upgraded_in_place(auth):
     assert upgraded["hash"] == _sha256(token)      # the digest itself is unchanged
     # ...and it still verifies after the rewrite.
     assert auth.verify(token) == {"chat"}
-    assert auth.fs_access_for(token) == "none"
+    assert auth.key_grant(token).fs_access == "none"
 
 
 def test_an_install_that_never_reauthenticates_is_not_touched(auth):

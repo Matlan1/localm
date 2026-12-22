@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Callable, Collection, Optional
 
 from localm.debuglog import logger
+from localm.storekit import retry_refused
 from localm.procid import (  # noqa: F401  (re-exported: callers use instances.<name>)
     darwin_host_uuid,
     host_id,
@@ -270,13 +271,18 @@ def register_hold_marker(home: Path, *, instance_id: str, port: int,
 
 def list_hold_markers(home: Path) -> list[dict]:
     """Readable hold markers of LIVE isolated servers (each gains ``alive``).
-    A marker whose process is gone, or that is unreadable, is removed."""
+    A marker whose process is gone, or whose content is unusable, is removed; one
+    that cannot be read is kept and left out."""
     d = run_dir(home)
     if not d.is_dir():
         return []
     out: list[dict] = []
     for f in sorted(d.glob("*.hold")):
-        entry = read_entry(f)
+        try:
+            entry = _load_entry(f)
+        except OSError as e:
+            logger.warning("hold marker %s kept: it could not be read (%s)", f, e)
+            continue
         living = False
         if entry is not None:
             try:
@@ -383,18 +389,28 @@ def read_entry(path) -> Optional[dict]:
     They cost nothing on the normal missing-file path, which returns before
     reaching them."""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
+        return _load_entry(path)
+    except OSError as e:
+        logger.warning("registry entry %s unreadable: %s (%s)",
+                       path, e, _describe_unreadable(path))
+        return None
+
+
+def _load_entry(path) -> Optional[dict]:
+    """The entry in *path*, or None for a missing file or unusable content.
+    Raises ``OSError`` for a file that is there and cannot be read."""
+    try:
+        data = json.loads(retry_refused(lambda: Path(path).read_text(encoding="utf-8")))
     except FileNotFoundError:
         return None  # missing entry is the normal case; do not log
     except UnicodeDecodeError:
         raise
-    except (ValueError, OSError, RecursionError) as e:
-        # Surface (not silence) a corrupt/permission-denied entry before it gets
-        # treated as missing and potentially reaped while the process is live.
+    except (ValueError, RecursionError) as e:
+        # Surface (not silence) a corrupt entry before it is reaped.
         logger.warning("registry entry %s unreadable: %s (%s)",
                        path, e, _describe_unreadable(path))
         return None
+    return data if isinstance(data, dict) else None
 
 
 def list_entries(home: Path) -> list[dict]:
@@ -666,7 +682,7 @@ def kill_pid(pid: int, *, timeout: float = STOP_TIMEOUT_S,
 def reap_stale(home: Path, *, self_id: Optional[str] = None,
                is_alive: Optional[Callable[[dict], bool]] = None) -> list[str]:
     """Remove registry entries for processes that are gone (or whose file is
-    corrupt). Never reaps *self_id* or a live entry. Returns the instance_ids
+    corrupt). Never reaps *self_id*, a live entry or a file it cannot read. Returns the instance_ids
     removed. *is_alive* lets a caller swap in a /whoami handshake; the default
     keeps an entry unless :func:`entry_process_state` reports ``"gone"`` or
     ``"stale"`` (a live pid whose start identity differs from the recorded
@@ -677,9 +693,13 @@ def reap_stale(home: Path, *, self_id: Optional[str] = None,
     alive = is_alive or (lambda e: entry_process_state(e)[0] not in ("gone", "stale"))
     removed: list[str] = []
     for f in sorted(d.glob("*.json")):
-        entry = read_entry(f)
+        try:
+            entry = _load_entry(f)
+        except OSError as e:
+            logger.warning("registry entry %s kept: it could not be read (%s)", f, e)
+            continue
         if entry is None:
-            # Corrupt/unreadable -> remove (no owner can be established).
+            # Corrupt -> remove (no owner can be established).
             try:
                 f.unlink()
                 removed.append(f.stem)

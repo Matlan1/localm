@@ -25,9 +25,11 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Callable, Iterable, Optional, TypeVar
 
 from localm import procid, sysprog
+
+_T = TypeVar("_T")
 
 logger = logging.getLogger("localm")
 
@@ -608,6 +610,22 @@ def _transient_backoff(attempt: int) -> None:
     """Sleep before the next retry, escalating linearly to a cap so a lock that
     lingers on a busy machine is ridden out without a hot spin."""
     time.sleep(min(_REPLACE_BACKOFF * (attempt + 1), _REPLACE_BACKOFF_CAP))
+
+
+def retry_refused(step: Callable[[], _T]) -> _T:
+    """``step()``, retried with a bounded backoff (about 1 s in all) while a
+    transient Windows ``PermissionError`` refuses it: another process replacing
+    the file or holding it open. Every read of a file that is replaced while it
+    can be read goes through this. The last refusal, any refusal on POSIX and
+    every other error are raised."""
+    for attempt in range(_REPLACE_RETRIES - 1):
+        try:
+            return step()
+        except PermissionError as e:
+            if not _is_transient_permission_error(e):
+                raise
+            _transient_backoff(attempt)
+    return step()
 
 
 def _is_transient_permission_error(e: OSError) -> bool:

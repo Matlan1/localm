@@ -44,8 +44,9 @@ def _engine():
     return engine
 
 
-def _slow_verify(result):
-    """A ``verify`` stand-in that takes BLOCK_S and records the thread it ran on."""
+def _slow_key_grant(held):
+    """A ``key_grant`` stand-in granting *held* (None grants nothing). It takes
+    BLOCK_S and records the thread it ran on."""
     calls = []
 
     def fake(presented, **_kw):
@@ -56,7 +57,7 @@ def _slow_verify(result):
             on_loop = False
         calls.append(on_loop)
         time.sleep(BLOCK_S)
-        return result
+        return None if held is None else auth.KeyGrant(held, "host", [])
 
     return fake, calls
 
@@ -102,8 +103,8 @@ def keyed_app():
 
 
 def test_session_login_verifies_off_the_event_loop(keyed_app):
-    fake, calls = _slow_verify({scopes.ADMIN})
-    with patch.object(auth, "verify", fake):
+    fake, calls = _slow_key_grant({scopes.ADMIN})
+    with patch.object(auth, "key_grant", fake):
         waited, resp = asyncio.run(_request_with_a_concurrent_coroutine(
             keyed_app, "POST", "/api/session", json={"key": SECRET}))
     assert calls == [False], (
@@ -116,8 +117,8 @@ def test_session_login_verifies_off_the_event_loop(keyed_app):
 def test_surface_mount_verifies_off_the_event_loop(keyed_app):
     # verify -> None, so the route answers 403 without mounting anything; the
     # point is only where the call ran.
-    fake, calls = _slow_verify(None)
-    with patch.object(auth, "verify", fake):
+    fake, calls = _slow_key_grant(None)
+    with patch.object(auth, "key_grant", fake):
         waited, resp = asyncio.run(_request_with_a_concurrent_coroutine(
             keyed_app, "POST", "/v1/surfaces/gui",
             headers={"Authorization": "Bearer not-the-attach-token"}))
@@ -138,7 +139,7 @@ def test_pairing_qr_for_a_minted_key_verifies_off_the_event_loop():
     endpoint = next(r.endpoint for r in app.routes
                     if getattr(r, "path", None) == "/api/pairing/qr"
                     and "POST" in r.methods)
-    fake, calls = _slow_verify(None)
+    fake, calls = _slow_key_grant(None)    # its None is also what verify() answers
 
     async def drive():
         ticks = []
@@ -179,8 +180,8 @@ def test_pairing_qr_for_a_minted_key_verifies_off_the_event_loop():
 def test_a_scope_gated_route_also_verifies_off_the_event_loop(keyed_app):
     """The control: a route gated by the sync ``require_scope`` dependency was
     already safe, so the probe above must report the same answer for it."""
-    fake, calls = _slow_verify({scopes.ADMIN})
-    with patch.object(auth, "verify", fake):
+    fake, calls = _slow_key_grant({scopes.ADMIN})
+    with patch.object(auth, "key_grant", fake):
         waited, resp = asyncio.run(_request_with_a_concurrent_coroutine(
             keyed_app, "GET", "/v1/models",
             headers={"Authorization": f"Bearer {SECRET}"}))
@@ -208,7 +209,8 @@ def _slow_recorder(result):
 
 def test_session_login_derives_the_key_identity_off_the_event_loop(keyed_app):
     fake_hash, calls = _slow_recorder("a" * 64)
-    with patch.object(auth, "verify", lambda presented: {scopes.ADMIN}), \
+    grant = auth.KeyGrant({scopes.ADMIN}, "host", [])
+    with patch.object(auth, "key_grant", lambda presented: grant), \
             patch.object(auth, "_hash_key", fake_hash):
         waited, resp = asyncio.run(_request_with_a_concurrent_coroutine(
             keyed_app, "POST", "/api/session", json={"key": SECRET}))
