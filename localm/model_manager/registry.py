@@ -17,6 +17,7 @@ import zlib
 from contextlib import ExitStack
 from contextlib import contextmanager
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from pathlib import PurePosixPath
@@ -2203,11 +2204,12 @@ def relocate_model(name: str, new_path: str) -> bool:
     # Atomic read-modify-write: the named entry and every alias on the same old
     # file are re-pointed together.
     def _apply(r: dict) -> None:
+        own = _own_places([new_path], r)[new_path]
         for key, e in r.items():
             if not isinstance(e, dict):
                 continue
             if key == name or _same_file(e.get("path")):
-                e["path"] = new_path
+                _set_path(e, new_path, own)
                 e.pop("missing", None)
     _mm.update_registry(_apply)
     # p: the caller-supplied, now-validated new_path, resolved - a real
@@ -2822,38 +2824,69 @@ def _register(
         from . import removal
         if removal.linked_models_folder() is not None and removal.is_ours(path, reg):
             entry["placed"] = True
+        _note_found(entry, path)
         reg[name] = entry
     _mm.update_registry(_put)
 
 
 def mark_placed(paths: Iterable[Path]) -> None:
-    """Set ``placed`` on every entry whose path is one of *paths*, and ``mmproj_placed`` where
-    its projector is: localm copied, moved or extracted them into the models folder. A failure is logged; the model then
-    counts as one that was only found there (:func:`removal.is_ours`)."""
+    """Set ``placed`` on every entry whose path is one of *paths*, and ``mmproj_placed`` to
+    the path of its projector when that is one: localm copied, moved or extracted them into
+    the models folder. A failure is logged; the model then counts as one that was only found
+    there (:func:`removal.is_ours`)."""
     try:
         there = {os.path.normcase(str(Path(p).resolve())) for p in paths}
 
         def _apply(reg: dict) -> None:
             for entry in reg.values():
-                for field, mark in (("path", "placed"), ("mmproj", "mmproj_placed")):
+                for field in ("path", "mmproj"):
                     epath = _entry_path(entry, field)
-                    if epath is not None and os.path.normcase(str(Path(epath).resolve())) in there:
-                        entry[mark] = True
+                    if epath is None or os.path.normcase(str(Path(epath).resolve())) not in there:
+                        continue
+                    if field == "path":
+                        entry["placed"] = True
+                    else:
+                        entry["mmproj_placed"] = epath
         if there:
             _mm.update_registry(_apply)
     except (OSError, ValueError, TimeoutError) as e:
         logger.warning("could not record which models localm put into the models folder: %s", e)
 
 
-def mark_found(path: Path) -> None:
-    """Set ``placed`` to False on every entry of the model *path*: a pull found files there
-    that localm did not write, so the download named as its source does not make the model
-    localm's own (:func:`removal.is_ours`). An entry marked as placed keeps that."""
-    def _apply(reg: dict) -> None:
-        for n in find_aliases_by_path(path, reg):
-            if isinstance(reg.get(n), dict) and reg[n].get("placed") is not True:
-                reg[n]["placed"] = False
-    _mm.update_registry(_apply)
+_FOUND: ContextVar[Optional[str]] = ContextVar("localm_found_model", default=None)
+
+
+@contextmanager
+def registering_found(path: Path):
+    """While this is open, an entry that is written for the model *path* gets ``placed``
+    False in the same write: a pull found files there that localm did not write, so the
+    download named as its source does not make the model localm's own
+    (:func:`removal.is_ours`). An entry marked as placed keeps that."""
+    token = _FOUND.set(os.path.normcase(str(Path(path).resolve())))
+    try:
+        yield
+    finally:
+        _FOUND.reset(token)
+
+
+def _note_found(entry: dict, path: Path) -> None:
+    if (_FOUND.get() == os.path.normcase(str(Path(path).resolve()))
+            and entry.get("placed") is not True):
+        entry["placed"] = False
+
+
+def _own_places(paths: Iterable[str], reg: dict) -> dict:
+    """``{path: whether localm put what is there}`` for *paths*, by the entries in *reg*."""
+    from .removal import is_ours
+    return {p: is_ours(Path(p), reg) for p in paths}
+
+
+def _set_path(entry: dict, path: str, own: bool) -> None:
+    """Point *entry* at *path*. With *own* False what makes its old file localm's own does
+    not count for the new one."""
+    if not own and entry.get("path") != path:
+        entry["placed"] = False
+    entry["path"] = path
 
 
 def record_files(folder: Path, names: Sequence[str]) -> None:
@@ -3780,6 +3813,7 @@ def _repoint_references(moved: dict) -> None:
     projectors: list[str] = []
 
     def _repoint(reg: dict) -> None:
+        own = _own_places(moved.values(), reg)
         paths.clear()
         projectors.clear()
         for entry_name, entry in reg.items():
@@ -3795,7 +3829,10 @@ def _repoint_references(moved: dict) -> None:
                 except OSError:
                     continue
                 if new is not None and value != new:
-                    entry[field] = new
+                    if field == "path":
+                        _set_path(entry, new, own[new])
+                    else:
+                        entry[field] = new
                     changed.append(entry_name)
 
     _mm.update_registry(_repoint)
@@ -4684,6 +4721,7 @@ def _register_with_dedup(
                 if not isinstance(e, dict):
                     return
                 e["source"] = source
+                _note_found(e, p)
                 for key, value in (("revision", revision), ("commit", commit)):
                     if value:
                         e[key] = value

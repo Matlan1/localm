@@ -1648,13 +1648,14 @@ def _revision_record_differs(model_name: str, revision: "Optional[HfRevision]") 
 @contextlib.contextmanager
 def _files_found(dest: Path, found: bool):
     """Around registering the model *dest*, with *found* True when the pull did not write
-    all of its files itself: unless *dest* is localm's own already, its entries then say so
-    (``registry.mark_found``)."""
+    all of its files itself: unless *dest* is localm's own already, its entry then says so
+    (``registry.registering_found``)."""
     from .removal import is_ours
-    foreign = found and not is_ours(dest)
-    yield
-    if foreign:
-        _mm.mark_found(dest)
+    if found and not is_ours(dest):
+        with _mm.registering_found(dest):
+            yield
+    else:
+        yield
 
 
 def _claim_is_ours(dest: Path) -> bool:

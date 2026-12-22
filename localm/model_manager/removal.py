@@ -144,7 +144,8 @@ _DOWNLOADED = ("hf:", "civitai:", "http://", "https://", "setup-embeddings")
 def is_ours(path: Path, reg: Optional[dict] = None) -> bool:
     """Whether localm put the model *path* into the models folder, by what the list says:
     an entry (also of a kept model) names a download as its source or carries ``placed``.
-    ``placed`` False says that a pull found files localm had not written.
+    ``placed`` False says that localm did not write what is there: a pull found it, or the
+    entry was pointed at it.
     A projector counts too when localm brought it in with its model or recorded where it
     downloaded it from. A model the
     scan only found there is not."""
@@ -157,7 +158,7 @@ def is_ours(path: Path, reg: Optional[dict] = None) -> bool:
         loaded = (entry.get("placed") is not False
                   and str(entry.get("source", "")).startswith(_DOWNLOADED))
         for key, ours in (("path", loaded or entry.get("placed") is True),
-                            ("mmproj", entry.get("mmproj_placed") is True)):
+                          ("mmproj_placed", True)):
             there = _mm._entry_path(entry, key) if ours else None
             with suppress(OSError, ValueError):
                 if there is not None and _norm(Path(there).resolve()) == want:
@@ -532,7 +533,10 @@ def remove(names: Iterable[str], *, delete_files: bool = False,
     saw: with another one nothing happens and :class:`PlanChanged` is raised. A model
     that cannot be deleted stays listed and is named in ``failed``; the others go on."""
     names = list(dict.fromkeys(names))
-    model_store.fix_names(_mm.load_registry())
+    try:
+        model_store.fix_names(_mm.load_registry())
+    except OSError as e:
+        raise RemovalError(f"Not removed: {', '.join(names)}. {e}") from e
     p = plan(names)
     if expect is not None and p.id != expect:
         raise PlanChanged("The model files or names changed since this was shown. Nothing was "
@@ -575,7 +579,10 @@ def _settle_replacements(p: RemovalPlan) -> dict:
     refused = {}
     for m in p.models:
         if m.outcome == DELETE and root in m.path.resolve().parents:
-            why = _removal_refused(m.path.resolve())
+            try:
+                why = _removal_refused(m.path.resolve())
+            except OSError as e:
+                why = str(e)
             if why is not None:
                 refused[m.name] = why
     return refused

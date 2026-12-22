@@ -405,13 +405,25 @@ def test_a_model_kept_under_another_name_says_so(home):
     first = gguf(home / "models" / "z" / "m.gguf")
     mm._register("m", first)
     rm("m")
-    mm._register("other", gguf(home / "models" / "a" / "x.gguf"))
-    mm.rename_model("other", "m")
-    model_store.update(lambda d: d["kept"].update(
-        {k: {**r, "name": "m"} for k, r in d["kept"].items()}))
+    first.write_bytes(first.read_bytes() + b"other")
+    second = gguf(home / "models" / "a" / "x.gguf")
+    mm._register("m", second)
     result = rm("m")
-    by_name = {k["name"]: k["path"].name for k in removal.kept_list()}
-    assert by_name == {"m-2": "m.gguf", "m": "x.gguf"}, result.output
+    [kept] = [k for k in removal.kept_list() if k["path"] == second]
+    assert kept["name"] == "m-2"
+    assert "kept under the name m-2" in " ".join(result.output.split())
+
+
+def test_a_busy_memory_is_said_when_a_kept_name_has_to_be_written_down(home, monkeypatch):
+    _old, new = _kept_and_listed(home)
+
+    def refuse(_change):
+        raise TimeoutError("model-files.json is locked")
+    monkeypatch.setattr(model_store, "update", refuse)
+    result = rm("m")
+    assert result.exit_code == 1 and "Not removed: m. model-files.json is locked" in result.output
+    assert "unexpected error" not in result.output
+    assert new.exists() and names() == {"m"}
 
 
 def test_two_kept_models_of_one_name_are_both_reachable(home):
@@ -730,6 +742,52 @@ def test_a_projector_brought_in_with_its_model_goes_with_it(linked, tmp_path):
     assert list(linked.rglob("*.gguf")) == []
 
 
+@pytest.mark.parametrize("how", ["attach", "attach_and_back"])
+def test_another_projector_attached_later_is_not_localms_own(linked, tmp_path, how):
+    gguf(tmp_path / "src" / "mmproj-v.gguf", "clip")
+    gguf(tmp_path / "src" / "v.gguf")
+    assert mm.add_local(str(tmp_path / "src"), store="copy")
+    [own] = linked.rglob("mmproj-v.gguf")
+    other = gguf(linked / "app" / "mmproj-user.gguf", "clip")
+    for proj in (other, own) if how == "attach_and_back" else (other,):
+        ok, said = mm.attach_mmproj("v", str(proj))
+        assert ok, said
+    assert rm("v", "--delete-files").exit_code == 0
+    assert not list(linked.rglob("v.gguf")) and other.exists()
+    assert own.exists() is (how == "attach")
+
+
+@pytest.mark.parametrize("source", ["hf:o/r", "copied"])
+def test_a_model_pointed_at_another_file_does_not_make_that_localms_own(linked, tmp_path, source):
+    other = gguf(linked / "app" / "other.gguf")
+    if source == "copied":
+        assert mm.add_local(str(gguf(tmp_path / "src" / "m.gguf")), store="copy")
+    else:
+        mm._register("m", gguf(linked / "m.gguf"), source)
+    mm.alias_model("m", "second")
+    assert mm.relocate_model("m", str(other))
+    rm("m", "second", "--delete-files")
+    assert other.exists() and names() == set()
+
+
+def test_a_model_pointed_at_its_own_file_again_stays_localms_own(linked):
+    path = gguf(linked / "m.gguf")
+    mm._register("m", path, "hf:o/r")
+    assert mm.relocate_model("m", str(path))
+    assert rm("m", "--delete-files").exit_code == 0 and not path.exists()
+
+
+def test_a_moved_model_whose_file_was_there_already_is_not_localms_own(linked, tmp_path):
+    outside = gguf(tmp_path / "src" / "m.gguf")
+    there = linked / "m.gguf"
+    there.write_bytes(outside.read_bytes())
+    mm._register("m", outside, "hf:o/r")
+    assert mm.add_local(str(outside), store="move")
+    assert mm.load_registry()["m"]["path"] == str(there)
+    rm("m", "--delete-files")
+    assert there.exists()
+
+
 def _hub(monkeypatch) -> list:
     from tests.test_cached_download_reverify import _snapshot_hub
     downloaded: list = []
@@ -799,6 +857,24 @@ def test_a_pull_that_wrote_only_some_of_the_files_does_not_own_the_model(linked,
     assert mm.load_registry()["snap"]["placed"] is False
     rm("snap", "--delete-files")
     assert (folder / "config.json").exists() and (folder / "model.safetensors").exists()
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_found_model_is_never_listed_as_a_download_without_saying_so(linked, monkeypatch, listed):
+    folder = _found_repo(linked)
+    _hub(monkeypatch)
+    if listed:
+        mm._register("snap", folder)
+    seen = []
+    real = mm.update_registry
+
+    def watch(change):
+        real(change)
+        seen.append(dict(mm.load_registry().get("snap") or {}))
+    monkeypatch.setattr(mm, "update_registry", watch)
+    assert mm._pull_hf_snapshot("o/r", "snap")
+    downloads = [e for e in seen if str(e.get("source", "")).startswith("hf:")]
+    assert downloads and all(e.get("placed") is False for e in downloads), seen
 
 
 def test_marking_all_models_covers_what_is_there_now_and_nothing_later(linked):
