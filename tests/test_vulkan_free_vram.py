@@ -39,6 +39,7 @@ def card(monkeypatch):
                         lambda: state["devices"])
     monkeypatch.setattr(_card_usage, "_dedicated_by_adapter", lambda: state["dedicated"])
     monkeypatch.setattr(_card_usage, "_devices", [])
+    monkeypatch.setattr(_card_usage, "_listed", None)
     monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising=False)
     return state
 
@@ -82,6 +83,13 @@ def test_the_visible_devices_list_renumbers_cards_of_one_name(card, monkeypatch)
     monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "2,0")
     got = _card_usage.count_every_process(devices)
     assert [d["free"] for d in got] == [CARD - 12 * GIB, CARD - 2 * GIB]
+
+
+def test_an_unsupported_gpu_of_another_name_does_not_shift_the_cards(card):
+    devices = _two_alike(card)
+    card["devices"].insert(0, VulkanDevice("Old card", DISCRETE, "old"))
+    got = _card_usage.count_every_process(devices)
+    assert [d["free"] for d in got] == [CARD - 2 * GIB, CARD - 12 * GIB]
 
 
 def test_a_card_of_one_name_is_found_whatever_its_number(card):
@@ -163,6 +171,16 @@ def test_an_adapter_with_no_dedicated_memory_counts_its_shared_usage(card):
     card["dedicated"]["a"] = 0
     [got] = _card_usage.count_every_process([_device(free=CARD)])
     assert got["free"] == CARD - 3 * GIB
+
+
+def test_a_card_that_cannot_be_matched_does_not_list_the_devices_each_time(card, monkeypatch):
+    card["devices"] = [VulkanDevice("Card", DISCRETE, None)]
+    listings = []
+    monkeypatch.setattr(_card_usage, "_vulkan_physical_devices",
+                        lambda: listings.append(1) or card["devices"])
+    for _ in range(3):
+        _card_usage.count_every_process([_device()])
+    assert len(listings) == 1
 
 
 def _loader_stub(devices, mem=(RAW, CARD), who=("Vulkan0", "Card")):

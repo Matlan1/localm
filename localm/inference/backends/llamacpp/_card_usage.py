@@ -18,8 +18,10 @@ from typing import NamedTuple, Optional
 # dedicated memory computes in memory it shares with the system.
 SHARED_MEMORY_RATIO = 2
 
-# The machine's Vulkan devices as last listed.
+# The machine's Vulkan devices as last listed, and the adapter LUIDs the
+# counters named at that listing.
 _devices: list = []
+_listed: Optional[frozenset] = None
 
 _VK_DEVICE_INTEGRATED = 1
 _VK_DEVICE_DISCRETE = 2
@@ -74,37 +76,38 @@ def _dedicated_by_adapter() -> dict:
     return {r[4]: int(r[2]) for r in rows}
 
 
+class _App(ctypes.Structure):
+    _fields_ = [("sType", ctypes.c_int), ("pNext", ctypes.c_void_p),
+                ("name", ctypes.c_char_p), ("version", ctypes.c_uint32),
+                ("engine", ctypes.c_char_p), ("engine_version", ctypes.c_uint32),
+                ("api", ctypes.c_uint32)]
+
+class _Create(ctypes.Structure):
+    _fields_ = [("sType", ctypes.c_int), ("pNext", ctypes.c_void_p),
+                ("flags", ctypes.c_uint32), ("app", ctypes.POINTER(_App)),
+                ("layer_count", ctypes.c_uint32), ("layers", ctypes.c_void_p),
+                ("extension_count", ctypes.c_uint32), ("extensions", ctypes.c_void_p)]
+
+class _Id(ctypes.Structure):
+    _fields_ = [("sType", ctypes.c_int), ("pNext", ctypes.c_void_p),
+                ("device_uuid", ctypes.c_ubyte * 16), ("driver_uuid", ctypes.c_ubyte * 16),
+                ("luid", ctypes.c_ubyte * 8), ("node_mask", ctypes.c_uint32),
+                ("luid_valid", ctypes.c_uint32)]
+
+class _Properties(ctypes.Structure):
+    _fields_ = [("sType", ctypes.c_int), ("pNext", ctypes.c_void_p),
+                ("api", ctypes.c_uint32), ("driver", ctypes.c_uint32),
+                ("vendor", ctypes.c_uint32), ("device", ctypes.c_uint32),
+                ("kind", ctypes.c_int), ("name", ctypes.c_char * 256),
+                ("_rest", ctypes.c_ubyte * 2048)]
+
+
 def _vulkan_physical_devices() -> list:
     """The :class:`VulkanDevice` entries of the Vulkan loader, in its own
     enumeration order; [] off Windows, without ``vulkan-1.dll`` or when a call
     fails."""
     if sys.platform != "win32":
         return []
-
-    class _App(ctypes.Structure):
-        _fields_ = [("sType", ctypes.c_int), ("pNext", ctypes.c_void_p),
-                    ("name", ctypes.c_char_p), ("version", ctypes.c_uint32),
-                    ("engine", ctypes.c_char_p), ("engine_version", ctypes.c_uint32),
-                    ("api", ctypes.c_uint32)]
-
-    class _Create(ctypes.Structure):
-        _fields_ = [("sType", ctypes.c_int), ("pNext", ctypes.c_void_p),
-                    ("flags", ctypes.c_uint32), ("app", ctypes.POINTER(_App)),
-                    ("layer_count", ctypes.c_uint32), ("layers", ctypes.c_void_p),
-                    ("extension_count", ctypes.c_uint32), ("extensions", ctypes.c_void_p)]
-
-    class _Id(ctypes.Structure):
-        _fields_ = [("sType", ctypes.c_int), ("pNext", ctypes.c_void_p),
-                    ("device_uuid", ctypes.c_ubyte * 16), ("driver_uuid", ctypes.c_ubyte * 16),
-                    ("luid", ctypes.c_ubyte * 8), ("node_mask", ctypes.c_uint32),
-                    ("luid_valid", ctypes.c_uint32)]
-
-    class _Properties(ctypes.Structure):
-        _fields_ = [("sType", ctypes.c_int), ("pNext", ctypes.c_void_p),
-                    ("api", ctypes.c_uint32), ("driver", ctypes.c_uint32),
-                    ("vendor", ctypes.c_uint32), ("device", ctypes.c_uint32),
-                    ("kind", ctypes.c_int), ("name", ctypes.c_char * 256),
-                    ("_rest", ctypes.c_ubyte * 2048)]
 
     try:
         vk = ctypes.WinDLL("vulkan-1")
@@ -151,56 +154,50 @@ def _vulkan_physical_devices() -> list:
         return []
 
 
-def adapter_of(devices: list, index: int, description: str) -> Optional[str]:
-    """The adapter LUID of ggml device ``Vulkan<index>`` named *description*
-    among *devices* (:func:`_vulkan_physical_devices`): the one adapter of that
-    name, or, with several, the device ggml numbers *index* (the
-    ``GGML_VK_VISIBLE_DEVICES`` list when set, else the GPUs in enumeration
-    order, one per adapter). None when neither names one."""
-    named = {d.luid for d in devices if d.name == description}
-    if len(named) == 1:
-        return next(iter(named))
+def adapter_of(devices: list, ordinal: int, description: str) -> Optional[str]:
+    """The adapter LUID of the ggml Vulkan device that is number *ordinal*
+    (from 0) among those named *description*, from *devices*
+    (:func:`_vulkan_physical_devices`): the GPUs ggml-vulkan takes, being the
+    ``GGML_VK_VISIBLE_DEVICES`` list when set, else every discrete and
+    integrated device in enumeration order, one per adapter. None when there is
+    no such device or its driver reports no LUID."""
     listed = os.environ.get("GGML_VK_VISIBLE_DEVICES")
     if listed is not None:
         picks = [int(p) for p in listed.replace(",", " ").split() if p.isdigit()]
-        order = [devices[p] for p in picks if p < len(devices)]
+        taken = [devices[p] for p in picks if p < len(devices)]
     else:
-        order, seen = [], set()
+        taken, seen = [], set()
         for d in devices:
-            if d.kind in (_VK_DEVICE_DISCRETE, _VK_DEVICE_INTEGRATED) and d.luid not in seen:
+            if d.kind in (_VK_DEVICE_DISCRETE, _VK_DEVICE_INTEGRATED) and (
+                    d.luid is None or d.luid not in seen):
                 seen.add(d.luid)
-                order.append(d)
-    if index < len(order) and order[index].name == description:
-        return order[index].luid
-    return None
+                taken.append(d)
+    named = [d.luid for d in taken if d.name == description]
+    return named[ordinal] if ordinal < len(named) else None
 
 
 def used_by_every_process(cards: dict) -> dict:
     """``{key: bytes}`` of the memory every process holds on each card of
-    *cards* (``{key: (ggml Vulkan index, description, runtime total)}``), from
+    *cards* (``{key: (number among the devices of that description,
+    description, runtime total)}``), from
     Windows' adapter memory counters of the card's adapter (:func:`adapter_of`):
     its dedicated usage, plus its shared usage for a card that computes in
     shared memory (:data:`SHARED_MEMORY_RATIO`). A card with no such adapter or
     counter, or whose adapter's dedicated memory cannot be read, is left out.
     {} off Windows or when the counters cannot be read."""
-    global _devices
+    global _devices, _listed
     from localm import gpu_usage
     rows = gpu_usage.adapter_memory_usage()
     if not rows:
         return {}
-    counted = {r.get("luid") for r in rows}
-
-    def adapters() -> dict:
-        return {key: adapter_of(_devices, index, description)
-                for key, (index, description, _total) in cards.items()}
-
-    found = adapters()
-    if not _devices or any(luid not in counted for luid in found.values()):
-        _devices = _vulkan_physical_devices()
-        found = adapters()
+    counted = frozenset(r.get("luid") for r in rows)
+    if counted != _listed:
+        _devices, _listed = _vulkan_physical_devices(), counted
+    found = {key: adapter_of(_devices, ordinal, description)
+             for key, (ordinal, description, _total) in cards.items()}
     dedicated = None
     used: dict = {}
-    for key, (_index, _description, total) in cards.items():
+    for key, (_ordinal, _description, total) in cards.items():
         mine = [r for r in rows if found[key] is not None and r.get("luid") == found[key]]
         if not mine:
             continue
@@ -228,13 +225,15 @@ def count_every_process(devices: list) -> list:
     platform but Windows, is returned unchanged. Never raises."""
     if sys.platform != "win32":
         return devices
-    wanted = {}
+    wanted, seen = {}, {}
     for i, d in enumerate(devices):
-        if not is_vulkan(d) or not d.get("total"):
+        if not is_vulkan(d):
             continue
-        number = str(d.get("name"))[len("Vulkan"):]
-        wanted[i] = (int(number) if number.isdigit() else 0,
-                     str(d.get("description") or ""), int(d["total"]))
+        description = str(d.get("description") or "")
+        ordinal = seen.get(description, 0)
+        seen[description] = ordinal + 1
+        if d.get("total"):
+            wanted[i] = (ordinal, description, int(d["total"]))
     if not wanted:
         return devices
     try:
@@ -242,7 +241,7 @@ def count_every_process(devices: list) -> list:
     except Exception:
         used = {}
     out = [dict(d) for d in devices]
-    for i, (_index, _description, total) in wanted.items():
+    for i, (_ordinal, _description, total) in wanted.items():
         out[i]["counted"] = i in used
         if i in used:
             out[i]["free"] = max(1, min(int(out[i].get("free") or 0), total - used[i]))
