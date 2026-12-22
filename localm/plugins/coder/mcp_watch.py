@@ -75,7 +75,7 @@ class Watcher:
             if not self._write(f"root {pid} {start} {tree.session}"):
                 return False
             self._told[pid] = set()
-        for key in tree.members - self._told[pid] - {tree.root}:
+        for key in set(tuple(tree.members)) - self._told[pid] - {tree.root}:
             if not self._write(f"member {pid} {key[0]} {key[1]}"):
                 return False
             self._told[pid].add(key)
@@ -84,8 +84,11 @@ class Watcher:
     def _ensure(self) -> bool:
         """Start a watcher unless one runs, and tell a new one every tree.
         Caller must hold ``_lock``."""
-        if self._proc is not None and self._proc.poll() is None:
-            return True
+        if self._proc is not None:
+            if self._proc.poll() is None:
+                return True
+            logger.warning("coder: the MCP process watcher ended (exit code %s); starting "
+                           "another", self._proc.poll())
         try:
             self._proc = subprocess.Popen(
                 [sys.executable, "-P", "-m", procs.WATCHER_MODULE],
@@ -100,8 +103,11 @@ class Watcher:
         return all(self._tell(tree) for tree in list(self._trees.values()))
 
     def report(self, tree: procs.Descendants) -> None:
-        """Tell the watcher the server of *tree* and every member not told yet."""
+        """Tell the watcher the server of *tree* and every member not told yet. A
+        closed tree is not reported."""
         with self._lock:
+            if tree.closed:
+                return
             self._trees[tree.root[0]] = tree
             if self._ensure():
                 self._tell(tree)

@@ -1417,13 +1417,17 @@ class Descendants:
     reused pid is never reached.
 
     What a member left behind when it ended is found too: on Windows because a
-    handle to each member is held until :meth:`close`, so no other process gets
-    its pid; off Windows when the root leads a process group, by that group.
-    Threads may share one object."""
+    handle to each member is held until its children are members, so no other
+    process gets its pid; off Windows when the root leads a process group, by
+    that group. A member that has ended and been looked at is dropped. After
+    :meth:`close` nothing is added. Threads may share one object."""
 
     def __init__(self, root: tuple, session=None) -> None:
+        import threading
         self.root = root
         self.members: set = set()
+        self.closed = False
+        self._lock = threading.Lock()
         self._handles: dict = {}
         self.group = False
         if sys.platform != "win32":
@@ -1442,24 +1446,28 @@ class Descendants:
         self.add(root)
 
     def add(self, key: tuple) -> bool:
-        """Remember the process *key*; False when it already is a member."""
-        if key in self.members:
-            return False
-        self.members.add(key)
-        if sys.platform == "win32":
-            handle = _win_open(key[0], 0x1000)      # QUERY_LIMITED_INFORMATION
-            if handle:
-                row = _win_row(handle)
-                if row != _UNKNOWN and _text(row[1]) == key[1]:
-                    self._handles[key] = handle
-                else:
-                    _win_close(handle)
-        return True
+        """Remember the process *key*; False when it already is a member or the
+        object is closed."""
+        with self._lock:
+            if self.closed or key in self.members:
+                return False
+            self.members.add(key)
+            if sys.platform == "win32":
+                handle = _win_open(key[0], 0x1000)      # QUERY_LIMITED_INFORMATION
+                if handle:
+                    row = _win_row(handle)
+                    if row != _UNKNOWN and _text(row[1]) == key[1]:
+                        self._handles[key] = handle
+                    else:
+                        _win_close(handle)
+            return True
 
     def close(self) -> None:
         """Release what the object holds of the system."""
-        while self._handles:
-            _win_close(self._handles.popitem()[1])
+        with self._lock:
+            self.closed = True
+            while self._handles:
+                _win_close(self._handles.popitem()[1])
 
     def refresh(self) -> None:
         """Add every process that now runs below a member. Raises OSError when the
@@ -1481,18 +1489,39 @@ class Descendants:
                 began = ended.get(row[0])
                 if began is not None and row[1] >= began:
                     add(pid)
-        if self.group and since is not None:
+        # The group is the root's only while no other process has the root's pid.
+        if self.group and since is not None and (
+                root not in table or _text(table[root][1]) == self.root[1]):
+            found = root in table
             for pid, row in table.items():
                 try:
-                    if pid != root and row[1] >= since and os.getpgid(pid) == root:
-                        add(pid)
+                    if pid != root and os.getpgid(pid) == root:
+                        found = True
+                        if row[1] >= since:
+                            add(pid)
                 except OSError:
                     continue
+            if not found:       # an empty group: the number is free for another
+                self.group = False
         while todo:
             above = todo.pop()
             for pid in children.get(above, ()):
                 if pid in table and above in table and _proven(above, pid, table):
                     add(pid)
+        # A member that had ended when the processes were listed starts nothing
+        # more, and what it started is a member now.
+        for key in tuple(self.members):
+            row = table.get(key[0])
+            if key != self.root and (row is None or _text(row[1]) != key[1]) \
+                    and _state(key[0], key[1], table) is False:
+                self._drop(key)
+
+    def _drop(self, key: tuple) -> None:
+        with self._lock:
+            self.members.discard(key)
+            handle = self._handles.pop(key, None)
+            if handle:
+                _win_close(handle)
 
     def doomed(self) -> "builtins.list[tuple]":
         """The running members to end: all but a program that was opened for the

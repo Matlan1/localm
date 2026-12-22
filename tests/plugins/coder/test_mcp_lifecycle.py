@@ -5,6 +5,7 @@ with real stand-in servers as child processes. No child opens a window.
 """
 
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -667,3 +668,133 @@ def test_an_update_lets_the_watcher_end_what_a_crashed_server_left(tmp_path):
                 p.kill()
         if child:
             _end(child)
+
+
+def test_a_call_to_a_server_that_stopped_reading_ends_at_the_tool_limit(tmp_path):
+    server = MCPServer.from_spec(
+        "s", _spec(tmp_path, "stops_reading", tool_timeout=3), tmp_path)
+    server.start()
+    child = _child_key(tmp_path)
+    try:
+        began = time.monotonic()
+        result = server.call_tool("go", {"text": "x" * 4_000_000})
+        assert time.monotonic() - began < 20, "the limit did not hold during the write"
+        assert not result.ok and "tool_timeout" in result.output, result.output
+        assert _gone(child)
+    finally:
+        server.stop()
+        _end(child)
+
+
+def test_restarts_that_cannot_start_do_not_disable_the_server(tmp_path):
+    server = MCPServer.from_spec("s", _spec(tmp_path, "crash_once"), tmp_path)
+    server.start()
+    try:
+        assert not server.call_tool("go", {}).ok
+        command, server.command = server.command, "localm-no-such-program"
+        for _ in range(2):
+            assert "could not be started" in server.call_tool("go", {}).output
+        server.command = command
+        assert server.call_tool("go", {}).output == "went"
+    finally:
+        server.stop()
+
+
+def test_a_start_waiting_behind_another_starts_nothing_once_the_pool_is_stopped(tmp_path):
+    import threading
+    spec = _spec(tmp_path, "silent_start")
+    errors = []
+
+    def register():
+        try:
+            mcp_mod.pooled_server("s", spec, tmp_path)
+        except MCPError as e:
+            errors.append(str(e))
+
+    threads = [threading.Thread(target=register, daemon=True) for _ in range(2)]
+    threads[0].start()
+    _wait_for(tmp_path / "methods")
+    threads[1].start()
+    time.sleep(0.5)
+    mcp_mod.stop_pooled_servers()
+    for thread in threads:
+        thread.join(30)
+    assert len(errors) == 2, errors
+    assert _starts(tmp_path) == 1, "a server was started after the pool was stopped"
+
+
+def test_stop_while_the_processes_are_being_followed_ends_what_the_server_started(
+        tmp_path, monkeypatch):
+    import threading
+    real = MCPServer._tree_of
+
+    def slow(self, proc):
+        _wait_for(tmp_path / "child")
+        time.sleep(1)
+        return real(self, proc)
+
+    monkeypatch.setattr(MCPServer, "_tree_of", slow)
+    server = MCPServer.from_spec("s", _spec(tmp_path, "hang_start:stays"), tmp_path)
+    errors = []
+
+    def start():
+        try:
+            server.start()
+        except MCPError as e:
+            errors.append(str(e))
+
+    thread = threading.Thread(target=start, daemon=True)
+    thread.start()
+    _wait_for(tmp_path / "child")
+    child = _child_key(tmp_path)
+    try:
+        server.stop()
+        thread.join(30)
+        assert errors and "stopped" in errors[0], errors
+        assert _gone(child), "what the server started outlived stop()"
+    finally:
+        _end(child)
+
+
+def test_a_closed_tree_is_not_given_back_to_the_watcher(monkeypatch):
+    from localm.plugins.coder import mcp_watch
+    made.clear()
+    monkeypatch.setattr(mcp_watch.subprocess, "Popen", _FakeWatcher)
+    tree = procs.Descendants((_NOBODY, "10"), session=0)
+    tree.close()
+    mcp_watch.Watcher().report(tree)
+    assert made == []
+    assert not tree.add((_NOBODY + 4, "11"))
+
+
+# Process ids no system hands out.
+_NOBODY = 4_000_000_000
+
+
+def _table_of(monkeypatch, *rows):
+    """Have the process table hold *rows* of (pid, parent, start)."""
+    table = {pid: (parent, start, "") for pid, parent, start in rows}
+    monkeypatch.setattr(procs, "_table", lambda: table)
+    return table
+
+
+def test_a_member_that_has_ended_is_dropped_once_looked_at(monkeypatch):
+    root = (_NOBODY, procs._text(10))
+    gone = (_NOBODY + 4, procs._text(11))
+    tree = procs.Descendants(root, session=0)
+    tree.add(gone)
+    _table_of(monkeypatch, (_NOBODY, 0, 10))
+    monkeypatch.setattr(procs, "_process", lambda pid, table=None: None)
+    tree.refresh()
+    assert tree.members == {root}
+
+
+def test_the_group_of_a_reused_pid_is_left_alone(monkeypatch):
+    root = (_NOBODY, procs._text(10))
+    tree = procs.Descendants(root, session=0)
+    tree.group = True
+    _table_of(monkeypatch, (_NOBODY, 1, 50), (_NOBODY + 4, 1, 60))
+    monkeypatch.setattr(procs, "_process", lambda pid, table=None: None)
+    monkeypatch.setattr(os, "getpgid", lambda pid: _NOBODY, raising=False)
+    tree.refresh()
+    assert tree.members == {root}

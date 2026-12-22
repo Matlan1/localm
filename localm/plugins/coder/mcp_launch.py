@@ -119,9 +119,11 @@ def _batch_file(command: str, env: Mapping[str, str], cwd: Optional[Path]) -> Op
             if (base / (command + suffix)).is_file():
                 return os.path.abspath(base / (command + suffix))
         return None
-    # CreateProcess also looks in the folder of the running program.
+    # CreateProcess also looks in the folder of the running program, which in a
+    # venv is the base interpreter's.
+    running = os.path.dirname(getattr(sys, "_base_executable", None) or sys.executable)
     if shutil.which(command + ".exe") or os.path.isfile(
-            os.path.join(os.path.dirname(sys.executable), command + ".exe")):
+            os.path.join(running, command + ".exe")):
         return None
     return _batch_on_path(command, env)
 

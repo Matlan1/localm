@@ -52,7 +52,7 @@ import threading
 import time
 import weakref
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from localm import __version__ as _LOCALM_VERSION, procs
 from localm.debuglog import logger
@@ -158,14 +158,19 @@ class MCPServer:
                 f"not {value!r}. Set it under {self._config_table()}.")
         return float(value)
 
-    def ensure_started(self, revive: bool = True) -> None:
+    def ensure_started(self, revive: bool = True,
+                       cancelled: Callable[[], bool] = lambda: False) -> None:
         """Start the server unless it has started and runs. With *revive*
-        False, a server ``stop()`` was called on stays stopped. Raises
+        False, a server ``stop()`` was called on stays stopped. *cancelled* is
+        asked once no other start is under way; True starts nothing. Raises
         MCPError."""
         with self._life:
             if self.alive and self._ready:
                 return
             stops = self._stops
+            if cancelled():
+                raise MCPError(f"MCP server '{self.name}' was not started: the MCP "
+                               "servers are being stopped")
             if self._stopped and not revive:
                 raise MCPError(f"MCP server '{self.name}' was stopped")
             self._end_process()
@@ -211,20 +216,22 @@ class MCPServer:
             raise MCPError(
                 f"MCP server '{self.name}': {self.command} could not be started: {e}") from e
         responses: queue.Queue[Optional[dict]] = queue.Queue()
+        tree = self._tree_of(proc)
         with self._proc_lock:
             stopped_meanwhile = stops != self._stops
             if not stopped_meanwhile:
                 self._proc, self._responses, self._stopped = proc, responses, False
                 self._ready = False
                 self._stderr = StderrTail(proc)
-                self._tree = None
+                self._tree = tree
         if stopped_meanwhile:
+            if tree is not None:
+                self._end_tree(tree)
             proc.kill()
             proc.wait(timeout=5)
             raise MCPError(f"MCP server '{self.name}' was stopped while it was starting")
         threading.Thread(target=self._read_loop, args=(proc, responses), daemon=True).start()
         try:
-            self._tree = self._tree_of(proc)
             self._record_descendants()   # the watcher knows it before it is waited on
             self._handshake(startup)
         except BaseException:
@@ -333,7 +340,8 @@ class MCPServer:
             proc, tree = self._proc, self._tree
             self._proc = self._tree = None
             self._ready = False
-            self._ending = proc
+            if proc is not None:
+                self._ending = proc
         if proc is None:
             return
         listed = True
@@ -352,15 +360,7 @@ class MCPServer:
             except subprocess.TimeoutExpired:
                 logger.debug("coder: MCP server %s did not exit on its own", self.name)
         if tree is not None:
-            try:
-                if listed:
-                    tree.refresh()
-                tree.end()
-                WATCHER.forget(tree.root[0])
-            except OSError as e:
-                logger.warning("coder: processes of MCP server %s may still run: %s",
-                               self.name, e)
-            tree.close()
+            self._end_tree(tree, listed)
         if proc.poll() is None:
             # A killed child stays in the process table until it is waited on,
             # and a zombie answers os.kill(pid, 0), so it is waited on here.
@@ -370,6 +370,22 @@ class MCPServer:
             except (OSError, subprocess.TimeoutExpired) as e:
                 logger.warning("coder: MCP server %s (pid %s) did not end: %s",
                                self.name, proc.pid, e)
+
+    def _end_tree(self, tree: procs.Descendants, listed: bool = True) -> None:
+        """End what is in *tree* and have the watcher forget it. With *listed*
+        False the processes of this system are not looked at again."""
+        ended = False
+        try:
+            if listed:
+                tree.refresh()
+            tree.end()
+            ended = True
+        except OSError as e:
+            logger.warning("coder: processes of MCP server %s may still run: %s",
+                           self.name, e)
+        tree.close()
+        if ended:
+            WATCHER.forget(tree.root[0])
 
     def _close_input(self, proc: subprocess.Popen) -> None:
         try:
@@ -436,11 +452,15 @@ class MCPServer:
             proc, responses = self._proc, self._responses
             self._next_id += 1
             req_id = self._next_id
-            self._send({"jsonrpc": "2.0", "id": req_id, "method": method,
-                        "params": params})
+            deadline = time.monotonic() + timeout
+            if not self._send({"jsonrpc": "2.0", "id": req_id, "method": method,
+                               "params": params}, timeout):
+                # It stopped reading: ending it is what ends the write.
+                error = MCPError(self._with_tail(f"MCP server '{self.name}' {limit}"))
+                self._end_process()
+                raise error
             assert proc is not None   # _send raised otherwise
             # One request in flight at a time - wait for OUR id
-            deadline = time.monotonic() + timeout
             exited_at = None
             record_at = time.monotonic() + _RECORD_EVERY
             while True:
@@ -471,17 +491,37 @@ class MCPServer:
             body["params"] = params
         self._send(body)
 
-    def _send(self, obj: dict) -> None:
+    def _send(self, obj: dict, timeout: Optional[float] = None) -> bool:
+        """Write *obj* to the server. With *timeout*, False when the write has
+        not finished after that many seconds (it goes on until the server ends).
+        Raises MCPError when the server is not running or its input is closed."""
         proc = self._proc
         if proc is None or proc.stdin is None:
             raise MCPError(f"MCP server '{self.name}' is not running")
         if proc.poll() is not None:
             raise self._exited(str(obj.get("method")), proc)
-        try:
-            proc.stdin.write(json.dumps(obj, ensure_ascii=False) + "\n")
-            proc.stdin.flush()
-        except (OSError, ValueError) as e:
-            raise self._exited(str(obj.get("method")), proc) from e
+        line = json.dumps(obj, ensure_ascii=False) + "\n"
+        stdin = proc.stdin
+        failed: list = []
+
+        def write() -> None:
+            try:
+                stdin.write(line)
+                stdin.flush()
+            except (OSError, ValueError) as e:
+                failed.append(e)
+
+        if timeout is None:
+            write()
+        else:
+            writer = threading.Thread(target=write, daemon=True)
+            writer.start()
+            writer.join(max(timeout, 0))
+            if writer.is_alive():
+                return False
+        if failed:
+            raise self._exited(str(obj.get("method")), proc) from failed[0]
+        return True
 
     # ------------------------------------------------------------------ #
     #  Tool calls                                                          #
@@ -597,7 +637,7 @@ def pooled_server(name: str, spec: dict, cwd: Optional[Path] = None,
         if server is None:
             server = _POOL[key] = MCPServer.from_spec(name, spec, cwd)
     try:
-        server.ensure_started()
+        server.ensure_started(cancelled=lambda: stops != _POOL_STOPS)
     except BaseException:
         with _POOL_LOCK:
             if new and _POOL.get(key) is server and not server.alive:

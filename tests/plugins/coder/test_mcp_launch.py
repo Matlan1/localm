@@ -155,9 +155,25 @@ def test_an_exe_beside_the_running_program_wins_over_a_batch_file(tmp_path, monk
     app = tmp_path / "app"
     app.mkdir()
     (app / "helper.exe").write_bytes(b"MZ")
-    monkeypatch.setattr(mcp_launch.sys, "executable", str(app / "python.exe"))
+    monkeypatch.setattr(mcp_launch.sys, "_base_executable", str(app / "python.exe"),
+                        raising=False)
     env = {**os.environ, "PATH": str(tmp_path / "bin")}
     assert launch("helper", [], env, cwd=tmp_path) == (["helper"], None)
+
+
+@windows_only
+def test_an_exe_in_the_venv_folder_does_not_hide_a_batch_file(tmp_path, monkeypatch):
+    _echo_batch(tmp_path / "bin", "helper.cmd")
+    venv, base = tmp_path / "venv", tmp_path / "base"
+    venv.mkdir()
+    base.mkdir()
+    (venv / "helper.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(mcp_launch.sys, "executable", str(venv / "python.exe"))
+    monkeypatch.setattr(mcp_launch.sys, "_base_executable", str(base / "python.exe"),
+                        raising=False)
+    env = {**os.environ, "PATH": str(tmp_path / "bin")}
+    command, _ = launch("helper", ["1"], env, cwd=tmp_path)
+    assert isinstance(command, str) and "helper.cmd" in command
 
 
 @windows_only
