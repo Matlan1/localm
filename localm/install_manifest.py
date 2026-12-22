@@ -102,7 +102,7 @@ DATA_FILES = frozenset({
     "auth.kdf.json", "sessions.json", "model_source_credentials.json",
     "model_meta.json", "runtime_breakdowns.json", "coder-projects.json", "coder-hook-trust.json",
     "coder-job-choices.json", "prompts.json",
-    "launcher.json", "chat-memory.md", "model_refs.migrated",
+    "launcher.json", "chat-memory.md", "model_refs.migrated", "model-files.json",
 })
 DATA_DIRS = frozenset({
     "models", "cache", "logs", "run", "sessions", "bug-reports", "tls", "updates",
@@ -112,7 +112,7 @@ DATA_DIRS = frozenset({
     "skills", "app-window", "runtimes", "voices",
 })
 DATA_ENTRIES = frozenset({DATA_MARKER}) | DATA_FILES | DATA_DIRS
-_DATA_PATTERNS = ("comfy-launch-*.log", "comfy-launched-*.json")
+_DATA_PATTERNS = ("comfy-launch-*.log", "comfy-launched-*.json", "model-files.json.unreadable-*")
 # LocaLM entries whose names other programs use too. In a data folder with no
 # record of what was in it before LocaLM ("legacy"), these are kept.
 _LEGACY_KEPT = frozenset({
@@ -738,13 +738,32 @@ def env_data_dir_note() -> str:
 def data_dir_lines(own) -> list:
     """The lines setup names the data folder localm will use with, given this
     install's own data folder *own*: LOCALM_HOME's folder while that variable
-    points somewhere else."""
+    points somewhere else. A ``models`` folder that is there already is named too."""
     env_home = env_data_dir()
     if env_home is not None and not _same(env_home, own):
         return [f"Data directory: {env_home} (set by LOCALM_HOME)",
                 f"This install's own data folder, {own}, is used when "
-                "LOCALM_HOME is not set."]
-    return [f"Data directory: {own}"]
+                "LOCALM_HOME is not set.", *existing_models_lines(env_home)]
+    return [f"Data directory: {own}", *existing_models_lines(own)]
+
+
+def existing_models_lines(data_dir) -> list:
+    """What setup says about a ``models`` folder that *data_dir* already has: one with
+    something in it, or a link. Empty when there is nothing to say."""
+    models = Path(data_dir) / "models"
+    try:
+        link = os.path.islink(models) or os.path.isjunction(models)
+        if not link and not (models.is_dir() and any(models.iterdir())):
+            return []
+    except OSError:
+        return []
+    if link:
+        return [f"Note: {models} is a link to another folder. LocaLM lists the models in it.",
+                "It deletes there only models it downloaded or copied in itself, and only when "
+                "you choose to. Settings has an option for this."]
+    return [f"Note: {models} already has files in it. LocaLM lists the models it finds there.",
+            "They count as LocaLM's own: files are deleted only when you choose "
+            "\"Remove and delete files\" for a model."]
 
 
 def prepare_data(root, *, data_dir="", portable=False) -> Path:

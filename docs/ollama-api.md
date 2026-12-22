@@ -163,4 +163,4 @@ field or a destination that is not a usable name (letters, digits, `.`, `_` and
 409.
 `POST /api/pull`, `POST /api/push`, `POST /api/create`, `DELETE /api/delete` and
 `POST` or `HEAD /api/blobs/{digest}` answer 501 with the localm equivalent in the
-message: `localm pull`, `localm rm`, or the GUI.
+message: `localm pull`, `localm rm` (with `--delete-files` to delete the files too), or the GUI.

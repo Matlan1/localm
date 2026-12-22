@@ -815,7 +815,7 @@ if [ "$KEPT_DATA" != 1 ]; then
 say ""
 say "  Where should localm keep its data (models, config, logs, images)?"
 say "    [1] Portable (./home) - self-contained; delete this folder and it is all gone"
-say "    [2] Custom path       - a folder you choose (e.g. a shared models drive)"
+say "    [2] Custom path       - a folder you choose, on any drive"
 # SETUP-Q: data-folder
 dpick="$(ask_pick "  Pick 1 or 2 [1]: " 1 2)"
 if [ "$dpick" = 2 ]; then

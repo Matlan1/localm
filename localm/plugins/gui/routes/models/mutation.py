@@ -85,12 +85,25 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 if result.get("status") in ("confirm_required", "in_use"):
                     return {"status": "confirm_required", "model": m.name,
                             "detail": result.get("detail") or f"{m.name} is in use."}
+            await _stop_idle_media(plan)
         if req.delete_files:
             await _refuse_held(plan)
         flags = ["--delete-files"] if req.delete_files else []
         job = jobs.start_cli("remove", ["rm", "--yes", *flags, "--expect", plan.id, "--", *names],
                              owner=principal_id(request))
         return {"job_id": job.id}
+
+    async def _stop_idle_media(plan) -> None:
+        """Stop the idle native media runtimes when they have a model of *plan* loaded."""
+        from localm.model_manager import removal
+        from localm.vram import native_media_model_files, stop_idle_native_media
+
+        def _stop() -> None:
+            loaded = native_media_model_files()
+            if loaded and any(m.path is not None and removal.held_by(
+                    removal.paths_of(m.name), loaded) for m in plan.models):
+                stop_idle_native_media()
+        await asyncio.get_running_loop().run_in_executor(get_plugin_executor(), _stop)
 
     async def _refuse_held(plan) -> None:
         """409 when a model loaded in this server has a file open that would be deleted."""

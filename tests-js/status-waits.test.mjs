@@ -110,11 +110,14 @@ test("Remove disables its button and shows Removing... until the job ends", asyn
   const fetchImpl = async (url, opts = {}) => {
     const u = String(url);
     if (u === "/api/models" || u.startsWith("/api/models?")) return ok(MODELS);
+    if (u === "/api/models/remove/preview") return ok({ id: "p1", size: 10, projectors: [], models: [{ name: "other-model", outcome: "delete", path: "m.gguf",
+        files: [{ path: "m.gguf", size: 10, frees_space: true }], size: 10, used_by: [], unknown: [],
+        projector_used_by: [], projector_of: [], listed: true, loaded: false }] });
     if (u === "/api/models/remove" && opts.method === "POST") return ok({ job_id: "rm1" });
     return ok({});
   };
   const { window: win } = loadAppWithPages({ fetchImpl });
-  runScript(win, "confirmDanger = (t, m, l, onConfirm) => onConfirm();");
+  runScript(win, "askRemoval = async () => 'remove';");
   runScript(win, "streamJob = async () => { await window.__rmGate; return { status: 'done' }; };");
   win.__rmGate = g.wait;
   await win.refreshModelsPage();
@@ -127,7 +130,7 @@ test("Remove disables its button and shows Removing... until the job ends", asyn
   assert.equal(rm.disabled, true);
   assert.equal(rm.textContent, "Removing…");
   g.release();
-  await tick(5);
+  await tick(8);
   assert.match(win.document.getElementById("toast").textContent, /Removed 'other-model'/);
 });
 

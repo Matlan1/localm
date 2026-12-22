@@ -294,8 +294,11 @@ which models:
   lists the running ones by process id and start time). `cache/acestep15/` holds the
   native-runtime copy of an ACE-Step 1.5 diffusion model you registered as
   `.safetensors` (made by its first song, as large as the model) with a note of its
-  source; it is removed with the saved data, and when that model is removed from the list
-  or its file changes.
+  source; it is removed with the saved data, when that model is deleted, and when its file
+  changes.
+- **Model files.** `<data dir>/model-files.json` holds the names and paths of models you took
+  off the list while keeping their files, and which files in the models folder localm put there.
+  It is written in every mode and removed with the saved data.
 
 ### Another localm instance answering for this one
 

@@ -1,0 +1,491 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Removing models: without --delete-files every file stays and the model stays off the
+list; with it exactly the model's own files go, and only from localm's own folder."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+import localm.config as config
+from localm import instances
+from localm import model_manager as mm
+from localm.cli import main as cli_main
+from localm.model_manager import model_files, model_store, placing, removal
+
+WINDOWS = sys.platform == "win32"
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    h = tmp_path / "data"
+    (h / "models").mkdir(parents=True)
+    monkeypatch.setattr(mm, "MODELS_DIR", h / "models")
+    for name, value in (("HOME_DIR", h), ("MODELS_DIR", h / "models"),
+                        ("CONFIG_FILE", h / "config.json"), ("REGISTRY_FILE", h / "registry.json")):
+        monkeypatch.setattr(config, name, value)
+    monkeypatch.setattr(config, "home_dir", lambda: h)
+    monkeypatch.setattr(instances, "snapshot", lambda *a, **k: [])
+    monkeypatch.setattr(instances, "list_hold_markers", lambda *a, **k: [])
+    return h
+
+
+def gguf(path: Path, arch: str = "llama") -> Path:
+    def s(x: str) -> bytes:
+        return struct.pack("<Q", len(x)) + x.encode()
+    head = (b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", 1, 1) + s("general.architecture")
+            + struct.pack("<I", 8) + s(arch) + s("token_embd.weight") + struct.pack("<I", 1)
+            + struct.pack("<Q", 256) + struct.pack("<IQ", 0, 0))
+    head += b"\0" * (-len(head) % 32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(head + hashlib.sha256(str(path).encode()).digest() * 32 + b"\0" * 4096)
+    old = time.time() - 3600
+    os.utime(path, (old, old))
+    return path
+
+
+def hf(folder: Path) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "config.json").write_text('{"architectures": ["LlamaForCausalLM"], "model_type": "llama"}')
+    (folder / "tokenizer.json").write_text("{}")
+    (folder / "model.safetensors").write_bytes(b"\x02\0\0\0\0\0\0\0{}" + b"x" * 3000)
+    return folder
+
+
+def link_folder(at: Path, to: Path) -> None:
+    if WINDOWS:
+        import _winapi
+        _winapi.CreateJunction(str(to), str(at))
+    else:
+        at.symlink_to(to, target_is_directory=True)
+
+
+def everything(*roots: Path) -> dict:
+    return {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
+            for r in roots for p in r.rglob("*") if p.is_file()
+            and p.name not in ("registry.json", "registry.json.bak", "model-files.json",
+                               "model-files.json.bak", "config.json.bak") and ".lock" not in p.name}
+
+
+def names() -> set:
+    return set(mm.load_registry())
+
+
+def rm(*args: str, yes: bool = True, answer: str = ""):
+    return CliRunner().invoke(cli_main, ["rm", *(["--yes"] if yes else []), *args], input=answer)
+
+
+# ------------------------------------------------------------------- remove keeps files
+
+@pytest.mark.parametrize("kind", ["foreign", "folder", "outside", "split", "comfy"])
+def test_remove_keeps_every_file_and_the_model_does_not_come_back(home, tmp_path, kind):
+    if kind == "foreign":
+        path = gguf(home / "models" / "other-app" / "Repo" / "Foreign-Q4.gguf")
+    elif kind == "folder":
+        path = hf(home / "models" / "Folder")
+        (path / "my-notes.txt").write_text("mine")
+    elif kind == "outside":
+        path = gguf(tmp_path / "elsewhere" / "Out.gguf")
+    elif kind == "comfy":
+        path = gguf(home / "comfyui-models" / "unet" / "Flux.gguf")
+    else:
+        path = gguf(home / "models" / "S-00001-of-00002.gguf")
+        gguf(home / "models" / "S-00002-of-00002.gguf")
+    if kind in ("outside", "comfy"):
+        mm._register("m", path)
+    else:
+        mm.sync_models_dir(backfill_mmproj=False)
+    before = everything(tmp_path)
+    [name] = names()
+
+    result = rm(name)
+
+    assert everything(tmp_path) == before
+    assert result.exit_code == 0 and names() == set()
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert names() == set()
+    assert "files stay" in result.output
+
+
+def test_a_model_behind_a_link_in_the_models_folder_stays_off_the_list(home, tmp_path):
+    gguf(tmp_path / "library" / "Linked.gguf")
+    link_folder(home / "models" / "lib", tmp_path / "library")
+    mm.sync_models_dir(backfill_mmproj=False)
+    before = everything(tmp_path / "library")
+    assert names() == {"Linked"}
+    assert rm("Linked", "--delete-files").exit_code == 0
+    assert everything(tmp_path / "library") == before
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert names() == set()
+
+
+def test_a_kept_folder_without_config_does_not_come_back_file_by_file(home):
+    repo = home / "models" / "Repo-GGUF"
+    gguf(repo / "a.gguf")
+    gguf(repo / "b.gguf")
+    mm._register("Repo", repo)
+    assert rm("Repo").exit_code == 0
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert names() == set()
+
+
+def test_another_file_under_a_kept_name_is_listed(home):
+    path = gguf(home / "models" / "m.gguf")
+    mm.sync_models_dir(backfill_mmproj=False)
+    rm("m")
+    path.unlink()
+    with open(gguf(path, "qwen2"), "ab") as f:
+        f.write(b"\0" * 64)
+    old = time.time() - 900
+    os.utime(path, (old, old))
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert names() == {"m"}
+
+
+def test_put_back_restores_the_whole_entry(home):
+    mm._register("m", gguf(home / "models" / "m.gguf"), "hf:o/r", sha256="ab" * 32,
+                 model_type="embedding", type_user_set=True)
+    entry = mm.load_registry()["m"]
+    rm("m")
+    assert [k["name"] for k in removal.kept_list()] == ["m"]
+    assert removal.put_back("m") == "m"
+    assert mm.load_registry()["m"] == entry
+    assert removal.kept_list() == []
+
+
+def test_adding_a_kept_model_again_ends_it(home):
+    path = gguf(home / "models" / "m.gguf")
+    mm._register("m", path)
+    rm("m")
+    mm._register("again", path)
+    assert removal.kept_list() == []
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert names() == {"again"} and model_store.read()["kept"] == {}
+
+
+def test_a_kept_model_survives_a_moved_data_folder_and_an_absent_file(home, monkeypatch, tmp_path):
+    path = gguf(home / "models" / "sub" / "m.gguf")
+    mm.sync_models_dir(backfill_mmproj=False)
+    rm("m")
+    moved = tmp_path / "moved"
+    home.rename(moved)
+    monkeypatch.setattr(mm, "MODELS_DIR", moved / "models")
+    monkeypatch.setattr(config, "REGISTRY_FILE", moved / "registry.json")
+    here = moved / "models" / path.relative_to(home / "models")
+    aside = here.with_name("aside")
+    here.rename(aside)
+    mm.sync_models_dir(backfill_mmproj=False)
+    aside.rename(here)
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert names() == set()
+
+
+def test_an_unreadable_memory_is_kept_aside_and_never_overwritten(home):
+    gguf(home / "models" / "m.gguf")
+    model_store.store_path().write_text("{broken")
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert rm("m").exit_code == 0
+    [aside] = home.glob("model-files.json.unreadable-*")
+    assert aside.read_text() == "{broken"
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert names() == set()
+
+
+# ------------------------------------------------------------------- deleting files
+
+def test_delete_files_deletes_exactly_the_files_of_the_model(home):
+    folder = hf(home / "models" / "Folder")
+    for extra in ("my-notes.txt", "tax.json", "script.py", "my-lora.safetensors"):
+        (folder / extra).write_text("mine")
+    near = gguf(home / "models" / "app" / "near.gguf")
+    gguf(home / "models" / "app" / "gone.gguf")
+    mm.sync_models_dir(backfill_mmproj=False)
+    result = rm("Folder", "gone", "--delete-files")
+    assert result.exit_code == 0, result.output
+    assert {p.name for p in folder.iterdir()} == {"my-notes.txt", "tax.json", "script.py",
+                                                 "my-lora.safetensors"}
+    assert near.exists() and not (home / "models" / "app" / "gone.gguf").exists()
+    assert names() == {"near"}
+
+
+def test_an_empty_model_folder_goes_and_localms_own_folders_stay(home):
+    hf(home / "models" / "Folder")
+    gguf(home / "models" / "repo" / "a.gguf")
+    gguf(home / "models" / "embeddings" / "e.gguf")
+    lora = gguf(home / "comfyui-models" / "loras" / "l.gguf")
+    mm.sync_models_dir(backfill_mmproj=False)
+    mm._register("l", lora)
+    assert rm("Folder", "a", "e", "l", "--delete-files").exit_code == 0
+    assert names() == set()
+    assert sorted(p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_dir()
+                  and p.name not in ("locks",) and "cache" not in p.parts) == [
+        "comfyui-models", "comfyui-models/loras", "models", "models/embeddings"]
+
+
+@pytest.mark.parametrize("as_folder", [False, True])
+def test_a_model_outside_only_leaves_the_list(home, tmp_path, as_folder):
+    path = hf(tmp_path / "x" / "Out") if as_folder else gguf(tmp_path / "x" / "Out.gguf")
+    mm._register("out", path)
+    before = everything(tmp_path / "x")
+    result = rm("out", "--delete-files")
+    assert everything(tmp_path / "x") == before
+    assert result.exit_code == 0 and names() == set()
+
+
+def test_files_stay_while_a_name_outside_the_selection_uses_them(home):
+    path = gguf(home / "models" / "m.gguf")
+    mm._register("a", path)
+    mm.alias_model("a", "b")
+    assert rm("a", "--delete-files").exit_code == 0
+    assert path.exists() and names() == {"b"}
+    mm.alias_model("b", "c")
+    assert rm("b", "c", "--delete-files").exit_code == 0
+    assert not path.exists() and names() == set()
+
+
+def test_split_parts_go_together(home):
+    parts = [gguf(home / "models" / f"S-0000{i}-of-00002.gguf") for i in (1, 2)]
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert rm("S", "--delete-files").exit_code == 0
+    assert not any(p.exists() for p in parts)
+
+
+@pytest.mark.skipif(not WINDOWS, reason="only Windows refuses to delete a file in use")
+def test_nothing_is_deleted_while_one_part_is_in_use(home):
+    parts = [gguf(home / "models" / f"S-0000{i}-of-00003.gguf") for i in (1, 2, 3)]
+    mm.sync_models_dir(backfill_mmproj=False)
+    code = f"import sys; f = open({str(parts[1])!r}, 'rb'); print('open', flush=True); sys.stdin.read()"
+    p = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        assert p.stdout.readline().strip() == b"open"
+        result = rm("S", "--delete-files")
+    finally:
+        p.communicate()
+    assert all(x.exists() for x in parts) and names() == {"S"}
+    assert result.exit_code == 1 and parts[1].name in result.output.replace("\n", "")
+
+
+@pytest.mark.skipif(not WINDOWS, reason="only Windows refuses to delete a file in use")
+def test_no_program_can_open_a_file_between_the_check_and_the_delete(tmp_path):
+    files = [gguf(tmp_path / n) for n in ("a", "b")]
+    with placing.HeldForDelete(files) as held:
+        with pytest.raises(OSError):
+            open(files[1], "rb")
+        assert held.delete() == (files, [])
+    assert not any(f.exists() for f in files)
+
+
+def test_a_read_only_file_is_deleted(home):
+    path = gguf(home / "models" / "m.gguf")
+    mm.sync_models_dir(backfill_mmproj=False)
+    path.chmod(0o444)
+    assert rm("m", "--delete-files").exit_code == 0
+    assert not path.exists()
+
+
+def test_a_link_among_the_files_is_removed_and_its_target_stays(home, tmp_path):
+    folder = hf(home / "models" / "Folder")
+    (tmp_path / "keep").mkdir()
+    (tmp_path / "keep" / "x.bin").write_text("x")
+    link_folder(folder / "onnx", tmp_path / "keep")
+    mm._register("Folder", folder)
+    mm.update_registry(lambda r: r["Folder"]["files"].append("onnx"))
+    rm("Folder", "--delete-files")
+    assert (tmp_path / "keep" / "x.bin").exists()
+    assert not (folder / "model.safetensors").exists()
+
+
+def test_what_changed_since_it_was_shown_is_not_deleted(home):
+    a, b = gguf(home / "models" / "a.gguf"), gguf(home / "models" / "b.gguf")
+    mm.sync_models_dir(backfill_mmproj=False)
+    shown = removal.plan(["a"]).id
+    mm.update_registry(lambda r: r["a"].__setitem__("path", str(b)))
+    with pytest.raises(removal.PlanChanged):
+        removal.remove(["a"], delete_files=True, expect=shown)
+    assert a.exists() and b.exists() and names() == {"a", "b"}
+
+
+def test_a_name_added_at_the_last_moment_keeps_the_files(home, monkeypatch):
+    path = gguf(home / "models" / "m.gguf")
+    mm._register("m", path)
+    real = placing.HeldForDelete.__enter__
+
+    def enter(self):
+        mm.alias_model("m", "late")
+        return real(self)
+    monkeypatch.setattr(placing.HeldForDelete, "__enter__", enter)
+    done = removal.remove(["m"], delete_files=True)
+    assert path.exists() and done.failed and names() == {"m", "late"}
+
+
+def test_localms_own_files_are_never_a_model(home):
+    (home / "auth.key").write_text("secret")
+    mm.update_registry(lambda r: r.__setitem__("x", {"path": str(home / "auth.key"), "source": "local"}))
+    rm("x", "--delete-files")
+    assert (home / "auth.key").read_text() == "secret"
+
+
+def test_a_kept_model_can_be_deleted_later(home):
+    path = gguf(home / "models" / "m.gguf")
+    mm.sync_models_dir(backfill_mmproj=False)
+    rm("m")
+    assert "m" in CliRunner().invoke(cli_main, ["list"]).output
+    assert rm("m").exit_code == 1 and path.exists()
+    assert rm("m", "--delete-files").exit_code == 0
+    assert not path.exists() and removal.kept_list() == []
+
+
+def test_the_prompt_says_what_happens_and_no_changes_nothing(home, tmp_path):
+    path = gguf(home / "models" / "m.gguf")
+    mm._register("m", path)
+    mm._register("out", gguf(tmp_path / "x" / "o.gguf"))
+    before = everything(tmp_path)
+    result = rm("m", "out", "--delete-files", yes=False, answer="n\n")
+    text = result.output.replace("\n", "")
+    assert everything(tmp_path) == before and names() == {"m", "out"}
+    assert str(path) in text and "deleted for good" in text and "outside localm's folder" in text
+
+
+# ------------------------------------------------------------------- projectors
+
+def _vision(home, *models: str) -> Path:
+    proj = gguf(home / "models" / "v" / "mmproj-v.gguf", "clip")
+    for m in models:
+        mm._register(m, gguf(home / "models" / "v" / f"{m}.gguf"), mmproj=proj)
+    mm._register("proj", proj, model_type="mmproj")
+    return proj
+
+
+def test_the_projector_goes_with_the_last_model_that_uses_it(home):
+    proj = _vision(home, "q4", "q8")
+    assert rm("q4", "--delete-files").exit_code == 0
+    assert proj.exists() and names() == {"q8", "proj"}
+    assert rm("q8", "--delete-files").exit_code == 0
+    assert not proj.exists() and names() == set()
+
+
+def test_two_models_removed_together_take_their_projector(home):
+    proj = _vision(home, "q4", "q8")
+    assert rm("q4", "q8", "--delete-files").exit_code == 0
+    assert not proj.exists() and names() == set()
+
+
+def test_a_kept_model_still_needs_its_projector(home):
+    proj = _vision(home, "q4", "q8")
+    rm("q8")
+    rm("q4", "--delete-files")
+    assert proj.exists()
+
+
+# ------------------------------------------------------------------- a linked models folder
+
+@pytest.fixture
+def linked(home, tmp_path):
+    (tmp_path / "drive").mkdir()
+    (home / "models").rmdir()
+    link_folder(home / "models", tmp_path / "drive")
+    return tmp_path / "drive"
+
+
+@pytest.mark.parametrize("setting, own_goes, found_goes", [
+    (None, True, False), ("placed", True, False), ("all", True, True), ("none", False, False)])
+def test_the_setting_decides_what_goes_from_a_linked_folder(linked, tmp_path, setting, own_goes,
+                                                            found_goes):
+    if setting:
+        config.update_config({removal.LINKED_KEY: setting})
+    found = gguf(linked / "app" / "found.gguf")
+    mm.sync_models_dir(backfill_mmproj=False)
+    source = gguf(tmp_path / "src" / "own.gguf")
+    assert mm.add_local(str(source), store="copy")
+    own = linked / "own.gguf"
+    assert own.exists()
+    rm("found", "own", "--delete-files")
+    assert (own.exists(), found.exists()) == (not own_goes, not found_goes)
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert names() == set()
+
+
+def test_a_file_changed_by_another_program_is_not_localms_any_more(linked, tmp_path):
+    assert mm.add_local(str(gguf(tmp_path / "src" / "own.gguf")), store="copy")
+    own = linked / "own.gguf"
+    own.write_bytes(own.read_bytes() + b"\0")
+    rm("own", "--delete-files")
+    assert own.exists()
+
+
+def test_a_file_localm_rewrites_itself_stays_its_own(linked, tmp_path):
+    assert mm.add_local(str(gguf(tmp_path / "src" / "own.gguf")), store="copy")
+    own = linked / "own.gguf"
+    with model_store.rewriting([own]):
+        own.write_bytes(own.read_bytes() + b"\0" * 32)
+    rm("own", "--delete-files")
+    assert not own.exists()
+
+
+def test_a_found_file_in_a_linked_folder_is_not_rewritten_in_place(linked):
+    assert removal.may_rewrite(gguf(linked / "found.gguf")) is False
+
+
+# ------------------------------------------------------------------- what belongs to a model
+
+def test_the_recorded_file_list_of_a_download_counts(home):
+    folder = hf(home / "models" / "Repo")
+    (folder / "odd-name.weights").write_text("w")
+    mm._register("Repo", folder)
+    mm.record_files(folder, ["config.json", "tokenizer.json", "model.safetensors", "odd-name.weights"])
+    rm("Repo", "--delete-files")
+    assert not folder.exists()
+
+
+def test_originals_a_cut_off_replacement_set_aside_are_not_the_models(tmp_path):
+    folder = hf(tmp_path / "m")
+    (folder / ".localm-old-1").mkdir()
+    (folder / ".localm-old-1" / "0").write_text("original")
+    assert not any("old" in f for f in model_files.model_files(folder))
+
+
+def test_code_files_are_found_through_the_config(tmp_path):
+    folder = hf(tmp_path / "m")
+    (folder / "config.json").write_text(json.dumps({"auto_map": {"AutoModel": "modeling_x.X"}}))
+    (folder / "modeling_x.py").write_text("from .helper_x import y\nimport other\n")
+    for n in ("helper_x.py", "other.py"):
+        (folder / n).write_text("")
+    assert {f for f in model_files.by_name(folder) if f.endswith(".py")} == {"modeling_x.py", "helper_x.py"}
+
+
+# ------------------------------------------------------------------- other ways to lose a file
+
+def test_an_ollama_blob_is_not_moved_out_of_its_store(home, tmp_path):
+    store = tmp_path / "ollama"
+    (store / "manifests").mkdir(parents=True)
+    blob = gguf(store / "blobs" / ("sha256-" + "a" * 64))
+    with pytest.raises(RuntimeError, match="Ollama"):
+        mm._store_with_projector(blob, "move")
+    assert blob.exists() and mm._store_with_projector(blob, "copy").path.exists()
+
+
+def test_the_projector_of_an_outside_model_is_saved_in_the_models_folder(home, tmp_path, monkeypatch):
+    model = gguf(tmp_path / "x" / "Vis.gguf")
+    mm._register("vis", model, "hf:o/r")
+
+    def fetch(repo, name, base_dir, model_path, announce, wait=True):
+        assert model_path == model
+        return gguf(base_dir / "mmproj-Vis.gguf", "clip")
+    from localm.model_manager import pull
+    monkeypatch.setattr(pull, "_hf_repo_files", lambda r: ["Vis.gguf", "mmproj-Vis.gguf"])
+    monkeypatch.setattr(pull, "_fetch_projector", fetch)
+    monkeypatch.setattr(mm, "gguf_is_mmproj", lambda p: True)
+    monkeypatch.setenv("LOCALM_NET_MODE", "allow")
+    mm.sync_models_dir()
+    assert {p.name for p in (tmp_path / "x").iterdir()} == {"Vis.gguf"}
+    assert mm.load_registry()["vis"]["mmproj"] == str(home / "models" / "mmproj-Vis.gguf")

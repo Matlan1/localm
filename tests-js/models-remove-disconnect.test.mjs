@@ -22,6 +22,11 @@ function makeFetch() {
     if (u === "/api/models" || u.startsWith("/api/models?")) {
       return { ok: true, status: 200, json: async () => MODELS_PAYLOAD, text: async () => "" };
     }
+    if (u === "/api/models/remove/preview") {
+      return { ok: true, status: 200, text: async () => "", json: async () => ({ id: "p1", size: 10, projectors: [], models: [{ name: "other-model", outcome: "delete", path: "m.gguf",
+        files: [{ path: "m.gguf", size: 10, frees_space: true }], size: 10, used_by: [], unknown: [],
+        projector_used_by: [], projector_of: [], listed: true, loaded: false }] }) };
+    }
     if (u === "/api/models/remove" && (opts.method || "GET") === "POST") {
       return { ok: true, status: 200, json: async () => ({ job_id: "rm1" }), text: async () => "" };
     }
@@ -39,13 +44,13 @@ function findRemoveButton(win) {
 
 test("remove: a lost connection (streamJob 'disconnected') is NOT reported as 'Remove failed'", async () => {
   const { window: win } = loadAppWithPages({ fetchImpl: makeFetch() });
-  runScript(win, `confirmDanger = (t, m, l, onConfirm) => onConfirm();`);
+  runScript(win, `askRemoval = async () => "remove";`);
   runScript(win, `streamJob = async () => ({ status: "disconnected" });`);
   await win.refreshModelsPage();
   await tick();
 
   findRemoveButton(win).onclick();
-  await tick(3);
+  await tick(8);
 
   const toastEl = win.document.getElementById("toast");
   assert.doesNotMatch(toastEl.textContent, /Remove failed/i,
@@ -56,13 +61,13 @@ test("remove: a lost connection (streamJob 'disconnected') is NOT reported as 'R
 
 test("remove: a genuine failure is still reported as 'Remove failed'", async () => {
   const { window: win } = loadAppWithPages({ fetchImpl: makeFetch() });
-  runScript(win, `confirmDanger = (t, m, l, onConfirm) => onConfirm();`);
+  runScript(win, `askRemoval = async () => "remove";`);
   runScript(win, `streamJob = async () => ({ status: "failed", returncode: 1 });`);
   await win.refreshModelsPage();
   await tick();
 
   findRemoveButton(win).onclick();
-  await tick(3);
+  await tick(8);
 
   const toastEl = win.document.getElementById("toast");
   assert.match(toastEl.textContent, /Remove failed/i, "a real failure is still reported as failed");
@@ -70,13 +75,13 @@ test("remove: a genuine failure is still reported as 'Remove failed'", async () 
 
 test("remove: a successful remove still toasts the unchanged success message", async () => {
   const { window: win } = loadAppWithPages({ fetchImpl: makeFetch() });
-  runScript(win, `confirmDanger = (t, m, l, onConfirm) => onConfirm();`);
+  runScript(win, `askRemoval = async () => "remove";`);
   runScript(win, `streamJob = async () => ({ status: "done" });`);
   await win.refreshModelsPage();
   await tick();
 
   findRemoveButton(win).onclick();
-  await tick(3);
+  await tick(8);
 
   const toastEl = win.document.getElementById("toast");
   assert.match(toastEl.textContent, /Removed 'other-model'/,

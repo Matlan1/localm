@@ -14,6 +14,7 @@ import contextlib
 import functools
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 _VALID_POLICIES = ("auto", "always", "never")
@@ -769,13 +770,15 @@ def _own_native_runtime(media_label: str, settings: dict) -> Optional[str]:
 
 
 class _RuntimeOps:
-    """The four calls the media hand-over makes on one native runtime."""
+    """The four calls the media hand-over makes on one native runtime, and ``files``,
+    which lists the paths of the models it has loaded."""
 
-    def __init__(self, loaded, free, busy, stop_if_idle):
+    def __init__(self, loaded, free, busy, stop_if_idle, files):
         self.loaded = loaded
         self.free = free
         self.busy = busy
         self.stop_if_idle = stop_if_idle
+        self.files = files
 
 
 def _runtime_ops(key: str) -> _RuntimeOps:
@@ -784,11 +787,14 @@ def _runtime_ops(key: str) -> _RuntimeOps:
     if key == "sdcpp":
         from localm.media.sdcpp import shared
         return _RuntimeOps(lambda: shared.worker_pid() is not None, shared.free,
-                           shared.is_busy, shared.free_if_idle)
+                           shared.is_busy, shared.free_if_idle,
+                           lambda: [v for v in (shared.runner.loaded_ctx or {}).values()
+                                    if isinstance(v, str) and Path(v).is_absolute()])
     if key == "acestep_v1":
         from localm.media.acestep_v1 import shared as v1_shared
         return _RuntimeOps(lambda: v1_shared.worker_pid() is not None, v1_shared.free,
-                           v1_shared.is_busy, v1_shared.free_if_idle)
+                           v1_shared.is_busy, v1_shared.free_if_idle,
+                           lambda: v1_shared.runner.source_files())
     if key != "koboldcpp":
         raise KeyError(key)
     from localm.media.koboldcpp import server
@@ -796,8 +802,13 @@ def _runtime_ops(key: str) -> _RuntimeOps:
     def _kobold_free(cancel_check=None):
         server.stop(cancel_check)
         return server.running_pid() is None
+
+    def _kobold_files() -> list:
+        running = server._server
+        models = None if running is None else running.key.models
+        return [] if models is None else [models.text_encoder, models.dit, models.vae, models.lm]
     return _RuntimeOps(lambda: server.running_pid() is not None, _kobold_free,
-                       server.is_busy, server.stop_if_idle)
+                       server.is_busy, server.stop_if_idle, _kobold_files)
 
 
 def _native_runtime_loaded(key: str) -> bool:
@@ -825,6 +836,13 @@ def loaded_native_media_runtimes() -> list:
         except Exception:
             continue
     return names
+
+
+def native_media_model_files() -> list:
+    """``(display name, path)`` for each model file the native media runtimes of this
+    process hold loaded. Takes no lock, stops nothing."""
+    return [(name, path) for key, name in _NATIVE_RUNTIME_NAME.items()
+            if _native_runtime_loaded(key) for path in _runtime_ops(key).files() if path]
 
 
 def _native_runtime_busy(key: str) -> bool:

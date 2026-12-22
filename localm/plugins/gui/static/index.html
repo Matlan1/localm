@@ -525,7 +525,12 @@
                      title="Break the list into one section per model type instead of one flat list.">
                 <input type="checkbox" id="models-group-by-type"> group by type
               </label>
+              <label class="inline-check" data-i18n="models.select.all" data-i18n-title="models.select.allTitle"
+                     title="Select every model shown below">
+                <input type="checkbox" id="models-select-all"> select all
+              </label>
             </div>
+            <button class="btn-secondary btn-danger" id="models-remove-selected" hidden></button>
             <button class="btn-secondary" id="models-unload-all-btn"
                     data-i18n="models.unloadAll.button" data-i18n-title="models.unloadAll.title"
                     title="Release every currently-loaded model from GPU/CPU memory">Unload all</button>
@@ -539,6 +544,7 @@
                     data-i18n="models.search.clear">Clear search</button>
           </div>
           <div id="models-table"></div>
+          <div id="models-kept" class="models-kept" hidden></div>
         </div>
       </div>
     </section>

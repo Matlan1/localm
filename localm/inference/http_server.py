@@ -4615,13 +4615,15 @@ def loaded_engine_holding_model_file(model: str, registry: dict | None = None,
 
 
 def _other_loaded_models() -> list:
-    """``(what it is, path)`` of the embedding, reranker and speech models loaded here."""
+    """``(what it is, path)`` of the embedding, reranker, speech and native media models
+    loaded here."""
     from localm.inference import embedder, reranker, speech
+    from localm.vram import native_media_model_files
     rer, tts = reranker.reranker_info(), speech.speech_info()
     found = [("the embedding model", embedder.loaded_path()),
              ("the reranker", rer["path"] if rer else None),
              ("the speech model", tts["path"] if tts else None)]
-    return [(what, path) for what, path in found if path]
+    return [(what, path) for what, path in found if path] + native_media_model_files()
 
 
 def _sanitize_client_context(raw) -> dict:

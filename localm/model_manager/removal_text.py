@@ -44,6 +44,9 @@ def plan_lines(plan: removal.RemovalPlan, delete_files: bool) -> list[str]:
             out.append(f"{m.name}: leaves the list and its files are deleted "
                        f"({size_text(m.size)})")
             out += [f"  {f.path}" for f in m.files]
+            if any(not f.frees for f in m.files):
+                out.append("  a file has a second name elsewhere on the drive (a hard link), so "
+                           "deleting it frees no space")
             if m.unknown:
                 out.append("  stays, not known as a file of this model: " + ", ".join(m.unknown))
         if m.projector is not None and m.projector_used_by and delete_files and not stays:

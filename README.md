@@ -120,7 +120,7 @@ It performs the same install as the console setup below and covers the same choi
 Clone anywhere and double-click `setup.bat`. It asks whether uv (the Python package manager it builds on), its Python and its download cache stay inside the clone (Portable, the default) or use uv's normal per-user locations (Shared), offers to install its own copy of `uv` into the clone (Portable) or uses the one on your PATH if present (Shared), creates a private `.venv` inside the clone (always Python 3.12), and asks where data should live:
 
 - **inside the clone** (`.\home`) - fully portable and self-contained; multiple clones on one machine are completely independent (this is the default), or
-- **a custom path** (recorded in `localm-home.cfg`) - e.g. a shared models drive.
+- **a custom path** (recorded in `localm-home.cfg`) - a folder of your choice, on any drive.
 
 There is no silent per-user fallback: if nothing is configured, localm keeps its data in a contained `.\home` inside the install and says so, never a shared `~/.localm` outside it. It then asks whether `localm gui` should open as its own app window or a browser tab (default: browser tab; see [native app](docs/native-app.md)), installs localm into the venv (extras `coder`, `voice` and `monitor`, plus `desktop` for the app window), detects your GPU and lets you pick the llama.cpp backend (see [GPU setup](#gpu-setup)), installs the PyTorch stack for HuggingFace models when that backend maps to one, downloads and load-tests the backend, builds a native `LocaLM.exe` launcher (so the running server shows as `LocaLM.exe` in Task Manager, not `python.exe`, and carries the LocaLM icon - see [native app](docs/native-app.md)), offers an optional desktop shortcut and global `localm` command, and walks you through which plugins to enable (`localm plugin setup`). With the default Portable choice nothing is installed outside the clone (apart from a desktop shortcut or global command if you choose them), and your PATH is left untouched unless you opt into the global `localm` command. The `LOCALM_HOME` environment variable overrides the data location at any time.
 
@@ -343,7 +343,7 @@ localm alias MODEL NEWNAME        # add a second name
 localm rename MODEL NEWNAME       # rename it outright (unlike alias, the old name stops working)
 localm set-type MODEL TYPE        # fix a model's detected type (llm, vae, lora, unknown, ...)
 localm list [--type TYPE]        # registered models, optionally filtered by type
-localm rm MODEL                   # remove a model
+localm rm MODEL                   # take a model off the list (--delete-files deletes it)
 ```
 
 Plugins:

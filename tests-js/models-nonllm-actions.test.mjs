@@ -16,6 +16,11 @@ function makeFetch(models, calls) {
     if (u === "/api/models" || u.startsWith("/api/models?")) {
       return { ok: true, status: 200, json: async () => ({ models, active: null }) };
     }
+    if (u === "/api/models/remove/preview") {
+      return { ok: true, status: 200, text: async () => "", json: async () => ({ id: "p1", size: 10, projectors: [], models: [{ name: JSON.parse(opts.body).models[0], outcome: "delete", path: "m.gguf",
+        files: [{ path: "m.gguf", size: 10, frees_space: true }], size: 10, used_by: [], unknown: [],
+        projector_used_by: [], projector_of: [], listed: true, loaded: false }] }) };
+    }
     if (/^\/api\/models\/(alias|rename|remove)$/.test(u)) {
       calls.push({ url: u, body: JSON.parse(opts.body) });
       const body = u.endsWith("remove") ? { job_id: "j1" }
@@ -72,11 +77,11 @@ test("models actions: alias, rename and remove on a diffusion row post to the ex
   const calls = [];
   const model = { name: "flux-unet", model_type: "diffusion-unet", active: false, loaded: false, size_bytes: 10 };
   const { window } = loadAppWithPages({ fetchImpl: makeFetch([model], calls) });
-  runScript(window, `promptText = async () => "fresh-name"; confirmDanger = (t, m, l, ok) => ok(); streamJob = async () => ({ status: "done" });`);
+  runScript(window, `promptText = async () => "fresh-name"; askRemoval = async () => "remove"; streamJob = async () => ({ status: "done" });`);
   const buttons = await rowButtons(window, "flux-unet");
   const click = async (label) => {
     await buttons.find((b) => b.textContent === label).onclick();
-    await tick(3);
+    await tick(8);
   };
   await click("alias");
   await click("rename");
@@ -84,7 +89,8 @@ test("models actions: alias, rename and remove on a diffusion row post to the ex
   assert.deepEqual(calls, [
     { url: "/api/models/alias", body: { model: "flux-unet", alias: "fresh-name" } },
     { url: "/api/models/rename", body: { model: "flux-unet", new_name: "fresh-name" } },
-    { url: "/api/models/remove", body: { model: "flux-unet" } },
+    { url: "/api/models/remove", body: { models: ["flux-unet"], delete_files: false,
+      preview_id: "p1", unload: true } },
   ]);
 });
 

@@ -2349,6 +2349,20 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .thumb-acts button:hover { background: var(--accent); }
 .thumb-acts button.danger:hover { background: var(--red); }
 
+/* removing models: the dialog's list and the kept models under the table */
+.remove-list { max-height: 45vh; overflow: auto; }
+.remove-group h4 { margin: 10px 0 4px; }
+.remove-model { padding: 6px 0; border-bottom: 1px solid var(--border); }
+.remove-model:last-child { border-bottom: 0; }
+.remove-model-head { display: flex; gap: 10px; align-items: baseline; }
+.remove-model p { margin: 2px 0; }
+.remove-files { margin: 4px 0; padding-left: 18px; }
+.remove-files .mono, .remove-model .mono { overflow-wrap: anywhere; font-size: 12px; }
+.models-kept { margin-top: 10px; font-size: 13px; color: var(--text-dim); }
+.models-kept summary { cursor: pointer; }
+.kept-model { display: flex; gap: 10px; align-items: center; padding: 6px 0; flex-wrap: wrap; }
+.kept-model > span:first-child { flex: 1 1 200px; overflow-wrap: anywhere; color: var(--text); }
+
 /* bulk actions bar - one per media page, shown only while a selection exists */
 .media-bulk, #img-bulk {
   align-items: center; gap: 10px;

@@ -70,8 +70,8 @@ Paths and model names are owner-only settings. Network (UNC) and device paths ar
   conversion is announced in the job's log, stops on Stop, checks first that the disk has
   room for a second copy of the weights, and removes what it wrote when it fails. The
   converted file is localm's: it lives in `<data dir>/cache/acestep15/`, is removed with
-  the saved data, and is removed when its model is removed from the list (`localm rm`, the
-  Models page) or its file changes. Its configuration is the `config.json` beside the
+  the saved data, and is removed when its model is deleted (`localm rm --delete-files`, the
+  Models page), when a model stored elsewhere leaves the list, or when its file changes. Its configuration is the `config.json` beside the
   file; without one, the tensors must match an official model size (hidden size, decoder
   layers, attention heads, MLP width; a file that matches none is named on the page with
   the facts that differ), and you choose whether it is a turbo or a base (or SFT) model,

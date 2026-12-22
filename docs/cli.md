@@ -237,7 +237,8 @@ SHA256 matches CivitAI's (or the one you pass with `--sha256`), or, when
 CivitAI lists no SHA256, localm's registry records it as that version and its
 size matches the size CivitAI lists, when it lists one. Any other file is left
 untouched and the pull stops with the steps to replace it. `--redownload` replaces a file only once no model
-registered from another source points at it.
+registered from another source points at it, and asks first when the file is not on the
+model list (without a terminal it leaves the file).
 
 An optional CivitAI API token, and a matching one for HuggingFace, raise rate
 limits and reach gated or login-required models on search and download.
@@ -406,12 +407,25 @@ base model; they are not supported for HuggingFace-format models.
 ```bash
 localm list [--type TYPE]       # registered models (with the state of each model's integrity scan), optionally filtered by type
 localm models                   # available shortcuts
-localm rm MODEL [--yes]         # alias-aware removal
+localm rm MODEL... [--delete-files] [--yes] # take models off the list; with --delete-files delete them
 localm relocate MODEL NEW_PATH  # re-point a moved model and its aliases to the new file
 localm unload [MODEL] [--force] # free VRAM on the running server: all models, or just one
 ```
 
-`localm rm` only deletes the file when the last alias pointing at it is removed and the file lives in `<data dir>/models`; a model registered in place is only unregistered. The confirmation prompt states exactly what will happen. When the removal would delete the file, it also refuses while a running localm server that uses this data directory (whichever folder it serves) still has that file loaded - checked regardless of `--yes`, before the confirmation prompt, since this one-shot process shares no memory with a server and has to ask over HTTP; a server it cannot reach counts as "cannot rule it out", not as a green light. `localm unload` talks to the server serving the current directory (or `LOCALM_URL`); with no argument it unloads every model that is not busy with a request and stops the image, video and music runtimes no job is using; a model still busy after a short wait is left loaded and named in the output (exit code 1 when nothing could be unloaded for that reason). A named model that is still busy after the wait is left loaded and the command exits 1. `--force` stops the requests running on a busy model (the reply being written is cut off) and unloads it. A named model that is not loaded is a no-op.
+`localm rm` takes models off the list and keeps their files. They are not listed again at the next start; `localm list` ends with a line naming the models kept this way, and `localm add PATH` lists one again.
+
+`localm rm MODEL --delete-files` also deletes the model's files, for good (there is no recycle bin):
+
+- Only files in localm's own data folder are deleted. A model stored anywhere else only leaves the list. What lies in localm's models folder counts as localm's own, also when you put it there.
+- Exactly the model's files go: the GGUF with its split parts, or the files that belong to a HuggingFace model, not other files in the same folder. The model's folder goes when it is empty afterwards. The vision projector goes too, unless another model uses it.
+- While another name on the list still uses the files, only the name goes.
+- Every file is checked before the first one is deleted. On Windows a file any program has open stops the whole model; on Linux the system does not tell, so only models loaded in localm are found.
+
+The confirmation shows for each model what happens, with every path. `--yes` skips it. `--delete-files` refuses while a running localm server that uses this data directory has the model loaded, or cannot be asked; unload it first with `localm unload MODEL`. Without `--delete-files` a loaded model can be removed; it stays loaded until you unload it.
+
+**A models folder that is a link.** When `<data dir>/models` is a symbolic link or a junction to another folder, `localm config linked_models_delete VALUE` (or Settings) says what may be deleted there: `placed` (the default) only models localm downloaded or copied in itself, `all` every model in it, `none` nothing.
+
+`localm unload` talks to the server serving the current directory (or `LOCALM_URL`); with no argument it unloads every model that is not busy with a request and stops the image, video and music runtimes no job is using; a model still busy after a short wait is left loaded and named in the output (exit code 1 when nothing could be unloaded for that reason). A named model that is still busy after the wait is left loaded and the command exits 1. `--force` stops the requests running on a busy model (the reply being written is cut off) and unloads it. A named model that is not loaded is a no-op.
 
 ### Convert a model llama.cpp cannot read
 

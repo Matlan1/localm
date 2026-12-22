@@ -101,6 +101,7 @@ class V1Runner:
         self._req_q = None
         self._resp_q = None
         self._cancel = None
+        self._source = None
         self._survivors: list = []
 
     def is_alive(self) -> bool:
@@ -265,6 +266,7 @@ class V1Runner:
             self._spawn()
         assert self._req_q is not None and self._cancel is not None
         self._cancel.clear()
+        self._source = source
         self._req_q.put(("generate", payload))
         try:
             return self._wait(timeout, on_event, cancel_check)
@@ -288,6 +290,14 @@ class V1Runner:
         self._req_q = None
         self._resp_q = None
         self._cancel = None
+        self._source = None
+
+    def source_files(self) -> list:
+        """The paths of the model files of the last job, while the worker runs."""
+        source = self._source
+        if source is None or not self.is_alive():
+            return []
+        return [v for v in source.values() if isinstance(v, str)] if isinstance(source, dict) else [source]
 
     def shutdown(self, grace: float = 5.0) -> bool:
         """Stop the worker (asking first, then killing) and kill again any earlier worker that

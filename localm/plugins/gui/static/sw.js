@@ -19,7 +19,7 @@ const SHELL = [
   "/app/init.js", "/app/media-gallery.js", "/app/native-models.js", "/app/native-workflows.js",
   "/app/image-inputs.js", "/app/workflow-fields.js", "/app/table-fit.js", "/app/bugreport-attachments.js",
   // Per-page modules.
-  "/pages/dispatch.js", "/pages/models.js", "/pages/images.js",
+  "/pages/dispatch.js", "/pages/models.js", "/pages/models-remove.js", "/pages/images.js",
   "/pages/plugins.js", "/pages/settings.js", "/pages/workflow.js",
   "/pages/music.js", "/pages/video.js", "/pages/knowledge.js",
   // Interface translations. English is in /app/i18n-en.js, imported by the app.

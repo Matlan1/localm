@@ -597,7 +597,7 @@ exit /b 1
 echo.
 echo  Where should localm keep its data (models, config, logs, images)?
 echo    [1] Portable (.\home) - self-contained; delete this folder and it is all gone
-echo    [2] Custom path       - a folder you choose (e.g. a shared models drive)
+echo    [2] Custom path       - a folder you choose, on any drive
 rem  set /p (type a number, then Enter), NOT `choice`: `choice` returns on a single
 rem  keypress, so the user's habitual confirming Enter used to leak into the custom
 rem  path's set /p below and be read as an empty path (SETUP-2). With set /p the

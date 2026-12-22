@@ -1385,6 +1385,18 @@ The events route replays the whole log and then follows it as server-sent events
 "installed", "failed", "error"}`, with `: keepalive` comments between; it is a 404
 when no install was ever started for that plugin.
 
+### `POST /api/models/remove` / `POST /api/models/remove/preview` / `GET /api/models/kept` / `POST /api/models/kept/put-back`
+
+Scope `models:write` (`GET /api/models/kept`: `models:read`).
+
+`remove` takes models off the list as a job and returns `{"job_id"}`. Their files stay unless `delete_files` is true. Body: `model` or `models` (names), `delete_files` (default false), `preview_id` (the `id` of the preview that was confirmed; when files, names or outcomes changed since, the answer is 409 and nothing is removed), `unload` (default false: unload loaded models first) and `force` (stop requests running on them). With `unload` a busy model answers `{"status": "confirm_required", "model", "detail"}` instead; repeat with `force`. 404 for an unknown name; 409 when files would be deleted that a loaded model has open.
+
+`remove/preview` takes the same names and changes nothing. It returns `{"id", "size", "models", "projectors"}`. Each model has `name`, `outcome`, `path`, `files`, `size`, `used_by`, `unknown`, `projector_used_by`, `projector_of`, `listed` and `loaded`. `outcome` is `delete` (its files can be deleted), `shared` (another name uses them), `outside` (they are not in localm's folder), `linked` (the models folder is a link and the setting `linked_models_delete` protects them), `missing` or `corrupt`; for all but `delete` only the name goes. `projectors` are vision projectors that go with their models.
+
+`GET /api/models/kept` lists the models taken off the list whose files are still in localm's folder: `{"models": [{"name", "path", "size", "deletable"}]}`. `kept/put-back` with `{"model": "<name>"}` lists one again as it was and returns `{"status": "listed", "model"}`; 404 when there is none of that name.
+
+A key without owner rights sees file names without their folders.
+
 ### `POST /api/models/convert`
 
 Scope `models:write`. Body `{"model": "<name>", "mode": "copy" | "in_place"}`. Converts a model whose weight types llama.cpp cannot read (see [models.md](models.md#weight-formats-llamacpp-cannot-read)) as a job and returns `{"job_id": "..."}`; follow it at `GET /api/jobs/{job_id}/events`. `copy` writes a converted copy beside the model file and registers it; `in_place` replaces the file once the new one is written and checked. The last progress event has phase `done` and the `name` of the model to load. `409` when the model needs no conversion or a conversion is running. In `GET /api/models`, such a model carries `conversion: "needed"`, and `POST /api/models/load` answers `{"status": "confirm_required", "reason": "needs_conversion"}` instead of loading it.

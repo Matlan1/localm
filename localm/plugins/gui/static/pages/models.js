@@ -13,6 +13,7 @@ import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
 import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadFailure, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
+import { initModelRemoval, keepSelection, openRemoveDialog, refreshKeptModels, selectBox } from "./models-remove.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
 
 /* ================================================================ */
@@ -436,6 +437,7 @@ export async function refreshModelsPage() {
   }
   await refreshModels();
   loadInterrupted();
+  refreshKeptModels();
 
   const box = $("models-table");
   if (myGen !== _modelsRenderGen) return;
@@ -466,6 +468,7 @@ export async function refreshModelsPage() {
     const data = await r.json();
     models = (data && Array.isArray(data.models)) ? data.models : [];
     _modelsSnapshot = models;
+    keepSelection(models.map((m) => m.name));
     setScanMarkSettings(data);
   } catch (e) {
     if (myGen !== _modelsRenderGen) return;
@@ -585,6 +588,7 @@ export async function refreshModelsPage() {
     // its own content rather than at the row's foot.
     const nameLine = el("span", "cell-line");
     nameTd.appendChild(nameLine);
+    nameLine.appendChild(selectBox(m.name));
     nameLine.appendChild(iconEl("models", "ic ic-model"));
     nameLine.appendChild(el("span", "name", m.name));
     // Architecture/MoE badges from the model's own file header, read at
@@ -858,11 +862,9 @@ export async function refreshModelsPage() {
       };
       actions.appendChild(unload);
     }
-    if (!m.active) {
-      const rm = el("button", "danger", t("models.action.remove"));
-      rm.onclick = () => removeModelWithConfirm(m.name, rm);
-      actions.appendChild(rm);
-    }
+    const rm = el("button", "danger", t("models.action.remove"));
+    rm.onclick = () => openRemoveDialog([m.name], rm);
+    actions.appendChild(rm);
     tr.appendChild(actions);
     tbody.appendChild(tr);
   }
@@ -870,6 +872,7 @@ export async function refreshModelsPage() {
   if (myGen !== _modelsRenderGen) return;
   // One call, so the old table stays on screen until the new one is ready.
   box.replaceChildren(...(hiddenOther ? [otherHiddenNote(hiddenOther), table] : [table]));
+  keepSelection((_modelsSnapshot || []).map((m) => m.name));
   fitTable(box);
 }
 
@@ -4723,31 +4726,11 @@ onLanguageReload(() => {
 });
 
 
-/** Confirm, then remove the model *name* as the Models page's Remove button does.
- *  *btn* shows the progress. */
+initModelRemoval({ formatSize: fmtSize, refresh: () => refreshModelsPage() });
+
+/** Show the Remove dialog for the model *name*. *btn* shows the progress. */
 export function removeModelWithConfirm(name, btn) {
-  confirmDanger(t("models.remove.confirmTitle", { name }),
-    t("models.remove.confirmBody"), t("models.remove.confirmLabel"),
-    () => whileBusy(btn, t("models.remove.working"), async () => {
-      const r = await fetch("/api/models/remove", {
-        method: "POST", headers: authHeaders(),
-        body: JSON.stringify({ model: name }),
-      });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) { toast(data.detail || t("models.remove.failed"), true); return; }
-      const end = await streamJob(data.job_id, null);
-      // "disconnected" (streamJob gave up reconnecting, or the job was already
-      // gone) is not the same outcome as the remove having failed.
-      // refreshModelsPage() below shows the current state either way.
-      if (end.status === "done") {
-        toast(t("models.remove.toast", { name }));
-      } else if (end.status === "disconnected") {
-        toast(t("models.remove.disconnected"), true);
-      } else {
-        toast(t("models.remove.failed"), true);
-      }
-      refreshModelsPage();
-    }));
+  return openRemoveDialog([name], btn);
 }
 window.removeModelWithConfirm = removeModelWithConfirm;
 
