@@ -732,6 +732,8 @@ class TestPullCivitaiFileUnderThePartLock:
         dest = dest_dir / self.FILE
         dest.write_bytes(b"an-older-copy-of-it!")
         server = _RangeServer(self.BODY)
+        monkeypatch.setattr(mm, "can_prompt", lambda: True)
+        monkeypatch.setattr("click.confirm", lambda *a, **k: True)
 
         exc = None
         try:
@@ -813,7 +815,7 @@ class TestPullCivitaiFileSharedFilename:
         assert server.gets == [], "the file already there was downloaded over"
         assert ok is False
         assert "'char'" in out and "civitai:111" in out, out
-        assert "localm rm char" in out and "--redownload" in out, out
+        assert "localm rm char --delete-files" in out and "pull again" in out, out
 
     def test_a_file_registered_as_this_version_is_taken_without_a_digest(
             self, fake_registry, tmp_path, monkeypatch):
@@ -944,7 +946,7 @@ class TestPullCivitaiFileSharedFilename:
         assert sorted(p.name for p in dest_dir.iterdir()) == [self.FILE]
         assert ok is False
         assert "'char'" in out and "civitai:111" in out, out
-        assert "localm rm char" in out and "--redownload" in out, out
+        assert "localm rm char --delete-files" in out and "pull again" in out, out
 
     @pytest.fixture
     def _unreadable_registry(self, tmp_path, monkeypatch):

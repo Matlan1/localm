@@ -2,11 +2,9 @@
 """The `localm rm` confirmation prompt must describe what the deletion actually
 does.
 
-The prompt and the real delete gate in remove_model() share ONE predicate:
-path.is_relative_to(MODELS_DIR). A str(path).startswith(str(MODELS_DIR)) test
-also matches a SIBLING directory, so an entry at <data dir>/models-old/x.gguf
-would be announced as "PERMANENTLY deletes" when remove_model would in fact
-only unregister the name.
+The prompt and the deletion use one plan (removal.plan): a model anywhere in the data
+folder is localm's own, one outside it only leaves the list, also in a folder whose name
+starts like the data folder's.
 
 These tests run the REAL CLI command against a REAL registry file and a REAL
 models dir, then check the file's actual fate on disk - so they assert the
@@ -44,8 +42,9 @@ def home(tmp_path, monkeypatch):
     REGISTRY_FILE is read at call time by load/save/update_registry, so one patch
     redirects the whole real path.
     """
+    tmp_path = tmp_path / "data"
     models = tmp_path / "models"
-    models.mkdir()
+    models.mkdir(parents=True)
     monkeypatch.setattr(model_manager, "MODELS_DIR", models)
     monkeypatch.setattr(config, "MODELS_DIR", models)
     monkeypatch.setattr(config, "REGISTRY_FILE", tmp_path / "registry.json")
@@ -81,11 +80,12 @@ def test_is_owned_model_path_rejects_a_sibling_directory(home):
 
 @pytest.mark.parametrize("subdir, announces_delete", [
     ("models", True),        # genuinely owned -> really deleted
-    ("models-old", False),   # sibling: prefix-matches as a string, NOT owned
-    ("elsewhere", False),    # plainly outside
+    ("models-old", True),    # elsewhere in the data folder: still localm's own
+    ("../data-old", False),  # prefix-matches the data folder as a string
+    ("../elsewhere", False),    # plainly outside
 ])
 def test_prompt_matches_what_remove_model_actually_does(home, subdir, announces_delete):
-    target = home / subdir / "x.gguf"
+    target = (home / subdir / "x.gguf").resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(b"GGUF" + b"\0" * 64)
     _register(home, "victim", target)
@@ -107,10 +107,8 @@ def test_prompt_matches_what_remove_model_actually_does(home, subdir, announces_
     assert "victim" not in config.load_registry()
 
 
-def test_sibling_models_dir_file_is_never_announced_as_a_deletion(home):
-    """A file in a sibling models directory is never announced as a
-    deletion."""
-    target = home / "models-old" / "x.gguf"
+def test_a_file_beside_the_data_folder_is_never_announced_as_a_deletion(home):
+    target = home.parent / "data-old" / "x.gguf"
     target.parent.mkdir()
     target.write_bytes(b"GGUF")
     _register(home, "sib", target)
@@ -119,7 +117,7 @@ def test_sibling_models_dir_file_is_never_announced_as_a_deletion(home):
 
     assert _DELETE_TEXT not in out, out
     assert _KEEP_TEXT in out, out
-    assert target.exists(), "remove_model must not delete outside <data dir>/models"
+    assert target.exists(), "nothing outside the data folder is deleted"
 
 
 def test_owned_file_is_announced_as_a_deletion_and_is_deleted(home):

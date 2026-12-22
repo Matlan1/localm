@@ -115,6 +115,7 @@ class Removed:
     names: list = field(default_factory=list)          # off the list
     deleted: list = field(default_factory=list)        # paths
     kept: list = field(default_factory=list)           # (name, path) whose files stay
+    used_by: dict = field(default_factory=dict)        # name -> the names still using its files
     renamed: dict = field(default_factory=dict)        # name -> the one it is kept under
     failed: list = field(default_factory=list)         # (name, why): still listed
     freed: int = 0
@@ -536,6 +537,12 @@ def remove(names: Iterable[str], *, delete_files: bool = False,
     if expect is not None and p.id != expect:
         raise PlanChanged("The model files or names changed since this was shown. Nothing was "
                           "removed; look at it again.")
+    refused = _settle_replacements(p) if delete_files else {}
+    if delete_files:
+        shown, p = p, plan(names)
+        if expect is not None and p.id != shown.id:
+            raise PlanChanged("A replacement of the model files that was cut off is undone now. "
+                              "Nothing was removed; look at it again.")
     done = Removed()
     going = [proj for proj in p.projectors if _projector_goes(p, proj, delete_files)]
     units: dict = {}
@@ -546,6 +553,8 @@ def remove(names: Iterable[str], *, delete_files: bool = False,
         units.setdefault(k, []).append(m)
     for models in units.values():
         try:
+            if any(m.name in refused for m in models):
+                raise RemovalError(next(refused[m.name] for m in models if m.name in refused))
             if delete_files and models[0].outcome == DELETE:
                 _delete_unit(models, done, p)
             else:
@@ -558,8 +567,21 @@ def remove(names: Iterable[str], *, delete_files: bool = False,
     return done
 
 
-def _delete_unit(models: list, done: Removed, whole: RemovalPlan) -> None:
+def _settle_replacements(p: RemovalPlan) -> dict:
+    """Finish or undo a replacement of the files of *p* that was cut off, before they are
+    deleted. ``{name: why}`` for the models where that is not possible."""
     from .registry import _removal_refused
+    root = _mm.MODELS_DIR.resolve()
+    refused = {}
+    for m in p.models:
+        if m.outcome == DELETE and root in m.path.resolve().parents:
+            why = _removal_refused(m.path.resolve())
+            if why is not None:
+                refused[m.name] = why
+    return refused
+
+
+def _delete_unit(models: list, done: Removed, whole: RemovalPlan) -> None:
     real = models[0].path.resolve()
     was_folder = real.is_dir()
     names = {m.name for m in models}
@@ -570,10 +592,6 @@ def _delete_unit(models: list, done: Removed, whole: RemovalPlan) -> None:
 
     with ExitStack() as locks:
         _locks([real, *(i.path for i in items if not was_folder)], locks)
-        if _mm.MODELS_DIR.resolve() in real.parents:
-            refused = _removal_refused(real)
-            if refused is not None:
-                raise RemovalError(refused)
 
         def _check(reg: dict) -> None:
             now = _plan([(m.name, m.kept_key) for m in models], reg, selected)
@@ -622,6 +640,8 @@ def _unlist_unit(models: list, done: Removed) -> None:
         done.names.append(m.name)
         if m.outcome != CORRUPT and m.outcome != MISSING:
             done.kept.append((m.name, m.path))
+            if m.used_by:
+                done.used_by[m.name] = m.used_by
             if kept_as.get(m.name, m.name) != m.name:
                 done.renamed[m.name] = kept_as[m.name]
     if first.outcome in (OUTSIDE, MISSING) and first.path is not None:

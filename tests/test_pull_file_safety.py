@@ -268,7 +268,9 @@ class TestAHuggingFaceFileThatIsAlreadyThere:
 
 class TestRedownloadOfAHuggingFaceFile:
     @pytest.mark.parametrize("sha", [None, _sha(GOOD)])
-    def test_the_refusal_names_a_way_out_and_it_works(self, hub, capsys, sha):
+    def test_the_refusal_names_a_way_out_and_it_works(self, hub, capsys, sha, monkeypatch):
+        monkeypatch.setattr(mm, "can_prompt", lambda: True)
+        monkeypatch.setattr("click.confirm", lambda *a, **k: True)
         hub.files[NAME] = GOOD
         (hub.models / NAME).write_bytes(OTHER)
         assert _pull(expected_sha256=sha) is False
@@ -485,8 +487,20 @@ class TestADirectUrlWhoseFileNameIsTaken:
         assert mm._pull_url(URL, "m", expected_sha256=_sha(url.body)) is True
         assert url.server.gets == [] and mm.load_registry()["m"]["sha256"] == _sha(url.body)
 
-    def test_redownload_replaces_it(self, url):
+    @pytest.mark.parametrize("terminal", [True, False])
+    def test_a_redownload_leaves_a_file_that_is_not_listed_without_a_yes(
+            self, url, monkeypatch, terminal):
         _gguf(url.dest, payload=b"mine")
+        before = url.dest.read_bytes()
+        monkeypatch.setattr(mm, "can_prompt", lambda: terminal)
+        monkeypatch.setattr("click.confirm", lambda *a, **k: False)
+        assert mm._pull_url(URL, "m", redownload=True) is False
+        assert url.dest.read_bytes() == before and url.server.gets == []
+
+    def test_redownload_replaces_it_after_a_yes(self, url, monkeypatch):
+        _gguf(url.dest, payload=b"mine")
+        monkeypatch.setattr(mm, "can_prompt", lambda: True)
+        monkeypatch.setattr("click.confirm", lambda *a, **k: True)
         assert mm._pull_url(URL, "m", redownload=True) is True
         assert url.dest.read_bytes() == url.body
         assert mm.load_registry()["m"]["source"] == URL
@@ -506,8 +520,11 @@ class TestADirectUrlWhoseFileNameIsTaken:
         assert url.dest.read_bytes() == before and url.server.gets == []
         assert "localm rm mine" in _text(capsys)
 
-    def test_a_redownload_with_the_wrong_digest_leaves_the_old_file(self, url, capsys):
+    def test_a_redownload_with_the_wrong_digest_leaves_the_old_file(self, url, capsys,
+                                                                    monkeypatch):
         _gguf(url.dest, payload=b"mine")
+        monkeypatch.setattr(mm, "can_prompt", lambda: True)
+        monkeypatch.setattr("click.confirm", lambda *a, **k: True)
         before = url.dest.read_bytes()
         assert mm._pull_url(URL, "m", redownload=True, expected_sha256=_sha(b"x")) is False
         assert url.dest.read_bytes() == before and not url.part.exists()
@@ -515,6 +532,8 @@ class TestADirectUrlWhoseFileNameIsTaken:
 
     def test_a_file_in_use_is_kept_and_so_is_the_download(self, url, capsys, monkeypatch):
         _gguf(url.dest, payload=b"mine")
+        monkeypatch.setattr(mm, "can_prompt", lambda: True)
+        monkeypatch.setattr("click.confirm", lambda *a, **k: True)
         before = url.dest.read_bytes()
         real = os.replace
 

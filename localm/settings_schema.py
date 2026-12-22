@@ -861,9 +861,8 @@ CORE_FIELDS: list = [
                  group="Models", tier=Tier.CONFIG_WRITE),
     # admin_only: decides which files on this machine localm may delete.
     SettingField("linked_models_delete", Widget.SELECT, "Deleting in a linked models folder",
-                 "Used only when the models folder is a link to another folder. placed: localm "
-                 "deletes only models it downloaded or copied in itself. all: every model in it "
-                 "can be deleted. none: localm deletes nothing there.",
+                 "Used only when the models folder is a link to another folder. Decides which "
+                 "models localm may delete there.",
                  group="Models", tier=Tier.OWNER,
                  options=["placed", "all", "none"]),
     SettingField("models_show_scan_marks", Widget.TOGGLE,

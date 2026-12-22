@@ -470,6 +470,8 @@ _SIDE_EFFECTS = {
     ("install_plugin", "with_deps"): "localm.plugins.engine.PluginManager.set_installed_state",
     ("pull_model", "keep_anyway"): "localm.model_manager.pull.pull_model",
     ("pull_model", "load"): "localm.model_manager.pull.pull_model",
+    ("remove_model", "delete_files"): "localm.model_manager.removal.remove",
+    ("remove_model", "preview"): "localm.model_manager.removal.remove",
     ("run_coder_task", "yes"): "localm.plugins.coder.runner.resolve_task_config",
     ("run_doctor", "scan_models"): "subprocess.run",
     ("start_coder_task", "yes"): "localm.plugins.coder.runner.resolve_task_config",

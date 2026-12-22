@@ -60,6 +60,10 @@ EXPECTED_ROUTES = {
     ("POST", "/api/models/pull-comfy-source"): S.MODELS_WRITE,
     ("POST", "/api/models/comfy-source/lookup"): S.MODELS_WRITE,
     ("POST", "/api/models/remove"): S.MODELS_WRITE,
+    ("POST", "/api/models/remove/preview"): S.MODELS_WRITE,
+    ("GET", "/api/models/kept"): S.MODELS_READ,
+    ("POST", "/api/models/kept/put-back"): S.MODELS_WRITE,
+    ("POST", "/api/models/mark-own"): S.MODELS_WRITE,
     ("POST", "/api/models/alias"): S.MODELS_WRITE,
     ("POST", "/api/models/rename"): S.MODELS_WRITE,
     ("POST", "/api/models/adapters/attach"): S.MODELS_WRITE,
@@ -147,6 +151,7 @@ def harness(monkeypatch, engines):
     jobs = FakeJobs()
     registry = {k: dict(v) for k, v in _REGISTRY.items()}
     monkeypatch.setattr("localm.config.load_registry", lambda: registry)
+    monkeypatch.setattr("localm.model_manager.load_registry", lambda: registry)
     ctx = SimpleNamespace(active_model=lambda: state.active,
                           switch_model=switch_model, jobs=jobs)
     models_routes.register(app, ctx)
@@ -918,11 +923,20 @@ class TestPullComfySource:
 # --------------------------------------------------------------------------- #
 
 class TestRemove:
+    @pytest.fixture
+    def own_file(self, harness, monkeypatch, tmp_path):
+        """m-b is a file in the models folder, so its files could be deleted."""
+        (tmp_path / "models").mkdir()
+        path = tmp_path / "models" / "b.gguf"
+        path.write_bytes(b"GGUF")
+        monkeypatch.setattr("localm.model_manager.MODELS_DIR", tmp_path / "models")
+        harness.registry["m-b"]["path"] = str(path)
+
     def test_unregistered_is_404(self, harness):
         with TestClient(harness.app) as c:
             assert c.post("/api/models/remove", json={"model": "nope"}).status_code == 404
 
-    def test_deleting_the_files_of_a_loaded_model_is_409(self, harness, monkeypatch):
+    def test_deleting_the_files_of_a_loaded_model_is_409(self, harness, own_file, monkeypatch):
         monkeypatch.setattr(_hs, "loaded_engine_holding_model_file",
                             lambda *a: SimpleNamespace(key="m-b", reason=None))
         with TestClient(harness.app) as c:
@@ -960,7 +974,8 @@ class TestRemove:
             r = c.post("/api/models/remove", json={"model": "m-b", "delete_files": "no"})
         assert r.status_code == 422 and harness.jobs.cli_calls == []
 
-    def test_a_live_engine_holding_the_file_under_another_name_is_409(self, harness, monkeypatch):
+    def test_a_live_engine_holding_the_file_under_another_name_is_409(self, harness, own_file,
+                                                                      monkeypatch):
         monkeypatch.setattr(_hs, "loaded_engine_holding_model_file",
                             lambda *a: SimpleNamespace(key="alias-of-b", reason=None))
         with TestClient(harness.app) as c:

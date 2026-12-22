@@ -145,12 +145,10 @@ class TestRemoveModelSplitParts:
         first = models_dir / "m-00001-of-00003.gguf"
 
         monkeypatch.setattr(model_manager, "MODELS_DIR", models_dir)
-        reg = {"bigmodel": {"path": str(first), "source": "hf:owner/repo"}}
-        monkeypatch.setattr(model_manager, "load_registry", lambda: dict(reg))
-        saved = {}
-        monkeypatch.setattr(model_manager, "save_registry", saved.update)
+        monkeypatch.setattr("localm.config.REGISTRY_FILE", tmp_path / "registry.json")
+        model_manager.save_registry({"bigmodel": {"path": str(first), "source": "hf:owner/repo"}})
 
         model_manager.remove_model("bigmodel", delete_files=True)
 
         assert not any(models_dir.glob("*.gguf"))
-        assert "bigmodel" not in saved
+        assert "bigmodel" not in model_manager.load_registry()

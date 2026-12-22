@@ -694,8 +694,10 @@ class TestAnUnfinishedRevisionIsNotMergedWithAnother(_InterruptedAfterTheFirstFi
         assert mm.pull_model("o/r@4.0bpw", name="q", model_type="llm") is False
         assert hub.snapshots == []
 
-    def test_redownload_fetches_into_a_folder_without_a_marker(self, hub, capsys):
+    def test_redownload_fetches_into_a_folder_without_a_marker(self, hub, capsys, monkeypatch):
         self._unfinished_without_a_marker(hub)
+        monkeypatch.setattr(mm, "can_prompt", lambda: True)
+        monkeypatch.setattr("click.confirm", lambda *a, **k: True)
         hub.snapshots.clear()
         capsys.readouterr()
         assert mm.pull_model("o/r@4.0bpw", name="q", model_type="llm", redownload=True) is True

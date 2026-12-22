@@ -51,12 +51,13 @@ class TestPinnedDownload:
         seen: dict = {}
         monkeypatch.setattr("huggingface_hub.hf_hub_download",
                             _fake_download(b"the real bytes", seen))
-        dest = tmp_path / "model.gguf"
+        (tmp_path / "embeddings").mkdir()
+        dest = tmp_path / "embeddings" / "model.gguf"
         got = embedder._download_known("m", "org/repo", "model.gguf", dest, True)
         assert got == str(dest) and dest.is_file()
         assert dest.read_bytes() == b"the real bytes"
         assert seen["revision"] == "a" * 40
-        assert [p.name for p in tmp_path.iterdir()] == ["model.gguf"]
+        assert [p.name for p in dest.parent.iterdir()] == ["model.gguf"]
 
     def test_a_file_with_another_sha256_is_deleted_and_refused(self, tmp_path, monkeypatch, allow):
         self._pin(monkeypatch, b"the real bytes")

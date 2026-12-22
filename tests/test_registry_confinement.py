@@ -527,23 +527,18 @@ class TestIsOwnedModelPathIsTheSingleDefinition:
         assert is_owned_model_path(mine) is True
         assert is_owned_model_path(home / "models" / "sub" / "deep.gguf") is True
 
-    def test_remove_model_routes_through_it(self, home, monkeypatch):
-        """Pins the WIRING, not just the predicate: if remove_model stops calling
-        the shared definition, this fails even though the predicate is still
-        correct on its own."""
+    def test_remove_model_asks_whose_files_they_are(self, home, monkeypatch):
+        """The deletion goes by removal.deletable: with its answer turned, the file stays."""
         import localm.model_manager as _mm
-        from localm.model_manager import registry as reg
+        from localm.model_manager import registry as reg, removal
         monkeypatch.setattr(_mm, "MODELS_DIR", home / "models")
-        seen = []
-        real = reg.is_owned_model_path
-        monkeypatch.setattr(reg, "is_owned_model_path",
-                            lambda p, root=None: seen.append(Path(p)) or real(p, root))
         owned = home / "models" / "mine.gguf"
         owned.write_bytes(b"GGUF")
         _mm.save_registry({"mine": {"path": str(owned), "source": "local",
                                     "model_type": "llm"}})
+        monkeypatch.setattr(removal, "deletable", lambda *_a: removal.OUTSIDE)
         reg.remove_model("mine", delete_files=True)
-        assert owned in seen, "remove_model must decide ownership via the shared helper"
+        assert owned.exists()
 
 
 class TestRemoveModelDeleteGate:
@@ -571,21 +566,13 @@ class TestRemoveModelDeleteGate:
         assert (victim / "keepme.txt").read_text() == "do not delete"
         assert "evil" not in _mm.load_registry(), "the name should still be dropped"
 
-    def test_a_sibling_prefix_directory_is_not_deleted(self, home, monkeypatch):
-        """`<data dir>/models-old` string-prefix-matches `<data dir>/models` under
-        a startswith containment test, and must not be deleted.
-
-        NON-DISCRIMINATING, a regression pin only: an is_relative_to containment
-        test answers this case correctly too, so a green here is not evidence
-        about the startswith variant. The discriminating test for that is
-        TestIsOwnedModelPathIsTheSingleDefinition::test_it_rejects_what_the_startswith_variant_accepted,
-        which asserts that predicate's answer directly."""
+    def test_a_folder_named_like_the_data_folder_is_not_deleted(self, home, monkeypatch):
         import localm.model_manager as _mm
         from localm.model_manager import registry as reg
         monkeypatch.setattr(_mm, "HOME_DIR", home)
         monkeypatch.setattr(_mm, "MODELS_DIR", home / "models")
 
-        sibling = home / "models-old"
+        sibling = home.with_name(home.name + "-old")
         sibling.mkdir()
         target = sibling / "m.gguf"
         target.write_bytes(b"GGUF")
@@ -594,7 +581,7 @@ class TestRemoveModelDeleteGate:
                                    "model_type": "llm"}})
         reg.remove_model("old", delete_files=True)
 
-        assert target.exists(), "deleted a file in a sibling prefix directory"
+        assert target.exists(), "deleted a file beside the data folder"
         assert "old" not in _mm.load_registry()
 
     def test_the_models_dir_itself_is_never_deleted(self, home, monkeypatch):
@@ -802,7 +789,7 @@ class TestSnapshotCompletenessConfinesRemoteFilenames:
         assert _pull._snapshot_is_complete(dest, siblings, "owner/repo") is True
 
 
-def test_rm_deletes_a_model_folder_holding_read_only_files(home, monkeypatch):
+def test_rm_deletes_read_only_model_files_and_leaves_the_rest_of_the_folder(home, monkeypatch):
     import localm.model_manager as _mm
     from localm.model_manager import registry as reg
     monkeypatch.setattr(_mm, "MODELS_DIR", home / "models")
@@ -813,7 +800,8 @@ def test_rm_deletes_a_model_folder_holding_read_only_files(home, monkeypatch):
     locked = objects / "cdef"
     locked.write_bytes(b"x")
     os.chmod(locked, stat.S_IREAD)
+    os.chmod(folder / "config.json", stat.S_IREAD)
     _mm.save_registry({"cloned": {"path": str(folder), "source": "local", "model_type": "llm"}})
     reg.remove_model("cloned", delete_files=True)
-    assert not folder.exists()
+    assert not (folder / "config.json").exists() and locked.exists()
     assert "cloned" not in _mm.load_registry()

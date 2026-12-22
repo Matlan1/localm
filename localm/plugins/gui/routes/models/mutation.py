@@ -109,7 +109,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         registry = load_registry()
         loop = asyncio.get_running_loop()
         for m in plan.models:
-            if m.outcome != "delete":
+            if m.outcome not in ("delete", "outside"):
                 continue
             # Compared by file, not by name: a rename in another process does not change
             # the name a model was loaded under. Off the event loop: it resolves paths.

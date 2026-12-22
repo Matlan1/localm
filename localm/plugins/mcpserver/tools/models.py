@@ -293,6 +293,8 @@ def build(engines: EngineCache) -> dict[str, dict]:
         return engine_holding_model_file(model, reg, candidates, ignore_other_names=True)
 
     def remove_model(args: dict) -> dict:
+        delete_files = bool_arg(args, "delete_files", False)
+        preview = bool_arg(args, "preview", False)
         names = [args["model"]] if isinstance(args.get("model"), str) and args["model"] else []
         more = args.get("models")
         if more is not None and not (isinstance(more, list)
@@ -301,8 +303,6 @@ def build(engines: EngineCache) -> dict[str, dict]:
         names = list(dict.fromkeys([*names, *(more or [])]))
         if not names:
             return _text_result("'model' or 'models' is required", is_error=True)
-        delete_files = bool_arg(args, "delete_files", False)
-        preview = bool_arg(args, "preview", False)
         from localm.config import load_registry
         from localm.model_manager import removal, removal_text
         from localm.selfclient import remote_hold_reason

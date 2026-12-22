@@ -5864,7 +5864,7 @@ def _free_models_name(filename: str) -> Path:
 
 def _extract_gguf_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo,
                          source_name: str,
-                         written: list[Path]) -> "tuple[Path, Optional[str]]":
+                         new_files: list[Path]) -> "tuple[Path, Optional[str]]":
     """Unpack the GGUF member *info* of *archive* into the models folder under its
     base name; returns ``(path, sha256)``.
 
@@ -5925,7 +5925,7 @@ def _extract_gguf_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo,
                 dest = _free_models_name(filename)
             try:
                 placing.put_new(part, dest)
-                written.append(dest)
+                new_files.append(dest)
                 return dest, sha
             except FileExistsError:
                 continue

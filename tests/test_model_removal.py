@@ -581,7 +581,7 @@ def linked(home, tmp_path):
 def test_the_setting_decides_what_goes_from_a_linked_folder(linked, tmp_path, setting, own_goes,
                                                             found_goes):
     if setting:
-        config.update_config({removal.LINKED_KEY: setting})
+        config.update_config(lambda c: c.update({removal.LINKED_KEY: setting}))
     found = gguf(linked / "app" / "found.gguf")
     mm.sync_models_dir(backfill_mmproj=False)
     source = gguf(tmp_path / "src" / "own.gguf")
