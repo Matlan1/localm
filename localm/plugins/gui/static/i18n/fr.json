@@ -3249,7 +3249,7 @@
   "settings.perf.splitPartialWarningToast": "Enregistré, mais il manque un poids pour un GPU - saisissez-en un pour chaque périphérique coché, ou effacez-les tous pour un dimensionnement automatique",
   "settings.perf.title": "Réglage en direct (appliquer maintenant)",
   "settings.privacyData.help": "Efface toutes les conversations enregistrées : dans ce navigateur, et aussi sur le serveur s'il les conserve. Cette action est irréversible. Les faits de mémoire, les images, la musique et les vidéos générées, les sessions Coder et les journaux ne sont pas touchés. En mode confidentialité, le stockage des conversations du serveur est fermé : les conversations qu'il a gardées plus tôt restent jusqu'à ce que vous les supprimiez avec la persistance du chat activée.",
-  "settings.privacyData.help.short": "Efface les chats enregistrés ; en mode privé, pas ceux du serveur.",
+  "settings.privacyData.help.short": "Efface les chats définitivement ; en mode privé, pas ceux du serveur.",
   "settings.privacyData.title": "Vos données",
   "settings.rag.inUse": " · utilisé",
   "settings.recentErrors.clear": "Effacer",
