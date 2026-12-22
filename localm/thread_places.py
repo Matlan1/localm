@@ -17,6 +17,7 @@ _WAIT_SITES = frozenset({
     ("queue.py", "get"), ("selectors.py", "select"),
     ("windows_events.py", "_poll"), ("windows_events.py", "select"),
     ("thread.py", "_worker"), ("connection.py", "_exhaustive_wait"),
+    ("subprocess.py", "_readerthread"),
 })
 
 #: Those of them in which an event loop waits for its next event.

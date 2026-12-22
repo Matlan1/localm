@@ -206,6 +206,11 @@ def test_a_stall_without_the_event_loop_thread_names_the_candidate():
     assert "every thread was in a wait" in rec["where"]
 
 
+def test_a_thread_that_reads_a_programs_output_waits():
+    """The threads ``subprocess.run`` starts on Windows, as they really stand."""
+    assert thread_places.waits(("C:/py/Lib/subprocess.py", 1599, "_readerthread"))
+
+
 @pytest.mark.parametrize("line, idle, holds", [
     ("job = q.get()", True, False),
     ("item = self._queue.get()", True, False),
