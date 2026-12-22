@@ -166,20 +166,25 @@ asked again. A `$name` or a bracketed ordinary word is not a placeholder. A
 question or URL longer than 4000 characters fails without running. The chat
 and a job stop looking things up when a reply only repeats earlier lookups,
 when two rounds in a row find nothing new (one more round when the second put
-a lookup off), or at the `chat_web_max_lookups` ceiling; a job also stops after 4
-rounds. With `net_mode`
+a lookup off), or at the `chat_web_max_lookups` ceiling; with that setting at 0 a
+job still stops after 100 rounds. A job whose results no longer fit the model's
+context stops searching, shortens the oldest results and answers. Only the first
+100 lookups of one reply run; the rest are named as not run. With `net_mode`
 `ask`, the chat asks once, listing every lookup of the reply. Stop in the
-chat, or a job being stopped, ends them all: lookups that have not started do
-not start. The chat runs them through `POST /api/web/lookups`
+chat (also for `/web`), a cancelled coder run or a job being stopped ends them
+all: nothing more is sent and nothing that arrives afterwards is used. A request
+already waiting for a server that sends nothing ends by its own time limit (10
+seconds for a search, 15 for a page, up to twice that while connecting). The
+chat runs them through `POST /api/web/lookups`
 (`{"calls": [{"name": "web_search", "args": {"queries": [...]}}],
 "first_source": 1, "seen": [], "put_off": [], "limit": null}`), which streams server-sent
 events: `lookups` (each lookup's index, tool and question or URL), `start`,
-`result` (a lookup's outcome) and `end` (the next free source number). One request takes at
-most 100 calls and 100 questions or URLs, and is answered 403 with network access off.
+`result` (a lookup's outcome) and `end` (the next free source number). It is answered
+403 with network access off.
 Requests to one search service share one rate limit, whoever sends them:
 they are spaced at least a second apart (a SearXNG instance included), and a
-bot check or rate-limit answer from a service holds every next request to it
-back for three seconds.
+bot check or rate-limit answer from an address holds every next request to that
+address back for three seconds.
 
 Once the results are in, localm waits at most 15 seconds for all of the
 page reads together, and a page that keeps trickling in is cut off; a

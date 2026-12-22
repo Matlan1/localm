@@ -100,6 +100,8 @@ BOT_CHECK_MESSAGE = (
 
 _pace_lock = threading.Lock()
 _last_request: dict[str, float] = {}
+# The time before which no request is sent to an address, after a bot check.
+_hold_until: dict[str, float] = {}
 _sleep = time.sleep
 _clock = time.monotonic
 _observer: contextvars.ContextVar[Optional[Callable[[str], None]]] = \
@@ -152,29 +154,46 @@ def _checked_results(items: list[dict], text: str, max_results: int,
     return out
 
 
-def _pace(service: str) -> None:
-    """Sleep until at least ``_MIN_INTERVAL`` seconds have passed since the
-    previous request to *service* from this process. The lock is not held
-    while sleeping, so a request to another service is not held up."""
+def _address(url: str) -> str:
+    return urllib.parse.urlsplit(url).netloc.lower()
+
+
+def _pace(service: str, address: str, cancelled=None) -> None:
+    """Sleep out the hold-off of *address*, then until at least
+    ``_MIN_INTERVAL`` seconds have passed since the previous request to
+    *service* from this process. The lock is not held while sleeping, so a
+    request to another service is not held up. With *cancelled*, raises
+    ``netpolicy.RequestCancelled`` instead of sleeping on."""
+    netpolicy.check_cancelled(cancelled)
+    held = _hold_until.get(address, 0.0) - _clock()
+    if held > 0:
+        netpolicy.sleep_unless_cancelled(held, cancelled, _sleep)
     with _pace_lock:
         now = _clock()
-        start = max(now, _last_request.get(service, 0.0) + _MIN_INTERVAL)
+        previous = _last_request.get(service, 0.0)
+        start = max(now, previous + _MIN_INTERVAL)
         _last_request[service] = start
     if start > now:
-        _sleep(start - now)
+        try:
+            netpolicy.sleep_unless_cancelled(start - now, cancelled, _sleep)
+        except netpolicy.RequestCancelled:
+            with _pace_lock:
+                if _last_request.get(service) == start:
+                    _last_request[service] = previous
+            raise
 
 
-def _hold_off(service: str, seconds: float) -> None:
-    """Make the next request to *service* from this process, whoever sends
+def _hold_off(address: str, seconds: float) -> None:
+    """Make the next request to *address* from this process, whoever sends
     it, wait until *seconds* from now (see ``_pace``)."""
     with _pace_lock:
-        until = _clock() + seconds - _MIN_INTERVAL
-        _last_request[service] = max(_last_request.get(service, 0.0), until)
+        _hold_until[address] = max(_hold_until.get(address, 0.0),
+                                   _clock() + seconds)
 
 
 def _with_retries(send: Callable[[], object], *,
                   finish_by: Optional[float] = None,
-                  attempts: int = _SEARCH_ATTEMPTS):
+                  attempts: int = _SEARCH_ATTEMPTS, cancelled=None):
     """Call *send* until it returns, retrying a transient failure (see the
     module docstring) at most *attempts* times in all. With *finish_by* (a
     ``_clock()`` value), no retry starts when less than
@@ -182,6 +201,7 @@ def _with_retries(send: Callable[[], object], *,
     failure is raised unchanged."""
     attempt = 0
     while True:
+        netpolicy.check_cancelled(cancelled)
         attempt += 1
         try:
             return send()
@@ -196,7 +216,7 @@ def _with_retries(send: Callable[[], object], *,
                     finish_by is not None
                     and finish_by - _clock() - backoff < _MIN_TIME_FOR_ROUTE):
                 raise
-            _sleep(backoff)
+            netpolicy.sleep_unless_cancelled(backoff, cancelled, _sleep)
 
 
 def _refuse_redirect(resp, backend: str) -> None:
@@ -430,14 +450,14 @@ def _parse(parser: html.parser.HTMLParser, text: str) -> list[dict]:
 def _request(method: str, url: str, *, service: str, label: str,
              timeout: float, headers: dict, data: Optional[dict] = None,
              bot_statuses: frozenset = frozenset(),
-             finish_by: Optional[float] = None):
+             finish_by: Optional[float] = None, cancelled=None):
     """One policy-checked, pinned, paced request whose body is read and capped
     at ``_MAX_RESPONSE_BYTES``; returns the response after the redirect
     refusal, the bot-check status check (``BotCheckError``) and
     ``raise_for_status``. With *finish_by*, *timeout* is capped at the time
     left after pacing (at least one second)."""
     netpolicy.check_url(url)
-    _pace(service)
+    _pace(service, _address(url), cancelled)
     if finish_by is not None:
         timeout = min(timeout, max(finish_by - _clock(), 1.0))
     _notify(url)
@@ -445,11 +465,14 @@ def _request(method: str, url: str, *, service: str, label: str,
               "headers": {**headers, "User-Agent": netpolicy._USER_AGENT}}
     if data is not None:
         kwargs["data"] = data
+    if cancelled is not None:
+        kwargs["cancelled"] = cancelled
     resp = netpolicy.pinned_request(
         method, url, max_bytes=_MAX_RESPONSE_BYTES, **kwargs)
+    netpolicy.check_cancelled(cancelled)
     _refuse_redirect(resp, f"The {label} search backend")
     if getattr(resp, "status_code", None) in bot_statuses:
-        _hold_off(service, _BOT_CHECK_WAIT)
+        _hold_off(_address(url), _BOT_CHECK_WAIT)
         raise BotCheckError(
             f"{label} answered with a bot check instead of results")
     resp.raise_for_status()
@@ -467,7 +490,8 @@ class DuckDuckGoHTMLProvider:
 
     def search(self, query: str, max_results: int,
                timeout: float = _SEARCH_TIMEOUT,
-               finish_by: Optional[float] = None) -> list[SearchResult]:
+               finish_by: Optional[float] = None,
+               cancelled=None) -> list[SearchResult]:
         def send() -> str:
             try:
                 resp = _request(
@@ -477,14 +501,15 @@ class DuckDuckGoHTMLProvider:
                     headers={"Accept": _BROWSER_ACCEPT,
                              "Accept-Language": "en-US,en;q=0.9",
                              "Referer": "https://html.duckduckgo.com/"},
-                    bot_statuses=_BOT_CHECK_STATUSES, finish_by=finish_by)
+                    bot_statuses=_BOT_CHECK_STATUSES, finish_by=finish_by,
+                    cancelled=cancelled)
             except BotCheckError as e:
                 raise BotCheckError(BOT_CHECK_MESSAGE) from e
             text = resp.text
             if _CHALLENGE_RE.search(text):
                 raise BotCheckError(BOT_CHECK_MESSAGE)
             return text
-        text = _with_retries(send, finish_by=finish_by)
+        text = _with_retries(send, finish_by=finish_by, cancelled=cancelled)
         return _checked_results(_parse(_DDGParser(), text), text, max_results,
                                 self.name, self.label, _DDG_NO_RESULTS_RE,
                                 ("duckduckgo.com",))
@@ -500,7 +525,8 @@ class DuckDuckGoLiteProvider:
 
     def search(self, query: str, max_results: int,
                timeout: float = _SEARCH_TIMEOUT,
-               finish_by: Optional[float] = None) -> list[SearchResult]:
+               finish_by: Optional[float] = None,
+               cancelled=None) -> list[SearchResult]:
         def send() -> str:
             resp = _request(
                 "POST", self.endpoint, service=self.service, label=self.label,
@@ -508,13 +534,14 @@ class DuckDuckGoLiteProvider:
                 headers={"Accept": _BROWSER_ACCEPT,
                          "Accept-Language": "en-US,en;q=0.9",
                          "Referer": "https://lite.duckduckgo.com/"},
-                bot_statuses=_BOT_CHECK_STATUSES, finish_by=finish_by)
+                bot_statuses=_BOT_CHECK_STATUSES, finish_by=finish_by,
+                cancelled=cancelled)
             text = resp.text
             if _CHALLENGE_RE.search(text):
                 raise BotCheckError(
                     f"{self.label} answered with a bot check instead of results")
             return text
-        text = _with_retries(send, finish_by=finish_by)
+        text = _with_retries(send, finish_by=finish_by, cancelled=cancelled)
         return _checked_results(_parse(_DDGLiteParser(), text), text,
                                 max_results, self.name, self.label,
                                 _DDG_NO_RESULTS_RE, ("duckduckgo.com",))
@@ -530,7 +557,8 @@ class BraveSearchProvider:
 
     def search(self, query: str, max_results: int,
                timeout: float = _SEARCH_TIMEOUT,
-               finish_by: Optional[float] = None) -> list[SearchResult]:
+               finish_by: Optional[float] = None,
+               cancelled=None) -> list[SearchResult]:
         url = (f"{self.endpoint}?"
                f"{urllib.parse.urlencode({'q': query, 'source': 'web'})}")
 
@@ -540,9 +568,10 @@ class BraveSearchProvider:
                 timeout=timeout,
                 headers={"Accept": _BROWSER_ACCEPT,
                          "Accept-Language": "en-US,en;q=0.9"},
-                bot_statuses=frozenset({403, 429}), finish_by=finish_by)
+                bot_statuses=frozenset({403, 429}), finish_by=finish_by,
+                cancelled=cancelled)
             return resp.text
-        text = _with_retries(send, finish_by=finish_by)
+        text = _with_retries(send, finish_by=finish_by, cancelled=cancelled)
         items = _parse(_BraveParser(), text)
         if not items and _BRAVE_CAPTCHA_RE.search(str(text)):
             raise BotCheckError(
@@ -587,8 +616,10 @@ class DefaultSearchProvider:
             DuckDuckGoHTMLProvider(), DuckDuckGoLiteProvider(),
             BraveSearchProvider()]
 
-    def search(self, query: str, max_results: int) -> list[SearchResult]:
+    def search(self, query: str, max_results: int,
+               cancelled=None) -> list[SearchResult]:
         finish_by = _clock() + _SEARCH_BUDGET
+        extra = {} if cancelled is None else {"cancelled": cancelled}
         outcomes: dict[int, Optional[BaseException]] = {}
 
         def attempt(index: int) -> Optional[list[SearchResult]]:
@@ -597,9 +628,11 @@ class DefaultSearchProvider:
             left to start it."""
             if finish_by - _clock() < _MIN_TIME_FOR_ROUTE:
                 return None
+            netpolicy.check_cancelled(cancelled)
             route = self.routes[index]
             try:
-                found = route.search(query, max_results, finish_by=finish_by)
+                found = route.search(query, max_results, finish_by=finish_by,
+                                     **extra)
             except Exception as exc:
                 outcomes[index] = exc
                 logger.info("web search: %s failed: %s", route.label,
@@ -616,7 +649,7 @@ class DefaultSearchProvider:
                    if isinstance(exc, BotCheckError)]
         if checked and (finish_by - _clock()
                         > _BOT_CHECK_WAIT + _MIN_TIME_FOR_ROUTE):
-            _sleep(_BOT_CHECK_WAIT)
+            netpolicy.sleep_unless_cancelled(_BOT_CHECK_WAIT, cancelled, _sleep)
             for i in checked:
                 found = attempt(i)
                 if found is not None:
@@ -663,19 +696,20 @@ class SearXNGProvider:
     def __init__(self, base_url: str):
         self.base_url = _searxng_base(base_url)
 
-    def _get(self, url: str, accept: str, finish_by: float):
+    def _get(self, url: str, accept: str, finish_by: float, cancelled=None):
         netpolicy.check_url(url, search_backend=True)
-        service = "searxng:" + self.base_url
-        _pace(service)
+        _pace("searxng:" + self.base_url, _address(url), cancelled)
         _notify(url)
         timeout = min(_SEARCH_TIMEOUT, max(finish_by - _clock(), 1.0))
         resp = netpolicy.pinned_request(
             "GET", url, max_bytes=_MAX_RESPONSE_BYTES, timeout=timeout,
             allow_redirects=False, search_backend=True,
-            headers={"User-Agent": netpolicy._USER_AGENT, "Accept": accept})
+            headers={"User-Agent": netpolicy._USER_AGENT, "Accept": accept},
+            **({} if cancelled is None else {"cancelled": cancelled}))
+        netpolicy.check_cancelled(cancelled)
         _refuse_redirect(resp, "The SearXNG search backend")
         if getattr(resp, "status_code", None) == 429:
-            _hold_off(service, _BOT_CHECK_WAIT)
+            _hold_off(_address(url), _BOT_CHECK_WAIT)
         resp.raise_for_status()
         return resp
 
@@ -684,7 +718,8 @@ class SearXNGProvider:
         return f"The search backend set in Settings > Server & network ({host})"
 
     def search(self, query: str, max_results: int,
-               finish_by: Optional[float] = None) -> list[SearchResult]:
+               finish_by: Optional[float] = None,
+               cancelled=None) -> list[SearchResult]:
         if finish_by is None:
             finish_by = _clock() + _SEARCH_BUDGET
         json_url = (f"{self.base_url}/search?"
@@ -692,14 +727,14 @@ class SearXNGProvider:
         try:
             payload = _with_retries(
                 lambda: self._get(json_url, "application/json",
-                                  finish_by).json(),
-                finish_by=finish_by)
+                                  finish_by, cancelled).json(),
+                finish_by=finish_by, cancelled=cancelled)
         except Exception as exc:
             if failure_kind(exc) != "http" or \
                     getattr(getattr(exc, "response", None), "status_code",
                             None) != 403:
                 raise
-            return self._search_html(query, max_results, finish_by)
+            return self._search_html(query, max_results, finish_by, cancelled)
         if not isinstance(payload, dict):
             raise SearchProviderError(
                 "The SearXNG search backend returned a non-object JSON body.")
@@ -736,12 +771,13 @@ class SearXNGProvider:
         return out
 
     def _search_html(self, query: str, max_results: int,
-                     finish_by: float) -> list[SearchResult]:
+                     finish_by: float, cancelled=None) -> list[SearchResult]:
         html_url = (f"{self.base_url}/search?"
                     f"{urllib.parse.urlencode({'q': query})}")
         text = _with_retries(
-            lambda: self._get(html_url, _BROWSER_ACCEPT, finish_by).text,
-            finish_by=finish_by)
+            lambda: self._get(html_url, _BROWSER_ACCEPT, finish_by,
+                              cancelled).text,
+            finish_by=finish_by, cancelled=cancelled)
         items = _parse(_SearXNGHTMLParser(), text)
         errors = len(_SEARXNG_ENGINE_ERROR_RE.findall(text))
         if errors and not _results(items, max_results, self.name):

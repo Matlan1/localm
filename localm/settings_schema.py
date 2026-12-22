@@ -520,7 +520,7 @@ CORE_FIELDS: list = [
                  "Web lookups per message",
                  "Most web searches and page reads for one message or scheduled "
                  "job run. They also end on repeats or two rounds with nothing "
-                 "new; a job ends after 4 rounds. 0 = no limit.",
+                 "new. 0 = no limit (a job still ends after 100 rounds).",
                  group="Chat", owner="chat", min=0, max=100, step=1,
                  applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
     SettingField("chat_style_note", Widget.TOGGLE,

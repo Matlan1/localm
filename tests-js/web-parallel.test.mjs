@@ -370,3 +370,59 @@ test("the note shown for a tool call names every question or URL it asks for", (
   assert.match(shown, /read page: https:\/\/a\.example\/, https:\/\/b\.example\//);
   assert.match(shown, /web search: "one"/);
 });
+
+test("/web shows Stop while it searches; Stop ends the request and the next message works", async () => {
+  const r = await run({
+    rounds: [content("ok")],
+    retrieve: () => jsonResp(bundleOf("x", ROWS)),
+  });
+  await r.done;
+  await new Promise((res) => setTimeout(res, 300));      // let the boot model refresh settle
+  runScript(r.window, "modelCache.active = 'm';");
+  const doc = r.window.document;
+  let seen = null;
+  const inner = r.window.fetch;
+  r.window.fetch = (url, opts = {}) => {
+    if (String(url) !== "/api/web/retrieve") return inner(url, opts);
+    seen = opts.signal;
+    return new Promise((_res, rej) => {
+      opts.signal.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError")));
+    });
+  };
+  const before = r.completions().length;
+  const turn = r.window.runWebInChat("slow thing");
+  await waitFor(() => seen);
+  const send = doc.getElementById("chat-send");
+  assert.ok(send.classList.contains("stop"), "Stop is shown while /web searches");
+  send.click();
+  await turn;
+  assert.ok(seen.aborted);
+  const ev = toolEvents(r.conv).at(-1);
+  assert.equal(ev.status, "cancelled");
+  assert.match(ev.note, /was stopped before it finished/);
+  assert.equal(r.completions().length, before, "no reply is generated after Stop");
+  assert.ok(!send.classList.contains("stop"));
+  r.window.fetch = inner;
+  await r.window.runWebInChat("again");
+  assert.equal(toolEvents(r.conv).at(-1).status, "done");
+});
+
+test("a lookup past the per-reply cap says so to the reader and the model", async () => {
+  const r = await run({
+    lookups: () => sseResponse([
+      { type: "lookups", lookups: [{ index: 0, tool: "search", query: "a" },
+                                   { index: 1, tool: "search", query: "b" }] },
+      { type: "start", index: 0, started_at: 1 },
+      { type: "result", index: 0, result: { ...bundleOf("a", ROWS), tool: "search", query: "a",
+        status: "done", attempts: 1 } },
+      { type: "result", index: 1, result: { tool: "search", query: "b", status: "skipped",
+        attempts: 0, error: "only the first 100 lookups of one reply run", reply_cap: 100 } },
+      { type: "end", next_source: 3 },
+    ]),
+    rounds: [content(call("web_search", { queries: ["a", "b"] })), content("ok")],
+  });
+  await r.done;
+  const ev = toolEvents(r.conv)[1];
+  assert.match(r.window.toolEventNotice(ev), /only the first 100 lookups of one reply run/);
+  assert.match(sentText(r.completions()[1]), /web_search "b" was not run: only the first 100 lookups/);
+});

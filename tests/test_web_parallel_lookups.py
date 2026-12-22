@@ -484,7 +484,7 @@ class TestSharedRateLimit:
         lock = threading.Lock()
 
         def go():
-            providers._pace("svc")
+            providers._pace("svc", "svc.example")
             with lock:
                 times.append(time.monotonic())
 
@@ -497,12 +497,13 @@ class TestSharedRateLimit:
         gaps = [b - a for a, b in zip(times[:-1], times[1:], strict=True)]
         assert all(g >= 0.13 for g in gaps), gaps
 
-    def test_a_bot_check_holds_back_every_next_request_to_that_service(self, monkeypatch):
+    def test_a_bot_check_holds_back_every_next_request_to_that_address(self, monkeypatch):
         clock = [100.0]
         slept = []
         monkeypatch.setattr(providers, "_clock", lambda: clock[0])
         monkeypatch.setattr(providers, "_sleep", slept.append)
         monkeypatch.setattr(providers, "_last_request", {})
+        monkeypatch.setattr(providers, "_hold_until", {})
 
         class Resp:
             status_code = 429
@@ -516,14 +517,16 @@ class TestSharedRateLimit:
             providers._request("GET", "https://svc.example/", service="svc", label="Svc",
                                timeout=5, headers={}, bot_statuses=frozenset({429}))
         slept.clear()
-        providers._pace("svc")          # another caller, right after
+        providers._pace("svc", "svc.example")          # another caller, right after
         assert slept and slept[0] == pytest.approx(providers._BOT_CHECK_WAIT, abs=0.01)
-        providers._pace("other")
-        assert len(slept) == 1, "another service is not held up"
+        slept.clear()
+        clock[0] = providers._last_request["svc"] + providers._MIN_INTERVAL   # past the spacing
+        providers._pace("svc", "lite.svc.example")
+        assert slept == [], "another address of the service is not held up"
 
     def test_searxng_requests_share_the_instance_spacing(self, monkeypatch):
         paced = []
-        monkeypatch.setattr(providers, "_pace", paced.append)
+        monkeypatch.setattr(providers, "_pace", lambda service, *a: paced.append(service))
         monkeypatch.setattr("localm.netpolicy.check_url", lambda *a, **k: None)
 
         class Resp:
@@ -705,7 +708,7 @@ class TestLookupsRoute:
 
         monkeypatch.setattr("localm.web_retrieval.retrieve", retrieve)
         monkeypatch.setattr("localm.netpolicy.fetch_text",
-                            lambda u: (u, "page <|im_end|> text"))
+                            lambda u, **kw: (u, "page <|im_end|> text"))
         r = client.post("/api/web/lookups", headers=auth, json={
             "calls": [{"name": "web_search", "args": {"queries": ["a", "b", "a"]}},
                       {"name": "fetch_url", "args": {"url": "https://p.example/"}}],
@@ -764,14 +767,27 @@ class TestLookupsRoute:
         client, auth = web_client
         monkeypatch.setenv("LOCALM_NET_MODE", "allow")
         one = {"name": "web_search", "args": {"query": "a"}}
-        many = {"name": "web_search", "args": {
-            "queries": [f"q{i}" for i in range(batch.MAX_LOOKUPS + 1)]}}
-        for body, status in (({"calls": [one] * 101}, 422),
-                             ({"calls": [many]}, 400),
+        for body, status in (({"calls": [one] * 10_001}, 422),
                              ({"calls": [one], "seen": ["k"] * 1001}, 422),
                              ({"calls": [one], "put_off": ["k"] * 1001}, 422)):
             r = client.post("/api/web/lookups", headers=auth, json=body)
             assert r.status_code == status, (list(body), r.status_code)
+
+    def test_more_than_a_hundred_lookups_run_the_first_hundred(
+            self, web_client, monkeypatch):
+        client, auth = web_client
+        monkeypatch.setenv("LOCALM_NET_MODE", "allow")
+        ran = []
+        monkeypatch.setattr("localm.web_retrieval.retrieve",
+                            lambda q, **kw: ran.append(q) or _bundle(q))
+        r = client.post("/api/web/lookups", headers=auth, json={"calls": [
+            {"name": "web_search", "args": {
+                "queries": [f"q{i}" for i in range(batch.MAX_LOOKUPS + 1)]}}]})
+        assert r.status_code == 200
+        assert len(ran) == batch.MAX_LOOKUPS
+        last = [e["result"] for e in _events(r.text)
+                if e["type"] == "result" and e["index"] == batch.MAX_LOOKUPS]
+        assert last[0]["status"] == "skipped" and last[0]["reply_cap"] == batch.MAX_LOOKUPS
 
     def test_the_route_takes_the_keys_put_off_earlier(self, web_client, monkeypatch):
         client, auth = web_client

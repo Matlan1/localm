@@ -46,7 +46,7 @@ import threading
 import time
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from localm.inference.errors import route_errors
@@ -157,7 +157,7 @@ _MAX_KEYS = 1000
 
 
 class WebLookupsRequest(BaseModel):
-    calls: list[dict] = Field(max_length=100)
+    calls: list[dict] = Field(max_length=10_000)
     first_source: int = Field(1, ge=1)
     seen: list[str] = Field(default_factory=list, max_length=_MAX_KEYS)
     put_off: list[str] = Field(default_factory=list, max_length=_MAX_KEYS)
@@ -170,26 +170,46 @@ class WebLookupsRequest(BaseModel):
     NetworkPolicyError: 403,
     Exception: lambda e: (502, f"Retrieval failed: {_reason(e)}"),
 })
-async def web_retrieve_endpoint(req: WebRetrieveRequest):
+async def web_retrieve_endpoint(req: WebRetrieveRequest, request: Request):
     """Search *query*, read the top result pages and return the evidence
     bundle (``EvidenceBundle.to_dict()`` plus ``prompt_text``), every prose
     field defanged and declared in ``untrusted_fields``. A provider failure
     is reported inside the bundle (``search_status``, ``grounding``
-    ``failed``); a policy refusal is 403."""
+    ``failed``); a policy refusal is 403. When the client goes away, no
+    further request is sent for it and an empty body is returned."""
+    from localm import netpolicy
     from localm.debuglog import logger
+    from localm.inference.http_server import _resolve_disconnect_poll
     from localm.web_retrieval import retrieve
     if not req.query.strip():
         raise HTTPException(400, "Empty query")
     logger.info("web retrieve: %d-char query", len(req.query))
     loop = asyncio.get_running_loop()
+    cancel = threading.Event()
 
-    def _retrieve() -> dict:
-        bundle = retrieve(req.query)
+    def _retrieve() -> Optional[dict]:
+        try:
+            bundle = retrieve(req.query, cancelled=cancel.is_set)
+        except netpolicy.RequestCancelled:
+            return None
         bundle.renumber(req.first_source)
         return _neutralise_bundle(bundle)
 
     # The retrieval and the defanging of its text both run in the executor.
-    bundle_dict = await loop.run_in_executor(get_plugin_executor(), _retrieve)
+    future = loop.run_in_executor(get_plugin_executor(), _retrieve)
+    gone = _resolve_disconnect_poll(request)
+    try:
+        while not future.done():
+            if gone is not None and await gone():
+                cancel.set()
+                break
+            await asyncio.wait({future}, timeout=0.1)
+        bundle_dict = await future
+    finally:
+        cancel.set()
+    if bundle_dict is None:
+        logger.info("web retrieve: the client went away, the search was stopped")
+        return {}
     logger.info("web retrieve: status=%s, sources=%d, chunks=%d",
                 bundle_dict.get("search_status"),
                 len(bundle_dict.get("sources", [])),
@@ -225,6 +245,8 @@ def _outcome_event(outcome) -> dict:
     else:
         ev["error"] = neutralise(outcome.error)
         ev["refused"] = outcome.refused
+        if outcome.extra.get("reply_cap"):
+            ev["reply_cap"] = batch.MAX_LOOKUPS
     return ev
 
 
@@ -239,8 +261,9 @@ async def web_lookups_endpoint(req: WebLookupsRequest):
     (``Lookup.key``) of lookups already run for this message, *put_off*
     those deferred earlier and *limit* the lookups this request may still
     start. Closing the stream stops the batch: lookups that have not started
-    never start. 403 with network access off, 400 with no question or URL or
-    with more than ``batch.MAX_LOOKUPS``."""
+    never start and the running ones send nothing more. Only the first
+    ``batch.MAX_LOOKUPS`` lookups run. 403 with network access off, 400 with
+    no question or URL."""
     from localm import netpolicy
     from localm.debuglog import logger
     from localm.web_retrieval import batch
@@ -249,9 +272,6 @@ async def web_lookups_endpoint(req: WebLookupsRequest):
     lookups = batch.expand_calls(req.calls)
     if not lookups:
         raise HTTPException(400, "No search question or URL in the calls")
-    if len(lookups) > batch.MAX_LOOKUPS:
-        raise HTTPException(
-            400, f"More than {batch.MAX_LOOKUPS} lookups in one request")
     logger.info("web lookups: %d lookup(s)", len(lookups))
     loop = asyncio.get_running_loop()
     events: asyncio.Queue = asyncio.Queue()

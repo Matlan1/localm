@@ -4085,7 +4085,10 @@ export function toolEventNotice(ev) {
   }
   if (ev.status === "duplicate") return t("chat.tool.notice.duplicate");
   if (ev.status === "denied") return t("chat.tool.notice.denied");
-  if (ev.status === "skipped") return t("chat.tool.notice.skipped", { limit: ev.limit ?? "" });
+  if (ev.status === "skipped") {
+    return ev.reply_cap ? t("chat.tool.notice.replyCap", { limit: ev.reply_cap })
+      : t("chat.tool.notice.skipped", { limit: ev.limit ?? "" });
+  }
   if (ev.status === "deferred") return t("chat.tool.notice.deferred");
   if (ev.status === "cancelled") return t("chat.tool.notice.cancelled");
   if (ev.status === "done" && ev.first_error) {

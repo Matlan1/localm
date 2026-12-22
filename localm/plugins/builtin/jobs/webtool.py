@@ -43,8 +43,6 @@ from localm.debuglog import logger
 from localm.textguard import compose, untrusted_span
 
 # How many search/fetch rounds a single job run may take before it must answer.
-_MAX_ROUNDS = 4
-
 # Rounds in a row that add nothing new before the job stops looking things up.
 _MAX_STALE_ROUNDS = 2
 
@@ -366,7 +364,7 @@ def _subject(lookup) -> list:
     return [lookup.name + ' "', untrusted_span(lookup.target), '"']
 
 
-def outcome_text(outcome):
+def outcome_text(outcome, limit=None):
     """The text one lookup's outcome contributes to the result message (see
     ``localm.web_retrieval.batch``): a finished search is its header (query
     and grounding summary) plus its evidence fenced as untrusted content, a
@@ -376,8 +374,14 @@ def outcome_text(outcome):
     failed and why. The query, URL, error text and every result body are
     untrusted spans (``untrusted_span``, which also defangs them); the
     grounding summary is built from states and counts only and stays
-    outside the fence."""
+    outside the fence. With *limit*, a result body longer than that many
+    characters is cut there."""
     from localm.web_retrieval import batch
+
+    def body(text: str) -> str:
+        if limit is None or len(text) <= limit:
+            return text
+        return text[:limit] + "\n[shortened to fit the model's context]"
 
     lk = outcome.lookup
     retried = []
@@ -390,12 +394,12 @@ def outcome_text(outcome):
         return compose(
             '[Results of web_search "', untrusted_span(lk.target), '"] (',
             bundle.grounding_summary(), ")", *retried, "\n",
-            _fence_untrusted(bundle.to_prompt_text()))
+            _fence_untrusted(body(bundle.to_prompt_text())))
     if outcome.status == batch.DONE:
         return compose(
             "[Content of ", untrusted_span(outcome.final_url), "]",
             " (truncated)" if outcome.truncated else "", *retried, "\n",
-            _fence_untrusted(outcome.text))
+            _fence_untrusted(body(outcome.text)))
     if outcome.status == batch.FAILED and outcome.refused:
         return compose("[Web request refused by policy: ", *_subject(lk), ": ",
                        untrusted_span(outcome.error.removeprefix(
@@ -440,12 +444,44 @@ def run_web_calls(calls: list, *, first_source: int = 1, seen=None,
         limit=limit, check=check)
     if results is not None:
         results.extend(outcomes)
+    return _results_text(outcomes), next_source
+
+
+def _results_text(outcomes: list, limit=None):
+    """The result message for *outcomes*, in order, separated by blank lines
+    (see ``outcome_text`` for *limit*)."""
     parts: list = []
     for out in outcomes:
         if parts:
             parts.append("\n\n")
-        parts.append(outcome_text(out))
-    return compose(*parts), next_source
+        parts.append(outcome_text(out, limit))
+    return compose(*parts)
+
+
+#: A result body is not cut shorter than this many characters.
+_SHORTEST_RESULT = 200
+
+
+def _shorten_oldest(messages: list, rounds: list) -> bool:
+    """Cut the result bodies of one round to half: the oldest of the rounds
+    cut the fewest times. *rounds* holds ``[message index, outcomes, limit]``
+    per round, *limit* the current cut (None for none). False when no round
+    can be cut further."""
+    def size(entry) -> int:
+        if entry[2] is not None:
+            return entry[2]
+        return max((len(o.bundle.to_prompt_text() if o.bundle else o.text)
+                    for o in entry[1]), default=0)
+
+    cuttable = [r for r in rounds if size(r) > _SHORTEST_RESULT]
+    if not cuttable:
+        return False
+    largest = max(size(r) for r in cuttable)
+    entry = next(r for r in cuttable if size(r) > largest // 2)
+    entry[2] = max(_SHORTEST_RESULT, size(entry) // 2)
+    messages[entry[0]] = {"role": "user",
+                          "content": _results_text(entry[1], entry[2])}
+    return True
 
 
 def run_web_call(call: dict):
@@ -524,7 +560,27 @@ def _max_lookups():
     return None if value == 0 else value
 
 
-def run_chat_with_web(engine, prompt: str, *, max_rounds: int = _MAX_ROUNDS,
+def _short_of_room(engine, messages: list) -> bool:
+    """True when *messages* leave less of the model's context free than a
+    reply needs (the engine's own reply reserve, else
+    ``compact.reply_reserve``). False for an engine that cannot say."""
+    from localm.inference.compact import reply_reserve
+    try:
+        capacity = engine.context_capacity()
+        if not isinstance(capacity, int) or capacity <= 0:
+            return False
+        used = engine.count_messages_tokens(messages)
+    except AttributeError:
+        return False
+    if not isinstance(used, int):
+        return False
+    reserve = getattr(engine, "reply_reserve", None)
+    if not isinstance(reserve, int) or reserve <= 0:
+        reserve = reply_reserve(capacity)
+    return capacity - used < reserve
+
+
+def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
                       check=None) -> str:
     """Run a scheduled chat *prompt* against *engine*, giving it the web tool when
     network access is on. Returns the model's final answer.
@@ -533,8 +589,13 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds: int = _MAX_ROUNDS,
     tool call, we run it and feed the result back, and the model answers. Lookups
     end after a reply none of whose lookups could run (all repeats, or over the
     limit), after ``_MAX_STALE_ROUNDS`` rounds in a row that add nothing new
-    (one more when the last of them put a lookup off), or after *max_rounds*
-    rounds."""
+    (one more when the last of them put a lookup off), after *max_rounds*
+    rounds (default: the lookup ceiling, ``batch.MAX_LOOKUPS`` when there is
+    none), or when the conversation no longer leaves the model room for a
+    reply. In the
+    last case, and when the final turn does not fit, the oldest results are
+    shortened until it does; raises ``ContextCapacityExceededError`` when it
+    still does not."""
     if not web_enabled():
         messages = [{"role": "system", "content": OFFLINE_SYSTEM},
                     {"role": "user", "content": prompt}]
@@ -574,10 +635,21 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds: int = _MAX_ROUNDS,
     stale = 0
     next_source = 1
     lookups_left = _max_lookups()
+    if max_rounds is None:
+        max_rounds = lookups_left or batch.MAX_LOOKUPS
+    from localm.inference.backends.base import ContextCapacityExceededError
+    rounds: list = []
     for _ in range(max_rounds):
         if check is not None:
             check()
-        reply = _turn()
+        if rounds and _short_of_room(engine, messages):
+            break
+        try:
+            reply = _turn()
+        except ContextCapacityExceededError:
+            if not rounds:
+                raise
+            break
         calls = parse_web_calls(reply)
         if not calls:
             return _final_answer(reply)        # the model answered
@@ -597,12 +669,12 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds: int = _MAX_ROUNDS,
         if lookups_left is not None:
             lookups_left = max(0, lookups_left - (len(seen) - before))
         messages.append({"role": "user", "content": text})
-        if not results:
-            continue
+        if results:
+            rounds.append([len(messages) - 1, results, None])
         added = [batch.adds_new(o, found) for o in results]
         stale = 0 if any(added) else stale + 1
         deferred = any(o.status == batch.DEFERRED for o in results)
-        if (not any(o.attempts for o in results)
+        if ((results and not any(o.attempts for o in results))
                 or stale > _MAX_STALE_ROUNDS
                 or (stale >= _MAX_STALE_ROUNDS and not deferred)):
             break
@@ -611,7 +683,20 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds: int = _MAX_ROUNDS,
     messages.append({"role": "user", "content":
                      "Use the information already gathered to answer now. "
                      "Do not search again."})
-    final = _turn()
+    while True:
+        if check is not None:
+            check()
+        if (rounds and _short_of_room(engine, messages)
+                and _shorten_oldest(messages, rounds)):
+            continue
+        try:
+            final = _turn()
+            break
+        except ContextCapacityExceededError as e:
+            if not _shorten_oldest(messages, rounds):
+                raise ContextCapacityExceededError(
+                    "The web results of this job do not fit the model's "
+                    f"context even when shortened: {e}") from e
     if parse_web_call(final) is not None:
         # The model kept trying to call a tool instead of answering - don't return a
         # raw tool-call block as the job's "answer".

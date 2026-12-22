@@ -69,18 +69,19 @@ _WORKER_GRACE = 1.0
 
 
 def _default_fetch(url: str, *, timeout: float,
-                   finish_by: Optional[float] = None
+                   finish_by: Optional[float] = None, cancelled=None
                    ) -> tuple[str, str, str]:
     """``netpolicy.safe_fetch``. With *finish_by* (a ``time.monotonic()``
     value) the call gets only the time left until then, and raises
     ``ReadBudgetExceeded`` when none is left."""
+    extra = {} if cancelled is None else {"cancelled": cancelled}
     if finish_by is None:
-        return netpolicy.safe_fetch(url, timeout=timeout)
+        return netpolicy.safe_fetch(url, timeout=timeout, **extra)
     left = finish_by - time.monotonic()
     if left <= 0:
         raise ReadBudgetExceeded(0.0, url)
     return netpolicy.safe_fetch(url, timeout=min(timeout, left),
-                                total_timeout=left)
+                                total_timeout=left, **extra)
 
 
 def search_failure_text(exc: BaseException,
@@ -114,8 +115,9 @@ def _looks_like_html(content_type: str, body: str) -> bool:
 
 
 def _read_page(source: Source, fetch: Fetcher, timeout: float,
-               on_endpoint: Optional[Callable[[str], None]] = None
-               ) -> PageDocument:
+               on_endpoint: Optional[Callable[[str], None]] = None,
+               cancelled=None) -> PageDocument:
+    netpolicy.check_cancelled(cancelled)
     try:
         final_url, content_type, body = read_url(
             source.url, fetch, timeout=timeout, on_endpoint=on_endpoint)
@@ -124,6 +126,7 @@ def _read_page(source: Source, fetch: Fetcher, timeout: float,
     except Exception as exc:
         if failure_kind(exc) not in _PAGE_RETRY_KINDS:
             raise
+        netpolicy.check_cancelled(cancelled)
         logger.debug("web retrieval: page read retried after %s",
                      type(exc).__name__)
         final_url, content_type, body = read_url(
@@ -157,18 +160,30 @@ def _record_page(source: Source, page: PageDocument,
 
 def _read_pages(to_fetch: list[Source], fetch: Fetcher, timeout: float,
                 deadline: float,
-                on_endpoint: Optional[Callable[[str], None]] = None
-                ) -> dict[str, PageDocument]:
+                on_endpoint: Optional[Callable[[str], None]] = None,
+                cancelled=None) -> dict[str, PageDocument]:
     """Read every source in *to_fetch* concurrently. A read still running at
     *deadline* seconds is recorded as failed; its worker finishes on its own
-    transport timeout."""
+    transport timeout. With *cancelled*, raises
+    ``netpolicy.RequestCancelled`` without waiting for the reads."""
     pages: dict[str, PageDocument] = {}
     pool = concurrent.futures.ThreadPoolExecutor(
         max_workers=len(to_fetch), thread_name_prefix="web-retrieval")
     try:
-        futures = {pool.submit(_read_page, s, fetch, timeout, on_endpoint): s
+        futures = {pool.submit(_read_page, s, fetch, timeout, on_endpoint,
+                               cancelled): s
                    for s in to_fetch}
-        done, pending = concurrent.futures.wait(futures, timeout=deadline)
+        done: set = set()
+        pending = set(futures)
+        end = time.monotonic() + deadline
+        while pending:
+            netpolicy.check_cancelled(cancelled)
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            finished, pending = concurrent.futures.wait(
+                pending, timeout=left if cancelled is None else min(left, 0.1))
+            done |= finished
         for fut in pending:
             source = futures[fut]
             host = urllib.parse.urlparse(source.url).hostname or "the site"
@@ -230,6 +245,7 @@ def retrieve(
     fetch_timeout: Optional[int] = None,
     deadline_seconds: Optional[float] = None,
     on_endpoint: Optional[Callable[[str], None]] = None,
+    cancelled=None,
 ) -> EvidenceBundle:
     """Search *query*, read the top pages and return an ``EvidenceBundle``.
 
@@ -246,7 +262,11 @@ def retrieve(
     when only *fetch_timeout* is given. *on_endpoint*, when given, is
     called with every search request URL (``providers.observe_requests``)
     and every site content-endpoint URL (``sites.read_url``) before it is
-    requested, the latter from the page-read worker threads.
+    requested, the latter from the page-read worker threads. With *cancelled*
+    (``netpolicy.check_cancelled``), ``netpolicy.RequestCancelled`` is raised
+    once it returns True: no further request or wait is made and nothing is
+    returned. It is passed to *provider* and, with the default *fetch*, to
+    every page request.
 
     Raises ``ValueError`` for an empty query and ``NetworkPolicyError`` when
     the policy refuses the search request. Every other search failure is
@@ -276,8 +296,12 @@ def retrieve(
                             per_source_cap_chars=per_source_cap_chars)
     requested = min(2 * search_candidates, _MAX_SEARCH_CANDIDATES)
     try:
+        netpolicy.check_cancelled(cancelled)
         with observe_requests(on_endpoint):
-            results = provider.search(query, requested)
+            results = provider.search(
+                query, requested,
+                **({} if cancelled is None else {"cancelled": cancelled}))
+        netpolicy.check_cancelled(cancelled)
     except netpolicy.NetworkPolicyError as exc:
         if is_policy_refusal(exc):
             raise
@@ -315,8 +339,10 @@ def retrieve(
         if default_fetch:
             fetch = functools.partial(
                 _default_fetch,
-                finish_by=time.monotonic() + deadline + _WORKER_GRACE)
-        pages = _read_pages(to_fetch, fetch, timeout, deadline, on_endpoint)
+                finish_by=time.monotonic() + deadline + _WORKER_GRACE,
+                cancelled=cancelled)
+        pages = _read_pages(to_fetch, fetch, timeout, deadline, on_endpoint,
+                            cancelled)
         _drop_duplicate_pages(to_fetch, pages)
 
     inputs: list[tuple[str, str, str]] = []

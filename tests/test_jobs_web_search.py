@@ -418,7 +418,7 @@ class TestMultipleToolCalls:
         searched = stub_retrieval(monkeypatch, [("t", "https://x", "s")], {})
         monkeypatch.setattr(
             "localm.netpolicy.fetch_text",
-            lambda u: fetched.append(u) or ("https://example.com/b", "page b"))
+            lambda u, **kw: fetched.append(u) or ("https://example.com/b", "page b"))
         eng = ScriptedEngine([_TWO_CALLS, _ANSWER])
 
         out = webtool.run_chat_with_web(eng, "What's the weather in Paris?")
