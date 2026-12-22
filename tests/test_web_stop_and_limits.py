@@ -292,6 +292,23 @@ class TestBatchStop:
         other.join(5)
         assert [o.status for o in done] == ["done"]
 
+    def test_a_failing_callback_ends_the_reads_still_running(self, local):
+        server = local("trickle")
+
+        def on_done(index, outcome):
+            raise RuntimeError("callback")
+
+        def search(query):
+            time.sleep(0.5)
+            return _bundle(query)
+
+        with pytest.raises(RuntimeError, match="callback"):
+            batch.run_lookups(
+                [batch.Lookup(batch.FETCH, server.url + "/"),
+                 batch.Lookup(batch.SEARCH, "quick")],
+                retrieve_fn=search, on_done=on_done)
+        assert server.closed.wait(3)
+
     def test_a_revoked_job_ends_the_running_read(self, local):
         server = local("trickle")
 
