@@ -2915,6 +2915,11 @@ def stop_cmd(instance_id, stop_all, timeout):
     otherwise the instance's own local token. If the server refuses the
     request or does not confirm within --timeout, `stop` ends the process
     directly instead.
+
+    While the server's app window is still saving a file, a terminal is asked
+    whether to wait for it or quit anyway; without a terminal the file is
+    waited for up to --timeout and then cancelled. A save that fails while
+    waiting leaves the server running.
     """
     import time
 
@@ -2924,6 +2929,7 @@ def stop_cmd(instance_id, stop_all, timeout):
     from .. import instances, tls
     from ..auth import resolve_bearer_headers
     from ..config import home_dir
+    from .saving import may_stop
 
     if instance_id and stop_all:
         console.print("[red]Pass either an instance id or --all, not both.[/red]")
@@ -3029,6 +3035,10 @@ def stop_cmd(instance_id, stop_all, timeout):
         if is_own_address(dial) and not verified:
             logger.debug("stop: %s does not answer /whoami as instance %s; not "
                          "sending a shutdown request", url, entry.get("instance_id"))
+        if verified and not may_stop(url, headers, tls.requests_verify(url), timeout,
+                                     instances.STOP_TIMEOUT_S, console):
+            any_failed = True
+            continue
         if verified:
             try:
                 resp = requests.post(f"{url}/v1/server/shutdown", headers=headers,
