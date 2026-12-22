@@ -16,6 +16,7 @@ on:
       - "localm/hwdetect*"
       - "localm/instances.py"
       - "localm/procs.py"
+      - "localm/selfcmd.py"
       - "localm/sysprog.py"
       - "localm/updater.py"
       - "localm/uv_tool.py"
@@ -188,6 +189,7 @@ jobs:
           tests/test_hwdetect_recommended_is_legacy.py
           tests/test_setup_llama_backend_marker.py
           tests/test_setup_llama_backends.py
+          tests/test_selfcmd.py
           -m "not integration" -q -rs
 
       - name: Process record, start identity, host id and download locks on macOS

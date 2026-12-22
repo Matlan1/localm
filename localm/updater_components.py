@@ -47,7 +47,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import sys
 import time
 import uuid
 from pathlib import Path
@@ -361,14 +360,14 @@ _COMFY_INFO = (
 
 
 def _ask_tree(root: Path, argv: list) -> Optional[str]:
-    """Run ``python <argv>`` with the localm tree at *root* first on the import
-    path and return its standard output, or None when it fails. Used for what
+    """Run *argv* (``selfcmd.module_argv`` or ``code_argv``) with the localm tree at *root*
+    first on the import path and return its standard output, or None when it fails. Used for what
     a tree decides from the hardware (the PyTorch wheel source)."""
     env = dict(os.environ)
     env["PYTHONPATH"] = str(root) + (os.pathsep + env["PYTHONPATH"]
                                      if env.get("PYTHONPATH") else "")
     try:
-        r = subprocess.run([sys.executable, *argv], cwd=str(root), env=env,
+        r = subprocess.run(argv, cwd=str(root), env=env,
                            capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=_ASK_TIMEOUT_S,
                            stdin=subprocess.DEVNULL)
@@ -386,7 +385,8 @@ def torch_args(root: Path, backend: str) -> Optional[str]:
     """What the setup of the tree at *root* installs PyTorch with for the
     llama.cpp *backend* on this machine (``python -m localm.hwdetect
     torch-args``): pip arguments, "" for no PyTorch, None when it cannot be asked."""
-    out = _ask_tree(root, ["-m", "localm.hwdetect", "torch-args", backend])
+    from localm import selfcmd
+    out = _ask_tree(root, selfcmd.module_argv("localm.hwdetect", "torch-args", backend))
     return None if out is None else (out.strip().splitlines() or [""])[-1].strip()
 
 
@@ -394,7 +394,8 @@ def comfy_info(root: Path) -> Optional[dict]:
     """The managed ComfyUI's PyTorch install arguments and pinned custom nodes
     the tree at *root* chooses on this machine: ``{"torch": [args], "nodes":
     [[name, repo, commit]]}``, or None when it cannot be asked."""
-    out = _ask_tree(root, ["-c", _COMFY_INFO])
+    from localm import selfcmd
+    out = _ask_tree(root, selfcmd.code_argv(_COMFY_INFO))
     if out is None:
         return None
     try:
@@ -2286,17 +2287,18 @@ def _commands(p: dict, root: Path):
                 _write_torch_pins(root)
             yield [uv, *c]
         return
+    from localm import selfcmd
     if p["name"] == "sdcpp":
-        yield from ([sys.executable, "-m", "localm", "setup-sdcpp", "--backend", b, "--yes"]
+        yield from (selfcmd.argv("setup-sdcpp", "--backend", b, "--yes")
                     for b in p["items"])
         return
     if p["name"] == "koboldcpp":
-        yield from ([sys.executable, "-m", "localm", "setup-music", "--backend",
-                     _KOBOLD_BUILD_BACKEND.get(b, b), "--no-models", "--no-test"]
+        yield from (selfcmd.argv("setup-music", "--backend",
+                                 _KOBOLD_BUILD_BACKEND.get(b, b), "--no-models", "--no-test")
                     for b in p["items"])
         return
     if p["name"] == "comfyui":
-        cmd = [sys.executable, "-m", "localm", "comfy", "update"]
+        cmd = selfcmd.argv("comfy", "update")
         if '"--reinstall-requirements"' in _tree_text(root, "localm/cli/comfy.py"):
             cmd.append("--reinstall-requirements")
         yield cmd
@@ -2578,7 +2580,7 @@ def finish_pending(*, root=None, home=None, runner: Optional[Callable] = None,
                         vc_absent = True
                         break
                     if rc != 0:
-                        what = (" ".join(cmd[2:4]) if cmd[1:2] == ["-m"]
+                        what = (" ".join(cmd[cmd.index("-m") + 1:][:2]) if "-m" in cmd
                                 else f"{Path(str(cmd[0])).name} {' '.join(cmd[1:3])}")
                         problem = f"{what} exited {rc}"
                         break

@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from localm import config
+from localm import config, selfcmd
 from localm.config import load_config
 from localm.debuglog import logger
 from localm.media import managed_comfy as mc
@@ -376,7 +376,7 @@ def read_user_freeze(venv_python: Path) -> Optional[list]:
     replicates an actually-empty venv on []."""
     try:
         proc = subprocess.run(
-            [str(venv_python), "-m", "pip", "freeze", "--disable-pip-version-check"],
+            selfcmd.foreign_argv(str(venv_python), "pip", "freeze", "--disable-pip-version-check"),
             capture_output=True, text=True, timeout=180,
             encoding="utf-8", errors="replace", env=_isolated_env())
     except (FileNotFoundError, OSError, subprocess.SubprocessError):
@@ -500,7 +500,7 @@ def _create_managed_venv(user_venv_python: Path, managed_venv_dir: Path,
     """Create a FRESH venv for the managed ComfyUI, using the user's venv base Python
     so the managed venv's Python version matches the user's ComfyUI (torch wheels are
     Python-version specific). Never a byte-copy of the user's venv."""
-    return _run([str(user_venv_python), "-m", "venv", str(managed_venv_dir)],
+    return _run(selfcmd.foreign_argv(str(user_venv_python), "venv", str(managed_venv_dir)),
                 on_progress=on_progress, timeout=300)
 
 
@@ -513,7 +513,7 @@ def _probe_pip(python: Path, on_progress: ProgressCb) -> tuple[bool, str]:
     this probe the failure only surfaces two steps later as an opaque "No module
     named pip" deep inside a package install. Mirrors doctor.py's own
     ``_check_venv_creation`` probe, same wording, so the two diagnoses agree."""
-    return _run([str(python), "-m", "pip", "--version"],
+    return _run(selfcmd.foreign_argv(str(python), "pip", "--version"),
                on_progress=on_progress, timeout=60)
 
 
@@ -532,7 +532,7 @@ def _install_freeze(managed_python: Path, freeze_lines: list, index_url: Optiona
     ``(False, reason)`` and runs nothing."""
     req_file = managed_root / "localm-replicated-requirements.txt"
     req_file.write_text("\n".join(freeze_lines) + "\n", encoding="utf-8")
-    pip = [str(managed_python), "-m", "pip", "install", "--disable-pip-version-check"]
+    pip = selfcmd.foreign_argv(str(managed_python), "pip", "install", "--disable-pip-version-check")
     if index_url and index_url.startswith(_AMD_INDEX_PREFIX):
         amd = [ln for ln in freeze_lines if _AMD_ONLY_PACKAGE_RE.match(ln.strip())]
         rest = [ln for ln in freeze_lines if not _AMD_ONLY_PACKAGE_RE.match(ln.strip())]

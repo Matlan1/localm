@@ -889,9 +889,11 @@ def _spawn_trigger_probe_daemon():
     _trigger_probe.py for the request/response contract. stderr is discarded."""
     import subprocess
 
+    from localm import selfcmd
     from localm._mp_spawn import interpreter_for_localm_children
     return subprocess.Popen(
-        [interpreter_for_localm_children(), "-u", "-m", "localm.inference._trigger_probe"],
+        selfcmd.module_argv("localm.inference._trigger_probe",
+                            python=interpreter_for_localm_children(), flags=("-u",)),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         text=True, bufsize=1)
 

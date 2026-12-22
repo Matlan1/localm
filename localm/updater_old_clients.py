@@ -1142,13 +1142,24 @@ def _flags() -> dict:
     return {}
 
 
+def _selfcmd():
+    """``localm/selfcmd.py`` beside this file, loaded by path: the starter runs this file
+    without ``localm`` on its path."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "selfcmd.py")
+    spec = importlib.util.spec_from_file_location("_localm_old_clients_selfcmd", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _says_version(python: str, root, version: str, env: dict) -> Optional[str]:
     """Why ``localm --version`` of the install at *root*, run with *python*, does not
     name *version* within :data:`_VERSION_LIMIT_S` seconds, None when it does."""
     import subprocess
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
-        done = subprocess.run([python, "-m", "localm", "--version"], cwd=str(root), env=env,
+        done = subprocess.run(_selfcmd().argv("--version", python=python), cwd=str(root), env=env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=_VERSION_LIMIT_S,
                               **flags)
@@ -1211,7 +1222,7 @@ def start_previous(root, *, old: str, argv: list, say: Say, warn: Say, marker: s
         say(f"localm already answers on port {port}, so it was not started again.")
         return 0
     say(f"Starting localm {old} with the same command: localm {' '.join(argv)}".rstrip())
-    return _run([program, "-m", "localm", *argv], env, os.getcwd(), warn)
+    return _run(_selfcmd().argv(*argv, python=program), env, os.getcwd(), warn)
 
 
 def _port_of(argv: list) -> Optional[int]:
@@ -1387,7 +1398,7 @@ def _start_after_watchdogs(payload: dict) -> int:
                               program=program, port=port)
     say(f"The update watchdog of localm {old} did not put localm {old} back; starting localm "
         f"{installed or new} again with the same command.")
-    return _run([program, "-m", "localm", *argv], _env(marker), os.getcwd(), say)
+    return _run(_selfcmd().argv(*argv, python=program), _env(marker), os.getcwd(), say)
 
 
 def _starter_main() -> int:

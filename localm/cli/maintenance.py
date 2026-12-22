@@ -313,7 +313,7 @@ def make_launcher_cmd(force: bool, quiet: bool) -> None:
     """Build the native app launcher so the server runs as LocaLM, not python.
 
     Windows: creates <venv>\\localm-app\\LocaLM.exe (a branded copy of the venv
-    interpreter, with the LocaLM icon) - launch it as `LocaLM.exe -m localm gui`
+    interpreter, with the LocaLM icon) - launch it as `LocaLM.exe -P -m localm gui`
     and Task Manager shows LocaLM.exe. Linux: creates <venv>/bin/LocaLM and a
     LocaLM.desktop launcher. It is a branded copy of the interpreter, not a
     compiled binary; it stays inside this clone's venv. Re-runnable; setup runs it
@@ -337,7 +337,7 @@ def make_launcher_cmd(force: bool, quiet: bool) -> None:
     if res.desktop_file:
         console.print(f"[dim]Desktop entry:[/dim] {escape(str(res.desktop_file))}")
     if sys.platform == "win32" and res.path:
-        console.print(f'[dim]Launch it:[/dim] "{escape(str(res.path))}" -m localm gui')
+        console.print(f'[dim]Launch it:[/dim] "{escape(str(res.path))}" -P -m localm gui')
 
 
 def _live_server_stall_stacks() -> str:

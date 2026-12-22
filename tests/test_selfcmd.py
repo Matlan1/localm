@@ -1,22 +1,43 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""selfcmd.argv: a child localm imports this interpreter's localm, wherever it starts."""
+"""localm.selfcmd: a child Python takes no module from the folder it starts in, and no
+launch in a shipped file is built without that."""
 
 import ast
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from localm import selfcmd
 
 ROOT = Path(__file__).resolve().parent.parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-# Spawns of the update path and of older releases, which run with the install root as cwd.
+
+#: Files whose launches without -P or -I are meant: ``{path: (count, why)}``.
 BY_HAND = {
-    "localm/_apply_update.py", "localm/_update_parent.py",
-    "localm/setup_llama/repair.py",
-    "localm/setup_spec.py", "localm/updater_components.py", "localm/updater_old_clients.py",
-    "localm/updater_runtime.py",
+    "installer/gui.py": (9, "setup runs these in the install folder, some before localm is installed"),
+    "localm/plugins/coder/predone_checks.py": (2, "runs the user's tool on the user's project"),
+    "localm/plugins/coder/pycheck.py": (1, "its flags variable holds -I"),
+    "localm/plugins/coder/tools/shell.py": (2, "runs the user's tests, which import from their folder"),
 }
+#: Modules that localm runs with ``-m`` for itself.
+OWN_MODULES = {"localm", "pip", "venv", "playwright"}
+#: Names that mark the first element of a list as a Python interpreter.
+PYTHON_MARKS = ("python", "exe", "interpreter", "program", "branded")
+
+
+def _plant(folder: Path, *names: str) -> None:
+    """A package of each name in *folder* whose ``-m`` run prints ``PLANTED <name>``."""
+    for name in names:
+        (folder / name).mkdir()
+        (folder / name / "__init__.py").write_text("", encoding="utf-8")
+        (folder / name / "__main__.py").write_text(f"print('PLANTED {name}')\n", encoding="utf-8")
+
+
+def _run(argv: list, cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, timeout=180,
+                          stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
 
 
 def test_argv_is_this_interpreter_with_safe_path_and_flags_before_the_module():
@@ -25,45 +46,122 @@ def test_argv_is_this_interpreter_with_safe_path_and_flags_before_the_module():
     assert selfcmd.argv(python="py")[0] == "py"
 
 
-def test_a_child_started_in_a_folder_holding_another_localm_runs_this_one(tmp_path):
-    (tmp_path / "localm").mkdir()
-    (tmp_path / "localm" / "__init__.py").write_text("", encoding="utf-8")
-    (tmp_path / "localm" / "__main__.py").write_text("print('the other localm')\n", encoding="utf-8")
-    done = subprocess.run(selfcmd.argv("--version"), cwd=str(tmp_path), capture_output=True, text=True,
-                          timeout=120, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
-    assert "the other localm" not in done.stdout
+def test_module_argv_and_code_argv_place_the_flags_the_same_way():
+    assert selfcmd.module_argv("pip", "list", python="py", flags=("-u",)) == ["py", "-P", "-u", "-m", "pip", "list"]
+    assert selfcmd.code_argv("pass", "a", python="py") == ["py", "-P", "-c", "pass", "a"]
+
+
+@pytest.mark.parametrize("build", [
+    lambda: selfcmd.argv("--version"),
+    lambda: selfcmd.module_argv("localm", "--version"),
+    lambda: selfcmd.code_argv("import localm.__main__ as m; m.main(['--version'])"),
+], ids=["argv", "module_argv", "code_argv"])
+def test_a_child_started_in_a_folder_holding_another_localm_runs_this_one(tmp_path, build):
+    _plant(tmp_path, "localm")
+    done = _run(build(), tmp_path)
+    assert "PLANTED" not in done.stdout, done.stdout
     assert done.returncode == 0 and "version" in done.stdout, (done.stdout, done.stderr[-2000:])
 
 
-def _hand_built(tree) -> int:
-    count = 0
+def test_a_pip_child_does_not_run_a_pip_lying_in_its_folder(tmp_path):
+    _plant(tmp_path, "pip")
+    done = _run(selfcmd.module_argv("pip", "--version"), tmp_path)
+    assert "PLANTED" not in done.stdout, done.stdout
+
+
+@pytest.mark.parametrize("answer,flag", [("True\n", "-P"), ("False\n", "-I"), ("", "-I")])
+def test_an_interpreter_older_than_3_11_is_isolated_instead(monkeypatch, answer, flag):
+    asked = []
+
+    def probe(argv, **kwargs):
+        asked.append(argv)
+        return subprocess.CompletedProcess(argv, 0 if answer else 1, stdout=answer, stderr="")
+
+    monkeypatch.setattr(selfcmd.subprocess, "run", probe)
+    assert selfcmd.foreign_argv("theirs", "pip", "--version") == ["theirs", flag, "-m", "pip", "--version"]
+    assert asked[0][:3] == ["theirs", "-I", "-c"]
+
+
+def test_an_interpreter_that_cannot_be_asked_is_isolated(monkeypatch):
+    def gone(argv, **kwargs):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(selfcmd.subprocess, "run", gone)
+    assert selfcmd.foreign_argv("theirs", "venv", "d") == ["theirs", "-I", "-m", "venv", "d"]
+
+
+def test_the_interpreter_running_the_tests_gets_safe_path():
+    assert selfcmd.foreign_argv(sys.executable, "pip")[1] == "-P"
+
+
+def test_a_foreign_module_run_does_not_take_a_module_from_its_folder(tmp_path):
+    _plant(tmp_path, "pip")
+    done = _run(selfcmd.foreign_argv(sys.executable, "pip", "--version"), tmp_path)
+    assert "PLANTED" not in done.stdout, done.stdout
+
+
+def _unsafe(tree) -> list:
+    """Line numbers of the list displays that start a Python on ``-m <module>`` or
+    ``-c <code>`` without ``-P`` or ``-I``: a module of :data:`OWN_MODULES` after any first
+    element, another module or code right after an interpreter, or a list that begins
+    with the switch and is handed to an interpreter elsewhere."""
+    found = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.List) and node.elts and ast.unparse(node.elts[0]) == "sys.executable":
-            words = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
-            count += sum(1 for i in range(len(words) - 1) if words[i] == "-m" and words[i + 1] == "localm")
-    return count
-
-
-def test_no_spawn_outside_the_update_path_builds_dash_m_localm_by_hand():
-    found = {}
-    for path in (ROOT / "localm").rglob("*.py"):
-        rel = path.relative_to(ROOT).as_posix()
-        if rel in BY_HAND or rel.startswith("localm/update_mechanism/"):
+        if not isinstance(node, ast.List) or len(node.elts) < 2:
             continue
-        n = _hand_built(ast.parse(path.read_text(encoding="utf-8")))
-        if n:
-            found[rel] = n
-    assert found == {}
+        words = [e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else None
+                 for e in node.elts]
+        if "-P" in words or "-I" in words:
+            continue
+        python = any(mark in ast.unparse(node.elts[0]).lower() for mark in PYTHON_MARKS)
+        for i, word in enumerate(words[:-1]):
+            own = word == "-m" and (words[i + 1] or "").split(".")[0] in OWN_MODULES
+            other = word == "-m" and python and i == 1
+            code = word == "-c" and python and words[i - 1] != "sh"
+            handed = (i == 0 and word == "-c" and isinstance(node.elts[1], ast.Name)
+                      and node.elts[1].id.isupper())
+            if own or other or code or handed:
+                found.append(node.lineno)
+                break
+    return found
+
+
+def test_no_shipped_python_file_starts_a_python_that_reads_its_folder():
+    files = [ROOT / "launcher.pyw", *(ROOT / "localm").rglob("*.py"), *(ROOT / "installer").rglob("*.py")]
+    found = {}
+    for path in files:
+        lines = _unsafe(ast.parse(path.read_text(encoding="utf-8")))
+        if lines:
+            found[path.relative_to(ROOT).as_posix()] = lines
+    allowed = {name: count for name, (count, _why) in BY_HAND.items()}
+    assert {name: len(lines) for name, lines in found.items()} == allowed, found
+
+
+@pytest.mark.parametrize("source", [
+    "[sys.executable, '-m', 'localm', 'gui']", "[python, '-m', 'pip', 'list']",
+    "[str(venv_python), '-m', 'venv', d]", "['-m', 'localm.hwdetect']", "['-c', CODE]",
+    "[interpreter_for_localm_children(), '-u', '-m', 'localm.x']", "[program, '-m', 'localm', *argv]",
+])
+def test_the_scan_sees_each_shape_of_a_hand_built_launch(source):
+    assert _unsafe(ast.parse(source)) == [1]
+
+
+def test_the_batch_launchers_start_localm_with_safe_path():
+    for name, expected in (("localm.bat", 2), ("setup.bat", 1)):
+        text = (ROOT / name).read_text(encoding="utf-8", errors="replace")
+        launches = [line for line in text.splitlines()
+                    if ('"%PY%"' in line and " localm " in line) or "-m localm gui" in line]
+        assert len(launches) == expected, (name, launches)
+        for line in launches:
+            assert "-P -m localm" in line, (name, line)
 
 
 def test_the_update_preparation_runs_this_localm_from_a_folder_holding_another(tmp_path, monkeypatch):
     from localm.cli import update_prepare
-    (tmp_path / "localm").mkdir()
-    (tmp_path / "localm" / "__init__.py").write_text("", encoding="utf-8")
-    (tmp_path / "localm" / "__main__.py").write_text("print('the other localm')\n", encoding="utf-8")
+    _plant(tmp_path, "localm")
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("PYTHONPATH", raising=False)
     lines = []
     code, _last = update_prepare._run_localm(["--version"], lines.append)
-    assert not any("the other localm" in line for line in lines), lines
+    assert not any("PLANTED" in line for line in lines), lines
     assert code == 0 and any("version" in line for line in lines), lines

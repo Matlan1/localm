@@ -342,14 +342,15 @@ def desktop_string(value) -> str:
 
 def menu_entry_argv(kind: str, root) -> list:
     """The command a menu entry of *kind* starts for the install at *root*:
-    ``gui`` runs the branded ``.venv/bin/LocaLM -m localm gui`` when it is
+    ``gui`` runs the branded ``.venv/bin/LocaLM -P -m localm gui`` when it is
     executable, else ``.venv/bin/localm gui``; ``launcher`` runs
     ``localm-launcher.sh``. ValueError for another kind."""
     root = Path(root)
     if kind == "gui":
         branded = root / ".venv" / "bin" / "LocaLM"
         if os.access(branded, os.X_OK):
-            return [branded.as_posix(), "-m", "localm", "gui"]
+            from localm import selfcmd
+            return selfcmd.argv("gui", python=branded.as_posix())
         return [(root / ".venv" / "bin" / "localm").as_posix(), "gui"]
     if kind == "launcher":
         return [(root / "localm-launcher.sh").as_posix()]

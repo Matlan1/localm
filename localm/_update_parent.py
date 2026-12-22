@@ -35,7 +35,8 @@ def run(argv) -> int:
     env = dict(os.environ)
     env[WORK] = "1"
     try:
-        code = subprocess.call([sys.executable, "-m", "localm", *argv[1:]], env=env)
+        from localm import selfcmd
+        code = subprocess.call(selfcmd.argv(*argv[1:]), env=env)
     except KeyboardInterrupt:
         return 130
     if code != HANDED_OFF:

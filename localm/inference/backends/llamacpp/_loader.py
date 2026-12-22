@@ -1367,12 +1367,12 @@ def _spawn_probe_daemon():
     ``sys.executable`` for ordinary venv processes and only redirects where that
     would fail."""
     import subprocess
-    from localm import comgr_temp
+    from localm import comgr_temp, selfcmd
     from localm._mp_spawn import interpreter_for_localm_children
     comgr_temp.watch()
     return subprocess.Popen(
-        [interpreter_for_localm_children(), "-u", "-m",
-         "localm.inference.backends.llamacpp._vram_probe"],
+        selfcmd.module_argv("localm.inference.backends.llamacpp._vram_probe",
+                            python=interpreter_for_localm_children(), flags=("-u",)),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         text=True, bufsize=1)
 

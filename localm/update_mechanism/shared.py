@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: The modules beside this package that it loads. Each imports only the standard
 #: library at module level.
-MODULES = ("_apply_update", "update_package", "updater_components")
+MODULES = ("_apply_update", "selfcmd", "update_package", "updater_components")
 #: Modules of the build copied beside them when it has them, loaded with :func:`also`.
 ALSO = ("procs", "_home_cfg")
 
@@ -34,6 +34,7 @@ def _load(name: str):
 apply_update = _load("_apply_update")
 update_package = _load("update_package")
 updater_components = _load("updater_components")
+selfcmd = _load("selfcmd")
 
 
 def also(name: str):

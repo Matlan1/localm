@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 from typing import Callable, Optional
 
+from localm import selfcmd
 from localm.update_mechanism import shared
 
 # Seconds one pip command may take.
@@ -20,7 +21,8 @@ _TIMEOUT_S = 7200
 
 
 def _pip(python: Path, *args: str) -> list:
-    return [str(python), "-m", "pip", args[0], "--disable-pip-version-check", *args[1:]]
+    return selfcmd.foreign_argv(str(python), "pip", args[0], "--disable-pip-version-check",
+                                *args[1:])
 
 
 class _Set:

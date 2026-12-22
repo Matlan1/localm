@@ -156,7 +156,7 @@ The output looks like:
   "mcpServers": {
     "localm": {
       "command": "/path/to/localm/python",
-      "args": ["-m", "localm", "mcp"]
+      "args": ["-P", "-m", "localm", "mcp"]
     }
   }
 }
@@ -226,7 +226,7 @@ for Claude Code yourself instead, with the interpreter `localm mcp --print-confi
 prints (run it with your install's launcher, `localm.bat` or `./localm.sh`):
 
 ```bash
-claude mcp add --scope user localm -- /path/to/localm/python -m localm mcp
+claude mcp add --scope user localm -- /path/to/localm/python -P -m localm mcp
 ```
 
 Add `-e LOCALM_HOME=/path/to/data` when the printed block carries an `env`

@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from localm import config, hwdetect, runtime_location, uv_tool
+from localm import config, hwdetect, runtime_location, selfcmd, uv_tool
 from localm.debuglog import logger
 from localm.setup_llama._common import _net_allowed, console
 from localm.setup_llama.library_files import RUNTIME_SUBDIRS
@@ -373,7 +373,7 @@ def _install_runtime_wheel(pkg_dir: Path) -> bool:
         env = {**env, "UV_OFFLINE": "1", "PIP_NO_INDEX": "1"}
     last_err = ""
     uv = uv_tool.own_uv(uv_tool.install_root())
-    commands = [[sys.executable, "-m", "pip", "install", "-e", str(pkg_dir)]]
+    commands = [selfcmd.module_argv("pip", "install", "-e", str(pkg_dir))]
     if uv:
         commands.insert(0, [uv, "pip", "install", "-e", str(pkg_dir)])
     for cmd in commands:
