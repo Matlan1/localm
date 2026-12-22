@@ -2320,7 +2320,7 @@ export function fmtDuration(sec) {
 /** The file name a server URL's path ends in, percent-decoded; "" when the
  *  path ends in none or *url* cannot be read. */
 export function fileNameFromURL(url) {
-  let last = "";
+  let last;
   try { last = new URL(url, location.origin).pathname.split("/").pop() || ""; }
   catch { return ""; }
   try { return decodeURIComponent(last); }
