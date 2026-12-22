@@ -2591,7 +2591,8 @@ class VramSizingMixin:
                 if d is None or not isinstance(d.get("total"), int) or d["total"] <= 0:
                     return None
                 found[name] = d
-            pci = {n: str(d.get("device_id") or "") for n, d in found.items()}
+            pci = {n: str(d.get("luid") or d.get("device_id") or "")
+                   for n, d in found.items()}
             free = {n: max(0, int(d["free"])) for n, d in found.items()}
             from localm.gpu_usage import device_global_used_bytes, raw_reading_is_process_scoped
             used: dict[str, int] = {}
@@ -2658,10 +2659,10 @@ class VramSizingMixin:
 
     def _split_pushed_out(self, names: list, pci: dict) -> dict[str, int]:
         """The bytes of :meth:`_vram_pushed_out` on each of the cards *names*
-        (*pci* their PCI ids). What Windows moved out of an adapter is counted
-        on the card at that adapter's PCI address, on no card when the address
-        is another one, and on every card when the adapter's address is not
-        known."""
+        (*pci* their PCI ids, or the adapter LUID of a card the probe daemon
+        matched to one). What Windows moved out of an adapter is counted on the
+        card of that LUID or at that adapter's PCI address, on no card when
+        every card is known to be another adapter, and on every card otherwise."""
         by_adapter = self._vram_pushed_out_by_adapter(True)
         if not by_adapter:
             total = int(self._vram_pushed_out(True) or 0)
@@ -2674,10 +2675,12 @@ class VramSizingMixin:
         addresses = self._adapter_pci_addresses()
         cards = {n: a for n in names
                  if (a := self._pci_address(pci.get(n, ""))) is not None}
+        by_luid = all(pci.get(n, "").startswith("0x") for n in names)
         for luid, moved in by_adapter.items():
             address = addresses.get(luid)
-            on = [n for n in names if address is not None and cards.get(n) == address]
-            if not on and (address is None or len(cards) < len(names)):
+            on = [n for n in names
+                  if pci.get(n) == luid or (address is not None and cards.get(n) == address)]
+            if not on and not by_luid and (address is None or len(cards) < len(names)):
                 on = list(names)
                 if moved > 0:
                     self._warn_pushed_out_unplaced(int(moved), names)

@@ -177,7 +177,7 @@ def adapter_of(devices: list, ordinal: int, description: str) -> Optional[str]:
 
 
 def used_by_every_process(cards: dict) -> dict:
-    """``{key: bytes}`` of the memory every process holds on each card of
+    """``{key: (adapter LUID, bytes)}``: the memory every process holds on each card of
     *cards* (``{key: (number among the devices of that description,
     description, runtime total)}``), from
     Windows' adapter memory counters of the card's adapter (:func:`adapter_of`):
@@ -206,8 +206,9 @@ def used_by_every_process(cards: dict) -> dict:
         if found[key] not in dedicated:
             continue
         shared = total > SHARED_MEMORY_RATIO * dedicated[found[key]]
-        used[key] = sum(int(r.get("dedicated", 0))
-                        + (int(r.get("shared", 0)) if shared else 0) for r in mine)
+        used[key] = (found[key], sum(int(r.get("dedicated", 0))
+                                     + (int(r.get("shared", 0)) if shared else 0)
+                                     for r in mine))
     return used
 
 
@@ -220,7 +221,7 @@ def count_every_process(devices: list) -> list:
     """*devices* (``_loader.native_device_inventory`` entries) with, on Windows,
     each Vulkan device's ``free`` no more than its ``total`` less what every
     process holds on it (at least 1 byte, so a full card stays a measured one),
-    and ``counted`` True; ``counted`` is False, and ``free`` the runtime's own
+    ``counted`` True and ``luid`` its adapter's LUID; ``counted`` is False, and ``free`` the runtime's own
     figure, when that usage cannot be read. Every other entry, and every
     platform but Windows, is returned unchanged. Never raises."""
     if sys.platform != "win32":
@@ -244,5 +245,6 @@ def count_every_process(devices: list) -> list:
     for i, (_ordinal, _description, total) in wanted.items():
         out[i]["counted"] = i in used
         if i in used:
-            out[i]["free"] = max(1, min(int(out[i].get("free") or 0), total - used[i]))
+            out[i]["luid"], held = used[i]
+            out[i]["free"] = max(1, min(int(out[i].get("free") or 0), total - held))
     return out

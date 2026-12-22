@@ -399,6 +399,15 @@ def test_a_vulkan_card_is_taken_as_the_probe_daemon_corrected_it(monkeypatch):
     assert uncounted == []
 
 
+def test_what_windows_moved_out_is_charged_to_the_card_of_that_adapter(monkeypatch):
+    w = GgufWorker.__new__(GgufWorker)
+    w._vram_pushed_out_by_adapter = lambda settle: {"0x0_0xa": 300 * MIB, "0x0_0xother": 7 * MIB}
+    monkeypatch.setattr(type(w), "_adapter_pci_addresses", staticmethod(lambda: {}))
+    got = w._split_pushed_out(["Vulkan0", "Vulkan1"], {"Vulkan0": "0x0_0xa",
+                                                       "Vulkan1": "0x0_0xb"})
+    assert got == {"Vulkan0": 300 * MIB, "Vulkan1": 0}
+
+
 def test_a_vulkan_card_the_daemon_could_not_count_is_named(monkeypatch):
     _vulkan(monkeypatch, [8384, 16000], [True, False])
     free, _pci, uncounted = GgufWorker._split_card_reading(["Vulkan0", "Vulkan1"])

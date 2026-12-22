@@ -5,6 +5,7 @@ what Windows' adapter counters leave of the card, so what other programs and
 LocaLM's own loaded model hold is counted."""
 
 import logging
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -48,6 +49,7 @@ def test_what_other_processes_hold_comes_off_the_free_figure(card):
     card["rows"][0]["dedicated"] = 9 * GIB
     [got] = _card_usage.count_every_process([_device()])
     assert got["free"] == CARD - 9 * GIB and got["counted"] is True
+    assert got["luid"] == "a"
 
 
 def test_a_figure_already_below_what_is_left_of_the_card_is_kept(card):
@@ -261,4 +263,20 @@ def test_the_real_vulkan_loader_names_each_device_and_its_adapter():
     for d in devices:
         assert d.name and d.kind in range(5)
         assert d.luid is None or (d.luid.startswith("0x") and len(d.luid) == 21)
+
+
+@pytest.mark.real_gguf
+def test_the_real_probe_daemon_counts_a_real_vulkan_card():
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+    _loader.stop_probe_daemon()
+    try:
+        devices = _loader.gpu_devices_isolated() or []
+    finally:
+        _loader.stop_probe_daemon()
+    cards = [d for d in devices if _card_usage.is_vulkan(d)]
+    if not cards:
+        pytest.skip("no Vulkan card: the provisioned runtime registers no Vulkan device")
+    assert all(d.get("counted") is True and d.get("luid") for d in cards), cards
+    assert all(d["free"] <= d["total"] for d in cards)
 
