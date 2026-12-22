@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 
 import pytest
@@ -35,6 +36,7 @@ SLEEPER = textwrap.dedent("""\
     if len(sys.argv) > 2:
         display = socket.socket(socket.AF_UNIX)
         display.connect(sys.argv[2])
+        display.recv(1)                  # the connection is accepted
     pathlib.Path(sys.argv[1] + ".new").write_text(str(os.getpid()), encoding="utf-8")
     os.replace(sys.argv[1] + ".new", sys.argv[1])
     time.sleep(120)
@@ -42,12 +44,12 @@ SLEEPER = textwrap.dedent("""\
 
 # argv: the sleeper, then its arguments. Starts it and ends.
 BETWEEN = textwrap.dedent("""\
-    import subprocess, sys
+    import os, subprocess, sys
 
     kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-    elif sys.platform == "darwin":
+    elif sys.platform == "darwin" and "OWN_SESSION" not in os.environ:
         kwargs["process_group"] = 0          # its own group, the server's session
     else:
         kwargs["start_new_session"] = True
@@ -158,8 +160,8 @@ class _Orphan:
         _write_scripts(folder)
         env = dict(os.environ)
         env.pop(procs.LABEL_ENV, None)
-        if label:
-            procs.add_label(env, label)
+        for each in [label] if isinstance(label, str) else label or []:
+            procs.add_label(env, each)
         out = folder / "orphan"
         out.unlink(missing_ok=True)
         extra = [str(display)] if display else []
@@ -249,8 +251,9 @@ def test_a_program_of_another_user_is_never_read(orphans, monkeypatch):
 def test_a_pid_taken_over_during_the_read_is_not_returned(orphans, monkeypatch):
     label = procs.new_label()
     orphan = orphans(label)
-    monkeypatch.setattr(procs, "key_of", lambda pid: (pid, "another start"))
-    assert _found({label: orphan.root})[0] == {}
+    with monkeypatch.context() as patched:
+        patched.setattr(procs, "key_of", lambda pid: (pid, "another start"))
+        assert _found({label: orphan.root})[0] == {}
 
 
 def test_one_pass_finds_the_programs_of_two_servers(orphans):
@@ -260,14 +263,10 @@ def test_one_pass_finds_the_programs_of_two_servers(orphans):
     assert found == {one: [first.key], two: [second.key]}
 
 
-def test_an_inner_label_keeps_the_outer_one(orphans, monkeypatch):
+def test_an_inner_label_keeps_the_outer_one(orphans):
     outer, inner = procs.new_label(), procs.new_label()
-    env: dict = {}
-    procs.add_label(env, outer)
-    procs.add_label(env, inner)
-    assert env[procs.LABEL_ENV].split(";") == [outer, inner]
-    monkeypatch.setenv(procs.LABEL_ENV, outer)
-    orphan = orphans(inner)
+    orphan = orphans([outer, inner])
+    assert _found({outer: orphan.root})[0] == {outer: [orphan.key]}
     assert _found({inner: orphan.root})[0] == {inner: [orphan.key]}
 
 
@@ -278,12 +277,15 @@ def test_the_limit_names_what_was_not_read(orphans):
     assert found == {} and orphan.key[0] in [pid for pid, _ in unread]
 
 
-def test_without_psutil_nothing_is_found_and_it_is_said(orphans, monkeypatch, capsys):
+def test_without_psutil_nothing_is_found_and_it_is_said_once(orphans, monkeypatch, caplog):
     label = procs.new_label()
     orphan = orphans(label)
-    monkeypatch.setitem(sys.modules, "psutil", None)
-    assert procs.find_labelled({label: orphan.root[1]}, set()) == ({}, [])
-    assert "psutil" in capsys.readouterr().err
+    monkeypatch.setattr(procs, "_SAID_NO_PSUTIL", False)
+    with monkeypatch.context() as patched, caplog.at_level("WARNING", logger="localm"):
+        patched.setitem(sys.modules, "psutil", None)
+        for _ in range(2):
+            assert procs.find_labelled({label: orphan.root[1]}, set()) == ({}, [])
+    assert caplog.text.count("psutil cannot be used") == 1
 
 
 # ------------------------------------------------------------------ #
@@ -296,10 +298,19 @@ linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"),
 
 @pytest.fixture
 def display(monkeypatch):
-    """A socket that stands for a Wayland display."""
+    """A socket that stands for a Wayland display, accepting as a compositor does."""
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     made = []
+
+    def serve(server):
+        while True:
+            try:
+                connection, _ = server.accept()
+                made.append(connection)
+                connection.sendall(b"x")
+            except OSError:
+                return
 
     def make(name="wayland-test"):
         path = os.path.join(tempfile.mkdtemp(prefix="lm"), name)
@@ -307,11 +318,12 @@ def display(monkeypatch):
         server.bind(path)
         server.listen(8)
         made.append(server)
+        threading.Thread(target=serve, args=(server,), daemon=True).start()
         return path
 
     yield make
-    for server in made:
-        server.close()
+    for made_socket in made:
+        made_socket.close()
 
 
 def _doomed(orphan):
@@ -396,6 +408,23 @@ def test_a_windowed_leftover_stays(tmp_path, monkeypatch):
             monkeypatch.setattr(procs, "_displayed", lambda pids: {left[0]} & set(pids))
         server.stop()
         assert procs.key_of(left[0]) == left, "a program opened for the user was ended"
+    finally:
+        server.stop()
+        _kill(left)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no sessions of this kind")
+def test_where_sessions_decide_a_program_in_a_session_of_its_own_stays(tmp_path, monkeypatch):
+    monkeypatch.setattr(procs, "_displayed", lambda pids: None)
+    spec = {**_spec(tmp_path), "env": {"OWN_SESSION": "1"}}
+    server = MCPServer.from_spec("s", spec, tmp_path)
+    server.start()
+    left = None
+    try:
+        assert server.call_tool("go", {}).ok
+        left = _left(tmp_path)
+        server.stop()
+        assert procs.key_of(left[0]) == left, "a program in its own session was ended"
     finally:
         server.stop()
         _kill(left)
@@ -506,6 +535,25 @@ def _start_coder(tmp_path):
         return subprocess.Popen(
             [sys.executable, "-P", "-c", CODER, str(spec_file), str(tmp_path)],
             stdin=subprocess.DEVNULL, stdout=log, stderr=log, creationflags=_NO_WINDOW)
+
+
+def test_a_coder_that_exits_ends_what_was_left(tmp_path):
+    spec_file = tmp_path / "spec.json"
+    spec_file.write_text(json.dumps(_spec(tmp_path)), encoding="utf-8")
+    code = CODER.split("while not any")[0]      # calls the tool, then ends
+    left = None
+    try:
+        with open(tmp_path / "coder.log", "wb") as log:
+            done = subprocess.run(
+                [sys.executable, "-P", "-c", code, str(spec_file), str(tmp_path)],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=90,
+                creationflags=_NO_WINDOW)
+        assert done.returncode == 0, (tmp_path / "coder.log").read_text(errors="replace")
+        key = procs.key_of(int(_wait_for(tmp_path / "left")))
+        assert key is None or _gone(key, seconds=40), "what was left outlived the coder"
+        left = key
+    finally:
+        _kill(left)
 
 
 def test_a_killed_coder_ends_what_was_left(tmp_path):

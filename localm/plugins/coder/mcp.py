@@ -124,7 +124,8 @@ class MCPServer:
         self._stops = 0
         self._stopped = False
         self._ready = False
-        # What every process of this server carries, and the first one of them.
+        # What every process of this server carries, and (pid, start, session) of
+        # the first one.
         self._label = procs.new_label()
         self._root: Optional[tuple] = None
         self._ending: Optional[subprocess.Popen] = None
@@ -279,8 +280,8 @@ class MCPServer:
             key = procs.key_of(proc.pid)
             if key is None:
                 return None
-            self._root = self._root or key
             tree = procs.Descendants(key, label=self._label)
+            self._root = self._root or (*key, tree.session)
             WATCHER.label(self._label, self._root)
             return tree
         except (OSError, TypeError) as e:

@@ -1660,6 +1660,27 @@ def _watchers(table: dict) -> set:
     return {pid for pid, entry in recorded.items() if entry.purpose == WATCHER_MODULE}
 
 
+_SAID_NO_PSUTIL = False
+
+
+def _warn_no_psutil(error: Exception) -> None:
+    """Say once that psutil cannot be used."""
+    global _SAID_NO_PSUTIL
+    if _SAID_NO_PSUTIL:
+        return
+    _SAID_NO_PSUTIL = True
+    import logging
+    logging.getLogger("localm").warning(
+        "procs: psutil cannot be used (%s: %s), so programs an MCP server left behind "
+        "are not looked for", type(error).__name__, error)
+
+
+def _program_name(pid: int, row) -> str:
+    """The name of the program of *pid*, whose row is *row*; "" when the system does
+    not say."""
+    return os.path.basename(_program(pid)) or row[2]
+
+
 def find_labelled(labels: dict, known, limit: float = SCAN_LIMIT_S) -> tuple:
     """``({label: [(pid, start)]}, [(pid, name)])``: the running processes that carry
     one of *labels*, and those that were not read within *limit* seconds.
@@ -1680,8 +1701,7 @@ def find_labelled(labels: dict, known, limit: float = SCAN_LIMIT_S) -> tuple:
         import psutil
         user = psutil.Process().username()
     except Exception as e:
-        _note(f"psutil cannot be used ({type(e).__name__}: {e}), so programs a server "
-              "left behind are not looked for")
+        _warn_no_psutil(e)
         return {}, []
     deadline = time.monotonic() + limit
     table = _table()
@@ -1694,12 +1714,12 @@ def find_labelled(labels: dict, known, limit: float = SCAN_LIMIT_S) -> tuple:
             continue
         if sys.platform == "win32" and _older_starter(pid, since, table):
             continue
-        if time.monotonic() >= deadline:
-            unread.append((pid, row[2]))
-            continue
         try:
             process = psutil.Process(pid)
             if process.username() != user:
+                continue
+            if time.monotonic() >= deadline:
+                unread.append((pid, _program_name(pid, row)))
                 continue
             carried = process.environ().get(LABEL_ENV, "").split(";")
         except (psutil.Error, OSError, ValueError):
@@ -1713,15 +1733,17 @@ def find_labelled(labels: dict, known, limit: float = SCAN_LIMIT_S) -> tuple:
 
 
 def end_labelled(roots: dict, limit: float = SCAN_LIMIT_S) -> tuple:
-    """End what carries one of the labels in *roots* (label to the :func:`key_of` of
-    the program that was given it, ended by now), with what runs below it, sparing
+    """End what carries one of the labels in *roots* (label to ``(pid, start,
+    session)`` of the program that was given it, ended by now: its :func:`key_of` and
+    its session, 0 on Windows), with what runs below it, sparing
     what :meth:`Descendants.doomed` spares. Looks again until nothing new carries a
     label or *limit* seconds have passed. ``(unread, running)``, each
     ``[(pid, name)]``: what was not read in time, and what was to be ended and still
     runs. Raises OSError when the processes cannot be listed."""
     import time
-    trees = {label: Descendants(key, session=0) for label, key in roots.items()}
-    starts = {label: key[1] for label, key in roots.items()}
+    trees = {label: Descendants((pid, start), session=session)
+             for label, (pid, start, session) in roots.items()}
+    starts = {label: start for label, (_, start, _) in roots.items()}
     deadline = time.monotonic() + limit
     handled: set = set()
     unread, running = [], {}
@@ -1740,7 +1762,7 @@ def end_labelled(roots: dict, limit: float = SCAN_LIMIT_S) -> tuple:
             if time.monotonic() >= deadline:
                 break
         table = _table() if running else {}
-        return unread, [(pid, table[pid][2]) for pid, start in running.items()
+        return unread, [(pid, _program_name(pid, table[pid])) for pid, start in running.items()
                         if pid in table and _text(table[pid][1]) == start]
     finally:
         for tree in trees.values():

@@ -48,7 +48,8 @@ class Watcher:
         # has been told of each.
         self._trees: dict[int, procs.Descendants] = {}
         self._told: dict[int, set] = {}
-        # The labels not yet dealt with, each with the first process that got it.
+        # The labels not yet dealt with, each with (pid, start, session) of the
+        # first process that got it.
         self._labels: dict[str, tuple] = {}
 
     def _write(self, line: str) -> bool:
@@ -102,8 +103,8 @@ class Watcher:
             return False
         self._tail = StderrTail(self._proc)
         self._told = {}
-        return (all(self._write(f"label {label} {pid} {start}")
-                    for label, (pid, start) in self._labels.items())
+        return (all(self._write(f"label {label} {pid} {start} {session}")
+                    for label, (pid, start, session) in self._labels.items())
                 and all(self._tell(tree) for tree in list(self._trees.values())))
 
     def label(self, label: str, root: tuple) -> None:
@@ -115,7 +116,7 @@ class Watcher:
             self._labels[label] = root
             running = self._proc is not None and self._proc.poll() is None
             if self._ensure() and running:
-                self._write(f"label {label} {root[0]} {root[1]}")
+                self._write(f"label {label} {root[0]} {root[1]} {root[2]}")
 
     def done(self, label: str) -> None:
         """Tell the watcher that the programs carrying *label* are dealt with."""
@@ -167,7 +168,8 @@ WATCHER = Watcher()
 
 def read_trees(lines) -> tuple:
     """``(trees, labels)`` that *lines* name and do not say are dealt with: the
-    servers and their members by root pid, and each label's first process."""
+    servers and their members by root pid, and ``(pid, start, session)`` of each
+    label's first process."""
     trees: dict[int, procs.Descendants] = {}
     labels: dict[str, tuple] = {}
     for line in lines:
@@ -185,7 +187,7 @@ def read_trees(lines) -> tuple:
                 if gone is not None:
                     gone.close()
             elif words[0] == "label":
-                labels[words[1]] = (int(words[2]), words[3])
+                labels[words[1]] = (int(words[2]), words[3], int(words[4]))
             elif words[0] == "done":
                 labels.pop(words[1], None)
         except (IndexError, ValueError):
