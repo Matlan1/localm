@@ -36,11 +36,16 @@ MISSING = "missing"      # there is no file any more
 CORRUPT = "corrupt"      # the entry names no usable path
 
 _MODEL_SUFFIXES = frozenset({".gguf", ".safetensors", ".sft", ".bin", ".pt", ".pth", ".ckpt",
-                             ".onnx", ".llamafile", ""})
+                             ".onnx", ".llamafile"})
 
 
 class RemovalError(RuntimeError):
-    """Nothing was removed; ``str()`` says why, ready to show."""
+    """The model was not removed; ``str()`` says why, ready to show. *deleted* are files
+    that are gone all the same."""
+
+    def __init__(self, text: str, deleted: Iterable[Path] = ()) -> None:
+        super().__init__(text)
+        self.deleted = list(deleted)
 
 
 class PlanChanged(RemovalError):
@@ -57,9 +62,9 @@ class FileItem:
 
 @dataclass
 class ModelPlan:
-    """What removing one model does. *files* are deleted with ``delete_files``; *extra* are
-    files localm made or fetched for a model that lies outside its folder, which go with it
-    in any case. *projector_of* names other models that use this projector."""
+    """What removing one model does. *files* are deleted with ``delete_files``.
+    *projector_of* names other models that use this projector. *kept_key* is set for a
+    model that is kept off the list (:mod:`model_store`)."""
     name: str
     outcome: str
     path: Optional[Path] = None
@@ -72,10 +77,17 @@ class ModelPlan:
     projector_of: list = field(default_factory=list)
     listed: bool = True
     entry: dict = field(default_factory=dict)
+    kept_key: Optional[str] = None
 
     @property
     def size(self) -> int:
         return sum(f.size for f in self.files)
+
+    @property
+    def target(self) -> tuple:
+        """Which model this is, whatever other model has its name: ``(name, None)`` on
+        the list, ``(None, key)`` off it."""
+        return (self.name, None) if self.kept_key is None else (None, self.kept_key)
 
 
 @dataclass
@@ -162,12 +174,19 @@ def deletable(path: Path, reg: Optional[dict] = None) -> str:
         home = _home()
         if home not in real.parents:
             return OUTSIDE
-        if (not real.is_dir() and _mm.MODELS_DIR.resolve() not in real.parents
-                and (real.parent == home or real.suffix.lower() not in _MODEL_SUFFIXES)):
+        if real.is_dir():
+            return OUTSIDE if _norm(real) in placing.own_folders(home) else DELETE
+        if not _in_model_folders(real) and (real.parent == home
+                                            or real.suffix.lower() not in _MODEL_SUFFIXES):
             return OUTSIDE
         return DELETE
     except (OSError, ValueError):
         return OUTSIDE
+
+
+def _in_model_folders(real: Path) -> bool:
+    from ..media.managed_comfy import _MODELS_DIRNAME
+    return bool({_mm.MODELS_DIR.resolve(), _home() / _MODELS_DIRNAME} & set(real.parents))
 
 
 def may_rewrite(path: Path) -> bool:
@@ -177,9 +196,10 @@ def may_rewrite(path: Path) -> bool:
 
 def entry_files(entry: dict, path: Path) -> list[Path]:
     """The files of the model *entry* at *path* that exist: the GGUF with its split parts,
-    or what belongs to the model in a folder (:func:`model_files.model_files`)."""
+    or what belongs to the model in a folder (:func:`model_files.model_files`). The list
+    recorded in the entry counts only in the folders that hold models."""
     if path.is_dir():
-        recorded = entry.get("files")
+        recorded = entry.get("files") if _in_model_folders(path) else None
         return [path / rel for rel in model_files.model_files(
             path, recorded if isinstance(recorded, list) else None)]
     parts = _mm.split_gguf_parts(path.name) or [path.name]
@@ -204,30 +224,33 @@ def _norm(path: Path) -> str:
 
 
 class _Others:
-    """The models that are not being removed: which files they use."""
+    """The models that are not being removed: which files they use. *gone* holds the
+    :attr:`ModelPlan.target` of those that are."""
 
-    def __init__(self, reg: dict, selected: set) -> None:
+    def __init__(self, reg: dict, gone: set) -> None:
         self._paths: list = []
-        rows = [(n, e) for n, e in reg.items() if n not in selected]
-        rows += [(r["name"], r["entry"]) for r in model_store.kept_models(reg).values()
-                 if r["name"] not in selected]
-        for name, entry in rows:
-            epath = _mm._entry_path(entry)
+        rows = [(n, e, _mm._entry_path(e), True) for n, e in reg.items() if (n, None) not in gone]
+        rows += [(r["name"], r["entry"], model_store.kept_path(k, r), False)
+                 for k, r in model_store.kept_models(reg).items() if (None, k) not in gone]
+        for name, entry, epath, listed in rows:
             if epath is None:
                 continue
             with suppress(OSError, ValueError):
-                self._paths.append((name, entry, Path(epath).resolve(), name in reg))
+                self._paths.append((name, entry, Path(epath).resolve(), listed))
 
     def same_path(self, real: Path) -> list[str]:
         return sorted(n for n, _e, p, listed in self._paths
                       if listed and (_norm(p) == _norm(real) or placing.same_entry(p, real)))
 
     def files_in(self, folder: Path) -> dict:
-        """``{file: name}`` for the files other models have in *folder*."""
+        """``{file: name}`` for the files other models have in *folder*, their vision
+        projectors among them."""
         out: dict = {}
         for name, entry, p, _listed in self._paths:
-            if folder in p.parents:
-                for f in entry_files(entry, p):
+            used = entry_files(entry, p) if folder in p.parents else []
+            projector = _projector(entry, p)
+            for f in [*used, *([projector] if projector is not None else [])]:
+                if folder in f.parents:
                     out[_norm(f)] = name
         return out
 
@@ -262,36 +285,49 @@ def _projector(entry: dict, path: Path) -> Optional[Path]:
 
 # --------------------------------------------------------------- the plan
 
-def _resolve_names(names: Iterable[str], reg: dict) -> list[tuple]:
-    kept = {r["name"]: (k, r) for k, r in model_store.kept_models(reg).items()}
+def _targets(names: Iterable[str], reg: dict) -> list[tuple]:
+    """``[(name, kept key or None)]`` for *names*. A kept model never has the name of a
+    listed one (:func:`model_store.kept_models`)."""
+    kept = {r["name"]: k for k, r in model_store.kept_models(reg).items()}
     out = []
     for name in dict.fromkeys(names):
-        if name in reg:
-            out.append((name, reg[name], None))
-        elif name in kept:
-            out.append((name, kept[name][1]["entry"], model_store.kept_path(*kept[name])))
-        else:
+        if name not in reg and name not in kept:
             raise RemovalError(f"Model not found: {name}")
+        out.append((name, None if name in reg else kept[name]))
     return out
 
 
-def plan(names: Iterable[str], reg: Optional[dict] = None,
-         also: Iterable[str] = ()) -> RemovalPlan:
+def _entry_of(name: str, key: Optional[str], reg: dict) -> tuple:
+    """``(entry, path or None)`` of a target of :func:`_targets`."""
+    if key is None:
+        if name not in reg:
+            raise RemovalError(f"Model not found: {name}")
+        return reg[name], _mm._entry_path(reg[name])
+    row = model_store.read()["kept"].get(key)
+    if not isinstance(row, dict) or not isinstance(row.get("entry"), dict):
+        raise RemovalError(f"Model not found: {name}")
+    return row["entry"], model_store.kept_path(key, row)
+
+
+def plan(names: Iterable[str], reg: Optional[dict] = None) -> RemovalPlan:
     """What removing the models *names* (from the list, or kept off it) does. Reads
-    only. *also* are names removed in the same step, which count as gone. Raises
-    :class:`RemovalError` for an unknown name."""
+    only. Raises :class:`RemovalError` for an unknown name."""
     reg = reg if reg is not None else _mm.load_registry()
-    rows = _resolve_names(names, reg)
-    selected = {n for n, _e, _p in rows} | set(also)
-    others = _Others(reg, selected)
+    return _plan(_targets(names, reg), reg, set())
+
+
+def _plan(targets: list[tuple], reg: dict, also: set) -> RemovalPlan:
+    """The plan for *targets* (:func:`_targets`). *also* are the ``ModelPlan.target`` of
+    models removed in the same step, which count as gone."""
+    others = _Others(reg, also | {(n, None) if k is None else (None, k) for n, k in targets})
     out = RemovalPlan([])
     seen: set = set()          # files an earlier model of the selection has
     wants: dict = {}           # projector -> the plans of its models
-    for name, entry, kept_at in rows:
-        m = ModelPlan(name, CORRUPT, listed=name in reg,
+    for name, key in targets:
+        entry, epath = _entry_of(name, key, reg)
+        m = ModelPlan(name, CORRUPT, listed=key is None, kept_key=key,
                       entry=entry if isinstance(entry, dict) else {})
         out.models.append(m)
-        epath = kept_at if kept_at is not None else _mm._entry_path(entry)
         if epath is None:
             continue
         m.path = Path(epath)
@@ -309,6 +345,8 @@ def plan(names: Iterable[str], reg: Optional[dict] = None,
         paths = entry_files(m.entry, real)
         if real.is_dir():
             foreign = others.files_in(real)
+            m.projector_used_by = sorted({foreign[_norm(p)] for p in paths if _norm(p) in foreign
+                                          and "mmproj" in p.name.lower()})
             paths = [p for p in paths if _norm(p) not in foreign]
             m.unknown = [r for r in model_files.unknown_weights(
                 real, [p.relative_to(real).as_posix() for p in paths])
@@ -381,45 +419,51 @@ def _drop_projector_references(reg: dict, proj: Path) -> None:
                 entry.pop("mmproj", None)
 
 
-def _delete(items: list, check, commit) -> int:
-    """Delete the files *items* and then have *commit* change the list, both under the
-    registry lock and only when *check* still agrees. Returns the bytes freed."""
+def _delete(items: list, model: Path, check, commit) -> int:
+    """Delete the files *items* of the model at *model* and then have *commit* change the
+    list, both under the registry lock and only when *check* still agrees. What is
+    remembered about the model goes first and comes back when a file stays. Returns the
+    bytes freed."""
     paths = [i.path for i in items]
+    gone: list[Path] = []
     try:
         with placing.HeldForDelete(paths) as held:
             def _apply(reg: dict) -> None:
                 check(reg)
-                gone, left = held.delete()
+                forgotten = model_store.forget([model, *paths])
+                deleted, left = held.delete()
+                gone.extend(deleted)
                 if left:
+                    model_store.restore(forgotten)
                     raise RemovalError(
                         "Not all files could be deleted. Still there: "
                         + "; ".join(f"{p} ({why})" for p, why in left)
                         + ("." if not gone else
-                           ". Deleted: " + ", ".join(str(p) for p in gone) + "."))
+                           ". Deleted: " + ", ".join(str(p) for p in gone) + "."), gone)
                 commit(reg)
-            _mm.update_registry(_apply)
+            try:
+                _mm.update_registry(_apply)
+            except OSError as e:
+                if not gone:
+                    raise
+                raise RemovalError(
+                    "The files were deleted, but the model list could not be saved "
+                    f"({e.strerror or e}). The model is shown as missing until it is removed "
+                    "again.", gone) from e
     except FileNotFoundError as e:
         raise PlanChanged(f"{e.filename} is not there any more.") from e
     except placing.FileInUse as e:
         raise RemovalError(f"Nothing was deleted: {e.filename} is in use or protected "
                            f"({e.strerror}).") from e
-    model_store.forget(paths)
     return sum(i.size for i in items if i.frees)
 
 
 def _clean_folder(real: Path, was_folder: bool) -> None:
-    """Remove the folder the deleted model leaves empty; download leftovers do not count."""
+    """Remove the folder the deleted model leaves empty."""
     folder = real if was_folder else real.parent
     keep = placing.own_folders(_home()) | {_norm(_mm.MODELS_DIR.resolve())}
     if _norm(folder) in keep or not folder.is_dir():
         return
-    try:
-        rest = list(model_files.walk(folder))
-        if rest and all(r.startswith(".cache/") for r in rest):
-            for r in rest:
-                os.unlink(folder / r)
-    except OSError as e:
-        logger.debug("cannot clear the download data in %s: %s", folder, e)
     placing.remove_empty_folders(folder, keep)
 
 
@@ -466,6 +510,7 @@ def remove(names: Iterable[str], *, delete_files: bool = False,
                 _unlist_unit(models, done)
         except (RemovalError, OSError, TimeoutError) as e:
             done.failed.extend((m.name, str(e)) for m in models)
+            done.deleted.extend(getattr(e, "deleted", ()))
     for proj in going:
         _delete_projector(proj, p, done)
     return done
@@ -476,9 +521,10 @@ def _delete_unit(models: list, done: Removed, whole: RemovalPlan) -> None:
     real = models[0].path.resolve()
     was_folder = real.is_dir()
     names = {m.name for m in models}
+    listed = [m.name for m in models if m.listed]
     items = [f for m in models for f in m.files]
-    elsewhere = {_norm(f.path) for m in whole.models if m.name not in names for f in m.files}
-    selected = [m.name for m in whole.models]
+    elsewhere = {_norm(f.path) for m in whole.models if m not in models for f in m.files}
+    selected = {m.target for m in whole.models}
 
     with ExitStack() as locks:
         _locks([real, *(i.path for i in items if not was_folder)], locks)
@@ -488,7 +534,7 @@ def _delete_unit(models: list, done: Removed, whole: RemovalPlan) -> None:
                 raise RemovalError(refused)
 
         def _check(reg: dict) -> None:
-            now = plan([m.name for m in models], reg, selected)
+            now = _plan([(m.name, m.kept_key) for m in models], reg, selected)
             there = {(_norm(f.path), f.size, f.mtime_ns) for m in now.models for f in m.files
                      if _norm(f.path) not in elsewhere}
             if (there != {(_norm(f.path), f.size, f.mtime_ns) for f in items}
@@ -497,29 +543,34 @@ def _delete_unit(models: list, done: Removed, whole: RemovalPlan) -> None:
                 raise PlanChanged("The model files or names changed meanwhile. Nothing was deleted.")
 
         def _commit(reg: dict) -> None:
-            _drop_names(reg, names)
+            _drop_names(reg, listed)
             if models[0].entry.get("model_type") == "mmproj":
                 _drop_projector_references(reg, real)
 
-        done.freed += _delete(items, _check, _commit)
+        done.freed += _delete(items, real, _check, _commit)
         done.deleted.extend(i.path for i in items)
         done.names.extend(sorted(names))
-        model_store.forget([real])
         _clean_folder(real, was_folder)
     _drop_copies(models[0].path)
+
+
+def _resolves(path: Optional[Path]) -> bool:
+    try:
+        return path is not None and bool(path.resolve())
+    except (OSError, ValueError):
+        return False
 
 
 def _unlist_unit(models: list, done: Removed) -> None:
     first = models[0]
     if not first.listed:
         raise RemovalError(f"{first.name} is not on the list; its files are at {first.path}")
-    stays = first.outcome in (DELETE, OUTSIDE, LINKED)
+    stays = first.outcome in (DELETE, OUTSIDE, LINKED) and _resolves(first.path)
 
     def _apply(reg: dict) -> None:
         for m in models:
             if m.listed and m.name in reg and stays:
-                with suppress(OSError, ValueError):
-                    model_store.keep(m.name, reg[m.name], Path(m.path))
+                model_store.keep(m.name, reg[m.name], Path(m.path))
         _drop_names(reg, [m.name for m in models])
 
     _mm.update_registry(_apply)
@@ -545,32 +596,35 @@ def _projector_goes(p: RemovalPlan, proj: Path, delete_files: bool) -> bool:
 def _delete_projector(proj: Path, p: RemovalPlan, done: Removed) -> None:
     """Delete the projector *proj* once every model of *p* that uses it is off the list,
     and take its own names off."""
-    users = {m.name for m in _users_in(p, proj)}
-    names = {n for m in _users_in(p, proj) for n in m.projector_names} | {
-        m.name for m in p.models if m.path is not None and _norm(m.path.resolve()) == _norm(proj)}
-    failed = {n for n, _why in done.failed} & users
+    users = _users_in(p, proj)
+    own = [m for m in p.models if m.path is not None and _norm(m.path.resolve()) == _norm(proj)]
+    listed = {n for m in users for n in m.projector_names} | {m.name for m in own if m.listed}
+    names = listed | {m.name for m in own}
+    gone = {m.target for m in (*users, *own)} | {(n, None) for n in listed}
+    failed = {n for n, _why in done.failed} & {m.name for m in users}
     if failed:
         done.failed.append((proj.name, "it stays with " + ", ".join(sorted(failed))))
         return
     items = [i for i in p.projectors[proj] if os.path.lexists(i.path)]
 
     def _check(reg: dict) -> None:
-        if _Others(reg, users | names).using_projector(proj):
+        if _Others(reg, gone).using_projector(proj):
             raise PlanChanged("another model uses it now")
 
     def _commit(reg: dict) -> None:
-        _drop_names(reg, names)
+        _drop_names(reg, listed)
         _drop_projector_references(reg, proj)
 
     try:
         with ExitStack() as locks:
             _locks([proj], locks)
-            done.freed += _delete(items, _check, _commit)
+            done.freed += _delete(items, proj, _check, _commit)
         done.deleted.extend(i.path for i in items)
         done.names.extend(sorted(names))
         _clean_folder(proj, False)
     except (RemovalError, OSError, TimeoutError) as e:
         done.failed.append((proj.name, str(e)))
+        done.deleted.extend(getattr(e, "deleted", ()))
 
 
 def put_back(name: str) -> str:
@@ -584,16 +638,20 @@ def put_back(name: str) -> str:
     k, row = found
     path = model_store.kept_path(k, row)
     if not path.exists():
-        raise RemovalError(f"The files of {name} are not there: {path}")
+        raise RemovalError(f"The files of {name} are not there any more.")
     got: list = []
 
     def _apply(r: dict) -> None:
-        new = name if name not in r else _unique_registry_name(r, name)
+        new = row["was"] if row["was"] not in r else _unique_registry_name(r, row["was"])
         r[new] = {**row["entry"], "path": str(path)}
         r[new].pop("missing", None)
         got.append(new)
     _mm.update_registry(_apply)
-    model_store.update(lambda d: d["kept"].pop(k, None))
+    try:
+        model_store.update(lambda d: d["kept"].pop(k, None))
+    except OSError as e:
+        logger.warning("%s is listed again, but %s could not be updated: %s", got[-1],
+                       model_store.FILE_NAME, e)
     return got[-1]
 
 
@@ -639,8 +697,7 @@ def held_by(paths: Iterable[Path], resident: Iterable[tuple]):
 def paths_of(name: str, reg: Optional[dict] = None) -> list[Path]:
     """The folder or files of the listed or kept model *name*, for :func:`held_by`."""
     reg = reg if reg is not None else _mm.load_registry()
-    [(_n, entry, kept_at)] = _resolve_names([name], reg)
-    epath = kept_at if kept_at is not None else _mm._entry_path(entry)
+    entry, epath = _entry_of(*_targets([name], reg)[0], reg)
     if epath is None:
         return []
     real = Path(epath).resolve()

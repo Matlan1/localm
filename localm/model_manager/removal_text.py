@@ -49,9 +49,9 @@ def plan_lines(plan: removal.RemovalPlan, delete_files: bool) -> list[str]:
                            "deleting it frees no space")
             if m.unknown:
                 out.append("  stays, not known as a file of this model: " + ", ".join(m.unknown))
-        if m.projector is not None and m.projector_used_by and delete_files and not stays:
-            out.append(f"  its vision projector stays, {', '.join(m.projector_used_by)} uses it: "
-                       f"{m.projector}")
+        if m.projector_used_by and delete_files and not stays:
+            out.append(f"  its vision projector stays, {', '.join(m.projector_used_by)} uses it"
+                       + (f": {m.projector}" if m.projector is not None else ""))
         if m.projector_of and delete_files and not stays:
             out.append("  it is the vision projector of " + ", ".join(m.projector_of))
     for proj in _going_projectors(plan, delete_files):

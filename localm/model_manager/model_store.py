@@ -91,14 +91,27 @@ def keep(name: str, entry: dict, path: Path) -> None:
     update(lambda d: d["kept"].__setitem__(key(path), row))
 
 
-def forget(paths: Iterable[Path]) -> None:
-    """Remove what is remembered about the files or folders *paths*."""
+def forget(paths: Iterable[Path]) -> dict:
+    """Remove what is remembered about the files or folders *paths*; returns it."""
     keys = [key(p) for p in paths]
+    rows: dict = {}
 
     def _drop(d: dict) -> None:
-        for k in keys:
-            d["kept"].pop(k, None)
+        rows.update({k: d["kept"].pop(k) for k in keys if k in d["kept"]})
     update(_drop)
+    return rows
+
+
+def restore(rows: dict) -> None:
+    """Remember again what :func:`forget` returned. A failure is logged: the scan then
+    lists those models."""
+    if not rows:
+        return
+    try:
+        update(lambda d: d["kept"].update(rows))
+    except OSError as e:
+        logger.warning("could not write %s; the scan lists %s again: %s", FILE_NAME,
+                       ", ".join(str(r.get("name")) for r in rows.values()), e)
 
 
 def kept_path(k: str, row: Optional[dict] = None) -> Path:
@@ -111,28 +124,40 @@ def kept_path(k: str, row: Optional[dict] = None) -> Path:
 
 def kept_models(reg: Optional[dict] = None) -> dict[str, dict]:
     """``{key: row}`` of the models that are off the list: remembered, not registered
-    again since, and, for a file, still the same file (a missing one counts as the same)."""
+    again since, and, for a file, still the same file (a missing one counts as the same).
+    A row's ``name`` is one no listed and no other kept model has; ``was`` is the name it
+    had on the list."""
     rows = read()["kept"]
     if not rows:
         return {}
+    reg = reg if reg is not None else _mm.load_registry()
     listed = set()
-    for entry in (reg if reg is not None else _mm.load_registry()).values():
+    for entry in reg.values():
         epath = _mm._entry_path(entry)
         if epath is not None:
             try:
                 listed.add(key(Path(epath)))
             except (OSError, ValueError):
                 continue
-    out = {}
-    for k, row in rows.items():
+    out: dict = {}
+    taken = set(reg)
+    for k, row in sorted(rows.items()):
         if (k in listed or not isinstance(row, dict) or not isinstance(row.get("entry"), dict)
                 or not isinstance(row.get("name"), str)):
             continue
         now = model_files.stamp(kept_path(k)) if row.get("stamp") else None
         if now is not None and list(now) != row["stamp"]:
             continue
-        out[k] = row
+        out[k] = {**row, "was": row["name"], "name": _free_name(row["name"], taken)}
+        taken.add(out[k]["name"])
     return out
+
+
+def _free_name(name: str, taken: set) -> str:
+    free, n = name, 2
+    while free in taken:
+        free, n = f"{name}-{n}", n + 1
+    return free
 
 
 def tidy(reg: dict) -> None:

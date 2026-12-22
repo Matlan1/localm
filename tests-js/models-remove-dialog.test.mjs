@@ -67,9 +67,7 @@ test("deleting files works only after three seconds; Escape works at once", asyn
   const del = s.button("Remove and delete files");
   assert.equal(del.disabled, true);
   del.click();
-  for (const key of ["Enter", " "]) {
-    del.dispatchEvent(new s.win.KeyboardEvent("keydown", { key, bubbles: true }));
-  }
+  assert.equal(s.doc.activeElement, s.button("Cancel"), "Enter and Space reach Cancel, not the delete button");
   await sleep(20);
   assert.deepEqual(s.removed(), []);
   await sleep(600);

@@ -316,6 +316,7 @@ def test_a_link_among_the_files_is_removed_and_its_target_stays(home, tmp_path):
     mm.update_registry(lambda r: r["Folder"]["files"].append("onnx"))
     rm("Folder", "--delete-files")
     assert (tmp_path / "keep" / "x.bin").exists()
+    assert not os.path.lexists(folder / "onnx")
     assert not (folder / "model.safetensors").exists()
 
 
@@ -368,6 +369,127 @@ def test_the_prompt_says_what_happens_and_no_changes_nothing(home, tmp_path):
     text = result.output.replace("\n", "")
     assert everything(tmp_path) == before and names() == {"m", "out"}
     assert str(path) in text and "deleted for good" in text and "outside localm's folder" in text
+
+
+# ------------------------------------------------------------------- one name, two models
+
+def _kept_and_listed(home) -> tuple:
+    old = gguf(home / "models" / "old" / "m.gguf")
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert rm("m").exit_code == 0
+    new = gguf(home / "models" / "new" / "m.gguf")
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert names() == {"m"}
+    return old, new
+
+
+def test_a_kept_model_gets_a_name_of_its_own_when_its_name_is_used_again(home):
+    old, new = _kept_and_listed(home)
+    [kept] = removal.kept_list()
+    assert kept["name"] == "m-2" and kept["path"] == old
+    assert rm("m-2", "--delete-files").exit_code == 0
+    assert not old.exists() and new.exists() and names() == {"m"}
+
+
+def test_two_kept_models_of_one_name_are_both_reachable(home):
+    old, new = _kept_and_listed(home)
+    assert rm("m").exit_code == 0
+    by_name = {k["name"]: k["path"] for k in removal.kept_list()}
+    assert sorted(by_name) == ["m", "m-2"] and set(by_name.values()) == {old, new}
+    assert rm("m-2", "--delete-files").exit_code == 0
+    assert not by_name["m-2"].exists() and by_name["m"].exists()
+    assert removal.put_back("m") == "m"
+    assert mm.load_registry()["m"]["path"] == str(by_name["m"])
+
+
+def test_a_listed_and_a_kept_model_of_one_name_are_deleted_together(home):
+    old, new = _kept_and_listed(home)
+    result = rm("m", "m-2", "--delete-files")
+    assert result.exit_code == 0, result.output
+    assert not old.exists() and not new.exists() and names() == set()
+
+
+def test_a_kept_model_of_the_same_name_still_protects_its_projector(home):
+    proj = gguf(home / "models" / "v" / "mmproj-v.gguf", "clip")
+    mm._register("m", gguf(home / "models" / "v" / "old.gguf"), mmproj=proj)
+    rm("m")
+    mm._register("m", gguf(home / "models" / "v" / "new.gguf"), mmproj=proj)
+    assert rm("m", "--delete-files").exit_code == 0
+    assert proj.exists() and not (home / "models" / "v" / "new.gguf").exists()
+
+
+# ------------------------------------------------------------------- what else could go wrong
+
+def test_a_folder_model_leaves_the_projector_another_model_uses(home, tmp_path):
+    repo = hf(home / "models" / "Repo")
+    proj = gguf(repo / "mmproj-v.gguf", "clip")
+    mm._register("Repo", repo)
+    mm.record_files(repo, ["config.json", "tokenizer.json", "model.safetensors", "mmproj-v.gguf"])
+    mm._register("m", gguf(tmp_path / "x" / "m.gguf"), mmproj=proj)
+    [what] = removal.plan(["Repo"]).models
+    assert what.projector_used_by == ["m"]
+    assert rm("Repo", "--delete-files").exit_code == 0
+    assert [p.name for p in repo.iterdir()] == ["mmproj-v.gguf"]
+
+
+def test_other_data_in_a_cache_folder_beside_the_model_stays(home):
+    gguf(home / "models" / "app" / "a.gguf")
+    other = home / "models" / "app" / ".cache" / "other" / "data.bin"
+    other.parent.mkdir(parents=True)
+    other.write_text("x")
+    mm.sync_models_dir(backfill_mmproj=False)
+    assert rm("a", "--delete-files").exit_code == 0
+    assert other.exists() and not (home / "models" / "app" / "a.gguf").exists()
+
+
+def test_the_result_names_deleted_files_when_the_list_cannot_be_saved(home, monkeypatch):
+    path = gguf(home / "models" / "m.gguf")
+    mm._register("m", path)
+    real = config._atomic_write_json
+
+    def write(p, data, *a, **kw):
+        if Path(p).name == "registry.json":
+            raise PermissionError(13, "Permission denied")
+        return real(p, data, *a, **kw)
+    monkeypatch.setattr(config, "_atomic_write_json", write)
+    done = removal.remove(["m"], delete_files=True)
+    assert not path.exists() and done.deleted == [path]
+    [(name, why)] = done.failed
+    assert name == "m" and why.startswith("The files were deleted, but")
+
+
+@pytest.mark.parametrize("delete", [True, False])
+def test_nothing_happens_when_the_memory_cannot_be_written(home, monkeypatch, delete):
+    path = gguf(home / "models" / "m.gguf")
+    mm._register("m", path)
+
+    def refuse(_change):
+        raise TimeoutError("model-files.json is locked")
+    monkeypatch.setattr(model_store, "update", refuse)
+    result = rm("m", *(["--delete-files"] if delete else []))
+    assert path.exists() and names() == {"m"}
+    assert result.exit_code == 1 and "Not removed" in result.output
+
+
+def test_a_kept_model_that_cannot_be_deleted_stays_kept(home, monkeypatch):
+    path = gguf(home / "models" / "m.gguf")
+    mm._register("m", path)
+    rm("m")
+    monkeypatch.setattr(placing.HeldForDelete, "delete", lambda self: ([], [(path, "no")]))
+    assert rm("m", "--delete-files").exit_code == 1
+    assert [k["name"] for k in removal.kept_list()] == ["m"]
+
+
+@pytest.mark.parametrize("folder, listed", [("tls", "server.key"), ("sessions", "chat1.json"),
+                                            ("models", "note.txt"), ("run/x", "secret.json")])
+def test_an_entry_on_one_of_localms_folders_deletes_nothing(home, folder, listed):
+    target = home / folder / listed
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("keep")
+    mm.update_registry(lambda r: r.__setitem__("x", {
+        "path": str(home / folder), "source": "local", "files": [listed]}))
+    rm("x", "--delete-files")
+    assert target.read_text() == "keep" and names() == set()
 
 
 # ------------------------------------------------------------------- projectors
