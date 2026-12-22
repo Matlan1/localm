@@ -458,12 +458,13 @@ def common_outer(one: list, two: list) -> list:
     return one[len(one) - n:]
 
 
-def thread_header(ident: int, name, daemon, loop: bool) -> str:
+def thread_header(ident: int, name, daemon, loop: bool, holder: bool = False) -> str:
     """The line that opens a thread's stack: ``Thread 0x<ident> "<name>"
-    daemon=<flag>``, ``?`` for what is not known, the event loop thread tagged."""
-    tag = " [event loop thread]" if loop else ""
+    daemon=<flag>``, ``?`` for what is not known, the event loop thread and the
+    thread that held the GIL (*holder*) tagged."""
+    tags = (" [event loop thread]" if loop else "") + (" [held the GIL]" if holder else "")
     return (f'Thread 0x{ident:08x} "{"?" if name is None else name}" '
-            f'daemon={"?" if daemon is None else daemon}{tag}')
+            f'daemon={"?" if daemon is None else daemon}{tags}')
 
 
 def thread_label(name, ident: int, frames: list) -> str:
@@ -721,7 +722,9 @@ class Watcher:
         rows = sorted(shot["threads"], key=lambda r: (
             not (shot["locked"] and r["ident"] == holder), r["ident"] != self._loop))
         for row in rows:
-            out.append(thread_header(row["ident"], *self._name(row), row["ident"] == self._loop)
+            held = shot["consistent"] and shot["locked"] and row["ident"] == holder
+            out.append(thread_header(row["ident"], *self._name(row),
+                                     row["ident"] == self._loop, held)
                        + " (most recent call first):")
             if row["error"]:
                 out.append(f"  (not read: {row['error']})")
@@ -754,7 +757,8 @@ class Watcher:
         if self._open_snapshot and self._source.ended(3.0):
             after = time.monotonic() - self._open_snapshot
             self._write_file(f"===== LOCALM FREEZE SNAPSHOT: the server process ended "
-                             f"{after:.0f} s after this snapshot (pid {self._pid}, freeze "
+                             f"{after:.0f} s after this snapshot (pid {self._pid}, "
+                             f"{time.strftime('%Y-%m-%d %H:%M:%S')}, freeze "
                              f"{self._freeze['id'] if self._freeze else '?'}) =====")
         self._texts.join()
 

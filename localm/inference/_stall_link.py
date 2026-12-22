@@ -139,6 +139,7 @@ class HelperLink:
         self._silent = 0
         self._started = 0.0
         self._names: Optional[list] = None
+        self._warned = ""
         self._entry = None
         #: The helper's process id, None when none runs or it has not said it yet.
         self.pid: Optional[int] = None
@@ -158,6 +159,10 @@ class HelperLink:
         self._out, self._in, self._silent, self.ready = b"", b"", 0, False
         if sys.platform != "win32" and not sys.platform.startswith("linux"):
             self.reason = "the server's threads cannot be read from outside on this system"
+            if self._warned != self.reason:
+                self._warned = self.reason
+                logger.info("stall watch: a server freeze is recorded only after it ends: %s",
+                            self.reason)
             return
         try:
             if self._file_of is not None and self._file is None:
@@ -182,7 +187,7 @@ class HelperLink:
             self.reason = "the freeze helper is still starting"
         except Exception as e:
             logger.debug("freeze helper: start failed", exc_info=True)
-            self._drop(f"the freeze helper could not be started ({type(e).__name__}: {e})")
+            self._drop(f"the freeze helper could not be started ({type(e).__name__})")
 
     def _greet(self, pid: int) -> None:
         """The helper runs as process *pid*: record it, let it read this process and
@@ -203,11 +208,13 @@ class HelperLink:
                         "names": self._names, "canary": canary})
         except Exception as e:
             logger.debug("freeze helper: start failed", exc_info=True)
-            self._drop(f"the freeze helper could not be started ({type(e).__name__}: {e})")
+            self._drop(f"the freeze helper could not be started ({type(e).__name__})")
 
     def _drop(self, reason: str) -> None:
-        """End the helper and keep *reason*; logged at WARNING once per cause."""
-        if self.reason != reason:
+        """End the helper and keep *reason*; logged at WARNING when it is another one
+        than the last time."""
+        if self._warned != reason:
+            self._warned = reason
             logger.warning("stall watch: a server freeze is recorded only after it ends: %s",
                            reason)
         self.ready, self.reason = False, reason
@@ -240,8 +247,8 @@ class HelperLink:
     def close(self) -> None:
         """Tell the helper that the server stops as intended, and end it."""
         self._send({"t": "stop"})
-        self.reason = "the stall watch was stopped"
-        self._drop(self.reason)
+        self._warned = "the stall watch was stopped"
+        self._drop(self._warned)
 
     # -- messages ------------------------------------------------------------ #
 

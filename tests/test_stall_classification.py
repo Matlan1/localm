@@ -67,6 +67,23 @@ def test_a_holder_that_was_read_and_used_no_cpu_is_a_native_call_that_held_pytho
     assert rec["brief"] == "localm/native_call.py:12 in call_into_driver (thread t31bc)"
 
 
+def test_cpu_that_was_measured_is_never_called_none():
+    rec = _classify({LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}, holder=WORKER, basis="read",
+                    used=4.0, seconds=10.0, schedule=RAN)
+    assert rec["cause"] == "blocked-native"
+    assert "held Python and used 4.0 s of CPU" in rec["where"]
+    assert "without using the CPU" not in rec["where"]
+
+
+def test_an_event_loop_blocked_in_a_wait_is_not_called_idle(tmp_path):
+    file = tmp_path / "handler.py"
+    file.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    loop = [(str(file), 2, "handler")]
+    sw._load_source({LOOP: loop})
+    rec = _classify({LOOP: loop, WORKER: IDLE_WORKER}, schedule=RAN)
+    assert rec["cause"] == "loop-running" and "idle" not in rec["where"]
+
+
 def test_a_holder_whose_cpu_is_not_known_is_not_said_to_have_used_none():
     rec = _classify({LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}, holder=WORKER, basis="read",
                     schedule=RAN)

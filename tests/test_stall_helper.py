@@ -164,12 +164,41 @@ def test_the_helper_is_a_recorded_process_of_this_install(link, monkeypatch):
             os.waitpid(one.pid, os.WNOHANG)
 
 
-def test_without_a_way_to_read_from_outside_nothing_is_started(link, monkeypatch):
-    """macOS."""
+def test_without_a_way_to_read_from_outside_nothing_is_started(link, monkeypatch, caplog):
+    """macOS: one line in the log says so."""
+    caplog.set_level("INFO")
     monkeypatch.setattr(sl.sys, "platform", "darwin")
     one = link()
     assert one.pid is None and not one.ready
     assert "cannot be read from outside on this system" in one.reason
+    assert "cannot be read from outside" in caplog.text
+
+
+def test_a_reason_is_logged_once_however_often_the_helper_is_tried(
+        link, monkeypatch, caplog):
+    real = sl.HelperLink._send
+
+    def send(self, message):
+        if message["t"] == "hello":
+            message["version"] = [3, 13]
+        real(self, message)
+
+    monkeypatch.setattr(sl.HelperLink, "_send", send)
+    one = link()
+    for _ in range(2):
+        assert not _ready(one)
+        one.start(sw.native_names())
+    assert not _ready(one)
+    said = [r for r in caplog.records if "recorded only after it ends" in r.getMessage()]
+    assert len(said) == 1, [r.getMessage() for r in said]
+
+
+def test_a_start_that_fails_names_no_path(link):
+    def refused():
+        raise PermissionError(13, "denied", "C:/Users/someone/logs")
+
+    one = link(file=refused)
+    assert not one.running and "PermissionError" in one.reason and "someone" not in one.reason
 
 
 def test_the_helper_starts_reads_and_ends_with_its_server_side(link):
@@ -202,6 +231,7 @@ def test_the_thread_that_holds_the_gil_is_named_while_the_freeze_lasts(watch, tm
     assert "PyDLL" in rec["brief"] or "test_stall_helper.py:" in rec["brief"], rec["brief"]
     text = file.read_text(encoding="utf-8")
     assert f"freeze {rec['id']})" in text and "held the GIL, in _hold_gil" in text
+    assert text.count("[held the GIL]") == 1
 
 
 def test_a_name_is_never_taken_from_a_thread_that_ended_before(watch):
@@ -371,6 +401,29 @@ def test_no_freeze_is_missed_whenever_it_begins(watch):
         assert len({r["id"] for r in w.records()}) == 8
     finally:
         sw._ev.system_sample = real
+
+
+def test_without_a_helper_no_freeze_is_missed_or_recorded_twice(monkeypatch):
+    def no_helper(self, names):
+        self.reason = "refused here"
+
+    monkeypatch.setattr(sl.HelperLink, "start", no_helper)
+    real = sw._ev.system_sample
+    monkeypatch.setattr(sw._ev, "system_sample", lambda: (time.sleep(0.08), real())[1])
+    w = sw.StallWatch(threshold=_THRESHOLD, poll=_POLL, heartbeat_gap=lambda: None,
+                      loop_thread=None).start()
+    try:
+        time.sleep(0.5)
+        for n in range(7):
+            time.sleep(0.4 + n * 0.029)
+            t = threading.Thread(target=_hold_gil, args=(900,))
+            t.start()
+            t.join()
+            assert _wait_for(lambda n=n: len(w.records()) >= n + 1, 5), n
+        time.sleep(1)
+        assert [r["source"] for r in w.records()] == ["after"] * 7
+    finally:
+        w.stop()
 
 
 def test_slow_work_of_the_keeper_is_no_freeze(watch, monkeypatch, tmp_path, caplog):

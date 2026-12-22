@@ -346,6 +346,37 @@ class _ThreadCpu:
         return out
 
 
+class _Ticker:
+    """A thread that does nothing but wake up every *poll* seconds. Used while no
+    helper works: a gap between two wake-ups is time in which Python did not run,
+    also when it began during the keeper's own readings."""
+
+    def __init__(self, poll: float, stop: threading.Event) -> None:
+        self._poll, self._stop = poll, stop
+        self._gap = (0.0, 0.0)
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        """Start the thread unless it runs."""
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, daemon=True,
+                                            name="localm-stall-ticker")
+            self._thread.start()
+
+    def _run(self) -> None:
+        last = time.monotonic()
+        while not self._stop.wait(self._poll):
+            now = time.monotonic()
+            if now - last > self._gap[0]:
+                self._gap = (now - last, last)
+            last = now
+
+    def take(self) -> tuple:
+        """(seconds, monotonic start) of the longest gap since the last call."""
+        gap, self._gap = self._gap, (0.0, 0.0)
+        return gap
+
+
 def _held_text(end: Optional[dict]) -> str:
     """Over which seconds of the stall one thread kept the GIL, from the helper's
     ``end`` message, as " from X s to Y s of it"; that Python kept switching threads
@@ -393,6 +424,8 @@ class StallWatch:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._cpu = _ThreadCpu()
+        self._ticker = _Ticker(poll, self._stop)
+        self._recorded = 0.0
         self._open_loop: Optional[dict] = None
         self._names: dict = {}
         self._loop_suspect = False
@@ -497,6 +530,8 @@ class StallWatch:
                         shot, end = message, None
                     elif shot is not None:
                         end = message
+                if shot is None and not self._link.ready:
+                    away = max(away, self._gap_without_helper())
                 if shot is not None or away >= self.threshold:
                     if self._link.ready and end is None:
                         self._link.resumed()
@@ -504,6 +539,7 @@ class StallWatch:
                         shot = shot or later
                     if shot is not None and end is not None:
                         away = end["gap_s"]
+                    self._recorded = time.monotonic()
                     self._gil_stall(away, cur[1], shot, end)
                 else:
                     self._link.busy()
@@ -513,6 +549,13 @@ class StallWatch:
             logger.warning("stall watch stopped after an error", exc_info=True)
         finally:
             self._link.close()
+
+    def _gap_without_helper(self) -> float:
+        """Seconds the ticker could not run since the last poll; 0 for a gap that
+        began before the last recorded stall was over."""
+        self._ticker.start()
+        seconds, began = self._ticker.take()
+        return seconds if began > self._recorded else 0.0
 
     def _stacks_of(self, shot: Optional[dict]) -> tuple:
         """(threads, their names by ident, source, source note) of a stall: from the
@@ -662,7 +705,8 @@ class StallWatch:
         names = {e["ident"]: thread_label(e["name"], e["ident"], e["frames"])
                  for e in entries}
         loop_frames = threads.get(self._loop_thread) if self._loop_thread is not None else None
-        loop_idle = loop_frames is not None and _waiting(loop_frames)
+        loop_idle = loop_frames is not None and (not loop_frames
+                                                 or event_loop_idles(loop_frames[0]))
         loop_text = ("" if loop_frames is None else
                      f"; the event loop thread was {'idle ' if loop_idle else ''}in "
                      f"{describe(loop_frames)}")
@@ -690,8 +734,10 @@ class StallWatch:
                 if basis == "read":
                     how += f" and held Python{facts['held']}"
             else:
-                how = (f"held Python{'' if facts['used'] is None else ' without using the CPU'}"
-                       f"{facts['held']}")
+                used = facts["used"]
+                cpu = ("" if used is None else " without using the CPU" if used < 0.1 else
+                       f" and used {used:.1f} s of CPU")
+                how = f"held Python{cpu}{facts['held']}"
             where = f"{describe(held)}{f' ({code})' if code else ''}: {who} {how}"
             if holder != self._loop_thread:
                 where += loop_text
@@ -818,7 +864,7 @@ _LOG_TEXT = {
 _CAUSE_TEXT = {
     "thread-cpu": "a thread held the GIL and used the CPU for the stall",
     "loop-running": "the event loop thread was running Python code",
-    "blocked-native": "a thread waited inside a call that keeps the GIL and does not use the "
+    "blocked-native": "a thread stayed inside a call that keeps the GIL and used little or no "
                       "CPU; the process itself kept running",
     "switching": "several threads ran Python code in turn; none kept the GIL",
     "unproven-thread": "a thread outside a wait is the likeliest GIL holder; nothing "

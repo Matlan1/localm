@@ -5,7 +5,7 @@
   "activity.nothingRunning": "Rien en cours.",
   "activity.stall.gil": "Serveur bloqué {seconds} s : {where} a occupé Python",
   "activity.stall.loop": "Serveur bloqué {seconds} s : {where} a occupé sa boucle d'événements",
-  "activity.stall.native": "Serveur bloqué {seconds} s : {where} a attendu dans du code natif en bloquant Python",
+  "activity.stall.native": "Serveur bloqué {seconds} s : {where} a bloqué Python dans du code natif",
   "activity.stall.unproven": "Serveur bloqué {seconds} s : {where} a probablement bloqué Python",
   "activity.stall.system": "Serveur à l'arrêt {seconds} s : tout le processus ou le PC était à l'arrêt, rien ne s'exécutait dans Python ({where})",
   "activity.stallPill": "Serveur bloqué",

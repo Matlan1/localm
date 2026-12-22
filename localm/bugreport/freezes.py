@@ -22,10 +22,14 @@ _FREEZE_ID = re.compile(r"\bfreeze (\d+-\d+(?:-\d+)?)")
 _LENGTH = re.compile(r"(?:stalled |stall of |No sign of life for )(\d+(?:\.\d+)?) ?s")
 _ENDED = re.compile(r"the server process ended (\d+) s after this snapshot")
 _THREAD = re.compile(r'^(Thread 0x[0-9a-fA-F]+ .*?)(?: \(most recent call first\))?:$')
-_FRAME = re.compile(r'^\s+(?:File ")?(.+?)(?:", line |:)(\d+),? in (\S+)$')
+_FRAME = re.compile(r'^ {1,8}(?:File ")?(.+?)(?:", line |:)(\d+),? in (\S+)$')
 
 #: First line of the evidence block localm before 0.3.7 wrote after its stacks.
 _OLD_EVIDENCE = "[read when the stall ended"
+
+#: What opens the readings of the PC in a stall record, and the stacks after them.
+_EVIDENCE = "\n-- What the server was doing --"
+_STACKS = "\n-- Thread stacks --"
 
 #: Seconds a native dump of localm before 0.3.7 was read after the freeze began,
 #: when its own "Timeout" line does not say it.
@@ -86,7 +90,7 @@ class _Block:
 
 class Freeze:
     """The blocks of one freeze. *began* and *seen* are its first and last known
-    moment (epoch seconds, 0 when not known), *seconds* its known length and
+    moment (epoch seconds, 0 when no block says it), *seconds* its known length and
     *open_end* whether the server process ended without running again."""
 
     def __init__(self, block: _Block) -> None:
@@ -98,7 +102,7 @@ class Freeze:
 
     @property
     def began(self) -> float:
-        return min(b.began for b in self.blocks)
+        return min((b.began for b in self.blocks if b.seen > 0), default=0.0)
 
     @property
     def seen(self) -> float:
@@ -179,7 +183,8 @@ def _idle_place(frame_line: str) -> str:
 
 def fold_idle_threads(text: str) -> str:
     """*text* with the stack of every thread that only waits as one line,
-    ``Thread ...: idle in <place>``. The event loop thread keeps its stack."""
+    ``Thread ...: idle in <place>``. The event loop thread and the thread that held
+    the GIL keep their stacks."""
     out: list = []
     lines = text.splitlines()
     i = 0
@@ -189,7 +194,7 @@ def fold_idle_threads(text: str) -> str:
         while head and end < len(lines) and lines[end].startswith("  "):
             end += 1
         idle = (_idle_place(lines[i + 1]) if head and end > i + 1
-                and "[event loop thread]" not in lines[i] else "")
+                and not lines[i].rpartition('"')[2].count("[") else "")
         if idle:
             out.append(f"{head.group(1)}: idle in {idle}")
             i = end + 1 if end < len(lines) and not lines[end].strip() else end
@@ -208,31 +213,54 @@ def _clip(text: str, limit: int) -> str:
             + text[-(limit - head):])
 
 
-def render_freezes(freezes: list, max_chars: int) -> str:
+def _split_evidence(block: _Block) -> tuple:
+    """(what the block says about the freeze, its readings of the PC and the log)."""
+    if block.body.startswith(_OLD_EVIDENCE):
+        return "", block.text
+    at = block.text.find(_EVIDENCE) if block.kind == "STALL WATCH" else -1
+    end = block.text.find(_STACKS, at) if at >= 0 else -1
+    if at < 0:
+        return block.text, ""
+    if end < 0:
+        return block.text[:at], block.text[at + 1:]
+    return block.text[:at] + block.text[end:], block.text[at + 1:end]
+
+
+def render_freezes(freezes: list, max_chars: int, scrub=lambda text: text) -> str:
     """The newest freeze in full, its stacks once, with short paths and idle
-    threads in one line each, cut to about *max_chars*; then one line per earlier
-    freeze."""
+    threads in one line each: what it was, the stacks, then the readings of the PC,
+    each part cut to its share of about *max_chars*; then one line per earlier
+    freeze. *scrub* redacts each part before it is cut."""
     from localm.pathscrub import compact_stack_text
     if not freezes:
         return ""
     newest = freezes[-1]
     blocks = sorted(newest.blocks, key=lambda b: _ORDER.index(b.kind))
     snapshot = any(b.kind == "FREEZE SNAPSHOT" and b.ended_after is None for b in blocks)
-    parts = []
+    parts, readings = [], []
     for block in blocks:
         if snapshot and block.kind in ("HANG WATCHDOG", "HANG ALARM"):
             parts.append(f"{block.header}\n{block.headline()}\n(stacks read during the freeze: "
                          f"see the freeze snapshot)")
-        else:
-            parts.append(fold_idle_threads(block.text))
-    text = _clip(compact_stack_text("\n\n".join(p for p in parts if p.strip())), max_chars)
+            continue
+        told, read = _split_evidence(block)
+        parts.append(fold_idle_threads(told))
+        readings.append(read)
+
+    def whole(texts: list) -> str:
+        return scrub(compact_stack_text("\n\n".join(t for t in texts if t.strip())))
+
+    evidence = whole(readings)
+    text = _clip(whole(parts), max_chars - min(len(evidence), max_chars // 3))
+    if evidence:
+        text += "\n\n" + _clip(evidence, max(max_chars // 3, max_chars - len(text)))
     earlier = freezes[:-1]
     if earlier:
         rows = []
         for freeze in reversed(earlier[-_EARLIER:]):
             when = (time.strftime("%H:%M:%S", time.localtime(freeze.began))
                     if freeze.began > 0 else "?")
-            rows.append(f"  {when}, {freeze.seconds:.0f} s: {freeze.headline()[:200]}")
+            rows.append(f"  {when}, {freeze.seconds:.0f} s: {scrub(freeze.headline())[:200]}")
         more = len(earlier) - len(rows)
         text += (f"\n\nEarlier freezes of this run ({len(earlier)}):\n" + "\n".join(rows)
                  + (f"\n  ... and {more} more" if more else ""))

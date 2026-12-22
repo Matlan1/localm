@@ -60,11 +60,13 @@ def _snapshot(began: float, *, ended: bool) -> str:
     text = (f"\n===== LOCALM FREEZE SNAPSHOT: read while the server was frozen (pid {PID}, "
             f"{stamp}, freeze {fid}) =====\nNo sign of life for 10.0 s; read in 6 ms\n"
             "Thread localm-comgr-temp held the GIL, in sweep\n"
-            + _stack("localm-comgr-temp", 0x1f8c, 'File "/x/localm/comgr_temp.py", line 318 in sweep')
+            + _stack("localm-comgr-temp", 0x1f8c,
+                     'File "/x/localm/comgr_temp.py", line 318 in sweep', " [held the GIL]")
             + _LOOP + _IDLE)
     if ended:
+        gone = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(began + 21))
         text += (f"===== LOCALM FREEZE SNAPSHOT: the server process ended 11 s after this "
-                 f"snapshot (pid {PID}, freeze {fid}) =====\n")
+                 f"snapshot (pid {PID}, {gone}, freeze {fid}) =====\n")
     return text
 
 
@@ -129,6 +131,44 @@ def test_idle_threads_take_one_line_each_and_the_loop_keeps_its_stack():
     assert text.count("line 1012 in run") == 2
     assert "[event loop thread] (most recent call first):" in text
     assert 'File "/x/localm/a.py", line 3 in f' in text
+
+
+def test_the_thread_that_held_the_gil_keeps_its_stack_wherever_it_stands():
+    held = _IDLE.replace(" daemon=True", " daemon=True [held the GIL]")
+    assert freezes.fold_idle_threads(held + _IDLE).count("line 1012 in run") == 1
+
+
+def _long_record(began: float) -> str:
+    fid = f"{PID}-{int(began * 1000)}"
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(began))
+    lines = "".join(f"2026-12-17 08:00:00,000 INFO    localm: {'x' * 250} {i}\n" for i in range(40))
+    return (f"\n===== LOCALM STALL WATCH: gil stall of 12.0 s at {stamp} (pid {PID}, freeze {fid}) "
+            "=====\nWHERE-LINE\nCause: a thread held it\n\n-- What the server was doing --\n"
+            f"SERVER-LINE\n\n-- Log lines around the stall --\n{lines}")
+
+
+def test_long_log_lines_never_push_out_the_thread_that_held_the_gil(home):
+    began = time.time() - 60
+    _write(home, f"hang_1_{PID}.log", _long_record(began))
+    _write(home, f"hang_1-snapshot_{PID}.log", _snapshot(began, ended=False)
+           + "".join(_stack(f"w{i}", 100 + i, 'File "/x/localm/a.py", line 3 in f') for i in range(60)))
+    text = bugreport._recent_hang_traces(pid=PID)
+    assert text.index("WHERE-LINE") < text.index("held the GIL, in sweep")
+    assert "comgr_temp.py:318 in sweep" in text and "SERVER-LINE" in text
+    assert text.index("in sweep") < text.index("SERVER-LINE")
+    assert len(text) < 8600
+
+
+def test_what_is_cut_was_redacted_before(home, monkeypatch):
+    """A cut inside a home path must not leave its account name behind."""
+    from pathlib import Path
+    account = home / "SOMEACCOUNT"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: account))
+    began = time.time() - 60
+    body = _long_record(began).replace("x" * 250, f"reading {account}{os.sep}models{os.sep}m.gguf")
+    _write(home, f"hang_1_{PID}.log", body)
+    for limit in range(1500, 1700):
+        assert "SOMEACCOUNT" not in bugreport._recent_hang_traces(pid=PID, max_chars=limit), limit
 
 
 def test_a_long_newest_freeze_is_cut_and_the_earlier_ones_stay_listed(home):
@@ -210,8 +250,37 @@ def test_a_crash_long_after_a_freeze_does_not_blame_it(home, crash):
 def test_a_server_that_was_ended_while_frozen_says_so(home, crash):
     _write(home, f"hang_1-snapshot_{PID}.log", _snapshot(time.time() - 25, ended=True))
     report = crash(trace="")
-    assert report.splitlines()[0].endswith("localm server ended while it was frozen (for 21 s)")
+    assert report.splitlines()[0].endswith(
+        "localm server frozen for 21 s, then ended: Thread localm-comgr-temp held the GIL, "
+        "in sweep")
     assert "Faulting module" not in report
+
+
+def test_an_earlier_freeze_without_an_id_stays_its_own(home, crash):
+    """An event loop stall leaves only a watchdog block, two hours before."""
+    now = time.time()
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 7200))
+    _write(home, f"hang_0_{PID}.log",
+           f"\n===== LOCALM HANG WATCHDOG: event loop stalled 300.0s (pid {PID}, {stamp}) =====\n"
+           "the event loop thread was in OLD-STALL\n" + _LOOP)
+    _write(home, f"hang_1-snapshot_{PID}.log", _snapshot(now - 25, ended=True))
+    report = crash(trace="")
+    assert "frozen for 21 s, then ended" in report.splitlines()[0]
+    stall = report.split("## Server stall")[1]
+    assert "OLD-STALL" in stall.split("Earlier freezes of this run (1):")[1]
+
+
+def test_a_fault_while_stopping_names_the_module_too(home, crash):
+    run = crash_guard._crash_dir(home)
+    crash_guard._crash_stopping_path(run, "abc").write_text(
+        json.dumps({"pid": PID, "context": {}, "diagnostics": True}), encoding="utf-8")
+    crash_guard._crash_trace_path(run, "abc").write_text(
+        "Windows fatal exception: access violation\n", encoding="utf-8")
+    crash.event["value"] = (_event(time.time()), "")
+    report = bugreport.check_and_report_prior_crash(home=home).read_text(encoding="utf-8")
+    assert "crashed while stopping" in report.splitlines()[0]
+    assert "python312.dll+0x287c00" in report.splitlines()[0]
+    assert "## Faulting module (recorded by Windows)" in report
 
 
 def test_a_kill_long_after_a_freeze_is_not_called_frozen(home, crash):

@@ -1609,7 +1609,7 @@ export const I18N_EN = {
   "activity.stallsHead": "Recent server stalls",
   "activity.stall.gil": "Server blocked {seconds} s: {where} kept Python busy",
   "activity.stall.loop": "Server blocked {seconds} s: {where} kept its event loop busy",
-  "activity.stall.native": "Server blocked {seconds} s: {where} waited in native code and held Python",
+  "activity.stall.native": "Server blocked {seconds} s: {where} held Python in native code",
   "activity.stall.unproven": "Server blocked {seconds} s: most likely {where} held Python",
   "activity.stall.system": "Server stood still {seconds} s: the whole process or the PC was stalled, nothing in Python was running ({where})",
   "models.pull.disconnectedStatus": "connection lost - it may still be running",

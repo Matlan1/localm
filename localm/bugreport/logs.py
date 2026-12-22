@@ -220,7 +220,7 @@ def _recent_hang_traces_result(home=None, max_chars: int = 8000, *, pid=None) ->
     try:
         from localm.bugreport.freezes import parse_freezes, render_freezes
         freezes = parse_freezes(_hang_file_texts(home, pid))
-        return _br._scrub_secrets(render_freezes(freezes, max_chars)), ""
+        return _br._scrub_secrets(render_freezes(freezes, max_chars, _br._scrub_secrets)), ""
     except Exception as e:
         from localm.debuglog import logger
         logger.warning("bugreport: the hang trace could not be read or scrubbed", exc_info=True)
