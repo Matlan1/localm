@@ -335,6 +335,9 @@ _QT_PAGE_ANSWER_MS = 2000
 _saving: dict = {}
 _cancel_requested: set = set()
 _save_failures = 0
+# What to run once nothing is being saved, asked for off the Qt thread; the Qt
+# thread takes it and shows the question.
+_question_wanted: list = []
 _saving_lock = threading.Lock()
 #: How often the Qt thread looks at a cancel request and at an open question.
 _QT_WATCH_MS = 200
@@ -358,6 +361,18 @@ def cancel_saving(timeout: float = 5.0) -> int:
     while time.monotonic() < deadline and saving_files()[0]:
         time.sleep(0.05)
     return len(saving_files()[0])
+
+
+def quit_when_saved(proceed: Callable[[], None]) -> bool:
+    """For a quit control that is not in the app window's page: when files are
+    being written, ask in the app window and run *proceed* once nothing is being
+    written any more, and return True. False, with nothing done, when no file is
+    being written. *proceed* runs on the Qt thread. Callable from any thread."""
+    with _saving_lock:
+        if not _saving:
+            return False
+        _question_wanted.append(proceed)
+    return True
 
 
 def _saving_done(download: Any, failed: bool) -> None:
@@ -473,11 +488,17 @@ def _qt_save_download(qt: Any, window: Any, download: Any) -> None:
     timer = qt.QtCore.QTimer(window)
 
     def finished():
-        if not download.isFinished():
-            return
-        timer.stop()
         state = download.state().name
+        # Qt does not finish a request it could still resume.
+        if not (download.isFinished() or state == "DownloadInterrupted"):
+            return
+        with _saving_lock:
+            if download not in _saving:
+                return
+        timer.stop()
         _saving_done(download, state == "DownloadInterrupted")
+        if not download.isFinished():
+            _qt_cancel(download)
         if state == "DownloadCancelled":
             _remove_partial(os.path.join(folder, name + _QT_PARTIAL_SUFFIX))
         elif state == "DownloadInterrupted":
@@ -495,8 +516,13 @@ def _qt_save_download(qt: Any, window: Any, download: Any) -> None:
             logger.warning("appface: a download was destroyed while it was being saved")
             _saving_done(download, True)
             return
+        finished()
         with _saving_lock:
             wanted = download in _cancel_requested
+            proceed = _question_wanted.pop() if _question_wanted else None
+            _question_wanted.clear()
+        if proceed is not None:
+            _ask_before_closing(window.uid, proceed)
         if wanted:
             _qt_cancel(download)
 
@@ -572,26 +598,32 @@ def _still_saving_text(names: list[str]) -> str:
     return f"{', '.join(names[:-1])} and {names[-1]} are still being saved."
 
 
-# The open "still being saved" question of the app window: (box, timer), or None.
-_close_question: Optional[tuple] = None
+# The open "still being saved" question of the app window: [box, timer, proceed],
+# or None.
+_close_question: Optional[list] = None
 
 
 def _ask_before_closing(window_uid: str, proceed: Callable[[], None]) -> None:
     """Ask in the app window *window_uid* whether to wait for the files being
     written or to quit anyway, without blocking the window. *proceed* runs once
     nothing is being written any more: after the saves completed (Wait, or no
-    answer) or after they were cancelled (Quit anyway). A save that fails closes
-    the question and *proceed* does not run. One question at a time: another
-    close while it is open, or after Wait, shows the same question again. Call on
-    the Qt thread."""
+    answer) or after they were cancelled (Quit anyway), or at once when nothing
+    is being written now. A save that fails closes the question and *proceed*
+    does not run. One question at a time: asking again while it is open, or after
+    Wait, shows the same question and the newest *proceed* replaces the earlier
+    one. Call on the Qt thread."""
     global _close_question
     if _close_question is not None:
+        _close_question[2] = proceed
         _close_question[0].show()
         _close_question[0].raise_()
         return
+    names, failed_before = saving_files()
+    if not names:
+        proceed()
+        return
     qt: Any = importlib.import_module("webview.platforms.qt")
     window = qt.BrowserView.instances[window_uid]
-    names, failed_before = saving_files()
     box = qt.QMessageBox(qt.QMessageBox.Icon.Question, window.windowTitle(),
                          _still_saving_text(names), parent=window)
     box.setTextFormat(qt.QtCore.Qt.TextFormat.PlainText)
@@ -615,12 +647,12 @@ def _ask_before_closing(window_uid: str, proceed: Callable[[], None]) -> None:
             return
         timer.stop()
         box.hide()
-        _close_question = None
-        if failed == failed_before:
-            proceed()
+        asked, _close_question = _close_question, None
+        if failed == failed_before and asked is not None:
+            asked[2]()
 
     timer.timeout.connect(look)
-    _close_question = (box, timer)
+    _close_question = [box, timer, proceed]
     box.show()
     timer.start(_QT_WATCH_MS)
 

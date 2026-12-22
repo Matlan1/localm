@@ -50,6 +50,14 @@ def test_a_caller_that_may_not_stop_the_server_gets_only_the_number():
     assert client.get("/v1/server/saving").status_code == 401
 
 
+def test_a_caller_that_may_stop_but_not_read_settings_still_gets_the_answer():
+    _key([S.ADMIN])
+    writer = _key([S.CONFIG_WRITE])
+    client = TestClient(create_app(None))
+    reply = client.get("/v1/server/saving", headers=_bearer(writer))
+    assert reply.json() == {"count": 2, "failed": 3, "files": ["a.png", "b.wav"]}
+
+
 def test_cancel_answers_how_many_are_still_being_saved(monkeypatch):
     admin = _key([S.ADMIN])
     monkeypatch.setattr(appface, "cancel_saving", lambda: 1)
@@ -196,6 +204,32 @@ def test_a_server_whose_process_has_ended_ends_the_wait(monkeypatch):
     looks = _lost(monkeypatch, server, 1000)
     assert server.may_stop(gone=lambda: looks[0] >= 4) is True
     assert looks[0] == 4 and server.cancelled == 0
+
+
+def test_what_a_live_instance_answers_is_passed_on(monkeypatch):
+    from localm import instances, selfclient
+    from localm.plugins.engine import attach_engine
+    from localm.plugins.gui.web import attach_gui
+    app = FastAPI()
+    attach_engine(app)
+    attach_gui(app, self_url="http://127.0.0.1:9/v1",
+               switch_model=lambda name: None, active_model=lambda: "")
+    entry = {"instance_id": "abc123", "pid": 4242, "host": "127.0.0.1", "port": 1}
+    monkeypatch.setattr(instances, "list_entries", lambda home: [entry])
+    monkeypatch.setattr(instances, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(instances, "default_probe", lambda e, timeout=None: True)
+    asked = []
+    answer = {"count": 1, "failed": 0, "files": ["x.png"]}
+
+    def self_request(method, path, **kwargs):
+        asked.append((method, path))
+        return SimpleNamespace(status_code=200, json=lambda: answer)
+
+    monkeypatch.setattr(selfclient, "self_request", self_request)
+    client = TestClient(app)
+    assert client.get("/api/instances/abc123/saving").json() == answer
+    assert client.post("/api/instances/abc123/saving/cancel").json() == answer
+    assert asked == [("GET", "/server/saving"), ("POST", "/server/saving/cancel")]
 
 
 def test_a_live_instance_that_does_not_answer_is_not_taken_for_saved(monkeypatch):

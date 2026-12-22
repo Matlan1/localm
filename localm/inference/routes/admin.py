@@ -139,8 +139,7 @@ def register(app: FastAPI, ctx) -> None:
                          instance_id=getattr(app.state, "instance_id", None))
         return {"restarting": True}
 
-    @app.get("/v1/server/saving",
-             dependencies=[Depends(require_scope(scopes.CONFIG_READ))])
+    @app.get("/v1/server/saving", dependencies=[Depends(_hs._require_auth)])
     async def server_saving_ep(request: Request):
         """The files localm's app window is writing right now, asked before
         stopping, restarting or updating: ``{"count": n, "failed": k}``, with

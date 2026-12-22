@@ -107,6 +107,23 @@ test("a save that fails while waiting keeps localm running", async () => {
   assert.equal(app.shown(), false);
 });
 
+test("stopping another instance asks about that instance's files first", async () => {
+  const app = await setup(ONE);
+  const inner = app.window.fetch.bind(app.window);
+  app.window.fetch = async (url, opts) => (String(url) === "/api/instances"
+    ? ok({ instances: [{ instance_id: "abc123", alive: true, same_install: true, address: "x" }] })
+    : inner(url, opts));
+  runScript(app.window, "refreshInstancesCard();");
+  await until(() => app.window.document.querySelector("#instances-list .btn-danger"));
+  app.window.document.querySelector("#instances-list .btn-danger").click();
+  await until(() => app.shown());
+  assert.ok(app.server.calls.includes("GET /api/instances/abc123/saving"));
+  assert.deepEqual(app.acted(), []);
+  app.buttons()[0].click();
+  app.server.state = NONE;
+  await until(() => app.acted().includes("POST /api/instances/abc123/stop"));
+});
+
 test("a look that fails during the wait is repeated, not taken for saved", async () => {
   const app = await setup(ONE);
   ask(app);
@@ -144,6 +161,8 @@ for (const [name, start, request] of [
   ["Update now", "updateApply()", "POST /api/update/apply"],
   ["repair", "updateRepair()", "POST /api/update/repair"],
   ["rollback", "updateRollback()", "POST /api/update/rollback"],
+  ["installing a chosen version",
+   "_postSelectedVersion({ version: '9.9.9', installable: true }, {})", "POST /api/update/apply"],
 ]) {
   test(`${name} sends nothing until the file is saved`, async () => {
     const app = await setup(ONE);

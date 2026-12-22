@@ -1016,7 +1016,7 @@ from instead.
 
 Scope: `config:write`.
 
-`GET /v1/server/saving` (scope `config:read`) answers `{"count": n, "failed": k}`:
+`GET /v1/server/saving` (any valid key) answers `{"count": n, "failed": k}`:
 the files localm's app window is writing right now and how many writes have failed
 since the server started. A caller with `config:write` also gets `files`, their
 names. `POST /v1/server/saving/cancel` cancels those writes, removes the partial

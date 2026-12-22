@@ -28,6 +28,7 @@ import json, os, sys, threading, time
 out = sys.argv[1]
 import webview
 from localm import appface
+from qtpy.QtCore import QTimer
 from webview.platforms import qt
 
 install = os.environ.get("DRIVER_WITHOUT_FIX") != "1"
@@ -42,16 +43,30 @@ def get_save_file_name(parent, title, path, *rest):
     return os.path.join(out, case, os.path.basename(path)), ""
 
 qt.QFileDialog.getSaveFileName = staticmethod(get_save_file_name)
-shown = qt.QMessageBox.show
-
 def show(box):
     boxes.append([case, box.text()])
+    labels = {b.text().replace("&", ""): b for b in box.buttons()}
+    wanted = {"ask-wait": "Wait", "ask-quit": "Quit anyway"}.get(case)
+    if wanted in labels:
+        QTimer.singleShot(200, labels[wanted].click)
+        if wanted == "Wait":
+            QTimer.singleShot(800, lambda: [d.resume() for d in list(appface._saving)])
 
 qt.QMessageBox.show = show
 webview.settings["ALLOW_DOWNLOADS"] = True
+went = []
 if install:
     problem = appface._fix_qt_downloads()
     assert problem == "", problem
+    save = qt.BrowserView.on_download_requested
+
+    def save_then_pause(view, download):
+        save(view, download)
+        # A paused save stays in progress until the question is answered.
+        if case.startswith("ask-"):
+            download.pause()
+
+    qt.BrowserView.on_download_requested = save_then_pause
 
 case = ""
 window = webview.create_window("t", html="<!doctype html><meta charset=utf-8><body></body>")
@@ -113,11 +128,18 @@ def go():
                    "new Blob(Array(%d).fill(c)));a.download='big.bin';a.click();" % BIG,
             lambda: os.path.exists(os.path.join(out, "big", "big.bin"))
             and os.path.getsize(os.path.join(out, "big", "big.bin")) == BIG << 20)
+        for answer in ("ask-wait", "ask-quit") if install else ():
+            run(answer, link("q" * 4096, "q.bin"))
+            assert appface.quit_when_saved(lambda a=answer: went.append(
+                [a, sorted(n for _, _, ns in os.walk(os.path.join(out, a)) for n in ns)]))
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline and not any(w[0] == answer for w in went):
+                time.sleep(0.2)
     except Exception as e:
         errors.append("driver " + type(e).__name__ + ": " + str(e))
     finally:
         with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
-            json.dump({"asked": asked, "boxes": boxes, "errors": errors}, f)
+            json.dump({"asked": asked, "boxes": boxes, "errors": errors, "went": went}, f)
         window.destroy()
 
 webview.start(go, gui="qt")
@@ -176,8 +198,12 @@ def test_the_real_window_saves_every_download(tmp_path):
     chunk = bytes((i * 31) & 255 for i in range(1 << 20))
     expected = hashlib.sha256(chunk * BIG_MIB).hexdigest()
     assert _sha(written["big/big.bin"]) == expected
-    assert [case for case, _ in report["boxes"]] == ["unwritable"]
+    assert [case for case, _ in report["boxes"]] == ["unwritable", "ask-wait", "ask-quit"]
     assert "u.txt" in report["boxes"][0][1]
+    assert report["boxes"][1][1] == "q.bin is still being saved."
+    # Wait went on once the file was there; Quit anyway left neither it nor a part.
+    assert report["went"] == [["ask-wait", ["q.bin"]], ["ask-quit", []]]
+    assert written["ask-wait/q.bin"].read_bytes() == b"q" * 4096
 
 
 def test_without_the_handler_the_real_window_saves_nothing(tmp_path):

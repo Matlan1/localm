@@ -234,6 +234,7 @@ def _nothing_saving(monkeypatch):
     monkeypatch.setattr(appface, "_cancel_requested", set())
     monkeypatch.setattr(appface, "_save_failures", 0)
     monkeypatch.setattr(appface, "_close_question", None)
+    monkeypatch.setattr(appface, "_question_wanted", [])
 
 
 @pytest.fixture
@@ -551,6 +552,50 @@ def test_after_wait_the_next_close_shows_the_question_again(backend, tmp_path):
     download.finish("DownloadCancelled")
     backend.tick()
     assert went == [True]
+
+
+def test_a_control_outside_the_page_asks_in_the_window(backend, tmp_path):
+    [download] = _saving(backend, tmp_path, "a.png")
+    went = []
+    assert appface.quit_when_saved(lambda: went.append(True)) is True
+    assert backend.boxes == []
+    backend.tick()
+    [box] = backend.boxes
+    assert box.shown and box.text == "a.png is still being saved."
+    download.finish("DownloadCompleted")
+    backend.tick()
+    assert went == [True]
+
+
+def test_a_control_outside_the_page_acts_at_once_with_nothing_being_saved():
+    assert appface.quit_when_saved(lambda: pytest.fail("must not run")) is False
+
+
+def test_the_newest_way_to_quit_is_the_one_that_runs(backend, tmp_path):
+    [download] = _saving(backend, tmp_path, "a.png")
+    went = []
+    appface._ask_before_closing("master", lambda: went.append("close"))
+    appface._ask_before_closing("master", lambda: went.append("restart"))
+    download.finish("DownloadCompleted")
+    backend.tick()
+    assert went == ["restart"]
+
+
+def test_a_file_saved_before_the_question_is_shown_goes_on_at_once(backend):
+    went = []
+    appface._ask_before_closing("master", lambda: went.append(True))
+    assert went == [True] and backend.boxes == []
+
+
+def test_an_interrupted_download_qt_does_not_finish_counts_as_failed(backend, tmp_path):
+    [download] = _saving(backend, tmp_path, "a.png")
+    download.isFinished = lambda: False
+    download._state, download._reason = "DownloadInterrupted", "FileNoSpace"
+    backend.tick()
+    backend.tick()
+    assert appface.saving_files() == ([], 1)
+    assert download.calls == ["accept", "cancel"]
+    assert [b.icon for b in backend.boxes] == ["warning"]
 
 
 def test_a_download_destroyed_while_being_saved_is_forgotten(backend, tmp_path):

@@ -201,12 +201,22 @@ def _tray_callbacks(app, hs):
     same way. _do_restart without its port makes _restart_argv omit ``-p``, so a
     re-exec'd server can come back on a different port, stranding the tray/GUI's
     own open window on a dead one."""
+    def after_saves(action):
+        """Run *action* now, or, while the app window is saving a file, after the
+        window asked whether to wait for it (appface.quit_when_saved)."""
+        from localm import appface
+        if not appface.quit_when_saved(
+                lambda: threading.Thread(target=action, daemon=True).start()):
+            action()
+
     def on_restart():
-        hs._do_restart(instance_id=getattr(app.state, "instance_id", None),
-                       port=getattr(app.state, "instance_port", None))
+        after_saves(lambda: hs._do_restart(
+            instance_id=getattr(app.state, "instance_id", None),
+            port=getattr(app.state, "instance_port", None)))
 
     def on_stop():
-        hs._do_shutdown(instance_id=getattr(app.state, "instance_id", None))
+        after_saves(lambda: hs._do_shutdown(
+            instance_id=getattr(app.state, "instance_id", None)))
 
     return on_restart, on_stop
 
