@@ -1405,6 +1405,22 @@ def _readline_with_timeout(stream, timeout: float) -> Optional[str]:
     return line
 
 
+_uncounted_warned = False
+
+
+def _warn_uncounted() -> None:
+    """One WARNING per process that a Vulkan free-memory reading does not count
+    what other programs hold."""
+    global _uncounted_warned
+    if _uncounted_warned:
+        return
+    _uncounted_warned = True
+    logger.warning(
+        "free video memory: what other programs hold on this Vulkan GPU could not be "
+        "read from Windows, so only LocaLM's own use is counted and a model may be "
+        "placed past what is free.")
+
+
 def gpu_memory_isolated() -> Optional[tuple]:
     """Like gpu_memory(), but SAFE to call automatically: queries the long-lived
     VRAM-probe daemon (spawning or respawning it as needed) so a native abort
@@ -1424,7 +1440,9 @@ def gpu_memory_isolated() -> Optional[tuple]:
     seconds for the import + load_lib() + query chain. Not cached beyond that:
     each successful query reflects current, live VRAM state."""
     def _parse(line: str):
-        free_s, total_s = line.split()
+        free_s, total_s, *note = line.split()
+        if note:
+            _warn_uncounted()
         return int(free_s), int(total_s)
     return _probe_roundtrip("q\n", _parse)
 
@@ -1444,6 +1462,8 @@ def gpu_devices_isolated() -> Optional[list]:
                 isinstance(d, dict) and isinstance(d.get("index"), int)
                 for d in devs):
             raise ValueError("device inventory reply has the wrong shape")
+        if any(d.get("counted") is False for d in devs):
+            _warn_uncounted()
         return devs
     return _probe_roundtrip("devices\n", _parse)
 

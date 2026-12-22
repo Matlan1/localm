@@ -32,6 +32,8 @@ from typing import Any, NamedTuple, Optional
 
 from localm.console import console
 from localm.inference.backends.base import NotEnoughMemoryError
+from localm.inference.backends.llamacpp._card_usage import (adapter_pci_addresses,
+                                                           is_vulkan, pci_address)
 from localm.vram import VRAM_OVERHEAD_BYTES
 
 
@@ -67,6 +69,10 @@ HOST_RAM_HEADROOM_BYTES = 2 * 1024 ** 3
 # Free system RAM a growing context, and a host copy of KV state, leave beyond
 # what they take.
 CTX_RAM_MARGIN_BYTES = 256 * 1024 ** 2
+
+# Compute buffer bytes released below their reserved size from which the growth
+# check logs a WARNING; below it the log line is DEBUG.
+COMPUTE_RELEASED_WARN_BYTES = 64 * 1024 ** 2
 
 # Bytes per vocabulary entry per batch row of the MTP draft context: its
 # logits (4) and the buffers of its backend draft sampler (8).
@@ -2565,10 +2571,9 @@ class VramSizingMixin:
         type names), read through the crash-isolated probe daemon
         (``_loader.gpu_devices_isolated``). Where that reading counts only the
         reading process's allocations, each card's free bytes are no more than
-        its total less the usage of every process: on Windows from the adapter
-        memory counters at the card's PCI address for a Vulkan device
-        (:meth:`_wddm_used_by_card`), and from
-        ``gpu_usage.device_global_used_bytes`` for a HIP one. Each is lowered by
+        its total less the usage of every process
+        (``gpu_usage.device_global_used_bytes`` for a HIP one; the probe daemon
+        answers a Vulkan one already corrected, ``_card_usage``). Each is lowered by
         what the card's idle video memory budget keeps from a process
         (:meth:`_split_budget_held`). The list names the cards whose usage by
         every process could not be read: their free bytes are the reading
@@ -2589,13 +2594,9 @@ class VramSizingMixin:
             pci = {n: str(d.get("device_id") or "") for n, d in found.items()}
             free = {n: max(0, int(d["free"])) for n, d in found.items()}
             from localm.gpu_usage import device_global_used_bytes, raw_reading_is_process_scoped
-            used: Optional[dict[str, int]] = {}
-            uncounted: list = []
-            if sys.platform == "win32" and any(n.startswith("Vulkan") for n in names):
-                used = cls._wddm_used_by_card(pci)
-                if used is not None:
-                    uncounted = [n for n in found if n not in used]
-            elif raw_reading_is_process_scoped():
+            used: dict[str, int] = {}
+            uncounted: list = [n for n, d in found.items() if d.get("counted") is False]
+            if not all(is_vulkan(d) for d in found.values()) and raw_reading_is_process_scoped():
                 entries = []
                 for d in found.values():
                     address = cls._pci_address(str(d.get("device_id") or ""))
@@ -2607,8 +2608,6 @@ class VramSizingMixin:
                         if d["index"] in by_index}
                 if len(used) < len(found):
                     uncounted = [n for n in found if n not in used]
-            if used is None:
-                used, uncounted = {}, list(found)
             for n, d in found.items():
                 if n in used:
                     free[n] = max(0, min(free[n], int(d["total"]) - used[n]))
@@ -2619,38 +2618,7 @@ class VramSizingMixin:
             _dbg.debug("per-card free video memory not read (%s)", type(exc).__name__)
             return None
 
-    @staticmethod
-    def _pci_address(device_id: str) -> Optional[tuple[int, int, int]]:
-        """``(bus, device, function)`` of the PCI id *device_id*
-        (``[domain:]bus:device.function``, hexadecimal), or None."""
-        parts = re.split(r"[:.]", device_id)
-        if len(parts) < 3:
-            return None
-        try:
-            bus, device, function = (int(p, 16) for p in parts[-3:])
-        except ValueError:
-            return None
-        return bus, device, function
-
-    @classmethod
-    def _wddm_used_by_card(cls, pci: dict) -> Optional[dict[str, int]]:
-        """``{device name: bytes}`` of video memory every process holds on each
-        card of *pci* (``{device name: PCI id}``), from Windows' adapter memory
-        counters of the adapter at that PCI address. A card with no such adapter
-        or counter is left out; None when the counters cannot be read at all."""
-        from localm.gpu_usage import adapter_memory_usage
-        rows = adapter_memory_usage()
-        if not rows:
-            return None
-        addresses = cls._adapter_pci_addresses()
-        used: dict[str, int] = {}
-        for name, device_id in pci.items():
-            address = cls._pci_address(device_id)
-            mine = [int(r.get("dedicated", 0)) for r in rows
-                    if address is not None and addresses.get(r.get("luid")) == address]
-            if mine:
-                used[name] = sum(mine)
-        return used
+    _pci_address = staticmethod(pci_address)
 
     @staticmethod
     def _split_budget_held(total: int) -> int:
@@ -2686,17 +2654,7 @@ class VramSizingMixin:
         {} here; the GGUF worker answers it from its own readings."""
         return {}
 
-    @staticmethod
-    def _adapter_pci_addresses() -> dict:
-        """``{adapter LUID: (bus, device, function)}`` of the Windows graphics
-        adapters that have a PCI address; {} when they cannot be listed."""
-        from localm.media.sdcpp import gpureset
-        try:
-            adapters = gpureset.Host().adapters()
-        except OSError:
-            return {}
-        return {a.luid: (a.bus, a.device, a.function) for a in adapters
-                if a.luid and a.bus is not None}
+    _adapter_pci_addresses = staticmethod(adapter_pci_addresses)
 
     def _split_pushed_out(self, names: list, pci: dict) -> dict[str, int]:
         """The bytes of :meth:`_vram_pushed_out` on each of the cards *names*
@@ -3111,6 +3069,10 @@ class VramSizingMixin:
         if not isinstance(got, int) or got <= 0:
             return 0
         from localm.debuglog import logger
+        if got < COMPUTE_RELEASED_WARN_BYTES:
+            logger.debug("context: the compute buffer holds %d bytes less than llama.cpp "
+                         "reserved for it at creation", got)
+            return got
         logger.warning("context: the compute buffer holds %d MiB less than llama.cpp "
                        "reserved for it at creation; free video memory reads that much "
                        "too high until the next prompt batch takes it back", got >> 20)

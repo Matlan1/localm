@@ -377,29 +377,30 @@ def test_the_draft_breakdown_is_read_again_once_a_draft_context_is_gone():
     assert llm.draft_breakdown(8192) == {}
 
 
-def _vulkan(monkeypatch, used_mib):
-    """Two Vulkan cards whose probe reports 16000 MiB free of 16384, with
-    Windows' counters reading *used_mib* in use on each."""
-    inventory = [{"index": i, "name": f"Vulkan{i}", "free": 16000 * MIB,
-                  "total": 16384 * MIB, "device_id": f"0000:{0x2d + i:02x}:00.0"}
-                 for i in range(2)]
+def _vulkan(monkeypatch, frees_mib, counted):
+    """Two Vulkan cards as the probe daemon answers them: *frees_mib* MiB free
+    of 16384, each *counted* for every process or not."""
+    inventory = [{"index": i, "name": f"Vulkan{i}", "free": f * MIB,
+                  "total": 16384 * MIB, "device_id": f"0000:{0x2d + i:02x}:00.0",
+                  "counted": c}
+                 for i, (f, c) in enumerate(zip(frees_mib, counted, strict=True))]
     monkeypatch.setattr(_loader, "gpu_devices_isolated", lambda: inventory)
-    monkeypatch.setattr(_sizing.sys, "platform", "win32")
-    rows = [{"luid": f"l{i}", "dedicated": u * MIB, "shared": 0}
-            for i, u in enumerate(used_mib)]
-    monkeypatch.setattr("localm.gpu_usage.adapter_memory_usage", lambda *a: rows)
-    monkeypatch.setattr(GgufWorker, "_adapter_pci_addresses", staticmethod(
-        lambda: {"l0": (0x2d, 0, 0), "l1": (0x2e, 0, 0)}))
+    monkeypatch.setattr("localm.gpu_usage.raw_reading_is_process_scoped", lambda: True)
+
+    def torch_reading(entries):
+        raise AssertionError("a Vulkan reading is corrected by the probe daemon only")
+    monkeypatch.setattr("localm.gpu_usage.device_global_used_bytes", torch_reading)
 
 
-def test_a_vulkan_card_counts_what_other_processes_hold_on_windows(monkeypatch):
-    _vulkan(monkeypatch, [8000, 15884])
-    assert GgufWorker._split_card_reading(["Vulkan0", "Vulkan1"])[0] == {
-        "Vulkan0": 8384 * MIB, "Vulkan1": 500 * MIB}
+def test_a_vulkan_card_is_taken_as_the_probe_daemon_corrected_it(monkeypatch):
+    _vulkan(monkeypatch, [8384, 500], [True, True])
+    free, _pci, uncounted = GgufWorker._split_card_reading(["Vulkan0", "Vulkan1"])
+    assert free == {"Vulkan0": 8384 * MIB, "Vulkan1": 500 * MIB}
+    assert uncounted == []
 
 
-def test_a_vulkan_card_without_an_adapter_counter_keeps_the_probes_figure(monkeypatch):
-    _vulkan(monkeypatch, [8000])
+def test_a_vulkan_card_the_daemon_could_not_count_is_named(monkeypatch):
+    _vulkan(monkeypatch, [8384, 16000], [True, False])
     free, _pci, uncounted = GgufWorker._split_card_reading(["Vulkan0", "Vulkan1"])
     assert free == {"Vulkan0": 8384 * MIB, "Vulkan1": 16000 * MIB}
     assert uncounted == ["Vulkan1"]

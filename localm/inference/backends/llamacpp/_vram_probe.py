@@ -15,7 +15,8 @@ round-trip.
 
 Protocol (newline-delimited, line-buffered, over stdin/stdout): the caller
 writes one line per request and reads one reply line. A "devices" line asks
-for the native device inventory (see _loader.native_device_inventory) and is
+for the native device inventory (see _loader.native_device_inventory, with the
+Vulkan readings corrected by _card_usage.count_every_process) and is
 answered with its one-line JSON, or an ERR reply when it cannot be taken; a
 "budgets" line asks for the DXGI video memory reading of each hardware adapter
 (``[[budget, usage, dedicated, name, luid], ...]``, usage being this daemon's) and is
@@ -24,7 +25,8 @@ the memory contexts of given sizes would hold for the load its ``params`` descri
 (``GgufWorker.measure_breakdowns``) and is answered with its one-line JSON, or an ERR
 reply; ANY
 other line is the legacy memory request, answered with "<free_bytes>
-<total_bytes>" on success or an ERR reply on failure (load_lib() never ran/
+<total_bytes>" (corrected the same way, " uncounted" added when a Vulkan figure
+could not be) on success or an ERR reply on failure (load_lib() never ran/
 failed, or the query itself failed). An ERR reply is the literal "ERR",
 optionally followed by " <cause>" when the daemon knows WHY (its own
 load_lib() failed at startup): stderr is discarded by the caller, so the
@@ -128,6 +130,34 @@ def _measure_breakdowns(params: dict, n_ctxs: list, stamp=None) -> dict:
     return _held[1].measure_breakdowns(n_ctxs, keep=True)
 
 
+def _device_inventory(loader) -> Optional[list]:
+    """``loader.native_device_inventory()`` with the Vulkan readings corrected
+    for what every process holds (``_card_usage.count_every_process``)."""
+    from localm.inference.backends.llamacpp._card_usage import count_every_process
+    devs = loader.native_device_inventory()
+    return None if devs is None else count_every_process(devs)
+
+
+def _memory_reply(loader) -> Optional[str]:
+    """The reply to a memory request: "<free_bytes> <total_bytes>", with
+    " uncounted" added when a Vulkan figure holds only this process's own use,
+    or None when ``loader.gpu_memory()`` cannot answer."""
+    mem = loader.gpu_memory()
+    if mem is None:
+        return None
+    free, total = int(mem[0]), int(mem[1])
+    note = ""
+    if sys.platform == "win32":
+        devs = loader.native_device_inventory() or []
+        if len(devs) == 1:
+            from localm.inference.backends.llamacpp._card_usage import count_every_process
+            one = count_every_process([{**devs[0], "free": free, "total": total}])[0]
+            free = int(one["free"])
+            if one.get("counted") is False:
+                note = " uncounted"
+    return f"{free} {total}{note}"
+
+
 def main() -> int:
     from localm._mp_spawn import suppress_native_error_dialogs
     suppress_native_error_dialogs()   # a native DLL failure loading llama.dll
@@ -208,19 +238,16 @@ def main() -> int:
             # ggml registry's own index space. Same per-query posture as the
             # memory reply: a failure answers ERR, the daemon stays alive.
             try:
-                devs = _loader.native_device_inventory()
+                devs = _device_inventory(_loader)
             except Exception:
                 devs = None
             print(_err_reply() if devs is None else json.dumps(devs), flush=True)
             continue
         try:
-            mem = _loader.gpu_memory()
+            reply = _memory_reply(_loader)
         except Exception:
-            mem = None
-        if mem is None:
-            print(_err_reply(), flush=True)
-        else:
-            print(f"{int(mem[0])} {int(mem[1])}", flush=True)
+            reply = None
+        print(_err_reply() if reply is None else reply, flush=True)
     return 0
 
 
