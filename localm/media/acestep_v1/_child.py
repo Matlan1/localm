@@ -43,8 +43,8 @@ def worker_main(req_q, resp_q, cancel_event, crash_trace_path=None, job=None) ->
     attach_child_logging()
     from localm._mp_spawn import (add_venv_dll_directories, ignore_interrupt_signals,
                                   install_parent_death_watchdog,
-                                  lower_and_report_memory_priority, suppress_native_error_dialogs)
-    lower_and_report_memory_priority("acestep v1 worker")
+                                  prepare_localm_process, suppress_native_error_dialogs)
+    prepare_localm_process("acestep v1 worker")
     install_parent_death_watchdog()
     ignore_interrupt_signals()
     suppress_native_error_dialogs()

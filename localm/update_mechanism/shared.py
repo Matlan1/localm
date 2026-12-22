@@ -14,7 +14,7 @@ from pathlib import Path
 #: library at module level.
 MODULES = ("_apply_update", "update_package", "updater_components")
 #: Modules of the build copied beside them when it has them, loaded with :func:`also`.
-ALSO = ("procs", "_home_cfg")
+ALSO = ("procs", "_home_cfg", "filetimes")
 
 _PACKAGE = Path(__file__).resolve().parent
 

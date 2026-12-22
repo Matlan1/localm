@@ -799,7 +799,9 @@ either, the warning described below is printed before the load instead of this
 line.) A model split between GPU and CPU, a load on a machine with
 no GPU, and a load where available RAM cannot be read use llama.cpp's own
 default instead, which memory-maps the file wherever the device supports it.
-Such a load stays memory-mapped whatever the RAM. When the weights the CPU reads
+Such a load stays memory-mapped whatever the RAM. On Windows a mapped file is requested from the disk in
+64 MB pieces, so the server and other programs keep getting the disk while it loads.
+When the weights the CPU reads
 while generating (its CPU layers, plus a draft model placed on the CPU; the
 embedding tables, of which a token reads one row, are not counted, except the
 token embeddings when the output layer runs on the CPU and shares them) do not

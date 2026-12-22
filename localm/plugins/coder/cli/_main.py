@@ -1694,4 +1694,6 @@ def console_main() -> None:
     (a separate ``pip install``) hits it."""
     from localm._venvguard import require_venv
     require_venv()
+    from localm._mp_spawn import prepare_localm_process
+    prepare_localm_process("localcoder")
     cast(click.Command, main).main(windows_expand_args=False)

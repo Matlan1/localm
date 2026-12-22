@@ -12,7 +12,6 @@ decide the same way.
 from __future__ import annotations
 
 import glob
-import mmap
 import re
 import sys
 from pathlib import Path
@@ -23,7 +22,24 @@ from localm.debuglog import logger
 CARD_BACKENDS = frozenset({"amd-rocm", "hip", "cuda"})
 
 _TARGET_RE = re.compile(rb"gfx[0-9a-f]{3,4}")
+#: Bytes read at once, and the length of the longest name _TARGET_RE matches.
+_BLOCK, _LONGEST = 4 << 20, 7
 _HIP_LIBRARIES = ("ggml-hip.dll", "libggml-hip.so")
+
+
+def _targets_in(fh) -> set[str]:
+    """The architecture names in the open file *fh*, read block by block."""
+    found: set[str] = set()
+    kept = b""
+    while True:
+        block = fh.read(_BLOCK)
+        data = kept + block
+        for m in _TARGET_RE.finditer(data):
+            if m.end() < len(data) or not block:
+                found.add(m.group().decode("ascii"))
+        if not block:
+            return found
+        kept = data[-_LONGEST:]
 
 
 def runtime_kernel_targets(binary_dir: Path) -> Optional[set[str]]:
@@ -35,10 +51,11 @@ def runtime_kernel_targets(binary_dir: Path) -> Optional[set[str]]:
         try:
             if not lib.is_file():
                 continue
-            with open(lib, "rb") as fh, mmap.mmap(
-                    fh.fileno(), 0, access=mmap.ACCESS_READ) as view:
-                return {m.decode("ascii") for m in _TARGET_RE.findall(view)}
-        except (OSError, ValueError) as e:
+            if not lib.stat().st_size:
+                raise OSError("the file is empty")
+            with open(lib, "rb") as fh:
+                return _targets_in(fh)
+        except OSError as e:
             logger.warning("gpu targets: could not read %s: %s", lib, e)
             return None
     return None

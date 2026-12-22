@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Every localm process runs at very low memory priority: the CLI entry and
-every worker localm spawns call _mp_spawn.lower_and_report_memory_priority,
-which sets MEMORY_PRIORITY_VERY_LOW, reads it back and logs it once."""
+every worker localm spawns call _mp_spawn.prepare_localm_process, which sets
+MEMORY_PRIORITY_VERY_LOW, reads it back, logs it once, and makes os.utime let
+other threads run (tests/test_filetimes.py)."""
 
 import ast
 import logging
@@ -14,7 +15,7 @@ import pytest
 import localm
 
 ROOT = Path(localm.__file__).parent
-HELPER = "lower_and_report_memory_priority"
+HELPER = "prepare_localm_process"
 
 
 def _modules():
@@ -141,16 +142,21 @@ def test_the_cli_entry_lowers_its_memory_priority():
     assert hit is not None and _reaches_helper(*hit, depth=0)
 
 
+def test_the_localcoder_command_lowers_its_memory_priority():
+    hit = _resolve("localm.plugins.coder.cli._main", "console_main")
+    assert hit is not None and _reaches_helper(*hit, depth=0)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="memory priority is a Windows setting")
 def test_the_helper_sets_very_low_reads_it_back_and_children_inherit_it():
     code = (
         "import subprocess, sys\n"
         "import ctypes\n"
-        "from localm._mp_spawn import lower_and_report_memory_priority, memory_priority\n"
+        "from localm._mp_spawn import memory_priority, prepare_localm_process\n"
         "from localm.procs import _set_memory_priority\n"
         "_set_memory_priority(ctypes.windll.kernel32.GetCurrentProcess(), 5)\n"
         "before = memory_priority()\n"
-        "after = lower_and_report_memory_priority('test')\n"
+        "after = prepare_localm_process('test')\n"
         "child = subprocess.run([sys.executable, '-c', 'from localm._mp_spawn import "
         "memory_priority; print(memory_priority())'], capture_output=True, text=True,"
         " creationflags=0x08000000).stdout.strip()\n"

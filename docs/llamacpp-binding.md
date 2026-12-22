@@ -37,6 +37,7 @@
 | `_breakdown.py` | Reads `llama_get_memory_breakdown` (per buffer type: weights, KV cache and recurrent state, compute buffers) and refuses a read that fails its checks |
 | `_alloc_guard.py` | Lets a context be created only while its device allocations fit the video memory left under the budget Windows offers the card |
 | `_mapped_pages.py` | Releases the pages a memory-mapped load read from the process's working set on Windows |
+| `_prefetch_pieces.py` | `prefetch_in_pieces()`: on Windows, has the prefetch of a memory-mapped model file made in 64 MiB pieces while a load runs, so other requests to the same disk get their turn |
 | `__init__.py` | Exports `LlamaCpp` |
 
 ## DLL Loading (`_loader.py`)
