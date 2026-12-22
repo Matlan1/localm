@@ -89,7 +89,9 @@ def watch():
     def make(**kw):
         kw.setdefault("heartbeat_gap", lambda: None)
         kw.setdefault("loop_thread", None)
-        one = sw.StallWatch(threshold=_THRESHOLD, poll=_POLL, **kw).start()
+        kw.setdefault("threshold", _THRESHOLD)
+        kw.setdefault("poll", _POLL)
+        one = sw.StallWatch(**kw).start()
         made.append(one)
         assert _wait_for(lambda: one.helper_ready, 20), one.helper_note
         return one
@@ -473,6 +475,29 @@ def test_without_a_helper_a_freeze_during_the_recording_of_another_is_kept(monke
         assert _wait_for(lambda: len(w.records()) == 2, 5), w.records()
         time.sleep(1)
         assert len(w.records()) == 2
+    finally:
+        w.stop()
+
+
+@pytest.mark.parametrize("helped", [True, False])
+def test_the_recorded_time_is_the_time_python_stood_still(watch, monkeypatch, helped):
+    """With one poll per second, whenever in a second the freeze begins."""
+    if helped:
+        w = watch(threshold=1.2, poll=1.0)
+    else:
+        monkeypatch.setattr(sl.HelperLink, "start", lambda self, names: None)
+        w = sw.StallWatch(threshold=1.2, poll=1.0, heartbeat_gap=lambda: None,
+                          loop_thread=None).start()
+    try:
+        for n in range(3):
+            time.sleep(1.3 + n * 0.3)
+            began = time.time()
+            _hold_in_a_thread(1900)
+            took = time.time() - began
+            assert _wait_for(lambda n=n: len(w.records()) == n + 1, 5), n
+            rec = w.records()[-1]
+            assert took - 0.1 <= rec["seconds"] <= took + 0.5, (n, took, rec["seconds"])
+            assert abs(rec["at"] - began) < 0.4, n
     finally:
         w.stop()
 

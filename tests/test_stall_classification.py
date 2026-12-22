@@ -47,12 +47,12 @@ def _watch() -> sw.StallWatch:
 
 def _classify(threads: dict, *, holder=None, basis=None, busy=False, used=None, held="",
               free=False, ended=False, others=(), seconds=14.7, schedule=None, loop=LOOP,
-              proc_cpu=None, switching=False) -> dict:
+              proc_cpu=None, switching=False, gone=False) -> dict:
     w = sw.StallWatch(threshold=10.0, heartbeat_gap=lambda: None, loop_thread=loop)
     entries = sw.thread_entries(threads, loop, {t: (f"t{t:x}", False) for t in threads})
     facts = {"holder": holder, "basis": basis, "busy": busy, "used": used, "held": held,
              "free": free, "ended": ended, "others": list(others), "proc_cpu": proc_cpu,
-             "switching": switching}
+             "switching": switching, "gone": gone}
     return w._classify(threads, entries, facts, seconds=seconds, schedule=schedule)
 
 
@@ -204,6 +204,25 @@ def test_a_stall_without_the_event_loop_thread_names_the_candidate():
     rec = _classify({WORKER: IDLE_WORKER}, loop=None)
     assert (rec["kind"], rec["cause"]) == ("system", "python-idle")
     assert "every thread was in a wait" in rec["where"]
+
+
+def test_a_holder_that_is_gone_when_the_threads_are_read_is_not_called_idle_python():
+    rec = _classify({LOOP: IDLE_LOOP, WORKER: IDLE_WORKER}, gone=True, schedule=RAN)
+    assert (rec["kind"], rec["cause"]) == ("gil", "unproven-thread")
+    assert rec["where"].startswith("a thread held Python; which one could not be seen")
+    assert rec["brief"] == "a thread that could not be seen"
+    unknown = _classify({LOOP: IDLE_LOOP, WORKER: IDLE_WORKER}, gone=True)
+    assert unknown["cause"] == "python-idle"
+
+
+def test_the_time_of_a_stall_is_that_in_which_python_did_not_run():
+    """The last sign of life came 1 s before the stall, or a recording ran before it."""
+    now, epoch = time.monotonic(), time.time() - time.monotonic()
+    shot = {"at": now + epoch - 14.0}
+    seconds, at = sw._exact_span(13.8, [(now - 12.0, now - 0.3), (now - 13.9, now - 13.2)], shot)
+    assert seconds == pytest.approx(11.7) and at == pytest.approx(now + epoch - 12.0, abs=0.05)
+    assert sw._exact_span(13.8, [(now - 60, now - 30)], shot) == (13.8, shot["at"])
+    assert sw._exact_span(13.8, [(now - 5, now - 1)], shot)[0] == 13.8
 
 
 def test_a_thread_that_reads_a_programs_output_waits():
@@ -466,12 +485,44 @@ def test_a_blocked_native_stall_is_logged_as_a_native_call(caplog):
                  "frames": [["asyncio/windows_events.py", 774, "_poll"]]}]}
     end = {"t": "end", "id": "1-2", "gap_s": 9.0, "late_s": 0.0, "held_from": 0.5,
            "held_to": 8.8, "held_by": 7, "held_cpu": 0.0}
-    w._gil_stall(9.0, {}, shot, end)
+    w._gil_stall(9.0, shot["at"], {}, shot, end)
     rec = w.records()[0]
     assert rec["id"] == "1-2" and "held Python without using the CPU from 0 s to 9 s" in rec["where"]
     text = " ".join(r.getMessage() for r in caplog.records)
     assert "blocked-native" in text and "native code held Python" in text
     assert "Python was busy" not in text
+
+
+def test_the_times_of_the_helper_are_moved_to_the_start_of_the_stall():
+    """The last sign of life came 1.5 s before Python stopped."""
+    w = _watch()
+    w._probe.read = lambda: {"due_s": 1.5, "fired_after_s": 1.5, "age_s": 9.0}
+    at = time.time() - 9
+    shot = {"t": "snapshot", "id": "1-2", "at": at, "after_s": 3.0, "took_ms": 5.0,
+            "late_s": 0.0, "stopped": None, "consistent": True, "locked": True,
+            "holder": 0x2222, "moving": False, "threads": [
+                {"ident": 0x2222, "native": 7, "error": None,
+                 "frames": [["D:/app/localm/native_call.py", 12, "call_into_driver"]]}]}
+    end = {"t": "end", "id": "1-2", "gap_s": 9.0, "late_s": 0.0, "held_from": 2.5,
+           "held_to": 8.8, "held_by": 7, "held_cpu": 0.0}
+    w._gil_stall(7.4, at + 1.5, {}, shot, end)
+    rec = w.records()[0]
+    assert rec["seconds"] == 7.4 and rec["at"] == pytest.approx(at + 1.5)
+    assert "from 1 s to 7 s of it" in rec["where"]
+    assert rec["source_note"].startswith("1.5 s into it")
+
+
+def test_the_threads_that_watch_the_server_are_never_a_guess(monkeypatch):
+    """Without a helper the threads are read after the stall, which has woken them."""
+    awake = [("D:/app/localm/inference/http_server.py", 4902, "_run")]
+    monkeypatch.setattr(sw, "live_frames", lambda: {LOOP: IDLE_LOOP, WORKER: awake})
+    monkeypatch.setattr(sw, "thread_names", lambda: {WORKER: (name, True)})
+    for name, where in (("localm-hang-watchdog", "which one could not be seen"),
+                        ("a-worker", "most likely thread a-worker")):
+        w = _watch()
+        w._probe.read = lambda: {"due_s": 1.5, "fired_after_s": 1.5, "age_s": 9.0}
+        w._gil_stall(12.5, time.time() - 12.5, {})
+        assert where in w.records()[0]["where"], name
 
 
 @pytest.mark.parametrize("shot, end, stopped, words", [

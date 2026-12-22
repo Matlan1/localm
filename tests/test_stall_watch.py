@@ -361,7 +361,7 @@ def test_a_gil_stall_with_a_runner_waiting_names_the_loop_thread_not_the_runner(
     got = []
     w._trace_sink = got.append
     monkeypatch.setattr(sw, "live_frames", lambda: sw.parse_dump(_RUNNER_WAITING_DUMP))
-    w._gil_stall(12.5, {})
+    w._gil_stall(12.5, time.time() - 12.5, {})
     rec = w.records(with_threads=True)[0]
     assert rec["source"] == "after" and rec["source_note"]
     assert rec["where"].startswith(
