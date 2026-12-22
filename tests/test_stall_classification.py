@@ -282,15 +282,42 @@ def test_a_stall_without_the_event_loop_thread_names_the_candidate():
     assert "no thread stood out" in rec["where"]
 
 
-def test_the_time_of_a_stall_is_that_in_which_python_did_not_run():
-    """The last sign of life came 2 s before the stall, or a recording ran before it."""
-    now = time.monotonic()
-    shot = {"mono": now - 14.0}
-    seconds, began = sw._exact_span(
-        13.8, [(now - 12.0, now - 0.3), (now - 13.9, now - 13.2)], shot)
-    assert seconds == pytest.approx(11.7) and began == now - 12.0
-    assert sw._exact_span(13.8, [(now - 60, now - 30)], shot) == (13.8, now - 14.0)
-    assert sw._exact_span(13.8, [(now - 5, now - 1)], shot) == (13.8, now - 14.0)
+def _found(shots, gaps, silent=True, threshold=10.0):
+    """(start, end, name of the snapshot) of the stalls; the last sign of life came at 100."""
+    pairs = [[{"mono": mono, "after_s": after, "id": name}, None] for mono, after, name in shots]
+    return [(*gap, shot and shot["id"]) for gap, shot, _end in
+            sw._stalls(pairs, gaps, silent, threshold)]
+
+
+@pytest.mark.parametrize("shots, gaps, stalls", [
+    # one freeze, read by the helper, and the same without one
+    ([(100, 10, "a")], [(100.4, 120.0)], [(100.4, 120.0, "a")]),
+    ([], [(100.4, 120.0)], [(100.4, 120.0, None)]),
+    # two with one wake-up between them; the reading was in the first one
+    ([(100, 10, "a")], [(100.4, 112.0), (112.0, 126.0)],
+     [(100.4, 112.0, "a"), (112.0, 126.0, None)]),
+    ([(100, 10, "a")], [(100.4, 112.0), (112.0, 123.5)],
+     [(100.4, 112.0, "a"), (112.0, 123.5, None)]),
+    ([(100, 10, "a"), (112, 10, "b")], [(100.4, 112.0), (112.0, 126.0)],
+     [(100.4, 112.0, "a"), (112.0, 126.0, "b")]),
+    # a freeze on a slow PC keeps its own length
+    ([(100, 10, "a")], [(100.0, 100.8), (102.0, 113.0), (113.0, 113.8), (114.0, 125.0 - 3)],
+     [(102.0, 113.0, "a")]),
+    # a slow PC is none, read or not
+    ([(100, 10, "a")], [(100 + n * 0.8, 100.8 + n * 0.8) for n in range(15)], []),
+    ([], [(100 + n * 0.8, 100.8 + n * 0.8) for n in range(15)], []),
+    # no sign of life for the threshold, Python stood still for most of it
+    ([], [(100.0, 107.0), (107.0, 113.0)], [(100.0, 107.0, None)]),
+    # a snapshot between two gaps belongs to neither
+    ([(100, 10, "a")], [(100.0, 109.0), (111.0, 114.0)], [(100.0, 109.0, None)]),
+])
+def test_what_is_a_stall_and_which_snapshot_belongs_to_it(shots, gaps, stalls):
+    assert _found(shots, gaps) == stalls
+
+
+def test_short_gaps_are_no_stall_while_signs_of_life_come():
+    assert _found([], [(100.0, 107.0)], silent=False) == []
+    assert _found([], [(100.0, 111.0)], silent=False) == [(100.0, 111.0, None)]
 
 
 def test_a_thread_that_reads_a_programs_output_waits():
@@ -602,6 +629,46 @@ def test_the_times_of_the_helper_are_moved_to_the_start_of_the_stall(clock_step)
     assert rec["seconds"] == 7.4 and rec["at"] == pytest.approx(at + 1.5, abs=0.1)
     assert "from 1 s to 7 s of it" in rec["where"]
     assert rec["source_note"].startswith("1.5 s into it")
+
+
+def test_the_times_of_another_hold_are_not_given_to_this_one():
+    """The longest hold of the silence came after the one the snapshot was read in."""
+    w = _watch()
+    w._probe.read = lambda: {"due_s": 1.5, "fired_after_s": 1.5, "age_s": 26.0}
+    mono = time.monotonic() - 26
+    shot = {"t": "snapshot", "id": "1-2", "at": time.time() - 26, "mono": mono, "after_s": 10.0,
+            "took_ms": 5.0, "late_s": 0.0, "stopped": None, "consistent": True, "locked": True,
+            "holder": 0x2222, "moving": False, "threads": [
+                {"ident": 0x2222, "native": 7, "error": None,
+                 "frames": [["D:/app/localm/native_call.py", 12, "call_into_driver"]]}]}
+    end = {"t": "end", "id": "1-2", "gap_s": 26.0, "late_s": 0.0, "held_from": 13.2,
+           "held_to": 26.0, "held_by": 7, "held_cpu": 12.2}
+    w._gil_stall(11.6, mono + 0.4, None, shot, end)
+    where = w.records()[0]["where"]
+    assert "held Python" in where
+    assert "12.2" not in where and "switching" not in where and "of it" not in where
+
+
+def test_a_freeze_while_the_keeper_waits_for_the_ticker_is_not_cut(monkeypatch):
+    """The clock runs on for the whole freeze, and the ticker wakes up after the keeper."""
+    now = [100.0]
+    monkeypatch.setattr(sw.time, "monotonic", lambda: now[0])
+
+    class _Stop:
+        waits = 0
+
+        def wait(self, _timeout):
+            self.waits += 1
+            now[0] += 14.0 if self.waits == 1 else 0.06
+            if self.waits == 2:
+                ticker._gaps.append((100.0, now[0]))
+                ticker._last = now[0]
+            return False
+
+    ticker = sw._Ticker(0.25, _Stop())
+    ticker._last = 99.9
+    ticker.settle()
+    assert ticker.take(0.0) == [(100.0, 114.06)]
 
 
 def test_the_threads_that_watch_the_server_are_never_a_guess(monkeypatch):

@@ -66,11 +66,11 @@ _FRAMES_KEPT = 12
 
 _THREAD_RE = re.compile(r"^(?:Current thread|Thread) (0x[0-9a-fA-F]+)")
 
-#: Seconds between two wake-ups of the ticker, the gaps it keeps, and how long the
-#: keeper waits for its next wake-up.
+#: Seconds between two wake-ups of the ticker, the gaps it keeps, and how many quarters
+#: of a step the keeper waits for its next wake-up.
 _TICK_S = 0.25
 _GAPS_KEPT = 64
-_SETTLE_S = 1.0
+_SETTLE_WAITS = 16
 
 #: localm's threads that watch the server; a freeze wakes them up.
 _WATCHING_THREADS = frozenset({
@@ -381,10 +381,10 @@ class _Ticker:
 
     def settle(self) -> None:
         """Wait until the thread has woken up since this call, at most
-        ``_SETTLE_S``: a gap that is just over is kept then."""
+        ``_SETTLE_WAITS`` short waits: a gap that is just over is kept then."""
         called = time.monotonic()
-        while self._last < called and time.monotonic() - called < _SETTLE_S:
-            if self._stop.wait(self._step / 4):
+        for _ in range(_SETTLE_WAITS):
+            if self._last >= called or self._stop.wait(self._step / 4):
                 return
 
     def take(self, since: float) -> list:
@@ -398,22 +398,28 @@ class _Ticker:
         return out
 
 
-def _exact_span(away: float, gaps: list, shot: Optional[dict]) -> tuple:
-    """(seconds, monotonic start) of a stall during which no sign of life came for
-    *away* seconds: those of one gap in *gaps* (see ``_Ticker.take``) that lasted at
-    least half of it, else *away* itself. The gap is the one that covers most of the
-    helper's snapshot *shot*, or the longest one when that is None."""
-    start = shot["mono"] if shot is not None else time.monotonic() - away
+def _stalls(shots: list, gaps: list, silent: bool, threshold: float) -> list:
+    """[((start, end), snapshot or None, its ``end`` message or None), ...], oldest
+    first: the stalls among *gaps* (see ``_Ticker.take``). *shots* are the helper's
+    [snapshot, end] pairs. A snapshot belongs to the gap it was read in; it counts when
+    that gap lasted at least half of *threshold* seconds, any other gap when it lasted
+    *threshold*. When there is none and no sign of life came for that long (*silent*),
+    the longest gap counts from half of it on."""
+    def seconds(gap: tuple) -> float:
+        return gap[1] - gap[0]
 
-    def covered(gap: tuple) -> float:
-        if shot is None:
-            return gap[1] - gap[0]
-        return min(gap[1], start + away) - max(gap[0], start)
-
-    best = max(gaps, key=covered, default=(0.0, 0.0))
-    if covered(best) > 0 and best[1] - best[0] >= 0.5 * away:
-        return best[1] - best[0], best[0]
-    return away, start
+    found, left = [], list(gaps)
+    for shot, end in shots:
+        read_at = shot["mono"] + shot["after_s"]
+        gap = next((g for g in left if g[0] <= read_at <= g[1]), None)
+        if gap is not None and seconds(gap) >= 0.5 * threshold:
+            left.remove(gap)
+            found.append((gap, shot, end))
+    found += [(gap, None, None) for gap in left if seconds(gap) >= threshold]
+    if not found and silent:
+        found = [(gap, None, None) for gap in sorted(left, key=seconds)[-1:]
+                 if seconds(gap) >= 0.5 * threshold]
+    return sorted(found, key=lambda stall: stall[0])
 
 
 def _held_text(end: Optional[dict]) -> str:
@@ -553,14 +559,11 @@ class StallWatch:
         then take a CPU reading and give the next sign of life. The helper expects
         one only while this thread waits for its next poll: ``busy`` or ``resumed``
         comes first and ``beat`` last, so slow work in between is no freeze; one that
-        begins in between is found by the helper from the GIL's own record. A gap of
-        the ticker of *threshold* seconds that no snapshot covers (no helper, or one that
-        did not read the stall) records a stall from the stacks of this moment; without
-        a snapshot this thread waking up late while the ticker runs is none. When no sign
-        of life came for *threshold* seconds and Python stood still for half of them at a
-        stretch, that stretch is recorded. A snapshot that
-        arrives after its stall was recorded is dropped. Every stall since the last
-        poll gets a record."""
+        begins in between is found by the helper from the GIL's own record. What is a
+        stall, and which snapshot belongs to it, says ``_stalls``; one that no snapshot
+        belongs to is recorded with the stacks of this moment. A snapshot that arrives
+        after its stall was recorded is dropped. Every stall since the last poll gets a
+        record."""
         try:
             self._gpu.request()
             self._names = native_names()
@@ -568,9 +571,8 @@ class StallWatch:
             self._link.start(self._names)
             cur = self._arm()
             while not self._stop.wait(self.poll):
-                away = time.monotonic() - cur[0]
+                silent = time.monotonic() - cur[0] >= self.threshold
                 shots: list = []
-                silent = False
                 for message in self._link.receive():
                     if message["t"] == "snapshot":
                         if self._is_new(message):
@@ -578,38 +580,23 @@ class StallWatch:
                     elif shots:
                         shots[-1][1] = message
                 gaps = self._ticker.take(self._recorded)
-                if not shots:
-                    if away >= self.threshold:
-                        self._ticker.settle()
-                        gaps += self._ticker.take(self._recorded)
-                    stood = max((b - a for a, b in gaps), default=0.0)
-                    silent = away >= self.threshold and stood >= 0.5 * self.threshold
-                    away = stood
-                if shots or away >= self.threshold or silent:
+                if shots or silent or any(b - a >= self.threshold for a, b in gaps):
                     if self._link.ready and not (shots and shots[-1][1]):
                         self._link.resumed()
                         later, end = self._link.wait_end(_END_WAIT_S)
                         if later is not None and not self._is_new(later):
                             later, end = self._link.wait_end(_END_WAIT_S)
-                            if later is not None and not self._is_new(later):
-                                later = end = None
-                        if later is not None or not shots:
-                            shots.append([later, None])
-                        shots[-1][1] = end
+                        if later is not None and self._is_new(later):
+                            shots.append([later, end])
+                        elif shots:
+                            shots[-1][1] = end
                     self._ticker.settle()
                     gaps += self._ticker.take(self._recorded)
                     self._recorded = time.monotonic()
-                    stalls: list = []
-                    for shot, end in shots or [[None, None]]:
-                        seconds, began = _exact_span(
-                            end["gap_s"] if shot is not None and end else away, gaps, shot)
-                        stalls.append((began, seconds, shot, end))
-                    stalls += [(a, b - a, None, None) for a, b in gaps
-                               if b - a >= self.threshold
-                               and all(b <= t[0] or a >= t[0] + t[1] for t in stalls)]
-                    for began, seconds, shot, end in sorted(stalls, key=lambda t: t[0]):
-                        self._gil_stall(seconds, began, cur[1] if len(stalls) == 1 else None,
-                                        shot, end)
+                    stalls = _stalls(shots, gaps, silent, self.threshold)
+                    for (began, ended), shot, end in stalls:
+                        self._gil_stall(ended - began, began,
+                                        cur[1] if len(stalls) == 1 else None, shot, end)
                 else:
                     self._link.busy()
                     self._check_loop()
@@ -644,7 +631,7 @@ class StallWatch:
         elif not self._link.ready:
             note = self._link.reason
         else:
-            note = "it ended before the freeze helper had read it"
+            note = "no reading of it by the freeze helper was used"
         return live_frames(), thread_names(), "after", note
 
     def _schedule(self, away: float, shot: Optional[dict],
@@ -689,6 +676,9 @@ class StallWatch:
         at = time.time() - (time.monotonic() - began)
         if shot is not None:
             early = began - shot["mono"]
+            if end is not None and end.get("held_to") is not None and not (
+                    end["held_from"] - 0.1 <= shot["after_s"] <= end["held_to"] + 0.1):
+                end = None   # the longest hold is not the one the snapshot was taken in
             shot = {**shot, "after_s": max(0.0, shot["after_s"] - early)}
             if end is not None and end.get("held_to") is not None:
                 end = {**end, "gap_s": away, "held_from": max(0.0, end["held_from"] - early),
@@ -720,9 +710,6 @@ class StallWatch:
             holder, basis = active[0], "guess"
         schedule = self._schedule(away, shot, end, timer=cpu_before is not None)
         used, over = spent.get(holder), away
-        if basis == "read" and end and end.get("held_by") != next(
-                row["native"] for row in shot["threads"] if row["ident"] == holder):
-            end = None
         if basis == "read" and end and end.get("held_cpu") is not None:
             used, over = end["held_cpu"], end["held_to"] - end["held_from"]
         busy = holder is not None and ((used or 0.0) >= 0.5 * max(over, 0.1)

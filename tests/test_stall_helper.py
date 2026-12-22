@@ -509,6 +509,7 @@ def test_every_snapshot_that_waits_is_recorded(monkeypatch):
     w = _watch_without_helper(monkeypatch)
     monkeypatch.setattr(w._link, "receive",
                         lambda: [waiting.pop(0) for _ in range(len(waiting))])
+    w._ticker._gaps.extend([(now - 5, now - 4), (now - 2, now)])
     w.start()
     try:
         assert _wait_for(lambda: len(w.records()) == 2, 5)
@@ -556,7 +557,7 @@ def test_a_freeze_the_helper_did_not_read_is_recorded_at_once_and_only_once(monk
         w._ticker._gaps.append((now - 2, now))
         assert _wait_for(lambda: len(w.records()) == 1, 3)
         assert w.records()[0]["seconds"] == 2.0
-        assert "before the freeze helper had read it" in w.records()[0]["source_note"]
+        assert "no reading of it by the freeze helper" in w.records()[0]["source_note"]
         late.append({"t": "snapshot", "id": "1-1", "at": time.time() - 2, "mono": now - 2,
                      "after_s": 0.5, "took_ms": 1.0, "late_s": 0.0, "stopped": False,
                      "consistent": True, "locked": False, "holder": None, "moving": False,
@@ -631,19 +632,9 @@ def test_the_right_answer_after_a_late_one_is_used(monkeypatch):
         w.stop()
 
 
-def test_a_snapshot_is_matched_with_the_gap_it_lies_in():
-    """Two freezes with one wake-up between them, the second one longer."""
-    gaps = [(10.0, 22.0), (22.0, 36.0)]
-    first, second = {"mono": 9.6}, {"mono": 22.1}
-    assert sw._exact_span(12.5, gaps, first) == (12.0, 10.0)
-    assert sw._exact_span(13.9, gaps, second) == (14.0, 22.0)
-    assert sw._exact_span(14.0, [(0.0, 14.0), (14.0, 22.0)], None) == (14.0, 0.0)
-    assert len(gaps) == 2
-
-
 @pytest.mark.parametrize("gaps, recorded", [
     # the keeper gave no sign of life for the whole time
-    ([(0.9, 0.5), (0.5, 0.0)], [0.5]),
+    ([(0.8, 0.4), (0.4, 0.0)], [0.4]),
     # late wake-ups one after the other: slow, not frozen
     ([(1.0 - n * 0.1, 0.9 - n * 0.1) for n in range(10)], []),
 ])
