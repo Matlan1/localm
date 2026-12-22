@@ -205,7 +205,8 @@ def test_a_list_that_differs_shows_the_threads_that_moved_the_event_loop_first()
     later = text[text.index("HANG WATCHDOG"):]
     assert "(read 7 s after the list above: 2 threads in both lists still stood at the same " \
            "place; the others:)" in later
-    assert 0 < later.index("work.py:28 in block_the_loop\n") < later.index("index.py:8 in store")
+    others = later.partition("the others:)")[2]
+    assert 0 < others.index("work.py:28 in block_the_loop\n") < others.index("index.py:8 in store")
     assert "hold_in_c" not in later and "pool_1" not in later
 
 
