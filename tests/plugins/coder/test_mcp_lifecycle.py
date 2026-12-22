@@ -523,7 +523,10 @@ def test_what_a_crashed_server_left_behind_is_ended(tmp_path, mode):
 
 
 def test_a_server_that_closes_its_output_is_started_again(tmp_path):
-    server = MCPServer.from_spec("s", _spec(tmp_path, "close_output"), tmp_path)
+    spec = _spec(tmp_path, "close_output")
+    # Without a venv launcher, which holds the pipe open too.
+    spec["command"] = getattr(sys, "_base_executable", sys.executable)
+    server = MCPServer.from_spec("s", spec, tmp_path)
     server.start()
     try:
         began = time.monotonic()

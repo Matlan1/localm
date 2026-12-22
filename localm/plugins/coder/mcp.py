@@ -345,8 +345,7 @@ class MCPServer:
             logger.warning("coder: cannot list the processes of MCP server %s: %s",
                            self.name, e)
         if proc.poll() is None:
-            # On its own thread: closing waits for a write the server is not
-            # reading, which ends only once the server has.
+            # Closed on its own thread: close() waits for a write in progress.
             threading.Thread(target=self._close_input, args=(proc,), daemon=True).start()
             try:
                 proc.wait(timeout=_STOP_GRACE)

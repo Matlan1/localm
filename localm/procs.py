@@ -1458,12 +1458,13 @@ class Descendants:
             if pid != os.getpid() and self.add((pid, _text(table[pid][1]))):
                 todo.append(pid)
 
-        for pid, start in tuple(self._handles):
-            began = _number(start)
-            if began is not None and pid not in table:
-                for child in children.get(pid, ()):
-                    if child in table and table[child][1] >= began:
-                        add(child)
+        # The start time of each member that has ended and whose pid is still held.
+        ended = {pid: _number(start) for pid, start in tuple(self._handles) if pid not in table}
+        if ended:
+            for pid, row in table.items():
+                began = ended.get(row[0])
+                if began is not None and row[1] >= began:
+                    add(pid)
         if self.group and since is not None:
             for pid, row in table.items():
                 try:

@@ -426,9 +426,9 @@ class TestPooledServers:
         starts = []
         real_start = MCPServer.start
 
-        def counting_start(self):
+        def counting_start(self, *args):
             starts.append(self.name)
-            return real_start(self)
+            return real_start(self, *args)
 
         try:
             with patch("localm.plugins.coder.agent.ProjectMap") as MockPM, \
