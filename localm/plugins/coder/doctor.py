@@ -97,7 +97,7 @@ def check_key(backend) -> Optional[Check]:
     """Where an online provider's API key comes from; None for any other
     server."""
     source_of = getattr(backend, "provider_key_source", None)
-    found = source_of() if callable(source_of) else None
+    found = cast("Optional[tuple]", source_of() if callable(source_of) else None)
     if found is None:
         return None
     from localm.model_source_credentials import env_name

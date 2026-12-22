@@ -59,3 +59,18 @@ def test_a_saved_key_that_cannot_be_read_is_warned_about(monkeypatch):
     said = [a[0] % a[1:] for a in warned]
     assert sum("not removed from reports" in line for line in said) == 1
 
+def test_the_store_file_is_read_again_only_when_it_changes(monkeypatch):
+    from localm import model_source_credentials as store
+    set_credentials({"openai_api_key": "PLAINCANARY-first-key"})
+    reads = []
+    real = store._read_all_checked
+    monkeypatch.setattr(store, "_read_all_checked",
+                        lambda: reads.append(1) or real())
+    for _ in range(50):
+        assert scrub._scrub_secrets("a PLAINCANARY-first-key b") == "a <redacted> b"
+    assert len(reads) <= 1
+    set_credentials({"openai_api_key": "PLAINCANARY-the-second-key"})
+    reads.clear()
+    assert scrub._scrub_secrets("PLAINCANARY-the-second-key") == "<redacted>"
+    assert scrub._scrub_secrets("PLAINCANARY-the-second-key") == "<redacted>"
+    assert len(reads) == 1

@@ -149,6 +149,32 @@ def remember_secret(value) -> None:
             _held_secrets.add(text)
 
 
+# The last read of the store file: (its stamp, the provider keys saved in it).
+_saved_keys_cache: tuple = (None, ())
+
+
+def _saved_provider_keys() -> tuple:
+    """``(read_ok, keys)``: the provider keys saved in the store file, and
+    whether it could be read. The file is read again only when its size or
+    modification time changed, or the last read failed."""
+    global _saved_keys_cache
+    path = credentials_path()
+    try:
+        info = os.stat(path)
+        stamp = (str(path), info.st_mtime_ns, info.st_size, info.st_ino)
+    except OSError:
+        stamp = (str(path), None)
+    cached_stamp, keys = _saved_keys_cache
+    if cached_stamp == stamp:
+        return True, keys
+    records, read_ok = _read_all_checked()
+    found = (_blank_to_none(records.get(k)) for k in PROVIDER_CREDENTIAL_KEYS)
+    keys = tuple(value for value in found if value)
+    if read_ok:
+        _saved_keys_cache = (stamp, keys)
+    return read_ok, keys
+
+
 def known_secrets() -> list:
     """Every provider API key this process can name, to remove from text that
     leaves it: the remembered ones, and the saved and environment Anthropic and
@@ -157,23 +183,24 @@ def known_secrets() -> list:
     global _unreadable_warned
     with _held_secrets_lock:
         found = set(_held_secrets)
-    if (not _unreadable_warned
-            and get_credential_source("openai_api_key") == "unreadable"):
+    read_ok, saved = _saved_provider_keys()
+    if not read_ok and not _unreadable_warned:
         _unreadable_warned = True
         from localm.debuglog import logger
         logger.warning("%s cannot be read, so the keys saved in it are not removed "
                        "from reports", credentials_path().name)
-    for key in PROVIDER_CREDENTIAL_KEYS:
-        for value in (get_credential(key), os.environ.get(_ENV_FALLBACK[key])):
-            text = str(value or "").strip()
-            if len(text) >= _MIN_SECRET_LEN:
-                found.add(text)
+    from_env = (os.environ.get(_ENV_FALLBACK[k]) for k in PROVIDER_CREDENTIAL_KEYS)
+    for value in (*saved, *from_env):
+        text = str(value or "").strip()
+        if len(text) >= _MIN_SECRET_LEN:
+            found.add(text)
     return sorted(found, key=len, reverse=True)
 
 
-def env_name(key: str) -> Optional[str]:
-    """The environment variable read for credential *key* when none is saved."""
-    return _ENV_FALLBACK.get(key)
+def env_name(key: str) -> str:
+    """The environment variable read for credential *key* when none is saved.
+    Raises KeyError for a key that is not in CREDENTIAL_KEYS."""
+    return _ENV_FALLBACK[key]
 
 
 def provider_key_problem(value: str) -> Optional[str]:
