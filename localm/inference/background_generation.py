@@ -31,7 +31,8 @@ def foreground_waiting(engine) -> bool:
 
 def background_complete(engine, prompt: str, *, yield_to_foreground: bool = False,
                         max_tokens: int = BACKGROUND_MAX_TOKENS,
-                        thinking: bool | None = False) -> str:
+                        thinking: bool | None = False,
+                        stop_requested=None) -> str:
     """Run *prompt* as one user turn and return the raw reply, reasoning included.
 
     The reply is generated with thinking off (*thinking* False; None leaves it to the
@@ -39,22 +40,30 @@ def background_complete(engine, prompt: str, *, yield_to_foreground: bool = Fals
     *yield_to_foreground*, raises :class:`BackgroundYield` before starting, or
     between two tokens, once a request is waiting for the model; the generation is
     cancelled and the model is free for that request. A reply cut at *max_tokens*
-    is logged as a warning and returned as it stands.
+    is logged as a warning and returned as it stands. Once *stop_requested*
+    (a function returning a bool) returns True, the generation is cancelled and
+    what was written is returned.
     """
     if yield_to_foreground and foreground_waiting(engine):
         raise BackgroundYield()
-    stream = engine.chat_stream(
-        [{"role": "user", "content": prompt}], max_tokens=max_tokens, thinking=thinking)
+    from localm.inference.backends.base import stream_stop_check
+    stopped = stop_requested or (lambda: False)
     parts: list[str] = []
-    try:
-        for chunk in stream:
-            parts.append(chunk)
-            if yield_to_foreground and foreground_waiting(engine):
-                raise BackgroundYield()
-    finally:
-        close = getattr(stream, "close", None)
-        if close is not None:
-            close()
+    with stream_stop_check(stopped):
+        stream = engine.chat_stream(
+            [{"role": "user", "content": prompt}], max_tokens=max_tokens,
+            thinking=thinking)
+        try:
+            for chunk in stream:
+                parts.append(chunk)
+                if stopped():
+                    break
+                if yield_to_foreground and foreground_waiting(engine):
+                    raise BackgroundYield()
+        finally:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()
     if getattr(engine, "last_finish_reason", "stop") == "length":
         from localm.debuglog import logger
         logger.warning("background model call hit its %d-token limit; the reply is "

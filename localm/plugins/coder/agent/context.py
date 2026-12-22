@@ -939,6 +939,7 @@ class _ContextMixin:
         # Set by Agent (core.py), which this class is mixed into.
         cwd: Path
         backend: Any
+        stream_unseen: bool
         @property
         def stop_pending(self) -> bool: ...
         confirm_handler: Any
@@ -3401,6 +3402,14 @@ ws     ::= [ \t\n\r]*
                     print_streaming_done()
                     self._record_prompt_usage(messages)
                     return full
+                elif self.stream_unseen:
+                    reply = self._stream_and_record(
+                        messages,
+                        on_token=lambda piece: None,
+                        on_reasoning=lambda piece: None,
+                    )
+                    self._record_prompt_usage(messages)
+                    return reply
                 elif self.report_progress:
                     # Non-interactive run that reports progress: the reply is
                     # not shown, each new model status is.

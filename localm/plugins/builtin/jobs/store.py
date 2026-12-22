@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Optional
 
 from localm import model_ids
+from localm.cancellation import Cancelled
 from localm.config import model_index
 from localm.pathsafe import is_unc_or_device_path
 
@@ -102,6 +103,14 @@ def _redact_owner_digests(raw: str) -> str:
             "after redacting %d owner field(s); the file is corrupt, so it may "
             "carry one in a form this cannot match", n)
     return out
+
+
+class RunStopped(Cancelled):
+    """The user stopped this run. ``text`` is what it had written so far."""
+
+    def __init__(self, text: str = "") -> None:
+        super().__init__("the run was stopped")
+        self.text = text
 
 
 @dataclass

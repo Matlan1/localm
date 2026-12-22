@@ -42,6 +42,26 @@ def _run_job(job, *, engine=None):
     it via the canonical ``localm.plugins.builtin.jobs.runner`` path."""
     return _runner.run_job(job, engine=engine)
 
+
+def _list_as_operation(job, stop):
+    """``runner.set_run_tracker``'s hook: list *job*'s run in the server's
+    operations list, where cancelling it calls *stop*. Returns what ends the
+    entry with the run's status, or None when this server keeps no list."""
+    from localm.jobmanager import JobManager
+    state = getattr(getattr(_host, "_app", None), "state", None)
+    manager = getattr(state, "jobs", None)
+    if not isinstance(manager, JobManager):
+        return None
+    entry = manager.track("scheduled-job", owner=job.owner, label=job.name,
+                          on_cancel=stop)
+
+    def finished(status: str) -> None:
+        manager.end_tracked(entry, {"error": "failed", "stopped": "cancelled"}
+                            .get(status, "done"))
+
+    return finished
+
+
 _router = APIRouter()
 
 # Module-level so unregister() can stop the scheduler the live server started.
@@ -337,6 +357,8 @@ def _job_dict(job: Job) -> dict:
     d.pop("owner", None)        # internal principal binding; never sent to the client
     d.pop("owner_is_owner_key", None)     # ditto: how that binding is re-validated
     d.pop("claim", None)                  # ditto: the run claim
+    # None, or {"started", "stopping"} while this process runs the job.
+    d["running"] = _runner.running_runs().get(job.id)
     return d
 
 
@@ -550,6 +572,18 @@ async def run_now(job_id: str, request: Request, job: Job = Depends(owned_job)):
     return {"result_id": result_id, **result}
 
 
+@_router.post("/api/jobs/{job_id}/stop")
+async def stop_job(job_id: str, request: Request, job: Job = Depends(owned_job)):
+    """Ask the running run of a job to stop. 409 when this server is not
+    running it. The job and its schedule are not changed."""
+    if getattr(job, "allow_shell", False) and not _caller_can_allow_shell(request):
+        raise HTTPException(
+            403, "stopping a shell-enabled job needs the owner key or a coder:full key.")
+    if not await run_in_threadpool(_runner.stop_run, job_id):
+        raise HTTPException(409, "This job is not running in this server.")
+    return {"status": "stopping", "id": job_id}
+
+
 @_router.get("/api/jobs/{job_id}/results")
 async def job_results(job_id: str, limit: int = 100, offset: int = 0,
                       job: Job = Depends(owned_job)):
@@ -573,6 +607,7 @@ def register(host) -> None:
     from localm.model_manager import register_rename_hook
     _host = host
     register_rename_hook("scheduled jobs", rename_notes)
+    _runner.set_run_tracker(_list_as_operation)
     host.mount_router(_router)
     # Serve the client_entry (static/jobs.js) at /plugins/jobs/ so the GUI's
     # loadClientPlugins() can import() it; without this the Jobs view 404s and
@@ -639,6 +674,7 @@ def unregister() -> None:
     global _scheduler, _host
     from localm.model_manager import unregister_rename_hook
     unregister_rename_hook("scheduled jobs")
+    _runner.set_run_tracker(None)
     if _scheduler is not None:
         try:
             _scheduler.stop()

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import sys
 from datetime import datetime
+from typing import NoReturn
 
 import click
 
@@ -163,6 +164,8 @@ def job_add(name, prompt, cron, every, coder, memory, rag, collection, cwd,
 @main.command("list")
 def job_list():
     """List all scheduled jobs."""
+    from localm.plugins.builtin.jobs.store import claim_is_live
+
     jobs = _store().list()
     if not jobs:
         click.echo("No jobs.")
@@ -171,8 +174,9 @@ def job_list():
         sched = _fmt_schedule(j.schedule_kind, j.schedule)
         state = "enabled" if j.enabled else "disabled"
         last = j.last_status or "never run"
+        running = "  running" if claim_is_live(j.claim) else ""
         click.echo(f"  {j.id}  {j.name}  [{j.task_kind}, {sched}, {state}]  "
-                   f"last: {last}")
+                   f"last: {last}{running}")
 
 
 @main.command("show")
@@ -189,6 +193,7 @@ def job_show(job_id):
     # `owner`/`owner_is_owner_key` (internal principal bindings never meant to
     # reach a client), so this shows exactly what `GET /api/jobs/{id}` would.
     from localm.plugins.builtin.jobs.plug import _job_dict
+    from localm.plugins.builtin.jobs.store import claim_is_live
     d = _job_dict(job)
 
     click.echo(f"Job {d['id']}  ({d['name']})")
@@ -210,6 +215,8 @@ def job_show(job_id):
     if d['last_status']:
         last_run += f"  ({d['last_status']})"
     click.echo(f"  last_run:    {last_run}")
+    if claim_is_live(job.claim):
+        click.echo("  running:     yes")
     click.echo(f"  last_result: {d['last_result_id'] or '-'}")
 
 
@@ -284,6 +291,76 @@ def _run_on_server(job_id: str, url: str, entry: dict):
     return body
 
 
+def _say_stopped(name: str) -> NoReturn:
+    """Say that the run was stopped and exit 130."""
+    _safe_echo(f"Stopped this run of {name}. Its schedule is unchanged.", err=True)
+    sys.exit(130)
+
+
+def _stop_on_server(job_id: str, url: str, entry: dict) -> str:
+    """Ask the server at *url* to stop the run of *job_id*: ``stopping``,
+    ``not running`` (it does not run it) or ``failed`` (refused or no answer,
+    said on stderr)."""
+    from urllib.parse import quote
+
+    import requests
+
+    from localm import tls
+    from localm.auth import resolve_bearer_headers
+    from localm.loopback_http import local_request
+
+    try:
+        resp = local_request(
+            "POST", f"{url}/api/jobs/{quote(job_id, safe='')}/stop",
+            headers=resolve_bearer_headers(entry.get("token")), timeout=(10, 30),
+            verify=tls.requests_verify(url))
+    except requests.RequestException as e:
+        _safe_echo(f"No reply from the localm server at {url} ({e}).", err=True)
+        return "failed"
+    if resp.ok:
+        return "stopping"
+    if resp.status_code in (404, 409):
+        return "not running"
+    _safe_echo(f"The localm server at {url} refused the stop ({resp.status_code}).",
+               err=True)
+    return "failed"
+
+
+def _all_servers():
+    """``(base_url, registry_entry)`` of every live localm server of this data
+    folder, whichever directory it was started in."""
+    from localm import config, instances
+    from localm.bindhost import self_connect_host, url_host
+
+    for entry in instances.list_entries(config.HOME_DIR):
+        if instances.default_probe(entry):
+            scheme = entry.get("scheme", "http")
+            host = url_host(self_connect_host(entry.get("host")))
+            yield f"{scheme}://{host}:{entry.get('port')}", entry
+
+
+@main.command("stop")
+@click.argument("job_id")
+def job_stop(job_id):
+    """Stop the running run of a job. The job and its schedule stay.
+
+    A run started with 'localm job run' while no server was running is ended
+    with Ctrl+C in that terminal.
+    """
+    job = _store().get(job_id)
+    if job is None:
+        click.echo(f"No such job: {job_id}", err=True)
+        sys.exit(1)
+    outcomes = [_stop_on_server(job_id, url, entry) for url, entry in _all_servers()]
+    if "stopping" in outcomes:
+        _safe_echo(f"Stopped this run of {job.name}. Its schedule is unchanged.")
+        return
+    if "failed" not in outcomes:
+        click.echo("No localm server is running this job. A 'localm job run' in a "
+                   "terminal ends with Ctrl+C there.", err=True)
+    sys.exit(1)
+
+
 @main.command("run")
 @click.argument("job_id")
 def job_run(job_id):
@@ -302,8 +379,18 @@ def job_run(job_id):
         sys.exit(1)
     server = _running_server()
     if server is not None:
-        result = _run_on_server(job_id, *server)
+        try:
+            result = _run_on_server(job_id, *server)
+        except KeyboardInterrupt:
+            if _stop_on_server(job_id, *server) != "stopping":
+                _safe_echo("The run could not be stopped; it may still finish in "
+                           "the server.", err=True)
+                sys.exit(1)
+            _say_stopped(job.name)
         if result is not None:
+            if result.get("status") == "stopped":
+                _safe_echo(result.get("output", ""))
+                _say_stopped(job.name)
             if result.get("status") in ("ok", "skipped"):
                 _safe_echo(result.get("output", ""))
                 _echo_routing(result)
@@ -323,6 +410,9 @@ def job_run(job_id):
         store.release_claim(job_id, claimed.claim)
         raise
     store.record_result(job_id, result)
+    if result.get("status") == "stopped":
+        _safe_echo(result.get("output", ""))
+        _say_stopped(job.name)
     if result.get("status") in ("ok", "skipped"):
         _safe_echo(result.get("output", ""))
         _echo_routing(result)

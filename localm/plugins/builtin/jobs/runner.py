@@ -2,9 +2,10 @@
 """Execute a single job and return a result record.
 
 ``run_job(job, *, engine=None)`` runs the job's prompt and returns a dict:
-    {status: "ok"|"error"|"skipped", output: str, error: str|None,
+    {status: "ok"|"error"|"skipped"|"stopped", output: str, error: str|None,
      started: float, finished: float}
-("skipped": the run had nothing to do, e.g. a memory job in privacy mode.)
+("skipped": the run had nothing to do, e.g. a memory job in privacy mode.
+"stopped": the user stopped it; output is what it had written so far.)
 
 It NEVER raises - any failure is caught and reported as an ``error`` result, so
 a scheduler tick can safely run many jobs in a row.
@@ -36,7 +37,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from localm.debuglog import logger
-from localm.plugins.builtin.jobs.store import TASK_KIND_SCOPES, Job, JobStore
+from localm.plugins.builtin.jobs.store import (TASK_KIND_SCOPES, Job, JobStore,
+                                              RunStopped)
 
 # Upper bound on how long the runner blocks its worker thread waiting for the server
 # loop to complete a guarded shared-engine unload. Must stay above unload_one_model's
@@ -59,13 +61,37 @@ class _Skipped(Exception):
 
 
 class _LiveRun:
-    """A run in progress whose creating key can be revoked: set ``revoked`` and
-    stop its coder agent, if any, when that key stops being valid."""
+    """A run in progress. ``stop`` asks it to end. When the key that created
+    the job can be revoked (*revocable*) and stops being valid, ``revoked`` is
+    set. Either one also cancels its coder agent, if any."""
 
-    def __init__(self, job: Job) -> None:
+    def __init__(self, job: Job, revocable: bool = True) -> None:
         self.job = job
+        self.revocable = revocable
         self.revoked: Optional[str] = None
+        self.stop_event = threading.Event()
+        self.started = time.time()
         self.agent: Optional[Any] = None
+
+    @property
+    def stopped(self) -> bool:
+        return self.stop_event.is_set()
+
+    def stop(self) -> None:
+        if not self.stopped:
+            logger.info("jobs: job %s is being stopped by the user", self.job.id)
+            self.stop_event.set()
+        cancel = getattr(self.agent, "cancel", None)
+        if callable(cancel):
+            cancel("the run was stopped")
+
+    def raise_if_ended(self) -> None:
+        """Raise PermissionError when the run was revoked, else RunStopped
+        when it was stopped."""
+        if self.revoked is not None:
+            raise PermissionError(f"{self.revoked}, so it was stopped")
+        if self.stopped:
+            raise RunStopped()
 
     def revoke(self, why: str) -> None:
         if self.revoked is None:
@@ -76,8 +102,8 @@ class _LiveRun:
             cancel(why)
 
 
-# Runs of jobs created by a revocable key, keyed by thread id. The revoke
-# listener and the key watch read it; run_job adds and removes its own entry.
+# Runs in progress, keyed by thread id. The revoke listener, the key watch and
+# stop_run read it; run_job adds and removes its own entry.
 _LIVE_RUNS: dict[int, _LiveRun] = {}
 _LIVE_RUNS_LOCK = threading.Lock()
 _KEY_WATCH_INTERVAL_S = 5.0
@@ -93,7 +119,7 @@ def _revoke_live_runs(key_hash: Optional[str]) -> None:
     key when *key_hash* is None."""
     with _LIVE_RUNS_LOCK:
         runs = [r for r in _LIVE_RUNS.values()
-                if key_hash is None or r.job.owner == key_hash]
+                if r.revocable and (key_hash is None or r.job.owner == key_hash)]
     for r in runs:
         r.revoke(_REVOKED_DURING_RUN)
 
@@ -108,7 +134,7 @@ def _watch_live_run_keys() -> None:
     while True:
         time.sleep(_KEY_WATCH_INTERVAL_S)
         with _LIVE_RUNS_LOCK:
-            runs = list(_LIVE_RUNS.values())
+            runs = [r for r in _LIVE_RUNS.values() if r.revocable]
             if not runs:
                 _key_watch_running = False
                 return
@@ -129,16 +155,14 @@ def _watch_live_run_keys() -> None:
 
 
 def _register_live_run(job: Job) -> Optional[_LiveRun]:
-    """Track *job*'s run for revocation when a revocable key created it; None for
-    an owner or open-mode job."""
+    """Track *job*'s run so that it can be stopped, and, when a revocable key
+    created it, revoked."""
     global _key_watch_running
-    if _created_by_owner(job):
-        return None
-    run = _LiveRun(job)
+    run = _LiveRun(job, revocable=not _created_by_owner(job))
     start = False
     with _LIVE_RUNS_LOCK:
         _LIVE_RUNS[threading.get_ident()] = run
-        if not _key_watch_running:
+        if run.revocable and not _key_watch_running:
             _key_watch_running = start = True
     if start:
         try:
@@ -152,11 +176,59 @@ def _register_live_run(job: Job) -> Optional[_LiveRun]:
     return run
 
 
+def stop_run(job_id: str) -> bool:
+    """Ask the run of job *job_id* in this process to stop. False when this
+    process is not running it. Also stamps the job's ``last_run``, so an
+    interval job is not due again at once."""
+    with _LIVE_RUNS_LOCK:
+        runs = [r for r in _LIVE_RUNS.values() if r.job.id == job_id]
+    if not runs:
+        return False
+    for run in runs:
+        run.stop()
+    try:
+        JobStore().update(job_id, last_run=time.time())
+    except Exception as e:
+        logger.warning("jobs: could not note the stop of job %s in the job store "
+                       "(%s); its result still records it when the run ends",
+                       job_id, e)
+    return True
+
+
+def running_runs() -> dict:
+    """``{job_id: {"started": epoch seconds, "stopping": bool}}`` of the runs
+    in this process."""
+    with _LIVE_RUNS_LOCK:
+        return {r.job.id: {"started": r.started, "stopping": r.stopped}
+                for r in _LIVE_RUNS.values()}
+
+
+# Called with (job, stop) when a run starts; returns a function called with the
+# run's status when it ends. Set by the server that lists running operations.
+_run_tracker = None
+
+
+def set_run_tracker(tracker) -> None:
+    global _run_tracker
+    _run_tracker = tracker
+
+
+def _track(job: Job, live: _LiveRun):
+    if _run_tracker is None:
+        return None
+    try:
+        return _run_tracker(job, live.stop)
+    except Exception as e:
+        logger.warning("jobs: the run of job %s is not listed as an operation: %s",
+                       job.id, e)
+        return None
+
+
 def _raise_if_revoked() -> None:
-    """Raise PermissionError when the run on this thread was revoked."""
+    """``raise_if_ended`` of the run on this thread, if any."""
     live = _current_live_run()
-    if live is not None and live.revoked is not None:
-        raise PermissionError(f"{live.revoked}, so it was stopped")
+    if live is not None:
+        live.raise_if_ended()
 
 
 def _current_live_run() -> Optional[_LiveRun]:
@@ -200,12 +272,31 @@ def run_job(job: Job, *, engine=None) -> dict:
     owned_engine = None
     routing_notes: list[str] = []
     live = None
+    finished = None
+    status = "error"
+
+    def _record(status_: str, output: str, error: Optional[str]) -> dict:
+        nonlocal status
+        status = status_
+        return {
+            "status": status_,
+            "output": output,
+            "error": error,
+            "prompt": job.prompt,
+            "task_kind": job.task_kind,
+            "model": job.model,
+            "started": started,
+            "finished": time.time(),
+        }
+
     try:
         refusal = _creator_refusal(job)
         if refusal:
             logger.warning("jobs: job %s was not run: %s", job.id, refusal)
             raise PermissionError(refusal)
         live = _register_live_run(job)
+        if live is not None:
+            finished = _track(job, live)
         eng = engine
         if job.task_kind == "memory":
             _skip_memory_before_loading()
@@ -222,6 +313,8 @@ def run_job(job: Job, *, engine=None) -> dict:
             eng, reused = _load_engine(_headless_routed_model(job, notes=routing_notes))   # may raise (model not found) -> caught below
             if eng is not None and not reused:
                 owned_engine = eng          # we loaded it, so we unload it after the run
+        # A stop that arrived while the model loaded ends the run here.
+        _raise_if_revoked()
         if job.task_kind == "chat":
             output = _run_chat(job, engine=eng)
         elif job.task_kind == "coder":
@@ -234,45 +327,24 @@ def run_job(job: Job, *, engine=None) -> dict:
             raise ValueError(f"unknown task_kind: {job.task_kind!r}")
         if live is not None and live.revoked is not None:
             raise PermissionError(f"{live.revoked}, so its output was discarded")
-        record = {
-            "status": "ok",
-            "output": output,
-            "error": None,
-            "prompt": job.prompt,
-            "task_kind": job.task_kind,
-            "model": job.model,
-            "started": started,
-            "finished": time.time(),
-        }
+        if live is not None and live.stopped:
+            raise RunStopped(output)
+        record = _record("ok", output, None)
         if job.task_kind in ("chat", "memory") and eng is not None:
             record["answered_by"] = getattr(eng, "display_name", None)
         if routing_notes:
             record["routing"] = "; ".join(routing_notes)
         return record
     except _Skipped as e:
-        return {
-            "status": "skipped",
-            "output": str(e),
-            "error": None,
-            "prompt": job.prompt,
-            "task_kind": job.task_kind,
-            "model": job.model,
-            "started": started,
-            "finished": time.time(),
-        }
-    except Exception as e:
-        if live is not None and live.revoked is not None and not isinstance(e, PermissionError):
-            e = PermissionError(f"{live.revoked}, so it was stopped ({type(e).__name__})")
-        return {
-            "status": "error",
-            "output": "",
-            "error": f"{type(e).__name__}: {e}",
-            "prompt": job.prompt,
-            "task_kind": job.task_kind,
-            "model": job.model,
-            "started": started,
-            "finished": time.time(),
-        }
+        return _record("skipped", str(e), None)
+    except (Exception, KeyboardInterrupt) as e:
+        if live is not None and live.revoked is not None:
+            if not isinstance(e, PermissionError):
+                e = PermissionError(f"{live.revoked}, so it was stopped ({type(e).__name__})")
+        elif (isinstance(e, (RunStopped, KeyboardInterrupt))
+                or (live is not None and live.stopped)):
+            return _record("stopped", getattr(e, "text", ""), None)
+        return _record("error", "", f"{type(e).__name__}: {e}")
     finally:
         if live is not None:
             with _LIVE_RUNS_LOCK:
@@ -280,6 +352,12 @@ def run_job(job: Job, *, engine=None) -> dict:
                     del _LIVE_RUNS[threading.get_ident()]
         if owned_engine is not None:
             _unload_engine(owned_engine)
+        if finished is not None:
+            try:
+                finished(status)
+            except Exception as e:
+                logger.warning("jobs: the operation entry of job %s was not ended: %s",
+                               job.id, e)
 
 
 def _evict_shared_engine_for_media(live) -> str:
@@ -367,8 +445,11 @@ def _run_chat(job: Job, *, engine=None) -> str:
     # Pin for the WHOLE tool-calling loop (run_chat_with_web can drive several
     # rounds), not per-round.
     from localm.inference.http_server import driving_engine
+    live = _current_live_run()
     with driving_engine(eng):
-        return webtool.run_chat_with_web(eng, job.prompt, check=_raise_if_revoked)
+        return webtool.run_chat_with_web(
+            eng, job.prompt, check=_raise_if_revoked,
+            stop_requested=None if live is None else live.stop_event.is_set)
 
 
 # Longest a job waits for the server to load the model it runs on.
@@ -638,9 +719,14 @@ def _run_memory(job: Job, *, engine=None) -> str:
         BackgroundYield, background_complete)
     from localm.textnorm import strip_think
 
+    live = _current_live_run()
+
     def complete(prompt: str) -> str:
         _raise_if_revoked()
-        raw = background_complete(eng, prompt, yield_to_foreground=True).strip()
+        raw = background_complete(
+            eng, prompt, yield_to_foreground=True,
+            stop_requested=None if live is None else live.stop_event.is_set).strip()
+        _raise_if_revoked()
         # strip_think: memory must never ingest the reasoning channel.
         return strip_think(raw).strip()
 
@@ -754,8 +840,11 @@ def _run_rag(job: Job) -> str:
     embed_fn = _rag_embed_fn()
     lines: list = []
 
+    live = _current_live_run()
+
     def _progress(t, **_) -> None:
-        _raise_if_revoked()
+        if live is not None:
+            live.raise_if_ended()
         lines.append(t)
 
     try:
@@ -1116,10 +1205,17 @@ def _run_coder(job: Job, *, engine=None) -> str:
         live.agent = agent
         if live.revoked is not None:
             agent.cancel(live.revoked)
+        if live.stopped:
+            raise RunStopped()
+    # The reply is streamed although nothing shows it, so that a stop ends it
+    # between two tokens.
+    agent.stream_unseen = True
     import requests
     try:
         try:
             out = (agent.run_task(job.prompt) or "").strip()
+            if live is not None and live.stopped:
+                raise RunStopped(out)
         except requests.exceptions.ConnectionError as e:
             raise RuntimeError(
                 "A coder job runs through a localm server and none answered. "

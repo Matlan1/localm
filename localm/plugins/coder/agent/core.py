@@ -1435,6 +1435,10 @@ class Agent(
 
     detached = False
 
+    # True: a reply nobody sees is still streamed, so a stop or a cancel ends it
+    # between two tokens.
+    stream_unseen = False
+
     # Class defaults, used by an Agent built without __init__.
     _asks_open = 0
     _asks_lock = threading.Lock()

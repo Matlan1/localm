@@ -40,6 +40,8 @@ import json
 import re
 
 from localm.debuglog import logger
+from localm.inference.backends.base import stream_stop_check
+from localm.plugins.builtin.jobs.store import RunStopped
 from localm.textguard import compose, untrusted_span
 
 # How many search/fetch rounds a single job run may take before it must answer.
@@ -509,13 +511,33 @@ def _tool_call_grammar(engine):
     return TOOL_CALL_MULTI, [TOOL_CALL_TRIGGER]
 
 
-def _complete(engine, messages: list, *, grammar_pair=None) -> str:
+def _complete(engine, messages: list, *, grammar_pair=None,
+              stop_requested=None) -> str:
     kwargs = {}
     if grammar_pair:
         grammar, triggers = grammar_pair
         engine.validate_grammar(grammar, lazy=True)
         kwargs = {"grammar": grammar, "grammar_triggers": triggers, "grammar_lazy": True}
-    return "".join(engine.chat_stream(messages, **kwargs)).strip()
+    if stop_requested is None:
+        return "".join(engine.chat_stream(messages, **kwargs)).strip()
+    parts: list[str] = []
+    try:
+        with stream_stop_check(stop_requested):
+            stream = engine.chat_stream(messages, **kwargs)
+            try:
+                for piece in stream:
+                    parts.append(piece)
+                    if stop_requested():
+                        break
+            finally:
+                close = getattr(stream, "close", None)
+                if close is not None:
+                    close()
+    except KeyboardInterrupt:
+        raise RunStopped(_final_answer("".join(parts))) from None
+    if stop_requested():
+        raise RunStopped(_final_answer("".join(parts)))
+    return "".join(parts).strip()
 
 
 def _final_answer(reply: str) -> str:
@@ -581,7 +603,7 @@ def _short_of_room(engine, messages: list) -> bool:
 
 
 def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
-                      check=None) -> str:
+                      check=None, stop_requested=None) -> str:
     """Run a scheduled chat *prompt* against *engine*, giving it the web tool when
     network access is on. Returns the model's final answer.
 
@@ -599,7 +621,8 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
     if not web_enabled():
         messages = [{"role": "system", "content": OFFLINE_SYSTEM},
                     {"role": "user", "content": prompt}]
-        return _final_answer(_complete(engine, messages))
+        return _final_answer(_complete(engine, messages,
+                                       stop_requested=stop_requested))
 
     messages = [{"role": "system", "content": WEB_TOOL_SYSTEM},
                 {"role": "user", "content": prompt}]
@@ -617,15 +640,16 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
         nonlocal grammar_unsupported
         pair = None if grammar_unsupported else _tool_call_grammar(engine)
         if pair is None:
-            return _complete(engine, messages)
+            return _complete(engine, messages, stop_requested=stop_requested)
         try:
-            return _complete(engine, messages, grammar_pair=pair)
+            return _complete(engine, messages, grammar_pair=pair,
+                             stop_requested=stop_requested)
         except GrammarUnsupportedError as e:
             logger.warning(
                 "chat web-tool grammar rejected by the backend (%s); continuing "
                 "this job without constrained tool-call sampling", e)
             grammar_unsupported = True
-            return _complete(engine, messages)
+            return _complete(engine, messages, stop_requested=stop_requested)
 
     from localm.web_retrieval import batch
 

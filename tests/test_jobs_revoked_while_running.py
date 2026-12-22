@@ -161,9 +161,18 @@ def test_the_key_watch_keeps_a_run_when_the_keystore_cannot_be_read(monkeypatch)
             runner._LIVE_RUNS.pop(threading.get_ident(), None)
 
 
-def test_an_owner_keys_job_is_not_tracked(monkeypatch):
+def test_an_owner_keys_run_is_never_revoked(monkeypatch):
     monkeypatch.setattr(runner, "_created_by_owner", lambda job: True)
-    assert runner._register_live_run(_job()) is None
+    monkeypatch.setattr(runner, "_key_watch_running", False)
+    live = runner._register_live_run(_job())
+    try:
+        assert live.revocable is False
+        assert runner._key_watch_running is False
+        runner._revoke_live_runs(None)
+        assert live.revoked is None
+    finally:
+        with runner._LIVE_RUNS_LOCK:
+            runner._LIVE_RUNS.pop(threading.get_ident(), None)
 
 
 def test_a_deliberately_skipped_run_is_recorded_as_skipped(monkeypatch):
