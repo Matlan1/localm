@@ -997,6 +997,14 @@ localm config openai_api_key ""              # removes the saved key
 
 The key is kept in the data folder's `model_source_credentials.json`, limited to your account (localm warns when the folder cannot do that), and also set or removed in Settings > Plugins > Coder. A saved key is used instead of the environment variable. `localm coder doctor` says which of the two is in use. The key is never shown again, and it is sent only to that company's own address.
 
+With these two providers the coder speaks their own tool format (Anthropic's Messages API, OpenAI's Responses API) and sends the model's reasoning back to it between steps.
+
+- The defaults are `claude-opus-5-6` and `gpt-6.3-astra`; `--model` takes any other.
+- Only the settings you set are sent. A setting the model refuses is left out, and the coder says so.
+- When earlier messages change (compaction, `/forget`, `/cd`, `/reindex`, a trust change), the conversation is sent again as text and the model's earlier reasoning is not carried over.
+- In a project that is not trusted, `LOCALCODER.md` reaches the model as a tool result, not as part of its instructions.
+- Tool results are not shortened after they are sent; Claude clears old ones itself when the window fills, and a compaction summarises the session.
+
 `localm coder` and `localcoder` refuse to run (exit 1) until the coder plugin is installed and enabled: `localm plugin install coder`. The rest of the options:
 
 - `-m/--model` (or `LOCALCODER_MODEL`), `-u/--url` (or `LOCALCODER_URL`), `-k/--api-key` (default `localm`, or `LOCALM_API_KEY`; a `require_auth` server needs the real key), `-p/--port` for the auto-started server (first free in 8642-8741), `-c/--cwd`.

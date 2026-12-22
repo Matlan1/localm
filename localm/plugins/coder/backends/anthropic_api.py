@@ -229,6 +229,13 @@ class _Api:
             content.append({"type": "text", "text": after})
         return [{"role": "user", "content": content}]
 
+    def notes(self, tool: str, text: str) -> list:
+        """A call of *tool* and its result *text*."""
+        return [{"role": "assistant", "content": [
+            {"type": "tool_use", "id": f"toolu_{tool}", "name": tool, "input": {}}]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": f"toolu_{tool}", "content": text}]}]
+
     def tool_name(self, tool: dict) -> str:
         return tool.get("name", "")
 

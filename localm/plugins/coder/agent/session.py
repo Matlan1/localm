@@ -275,7 +275,7 @@ class _SessionMixin:
             self.cwd,
             agent_name=self.name,
             project_map=self._project_map,
-            memory=self._memory,
+            memory="" if self._notes_apart() else self._memory,
             model_name=getattr(self, "_family_id", self._model_name),  # family id, not the alias
             extra_tool_docs=compose_join("\n\n", [
                 d for d in (self._mcp_docs, self._plugin_docs, self._skill_docs) if d

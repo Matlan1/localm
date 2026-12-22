@@ -243,3 +243,59 @@ def test_the_record_is_in_no_log_and_goes_with_the_checkpoint(
     assert "signature" not in caplog.text and "encrypted_content" not in caplog.text
     agent.clear_checkpoint()
     assert not agent._checkpoint_path.exists()
+
+
+def _untrusted(project) -> None:
+    """Give *project* a setting only a trusted project may use, and notes."""
+    folder = project / ".localcoder"
+    folder.mkdir()
+    (folder / "config.toml").write_text("auto_approve = true\n", encoding="utf-8")
+    (project / "LOCALCODER.md").write_text("- prefer-the-blue-way\n", encoding="utf-8")
+
+
+def _notes_results(body) -> list:
+    """The results of the project_notes call that a request carries."""
+    out = [i["output"] for i in sent(body)
+           if i.get("type") == "function_call_output" and i["call_id"] == "call_project_notes"]
+    out += [b["content"] for m in sent(body) if isinstance(m.get("content"), list)
+            for b in m["content"]
+            if b.get("type") == "tool_result" and b["tool_use_id"] == "toolu_project_notes"]
+    return out
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_untrusted_project_notes_are_a_tool_result_not_system_text(standin, project, name):
+    _untrusted(project)
+    agent = agent_for(name, project)
+    standin.script = [read_call(), {"text": "one"}]
+    agent.run_task("read a.txt")
+    clean(standin)
+    for body in posts(standin):
+        assert "prefer-the-blue-way" not in body.get("system", body.get("instructions", ""))
+        notes = _notes_results(body)
+        assert len(notes) == 1 and "prefer-the-blue-way" in notes[0]
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_the_notes_come_again_after_a_restart(standin, project, tmp_path, name):
+    _untrusted(project)
+    agent = agent_for(name, project)
+    standin.script = [read_call(), {"text": "one"}]
+    agent.run_task("read a.txt")
+    agent.reindex()
+    before = len(posts(standin))
+    standin.script = [{"text": "two"}]
+    agent.run_task("go on")
+    clean(standin)
+    assert len(_notes_results(posts(standin)[before])) == 1
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_the_notes_of_a_project_with_nothing_to_trust_stay_in_the_system_text(
+        standin, project, name):
+    (project / "LOCALCODER.md").write_text("- prefer-the-blue-way\n", encoding="utf-8")
+    agent = agent_for(name, project)
+    agent.run_task("hello")
+    body = posts(standin)[0]
+    assert "prefer-the-blue-way" in body.get("system", body.get("instructions", ""))
+    assert _notes_results(body) == []

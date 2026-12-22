@@ -23,6 +23,8 @@ _STOPPED_NOTE = "[Your previous reply was stopped before it was finished. It beg
 _TRANSCRIPT_HEADER = "The session so far, as text:"
 _NOT_RUN = "[not run]"
 _INTERRUPTED = "[interrupted: the outcome is unknown]"
+#: The declared tool whose result carries the notes of an untrusted project.
+NOTES_TOOL = "project_notes"
 
 
 def _digest(role: str, content: str) -> str:
@@ -99,6 +101,10 @@ class ProviderRecord:
         #: False when the model or platform takes no system message or item
         #: that changes tools: a change is then made to ``system`` and ``tools``.
         self.inline = True
+        #: Text sent as the result of a ``project_notes`` call, after the first
+        #: user message; "" for none.
+        self.project_notes = ""
+        self._notes_at: Optional[int] = None
 
     # ------------------------------------------------------------ the writers
 
@@ -183,6 +189,7 @@ class ProviderRecord:
             self._declare(system, tools, offered)
         for role, content in messages[common:]:
             self._consume(role, content)
+            self._place_notes()
         self._place_changes(tools, offered)
 
     def _declare(self, system: str, tools: list, offered: set) -> None:
@@ -202,6 +209,7 @@ class ProviderRecord:
         self._calls, self._finished, self._notes, self._instructions = [], [], [], []
         self._reply_text = self._answer = None
         self._open = self._stale = self._skip = False
+        self._notes_at = None
         self._declare(system, tools, offered)
         if messages:
             alone = len(messages) == 1 and messages[0][0] == "user"
@@ -209,12 +217,22 @@ class ProviderRecord:
         self._mirror = [[role, _digest(role, content), len(self.items), sorted(self.offered)]
                         for role, content in messages]
         self.restarted = had
+        self._place_notes()
+
+    def _place_notes(self) -> None:
+        """Put the project notes behind the first user message, once."""
+        if (self.project_notes and self._notes_at is None and len(self.items) == 1
+                and self.items[0].get("role") == "user"):
+            self._notes_at = len(self.items)
+            self.items.extend(self.api.notes(NOTES_TOOL, self.project_notes))
 
     def _cut(self, keep: int) -> None:
         end = self._mirror[keep - 1][2] if keep else 0
         if keep:
             self.offered = set(self._mirror[keep - 1][3])
         del self.items[end:]
+        if self._notes_at is not None and end <= self._notes_at:
+            self._notes_at = None
         del self._mirror[keep:]
         self._calls, self._finished, self._notes = [], [], []
         self._reply_text = self._answer = None
@@ -306,7 +324,7 @@ class ProviderRecord:
             "items": self.items, "mirror": self._mirror, "calls": self._calls,
             "reply_text": self._reply_text, "finished": self._finished,
             "notes": self._notes, "instructions": self._instructions,
-            "inline": self.inline})
+            "inline": self.inline, "notes_at": self._notes_at})
 
     @classmethod
     def from_dict(cls, data: Any, api) -> Optional[ProviderRecord]:
@@ -333,6 +351,8 @@ class ProviderRecord:
         record._finished = data["finished"]
         record._notes, record._instructions = data["notes"], data["instructions"]
         record.inline = data.get("inline") is not False
+        at = data.get("notes_at")
+        record._notes_at = at if isinstance(at, int) else None
         text = data.get("reply_text")
         record._reply_text = text if isinstance(text, str) else None
         return record

@@ -156,6 +156,13 @@ class _Api:
             items.extend(self.user(after))
         return items
 
+    def notes(self, tool: str, text: str) -> list:
+        """A call of *tool* and its result *text*."""
+        call_id = f"call_{tool}"
+        return [{"type": "function_call", "call_id": call_id, "name": tool,
+                 "arguments": "{}"},
+                {"type": "function_call_output", "call_id": call_id, "output": text}]
+
     def tool_name(self, tool: dict) -> str:
         return tool.get("name", "")
 

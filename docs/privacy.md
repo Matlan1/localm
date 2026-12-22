@@ -64,7 +64,9 @@ Notes:
   `log` while chat stays `privacy` (`coder_mode = log`).
 - What the coder keeps outside privacy mode: its audit log under
   `<data dir>/sessions/`, a checkpoint per session so `--resume` and the Coder
-  page's "Continue last session" can continue it, lessons from past sessions on the
+  page's "Continue last session" can continue it (for a session on Anthropic or
+  OpenAI it also holds what was sent and received, including tool output and the
+  model's reasoning), lessons from past sessions on the
   project (episodic memory, under the data dir), a cached project map, the REPL's
   input history in the project's `.localcoder/repl_history`, and in full mode a
   markdown transcript in the project's `.localcoder/sessions/`. When a reply

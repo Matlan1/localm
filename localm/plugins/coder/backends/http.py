@@ -1453,7 +1453,7 @@ class HTTPBackend(BaseLLMBackend):
                 resp = self._get(f"{self._base_url}/models/{self._model}")
                 if resp.ok:
                     facts = anthropic_api.model_facts(resp.json())
-            except (requests.RequestException, ValueError) as e:
+            except (requests.RequestException, ValueError, RecursionError) as e:
                 from localm.debuglog import logger
                 logger.debug("coder: model entry of %s not read: %s",
                              self._model, type(e).__name__)
@@ -1625,7 +1625,7 @@ class HTTPBackend(BaseLLMBackend):
                     continue
                 try:
                     event = json.loads(text)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 try:
                     piece, reasoning = reader.feed(event)
