@@ -671,7 +671,8 @@ class Watcher:
             self._longest = hold
 
     def _take_snapshot(self, away: float) -> None:
-        self._freeze = {"id": f"{self._pid}-{int(self._last_at * 1000)}", "at": self._last_at}
+        self._freeze = {"id": f"{self._pid}-{int(self._last_at * 1000)}",
+                        "at": self._last_at, "mono": self._last}
         began = time.monotonic()
         message = {"t": "snapshot", **self._freeze, "after_s": round(away, 2),
                    "late_s": round(self._late_s, 1), "stopped": self._source.stopped()}

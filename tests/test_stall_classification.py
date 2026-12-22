@@ -216,13 +216,14 @@ def test_a_holder_that_is_gone_when_the_threads_are_read_is_not_called_idle_pyth
 
 
 def test_the_time_of_a_stall_is_that_in_which_python_did_not_run():
-    """The last sign of life came 1 s before the stall, or a recording ran before it."""
-    now, epoch = time.monotonic(), time.time() - time.monotonic()
-    shot = {"at": now + epoch - 14.0}
-    seconds, at = sw._exact_span(13.8, [(now - 12.0, now - 0.3), (now - 13.9, now - 13.2)], shot)
-    assert seconds == pytest.approx(11.7) and at == pytest.approx(now + epoch - 12.0, abs=0.05)
-    assert sw._exact_span(13.8, [(now - 60, now - 30)], shot) == (13.8, shot["at"])
-    assert sw._exact_span(13.8, [(now - 5, now - 1)], shot)[0] == 13.8
+    """The last sign of life came 2 s before the stall, or a recording ran before it."""
+    now = time.monotonic()
+    shot = {"mono": now - 14.0}
+    seconds, began = sw._exact_span(
+        13.8, [(now - 12.0, now - 0.3), (now - 13.9, now - 13.2)], shot)
+    assert seconds == pytest.approx(11.7) and began == now - 12.0
+    assert sw._exact_span(13.8, [(now - 60, now - 30)], shot) == (13.8, now - 14.0)
+    assert sw._exact_span(13.8, [(now - 5, now - 1)], shot) == (13.8, now - 14.0)
 
 
 def test_a_thread_that_reads_a_programs_output_waits():
@@ -476,7 +477,7 @@ def test_a_blocked_native_stall_is_logged_as_a_native_call(caplog):
     caplog.set_level(logging.WARNING)
     w._loop_thread = 0x1111
     w._probe.read = lambda: {"due_s": 1.5, "fired_after_s": 1.5, "age_s": 9.0}
-    shot = {"t": "snapshot", "id": "1-2", "at": time.time() - 9, "after_s": 3.0,
+    shot = {"t": "snapshot", "id": "1-2", "at": time.time() - 9, "mono": time.monotonic() - 9, "after_s": 3.0,
             "took_ms": 5.0, "late_s": 0.0, "stopped": None, "consistent": True,
             "locked": True, "holder": 0x2222, "moving": False, "threads": [
                 {"ident": 0x2222, "native": 7, "error": None,
@@ -485,7 +486,7 @@ def test_a_blocked_native_stall_is_logged_as_a_native_call(caplog):
                  "frames": [["asyncio/windows_events.py", 774, "_poll"]]}]}
     end = {"t": "end", "id": "1-2", "gap_s": 9.0, "late_s": 0.0, "held_from": 0.5,
            "held_to": 8.8, "held_by": 7, "held_cpu": 0.0}
-    w._gil_stall(9.0, shot["at"], {}, shot, end)
+    w._gil_stall(9.0, shot["mono"], {}, shot, end)
     rec = w.records()[0]
     assert rec["id"] == "1-2" and "held Python without using the CPU from 0 s to 9 s" in rec["where"]
     text = " ".join(r.getMessage() for r in caplog.records)
@@ -493,21 +494,24 @@ def test_a_blocked_native_stall_is_logged_as_a_native_call(caplog):
     assert "Python was busy" not in text
 
 
-def test_the_times_of_the_helper_are_moved_to_the_start_of_the_stall():
-    """The last sign of life came 1.5 s before Python stopped."""
+@pytest.mark.parametrize("clock_step", [0.0, 5.0])
+def test_the_times_of_the_helper_are_moved_to_the_start_of_the_stall(clock_step):
+    """The last sign of life came 1.5 s before Python stopped, and the PC's clock was
+    set *clock_step* seconds forward during the stall."""
     w = _watch()
     w._probe.read = lambda: {"due_s": 1.5, "fired_after_s": 1.5, "age_s": 9.0}
-    at = time.time() - 9
-    shot = {"t": "snapshot", "id": "1-2", "at": at, "after_s": 3.0, "took_ms": 5.0,
+    at, mono = time.time() - 9, time.monotonic() - 9
+    shot = {"t": "snapshot", "id": "1-2", "at": at - clock_step, "mono": mono,
+            "after_s": 3.0, "took_ms": 5.0,
             "late_s": 0.0, "stopped": None, "consistent": True, "locked": True,
             "holder": 0x2222, "moving": False, "threads": [
                 {"ident": 0x2222, "native": 7, "error": None,
                  "frames": [["D:/app/localm/native_call.py", 12, "call_into_driver"]]}]}
     end = {"t": "end", "id": "1-2", "gap_s": 9.0, "late_s": 0.0, "held_from": 2.5,
            "held_to": 8.8, "held_by": 7, "held_cpu": 0.0}
-    w._gil_stall(7.4, at + 1.5, {}, shot, end)
+    w._gil_stall(7.4, mono + 1.5, {}, shot, end)
     rec = w.records()[0]
-    assert rec["seconds"] == 7.4 and rec["at"] == pytest.approx(at + 1.5)
+    assert rec["seconds"] == 7.4 and rec["at"] == pytest.approx(at + 1.5, abs=0.1)
     assert "from 1 s to 7 s of it" in rec["where"]
     assert rec["source_note"].startswith("1.5 s into it")
 
@@ -521,7 +525,7 @@ def test_the_threads_that_watch_the_server_are_never_a_guess(monkeypatch):
                         ("a-worker", "most likely thread a-worker")):
         w = _watch()
         w._probe.read = lambda: {"due_s": 1.5, "fired_after_s": 1.5, "age_s": 9.0}
-        w._gil_stall(12.5, time.time() - 12.5, {})
+        w._gil_stall(12.5, time.monotonic() - 12.5, {})
         assert where in w.records()[0]["where"], name
 
 

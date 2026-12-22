@@ -479,6 +479,44 @@ def test_without_a_helper_a_freeze_during_the_recording_of_another_is_kept(monke
         w.stop()
 
 
+def test_without_a_helper_every_freeze_between_two_polls_is_recorded(monkeypatch):
+    w = _watch_without_helper(monkeypatch)
+    w.start()
+    try:
+        time.sleep(0.5)
+        now = time.monotonic()
+        w._ticker._gaps.extend([(now - 3.0, now - 2.2), (now - 2.0, now - 1.1),
+                                (now - 1.0, now - 0.3)])
+        assert _wait_for(lambda: len(w.records()) == 3, 5), w.records()
+        time.sleep(0.5)
+        assert sorted(r["seconds"] for r in w.records()) == [0.7, 0.8, 0.9]
+    finally:
+        w.stop()
+
+
+def test_every_snapshot_that_waits_is_recorded(monkeypatch):
+    """Two freezes end before the keeper takes the helper's messages."""
+    now = time.monotonic()
+    waiting = [m for n, began in enumerate((now - 5, now - 2)) for m in (
+        {"t": "snapshot", "id": f"1-{n}", "at": time.time() - 5, "mono": began, "after_s": 0.5,
+         "took_ms": 1.0, "late_s": 0.0, "stopped": False, "consistent": True, "locked": True,
+         "holder": 1, "moving": False, "threads": [
+             {"ident": 1, "native": 7, "error": None, "frames": [["a.py", 3, f"held_{n}"]]}]},
+        {"t": "end", "id": f"1-{n}", "gap_s": 1.0 + n, "late_s": 0.0, "held_from": 0.2,
+         "held_to": 0.9, "held_by": 7, "held_cpu": 0.0})]
+    w = _watch_without_helper(monkeypatch)
+    monkeypatch.setattr(w._link, "receive",
+                        lambda: [waiting.pop(0) for _ in range(len(waiting))])
+    w.start()
+    try:
+        assert _wait_for(lambda: len(w.records()) == 2, 5)
+        assert [(r["id"], r["seconds"]) for r in w.records()] == [("1-0", 1.0), ("1-1", 2.0)]
+        assert ["held_0" in w.records()[0]["where"], "held_1" in w.records()[1]["where"]] == [
+            True, True]
+    finally:
+        w.stop()
+
+
 @pytest.mark.parametrize("helped", [True, False])
 def test_the_recorded_time_is_the_time_python_stood_still(watch, monkeypatch, helped):
     """With one poll per second, whenever in a second the freeze begins."""

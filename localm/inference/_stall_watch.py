@@ -399,18 +399,15 @@ class _Ticker:
 
 
 def _exact_span(away: float, gaps: list, shot: Optional[dict]) -> tuple:
-    """(seconds, epoch second of the start) of a stall during which no sign of life
-    came for *away* seconds: those of the longest gap in *gaps* (see ``_Ticker.take``)
-    that lies in it, when it covers at least half of it, else *away* itself. *shot* is
-    the helper's snapshot of the stall, or None."""
-    to_epoch = time.time() - time.monotonic()
-    start = shot["at"] if shot is not None else time.time() - away
-    if shot is not None:
-        gaps = [(a, b) for a, b in gaps
-                if b + to_epoch > start and a + to_epoch < start + away]
-    began, ended = max(gaps, key=lambda g: g[1] - g[0], default=(0.0, 0.0))
-    if ended - began >= 0.5 * away:
-        return ended - began, began + to_epoch
+    """(seconds, monotonic start) of a stall during which no sign of life came for
+    *away* seconds: those of the longest gap in *gaps* (see ``_Ticker.take``) that
+    lies in it, when it covers at least half of it, else *away* itself. *shot* is the
+    helper's snapshot of the stall, or None."""
+    start = shot["mono"] if shot is not None else time.monotonic() - away
+    inside = [g for g in gaps if shot is None or (g[1] > start and g[0] < start + away)]
+    longest = max(inside, key=lambda g: g[1] - g[0], default=(0.0, 0.0))
+    if longest[1] - longest[0] >= 0.5 * away:
+        return longest[1] - longest[0], longest[0]
     return away, start
 
 
@@ -554,7 +551,7 @@ class StallWatch:
         *threshold* seconds after the last sign of life without a snapshot (no
         helper, or the helper did not run either) records a stall from the stacks
         of this moment, and so does a gap of the ticker while no helper watched for the
-        whole of the last round."""
+        whole of the last round. Every stall since the last poll gets a record."""
         try:
             self._gpu.request()
             self._names = native_names()
@@ -564,27 +561,36 @@ class StallWatch:
             cur = self._arm()
             while not self._stop.wait(self.poll):
                 away = time.monotonic() - cur[0]
-                shot, end = None, None
+                shots: list = []
                 for message in self._link.receive():
                     if message["t"] == "snapshot":
-                        shot, end = message, None
-                    elif shot is not None:
-                        end = message
+                        shots.append([message, None])
+                    elif shots:
+                        shots[-1][1] = message
                 gaps = self._ticker.take(self._recorded)
-                if shot is None and not (watched and self._link.ready):
+                alone = not (watched and self._link.ready)
+                if not shots and alone:
                     away = max([away, *(b - a for a, b in gaps)])
                 watched = self._link.ready
-                if shot is not None or away >= self.threshold:
-                    if self._link.ready and end is None:
+                if shots or away >= self.threshold:
+                    if self._link.ready and not (shots and shots[-1][1]):
                         self._link.resumed()
                         later, end = self._link.wait_end(_END_WAIT_S)
-                        shot = shot or later
-                    if shot is not None and end is not None:
-                        away = end["gap_s"]
+                        if later is not None or not shots:
+                            shots.append([later, None])
+                        shots[-1][1] = end
                     self._ticker.settle()
                     gaps += self._ticker.take(self._recorded)
                     self._recorded = time.monotonic()
-                    self._gil_stall(*_exact_span(away, gaps, shot), cur[1], shot, end)
+                    told: list = []
+                    for shot, end in shots or [[None, None]]:
+                        seconds, began = _exact_span(
+                            end["gap_s"] if shot is not None and end else away, gaps, shot)
+                        told.append((began, began + seconds))
+                        self._gil_stall(seconds, began, cur[1], shot, end)
+                    for a, b in gaps if alone else []:
+                        if b - a >= self.threshold and all(b <= t[0] or a >= t[1] for t in told):
+                            self._gil_stall(b - a, a, cur[1])
                 else:
                     self._link.busy()
                     self._check_loop()
@@ -640,11 +646,11 @@ class StallWatch:
                 "text": "the freeze helper, a process of its own, ran on time and the system "
                         "had not stopped this process"}
 
-    def _gil_stall(self, away: float, at: float, cpu_before: dict,
+    def _gil_stall(self, away: float, began: float, cpu_before: dict,
                    shot: Optional[dict] = None, end: Optional[dict] = None) -> None:
-        """Record a stall of *away* seconds that began at epoch second *at*.
+        """Record a stall of *away* seconds that began at *began* (monotonic).
         *shot* and *end* are the helper's messages about it (None: none came); their
-        times count from the last sign of life and are moved to *at*.
+        times count from the last sign of life and are moved to *began*.
 
         The holder is the thread the GIL's own record named (``read``), else the
         thread that used at least half of *away* in CPU time (``cpu``), else
@@ -654,8 +660,9 @@ class StallWatch:
         record also holds the evidence ``_stall_evidence.collect`` read at that
         moment. The trace sink receives the record as text, with the stacks unless
         the helper read them (it wrote them to its own file)."""
+        at = time.time() - (time.monotonic() - began)
         if shot is not None:
-            early = at - shot["at"]
+            early = began - shot["mono"]
             shot = {**shot, "after_s": max(0.0, shot["after_s"] - early)}
             if end is not None and end.get("held_to") is not None:
                 end = {**end, "gap_s": away, "held_from": max(0.0, end["held_from"] - early),
