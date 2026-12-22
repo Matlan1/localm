@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 
@@ -24,6 +25,8 @@ from localm.storekit import READ_UNREADABLE, atomic_write, read_json_state, stor
 
 FILE = "models-folder.json"
 logger = logging.getLogger("localm")
+# Taken before the lock file, which refuses a second thread of the same process.
+_LOCK = threading.Lock()
 
 MODELS = "models"
 OWN = "localm"
@@ -128,15 +131,15 @@ def data_folder(own: Path) -> Path:
 
 def own_folder(home: Path) -> Path:
     """localm's own folder in the data folder *home*: the kept answer, else what the
-    folder shows now. A folder that cannot be looked into counts as shared. While the kept
-    answer cannot be read, ``models/localm`` when it is there, else ``models``."""
+    folder shows now. A folder that cannot be looked into counts as shared. Without an
+    answer, or while it cannot be read, a ``models/localm`` that is there is localm's."""
     kept = _read(home)
     models = home / MODELS
-    if kept is None:
-        shared = (models / OWN).is_dir()
-    elif "shared" in kept:
+    if kept and "shared" in kept:
         shared = bool(kept["shared"])
-    elif any((home / n).exists() for n in _USED):
+    elif (models / OWN).is_dir():
+        shared = True
+    elif kept is None or any((home / n).exists() for n in _USED):
         shared = False
     else:
         try:
@@ -168,7 +171,7 @@ def _read(home: Path) -> Optional[dict]:
 def _change(home: Path, change: Callable[[dict], object]) -> None:
     """Read, *change* and write what is kept for *home*. Raises OSError, and leaves the
     file as it is, when it cannot be read."""
-    with store_lock(home / FILE):
+    with _LOCK, store_lock(home / FILE):
         data = _read(home)
         if data is None:
             raise OSError(f"{home / FILE} cannot be read, so it was not changed")
@@ -180,9 +183,9 @@ def through(own: Path) -> Optional[Callable[[str], str]]:
     """How a path is written that lies where the link ``models`` leads to: through
     ``models``. None when ``models`` is no link."""
     models = str(data_folder(own) / MODELS)
-    if not is_link(models):
+    real = os.path.realpath(models).rstrip("/\\")
+    if not real or not is_link(models):
         return None
-    real = os.path.realpath(models)
 
     def write(path: str) -> str:
         inside = (os.path.normcase(path[:len(real)]) == os.path.normcase(real)

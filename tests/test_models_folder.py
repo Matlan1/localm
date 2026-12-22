@@ -384,6 +384,71 @@ def test_a_split_model_goes_whole_or_not_at_all(tmp_path, use, monkeypatch):
     assert files(own) == set()
 
 
+def test_a_file_left_after_others_were_deleted_is_said(tmp_path, use, monkeypatch):
+    own = use(tmp_path / "home")
+    for i in (1, 2):
+        gguf(own / f"Big-Q4-0000{i}-of-00002.gguf")
+    name, real, calls = next(iter(scan())), Path.unlink, []
+
+    def _second_stays(self, *a, **kw):
+        if self.suffix == ".rm":
+            calls.append(self)
+            if self != calls[0]:
+                raise PermissionError(13, "denied", str(self))
+        return real(self, *a, **kw)
+    monkeypatch.setattr(Path, "unlink", _second_stays)
+    said = mm.remove_models([name])[0].error
+    assert said == f"Not all files could be deleted: {calls[-1]}" and calls[-1].exists()
+    assert config.load_registry() == {}
+
+
+def test_a_list_that_cannot_be_written_does_not_hide_what_was_done(tmp_path, use, monkeypatch):
+    own = use(tmp_path / "home")
+    for n in ("A", "B"):
+        gguf(own / f"{n}-Q4.gguf")
+    scan()
+    real = mm.update_registry
+
+    def _first_fails(change):
+        monkeypatch.setattr(mm, "update_registry", real)
+        raise TimeoutError("busy")
+    monkeypatch.setattr(mm, "update_registry", _first_fails)
+    done = mm.remove_models(["A-Q4", "B-Q4"])
+    assert done[0].error == "'A-Q4' is still on the list: busy" and not done[1].error
+    assert files(own) == set() and set(config.load_registry()) == {"A-Q4"}
+
+
+def test_two_threads_keep_what_each_wrote(tmp_path, use):
+    from concurrent.futures import ThreadPoolExecutor
+    home = tmp_path / "home"
+    own = use(home)
+    paths = [gguf(own / f"M{i}-Q4.gguf") for i in range(8)]
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda p: mf._change(home, lambda d: d.setdefault("notes", {}).update(
+            {p.name: 1})), paths))
+    assert set(mf._read(home)["notes"]) == {p.name for p in paths}
+
+
+def test_an_answer_that_could_not_be_written_does_not_make_a_shared_folder_localms(
+        tmp_path, use, monkeypatch):
+    home = _files(tmp_path / "home", "models/T.gguf")
+    with monkeypatch.context() as m:
+        m.setattr(mf, "remember", lambda *a: (_ for _ in ()).throw(OSError("full")))
+        own = use(home)
+    _files(home, "registry.json")
+    assert not (home / mf.FILE).exists() and mf.own_folder(home) == own
+    assert mf.is_shared(own)
+
+
+def test_a_drive_root_behind_the_link_is_written_through_models(tmp_path, monkeypatch):
+    root = "D:\\" if sys.platform == "win32" else "/mnt/d/"
+    monkeypatch.setattr(mf, "is_link", lambda p: True)
+    monkeypatch.setattr(mf.os.path, "realpath", lambda p: root)
+    write = mf.through(tmp_path / "models")
+    assert write(root + "a.gguf") == str(tmp_path / "models") + root[-1] + "a.gguf"
+    assert write(str(tmp_path / "b.gguf")) == str(tmp_path / "b.gguf") or root == "D:\\"
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="an open file can be renamed elsewhere")
 def test_a_part_another_program_holds_open_stops_everything(tmp_path, use):
     own = use(tmp_path / "home")
@@ -545,6 +610,47 @@ def test_deleting_an_unfinished_download_spares_another_programs_folder(moved, t
     pending_pulls._delete_partials({"files": [], "parts": [], "snapshot": {
         "dir": str(moved / "models" / "Repo"), "name": "Repo", "created": True, "size": 10**9}})
     assert folder.is_dir() is not marked
+
+
+def test_a_model_is_not_pruned_while_its_drive_is_away(moved, tmp_path, monkeypatch):
+    mm.remove_models(["Folder"])
+    shutil.move(tmp_path / "big", tmp_path / "away")
+    config._dirs_made.clear()
+    mm.sync_models_dir(prune=True, backfill_mmproj=False)
+    assert set(config.load_registry()) == {"Old-Q4"}
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_a_repository_pull_takes_no_other_programs_folder(moved, tmp_path, monkeypatch, complete):
+    """A complete copy is listed as it is; it is never replaced, and never becomes localm's."""
+    import hashlib
+
+    import huggingface_hub
+    folder = tmp_path / "big" / "Repo"
+    folder.mkdir()
+    body = {"config.json": b'{"model_type": "llama"}', "tokenizer.json": b"{}",
+            "model.safetensors": b"\x02\0\0\0\0\0\0\0{}"}
+    for name, data in body.items():
+        (folder / name).write_bytes(data)
+    if not complete:
+        (folder / "tokenizer.json").write_bytes(b"[1]")
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    listing = [SimpleNamespace(rfilename=n, size=len(d), lfs={
+        "sha256": hashlib.sha256(d).hexdigest(), "size": len(d)}) for n, d in body.items()]
+
+    class Api:
+        def __init__(self, *a, **kw):
+            pass
+
+        def model_info(self, repo_id, **kw):
+            return SimpleNamespace(siblings=listing, sha="0" * 40, gated=False)
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download",
+                        lambda **kw: pytest.fail("fetched into another program's folder"))
+    assert mm._pull_hf_snapshot("owner/Repo", "Repo") is complete
+    assert mm._pull_hf_snapshot("owner/Repo", "Repo", redownload=True) is False
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+    assert mm.is_shared_model_path(moved / "models" / "Repo")
 
 
 def test_repair_in_place_only_of_localms_own_files(moved, tmp_path, monkeypatch):

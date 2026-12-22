@@ -86,6 +86,11 @@ test("always only ticks both boxes the next time, and unticking the second ends 
   s.tick(s.boxes()[0], false);
   await s.answer(".btn-danger");
   assert.deepEqual(s.sent[1].body, { models: ["b"] }, "keeping one file does not end always");
+  await s.open("b");
+  s.tick(s.boxes()[1], false);
+  s.tick(s.boxes()[0], false);
+  await s.answer(".btn-danger");
+  assert.deepEqual(s.sent[2].body, { models: ["b"], always: false });
 });
 
 test("several at once: one window, deleted files first, one line per file", async () => {

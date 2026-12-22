@@ -32,6 +32,7 @@ from rich.table import Table
 from .. import model_ids
 from .. import models_folder
 from ..config import REGISTRY_FILE
+from ..config import ConfigUnreadable
 from ..config import load_config
 from ..config import update_config
 from ..debuglog import logger
@@ -3182,6 +3183,7 @@ def sync_models_dir(prune: Optional[bool] = None, *,
     """
     if prune is None:
         prune = bool(load_config().get("autoprune_missing_models", False))
+    prune = prune and not models_folder.not_connected(_data_folder())
 
     _mm.ensure_dirs()
     _put_back_replacements()
@@ -5113,26 +5115,35 @@ def plan_removal(names: Sequence[str], delete_file: Optional[bool] = None,
     return plan
 
 
-def _delete_files(target: Path) -> None:
+def _delete_files(target: Path) -> Optional[Path]:
     """Delete the model at *target* with all its files, or none of them: each gets
-    another name first. Raises OSError, with every name put back, when one is in use."""
+    another name first. Raises OSError, with every name put back, when one is in use.
+    Returns a file that could not be deleted after others were, else None."""
     aside: list[tuple[Path, Path]] = []
+    left: Optional[Path] = None
     try:
         for p in _model_files(target):
-            q = p.with_name(f"{TRANSFER_TEMP_PREFIX}{secrets.token_hex(4)}-{p.name}.removing")
+            q = p.with_name(f".{secrets.token_hex(4)}.rm")
             p.rename(q)
             aside.append((q, p))
-        for q, _p in aside:
-            if q.is_dir():
-                _rmtree_writable(q)
-            else:
-                q.chmod(_stat.S_IWRITE | _stat.S_IREAD)
-                q.unlink()
     except OSError:
         for q, p in reversed(aside):
-            if q.exists():
-                q.rename(p)
+            q.rename(p)
         raise
+    for q, p in aside:
+        try:
+            if q.is_dir():
+                _rmtree_writable(q)
+                continue
+            try:
+                q.unlink()
+            except PermissionError:
+                q.chmod(_stat.S_IWRITE | _stat.S_IREAD)
+                q.unlink()
+        except OSError as e:
+            logger.warning("could not delete %s, once %s: %s", q, p, e)
+            left = q
+    return left
 
 
 def remove_models(names: Sequence[str], delete_file: Optional[bool] = None) -> list[Removal]:
@@ -5150,8 +5161,10 @@ def remove_models(names: Sequence[str], delete_file: Optional[bool] = None) -> l
             refused = _removal_refused(real) if is_owned_model_path(real) else None
             if refused is None and (is_owned_model_path(real) or is_shared_model_path(real)):
                 try:
-                    _delete_files(real.resolve())
+                    left = _delete_files(real.resolve())
                     gone.add(real)
+                    if left is not None:
+                        item = item._replace(error=f"Not all files could be deleted: {left}")
                 except OSError as e:
                     logger.warning("could not delete %s: %s", real, e)
                     refused = f"Nothing deleted, the file is in use: {real}"
@@ -5164,7 +5177,11 @@ def remove_models(names: Sequence[str], delete_file: Optional[bool] = None) -> l
             stored = reg.get(name)
             entry.update(stored if isinstance(stored, dict) else {})
             _pop_model_entry(reg, name)
-        _mm.update_registry(_drop)
+        try:
+            _mm.update_registry(_drop)
+        except (OSError, ConfigUnreadable) as e:
+            done.append(item._replace(error=f"'{item.name}' is still on the list: {e}"))
+            continue
         if real is not None and not find_aliases_by_path(real):
             remove_repaired_copy(real)
             if not item.deletes and item.exists and _scanned(real):

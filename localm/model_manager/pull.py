@@ -4031,6 +4031,7 @@ def _pull_hf_snapshot_locked(
     if others and claimed is None:
         claimed = ("", None)
     adopted = (claimed == ("", None) and not damaged and repo_siblings is not None
+               and not (others and redownload)
                and _snapshot_matches_listing(dest, repo_siblings))
     ours = dest.exists() and (dest / _SNAPSHOT_CLAIM).is_file() and claimed is None
     if adopted:

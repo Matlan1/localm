@@ -88,7 +88,7 @@ CONTRACTS = {
         {"model": _STR},
         None, None),
     "remove_model": (
-        {"model": _STR},
+        {"model": _STR, "delete_file": _BOOL},
         ("model",), _DESTRUCTIVE),
     "generate_image": (
         {"prompt": _STR, "output_path": _STR, "negative_prompt": _STR, "seed": _INT,
@@ -904,7 +904,7 @@ class TestInventoryAndDiagnosticTools:
 
     def test_remove_model_refuses_an_unregistered_name(self, all_tools):
         with patch("localm.config.load_registry", return_value={}), \
-             patch("localm.model_manager.remove_model") as rm:
+             patch("localm.model_manager.remove_models") as rm:
             reply = _call(all_tools, "remove_model", {"model": "ghost"})
         assert reply["isError"] is True
         assert "Model not found" in _text(reply)

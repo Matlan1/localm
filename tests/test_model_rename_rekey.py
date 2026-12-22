@@ -608,7 +608,7 @@ def test_loaded_engine_holding_model_file_delegates_to_registry_policy(
         "a marker no inline computation over real paths could produce")
     captured = {}
 
-    def fake_engine_holding_model_file(model, reg, candidates):
+    def fake_engine_holding_model_file(model, reg, candidates, going=(), delete_file=None):
         captured["model"] = model
         captured["candidates"] = list(candidates)
         return sentinel

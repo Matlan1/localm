@@ -421,7 +421,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
             "handler": setup_embeddings,
         },
         "remove_model": {
-            "description": "Remove a model from the list. Its file is deleted when it lies in localm's own models folder.",
+            "description": "Remove a model from the list, and delete the file when it lies in localm's own models folder.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

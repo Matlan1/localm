@@ -252,10 +252,9 @@ def test_removing_a_model_removes_its_repaired_copy(tmp_path, home, monkeypatch)
     monkeypatch.setattr(registry._mm, "load_registry", lambda: {"m": {"path": str(src)}})
     monkeypatch.setattr(registry._mm, "update_registry", lambda fn: None)
     monkeypatch.setattr(registry, "_entry_path", lambda e: e["path"])
-    monkeypatch.setattr(registry, "find_aliases_by_path", lambda p, r: [])
+    monkeypatch.setattr(registry, "find_aliases_by_path", lambda p, r=None: [])
     monkeypatch.setattr(registry, "_removal_refused", lambda p: None)
-    monkeypatch.setattr(registry, "is_owned_model_path", lambda p: True)
-    monkeypatch.setattr(registry, "resolve_deletion_target", lambda p: p)
+    monkeypatch.setattr(registry, "is_owned_model_path", lambda p, root=None: True)
     assert registry.remove_model("m") is True
     assert not src.exists() and not copy.path.exists()
 

@@ -56,7 +56,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         for name in names:
             await _refuse_loaded(name, names, req.delete_file, registry)
         if req.always is not None:
-            models_folder.set_always(home, req.always)
+            await loop.run_in_executor(
+                get_plugin_executor(), models_folder.set_always, home, req.always)
         kept = {True: ["--delete-files"], False: ["--keep-files"]}.get(req.delete_file, [])
         job = jobs.start_cli("remove", ["rm", *names, "--yes", *kept],
                              owner=principal_id(request))
@@ -95,11 +96,14 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
     async def models_off_list(request: Request):
         """The models taken off the list whose files stay in a folder localm looks through,
         and for the owner where a models folder leads that is not connected."""
-        home = models_folder.data_folder(_mm.MODELS_DIR)
-        away = models_folder.not_connected(home) and _hs.caller_is_operator(request)
-        return {"models": [{"key": k, "name": r.get("name")}
-                           for k, r in models_folder.off_list(home).items()],
-                "not_connected": os.path.realpath(home / "models") if away else None}
+        home, owner = models_folder.data_folder(_mm.MODELS_DIR), _hs.caller_is_operator(request)
+
+        def _look() -> dict:
+            away = owner and models_folder.not_connected(home)
+            return {"models": [{"key": k, "name": r.get("name")}
+                               for k, r in models_folder.off_list(home).items()],
+                    "not_connected": os.path.realpath(home / "models") if away else None}
+        return await asyncio.get_running_loop().run_in_executor(get_plugin_executor(), _look)
 
     @app.post("/api/models/put-back", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
     async def model_put_back(req: PutBackModelRequest):

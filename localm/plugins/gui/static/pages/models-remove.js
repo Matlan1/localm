@@ -92,9 +92,11 @@ function askRemoval(plan) {
       const cancel = el("button", "btn-secondary", t("common.modal.cancel"));
       cancel.onclick = () => finish(null);
       const ok = el("button", "btn-secondary btn-danger", t("models.remove.confirmLabel"));
-      ok.onclick = () => finish({
-        ...(also.checked && { delete_file: true }),
-        ...(also.checked && always.checked !== plan.always && { always: always.checked }) });
+      ok.onclick = () => {
+        const keep = always.checked && (also.checked || plan.always);
+        finish({ ...(also.checked && { delete_file: true }),
+          ...(choices.size && keep !== plan.always && { always: keep }) });
+      };
       row.append(cancel, ok);
       body.appendChild(row);
       cancel.focus();
