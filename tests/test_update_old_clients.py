@@ -823,12 +823,14 @@ raise SystemExit(7)
 """
 
 
-def _stand_in_build(root: Path) -> None:
-    """Make *root* a stand-in build that ``python -m localm`` (run in *root*) starts:
+def _stand_in_build(root: Path, monkeypatch) -> None:
+    """Make *root* a stand-in build that ``python -m localm`` starts, installed as far as
+    this environment goes (``PYTHONPATH``, as an editable install is for its venv):
     ``--version`` prints its ``VERSION`` (or ``STAND_IN_SAYS``), any other command
     records its arguments and environment in ``started.json`` and exits 7."""
     (root / "localm" / "__init__.py").write_text("", encoding="utf-8")
     (root / "localm" / "__main__.py").write_text(_STAND_IN_MAIN, encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(root))
 
 
 def _started(root: Path, wait_s: float = 0.0):
@@ -844,7 +846,7 @@ def put_back_build(setup, monkeypatch):
     """The setup whose put-back writes the backup's VERSION into the install, the
     install a stand-in build, this process's environment that of a restart."""
     root, home, updates, put_back = setup
-    _stand_in_build(root)
+    _stand_in_build(root, monkeypatch)
 
     def rollback_last(*, installed=None, say=None):
         put_back.append(installed)
@@ -964,7 +966,7 @@ def test_the_starter_waits_for_the_old_watchdog_then_starts_the_previous_version
     real process standing in for an old watchdog that puts the previous version back
     and ends."""
     root = _install(tmp_path)
-    _stand_in_build(root)
+    _stand_in_build(root, monkeypatch)
     monkeypatch.delenv(oc.RELAUNCHED, raising=False)
     monkeypatch.chdir(root)
     code = ("import sys, time; time.sleep(2); "
