@@ -115,7 +115,7 @@ def test_every_hang_file_of_the_run_is_read_and_the_snapshot_wins(home):
     _write(home, f"hang_a-snapshot_{PID}.log", _snapshot(began, ended=False), began + 10)
     _write(home, f"hang_b_{PID}.log",
            f"\n===== LOCALM HANG ALARM: loop frozen (pid {PID}, {stamp}) =====\n"
-           "the event loop thread was in ALARM-PLACE\n" + _IDLE * 3 +
+           "the event loop thread was in ALARM-PLACE\n" + _LOOP + _IDLE +
            f"\n===== LOCALM HANG WATCHDOG: event loop stalled 14.0s (pid {PID}, {stamp}) =====\n"
            "the event loop thread was in WATCHDOG-PLACE\n" + _LOOP)
     text = bugreport._recent_hang_traces(pid=PID)
@@ -123,6 +123,145 @@ def test_every_hang_file_of_the_run_is_read_and_the_snapshot_wins(home):
     assert "comgr_temp.py:318 in sweep" in text and "Earlier freezes" not in text
     assert text.count("[event loop thread]") == 1
     assert "ALARM-PLACE" in text and "WATCHDOG-PLACE" in text
+
+
+_HELD = _stack("freeze-thread", 0x5d54, 'File "/x/app/driver.py", line 22 in hold_in_c',
+               " [held the GIL]")
+_LOOP_BLOCKED = _stack("localm-server", 0x3d08, 'File "/x/app/work.py", line 28 in block_the_loop',
+                       " [event loop thread]")
+_LOOP_BUSY = _stack("localm-server", 0x3d08, 'File "/x/app/work.py", line 33 in loop_in_python',
+                    " [event loop thread]")
+_WORKER = _stack("indexer", 0x6000, 'File "/x/app/index.py", line 7 in build')
+_TASK = ("----- asyncio tasks (await stacks) -----\n\n--- task Task-7 ---\n"
+         '  File "/x/app/route.py", line 9, in handler\n  awaiting: <Future pending>\n')
+
+
+def _list(kind: str, at: float, lasted: float, place: str, threads: str) -> str:
+    """The block the hang watchdog or the hang alarm writes at *at* (epoch seconds)."""
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at))
+    said = (f"event loop stalled {lasted:.1f}s" if kind == "HANG WATCHDOG" else
+            f"server event loop frozen for {lasted:.0f}s")
+    return (f"\n===== LOCALM {kind}: {said} (pid {PID}, {stamp}) =====\n"
+            f"the event loop thread was in {place}\n{threads}")
+
+
+def _gil_freeze(began: float, seconds: float, loop: str = _LOOP) -> str:
+    """The snapshot and the record of a freeze the helper read after 2 s."""
+    fid = f"{PID}-{int(began * 1000)}"
+    seen, start = (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+                   for t in (began + 2, began))
+    return (f"\n===== LOCALM FREEZE SNAPSHOT: read while the server was frozen (pid {PID}, "
+            f"{seen}, freeze {fid}) =====\nNo sign of life for 2.0 s; read in 6 ms\n"
+            "Thread freeze-thread held the GIL, in hold_in_c\n" + _HELD + loop + _IDLE +
+            f"\n===== LOCALM STALL WATCH: gil stall of {seconds:.1f} s at {start} (pid {PID}, "
+            f"freeze {fid}) =====\ndriver.py:22 in hold_in_c: thread freeze-thread held Python\n")
+
+
+def _report(*texts: str, limit: int = 8000) -> str:
+    return freezes.render_freezes(freezes.parse_freezes(list(texts)), limit)
+
+
+@pytest.mark.parametrize("newest", [1, 2, 3])
+def test_three_freezes_a_few_seconds_apart_are_all_named(newest):
+    """A C call that kept the GIL for 4 s, then a blocked and a busy event loop, one and
+    a half seconds apart."""
+    began = _at("20:03:48")
+    texts = [_gil_freeze(began, 4.1),
+             _list("HANG WATCHDOG", began + 8, 2.2, "work.py:28 in block_the_loop",
+                   _LOOP_BLOCKED + _IDLE)
+             + _list("HANG ALARM", began + 9, 3, "work.py:28 in block_the_loop",
+                     _LOOP_BLOCKED + _IDLE),
+             _list("HANG ALARM", began + 16, 3, "work.py:33 in loop_in_python",
+                   _LOOP_BUSY + _IDLE)][:newest]
+    found = freezes.parse_freezes(texts)
+    assert [len(f.blocks) for f in found] == [2, 2, 1][:newest]
+    text = freezes.render_freezes(found, 8000)
+    for place in ("in hold_in_c", "in block_the_loop", "in loop_in_python")[:newest]:
+        assert place in text, place
+    assert ("Earlier freezes of this run" in text) == (newest > 1)
+
+
+def test_a_list_that_repeats_the_one_before_is_one_line_with_its_time():
+    began = _at("20:03:48")
+    threads = _HELD + _LOOP + _WORKER + _IDLE
+    text = _report(_gil_freeze(began, 30).replace(_LOOP, _LOOP + _WORKER),
+                   _list("HANG WATCHDOG", began + 9, 9, "_poll", threads)
+                   + _list("HANG ALARM", began + 13, 13, "_poll", threads))
+    assert ("(read 7 s after the list above: all 4 threads in both lists still stood at the "
+            "same place)") in text
+    assert "(read 4 s after the list above: all 4 threads in both lists" in text
+    assert text.count("driver.py:22 in hold_in_c") == 2    # the record and one list
+    assert text.count("index.py:7 in build") == 1
+    assert "HANG WATCHDOG" in text and "HANG ALARM" in text
+
+
+def test_a_list_that_differs_shows_the_threads_that_moved_the_event_loop_first():
+    """The two lists of one freeze: the loop went on and stopped at another place."""
+    began = _at("20:03:48")
+    moved = _WORKER.replace("line 7 in build", "line 8 in store")
+    text = _report(_gil_freeze(began, 30).replace(_LOOP, _LOOP + _WORKER),
+                   _list("HANG WATCHDOG", began + 9, 9, "work.py:28 in block_the_loop",
+                         _HELD + moved + _LOOP_BLOCKED + _IDLE))
+    later = text[text.index("HANG WATCHDOG"):]
+    assert "(read 7 s after the list above: 2 threads in both lists still stood at the same " \
+           "place; the others:)" in later
+    assert 0 < later.index("work.py:28 in block_the_loop\n") < later.index("index.py:8 in store")
+    assert "hold_in_c" not in later and "pool_1" not in later
+
+
+def test_a_stack_that_differs_only_in_its_callers_is_another_place():
+    began = _at("20:03:48")
+    called = _WORKER.replace("line 1012 in run", "line 99 in other_caller")
+    text = _report(_gil_freeze(began, 30).replace(_LOOP, _LOOP + _WORKER),
+                   _list("HANG WATCHDOG", began + 9, 9, "_poll", _HELD + _LOOP + called + _IDLE))
+    assert "line 99 in other_caller" in text or "threading.py:99 in other_caller" in text
+
+
+def test_threads_that_came_or_went_are_named_unless_they_only_wait():
+    began = _at("20:03:48")
+    more = _IDLE.replace("0x00005000", "0x00005001")
+    text = _report(_gil_freeze(began, 30),
+                   _list("HANG WATCHDOG", began + 9, 9, "_poll", _HELD + _LOOP + more))
+    assert ("all 2 threads in both lists still stood at the same place; 1 waiting thread came, "
+            "1 waiting thread went)") in text
+    text = _report(_gil_freeze(began, 30),
+                   _list("HANG WATCHDOG", began + 9, 9, "_poll", _LOOP + _WORKER + _IDLE))
+    later = text[text.index("HANG WATCHDOG"):]
+    assert "index.py:7 in build" in later
+    assert ('"freeze-thread" daemon=True [held the GIL]: no longer there, it was in '
+            in later and "driver.py:22 in hold_in_c" in later)
+
+
+@pytest.mark.parametrize("read_before", [True, False])
+def test_the_tasks_the_alarm_wrote_stay_in_the_report(read_before):
+    began = _at("20:03:48")
+    text = _report(*([_gil_freeze(began, 30)] if read_before else []),
+                   _list("HANG ALARM", began + 13, 13, "_poll", _HELD + _LOOP + _IDLE + _TASK))
+    assert "--- task Task-7 ---" in text and "in handler" in text
+
+
+def test_an_earlier_freeze_names_every_place_its_lists_show():
+    """Two freezes that no time tells apart are one here, and both places are named."""
+    began = _at("20:03:48")
+    snapshot = _gil_freeze(began, 4).partition("\n===== LOCALM STALL WATCH")[0]
+    found = freezes.parse_freezes([
+        snapshot,
+        _list("HANG WATCHDOG", began + 6, 2, "work.py:28 in block_the_loop", _LOOP_BLOCKED + _IDLE),
+        _list("HANG ALARM", began + 60, 3, "work.py:33 in loop_in_python", _LOOP_BUSY)])
+    assert [len(f.blocks) for f in found] == [2, 1]
+    earlier = freezes.render_freezes(found, 8000).partition("Earlier freezes")[2]
+    assert "held the GIL, in hold_in_c; later: the event loop thread was in work.py:28" in earlier
+
+
+def test_a_long_first_list_does_not_push_out_what_moved_later():
+    began = _at("20:03:48")
+    many = "".join(_stack(f"w{i}", 0x9000 + i, 'File "/x/app/a.py", line 3 in f') for i in range(90))
+    text = _report(_gil_freeze(began, 30).replace(_LOOP, _LOOP + many),
+                   _list("HANG ALARM", began + 9, 9, "work.py:28 in block_the_loop",
+                         _HELD + _LOOP_BLOCKED + many + _IDLE + _TASK))
+    assert "truncated" in text and len(text) < 8600
+    assert "work.py:28 in block_the_loop\n" in text.partition("the others:)")[2]
+    assert "--- task Task-7 ---" in text
 
 
 def test_idle_threads_take_one_line_each_and_the_loop_keeps_its_stack():

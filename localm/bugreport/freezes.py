@@ -4,8 +4,8 @@
 A run can have several hang files and one freeze several blocks in them: the
 freeze helper's snapshot, the stall watch's record, the hang watchdog's and the
 hang alarm's stacks. ``parse_freezes`` puts the blocks that belong together into
-one ``Freeze``; ``render_freezes`` shows the newest one whole and the others in
-one line each.
+one ``Freeze``; ``render_freezes`` shows the newest one, a thread list that repeats
+the one before it as one line, and the other freezes in one line each.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ _HEADER = re.compile(
     re.MULTILINE)
 _STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
 _FREEZE_ID = re.compile(r"\bfreeze (\d+-\d+(?:-\d+)?)")
-_LENGTH = re.compile(r"(?:stalled |stall of |No sign of life for )(\d+(?:\.\d+)?) ?s")
+_LENGTH = re.compile(r"(?:stalled |stall of |frozen for |No sign of life for )(\d+(?:\.\d+)?) ?s")
 _ENDED = re.compile(r"the server process ended (\d+) s after this snapshot")
 _THREAD = re.compile(r'^(Thread 0x[0-9a-fA-F]+ .*?)(?: \(most recent call first\))?:$')
 _FRAME = re.compile(r'^ {1,8}(?:File ")?(.+?)(?:", line |:)(\d+),? in (\S+)$')
@@ -35,11 +35,19 @@ _STACKS = "\n-- Thread stacks --"
 #: when its own "Timeout" line does not say it.
 _OLD_TIMEOUT = re.compile(r"^Timeout \((\d+):(\d+):(\d+)")
 
-#: Seconds two blocks of one freeze may be apart.
-_SLACK_S = 3.0
+#: What opens the asyncio tasks after the thread list of a hang alarm.
+_TASKS = "\n----- asyncio tasks"
 
-#: The order blocks of one freeze are shown in.
-_ORDER = ("STALL WATCH", "FREEZE SNAPSHOT", "HANG WATCHDOG", "HANG ALARM", "")
+#: What a thread list says in which threads with the same stack share one entry.
+_GROUPED = " threads with the same stack ("
+
+#: Seconds two blocks of one freeze may be apart, and those a time in a header is
+#: cut by when the freeze is known to be over.
+_SLACK_S = 3.0
+_STAMP_S = 1.0
+
+#: The order blocks of one freeze are shown in; those of one rank by their time.
+_ORDER = {"STALL WATCH": 0, "FREEZE SNAPSHOT": 1, "HANG WATCHDOG": 2, "HANG ALARM": 2, "": 3}
 
 #: Earlier freezes listed by a line of their own.
 _EARLIER = 8
@@ -48,7 +56,9 @@ _EARLIER = 8
 class _Block:
     """One headed part of a hang file: *kind*, *header* and *body*, and when the
     freeze it describes began and was last seen (epoch seconds, 0 when the
-    header does not say)."""
+    header does not say). *over* is the freeze's end, 0 when the block does not know
+    it, *sized* whether it says how long the freeze had lasted, and *threads* its
+    list of all threads (``_threads``), {} when it holds none."""
 
     def __init__(self, kind: str, header: str, body: str) -> None:
         self.kind, self.header, self.body = kind, header, body.strip("\n")
@@ -74,6 +84,10 @@ class _Block:
         begins = kind == "STALL WATCH" and "stall of" in header
         self.began = at if begins else at - self.seconds
         self.seen = at + self.seconds if begins else at
+        self.over = self.seen if begins else 0.0
+        self.sized = self.seconds > 0
+        self.threads = (_threads(self.body) if kind and kind != "STALL WATCH"
+                        and self.ended_after is None else {})
 
     @property
     def text(self) -> str:
@@ -86,6 +100,57 @@ class _Block:
             if line and not line.startswith(("Timeout", "[", "Thread 0x", "No sign of life")):
                 return line
         return ""
+
+
+class _Thread:
+    """One thread of a list: its *head* line, its stack as *lines* and as *frames*
+    [(path, line, function), ...], innermost first."""
+
+    def __init__(self, head: str, lines: list) -> None:
+        self.head, self.lines = head, lines
+        self.frames = [m.groups() for m in map(_FRAME.match, lines) if m]
+
+    @property
+    def tags(self) -> str:
+        return self.head.rpartition('"')[2]
+
+    @property
+    def loop(self) -> bool:
+        return "[event loop thread]" in self.tags
+
+    @property
+    def waits(self) -> bool:
+        """Whether it only waits: not the event loop thread, nor one that held the GIL."""
+        return bool(self.lines) and "[" not in self.tags and bool(_idle_place(self.lines[0]))
+
+    def stands_as(self, other: _Thread) -> bool:
+        """Whether both stacks are the same, as far as both were read."""
+        depth = min(len(self.frames), len(other.frames))
+        return (self.frames[:depth] == other.frames[:depth]
+                and (depth > 0 or self.lines == other.lines))
+
+
+def _threads(text: str) -> dict:
+    """{ident: ``_Thread``} of the thread list in *text*, {} for one that groups
+    threads."""
+    text = text.partition(_TASKS)[0]
+    if _GROUPED in text:
+        return {}
+    out: dict = {}
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if not _THREAD.match(line):
+            continue
+        end = i + 1
+        while end < len(lines) and lines[end].startswith("  "):
+            end += 1
+        out[line.split()[1]] = _Thread(line, lines[i + 1:end])
+    return out
+
+
+def _in_order(blocks: list) -> list:
+    """*blocks* of one freeze in the order they are shown in."""
+    return sorted(blocks, key=lambda b: (_ORDER[b.kind], b.seen if _ORDER[b.kind] == 2 else 0))
 
 
 class Freeze:
@@ -118,24 +183,50 @@ class Freeze:
         after = [b.ended_after for b in self.blocks if b.ended_after is not None]
         return known + (after[0] if after else 0)
 
+    @property
+    def over(self) -> float:
+        """When it is known to have ended, else 0."""
+        return max(b.over for b in self.blocks)
+
+    @property
+    def sized(self) -> bool:
+        return all(b.sized for b in self.blocks if b.seen > 0)
+
     def takes(self, block: _Block) -> bool:
         """Whether *block* describes this freeze."""
         if block.id and self.ids:
             return block.id in self.ids
         if block.body.startswith(_OLD_EVIDENCE):
             return True
-        return self._near(block.began, block.seen)
+        return self._near(block)
 
-    def _near(self, began: float, seen: float) -> bool:
-        return began <= self.seen + _SLACK_S and seen >= self.began - _SLACK_S
+    def _near(self, other) -> bool:
+        """Whether *other*, a block or a freeze, can be this one by its times. One
+        that says when it began is another one when that was after the end of this."""
+        first, second = (self, other) if self.began <= other.began else (other, self)
+        if first.over and second.sized:
+            return second.began < first.over + _STAMP_S
+        return second.began <= first.seen + _SLACK_S
 
     def joins(self, other: Freeze) -> bool:
         """Whether *other* is this freeze too, now that both have all their blocks."""
-        return not (self.ids and other.ids) and self._near(other.began, other.seen)
+        return not (self.ids and other.ids) and self._near(other)
 
     def headline(self) -> str:
-        ordered = sorted(self.blocks, key=lambda b: _ORDER.index(b.kind))
-        return next((h for h in (b.headline() for b in ordered) if h), "")
+        return next((h for h in (b.headline() for b in _in_order(self.blocks)) if h), "")
+
+    def places(self) -> list:
+        """``headline`` and that of every later thread list in which the event loop
+        thread stood at another place than in the one before."""
+        out, last = [self.headline()], None
+        for block in _in_order(self.blocks):
+            loop = next((t for t in block.threads.values() if t.loop), None)
+            if loop is None:
+                continue
+            if last is not None and not loop.stands_as(last):
+                out.append(block.headline())
+            last = loop
+        return out
 
 
 def parse_freezes(texts: list) -> list:
@@ -173,12 +264,25 @@ def parse_freezes(texts: list) -> list:
 def _idle_place(frame_line: str) -> str:
     """Where the thread whose innermost frame is *frame_line* waits, "" when it does
     not only wait."""
-    from localm.pathscrub import short_code_path
     from localm.thread_places import waits
     m = _FRAME.match(frame_line)
     if not m or not waits((m.group(1), int(m.group(2)), m.group(3))):
         return ""
-    return f"{short_code_path(m.group(1))}:{m.group(2)} in {m.group(3)}"
+    return _place(frame_line)
+
+
+def _place(frame_line: str) -> str:
+    """*frame_line* as ``<short path>:<line> in <function>``."""
+    from localm.pathscrub import short_code_path
+    m = _FRAME.match(frame_line)
+    return (f"{short_code_path(m.group(1))}:{m.group(2)} in {m.group(3)}" if m
+            else frame_line.strip())
+
+
+def _head(line: str) -> str:
+    """The head line of a thread without what follows its name and tags."""
+    m = _THREAD.match(line)
+    return m.group(1) if m else line
 
 
 def fold_idle_threads(text: str) -> str:
@@ -204,6 +308,37 @@ def fold_idle_threads(text: str) -> str:
     return "\n".join(out)
 
 
+def _thread_changes(block: _Block, before: _Block) -> str:
+    """What the thread list of *block* adds to that of *before*, the list above it: one
+    line when every thread both have stands at the same place and no thread came or
+    went but some that only wait; else also the stacks of the threads that stand
+    elsewhere or are new, the event loop thread first, and those that are gone."""
+    now, then = block.threads, before.threads
+    after = round(block.seen - before.seen)
+    when = ("at another time than the list above" if not (block.seen and before.seen) else
+            f"{abs(after)} s {'after' if after > 0 else 'before'} the list above" if after else
+            "in the same second as the list above")
+    moved = [t for i, t in now.items() if i in then and not t.stands_as(then[i])]
+    new = [t for i, t in now.items() if i not in then]
+    gone = [t for i, t in then.items() if i not in now]
+    shown = sorted(moved + [t for t in new if not t.waits], key=lambda t: not t.loop)
+    lost = [t for t in gone if not t.waits]
+    same = sum(1 for i in now if i in then) - len(moved)
+    quiet = [f"{n} waiting thread{'s' if n > 1 else ''} {word}" for n, word in (
+        (sum(t.waits for t in new), "came"), (sum(t.waits for t in gone), "went")) if n]
+    text = (f"(read {when}: {'all ' if not moved else ''}{same} threads in both lists "
+            f"still stood at the same place{'; ' if quiet else ''}{', '.join(quiet)}")
+    if not shown and not lost:
+        return text + ")"
+    out = [text + "; the others:)"]
+    for thread in shown:
+        out += [thread.head, *thread.lines, ""]
+    for thread in lost:
+        place = f", it was in {_place(thread.lines[0])}" if thread.lines else ""
+        out.append(f"{_head(thread.head)}: no longer there{place}")
+    return fold_idle_threads("\n".join(out).rstrip("\n"))
+
+
 def _clip(text: str, limit: int) -> str:
     """*text* cut in its middle to *limit* characters, with a line saying so."""
     if len(text) <= limit:
@@ -227,40 +362,52 @@ def _split_evidence(block: _Block) -> tuple:
 
 
 def render_freezes(freezes: list, max_chars: int, scrub=lambda text: text) -> str:
-    """The newest freeze in full, its stacks once, with short paths and idle
-    threads in one line each: what it was, the stacks, then the readings of the PC,
-    each part cut to its share of about *max_chars*; then one line per earlier
-    freeze. *scrub* redacts each part before it is cut."""
+    """The newest freeze with short paths and idle threads in one line each: what it
+    was and the first thread list, what each later list adds to the one before it
+    (``_thread_changes``), the readings of the PC and the asyncio tasks, each part cut
+    to its share of about *max_chars*; then one line per earlier freeze. *scrub*
+    redacts each part before it is cut."""
     from localm.pathscrub import compact_stack_text
     if not freezes:
         return ""
-    newest = freezes[-1]
-    blocks = sorted(newest.blocks, key=lambda b: _ORDER.index(b.kind))
-    snapshot = any(b.kind == "FREEZE SNAPSHOT" and b.ended_after is None for b in blocks)
-    parts, readings = [], []
-    for block in blocks:
-        if snapshot and block.kind in ("HANG WATCHDOG", "HANG ALARM"):
-            parts.append(f"{block.header}\n{block.headline()}\n(stacks read during the freeze: "
-                         f"see the freeze snapshot)")
-            continue
+    lead: list = []
+    later: list = []
+    readings: list = []
+    tasks: list = []
+    before: Optional[_Block] = None
+    for block in _in_order(freezes[-1].blocks):
         told, read = _split_evidence(block)
-        parts.append(fold_idle_threads(told))
         readings.append(read)
+        if block.threads:
+            told, mark, rest = told.partition(_TASKS)
+            tasks.append((mark + rest).strip("\n"))
+        if block.threads and before is not None:
+            later.append(f"{block.header}\n{block.headline()}\n{_thread_changes(block, before)}")
+        else:
+            lead.append(fold_idle_threads(told))
+        if block.threads:
+            before = block
 
     def whole(texts: list) -> str:
         return scrub(compact_stack_text("\n\n".join(t for t in texts if t.strip())))
 
-    evidence = whole(readings)
-    text = _clip(whole(parts), max_chars - min(len(evidence), max_chars // 3))
-    if evidence:
-        text += "\n\n" + _clip(evidence, max(max_chars // 3, max_chars - len(text)))
+    more = [t for t in map(whole, (later, readings, tasks)) if t]
+    share = max_chars // (3 if len(more) < 2 else 4)
+    limit = max_chars - sum(min(len(t), share) for t in more)
+    text = _clip(whole(lead), limit)
+    spare = max(0, limit - len(text))
+    for part in more:
+        cut = _clip(part, share + spare)
+        spare -= max(0, min(len(cut), share + spare) - share)
+        text += "\n\n" + cut
     earlier = freezes[:-1]
     if earlier:
         rows = []
         for freeze in reversed(earlier[-_EARLIER:]):
             when = (time.strftime("%H:%M:%S", time.localtime(freeze.began))
                     if freeze.began > 0 else "?")
-            rows.append(f"  {when}, {freeze.seconds:.0f} s: {scrub(freeze.headline())[:200]}")
+            places = "; later: ".join(scrub(p)[:200] for p in freeze.places())
+            rows.append(f"  {when}, {freeze.seconds:.0f} s: {places}")
         more = len(earlier) - len(rows)
         text += (f"\n\nEarlier freezes of this run ({len(earlier)}):\n" + "\n".join(rows)
                  + (f"\n  ... and {more} more" if more else ""))
