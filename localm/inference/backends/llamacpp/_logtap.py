@@ -86,8 +86,8 @@ def _without_generated_text(text: bytes) -> bytes:
     from localm._log_digest import CONTENT_LINE_PREFIX
     from localm.debuglog import native_content_allowed
     if native_content_allowed():
-        mark = CONTENT_LINE_PREFIX.encode()
-        out += b"".join(mark + line + b"\n" for line in text.splitlines())
+        out += "".join(f"{CONTENT_LINE_PREFIX}{line}\n"
+                       for line in text.decode("utf-8", "replace").splitlines()).encode()
     return out
 
 

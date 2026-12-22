@@ -83,13 +83,17 @@ CONTENT_LOGGER = "localm.content"
 CONTENT_LINE_PREFIX = "  |> "
 
 # llama.cpp's lazy-grammar trace with its generated text, as older versions
-# wrote it (a line with no header of its own), and what each record ends with.
-_GRAMMAR_TRACE_RES = (
-    (re.compile(r"^Grammar (?:still awaiting trigger after|triggered on) token -?\d+ \(`"), "`)"),
-    (re.compile(r"^Grammar triggered on regex: \x27"), "\x27"),
-)
-# Most further lines one such record is taken to have.
+# wrote it (a line with no header of its own). The group names the record.
+_GRAMMAR_TRACE_RE = re.compile(
+    r"^Grammar (?:(?P<awaiting>still awaiting trigger after token -?\d+ \(`)"
+    r"|(?P<token>triggered on token -?\d+ \(`)"
+    r"|(?P<regex>triggered on regex: \x27))")
+# What ends the one token an awaiting or token record holds.
+_TRACE_CLOSER = "`)"
+# Most further lines one awaiting record is taken to have.
 _GRAMMAR_TRACE_MAX_LINES = 64
+# A line llama.cpp or ggml prints on its own account, which ends a trace record.
+_NATIVE_LINE_RE = re.compile(r"(?:ggml|llama|gguf|sched)_\w+:|GGML_ASSERT|CUDA error")
 
 # The wording of the content lines in a log written without CONTENT_LOGGER. A
 # record matching any of these is dropped whole in build_digest, before
@@ -136,28 +140,51 @@ _CONTENT_MARKER_RES = (
 
 def _without_grammar_trace(lines: list[str]) -> tuple[list[str], int]:
     """*lines* without the lazy-grammar trace records that carry generated text,
-    and how many records went. A record runs to the line that ends it; a log
-    header or a traceback ends it too, and is kept."""
+    and how many records went.
+
+    An awaiting record runs to the line that closes its token; a token-triggered
+    one to the first closer, and what llama.cpp prints after it on that line is
+    kept. A regex-triggered record holds all the generated text, which can hold
+    the closer itself, so it runs on until a technical line. A log header, a
+    traceback or a line of llama.cpp's own ends every record and is kept."""
     kept: list[str] = []
-    records, closer, further = 0, None, 0
+    records, further = 0, 0
+    inside: Optional[str] = None
     for line in lines:
-        if closer is not None:
+        if inside is not None:
             further += 1
-            if (further <= _GRAMMAR_TRACE_MAX_LINES and not _LOG_LINE_RE.match(line)
-                    and _TRACEBACK_MARKER not in line):
-                if line.endswith(closer):
-                    closer = None
+            if (_LOG_LINE_RE.match(line) or _TRACEBACK_MARKER in line
+                    or _NATIVE_LINE_RE.match(line)):
+                inside = None
+            elif inside == "regex":
                 continue
-            closer = None
-        for start, end in _GRAMMAR_TRACE_RES:
-            m = start.match(line)
-            if m:
-                records += 1
-                closer = None if line[m.end():].endswith(end) else end
-                further = 0
+            elif inside == "token":
+                at = line.find(_TRACE_CLOSER)
+                if at < 0:
+                    continue
+                inside, line = None, line[at + len(_TRACE_CLOSER):]
+                if not line:
+                    continue
+            else:
+                if line.endswith(_TRACE_CLOSER) or further >= _GRAMMAR_TRACE_MAX_LINES:
+                    inside = None
+                continue
+        while True:
+            m = _GRAMMAR_TRACE_RE.match(line)
+            if not m:
+                kept.append(line)
                 break
-        else:
-            kept.append(line)
+            records += 1
+            further = 0
+            inside = m.lastgroup
+            payload = line[m.end():]
+            if inside == "awaiting" and payload.endswith(_TRACE_CLOSER):
+                inside = None
+            if inside != "token" or _TRACE_CLOSER not in payload:
+                break
+            inside, line = None, payload.split(_TRACE_CLOSER, 1)[1]
+            if not line:
+                break
     return kept, records
 
 

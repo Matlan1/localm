@@ -1190,7 +1190,7 @@ class _GrammarTraceFolder:
     recognised and in order with *forward*.
 
     A line marked as chat content (``_log_digest.CONTENT_LINE_PREFIX``) is
-    consumed: it is in the debug log or it is nowhere, never in a live view.
+    consumed, so it never reaches a live view.
 
     A record already written without its payload (the same three first lines,
     nothing after them) is counted and passed to *redacted* the same way."""

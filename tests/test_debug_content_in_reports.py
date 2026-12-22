@@ -465,3 +465,34 @@ def test_a_grammar_trace_an_older_version_wrote_is_withheld():
         assert SECRET not in digest, digest
         for technical in (SENTINEL, "CUDA error: out of memory", "a later line"):
             assert technical in digest, digest
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u0085", "\x0b", "\x0c", "\x1c", "\r"])
+def test_no_line_break_in_the_grammar_text_escapes_the_mark(capture, separator):
+    from localm.inference.backends.llamacpp import _logtap
+
+    with debuglog.dedup_native_stderr():
+        _logtap._on_log(1, ("Grammar still awaiting trigger after token 7 "
+                            f"(`a{separator}{SECRET}`)\n").encode(), None)
+
+    capture.assert_withheld()
+
+
+def test_an_older_logs_trigger_text_with_a_closing_quote_inside_it_is_all_withheld():
+    header = "2026-07-13 15:24:50,000 DEBUG   localm: "
+    log = (header + SENTINEL + "\n"
+           "Grammar triggered on regex: 'name = 'bob'\n"
+           + "more prose\n" * 70 + f"{SECRET}<tool_call>'\n" + header + "a later line")
+    digest = ld.build_digest(log, max_chars=10**6)
+    assert SECRET not in digest and "a later line" in digest, digest
+
+
+def test_an_older_logs_output_glued_after_a_token_trigger_is_kept():
+    header = "2026-07-13 15:24:50,000 DEBUG   localm: "
+    log = (header + SENTINEL + "\n"
+           f"Grammar triggered on token 7 (`{SECRET}`)CUDA error: out of memory\n"
+           "set_abort_callback: call\n")
+    digest = ld.build_digest(log)
+    assert SECRET not in digest, digest
+    for technical in ("CUDA error: out of memory", "set_abort_callback: call"):
+        assert technical in digest, digest

@@ -657,8 +657,9 @@ Bug reports leave that content out even when the debug log holds it. localm
 writes it to the log under its own name, `localm.content`, which the report's log
 digest, its recent-activity list and the server stall section drop; the
 PowerShell reporter cuts the same lines from the log tail it attaches. Every
-other line stays, so errors and tracebacks still reach the report. In a log an
-older version wrote, content has no such label: it is recognised by its wording,
+other line stays, so errors and tracebacks still reach the report (a log too
+large to read whole is still treated with caution where the read starts, and
+lines can be missing there). In a log an older version wrote, content has no such label: it is recognised by its wording,
 and the PowerShell reporter then attaches no log tail at all.
 
 While such a request is being answered, the debug log holds back the content
