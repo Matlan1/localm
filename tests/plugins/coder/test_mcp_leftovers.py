@@ -200,6 +200,17 @@ def _found(roots, limit=30.0):
     return {label: sorted(keys) for label, keys in found.items()}, unread
 
 
+def _expect(found, programs):
+    """*found* names, for each label of *programs*, its program and besides it only
+    that program's own children (on Windows its console host)."""
+    assert set(found) == set(programs), found
+    for label, orphan in programs.items():
+        assert orphan.key in found[label], found
+        for pid, _ in set(found[label]) - {orphan.key}:
+            child = psutil.Process(pid)
+            assert child.ppid() == orphan.key[0], (child.name(), pid, found)
+
+
 # ------------------------------------------------------------------ #
 #  Reading the labels                                                 #
 # ------------------------------------------------------------------ #
@@ -207,7 +218,7 @@ def _found(roots, limit=30.0):
 def test_a_labelled_program_is_found(orphans):
     label = procs.new_label()
     orphan = orphans(label)
-    assert _found({label: orphan.root})[0] == {label: [orphan.key]}
+    _expect(_found({label: orphan.root})[0], {label: orphan})
 
 
 def test_an_unlabelled_program_is_not(orphans):
@@ -233,7 +244,8 @@ def test_a_program_older_than_the_server_is_never_read(orphans, monkeypatch):
     newer = orphans(label)
     read = _count_reads(monkeypatch)
     found, _ = _found({label: newer.root})
-    assert older.key[0] not in read and found == {label: [newer.key]}
+    assert older.key[0] not in read and older.key not in found[label]
+    _expect(found, {label: newer})
 
 
 def test_a_program_of_another_user_is_never_read(orphans, monkeypatch):
@@ -260,14 +272,14 @@ def test_one_pass_finds_the_programs_of_two_servers(orphans):
     one, two = procs.new_label(), procs.new_label()
     first, second = orphans(one), orphans(two)
     found, _ = _found({one: first.root, two: second.root})
-    assert found == {one: [first.key], two: [second.key]}
+    _expect(found, {one: first, two: second})
 
 
 def test_an_inner_label_keeps_the_outer_one(orphans):
     outer, inner = procs.new_label(), procs.new_label()
     orphan = orphans([outer, inner])
-    assert _found({outer: orphan.root})[0] == {outer: [orphan.key]}
-    assert _found({inner: orphan.root})[0] == {inner: [orphan.key]}
+    _expect(_found({outer: orphan.root})[0], {outer: orphan})
+    _expect(_found({inner: orphan.root})[0], {inner: orphan})
 
 
 def test_the_limit_names_what_was_not_read(orphans):
