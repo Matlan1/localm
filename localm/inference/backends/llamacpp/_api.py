@@ -164,7 +164,8 @@ def llama_model_load_from_file(
 ) -> Optional[ctypes.c_void_p]:
     """``llama_model_load_from_file`` for *path* with *params*, a layout of the
     loaded build (``llama_model_default_params``; TypeError for another),
-    after :func:`keep_weights_out_of_amx`."""
+    after :func:`keep_weights_out_of_amx`. On Windows a mapped file is prefetched
+    in pieces (``_prefetch_pieces``)."""
     cls = _model_params_class()
     if not isinstance(params, cls):
         # Passing another layout's class by value would marshal main_gpu and
@@ -181,8 +182,30 @@ def llama_model_load_from_file(
         ctypes.c_char_p,
         cls,
     )
-    result = fn(path.encode(), params)
+    result = None
+    from ._prefetch_pieces import prefetch_in_pieces
+    with prefetch_in_pieces(load_lib()._handle,
+                            lambda: bool(result) and _file_was_mapped(path, params)):
+        result = fn(path.encode(), params)
     return result if result else None
+
+
+def _file_was_mapped(path: str, params) -> bool:
+    """Whether the load of *path* with *params* that just ended mapped the file:
+    True for a load told to, else whether this process maps it now. False for a load
+    that reads no weights (``vocab_only``, ``no_alloc``)."""
+    from ._structs import get_use_mmap
+    if params.vocab_only or params.no_alloc:
+        return False
+    if get_use_mmap(params):
+        return True
+    from ._mapped_pages import _mapped_views, model_file_names
+    try:
+        return bool(_mapped_views(model_file_names(path)))
+    except Exception as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("model file: the mapped views were not listed (%s)", type(exc).__name__)
+        return False
 
 
 def llama_model_free(model: ctypes.c_void_p) -> None:

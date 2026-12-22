@@ -598,14 +598,25 @@ def memory_priority() -> Optional[int]:
         return None
 
 
+def prepare_localm_process(process: str) -> Optional[int]:
+    """What every localm process does first, once its log handlers exist: lower its
+    memory priority and log the outcome naming *process*
+    (:func:`lower_and_report_memory_priority`, whose value this returns), and put
+    ``filetimes.utime`` in the place of ``os.utime``, so a busy disk does not stop
+    the other Python threads (:func:`localm.filetimes.install`). Never raises."""
+    from localm import filetimes
+    filetimes.install()
+    return lower_and_report_memory_priority(process)
+
+
 def lower_and_report_memory_priority(process: str) -> Optional[int]:
     """Lower THIS process's memory priority to MEMORY_PRIORITY_VERY_LOW
     (:func:`lower_memory_priority`), read it back (:func:`memory_priority`)
     and log the outcome once, naming *process*: INFO when the read-back is 1,
     a WARNING otherwise on Windows, a DEBUG line elsewhere (no memory priority
-    to set), on the ``localm`` logger. Returns the read-back value. Call first
-    thing in every localm process, once its log handlers exist; child processes
-    inherit the priority as well. Never raises."""
+    to set), on the ``localm`` logger. Returns the read-back value. Called through
+    :func:`prepare_localm_process`; child processes inherit the priority as well.
+    Never raises."""
     import logging
     lowered = lower_memory_priority()
     read_back = memory_priority()

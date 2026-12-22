@@ -10,7 +10,7 @@ several hundred MB."""
 from __future__ import annotations
 
 import contextlib
-import mmap
+import os
 import struct
 import sys
 from pathlib import Path
@@ -25,10 +25,52 @@ _API_SET_PREFIXES = ("api-ms-", "ext-ms-")
 Source = Union[Path, str, bytes, bytearray]
 
 
+class _FileBytes:
+    """An open file read by offset like ``bytes``: ``len``, slices with a start and
+    ``find``. Every read is an ordinary file read, which releases the interpreter
+    lock while the disk works."""
+
+    BLOCK = 1 << 20
+
+    def __init__(self, f) -> None:
+        self._f = f
+        self._size = os.fstat(f.fileno()).st_size
+
+    def __len__(self) -> int:
+        return self._size
+
+    def __getitem__(self, part: slice) -> bytes:
+        start, stop, _step = part.indices(self._size)
+        self._f.seek(start)
+        return self._f.read(max(0, stop - start))
+
+    def find(self, what: bytes, start: int = 0) -> int:
+        """The offset of the first *what* at or after *start*, -1 when there is none."""
+        kept = b""
+        self._f.seek(start)
+        while True:
+            block = self._f.read(self.BLOCK)
+            at = (kept + block).find(what)
+            if at >= 0:
+                return start - len(kept) + at
+            if not block:
+                return -1
+            start += len(block)
+            kept = (kept + block)[-(len(what) - 1):] if len(what) > 1 else b""
+
+
+def _unpack(fmt: str, data, at: int) -> tuple:
+    """``struct.unpack_from`` for ``bytes`` and :class:`_FileBytes`; struct.error past
+    the end or at a negative offset."""
+    if at < 0:
+        raise struct.error("negative offset")
+    return struct.unpack(fmt, data[at:at + struct.calcsize(fmt)])
+
+
 @contextlib.contextmanager
-def _opened(source: Source) -> Iterator[Optional[Union[bytes, mmap.mmap]]]:
-    """*source*'s bytes: the bytes themselves, a read-only map of the file, or
-    None when the file cannot be read or is empty."""
+def _opened(source: Source) -> Iterator[Optional[Union[bytes, _FileBytes]]]:
+    """*source*'s bytes: the bytes themselves, the opened file, or None when the file
+    cannot be read or is empty."""
     if isinstance(source, (bytes, bytearray)):
         yield bytes(source)
         return
@@ -39,22 +81,21 @@ def _opened(source: Source) -> Iterator[Optional[Union[bytes, mmap.mmap]]]:
         return
     with f:
         try:
-            m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-        except (OSError, ValueError):
+            data = _FileBytes(f)
+        except OSError:
             yield None
             return
-        with m:
-            yield m
+        yield data if len(data) else None
 
 
 def _header(data) -> Optional[tuple[int, int]]:
     """(offset of the PE signature, machine) of a PE image, else None."""
     if len(data) < 0x40 or data[:2] != b"MZ":
         return None
-    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    pe = _unpack("<I", data, 0x3C)[0]
     if data[pe:pe + 4] != b"PE\0\0":
         return None
-    return pe, struct.unpack_from("<H", data, pe + 4)[0]
+    return pe, _unpack("<H", data, pe + 4)[0]
 
 
 def machine(source: Source) -> Optional[int]:
@@ -65,7 +106,7 @@ def machine(source: Source) -> Optional[int]:
             return None
         try:
             head = _header(data)
-        except struct.error:
+        except (struct.error, OSError):
             return None
         return head[1] if head else None
 
@@ -79,7 +120,7 @@ def imported_dlls(source: Source) -> list[str]:
             return []
         try:
             return _imports(data)
-        except struct.error:
+        except (struct.error, OSError):
             return []
 
 
@@ -88,18 +129,18 @@ def _imports(data) -> list[str]:
     if head is None:
         return []
     pe = head[0]
-    n_sections = struct.unpack_from("<H", data, pe + 6)[0]
-    opt_size = struct.unpack_from("<H", data, pe + 20)[0]
+    n_sections = _unpack("<H", data, pe + 6)[0]
+    opt_size = _unpack("<H", data, pe + 20)[0]
     opt = pe + 24
-    magic = struct.unpack_from("<H", data, opt)[0]
+    magic = _unpack("<H", data, opt)[0]
     dirs = opt + (112 if magic == 0x20B else 96 if magic == 0x10B else -1)
     if dirs < opt:
         return []
-    n_dirs = struct.unpack_from("<I", data, dirs - 4)[0]
+    n_dirs = _unpack("<I", data, dirs - 4)[0]
     sections = []
     sec = opt + opt_size
     for i in range(n_sections):
-        vsize, va, rsize, raw = struct.unpack_from("<IIII", data, sec + 40 * i + 8)
+        vsize, va, rsize, raw = _unpack("<IIII", data, sec + 40 * i + 8)
         sections.append((va, max(vsize, rsize), raw))
 
     def offset(rva: int) -> int:
@@ -119,7 +160,7 @@ def _imports(data) -> list[str]:
     for index, size, name_at in ((1, 20, 12), (13, 32, 4)):
         if index >= n_dirs:
             continue
-        rva = struct.unpack_from("<I", data, dirs + 8 * index)[0]
+        rva = _unpack("<I", data, dirs + 8 * index)[0]
         if not rva:
             continue
         try:
@@ -130,7 +171,7 @@ def _imports(data) -> list[str]:
             desc = bytes(data[at:at + size])
             if len(desc) < size or not any(desc):
                 break
-            name_rva = struct.unpack_from("<I", desc, name_at)[0]
+            name_rva = _unpack("<I", desc, name_at)[0]
             try:
                 name = cstr(name_rva) if name_rva else ""
             except ValueError:
@@ -147,10 +188,13 @@ def file_version(source: Source) -> Optional[tuple[int, int, int, int]]:
     with _opened(source) as data:
         if data is None:
             return None
-        at = data.find(_VS_FIXEDFILEINFO_SIGNATURE)
-        if at < 0 or len(data) < at + 16:
+        try:
+            at = data.find(_VS_FIXEDFILEINFO_SIGNATURE)
+            if at < 0 or len(data) < at + 16:
+                return None
+            ms, ls = _unpack("<II", data, at + 8)
+        except OSError:
             return None
-        ms, ls = struct.unpack_from("<II", data, at + 8)
     return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
 
 
