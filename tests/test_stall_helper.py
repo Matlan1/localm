@@ -303,6 +303,7 @@ def test_a_pipe_that_takes_only_part_of_a_message_never_mixes_two():
 
     one = sl.HelperLink(threshold=1, poll=1, loop_thread=None)
     one._proc = _Proc
+    one._to = w
     sent = [{"t": "names", "names": [[i, "n" * 900, True]]} for i in range(400)]
     got = b""
     for message in sent:
@@ -575,6 +576,70 @@ def test_a_freeze_whose_reading_comes_too_late_is_recorded_at_once_and_only_once
         assert _wait_for(lambda: len(w.records()) == 2, 3)
         rec = w.records()[1]
         assert rec["source"] == "helper" and "in new" in rec["where"] and rec["seconds"] == 0.6
+    finally:
+        w.stop()
+
+
+def test_a_freeze_that_goes_on_while_the_keeper_reads_the_helper_is_recorded(monkeypatch):
+    """Python ran for one moment, in which the keeper began to read; the helper read
+    the freeze in the second part."""
+    w = _watch_without_helper(monkeypatch)
+    answers, calls = [], []
+
+    def receive():
+        calls.append(1)
+        if len(calls) == 3:
+            time.sleep(0.6)
+            now = time.monotonic()
+            w._ticker._gaps.extend([(now - 0.6, now - 0.3), (now - 0.3, now)])
+            answers.extend(_reading(now - 0.6, 0.6, "new"))
+        return []
+
+    monkeypatch.setattr(w._link, "receive", receive)
+    monkeypatch.setattr(w._link, "ask",
+                        lambda timeout: [answers.pop(0) for _ in range(len(answers))])
+    w.start()
+    try:
+        assert _wait_for(lambda: len(calls) > 6, 5)
+        rec, = w.records()
+        assert rec["source"] == "helper" and "in new" in rec["where"]
+        assert rec["seconds"] == 0.3
+    finally:
+        w.stop()
+
+
+@pytest.mark.parametrize("during_the_round", [True, False])
+def test_cpu_time_read_after_a_freeze_is_not_taken_for_that_before_it(
+        monkeypatch, during_the_round):
+    w = _watch_without_helper(monkeypatch)
+    before, rounds = [], []
+    monkeypatch.setattr(w, "_gil_stall", lambda away, began, cpu, *rest: before.append(cpu))
+
+    def freeze():
+        now = time.monotonic()
+        w._ticker._gaps.append((now - 0.6, now))
+
+    def check_loop():
+        rounds.append(1)
+        if len(rounds) == 3 and during_the_round:
+            freeze()
+
+    monkeypatch.setattr(w, "_check_loop", check_loop)
+    w.start()
+    try:
+        if not during_the_round:
+            assert _wait_for(lambda: len(rounds) > 2, 5)
+            real, waits = w._link.receive, []
+
+            def receive():
+                if not waits:
+                    waits.append(1)
+                    freeze()
+                return real()
+
+            monkeypatch.setattr(w._link, "receive", receive)
+        assert _wait_for(lambda: before, 5)
+        assert [cpu is None for cpu in before] == [during_the_round]
     finally:
         w.stop()
 

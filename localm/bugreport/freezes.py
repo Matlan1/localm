@@ -195,7 +195,7 @@ def fold_idle_threads(text: str) -> str:
             end += 1
         idle = (_idle_place(lines[i + 1]) if head and end > i + 1
                 and not lines[i].rpartition('"')[2].count("[") else "")
-        if idle:
+        if head and idle:
             out.append(f"{head.group(1)}: idle in {idle}")
             i = end + 1 if end < len(lines) and not lines[end].strip() else end
             continue

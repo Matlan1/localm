@@ -567,9 +567,9 @@ class StallWatch:
             self._link.start(self._names)
             cur = self._arm()
             while not self._stop.wait(self.poll):
-                silent = time.monotonic() - cur[0] >= self.threshold
                 messages = self._link.receive()
                 gaps = self._ticker.take()
+                silent = time.monotonic() - cur[0] >= self.threshold
                 if (silent or any(m["t"] == "snapshot" for m in messages)
                         or any(b - a >= self.threshold for a, b in gaps)):
                     messages += self._link.ask(_END_WAIT_S)
@@ -578,8 +578,8 @@ class StallWatch:
                     messages += self._link.receive()
                     stalls = _stalls(messages, gaps, silent, self.threshold)
                     for (began, ended), shot, end in stalls:
-                        self._gil_stall(ended - began, began,
-                                        cur[1] if len(stalls) == 1 else None, shot, end)
+                        before = cur[1] if len(stalls) == 1 and ended > cur[0] else None
+                        self._gil_stall(ended - began, began, before, shot, end)
                 else:
                     self._link.busy()
                     self._check_loop()
@@ -640,8 +640,8 @@ class StallWatch:
         """Record a stall of *away* seconds that began at *began* (monotonic).
         *shot* and *end* are the helper's messages about it (None: none came); their
         times count from the last sign of life and are moved to *began*. *cpu_before* is
-        the CPU time per thread from before it; None when the readings taken before it
-        cover other stalls too: it, the system sample and the native timer are not used
+        the CPU time per thread from before it; None when the last readings
+        cover other stalls too or were taken after it: it, the system sample and the native timer are not used
         then.
 
         The holder is the thread the GIL's own record named (``read``), else the
@@ -671,7 +671,7 @@ class StallWatch:
             t: cpu_after[t] - cpu_before.get(t, 0.0) for t in threads if t in cpu_after}
         read = source == "helper" and shot is not None and shot["consistent"]
         holder, basis = None, None
-        if read and shot["locked"] and shot["holder"] in threads:
+        if read and shot and shot["locked"] and shot["holder"] in threads:
             holder, basis = shot["holder"], "read"
         switching = source == "helper" and not read
         if source == "after":
@@ -692,7 +692,7 @@ class StallWatch:
         if basis == "read" and end and end.get("held_cpu") is not None:
             used, over = end["held_cpu"], end["held_to"] - end["held_from"]
         busy = holder is not None and ((used or 0.0) >= 0.5 * max(over, 0.1)
-                                       or bool(basis == "read" and shot["moving"]))
+                                       or bool(basis == "read" and shot and shot["moving"]))
         before = self._sample_before(at) if cpu_before is not None else None
         evidence = _ev.collect(before=before, at=at, seconds=away, verdict=schedule,
                                server=self._server_activity, gpu=self._gpu.read)

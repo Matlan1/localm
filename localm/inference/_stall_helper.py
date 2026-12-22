@@ -496,7 +496,7 @@ class Watcher:
         self._threshold = 10.0
         self._poll = 1.0
         self._step = STEP_S
-        self._file = None
+        self._file = ""
         self._beats = 0
         self._armed = False
         self._greeted = False
@@ -532,7 +532,7 @@ class Watcher:
         self._pid = message["pid"]
         self._threshold, self._poll = message["threshold"], message["poll"]
         self._step = min(STEP_S, self._threshold / 10)
-        self._file, self._loop = message.get("file"), message.get("loop")
+        self._file, self._loop = message.get("file") or "", message.get("loop")
         self._take_names(message)
         try:
             if tuple(message["version"]) != (3, 12):
@@ -541,7 +541,7 @@ class Watcher:
             self._source.read(message["interp"], 8)
             self._reader = Reader(self._source, message["interp"], message["interval_us"])
             try:
-                self._check_canary(message["canary"])
+                self._check_canary(self._reader, message["canary"])
             except ReadRefused as e:
                 raise LayoutError("an address read from it is not valid") from e
             self._reader.interval = None
@@ -557,9 +557,9 @@ class Watcher:
             self._last, self._last_at = time.monotonic(), time.time()
             self._send({"t": "ready"})
 
-    def _check_canary(self, canary: dict) -> None:
+    def _check_canary(self, reader: Reader, canary: dict) -> None:
         for _ in range(20):
-            shot = self._reader.snapshot()
+            shot = reader.snapshot()
             row = next((r for r in shot["threads"] if r["ident"] == canary["ident"]), None)
             if row is None:
                 raise LayoutError("a thread that runs was not found")
@@ -575,7 +575,7 @@ class Watcher:
         if isinstance(message.get("names"), list):
             self._names = {row[0]: (row[1], row[2]) for row in message["names"]}
 
-    def _name(self, row: dict) -> tuple:
+    def _name(self, row: dict) -> tuple[object, object]:
         """(name, daemon) of the thread *row* of a snapshot, (None, None) if unknown."""
         return self._names.get(row["native"], (None, None))
 
@@ -647,6 +647,8 @@ class Watcher:
     def _sample_gil(self, now: float) -> None:
         """Keep the time over which the GIL record has been the same, and the CPU
         time its holder used in it."""
+        if self._reader is None or self._source is None:
+            return
         try:
             state = self._reader.gil()
             if self._hold is None or self._hold["state"] != state:
@@ -671,6 +673,8 @@ class Watcher:
             self._longest = hold
 
     def _take_snapshot(self, away: float) -> None:
+        if self._reader is None or self._source is None:
+            return
         self._freeze = {"id": f"{self._pid}-{int(self._last_at * 1000)}",
                         "at": self._last_at, "mono": self._last}
         began = time.monotonic()
@@ -757,7 +761,7 @@ class Watcher:
     def _server_gone(self) -> None:
         """Note the server's end after a snapshot that no sign of life followed, and
         wait until everything is on disk."""
-        if self._open_snapshot and self._source.ended(3.0):
+        if self._open_snapshot and self._source is not None and self._source.ended(3.0):
             after = time.monotonic() - self._open_snapshot
             self._write_file(f"===== LOCALM FREEZE SNAPSHOT: the server process ended "
                              f"{after:.0f} s after this snapshot (pid {self._pid}, "

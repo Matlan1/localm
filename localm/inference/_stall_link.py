@@ -134,6 +134,7 @@ class HelperLink:
         self._file: Optional[str] = None
         self._proc: Optional[subprocess.Popen] = None
         self._canary: Optional[_Canary] = None
+        self._to = self._from = -1   # the pipes' file descriptors, valid while _proc is set
         self._out = b""
         self._in = b""
         self._silent = 0
@@ -182,8 +183,11 @@ class HelperLink:
             else:
                 self._proc = subprocess.Popen([python, "-I", "-S", script, "--detach"],
                                               **options)
-            os.set_blocking(self._proc.stdin.fileno(), False)
-            os.set_blocking(self._proc.stdout.fileno(), False)
+            if self._proc.stdin is None or self._proc.stdout is None:
+                raise OSError("the freeze helper has no pipes")
+            self._to, self._from = self._proc.stdin.fileno(), self._proc.stdout.fileno()
+            os.set_blocking(self._to, False)
+            os.set_blocking(self._from, False)
             self._names = _name_rows(names)
             self.reason = "the freeze helper is still starting"
         except Exception as e:
@@ -193,6 +197,8 @@ class HelperLink:
     def _greet(self, pid: int) -> None:
         """The helper runs as process *pid*: record it, let it read this process and
         send it what its start check needs."""
+        if self._proc is None:
+            return
         try:
             if sys.platform != "win32":
                 from localm import procs
@@ -227,7 +233,8 @@ class HelperLink:
             return
         for pipe in (proc.stdin, proc.stdout):
             try:
-                pipe.close()
+                if pipe is not None:
+                    pipe.close()
             except OSError:
                 logger.debug("freeze helper: a pipe did not close", exc_info=True)
         pid, entry = self.pid, self._entry
@@ -259,10 +266,9 @@ class HelperLink:
         if self._proc is None:
             return
         self._out += json.dumps(message).encode("ascii") + b"\n"
-        fd = self._proc.stdin.fileno()
         try:
             while self._out:
-                n = os.write(fd, self._out[:2048])
+                n = os.write(self._to, self._out[:2048])
                 self._out = self._out[n:]
         except BlockingIOError:
             if len(self._out) > 1 << 20:
@@ -300,7 +306,7 @@ class HelperLink:
         out: list = []
         while self._proc is not None:
             try:
-                data = os.read(self._proc.stdout.fileno(), 1 << 16)
+                data = os.read(self._from, 1 << 16)
             except BlockingIOError:
                 break
             except OSError:
