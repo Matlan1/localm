@@ -72,6 +72,11 @@ _CONSOLE_HOSTS = frozenset({"conhost.exe", "openconsole.exe"})
 #: The browser process of localm's own app window.
 _APP_WINDOW = "msedgewebview2.exe"
 _POSIX_GRACE_S = 5.0
+#: The module of the process that ends what the coder's MCP servers started once the
+#: coder has ended.
+WATCHER_MODULE = "localm.plugins.coder.mcp_watch"
+#: How long :func:`end_others` leaves that process to do so once nothing else is left.
+_WATCHER_GRACE_S = 5.0
 #: How long a file that cannot be read is tried again.
 _PATIENCE_S = 2.0
 
@@ -1333,7 +1338,10 @@ def end_others(install=None, *, timeout: float = 20.0,
     localm command that waits for this one among them), what this one started, and
     *spare* (entries or pids, or a function that gets the entries of all running processes,
     oldest first, and says which). What any other spared process started is not spared.
-    Watchdogs end first. A process that starts meanwhile is
+    Watchdogs end first. An MCP process watcher (:data:`WATCHER_MODULE`) is left to do
+    its work and end by itself; it is ended only if it still runs
+    :data:`_WATCHER_GRACE_S` after everything else has gone, or through most of
+    *timeout*. A process that starts meanwhile is
     ended as well, unless its starter was ended in the same moment and it has no file:
     then nothing names it. A process whose file cannot be read is waited for through most
     of *timeout* and then ended alone: what it started may be a program of the user.
@@ -1347,7 +1355,7 @@ def end_others(install=None, *, timeout: float = 20.0,
     install = os.fspath(install or root())
     if not _folder(install)[0]:
         return []
-    begun = time.monotonic()
+    begun = quiet = time.monotonic()
     asked: dict = {}
     me = os.getpid()
     while True:
@@ -1362,8 +1370,16 @@ def end_others(install=None, *, timeout: float = 20.0,
             spared.update(_starters(pid, install, table))
         rest = [e for e in entries if e.pid not in spared]
         now = time.monotonic()
+        # A watcher and the venv program that ends it when it is ended.
+        held = {e.pid for e in rest if e.purpose == WATCHER_MODULE}
+        for pid in tuple(held):
+            held.update(_starters(pid, install, table))
+        if any(e.pid not in held for e in rest):
+            quiet = now
+        if now - quiet >= _WATCHER_GRACE_S or now - begun >= 0.7 * timeout:
+            held = set()
         for entry in sorted(rest, key=lambda e: "watchdog" not in e.purpose):
-            if entry.users is None and now - begun < 0.7 * timeout:
+            if entry.pid in held or (entry.users is None and now - begun < 0.7 * timeout):
                 continue
             first = asked.setdefault(entry.key, now)
             _end(entry, now - first >= _POSIX_GRACE_S)

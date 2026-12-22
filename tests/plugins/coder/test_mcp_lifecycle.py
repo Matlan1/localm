@@ -595,3 +595,75 @@ def test_a_watcher_that_died_is_replaced_and_told_everything_again(monkeypatch):
     watcher.forget(2222)
     assert len(made) == 3
     assert made[2].stdin.lines == ["root 1111 10 0", "member 1111 1112 11"]
+
+
+# ------------------------------------------------------------------ #
+#  The update program ends a coder that has a server                 #
+# ------------------------------------------------------------------ #
+
+CODER_WITH_A_CRASHED_SERVER = textwrap.dedent("""\
+    import json, os, pathlib, sys, time
+    from localm import procs
+    from localm.plugins.coder.mcp import pooled_server
+
+    state = pathlib.Path(sys.argv[2])
+    spec = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+    assert not pooled_server("s", spec, state).call_tool("go", {}).ok
+    while not any(e.purpose == procs.WATCHER_MODULE
+                  for e in procs.descendants(procs.current())):
+        time.sleep(0.05)
+    (state / "ready").write_text(str(os.getpid()), encoding="utf-8")
+    time.sleep(120)
+""")
+
+# What an update runs, limited to the processes named on the command line.
+UPDATE_ENDER = textwrap.dedent("""\
+    import json, sys
+    from localm import procs
+
+    targets = {int(p) for p in sys.argv[1].split(",")}
+    ended, real = [], procs._end
+    procs._end = lambda entry, force: (ended.append(entry.pid), real(entry, force))
+    left = procs.end_others(
+        timeout=20.0, spare=lambda entries: [e for e in entries if e.pid not in targets])
+    print(json.dumps({"left": [e.pid for e in left if e.pid in targets], "ended": ended}))
+""")
+
+
+def test_an_update_lets_the_watcher_end_what_a_crashed_server_left(tmp_path):
+    psutil = pytest.importorskip("psutil")
+    spec_file = tmp_path / "spec.json"
+    spec_file.write_text(json.dumps(_spec(tmp_path, "crash_with_child")), encoding="utf-8")
+    ender_file = tmp_path / "ender.py"
+    ender_file.write_text(UPDATE_ENDER, encoding="utf-8")
+    with open(tmp_path / "coder.log", "wb") as log:
+        coder = subprocess.Popen(
+            [sys.executable, "-P", "-c", CODER_WITH_A_CRASHED_SERVER,
+             str(spec_file), str(tmp_path)],
+            stdout=log, stderr=log, creationflags=_NO_WINDOW)
+    child, tree = None, []
+    try:
+        pid = int(_wait_for(tmp_path / "ready"))
+        child = _child_key(tmp_path)
+        tree = [psutil.Process(pid), *psutil.Process(pid).children(recursive=True)]
+        watchers = {p.pid for p in tree if procs.WATCHER_MODULE in p.cmdline()}
+        assert watchers, "no watcher below the coder"
+        done = subprocess.run(
+            [sys.executable, str(ender_file),
+             ",".join(str(t) for t in {coder.pid, *(p.pid for p in tree)})],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90,
+            creationflags=_NO_WINDOW)
+        assert done.returncode == 0, done.stdout + done.stderr
+        said = json.loads(done.stdout.strip().splitlines()[-1])
+        assert said["left"] == []
+        assert not watchers & set(said["ended"]), "the watcher was ended, not left to finish"
+        assert _gone(child), "what the crashed server left outlived the update"
+        assert not psutil.wait_procs(tree, timeout=10)[1], "a process of the coder still runs"
+    finally:
+        coder.kill()
+        coder.wait(timeout=10)
+        for p in tree:
+            if p.is_running():
+                p.kill()
+        if child:
+            _end(child)
