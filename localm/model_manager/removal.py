@@ -143,6 +143,7 @@ _DOWNLOADED = ("hf:", "civitai:", "http://", "https://", "setup-embeddings")
 def is_ours(path: Path, reg: Optional[dict] = None) -> bool:
     """Whether localm put the model *path* into the models folder, by what the list says:
     an entry (also of a kept model) names a download as its source or carries ``placed``.
+    ``placed`` False says that a pull found files localm had not written.
     A projector counts too when localm brought it in with its model or recorded where it
     downloaded it from. A model the
     scan only found there is not."""
@@ -152,7 +153,8 @@ def is_ours(path: Path, reg: Optional[dict] = None) -> bool:
     for entry in [*reg.values(), *(r["entry"] for r in model_store.kept_models(reg).values())]:
         if not isinstance(entry, dict):
             continue
-        loaded = str(entry.get("source", "")).startswith(_DOWNLOADED)
+        loaded = (entry.get("placed") is not False
+                  and str(entry.get("source", "")).startswith(_DOWNLOADED))
         for key, ours in (("path", loaded or entry.get("placed") is True),
                             ("mmproj", entry.get("mmproj_placed") is True)):
             there = _mm._entry_path(entry, key) if ours else None

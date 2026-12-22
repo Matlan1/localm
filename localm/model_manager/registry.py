@@ -2845,6 +2845,17 @@ def mark_placed(paths: Iterable[Path]) -> None:
         logger.warning("could not record which models localm put into the models folder: %s", e)
 
 
+def mark_found(path: Path) -> None:
+    """Set ``placed`` to False on every entry of the model *path*: a pull found files there
+    that localm did not write, so the download named as its source does not make the model
+    localm's own (:func:`removal.is_ours`). An entry marked as placed keeps that."""
+    def _apply(reg: dict) -> None:
+        for n in find_aliases_by_path(path, reg):
+            if isinstance(reg.get(n), dict) and reg[n].get("placed") is not True:
+                reg[n]["placed"] = False
+    _mm.update_registry(_apply)
+
+
 def record_files(folder: Path, names: Sequence[str]) -> None:
     """Store *names* (relative to *folder*) as the files of every model registered as
     *folder*: the repository's own list, for a model that was downloaded."""

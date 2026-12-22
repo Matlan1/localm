@@ -1645,6 +1645,28 @@ def _revision_record_differs(model_name: str, revision: "Optional[HfRevision]") 
 
 
 
+@contextlib.contextmanager
+def _files_found(dest: Path, found: bool):
+    """Around registering the model *dest*, with *found* True when the pull did not write
+    all of its files itself: unless *dest* is localm's own already, its entries then say so
+    (``registry.mark_found``)."""
+    from .removal import is_ours
+    foreign = found and not is_ours(dest)
+    yield
+    if foreign:
+        _mm.mark_found(dest)
+
+
+def _claim_is_ours(dest: Path) -> bool:
+    """True when the marker of an unfinished download in *dest* says that localm wrote every
+    file there."""
+    try:
+        claim = json.loads((dest / _SNAPSHOT_CLAIM).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(claim, dict) and claim.get("found") is not True
+
+
 def _snapshot_claim_held_by_other(dest: Path, repo_id: str,
                                   revision: "Optional[HfRevision]"
                                   ) -> "Optional[tuple[str, Optional[str]]]":
@@ -2989,15 +3011,15 @@ def _pull_gguf_file_locked(
             mmproj_path = _mmproj_for_registration(
                 reg_type, repo_id, filename, base_dir, dest_dir, mmproj_spec,
                 pinned_revision=revision is not None)
-            registered = _mm._register_with_dedup(model_name, dest, f"hf:{repo_id}",
-                                 digest=verify_digest, model_type=reg_type,
-                                 mmproj=mmproj_path, architecture=gguf_meta.get("architecture"),
-                                 expert_count=gguf_meta.get("expert_count"),
-                                 refresh=_revision_record_differs(model_name, revision)
-                                 or (bool(verify_digest)
-                                     and _entry_has_no_source(model_name, dest)),
-                                 type_user_set=type_user_set,
-                                 **_register_revision(revision))
+            with _files_found(dest, True):
+                registered = _mm._register_with_dedup(
+                    model_name, dest, f"hf:{repo_id}",
+                    digest=verify_digest, model_type=reg_type,
+                    mmproj=mmproj_path, architecture=gguf_meta.get("architecture"),
+                    expert_count=gguf_meta.get("expert_count"),
+                    refresh=_revision_record_differs(model_name, revision)
+                    or (bool(verify_digest) and _entry_has_no_source(model_name, dest)),
+                    type_user_set=type_user_set, **_register_revision(revision))
             return _kept_user_type(registered, type_user_set)
         return True
 
@@ -3245,8 +3267,9 @@ def _pull_gguf_file_locked(
         # Registered before the projector is fetched, so stopping that download
         # leaves a registered model. See
         # test_stopping_the_projector_download_leaves_the_model_registered.
-        _register_download(model_name, dest, f"hf:{repo_id}", verify_digest, reg_type,
-                           gguf_meta, type_user_set, **_register_revision(revision))
+        with _files_found(dest, len(missing) < len(all_parts)):
+            _register_download(model_name, dest, f"hf:{repo_id}", verify_digest, reg_type,
+                               gguf_meta, type_user_set, **_register_revision(revision))
         mmproj_path = _mmproj_for_registration(
             reg_type, repo_id, filename, base_dir, dest_dir, mmproj_spec,
             pinned_revision=revision is not None)
@@ -4050,10 +4073,12 @@ def _pull_hf_snapshot_locked(
         from . import pending_pulls
         pending_pulls.note_snapshot_complete(dest, repo_id,
                                              revision.ref if revision else None)
-        registered = _mm._register_with_dedup(
-            model_name, dest, f"hf:{repo_id}",
-            model_type=model_type if type_user_set else _resolve_snapshot_type(dest, model_type),
-            type_user_set=type_user_set, refresh=ours, **_register_revision(revision))
+        with _files_found(dest, not _claim_is_ours(dest)):
+            registered = _mm._register_with_dedup(
+                model_name, dest, f"hf:{repo_id}",
+                model_type=model_type if type_user_set
+                else _resolve_snapshot_type(dest, model_type),
+                type_user_set=type_user_set, refresh=ours, **_register_revision(revision))
         if not registered:
             console.print(
                 f"[yellow]{escape(repo_id)} is in {escape(str(dest))}, but could not "
@@ -4200,11 +4225,14 @@ def _pull_hf_snapshot_locked(
 
     _mm.ensure_dirs()
     from ..storekit import atomic_write
+    from .removal import is_ours
     created = not dest.exists()
+    found = (keep_until_complete and not _claim_is_ours(dest) and not is_ours(dest)
+             and not set(names) <= set(staged))
     dest.mkdir(parents=True, exist_ok=True)
     try:
         atomic_write(dest / _SNAPSHOT_CLAIM,
-                     json.dumps({"repo": repo_id,
+                     json.dumps({"repo": repo_id, "found": found,
                                  "revision": revision.ref if revision else None}))
     except OSError as e:
         console.print(
@@ -4292,10 +4320,11 @@ def _pull_hf_snapshot_locked(
     # DIFFERENT path (dest may not have existed, so that block never ran).
     # _register_with_dedup can decline in that case, non-interactively, and by
     # then the download has written real bytes to disk.
-    registered = _mm._register_with_dedup(
-        model_name, dest, f"hf:{repo_id}",
-        model_type=model_type if type_user_set else _resolve_snapshot_type(dest, model_type),
-        refresh=True, type_user_set=type_user_set, **_register_revision(revision))
+    with _files_found(dest, found):
+        registered = _mm._register_with_dedup(
+            model_name, dest, f"hf:{repo_id}",
+            model_type=model_type if type_user_set else _resolve_snapshot_type(dest, model_type),
+            refresh=True, type_user_set=type_user_set, **_register_revision(revision))
     if not registered:
         # TAG-INJECTION site: repo_id/dest sit directly inside the OPEN
         # [yellow]...[/yellow] tag. model_name is _sanitize_name()-derived and
@@ -5232,10 +5261,11 @@ def _register_present_url_file(url: str, name: str, dest: Path,
         return False
     meta = _mm.gguf_registry_metadata(dest)
     reg_type = _detected_file_type(dest, model_type, type_is_auto, meta.get("architecture"))
-    registered = _mm._register_with_dedup(
-        name, dest, url, digest=digest, model_type=reg_type, type_user_set=type_user_set,
-        architecture=meta.get("architecture"), expert_count=meta.get("expert_count"),
-        refresh=bool(recorded) and _entry_has_no_source(name, dest))
+    with _files_found(dest, not recorded):
+        registered = _mm._register_with_dedup(
+            name, dest, url, digest=digest, model_type=reg_type, type_user_set=type_user_set,
+            architecture=meta.get("architecture"), expert_count=meta.get("expert_count"),
+            refresh=bool(recorded) and _entry_has_no_source(name, dest))
     if registered:
         _unlink_quiet(_part_record_path(part_file))
     return _kept_user_type(registered, type_user_set)
@@ -6079,11 +6109,11 @@ def _pull_civitai_file(
                 console.print(f"[dim]{held}{_civitai_next_step(others)}[/dim]")
                 return False
         if register:
-            return _kept_user_type(
-                _mm._register_with_dedup(model_name, dest, resolved.source_tag,
-                                         digest=verify_digest, model_type=reg_type,
-                                         type_user_set=type_user_set),
-                type_user_set)
+            with _files_found(dest, True):
+                registered = _mm._register_with_dedup(
+                    model_name, dest, resolved.source_tag, digest=verify_digest,
+                    model_type=reg_type, type_user_set=type_user_set)
+            return _kept_user_type(registered, type_user_set)
         return True
 
     if dest.exists() and not redownload:

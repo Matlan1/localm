@@ -730,6 +730,77 @@ def test_a_projector_brought_in_with_its_model_goes_with_it(linked, tmp_path):
     assert list(linked.rglob("*.gguf")) == []
 
 
+def _hub(monkeypatch) -> list:
+    from tests.test_cached_download_reverify import _snapshot_hub
+    downloaded: list = []
+    _snapshot_hub(monkeypatch, downloaded)
+    monkeypatch.setenv("LOCALM_NET_MODE", "allow")
+    return downloaded
+
+
+def _found_repo(linked) -> Path:
+    from tests.test_cached_download_reverify import CONFIG, GOOD_WEIGHTS
+    folder = linked / "snap"
+    folder.mkdir()
+    (folder / "config.json").write_bytes(CONFIG)
+    (folder / "model.safetensors").write_bytes(GOOD_WEIGHTS)
+    return folder
+
+
+def test_a_key_that_is_not_the_owners_cannot_make_a_found_model_deletable(linked, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from localm import auth, scopes
+    from localm.plugins.gui.web import attach_gui
+    folder = _found_repo(linked)
+    downloaded = _hub(monkeypatch)
+    mm._register("snap", folder)
+    before = everything(linked)
+    ran = []
+
+    def start_cli(_self, _kind, args, **_kw):
+        result = CliRunner().invoke(cli_main, list(args))
+        ran.append((args[0], result.exit_code, result.output))
+        return type("Job", (), {"id": "j"})()
+    monkeypatch.setattr("localm.jobmanager.JobManager.start_cli", start_cli)
+
+    async def switch(_name):
+        return {}
+    auth.set_api_key(auth.generate_key())
+    key = auth.create_key("scoped", [scopes.MODELS_READ, scopes.MODELS_WRITE],
+                          allow_privileged=True)["key"]
+    app = FastAPI()
+    attach_gui(app, self_url="http://127.0.0.1:9/v1", switch_model=switch, active_model=lambda: "")
+    with TestClient(app, headers={"Authorization": f"Bearer {key}"}) as c:
+        for url, body in (("remove", {"model": "snap"}), ("pull", {"spec": "o/r", "name": "snap"}),
+                          ("remove", {"model": "snap", "delete_files": True})):
+            assert c.post(f"/api/models/{url}", json=body).status_code == 200
+    assert everything(linked) == before and downloaded == []
+    assert [(what, code) for what, code, _out in ran] == [("rm", 0), ("pull", 0), ("rm", 0)], ran
+    assert model_store.read()["kept"]["snap"]["entry"]["source"] == "hf:o/r"
+
+
+def test_a_model_localm_downloaded_stays_its_own_when_it_is_pulled_again(linked, monkeypatch):
+    downloaded = _hub(monkeypatch)
+    assert mm._pull_hf_snapshot("o/r", "snap") and downloaded == ["o/r"]
+    assert rm("snap").exit_code == 0
+    assert mm._pull_hf_snapshot("o/r", "snap") and downloaded == ["o/r"]
+    assert rm("snap", "--delete-files").exit_code == 0
+    assert not (linked / "snap").exists()
+
+
+def test_a_pull_that_wrote_only_some_of_the_files_does_not_own_the_model(linked, monkeypatch):
+    from tests.test_cached_download_reverify import DAMAGED_WEIGHTS, GOOD_WEIGHTS
+    folder = _found_repo(linked)
+    downloaded = _hub(monkeypatch)
+    (folder / "model.safetensors").write_bytes(DAMAGED_WEIGHTS)
+    assert mm._pull_hf_snapshot("o/r", "snap") and downloaded == ["o/r"]
+    assert (folder / "model.safetensors").read_bytes() == GOOD_WEIGHTS
+    assert mm.load_registry()["snap"]["placed"] is False
+    rm("snap", "--delete-files")
+    assert (folder / "config.json").exists() and (folder / "model.safetensors").exists()
+
+
 def test_marking_all_models_covers_what_is_there_now_and_nothing_later(linked):
     listed, kept = gguf(linked / "a" / "listed.gguf"), gguf(linked / "b" / "kept.gguf")
     mm.sync_models_dir(backfill_mmproj=False)
