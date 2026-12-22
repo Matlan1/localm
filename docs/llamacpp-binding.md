@@ -45,7 +45,7 @@
 The loader resolves the native binary directory from project-local locations
 only - never a sibling folder elsewhere on disk - in this order:
 
-1. `LLAMA_CPP_LIB` environment variable (explicit path to `llama.dll`, for
+1. `LLAMA_CPP_LIB` environment variable (the path of `llama.dll` or of its folder, for
    one-off use)
 2. the `binary_dir` config key in `<data dir>/config.json`
 3. the `localm-llama-runtime` wheel bundled in this venv, populated by

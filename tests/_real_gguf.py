@@ -15,7 +15,6 @@ pins that contract and fails on any file that wraps those calls itself.
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Optional
 
@@ -24,18 +23,14 @@ import pytest
 
 def native_runtime_lib_path() -> Optional[Path]:
     """The provisioned native llama library file, or None when no candidate
-    directory holds it. Looks in exactly the places ``load_lib()`` looks
-    (``runtime_binary_dir()``, then the parent of an explicit ``LLAMA_CPP_LIB``)
+    directory holds it. Looks where ``load_lib()`` looks (``runtime_binary_dir()``)
     and checks only that the file exists. Loads nothing."""
     from localm.inference.backends.llamacpp._loader import (
         lib_filename, runtime_binary_dir)
     name = lib_filename()
     binary_dir = runtime_binary_dir()
     if binary_dir is None:
-        explicit = os.environ.get("LLAMA_CPP_LIB")
-        if not explicit:
-            return None
-        binary_dir = Path(explicit).parent
+        return None
     lib_path = binary_dir / name
     try:
         present = lib_path.is_file()

@@ -302,7 +302,7 @@ def runtime_in_use() -> dict:
     else read from the ggml library names (None when not identifiable). Never
     raises."""
     try:
-        from localm.inference.backends.llamacpp._loader import runtime_binary_dir
+        from localm.inference.backends.llamacpp._loader import explicit_lib_dir, runtime_binary_dir
         d = runtime_binary_dir()
     except Exception as e:
         logger.debug("runtime_in_use: could not resolve the runtime dir: %s", e)
@@ -317,10 +317,7 @@ def runtime_in_use() -> dict:
         same_as_target = False
     if not same_as_target:
         explicit = os.environ.get("LLAMA_CPP_LIB")
-        explicit_dir = None
-        if explicit:
-            p = Path(explicit)
-            explicit_dir = p.parent if p.suffix else p
+        explicit_dir = explicit_lib_dir(explicit) if explicit else None
         source = "LLAMA_CPP_LIB" if explicit_dir is not None and explicit_dir == d else "binary_dir"
     marker = _sl._provisioned_backend(d)
     backend = marker if marker not in (None, "custom") else (_backend_from_files(d) or marker)

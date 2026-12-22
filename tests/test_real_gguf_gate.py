@@ -22,6 +22,7 @@ import pytest
 from huggingface_hub.errors import (
     HfHubHTTPError, LocalEntryNotFoundError, XetDownloadError)
 
+from localm import config, runtime_location
 from localm.inference.backends.llamacpp import _loader
 from tests import _real_gguf
 from tests import conftest as _conftest
@@ -67,12 +68,12 @@ def test_lib_path_is_none_when_binary_dir_lacks_the_file(monkeypatch, tmp_path):
 
 
 def test_lib_path_honours_explicit_override_parent(monkeypatch, tmp_path):
-    """Mirrors load_lib(): with no resolvable binary dir, the parent of
-    LLAMA_CPP_LIB is tried, and the platform library name is what must exist
-    there."""
+    """The folder of the file LLAMA_CPP_LIB names is looked in, and the platform
+    library name is what must exist there."""
     lib = tmp_path / _loader.lib_filename()
     lib.write_bytes(b"")
-    monkeypatch.setattr(_loader, "runtime_binary_dir", lambda: None)
+    monkeypatch.setattr(config, "load_config", lambda *a, **k: {})
+    monkeypatch.setattr(runtime_location, "provisioned_lib_dir", lambda: None)
     monkeypatch.setenv("LLAMA_CPP_LIB", str(tmp_path / "whatever.so"))
     assert native_runtime_lib_path() == lib
     lib.unlink()
