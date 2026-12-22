@@ -34,6 +34,7 @@ def card(monkeypatch):
     monkeypatch.setattr(_card_usage, "adapter_pci_addresses", lambda: state["addresses"])
     monkeypatch.setattr(_card_usage, "_dedicated_by_adapter", lambda: state["dedicated"])
     monkeypatch.setattr(_card_usage, "_addresses", {})
+    monkeypatch.setattr(_card_usage, "_listed", frozenset())
     return state
 
 
@@ -101,9 +102,55 @@ def test_an_adapter_seen_for_the_first_time_is_listed_again(card):
     assert got["free"] == CARD - 4 * GIB
 
 
-def _loader_stub(devices, mem=(RAW, CARD)):
+def test_a_full_card_still_reads_as_measured(card):
+    card["rows"][0]["dedicated"] = CARD + GIB
+    [got] = _card_usage.count_every_process([_device()])
+    assert got["free"] == 1 and got["counted"] is True
+
+
+def test_a_card_whose_dedicated_memory_cannot_be_read_is_not_counted(card):
+    card["dedicated"] = {}
+    [got] = _card_usage.count_every_process([_device()])
+    assert got["free"] == RAW and got["counted"] is False
+
+
+def test_an_adapter_with_no_dedicated_memory_counts_its_shared_usage(card):
+    card["dedicated"]["a"] = 0
+    [got] = _card_usage.count_every_process([_device(free=CARD)])
+    assert got["free"] == CARD - 3 * GIB
+
+
+def test_an_adapter_without_a_pci_address_is_not_listed_again(card, monkeypatch):
+    card["rows"].append({"luid": "software", "dedicated": 0, "shared": 0})
+    listings = []
+    monkeypatch.setattr(_card_usage, "adapter_pci_addresses",
+                        lambda: listings.append(1) or card["addresses"])
+    for _ in range(3):
+        _card_usage.count_every_process([_device()])
+    assert len(listings) == 1
+
+
+def _loader_stub(devices, mem=(RAW, CARD), who=("Vulkan0", "0000:2d:00.0")):
     return SimpleNamespace(native_device_inventory=lambda: devices,
-                           gpu_memory=lambda: mem)
+                           gpu_memory=lambda: mem, single_gpu_identity=lambda: who)
+
+
+def test_a_memory_request_takes_no_second_memory_query(card, monkeypatch):
+    monkeypatch.setattr(_vram_probe.sys, "platform", "win32")
+
+    def inventory():
+        raise AssertionError("the inventory queries device memory")
+    stub = _loader_stub([_device()])
+    stub.native_device_inventory = inventory
+    assert _vram_probe._memory_reply(stub) == f"{CARD - 2 * GIB} {CARD}"
+
+
+@pytest.mark.parametrize("name", ["ROCm0", "CUDA0"])
+def test_a_memory_request_of_another_runtime_reads_no_counter(card, monkeypatch, name):
+    monkeypatch.setattr(_vram_probe.sys, "platform", "win32")
+    card["rows"][0]["dedicated"] = 15 * GIB
+    stub = _loader_stub([], who=(name, "0000:2d:00.0"))
+    assert _vram_probe._memory_reply(stub) == f"{RAW} {CARD}"
 
 
 def test_the_daemons_two_replies_are_both_corrected(card, monkeypatch):

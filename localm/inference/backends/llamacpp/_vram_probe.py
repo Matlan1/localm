@@ -140,21 +140,21 @@ def _device_inventory(loader) -> Optional[list]:
 
 def _memory_reply(loader) -> Optional[str]:
     """The reply to a memory request: "<free_bytes> <total_bytes>", with
-    " uncounted" added when a Vulkan figure holds only this process's own use,
-    or None when ``loader.gpu_memory()`` cannot answer."""
+    " uncounted" added when a Vulkan figure could not be corrected for what
+    every process holds, or None when ``loader.gpu_memory()`` cannot answer."""
     mem = loader.gpu_memory()
     if mem is None:
         return None
     free, total = int(mem[0]), int(mem[1])
     note = ""
-    if sys.platform == "win32":
-        devs = loader.native_device_inventory() or []
-        if len(devs) == 1:
-            from localm.inference.backends.llamacpp._card_usage import count_every_process
-            one = count_every_process([{**devs[0], "free": free, "total": total}])[0]
-            free = int(one["free"])
-            if one.get("counted") is False:
-                note = " uncounted"
+    who = loader.single_gpu_identity() if sys.platform == "win32" else None
+    if who:
+        from localm.inference.backends.llamacpp._card_usage import count_every_process
+        one = count_every_process([{"name": who[0], "device_id": who[1],
+                                    "free": free, "total": total}])[0]
+        free = int(one["free"])
+        if one.get("counted") is False:
+            note = " uncounted"
     return f"{free} {total}{note}"
 
 

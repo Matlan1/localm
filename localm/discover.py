@@ -4015,15 +4015,15 @@ def resolve_auto_split_ratios(config: Optional[dict] = None, *,
       branch REQUIRES every configured device's ``free_scope`` to be
       :data:`FREE_SCOPE_DEVICE` before trusting the proportion, unlike
       ``gpu_split_shortfall``'s refuse-only use of the identical reading.
-      :func:`native_gpu_devices` carries no such tag. Nothing establishes
-      that ggml-vulkan's or ggml-sycl's own ``ggml_backend_dev_memory`` query
-      is cross-process blind, so the opaque-index-space branch (vulkan or
-      sycl only - see :func:`_native_gpu_index_space_is_opaque`) is left
-      UNGATED on scope. On Windows with an AMD ROCm/HIP build that same kind
-      of query IS cross-process blind (see the module docstring of
-      ``localm.gpu_usage``), which is exactly why a HIP backend must never
-      join this branch without the same scope gate the ``list_gpus()``
-      branch enforces.
+      :func:`native_gpu_devices` carries no such tag. A Vulkan reading on
+      Windows is corrected for what every process holds by the probe daemon
+      (``_card_usage``); the opaque-index-space branch (vulkan or sycl only -
+      see :func:`_native_gpu_index_space_is_opaque`) is left UNGATED on scope,
+      for a corrected reading, an uncounted one and a SYCL one alike. On
+      Windows with an AMD ROCm/HIP build the ggml query IS cross-process blind
+      (see the module docstring of ``localm.gpu_usage``), so a HIP backend
+      must never join this branch without the same scope gate the
+      ``list_gpus()`` branch enforces.
 
     A device reporting 0 bytes free keeps a tiny positive share (1-byte
     floor) instead of a 0.0 ratio: ``resolve_gpu_split`` discards the WHOLE

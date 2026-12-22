@@ -1332,6 +1332,30 @@ def gpu_memory() -> Optional[tuple]:
     return (int(free.value), int(total.value))
 
 
+def single_gpu_identity() -> Optional[tuple[str, str]]:
+    """``(ggml device name, lower-case PCI bus id or "")`` of the device
+    gpu_memory() reads, after a gpu_memory() that answered; None before one or
+    when the name cannot be read. Queries no memory. Never raises."""
+    cache = _gpu_mem_cache
+    if _loaded_lib is None or not isinstance(cache, tuple):
+        return None
+    dev = cache[0]
+    try:
+        handles = _ggml_dev_handles()
+        name_fn = _ggml_sym(handles, "ggml_backend_dev_name")
+        if name_fn is None:
+            return None
+        name_fn.restype = ctypes.c_char_p
+        name_fn.argtypes = [ctypes.c_void_p]
+        raw = name_fn(dev)
+        if not raw:
+            return None
+        return raw.decode("utf-8", "replace"), _device_pci_id(handles, dev) or ""
+    except Exception as e:
+        logger.debug("ggml device identity could not be read (%s)", type(e).__name__)
+        return None
+
+
 _ISOLATED_PROBE_TIMEOUT = 5.0     # per-QUERY timeout against the running daemon
 # First query after a (re)spawn pays a cold DLL load, so it gets a much larger
 # budget than a query against an already-running daemon.
@@ -1410,15 +1434,15 @@ _uncounted_warned = False
 
 def _warn_uncounted() -> None:
     """One WARNING per process that a Vulkan free-memory reading does not count
-    what other programs hold."""
+    what other programs and loaded models hold."""
     global _uncounted_warned
     if _uncounted_warned:
         return
     _uncounted_warned = True
     logger.warning(
-        "free video memory: what other programs hold on this Vulkan GPU could not be "
-        "read from Windows, so only LocaLM's own use is counted and a model may be "
-        "placed past what is free.")
+        "free video memory: what other programs and LocaLM's loaded models hold on "
+        "this Vulkan GPU could not be read from Windows, so it is not counted and a "
+        "model may be placed past what is free.")
 
 
 def gpu_memory_isolated() -> Optional[tuple]:

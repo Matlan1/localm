@@ -16,8 +16,10 @@ from typing import Optional
 # dedicated memory computes in memory it shares with the system.
 SHARED_MEMORY_RATIO = 2
 
-# ``{adapter LUID: (bus, device, function)}`` as last listed.
+# ``{adapter LUID: (bus, device, function)}`` as last listed, and the LUIDs the
+# counters named at that listing.
 _addresses: dict = {}
+_listed: frozenset = frozenset()
 
 
 def pci_address(device_id: str) -> Optional[tuple[int, int, int]]:
@@ -61,15 +63,17 @@ def used_by_every_process(devices: dict) -> dict:
     *devices* (``{key: (PCI id, runtime total)}``), from Windows' adapter memory
     counters of the adapter at that PCI address: its dedicated usage, plus its
     shared usage for a card that computes in shared memory
-    (:data:`SHARED_MEMORY_RATIO`). A card with no such adapter or counter is
-    left out. {} off Windows or when the counters cannot be read."""
-    global _addresses
+    (:data:`SHARED_MEMORY_RATIO`). A card with no such adapter or counter, or
+    whose adapter's dedicated memory cannot be read, is left out. {} off Windows
+    or when the counters cannot be read."""
+    global _addresses, _listed
     from localm import gpu_usage
     rows = gpu_usage.adapter_memory_usage()
     if not rows:
         return {}
-    if any(r.get("luid") not in _addresses for r in rows):
+    if any(r.get("luid") not in _listed for r in rows):
         _addresses = adapter_pci_addresses()
+        _listed = frozenset(r.get("luid") for r in rows) if _addresses else frozenset()
     dedicated = None
     used: dict = {}
     for key, (device_id, total) in devices.items():
@@ -80,8 +84,9 @@ def used_by_every_process(devices: dict) -> dict:
             continue
         if dedicated is None:
             dedicated = _dedicated_by_adapter()
-        own = sum(dedicated.get(r.get("luid"), 0) for r in mine)
-        shared = own > 0 and total > SHARED_MEMORY_RATIO * own
+        if any(r.get("luid") not in dedicated for r in mine):
+            continue
+        shared = total > SHARED_MEMORY_RATIO * sum(dedicated[r.get("luid")] for r in mine)
         used[key] = sum(int(r.get("dedicated", 0))
                         + (int(r.get("shared", 0)) if shared else 0) for r in mine)
     return used
@@ -95,7 +100,8 @@ def is_vulkan(device: dict) -> bool:
 def count_every_process(devices: list) -> list:
     """*devices* (``_loader.native_device_inventory`` entries) with, on Windows,
     each Vulkan device's ``free`` no more than its ``total`` less what every
-    process holds on it, and ``counted`` True; ``counted`` is False, and
+    process holds on it (at least 1 byte, so a full card stays a measured one),
+    and ``counted`` True; ``counted`` is False, and
     ``free`` the runtime's own figure, when that usage cannot be read. Every
     other entry, and every platform but Windows, is returned unchanged. Never
     raises."""
@@ -113,5 +119,5 @@ def count_every_process(devices: list) -> list:
     for i, (_device_id, total) in wanted.items():
         out[i]["counted"] = i in used
         if i in used:
-            out[i]["free"] = max(0, min(int(out[i].get("free") or 0), total - used[i]))
+            out[i]["free"] = max(1, min(int(out[i].get("free") or 0), total - used[i]))
     return out

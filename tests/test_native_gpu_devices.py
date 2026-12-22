@@ -37,7 +37,8 @@ GB = 1024 ** 3
 # ------------------------------------------------------------------ #
 
 def _run_daemon_main(monkeypatch, capsys, stdin_text, *, inventory, memory=(1, 2)):
-    from localm.inference.backends.llamacpp import _loader, _vram_probe
+    from localm.inference.backends.llamacpp import _card_usage, _loader, _vram_probe
+    monkeypatch.setattr(_card_usage, "count_every_process", lambda devices: devices)
     monkeypatch.setattr(_loader, "load_lib", lambda: None)
     if isinstance(inventory, Exception):
         def _raise():
