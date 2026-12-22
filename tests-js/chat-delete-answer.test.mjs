@@ -76,7 +76,7 @@ test("a delete the server answers takes the chat off the list", async () => {
   await confirmDelete(win, "Doomed");
   assert.equal(rowOf(win, "Doomed"), undefined);
   assert.ok(!server.files.has("c1"));
-  assert.deepEqual(win.__toasts, []);
+  assert.equal(win.__toasts.length, 0, win.__toasts.join(" | "));
 });
 
 test("a chat the server no longer stores leaves the list without a message", async () => {
@@ -85,7 +85,7 @@ test("a chat the server no longer stores leaves the list without a message", asy
   server.files.delete("c1");
   await confirmDelete(win, "Doomed");
   assert.equal(rowOf(win, "Doomed"), undefined);
-  assert.deepEqual(win.__toasts, []);
+  assert.equal(win.__toasts.length, 0, win.__toasts.join(" | "));
 });
 
 test("a delete the server fails keeps the chat and says so", async () => {
@@ -163,7 +163,7 @@ test("an unanswered delete leaves the chat listed and greyed, and a second click
   await drain();
   assert.equal(win.document.getElementById("modal").style.display, "none");
   assert.equal(deletes(server).length, 1);
-  assert.deepEqual(win.__toasts, []);
+  assert.equal(win.__toasts.length, 0, win.__toasts.join(" | "));
 });
 
 test("a sync while the delete is out does not call it deleted elsewhere", async () => {
@@ -178,11 +178,11 @@ test("a sync while the delete is out does not call it deleted elsewhere", async 
   await win.syncConversations();
   await drain();
   assert.ok(rowOf(win, "Doomed"));
-  assert.deepEqual(win.__toasts, []);
+  assert.equal(win.__toasts.length, 0, win.__toasts.join(" | "));
   answer({ ok: true, status: 200, headers: { get: () => null },
     json: async () => ({ status: "deleted", id: "c1" }), text: async () => "" });
   assert.ok(await waitFor(() => !rowOf(win, "Doomed")));
-  assert.deepEqual(win.__toasts, []);
+  assert.equal(win.__toasts.length, 0, win.__toasts.join(" | "));
 });
 
 test("a delete made before the first list has come reaches the server", async () => {
