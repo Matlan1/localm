@@ -56,6 +56,7 @@ def show(box):
 qt.QMessageBox.show = show
 webview.settings["ALLOW_DOWNLOADS"] = True
 went = []
+noted = {}
 if install:
     problem = appface._fix_qt_downloads()
     assert problem == "", problem
@@ -63,6 +64,7 @@ if install:
 
     def save_then_ask(view, download):
         save(view, download)
+        noted[case] = [os.path.basename(f) for _, files in appface._temp_files.values() for f in files]
         # Asked before the event loop runs again, so the file is being saved.
         if case.startswith("ask-"):
             appface._ask_before_closing(view.uid, lambda a=case: went.append(
@@ -139,7 +141,8 @@ def go():
         errors.append("driver " + type(e).__name__ + ": " + str(e))
     finally:
         with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
-            json.dump({"asked": asked, "boxes": boxes, "errors": errors, "went": went}, f)
+            json.dump({"asked": asked, "boxes": boxes, "errors": errors, "went": went,
+                       "noted": noted}, f)
         window.destroy()
 
 webview.start(go, gui="qt")
@@ -198,6 +201,9 @@ def test_the_real_window_saves_every_download(tmp_path):
     chunk = bytes((i * 31) & 255 for i in range(1 << 20))
     expected = hashlib.sha256(chunk * BIG_MIB).hexdigest()
     assert _sha(written["big/big.bin"]) == expected
+    # The file Chromium collects the data in was found while the download ran.
+    [collected] = report["noted"]["big"]
+    assert collected.startswith(".org.chromium.Chromium.")
     assert [case for case, _ in report["boxes"]] == ["unwritable", "ask-wait", "ask-quit"]
     assert "u.txt" in report["boxes"][0][1]
     assert report["boxes"][1][1] == "q.bin is still being saved."

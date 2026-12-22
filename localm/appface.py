@@ -328,7 +328,8 @@ _QT_PARTIAL_SUFFIX = ".download"
 #: How long the download handler waits for the page to name a player's file.
 _QT_PAGE_ANSWER_MS = 2000
 #: How the name of a file Chromium collects a download's data in begins. It is
-#: made in the download folder, apart from the file the user chose.
+#: made apart from the file the user chose, in the download folder, or in the
+#: system temporary folder where there is no download folder.
 _QT_TEMP_PREFIX = ".org.chromium.Chromium."
 
 
@@ -342,8 +343,9 @@ _save_failures = 0
 # thread takes it and shows the question.
 _question_wanted: list = []
 _saving_lock = threading.Lock()
-# download request -> the files Chromium collects its data in. Qt thread only,
-# and the thread that ran the window once its loop has ended.
+# download request -> (the folders Chromium may collect its data in, the files
+# noted there). Qt thread only, and the thread that ran the window once its loop
+# has ended.
 _temp_files: dict = {}
 #: How often the Qt thread looks at a cancel request and at an open question.
 _QT_WATCH_MS = 200
@@ -390,15 +392,15 @@ def _saving_done(download: Any, failed: bool) -> None:
     _temp_files.pop(download, None)
 
 
-def _open_temp_files(folder: str) -> set:
-    """The Chromium download files in *folder* that this process holds open.
+def _open_temp_files(folders: tuple) -> set:
+    """The Chromium download files in *folders* that this process holds open.
     Empty where ``/proc/self/fd`` cannot be read."""
     found: set = set()
     try:
         handles = os.listdir("/proc/self/fd")
     except OSError:
         return found
-    real = os.path.realpath(folder)
+    real = {os.path.realpath(folder) for folder in folders}
     for handle in handles:
         try:
             path = os.readlink(os.path.join("/proc/self/fd", handle))
@@ -406,28 +408,32 @@ def _open_temp_files(folder: str) -> set:
             # The handle was closed after it was listed.
             continue
         head, tail = os.path.split(path)
-        if head == real and tail.startswith(_QT_TEMP_PREFIX) and os.path.exists(path):
+        if head in real and tail.startswith(_QT_TEMP_PREFIX) and os.path.exists(path):
             found.add(path)
     return found
 
 
-def _note_temp_files(download: Any, folder: str) -> None:
-    """Remember as *download*'s the Chromium files in *folder* that are open now
-    and are not another download's."""
-    known: set = set().union(*_temp_files.values())
-    _temp_files.setdefault(download, set()).update(_open_temp_files(folder) - known)
+def _note_temp_files(download: Any, folders: tuple) -> None:
+    """Remember as *download*'s the Chromium files in *folders* that are open now
+    and are no other download's. A download that already has one gets no more."""
+    _, files = _temp_files.setdefault(download, (folders, set()))
+    if not files:
+        known: set = set().union(*(taken for _, taken in _temp_files.values()))
+        files.update(_open_temp_files(folders) - known)
 
 
 def _remove_temp_files(download: Any) -> None:
-    """Remove the files Chromium collected *download*'s data in."""
-    for path in _temp_files.pop(download, ()):
+    """Remove the files noted as *download*'s and forget them."""
+    for path in _temp_files.pop(download, ((), ()))[1]:
         _remove_partial(path)
 
 
 def _qt_cancel(download: Any) -> None:
-    """Cancel *download* from the Qt thread and remove the files its data was
+    """Cancel *download* from the Qt thread and remove the file its data was
     collected in; forget a download that no longer exists."""
-    _remove_temp_files(download)
+    if download in _temp_files:
+        _note_temp_files(download, _temp_files[download][0])
+        _remove_temp_files(download)
     try:
         download.cancel()
     except RuntimeError:
@@ -511,10 +517,10 @@ def _qt_download_message(qt: Any, window: Any, text: str) -> None:
 def _qt_save_download(qt: Any, window: Any, download: Any) -> None:
     """Ask where to save *download* and start writing it there, or cancel it.
     A download that then fails is shown in a warning box."""
-    collected_in = download.downloadDirectory()
+    folder = download.downloadDirectory()
+    collected_in = (folder, os.environ.get("TMPDIR") or "/tmp")
     _note_temp_files(download, collected_in)
     name = _qt_suggested_name(qt, download)
-    folder = collected_in
     if not os.path.isdir(folder):
         folder = os.path.expanduser("~")
     path, _ = qt.QFileDialog.getSaveFileName(
@@ -555,6 +561,8 @@ def _qt_save_download(qt: Any, window: Any, download: Any) -> None:
             if os.path.exists(partial):
                 return
         timer.stop()
+        if state == "DownloadInterrupted":
+            _remove_temp_files(download)
         _saving_done(download, state == "DownloadInterrupted")
         if not download.isFinished():
             _qt_cancel(download)
@@ -571,6 +579,7 @@ def _qt_save_download(qt: Any, window: Any, download: Any) -> None:
             # Destroyed before it finished: it counts as a save that failed.
             timer.stop()
             logger.warning("appface: a download was destroyed while it was being saved")
+            _remove_temp_files(download)
             _saving_done(download, not cancelled.is_set())
             return
         finished()
@@ -581,7 +590,6 @@ def _qt_save_download(qt: Any, window: Any, download: Any) -> None:
         if proceed is not None:
             _ask_before_closing(window.uid, proceed)
         if wanted:
-            _note_temp_files(download, collected_in)
             _qt_cancel(download)
 
     download.setDownloadDirectory(folder)
@@ -638,6 +646,7 @@ def _fix_qt_downloads() -> str:
                            type(e).__name__, getattr(e, "errno", None))
             try:
                 if download.state().name == "DownloadRequested":
+                    _temp_files.pop(download, None)
                     download.cancel()
                 _qt_download_message(qt, self, "Could not save the file.")
             except Exception as again:

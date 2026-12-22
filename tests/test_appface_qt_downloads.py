@@ -719,6 +719,15 @@ def _collected(folder, tag):
     return str(path)
 
 
+@pytest.fixture
+def held(monkeypatch, tmp_path):
+    """The files this process holds open in the download folder tmp_path."""
+    paths = []
+    monkeypatch.setattr(appface, "_open_temp_files",
+                        lambda folders: set(paths) if str(tmp_path) in folders else set())
+    return paths
+
+
 def _cancel_all(backend):
     done = []
     worker = threading.Thread(target=lambda: done.append(appface.cancel_saving(5.0)))
@@ -734,36 +743,89 @@ def _cancel_all(backend):
     assert done == [0]
 
 
-def test_a_cancel_removes_the_files_the_data_was_collected_in(backend, tmp_path, monkeypatch):
-    held = []
-    monkeypatch.setattr(appface, "_open_temp_files", lambda folder: set(held))
+def test_a_cancel_removes_each_downloads_own_file(backend, tmp_path, held):
     held.append(_collected(tmp_path, "first"))
     backend.request(_Download(tmp_path, "a.txt"))
     held.append(_collected(tmp_path, "second"))
     backend.request(_Download(tmp_path, "b.txt"))
-    assert sorted(map(sorted, appface._temp_files.values())) == [[held[0]], [held[1]]]
+    assert [sorted(files) for _, files in appface._temp_files.values()] == [[held[0]], [held[1]]]
     _cancel_all(backend)
     assert not any(os.path.exists(path) for path in held)
 
 
-def test_a_saved_download_leaves_the_record_and_another_cancel_keeps_off_its_file(
-        backend, tmp_path, monkeypatch):
-    held = []
-    monkeypatch.setattr(appface, "_open_temp_files", lambda folder: set(held))
-    held.append(_collected(tmp_path, "first"))
-    first = _Download(tmp_path, "a.txt")
-    backend.request(first)
-    first.finish("DownloadCompleted")
-    assert first not in appface._temp_files
-    held.clear()
-    backend.request(_Download(tmp_path, "b.txt"))
-    _cancel_all(backend)
-    assert (tmp_path / ".org.chromium.Chromium.first").exists()
-
-
-def test_a_refused_save_dialog_keeps_no_record(backend, tmp_path, monkeypatch):
+def test_a_file_in_the_temporary_folder_is_looked_for_too(backend, tmp_path, monkeypatch):
+    looked = []
     monkeypatch.setattr(appface, "_open_temp_files",
-                        lambda folder: {_collected(tmp_path, "x")})
+                        lambda folders: looked.append(folders) or set())
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "temporary"))
+    backend.request(_Download(tmp_path, "a.txt"))
+    assert looked[0] == (str(tmp_path), str(tmp_path / "temporary"))
+
+
+def test_a_file_that_appears_while_the_dialog_is_open_is_noted(backend, tmp_path, held):
+    def answer(path):
+        held.append(_collected(tmp_path, "late"))
+
+    backend.chosen = answer
+    backend.request(_Download(tmp_path, "a.txt"))
+    assert [files for _, files in appface._temp_files.values()] == [set(held)]
+
+
+def test_a_file_first_held_at_the_cancel_is_removed(backend, tmp_path, held):
+    backend.request(_Download(tmp_path, "a.txt"))
+    held.append(_collected(tmp_path, "later"))
+    _cancel_all(backend)
+    assert not os.path.exists(held[0])
+
+
+def test_quit_anyway_removes_a_file_first_held_then(backend, tmp_path, held):
+    _saving(backend, tmp_path, "a.txt")
+    held.append(_collected(tmp_path, "later"))
+    _, box = _ask(backend)
+    [quit_anyway] = [b for b in box.buttons if b.text == "Quit anyway"]
+    quit_anyway.click()
+    assert not os.path.exists(held[0])
+
+
+def test_a_download_with_its_file_takes_no_second_one(backend, tmp_path, held):
+    held.append(_collected(tmp_path, "own"))
+    backend.request(_Download(tmp_path, "a.txt"))
+    held.append(_collected(tmp_path, "anothers"))
+    _cancel_all(backend)
+    assert (tmp_path / ".org.chromium.Chromium.anothers").exists()
+
+
+def test_an_interrupted_download_leaves_no_collected_file(backend, tmp_path, held):
+    held.append(_collected(tmp_path, "x"))
+    download = _Download(tmp_path, "a.txt")
+    backend.request(download)
+    download.finish("DownloadInterrupted", "FileFailed")
+    assert not os.path.exists(held[0]) and appface._temp_files == {}
+
+
+def test_a_destroyed_download_leaves_no_collected_file(backend, tmp_path, held):
+    held.append(_collected(tmp_path, "x"))
+    [download] = _saving(backend, tmp_path, "a.png")
+
+    def deleted():
+        raise RuntimeError("wrapped C/C++ object has been deleted")
+
+    download.state = deleted
+    backend.tick()
+    assert not os.path.exists(held[0]) and appface._temp_files == {}
+
+
+def test_a_saved_download_keeps_no_record(backend, tmp_path, held):
+    held.append(_collected(tmp_path, "x"))
+    download = _Download(tmp_path, "a.txt")
+    backend.request(download)
+    download.finish("DownloadCompleted")
+    assert appface._temp_files == {}
+    assert os.path.exists(held[0])
+
+
+def test_a_refused_save_dialog_keeps_no_record(backend, tmp_path, held):
+    held.append(_collected(tmp_path, "x"))
     backend.chosen = ""
     backend.request(_Download(tmp_path, "a.txt"))
     assert appface._temp_files == {}
@@ -771,7 +833,7 @@ def test_a_refused_save_dialog_keeps_no_record(backend, tmp_path, monkeypatch):
 
 def test_the_end_of_the_window_loop_removes_what_is_left(monkeypatch, tmp_path):
     path = _collected(tmp_path, "left")
-    appface._temp_files["x"] = {path}
+    appface._temp_files["x"] = ((str(tmp_path),), {path})
     _closing_handler(monkeypatch, {"desktop_window_quit_on_close": True})
     assert not os.path.exists(path) and appface._temp_files == {}
 
@@ -785,7 +847,12 @@ def test_only_chromium_files_this_process_holds_open_are_found(tmp_path):
     mine = _collected(real, "mine")
     _collected(real, "someone-elses")
     (real / "notes.txt").write_bytes(b"x")
-    with open(mine, "rb"), open(real / "notes.txt", "rb"):
-        assert appface._open_temp_files(str(link)) == {os.path.realpath(mine)}
-    assert appface._open_temp_files(str(real)) == set()
+    second = tmp_path / "second"
+    second.mkdir()
+    there = _collected(second, "there")
+    elsewhere = _collected(tmp_path, "elsewhere")
+    with open(mine, "rb"), open(real / "notes.txt", "rb"), open(there, "rb"), open(elsewhere, "rb"):
+        assert appface._open_temp_files((str(link), str(second))) == {
+            os.path.realpath(mine), os.path.realpath(there)}
+    assert appface._open_temp_files((str(real),)) == set()
 
