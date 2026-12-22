@@ -534,3 +534,31 @@ def test_an_older_logs_output_glued_after_a_token_trigger_is_kept():
     assert SECRET not in digest, digest
     for technical in ("CUDA error: out of memory", "set_abort_callback: call"):
         assert technical in digest, digest
+
+
+def test_an_older_logs_lines_after_a_tool_call_trigger_are_kept():
+    header = "2026-07-13 15:24:50,000 DEBUG   localm: "
+    technical = ("D:/a/ggml.c:100: GGML_ASSERT(x) failed", "set_abort_callback: call",
+                 "Windows fatal exception: access violation")
+    log = "\n".join((header + SENTINEL, f"Grammar triggered on regex: '<tool_call>{SECRET}",
+                     "'", *technical))
+    digest = ld.build_digest(log)
+    assert SECRET not in digest, digest
+    for line in technical:
+        assert line in digest, digest
+
+
+def test_a_phase_that_names_a_model_is_left_out_of_the_failure_line(capture):
+    from localm import jobmanager
+
+    def fails(job):
+        job.progress(phase=f"Model integrity scan: {SECRET} (1/1), 40%")
+        return False
+
+    job = jobmanager.JobManager().start_fn("scan", fails)
+    deadline = time.monotonic() + 5
+    while "failure cause" not in capture.log() and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert f"job {job.id} (scan) failed" in capture.digest()
+    assert SECRET not in capture.digest() and SECRET not in capture.activity()

@@ -92,8 +92,13 @@ _GRAMMAR_TRACE_RE = re.compile(
 _TRACE_CLOSER = "`)"
 # Most further lines one awaiting record is taken to have.
 _GRAMMAR_TRACE_MAX_LINES = 64
-# A line llama.cpp or ggml prints on its own account, which ends a trace record.
-_NATIVE_LINE_RE = re.compile(r"(?:ggml|llama|gguf|sched)_\w+:|GGML_ASSERT|CUDA error")
+# A line llama.cpp, ggml or the runtime prints on its own account, which ends a
+# trace record.
+_NATIVE_LINE_RE = re.compile(
+    r"^(?:ggml|llama|gguf|sched|load|decode)\w*:|GGML_ASSERT|CUDA error|^Windows fatal exception")
+# The start of the text a regex trigger on a tool call holds: llama.cpp prints
+# from the trigger's match on.
+_TOOL_CALL_OPEN = "<tool_call>"
 
 # The wording of the content lines in a log written without CONTENT_LOGGER. A
 # record matching any of these is dropped whole in build_digest, before
@@ -142,11 +147,13 @@ def _without_grammar_trace(lines: list[str]) -> tuple[list[str], int]:
     """*lines* without the lazy-grammar trace records that carry generated text,
     and how many records went.
 
-    An awaiting record runs to the line that closes its token; a token-triggered
-    one to the first closer, and what llama.cpp prints after it on that line is
-    kept. A regex-triggered record holds all the generated text, which can hold
-    the closer itself, so it runs on until a technical line. A log header, a
-    traceback or a line of llama.cpp's own ends every record and is kept."""
+    An awaiting record runs to the line that closes its token, and so does a
+    regex-triggered one that starts at a tool call (its closer is a quote); a
+    token-triggered one to the first closer, and what llama.cpp prints after it
+    on that line is kept. Any other regex-triggered record can hold much
+    generated text, closers included, so it runs on until a technical line. A
+    log header, a traceback or a line of llama.cpp's own ends every record and
+    is kept."""
     kept: list[str] = []
     records, further = 0, 0
     inside: Optional[str] = None
@@ -154,7 +161,7 @@ def _without_grammar_trace(lines: list[str]) -> tuple[list[str], int]:
         if inside is not None:
             further += 1
             if (_LOG_LINE_RE.match(line) or _TRACEBACK_MARKER in line
-                    or _NATIVE_LINE_RE.match(line)):
+                    or _NATIVE_LINE_RE.search(line)):
                 inside = None
             elif inside == "regex":
                 continue
@@ -166,7 +173,8 @@ def _without_grammar_trace(lines: list[str]) -> tuple[list[str], int]:
                 if not line:
                     continue
             else:
-                if line.endswith(_TRACE_CLOSER) or further >= _GRAMMAR_TRACE_MAX_LINES:
+                closer = "'" if inside == "call" else _TRACE_CLOSER
+                if line.endswith(closer) or further >= _GRAMMAR_TRACE_MAX_LINES:
                     inside = None
                 continue
         while True:
@@ -178,7 +186,10 @@ def _without_grammar_trace(lines: list[str]) -> tuple[list[str], int]:
             further = 0
             inside = m.lastgroup
             payload = line[m.end():]
-            if inside == "awaiting" and payload.endswith(_TRACE_CLOSER):
+            if inside == "regex" and payload.startswith(_TOOL_CALL_OPEN):
+                inside = "call"
+            if ((inside == "awaiting" and payload.endswith(_TRACE_CLOSER))
+                    or (inside == "call" and payload.endswith("'"))):
                 inside = None
             if inside != "token" or _TRACE_CLOSER not in payload:
                 break

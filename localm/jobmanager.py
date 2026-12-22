@@ -513,7 +513,7 @@ def log_job_end(job: Job, err: Optional[BaseException] = None) -> None:
     folder, model or collection name, a URL or page title, a server's error
     text. So the WARNING carries only what holds none: when the job raised, the
     exception's type name and where it was raised (``_failure_place``), else the
-    phase the job last reported, if any. The cause is a second WARNING written as debug-log content
+    phase the job last reported, if that is a bare word. The cause is a second WARNING written as debug-log content
     (``debuglog.log_content``). When content may not be written there is no
     second line and the WARNING says the cause was withheld: "in privacy mode"
     with the debug log on, "without a debug log" with it off."""
@@ -533,7 +533,8 @@ def log_job_end(job: Job, err: Optional[BaseException] = None) -> None:
     else:
         with job._sub_lock:
             phase = (job._last_progress or {}).get("phase")
-        if phase:
+        # A phase that is one bare word; a phase that is a sentence can name a model.
+        if phase and re.fullmatch(r"[a-z_]+", phase):
             line += " in phase %s"
             args.append(phase)
     if not debuglog.log_content("job %s (%s) failure cause: %s", job.id, job.kind,
