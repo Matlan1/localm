@@ -1682,7 +1682,7 @@ class _LoopMixin:
                 if record is not None:
                     record.answer(
                         str(combined),
-                        [(name, args, b) for (name, args), b in zip(asked, result_blocks)],
+                        [(name, args, b) for (name, args), b in zip(asked, result_blocks, strict=False)],
                         str(compose_join("\n\n", result_blocks[len(calls):])))
                 self._add_user(combined)
 

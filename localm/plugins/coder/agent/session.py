@@ -493,7 +493,7 @@ class _SessionMixin:
         """For a provider session: take the memory entries in *before* that are
         no longer in the memory out of the conversation, and start the record
         again."""
-        if self.__dict__.get("_provider_rec") is None:
+        if self._provider_record() is None:
             return
         kept = str(self._memory)
         gone = [line.lstrip("-* ").strip() for line in before.splitlines()
@@ -503,10 +503,15 @@ class _SessionMixin:
             if isinstance(content, str):
                 for entry in gone:
                     if entry:
-                        content = re.sub(rf"(?<!\w){re.escape(entry)}(?!\w)",
-                                         "[forgotten]", content)
+                        content = re.sub(
+                            # a whole word, also right after a written \n, \t or \r
+                            rf"(?:(?<!\w)|(?<=\\[ntr])){re.escape(entry)}(?!\w)",
+                            "[forgotten]", content)
                 message["content"] = content
         self._restart_record()
+        # The saved session holds the text too.
+        if self._checkpoint_path.is_file():
+            self.save_checkpoint()
 
     def save_history(self, path: Path) -> None:
         """Write the conversation as JSON to *path*, creating its folder."""

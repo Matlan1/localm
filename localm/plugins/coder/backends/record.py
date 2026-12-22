@@ -49,11 +49,13 @@ def _transcript(history: list[tuple[str, str]]) -> str:
     return "\n\n".join(parts)
 
 
-def _matched(calls: list, executed: list, cut: set) -> dict[str, str]:
+def _matched(calls: list, executed: list, cut: set,
+             in_order: bool) -> dict[str, str]:
     """``{call_id: result text}`` for the calls that have their own result: the
-    ones run with the same arguments, then, per tool, the rest in order when
-    as many results are left as calls (a tool may run under other argument
-    names than were asked for)."""
+    ones run with the same arguments, then, per tool, the rest when as many
+    results are left as calls (a tool may run under other argument names than
+    were asked for). Without *in_order* (*executed* is in the order the calls
+    finished) the rest is matched only when one call and one result are left."""
     found: dict[str, str] = {}
     used: set[int] = set()
     open_calls: dict[str, list] = {}
@@ -73,17 +75,17 @@ def _matched(calls: list, executed: list, cut: set) -> dict[str, str]:
     for name, ids in open_calls.items():
         left = [block for i, (ran_name, _a, block) in enumerate(executed)
                 if i not in used and ran_name == name]
-        if len(left) == len(ids):
-            found.update(zip(ids, left))
+        if len(left) == len(ids) and (in_order or len(ids) == 1):
+            found.update(zip(ids, left, strict=True))
     return found
 
 
-def _pair_results(calls: list, executed: list, unrun: str,
-                  cut: set) -> list[tuple[str, str]]:
+def _pair_results(calls: list, executed: list, unrun: str, cut: set,
+                  in_order: bool) -> list[tuple[str, str]]:
     """``(call_id, result text)`` for every call of a reply. *executed* holds
     ``(name, args, result text)`` of the calls that ran, *cut* the ids of the
     calls whose arguments could not be read."""
-    found = _matched(calls, executed, cut)
+    found = _matched(calls, executed, cut, in_order)
     merged = [block for name, _args, block in executed if name == "edit_files"]
     first: dict[str, str] = {}
     merged_into = ""
@@ -313,12 +315,12 @@ class ProviderRecord:
         notes, self._notes = self._notes, []
         if self._calls:
             if self._answer is not None and self._answer[0] == digest:
-                _d, executed, extra = self._answer
-                unrun, ran = _NOT_RUN, executed
+                _d, ran, extra = self._answer
+                unrun, in_order = _NOT_RUN, True
             else:
                 unrun = _INTERRUPTED if self._begun else _NOT_RUN
-                ran, extra = self._finished, content
-            pairs = _pair_results(self._calls, ran, unrun, set(self._cut_ids))
+                ran, extra, in_order = self._finished, content, False
+            pairs = _pair_results(self._calls, ran, unrun, set(self._cut_ids), in_order)
             after = "\n\n".join(p for p in (*notes, extra) if p)
             self.items.extend(self.api.results(pairs, after))
             self._calls = []
