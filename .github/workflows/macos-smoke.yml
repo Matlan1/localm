@@ -16,6 +16,7 @@ on:
       - "localm/hwdetect*"
       - "localm/instances.py"
       - "localm/procs.py"
+      - "localm/plugins/coder/mcp*.py"
       - "localm/selfcmd.py"
       - "localm/sysprog.py"
       - "localm/updater.py"
@@ -211,6 +212,12 @@ jobs:
           tests/test_instances.py
           tests/test_pull_part_lock.py
           tests/test_hf_pull_resume.py
+          -m "not integration" -q -rs
+
+      - name: What a coder MCP server left behind is ended on macOS
+        run: >-
+          .venv/bin/python -m pytest
+          tests/plugins/coder/test_mcp_leftovers.py
           -m "not integration" -q -rs
 
       - name: Keep the logs

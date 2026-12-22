@@ -278,7 +278,9 @@ A batch file server of a project on a network share starts in the Windows folder
 
 ### When a server stops or crashes
 
-When the coder ends, it ends every server it started and every process that server started, also when the coder is killed. A program a server opened for you stays open: on Windows one that shows a window (your browser for a sign-in, for example), on Linux and macOS one that runs in a session of its own.
+When the coder ends, it ends every server it started and the programs those servers started, also when the coder is killed. To find a program whose starter is gone, such as a dev server left running by `npm run dev &`, LocaLM looks for its own label, the environment variable `STARTED_BY_LOCALM`, in your programs started after the server, and ends those that carry it. A program a server opened for you stays open: on Windows one that shows a window (your browser for a sign-in, for example), on Linux one connected to your display (with a forwarded display, one in a session of its own), on macOS one in a session of its own. A build server or similar helper that a server was the first to start ends too.
+
+These can keep running: a program started with a cleared environment; on Windows, Git Bash's own programs (`sleep` and the like) once their starter has gone; anything another service starts for the server (WMI, a scheduled task, `systemd-run`, Docker); a program running as administrator or another user; on macOS, a program in a session of its own. The coder looks for at most 3 seconds and, in a terminal, names what it could not check or end.
 
 A server that exits on its own is reported at once, with its exit code and last error lines. The next call to one of its tools starts it again.
 

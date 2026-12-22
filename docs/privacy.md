@@ -355,6 +355,10 @@ folder). After the previous version was put back, that reason is also written in
 `updates/runtime-update.json` and `updates/components-update.json`, where the previous
 version shows it.
 
+### What the coder looks at when it ends
+
+When the coder ends, it reads one environment variable, `STARTED_BY_LOCALM`, which it set on its MCP servers itself, in your programs that started after those servers, to find and end what a server left running; nothing read is kept or written down.
+
 ---
 
 ## 2. Diagnostics (crash/hang capture and the debug log)
