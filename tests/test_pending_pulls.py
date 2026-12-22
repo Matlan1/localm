@@ -1069,17 +1069,23 @@ class TestFinishedDownloadIsNotInterrupted:
             pending_pulls.delete_interrupted(rec["id"])
         assert (folder / "model.safetensors").stat().st_size == 1000
 
-    def test_delete_still_removes_a_folder_with_a_temp_file_left(
-            self, home, monkeypatch, dead_pid):
+    @pytest.mark.parametrize("downloaded", [True, False])
+    def test_delete_removes_what_was_downloaded_and_keeps_other_files(
+            self, home, monkeypatch, dead_pid, downloaded):
+        from huggingface_hub._local_folder import write_download_metadata
         monkeypatch.setattr(mm, "load_registry", lambda: {})
         folder = self._complete_folder(home, size=10)
+        if downloaded:
+            write_download_metadata(folder, "model.safetensors", "a" * 40, "e0")
         _hf_temp(folder, "model2.safetensors", "e1", b"p" * 30, *dead_pid)
         with pending_pulls.tracking({"spec": "o/Repo"}):
             pending_pulls.note_source(source="hf-repo", repo="o/Repo", commit="a" * 40)
             pending_pulls.note_snapshot(folder, "Repo", True, 1000)
         [rec] = _records(home)
         assert pending_pulls.delete_interrupted(rec["id"]) > 0
-        assert not folder.exists()
+        assert not (folder / ".cache").exists()
+        assert folder.exists() is not downloaded
+        assert (folder / "model.safetensors").exists() is not downloaded
 
     def test_delete_refuses_a_complete_folder_that_also_holds_a_stale_temp_file(
             self, home, monkeypatch, dead_pid):

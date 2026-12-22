@@ -233,11 +233,17 @@ class TestOllamaSharedProjector:
                       [_layer(_MODEL, model), _layer(_PROJECTOR, proj)])
         return root
 
-    @pytest.mark.parametrize("store", ["copy", "move"])
-    def test_two_tags_sharing_a_projector_both_register_with_a_store(
-            self, tmp_path, isolated_home, store):
+    def test_a_move_is_refused_and_every_blob_stays(self, tmp_path, isolated_home):
         root = self._two_vision_tags(tmp_path)
-        assert add_local(str(root), store=store) is True
+        before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        assert add_local(str(root), store="move") is False
+        assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
+        assert load_registry() == {}
+
+    def test_two_tags_sharing_a_projector_both_register_with_a_store(
+            self, tmp_path, isolated_home):
+        root = self._two_vision_tags(tmp_path)
+        assert add_local(str(root), store="copy") is True
         reg = load_registry()
         assert set(reg) == {"llava-q4", "llava-q8"}
         models = (isolated_home / "models").resolve()
