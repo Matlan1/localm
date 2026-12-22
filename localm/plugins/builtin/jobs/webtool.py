@@ -584,11 +584,9 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds: int = _MAX_ROUNDS,
         # The tool NAMES are operational; the ARGS (the model's search queries,
         # derived from the user prompt) are chat content - never log them in
         # privacy mode.
-        from localm.debuglog import debug_content_enabled
-        if debug_content_enabled():
-            logger.debug("jobs web tools: %s",
-                         [(c.get("name"), c.get("args")) for c in calls])
-        else:
+        from localm.debuglog import log_content
+        if not log_content("jobs web tools: %s",
+                           [(c.get("name"), c.get("args")) for c in calls]):
             logger.debug("jobs web tools: %s", [c.get("name") for c in calls])
         messages.append({"role": "assistant", "content": reply})
         before = len(seen)
