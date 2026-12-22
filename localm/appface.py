@@ -486,6 +486,7 @@ def _qt_save_download(qt: Any, window: Any, download: Any) -> None:
         return
     folder, name = os.path.split(path)
     timer = qt.QtCore.QTimer(window)
+    cancelled = threading.Event()
 
     def finished():
         state = download.state().name
@@ -495,13 +496,21 @@ def _qt_save_download(qt: Any, window: Any, download: Any) -> None:
         with _saving_lock:
             if download not in _saving:
                 return
+        if state == "DownloadCancelled":
+            # Chromium removes the partial file after it reports the cancel, so
+            # the file stays counted until a later look finds it gone.
+            partial = os.path.join(folder, name + _QT_PARTIAL_SUFFIX)
+            if not cancelled.is_set():
+                cancelled.set()
+                return
+            _remove_partial(partial)
+            if os.path.exists(partial):
+                return
         timer.stop()
         _saving_done(download, state == "DownloadInterrupted")
         if not download.isFinished():
             _qt_cancel(download)
-        if state == "DownloadCancelled":
-            _remove_partial(os.path.join(folder, name + _QT_PARTIAL_SUFFIX))
-        elif state == "DownloadInterrupted":
+        if state == "DownloadInterrupted":
             logger.warning("appface: a download could not be saved (%s)",
                            download.interruptReason().name)
             _qt_download_message(qt, window, f"Could not save {name}\nin {folder}\n\n"
@@ -514,7 +523,7 @@ def _qt_save_download(qt: Any, window: Any, download: Any) -> None:
             # Destroyed before it finished: it counts as a save that failed.
             timer.stop()
             logger.warning("appface: a download was destroyed while it was being saved")
-            _saving_done(download, True)
+            _saving_done(download, not cancelled.is_set())
             return
         finished()
         with _saving_lock:

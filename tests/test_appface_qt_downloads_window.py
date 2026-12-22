@@ -47,10 +47,11 @@ def show(box):
     boxes.append([case, box.text()])
     labels = {b.text().replace("&", ""): b for b in box.buttons()}
     wanted = {"ask-wait": "Wait", "ask-quit": "Quit anyway"}.get(case)
-    if wanted in labels:
+    if wanted == "Wait":
         QTimer.singleShot(200, labels[wanted].click)
-        if wanted == "Wait":
-            QTimer.singleShot(800, lambda: [d.resume() for d in list(appface._saving)])
+    elif wanted:
+        # At once, while the file is certainly still being written.
+        labels[wanted].click()
 
 qt.QMessageBox.show = show
 webview.settings["ALLOW_DOWNLOADS"] = True
@@ -60,13 +61,14 @@ if install:
     assert problem == "", problem
     save = qt.BrowserView.on_download_requested
 
-    def save_then_pause(view, download):
+    def save_then_ask(view, download):
         save(view, download)
-        # A paused save stays in progress until the question is answered.
+        # Asked before the event loop runs again, so the file is being saved.
         if case.startswith("ask-"):
-            download.pause()
+            appface._ask_before_closing(view.uid, lambda a=case: went.append(
+                [a, sorted(n for _, _, ns in os.walk(os.path.join(out, a)) for n in ns)]))
 
-    qt.BrowserView.on_download_requested = save_then_pause
+    qt.BrowserView.on_download_requested = save_then_ask
 
 case = ""
 window = webview.create_window("t", html="<!doctype html><meta charset=utf-8><body></body>")
@@ -129,12 +131,10 @@ def go():
             lambda: os.path.exists(os.path.join(out, "big", "big.bin"))
             and os.path.getsize(os.path.join(out, "big", "big.bin")) == BIG << 20)
         for answer in ("ask-wait", "ask-quit") if install else ():
-            run(answer, link("q" * 4096, "q.bin"))
-            assert appface.quit_when_saved(lambda a=answer: went.append(
-                [a, sorted(n for _, _, ns in os.walk(os.path.join(out, a)) for n in ns)]))
-            deadline = time.monotonic() + 60
-            while time.monotonic() < deadline and not any(w[0] == answer for w in went):
-                time.sleep(0.2)
+            run(answer, "const c=new Uint8Array(1<<20);const a=document.createElement('a');"
+                        "a.href=URL.createObjectURL(new Blob(Array(%d).fill(c)));"
+                        "a.download='q.bin';a.click();" % BIG,
+                lambda wanted=answer: any(w[0] == wanted for w in went))
     except Exception as e:
         errors.append("driver " + type(e).__name__ + ": " + str(e))
     finally:
@@ -203,7 +203,7 @@ def test_the_real_window_saves_every_download(tmp_path):
     assert report["boxes"][1][1] == "q.bin is still being saved."
     # Wait went on once the file was there; Quit anyway left neither it nor a part.
     assert report["went"] == [["ask-wait", ["q.bin"]], ["ask-quit", []]]
-    assert written["ask-wait/q.bin"].read_bytes() == b"q" * 4096
+    assert written["ask-wait/q.bin"].stat().st_size == BIG_MIB << 20
 
 
 def test_without_the_handler_the_real_window_saves_nothing(tmp_path):

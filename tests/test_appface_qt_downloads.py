@@ -443,11 +443,32 @@ def test_a_cancel_from_another_thread_removes_the_partial_file(backend, tmp_path
     backend.tick()
     assert download.calls == ["accept", "cancel"]
     download.finish("DownloadCancelled")
+    assert appface.saving_files()[0] == ["a.txt"]
+    backend.tick()
     worker.join(5)
     assert done == [0]
     assert not partial.exists()
     assert appface.saving_files() == ([], 0)
     assert backend.boxes == []
+
+
+def test_a_cancelled_file_is_counted_while_its_partial_file_is_there(backend, tmp_path, monkeypatch):
+    download = _Download(tmp_path, "a.txt")
+    backend.request(download)
+    partial = tmp_path / "a.txt.download"
+    partial.write_bytes(b"half")
+    held = [True]
+    remove = os.remove
+    monkeypatch.setattr(appface.os, "remove",
+                        lambda path: None if held[0] else remove(path))
+    download.finish("DownloadCancelled")
+    backend.tick()
+    backend.tick()
+    assert appface.saving_files()[0] == ["a.txt"]
+    held[0] = False
+    backend.tick()
+    assert appface.saving_files() == ([], 0)
+    assert not partial.exists()
 
 
 def test_a_cancel_that_does_not_finish_says_how_many_are_left(backend, tmp_path):
@@ -510,6 +531,7 @@ def test_quit_anyway_cancels_every_file_and_then_goes_on(backend, tmp_path):
     first.finish("DownloadCancelled")
     second.finish("DownloadCancelled")
     backend.tick()
+    backend.tick()
     assert went == [True]
 
 
@@ -550,6 +572,7 @@ def test_after_wait_the_next_close_shows_the_question_again(backend, tmp_path):
     box.buttons[1].click()
     assert download.calls[-1] == "cancel"
     download.finish("DownloadCancelled")
+    backend.tick()
     backend.tick()
     assert went == [True]
 
