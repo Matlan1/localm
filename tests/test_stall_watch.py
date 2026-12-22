@@ -365,7 +365,8 @@ def test_a_gil_stall_with_a_runner_waiting_names_the_loop_thread_not_the_runner(
     rec = w.records(with_threads=True)[0]
     assert rec["source"] == "after" and rec["source_note"]
     assert rec["where"].startswith(
-        "localm/inference/routes/models.py:72 in _blocking_route on the event loop thread"), \
+        "most likely localm/inference/routes/models.py:72 in _blocking_route on the event "
+        "loop thread"), \
         rec["where"]
     assert "_poll" not in rec["where"] and "also not idle" not in rec["where"], rec["where"]
     assert [e["ident"] for e in rec["threads"]] == [0x1111, 0x202c]

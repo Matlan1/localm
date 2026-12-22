@@ -703,7 +703,7 @@ class StallWatch:
         evidence = _ev.collect(before=before, at=at, seconds=away, verdict=schedule,
                                server=self._server_activity, gpu=self._gpu.read)
         facts = {"holder": holder, "basis": basis, "busy": busy, "free": read and holder is None,
-                 "switching": switching, "gone": source == "after" and holder is None,
+                 "switching": switching,
                  "used": used, "ended": holder in ended, "held": _held_text(end),
                  "others": [t for t in active if t not in (holder, self._loop_thread)],
                  "proc_cpu": _ev.process_cpu_between(before, evidence["system"]["after"])}
@@ -738,24 +738,19 @@ class StallWatch:
         ``_gil_stall``), ``busy`` (it used the CPU), ``used`` (its CPU seconds or
         None), ``ended`` (it has ended since), ``held`` (over which time the GIL
         record stood still, as text), ``free`` (the GIL record said that no thread
-        held it), ``gone`` (the stacks are from after the stall and no thread was
-        outside a wait then), ``switching`` (it changed hands during every reading), ``others`` (threads not in a wait besides the holder and the
+        held it), ``switching`` (it changed hands during every reading), ``others`` (threads not in a wait besides the holder and the
         event loop thread), ``proc_cpu`` (CPU seconds of the process or None).
 
         * ``system``, cause ``not-scheduled``: the whole process did not run.
         * ``gil``, cause ``thread-cpu`` or ``blocked-native``: the holder is known
           and used the CPU, or did not.
-        * ``gil``, cause ``thread-cpu`` also when the likeliest holder has ended
-          and the process used at least half of the stall in CPU time.
         * ``gil``, cause ``switching``: the GIL kept changing hands; no thread is named
           as the holder.
-        * ``gil``, cause ``loop-running``: no holder is known and the event loop
-          thread was inside Python code.
-        * ``gil``, cause ``unproven-thread``: no holder is known; ``where`` names
-          every candidate, or says that the holder had ended or waited again.
-        * ``system``, cause ``python-idle``: no thread held the GIL, or every
-          thread was in a wait, or whether the process ran is not known and the
-          event loop was idle."""
+        * ``system``, cause ``python-idle``: the GIL record said that no thread held it.
+        * ``gil``, cause ``unproven-thread``: no holder is known and the threads were
+          read after the stall; ``where`` names every candidate as such, the event loop
+          thread first when it was inside Python code.
+        * ``gil``, cause ``unseen``: the same without a candidate."""
         names = {e["ident"]: thread_label(e["name"], e["ident"], e["frames"])
                  for e in entries}
         loop_frames = threads.get(self._loop_thread) if self._loop_thread is not None else None
@@ -809,34 +804,30 @@ class StallWatch:
             return out("system", "python-idle", loop_frames,
                        f"no thread held Python when it was read{loop_text}{others}",
                        "no thread was running Python")
+        ran = "" if schedule is not None else (
+            "; whether the process itself ran could not be measured here")
         if holder is not None and facts["ended"] and (facts["proc_cpu"] or 0) >= 0.5 * seconds:
-            return out("gil", "thread-cpu", held,
-                       f"{who} ended after running in {describe(held)}; "
+            return out("gil", "unproven-thread", held,
+                       f"most likely {who}: it ended after running in {describe(held)}; "
                        f"the process used {facts['proc_cpu']:.1f} s of CPU{loop_text}{others}",
                        f"{brief_place(held)} ({who})")
         if loop_frames is not None and not loop_idle:
-            return out("gil", "loop-running", loop_frames,
-                       f"{describe(loop_frames)} on the event loop thread"
+            return out("gil", "unproven-thread", loop_frames,
+                       f"most likely {describe(loop_frames)} on the event loop thread"
                        + (others if holder == self._loop_thread or holder is None else
-                          f"; also not idle: {', '.join(names[t] for t in [holder, *facts['others']])}"),
+                          f"; also not idle: {', '.join(names[t] for t in [holder, *facts['others']])}")
+                       + ran,
                        f"{brief_place(loop_frames)} (the event loop thread)")
-        if holder is not None and (schedule is not None or loop_frames is None):
+        if holder is not None:
             also = "".join(f", or {names[t]} in {describe(threads[t])}" for t in facts["others"])
             return out("gil", "unproven-thread", held,
-                       f"most likely {who} in {describe(held)}{also}{loop_text}",
+                       f"most likely {who} in {describe(held)}{also}{loop_text}{ran}",
                        f"{brief_place(held)} ({who})")
-        if facts["gone"] and schedule is not None:
-            return out("gil", "unproven-thread", loop_frames,
-                       f"a thread held Python; which one could not be seen: it had ended or "
-                       f"waited again when the threads were read{loop_text}",
-                       "a thread that could not be seen")
-        where = f"no Python code was running and no thread used the CPU{loop_text}"
-        if holder is not None:
-            where += (f"; {who} was outside a wait, in {describe(held)}{others}; whether the "
-                      f"process itself ran could not be measured here")
-        elif loop_frames is None:
-            where = "no Python code was running: every thread was in a wait"
-        return out("system", "python-idle", loop_frames, where, "nothing in Python was running")
+        what = ("a thread held Python; which one could not be seen" if schedule is not None else
+                "a thread held Python or the process did not run, which could not be measured here")
+        return out("gil", "unseen", loop_frames,
+                   f"{what}: no thread stood out when they were read{loop_text}",
+                   "what held it up could not be seen")
 
     def _collect_loop(self, at: float, seconds: float) -> dict:
         """The evidence of a LOOP stall that began at epoch second *at* and has
@@ -917,20 +908,22 @@ _LOG_TEXT = {
     "loop-running": "Python was busy",
     "blocked-native": "a call into native code held Python",
     "switching": "several threads kept Python busy",
-    "unproven-thread": "Python was blocked",
+    "unproven-thread": "Python did not run",
+    "unseen": "Python did not run",
 }
 
 _CAUSE_TEXT = {
-    "thread-cpu": "a thread held the GIL and used the CPU for the stall",
+    "thread-cpu": "a thread used the CPU for the stall",
     "loop-running": "the event loop thread was running Python code",
     "blocked-native": "a thread stayed inside a call that keeps the GIL and used little or no "
                       "CPU; the process itself kept running",
     "switching": "several threads ran Python code in turn; none kept the GIL",
-    "unproven-thread": "a thread held the GIL; which one is at most a guess, nothing "
-                       "proved it",
+    "unproven-thread": "not proven; the likeliest thread is named, from what the threads did "
+                       "after the stall",
+    "unseen": "not known; no thread stood out when they were read after the stall",
     "not-scheduled": "the whole process was not scheduled (the PC or the process "
                      "stalled), not only Python",
-    "python-idle": "nothing in Python was running (the event loop was idle in its wait)",
+    "python-idle": "no thread held the GIL when it was read",
 }
 
 _SOURCE_TEXT = {

@@ -47,12 +47,12 @@ def _watch() -> sw.StallWatch:
 
 def _classify(threads: dict, *, holder=None, basis=None, busy=False, used=None, held="",
               free=False, ended=False, others=(), seconds=14.7, schedule=None, loop=LOOP,
-              proc_cpu=None, switching=False, gone=False) -> dict:
+              proc_cpu=None, switching=False) -> dict:
     w = sw.StallWatch(threshold=10.0, heartbeat_gap=lambda: None, loop_thread=loop)
     entries = sw.thread_entries(threads, loop, {t: (f"t{t:x}", False) for t in threads})
     facts = {"holder": holder, "basis": basis, "busy": busy, "used": used, "held": held,
              "free": free, "ended": ended, "others": list(others), "proc_cpu": proc_cpu,
-             "switching": switching, "gone": gone}
+             "switching": switching}
     return w._classify(threads, entries, facts, seconds=seconds, schedule=schedule)
 
 
@@ -81,7 +81,8 @@ def test_an_event_loop_blocked_in_a_wait_is_not_called_idle(tmp_path):
     loop = [(str(file), 2, "handler")]
     sw._load_source({LOOP: loop})
     rec = _classify({LOOP: loop, WORKER: IDLE_WORKER}, schedule=RAN)
-    assert rec["cause"] == "loop-running" and "idle" not in rec["where"]
+    assert rec["cause"] == "unproven-thread" and "idle" not in rec["where"]
+    assert "handler.py:2 in handler on the event loop thread" in rec["where"]
 
 
 def test_a_holder_whose_cpu_is_not_known_is_not_said_to_have_used_none():
@@ -129,14 +130,15 @@ def test_every_other_thread_that_is_not_idle_is_named():
 def test_a_loop_running_python_is_the_cause_when_nothing_names_a_holder():
     rec = _classify({LOOP: BUSY_LOOP, WORKER: IDLE_WORKER}, holder=LOOP, basis="guess",
                     schedule=RAN)
-    assert (rec["kind"], rec["cause"]) == ("gil", "loop-running")
-    assert "_slow_handler" in rec["where"]
+    assert (rec["kind"], rec["cause"]) == ("gil", "unproven-thread")
+    assert rec["where"].startswith("most likely ") and "_slow_handler" in rec["where"]
+    assert rec["frames"] == BUSY_LOOP
 
 
 def test_a_likely_holder_that_ended_is_named_when_the_process_used_cpu():
     rec = _classify({LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}, holder=WORKER, basis="guess",
                     ended=True, schedule=RAN, proc_cpu=13.9)
-    assert (rec["kind"], rec["cause"]) == ("gil", "thread-cpu")
+    assert (rec["kind"], rec["cause"]) == ("gil", "unproven-thread")
     assert "ended after running in localm/native_call.py:12 in call_into_driver" in rec["where"]
     assert "the process used 13.9 s of CPU" in rec["where"]
     assert rec["frames"] == NATIVE_CALL
@@ -178,11 +180,24 @@ def test_a_free_gil_is_a_system_stall():
     assert "also not idle: t31bc" in rec["where"]
 
 
-def test_an_idle_loop_with_nothing_running_is_python_idle_not_python_busy():
+def _says_nothing_unmeasured(rec) -> None:
+    text = f"{rec['where']} {rec['brief']} {sw._CAUSE_TEXT[rec['cause']]} {sw._LOG_TEXT[rec['cause']]}"
+    for claim in ("no Python code was running", "nothing in Python", "no thread used the CPU",
+                  "the PC", "busy"):
+        assert claim not in text, text
+
+
+def test_an_idle_loop_with_nothing_running_is_not_called_busy_or_idle_python():
+    """The threads were read after the stall, so what held it up can be gone."""
     rec = _classify({LOOP: IDLE_LOOP, WORKER: IDLE_WORKER}, schedule=RAN)
-    assert (rec["kind"], rec["cause"]) == ("system", "python-idle")
-    assert rec["where"].startswith("no Python code was running")
-    assert "_poll" in rec["where"]
+    assert (rec["kind"], rec["cause"]) == ("gil", "unseen")
+    assert rec["where"].startswith("a thread held Python; which one could not be seen")
+    assert "the event loop thread was idle in" in rec["where"] and "_poll" in rec["where"]
+    _says_nothing_unmeasured(rec)
+    rec = _classify({LOOP: IDLE_LOOP, WORKER: IDLE_WORKER})
+    assert (rec["kind"], rec["cause"]) == ("gil", "unseen")
+    assert rec["where"].startswith("a thread held Python or the process did not run")
+    _says_nothing_unmeasured(rec)
 
 
 def test_an_idle_loop_without_a_schedule_reading_does_not_blame_the_loop_wait():
@@ -191,10 +206,12 @@ def test_an_idle_loop_without_a_schedule_reading_does_not_blame_the_loop_wait():
     threads = {LOOP: IDLE_LOOP, OTHER: [("C:/py/webview/platforms/winforms.py", 808, "create")],
                WORKER: IDLE_WORKER}
     rec = _classify(threads, holder=OTHER, basis="guess")
-    assert (rec["kind"], rec["cause"]) == ("system", "python-idle")
-    assert "no Python code was running" in rec["where"]
-    assert "could not be measured" in rec["where"]
-    assert "winforms.py:808 in create" in rec["where"]
+    assert (rec["kind"], rec["cause"]) == ("gil", "unproven-thread")
+    assert rec["where"].startswith("most likely thread t49f8 in") and "winforms.py:808" in rec["where"]
+    assert "the event loop thread was idle in" in rec["where"]
+    assert "whether the process itself ran could not be measured" in rec["where"]
+    assert "winforms.py" in rec["brief"] and "_poll" not in rec["brief"]
+    _says_nothing_unmeasured(rec)
 
 
 def test_a_stall_without_the_event_loop_thread_names_the_candidate():
@@ -202,17 +219,8 @@ def test_a_stall_without_the_event_loop_thread_names_the_candidate():
     assert (rec["kind"], rec["cause"]) == ("gil", "unproven-thread")
     assert "call_into_driver" in rec["where"]
     rec = _classify({WORKER: IDLE_WORKER}, loop=None)
-    assert (rec["kind"], rec["cause"]) == ("system", "python-idle")
-    assert "every thread was in a wait" in rec["where"]
-
-
-def test_a_holder_that_is_gone_when_the_threads_are_read_is_not_called_idle_python():
-    rec = _classify({LOOP: IDLE_LOOP, WORKER: IDLE_WORKER}, gone=True, schedule=RAN)
-    assert (rec["kind"], rec["cause"]) == ("gil", "unproven-thread")
-    assert rec["where"].startswith("a thread held Python; which one could not be seen")
-    assert rec["brief"] == "a thread that could not be seen"
-    unknown = _classify({LOOP: IDLE_LOOP, WORKER: IDLE_WORKER}, gone=True)
-    assert unknown["cause"] == "python-idle"
+    assert (rec["kind"], rec["cause"]) == ("gil", "unseen")
+    assert "no thread stood out" in rec["where"]
 
 
 def test_the_time_of_a_stall_is_that_in_which_python_did_not_run():
@@ -459,13 +467,18 @@ def test_each_stall_class_has_its_own_notice_and_log_wording():
     en = open("localm/plugins/gui/static/app/i18n-en.js", encoding="utf-8").read()
     for key, must, must_not in (
             ("activity.stall.native", "native code", "Python was busy"),
-            ("activity.stall.unproven", "most likely", "Python was busy")):
+            ("activity.stall.unproven", "most likely", "Python was busy"),
+            ("activity.stall.system", "whole process", "nothing in Python"),
+            ("activity.stall.idle", "no thread was running Python", "the PC"),
+            ("activity.stall.unseen", "could not be seen", "most likely")):
         line = next(row for row in en.splitlines() if f'"{key}"' in row)
         assert must in line and must_not not in line, line
-        assert "{seconds}" in line and "{where}" in line
+        assert "{seconds}" in line and ("{where}" in line or key.endswith("unseen"))
     js = open("localm/plugins/gui/static/app/models-sidebar.js", encoding="utf-8").read()
     assert re.search(r'blocked-native.{0,40}activity\.stall\.native', js, re.S)
     assert re.search(r'unproven-thread.{0,40}activity\.stall\.unproven', js, re.S)
+    assert re.search(r'python-idle.{0,40}activity\.stall\.idle', js, re.S)
+    assert re.search(r'"unseen".{0,40}activity\.stall\.unseen', js, re.S)
     assert sw._LOG_TEXT["blocked-native"] != sw._LOG_TEXT["thread-cpu"]
     assert "busy" not in sw._LOG_TEXT["blocked-native"]
     assert "busy" not in sw._LOG_TEXT["unproven-thread"]
