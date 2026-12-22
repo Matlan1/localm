@@ -691,7 +691,7 @@ def _end_leftovers(servers: list) -> None:
     if not roots:
         return
     try:
-        unread, running = procs.end_labelled(roots)
+        unread, running = procs.end_labelled(roots, procs.SCAN_LIMIT_S)
     except OSError as e:
         logger.warning("coder: cannot look for what MCP servers left behind: %s", e)
         return
