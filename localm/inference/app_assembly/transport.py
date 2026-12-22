@@ -257,6 +257,8 @@ class CoderRequestMiddleware:
 
 # Path parts of the routes whose fields name a model or a file of one.
 _NAMING_ROUTES = ("/discover", "/models", "/lora")
+# Path parts of the routes that take a report or a technical error as it is.
+_UNREGISTERED_ROUTES = ("bug-report", "feedback", "gui-error")
 # A body this large is read for typed text off the event loop.
 _OFF_LOOP_BODY_BYTES = 64_000
 
@@ -266,14 +268,14 @@ class TypedTextMiddleware:
     JSON body and of the query, and a job's name) before its route handler
     reads it, and keep what names a model or a file. On a route that finds or
     manages models every value is such a name. A bug report's and feedback's
-    own text is not registered."""
+    own text and an error the GUI sends to the log are not registered."""
 
     def __init__(self, app) -> None:
         self.app = app
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "") if scope["type"] == "http" else ""
-        if not path or "bug-report" in path or "feedback" in path:
+        if not path or any(part in path for part in _UNREGISTERED_ROUTES):
             await self.app(scope, receive, send)
             return
         naming = any(part in path for part in _NAMING_ROUTES)
@@ -306,8 +308,8 @@ class TypedTextMiddleware:
                             await run_in_threadpool(register, json.loads(body))
                         else:
                             register(json.loads(body))
-                    except ValueError:
-                        pass   # not JSON, so it names no field
+                    except (ValueError, RecursionError):
+                        pass   # not JSON or nested too deeply: the route refuses it
                     body.clear()
             return message
 
