@@ -478,7 +478,6 @@ def repair_in_place(src: Path, cancel=None,
     src = Path(src)
     if split_gguf_parts(src.name) is not None:
         raise ScaleRepairImpossible(f"{src.name} is one part of a split model")
-    from .model_store import rewriting
     count = len(weights_missing_scale(src))
     if count == 0:
         raise ScaleRepairImpossible(f"{src.name} has no weight that lacks a scale tensor")
@@ -503,8 +502,7 @@ def repair_in_place(src: Path, cancel=None,
                 src, tmp, (lambda: cancel.is_set()) if cancel is not None else None)
             _fsync_directory(src.parent)
             try:
-                with rewriting([src]):
-                    os.replace(tmp, src)
+                os.replace(tmp, src)
             except OSError as exc:
                 raise ScaleRepairImpossible(f"{src.name} could not be replaced ({exc})") from exc
             _fsync_directory(src.parent)

@@ -449,28 +449,47 @@ def test_the_setting_decides_what_goes_from_a_linked_folder(linked, tmp_path, se
     assert names() == set()
 
 
-def test_a_download_source_in_the_list_does_not_make_a_file_localms(linked):
-    path = gguf(linked / "older.gguf")
-    mm._register("older", path, "hf:o/r")
-    rm("older", "--delete-files")
-    assert path.exists() and names() == set()
+@pytest.mark.parametrize("source, goes", [
+    ("hf:o/r", True), ("civitai:1", True), ("https://example.org/m.gguf", True),
+    ("setup-embeddings", True), ("local", False), ("local-scanned", False), ("hf", False)])
+def test_a_download_named_in_the_list_is_localms_own(linked, source, goes):
+    path = gguf(linked / "m.gguf")
+    mm._register("m", path, source)
+    rm("m", "--delete-files")
+    assert path.exists() is not goes and names() == set()
 
 
-def test_a_file_changed_by_another_program_is_not_localms_any_more(linked, tmp_path):
+@pytest.mark.parametrize("store", ["copy", "move"])
+@pytest.mark.parametrize("folder", [False, True])
+def test_what_localm_brings_into_a_linked_folder_says_so_in_its_entry(linked, tmp_path, store, folder):
+    src = hf(tmp_path / "src" / "Own") if folder else gguf(tmp_path / "src" / "Own.gguf")
+    assert mm.add_local(str(src), store=store)
+    [(name, entry)] = mm.load_registry().items()
+    assert entry["placed"] is True
+    mm.alias_model(name, "second")
+    mm.rename_model(name, "renamed")
+    rm("renamed")
+    rm("second", "--delete-files")
+    assert [p.name for p in linked.iterdir() if p.name != ".cache"] == []
+
+
+def test_adding_an_own_model_again_keeps_it_localms_own(linked, tmp_path):
     assert mm.add_local(str(gguf(tmp_path / "src" / "own.gguf")), store="copy")
-    own = linked / "own.gguf"
-    own.write_bytes(own.read_bytes() + b"\0")
+    rm("own")
+    assert mm.add_local(str(linked / "own.gguf"))
     rm("own", "--delete-files")
-    assert own.exists()
+    assert not (linked / "own.gguf").exists()
 
 
-def test_a_file_localm_rewrites_itself_stays_its_own(linked, tmp_path):
-    assert mm.add_local(str(gguf(tmp_path / "src" / "own.gguf")), store="copy")
-    own = linked / "own.gguf"
-    with model_store.rewriting([own]):
-        own.write_bytes(own.read_bytes() + b"\0" * 32)
-    rm("own", "--delete-files")
-    assert not own.exists()
+def test_a_fetched_projector_goes_and_a_found_one_stays(linked):
+    from localm.model_manager import pull
+    for name, fetched in (("a", True), ("b", False)):
+        proj = gguf(linked / name / f"mmproj-{name}.gguf", "clip")
+        if fetched:
+            pull._record_mmproj_origin(proj, "o/r", proj.name, "0" * 64)
+        mm._register(name, gguf(linked / name / f"{name}.gguf"), "hf:o/r", mmproj=proj)
+        rm(name, "--delete-files")
+        assert proj.exists() is not fetched and not (linked / name / f"{name}.gguf").exists()
 
 
 def test_a_found_file_in_a_linked_folder_is_not_rewritten_in_place(linked):

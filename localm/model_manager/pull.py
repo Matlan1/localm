@@ -48,7 +48,6 @@ from .registry import _detect_local_model_type, _media_component_type, _sanitize
 from .registry import find_aliases_by_path
 from .registry import model_owners
 from .registry import names_using_projector
-from .model_store import note_placed
 from .registry import SNAPSHOT_CLAIM as _SNAPSHOT_CLAIM
 from .registry import replacement_records
 from . import placing
@@ -2078,7 +2077,6 @@ def _download_mmproj_file(repo_id: str, remote_name: str, dest: Path, base_dir: 
                 if not _recorded_from_elsewhere(f, repo_id)))
             logger.warning("%s could not be used; the new file is %s", taken, dest)
     _record_mmproj_origin(dest, repo_id, remote_name, actual)
-    note_placed([dest, _mmproj_origin_path(dest)])
     return dest
 
 
@@ -3231,7 +3229,6 @@ def _pull_gguf_file_locked(
                    if replaced and not isinstance(e, placing.NotPutBack) else "")
                 + "The download is kept and continues from there.")
             return False
-        note_placed(base_dir / p for p in held.files)
         if filename in replaced:
             _note_replaced_bytes(dest, verify_digest)
             if _mmproj_origin_path(dest).exists():
@@ -3534,7 +3531,6 @@ def _refetch_snapshot_files(repo_id: str, dest: Path, names: list[str], repo_sib
         return (f"the new files could not be moved into place ({e}): a running model or "
                 "another program may be using the old ones. Unload the model and pull "
                 "again; the download is kept")
-    note_placed(dest / n for n in names)
     shutil.rmtree(stage, ignore_errors=True)
     return None
 
@@ -4286,8 +4282,6 @@ def _pull_hf_snapshot_locked(
         if unchecked:
             _note_unverified(repo_id, unchecked)
 
-    if not keep_until_complete:
-        note_placed(dest / n for n in names)
     _warn_if_repo_ships_code(dest, repo_id)
     # _register_with_dedup, the same dedup-aware registration _pull_gguf_file
     # routes through.
@@ -5348,7 +5342,6 @@ def _finish_url_pull(url: str, name: str, dest: Path, part_file: Path, identity:
         os.utime(part_file)
         with _digest_forgotten(dest if replacing else None):
             placing.put(part_file, dest, old)
-        note_placed([dest])
     except FileExistsError:
         with contextlib.suppress(OSError):
             atomic_write(record, json.dumps(identity))
@@ -5602,7 +5595,6 @@ def _finish_civitai_pull(part_file: Path, dest: Path, verify_digest: Optional[st
     try:
         with _digest_forgotten(dest if replacing else None):
             placing.put(part_file, dest, old)
-        note_placed([dest])
     except FileExistsError:
         console.print(
             f"[red]Download kept aside:[/red] a file named {escape(filename)} appeared or "

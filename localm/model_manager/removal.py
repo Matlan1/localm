@@ -124,23 +124,41 @@ def linked_setting() -> str:
     return value if value in (LINKED_PLACED, LINKED_ALL, LINKED_NONE) else LINKED_PLACED
 
 
-def deletable(path: Path, files: Optional[Iterable[Path]] = None) -> str:
-    """:data:`DELETE`, :data:`OUTSIDE` or :data:`LINKED` for the model *path*, whose
-    files are *files* (*path* itself by default). Where a file really lies decides, so a
-    link that leads out of the data folder is outside. In a linked models folder the
-    setting :data:`LINKED_KEY` decides."""
+_DOWNLOADED = ("hf:", "civitai:", "http://", "https://", "setup-embeddings")
+
+
+def is_ours(path: Path, reg: Optional[dict] = None) -> bool:
+    """Whether localm put the model *path* into the models folder, by what the list says:
+    an entry (also of a kept model) names a download as its source or carries ``placed``.
+    A projector counts too when localm recorded where it downloaded it from. A model the
+    scan only found there is not."""
+    from .pull import _mmproj_origin_path
+    reg = reg if reg is not None else _mm.load_registry()
+    want = _norm(Path(path).resolve())
+    for entry in [*reg.values(), *(r["entry"] for r in model_store.read()["kept"].values()
+                                   if isinstance(r, dict) and isinstance(r.get("entry"), dict))]:
+        epath = _mm._entry_path(entry)
+        if epath is None or not (entry.get("placed") is True
+                                 or str(entry.get("source", "")).startswith(_DOWNLOADED)):
+            continue
+        with suppress(OSError, ValueError):
+            if _norm(Path(epath).resolve()) == want:
+                return True
+    return "mmproj" in Path(path).name.lower() and _mmproj_origin_path(Path(path)).is_file()
+
+
+def deletable(path: Path, reg: Optional[dict] = None) -> str:
+    """:data:`DELETE`, :data:`OUTSIDE` or :data:`LINKED` for the model *path*. Where a file
+    really lies decides, so a link that leads out of the data folder is outside. In a
+    linked models folder the setting :data:`LINKED_KEY` decides, with :func:`is_ours`."""
     try:
         real = Path(path).resolve()
         linked = linked_models_folder()
         if linked is not None and linked in real.parents:
             setting = linked_setting()
-            if setting == LINKED_ALL:
+            if setting == LINKED_ALL or setting == LINKED_PLACED and is_ours(real, reg):
                 return DELETE
-            data = model_store.read()
-            mine = setting == LINKED_PLACED and all(
-                model_store.is_placed(f, data) for f in (files if files is not None else [real])
-                if not _side_data(real, f))
-            return DELETE if mine else LINKED
+            return LINKED
         home = _home()
         if home not in real.parents:
             return OUTSIDE
@@ -150,14 +168,6 @@ def deletable(path: Path, files: Optional[Iterable[Path]] = None) -> str:
         return DELETE
     except (OSError, ValueError):
         return OUTSIDE
-
-
-def _side_data(folder: Path, f: Path) -> bool:
-    try:
-        rel = Path(f).relative_to(folder).as_posix()
-    except ValueError:
-        return False
-    return rel != "." and (placing.reserved(rel) or rel.casefold() in model_files.SIDE_FILES)
 
 
 def may_rewrite(path: Path) -> bool:
@@ -303,8 +313,7 @@ def plan(names: Iterable[str], reg: Optional[dict] = None,
             m.unknown = [r for r in model_files.unknown_weights(
                 real, [p.relative_to(real).as_posix() for p in paths])
                 if _norm(real / r) not in foreign]
-        m.outcome = deletable(real, paths) if paths else (
-            MISSING if not real.exists() else deletable(real))
+        m.outcome = MISSING if not paths and not real.exists() else deletable(real, reg)
         if m.entry.get("model_type") == "mmproj":
             m.projector_of = others.using_projector(real)
         if m.outcome == DELETE:
@@ -315,17 +324,17 @@ def plan(names: Iterable[str], reg: Optional[dict] = None,
             m.projector = proj
             wants.setdefault(_norm(proj), []).append(m)
     for models in wants.values():
-        _plan_projector(out, models, others)
+        _plan_projector(out, models, others, reg)
     return out
 
 
-def _plan_projector(out: RemovalPlan, models: list, others: _Others) -> None:
+def _plan_projector(out: RemovalPlan, models: list, others: _Others, reg: dict) -> None:
     proj = models[0].projector
     users = others.using_projector(proj)
     from .pull import _mmproj_origin_path
     origin = _mmproj_origin_path(proj)
     fetched = origin.is_file()
-    goes = (deletable(proj) == DELETE and not users
+    goes = (deletable(proj, reg) == DELETE and not users
             and all(m.outcome in (DELETE, MISSING) or fetched for m in models))
     names = others.same_path(proj)
     for m in models:
@@ -600,7 +609,7 @@ def kept_list(reg: Optional[dict] = None) -> list[dict]:
             continue
         files = entry_files(row["entry"], path)
         out.append({"name": row["name"], "path": path, "size": sum(i.size for i in _items(files)),
-                    "deletable": deletable(path, files) == DELETE})
+                    "deletable": deletable(path, reg) == DELETE})
     return sorted(out, key=lambda r: r["name"].casefold())
 
 

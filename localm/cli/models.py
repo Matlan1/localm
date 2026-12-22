@@ -1839,8 +1839,6 @@ def _sanitize_copy(name: str, src: Path, report, chat_template_file: Optional[st
         console.print(f"Writing {escape(str(dst))} ...")
         write_gguf_sanitized(src, dst, chat_template=template,
                              replace_template=bool(chat_template_file or drop_chat_template))
-        from ..model_manager.model_store import note_placed
-        note_placed([dst])
     except (OSError, ValueError) as exc:
         console.print(f"[red]The sanitized copy was not written:[/red] {escape(str(exc))}")
         return False

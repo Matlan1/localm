@@ -40,7 +40,7 @@ def _register_copy(name: str, entry: dict, copy: Path) -> str:
     def _add(reg: dict) -> None:
         new = _copy_name(name, reg)
         reg[new] = {**{k: v for k, v in entry.items() if k not in _FILE_KEYS},
-                    "path": str(copy), "source": "local"}
+                    "path": str(copy), "source": "local", "placed": True}
         added["name"] = new
 
     update_registry(_add)

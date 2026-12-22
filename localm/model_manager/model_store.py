@@ -3,9 +3,7 @@
 ``<data dir>/model-files.json``.
 
 ``kept``: models taken off the list whose files stay, so that the scan of the models
-folder does not list them again. ``placed``: the files localm itself put into the
-models folder, with size and time, which only matters when that folder is a link
-(:func:`localm.model_manager.removal.deletable`).
+folder does not list them again.
 
 LOCK ORDER: the registry lock, then the lock of this file."""
 
@@ -50,15 +48,12 @@ def _folded(text: str) -> str:
 
 def _shaped(data: Any) -> dict:
     data = data if isinstance(data, dict) else {}
-    out: dict = {}
-    for section in ("kept", "placed"):
-        value = data.get(section)
-        out[section] = dict(value) if isinstance(value, dict) else {}
-    return out
+    kept = data.get("kept")
+    return {"kept": dict(kept) if isinstance(kept, dict) else {}}
 
 
 def read() -> dict:
-    """``{"kept": {...}, "placed": {...}}``; both empty when there is no readable file."""
+    """``{"kept": {...}}``; empty when there is no readable file."""
     return _shaped(storekit.read_json_state(store_path(), {})[0])
 
 
@@ -82,50 +77,6 @@ def update(change: Callable[[dict], None]) -> None:
             _atomic_write_json(path, data)
 
 
-# --------------------------------------------------------------- placed files
-
-def _in_models(path: Path) -> bool:
-    return _mm.MODELS_DIR.resolve() in Path(path).resolve().parents
-
-
-def note_placed(paths: Iterable[Path]) -> None:
-    """Record that localm put the files *paths* where they are. Paths outside the models
-    folder are left out. A failure is logged: the files then count as not placed."""
-    try:
-        rows = {}
-        for p in paths:
-            st = model_files.stamp(p)
-            if st is not None and _in_models(p):
-                rows[key(p)] = list(st)
-        if rows:
-            update(lambda d: d["placed"].update(rows))
-    except (OSError, TimeoutError, ValueError) as e:
-        logger.warning("could not record which model files localm placed: %s", e)
-
-
-def is_placed(path: Path, data: Optional[dict] = None) -> bool:
-    """True when localm put the file *path* there and it was not changed since."""
-    st = model_files.stamp(path)
-    row = (data if data is not None else read())["placed"].get(key(path))
-    return st is not None and row == list(st)
-
-
-class rewriting:
-    """``with rewriting(paths):`` around localm replacing files it may have placed: those
-    it had placed stay marked with their new size and time."""
-
-    def __init__(self, paths: Iterable[Path]) -> None:
-        self._paths = [Path(p) for p in paths]
-
-    def __enter__(self) -> None:
-        data = read()
-        self._mine = [p for p in self._paths if data["placed"] and is_placed(p, data)]
-
-    def __exit__(self, kind, _value, _tb) -> None:
-        if self._mine:
-            note_placed(self._mine)
-
-
 # --------------------------------------------------------------- kept models
 
 def _kept_row(name: str, entry: dict, path: Path) -> dict:
@@ -147,7 +98,6 @@ def forget(paths: Iterable[Path]) -> None:
     def _drop(d: dict) -> None:
         for k in keys:
             d["kept"].pop(k, None)
-            d["placed"].pop(k, None)
     update(_drop)
 
 

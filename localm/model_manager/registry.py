@@ -23,6 +23,7 @@ from pathlib import PurePosixPath
 from pathlib import PureWindowsPath
 from typing import Any
 from typing import Callable
+from typing import Iterable
 from typing import NamedTuple
 from typing import Optional
 from typing import Sequence
@@ -2817,7 +2818,30 @@ def _register(
         entry["files"] = sorted({*downloaded(path), *by_name(path)})
     # Atomic read-modify-write so a concurrent registry writer (GUI thread,
     # a parallel pull, sync_models_dir) can't clobber this entry.
-    _mm.update_registry(lambda reg: reg.__setitem__(name, entry))
+    def _put(reg: dict) -> None:
+        from . import removal
+        if removal.linked_models_folder() is not None and removal.is_ours(path, reg):
+            entry["placed"] = True
+        reg[name] = entry
+    _mm.update_registry(_put)
+
+
+def mark_placed(paths: Iterable[Path]) -> None:
+    """Set ``placed`` on every entry whose path is one of *paths*: localm copied, moved or
+    extracted that model into the models folder. A failure is logged; the model then
+    counts as one that was only found there (:func:`removal.is_ours`)."""
+    try:
+        there = {os.path.normcase(str(Path(p).resolve())) for p in paths}
+
+        def _apply(reg: dict) -> None:
+            for entry in reg.values():
+                epath = _entry_path(entry)
+                if epath is not None and os.path.normcase(str(Path(epath).resolve())) in there:
+                    entry["placed"] = True
+        if there:
+            _mm.update_registry(_apply)
+    except (OSError, ValueError, TimeoutError) as e:
+        logger.warning("could not record which models localm put into the models folder: %s", e)
 
 
 def record_files(folder: Path, names: Sequence[str]) -> None:
@@ -4087,7 +4111,7 @@ class _Placement:
 
     def _finish(self, placed: "list[_Placed]") -> None:
         from rich.markup import escape
-        self._note_placed(placed)
+        mark_placed(p.dest for p in placed if p.how != "present")
         for p in placed:
             if not p.removes_source or not os.path.lexists(p.src):
                 continue
@@ -4100,20 +4124,6 @@ class _Placement:
                     f"[yellow]{escape(str(p.src))} is now in the models folder as "
                     f"{escape(str(p.dest))}, but the original could not be fully "
                     f"removed: {escape(str(e))}[/yellow]")
-
-    @staticmethod
-    def _note_placed(placed: "list[_Placed]") -> None:
-        from . import model_files, model_store
-        files: list = []
-        for p in placed:
-            if p.how == "present":
-                continue
-            if p.dest.is_dir():
-                with suppress(OSError):
-                    files += [p.dest / rel for rel in model_files.walk(p.dest)]
-            else:
-                files.append(p.dest)
-        model_store.note_placed(files)
 
     def _undo(self, placed: "list[_Placed]", some_kept: bool = False) -> None:
         from rich.markup import escape
@@ -5902,8 +5912,6 @@ def _extract_gguf_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo,
                 dest = _free_models_name(filename)
             try:
                 placing.put_new(part, dest)
-                from .model_store import note_placed
-                note_placed([dest])
                 return dest, sha
             except FileExistsError:
                 continue
@@ -5964,6 +5972,7 @@ def _add_local_llamafile(path: Path, name: Optional[str], on_duplicate: str,
             architecture=meta.get("architecture"),
             expert_count=meta.get("expert_count"),
         ) or registered_any
+    mark_placed(file for file, _digest in (*model_files, *projector_files))
     return registered_any
 
 

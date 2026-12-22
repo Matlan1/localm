@@ -297,7 +297,7 @@ which models:
   source; it is removed with the saved data, when that model is deleted, and when its file
   changes.
 - **Model files.** `<data dir>/model-files.json` holds the names and paths of models you took
-  off the list while keeping their files, and which files in the models folder localm put there.
+  off the list while keeping their files.
   It is written in every mode and removed with the saved data.
 
 ### Another localm instance answering for this one
