@@ -354,6 +354,51 @@ def test_stopped_is_only_said_once_the_run_has_ended(home, monkeypatch, answers,
     assert done.output.count("Stopped this run") == (1 if said.startswith("Stopped") else 0)
 
 
+@pytest.mark.parametrize("status, body, running", [
+    (404, None, False),
+    (200, {"running": None}, False),
+    (200, {"running": {"seconds": 3, "stopping": True}}, True),
+    (500, {"detail": "x"}, None),
+])
+def test_what_a_server_says_about_a_run(monkeypatch, status, body, running):
+    from localm import loopback_http
+
+    class Reply:
+        status_code = status
+        ok = status < 400
+
+        def json(self):
+            return body
+
+    monkeypatch.setattr(loopback_http, "local_request", lambda *a, **k: Reply())
+    assert cli._running_there("j1", "http://127.0.0.1:1", {"token": "t"}) is running
+
+
+def test_ctrl_c_says_stopping_while_the_server_still_runs_it(home, monkeypatch):
+    job = _job()
+    monkeypatch.setattr(cli, "_running_server", lambda: ("http://one", {}))
+
+    def interrupted(*a):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_run_on_server", interrupted)
+    monkeypatch.setattr(cli, "_stop_on_server", lambda *a: "stopping")
+    monkeypatch.setattr(cli, "_running_there", lambda *a: True)
+    monkeypatch.setattr(cli, "_STOP_WAIT_S", 0.2)
+    done = CliRunner().invoke(cli.main, ["run", job.id])
+    assert done.exit_code == 0, done.output
+    assert "Stopping nightly." in done.output and "Stopped this run" not in done.output
+
+
+def test_a_run_counts_as_running_until_its_result_is_recorded(home):
+    job = _job()
+    claimed = JobStore().claim(job.id)
+    state = plug._job_dict(claimed)["running"]
+    assert state["stopping"] is False and state["seconds"] >= 0
+    JobStore().record_result(job.id, {"status": "ok", "output": "", "finished": time.time()})
+    assert plug._job_dict(JobStore().get(job.id))["running"] is None
+
+
 def test_ctrl_c_on_a_run_in_its_own_process_records_it_as_stopped(home, monkeypatch):
     job = _job()
 

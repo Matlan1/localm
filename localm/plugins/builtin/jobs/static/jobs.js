@@ -17,8 +17,10 @@
 // textContent (or value), never innerHTML. Mirrors app.js's XSS rule.
 
 const API = "/api/jobs";
-// Milliseconds between two reads of the list while a run is shown.
+// Milliseconds between two reads of the list while the page is in view: while a
+// run is shown, and otherwise (a scheduled run may start at any time).
 const RUNNING_POLL_MS = 3000;
+const IDLE_POLL_MS = 10000;
 
 // The page's texts that come from the app's catalogues (app/i18n-en.js). The
 // English here is used where the GUI shell, and with it window.t, is absent.
@@ -234,14 +236,19 @@ export function register(ctx) {
   const stopAsked = new Set();
   const ownRuns = new Set();
   let pollTimer = null;
+  let shownList = "";
 
-  // Read the list again while a run is shown and the page is in view.
-  function pollWhileRunning() {
+  // Read the list again after a while, as long as the page is in view. A hidden
+  // browser tab is not read; the timer keeps waiting for it to come back.
+  function schedulePoll() {
     clearTimeout(pollTimer);
+    if (!view.classList.contains("active")) return;
     const running = ownRuns.size > 0 || lastJobs.some((j) => j.running);
-    if (running && view.classList.contains("active") && !document.hidden) {
-      pollTimer = setTimeout(refresh, RUNNING_POLL_MS);
-    }
+    pollTimer = setTimeout(() => {
+      if (!view.classList.contains("active")) return;
+      if (document.hidden) schedulePoll();
+      else refresh();
+    }, running ? RUNNING_POLL_MS : IDLE_POLL_MS);
   }
 
   async function refresh() {
@@ -258,18 +265,25 @@ export function register(ctx) {
           toast(tr("jobs.stoppedToast", { name: job.name }));
         }
       }
-      renderList(lastJobs);
+      // An unchanged list is left in place, so its buttons are not replaced
+      // under the pointer.
+      const list = JSON.stringify(lastJobs);
+      if (list !== shownList) {
+        shownList = list;
+        renderList(lastJobs);
+      }
       const warning = data && data.scheduler_warning;
       schedWarnEl.hidden = !warning;
       schedWarnEl.textContent = warning
         ? `Scheduled jobs are not running: ${warning}` : "";
     } catch (e) {
+      shownList = "";
       clear(listEl);
       listEl.appendChild(emptyStateEl("warning", "Could not load jobs", e.message));
       schedWarnEl.hidden = true;
       schedWarnEl.textContent = "";
     }
-    pollWhileRunning();
+    schedulePoll();
   }
 
   // The jobs list is a <table class="data-table">, the same primitive Models,
@@ -332,7 +346,7 @@ export function register(ctx) {
       job.enabled ? "enabled" : "disabled"));
     if (job.running) {
       stateTd.appendChild(el("span", "job-state st-running",
-        tr("jobs.running", { time: fmtDuration(Date.now() / 1000 - job.running.started) })));
+        tr("jobs.running", { time: fmtDuration(job.running.seconds) })));
     } else if (job.last_status) {
       stateTd.appendChild(statusPill(job.last_status));
     }
@@ -410,6 +424,7 @@ export function register(ctx) {
   async function stopRun(job, btn) {
     if (btn) { btn.disabled = true; btn.textContent = tr("jobs.stopping"); }
     stopAsked.add(job.id);
+    shownList = "";
     try {
       await api(`/${encodeURIComponent(job.id)}/stop`, { method: "POST" });
     } catch (e) {

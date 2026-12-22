@@ -641,7 +641,7 @@ test("a result without a routing note shows no routing line", async () => {
   assert.equal(win.document.querySelector(".job-routing"), null);
 });
 
-const RUNNING = { ...JOB, running: { started: Date.now() / 1000 - 125, stopping: false } };
+const RUNNING = { ...JOB, running: { seconds: 125, stopping: false } };
 
 async function openJobs(env) {
   const toasts = [];
@@ -709,4 +709,44 @@ test("Run now while another run is shown names the running job", async () => {
   await settle();
   await settle();
   assert.deepEqual(toasts, [['"Weekly report" is running. Stop it or wait.', true]]);
+});
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+test("an open page shows a run that starts, and a hidden tab is read again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const jobs = [{ ...JOB }];
+  const env = makeEnv({ jobs });
+  let hidden = false;
+  Object.defineProperty(env.win.document, "hidden", { get: () => hidden, configurable: true });
+  const mod = await importJobs();
+  await mod.register({ toast: () => {}, authHeaders: () => ({}) });
+  env.win.document.getElementById("view-jobs").classList.add("active");
+  env.win.onViewShown("jobs");
+  await tick();
+  const stop = () => env.win.document.querySelector('button[data-action="stop"]');
+  const reads = () => env.calls.filter((c) => c.url === "/api/jobs").length;
+  assert.equal(stop(), null);
+
+  jobs[0] = { ...RUNNING };
+  t.mock.timers.tick(10000);
+  await tick();
+  assert.ok(stop(), "a run that started is shown without any click");
+
+  hidden = true;
+  const before = reads();
+  t.mock.timers.tick(3000);
+  await tick();
+  assert.equal(reads(), before, "a hidden tab is not read");
+  hidden = false;
+  jobs[0] = { ...JOB, last_status: "ok" };
+  t.mock.timers.tick(3000);
+  await tick();
+  assert.equal(stop(), null);
+
+  env.win.document.getElementById("view-jobs").classList.remove("active");
+  const left = reads();
+  t.mock.timers.tick(60000);
+  await tick();
+  assert.equal(reads(), left, "a page that is not shown is not read");
 });

@@ -8,6 +8,7 @@ Routes (mounted by the engine, auto-scoped to the ``jobs`` capability):
   PUT    /api/jobs/{id}            - update a job
   DELETE /api/jobs/{id}            - delete a job (and its results)
   POST   /api/jobs/{id}/run        - run the job now
+  POST   /api/jobs/{id}/stop       - stop the running run
   GET    /api/jobs/{id}/results    - past run results (newest first)
 
 A job runs a chat or coder prompt, a memory-synthesis pass, or a RAG collection
@@ -25,6 +26,7 @@ no loop, so ``start`` is a safe no-op and the routes still work for run-now.
 from __future__ import annotations
 
 import asyncio
+import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -33,7 +35,7 @@ from pydantic import BaseModel
 from localm.plugins.builtin.jobs import runner as _runner
 from localm.plugins.builtin.jobs.scheduler import JobScheduler
 from localm.plugins.builtin.jobs.store import (TASK_KIND_SCOPES, Job, JobStore,
-                                              cwd_unc_error)
+                                              claim_is_mine, cwd_unc_error)
 
 
 def _run_job(job, *, engine=None):
@@ -362,9 +364,20 @@ def _job_dict(job: Job) -> dict:
     d.pop("owner", None)        # internal principal binding; never sent to the client
     d.pop("owner_is_owner_key", None)     # ditto: how that binding is re-validated
     d.pop("claim", None)                  # ditto: the run claim
-    # None, or {"started", "stopping"} while this process runs the job.
-    d["running"] = _runner.running_runs().get(job.id)
+    d["running"] = _running_state(job)
     return d
+
+
+def _running_state(job: Job):
+    """None, or ``{"seconds", "stopping"}`` while this process runs *job* or
+    is still recording the result of its run."""
+    live = _runner.running_runs().get(job.id)
+    claim = job.claim if claim_is_mine(job.claim) else None
+    if live is None and claim is None:
+        return None
+    since = (claim or {}).get("at") or (live or {}).get("started")
+    return {"seconds": max(0, int(time.time() - since)) if since else 0,
+            "stopping": bool(live and live["stopping"])}
 
 
 # ------------------------------------------------------------------ #
