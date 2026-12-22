@@ -2824,7 +2824,7 @@ def _register(
         from . import removal
         if removal.linked_models_folder() is not None and removal.is_ours(path, reg):
             entry["placed"] = True
-        _note_found(entry, path)
+        _note_found(entry, path, reg)
         reg[name] = entry
     _mm.update_registry(_put)
 
@@ -2857,21 +2857,23 @@ _FOUND: ContextVar[Optional[str]] = ContextVar("localm_found_model", default=Non
 
 
 @contextmanager
-def registering_found(path: Path):
-    """While this is open, an entry that is written for the model *path* gets ``placed``
-    False in the same write: a pull found files there that localm did not write, so the
-    download named as its source does not make the model localm's own
-    (:func:`removal.is_ours`). An entry marked as placed keeps that."""
-    token = _FOUND.set(os.path.normcase(str(Path(path).resolve())))
+def registering_found(path: Path, found: bool = True):
+    """While this is open and with *found* True, an entry that is written for the model
+    *path* gets ``placed`` False in the same write: files were there that localm did not
+    write, so the download named as its source does not make the model localm's own. A
+    model that is localm's own already (:func:`removal.is_ours`) stays that."""
+    token = _FOUND.set(os.path.normcase(str(Path(path).resolve())) if found else None)
     try:
         yield
     finally:
         _FOUND.reset(token)
 
 
-def _note_found(entry: dict, path: Path) -> None:
+def _note_found(entry: dict, path: Path, reg: dict) -> None:
+    """See :func:`registering_found`; called before *entry* or its new source is in *reg*."""
+    from .removal import is_ours
     if (_FOUND.get() == os.path.normcase(str(Path(path).resolve()))
-            and entry.get("placed") is not True):
+            and not is_ours(path, reg)):
         entry["placed"] = False
 
 
@@ -4720,8 +4722,8 @@ def _register_with_dedup(
                 e = r.get(model_name)
                 if not isinstance(e, dict):
                     return
+                _note_found(e, p, r)
                 e["source"] = source
-                _note_found(e, p)
                 for key, value in (("revision", revision), ("commit", commit)):
                     if value:
                         e[key] = value

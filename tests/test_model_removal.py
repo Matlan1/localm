@@ -285,16 +285,37 @@ def test_no_program_can_open_a_file_between_the_check_and_the_delete(tmp_path):
     assert not any(f.exists() for f in files)
 
 
+def _map_only(path: Path):
+    """Map *path* into memory and close the file; returns what ends the mapping."""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = k.CreateFileMappingW.restype = wintypes.HANDLE
+    k.MapViewOfFile.restype = ctypes.c_void_p
+    k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                              wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    k.CreateFileMappingW.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR]
+    k.MapViewOfFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
+                                ctypes.c_size_t]
+    k.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    file = k.CreateFileW(str(path), 0x80000000, 7, None, 3, 0, None)
+    mapping = k.CreateFileMappingW(file, None, 2, 0, 0, None)
+    view = k.MapViewOfFile(mapping, 4, 0, 0, 0)
+    assert view, ctypes.get_last_error()
+    assert k.CloseHandle(mapping) and k.CloseHandle(file)
+    return lambda: k.UnmapViewOfFile(view)
+
+
 @pytest.mark.skipif(not WINDOWS, reason="only Windows refuses to delete a file in use")
 def test_a_file_that_is_only_mapped_counts_as_in_use(tmp_path):
-    import mmap
     files = [gguf(tmp_path / n) for n in ("a", "b")]
-    with open(files[1], "rb") as f:
-        view = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    unmap = _map_only(files[1])
     with pytest.raises(placing.FileInUse) as caught, placing.HeldForDelete(files):
         pass
     assert all(f.exists() for f in files) and caught.value.filename == str(files[1])
-    view.close()
+    unmap()
     with placing.HeldForDelete(files) as held:
         assert held.delete() == (files, [])
 
@@ -416,6 +437,8 @@ def test_a_model_kept_under_another_name_says_so(home):
 
 def test_a_busy_memory_is_said_when_a_kept_name_has_to_be_written_down(home, monkeypatch):
     _old, new = _kept_and_listed(home)
+    model_store.update(lambda d: d["kept"].update(
+        {k: {**r, "name": "m"} for k, r in d["kept"].items()}))
 
     def refuse(_change):
         raise TimeoutError("model-files.json is locked")
@@ -516,7 +539,8 @@ def test_a_kept_model_that_cannot_be_deleted_stays_kept(home, monkeypatch):
 
 
 @pytest.mark.parametrize("folder, listed", [("tls", "server.key"), ("sessions", "chat1.json"),
-                                            ("models", "note.txt"), ("run/x", "secret.json")])
+                                            ("models", "note.txt"), ("run/x", "secret.json"),
+                                            ("models/embeddings", "k.bin")])
 def test_an_entry_on_one_of_localms_folders_deletes_nothing(home, folder, listed):
     target = home / folder / listed
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -861,9 +885,11 @@ def test_a_pull_that_wrote_only_some_of_the_files_does_not_own_the_model(linked,
 
 @pytest.mark.parametrize("listed", [True, False])
 def test_a_found_model_is_never_listed_as_a_download_without_saying_so(linked, monkeypatch, listed):
+    from tests.test_cached_download_reverify import DAMAGED_WEIGHTS
     folder = _found_repo(linked)
     _hub(monkeypatch)
     if listed:
+        (folder / "model.safetensors").write_bytes(DAMAGED_WEIGHTS)
         mm._register("snap", folder)
     seen = []
     real = mm.update_registry
@@ -875,6 +901,17 @@ def test_a_found_model_is_never_listed_as_a_download_without_saying_so(linked, m
     assert mm._pull_hf_snapshot("o/r", "snap")
     downloads = [e for e in seen if str(e.get("source", "")).startswith("hf:")]
     assert downloads and all(e.get("placed") is False for e in downloads), seen
+
+
+@pytest.mark.parametrize("before, goes", [("hf:o/r", True), ("local", False)])
+def test_a_model_found_again_under_a_new_source_stays_what_it_was(linked, before, goes):
+    path = gguf(linked / "m.gguf")
+    mm._register("m", path, before)
+    with mm.registering_found(path):
+        assert mm._register_with_dedup("m", path, "hf:o/other", refresh=True)
+    assert mm.load_registry()["m"]["source"] == "hf:o/other"
+    rm("m", "--delete-files")
+    assert path.exists() is not goes
 
 
 @pytest.mark.parametrize("before", [None, "local", "hf:o/k"])

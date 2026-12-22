@@ -646,6 +646,8 @@ _NO_SUCH_CALL = (1, 50, 87)             # the file system does not know _DISPOSI
 
 
 def _kernel32():
+    if sys.platform != "win32":
+        raise OSError(errno.ENOSYS, "only on Windows")
     from ctypes import wintypes
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     k.CreateFileW.restype = wintypes.HANDLE
@@ -712,6 +714,8 @@ class HeldForDelete:
     def _refuse_mapped(self, handle, path: Path) -> None:
         """Raise :class:`FileInUse` when a program has *path* mapped into memory, also one
         that closed the file since: mark it for deleting on close, then take that back."""
+        if sys.platform != "win32":
+            return
         k = _kernel32()
 
         def mark(cls: int, value) -> int:
@@ -746,6 +750,8 @@ class HeldForDelete:
         return gone, left
 
     def _delete_open(self, i: int) -> None:
+        if sys.platform != "win32":
+            return
         k, handle = _kernel32(), self._handles[i]
         flags = ctypes.c_ulong(_EX_DELETE_NOW)
         if not k.SetFileInformationByHandle(handle, _DISPOSITION_EX, ctypes.byref(flags),

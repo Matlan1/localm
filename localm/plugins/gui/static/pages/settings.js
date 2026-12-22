@@ -783,7 +783,7 @@ export function buildSettingControl(field) {
       if (field.action.confirm && !await confirmDangerAsync(btn.textContent + "?",
         fieldCatalogText(field, "action.confirm", ""), t("common.modal.ok"))) return;
       const r = await fetch(field.action.endpoint, { method: "POST", headers: authHeaders() });
-      const done = r.ok ? await r.clone().json().catch(() => ({})) : {};
+      const done = r.ok ? await r.json().catch(() => ({})) : {};
       if (r.ok && typeof done.marked === "number") {
         toast(tn("settings.field.linkedModelsDelete.marked", done.marked, { total: done.models }));
       } else if (r.ok) {

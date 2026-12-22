@@ -295,12 +295,13 @@ def build(engines: EngineCache) -> dict[str, dict]:
     def remove_model(args: dict) -> dict:
         delete_files = bool_arg(args, "delete_files", False)
         preview = bool_arg(args, "preview", False)
-        names = [args["model"]] if isinstance(args.get("model"), str) and args["model"] else []
+        model = args.get("model")
+        first = [model] if isinstance(model, str) and model else []
         more = args.get("models")
         if more is not None and not (isinstance(more, list)
                                      and all(isinstance(m, str) for m in more)):
             return _text_result("'models' must be a list of model names", is_error=True)
-        names = list(dict.fromkeys([*names, *(more or [])]))
+        names: list[str] = [*first, *(str(m) for m in more or [])]
         if not names:
             return _text_result("'model' or 'models' is required", is_error=True)
         from localm.config import load_registry

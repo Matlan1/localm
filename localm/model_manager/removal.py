@@ -174,7 +174,7 @@ def mark_all_ours() -> tuple[int, int]:
     root = _mm.MODELS_DIR.resolve()
     found = [0, 0]
 
-    def _mark(entry: dict, path: Optional[Path]) -> None:
+    def _mark(entry: dict, path: Path | str | None) -> None:
         with suppress(OSError, ValueError):
             if path is None or root not in Path(path).resolve().parents or not Path(path).exists():
                 return
@@ -770,7 +770,8 @@ def held_by(paths: Iterable[Path], resident: Iterable[tuple]):
 def paths_of(name: str, reg: Optional[dict] = None) -> list[Path]:
     """The folder or files of the listed or kept model *name*, for :func:`held_by`."""
     reg = reg if reg is not None else _mm.load_registry()
-    entry, epath = _entry_of(*_targets([name], reg)[0], reg)
+    target, kept_key = _targets([name], reg)[0]
+    entry, epath = _entry_of(target, kept_key, reg)
     if epath is None:
         return []
     real = Path(epath).resolve()

@@ -226,8 +226,7 @@ def setup_embeddings(model, yes=False):
         # have (never silently override an existing choice).
         from ..inference.embedder import _EMBEDDING_PINS, _embeddings_dir
         if p.parent == _embeddings_dir().resolve():
-            from ..model_manager import find_aliases_by_path, _register
-            from ..model_manager.pull import _files_found
+            from ..model_manager import find_aliases_by_path, _register, registering_found
             if not find_aliases_by_path(p, load_registry()):
                 known = KNOWN_EMBEDDING_MODELS.get(name)
                 pin = _EMBEDDING_PINS.get(known) if known else None
@@ -237,7 +236,7 @@ def setup_embeddings(model, yes=False):
                     if file_sha256(p) == pin[1].lower():
                         digest = pin[1]
                 # A file this run downloaded is listed by now; this one was there already.
-                with _files_found(p, True):
+                with registering_found(p):
                     _register(listed_name, p, source="setup-embeddings", model_type="embedding",
                               sha256=digest)
             if listed_name in load_registry() and not was_listed:
