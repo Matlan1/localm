@@ -601,7 +601,7 @@ def test_each_stall_class_has_its_own_notice_and_log_wording():
 def test_a_blocked_native_stall_is_logged_as_a_native_call(caplog):
     import logging
     w = _watch()
-    caplog.set_level(logging.WARNING)
+    caplog.set_level(logging.WARNING, logger="localm")
     w._loop_thread = 0x1111
     w._probe.read = lambda: {"due_s": 1.5, "fired_after_s": 1.5, "age_s": 9.0}
     shot = {"t": "snapshot", "id": "1-2", "at": time.time() - 9, "mono": time.monotonic() - 9, "after_s": 3.0,

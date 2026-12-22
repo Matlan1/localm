@@ -168,7 +168,7 @@ def test_the_helper_is_a_recorded_process_of_this_install(link, monkeypatch):
 
 def test_without_a_way_to_read_from_outside_nothing_is_started(link, monkeypatch, caplog):
     """macOS: one line in the log says so."""
-    caplog.set_level("INFO")
+    caplog.set_level("INFO", logger="localm")
     monkeypatch.setattr(sl.sys, "platform", "darwin")
     one = link()
     assert one.pid is None and not one.ready
@@ -178,6 +178,7 @@ def test_without_a_way_to_read_from_outside_nothing_is_started(link, monkeypatch
 
 def test_a_reason_is_logged_once_however_often_the_helper_is_tried(
         link, monkeypatch, caplog):
+    caplog.set_level("WARNING", logger="localm")
     real = sl.HelperLink._send
 
     def send(self, message):
@@ -196,6 +197,7 @@ def test_a_reason_is_logged_once_however_often_the_helper_is_tried(
 
 
 def test_every_loss_of_a_working_helper_is_logged(link, caplog):
+    caplog.set_level("WARNING", logger="localm")
     one = link()
     for _ in range(2):
         assert _ready(one)
@@ -788,7 +790,7 @@ def test_slow_work_of_the_keeper_is_no_freeze(watch, monkeypatch, tmp_path, capl
     file = tmp_path / "snap.log"
     w = watch(snapshot_file=lambda: file)
     real = sw._ev.system_sample
-    caplog.set_level("DEBUG")
+    caplog.set_level("DEBUG", logger="localm")
     monkeypatch.setattr(sw._ev, "system_sample", lambda: (time.sleep(1.2), real())[1])
     time.sleep(4)
     assert w.records() == [] and not file.exists()
