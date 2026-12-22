@@ -13,7 +13,10 @@ name: Fuzz
 # small, derandomized "pr" profile (see tests/fuzz/conftest.py).
 on:
   schedule:
-    - cron: "13 2 * * *"
+    # The first cron asks the changes job; the second always runs, which also
+    # keeps the example database in the cache.
+    - cron: "13 2 * * 1,2,4,5,6"
+    - cron: "13 2 * * 0,3"
   workflow_dispatch:
     inputs:
       examples:
@@ -32,7 +35,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Says run=false when nothing this workflow tests changed since its last
+  # green scheduled run. Skipped on every other trigger, which leaves the jobs
+  # behind it running.
+  changes:
+    name: anything new to test?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'schedule' && github.event.schedule == '13 2 * * 1,2,4,5,6'
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/schedule_gate.py --workflow fuzz.yml --ignore '*.md' --ignore 'docs/*'
+
   fuzz:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     name: fuzz
     runs-on: ubuntu-latest
     timeout-minutes: 120

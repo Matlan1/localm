@@ -576,11 +576,13 @@ def test_the_jobs_the_policy_needs_still_exist_with_their_gating():
     assert "full-ci" in ci["jobs"]["test"]["if"]
     assert "full-ci" in ci["jobs"]["python-pr-gate"]["if"]
     assert "full-ci" in ci["jobs"]["python-pr-gate-windows"]["if"]
-    assert ci["jobs"]["lint"]["if"] == "github.event_name != 'push'"
-    assert ci["jobs"]["gui-tests"]["if"] == "github.event_name != 'push'"
+    gated = "!cancelled() && needs.changes.outputs.run != 'false' && "
+    assert _norm(ci["jobs"]["lint"]["if"]) == gated + "github.event_name != 'push'"
+    assert _norm(ci["jobs"]["gui-tests"]["if"]) == gated + "github.event_name != 'push'"
     scope = next(s for s in ci["jobs"]["gui-tests"]["steps"] if s.get("id") == "scope")
     assert "full-ci" in scope["env"]["FULL_CI"], "a labelled PR runs the GUI tests on both hosts"
-    assert _norm(ci["jobs"]["test"]["if"]) == "!cancelled() && " + _norm(ci["jobs"]["test-shard"]["if"])
+    assert _norm(ci["jobs"]["test"]["if"]) == _norm(ci["jobs"]["test-shard"]["if"])
+    assert _norm(ci["jobs"]["test-shard"]["if"]).startswith(gated)
     # merge-policy requires mutation-scope on both arms: it runs on every pull_request.
     assert "github.event_name == 'pull_request'" in _norm(ci["jobs"]["mutation-scope"]["if"])
     assert "needs" not in ci["jobs"]["mutation-scope"]
@@ -594,7 +596,8 @@ def test_codeql_runs_on_a_pull_request_only_with_its_label_and_nightly_on_master
     on = wf["on"]
     assert "push" not in on
     assert on["pull_request"]["types"] == ["opened", "synchronize", "reopened", "labeled"]
-    assert "workflow_dispatch" in on and on["schedule"][0]["cron"] == "0 2 * * *"
+    assert "workflow_dispatch" in on
+    assert [entry["cron"] for entry in on["schedule"]] == ["0 2 * * 1-6", "0 2 * * 0"]
     cond = _norm(wf["jobs"]["analyze"]["if"])
     assert "github.event_name != 'pull_request'" in cond
     assert "contains(github.event.pull_request.labels.*.name, 'codeql')" in cond
