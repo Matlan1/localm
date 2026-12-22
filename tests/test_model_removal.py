@@ -877,6 +877,27 @@ def test_a_found_model_is_never_listed_as_a_download_without_saying_so(linked, m
     assert downloads and all(e.get("placed") is False for e in downloads), seen
 
 
+@pytest.mark.parametrize("before", [None, "local", "hf:o/k"])
+def test_an_embedding_model_set_up_from_a_file_already_there(linked, monkeypatch, before):
+    from localm.inference import embedder
+    path = gguf(linked / "embeddings" / "k.gguf", "bert")
+    if before:
+        mm._register("k", path, before, model_type="embedding")
+        rm("k")
+    monkeypatch.setitem(embedder.KNOWN_EMBEDDING_MODELS, "kk", ("o/k", "k.gguf"))
+    monkeypatch.setitem(embedder._EMBEDDING_PINS, ("o/k", "k.gguf"),
+                        ("a" * 40, hashlib.sha256(path.read_bytes()).hexdigest()))
+    monkeypatch.setattr(embedder, "probe_embedding_model", lambda _p: 384)
+
+    def refuse(*_a, **_k):
+        raise AssertionError("downloaded")
+    monkeypatch.setattr(embedder, "_download_known", refuse)
+    result = CliRunner().invoke(cli_main, ["setup-embeddings", "--model", "kk", "--yes"])
+    assert result.exit_code == 0 and names() == {"embedding-kk"}, result.output
+    rm("embedding-kk", "--delete-files")
+    assert path.exists() is (before != "hf:o/k")
+
+
 def test_marking_all_models_covers_what_is_there_now_and_nothing_later(linked):
     listed, kept = gguf(linked / "a" / "listed.gguf"), gguf(linked / "b" / "kept.gguf")
     mm.sync_models_dir(backfill_mmproj=False)
