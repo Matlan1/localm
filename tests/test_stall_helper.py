@@ -542,22 +542,54 @@ def test_the_recorded_time_is_the_time_python_stood_still(watch, monkeypatch, he
         w.stop()
 
 
-def test_a_gap_from_the_time_of_a_working_helper_is_not_recorded_later(monkeypatch):
-    """The helper judged it no freeze; it must not turn up when the helper ends."""
+def test_a_freeze_the_helper_did_not_read_is_recorded_at_once_and_only_once(monkeypatch):
+    """A helper works but took no snapshot of it, and one arrives when it is too late."""
     w = _watch_without_helper(monkeypatch)
     w._link.ready = True
+    late: list = []
     monkeypatch.setattr(w._link, "wait_end", lambda timeout: (None, None))
+    monkeypatch.setattr(w._link, "receive", lambda: [late.pop()] if late else [])
     w.start()
     try:
-        assert _wait_for(lambda: w._thread.is_alive(), 3)
         time.sleep(0.5)
-        w._ticker._gaps.append((time.monotonic() - 2, time.monotonic()))
+        now = time.monotonic()
+        w._ticker._gaps.append((now - 2, now))
+        assert _wait_for(lambda: len(w.records()) == 1, 3)
+        assert w.records()[0]["seconds"] == 2.0
+        assert "before the freeze helper had read it" in w.records()[0]["source_note"]
+        late.append({"t": "snapshot", "id": "1-1", "at": time.time() - 2, "mono": now - 2,
+                     "after_s": 0.5, "took_ms": 1.0, "late_s": 0.0, "stopped": False,
+                     "consistent": True, "locked": False, "holder": None, "moving": False,
+                     "threads": []})
         time.sleep(0.5)
         w._link.ready = False
-        time.sleep(1)
-        assert w.records() == []
+        time.sleep(0.5)
+        assert not late and len(w.records()) == 1
     finally:
         w.stop()
+
+
+@pytest.mark.parametrize("hold", [1300, 1900])
+def test_a_short_freeze_that_begins_during_the_readings_is_recorded(watch, monkeypatch, hold):
+    """Shorter than two polls, so the helper does not read it."""
+    reading = threading.Event()
+    real = sw._ev.system_sample
+
+    def slow_sample():
+        reading.set()
+        time.sleep(0.4)
+        reading.clear()
+        return real()
+
+    monkeypatch.setattr(sw._ev, "system_sample", slow_sample)
+    w = watch(threshold=1.0, poll=1.0)
+    for n in range(2):
+        time.sleep(1.2)
+        reading.clear()
+        assert reading.wait(5)
+        _hold_in_a_thread(hold)
+        assert _wait_for(lambda n=n: len(w.records()) == n + 1, 4), n
+        assert abs(w.records()[-1]["seconds"] - hold / 1000) < 0.5
 
 
 def test_slow_work_of_the_keeper_is_no_freeze(watch, monkeypatch, tmp_path, caplog):

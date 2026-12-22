@@ -551,28 +551,27 @@ class StallWatch:
         begins in between is found by the helper from the GIL's own record. A poll that comes
         *threshold* seconds after the last sign of life without a snapshot (no
         helper, or the helper did not run either) records a stall from the stacks
-        of this moment, and so does a gap of the ticker while no helper watched for the
-        whole of the last round. Every stall since the last poll gets a record."""
+        of this moment, and so does a gap of the ticker that no snapshot covers. A
+        snapshot that arrives after its stall was recorded is dropped. Every stall
+        since the last poll gets a record."""
         try:
             self._gpu.request()
             self._names = native_names()
             self._ticker.start()
             self._link.start(self._names)
-            watched = False
             cur = self._arm()
             while not self._stop.wait(self.poll):
                 away = time.monotonic() - cur[0]
                 shots: list = []
                 for message in self._link.receive():
                     if message["t"] == "snapshot":
-                        shots.append([message, None])
+                        if message["mono"] + message["after_s"] > self._recorded:
+                            shots.append([message, None])
                     elif shots:
                         shots[-1][1] = message
                 gaps = self._ticker.take(self._recorded)
-                alone = not (watched and self._link.ready)
-                if not shots and alone:
+                if not shots:
                     away = max([away, *(b - a for a, b in gaps)])
-                watched = self._link.ready
                 if shots or away >= self.threshold:
                     if self._link.ready and not (shots and shots[-1][1]):
                         self._link.resumed()
@@ -588,7 +587,7 @@ class StallWatch:
                         seconds, began = _exact_span(
                             end["gap_s"] if shot is not None and end else away, gaps, shot)
                         stalls.append((began, seconds, shot, end))
-                    stalls += [(a, b - a, None, None) for a, b in (gaps if alone else [])
+                    stalls += [(a, b - a, None, None) for a, b in gaps
                                if b - a >= self.threshold
                                and all(b <= t[0] or a >= t[0] + t[1] for t in stalls)]
                     for began, seconds, shot, end in sorted(stalls, key=lambda t: t[0]):

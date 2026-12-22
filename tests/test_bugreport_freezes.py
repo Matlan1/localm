@@ -348,7 +348,7 @@ def test_the_windows_log_can_be_queried_here():
 
 # -- titles -------------------------------------------------------------------- #
 
-@pytest.mark.parametrize("shift", range(8))
+@pytest.mark.parametrize("shift", range(1, 9))
 def test_a_title_is_cut_between_two_words(shift):
     """The limit falls on every place of a word, one after the other."""
     text = ("Server blocked 12 s: os.utime(path) in localm/comgr_temp.py:318 (thread "
