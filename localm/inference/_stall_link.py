@@ -140,6 +140,7 @@ class HelperLink:
         self._started = 0.0
         self._names: Optional[list] = None
         self._warned = ""
+        self._asked = 0
         self._entry = None
         #: The helper's process id, None when none runs or it has not said it yet.
         self.pid: Optional[int] = None
@@ -294,11 +295,6 @@ class HelperLink:
         """No sign of life is due until the next ``beat``."""
         self._send({"t": "busy"})
 
-    def resumed(self) -> None:
-        """Ask for the ``end`` message of the freeze that is over; like ``busy``
-        otherwise."""
-        self._send({"t": "resumed"})
-
     def receive(self) -> list:
         """The ``snapshot`` and ``end`` messages that have arrived."""
         out: list = []
@@ -336,19 +332,21 @@ class HelperLink:
         elif kind in ("snapshot", "end"):
             out.append(message)
 
-    def wait_end(self, timeout: float) -> tuple:
-        """(snapshot message or None, ``end`` message or None) after ``resumed``,
-        waiting at most *timeout* seconds for the ``end``."""
+    def ask(self, timeout: float) -> list:
+        """The ``snapshot`` and ``end`` messages up to the helper's answer to a question
+        sent now, waiting at most *timeout* seconds for it; [] when no helper works.
+        Like ``busy`` otherwise."""
+        if not self.ready:
+            return []
+        self._asked += 1
+        self._send({"t": "resumed", "n": self._asked})
         deadline = time.monotonic() + timeout
-        shot = None
+        out: list = []
         while True:
-            for message in self.receive():
-                if message["t"] == "snapshot":
-                    shot = message
-                else:
-                    return shot, message
-            if self._proc is None or time.monotonic() >= deadline:
-                return shot, None
+            out += self.receive()
+            if (self._proc is None or time.monotonic() >= deadline
+                    or any(m.get("n") == self._asked for m in out)):
+                return out
             time.sleep(0.01)
 
 

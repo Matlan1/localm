@@ -584,7 +584,7 @@ class Watcher:
         if kind == "names":
             self._take_names(message)
         if kind == "resumed" or self._freeze is not None:
-            self._end_freeze()
+            self._end_freeze(message.get("n"))
         self._freeze = None
         self._armed = kind in ("beat", "idle") or (self._armed and kind == "names")
         self._last, self._last_at = time.monotonic(), time.time()
@@ -685,12 +685,14 @@ class Watcher:
         self._open_snapshot = time.monotonic()
         self._send(message)
 
-    def _end_freeze(self) -> None:
-        """Tell the server after a freeze, or when it asks with ``resumed``: how long the server gave no sign of life, and the
+    def _end_freeze(self, question=None) -> None:
+        """Tell the server after a freeze, or when it asks with ``resumed`` (*question*,
+        its number, comes back as ``n``): how long it gave no sign of life, and the
         longest time over which one thread kept the GIL (``held_by``, its native id,
         0 when the GIL was free) with the CPU seconds it used in it."""
         hold = self._longest
         self._send({"t": "end", "id": self._freeze["id"] if self._freeze else None,
+                    "n": question,
                     "gap_s": round(time.monotonic() - self._last, 2),
                     "late_s": round(self._late_s, 1),
                     "held_from": round(hold["from"], 1) if hold else None,

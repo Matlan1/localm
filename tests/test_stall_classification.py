@@ -284,9 +284,10 @@ def test_a_stall_without_the_event_loop_thread_names_the_candidate():
 
 def _found(shots, gaps, silent=True, threshold=10.0):
     """(start, end, name of the snapshot) of the stalls; the last sign of life came at 100."""
-    pairs = [[{"mono": mono, "after_s": after, "id": name}, None] for mono, after, name in shots]
+    messages = [{"t": "snapshot", "mono": mono, "after_s": after, "id": name}
+                for mono, after, name in shots]
     return [(*gap, shot and shot["id"]) for gap, shot, _end in
-            sw._stalls(pairs, gaps, silent, threshold)]
+            sw._stalls(messages, gaps, silent, threshold)]
 
 
 @pytest.mark.parametrize("shots, gaps, stalls", [
@@ -310,9 +311,20 @@ def _found(shots, gaps, silent=True, threshold=10.0):
     ([], [(100.0, 107.0), (107.0, 113.0)], [(100.0, 107.0, None)]),
     # a snapshot between two gaps belongs to neither
     ([(100, 10, "a")], [(100.0, 109.0), (111.0, 114.0)], [(100.0, 109.0, None)]),
+    # a snapshot of a freeze that was recorded before
+    ([(60, 10, "old"), (100, 10, "a")], [(100.4, 120.0)], [(100.4, 120.0, "a")]),
 ])
 def test_what_is_a_stall_and_which_snapshot_belongs_to_it(shots, gaps, stalls):
     assert _found(shots, gaps) == stalls
+
+
+def test_each_snapshot_gets_the_end_of_its_own_freeze():
+    messages = [{"t": "snapshot", "mono": 100, "after_s": 10, "id": "a"},
+                {"t": "end", "id": "a", "gap_s": 12}, {"t": "end", "id": None, "gap_s": 1},
+                {"t": "snapshot", "mono": 112, "after_s": 10, "id": "b"}]
+    gaps = [(100.4, 112.0), (112.0, 126.0)]
+    assert [(s and s["id"], e and e["gap_s"]) for _g, s, e in
+            sw._stalls(messages, gaps, True, 10.0)] == [("a", 12), ("b", None)]
 
 
 def test_short_gaps_are_no_stall_while_signs_of_life_come():
@@ -668,7 +680,7 @@ def test_a_freeze_while_the_keeper_waits_for_the_ticker_is_not_cut(monkeypatch):
     ticker = sw._Ticker(0.25, _Stop())
     ticker._last = 99.9
     ticker.settle()
-    assert ticker.take(0.0) == [(100.0, 114.06)]
+    assert ticker.take() == [(100.0, 114.06)]
 
 
 def test_the_threads_that_watch_the_server_are_never_a_guess(monkeypatch):

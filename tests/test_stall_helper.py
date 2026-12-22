@@ -282,8 +282,9 @@ def test_a_large_snapshot_nobody_reads_during_the_freeze_arrives_whole(link, tmp
         one.beat(sw.native_names())
         assert _wait_for(lambda: file.exists() and "Thread 0x" in file.read_text("utf-8"), 10)
         time.sleep(0.5)
-        one.resumed()
-        shot, end = one.wait_end(5.0)
+        answer = one.ask(5.0)
+        shot = next((m for m in answer if m["t"] == "snapshot"), None)
+        end = next((m for m in answer if m["t"] == "end"), None)
     finally:
         release.set()
     assert shot is not None and end is not None and shot["id"] == end["id"]
@@ -543,93 +544,63 @@ def test_the_recorded_time_is_the_time_python_stood_still(watch, monkeypatch, he
         w.stop()
 
 
-def test_a_freeze_the_helper_did_not_read_is_recorded_at_once_and_only_once(monkeypatch):
-    """A helper works but took no snapshot of it, and one arrives when it is too late."""
+def _reading(began: float, seconds: float, func: str) -> list:
+    """The snapshot and end messages of a freeze, in which *func* held the GIL."""
+    return [{"t": "snapshot", "id": f"1-{func}", "at": time.time(), "mono": began,
+             "after_s": 0.8 * seconds, "took_ms": 1.0, "late_s": 0.0, "stopped": False,
+             "consistent": True, "locked": True, "holder": 1, "moving": False, "threads": [
+                 {"ident": 1, "native": 7, "error": None, "frames": [["a.py", 3, func]]}]},
+            {"t": "end", "id": f"1-{func}", "n": None, "gap_s": seconds, "late_s": 0.0,
+             "held_from": 0.0, "held_to": seconds, "held_by": 7, "held_cpu": 0.0}]
+
+
+def test_a_freeze_whose_reading_comes_too_late_is_recorded_at_once_and_only_once(monkeypatch):
     w = _watch_without_helper(monkeypatch)
-    w._link.ready = True
     late: list = []
-    monkeypatch.setattr(w._link, "wait_end", lambda timeout: (None, None))
-    monkeypatch.setattr(w._link, "receive", lambda: [late.pop()] if late else [])
+    monkeypatch.setattr(w._link, "receive", lambda: [late.pop(0) for _ in range(len(late))])
     w.start()
     try:
         time.sleep(0.5)
         now = time.monotonic()
         w._ticker._gaps.append((now - 2, now))
         assert _wait_for(lambda: len(w.records()) == 1, 3)
-        assert w.records()[0]["seconds"] == 2.0
-        assert "no reading of it by the freeze helper" in w.records()[0]["source_note"]
-        late.append({"t": "snapshot", "id": "1-1", "at": time.time() - 2, "mono": now - 2,
-                     "after_s": 0.5, "took_ms": 1.0, "late_s": 0.0, "stopped": False,
-                     "consistent": True, "locked": False, "holder": None, "moving": False,
-                     "threads": []})
-        time.sleep(0.5)
-        w._link.ready = False
+        assert w.records()[0]["seconds"] == 2.0 and w.records()[0]["source"] == "after"
+        late += _reading(now - 2, 2.0, "old")
         time.sleep(0.5)
         assert not late and len(w.records()) == 1
-    finally:
-        w.stop()
-
-
-def test_a_late_snapshot_that_comes_as_an_answer_is_dropped_with_its_end(monkeypatch):
-    """The helper answers for the freeze before the one that is asked about."""
-    w = _watch_without_helper(monkeypatch)
-    w._link.ready = True
-    answers: list = []
-    monkeypatch.setattr(w._link, "wait_end",
-                        lambda timeout: answers.pop() if answers else (None, None))
-    w.start()
-    try:
-        time.sleep(0.5)
+        # the next freeze gets its own reading, also when the late one comes with it
         now = time.monotonic()
-        w._ticker._gaps.append((now - 2, now))
-        assert _wait_for(lambda: len(w.records()) == 1, 3)
-        time.sleep(0.3)
-        answers.append((
-            {"t": "snapshot", "id": "1-1", "at": time.time() - 2, "mono": now - 2, "after_s": 0.5,
-             "took_ms": 1.0, "late_s": 0.0, "stopped": False, "consistent": True,
-             "locked": False, "holder": None, "moving": False, "threads": []},
-            {"t": "end", "id": "1-1", "gap_s": 2.0, "late_s": 0.0, "held_from": 0.0,
-             "held_to": 2.0, "held_by": 7, "held_cpu": 0.0}))
-        time.sleep(0.6)
-        later = time.monotonic()
-        w._ticker._gaps.append((later - 0.55, later))
-        assert _wait_for(lambda: len(w.records()) == 2, 3) and not answers
-        time.sleep(0.3)
-        assert [(r["source"], r["seconds"]) for r in w.records()] == [
-            ("after", 2.0), ("after", pytest.approx(0.55, abs=0.06))]
-    finally:
-        w.stop()
-
-
-def test_the_right_answer_after_a_late_one_is_used(monkeypatch):
-    w = _watch_without_helper(monkeypatch)
-    w._link.ready = True
-    answers: list = []
-    monkeypatch.setattr(w._link, "wait_end",
-                        lambda timeout: answers.pop(0) if answers else (None, None))
-
-    def answer(began, seconds, func):
-        return ({"t": "snapshot", "id": f"1-{func}", "at": time.time(), "mono": began,
-                 "after_s": seconds - 0.05, "took_ms": 1.0, "late_s": 0.0, "stopped": False,
-                 "consistent": True, "locked": True, "holder": 1, "moving": False, "threads": [
-                     {"ident": 1, "native": 7, "error": None, "frames": [["a.py", 3, func]]}]},
-                {"t": "end", "id": f"1-{func}", "gap_s": seconds, "late_s": 0.0,
-                 "held_from": 0.0, "held_to": seconds, "held_by": 7, "held_cpu": 0.0})
-
-    w.start()
-    try:
-        time.sleep(0.5)
-        now = time.monotonic()
-        w._ticker._gaps.append((now - 2, now))
-        assert _wait_for(lambda: len(w.records()) == 1, 3)
-        time.sleep(0.6)
-        later = time.monotonic()
-        answers += [answer(now - 2, 1.0, "old"), answer(later - 0.55, 0.55, "new")]
-        w._ticker._gaps.append((later - 0.55, later))
+        late += _reading(now - 9, 2.0, "old") + _reading(now - 0.6, 0.6, "new")
+        w._ticker._gaps.append((now - 0.6, now))
         assert _wait_for(lambda: len(w.records()) == 2, 3)
-        assert w.records()[1]["source"] == "helper" and "in new" in w.records()[1]["where"]
+        rec = w.records()[1]
+        assert rec["source"] == "helper" and "in new" in rec["where"] and rec["seconds"] == 0.6
     finally:
         w.stop()
+
+
+def test_an_answer_is_told_from_an_older_one(link):
+    """What the helper still had to say before the question comes along."""
+    one = link()
+    assert _ready(one), one.reason
+    one._in += b'{"t": "end", "id": null, "n": null}\n{"t": "end", "id": "x", "n": 0}\n'
+    answer = one.ask(5.0)
+    assert [m["n"] for m in answer] == [None, 0, 1]
+    assert [m["n"] for m in one.ask(5.0)] == [2]
+
+
+def test_two_freezes_right_after_each_other_are_both_read(watch):
+    w = watch(threshold=0.5, poll=0.1)
+    for n in range(3):
+        time.sleep(0.6)
+        for _ in range(2):
+            _hold_in_a_thread(1000)
+            time.sleep(0.15)
+        assert _wait_for(lambda n=n: len(w.records()) == 2 * n + 2, 5), n
+    read = [r for r in w.records() if r["source"] == "helper"]
+    assert len(read) >= 3, [(r["source"], r["source_note"]) for r in w.records()]
+    assert all("in _hold_gil" in r["frames"][0] for r in read)
+    assert all(0.9 <= r["seconds"] < 1.6 for r in w.records())
 
 
 @pytest.mark.parametrize("gaps, recorded", [
