@@ -521,6 +521,7 @@ export async function refreshModelsPage() {
     } else {
       box.replaceChildren(emptyState("models", t("models.empty.text"), t("models.empty.hint")));
     }
+    keepSelection((_modelsSnapshot || []).map((m) => m.name));
     return;
   }
 

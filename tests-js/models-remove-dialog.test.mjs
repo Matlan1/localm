@@ -115,6 +115,21 @@ test("several ticked models are removed with one dialog and one request", async 
   assert.deepEqual(s.removed().map((b) => b.models), [["a", "b"]]);
 });
 
+test("select all is not ticked any more once the last model is gone", async () => {
+  const rows = ["a", "b"];
+  const s = setup({ rows });
+  await s.win.refreshModelsPage();
+  const all = s.doc.getElementById("models-select-all");
+  all.checked = true;
+  all.onchange();
+  assert.equal(s.doc.getElementById("models-remove-selected").hidden, false);
+  rows.length = 0;
+  await s.win.refreshModelsPage();
+  assert.equal(all.checked, false);
+  assert.equal(all.disabled, true);
+  assert.equal(s.doc.getElementById("models-remove-selected").hidden, true);
+});
+
 test("a busy model asks again before its requests are stopped", async () => {
   const s = setup({ remove: (b) => (b.force ? { job_id: "j" }
     : { status: "confirm_required", model: "a", detail: "a is answering a request." }) });
