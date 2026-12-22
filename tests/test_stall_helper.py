@@ -644,28 +644,71 @@ def test_cpu_time_read_after_a_freeze_is_not_taken_for_that_before_it(
         w.stop()
 
 
-def test_an_answer_is_told_from_an_older_one(link):
-    """What the helper still had to say before the question comes along."""
+def test_an_answer_is_told_from_an_older_one(monkeypatch):
+    """An ``end`` the helper still had to send comes alone, before the answer."""
+    one = sl.HelperLink(threshold=1, poll=1, loop_thread=None)
+    one.ready, one._proc = True, object()
+    sent: list = []
+    old, answer = {"t": "end", "id": "x", "n": None}, {"t": "end", "id": None, "n": 1}
+    batches = [[old], [], [answer]]
+    monkeypatch.setattr(one, "_send", sent.append)
+    monkeypatch.setattr(one, "receive", lambda: batches.pop(0))
+    assert one.ask(5.0) == [old, answer]
+    assert sent == [{"t": "resumed", "n": 1}] and not batches
+
+
+def test_the_helper_answers_a_question_with_its_number(link):
     one = link()
     assert _ready(one), one.reason
-    one._in += b'{"t": "end", "id": null, "n": null}\n{"t": "end", "id": "x", "n": 0}\n'
-    answer = one.ask(5.0)
-    assert [m["n"] for m in answer] == [None, 0, 1]
-    assert [m["n"] for m in one.ask(5.0)] == [2]
+    assert [[m["n"] for m in one.ask(5.0)] for _ in range(2)] == [[1], [2]]
 
 
-def test_two_freezes_right_after_each_other_are_both_read(watch):
-    w = watch(threshold=0.5, poll=0.1)
-    for n in range(3):
-        time.sleep(0.6)
-        for _ in range(2):
-            _hold_in_a_thread(1000)
-            time.sleep(0.15)
-        assert _wait_for(lambda n=n: len(w.records()) == 2 * n + 2, 5), n
-    read = [r for r in w.records() if r["source"] == "helper"]
-    assert len(read) >= 3, [(r["source"], r["source_note"]) for r in w.records()]
-    assert all("in _hold_gil" in r["frames"][0] for r in read)
-    assert all(0.9 <= r["seconds"] < 1.6 for r in w.records())
+def test_a_freeze_that_begins_while_the_keeper_asks_about_another_keeps_its_reading(monkeypatch):
+    w = _watch_without_helper(monkeypatch)
+    pending: list = []
+    monkeypatch.setattr(w._link, "receive",
+                        lambda: [pending.pop(0) for _ in range(len(pending))])
+    w.start()
+    try:
+        time.sleep(0.3)
+        now = time.monotonic()
+        later = [(now - 0.6, now)]
+
+        def settle():
+            for began, ended in later:
+                w._ticker._gaps.append((began, ended))
+                pending.extend(_reading(began, ended - began, "second"))
+            later.clear()
+
+        monkeypatch.setattr(w._ticker, "settle", settle)
+        w._ticker._gaps.append((now - 1.3, now - 0.7))
+        pending.extend(_reading(now - 1.3, 0.6, "first"))
+        assert _wait_for(lambda: len(w.records()) == 2, 5)
+        assert [(r["source"], r["seconds"]) for r in w.records()] == [("helper", 0.6)] * 2
+        assert ["in first" in r["where"] for r in w.records()] == [True, False]
+        assert "in second" in w.records()[1]["where"]
+    finally:
+        w.stop()
+
+
+def test_a_freeze_that_begins_as_the_sign_of_life_is_given_counts_from_there(monkeypatch):
+    w = _watch_without_helper(monkeypatch)
+    beats: list = []
+
+    def beat(names):
+        beats.append(1)
+        if len(beats) == 3:
+            time.sleep(0.45)
+            now = time.monotonic()
+            w._ticker._gaps.append((now - 0.4, now))
+
+    monkeypatch.setattr(w._link, "beat", beat)
+    w.start()
+    try:
+        assert _wait_for(lambda: len(beats) > 5, 5)
+        assert [r["seconds"] for r in w.records()] == [0.4]
+    finally:
+        w.stop()
 
 
 @pytest.mark.parametrize("gaps, recorded", [

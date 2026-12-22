@@ -527,7 +527,7 @@ class StallWatch:
 
     def _arm(self) -> tuple:
         """Take the readings a later stall is compared with, then give the sign of
-        life. Returns (when it was given, CPU seconds per thread before it). A
+        life. Returns (when the readings were done, CPU seconds per thread). A
         reading that took long is named in the debug log."""
         steps = [("start", time.monotonic())]
         cpu = self._cpu.read()
@@ -542,7 +542,7 @@ class StallWatch:
             logger.debug("stall watch: its own readings were slow: %s", ", ".join(
                 f"{name} {at - before:.1f} s"
                 for (_, before), (name, at) in zip(steps, steps[1:], strict=False)))
-        return time.monotonic(), cpu
+        return steps[-1][1], cpu
 
     def _sample_before(self, at: float) -> Optional[dict]:
         """The newest system sample taken before epoch second *at*."""
