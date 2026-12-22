@@ -28,6 +28,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import shutil
 import tempfile
 import threading
@@ -104,16 +105,25 @@ def _host_only(url: str) -> str:
         return "(no host)"
 
 
-def _for_log(text: str, *urls: str) -> str:
-    """*text* for a log line: unchanged when the debug log may hold chat content
-    (``debug_content_enabled``), otherwise with every occurrence of each of
-    *urls* replaced by its host (:func:`_host_only`)."""
-    from localm.debuglog import debug_content_enabled
-    if debug_content_enabled():
-        return text
+# A web address quoted inside a message: a redirect target or a referer in a
+# browser driver's error text.
+_ADDRESS_RE = re.compile(r"(?:https?|wss?)://[^\s'\"<>`]+", re.IGNORECASE)
+
+
+def _log(level: int, msg: str, *args, urls: tuple) -> None:
+    """Log ``msg % args`` at *level* with every occurrence of each of *urls*, and
+    every other web address in it, cut to its host (:func:`_host_only`). When the debug log may hold chat content
+    and that cut something, the whole line is also written there as content
+    (``debuglog.log_content``)."""
+    from localm.debuglog import log_content
+    text = msg % args
+    safe = text
     for url in sorted({u for u in urls if u}, key=len, reverse=True):
-        text = text.replace(url, _host_only(url))
-    return text
+        safe = safe.replace(url, _host_only(url))
+    safe = _ADDRESS_RE.sub(lambda m: _host_only(m[0]), safe)
+    logger.log(level, "%s", safe)
+    if safe != text:
+        log_content("%s", text, level=level)
 
 
 def _new_profile_dir() -> str:
@@ -734,9 +744,8 @@ class BrowserSession:
     def _refuse(self, url: str, reason: str, *, kind: str = "request") -> None:
         if len(self.state.blocked) < _LOG_CAP:
             self.state.blocked.append(Blocked(url=url, reason=reason, kind=kind))
-        logger.info("browser %s blocked %s: %s", self.session_id,
-                    _for_log(url, url) if url else _host_only(url),
-                    _for_log(reason, url))
+        _log(logging.INFO, "browser %s blocked %s: %s", self.session_id,
+             url or _host_only(url), reason, urls=(url,))
 
     async def _on_route(self, route, request) -> None:
         """Decide one request. An unexpected failure aborts it.
@@ -747,9 +756,8 @@ class BrowserSession:
             await self._route(route, request)
         except Exception as exc:                     # noqa: BLE001
             failed = getattr(request, "url", "") or ""
-            logger.warning("browser %s gate failed for %s, refusing it: %s",
-                           self.session_id, _for_log(failed, failed) or "?",
-                           _for_log(str(exc), failed))
+            _log(logging.WARNING, "browser %s gate failed for %s, refusing it: %s",
+                 self.session_id, failed or "?", exc, urls=(failed,))
             self._refuse(getattr(request, "url", "") or "",
                          "the network gate failed on this request")
             try:
@@ -782,9 +790,8 @@ class BrowserSession:
             try:
                 response = await route.fetch(url=current, max_redirects=0)
             except Exception as exc:                 # noqa: BLE001
-                logger.debug("browser %s fetch failed for %s: %s",
-                             self.session_id, _for_log(current, current),
-                             _for_log(str(exc), current, url))
+                _log(logging.DEBUG, "browser %s fetch failed for %s: %s",
+                     self.session_id, current, exc, urls=(current, url))
                 await route.abort()
                 return
             if not (300 <= response.status < 400):
@@ -841,10 +848,10 @@ class BrowserSession:
     def _note(self, text: str, *urls: str) -> None:
         """Record something the session did on its own, as a console line of
         type ``localm``. The log line names only the host of each of *urls*
-        that *text* holds, unless the debug log may hold chat content."""
+        that *text* holds; see :func:`_log`."""
         if len(self.state.console) < _LOG_CAP:
             self.state.console.append({"type": "localm", "text": text})
-        logger.info("browser %s: %s", self.session_id, _for_log(text, *urls))
+        _log(logging.INFO, "browser %s: %s", self.session_id, text, urls=urls)
 
     # -- the driving surface ------------------------------------------------ #
 
