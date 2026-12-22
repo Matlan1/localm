@@ -223,7 +223,8 @@ class TestLogDigestRecognizesTheNewMarker:
         from localm.inference.http_server import _log_assembled_prompt
         logged: list = []
         monkeypatch.setattr(dl, "debug_content_enabled", lambda: True)
-        monkeypatch.setattr(dl.logger, "debug", lambda msg, *a, **k: logged.append(msg % a))
+        monkeypatch.setattr(dl.logging.getLogger("localm.content"), "log",
+                            lambda level, msg, *a, **k: logged.append(msg % a))
         _log_assembled_prompt([{"role": "user", "content": SECRET_TURN}], SECRET_TURN)
         header, *body = logged[0].split("\n")
         assert ld.is_content_record({
@@ -298,7 +299,8 @@ class TestPromptDumpLogsOnlyNewMessages:
         hs._prompt_dump_history.clear()
         logged: list = []
         monkeypatch.setattr(dl, "debug_content_enabled", lambda: enabled)
-        monkeypatch.setattr(dl.logger, "debug", lambda msg, *a, **k: logged.append(msg % a))
+        monkeypatch.setattr(dl.logging.getLogger("localm.content"), "log",
+                            lambda level, msg, *a, **k: logged.append(msg % a))
         return hs._log_assembled_prompt, logged
 
     def test_second_turn_logs_only_the_new_messages(self, monkeypatch):

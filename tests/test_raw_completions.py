@@ -156,9 +156,11 @@ def test_the_debug_log_shows_the_raw_prompt(env, monkeypatch):
     import localm.inference.http_server as hs
     seen: list = []
     monkeypatch.setattr(dl, "debug_content_enabled", lambda: True)
-    monkeypatch.setattr(dl.logger, "debug", lambda msg, *a, **k: seen.append(msg % a))
+    monkeypatch.setattr(dl.logging.getLogger("localm.content"), "log",
+                            lambda level, msg, *a, **k: seen.append(msg % a))
     hs._log_assembled_prompt([{"role": "user", "content": PROMPT}], PROMPT)
-    assert seen and "raw completion prompt" in seen[0] and seen[0].endswith(PROMPT)
+    assert seen and "raw completion prompt" in seen[0]
+    assert seen[0].replace("\n  |> ", "\n").endswith(PROMPT)
 
 
 # --------------------------------------------------------------------------- #

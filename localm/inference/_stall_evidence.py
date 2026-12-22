@@ -573,8 +573,9 @@ def log_window(at: float, until: float) -> list:
     cut to ``_LOG_LINE_CHARS``. A line whose stamp cannot be read is kept when
     it follows a kept line (a continuation). Never raises."""
     try:
+        from localm._log_digest import withhold_content
         from localm.debuglog import recent_activity
-        lines = recent_activity()
+        lines = withhold_content(recent_activity())
     except Exception as e:
         logger.debug("stall watch: the log window is unavailable", exc_info=True)
         return [f"(the log could not be read: {type(e).__name__}: {e})"]
