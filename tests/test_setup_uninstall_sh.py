@@ -327,7 +327,7 @@ def test_a_repair_keeps_the_data_folder_in_use(tmp_path, venv_template):
     assert (custom / "chats").is_dir(), (out.stdout, out.stderr)
     assert (clone / "localm-home.cfg").read_text(encoding="utf-8").strip() == str(custom)
     assert not (clone / "home").exists()
-    assert "The data folder set up for this install is:" in out.stdout and str(custom) in out.stdout
+    assert "LocaLM's data for this folder is in:" in out.stdout and str(custom) in out.stdout
     assert "Where should localm keep its data" not in out.stdout
     assert "PROBE_DONE" in out.stdout, (out.stdout, out.stderr)
 
@@ -348,7 +348,7 @@ def test_a_first_install_is_not_asked_to_keep_anything(tmp_path, venv_template):
     clone = _venv_clone(tmp_path, venv_template)
     out = _run_probe(clone, "1\n")
     assert (clone / "home").is_dir(), (out.stdout, out.stderr)
-    assert "The data folder set up for this install is:" not in out.stdout
+    assert "LocaLM's data for this folder is in:" not in out.stdout
 
 
 def test_an_unavailable_data_folder_stops_setup_and_changes_nothing(tmp_path, venv_template):
@@ -363,7 +363,7 @@ def test_an_unavailable_data_folder_stops_setup_and_changes_nothing(tmp_path, ve
     assert (clone / im.MANIFEST_NAME).read_bytes() == record_before
     assert not (clone / "home").exists() and not custom.exists()
     assert out.returncode == 1, (out.stdout, out.stderr)
-    assert "[!] The data folder set up for this install is:" in out.stdout
+    assert "[!] LocaLM's data for this folder is set to:" in out.stdout
     assert str(custom) in out.stdout
     assert "Setup stopped. Connect the data folder, then run setup again." in out.stdout
     assert "Where should localm keep its data" not in out.stdout

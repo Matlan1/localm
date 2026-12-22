@@ -1181,7 +1181,7 @@ class TestRepairOffersTheDataFolderInUse:
         assert (clone / ".localm-install.json").read_bytes() == record_before
         assert not (clone / "home").exists() and not custom.exists()
         assert out.returncode == 1, (out.stdout, out.stderr)
-        assert "[!] The data folder set up for this install is:" in out.stdout
+        assert "[!] LocaLM's data for this folder is set to:" in out.stdout
         assert str(custom) in out.stdout
         assert "Setup stopped. Connect the data folder, then run setup again." in out.stdout
         assert "Where should localm keep its data" not in out.stdout

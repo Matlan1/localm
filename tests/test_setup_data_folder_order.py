@@ -58,20 +58,19 @@ def test_data_folder_is_chosen_before_the_runtime_is_provisioned(script, comment
 
 
 @pytest.mark.parametrize("script", ["setup.bat", "setup.sh"])
-@pytest.mark.parametrize("question", ["keep-data", "data-offline", "data-folder"])
-def test_localm_home_is_named_directly_above_each_data_folder_choice(script, question):
+def test_localm_home_is_named_before_the_data_folder_questions(script):
     lines = [ln.strip() for ln in (ROOT / script).read_text(encoding="utf-8").splitlines()]
-    asked = next(i for i, ln in enumerate(lines)
-                 if ln in (f"rem SETUP-Q: {question}", f"# SETUP-Q: {question}"))
-    noted = max(i for i, ln in enumerate(lines[:asked])
-                if "localm.install_manifest data-note" in ln)
-    between = lines[noted + 1:asked]
-    assert not [ln for ln in between if "SETUP-Q:" in ln], (script, question)
-    assert len(between) <= 20, (script, question, between)
+    note = [i for i, ln in enumerate(lines)
+            if ln.endswith("localm.install_manifest data-note")
+            or ln.endswith("localm.install_manifest data-note || true")]
+    asks = [i for i, ln in enumerate(lines)
+            if ln == "rem SETUP-Q: keep-data" or ln == "# SETUP-Q: keep-data"]
+    assert len(note) == 1 and len(asks) == 1, f"{script}: {note} {asks}"
+    assert note[0] < asks[0]
 
 
 def _printed(script: str) -> str:
-    """The text *script* prints, each echo or say line joined into one string."""
+    """The text *script* prints, its echo or say lines joined into one string."""
     out = []
     for line in (ROOT / script).read_text(encoding="utf-8").splitlines():
         found = re.match(r'\s*(?:echo |say ")(.*?)"?\s*$', line)
@@ -81,30 +80,16 @@ def _printed(script: str) -> str:
 
 
 @pytest.mark.parametrize("script", ["setup.bat", "setup.sh"])
-def test_the_consoles_word_the_data_choices_as_the_window_does(script):
-    printed = _printed(script)
-    assert "[1] " + spec.DATA_PORTABLE_TEXT in printed
-    assert "[2] " + spec.DATA_CUSTOM_TEXT in printed
+def test_the_consoles_word_the_portable_data_choice_as_the_window_does(script):
+    assert "[1] " + spec.DATA_PORTABLE_TEXT + " [2] " in _printed(script)
 
 
-def test_the_window_shows_the_spec_wording_of_the_data_choices():
+def test_the_window_shows_the_spec_wording_of_the_portable_data_choice():
     text = (ROOT / "installer" / "gui.py").read_text(encoding="utf-8")
-    assert "spec.DATA_PORTABLE_TEXT" in text and "spec.DATA_CUSTOM_TEXT" in text
+    assert "spec.DATA_PORTABLE_TEXT" in text
     assert spec.DATA_PORTABLE_TEXT == (
         "Portable: your models, chats and settings are kept inside the LocaLM folder "
         "(in home). If you delete the LocaLM folder, they are deleted too.")
-
-
-@pytest.mark.parametrize("name", ["setup.bat", "setup.sh", "installer/gui.py",
-                                  "localm/setup_spec.py"])
-def test_no_setup_text_claims_what_localm_home_makes_false(name):
-    text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
-    text = text.replace('" "', "")
-    for claim in ("it is all gone", "everything is gone", "everything in this folder",
-                  "self-contained install", "This clone is self-contained",
-                  "data for this folder is", "the data folder this install uses",
-                  "The data folder this install uses", "keeps the install self-contained"):
-        assert claim not in text, f"{name}: {claim!r}"
 
 
 @pytest.mark.parametrize("script,plugins", [

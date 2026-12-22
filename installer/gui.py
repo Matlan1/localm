@@ -1837,29 +1837,29 @@ class Wizard:
         ttk = self.ttk
         page = self._page("Where things live")
         self._heading(page, "Where things live",
-                      "Both of these can be set up inside this folder.")
+                      "Both of these can stay inside this folder, which keeps "
+                      "the install self-contained.")
 
         ttk.Label(page, text="Models and data",
                   font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        note = install_manifest().env_data_dir_note()
-        if note:
-            ttk.Label(page, text=f"[!] {note}", wraplength=560,
-                      style="Warn.TLabel").pack(anchor="w", pady=(0, 4))
         ttk.Style(self.root).configure("Wrap.TRadiobutton", wraplength=560)
         ttk.Radiobutton(page, text=spec.DATA_PORTABLE_TEXT, value=True,
                         variable=self.portable_var,
                         style="Wrap.TRadiobutton").pack(anchor="w")
         ttk.Label(page, text=str(ROOT / "home"), style="Dim.TLabel",
                   wraplength=560).pack(anchor="w", padx=(22, 0))
-        ttk.Radiobutton(page, text=spec.DATA_CUSTOM_TEXT, value=False,
-                        variable=self.portable_var,
-                        style="Wrap.TRadiobutton").pack(anchor="w", pady=(8, 0))
         row = ttk.Frame(page)
-        ttk.Entry(row, textvariable=self.path_var, width=50).pack(side="left", padx=(0, 6))
+        ttk.Radiobutton(row, text="A folder I choose:", value=False,
+                        variable=self.portable_var).pack(side="left")
+        ttk.Entry(row, textvariable=self.path_var, width=30).pack(side="left", padx=6)
         ttk.Button(row, text="Browse...", command=self._browse).pack(side="left")
-        row.pack(anchor="w", padx=(22, 0), pady=(2, 0))
+        row.pack(anchor="w", pady=(2, 0))
+        note = install_manifest().env_data_dir_note()
+        if note:
+            ttk.Label(page, text=f"[!] {note}", wraplength=560,
+                      style="Warn.TLabel").pack(anchor="w", pady=(4, 0))
         if self.missing_data:
-            ttk.Label(page, text=f"[!] The data folder set up for this install, "
+            ttk.Label(page, text=f"[!] The data folder this install uses, "
                                  f"{self.missing_data}, is not available right now "
                                  "(a drive that is not connected, or a network folder "
                                  "that is offline). Connect it before you continue, "

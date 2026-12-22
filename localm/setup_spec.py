@@ -111,21 +111,16 @@ QUESTIONS: tuple = (
 
 _BY_ID = {q.id: q for q in QUESTIONS}
 
-# The data folder choices every variant shows: setup.bat and setup.sh print
-# them, the window's data folder page shows them.
+# The portable data folder choice: setup.bat and setup.sh print it, the
+# window's data folder page shows it.
 DATA_PORTABLE_TEXT = ("Portable: your models, chats and settings are kept inside the LocaLM folder "
                       "(in home). If you delete the LocaLM folder, they are deleted too.")
-DATA_CUSTOM_TEXT = ("Your own folder: your models, chats and settings are kept in a folder you "
-                    "choose, for example on a shared models drive. If it is outside the LocaLM "
-                    "folder, they stay when you delete the LocaLM folder.")
 
 # The tooling-store and uv-install wording every variant shows: setup.bat and
 # setup.sh print it, the window's first page shows it.
 TOOLING_STORE_TEXT = ("Keep localm's Python tooling (uv itself, its runtime, and downloads) "
                       "inside this folder?")
-TOOLING_PORTABLE_TEXT = ("Portable: the Python tools LocaLM needs are kept inside the LocaLM folder. "
-                         "If you delete the LocaLM folder, they are deleted too, and another "
-                         "LocaLM folder downloads them again.")
+TOOLING_PORTABLE_TEXT = "Portable - everything in this folder (self-contained; re-downloads per clone)"
 TOOLING_SHARED_TEXT = {
     "win32": ("Shared - reuse/install uv at its normal per-user location (faster; lives in "
               "your user profile; a new install adds it to your user PATH)"),

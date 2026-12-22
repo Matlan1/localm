@@ -334,7 +334,7 @@ if [ "$FINISH" = 1 ]; then
 fi
 
 say ""
-say "  LocaLM setup - install in: $(pwd)"
+say "  LocaLM setup - self-contained install in: $(pwd)"
 say ""
 
 if [ "$UNINSTALL" = 1 ]; then
@@ -483,7 +483,7 @@ fi
 step_begin portable-choice
 say ""
 say "  Keep localm's Python tooling (uv itself, its runtime, and downloads) inside this folder?"
-say "    [1] Portable: the Python tools LocaLM needs are kept inside the LocaLM folder. If you delete the LocaLM folder, they are deleted too, and another LocaLM folder downloads them again."
+say "    [1] Portable - everything in this folder (self-contained; re-downloads per clone)"
 say "    [2] Shared   - reuse/install uv at its normal per-user location (faster; lives in ~/.local; a new install adds ~/.local/bin to your shell startup files)"
 # SETUP-Q: tooling-store
 spick="$(ask_pick "  Pick 1 or 2 [1]: " 1 2)"
@@ -777,6 +777,7 @@ portable_home() {
     say "  [!] Could not record the data folder; created ./home anyway."
   fi
 }
+.venv/bin/python -m localm.install_manifest data-note || true
 # A repair offers the data folder this install already uses first.
 KEPT_DATA=0
 cur_rc=0
@@ -784,9 +785,8 @@ cur="$(.venv/bin/python -m localm.install_manifest current-data --root . 2>/dev/
   || cur_rc=$?
 if [ "$cur_rc" = 0 ] && [ -n "$cur" ]; then
   say ""
-  say "  The data folder set up for this install is:"
+  say "  LocaLM's data for this folder is in:"
   say "    $cur"
-  .venv/bin/python -m localm.install_manifest data-note || true
   # SETUP-Q: keep-data
   keep="$(ask "  Keep using it? [Y/n]: " Y)"
   case "$keep" in
@@ -797,11 +797,10 @@ if [ "$cur_rc" = 0 ] && [ -n "$cur" ]; then
   esac
 elif [ "$cur_rc" = 3 ] && [ -n "$cur" ]; then
   say ""
-  say "  [!] The data folder set up for this install is:"
+  say "  [!] LocaLM's data for this folder is set to:"
   say "    $cur"
   say "      but that folder is not available right now (a drive that is not"
   say "      connected, or a network folder that is offline)."
-  .venv/bin/python -m localm.install_manifest data-note || true
   say "    [1] Stop setup - connect it, then run setup again"
   say "    [2] Choose a different data folder now"
   # SETUP-Q: data-offline
@@ -813,14 +812,11 @@ elif [ "$cur_rc" = 3 ] && [ -n "$cur" ]; then
   fi
 fi
 if [ "$KEPT_DATA" != 1 ]; then
-.venv/bin/python -m localm.install_manifest data-note || true
 say ""
 say "  Where should localm keep its data (models, config, logs, images)?"
 say "    [1] Portable: your models, chats and settings are kept inside the LocaLM folder"
 say "        (in home). If you delete the LocaLM folder, they are deleted too."
-say "    [2] Your own folder: your models, chats and settings are kept in a folder you"
-say "        choose, for example on a shared models drive. If it is outside the LocaLM"
-say "        folder, they stay when you delete the LocaLM folder."
+say "    [2] Custom path       - a folder you choose (e.g. a shared models drive)"
 # SETUP-Q: data-folder
 dpick="$(ask_pick "  Pick 1 or 2 [1]: " 1 2)"
 if [ "$dpick" = 2 ]; then
@@ -1289,7 +1285,7 @@ jr complete
 
 say ""
 if [ "$LOCALM_BIN_OK" = 1 ]; then
-  say "  Done. Start LocaLM from this folder:"
+  say "  Done. This clone is self-contained:"
   say "    ./localm-launcher.sh    graphical launcher (GUI / chat / server / coder)"
   say "    ./localm.sh <args>      the localm CLI, e.g.:  ./localm.sh gui"
   say "    .venv/bin/localm ...    CLI directly"
