@@ -7950,32 +7950,31 @@ def _log_assembled_prompt(messages: list, raw_prompt: Optional[str] = None) -> N
     note naming how many are unchanged (and the hash of the last of them),
     then only the messages after them; any other request logs every message.
     See test_assembled_prompt_debug_capture.py."""
-    from localm.debuglog import debug_content_enabled, logger as _dbg
+    from localm.debuglog import debug_content_enabled, log_content
     if not debug_content_enabled():
         return
     if raw_prompt is not None:
-        _dbg.debug("raw completion prompt (%d character(s), no chat template):\n%s",
+        log_content("raw completion prompt (%d character(s), no chat template):\n%s",
                    len(raw_prompt), raw_prompt)
         return
     same, digest = _prompt_dump_delta(_debug_prompt_lines(messages))
     if same:
-        _dbg.debug("assembled chat prompt (%d message(s)):\n"
+        log_content("assembled chat prompt (%d message(s)):\n"
                    "[0..%d] unchanged since an earlier logged request (message %d hash %s); "
                    "new messages follow\n%s",
                    len(messages), same - 1, same - 1, digest,
                    _debug_prompt_dump(messages, same))
     else:
-        _dbg.debug("assembled chat prompt (%d message(s)):\n%s",
+        log_content("assembled chat prompt (%d message(s)):\n%s",
                    len(messages), _debug_prompt_dump(messages))
 
 
 def _log_chat_reply(reply: str, finish_reason: str = "stop") -> None:
     """Debug-log the model's chat completion reply, content-gated on
     debug_content_enabled(). See test_assembled_prompt_debug_capture.py."""
-    from localm.debuglog import debug_content_enabled, logger as _dbg
-    if debug_content_enabled():
-        _dbg.debug("chat completion reply (finish_reason=%s):\n%s",
-                   finish_reason, reply)
+    from localm.debuglog import log_content
+    log_content("chat completion reply (finish_reason=%s):\n%s",
+                finish_reason, reply)
 
 
 def _turn_outcome(gen_error, finish_reason: str) -> str:
