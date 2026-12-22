@@ -89,7 +89,7 @@ class SearchProvider(Protocol):
 
     name: str
 
-    def search(self, query: str, max_results: int,
+    def search(self, query: str, max_results: int, *,
                cancelled=None) -> list[SearchResult]: ...
 
 
