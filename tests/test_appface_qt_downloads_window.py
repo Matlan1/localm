@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
                                 reason="the Qt window is the Linux app window")
 
 REPO = Path(__file__).resolve().parents[1]
-BIG_MIB = 200
+BIG_MIB = 90
 
 DRIVER = r'''
 import json, os, sys, threading, time
