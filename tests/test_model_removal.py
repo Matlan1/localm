@@ -673,6 +673,29 @@ def test_the_projector_of_an_outside_model_is_saved_in_the_models_folder(home, t
     assert mm.load_registry()["vis"]["mmproj"] == str(home / "models" / "mmproj-Vis.gguf")
 
 
+def test_marking_all_models_covers_what_is_there_now_and_nothing_later(linked):
+    listed, kept = gguf(linked / "a" / "listed.gguf"), gguf(linked / "b" / "kept.gguf")
+    mm.sync_models_dir(backfill_mmproj=False)
+    rm("kept")
+    unlisted = gguf(linked / "c" / "unlisted.gguf")
+    before = everything(linked)
+    result = CliRunner().invoke(cli_main, ["own-models", "--yes"])
+    assert result.exit_code == 0 and "Marked 3 model(s)" in result.output
+    assert everything(linked) == before
+    later = gguf(linked / "d" / "later.gguf")
+    mm.sync_models_dir(backfill_mmproj=False)
+    rm("listed", "kept", "unlisted", "later", "--delete-files")
+    assert not listed.exists() and not kept.exists() and not unlisted.exists()
+    assert later.exists()
+
+
+def test_a_model_elsewhere_is_never_marked(linked, tmp_path):
+    out = gguf(tmp_path / "x" / "out.gguf")
+    mm._register("out", out)
+    assert removal.mark_all_ours() == (0, 0)
+    assert "placed" not in mm.load_registry()["out"]
+
+
 # ------------------------------------------------------------------- the owner's setting
 
 def test_only_the_owner_sees_and_sets_what_a_linked_folder_allows(linked):

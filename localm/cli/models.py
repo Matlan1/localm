@@ -1378,6 +1378,28 @@ def set_type_cmd(model, model_type):
 
 
 
+@main.command("own-models")
+@click.option("-y", "--yes", is_flag=True, help="Skip confirmation.")
+def own_models_cmd(yes):
+    """Mark every model that is in the models folder now as localm's own.
+
+    Useful when the models folder is a link to another folder: there localm deletes only
+    its own models (see `localm config linked_models_delete`). In a normal models folder
+    every model is localm's own already. Models added later are not marked. No file is
+    changed.
+    """
+    from rich.markup import escape
+    from ..model_manager import removal
+    folder = removal.linked_models_folder() or removal._mm.MODELS_DIR
+    if not yes:
+        console.print(f"Every model now in {escape(str(folder))} will count as localm's own, so "
+                      "`localm rm --delete-files` can delete it.", soft_wrap=True)
+        click.confirm("Continue?", abort=True)
+    marked, total = removal.mark_all_ours()
+    console.print(f"[green]✓[/green] Marked {marked} model(s) as localm's own "
+                  f"({total} in the folder).")
+
+
 @main.command()
 @click.argument("models", nargs=-1, required=True, metavar="MODEL...",
                 shell_complete=_complete_model_name)

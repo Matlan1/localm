@@ -76,6 +76,7 @@ _GUI_ROUTES = {
     ('api', 'POST', '/api/models/alias'): ('scope:models:write',),
     ('api', 'POST', '/api/models/comfy-source/lookup'): ('scope:models:write',),
     ('api', 'POST', '/api/models/convert'): ('scope:models:write',),
+    ('api', 'POST', '/api/models/mark-own'): ('scope:models:write',),
     ('api', 'GET', '/api/models/kept'): ('scope:models:read',),
     ('api', 'POST', '/api/models/kept/put-back'): ('scope:models:write',),
     ('api', 'POST', '/api/models/load'): ('scope:models:write',),

@@ -159,6 +159,42 @@ def is_ours(path: Path, reg: Optional[dict] = None) -> bool:
     return "mmproj" in Path(path).name.lower() and _mmproj_origin_path(Path(path)).is_file()
 
 
+def mark_all_ours() -> tuple[int, int]:
+    """Mark every model that is in the models folder now, listed or kept off the list, as
+    localm's own (``placed`` in its entry). Files not listed yet are listed first; a model
+    that comes later is not marked. Returns ``(newly marked, models in the folder)``."""
+    _mm.sync_models_dir(backfill_mmproj=False)
+    root = _mm.MODELS_DIR.resolve()
+    found = [0, 0]
+
+    def _mark(entry: dict, path: Optional[Path]) -> None:
+        with suppress(OSError, ValueError):
+            if path is None or root not in Path(path).resolve().parents or not Path(path).exists():
+                return
+            found[1] += 1
+            if entry.get("placed") is not True:
+                entry["placed"] = True
+                found[0] += 1
+
+    def _apply(reg: dict) -> None:
+        found[:] = [0, 0]
+        for entry in reg.values():
+            if isinstance(entry, dict):
+                _mark(entry, _mm._entry_path(entry))
+        off_list = model_store.kept_models(reg)
+
+        def _kept(d: dict) -> None:
+            for k in off_list:
+                if k in d["kept"]:
+                    row = {**d["kept"][k], "entry": dict(d["kept"][k]["entry"])}
+                    _mark(row["entry"], model_store.kept_path(k, row))
+                    d["kept"][k] = row
+        if off_list:
+            model_store.update(_kept)
+    _mm.update_registry(_apply)
+    return found[0], found[1]
+
+
 def deletable(path: Path, reg: Optional[dict] = None) -> str:
     """:data:`DELETE`, :data:`OUTSIDE` or :data:`LINKED` for the model *path*. Where a file
     really lies decides, so a link that leads out of the data folder is outside. In a

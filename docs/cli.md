@@ -407,6 +407,7 @@ base model; they are not supported for HuggingFace-format models.
 ```bash
 localm list [--type TYPE]       # registered models (with the state of each model's integrity scan), optionally filtered by type
 localm models                   # available shortcuts
+localm own-models               # count every model now in the models folder as localm's own
 localm rm MODEL... [--delete-files] [--yes] # take models off the list; with --delete-files delete them
 localm relocate MODEL NEW_PATH  # re-point a moved model and its aliases to the new file
 localm unload [MODEL] [--force] # free VRAM on the running server: all models, or just one
@@ -423,7 +424,7 @@ localm unload [MODEL] [--force] # free VRAM on the running server: all models, o
 
 The confirmation shows for each model what happens, with every path. `--yes` skips it. `--delete-files` refuses while a running localm server that uses this data directory has the model loaded, or cannot be asked; unload it first with `localm unload MODEL`. Without `--delete-files` a loaded model can be removed; it stays loaded until you unload it.
 
-**A models folder that is a link.** When `<data dir>/models` is a symbolic link or a junction to another folder, `localm config linked_models_delete VALUE` (or Settings) says what may be deleted there: `placed` (the default) only models localm downloaded or copied in itself, `all` every model in it, `none` nothing.
+**A models folder that is a link.** When `<data dir>/models` is a symbolic link or a junction to another folder, `localm config linked_models_delete VALUE` (or Settings) says what may be deleted there: `placed` (the default) only models localm downloaded or copied in itself, `all` every model in it, `none` nothing. `localm own-models` (or the button beside that setting) marks every model that is in the folder at that moment as localm's own, so `placed` covers it too; models added later are not marked.
 
 `localm unload` talks to the server serving the current directory (or `LOCALM_URL`); with no argument it unloads every model that is not busy with a request and stops the image, video and music runtimes no job is using; a model still busy after a short wait is left loaded and named in the output (exit code 1 when nothing could be unloaded for that reason). A named model that is still busy after the wait is left loaded and the command exits 1. `--force` stops the requests running on a busy model (the reply being written is cut off) and unloads it. A named model that is not loaded is a no-op.
 

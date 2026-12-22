@@ -198,7 +198,8 @@ def register(app: FastAPI, ctx) -> None:
         Secret fields never carry a value. Owner-only fields are omitted for a
         non-owner caller; writing them through ``PATCH /v1/config`` is refused
         with 403 regardless. ``linked_models_delete`` carries ``linked_folder``, the
-        folder the models folder leads to, when that is a link."""
+        folder the models folder leads to, when that is a link, and then the ``action``
+        that marks all models in it as localm's own."""
         from localm.config import load_config
         from localm.model_manager import removal
         from localm.settings_schema import schema_json
@@ -209,6 +210,8 @@ def register(app: FastAPI, ctx) -> None:
                 folder = removal.linked_models_folder()
                 if folder is not None:
                     f["linked_folder"] = str(folder)
+                    f["action"] = {"label": "Mark all models there now as localm's own",
+                                   "endpoint": "/api/models/mark-own", "confirm": True}
         return {"fields": fields}
 
     @app.patch("/v1/config", dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])

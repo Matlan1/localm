@@ -125,6 +125,23 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                                      f"loaded and {hold.reason}, so it cannot be ruled out as "
                                      f"holding this file. Unload it first.")
 
+    @app.post("/api/models/mark-own",
+              dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
+    async def mark_models_own(request: Request):
+        """Owner only (403 otherwise): mark every model that is in the models folder now as
+        localm's own, so that its files can be deleted there when that folder is a link.
+        Models added later are not marked. ``{"marked", "models"}``: how many were newly
+        marked, of how many in the folder."""
+        if not _hs.caller_is_operator(request):
+            raise HTTPException(403, "Only the owner can mark models as localm's own.")
+        from localm.model_manager import removal
+        try:
+            marked, total = await asyncio.get_running_loop().run_in_executor(
+                get_plugin_executor(), removal.mark_all_ours)
+        except TimeoutError as e:
+            raise HTTPException(503, "The model list is busy; nothing was marked. Try again.") from e
+        return {"marked": marked, "models": total}
+
     @app.get("/api/models/kept", dependencies=[Depends(require_scope(scopes.MODELS_READ))])
     async def kept_models(request: Request):
         """The models taken off the list whose files are still in localm's folder:

@@ -945,6 +945,16 @@ class TestRemove:
             r = c.post("/api/models/remove", json={"model": "m-b", "preview_id": shown["id"]})
         assert r.status_code == 200
 
+    def test_only_the_owner_marks_all_models_as_localms_own(self, harness, monkeypatch):
+        asked = []
+        monkeypatch.setattr("localm.model_manager.removal.mark_all_ours",
+                            lambda: asked.append(1) or (2, 3))
+        with TestClient(harness.app) as c:
+            monkeypatch.setattr(_hs, "caller_is_operator", lambda _r: False)
+            assert c.post("/api/models/mark-own").status_code == 403 and asked == []
+            monkeypatch.setattr(_hs, "caller_is_operator", lambda _r: True)
+            assert c.post("/api/models/mark-own").json() == {"marked": 2, "models": 3}
+
     def test_delete_files_must_be_a_real_boolean(self, harness):
         with TestClient(harness.app) as c:
             r = c.post("/api/models/remove", json={"model": "m-b", "delete_files": "no"})
