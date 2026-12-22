@@ -296,6 +296,13 @@ function appendFieldHelp(wrap, field) {
   if (short) wrap.appendChild(short);
 }
 
+/** Add the explanation with the catalog key *key*, and its short form `<key>.short`,
+ *  to *box*. */
+function appendCardHelp(box, key) {
+  const full = el("div", "sub", t(key));
+  box.append(full, shortHelpFor(full, t(key + ".short")));
+}
+
 /** Build one labelled control for a schema field. Returns { field, read } or
  *  null for HIDDEN fields (never rendered). */
 let _settingControlSeq = 0;
@@ -1134,6 +1141,9 @@ export async function refreshKeysPanel() {
       const note = el("div", "sub", t("settings.keys.scopeNote"));
       note.id = "key-scope-note";
       scopesBox.insertAdjacentElement("afterend", note);
+      const short = shortHelpFor(note, t("settings.keys.scopeNote.short"));
+      short.id = "key-scope-note-short";
+      note.after(short);
     }
   }
 
@@ -1768,8 +1778,10 @@ onLanguageReload(() => {
   // other language-sensitive element on this page.
   const scopesBox = $("key-scopes");
   if (scopesBox) scopesBox.replaceChildren();
-  const scopeNote = $("key-scope-note");
-  if (scopeNote) scopeNote.remove();
+  for (const id of ["key-scope-note", "key-scope-note-short"]) {
+    const note = $(id);
+    if (note) note.remove();
+  }
   // The schema-driven fields (CORE_FIELDS label/help, section headings) are
   // painted from fetched data, not markup, so a language switch has to
   // re-fetch and redraw them. refreshSettingsPage() is already safe to call
@@ -2664,8 +2676,7 @@ export async function buildMediaSection(form, fields) {
   panel.dataset.group = "media";
   panel.dataset.secLabel = t("settings.sectionHeading.media");
   panel.appendChild(settingsSectionHead(t("settings.sectionHeading.media"), "media"));
-  panel.appendChild(el("div", "sub",
-    t("settings.media.intro")));
+  appendCardHelp(panel, "settings.media.intro");
 
   // S5: localm's OWN managed ComfyUI (set up / status / remove), plus the S1
   // coexistence field (comfy_target) it needs to be useful - a compact box of
@@ -2696,8 +2707,7 @@ export async function buildMediaSection(form, fields) {
     const box = el("div", "media-comfy-box");
     box.dataset.viewBox = "";
     box.appendChild(subCardHead(t("settings.media.sharedHead"), "sliders", "cat-teal"));
-    box.appendChild(el("div", "sub",
-      t("settings.media.sharedHelp")));
+    appendCardHelp(box, "settings.media.sharedHelp");
     for (const ctrl of sharedCtrls) {
       box.appendChild(ctrl.node);
       // Same de-dup-then-register dance as the boxes below: a re-render must
@@ -2905,8 +2915,7 @@ export async function buildAvatarsSection(form, fields) {
   panel.dataset.group = "model";
   panel.dataset.secLabel = t("settings.sectionHeading.avatars");
   panel.appendChild(settingsSectionHead(t("settings.sectionHeading.avatars"), "model"));
-  panel.appendChild(el("div", "sub",
-    t("settings.avatars.intro")));
+  appendCardHelp(panel, "settings.avatars.intro");
 
   const userPicker = buildAvatarPicker(current.user_avatar || "");
   const userRow = el("div", "avatar-field-row");
@@ -3088,8 +3097,7 @@ export async function buildTtsSection(form) {
   panel.dataset.group = "plugins";
   panel.dataset.secLabel = t("settings.sectionHeading.tts");
   panel.appendChild(settingsSectionHead(t("settings.sectionHeading.tts"), "plugins"));
-  panel.appendChild(el("div", "sub",
-    t("settings.tts.intro")));
+  appendCardHelp(panel, "settings.tts.intro");
 
   const mkControl = (f) => {
     // A SELECT can only round-trip a value that is one of its options: a value
@@ -3210,8 +3218,7 @@ export async function buildTtsSection(form) {
     const box = el("div", "media-comfy-box");
     box.dataset.viewBox = "";
     box.appendChild(subCardHead(t("settings.tts.advancedHead"), "sliders", "cat-violet"));
-    box.appendChild(el("div", "sub",
-      t("settings.tts.advancedHelp")));
+    appendCardHelp(box, "settings.tts.advancedHelp");
     const advGrid = el("div", "settings-fields");
     for (const f of advanced) {
       const ctrl = mkControl(f);
@@ -3850,8 +3857,7 @@ export async function renderManagedComfyPanel(host, toggleFields) {
     if (ok) renderManagedComfyPanel(host, toggleFields);
     return;
   }
-  host.appendChild(el("div", "sub",
-    t("settings.comfy.setupIntro")));
+  appendCardHelp(host, "settings.comfy.setupIntro");
 
   // Not installed: offer to set it up. Provisioning is long (multi-GB), so it runs
   // as a background job whose log streams into <pre> below - the request never blocks.

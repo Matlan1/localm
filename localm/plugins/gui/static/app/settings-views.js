@@ -5,7 +5,7 @@
 
 // --- ES module imports ---
 import { $, authHeaders, el, safeStorageGet, safeStorageSet, toast } from "./helpers.js";
-import { t, tn } from "./i18n.js";
+import { t, tn, tOr } from "./i18n.js";
 import { emptyState } from "./icons.js";
 
 /* ================================================================ */
@@ -355,6 +355,23 @@ export function shortHelpFor(full, short) {
   return row;
 }
 
+/** Give every explanation of index.html that has a `<key>.short` in the catalog its
+ *  short form. An explanation without one, such as a text that says what is about to be
+ *  sent, is no explanation of a setting and shows at every length. */
+export function addShortHelpToCards() {
+  const page = $("view-settings");
+  if (!page) return;
+  for (const full of page.querySelectorAll(".sub[data-i18n], .sub[data-i18n-rich]")) {
+    const key = (full.dataset.i18n || full.dataset.i18nRich) + ".short";
+    const short = tOr(key, "");
+    if (!short || full.classList.contains("setting-help")) continue;
+    const row = shortHelpFor(full, short);
+    row.firstChild.dataset.i18n = key;
+    if (full.dataset.viewWith) row.dataset.viewWith = full.dataset.viewWith;
+    full.after(row);
+  }
+}
+
 /* ---------------- One page for the Custom view ---------------- */
 
 // The cards index.html places after the schema form, in their own order.
@@ -479,6 +496,7 @@ export function setupSettingsViews(redraw) {
   }
   const pick = $("settings-help");
   if (pick) pick.onchange = () => setSettingsHelp(pick.value);
+  addShortHelpToCards();
   paintSettingsViewControl();
   paintSettingsHelp();
 }

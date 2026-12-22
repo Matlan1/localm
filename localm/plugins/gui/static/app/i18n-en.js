@@ -1860,6 +1860,7 @@ export const I18N_EN = {
   "settings.group.system": "System",
   "settings.intro":
     "Stored in <code>config.json</code> in your data directory. Pick a section below; each card saves on its own. Engine values apply on the next model load.",
+  "settings.intro.short": "Each card saves on its own.",
   "settings.search": "Search all settings",
   "settings.sections": "Settings sections",
   "settings.help.label": "Explanations",
@@ -2827,8 +2828,10 @@ export const I18N_EN = {
   "settings.warmup.failed": "Warm-up failed: {message}",
   "settings.media.loadFailed": "Could not load media settings ({message}). The image/music/video config is unavailable - check the server logs.",
   "settings.media.intro": "Image, music and video settings for ComfyUI and the native backends, each configured independently. A blank field uses the shared default.",
+  "settings.media.intro.short": "For pictures, music and video.",
   "settings.media.sharedHead": "Shared",
   "settings.media.sharedHelp": "Applies to every media plugin (whichever ComfyUI is used).",
+  "settings.media.sharedHelp.short": "Counts for pictures, music and video alike.",
   "settings.avatars.glyphPlaceholder": "emoji or short text",
   "settings.avatars.upload": "Upload image",
   "settings.avatars.clear": "Clear",
@@ -2836,6 +2839,7 @@ export const I18N_EN = {
   "settings.avatars.notInstalled": "{name} (not installed)",
   "settings.avatars.remove": "Remove",
   "settings.avatars.intro": "A short emoji or a small uploaded image next to a turn. Always local - never a URL or a remote fetch. A model with nothing set here falls back to a generated monogram.",
+  "settings.avatars.intro.short": "Emoji or picture shown next to each message.",
   "settings.avatars.namePlaceholder": "Your name (shown instead of \"You\")",
   "settings.avatars.yourIcon": "Your icon",
   "settings.avatars.modelIcon": "Model icon (default)",
@@ -2846,11 +2850,13 @@ export const I18N_EN = {
   "settings.chatBg.cleared": "Background cleared",
   "settings.chatBg.label": "Chat background",
   "settings.chatBg.help": "A background image behind your chat messages. Local file only - never a URL.",
+  "settings.chatBg.help.short": "A picture from your computer behind the chat.",
   "settings.chatBg.upload": "Upload image",
   "settings.chatBg.clear": "Clear",
   "settings.media.experimentalHead": "Experimental",
   "settings.tts.loadFailed": "Could not load the text-to-speech settings ({message}).",
   "settings.tts.intro": "Replies are spoken by the Kokoro voice model running in your browser. These are the server-side defaults, shared by every browser.",
+  "settings.tts.intro.short": "Your browser speaks the replies; these are the defaults.",
   "settings.tts.inherit": "(inherit)",
   "settings.tts.custom": "Custom (type your own)...",
   "settings.tts.browserPlays": "This browser plays {voice}, picked in chat. That overrides the default above, here only. ",
@@ -2859,6 +2865,7 @@ export const I18N_EN = {
   "settings.tts.followsDefault": "This browser now follows the server default voice",
   "settings.tts.advancedHead": "Advanced",
   "settings.tts.advancedHelp": "How the browser runs the voice model. Changes here (and to the model above) apply the next time the page is loaded.",
+  "settings.tts.advancedHelp.short": "How the voice runs; applies when the page loads again.",
   "settings.tts.setupHead": "Voice model setup",
   "settings.tts.checking": "Checking voice model cache...",
   "settings.tts.download": "Download voice model",
@@ -2935,6 +2942,7 @@ export const I18N_EN = {
   "settings.comfy.noLiveOutput": "(its live output is not available from here - check back later, or from wherever the setup was started)",
   "settings.comfy.setupUnfinishedToast": "Setup did not finish (see the log)",
   "settings.comfy.setupIntro": "Optional: let localm run its OWN ComfyUI under the localm data folder so it can pin a known-good version and carry fixes. Off by default; your own ComfyUI is never modified.",
+  "settings.comfy.setupIntro.short": "Optional: localm's own ComfyUI; yours stays untouched.",
   "settings.comfy.setup": "Set up localm's own ComfyUI",
   "settings.comfy.settingUp": "Setting up...",
   "settings.comfy.setupFailed": "Setup failed",
@@ -2943,11 +2951,13 @@ export const I18N_EN = {
   "settings.ownerKey.title": "Owner key",
   "settings.ownerKey.intro":
     "The one key that grants full access to this server - the named keys below are limited slices of it. Roll it if it may have leaked, or set one you already use. Other devices need the new key to sign in again; browsers already signed in stay signed in. To sign every browser out, run localm key recover on this machine.",
+  "settings.ownerKey.intro.short": "The key with full access; change it if it may have leaked.",
   "settings.ownerKey.generateButton": "Generate new key",
   "settings.ownerKey.pastePlaceholder": "or paste a key to use instead",
   "settings.ownerKey.setButton": "Set this key",
   "settings.ownerKey.removeButton": "Remove the owner key",
   "settings.ownerKey.removeHelp": "Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected) or Require an API key is on (everyone is refused until a key is set).",
+  "settings.ownerKey.removeHelp.short": "Deletes all device keys too and can open localm to everyone.",
   "settings.ownerKey.rotateWarning":
     "Other devices need the new key to sign in again. Browsers already signed in, this one included, stay signed in.",
   "settings.ownerKey.updatedToast": "Owner key updated",
@@ -2976,6 +2986,7 @@ export const I18N_EN = {
   "settings.keys.title": "Keys & devices",
   "settings.keys.intro":
     "Mint a named, scope-limited key to pair another device or person - each key gets only the capabilities you check, and a QR is shown to scan (no typing). A <b>coder</b> key is restricted (read + edit, no shell); <b>coder (full)</b> and <b>admin</b> are owner-only. The secret is shown once - revoke a key to unpair that device.",
+  "settings.keys.intro.short": "Create a key for a phone or another computer.",
   "settings.keys.namePlaceholder": "device or person name (e.g. phone)",
   "settings.keys.expiresLabel": "Expires",
   "settings.keys.expireNever": "never",
@@ -2997,6 +3008,7 @@ export const I18N_EN = {
   "settings.keys.qrUnavailable": "The QR code could not be shown. Copy the key above to the other device instead.",
   "settings.keys.scopeNote":
     "Chatting needs no scope - any key can chat. These add capabilities; leave all unchecked for a chat-only key.",
+  "settings.keys.scopeNote.short": "Every key can chat; tick what else it may do.",
   "settings.keys.ownerOnlyOpenNote": "This server has no key yet, so anyone who can reach it has full access, and the scopes marked owner-only cannot be granted. The first key you create here also sets an owner key and signs this browser in with it; owner-only scopes can then be granted.",
   "settings.keys.ownerOnlyNote": "The scopes marked owner-only can be granted only by a browser or device signed in with the owner key.",
   "settings.keys.ownerOnlyTitle": "Owner-only: needs the owner key",
@@ -3023,6 +3035,7 @@ export const I18N_EN = {
   "settings.signIn.title": "Sign in on this device",
   "settings.signIn.intro":
     "Save an API key on this device (a secure cookie) so you stay signed in. Leave blank and Save to sign out.",
+  "settings.signIn.intro.short": "Stay signed in on this device; save it blank to sign out.",
   "settings.signIn.keyPlaceholder": "only needed when this server has a key",
   "settings.signIn.saveButton": "Save key",
   "settings.signIn.noKeyOnServer": "This server has no API key, so there is nothing to sign in to. Create a key under Keys and devices first.",
@@ -3069,6 +3082,7 @@ export const I18N_EN = {
   "settings.perf.title": "Live tuning (apply now)",
   "settings.perf.help":
     "Adjust the running model: how much of it is on the GPU, and how large its context window is. Apply saves these and reloads the running model with them. The VRAM figure is an estimate.",
+  "settings.perf.help.short": "Changes the running model; Apply loads it again.",
   "settings.perf.backendLabel": "Backend:",
   "settings.perf.backendHint":
     "An NVIDIA GPU was detected; the CUDA backend usually performs better than the currently installed Vulkan backend. localm never switches this for you - pick <strong>cuda</strong> under Settings > System > Updates > Inference runtime if you want to try it.",
@@ -3080,6 +3094,7 @@ export const I18N_EN = {
   "settings.perf.backendOverrideEnv": "the LLAMA_CPP_LIB environment variable",
   "settings.perf.gpuLayersLabel": "GPU layers (running model)",
   "settings.perf.gpuLayersHelp": "Model layers to run on the GPU (0-999). 99 lets Auto-size GPU layers from VRAM fit them to free VRAM; 999 puts every layer on the GPU.",
+  "settings.perf.gpuLayersHelp.short": "Model layers on the GPU; 999 = all.",
   "settings.perf.ctxLabel": "Starting context window (running model)",
   "settings.perf.ctxHelpPrefix": "Tokens of history the model starts with (",
   "settings.perf.ctxHelpSuffix": "); the window grows on demand.",
@@ -3104,15 +3119,18 @@ export const I18N_EN = {
   "settings.perf.gpuLayersRangeToast": "GPU layers must be a whole number from 0 to 999",
   "settings.perf.mainGpuLabel": "Main GPU",
   "settings.perf.mainGpuHelp": "GPU for HuggingFace models, the embedder, the vision projector, localm's own ComfyUI and native music; a GGUF chat model spreads over every GPU unless Split across GPUs names some. With none chosen each of these picks its own. Saves immediately; applies on the next model load.",
+  "settings.perf.mainGpuHelp.short": "GPU for models that use one card; from the next load.",
   "settings.perf.splitLabel": "Split across GPUs",
   "settings.perf.splitHelp":
     "Check one GPU to load a model on that GPU only, or 2 or more to spread a model too large for one card over them (overrides Main GPU); leave all unchecked for automatic placement. The checked cards are filled in the order you check them: the first one gets the first layers. Each card's share follows its free VRAM at load time, unless pinned below. Saves immediately; applies on the next model load.",
+  "settings.perf.splitHelp.short": "Tick one GPU to use only that one, or several to share.",
   "settings.perf.splitOrder": "Load order: {order}",
   "settings.perf.splitOrderGpu": "GPU {index}",
   "settings.perf.singleGpuHint": "One GPU chosen: a model loads on GPU {index} ({name}) only.",
   "settings.perf.singleGpuToast": "Saved - a model loads on GPU {index} only, from the next model load",
   "settings.perf.ratioHint":
     "Optional relative weight per checked device (e.g. 3 and 1 gives the first card three times the second's share). Leave every weight blank to keep the automatic free-VRAM sizing above.",
+  "settings.perf.ratioHint.short": "Optional: a larger share for one card, such as 3 and 1.",
   "settings.perf.numberingUnknownHint":
     "GPU numbers are not available right now: the GPU check through torch did not answer, and nvidia-smi numbers the cards its own way. The GPU choices are locked until torch answers.",
   "settings.perf.numberingDriverHint":
@@ -3125,6 +3143,7 @@ export const I18N_EN = {
   "settings.perf.maxResidentLabel": "Max resident models",
   "settings.perf.maxResidentHelp":
     "Most models kept loaded at once. Blank lets free VRAM decide (a model loads alongside the others only when it provably fits). 1 keeps one model only when Unload other models to make room is always. Saves immediately.",
+  "settings.perf.maxResidentHelp.short": "Most models kept loaded at once; blank = what fits.",
   "settings.perf.maxResidentRangeToast": "Max resident models must be blank or a whole number of 1 or more",
   "settings.perf.maxResidentPlaceholder": "no cap",
   "settings.perf.capClearedToast": "Cap cleared",
@@ -3132,11 +3151,13 @@ export const I18N_EN = {
   "settings.perf.pinnedPlaceholder": "comma-separated model names (blank pins nothing)",
   "settings.perf.pinnedHelp":
     "Names that are never evicted to make room for another model. Protects an already-loaded model; it never loads one. Saves immediately.",
+  "settings.perf.pinnedHelp.short": "These models are never unloaded to make room.",
   "settings.perf.pinsClearedToast": "Pins cleared",
   "settings.perf.applyButton": "Apply",
   "settings.perf.reloadButton": "Reload model",
   "settings.perf.reloadHelp":
     "Reload model loads the running model again with the saved values, for the settings above that apply on the next model load.",
+  "settings.perf.reloadHelp.short": "Loads the running model again with the saved values.",
   "settings.saveReload.button": "Save and reload model",
   "settings.saveReload.working": "Saving and reloading…",
   "settings.saveReload.title": "Save this section, then load the running model again so it picks the values up",
@@ -3145,8 +3166,10 @@ export const I18N_EN = {
   "settings.companion.title": "Companion app",
   "settings.companion.help":
     "This app talks only to the server that served it. To use LocaLM on your phone, open one of these addresses on the phone (on the same Wi-Fi, or over a private network like Tailscale), trust the certificate once, and install it from there.",
+  "settings.companion.help.short": "How to open localm on your phone.",
   "settings.companion.pairingHelp":
     "Pair a phone: open LocaLM on the phone, tap <b>Scan QR code</b> on the onboarding screen, and point it at this code to copy the owner key (full access) over - no typing. For a limited key, use Keys & devices.",
+  "settings.companion.pairingHelp.short": "Scan it with your phone: this gives it full access.",
   "settings.companion.installButton": "Install as app",
   "settings.companion.installHint": "Use your browser's <b>Install app</b> / <b>Add to Home screen</b> to pin LocaLM as an app.",
   "settings.companion.iosTitle": "Add to Home Screen (iPhone / iPad):",
@@ -3166,15 +3189,18 @@ export const I18N_EN = {
   // ---- Settings > Your data ----
   "settings.privacyData.title": "Your data",
   "settings.privacyData.help": "Erase every saved conversation: in this browser, and on the server too when the server keeps them. This cannot be undone. Memory facts, generated images, music and video, coder sessions and logs are not touched. In privacy mode the server's conversation store is closed, so conversations it kept earlier stay until you delete them with chat persistence on.",
+  "settings.privacyData.help.short": "Deletes saved chats; in privacy mode not the server's.",
 
   // ---- Settings > Diagnostics ----
   "settings.diagnostics.title": "Diagnostics",
   "settings.diagnostics.help":
     "Run localm's active self-checks - the same ones <code>localm doctor</code> performs in a terminal. They try the things that silently break an install: loading the runtime, spawning the worker process every model load needs, and creating a nested venv. Nothing is installed or changed, and a run takes about half a minute.",
+  "settings.diagnostics.help.short": "Tests whether models can run here; changes nothing.",
   "settings.diagnostics.runButton": "Run diagnostics",
   "settings.diagnostics.runScanButton": "Run model scan",
   "settings.diagnostics.scanHelp":
     "Run model scan checks every registered model for hidden data and a suspicious chat template, the same scan as <code>localm scan</code>. It runs no self-checks and takes longer with many models.",
+  "settings.diagnostics.scanHelp.short": "Checks all your models for hidden data.",
   "settings.diagnostics.scanNotRunYet": "Not run yet. The scan takes longer with many models.",
   "settings.diagnostics.scanStarting": "Starting the model scan...",
   "settings.diagnostics.scanRunning": "Scanning the models...",
@@ -3209,6 +3235,7 @@ export const I18N_EN = {
   "settings.server.title": "Server controls",
   "settings.server.help":
     "Control this LocaLM server from here instead of force-closing the window (which can crash without a clean unload). The model is unloaded first either way. Restart brings the server back automatically; Shut down stops it (start it again from your launcher or terminal).",
+  "settings.server.help.short": "Restart or stop localm; the model is unloaded first.",
   "settings.server.restartButton": "Restart server",
   "settings.server.shutdownButton": "Shut down server",
   "settings.server.restartTitle": "Restart the server?",
@@ -3228,6 +3255,7 @@ export const I18N_EN = {
   "settings.instances.title": "Other running instances",
   "settings.instances.help":
     "Each <code>localm gui</code>/<code>localm serve</code> you start advertises itself, so other launches can find it instead of double-loading a model. This lists every one running on this machine right now (the server behind this page is not shown here - use Server controls above for that). A server started from a different LocaLM install keeps its own data folder, so it is listed as <b>other install</b> and has to be stopped from that install. A server of another install is found only on localm's usual ports (8642 to 8741, and 11434).",
+  "settings.instances.help.short": "Every other localm running on this computer.",
   "settings.instances.loading": "Looking for other instances…",
   "settings.instances.emptyTitle": "No other instances running",
   "settings.instances.emptyBody": "Only the server behind this page is running right now.",
@@ -3252,6 +3280,7 @@ export const I18N_EN = {
   // ---- Settings > Recent errors, and the error toast ----
   "settings.recentErrors.title": "Recent errors",
   "settings.recentErrors.help": "The last five error messages this page showed, newest first. In privacy mode the list is kept only until the page is reloaded.",
+  "settings.recentErrors.help.short": "The last five errors this page showed.",
   "settings.recentErrors.empty": "No errors so far.",
   "settings.recentErrors.clear": "Clear",
   "settings.recentErrors.copy": "Copy",
@@ -3267,9 +3296,11 @@ export const I18N_EN = {
   // ---- Settings > Feedback and Suggestion ----
   "settings.feedback.title": "Feedback",
   "settings.feedback.help": "Tell us what you think, or ask a question. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.",
+  "settings.feedback.help.short": "Your opinion or a question; you see it before it is sent.",
   "settings.feedback.placeholder": "Your feedback",
   "settings.suggestion.title": "Suggestion",
   "settings.suggestion.help": "Suggest an improvement or a new feature. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.",
+  "settings.suggestion.help.short": "An idea for localm; you see it before it is sent.",
   "settings.suggestion.placeholder": "Your suggestion",
   "settings.feedback.empty": "Write something first",
   "settings.feedback.saveButton": "Save",
@@ -3289,6 +3320,7 @@ export const I18N_EN = {
   "settings.bug.title": "Report a bug",
   "settings.bug.help":
     "Describe what went wrong. We save an editable report to your data folder with a safe diagnostic snapshot (OS, GPU, backend, loaded model, settings subset, dependency versions, recent activity, and any browser console errors) - never your API key, config secrets, or chat content. Before anything is sent to the maintainer you see the whole report and confirm it.",
+  "settings.bug.help.short": "Write what went wrong; you see everything before it is sent.",
   "settings.bug.descPlaceholder": "What were you doing?",
   "settings.bug.expectedPlaceholder": "What did you expect to happen? (optional)",
   "settings.bug.happenedPlaceholder": "What actually happened?",
@@ -3352,6 +3384,7 @@ export const I18N_EN = {
   // ---- Settings > Changelog ----
   "settings.changelog.title": "Changelog",
   "settings.changelog.help": "See what changed in each localm release - the full version history, newest first.",
+  "settings.changelog.help.short": "What changed in each version.",
   "settings.changelog.showButton": "Show changelog",
   "settings.changelog.loading": "Loading the changelog...",
   "settings.changelog.none": "No changelog is available in this build.",
@@ -3362,6 +3395,7 @@ export const I18N_EN = {
   "settings.update.appSubHead": "App update",
   "settings.update.appHelp":
     "Check for a newer localm build. You always start it - localm never updates itself. Most updates apply with just a restart.",
+  "settings.update.appHelp.short": "Looks for a newer localm. You start every update.",
   "settings.loadingMore": "Loading more settings…",
   "settings.update.checking": "Checking for updates…",
   "settings.update.checkButton": "Check for updates",
@@ -3385,6 +3419,7 @@ export const I18N_EN = {
   "settings.update.applyFailed": "Update failed: {message}",
   "settings.update.versionsButton": "Choose a version",
   "settings.update.versionsHelp": "Install a specific release, older or newer. A downgrade asks first and backs up your settings and data.",
+  "settings.update.versionsHelp.short": "Install a certain version, older or newer.",
   "settings.update.versionLabel": "Version to install",
   "settings.update.installVersionButton": "Install this version",
   "settings.update.versionsLoading": "Loading the releases…",
@@ -3430,6 +3465,7 @@ export const I18N_EN = {
   "settings.rollback.subHead": "Roll back",
   "settings.rollback.help":
     "Go back to the version the last update replaced, then restart. This is for an update that applied cleanly but turned out worse. An update keeps no backup once it is done, so that version is downloaded and installed again, which needs a connection to the update server. A backup left by an update from LocaLM 0.3.2 to 0.3.4b4 is restored from disk instead.",
+  "settings.rollback.help.short": "Back to the version before the last update; restarts localm.",
   "settings.rollback.rollbackButton": "Roll back",
   "settings.rollback.confirmTitle": "Roll back to the previous build?",
   "settings.rollback.confirmBody":
@@ -3460,6 +3496,7 @@ export const I18N_EN = {
   "settings.parts.lastSteps": "Last runtime and component updates:",
   "settings.integrity.subHead": "Integrity",
   "settings.integrity.help": "Compares localm's files with the list of the installed release. Repair writes the differing files again from the signed release; Keep my changes stops reporting them.",
+  "settings.integrity.help.short": "Compares localm's files with the release; Repair fixes them.",
   "settings.integrity.notChecked": "Not checked yet.",
   "settings.integrity.pending": "The check at startup runs shortly after localm starts.",
   "settings.integrity.running": "Checking...",
@@ -3495,6 +3532,7 @@ export const I18N_EN = {
   "settings.launcher.subHead": "App launcher",
   "settings.launcher.help":
     "Rebuild the native launcher (LocaLM.exe on Windows, the LocaLM menu entry on Linux) so Task Manager and the taskbar show LocaLM instead of python. Needed again after a Python upgrade, which replaces the interpreter this launcher is a copy of.",
+  "settings.launcher.help.short": "Makes the localm program file again after a Python upgrade.",
   "settings.launcher.rebuildButton": "Rebuild launcher",
   "settings.launcher.rebuilding": "Rebuilding...",
   "settings.launcher.rebuilt": "Launcher rebuilt",
@@ -3508,6 +3546,7 @@ export const I18N_EN = {
   "settings.runtime.subHead": "Inference runtime",
   "settings.runtime.help":
     "Check for a newer llama.cpp runtime build for your installed backend, or install one on a machine that has none yet. When localm starts with a runtime that is not the build this release uses and no build is pinned, it updates the runtime first. A build that fails to load on this machine is not kept.",
+  "settings.runtime.help.short": "Installs or updates the engine that runs your models.",
   "settings.runtime.backendLabel": "Backend",
   "settings.runtime.optKeepBackend": "Keep the installed backend",
   "settings.runtime.optAuto": "auto - detect this machine's GPU",
@@ -3520,10 +3559,12 @@ export const I18N_EN = {
   "settings.runtime.optAmdRocm": "amd-rocm - AMD RX 6000/7000/9000, self-contained",
   "settings.runtime.backendHelp":
     "Which prebuilt to install. Changing this re-downloads the runtime. On Windows it is refused while a model is loaded; on Linux and macOS a loaded model keeps its build until it is loaded again. Your pick is never swapped silently if it turns out not to load here.",
+  "settings.runtime.backendHelp.short": "Which engine to use; a change downloads it again.",
   "settings.runtime.buildLabel": "Build",
   "settings.runtime.tagPlaceholder": "leave blank to keep the current build",
   "settings.runtime.tagHelp":
     "Optional. A llama.cpp release tag such as <code>b10355</code> installs exactly that build and pins it; <code>default</code> returns to the build localm ships and confirmed, and <code>latest</code> tracks upstream's newest, which localm has not tested.",
+  "settings.runtime.tagHelp.short": "A certain llama.cpp version; blank = keep the current one.",
   "settings.runtime.checkButton": "Check for runtime update",
   "settings.runtime.rollbackButton": "Roll back",
   "settings.runtime.checking": "Checking...",
@@ -3571,6 +3612,7 @@ export const I18N_EN = {
   // ---- Settings > Issues ----
   "settings.issues.title": "Issues",
   "settings.issues.help": "The reports you sent from this install (read-only) - see whether one has been answered or fixed.",
+  "settings.issues.help.short": "The reports you sent, and whether they were answered.",
   "settings.issues.refreshButton": "Refresh",
   "settings.issues.loading": "Loading ...",
   "settings.issues.loadError": "Could not load: {error}",
@@ -3586,6 +3628,7 @@ export const I18N_EN = {
   "settings.logs.title": "Logs",
   "settings.logs.help":
     "Copy every log file of this running instance into a folder you choose - handy when sending diagnostics. Each export goes into its own timestamped subfolder, so nothing is overwritten.",
+  "settings.logs.help.short": "Copies all log files into a folder you choose.",
   "settings.logs.exportButton": "Export logs to a folder…",
   "settings.logs.pickTitle": "Choose a folder for the exported logs",
   "settings.logs.exported.one": "Exported {count} log file to: {dest}",
@@ -3599,6 +3642,7 @@ export const I18N_EN = {
   "settings.uploads.title": "Upload files",
   "settings.uploads.help":
     "Send files from this device or your phone into localm's <code>uploads</code> folder, so models and tools can read them. They are stored on the host, separate from chat attachments. Large model weights use the model downloader instead.",
+  "settings.uploads.help.short": "Sends files from this device to the computer with localm.",
   "settings.uploads.chooseFiles": "Choose files…",
   "settings.uploads.uploadButton": "Upload",
   "settings.uploads.emptyTitle": "No uploaded files",
@@ -3624,15 +3668,18 @@ export const I18N_EN = {
   "appearance.language": "Interface language",
   "appearance.language.help":
     "The language the interface is shown in. Saved on the server, so it follows this instance to every browser that connects to it. Parts of the app that are not translated yet stay in English.",
+  "appearance.language.help.short": "Language of this app, on every device.",
   "appearance.language.saveFailed":
     "Could not save the language on the server - it applies in this browser until the page is reloaded, then the language saved on the server returns.",
   "appearance.theme": "Theme",
   "appearance.theme.dark": "Dark",
   "appearance.theme.light": "Light",
   "appearance.theme.help": "Dark or light colours, for this browser only. The theme button in the sidebar changes the same thing.",
+  "appearance.theme.help.short": "Dark or light, in this browser only.",
   "appearance.logoStyle": "Logo style",
   "appearance.logoStyle.help":
     "How the wordmark is drawn in the sidebar. Saved on the server, so every browser and the desktop launcher use it.",
+  "appearance.logoStyle.help.short": "How the name looks in the sidebar.",
   "appearance.logoStyle.tile": "Use the {name} wordmark, with \"{blue}\" in blue",
   "appearance.logoStyle.saveFailed": "The logo style could not be saved on the server - it applies in this browser for now, and the saved style returns on the next load.",
   "appearance.showMmproj": "Show vision projector (.mmproj) files in repository search results (this browser only)",

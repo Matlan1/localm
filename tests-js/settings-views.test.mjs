@@ -480,3 +480,32 @@ test("More opens a text while editing without ticking the setting", async () => 
   assert.equal(item("f:temperature").querySelector(":scope > .view-tick").checked, false);
   assert.equal(more.getAttribute("aria-expanded"), "true");
 });
+
+test("the texts on cards follow the length too, and what is about to be sent always shows", async () => {
+  const { doc, item, $, win } = await setup({ view: "advanced", help: "off" });
+  const visible = withStyles(doc);
+  const text = (key) => doc.querySelector(`#view-settings .sub[data-i18n="${key}"]`);
+  assert.equal(visible(text("settings.changelog.help")), false);
+  for (const key of ["settings.bug.attach.warning", "settings.bug.reviewHelp", "settings.bug.sendAnywayHelp"]) {
+    assert.ok(text(key), key);
+    assert.equal(text(key).classList.contains("setting-help"), false, `${key} is never shortened or hidden`);
+  }
+  assert.equal(visible(item("c:avatars").querySelector(".setting-help")), false);
+
+  $("settings-help").value = "short";
+  $("settings-help").dispatchEvent(new win.Event("change", { bubbles: true }));
+  const short = text("settings.changelog.help").nextElementSibling;
+  assert.ok(visible(short));
+  assert.equal(short.querySelector(".setting-short-text").textContent, "What changed in each version.");
+  assert.ok(visible(item("c:avatars").querySelector(".setting-short")));
+});
+
+test("the short form of a text that is not offered is hidden and not found", async () => {
+  const { doc, $, search } = await setup({ view: "advanced", help: "short" });
+  const visible = withStyles(doc);
+  const full = $("perf-reload-help");
+  full.hidden = true;
+  assert.equal(visible(full.nextElementSibling), false);
+  search("loads the running model again with the saved values");
+  assert.equal($("sec-performance").classList.contains("active"), false);
+});

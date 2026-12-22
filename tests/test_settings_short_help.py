@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Every explanation of a setting has a short form of one line, in every language."""
+"""Every explanation in Settings has a short form of one line, in every language."""
 
 import json
 import re
@@ -47,6 +47,43 @@ def test_the_catalog_was_read_whole():
 def test_every_explanation_has_a_short_form(lang):
     missing = [b for b in _bases() if not CATALOGS[lang].get(b + ".short", "").strip()]
     assert missing == []
+
+
+# Texts under a card or a hand-built setting that are no explanation and so have no
+# short form: what is about to be sent, a state, a heading or a label.
+NOT_AN_EXPLANATION = {
+    "settings.bug.attach.warning", "settings.bug.reviewHelp", "settings.bug.sendAnywayHelp",
+    "settings.feedback.reviewHelp", "settings.perf.backendLabel", "settings.recentErrors.empty",
+    "settings.companion.installHint", "settings.parts.help", "settings.parts.lastSteps",
+    "settings.integrity.notChecked", "settings.update.versionLabel",
+}
+
+
+def _card_texts():
+    """The catalog keys of the ``.sub`` texts on the Settings page of index.html."""
+    page = (STATIC / "index.html").read_text(encoding="utf-8")
+    page = page[page.index('id="view-settings"'):page.index('id="settings-view-foot"')]
+    keys = set()
+    for tag in re.findall(r"<[a-z]+[^>]*>", page):
+        classes = re.search(r'class="([^"]*)"', tag)
+        key = re.search(r'data-i18n(?:-rich)?="([^"]+)"', tag)
+        if key and classes and "sub" in classes.group(1).split():
+            keys.add(key.group(1))
+    return keys
+
+
+def test_every_card_text_is_an_explanation_or_named_as_something_else():
+    keys = _card_texts()
+    assert len(keys) > 40
+    assert NOT_AN_EXPLANATION <= keys, "a listed text is gone from the page"
+    without = {k for k in keys if not CATALOGS["en"].get(k + ".short")}
+    assert without == NOT_AN_EXPLANATION
+
+
+@pytest.mark.parametrize("lang", sorted(CATALOGS))
+def test_a_card_text_has_its_short_form_in_every_language(lang):
+    wanted = {k for k in CATALOGS["en"] if k.endswith(".short")}
+    assert wanted == {k for k in CATALOGS[lang] if k.endswith(".short")}
 
 
 @pytest.mark.parametrize("lang", sorted(CATALOGS))
