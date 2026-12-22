@@ -529,6 +529,8 @@
             <button class="btn-secondary" id="models-unload-all-btn"
                     data-i18n="models.unloadAll.button" data-i18n-title="models.unloadAll.title"
                     title="Release every currently-loaded model from GPU/CPU memory">Unload all</button>
+            <button class="btn-secondary btn-danger" id="models-remove-selected" hidden
+                    data-i18n="models.remove.selected">Remove selected</button>
           </div>
           <div class="models-search-row">
             <label for="models-search" class="models-search-label" data-i18n="models.search.label">Search your models</label>
@@ -539,6 +541,7 @@
                     data-i18n="models.search.clear">Clear search</button>
           </div>
           <div id="models-table"></div>
+          <div id="models-off-list" class="sub"></div>
         </div>
       </div>
     </section>

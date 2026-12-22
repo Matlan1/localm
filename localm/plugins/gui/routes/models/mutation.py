@@ -5,6 +5,7 @@ and relocate a registered model."""
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -91,10 +92,14 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             raise HTTPException(409, detail)
 
     @app.get("/api/models/off-list", dependencies=[Depends(require_scope(scopes.MODELS_READ))])
-    async def models_off_list():
-        """The models taken off the list whose files stay in a folder localm looks through."""
-        rows = models_folder.off_list(models_folder.data_folder(_mm.MODELS_DIR))
-        return {"models": [{"key": k, "name": r.get("name")} for k, r in rows.items()]}
+    async def models_off_list(request: Request):
+        """The models taken off the list whose files stay in a folder localm looks through,
+        and for the owner where a models folder leads that is not connected."""
+        home = models_folder.data_folder(_mm.MODELS_DIR)
+        away = models_folder.not_connected(home) and _hs.caller_is_operator(request)
+        return {"models": [{"key": k, "name": r.get("name")}
+                           for k, r in models_folder.off_list(home).items()],
+                "not_connected": os.path.realpath(home / "models") if away else None}
 
     @app.post("/api/models/put-back", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
     async def model_put_back(req: PutBackModelRequest):

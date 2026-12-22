@@ -3446,3 +3446,9 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .wf-picker-group { font-size: 0.85em; opacity: 0.75; margin: 6px 0 2px; }
 .wf-picker-item { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 3px 6px; cursor: pointer; color: inherit; }
 .wf-picker-item:hover, .wf-picker-item:focus { background: var(--hover, #8882); }
+
+/* removing models: the window's lines and the models taken off the list */
+.remove-list { max-height: 45vh; overflow: auto; }
+.remove-list p { margin: 4px 0; overflow-wrap: anywhere; }
+.remove-choice { display: flex; margin-top: 8px; }
+.off-list-model { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 4px 0; }
