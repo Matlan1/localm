@@ -111,3 +111,42 @@ test("upload parses the file and POSTs the workflow JSON", async () => {
   assert.equal(up[1].activate, true, "uploaded workflow is activated");
   assert.equal(fakeInput.value, "", "the file input is cleared after upload");
 });
+
+/* Two refreshes of one panel whose ComfyUI model list, or workflow list, is
+   answered when the test says so. */
+function heldPanel(holdPath) {
+  const held = [];
+  const answer = (j) => ({ ok: true, status: 200, json: async () => j, text: async () => "" });
+  let lists = 0;
+  const fetchImpl = async (url) => {
+    if (url === "/api/image/workflows") {
+      const list = { selected: null, workflows: [{ name: `w${++lists}.json`, is_active: false }] };
+      if (holdPath === url) return new Promise((r) => held.push(() => r(answer(list))));
+      return answer(list);
+    }
+    if (url === "/api/imagine/comfy-models") {
+      const models = { reachable: true, slots: [] };
+      if (holdPath === url) return new Promise((r) => held.push(() => r(answer(models))));
+      return answer(models);
+    }
+    return answer({ models: [], active: "", conversations: [], plugins: [], workflows: [] });
+  };
+  return { fetchImpl, held };
+}
+
+for (const holdPath of ["/api/imagine/comfy-models", "/api/image/workflows"]) {
+  test(`a refresh overtaken while waiting for ${holdPath} adds nothing to the panel`, async () => {
+    const { fetchImpl, held } = heldPanel(holdPath);
+    const { window: win } = loadAppWithPages({ fetchImpl });
+    runScript(win, 'refreshWorkflowPanel("image"); refreshWorkflowPanel("image");');
+    await drain();
+    for (const release of held.reverse()) {
+      release();
+      await drain();
+    }
+    const box = win.document.querySelector('[data-media="image"]');
+    assert.equal(box.querySelectorAll(".comfy-model-picker").length, 1);
+    assert.equal(box.querySelectorAll(".workflow-list").length, 1);
+    assert.match(box.querySelector(".workflow-list").textContent, /w2\.json/);
+  });
+}

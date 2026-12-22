@@ -115,7 +115,8 @@ _BY_ID = {q.id: q for q in QUESTIONS}
 # setup.sh print it, the window's first page shows it.
 TOOLING_STORE_TEXT = ("Keep localm's Python tooling (uv itself, its runtime, and downloads) "
                       "inside this folder?")
-TOOLING_PORTABLE_TEXT = "Portable - everything in this folder (self-contained; re-downloads per clone)"
+TOOLING_PORTABLE_TEXT = ("Portable - the tooling stays in this folder (self-contained; "
+                         "re-downloads per clone)")
 TOOLING_SHARED_TEXT = {
     "win32": ("Shared - reuse/install uv at its normal per-user location (faster; lives in "
               "your user profile; a new install adds it to your user PATH)"),

@@ -1837,13 +1837,12 @@ class Wizard:
         ttk = self.ttk
         page = self._page("Where things live")
         self._heading(page, "Where things live",
-                      "Both of these can stay inside this folder, which keeps "
-                      "the install self-contained.")
+                      "Both of these can be set up inside this folder.")
 
         ttk.Label(page, text="Models and data",
                   font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Radiobutton(page, text="Inside this folder - delete it and "
-                                   "everything is gone",
+        ttk.Radiobutton(page, text="Inside this folder - deleting this "
+                                   "folder deletes it too",
                         value=True, variable=self.portable_var).pack(anchor="w")
         ttk.Label(page, text=str(ROOT / "home"), style="Dim.TLabel",
                   wraplength=560).pack(anchor="w", padx=(22, 0))
@@ -1858,7 +1857,7 @@ class Wizard:
             ttk.Label(page, text=f"[!] {note}", wraplength=560,
                       style="Warn.TLabel").pack(anchor="w", pady=(4, 0))
         if self.missing_data:
-            ttk.Label(page, text=f"[!] The data folder this install uses, "
+            ttk.Label(page, text=f"[!] The data folder set up for this install, "
                                  f"{self.missing_data}, is not available right now "
                                  "(a drive that is not connected, or a network folder "
                                  "that is offline). Connect it before you continue, "

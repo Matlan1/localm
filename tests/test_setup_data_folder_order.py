@@ -67,6 +67,28 @@ def test_localm_home_is_named_before_the_data_folder_questions(script):
     assert note[0] < asks[0]
 
 
+@pytest.mark.parametrize("name", ["setup.bat", "setup.sh", "installer/gui.py",
+                                  "localm/setup_spec.py"])
+def test_no_setup_text_claims_what_localm_home_makes_false(name):
+    text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
+    text = text.replace('" "', "")
+    for claim in ("it is all gone", "everything is gone", "everything in this folder",
+                  "self-contained install", "This clone is self-contained",
+                  "data for this folder is", "the data folder this install uses",
+                  "The data folder this install uses", "keeps the install self-contained"):
+        assert claim not in text, f"{name}: {claim!r}"
+
+
+def test_the_portable_data_choice_is_worded_the_same_in_both_consoles():
+    said = {}
+    for script, home in (("setup.bat", ".\\home"), ("setup.sh", "./home")):
+        line = next(ln for ln in (ROOT / script).read_text(encoding="utf-8").splitlines()
+                    if "[1] Portable (" in ln and "echo" in ln or
+                    ln.startswith('say "    [1] Portable ('))
+        said[script] = line.split("[1] ", 1)[1].rstrip('"').replace(home, "HOME")
+    assert said["setup.bat"] == said["setup.sh"]
+
+
 @pytest.mark.parametrize("script,plugins", [
     ("setup.bat", r"Scripts\localm plugin setup"),
     ("setup.sh", ".venv/bin/localm plugin setup"),

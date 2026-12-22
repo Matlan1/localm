@@ -578,3 +578,19 @@ def test_a_non_owner_sets_only_fields_of_known_kinds():
     assert ci.non_owner_field(field("denoise", "FLOAT", max=5.0), "image")["max"] == 1.0
     assert ci.non_owner_field(field("width", "INT", max=16384), "") is None
     assert ci.non_owner_field(field("width", "INT", max=16384), "image")["max"] == 2048
+
+
+def test_a_role_not_found_without_the_node_list_is_unknown_not_absent():
+    from localm.media.comfy_inputs import describe_inputs
+    wf = {
+        "p": _enc("p"), "n": _enc("n"),
+        "i": {"class_type": "SomeImageToVideo", "inputs": {"positive": ["p", 0]}},
+        "s": {"class_type": "KSampler", "inputs": {"positive": ["p", 0], "negative": ["n", 0],
+                                                   "latent_image": ["i", 0]}},
+        "o": _save("s"),
+    }
+    unread = describe_inputs(wf, None, [], owner=True, media="video")
+    assert unread["roles"] == {"start_image": None, "end_image": None}
+    info = {"SomeImageToVideo": {"input": {"optional": {"end_image": ["IMAGE"]}}}}
+    read = describe_inputs(wf, info, [], owner=True, media="video")
+    assert read["roles"] == {"start_image": False, "end_image": True}

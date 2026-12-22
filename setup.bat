@@ -74,7 +74,7 @@ if "%FINISHONLY%"=="1" goto finish_only
 
 echo.
 setlocal DisableDelayedExpansion
-echo  LocaLM setup - self-contained install in: "%CD%"
+echo  LocaLM setup - install in: "%CD%"
 endlocal
 echo.
 
@@ -188,7 +188,7 @@ call :jr begin portable-choice
 echo.
 :ask_store
 echo  Keep localm's Python tooling ^(uv itself, its runtime, and downloads^) inside this folder?
-echo    [1] Portable - everything in this folder (self-contained; re-downloads per clone)
+echo    [1] Portable - the tooling stays in this folder (self-contained; re-downloads per clone)
 echo    [2] Shared   - reuse/install uv at its normal per-user location (faster; lives in your user profile; a new install adds it to your user PATH)
 set "STOREPICK="
 rem SETUP-Q: tooling-store
@@ -565,7 +565,7 @@ set "CURDATA_RC=%errorlevel%"
 if "%CURDATA_RC%"=="3" goto data_folder_unavailable
 if not "%CURDATA_RC%"=="0" goto choose_data_folder
 echo.
-echo  LocaLM's data for this folder is in:
+echo  The data folder set up for this install is:
 .venv\Scripts\python -m localm.install_manifest current-data --root .
 set "KEEPDATA="
 rem SETUP-Q: keep-data
@@ -577,7 +577,7 @@ if not errorlevel 1 goto data_folder_chosen
 goto choose_data_folder
 :data_folder_unavailable
 echo.
-echo  [^^!] LocaLM's data for this folder is set to:
+echo  [^^!] The data folder set up for this install is:
 .venv\Scripts\python -m localm.install_manifest current-data --root .
 echo      but that folder is not available right now (a drive that is not
 echo      connected, or a network folder that is offline).
@@ -596,7 +596,7 @@ exit /b 1
 :choose_data_folder
 echo.
 echo  Where should localm keep its data (models, config, logs, images)?
-echo    [1] Portable (.\home) - self-contained; delete this folder and it is all gone
+echo    [1] Portable (.\home) - inside this folder; deleting this folder deletes .\home too
 echo    [2] Custom path       - a folder you choose (e.g. a shared models drive)
 rem  set /p (type a number, then Enter), NOT `choice`: `choice` returns on a single
 rem  keypress, so the user's habitual confirming Enter used to leak into the custom

@@ -55,6 +55,17 @@ jobs:
       - name: Install with setup.sh (system bash, default answers)
         run: /bin/bash setup.sh --yes
 
+      - name: A second setup.sh run with LOCALM_HOME names that folder and adds nothing to ./home
+        run: |
+          set -euo pipefail
+          export LOCALM_HOME="$RUNNER_TEMP/localm-env-home"
+          find home | sort > "$RUNNER_TEMP/home-before.txt"
+          /bin/bash setup.sh --yes 2>&1 | tee env-home-setup.log
+          grep -F "LOCALM_HOME is set: LocaLM keeps its data in $LOCALM_HOME," env-home-setup.log
+          grep -F "Data directory: $LOCALM_HOME (set by LOCALM_HOME)" env-home-setup.log
+          find home | sort > "$RUNNER_TEMP/home-after.txt"
+          diff "$RUNNER_TEMP/home-before.txt" "$RUNNER_TEMP/home-after.txt"
+
       - name: Dev tools for the test selection
         run: ./.uv/uv pip install -p .venv -e ".[dev,rag]"
 
@@ -205,6 +216,7 @@ jobs:
         with:
           name: macos-smoke-logs
           path: |
+            env-home-setup.log
             doctor.log
             torch.log
             hf-load.log

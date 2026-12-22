@@ -3753,6 +3753,7 @@ export const I18N_EN = {
   "video.endImageNative": "Used by first-last-frame and image-to-video models (Wan FLF2V and I2V, Wan 2.2 I2V A14B, Wan 2.2 TI2V 5B with a start image, Hunyuan Video, LTX-AV); other models refuse it.",
   "video.endImageNoInput": "The active workflow has no end image input.",
   "video.endImageReadFailed": "Could not check whether the active workflow takes an end image.",
+  "video.endImageUnknown": "Start ComfyUI to see whether this workflow takes an end image.",
   "workflowFields.title": "Workflow inputs",
   "workflowFields.keepsWorkflowFile": "keeps the workflow's own file",
   "workflowFields.imagePlaceholder": "a generated image or an uploaded file",

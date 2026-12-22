@@ -334,7 +334,7 @@ if [ "$FINISH" = 1 ]; then
 fi
 
 say ""
-say "  LocaLM setup - self-contained install in: $(pwd)"
+say "  LocaLM setup - install in: $(pwd)"
 say ""
 
 if [ "$UNINSTALL" = 1 ]; then
@@ -483,7 +483,7 @@ fi
 step_begin portable-choice
 say ""
 say "  Keep localm's Python tooling (uv itself, its runtime, and downloads) inside this folder?"
-say "    [1] Portable - everything in this folder (self-contained; re-downloads per clone)"
+say "    [1] Portable - the tooling stays in this folder (self-contained; re-downloads per clone)"
 say "    [2] Shared   - reuse/install uv at its normal per-user location (faster; lives in ~/.local; a new install adds ~/.local/bin to your shell startup files)"
 # SETUP-Q: tooling-store
 spick="$(ask_pick "  Pick 1 or 2 [1]: " 1 2)"
@@ -785,7 +785,7 @@ cur="$(.venv/bin/python -m localm.install_manifest current-data --root . 2>/dev/
   || cur_rc=$?
 if [ "$cur_rc" = 0 ] && [ -n "$cur" ]; then
   say ""
-  say "  LocaLM's data for this folder is in:"
+  say "  The data folder set up for this install is:"
   say "    $cur"
   # SETUP-Q: keep-data
   keep="$(ask "  Keep using it? [Y/n]: " Y)"
@@ -797,7 +797,7 @@ if [ "$cur_rc" = 0 ] && [ -n "$cur" ]; then
   esac
 elif [ "$cur_rc" = 3 ] && [ -n "$cur" ]; then
   say ""
-  say "  [!] LocaLM's data for this folder is set to:"
+  say "  [!] The data folder set up for this install is:"
   say "    $cur"
   say "      but that folder is not available right now (a drive that is not"
   say "      connected, or a network folder that is offline)."
@@ -814,7 +814,7 @@ fi
 if [ "$KEPT_DATA" != 1 ]; then
 say ""
 say "  Where should localm keep its data (models, config, logs, images)?"
-say "    [1] Portable (./home) - self-contained; delete this folder and it is all gone"
+say "    [1] Portable (./home) - inside this folder; deleting this folder deletes ./home too"
 say "    [2] Custom path       - a folder you choose (e.g. a shared models drive)"
 # SETUP-Q: data-folder
 dpick="$(ask_pick "  Pick 1 or 2 [1]: " 1 2)"
@@ -1284,7 +1284,7 @@ jr complete
 
 say ""
 if [ "$LOCALM_BIN_OK" = 1 ]; then
-  say "  Done. This clone is self-contained:"
+  say "  Done. Start LocaLM from this folder:"
   say "    ./localm-launcher.sh    graphical launcher (GUI / chat / server / coder)"
   say "    ./localm.sh <args>      the localm CLI, e.g.:  ./localm.sh gui"
   say "    .venv/bin/localm ...    CLI directly"

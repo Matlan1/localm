@@ -25,6 +25,10 @@ const GENERATE_PREFIX = { image: "imagine", music: "music", video: "video" };
 // panel refresh.
 export const modelOverrides = { image: {}, music: {}, video: {} };
 
+/* Per-media count of panel refreshes: a refresh that a later one has replaced
+   adds nothing more to the panel. */
+const panelRefresh = { image: 0, music: 0, video: 0 };
+
 /** Render the workflow panel for a media plugin: the built-in default plus each
  *  uploaded workflow, with select + delete, and an upload control. */
 export async function refreshWorkflowPanel(media) {
@@ -37,15 +41,18 @@ export async function refreshWorkflowPanel(media) {
   // while its media type is "image".
   const box = document.querySelector(`[data-media="${media}"]`);
   if (!box) return;
+  const refresh = ++panelRefresh[media];
   let data;
   try {
     const r = await fetch(`/api/${media}/workflows`, { headers: authHeaders() });
     if (!r.ok) throw new Error(r.statusText);
     data = await r.json();
   } catch (e) {
+    if (refresh !== panelRefresh[media]) return;
     box.replaceChildren(emptyState("warning", t("workflow.loadFailed"), e.message));
     return;
   }
+  if (refresh !== panelRefresh[media]) return;
   box.replaceChildren();
   const list = el("div", "workflow-list");
   // "Built-in default" = no selection, falling back to the bundled template.
@@ -67,7 +74,8 @@ export async function refreshWorkflowPanel(media) {
   box.appendChild(up);
 
   box.appendChild(comfyLaunchRow(media));
-  box.appendChild(await comfyModelPicker(media));
+  const picker = await comfyModelPicker(media);
+  if (refresh === panelRefresh[media]) box.appendChild(picker);
 }
 
 /** "Launch ComfyUI" button: starts (or confirms) the configured ComfyUI for

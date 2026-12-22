@@ -515,3 +515,28 @@ test("video: a changed workflow takes its own values", async () => {
   assert.equal(control("11.sampler_name").value, "euler");
   assert.equal(control("7.tile").checked, false);
 });
+
+const UNKNOWN = { ...FROM_FILE, roles: { start_image: true, end_image: null } };
+
+for (const [name, live, said] of [
+  ["ComfyUI is not there", () => ok(structuredClone(UNKNOWN)), /Start ComfyUI to see whether/],
+  ["the ComfyUI read fails", () => failed(504, "timed out"), /Could not check/],
+]) {
+  test(`video: an end image role the file cannot show leaves the field on when ${name}`, async () => {
+    const pending = held();
+    const { window: win } = loadAppWithPages({ fetchImpl: scriptedPage(
+      { active: "comfy" }, () => pending.answer, () => ok(structuredClone(UNKNOWN))) });
+    runScript(win, "refreshVideoBackend();");
+    await drain();
+    const doc = win.document;
+    const end = doc.querySelector("#video-end-image");
+    const hint = doc.querySelector("#video-end-image-hint");
+    assert.equal(end.disabled, false);
+    assert.equal(hint.textContent, "", "nothing is said before ComfyUI has answered");
+    pending.release(live());
+    await drain();
+    assert.equal(end.disabled, false);
+    assert.match(hint.textContent, said);
+    assert.doesNotMatch(hint.textContent, /no end image input/);
+  });
+}

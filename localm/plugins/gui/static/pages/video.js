@@ -13,7 +13,7 @@ import { createNativeWorkflowCard, nwfNumber, nwfSetField, nwfSetSelect } from "
 import { chatPageModelChoice } from "../app/slash.js";
 import { hideStop, showStop } from "./images.js";
 import { modelOverrides } from "./workflow.js";
-import { clearWorkflowFields, collectWorkflowFields, refreshWorkflowFields, workflowTakesRole, workflowPanelHooks } from "../app/workflow-fields.js";
+import { clearWorkflowFields, collectWorkflowFields, refreshWorkflowFields, workflowFieldsState, workflowTakesRole, workflowPanelHooks } from "../app/workflow-fields.js";
 
 /* ================================================================ */
 /*  Video library                                                    */
@@ -234,8 +234,16 @@ function setEndImageAvailable(available, why = "", note = "") {
 /* Read the active ComfyUI workflow's own inputs into this page. */
 export async function refreshVideoWorkflowFields() {
   if (videoBackend.active === "native") return;
-  const followRoles = () =>
+  const followRoles = (readFailed = false) => {
+    const state = workflowFieldsState.video;
+    if (state?.roles?.end_image === null) {
+      // Not known without ComfyUI: the field stays usable.
+      const why = readFailed ? t("video.endImageReadFailed") : t("video.endImageUnknown");
+      setEndImageAvailable(true, "", state.pending ? "" : why);
+      return;
+    }
     setEndImageAvailable(workflowTakesRole("video", "end_image"), t("video.endImageNoInput"));
+  };
   const data = await refreshWorkflowFields("video", "video-workflow-fields", VIDEO_ROLE_COVERED,
                                            followRoles);
   if (data === undefined) return;
@@ -245,7 +253,7 @@ export async function refreshVideoWorkflowFields() {
     setEndImageAvailable(!$("video-end-image").disabled, why, why);
     return;
   }
-  followRoles();
+  followRoles(Boolean(data.readFailed));
 }
 workflowPanelHooks.video = refreshVideoWorkflowFields;
 
