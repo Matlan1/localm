@@ -17,6 +17,18 @@ import localm.bugreport as _br
 _HANG_SECTION_CHARS = 20000
 
 
+def short_title(text: str, limit: int = 120) -> str:
+    """*text* cut to *limit* characters between two words, with "..." when it was
+    cut."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    head = text[:limit - 3]
+    if not text[limit - 3].isspace() and " " in head[limit // 2:]:
+        head = head.rsplit(" ", 1)[0]
+    return head.rstrip(" ,;:(-") + "..."
+
+
 def _clipped(text: str, limit: int) -> str:
     """*text* cut to *limit* characters, with a line saying so when it was cut."""
     return text if len(text) <= limit else text[:limit] + "\n... (stall record truncated)"
@@ -142,6 +154,14 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
     if native:
         parts += ["", "## Native fault trace", "```",
                   trim_trace_for_report(_br._scrub_secrets(str(native))), "```"]
+    module = ctx.get("native_module")
+    if isinstance(module, dict):
+        parts += ["", "## Faulting module (recorded by Windows)",
+                  _br._scrub_secrets(f"{module.get('module')} {module.get('version')}, offset "
+                                     f"{module.get('offset')}, exception {module.get('code')}")]
+    elif ctx.get("native_module_missing"):
+        parts += ["", "## Faulting module (recorded by Windows)",
+                  f"(not collected: {_br._scrub_secrets(str(ctx['native_module_missing']))[:200]})"]
     prior_exit = ctx.get("prior_exit")
     if isinstance(prior_exit, dict) and isinstance(prior_exit.get("exit_code"), int):
         from localm._mp_spawn import describe_exit_code
@@ -170,8 +190,7 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
                   "The stall watch recorded this when the server froze: what it was "
                   "doing, whether the process itself kept running, the memory, paging "
                   "and GPU state of the PC, the log lines around it, and every thread's "
-                  "stack (the event loop thread first; threads with the same stack are "
-                  "grouped):",
+                  "stack (the event loop thread first; idle threads in one line each):",
                   "```", _clipped(hang_text, _HANG_SECTION_CHARS), "```"]
     elif ctx.get("hang_unavailable"):
         parts += ["", "## Server stall (the server stopped answering)",
@@ -340,7 +359,7 @@ def build_feedback(text: str, attachments=()) -> str:
     edit note. No diagnostics, log, settings or browser context. Raises
     AttachmentRefused when the files cannot be sent."""
     text = _br._scrub_secrets(feedback_text(text))
-    title = text.splitlines()[0].strip()[:120].strip() if text else "feedback"
+    title = short_title(text.splitlines()[0]) if text else "feedback"
     section = [*report_section(attachments), ""] if attachments else []
     return "\n".join([
         f"# {title}", "", text, "", *section, f"localm {_localm_version()}", "",
@@ -444,7 +463,7 @@ def report_title(summary: str, what_happened: str, description: str) -> str:
     """The final report/issue title: *summary* verbatim if the caller gave one
     explicitly, else derived from *what_happened* (a more useful issue title
     than "what I was doing"), falling back to *description* - first line
-    only, truncated to 120 chars, never empty.
+    only, cut between words to 120 chars (``short_title``), never empty.
 
     A standalone function (not inlined in save_user_report) so the ``localm
     bug-report`` CLI can compute the EXACT SAME title after the report is
@@ -454,7 +473,7 @@ def report_title(summary: str, what_happened: str, description: str) -> str:
     if not summary:
         title_source = what_happened or description
         summary = title_source.splitlines()[0] if title_source else ""
-    return summary.strip()[:120] or "user-reported issue"
+    return short_title(summary) or "user-reported issue"
 
 
 _REPORT_H1_PREFIX = "# localm bug report:"
@@ -462,7 +481,7 @@ _REPORT_H1_PREFIX = "# localm bug report:"
 
 def report_title_from_markdown(text: str) -> str:
     """The title a saved report shows in its own H1 (``# localm bug report:
-    <title>``), truncated to 120 chars; the first ``# `` heading's text when it
+    <title>``), cut between words to 120 chars; the first ``# `` heading's text when it
     lacks that prefix; ``"user-reported issue"`` when there is no H1."""
     for line in (text or "").splitlines():
         if line.startswith(_REPORT_H1_PREFIX):
@@ -471,7 +490,7 @@ def report_title_from_markdown(text: str) -> str:
             title = line[2:]
         else:
             continue
-        return title.strip()[:120] or "user-reported issue"
+        return short_title(title) or "user-reported issue"
     return "user-reported issue"
 
 

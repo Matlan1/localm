@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+from localm import thread_places
 from localm.inference import _stall_evidence as ev
 from localm.inference import _stall_watch as sw
 
@@ -44,97 +45,155 @@ def _watch() -> sw.StallWatch:
     return sw.StallWatch(threshold=10.0, heartbeat_gap=lambda: None, loop_thread=LOOP)
 
 
-def _classify(threads: dict, *, holder=None, proven=False, ended=(), others=0,
-              seconds=14.7, schedule=None, loop=LOOP, proc_cpu=None):
+def _classify(threads: dict, *, holder=None, basis=None, busy=False, used=None, held="",
+              free=False, ended=False, others=(), seconds=14.7, schedule=None, loop=LOOP,
+              proc_cpu=None) -> dict:
     w = sw.StallWatch(threshold=10.0, heartbeat_gap=lambda: None, loop_thread=loop)
     entries = sw.thread_entries(threads, loop, {t: (f"t{t:x}", False) for t in threads})
-    return w._classify(threads, entries, holder=holder, proven=proven, ended=list(ended),
-                       others=others, seconds=seconds, schedule=schedule,
-                       loop_frames=threads.get(loop) if loop is not None else None,
-                       proc_cpu=proc_cpu)
+    facts = {"holder": holder, "basis": basis, "busy": busy, "used": used, "held": held,
+             "free": free, "ended": ended, "others": list(others), "proc_cpu": proc_cpu}
+    return w._classify(threads, entries, facts, seconds=seconds, schedule=schedule)
 
 
-def test_a_thread_that_used_the_cpu_is_the_gil_holder_and_the_idle_loop_is_said():
-    threads = {LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}
-    kind, cause, frames, where = _classify(threads, holder=WORKER, proven=True, seconds=12.0,
-                                           schedule=RAN)
-    assert (kind, cause) == ("gil", "thread-cpu")
-    assert "used 12.0 s of CPU in localm/native_call.py:12 in call_into_driver" in where
-    assert "the event loop thread was idle in" in where and "_poll" in where
-    assert frames == NATIVE_CALL
+def test_a_holder_that_was_read_and_used_no_cpu_is_a_native_call_that_held_python():
+    rec = _classify({LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}, holder=WORKER, basis="read",
+                    used=0.0, held=" from 2 s to 14 s of it", schedule=RAN)
+    assert (rec["kind"], rec["cause"]) == ("gil", "blocked-native")
+    assert ("thread t31bc held Python without using the CPU from 2 s to 14 s of it"
+            in rec["where"])
+    assert "the event loop thread was idle in" in rec["where"] and "_poll" in rec["where"]
+    assert rec["frames"] == NATIVE_CALL
+    assert rec["brief"] == "localm/native_call.py:12 in call_into_driver (thread t31bc)"
 
 
-def test_the_event_loop_thread_using_the_cpu_is_the_holder():
-    kind, cause, frames, where = _classify({LOOP: BUSY_LOOP, WORKER: IDLE_WORKER},
-                                           holder=LOOP, proven=True, schedule=RAN)
-    assert (kind, cause) == ("gil", "thread-cpu")
-    assert "_slow_handler" in where and where.endswith("on the event loop thread")
-    assert frames == BUSY_LOOP
+def test_a_holder_whose_cpu_is_not_known_is_not_said_to_have_used_none():
+    rec = _classify({LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}, holder=WORKER, basis="read",
+                    schedule=RAN)
+    assert "held Python" in rec["where"] and "CPU" not in rec["where"]
 
 
-def test_a_loop_running_python_is_the_cause_when_no_cpu_reading_names_a_holder():
-    kind, cause, _frames, where = _classify({LOOP: BUSY_LOOP, WORKER: IDLE_WORKER},
-                                            schedule=RAN)
-    assert (kind, cause) == ("gil", "loop-running")
-    assert "_slow_handler" in where
+def test_a_holder_that_used_the_cpu_is_busy_python():
+    rec = _classify({LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}, holder=WORKER, basis="read",
+                    busy=True, used=12.0, schedule=RAN)
+    assert (rec["kind"], rec["cause"]) == ("gil", "thread-cpu")
+    assert "used 12.0 s of CPU and held Python" in rec["where"]
 
 
-def test_an_idle_loop_and_a_thread_blocked_in_a_native_call_is_a_blocked_native_stall():
-    threads = {LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}
-    kind, cause, frames, where = _classify(threads, holder=WORKER, schedule=RAN, proc_cpu=0.2)
-    assert (kind, cause) == ("gil", "blocked-native")
-    assert "held the GIL without using CPU" in where and "call_into_driver" in where
-    assert "the event loop thread was idle" in where
-    assert frames == NATIVE_CALL
+def test_a_holder_in_an_idle_place_is_named_all_the_same():
+    """The GIL's own record counts, not what the place looks like."""
+    rec = _classify({LOOP: IDLE_LOOP, WORKER: IDLE_WORKER}, holder=WORKER, basis="read",
+                    used=0.0, schedule=RAN)
+    assert (rec["kind"], rec["cause"]) == ("gil", "blocked-native")
+    assert "thread t31bc held Python" in rec["where"]
 
 
-def test_a_holder_that_ended_before_its_cpu_was_read_is_named_when_the_process_used_cpu():
-    threads = {LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}
-    kind, cause, frames, where = _classify(threads, holder=WORKER, ended=[WORKER],
-                                           schedule=RAN, proc_cpu=13.9)
-    assert (kind, cause) == ("gil", "thread-cpu")
-    assert "ended after running in localm/native_call.py:12 in call_into_driver" in where
-    assert "the process used 13.9 s of CPU" in where and "without using CPU" not in where
-    assert frames == NATIVE_CALL
+def test_the_event_loop_thread_as_the_holder():
+    rec = _classify({LOOP: BUSY_LOOP, WORKER: IDLE_WORKER}, holder=LOOP, basis="read",
+                    busy=True, used=14.0, schedule=RAN)
+    assert (rec["kind"], rec["cause"]) == ("gil", "thread-cpu")
+    assert "_slow_handler" in rec["where"] and "the event loop thread used" in rec["where"]
+    assert rec["where"].count("event loop thread") == 1
+    assert rec["frames"] == BUSY_LOOP
+
+
+def test_every_other_thread_that_is_not_idle_is_named():
+    threads = {LOOP: IDLE_LOOP, WORKER: NATIVE_CALL, OTHER: BUSY_LOOP, 0x77: IDLE_WORKER}
+    rec = _classify(threads, holder=WORKER, basis="read", used=0.0, others=[OTHER],
+                    schedule=RAN)
+    assert "also not idle: t49f8" in rec["where"] and "t77" not in rec["where"]
+    rec = _classify(threads, holder=WORKER, basis="guess", others=[OTHER], schedule=RAN)
+    assert (rec["kind"], rec["cause"]) == ("gil", "unproven-thread")
+    assert rec["where"].startswith("most likely thread t31bc in localm/native_call.py:12")
+    assert "or t49f8 in localm/inference/http_server.py:4000 in _slow_handler" in rec["where"]
+    assert "other thread" not in rec["where"]
+
+
+def test_a_loop_running_python_is_the_cause_when_nothing_names_a_holder():
+    rec = _classify({LOOP: BUSY_LOOP, WORKER: IDLE_WORKER}, holder=LOOP, basis="guess",
+                    schedule=RAN)
+    assert (rec["kind"], rec["cause"]) == ("gil", "loop-running")
+    assert "_slow_handler" in rec["where"]
+
+
+def test_a_likely_holder_that_ended_is_named_when_the_process_used_cpu():
+    rec = _classify({LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}, holder=WORKER, basis="guess",
+                    ended=True, schedule=RAN, proc_cpu=13.9)
+    assert (rec["kind"], rec["cause"]) == ("gil", "thread-cpu")
+    assert "ended after running in localm/native_call.py:12 in call_into_driver" in rec["where"]
+    assert "the process used 13.9 s of CPU" in rec["where"]
+    assert rec["frames"] == NATIVE_CALL
 
 
 def test_a_process_that_was_not_scheduled_is_a_system_stall_whatever_python_was_in():
     for loop_frames in (IDLE_LOOP, BUSY_LOOP):
-        kind, cause, _frames, where = _classify({LOOP: loop_frames, WORKER: NATIVE_CALL},
-                                                holder=WORKER, schedule=STOPPED)
-        assert (kind, cause) == ("system", "not-scheduled")
-        assert "was not scheduled for about 9.8 s" in where
-        assert "Python was busy" not in where
+        for basis in ("read", "guess"):
+            rec = _classify({LOOP: loop_frames, WORKER: NATIVE_CALL}, holder=WORKER,
+                            basis=basis, used=0.0, schedule=STOPPED)
+            assert (rec["kind"], rec["cause"]) == ("system", "not-scheduled")
+            assert "was not scheduled for about 9.8 s" in rec["where"]
+
+
+def test_a_free_gil_is_a_system_stall():
+    rec = _classify({LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}, free=True, others=[WORKER],
+                    schedule=RAN)
+    assert (rec["kind"], rec["cause"]) == ("system", "python-idle")
+    assert rec["where"].startswith("no thread held Python")
+    assert "also not idle: t31bc" in rec["where"]
 
 
 def test_an_idle_loop_with_nothing_running_is_python_idle_not_python_busy():
-    kind, cause, _frames, where = _classify({LOOP: IDLE_LOOP, WORKER: IDLE_WORKER},
-                                            schedule=RAN)
-    assert (kind, cause) == ("system", "python-idle")
-    assert where.startswith("no Python code was running")
-    assert "_poll" in where and "Python was busy" not in where
+    rec = _classify({LOOP: IDLE_LOOP, WORKER: IDLE_WORKER}, schedule=RAN)
+    assert (rec["kind"], rec["cause"]) == ("system", "python-idle")
+    assert rec["where"].startswith("no Python code was running")
+    assert "_poll" in rec["where"]
 
 
 def test_an_idle_loop_without_a_schedule_reading_does_not_blame_the_loop_wait():
     """The shape of the reported stall: the event loop in its own idle wait and
-    one thread outside a stdlib wait that used no CPU."""
+    one thread outside a stdlib wait that used no CPU, with no helper."""
     threads = {LOOP: IDLE_LOOP, OTHER: [("C:/py/webview/platforms/winforms.py", 808, "create")],
                WORKER: IDLE_WORKER}
-    kind, cause, _frames, where = _classify(threads, holder=OTHER, schedule=None)
-    assert (kind, cause) == ("system", "python-idle")
-    assert "no Python code was running" in where
-    assert "could not be measured" in where
-    assert "winforms.py:808 in create" in where
-    assert "Python was busy" not in where
+    rec = _classify(threads, holder=OTHER, basis="guess")
+    assert (rec["kind"], rec["cause"]) == ("system", "python-idle")
+    assert "no Python code was running" in rec["where"]
+    assert "could not be measured" in rec["where"]
+    assert "winforms.py:808 in create" in rec["where"]
 
 
-def test_a_dump_without_the_event_loop_thread_names_the_candidate():
-    kind, cause, _frames, where = _classify({WORKER: NATIVE_CALL}, holder=WORKER, loop=None)
-    assert (kind, cause) == ("gil", "unproven-thread")
-    assert "call_into_driver" in where
-    kind, cause, _frames, where = _classify({WORKER: IDLE_WORKER}, loop=None)
-    assert (kind, cause) == ("system", "python-idle")
-    assert "every thread was in a wait" in where
+def test_a_stall_without_the_event_loop_thread_names_the_candidate():
+    rec = _classify({WORKER: NATIVE_CALL}, holder=WORKER, basis="guess", loop=None)
+    assert (rec["kind"], rec["cause"]) == ("gil", "unproven-thread")
+    assert "call_into_driver" in rec["where"]
+    rec = _classify({WORKER: IDLE_WORKER}, loop=None)
+    assert (rec["kind"], rec["cause"]) == ("system", "python-idle")
+    assert "every thread was in a wait" in rec["where"]
+
+
+@pytest.mark.parametrize("line, idle, holds", [
+    ("job = q.get()", True, False),
+    ("item = self._queue.get()", True, False),
+    ("time.sleep(_POLL_SECONDS)", True, False),
+    ("data = sock.recv(64)", True, False),
+    ("self.root.mainloop()", True, False),
+    ("while user32.GetMessageW(byref(msg), None, 0, 0) > 0:", True, False),
+    ("value = settings.get('port')", False, False),
+    ("os.utime(path)", False, True),
+    ("text = json.dumps(rows)", False, True),
+])
+def test_a_wait_is_known_by_the_call_on_its_line(tmp_path, line, idle, holds):
+    file = tmp_path / "some_module.py"
+    file.write_text(f"def f():\n    {line}\n", encoding="utf-8")
+    frame = (str(file), 2, "f")
+    assert thread_places.waits(frame) is idle
+    assert thread_places.keeps_gil(frame) is holds
+
+
+def test_localms_own_source_line_is_the_short_cause(monkeypatch):
+    from localm import comgr_temp
+    source = open(comgr_temp.__file__, encoding="utf-8").read().splitlines()
+    number = next(i for i, row in enumerate(source, 1) if "def sweep(" in row)
+    text = sw.brief_place([(comgr_temp.__file__, number, "sweep")])
+    assert text == f"{source[number - 1].strip()} in localm/comgr_temp.py:{number}"
 
 
 @pytest.mark.parametrize("fired, age, stopped", [
@@ -289,12 +348,15 @@ def test_the_notice_for_a_system_stall_does_not_say_python_was_busy():
     assert '"activity.stall.system"' in js
 
 
-def test_a_keeper_that_resumes_with_no_dump_records_a_system_stall(monkeypatch):
-    """Dump thread suspended with the keeper: the poll that comes a threshold
-    after its arm, with no dump, records the stall from the live stacks."""
-    import faulthandler
+def test_a_keeper_that_resumes_without_a_snapshot_records_a_stall(monkeypatch):
+    """No helper: the poll that comes a threshold after the last sign of life
+    records the stall from the stacks of that moment and says so."""
+    from localm.inference import _stall_link as sl
 
-    monkeypatch.setattr(faulthandler, "dump_traceback_later", lambda *a, **k: None)
+    def no_helper(self, names):
+        self.reason = "refused here"
+
+    monkeypatch.setattr(sl.HelperLink, "start", no_helper)
     w = sw.StallWatch(threshold=0.4, poll=0.05, heartbeat_gap=lambda: None, loop_thread=None)
 
     class _LateStop:
@@ -319,9 +381,12 @@ def test_a_keeper_that_resumes_with_no_dump_records_a_system_stall(monkeypatch):
     finally:
         w.stop()
     recs = w.records(with_threads=True)
-    assert recs, "no stall recorded for a keeper that came back late with no dump"
+    assert recs, "no stall recorded for a keeper that came back late"
     assert recs[0]["kind"] in ("system", "gil")
+    assert (recs[0]["source"], recs[0]["source_note"]) == ("after", "refused here")
     assert recs[0]["threads"], "the live stacks were not kept"
+    assert "read after the stall had ended" in sw.render_record(recs[0])
+    assert "refused here" in sw.render_record(recs[0])
 
 
 def test_each_stall_class_has_its_own_notice_and_log_wording():
@@ -345,14 +410,36 @@ def test_a_blocked_native_stall_is_logged_as_a_native_call(caplog):
     import logging
     w = _watch()
     caplog.set_level(logging.WARNING)
-    threads = {0x2222: [("D:/app/localm/native_call.py", 12, "call_into_driver")],
-               0x1111: [("asyncio/windows_events.py", 774, "_poll")]}
     w._loop_thread = 0x1111
     w._probe.read = lambda: {"due_s": 1.5, "fired_after_s": 1.5, "age_s": 9.0}
-    w._gil_stall("", 9.0, {}, threads)
+    shot = {"t": "snapshot", "id": "1-2", "at": time.time() - 9, "after_s": 3.0,
+            "took_ms": 5.0, "late_s": 0.0, "stopped": None, "consistent": True,
+            "locked": True, "holder": 0x2222, "moving": False, "threads": [
+                {"ident": 0x2222, "native": 7, "error": None,
+                 "frames": [["D:/app/localm/native_call.py", 12, "call_into_driver"]]},
+                {"ident": 0x1111, "native": 8, "error": None,
+                 "frames": [["asyncio/windows_events.py", 774, "_poll"]]}]}
+    end = {"t": "end", "id": "1-2", "gap_s": 9.0, "late_s": 0.0, "held_from": 0.5,
+           "held_to": 8.8, "held_by": 7, "held_cpu": 0.0}
+    w._gil_stall(9.0, {}, shot, end)
+    rec = w.records()[0]
+    assert rec["id"] == "1-2" and "held Python without using the CPU from 0 s to 9 s" in rec["where"]
     text = " ".join(r.getMessage() for r in caplog.records)
     assert "blocked-native" in text and "native code held Python" in text
     assert "Python was busy" not in text
+
+
+@pytest.mark.parametrize("shot, end, stopped, words", [
+    ({"stopped": True}, {}, True, "had stopped this process"),
+    ({"stopped": False, "late_s": 0.0}, {"late_s": 9.0}, True, "the PC stalled"),
+    ({"stopped": False, "late_s": 0.0}, {"late_s": 0.0}, False, "ran on time"),
+])
+def test_the_helper_tells_whether_the_process_ran_where_no_native_timer_does(
+        shot, end, stopped, words):
+    w = _watch()
+    w._probe.read = lambda: None
+    verdict = w._schedule(12.0, shot, end)
+    assert verdict["stopped"] is stopped and words in verdict["text"]
 
 
 def test_a_gpu_reading_that_cannot_get_the_lock_says_so_and_never_blocks():

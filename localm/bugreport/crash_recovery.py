@@ -8,7 +8,9 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
-from localm.bugreport.logs import _find_run_log, _recent_hang_traces_result, _recent_log_tail_result
+from localm.bugreport.logs import (
+    _find_run_log, _recent_hang_traces_result, _recent_log_tail_result, run_freezes,
+)
 from localm.bugreport.assembly import trim_trace_for_report
 from localm.bugreport.crash_guard import _all_crash_markers, _all_crash_stopping_records, _read_exit_record, _trace_path_for_marker, _trace_path_for_stopping_record
 import localm.bugreport as _br
@@ -130,7 +132,9 @@ def _first_chance_codes(native_trace: str) -> list[str]:
 def _classify_prior_death(*, native_trace: str, hang_trace: str,
                           raw_tail_truncated: bool,
                           raw_tail_last_line: str,
-                          exit_code: Optional[int] = None) -> tuple[str, str]:
+                          exit_code: Optional[int] = None,
+                          module: Optional[dict] = None,
+                          frozen_s: float = 0.0) -> tuple[str, str]:
     """(summary, reason) for report_failure(), classified from the evidence
     actually collected. Pure function (no I/O) so the classification logic is
     directly unit-testable without real marker/log/trace files.
@@ -144,7 +148,15 @@ def _classify_prior_death(*, native_trace: str, hang_trace: str,
     trace holding nothing but survivable first-chance exceptions is not a
     crash report, it is noise the run wrote and lived through (see
     _fatal_fault_line). Such a trace is still attached to the report - it is
-    context, just not the cause."""
+    context, just not the cause.
+
+    *module* is what Windows recorded about the fault (``winevent.parse_event``)
+    and *frozen_s* how long the server had been frozen when it ended (0: it was
+    not); both are named in the summary. *hang_trace* is the freeze the run ended
+    in, "" when its freezes were over long before."""
+    frozen = (f" The server had been frozen for {frozen_s:.0f} s when it ended."
+              if frozen_s >= 1 else "")
+    after_freeze = f" after a {frozen_s:.0f} s freeze" if frozen_s >= 1 else ""
     fatal_fault = _fatal_fault_line(native_trace)
     exit_text = ""
     exit_is_fault = False
@@ -152,12 +164,20 @@ def _classify_prior_death(*, native_trace: str, hang_trace: str,
         from localm._mp_spawn import death_was_a_native_fault, describe_exit_code
         exit_text = describe_exit_code(exit_code, posix=False)
         exit_is_fault = death_was_a_native_fault(exit_code, posix=False)
+    if module and (fatal_fault or exit_is_fault):
+        kind = fatal_fault.rsplit("exception: ", 1)[-1].strip() if fatal_fault else exit_text
+        return (
+            f"localm server crashed - {kind} in {module['module']}+{module['offset']}"
+            f"{after_freeze}",
+            f"a native fault ended the server: Windows recorded it in {module['module']} at "
+            f"offset {module['offset']} (exception {module['code']})."
+            + (f" The process exited with {exit_text}." if exit_text else "") + frozen)
     if fatal_fault:
         return (
-            f"localm server crashed - native fault captured: {fatal_fault}",
+            f"localm server crashed - native fault captured: {fatal_fault}{after_freeze}",
             "a native crash was caught by the fault handler; see the captured "
             "trace below for the exact fault and thread/frame."
-            + (f" The process exited with {exit_text}." if exit_text else "")
+            + (f" The process exited with {exit_text}." if exit_text else "") + frozen
         )
     if exit_is_fault:
         survived = _first_chance_codes(native_trace)
@@ -168,9 +188,9 @@ def _classify_prior_death(*, native_trace: str, hang_trace: str,
             f"by the handler." if survived else
             "The fault handler recorded no fatal fault line.")
         return (
-            f"localm server crashed - exited with {exit_text}",
+            f"localm server crashed - exited with {exit_text}{after_freeze}",
             f"the previous server process ended with exit code {exit_text}, "
-            f"a native fault. {trace_note}")
+            f"a native fault. {trace_note}{frozen}")
     if raw_tail_truncated and _NATIVE_OP_LINE_RE.match(raw_tail_last_line.strip()):
         return (
             "localm server crashed during model load/construction "
@@ -183,6 +203,12 @@ def _classify_prior_death(*, native_trace: str, hang_trace: str,
             f'of a hard native crash, not a clean stop.'
         )
     if hang_trace.strip():
+        if frozen:
+            return (
+                f"localm server ended while it was frozen (for {frozen_s:.0f} s)",
+                f"the server process ended without running again.{frozen} It was most "
+                "likely force-closed after becoming unresponsive, not a native crash. See "
+                "the captured stacks below.")
         return (
             "localm server appeared frozen (unresponsive) before this run ended",
             "the always-on hang watchdog captured a stall before the process "
@@ -196,6 +222,60 @@ def _classify_prior_death(*, native_trace: str, hang_trace: str,
         "found in the evidence collected - most likely an OS kill or a "
         "force-closed window (both legitimately leave no trace)."
     )
+
+
+#: Seconds between a freeze and the end of the process for the two to belong
+#: together.
+_CRASH_SLACK_S = 2.0
+
+#: Seconds the run may have logged on after its last freeze for the freeze still to
+#: be what it ended in.
+_FREEZE_TO_END_S = 120.0
+
+
+def _last_freeze(home, pid, ended_at: Optional[float]) -> tuple[float, bool]:
+    """``(frozen_s, near)`` of the newest freeze of process *pid*'s run: how long the
+    server had been frozen when the process ended (0 when it ran again before that,
+    or when *ended_at*, epoch seconds, is not known and the freeze did not stay
+    open), and whether the freeze was near the run's end. ``(0, True)`` when nothing
+    tells. Never raises."""
+    try:
+        freezes = run_freezes(home, pid=pid)
+        if not freezes:
+            return 0.0, True
+        last = freezes[-1]
+        if last.open_end:
+            return last.seconds, True
+        if last.seen <= 0:
+            return 0.0, True
+        if ended_at is not None:
+            inside = last.began <= ended_at <= last.seen + _CRASH_SLACK_S
+            return (last.seconds if inside else 0.0), inside
+        log = _find_run_log(home, pid)
+        near = log is None or log.stat().st_mtime - last.seen <= _FREEZE_TO_END_S
+        return 0.0, near
+    except Exception:
+        return 0.0, True
+
+
+def _native_fault_facts(ctx: dict, *, pid, started: float, trace: str,
+                        exit_code: Optional[int]) -> Optional[dict]:
+    """What Windows recorded about the native fault that ended process *pid*, also
+    put into *ctx* (``native_module``, or ``native_module_missing`` with the reason).
+    None when the run did not end in a native fault or nothing was recorded."""
+    from localm._mp_spawn import death_was_a_native_fault
+    if not (_fatal_fault_line(trace) or (
+            exit_code is not None and death_was_a_native_fault(exit_code, posix=False))):
+        return None
+    if not isinstance(pid, int):
+        return None
+    from localm.bugreport import winevent
+    event, missing = winevent.faulting_module(pid, started)
+    if event:
+        ctx["native_module"] = event
+    elif missing:
+        ctx["native_module_missing"] = missing
+    return event
 
 
 def _read_crash_record(path) -> tuple[dict, bool]:
@@ -233,6 +313,7 @@ def _report_one_crash_marker(d, marker, home, interactive: bool):
         if not marker.exists():
             return None
         info, readable = _read_crash_record(marker)
+        started = marker.stat().st_mtime
         pid = info.get("pid")
         try:
             if pid_alive(int(pid)):
@@ -249,10 +330,13 @@ def _report_one_crash_marker(d, marker, home, interactive: bool):
             pass
         report = _br._diagnostics_allowed() and info.get("diagnostics") is not False
         trace = ""
+        faulted_at = None
         tp = _trace_path_for_marker(d, marker)
         try:
             if report and tp.exists():
                 trace = tp.read_text(encoding="utf-8").strip()
+                if trace:
+                    faulted_at = tp.stat().st_mtime
         except Exception:
             # Best-effort: the native traceback file is optional extra context.
             # If unreadable we report the crash without it rather than not at all.
@@ -306,10 +390,16 @@ def _report_one_crash_marker(d, marker, home, interactive: bool):
         # window") that names neither which one nor what was in flight.
         raw_truncated, raw_last_line = _raw_tail_truncation_signal(
             home, pid=info.get("pid"))
+        module = _native_fault_facts(ctx, pid=pid, started=started, trace=trace,
+                                     exit_code=exit_record.get("exit_code"))
+        if module:
+            faulted_at = module["at"]
+        frozen_s, near = _last_freeze(
+            home, pid, faulted_at if _fatal_fault_line(trace) or module else None)
         summary, reason = _classify_prior_death(
-            native_trace=trace, hang_trace=hang,
+            native_trace=trace, hang_trace=hang if near else "",
             raw_tail_truncated=raw_truncated, raw_tail_last_line=raw_last_line,
-            exit_code=exit_record.get("exit_code"))
+            exit_code=exit_record.get("exit_code"), module=module, frozen_s=frozen_s)
         return _br.report_failure(
             summary=summary, reason=reason,
             error=None, context=ctx, interactive=interactive)

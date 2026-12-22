@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import collections
 import itertools
-import linecache
 import os
 import re
 import sys
@@ -54,6 +53,7 @@ from localm.inference._stall_helper import THREAD_FRAMES as _THREAD_FRAMES
 from localm.inference._stall_helper import frame_line, thread_header, thread_label
 from localm.inference._stall_link import HelperLink
 from localm.pathscrub import short_code_path as short_path
+from localm.thread_places import keeps_gil, source_line, waits
 
 #: Seconds the keeper waits for the helper's account of a stall that is over.
 _END_WAIT_S = 2.0
@@ -65,23 +65,6 @@ _KEEP = 8
 _FRAMES_KEPT = 12
 
 _THREAD_RE = re.compile(r"^(?:Current thread|Thread) (0x[0-9a-fA-F]+)")
-
-#: (file name, function) of stdlib frames a thread sits in while it waits with
-#: the GIL released.
-_WAIT_SITES = frozenset({
-    ("threading.py", "wait"), ("threading.py", "_wait_for_tstate_lock"),
-    ("queue.py", "get"), ("selectors.py", "select"),
-    ("windows_events.py", "_poll"), ("windows_events.py", "select"),
-    ("thread.py", "_worker"), ("connection.py", "_exhaustive_wait"),
-})
-
-#: Source lines a thread stands on while it waits with the GIL released.
-_WAIT_LINE = re.compile(
-    r"\btime\.sleep\(|(?:\bq|queue)\.get\(|\.recv\(|\.accept\(|\bmainloop\(|GetMessage"
-    r"|\.wait\(|\.acquire\(|\.select\(|\.poll\(|\.Run\(|\.readline\(|\bos\.read\(")
-
-#: Source lines whose call keeps the GIL while it works or waits.
-_HOLDING_LINE = re.compile(r"\bos\.utime\(|\bjson\.dumps?\(|\bPyDLL\(")
 
 #: Characters of a source line quoted in a record.
 _SOURCE_CHARS = 80
@@ -242,24 +225,9 @@ def _short_entries(entries: list) -> list:
             for e in entries]
 
 
-def _source_line(frame) -> str:
-    """The source line *frame* stands on, "" when the file cannot be read."""
-    return linecache.getline(frame[0], frame[1]).strip()
-
-
 def _waiting(frames: list) -> bool:
-    """Whether a thread with these *frames* waits with the GIL released, by the
-    place of its innermost frame or by the call on its source line."""
-    if not frames:
-        return True
-    path, _line, func = frames[0]
-    return ((path.replace("\\", "/").rsplit("/", 1)[-1], func) in _WAIT_SITES
-            or bool(_WAIT_LINE.search(_source_line(frames[0]))))
-
-
-def _holding(frames: list) -> bool:
-    """Whether the innermost frame stands on a call known to keep the GIL."""
-    return bool(frames) and bool(_HOLDING_LINE.search(_source_line(frames[0])))
+    """Whether a thread with these *frames* waits with the GIL released."""
+    return not frames or waits(frames[0])
 
 
 def _frame_text(frame) -> str:
@@ -289,7 +257,7 @@ def brief_place(frames: list) -> str:
     """Where *frames* stand in few words: localm's own source line with its file
     and line when the innermost frame is localm's, else ``describe``."""
     if frames and _own_code(frames[0]):
-        code = _source_line(frames[0])
+        code = source_line(frames[0])
         if code:
             if len(code) > _SOURCE_CHARS:
                 code = code[:_SOURCE_CHARS] + "..."
@@ -581,7 +549,7 @@ class StallWatch:
         active = [t for t, frames in threads.items() if not _waiting(frames)]
         ended = [t for t in active if cpu_after and t not in cpu_after]
         if holder is None and not read and active:
-            active.sort(key=lambda t: (t not in ended, not _holding(threads[t])))
+            active.sort(key=lambda t: (t not in ended, not keeps_gil(threads[t][0])))
             holder, basis = active[0], "guess"
         schedule = self._schedule(away, shot, end)
         used, over = spent.get(holder), away
@@ -705,7 +673,7 @@ class StallWatch:
             also = "".join(f", or {names[t]} in {describe(threads[t])}" for t in facts["others"])
             return out("gil", "unproven-thread", held,
                        f"most likely {who} in {describe(held)}{also}{loop_text}",
-                       f"most likely {brief_place(held)} ({who})")
+                       f"{brief_place(held)} ({who})")
         where = f"no Python code was running and no thread used the CPU{loop_text}"
         if holder is not None:
             where += (f"; {who} was outside a wait, in {describe(held)}{others}; whether the "

@@ -1,0 +1,542 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The freeze helper reads this process from outside, for real: a helper process
+is started, checked and used, and what it reads is compared with what Python
+itself says. No test replaces the helper; the ones about its watching rules feed
+its ``Watcher`` a stand-in for the server."""
+
+from __future__ import annotations
+
+import ast
+import ctypes
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from localm.inference import _stall_helper as sh
+from localm.inference import _stall_link as sl
+from localm.inference import _stall_watch as sw
+
+ROOT = Path(__file__).resolve().parents[1]
+_THRESHOLD = 0.5
+_POLL = 0.1
+
+pytestmark = pytest.mark.skipif(
+    sys.platform not in ("win32", "linux"), reason="no helper on this system")
+
+
+def _wait_for(pred, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return pred()
+
+
+def _hold_gil(ms: int) -> None:
+    if sys.platform == "win32":
+        ctypes.PyDLL("kernel32").Sleep(ms)
+    else:
+        ctypes.PyDLL(None).usleep(ms * 1000)
+
+
+def _hold_gil_on_an_idle_looking_line(ms: int) -> None:
+    _hold_gil(ms)  # the next frame down is the holder
+
+
+def _pid_runs(pid: int) -> bool:
+    from localm.instances import pid_alive
+    return pid_alive(pid)
+
+
+@pytest.fixture
+def link():
+    made = []
+
+    def make(**kw):
+        kw.setdefault("threshold", _THRESHOLD)
+        kw.setdefault("poll", _POLL)
+        kw.setdefault("loop_thread", None)
+        one = sl.HelperLink(**kw)
+        made.append(one)
+        one.start(sw.native_names())
+        return one
+    yield make
+    for one in made:
+        one.close()
+
+
+def _ready(one) -> bool:
+    def answered():
+        one.receive()
+        return one.ready or one.pid is None
+    _wait_for(answered, 20)
+    return one.ready
+
+
+@pytest.fixture
+def watch():
+    made = []
+
+    def make(**kw):
+        kw.setdefault("heartbeat_gap", lambda: None)
+        kw.setdefault("loop_thread", None)
+        one = sw.StallWatch(threshold=_THRESHOLD, poll=_POLL, **kw).start()
+        made.append(one)
+        assert _wait_for(lambda: one.helper_ready, 20), one.helper_note
+        return one
+    yield make
+    for one in made:
+        one.stop()
+
+
+class _OwnMemory:
+    """This process as a source, for a reader that runs in it."""
+
+    @staticmethod
+    def read(addr, size):
+        return ctypes.string_at(addr, size)
+
+
+def test_every_stack_is_read_as_python_itself_reports_it():
+    """Compares all parked threads, among them a generator, a class body frame,
+    a non-ASCII name and a function longer than one line-table entry."""
+    release = threading.Event()
+    parked = []
+
+    def größe():
+        def values():
+            release.wait()
+            yield 1
+        for _ in values():
+            pass
+
+    def deep(n):
+        if n:
+            return deep(n - 1)
+        x = 0
+        x += 1
+
+        x += 2
+        return release.wait()
+
+    for target, args in ((größe, ()), (deep, (30,)), (deep, (200,))):
+        t = threading.Thread(target=target, args=args, daemon=True)
+        t.start()
+        parked.append(t)
+    try:
+        idents = {t.ident for t in parked}
+        assert _wait_for(lambda: all(
+            sw.live_frames().get(i, [("", 0, "")])[0][2] == "wait" for i in idents))
+        time.sleep(0.05)
+        reader = sh.Reader(_OwnMemory, sl._interpreter_state(),
+                           round(sys.getswitchinterval() * 1e6))
+        shot = reader.snapshot()
+        truth = sw.live_frames()
+    finally:
+        release.set()
+    read = {row["ident"]: row for row in shot["threads"]}
+    assert set(read) == set(truth)
+    for ident in idents:
+        assert read[ident]["error"] is None
+        assert [tuple(f) for f in read[ident]["frames"]] == truth[ident]
+    assert any("größe" in f[2] for i in idents for f in read[i]["frames"])
+    assert shot["locked"] and shot["holder"] == threading.get_ident()
+    natives = {t.ident: t.native_id for t in threading.enumerate()}
+    assert all(read[i]["native"] == natives[i] for i in idents)
+
+
+def test_the_helper_starts_reads_and_ends_with_its_server_side(link):
+    one = link()
+    assert _ready(one), one.reason
+    pid = one.pid
+    assert _pid_runs(pid)
+    one.close()
+    assert not _pid_runs(pid)
+    assert one.pid is None and not one.ready
+
+
+def test_the_thread_that_holds_the_gil_is_named_while_the_freeze_lasts(watch, tmp_path):
+    """The holder stands on a call that looks like a wait and uses no CPU, so
+    neither the list of waits nor the CPU readings could name it."""
+    file = tmp_path / "hang_x-snapshot_1.log"
+    w = watch(snapshot_file=lambda: file)
+    time.sleep(3 * _POLL)
+    t = threading.Thread(target=_hold_gil_on_an_idle_looking_line, args=(1800,),
+                         name="the-holder")
+    t.start()
+    t.join()
+    assert _wait_for(lambda: w.records())
+    rec = w.records(with_threads=True)[0]
+    assert rec["source"] == "helper", rec["source_note"]
+    assert (rec["kind"], rec["cause"]) == ("gil", "blocked-native")
+    assert "in _hold_gil" in rec["frames"][0]
+    assert "_hold_gil_on_an_idle_looking_line" in rec["frames"][1]
+    assert "held Python without using the CPU" in rec["where"]
+    assert rec["brief"].startswith("test_stall_helper.py:")
+    text = file.read_text(encoding="utf-8")
+    assert f"freeze {rec['id']})" in text and "held the GIL, in _hold_gil" in text
+
+
+def test_a_name_is_never_taken_from_a_thread_that_ended_before(watch):
+    """Linux gives a new thread the ident of an ended one."""
+    w = watch()
+    for name in ("first-name", "second-name"):
+        before = len(w.records())
+        t = threading.Thread(target=_hold_gil, args=(1200,), name=name)
+        t.start()
+        t.join()
+        assert _wait_for(lambda n=before: len(w.records()) > n)
+        rec = w.records()[-1]
+        assert rec["source"] == "helper", rec["source_note"]
+        other = {"first-name": "second-name", "second-name": "first-name"}[name]
+        assert other not in rec["where"] and "localm-freeze-check" not in rec["where"], rec
+        assert name in rec["where"] or "(runs _hold_gil)" in rec["where"], rec["where"]
+
+
+def test_a_large_snapshot_nobody_reads_during_the_freeze_arrives_whole(link, tmp_path):
+    """Over 100 KB of stacks while this side does not read: the file is written
+    during the freeze, and the message arrives complete afterwards."""
+    release = threading.Event()
+
+    def deep(n):
+        return deep(n - 1) if n else release.wait()
+
+    threads = [threading.Thread(target=deep, args=(70,), daemon=True) for _ in range(40)]
+    for t in threads:
+        t.start()
+    file = tmp_path / "snap.log"
+    try:
+        one = link(file=lambda: file)
+        assert _ready(one), one.reason
+        one.beat(sw.native_names())
+        assert _wait_for(lambda: file.exists() and "Thread 0x" in file.read_text("utf-8"), 10)
+        time.sleep(0.5)
+        one.resumed()
+        shot, end = one.wait_end(5.0)
+    finally:
+        release.set()
+    assert shot is not None and end is not None and shot["id"] == end["id"]
+    assert len(json.dumps(shot)) > 100_000
+    idents = {t.ident for t in threads}
+    rows = [r for r in shot["threads"] if r["ident"] in idents]
+    assert len(rows) == 40 and all(len(r["frames"]) == sh.THREAD_FRAMES for r in rows)
+
+
+def test_a_pipe_that_takes_only_part_of_a_message_never_mixes_two():
+    r, w = os.pipe()
+    os.set_blocking(w, False)
+
+    class _Proc:
+        stdin = os.fdopen(w, "wb", buffering=0)
+
+    one = sl.HelperLink(threshold=1, poll=1, loop_thread=None)
+    one._proc = _Proc
+    sent = [{"t": "names", "names": [[i, "n" * 900, True]]} for i in range(400)]
+    got = b""
+    for message in sent:
+        one._send(message)
+    assert one._out, "the pipe took everything: nothing was tested"
+    while len(got.splitlines()) < len(sent) or not got.endswith(b"\n"):
+        got += os.read(r, 1 << 16)
+        one._send({"t": "beat"})
+    lines = [json.loads(line) for line in got.splitlines() if b"names" in line]
+    assert lines == sent
+    _Proc.stdin.close()
+    os.close(r)
+
+
+@pytest.mark.parametrize("change, words", [
+    (lambda m: m.update(version=[3, 13]), "only Python 3.12"),
+    (lambda m: m.update(interval_us=m["interval_us"] + 1), "memory layout is not known"),
+    (lambda m: m["canary"]["frames"][0].__setitem__(1, 1), "memory layout is not known"),
+    (lambda m: m["canary"].update(ident=1), "memory layout is not known"),
+])
+def test_a_python_that_is_not_read_as_it_is_is_refused(link, monkeypatch, change, words):
+    real = sl.HelperLink._send
+
+    def send(self, message):
+        if message["t"] == "hello":
+            change(message)
+        real(self, message)
+
+    monkeypatch.setattr(sl.HelperLink, "_send", send)
+    one = link()
+    assert not _ready(one)
+    assert words in one.reason
+
+
+def test_an_offset_that_is_wrong_is_noticed(link, monkeypatch, tmp_path):
+    """The helper with one structure member too many, as another Python version
+    could have it."""
+    source = Path(sh.__file__).read_text(encoding="utf-8")
+    mark = '("tracing", C.c_int), ("what_event", C.c_int), ("cframe", _PTR),'
+    assert source.count(mark) == 1
+    bad = tmp_path / "_stall_helper.py"
+    bad.write_text(source.replace(mark, mark.replace(
+        '("cframe"', '("new_member", _PTR), ("cframe"')), encoding="utf-8")
+    monkeypatch.setattr(sl, "__file__", str(tmp_path / "_stall_link.py"))
+    one = link()
+    assert not _ready(one)
+    assert "memory layout is not known" in one.reason
+
+
+_REFUSED = '''
+import ctypes, sys, time
+from localm.inference import _stall_link as sl, _stall_watch as sw
+if sys.platform == "win32":
+    from ctypes import wintypes as W
+    adv, k = ctypes.WinDLL("advapi32"), ctypes.WinDLL("kernel32")
+    k.GetCurrentProcess.restype = W.HANDLE
+    sd = ctypes.c_void_p()
+    # nobody may read this process's memory; the system may still end it
+    assert adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        "D:P(A;;0x1F0FEF;;;WD)", 1, ctypes.byref(sd), None)
+    adv.SetKernelObjectSecurity.argtypes = [W.HANDLE, W.DWORD, ctypes.c_void_p]
+    assert adv.SetKernelObjectSecurity(k.GetCurrentProcess(), 4, sd)
+else:
+    sl._let_read = lambda pid: None
+    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)   # PR_SET_DUMPABLE: not readable by others
+w = sw.StallWatch(threshold=0.5, poll=0.1, heartbeat_gap=lambda: None, loop_thread=None).start()
+end = time.time() + 15
+while "still starting" in w.helper_note or "not started" in w.helper_note:
+    assert time.time() < end
+    time.sleep(0.05)
+hold = (ctypes.PyDLL("kernel32").Sleep if sys.platform == "win32"
+        else lambda ms: ctypes.PyDLL(None).usleep(ms * 1000))
+def holder():
+    hold(1500)
+import threading
+t = threading.Thread(target=holder); t.start(); t.join(); time.sleep(0.5)
+rec = w.records()[0]
+print(w.helper_ready, "|", w.helper_note, "|", rec["source"], "|", rec["source_note"])
+w.stop()
+'''
+
+
+def test_a_refused_reading_leaves_the_server_alone_and_says_why():
+    """The system itself refuses the reading (an access list on Windows, a process
+    that is not dumpable on Linux)."""
+    if sys.platform == "linux" and os.geteuid() == 0:
+        pytest.skip("root may read every process")
+    out = subprocess.run([sys.executable, "-c", _REFUSED], cwd=ROOT, capture_output=True,
+                         text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-2000:]
+    ready, note, source, source_note = (p.strip() for p in out.stdout.strip().split("|"))
+    assert ready == "False" and "refused" in note, out.stdout
+    assert source == "after" and source_note == note
+
+
+def test_a_helper_that_is_killed_is_noticed_and_started_again(watch, monkeypatch):
+    w = watch()
+    pid = w._link.pid
+    os.kill(pid, signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
+    assert _wait_for(lambda: not w.helper_ready)
+    assert "ended unexpectedly" in w.helper_note
+    t = threading.Thread(target=_hold_gil, args=(1200,))
+    t.start()
+    t.join()
+    assert _wait_for(lambda: w.records())
+    rec = w.records()[0]
+    assert rec["source"] == "after" and "ended unexpectedly" in rec["source_note"]
+    monkeypatch.setattr(sl, "_RESTART_AFTER_S", 0.0)
+    assert _wait_for(lambda: w.helper_ready, 20), w.helper_note
+    assert w._link.pid != pid
+
+
+def _suspend(pid: int) -> None:
+    if sys.platform != "win32":
+        os.kill(pid, signal.SIGSTOP)
+        return
+    from ctypes import wintypes as W
+    k, nt = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+    k.OpenProcess.restype = W.HANDLE
+    nt.NtSuspendProcess.argtypes = [W.HANDLE]
+    handle = k.OpenProcess(0x0800, False, pid)
+    assert handle and nt.NtSuspendProcess(handle) == 0
+
+
+def test_a_helper_that_stands_still_is_noticed_and_ended(watch):
+    w = watch()
+    pid = w._link.pid
+    _suspend(pid)
+    assert _wait_for(lambda: not w.helper_ready, 15)
+    assert "does not respond" in w.helper_note
+    assert _wait_for(lambda: not _pid_runs(pid))
+
+
+# -- the watching rules ----------------------------------------------------- #
+
+class _Server:
+    """What a ``Watcher`` sees of a server that holds still."""
+
+    def __init__(self):
+        self.reads = 0
+
+    def gil(self):
+        return True, 4096, 7
+
+    def native_id(self, _at):
+        return 5
+
+    def snapshot(self):
+        self.reads += 1
+        return {"consistent": True, "locked": True, "holder": 1, "moving": False,
+                "threads": [{"ident": 1, "native": 5, "frames": [["a.py", 3, "f"]],
+                             "error": None}]}
+
+    def stopped(self):
+        return False
+
+    def thread_cpu(self, _native):
+        return 0.0
+
+    def ended(self, _wait):
+        return True
+
+
+@pytest.fixture
+def watcher(tmp_path):
+    sent = []
+    w = sh.Watcher(sent.append)
+    server = _Server()
+    w._reader = w._source = server
+    w._threshold, w._poll, w._step = 0.4, 0.05, 0.02
+    w._file = str(tmp_path / "snap.log")
+    thread = threading.Thread(target=w.run, daemon=True)
+    thread.start()
+    w._inbox.put({"t": "beat"})
+    yield w, server, sent, Path(w._file)
+    w._inbox.put({"t": "stop"})
+    w._inbox.put(None)
+    thread.join(5)
+
+
+def test_a_busy_keeper_is_not_a_freeze(watcher):
+    w, server, _sent, _file = watcher
+    w._inbox.put({"t": "busy"})
+    time.sleep(1.0)
+    assert server.reads == 0
+    w._inbox.put({"t": "beat"})
+    assert _wait_for(lambda: server.reads == 1, 3)
+
+
+def test_one_freeze_is_read_once_and_the_next_one_again(watcher):
+    w, server, sent, _file = watcher
+    assert _wait_for(lambda: server.reads == 1, 3)
+    time.sleep(0.6)
+    assert server.reads == 1
+    w._inbox.put({"t": "resumed"})
+    assert _wait_for(lambda: any(m["t"] == "end" for m in sent))
+    end = next(m for m in sent if m["t"] == "end")
+    assert end["held_by"] == 5 and end["held_to"] - end["held_from"] >= 0.5
+    w._inbox.put({"t": "beat"})
+    assert _wait_for(lambda: server.reads == 2, 3)
+
+
+def test_a_helper_that_was_late_itself_first_takes_what_waits(watcher, monkeypatch):
+    """As after sleep: the clock jumps for the helper and the server's sign of
+    life is already in the pipe."""
+    w, server, _sent, _file = watcher
+    w._inbox.put({"t": "beat"})
+    jump = [0.0]
+    real = time.monotonic
+    monkeypatch.setattr(sh.time, "monotonic", lambda: real() + jump[0])
+    time.sleep(0.05)
+    jump[0] = 60.0
+    time.sleep(0.03)
+    w._inbox.put({"t": "beat"})
+    time.sleep(0.2)
+    assert server.reads == 0
+
+
+def test_the_end_of_the_server_is_noted_only_after_a_freeze_that_stayed_open(watcher):
+    w, server, _sent, file = watcher
+    assert _wait_for(lambda: server.reads == 1 and file.exists(), 3)
+    w._inbox.put(None)
+    assert _wait_for(lambda: "the server process ended" in file.read_text("utf-8"), 5)
+
+
+@pytest.mark.parametrize("last", ["beat", "stop"])
+def test_a_normal_end_after_a_past_freeze_writes_nothing(watcher, last):
+    w, server, _sent, file = watcher
+    assert _wait_for(lambda: server.reads == 1 and file.exists(), 3)
+    w._inbox.put({"t": "resumed"})
+    w._inbox.put({"t": last})
+    w._inbox.put(None)
+    time.sleep(0.5)
+    assert "the server process ended" not in file.read_text("utf-8")
+
+
+def test_a_stack_that_moves_is_given_only_as_far_as_both_readings_agree():
+    a = [["x.py", 1, "b1"], ["x.py", 9, "a1"], ["x.py", 20, "run"]]
+    b = [["x.py", 5, "b2"], ["x.py", 11, "a2"], ["x.py", 20, "run"]]
+    assert sh.common_outer(a, b) == [["x.py", 20, "run"]]
+    assert sh.common_outer(a, a) == a
+    assert sh.common_outer(a, []) == []
+
+
+# -- nothing in the server walks frames without the GIL ---------------------- #
+
+def test_no_localm_code_arms_a_dump_that_runs_without_the_gil():
+    found = []
+    for path in (ROOT / "localm").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                    and node.value.id == "faulthandler"
+                    and node.attr in ("dump_traceback_later", "register")):
+                found.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert found == []
+
+
+_ENDING = '''
+import ctypes, random, sys, threading, time
+from localm.inference import _stall_watch as sw
+hold = (ctypes.PyDLL("kernel32").Sleep if sys.platform == "win32"
+        else lambda ms: ctypes.PyDLL(None).usleep(ms * 1000))
+if sys.platform == "win32":
+    ctypes.WinDLL("kernel32").SetErrorMode(0x8003)
+def deep(n):
+    return n if n == 0 else deep(n - 1) + 1
+def churn():
+    while True:
+        for _ in range(20):
+            deep(random.randint(50, 700))
+for _ in range(4):
+    threading.Thread(target=churn, daemon=True).start()
+gate = threading.Event()
+def idle(n):
+    return gate.wait() if n == 0 else idle(n - 1)
+for _ in range(30):
+    threading.Thread(target=idle, args=(20,), daemon=True).start()
+sw._ev.desktop_probe = lambda *a, **k: {"note": "off"}
+seen = []
+w = sw.StallWatch(threshold=0.25, poll=0.05, heartbeat_gap=lambda: None,
+                  loop_thread=threading.main_thread().ident)
+add = w._add
+w._add = lambda rec: (seen.append(rec["source"]), add(rec))
+w.start()
+end = time.time() + 15
+while not w.helper_ready and time.time() < end:
+    time.sleep(0.05)
+end = time.time() + 12
+while time.time() < end:
+    hold(int(190 + random.random() * 80))
+    time.sleep(0.1)
+w.stop()
+print("helper", seen.count("helper"))
+'''
+
+
+def test_freezes_that_end_during_the_reading_do_not_end_the_server():
+    out = subprocess.run([sys.executable, "-c", _ENDING], cwd=ROOT, capture_output=True,
+                         text=True, timeout=90)
+    assert out.returncode == 0, (hex(out.returncode & 0xFFFFFFFF), out.stderr[-1500:])
+    assert int(out.stdout.split()[-1]) >= 3, out.stdout

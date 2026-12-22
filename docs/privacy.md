@@ -369,6 +369,16 @@ stack to `<home>/logs/hang_*.log` (created only when a real stall happens). Thre
 stacks are code locations, not variable values - they never contain your prompts
 or replies.
 
+While the server runs, a small helper process runs beside it (`_stall_helper.py`,
+Windows and Linux). When the server gives no sign of life for 10 seconds, the
+helper reads from outside where each of its threads is and which one holds Python.
+It reads only what it needs for that (code locations, thread numbers and the
+interpreter's own bookkeeping), sends nothing anywhere, and ends with the server.
+It writes its reading to a `hang_*.log` file only in the cases of the table below;
+otherwise the reading stays in the server's memory. Where the system does not
+allow the reading (macOS, a hardened Linux), a freeze is recorded when it ends, and
+the record says so.
+
 When the server stalls for several seconds, the stall watch also keeps what it
 needs to tell why: the stacks of all Python threads, whether this process was
 being scheduled, free memory, commit charge and paging file use of the PC, the
@@ -380,7 +390,8 @@ These are numbers, code locations and names of models and routes; the report pas
 all of it through the redaction below, and when the stall text cannot be
 read or redacted the report says "not collected" and the reason instead of
 including it. The report also carries the PC's memory and GPU memory and what the
-server is doing at the moment it is made.
+server is doing at the moment it is made. On Windows, a report about a crash also
+names the module and offset Windows recorded for it in its Application event log.
 
 | `LOCALM_HANG_WATCHDOG` | Behaviour |
 | --- | --- |

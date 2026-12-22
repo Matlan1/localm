@@ -43,7 +43,8 @@ MAX_THREADS = 2000
 #: Readings tried before a snapshot is given as not consistent.
 TRIES = 5
 
-#: Seconds between two looks at the server's sign of life.
+#: Seconds between two looks at the server's sign of life (a tenth of the
+#: threshold when that is shorter).
 STEP_S = 0.25
 
 #: Beats between two ``alive`` answers.
@@ -483,6 +484,7 @@ class Watcher:
         self._pid = 0
         self._threshold = 10.0
         self._poll = 1.0
+        self._step = STEP_S
         self._file = None
         self._beats = 0
         self._armed = False
@@ -517,6 +519,7 @@ class Watcher:
         thread and its true stack). Answers ``ready`` or ``unavailable``."""
         self._pid = message["pid"]
         self._threshold, self._poll = message["threshold"], message["poll"]
+        self._step = min(STEP_S, self._threshold / 10)
         self._file, self._loop = message.get("file"), message.get("loop")
         self._take_names(message)
         try:
@@ -588,11 +591,11 @@ class Watcher:
         looked = time.monotonic()
         while True:
             try:
-                message = self._inbox.get(timeout=STEP_S)
+                message = self._inbox.get(timeout=self._step)
             except queue.Empty:
                 message = False
             now = time.monotonic()
-            late = now - looked - STEP_S
+            late = now - looked - self._step
             looked = now
             if message is None:
                 if not stop:

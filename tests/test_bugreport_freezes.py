@@ -1,0 +1,275 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A report shows the freeze the run ended in, not the oldest one of the run,
+and a crash names the module Windows recorded."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+
+import pytest
+
+import localm.config as cfg
+from localm import bugreport
+from localm.bugreport import assembly, crash_guard, freezes, winevent
+
+PID = 987_654
+
+
+def _at(clock: str) -> float:
+    return time.mktime(time.strptime(f"2026-12-17 {clock}", "%Y-%m-%d %H:%M:%S"))
+
+
+def _stack(name: str, ident: int, frame: str, tag: str = "") -> str:
+    return (f'Thread 0x{ident:08x} "{name}" daemon=True{tag} (most recent call first):\n'
+            f"  {frame}\n"
+            '  File "/x/lib/python3.12/threading.py", line 1012 in run\n\n')
+
+
+_LOOP = _stack("localm-server", 0x3d08,
+               'File "/x/lib/python3.12/asyncio/windows_events.py", line 774 in _poll',
+               " [event loop thread]")
+_IDLE = _stack("pool_1", 0x5000, 'File "/x/lib/python3.12/threading.py", line 355 in wait')
+
+#: The hang file of a run of localm 0.3.6 with three freezes, the last one 21 s
+#: before 08:04:05: two blocks for the first, three for the second, one for the third.
+OLD_RUN = (
+    f"\n===== LOCALM STALL WATCH: native dump while Python was blocked (pid {PID}, "
+    "2026-12-17 07:09:10) =====\nTimeout (0:00:10)!\nthe event loop thread was in FIRST-FREEZE\n"
+    + _LOOP + _IDLE * 60 +
+    f"\n===== LOCALM STALL WATCH: native dump while Python was blocked (pid {PID}, "
+    "2026-12-17 07:09:27) =====\n[read when the stall ended: gil stall, cause blocked-native]\n"
+    "FIRST-EVIDENCE\n"
+    f"\n===== LOCALM HANG WATCHDOG: event loop stalled 19.4s (pid {PID}, "
+    "2026-12-17 07:40:56) =====\nthe event loop thread was in SECOND-FREEZE\n" + _LOOP +
+    f"\n===== LOCALM STALL WATCH: native dump while Python was blocked (pid {PID}, "
+    "2026-12-17 07:40:56) =====\nTimeout (0:00:10)!\nthe event loop thread was in SECOND-FREEZE\n"
+    + _LOOP +
+    f"\n===== LOCALM STALL WATCH: native dump while Python was blocked (pid {PID}, "
+    "2026-12-17 07:40:56) =====\n[read when the stall ended: gil stall, cause loop-running]\n"
+    "SECOND-EVIDENCE\n"
+    f"\n===== LOCALM HANG WATCHDOG: event loop stalled 21.1s (pid {PID}, "
+    "2026-12-17 08:04:05) =====\nthe event loop thread was in THIRD-FREEZE\n" + _LOOP + _IDLE)
+
+
+def _snapshot(began: float, *, ended: bool) -> str:
+    fid = f"{PID}-{int(began * 1000)}"
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(began + 10))
+    text = (f"\n===== LOCALM FREEZE SNAPSHOT: read while the server was frozen (pid {PID}, "
+            f"{stamp}, freeze {fid}) =====\nNo sign of life for 10.0 s; read in 6 ms\n"
+            "Thread localm-comgr-temp held the GIL, in sweep\n"
+            + _stack("localm-comgr-temp", 0x1f8c, 'File "/x/localm/comgr_temp.py", line 318 in sweep')
+            + _LOOP + _IDLE)
+    if ended:
+        text += (f"===== LOCALM FREEZE SNAPSHOT: the server process ended 11 s after this "
+                 f"snapshot (pid {PID}, freeze {fid}) =====\n")
+    return text
+
+
+def _write(home, name: str, text: str, at: float | None = None):
+    logs = home / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    path = logs / name
+    path.write_text(text, encoding="utf-8")
+    if at is not None:
+        os.utime(path, (at, at))
+    return path
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, "HOME_DIR", tmp_path)
+    return tmp_path
+
+
+def test_blocks_of_one_freeze_are_put_together():
+    found = freezes.parse_freezes([OLD_RUN])
+    assert [len(f.blocks) for f in found] == [2, 3, 1]
+    assert [round(f.seconds) for f in found] == [10, 19, 21]
+    assert found[-1].began == pytest.approx(_at("08:04:05") - 21.1)
+
+
+def test_the_newest_freeze_comes_first_and_whole(home):
+    _write(home, f"hang_2026-12-17_070524_{PID}.log", OLD_RUN)
+    text = bugreport._recent_hang_traces(pid=PID)
+    assert text.splitlines()[0].startswith(
+        "===== LOCALM HANG WATCHDOG: event loop stalled 21.1s")
+    body, earlier = text.split("Earlier freezes of this run (2):")
+    assert "THIRD-FREEZE" in body and "FIRST-FREEZE" not in body
+    assert "SECOND-FREEZE" not in body and "EVIDENCE" not in body
+    assert "07:40:36, 19 s: the event loop thread was in SECOND-FREEZE" in earlier
+    assert "07:09:00, 10 s: the event loop thread was in FIRST-FREEZE" in earlier
+    assert "truncated" not in text
+
+
+def test_every_hang_file_of_the_run_is_read_and_the_snapshot_wins(home):
+    """The hang alarm opens a file of its own; the newest file alone would hide
+    what was read during the freeze."""
+    began = time.time() - 60
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(began + 14))
+    _write(home, f"hang_a-snapshot_{PID}.log", _snapshot(began, ended=False), began + 10)
+    _write(home, f"hang_b_{PID}.log",
+           f"\n===== LOCALM HANG ALARM: loop frozen (pid {PID}, {stamp}) =====\n"
+           "the event loop thread was in ALARM-PLACE\n" + _IDLE * 3 +
+           f"\n===== LOCALM HANG WATCHDOG: event loop stalled 14.0s (pid {PID}, {stamp}) =====\n"
+           "the event loop thread was in WATCHDOG-PLACE\n" + _LOOP)
+    text = bugreport._recent_hang_traces(pid=PID)
+    assert text.splitlines()[0].startswith("===== LOCALM FREEZE SNAPSHOT")
+    assert "comgr_temp.py:318 in sweep" in text and "Earlier freezes" not in text
+    assert text.count("[event loop thread]") == 1
+    assert "ALARM-PLACE" in text and "WATCHDOG-PLACE" in text
+
+
+def test_idle_threads_take_one_line_each_and_the_loop_keeps_its_stack():
+    text = freezes.fold_idle_threads(_LOOP + _IDLE + _stack(
+        "worker", 7, 'File "/x/localm/a.py", line 3 in f'))
+    assert 'Thread 0x00005000 "pool_1" daemon=True: idle in threading.py:355 in wait' in text
+    assert text.count("line 1012 in run") == 2
+    assert "[event loop thread] (most recent call first):" in text
+    assert 'File "/x/localm/a.py", line 3 in f' in text
+
+
+def test_a_long_newest_freeze_is_cut_and_the_earlier_ones_stay_listed(home):
+    long = OLD_RUN + _stack("x", 9, 'File "/x/localm/a.py", line 3 in f') * 400
+    _write(home, f"hang_1_{PID}.log", long)
+    text = bugreport._recent_hang_traces(pid=PID, max_chars=3000)
+    assert "THIRD-FREEZE" in text and "trace truncated" in text
+    assert text.rstrip().endswith("FIRST-FREEZE") and len(text) < 3700
+
+
+# -- a crash and the freeze it ended ------------------------------------------ #
+
+def _crash(home, *, trace="Windows fatal exception: access violation\n", crashed_at=None):
+    run = crash_guard._crash_dir(home)
+    crash_guard._crash_marker_path(run, "abc").write_text(
+        json.dumps({"pid": PID, "context": {}, "diagnostics": True}), encoding="utf-8")
+    if trace:
+        tp = crash_guard._crash_trace_path(run, "abc")
+        tp.write_text(trace, encoding="utf-8")
+        if crashed_at:
+            os.utime(tp, (crashed_at, crashed_at))
+
+
+@pytest.fixture
+def crash(home, monkeypatch):
+    from localm import instances
+    monkeypatch.setattr(instances, "pid_alive", lambda pid: False)
+    monkeypatch.setattr(bugreport, "_diagnostics_allowed", lambda: True)
+    event = {"value": (None, "")}
+    monkeypatch.setattr(winevent, "faulting_module", lambda pid, since, **k: event["value"])
+
+    def report(**kw):
+        _crash(home, **kw)
+        path = bugreport.check_and_report_prior_crash(home=home)
+        assert path is not None
+        return path.read_text(encoding="utf-8")
+    report.event = event
+    return report
+
+
+def _event(at: float) -> dict:
+    return {"pid": PID, "at": at, "module": "python312.dll", "version": "3.12.16150.1013",
+            "code": "0xc0000005", "offset": "0x287c00"}
+
+
+def test_the_crash_of_a_frozen_server_names_module_and_freeze(home, crash):
+    """The shape of the 0.3.6 crash: an older freeze in the same file, a fault
+    trace without a frame."""
+    now = time.time()
+    shift = now - _at("08:04:05") - 5
+    text = OLD_RUN
+    for clock in ("07:09:10", "07:09:27", "07:40:56", "08:04:05"):
+        text = text.replace(f"2026-12-17 {clock}", time.strftime(
+            "%Y-%m-%d %H:%M:%S", time.localtime(_at(clock) + shift)))
+    _write(home, f"hang_1_{PID}.log", text)
+    crash.event["value"] = (_event(now - 5), "")
+    report = crash()
+    title = report.splitlines()[0]
+    assert title == ("# localm bug report: localm server crashed - access violation in "
+                     "python312.dll+0x287c00 after a 21 s freeze")
+    assert "The server had been frozen for 21 s when it ended." in report
+    assert ("python312.dll 3.12.16150.1013, offset 0x287c00, exception 0xc0000005"
+            in report.split("## Faulting module (recorded by Windows)")[1][:200])
+    stall = report.split("## Server stall")[1]
+    assert stall.index("THIRD-FREEZE") < stall.index("FIRST-FREEZE")
+    assert "FIRST-EVIDENCE" not in stall
+
+
+def test_a_crash_long_after_a_freeze_does_not_blame_it(home, crash):
+    began = time.time() - 5000
+    _write(home, f"hang_1-snapshot_{PID}.log", _snapshot(began, ended=False))
+    crash.event["value"] = (None, "Windows has not recorded the faulting module")
+    report = crash(crashed_at=time.time() - 10)
+    assert "native fault captured: Windows fatal exception: access violation" in report
+    assert "freeze" not in report.splitlines()[0] and "had been frozen" not in report
+    assert "(not collected: Windows has not recorded the faulting module)" in report
+
+
+def test_a_server_that_was_ended_while_frozen_says_so(home, crash):
+    _write(home, f"hang_1-snapshot_{PID}.log", _snapshot(time.time() - 25, ended=True))
+    report = crash(trace="")
+    assert report.splitlines()[0].endswith("localm server ended while it was frozen (for 21 s)")
+    assert "Faulting module" not in report
+
+
+def test_a_kill_long_after_a_freeze_is_not_called_frozen(home, crash):
+    began = time.time() - 5000
+    _write(home, f"hang_1-snapshot_{PID}.log", _snapshot(began, ended=False))
+    _write(home, f"localm_2026-12-17_070000_{PID}.log", "2026-12-17 09:00:00,000 INFO x\n")
+    report = crash(trace="")
+    assert "frozen" not in report.splitlines()[0]
+    assert "## Server stall" in report
+
+
+# -- what Windows recorded ---------------------------------------------------- #
+
+def _xml(named: bool, pid: int = PID) -> str:
+    values = ["LocaLM.exe", "3.12.1", "6af3b4de", r"C:\Users\someone\py\python312.dll",
+              "3.12.16150.1013", "6af3b4cd", "c0000005", "0000000000287c00", hex(pid),
+              "0x1dd8dec96efa7b9", r"C:\Users\someone\LocaLM.exe"]
+    data = "".join(f"<Data{f' Name=\"N{i}\"' if named else ''}>{v}</Data>"
+                   for i, v in enumerate(values))
+    return ('<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System>'
+            '<Provider Name="Application Error"/><EventID>1000</EventID>'
+            '<TimeCreated SystemTime="2026-12-17T07:04:05.1234567Z"/></System>'
+            f"<EventData>{data}</EventData></Event>")
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_an_event_gives_the_module_name_without_its_folder(named):
+    event = winevent.parse_event(_xml(named))
+    assert event == {"pid": PID, "at": 1797491045.0, "module": "python312.dll",
+                     "version": "3.12.16150.1013", "code": "0xc0000005", "offset": "0x287c00"}
+    assert winevent.parse_event("<Event/>") is None
+    assert winevent.parse_event("not xml") is None
+
+
+def test_only_the_event_of_this_process_after_its_start_counts(monkeypatch):
+    monkeypatch.setattr(winevent.sys, "platform", "win32")
+    monkeypatch.setattr(winevent, "_events", lambda age: [_xml(True, 5), _xml(True)])
+    at = 1797491045.0
+    assert winevent.faulting_module(PID, at - 100, wait_s=0)[0]["pid"] == PID
+    for pid, since in ((PID, at + 100), (6, at - 100)):
+        event, why = winevent.faulting_module(pid, since, wait_s=0)
+        assert event is None and "has not recorded" in why
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads the Windows event log")
+def test_the_windows_log_can_be_queried_here():
+    event, why = winevent.faulting_module(4, time.time(), wait_s=0)
+    assert event is None and why == "Windows has not recorded the faulting module"
+
+
+# -- titles -------------------------------------------------------------------- #
+
+def test_a_title_is_cut_between_two_words():
+    text = ("Server blocked 12 s: os.utime(path) in localm/comgr_temp.py:318 (thread "
+            "localm-comgr-temp) waited in native code and held Python for a while")
+    title = assembly.report_title("", text, "")
+    assert len(title) <= 120 and title.endswith("...")
+    assert text.startswith(title[:-3]) and text[len(title) - 3] == " "
+    assert assembly.report_title_from_markdown(f"# localm bug report: {text}") == title
+    assert assembly.short_title("short one") == "short one"
+    assert len(assembly.short_title("x" * 300)) == 120
