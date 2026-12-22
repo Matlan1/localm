@@ -119,31 +119,30 @@ def log_content(msg: str, *args, level: int = logging.DEBUG) -> bool:
     return True
 
 
-# Record attribute that keeps a record off the console mirror.
-_FILE_ONLY = "localm_file_only"
-
-
-def _write_content(level: int, msg: str, args: tuple, *, file_only: bool = False) -> None:
+def _content_names() -> tuple[str, str]:
+    """``(CONTENT_LOGGER, CONTENT_LINE_PREFIX)`` of ``_log_digest``."""
     from localm._log_digest import CONTENT_LINE_PREFIX, CONTENT_LOGGER
+    return CONTENT_LOGGER, CONTENT_LINE_PREFIX
+
+
+def _write_content(level: int, msg: str, args: tuple) -> None:
+    name, prefix = _content_names()
     text = msg % args if args else msg
-    logging.getLogger(CONTENT_LOGGER).log(
-        level, "%s", ("\n" + CONTENT_LINE_PREFIX).join(text.splitlines()),
-        extra={_FILE_ONLY: file_only})
+    logging.getLogger(name).log(level, "%s", ("\n" + prefix).join(text.splitlines()))
 
 
-def log_native_content(text: str) -> None:
-    """Write *text*, a native runtime message carrying generated text, as
-    content. While a :func:`dedup_native_stderr` scope is open its redaction
-    state decides (a scope redacts for a privacy request queued beside others);
-    with none open :func:`debug_content_enabled` does."""
+def native_content_allowed() -> bool:
+    """Whether a native runtime message carrying generated text may be kept in
+    the debug log. While a :func:`dedup_native_stderr` scope is open its
+    redaction state decides (a scope redacts for a privacy request queued
+    beside others); with none open :func:`debug_content_enabled` does."""
     if not debug_enabled():
-        return
+        return False
     with _dedup_scopes_lock:
         scopes = list(_dedup_scopes)
-    allowed = (not any(scope.redact for scope in scopes) if scopes
-               else debug_content_enabled())
-    if allowed:
-        _write_content(logging.DEBUG, "llama.cpp: %s", (text,), file_only=True)
+    if scopes:
+        return not any(scope.redact for scope in scopes)
+    return debug_content_enabled()
 
 
 def honor_env_debug() -> None:
@@ -682,7 +681,6 @@ def _add_console_handler(level: int = logging.NOTSET) -> None:
         # every record - this fallback never silences anything.
         stream = sys.stderr
     handler = _OffThreadStreamHandler(stream)
-    handler.addFilter(lambda record: not getattr(record, _FILE_ONLY, False))
     handler.setLevel(level)
     handler.setFormatter(logging.Formatter("%(levelname)-7s %(name)s: %(message)s"))
     logger.addHandler(handler)
@@ -1191,6 +1189,9 @@ class _GrammarTraceFolder:
     followed by the line's own trailing "\\r"), at the moment the record is
     recognised and in order with *forward*.
 
+    A line marked as chat content (``_log_digest.CONTENT_LINE_PREFIX``) is
+    consumed: it is in the debug log or it is nowhere, never in a live view.
+
     A record already written without its payload (the same three first lines,
     nothing after them) is counted and passed to *redacted* the same way."""
 
@@ -1218,6 +1219,8 @@ class _GrammarTraceFolder:
         self._held: list = []
 
     def feed(self, line: str) -> None:
+        if line.startswith(_content_names()[1]):
+            return
         text = line.rstrip("\r")
         if self._closer is not None:
             self._continuations += 1

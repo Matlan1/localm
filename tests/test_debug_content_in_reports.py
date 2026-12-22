@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import io
 import logging
 import os
 import time
@@ -214,7 +213,7 @@ def test_a_memory_snippet_that_failed_to_embed(capture):
         raise RuntimeError("embedder broke")
 
     store = MemoryStore.__new__(MemoryStore)
-    assert store._embed_one(fails, f"{SECRET} fact") is None
+    assert store._embed_one(f"{SECRET} fact", fails) is None
     capture.assert_withheld()
 
 
@@ -276,21 +275,15 @@ def test_a_grammar_parse_without_content_permission_writes_nothing(capture, monk
     assert SECRET not in capture.log()
 
 
-def test_the_native_grammar_record_is_not_printed_on_the_console(capture, monkeypatch):
-    stream = io.StringIO()
-    monkeypatch.setattr(debuglog.logger, "handlers",
-                        [h for h in debuglog.logger.handlers
-                         if type(h) is not debuglog._OffThreadStreamHandler])
-    monkeypatch.setattr(debuglog, "_stable_console_stream", lambda: stream)
-    debuglog._add_console_handler(logging.DEBUG)
+def test_the_grammar_text_reaches_no_live_view(capture):
+    from localm.inference.backends.llamacpp import _logtap
 
-    debuglog.log_native_content(f"Grammar still awaiting trigger after token 7 (`{SECRET}`)")
-    debuglog.logger.debug("an ordinary line")
-    debuglog.drain_debug_log()
+    with debuglog.dedup_native_stderr():
+        _logtap._on_log(
+            1, f"Grammar still awaiting trigger after token 7 (`{SECRET}`)\n".encode(), None)
 
     assert SECRET in capture.log()
-    assert "an ordinary line" in stream.getvalue()
-    assert SECRET not in stream.getvalue()
+    assert SECRET not in "\n".join(debuglog.recent_activity())
 
 
 # --------------------------------------------------------- the shared filter

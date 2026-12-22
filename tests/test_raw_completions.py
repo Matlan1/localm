@@ -159,7 +159,8 @@ def test_the_debug_log_shows_the_raw_prompt(env, monkeypatch):
     monkeypatch.setattr(dl.logging.getLogger("localm.content"), "log",
                             lambda level, msg, *a, **k: seen.append(msg % a))
     hs._log_assembled_prompt([{"role": "user", "content": PROMPT}], PROMPT)
-    assert seen and "raw completion prompt" in seen[0] and seen[0].endswith(PROMPT)
+    assert seen and "raw completion prompt" in seen[0]
+    assert seen[0].replace("\n  |> ", "\n").endswith(PROMPT)
 
 
 # --------------------------------------------------------------------------- #

@@ -3,8 +3,9 @@ stderr, as llama.cpp's own default callback does, and records the
 ``<device> compute buffer size = N MiB`` lines a context creation logs.
 
 Callers bracket a context creation with :func:`mark` and :func:`compute_since`.
-A lazy-grammar trace message, which carries generated text, reaches stderr
-without it; the whole message is written as debug-log content.
+A lazy-grammar trace message, which carries generated text, reaches stderr as
+the same line without it. When the debug log may keep that text, the whole
+message follows in the same write, every line marked as chat content.
 
 The line wording is a contract with the pinned runtime: see
 :func:`parse_compute_line` and ``scripts/check_llama_log_contract.py``.
@@ -74,6 +75,22 @@ def is_host_device(name: str) -> bool:
     return name == "CPU" or name.startswith("CPU_") or name.endswith("_Host")
 
 
+def _without_generated_text(text: bytes) -> bytes:
+    """What reaches stderr for the message *text*: itself, or for a trace
+    message the line without the generated text, followed by the message's
+    lines marked as chat content when the debug log may keep them."""
+    trace = _TRACE_RE.match(text)
+    if trace is None:
+        return text
+    out = b"Grammar " + trace[1] + b"\n"
+    from localm._log_digest import CONTENT_LINE_PREFIX
+    from localm.debuglog import native_content_allowed
+    if native_content_allowed():
+        mark = CONTENT_LINE_PREFIX.encode()
+        out += b"".join(mark + line + b"\n" for line in text.splitlines())
+    return out
+
+
 def record(text: bytes) -> None:
     """Record the compute-buffer lines of *text* (what the callback does
     after it writes the text to stderr)."""
@@ -89,14 +106,10 @@ def _on_log(level: int, text: Optional[bytes], user_data) -> None:
     try:
         if not text:
             return
-        trace = _TRACE_RE.match(text)
         try:
-            os.write(2, text if trace is None else b"Grammar " + trace[1] + b"\n")
+            os.write(2, _without_generated_text(text))
         except OSError:
             pass
-        if trace is not None:
-            from localm.debuglog import log_native_content
-            log_native_content(text.decode("utf-8", "replace").rstrip("\r\n"))
         record(text)
         with _lock:
             listeners = list(_listeners)
