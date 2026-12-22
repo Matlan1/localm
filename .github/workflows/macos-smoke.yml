@@ -63,6 +63,7 @@ jobs:
           /bin/bash setup.sh --yes 2>&1 | tee env-home-setup.log
           grep -F "LOCALM_HOME is set: LocaLM keeps its data in $LOCALM_HOME," env-home-setup.log
           grep -F "Data directory: $LOCALM_HOME (set by LOCALM_HOME)" env-home-setup.log
+          test -n "$(ls "$LOCALM_HOME/plugins")"
           find home | sort > "$RUNNER_TEMP/home-after.txt"
           diff "$RUNNER_TEMP/home-before.txt" "$RUNNER_TEMP/home-after.txt"
 

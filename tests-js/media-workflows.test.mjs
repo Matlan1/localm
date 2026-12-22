@@ -138,7 +138,10 @@ for (const holdPath of ["/api/imagine/comfy-models", "/api/image/workflows"]) {
   test(`a refresh overtaken while waiting for ${holdPath} adds nothing to the panel`, async () => {
     const { fetchImpl, held } = heldPanel(holdPath);
     const { window: win } = loadAppWithPages({ fetchImpl });
-    runScript(win, 'refreshWorkflowPanel("image"); refreshWorkflowPanel("image");');
+    // The first refresh is as far as it can get before the second starts.
+    runScript(win, 'refreshWorkflowPanel("image");');
+    await drain();
+    runScript(win, 'refreshWorkflowPanel("image");');
     await drain();
     for (const release of held.reverse()) {
       release();
