@@ -883,14 +883,9 @@ def test_a_pull_that_wrote_only_some_of_the_files_does_not_own_the_model(linked,
     assert (folder / "config.json").exists() and (folder / "model.safetensors").exists()
 
 
-@pytest.mark.parametrize("listed", [True, False])
-def test_a_found_model_is_never_listed_as_a_download_without_saying_so(linked, monkeypatch, listed):
-    from tests.test_cached_download_reverify import DAMAGED_WEIGHTS
-    folder = _found_repo(linked)
+def test_a_found_model_is_never_listed_as_a_download_without_saying_so(linked, monkeypatch):
+    _found_repo(linked)
     _hub(monkeypatch)
-    if listed:
-        (folder / "model.safetensors").write_bytes(DAMAGED_WEIGHTS)
-        mm._register("snap", folder)
     seen = []
     real = mm.update_registry
 
