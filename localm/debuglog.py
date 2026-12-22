@@ -244,7 +244,7 @@ class _CleanFormatter(logging.Formatter):
             self.formatException(record.exc_info) if record.exc_info else "")
         cleaned.exc_info, cleaned.exc_text = None, typedtext.clean_trace(trace) or None
         typedtext.note_written(cleaned.msg)
-        if trace:
+        if cleaned.exc_text:
             typedtext.note_written(cleaned.exc_text)
         return super().format(cleaned)
 
@@ -278,8 +278,9 @@ class _RingBufferHandler(logging.Handler):
             render = self.format          # bound logging.Handler renderer
             exc_text = typedtext.clean_trace(record.exc_text) if record.exc_text else None
             if record.exc_info:
+                formatter = self.formatter or logging.Formatter()
                 exc_text = typedtext.clean_trace(
-                    self.formatter.formatException(record.exc_info))
+                    formatter.formatException(record.exc_info))
             self._buf.append(_clip_record(render(record), exc_text))
         except Exception:
             # A logging handler must never raise into the code that logged.

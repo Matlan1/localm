@@ -172,8 +172,9 @@ class Registry:
                 for n in range(1, min(_RUN, len(words) - i) + 1):
                     self._written.add(hash(tuple(words[i:i + n])))
 
-    def keep(self, name: str) -> None:
-        """Count *name*, and every piece of it, as technical: it is never removed."""
+    def keep(self, name: object) -> None:
+        """Count the string *name*, and every piece of it, as technical: it is never
+        removed. Anything but a string is ignored."""
         if (not isinstance(name, str) or not name or len(name) > _NAME_CHARS
                 or name.startswith("data:")):
             return
