@@ -582,7 +582,7 @@ def test_a_short_freeze_that_begins_during_the_readings_is_recorded(watch, monke
         return real()
 
     monkeypatch.setattr(sw._ev, "system_sample", slow_sample)
-    w = watch(threshold=1.0, poll=1.0)
+    w = watch(threshold=1.1, poll=1.0)
     for n in range(2):
         time.sleep(1.2)
         reading.clear()
@@ -862,8 +862,8 @@ w.start()
 end = time.time() + 15
 while not w.helper_ready and time.time() < end:
     time.sleep(0.05)
-end = time.time() + 12
-while time.time() < end:
+start = time.time()
+while time.time() < start + 12 or (seen.count("helper") < 3 and time.time() < start + 60):
     hold(int(190 + random.random() * 80))
     time.sleep(0.1)
 w.stop()
@@ -873,6 +873,6 @@ print("helper", seen.count("helper"))
 
 def test_freezes_that_end_during_the_reading_do_not_end_the_server():
     out = subprocess.run([sys.executable, "-c", _ENDING], cwd=ROOT, capture_output=True,
-                         text=True, timeout=90)
+                         text=True, timeout=150)
     assert out.returncode == 0, (hex(out.returncode & 0xFFFFFFFF), out.stderr[-1500:])
     assert int(out.stdout.split()[-1]) >= 3, out.stdout

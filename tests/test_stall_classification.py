@@ -480,16 +480,39 @@ def test_the_notice_for_a_system_stall_does_not_say_python_was_busy():
     assert '"activity.stall.system"' in js
 
 
-def test_a_keeper_that_resumes_without_a_snapshot_records_a_stall(monkeypatch):
-    """No helper: the poll that comes a threshold after the last sign of life
-    records the stall from the stacks of that moment and says so."""
+def _without_a_helper(monkeypatch):
     from localm.inference import _stall_link as sl
 
     def no_helper(self, names):
         self.reason = "refused here"
 
     monkeypatch.setattr(sl.HelperLink, "start", no_helper)
-    w = sw.StallWatch(threshold=0.4, poll=0.05, heartbeat_gap=lambda: None, loop_thread=None)
+    return sw.StallWatch(threshold=0.6, poll=0.05, heartbeat_gap=lambda: None, loop_thread=None)
+
+
+def test_a_stall_without_a_snapshot_is_recorded_from_the_stacks_after_it(monkeypatch):
+    """No helper: the record says that its stacks are from after the stall, and why."""
+    w = _without_a_helper(monkeypatch).start()
+    hold = (ctypes.PyDLL("kernel32").Sleep if sys.platform == "win32"
+            else lambda ms: ctypes.PyDLL(None).usleep(ms * 1000))
+    try:
+        time.sleep(0.3)
+        hold(1200)
+        deadline = time.monotonic() + 5
+        while not w.records() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        w.stop()
+    recs = w.records(with_threads=True)
+    assert len(recs) == 1, recs
+    assert (recs[0]["source"], recs[0]["source_note"]) == ("after", "refused here")
+    assert recs[0]["threads"], "the live stacks were not kept"
+    assert "read after the stall had ended" in sw.render_record(recs[0])
+    assert "refused here" in sw.render_record(recs[0])
+
+
+def test_a_keeper_that_wakes_up_late_while_python_runs_records_nothing(monkeypatch):
+    w = _without_a_helper(monkeypatch)
 
     class _LateStop:
         def __init__(self, real):
@@ -498,27 +521,20 @@ def test_a_keeper_that_resumes_without_a_snapshot_records_a_stall(monkeypatch):
         def wait(self, timeout=None):
             self.calls += 1
             if self.calls == 2:
-                time.sleep(0.7)
+                time.sleep(1.2)
             return self.real.wait(timeout)
 
         def __getattr__(self, name):
             return getattr(self.real, name)
 
-    w._stop = _LateStop(w._stop)
+    late = w._stop = _LateStop(w._stop)
     w.start()
     try:
-        deadline = time.monotonic() + 5
-        while not w.records() and time.monotonic() < deadline:
-            time.sleep(0.05)
+        time.sleep(2)
+        assert late.calls > 3
+        assert w.records() == []
     finally:
         w.stop()
-    recs = w.records(with_threads=True)
-    assert recs, "no stall recorded for a keeper that came back late"
-    assert recs[0]["kind"] in ("system", "gil")
-    assert (recs[0]["source"], recs[0]["source_note"]) == ("after", "refused here")
-    assert recs[0]["threads"], "the live stacks were not kept"
-    assert "read after the stall had ended" in sw.render_record(recs[0])
-    assert "refused here" in sw.render_record(recs[0])
 
 
 def test_each_stall_class_has_its_own_notice_and_log_wording():

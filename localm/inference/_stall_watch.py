@@ -548,12 +548,12 @@ class StallWatch:
         then take a CPU reading and give the next sign of life. The helper expects
         one only while this thread waits for its next poll: ``busy`` or ``resumed``
         comes first and ``beat`` last, so slow work in between is no freeze; one that
-        begins in between is found by the helper from the GIL's own record. A poll that comes
-        *threshold* seconds after the last sign of life without a snapshot (no
-        helper, or the helper did not run either) records a stall from the stacks
-        of this moment, and so does a gap of the ticker that no snapshot covers. A
-        snapshot that arrives after its stall was recorded is dropped. Every stall
-        since the last poll gets a record."""
+        begins in between is found by the helper from the GIL's own record. A gap of
+        the ticker of *threshold* seconds that no snapshot covers (no helper, or the
+        helper did not run either) records a stall from the stacks of this moment;
+        this thread waking up late while the ticker runs is none. A snapshot that
+        arrives after its stall was recorded is dropped. Every stall since the last
+        poll gets a record."""
         try:
             self._gpu.request()
             self._names = native_names()
@@ -571,7 +571,10 @@ class StallWatch:
                         shots[-1][1] = message
                 gaps = self._ticker.take(self._recorded)
                 if not shots:
-                    away = max([away, *(b - a for a, b in gaps)])
+                    if away >= self.threshold:
+                        self._ticker.settle()
+                        gaps += self._ticker.take(self._recorded)
+                    away = max((b - a for a, b in gaps), default=0.0)
                 if shots or away >= self.threshold:
                     if self._link.ready and not (shots and shots[-1][1]):
                         self._link.resumed()
