@@ -758,6 +758,14 @@ def hang_trace_path() -> Path:
     return d / f"hang_{time.strftime('%Y-%m-%d_%H%M%S')}_{os.getpid()}.log"
 
 
+def freeze_snapshot_path() -> Path:
+    """The file the freeze helper of this process writes to, in the logs dir. It is
+    another file than ``hang_trace_path``'s and matches the same ``hang_*_<pid>.log``."""
+    path = hang_trace_path()
+    head, _, pid = path.stem.rpartition("_")
+    return path.with_name(f"{head}-snapshot_{pid}.log")
+
+
 # --- Native-fault trace for an isolated CHILD process ---------------------- #
 # A child that dies from a native SIGNAL (SIGILL/SIGSEGV/SIGABRT/SIGBUS/SIGFPE)
 # never regains control in Python, so no `except` clause and no logging call in
