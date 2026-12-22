@@ -859,15 +859,13 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         def complete(prompt: str) -> str:
             # strip_think: memory must never ingest the reasoning channel.
             from localm.textnorm import strip_think
-            from localm.debuglog import debug_content_enabled, logger
-            if debug_content_enabled():
-                logger.debug("memory consolidate prompt:\n%s", prompt)
+            from localm.debuglog import log_content
+            log_content("memory consolidate prompt:\n%s", prompt)
             from localm.inference.background_generation import (
                 REASONING_MAX_TOKENS, background_complete)
             out = strip_think(background_complete(
                 eng, prompt, max_tokens=REASONING_MAX_TOKENS, thinking=None)).strip()
-            if debug_content_enabled():
-                logger.debug("memory consolidate response:\n%s", out)
+            log_content("memory consolidate response:\n%s", out)
             return out
 
         # driving_engine pins the engine busy and touches its activity clock for the
@@ -1557,7 +1555,7 @@ def _auto_consolidate_bg(principal: str | None = None) -> None:
     stashed engine. Never raises (a daemon thread); clears the in-progress flag and
     stamps the marker when done."""
     global _auto_running
-    from localm.debuglog import logger, debug_content_enabled
+    from localm.debuglog import log_content, logger
     deferred = False
     try:
         if _stop.is_set():
@@ -1573,12 +1571,10 @@ def _auto_consolidate_bg(principal: str | None = None) -> None:
         from localm.textnorm import strip_think
 
         def complete(prompt: str) -> str:
-            if debug_content_enabled():
-                logger.debug("memory auto-consolidate prompt:\n%s", prompt)
+            log_content("memory auto-consolidate prompt:\n%s", prompt)
             out = strip_think(background_complete(
                 eng, prompt, yield_to_foreground=True)).strip()
-            if debug_content_enabled():
-                logger.debug("memory auto-consolidate response:\n%s", out)
+            log_content("memory auto-consolidate response:\n%s", out)
             return out
 
         # Pin for the whole pass, not per-completion, so a gap between candidates

@@ -108,6 +108,39 @@ def debug_content_enabled() -> bool:
         return False   # fail-safe: no chat content on disk
 
 
+def log_content(msg: str, *args, level: int = logging.DEBUG) -> bool:
+    """Write chat content to the debug log when :func:`debug_content_enabled`
+    says so, and return whether it did. The record goes to the content logger
+    with every further line prefixed, which is what keeps it out of a bug
+    report. Every log line that holds chat content is written with this."""
+    if not debug_content_enabled():
+        return False
+    _write_content(level, msg, args)
+    return True
+
+
+def _write_content(level: int, msg: str, args: tuple) -> None:
+    from localm._log_digest import CONTENT_LINE_PREFIX, CONTENT_LOGGER
+    text = msg % args if args else msg
+    logging.getLogger(CONTENT_LOGGER).log(
+        level, "%s", ("\n" + CONTENT_LINE_PREFIX).join(text.splitlines()))
+
+
+def log_native_content(text: str) -> None:
+    """Write *text*, a native runtime message carrying generated text, as
+    content. While a :func:`dedup_native_stderr` scope is open its redaction
+    state decides (a scope redacts for a privacy request queued beside others);
+    with none open :func:`debug_content_enabled` does."""
+    if not debug_enabled():
+        return
+    with _dedup_scopes_lock:
+        scopes = list(_dedup_scopes)
+    allowed = (not any(scope.redact for scope in scopes) if scopes
+               else debug_content_enabled())
+    if allowed:
+        _write_content(logging.DEBUG, "llama.cpp: %s", (text,))
+
+
 def honor_env_debug() -> None:
     """Open the debug log file when debug was requested via the LOCALM_DEBUG env
     var (e.g. ``LOCALM_DEBUG=1 localm run ...``), not only via the ``--debug``
@@ -1150,9 +1183,15 @@ class _GrammarTraceFolder:
     payload removed (``Grammar still awaiting trigger after token <id>``,
     ``Grammar triggered on token <id>`` or ``Grammar triggered on regex``,
     followed by the line's own trailing "\\r"), at the moment the record is
-    recognised and in order with *forward*."""
+    recognised and in order with *forward*.
+
+    A record already written without its payload (the same three first lines,
+    nothing after them) is counted and passed to *redacted* the same way."""
 
     _TRACE_PREFIX = "Grammar "
+    _STRIPPED = re.compile(
+        r"Grammar (?:still awaiting trigger after token -?\d+"
+        r"|(triggered on) (?:token -?\d+|regex))$")
     _AWAITING = "Grammar still awaiting trigger after token "
     _AWAITING_ID = re.compile(r"(-?\d+) \(`")
     _AWAITING_CLOSER = "`)"
@@ -1197,6 +1236,17 @@ class _GrammarTraceFolder:
             self._forward(line)
 
     def _start(self, text: str, line: str) -> bool:
+        stripped = self._STRIPPED.match(text)
+        if stripped:
+            if stripped.group(1):
+                self._record_awaiting()
+                self._record("Grammar triggered on "
+                             + ("regex" if text.endswith("regex") else "token"))
+            else:
+                self._awaiting += 1
+            if self._redacted is not None:
+                self._redacted(line)
+            return True
         if text.startswith(self._AWAITING):
             opening = self._AWAITING_ID.match(text, len(self._AWAITING))
             if opening is None:

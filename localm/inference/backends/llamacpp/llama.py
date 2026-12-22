@@ -112,13 +112,26 @@ def _quiet_stderr(to_log: bool = True):
             os.close(saved_fd)
 
 
+@contextlib.contextmanager
 def _grammar_parse_stderr():
     """Context manager around a native grammar parse: the parser's stderr (its
-    error and the whole grammar source) goes to /dev/null, and to the debug
-    log only when ``debug_content_enabled()`` allows chat content there. Takes
-    ``_stderr_lock`` for the block."""
-    from localm.debuglog import debug_content_enabled
-    return _quiet_stderr(to_log=debug_content_enabled())
+    error and the whole grammar source) is kept off the terminal. In the debug
+    log the reason of an error is an ordinary line, and the whole output is
+    chat content (``debuglog.log_content``). Takes ``_stderr_lock`` for the
+    block."""
+    from localm.debuglog import log_content, logger
+    text = ""
+    with _stderr_lock:
+        with _capture_stderr(to_log=False) as captured:
+            try:
+                yield
+            finally:
+                text = captured._read().strip()
+    for line in text.splitlines():
+        if "error parsing grammar" in line:
+            logger.debug("%s", line.partition(" at ")[0])
+    if text:
+        log_content("native grammar parser output:\n%s", text)
 
 
 def _stderr_ctx_for_generate(verbose: bool):
@@ -312,7 +325,7 @@ def _adapter_failure_detail(log: str) -> str:
 
 
 @contextlib.contextmanager
-def _capture_stderr():
+def _capture_stderr(to_log: bool = True):
     """
     Redirect fd 2 (native stderr) into a temp file for the duration of the block
     so the load report is retainable even when chat output must stay clean:
@@ -323,8 +336,8 @@ def _capture_stderr():
     .tail()/.model_buffers() MUST read them from inside the ``with`` block, not
     after it - reading after exit silently returns "" / [].
 
-    When debug mode is on, the full captured text is ALSO appended to the debug
-    log before removal, matching _quiet_stderr's "debug mode sees the native
+    When debug mode is on and *to_log* is True, the full captured text is ALSO
+    appended to the debug log before removal, matching _quiet_stderr's "debug mode sees the native
     stream" contract at its other call sites - this capture is the one span
     _quiet_stderr does not cover (see its docstring), so without this the load's
     own native report would be invisible even under LOCALM_DEBUG=1.
@@ -339,7 +352,7 @@ def _capture_stderr():
         os.dup2(saved_fd, 2)
         os.close(saved_fd)
         from localm.debuglog import native_stderr_target
-        target_fd = native_stderr_target()
+        target_fd = native_stderr_target() if to_log else None
         if target_fd is not None:
             try:
                 with open(path, "rb") as src:
@@ -6854,7 +6867,7 @@ class LlamaCpp:
         *reply_opener* (the open ``<think>`` a prompt ended with) is the first
         text, ahead of the generated text and not in the logged raw output;
         with *logprob_sink* it gets a record of its own there (``_after``)."""
-        from localm.debuglog import debug_content_enabled, logger
+        from localm.debuglog import debug_content_enabled, log_content
         # Decode token BYTES through one UTF-8-safe stream so a character split
         # across a token boundary is reassembled, not turned into U+FFFD.
         stop_ids = getattr(self, "_stop_token_ids", frozenset())
@@ -6875,7 +6888,7 @@ class LlamaCpp:
                     _after(reply_opener, _tee(raw), logprob_sink), stops))
             finally:
                 if captured:
-                    logger.debug("raw model output:\n%s", "".join(captured))
+                    log_content("raw model output:\n%s", "".join(captured))
         else:
             yield from _scrub_stream(_filtered_stream(
                 _after(reply_opener, raw, logprob_sink), stops))

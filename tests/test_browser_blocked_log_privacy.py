@@ -54,10 +54,16 @@ def test_full_mode_without_debug_logs_the_host_only(monkeypatch, caplog):
     assert "diagnosis" not in _refuse(caplog)
 
 
-def test_full_mode_with_debug_logs_the_whole_url(monkeypatch, caplog):
+def test_full_mode_with_debug_logs_the_whole_url_as_a_content_record(
+        monkeypatch, caplog):
     monkeypatch.setenv("LOCALM_MODE", "full")
     monkeypatch.setenv("LOCALM_DEBUG", "1")
-    assert URL in _refuse(caplog)
+    caplog.set_level(logging.INFO, logger="localm")
+    _session()._refuse(URL, "host not allowed")
+    by_logger = {r.name: r.getMessage() for r in caplog.records}
+    assert by_logger["localm.browser.session"] == (
+        "browser s1 blocked search.example.com:8443: host not allowed")
+    assert by_logger["localm.content"] == f"browser s1 blocked {URL}: host not allowed"
 
 
 @pytest.mark.parametrize("url,shown", [

@@ -31,6 +31,18 @@ def _end_record(caplog, job, timeout=3.0):
                          f"{[r.getMessage() for r in caplog.records]}")
 
 
+def _cause_line(caplog, job, timeout=3.0):
+    """The content record carrying *job*'s failure cause."""
+    deadline = time.monotonic() + timeout
+    start = f"job {job.id} ("
+    while time.monotonic() < deadline:
+        for r in caplog.records:
+            if r.name == "localm.content" and r.getMessage().startswith(start):
+                return r
+        time.sleep(0.01)
+    raise AssertionError(f"no cause line for job {job.id}")
+
+
 def _run(caplog, kind, fn):
     with caplog.at_level(logging.DEBUG, logger="localm"):
         job = gj.JobManager().start_fn(kind, fn)
@@ -71,13 +83,19 @@ def test_a_failed_job_logs_a_warning_with_its_outcome_line(caplog, content_on):
     job, rec = _run(caplog, "imagine", _fails_with_outcome_line)
     assert job.status == "failed"
     assert rec.levelno == logging.WARNING
-    assert rec.getMessage() == f"job {job.id} (imagine) failed: No image model for: {SECRET}"
+    assert rec.getMessage() == f"job {job.id} (imagine) failed"
+    cause = _cause_line(caplog, job)
+    assert cause.levelno == logging.WARNING
+    assert cause.getMessage() == (
+        f"job {job.id} (imagine) failure cause: No image model for: {SECRET}")
 
 
 def test_a_job_that_raises_logs_the_exception_as_its_cause(caplog, content_on):
     job, rec = _run(caplog, "music", _raises)
     assert rec.levelno == logging.WARNING
-    assert rec.getMessage() == f"job {job.id} (music) failed: RuntimeError: boom on {SECRET}"
+    assert rec.getMessage() == f"job {job.id} (music) failed: RuntimeError"
+    assert _cause_line(caplog, job).getMessage() == (
+        f"job {job.id} (music) failure cause: RuntimeError: boom on {SECRET}")
 
 
 def test_a_failed_job_without_an_outcome_line_logs_its_last_line(caplog, content_on):
@@ -87,13 +105,15 @@ def test_a_failed_job_without_an_outcome_line_logs_its_last_line(caplog, content
         return False
 
     job, rec = _run(caplog, "embedding-warmup", fn)
-    assert rec.getMessage() == (
-        f"job {job.id} (embedding-warmup) failed: Could not warm up the embedder: none")
+    assert _cause_line(caplog, job).getMessage() == (
+        f"job {job.id} (embedding-warmup) failure cause: "
+        "Could not warm up the embedder: none")
 
 
 def test_a_failed_job_with_no_lines_says_no_cause_was_reported(caplog, content_on):
     job, rec = _run(caplog, "rag-index", lambda job: False)
-    assert rec.getMessage() == f"job {job.id} (rag-index) failed: no cause reported"
+    assert _cause_line(caplog, job).getMessage() == (
+        f"job {job.id} (rag-index) failure cause: no cause reported")
 
 
 def test_a_long_cause_is_clipped():

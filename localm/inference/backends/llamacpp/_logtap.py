@@ -3,6 +3,9 @@ stderr, as llama.cpp's own default callback does, and records the
 ``<device> compute buffer size = N MiB`` lines a context creation logs.
 
 Callers bracket a context creation with :func:`mark` and :func:`compute_since`.
+A lazy-grammar trace message, which carries generated text, reaches stderr
+without it; the whole message is written as debug-log content.
+
 The line wording is a contract with the pinned runtime: see
 :func:`parse_compute_line` and ``scripts/check_llama_log_contract.py``.
 """
@@ -19,6 +22,12 @@ from typing import Optional
 # text. The destructor's "compute buffer size is N MiB, matches expectation"
 # has no "=" and does not match.
 _COMPUTE_RE = re.compile(r"([A-Za-z0-9_]+) compute buffer size\s*=\s*([\d.]+)\s*MiB")
+
+# A lazy-grammar trace message that carries generated text; group 1 is the part
+# that holds none.
+_TRACE_RE = re.compile(
+    rb"Grammar (still awaiting trigger after token -?\d+|triggered on token \d+"
+    rb"|triggered on regex)(?: \(`|: ')")
 
 _LOG_CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p)
 
@@ -80,10 +89,14 @@ def _on_log(level: int, text: Optional[bytes], user_data) -> None:
     try:
         if not text:
             return
+        trace = _TRACE_RE.match(text)
         try:
-            os.write(2, text)
+            os.write(2, text if trace is None else b"Grammar " + trace[1] + b"\n")
         except OSError:
             pass
+        if trace is not None:
+            from localm.debuglog import log_native_content
+            log_native_content(text.decode("utf-8", "replace").rstrip("\r\n"))
         record(text)
         with _lock:
             listeners = list(_listeners)

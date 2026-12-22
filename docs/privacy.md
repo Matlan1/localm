@@ -653,6 +653,14 @@ that attaches to a server running in `log` or `full` mode with the debug log on
 none of its messages, replies or raw model output written to that server's
 debug log, and memory treats it as privacy mode (nothing stored, and nothing
 recalled unless you opted into read-only recall in privacy mode).
+Bug reports leave that content out even when the debug log holds it. localm
+writes it to the log under its own name, `localm.content`, which the report's log
+digest, its recent-activity list and the server stall section drop; the
+PowerShell reporter attaches no log tail when the log holds such a record, and
+removes the single lines that carry a failed job's cause or a full web address.
+The one exception is the native llama.cpp tool-call grammar trace (below), which
+a report's log digest can still include.
+
 While such a request is being answered, the debug log holds back the content
 of every other chat on that server as well. That includes the native llama.cpp
 lines that repeat generated text (the tool-call grammar's trigger trace): they
@@ -662,5 +670,5 @@ progress.
 
 The browser plugin's log lines (a request it refused, a request that failed,
 a window it replaced) name the host only; the full address (path and query
-string) is logged only when the debug log is on and no session is in privacy
-mode.
+string) is written on a second line, only when the debug log is on and no session
+is in privacy mode.

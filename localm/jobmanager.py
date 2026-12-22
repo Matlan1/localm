@@ -14,6 +14,7 @@ import asyncio
 import collections
 import contextvars
 import json
+import logging
 import os
 import re
 import subprocess
@@ -476,26 +477,26 @@ def log_job_end(job: Job, err: Optional[BaseException] = None) -> None:
     (``_job_failure_cause``) is the exception message or a line the job
     pushed, and can hold content: a prompt or reply echoed in a line, a file,
     folder, model or collection name, a URL or page title, a server's error
-    text. So the cause is written only while ``debuglog.debug_content_enabled()``
-    is True. Otherwise the WARNING carries the exception's type name, when the
-    job raised, and says the cause was withheld: "in privacy mode" with the
-    debug log on, "without a debug log" with it off."""
+    text. So the WARNING carries only the exception's type name, when the job
+    raised, and the cause is a second WARNING written as debug-log content
+    (``debuglog.log_content``). When content may not be written there is no
+    second line and the WARNING says the cause was withheld: "in privacy mode"
+    with the debug log on, "without a debug log" with it off."""
     from localm import debuglog
     logger = debuglog.logger
     if job.status != "failed":
         logger.debug("job %s (%s) %s", job.id, job.kind, job.status)
         return
-    if debuglog.debug_content_enabled():
-        logger.warning("job %s (%s) failed: %s", job.id, job.kind,
-                       _job_failure_cause(job, err))
-        return
-    why = ("cause withheld in privacy mode" if debuglog.debug_enabled()
-           else "cause withheld without a debug log")
+    line, args = "job %s (%s) failed", [job.id, job.kind]
     if err is not None and job._outcome != "done":
-        logger.warning("job %s (%s) failed: %s (%s)", job.id, job.kind,
-                       type(err).__name__, why)
-    else:
-        logger.warning("job %s (%s) failed (%s)", job.id, job.kind, why)
+        line += ": %s"
+        args.append(type(err).__name__)
+    if not debuglog.log_content("job %s (%s) failure cause: %s", job.id, job.kind,
+                                _job_failure_cause(job, err), level=logging.WARNING):
+        line += " (%s)"
+        args.append("cause withheld in privacy mode" if debuglog.debug_enabled()
+                    else "cause withheld without a debug log")
+    logger.warning(line, *args)
 
 
 class _HostAnnouncer:
