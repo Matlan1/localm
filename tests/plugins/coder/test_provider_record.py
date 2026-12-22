@@ -7,8 +7,8 @@ import json
 
 import pytest
 
-from localm.plugins.coder.agent.record import ProviderRecord
 from localm.plugins.coder.backends import anthropic_api, openai_responses
+from localm.plugins.coder.backends.record import ProviderRecord
 
 READ = {"type": "function", "function": {
     "name": "read_file", "description": "Read a file.",

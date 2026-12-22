@@ -22,7 +22,13 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 import requests
 
 from .. import providers
+from . import anthropic_api, openai_responses
 from .base import BaseLLMBackend
+from .provider_reply import ProviderError, ProviderReply
+from .record import ProviderRecord
+
+# Tokens of reply added to a side call's own limit, for the model's reasoning.
+_THINKING_ROOM = 25_000
 
 # Retry policy for rate limits and transient server errors (mainly relevant
 # for the opt-in cloud providers; a local server never returns 429).
@@ -966,6 +972,10 @@ class HTTPBackend(BaseLLMBackend):
         or when this backend names no model of its own (the ``localm``
         placeholder, which the server resolves to its active model). A server
         that does not report the model is cached as before."""
+        if self.record_api is not None:
+            if self.anthropic:
+                return self._model_facts().get("window")
+            return self._ctx_capacity or openai_responses.window(self._model)
         if self._ctx_capacity_cached:
             return self._ctx_capacity
         self.identify()
@@ -1407,6 +1417,242 @@ class HTTPBackend(BaseLLMBackend):
         audit record."""
         return self._last_reasoning
 
+    @property
+    def record_api(self):
+        """The module object a :class:`ProviderRecord` of this backend is built
+        with, for a backend on Anthropic's or OpenAI's own address; None for any
+        other server."""
+        provider = providers.by_base_url(self._base_url)
+        if provider is None:
+            return None
+        if self.anthropic:
+            return anthropic_api.API if provider.name == "anthropic" else None
+        return openai_responses.API if provider.name == "openai" else None
+
+    # What a provider call says to the user, taken with pop_notices().
+    _notices: _PerThread = _PerThread({})
+
+    def _say_once(self, key: str, text: str) -> None:
+        said = self.__dict__.setdefault("_said", set())
+        if key not in said:
+            said.add(key)
+            self._notices = {**self._notices, key: text}
+
+    def pop_notices(self) -> list:
+        """The notices of this thread's calls not taken yet, oldest first."""
+        notices, self._notices = self._notices, {}
+        return list(notices.values())
+
+    def _model_facts(self) -> dict:
+        """What Anthropic's models endpoint states for this model, asked once per
+        model; {} when it cannot be read."""
+        cache = self.__dict__.setdefault("_facts", {})
+        if self._model not in cache:
+            facts: dict = {}
+            try:
+                resp = self._get(f"{self._base_url}/models/{self._model}")
+                if resp.ok:
+                    facts = anthropic_api.model_facts(resp.json())
+            except (requests.RequestException, ValueError) as e:
+                from localm.debuglog import logger
+                logger.debug("coder: model entry of %s not read: %s",
+                             self._model, type(e).__name__)
+            cache[self._model] = facts
+        return cache[self._model]
+
+    def _refuses(self, setting: str) -> bool:
+        return (self._model, setting) in self.__dict__.get("_refused", set())
+
+    def _provider_body(self, record: ProviderRecord, stream: bool, max_tokens,
+                       settings: dict, side_call: bool) -> tuple:
+        """``(body, extra headers)`` of one provider request."""
+        settings = {k: v for k, v in settings.items()
+                    if v is not None and not self._refuses(k)}
+        cap = max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else None
+        if side_call and cap:
+            cap += _THINKING_ROOM
+        if not self.anthropic:
+            body = openai_responses.body(
+                self._model, record.system, record.items, record.tools, stream=stream,
+                max_tokens=cap, settings=settings, offered=record.offered)
+            return body, {}
+        facts = self._model_facts()
+        limit = facts.get("max_tokens") or anthropic_api.DEFAULT_MAX_TOKENS
+        editing = facts.get("context_editing", True) and not self._refuses("context_management")
+        body, betas = anthropic_api.body(
+            self._model, record.system, record.items, record.tools, stream=stream,
+            max_tokens=min(cap, limit) if cap else limit, settings=settings,
+            thinking=bool(facts.get("adaptive")) and not self._refuses("thinking"),
+            clear_window=facts.get("window") if editing else None)
+        if self._refuses("cache_control"):
+            body.pop("cache_control", None)
+        return body, ({"anthropic-beta": ",".join(betas)} if betas else {})
+
+    def _refused_setting(self, message: str, body: dict) -> str:
+        """The optional part of *body* that the refusal *message* names, or ""."""
+        low = message.lower()
+        for setting in ("temperature", "top_p", "top_k", "thinking",
+                        "context_management", "cache_control"):
+            if setting in body and setting in low:
+                return setting
+        if any(word in low for word in (
+                "tool_addition", "tool_removal", "defer_loading", "inline-tools",
+                "additional_tools", "role 'system'", "role `system`", 'role "system"')):
+            return "inline"
+        if "context-management" in low and "context_management" in body:
+            return "context_management"
+        return ""
+
+    def _provider_send(self, messages: list[dict], kwargs: dict, stream: bool) -> tuple:
+        """Send *messages* to Anthropic or OpenAI from a record and return
+        ``(record, response)``. A refusal of an optional part is sent once more
+        without it; a refusal of old reasoning starts the record again once."""
+        record = kwargs.pop("record", None)
+        tool_sets = kwargs.pop("tool_sets", None)
+        settings = {**self._extra, **(kwargs.pop("user_params", None) or {})}
+        max_tokens = settings.pop("max_tokens", None) or kwargs.pop("max_tokens", None)
+        system = ""
+        history = messages
+        if history and history[0].get("role") == "system":
+            system, history = str(history[0].get("content", "")), history[1:]
+        side_call = record is None
+        if record is None:
+            record = ProviderRecord(self.record_api)
+        tools, offered = tool_sets if tool_sets is not None else ([], set())
+        url = (f"{self._base_url}/messages" if self.anthropic
+               else f"{self._base_url}/responses")
+        rebound = False
+        while True:
+            record.sync(system, history, tools, offered)
+            record.request_started()
+            body, extra_headers = self._provider_body(
+                record, stream, max_tokens, settings, side_call)
+            resp = _post_with_retry(
+                url, headers={**self._headers(), **extra_headers}, json_body=body,
+                timeout=self._call_timeout(), stream=stream, verify=self._verify,
+                pinned=self._pinned)
+            if resp.status_code != 400:
+                break
+            detail = _response_detail(resp, self._sent_key)
+            if not rebound and "different conversation" in detail.lower():
+                rebound = True
+                record.invalidate()
+                from localm.debuglog import logger
+                logger.warning(
+                    "coder: the provider refused earlier reasoning as belonging to "
+                    "another conversation; this is a localm defect. Starting the "
+                    "record again.")
+                self._say_once("rebound", "The provider refused the earlier reasoning "
+                               "(a localm error, logged). Continuing without it.")
+                resp.close()
+                continue
+            setting = self._refused_setting(detail, body)
+            if not setting or self._refuses(setting):
+                break
+            self.__dict__.setdefault("_refused", set()).add((self._model, setting))
+            if setting == "inline":
+                record.set_in_place()
+            else:
+                self._say_once(f"refused:{setting}", f"{self._model} does not accept "
+                               f"{setting}; it was left out.")
+            resp.close()
+        _raise_for_status(resp, self._auth_advice(), self._sent_key)
+        return record, resp
+
+    def _provider_done(self, record: ProviderRecord, reply: ProviderReply) -> str:
+        """Note *reply*'s usage, finish reason and reasoning, keep it in *record*
+        and return the text of its tool calls in the coder's call format, "" for
+        none."""
+        self._last_usage = reply.usage
+        self._last_reasoning = reply.reasoning
+        self.last_finish_reason = reply.finish
+        if reply.keep:
+            record.add_reply(reply.raw, text=reply.text,
+                             calls=[(i, n, a) for i, n, a in reply.calls])
+        else:
+            record.discard_reply()
+        if reply.removed_reasoning:
+            from localm.debuglog import logger
+            logger.warning("coder: the provider left out earlier reasoning: %s",
+                           sorted({str(r.get("reason")) for r in reply.removed_reasoning}))
+        if not reply.calls:
+            return ""
+        return self._tool_calls_to_xml(
+            [{"function": {"name": name, "arguments":
+                           reply.raw_arguments.get(call_id, "") if args is None
+                           else json.dumps(args)}}
+             for call_id, name, args in reply.calls],
+            cut=reply.finish == "length")
+
+    def _refusal_text(self, reply: ProviderReply) -> str:
+        return (f"\n[The provider's model refused this request: {reply.refusal}]"
+                if reply.refusal else "")
+
+    def _provider_chat(self, messages: list[dict], kwargs: dict) -> str:
+        record, resp = self._provider_send(messages, kwargs, stream=False)
+        from localm.jsonreply import response_json
+        data = response_json(resp)
+        module = anthropic_api if self.anthropic else openai_responses
+        try:
+            reply = module.read_reply(data)
+        except ProviderError as e:
+            raise CoderServerError(self._provider_failure(e)) from e
+        calls = self._provider_done(record, reply)
+        text = reply.text + self._refusal_text(reply)
+        if calls:
+            text = (text + "\n" + calls).strip() if text else calls
+        return text
+
+    def _provider_failure(self, error: ProviderError) -> str:
+        return ("The provider reported an error in the reply, so it was not "
+                f"finished: {_without_key(str(error), self._sent_key)}")
+
+    def _provider_stream(self, messages: list[dict], on_reasoning, kwargs: dict
+                         ) -> Iterator[str]:
+        record, resp = self._provider_send(messages, kwargs, stream=True)
+        module = anthropic_api if self.anthropic else openai_responses
+        reader = module.StreamReader()
+        url = f"{self._base_url}/messages" if self.anthropic else f"{self._base_url}/responses"
+        with resp:
+            for line in _guarded_lines(resp, url):
+                if not line:
+                    continue
+                text = line.decode() if isinstance(line, bytes) else line
+                if not text.startswith("data:"):
+                    continue
+                text = text[len("data:"):].strip()
+                if not text or text == "[DONE]":
+                    continue
+                try:
+                    event = json.loads(text)
+                except ValueError:
+                    continue
+                try:
+                    piece, reasoning = reader.feed(event)
+                except ProviderError as e:
+                    raise CoderServerError(self._provider_failure(e)) from e
+                if reasoning and on_reasoning is not None:
+                    try:
+                        on_reasoning(reasoning)
+                    except Exception:
+                        pass  # a broken sink must not kill the stream
+                if piece:
+                    yield piece
+                if reader.done:
+                    break
+        if not reader.done:
+            raise _incomplete_reply(url)
+        reply = reader.reply()
+        applied = getattr(reader, "applied_edits", None)
+        if applied:
+            from localm.debuglog import logger
+            logger.debug("coder: the provider cleared old tool results: %s", applied)
+        calls = self._provider_done(record, reply)
+        if reply.refusal:
+            yield self._refusal_text(reply)
+        if calls:
+            yield "\n" + calls
+
     def set_tools(self, tool_defs: list) -> None:
         """
         Register OpenAI-format tool definitions for native function calling.
@@ -1687,6 +1933,9 @@ class HTTPBackend(BaseLLMBackend):
         self.last_finish_reason = ""
         self.last_grammar_dropped = False
         self.last_reply_compacted = False
+        if self.record_api is not None:
+            kwargs.pop("on_status", None)
+            return self._provider_chat(messages, kwargs)
         resp = _post_with_retry(
             self._chat_url(),
             headers=self._headers(),
@@ -1736,6 +1985,11 @@ class HTTPBackend(BaseLLMBackend):
         it finished preparing delivers its routing header in a
         ``localm_headers`` chunk and a refusal as ``localm_error``, raised as
         ``CoderServerError`` with the same message an HTTP error would carry."""
+        if self.record_api is not None:
+            self._last_usage, self._last_reasoning, self.last_finish_reason = {}, "", ""
+            self.last_reply_compacted = False
+            yield from self._provider_stream(messages, on_reasoning, kwargs)
+            return
         if self.anthropic:
             # Anthropic extended-thinking events are a distinct shape this
             # backend does not translate.

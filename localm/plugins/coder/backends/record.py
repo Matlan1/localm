@@ -95,6 +95,10 @@ class ProviderRecord:
         self._instructions: list[str] = []
         self._open = False
         self._stale = False
+        self._skip = False
+        #: False when the model or platform takes no system message or item
+        #: that changes tools: a change is then made to ``system`` and ``tools``.
+        self.inline = True
 
     # ------------------------------------------------------------ the writers
 
@@ -111,6 +115,17 @@ class ProviderRecord:
         self._finished = []
         self._answer = None
         self._open = False
+
+    def discard_reply(self) -> None:
+        """The reply just read is not kept: the history's copy of it is not sent."""
+        self._open = False
+        self._skip = True
+
+    def set_in_place(self) -> None:
+        """Change ``system`` and ``tools`` themselves from now on, starting the
+        record again."""
+        self.inline = False
+        self._stale = True
 
     def finished(self, name: str, args: Any, block: str) -> None:
         """One call of the last reply finished with *block*."""
@@ -172,16 +187,21 @@ class ProviderRecord:
 
     def _declare(self, system: str, tools: list, offered: set) -> None:
         self.system = str(system)
-        self.tools = self.api.declare(tools, offered)
         self.offered = self.api.offers(tools, offered)
+        self.tools = self._declaration(tools, offered)
         self._defined = set()
+
+    def _declaration(self, tools: list, offered: set) -> list:
+        if not self.inline:
+            tools = [t for t in tools if t["function"]["name"] in self.offered]
+        return self.api.declare(tools, offered)
 
     def _start(self, system: str, messages: list, tools: list, offered: set) -> None:
         had = bool(self.items) or len(messages) > 1
         self.items = []
         self._calls, self._finished, self._notes, self._instructions = [], [], [], []
         self._reply_text = self._answer = None
-        self._open = self._stale = False
+        self._open = self._stale = self._skip = False
         self._declare(system, tools, offered)
         if messages:
             alone = len(messages) == 1 and messages[0][0] == "user"
@@ -203,7 +223,9 @@ class ProviderRecord:
     def _consume(self, role: str, content: str) -> None:
         digest = _digest(role, content)
         if role == "assistant":
-            if self._reply_text is not None:
+            if self._skip:
+                self._skip = self._open = False
+            elif self._reply_text is not None:
                 said, sent = self._reply_text.strip(), content.rstrip()
                 if said and sent != said and sent.endswith(said):
                     self._notes.append(sent[:-len(said)].strip())
@@ -219,7 +241,7 @@ class ProviderRecord:
 
     def _add_user_side(self, digest: str, content: str) -> None:
         self._reply_text = None
-        self._open = False
+        self._open = self._skip = False
         held = []
         while self.items and self.api.is_change(self.items[-1]):
             held.insert(0, self.items.pop())
@@ -245,6 +267,15 @@ class ProviderRecord:
     def _place_changes(self, tools: list, offered: set) -> None:
         """Append the tool and instruction changes not yet sent, when the last
         item is one a change may follow."""
+        if not self.inline:
+            now = self.api.offers(tools, offered)
+            if now != self.offered:
+                self.offered = now
+                self.tools = self._declaration(tools, offered)
+            if self._instructions:
+                self.system = "\n\n".join([self.system, *self._instructions])
+                self._instructions = []
+            return
         if not self.items or self.api.is_reply_tail(self.items[-1]):
             return
         now = self.api.offers(tools, offered)
@@ -274,7 +305,8 @@ class ProviderRecord:
             "offered": sorted(self.offered), "defined": sorted(self._defined),
             "items": self.items, "mirror": self._mirror, "calls": self._calls,
             "reply_text": self._reply_text, "finished": self._finished,
-            "notes": self._notes, "instructions": self._instructions})
+            "notes": self._notes, "instructions": self._instructions,
+            "inline": self.inline})
 
     @classmethod
     def from_dict(cls, data: Any, api) -> Optional[ProviderRecord]:
@@ -300,6 +332,7 @@ class ProviderRecord:
         record._mirror, record._calls = data["mirror"], data["calls"]
         record._finished = data["finished"]
         record._notes, record._instructions = data["notes"], data["instructions"]
+        record.inline = data.get("inline") is not False
         text = data.get("reply_text")
         record._reply_text = text if isinstance(text, str) else None
         return record

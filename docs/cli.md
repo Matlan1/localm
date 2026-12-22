@@ -980,7 +980,7 @@ localm coder "make the suite pass" --until "pytest -x"       # one-shot, verifie
 localm coder --model mymodel --verify "pytest -x"            # interactive, same check per turn
 localm coder --model mymodel --seed 1234                     # reproducible sampling
 localm coder "add type hints" --cwd D:\path\to\repo --scope "src/**/*.py"   # other directory, confined file access
-localm coder "review this" --online --model gpt-4o           # OpenAI (--anthropic for Anthropic); key: see below
+localm coder "review this" --online --model gpt-6.3-astra    # OpenAI (--anthropic for Anthropic); key: see below
 localm coder --url http://localhost:11434/v1 --model llama3.2 --no-server   # any OpenAI-compatible server
 localm coder "fix the bug" --ci --output-format json         # CI: auto-approve, no colors; exit 0 done, 1 incomplete (max turns), 2 startup error
 localm coder "fix the bug" --yes --output-format jsonl     # unattended: the agent's events on stdout, one JSON object per line

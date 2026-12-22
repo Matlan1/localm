@@ -24,7 +24,7 @@ def home(tmp_path, monkeypatch):
 
 def test_the_table_is_the_only_copy_of_base_urls_and_default_models():
     literal = re.compile(
-        r"""["'](?:https://api\.(?:openai|anthropic)\.com(?:/v1)?|gpt-4o|claude-opus-4-5)["']""")
+        r"""["'](?:https://api\.(?:openai|anthropic)\.com(?:/v1)?|gpt-6\.3-astra|claude-opus-5-6)["']""")
     found = sorted(
         path.relative_to(PACKAGE).as_posix()
         for path in (PACKAGE / "plugins").rglob("*.py")

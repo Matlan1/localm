@@ -20,11 +20,11 @@ class Provider:
 PROVIDERS: dict[str, Provider] = {
     "openai": Provider(
         name="openai", label="OpenAI", base_url="https://api.openai.com/v1",
-        credential_key="openai_api_key", default_model="gpt-4o",
+        credential_key="openai_api_key", default_model="gpt-6.3-astra",
         key_url="https://platform.openai.com/api-keys"),
     "anthropic": Provider(
         name="anthropic", label="Anthropic", base_url="https://api.anthropic.com/v1",
-        credential_key="anthropic_api_key", default_model="claude-opus-4-5",
+        credential_key="anthropic_api_key", default_model="claude-opus-5-6",
         key_url="https://platform.claude.com/keys/api-keys"),
 }
 

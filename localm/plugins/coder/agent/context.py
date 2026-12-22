@@ -2048,6 +2048,7 @@ ws     ::= [ \t\n\r]*
                 or "exceed_context_size_error" in text
                 or "context_length_exceeded" in text
                 or "maximum context length" in text
+                or "prompt is too long" in text
                 or ("http 413" in text and "context" in text))
 
     def _compact_after_overflow(self) -> bool:
