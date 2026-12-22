@@ -361,6 +361,15 @@ if sys.platform == "win32":
     from ctypes import wintypes as W
     adv, k = ctypes.WinDLL("advapi32"), ctypes.WinDLL("kernel32")
     k.GetCurrentProcess.restype = W.HANDLE
+    # an administrator's debug privilege passes every access list: give it up here,
+    # and with it for the helper this process starts
+    token, one = W.HANDLE(), (W.DWORD * 4)(1)   # TOKEN_PRIVILEGES: count, LUID, attributes
+    adv.OpenProcessToken.argtypes = [W.HANDLE, W.DWORD, ctypes.c_void_p]
+    adv.AdjustTokenPrivileges.argtypes = [W.HANDLE, W.BOOL, ctypes.c_void_p, W.DWORD,
+                                          ctypes.c_void_p, ctypes.c_void_p]
+    assert adv.LookupPrivilegeValueW(None, "SeDebugPrivilege", ctypes.byref(one, 4))
+    assert adv.OpenProcessToken(k.GetCurrentProcess(), 0x28, ctypes.byref(token))
+    assert adv.AdjustTokenPrivileges(token, False, one, 0, None, None)
     sd = ctypes.c_void_p()
     # nobody may read this process's memory; the system may still end it
     assert adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(
