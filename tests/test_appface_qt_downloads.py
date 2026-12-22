@@ -236,6 +236,7 @@ def _nothing_saving(monkeypatch):
     monkeypatch.setattr(appface, "_save_failures", 0)
     monkeypatch.setattr(appface, "_close_question", None)
     monkeypatch.setattr(appface, "_question_wanted", [])
+    monkeypatch.setattr(appface, "_temp_files", {})
 
 
 @pytest.fixture
@@ -708,3 +709,83 @@ def test_the_stopped_server_closes_the_window_without_asking(monkeypatch, asked)
     finally:
         appface._native_window_may_really_close.clear()
     assert asked == []
+
+
+# --------------------------------------- the files Chromium collects data in
+
+def _collected(folder, tag):
+    path = folder / (".org.chromium.Chromium." + tag)
+    path.write_bytes(b"data")
+    return str(path)
+
+
+def _cancel_all(backend):
+    done = []
+    worker = threading.Thread(target=lambda: done.append(appface.cancel_saving(5.0)))
+    worker.start()
+    deadline = time.monotonic() + 5
+    while not appface._cancel_requested and time.monotonic() < deadline:
+        time.sleep(0.01)
+    backend.tick()
+    for download in list(appface._saving):
+        download.finish("DownloadCancelled")
+    backend.tick()
+    worker.join(5)
+    assert done == [0]
+
+
+def test_a_cancel_removes_the_files_the_data_was_collected_in(backend, tmp_path, monkeypatch):
+    held = []
+    monkeypatch.setattr(appface, "_open_temp_files", lambda folder: set(held))
+    held.append(_collected(tmp_path, "first"))
+    backend.request(_Download(tmp_path, "a.txt"))
+    held.append(_collected(tmp_path, "second"))
+    backend.request(_Download(tmp_path, "b.txt"))
+    assert sorted(map(sorted, appface._temp_files.values())) == [[held[0]], [held[1]]]
+    _cancel_all(backend)
+    assert not any(os.path.exists(path) for path in held)
+
+
+def test_a_saved_download_leaves_the_record_and_another_cancel_keeps_off_its_file(
+        backend, tmp_path, monkeypatch):
+    held = []
+    monkeypatch.setattr(appface, "_open_temp_files", lambda folder: set(held))
+    held.append(_collected(tmp_path, "first"))
+    first = _Download(tmp_path, "a.txt")
+    backend.request(first)
+    first.finish("DownloadCompleted")
+    assert first not in appface._temp_files
+    held.clear()
+    backend.request(_Download(tmp_path, "b.txt"))
+    _cancel_all(backend)
+    assert (tmp_path / ".org.chromium.Chromium.first").exists()
+
+
+def test_a_refused_save_dialog_keeps_no_record(backend, tmp_path, monkeypatch):
+    monkeypatch.setattr(appface, "_open_temp_files",
+                        lambda folder: {_collected(tmp_path, "x")})
+    backend.chosen = ""
+    backend.request(_Download(tmp_path, "a.txt"))
+    assert appface._temp_files == {}
+
+
+def test_the_end_of_the_window_loop_removes_what_is_left(monkeypatch, tmp_path):
+    path = _collected(tmp_path, "left")
+    appface._temp_files["x"] = {path}
+    _closing_handler(monkeypatch, {"desktop_window_quit_on_close": True})
+    assert not os.path.exists(path) and appface._temp_files == {}
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd")
+def test_only_chromium_files_this_process_holds_open_are_found(tmp_path):
+    real = tmp_path / "Downloads"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    mine = _collected(real, "mine")
+    _collected(real, "someone-elses")
+    (real / "notes.txt").write_bytes(b"x")
+    with open(mine, "rb"), open(real / "notes.txt", "rb"):
+        assert appface._open_temp_files(str(link)) == {os.path.realpath(mine)}
+    assert appface._open_temp_files(str(real)) == set()
+
