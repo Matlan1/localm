@@ -880,6 +880,7 @@ def pinned_request(method: str, url: str, *, max_bytes: Optional[int] = None,
     if max_bytes is not None:
         return _capped_request(session, method, url, headers, max_bytes, kwargs,
                                cancelled)
+    check_cancelled(cancelled)
     resp = session.request(method, url, headers=headers, **kwargs)
     resp._localm_pin_session = session   # tie the session lifetime to the response
     return resp
@@ -893,6 +894,7 @@ def _capped_request(session, method: str, url: str, headers: dict,
     when the decoded body is longer than *max_bytes*."""
     headers = {**headers, "Accept-Encoding": PER_READ_ACCEPT_ENCODING}
     try:
+        check_cancelled(cancelled)
         resp = session.request(method, url, headers=headers,
                                **{**kwargs, "stream": True})
         try:
@@ -1100,6 +1102,7 @@ def safe_fetch_bytes(
         # Pin the socket to the just-validated IP for this hop; each redirect
         # target is independently re-checked and re-pinned.
         with _session_for(current) as session:
+            check_cancelled(cancelled)
             resp = session.get(
                 current,
                 timeout=hop_timeout,

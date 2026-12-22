@@ -458,8 +458,9 @@ class TestBudget:
             entered.set()
             release.wait(5)
         monkeypatch.setattr(providers, "_sleep", blocking_sleep)
-        providers._pace("duckduckgo")
-        waiter = threading.Thread(target=providers._pace, args=("duckduckgo",))
+        providers._pace("duckduckgo", "html.duckduckgo.com")
+        waiter = threading.Thread(target=providers._pace,
+                                  args=("duckduckgo", "html.duckduckgo.com"))
         waiter.start()
         try:
             assert entered.wait(2)

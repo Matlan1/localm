@@ -81,11 +81,16 @@ class SearchProvider(Protocol):
     policy refuses the request (for a backend that tries several services:
     when it refuses every one) and ``SearchProviderError`` (or a transport
     exception) when the backend fails. ``DefaultSearchProvider`` tries several
-    services in turn; ``SearXNGProvider`` only its configured instance."""
+    services in turn; ``SearXNGProvider`` only its configured instance.
+
+    A caller that can be stopped also passes *cancelled*, a function returning
+    True once no further request may be sent
+    (``netpolicy.check_cancelled``)."""
 
     name: str
 
-    def search(self, query: str, max_results: int) -> list[SearchResult]: ...
+    def search(self, query: str, max_results: int,
+               cancelled=None) -> list[SearchResult]: ...
 
 
 @dataclass(frozen=True)

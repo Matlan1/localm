@@ -328,7 +328,7 @@ class StubProvider:
         self.fail = fail
         self.calls: list[tuple[str, int]] = []
 
-    def search(self, query: str, max_results: int):
+    def search(self, query: str, max_results: int, cancelled=None):
         from localm.web_retrieval import SearchResult
         self.calls.append((query, max_results))
         if self.fail is not None:

@@ -560,6 +560,26 @@ def _max_lookups():
     return None if value == 0 else value
 
 
+def _short_of_room(engine, messages: list) -> bool:
+    """True when *messages* leave less of the model's context free than a
+    reply needs (the engine's own reply reserve, else
+    ``compact.reply_reserve``). False for an engine that cannot say."""
+    from localm.inference.compact import reply_reserve
+    try:
+        capacity = engine.context_capacity()
+        if not isinstance(capacity, int) or capacity <= 0:
+            return False
+        used = engine.count_messages_tokens(messages)
+    except AttributeError:
+        return False
+    if not isinstance(used, int):
+        return False
+    reserve = getattr(engine, "reply_reserve", None)
+    if not isinstance(reserve, int) or reserve <= 0:
+        reserve = reply_reserve(capacity)
+    return capacity - used < reserve
+
+
 def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
                       check=None) -> str:
     """Run a scheduled chat *prompt* against *engine*, giving it the web tool when
@@ -571,7 +591,8 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
     limit), after ``_MAX_STALE_ROUNDS`` rounds in a row that add nothing new
     (one more when the last of them put a lookup off), after *max_rounds*
     rounds (default: the lookup ceiling, ``batch.MAX_LOOKUPS`` when there is
-    none), or when the conversation no longer fits the model's context. In the
+    none), or when the conversation no longer leaves the model room for a
+    reply. In the
     last case, and when the final turn does not fit, the oldest results are
     shortened until it does; raises ``ContextCapacityExceededError`` when it
     still does not."""
@@ -621,6 +642,8 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
     for _ in range(max_rounds):
         if check is not None:
             check()
+        if rounds and _short_of_room(engine, messages):
+            break
         try:
             reply = _turn()
         except ContextCapacityExceededError:
@@ -665,6 +688,9 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
     while True:
         if check is not None:
             check()
+        if (rounds and _short_of_room(engine, messages)
+                and _shorten_oldest(messages, rounds)):
+            continue
         try:
             final = _turn()
             break

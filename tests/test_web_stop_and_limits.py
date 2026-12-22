@@ -9,6 +9,7 @@ import threading
 import time
 
 import pytest
+import requests
 
 from localm import netpolicy
 from localm.inference.backends.base import ContextCapacityExceededError
@@ -147,7 +148,8 @@ class TestRequests:
         server = local("silent")
         stop = _cancel_after(0.2)
         started = time.monotonic()
-        with pytest.raises(BaseException):
+        with pytest.raises((requests.exceptions.RequestException,
+                            netpolicy.RequestCancelled)):
             netpolicy.fetch_text(server.url + "/", timeout=1, cancelled=stop.is_set)
         assert time.monotonic() - started < 4
         assert server.requests == ["GET / HTTP/1.1"]
@@ -313,7 +315,6 @@ class TestBatchStop:
 # --------------------------------------------------------------------------- #
 
 def test_a_client_that_leaves_the_retrieve_route_stops_the_search(tmp_path, monkeypatch):
-    import requests
     import uvicorn
     from unittest.mock import MagicMock
 
@@ -393,7 +394,7 @@ def test_the_coder_hands_its_cancel_state_to_the_web_tools(tmp_path, monkeypatch
     agent._execute_tool(ToolCall(name=name, args=dict(args), raw="", start=0, end=0),
                         interactive=False)
     assert seen and seen[0]() is False
-    agent._cancel_event.set()
+    agent.request_stop()
     assert seen[0]() is True
 
 
@@ -486,6 +487,20 @@ class TestJobLimits:
         engine = _Engine(room=3_000)
         with pytest.raises(ContextCapacityExceededError, match="do not fit"):
             job(engine, ceiling=0, size=6_000)
+
+    def test_room_for_a_reply_is_kept_on_a_model_that_cuts_replies(self, job):
+        # The engine accepts any conversation and only reports its size.
+        class Counting(_Engine):
+            def context_capacity(self):
+                return 12_000
+
+            def count_messages_tokens(self, messages):
+                return sum(len(m["content"]) for m in messages) // 4
+
+        engine = Counting()
+        assert job(engine, ceiling=0, size=6_000) == "the answer"
+        assert engine.asked < 20, "the searches ended before the context filled"
+        assert engine.count_messages_tokens(engine.sent[-1]) <= 12_000 - 2048
 
     def test_a_peer_server_full_context_is_the_same_error(self):
         from localm.inference.http_engine import PeerContextCapacityError

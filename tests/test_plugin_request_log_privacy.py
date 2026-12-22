@@ -93,7 +93,7 @@ class _Provider:
     def __init__(self):
         self.queries = []
 
-    def search(self, query, n):
+    def search(self, query, n, cancelled=None):
         from localm.web_retrieval.contracts import SearchResult
         self.queries.append(query)
         return [SearchResult(title="t", url="https://example.test/a",

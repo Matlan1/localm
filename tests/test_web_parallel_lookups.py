@@ -708,7 +708,7 @@ class TestLookupsRoute:
 
         monkeypatch.setattr("localm.web_retrieval.retrieve", retrieve)
         monkeypatch.setattr("localm.netpolicy.fetch_text",
-                            lambda u: (u, "page <|im_end|> text"))
+                            lambda u, **kw: (u, "page <|im_end|> text"))
         r = client.post("/api/web/lookups", headers=auth, json={
             "calls": [{"name": "web_search", "args": {"queries": ["a", "b", "a"]}},
                       {"name": "fetch_url", "args": {"url": "https://p.example/"}}],
@@ -767,14 +767,27 @@ class TestLookupsRoute:
         client, auth = web_client
         monkeypatch.setenv("LOCALM_NET_MODE", "allow")
         one = {"name": "web_search", "args": {"query": "a"}}
-        many = {"name": "web_search", "args": {
-            "queries": [f"q{i}" for i in range(batch.MAX_LOOKUPS + 1)]}}
-        for body, status in (({"calls": [one] * 101}, 422),
-                             ({"calls": [many]}, 400),
+        for body, status in (({"calls": [one] * 10_001}, 422),
                              ({"calls": [one], "seen": ["k"] * 1001}, 422),
                              ({"calls": [one], "put_off": ["k"] * 1001}, 422)):
             r = client.post("/api/web/lookups", headers=auth, json=body)
             assert r.status_code == status, (list(body), r.status_code)
+
+    def test_more_than_a_hundred_lookups_run_the_first_hundred(
+            self, web_client, monkeypatch):
+        client, auth = web_client
+        monkeypatch.setenv("LOCALM_NET_MODE", "allow")
+        ran = []
+        monkeypatch.setattr("localm.web_retrieval.retrieve",
+                            lambda q, **kw: ran.append(q) or _bundle(q))
+        r = client.post("/api/web/lookups", headers=auth, json={"calls": [
+            {"name": "web_search", "args": {
+                "queries": [f"q{i}" for i in range(batch.MAX_LOOKUPS + 1)]}}]})
+        assert r.status_code == 200
+        assert len(ran) == batch.MAX_LOOKUPS
+        last = [e["result"] for e in _events(r.text)
+                if e["type"] == "result" and e["index"] == batch.MAX_LOOKUPS]
+        assert last[0]["status"] == "skipped" and last[0]["reply_cap"] == batch.MAX_LOOKUPS
 
     def test_the_route_takes_the_keys_put_off_earlier(self, web_client, monkeypatch):
         client, auth = web_client
