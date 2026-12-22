@@ -71,11 +71,11 @@ def test_a_pip_child_does_not_run_a_pip_lying_in_its_folder(tmp_path):
 
 
 def test_a_foreign_module_run_does_not_take_a_module_from_its_folder(tmp_path):
-    _plant(tmp_path, "pip")
+    _plant(tmp_path, "venv")
     (tmp_path / "runpy.py").write_text("print('PLANTED runpy')\n", encoding="utf-8")
-    done = _run(selfcmd.foreign_argv(sys.executable, "pip", "--version"), tmp_path)
+    done = _run(selfcmd.foreign_argv(sys.executable, "venv", "--help"), tmp_path)
     assert "PLANTED" not in done.stdout, done.stdout
-    assert done.returncode == 0 and done.stdout.startswith("pip "), (done.stdout, done.stderr[-2000:])
+    assert done.returncode == 0 and done.stdout.startswith("usage:"), (done.stdout, done.stderr[-2000:])
 
 
 @pytest.mark.parametrize("safe_path", ["", "1"], ids=["plain", "PYTHONSAFEPATH"])
