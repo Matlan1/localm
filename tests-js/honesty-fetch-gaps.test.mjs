@@ -37,7 +37,7 @@ test("a failed server delete is surfaced, not silently swallowed", async () => {
   runScript(window, "chat.persist = true; deleteConversationRemote({ id: 'c9' });");
   await drain();
   const toastEl = window.document.getElementById("toast");
-  assert.ok(/may reappear/.test(toastEl.textContent),
+  assert.ok(/Not deleted, this chat is still saved/.test(toastEl.textContent),
     "the user is told the delete did not stick");
   assert.ok(toastEl.className.includes("error"), "shown as an error toast");
   assert.ok((window.__localmClientLog || []).some((l) => l.includes("conversation delete failed")),

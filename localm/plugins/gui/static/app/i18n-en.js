@@ -209,7 +209,7 @@ export const I18N_EN = {
   "chat.conv.empty.hint": "Start one with the + above.",
   "chat.conv.tooLarge": "This conversation is too large to save on the server (large attachments) - it is kept only in this browser",
   "chat.conv.tooLargeTabOnly": "This conversation is too large to save on the server or in this browser (large attachments) - it is kept only while this tab stays open",
-  "chat.conv.deleteFailed": "Could not delete the conversation on the server - it may reappear",
+  "chat.conv.deleteFailed": "Not deleted, this chat is still saved.",
   "chat.conv.unreadable.one": "{count} saved conversation could not be read and is not listed",
   "chat.conv.unreadable.other": "{count} saved conversations could not be read and are not listed",
   "chat.conv.browserOnly": "not saved on the server - kept in this browser only",

@@ -71,7 +71,7 @@
   "chat.conv.deleteConfirm.body": "Cela supprime la conversation et tous ses messages. Cette action est irréversible.",
   "chat.conv.deleteConfirm.confirm": "Supprimer",
   "chat.conv.deleteConfirm.title": "Supprimer « {name} » ?",
-  "chat.conv.deleteFailed": "Impossible de supprimer la conversation sur le serveur - elle pourrait réapparaître",
+  "chat.conv.deleteFailed": "Non supprimée, cette conversation est toujours enregistrée.",
   "chat.conv.empty": "Aucune conversation pour l'instant",
   "chat.conv.empty.hint": "Commencez-en une avec le + ci-dessus.",
   "chat.conv.browserOnly": "non enregistré sur le serveur - conservé seulement dans ce navigateur",

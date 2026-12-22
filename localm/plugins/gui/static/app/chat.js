@@ -1203,6 +1203,10 @@ export function convPersistable(conv) {
   return !!conv && !conv.tabOnly && !conv.deleted && !_dropped.has(conv);
 }
 
+// The ids of the chats whose delete the server has not answered yet. Such a
+// chat is not written to the server; this browser still keeps it.
+const _deleting = new Set();
+
 // The conversations of a store this page is no longer connected to.
 const _dropped = new WeakSet();
 
@@ -1449,7 +1453,7 @@ const _savesInFlight = new Map();
  *  stored revision it replaces (`conv.rev`); when the store holds another one,
  *  resolveStaleSave decides. An index row's messages are loaded first. */
 export function pushConversation(conv) {
-  if (!chat.persist || !convPersistable(conv)) return;
+  if (!chat.persist || !convPersistable(conv) || _deleting.has(conv.id)) return;
   if (conv._meta) { saveIndexRowChange(conv); return; }
   // Brand-new conversations with nothing in them yet aren't worth a file.
   if (!conv.messages.length && !(conv.branches || []).length && conv.title === "New chat") return;
@@ -1592,7 +1596,8 @@ function recogniseOwnSave(conv, row) {
 
 /** The PUT of one conversation (see pushConversation). Never throws. */
 async function _putConversation(conv) {
-  if (!chat.persist || !convPersistable(conv) || conv._meta) return;   // privacy mode, or the chat was deleted, while this waited
+  // privacy mode, or the chat was deleted or is being deleted, while this waited
+  if (!chat.persist || !convPersistable(conv) || conv._meta || _deleting.has(conv.id)) return;
   const edits = _editCount.get(conv) || 0;
   const sent = syncPoint(conv);
   const failed = () => { if (convPersistable(conv)) _saveFailed.add(conv.id); };
@@ -1704,7 +1709,7 @@ function retriesOver(conv) {
  *  asked for, nothing is decided and the save is tried again; one the server
  *  cannot read makes the copy here a conversation of its own too. */
 async function resolveStaleSave(conv, detail) {
-  if (!convPersistable(conv)) return;
+  if (!convPersistable(conv) || _deleting.has(conv.id)) return;
   if (!detail.rev) { settleNotStored(conv, !!detail.deleted); return; }
   if (recogniseOwnSave(conv, detail.row)) { pushConversation(conv); return; }
   let data = null;
@@ -1716,7 +1721,7 @@ async function resolveStaleSave(conv, detail) {
     unreadable = r.status >= 500 ? unreadable + 1 : 0;
     if (r.ok) data = await r.json();
   } catch { /* tried again below */ }
-  if (!convPersistable(conv)) return;
+  if (!convPersistable(conv) || _deleting.has(conv.id)) return;
   if (!data || typeof data !== "object") {
     if (unreadable >= UNREADABLE_AFTER || (unreadable && _index && _index.unreadable.has(conv.id))) {
       keepAsCopy(conv, null);
@@ -1779,6 +1784,8 @@ let _restoredTold = false;
  *  deleted; otherwise its file is missing and it is stored again from this copy,
  *  which is said once. */
 function settleNotStored(conv, deleted, { quiet = false } = {}) {
+  // While a delete of it is out, the answer to that delete decides.
+  if (_deleting.has(conv.id)) return;
   if (deleted) { dropDeletedElsewhere(conv, { quiet }); return; }
   if (conv._meta) {
     // Only its list row is here.
@@ -1897,26 +1904,67 @@ for (const [event, value] of [["beforeunload", true], ["pagehide", true], ["page
   window.addEventListener(event, () => { _leaving = value; });
 }
 
-/** Deletes *conv* from the server store. The server refuses a save of it that
- *  arrives later. The request outlives the page. */
+/** Takes a chat deleted here out of the list, its drafts and its queued
+ *  messages. */
+function removeDeleted(conv) {
+  conv.deleted = true;
+  _deletedHere.add(conv.id);
+  const wasActive = chat.activeId === conv.id;
+  chat.conversations = chat.conversations.filter((c) => c.id !== conv.id);
+  if (wasActive) chat.activeId = chat.conversations[0]?.id || null;
+  chat.queue = chat.queue.filter((q) => q.convId !== conv.id);
+  forgetDrafts([conv.id]);
+  saveConversations();
+  renderConvList();
+  if (wasActive || !chatBusy()) renderChat();
+  processChatQueue();
+}
+
+/** Deletes a chat the user confirmed. A tab-only chat, and any chat in privacy
+ *  mode, leaves the list at once. Any other chat stays listed, and nothing of
+ *  it is written, until the server has answered; when it was not deleted it
+ *  stays as it was. */
+export async function deleteConversation(conv) {
+  if (_deleting.has(conv.id)) return;
+  clearTimeout(_convPushTimers.get(conv.id));
+  _convPushTimers.delete(conv.id);
+  if (conv.tabOnly || chat.privacy) { removeDeleted(conv); return; }
+  // Privacy mode can give a held chat another id while the delete is out.
+  const id = conv.id;
+  _deleting.add(id);
+  renderConvList();
+  const deleted = await deleteConversationRemote(conv);
+  _deleting.delete(id);
+  if (deleted) {
+    _deletedHere.add(id);
+    removeDeleted(conv);
+    return;
+  }
+  // What changed, or had a save waiting, while the delete was out is saved now.
+  const kept = chat.conversations.find((c) => c.id === id);
+  if (kept && kept.unsaved) pushConversation(kept);
+  renderConvList();
+}
+
+/** Asks the server to delete *conv*. The server refuses a save of it that
+ *  arrives later. The request outlives the page. Resolves true when the server
+ *  answered that the chat is deleted or was not stored; false otherwise, after
+ *  saying so unless the page is going away. Never rejects. */
 export async function deleteConversationRemote(conv) {
-  if (!chat.persist) return;
   clearTimeout(_convPushTimers.get(conv.id));
   _convPushTimers.delete(conv.id);
   try {
     const r = await fetch("/api/conversations/" + encodeURIComponent(conv.id), {
-      method: "DELETE", headers: { ...authHeaders(), ...storeHeader(storeTag()) }, keepalive: true,
+      method: "DELETE", headers: { ...authHeaders(), ...storeHeader(storeTag() || conv) }, keepalive: true,
     });
     if (!r.ok) throw new Error("HTTP " + r.status);
+    return true;
   } catch (e) {
     // A page that goes away never learns the answer; the request goes on.
-    if (_leaving) return;
-    // Deleting is privacy-relevant and the UI copy is already gone: a failed
-    // server delete must not pass silently - the server copy would resurrect
-    // on the next load while the user believes it was deleted.
-    _deletedHere.delete(conv.id);
+    if (_leaving) return false;
     toast(t("chat.conv.deleteFailed"), true);
     console.error("conversation delete failed: " + (e && e.message ? e.message : e));
+    return false;
   }
 }
 
@@ -3471,30 +3519,17 @@ export function buildConvItem(conv, snippet) {
 
   const del = el("button", "del", "×");
   del.title = t("chat.conv.delete");
-  const removeConversation = () => {
-    // Marked deleted: pushConversation never writes it again, also not at the
-    // end of a reply still streaming into it.
-    conv.deleted = true;
-    _deletedHere.add(conv.id);
-    clearTimeout(_convPushTimers.get(conv.id));
-    _convPushTimers.delete(conv.id);
-    chat.conversations = chat.conversations.filter((c) => c.id !== conv.id);
-    if (chat.activeId === conv.id) chat.activeId = chat.conversations[0]?.id || null;
-    chat.queue = chat.queue.filter((q) => q.convId !== conv.id);
-    if (!conv.tabOnly) deleteConversationRemote(conv);
-    forgetDrafts([conv.id]);
-    saveConversations();
-    renderConvList();
-    renderChat();
-    processChatQueue();
-  };
+  if (_deleting.has(conv.id)) {
+    item.classList.add("conv-deleting");
+    del.disabled = true;
+  }
   del.onclick = (e) => {
     e.stopPropagation();
     const shown = conv.title && conv.title !== "New chat" ? conv.title : t("chat.conv.newTitle");
     confirmDanger(
       t("chat.conv.deleteConfirm.title", { name: shown }),
       t("chat.conv.deleteConfirm.body"),
-      t("chat.conv.deleteConfirm.confirm"), removeConversation);
+      t("chat.conv.deleteConfirm.confirm"), () => deleteConversation(conv));
   };
   item.appendChild(del);
 
