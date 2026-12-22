@@ -3457,7 +3457,9 @@ def sync_models_dir(prune: Optional[bool] = None, *,
     models_folder.note(_data_folder(), [f for p in listed if p.exists() for f in _model_files(p)])
     from rich.markup import escape
     away = escape(models_folder.not_connected_text(_data_folder()))
-    note = f"{away} {note}".strip()
+    rest = [f"Left from removing a model: {escape(str(p))}"
+            for p in _mm.MODELS_DIR.glob(".????????.rm")]
+    note = " ".join(filter(None, [away, *rest, note]))
 
     return ModelSyncResult(
         added=added, flagged=flagged, restored=restored, pruned=pruned,
@@ -5117,8 +5119,8 @@ def plan_removal(names: Sequence[str], delete_file: Optional[bool] = None,
 
 def _delete_files(target: Path) -> Optional[Path]:
     """Delete the model at *target* with all its files, or none of them: each gets
-    another name first. Raises OSError, with every name put back, when one is in use.
-    Returns a file that could not be deleted after others were, else None."""
+    another name first. Raises OSError, with every name put back, when one is in use; one
+    without an errno names a file that could not get its name back. Returns a file that could not be deleted after others were, else None."""
     aside: list[tuple[Path, Path]] = []
     left: Optional[Path] = None
     try:
@@ -5126,9 +5128,14 @@ def _delete_files(target: Path) -> Optional[Path]:
             q = p.with_name(f".{secrets.token_hex(4)}.rm")
             p.rename(q)
             aside.append((q, p))
-    except OSError:
+    except OSError as in_use:
         for q, p in reversed(aside):
-            q.rename(p)
+            try:
+                q.rename(p)
+            except OSError:
+                left = q
+        if left is not None:
+            raise OSError(f"A file could not get its name back: {left}") from in_use
         raise
     for q, p in aside:
         try:
@@ -5167,7 +5174,8 @@ def remove_models(names: Sequence[str], delete_file: Optional[bool] = None) -> l
                         item = item._replace(error=f"Not all files could be deleted: {left}")
                 except OSError as e:
                     logger.warning("could not delete %s: %s", real, e)
-                    refused = f"Nothing deleted, the file is in use: {real}"
+                    refused = (f"Nothing deleted, the file is in use: {real}"
+                               + ("" if e.errno else f". {e}"))
             if refused is not None:
                 done.append(item._replace(deletes=False, error=refused))
                 continue

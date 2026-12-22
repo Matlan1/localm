@@ -384,6 +384,26 @@ def test_a_split_model_goes_whole_or_not_at_all(tmp_path, use, monkeypatch):
     assert files(own) == set()
 
 
+def test_a_file_that_cannot_get_its_name_back_is_named(tmp_path, use, monkeypatch):
+    own = use(tmp_path / "home")
+    for i in (1, 2):
+        gguf(own / f"Big-Q4-0000{i}-of-00002.gguf")
+    name, real = next(iter(scan())), Path.rename
+
+    def _stuck(self, target):
+        if self.suffix == ".rm" or self.name.startswith("Big-Q4-00002"):
+            raise PermissionError(13, "in use", str(self))
+        return real(self, target)
+    with monkeypatch.context() as m:
+        m.setattr(Path, "rename", _stuck)
+        said = mm.remove_models([name])[0].error
+    left = next(own.glob(".*.rm"))
+    assert said.startswith("Nothing deleted, the file is in use: ")
+    assert said.endswith(f". A file could not get its name back: {left}")
+    assert name in config.load_registry()
+    assert f"Left from removing a model: {left}" in mm.sync_models_dir(backfill_mmproj=False).note
+
+
 def test_a_file_left_after_others_were_deleted_is_said(tmp_path, use, monkeypatch):
     own = use(tmp_path / "home")
     for i in (1, 2):
