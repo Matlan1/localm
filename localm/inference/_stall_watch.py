@@ -335,9 +335,12 @@ class _ThreadCpu:
 
 def _held_text(end: Optional[dict]) -> str:
     """Over which seconds of the stall one thread kept the GIL, from the helper's
-    ``end`` message, as " from X s to Y s of it"; "" when that is not known."""
+    ``end`` message, as " from X s to Y s of it"; that Python kept switching threads
+    when no thread kept it for half of the stall; "" when nothing is known."""
     if not end or end.get("held_to") is None:
         return ""
+    if end["held_to"] - end["held_from"] < 0.5 * (end["gap_s"] - end["held_from"]):
+        return " when it was read; Python kept switching threads"
     return f" from {end['held_from']:.0f} s to {end['held_to']:.0f} s of it"
 
 
@@ -531,7 +534,7 @@ class StallWatch:
 
         The holder is the thread the GIL's own record named (``read``), else the
         thread that used at least half of *away* in CPU time (``cpu``), else
-        nobody: the threads not in a wait are then candidates (``guess``; those
+        nobody: without a helper the threads not in a wait are then candidates (``guess``; those
         that ended since come first, then those on a call known to keep the GIL).
         ``kind``, ``cause``, ``where`` and ``brief`` come from ``_classify``; the
         record also holds the evidence ``_stall_evidence.collect`` read at that
@@ -546,13 +549,14 @@ class StallWatch:
         holder, basis = None, None
         if read and shot["locked"] and shot["holder"] in threads:
             holder, basis = shot["holder"], "read"
-        if holder is None and not read:
+        switching = source == "helper" and not read
+        if source == "after":
             busiest = max(spent, key=lambda t: spent[t], default=None)
             if busiest is not None and spent[busiest] >= 0.5 * away:
                 holder, basis = busiest, "cpu"
         active = [t for t, frames in threads.items() if not _waiting(frames)]
         ended = [t for t in active if cpu_after and t not in cpu_after]
-        if holder is None and not read and active:
+        if holder is None and source == "after" and active:
             active.sort(key=lambda t: (t not in ended, not keeps_gil(threads[t][0])))
             holder, basis = active[0], "guess"
         schedule = self._schedule(away, shot, end)
@@ -569,6 +573,7 @@ class StallWatch:
         evidence = _ev.collect(before=before, at=at, seconds=away, verdict=schedule,
                                server=self._server_activity, gpu=self._gpu.read)
         facts = {"holder": holder, "basis": basis, "busy": busy, "free": read and holder is None,
+                 "switching": switching,
                  "used": used, "ended": holder in ended, "held": _held_text(end),
                  "others": [t for t in active if t not in (holder, self._loop_thread)],
                  "proc_cpu": _ev.process_cpu_between(before, evidence["system"]["after"])}
@@ -603,7 +608,7 @@ class StallWatch:
         ``_gil_stall``), ``busy`` (it used the CPU), ``used`` (its CPU seconds or
         None), ``ended`` (it has ended since), ``held`` (over which time the GIL
         record stood still, as text), ``free`` (the GIL record said that no thread
-        held it), ``others`` (threads not in a wait besides the holder and the
+        held it), ``switching`` (it changed hands during every reading), ``others`` (threads not in a wait besides the holder and the
         event loop thread), ``proc_cpu`` (CPU seconds of the process or None).
 
         * ``system``, cause ``not-scheduled``: the whole process did not run.
@@ -611,6 +616,8 @@ class StallWatch:
           and used the CPU, or did not.
         * ``gil``, cause ``thread-cpu`` also when the likeliest holder has ended
           and the process used at least half of the stall in CPU time.
+        * ``gil``, cause ``switching``: the GIL kept changing hands; no thread is named
+          as the holder.
         * ``gil``, cause ``loop-running``: no holder is known and the event loop
           thread was inside Python code.
         * ``gil``, cause ``unproven-thread``: no holder is known; ``where`` names
@@ -656,6 +663,14 @@ class StallWatch:
                 where += loop_text
             return out("gil", "thread-cpu" if facts["busy"] else "blocked-native", held,
                        where + others, brief)
+        if facts["switching"]:
+            seen = [t for t in ([self._loop_thread] if loop_frames and not loop_idle else [])
+                    + facts["others"]]
+            places = ", ".join(f"{names[t]} in {describe(threads[t])}" for t in seen)
+            return out("gil", "switching", loop_frames,
+                       "Python kept switching between threads while they were read"
+                       + (f": {places}" if places else "") + (loop_text if loop_idle else ""),
+                       ", ".join(names[t] for t in seen[:3]) or "several threads")
         if facts["free"]:
             return out("system", "python-idle", loop_frames,
                        f"no thread held Python when it was read{loop_text}{others}",
@@ -762,6 +777,7 @@ _LOG_TEXT = {
     "thread-cpu": "Python was busy",
     "loop-running": "Python was busy",
     "blocked-native": "a call into native code held Python",
+    "switching": "several threads kept Python busy",
     "unproven-thread": "Python was blocked",
 }
 
@@ -770,6 +786,7 @@ _CAUSE_TEXT = {
     "loop-running": "the event loop thread was running Python code",
     "blocked-native": "a thread waited inside a call that keeps the GIL and does not use the "
                       "CPU; the process itself kept running",
+    "switching": "several threads ran Python code in turn; none kept the GIL",
     "unproven-thread": "a thread outside a wait is the likeliest GIL holder; nothing "
                        "proved it",
     "not-scheduled": "the whole process was not scheduled (the PC or the process "

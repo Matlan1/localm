@@ -47,11 +47,12 @@ def _watch() -> sw.StallWatch:
 
 def _classify(threads: dict, *, holder=None, basis=None, busy=False, used=None, held="",
               free=False, ended=False, others=(), seconds=14.7, schedule=None, loop=LOOP,
-              proc_cpu=None) -> dict:
+              proc_cpu=None, switching=False) -> dict:
     w = sw.StallWatch(threshold=10.0, heartbeat_gap=lambda: None, loop_thread=loop)
     entries = sw.thread_entries(threads, loop, {t: (f"t{t:x}", False) for t in threads})
     facts = {"holder": holder, "basis": basis, "busy": busy, "used": used, "held": held,
-             "free": free, "ended": ended, "others": list(others), "proc_cpu": proc_cpu}
+             "free": free, "ended": ended, "others": list(others), "proc_cpu": proc_cpu,
+             "switching": switching}
     return w._classify(threads, entries, facts, seconds=seconds, schedule=schedule)
 
 
@@ -131,6 +132,25 @@ def test_a_process_that_was_not_scheduled_is_a_system_stall_whatever_python_was_
                             basis=basis, used=0.0, schedule=STOPPED)
             assert (rec["kind"], rec["cause"]) == ("system", "not-scheduled")
             assert "was not scheduled for about 9.8 s" in rec["where"]
+
+
+def test_no_thread_is_blamed_when_python_kept_switching():
+    rec = _classify({LOOP: IDLE_LOOP, WORKER: NATIVE_CALL, OTHER: BUSY_LOOP}, switching=True,
+                    others=[WORKER, OTHER], schedule=RAN)
+    assert (rec["kind"], rec["cause"]) == ("gil", "switching")
+    assert rec["where"].startswith("Python kept switching between threads")
+    assert "t31bc in localm/native_call.py:12" in rec["where"] and "t49f8 in" in rec["where"]
+    assert "held" not in rec["where"]
+
+
+@pytest.mark.parametrize("held, words", [
+    ((2.0, 14.0), " from 2 s to 14 s of it"),
+    ((6.0, 7.0), " when it was read; Python kept switching threads"),
+])
+def test_how_long_python_was_held_or_that_it_kept_switching(held, words):
+    end = {"held_from": held[0], "held_to": held[1], "gap_s": 14.7}
+    assert sw._held_text(end) == words
+    assert sw._held_text(None) == sw._held_text({"held_to": None}) == ""
 
 
 def test_a_free_gil_is_a_system_stall():

@@ -146,6 +146,32 @@ def test_every_stack_is_read_as_python_itself_reports_it(link):
     assert all(read[i]["native"] == natives[i] for i in idents)
 
 
+def test_the_helper_is_a_recorded_process_of_this_install(link, monkeypatch):
+    """An update started elsewhere finds it as a helper of its server. On Linux it
+    is no child of the server, so an in-place restart leaves no zombie."""
+    from localm import procs
+    from localm.updater_handoff import SERVER_OWNED
+    if procs.current() is None:
+        pytest.skip(f"this checkout keeps no process records: {procs.problem()}")
+    one = link()
+    assert _ready(one), one.reason
+    entry = next((e for e in procs.list() if e.pid == one.pid), None)
+    assert entry is not None and entry.purpose == "freeze helper" and entry.recorded
+    assert entry.parent == procs.current().key and entry.purpose in SERVER_OWNED
+    if sys.platform == "linux":
+        assert os.getsid(one.pid) == one.pid
+        with pytest.raises(ChildProcessError):
+            os.waitpid(one.pid, os.WNOHANG)
+
+
+def test_without_a_way_to_read_from_outside_nothing_is_started(link, monkeypatch):
+    """macOS."""
+    monkeypatch.setattr(sl.sys, "platform", "darwin")
+    one = link()
+    assert one.pid is None and not one.ready
+    assert "cannot be read from outside on this system" in one.reason
+
+
 def test_the_helper_starts_reads_and_ends_with_its_server_side(link):
     one = link()
     assert _ready(one), one.reason

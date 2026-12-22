@@ -17,10 +17,14 @@ and ``switch_number`` are the same is true for every thread but the last
 holder. The last holder's stack is read twice and reported as moving when the
 two differ.
 
+Its first message is ``pid``; the server answers with ``hello`` once this process
+may read it. On Linux it is started with ``--detach``: it then leaves the process
+the server started, which ends at once, and runs in a session of its own.
+
 Messages are one JSON object per line. From the server: ``hello`` (see
 ``Watcher.hello``), then ``beat``, ``busy``, ``idle``, ``resumed``, ``names`` and
 ``stop``. To the server: ``ready`` or ``unavailable`` with a reason, ``alive``
-after every fifth beat, ``snapshot`` during a freeze and ``end`` after
+after every tenth beat, ``snapshot`` during a freeze and ``end`` after
 ``resumed``. The end of standard input ends this process.
 """
 
@@ -48,7 +52,7 @@ TRIES = 5
 STEP_S = 0.25
 
 #: Beats between two ``alive`` answers.
-ALIVE_EVERY = 5
+ALIVE_EVERY = 10
 
 _PTR = C.c_void_p
 _SSIZE = C.c_ssize_t
@@ -753,6 +757,7 @@ def main() -> None:
     if sys.platform == "win32":
         _normal_memory_priority()
     outbox: queue.Queue = queue.Queue()
+    outbox.put({"t": "pid", "pid": os.getpid()})
 
     def write() -> None:
         out = sys.stdout.buffer
@@ -771,5 +776,14 @@ def main() -> None:
     os._exit(0)
 
 
+def detach() -> None:
+    """Go on in a new process with a session of its own and end this one."""
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+
+
 if __name__ == "__main__":
+    if "--detach" in sys.argv[1:]:
+        detach()
     main()

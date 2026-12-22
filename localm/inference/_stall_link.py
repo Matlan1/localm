@@ -12,6 +12,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -22,17 +23,13 @@ from localm.debuglog import logger
 from localm.inference._stall_helper import ALIVE_EVERY
 
 #: Beats sent without any answer after which the helper counts as not responding.
-_SILENT_BEATS = 4 * ALIVE_EVERY
+_SILENT_BEATS = 2 * ALIVE_EVERY
 
 #: Seconds before a helper that ended or did not answer is started again.
 _RESTART_AFTER_S = 600.0
 
 #: Seconds the helper gets for its start check.
 _START_S = 20.0
-
-#: Holds the pid of the running helper across an in-place restart (POSIX), so
-#: the new process can take the exit status of the helper the old one started.
-_PID_ENV = "LOCALM_FREEZE_HELPER_PID"
 
 _PR_SET_PTRACER = 0x59616D61
 
@@ -66,16 +63,29 @@ def _let_read(pid: int) -> None:
                          ctypes.get_errno())
 
 
-def _reap_previous() -> None:
-    """Take the exit status of a helper this process started before it restarted
-    in place."""
-    pid = os.environ.pop(_PID_ENV, "")
-    if sys.platform == "win32" or not pid.isdecimal():
+def _end(pid: int, entry) -> None:
+    """End the helper *pid*, which is no child of this process, unless its process
+    record *entry* says that this pid is another process by now."""
+    from localm import procs
+    if entry is not None and not procs.alive(entry):
         return
     try:
-        os.waitpid(int(pid), os.WNOHANG)
-    except OSError:
-        return  # not a child of this process: nothing to take
+        os.kill(pid, signal.SIGKILL)  # type: ignore[attr-defined]
+    except ProcessLookupError:
+        return  # it has ended
+    except OSError as e:
+        logger.debug("freeze helper: pid %s could not be ended: %s", pid, e)
+
+
+def _gone(pid: int, wait_s: float) -> bool:
+    """Whether process *pid* has ended, waiting up to *wait_s* for it."""
+    from localm.instances import pid_alive
+    end = time.monotonic() + wait_s
+    while pid_alive(pid):
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.02)
+    return True
 
 
 class _Canary:
@@ -129,45 +139,58 @@ class HelperLink:
         self._silent = 0
         self._started = 0.0
         self._names: Optional[list] = None
-
-    @property
-    def pid(self) -> Optional[int]:
-        """The helper's process id, None when none runs."""
-        return self._proc.pid if self._proc is not None else None
+        self._entry = None
+        #: The helper's process id, None when none runs or it has not said it yet.
+        self.pid: Optional[int] = None
 
     # -- lifetime ------------------------------------------------------------ #
 
     def start(self, names: dict) -> None:
-        """Start a helper and send it what it needs for its start check, *names*
-        being ``{native id: (name, daemon)}`` of the running threads. Its answer comes
-        through ``receive``. Never raises."""
+        """Start a helper, *names* being ``{native id: (name, daemon)}`` of the running
+        threads. ``receive`` takes its first message, sends it what its start check
+        needs and takes the result. Never raises."""
         self._started = time.monotonic()
         self._out, self._in, self._silent, self.ready = b"", b"", 0, False
         if sys.platform != "win32" and not sys.platform.startswith("linux"):
             self.reason = "the server's threads cannot be read from outside on this system"
             return
         try:
-            _reap_previous()
             if self._file_of is not None and self._file is None:
                 self._file = str(self._file_of())
-            from localm import procs
             python = _interpreter()
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                   "_stall_helper.py")
-            self._proc = procs.start(
-                [python, "-I", "-S", script], purpose="freeze helper",
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                bufsize=0, cwd=os.path.dirname(os.path.abspath(python)),
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            options: dict = {
+                "stdin": subprocess.PIPE, "stdout": subprocess.PIPE,
+                "stderr": subprocess.DEVNULL, "bufsize": 0,
+                "cwd": os.path.dirname(os.path.abspath(python))}
+            if sys.platform == "win32":
+                from localm import procs
+                self._proc = procs.start([python, "-I", "-S", script], purpose="freeze helper",
+                                         creationflags=subprocess.CREATE_NO_WINDOW, **options)
+            else:
+                self._proc = subprocess.Popen([python, "-I", "-S", script, "--detach"],
+                                              **options)
             os.set_blocking(self._proc.stdin.fileno(), False)
             os.set_blocking(self._proc.stdout.fileno(), False)
-            if sys.platform != "win32":
-                os.environ[_PID_ENV] = str(self._proc.pid)
-            _let_read(self._proc.pid)
-            self._canary = _Canary()
-            canary = self._canary.start()
             self._names = _name_rows(names)
             self.reason = "the freeze helper is still starting"
+        except Exception as e:
+            logger.debug("freeze helper: start failed", exc_info=True)
+            self._drop(f"the freeze helper could not be started ({type(e).__name__}: {e})")
+
+    def _greet(self, pid: int) -> None:
+        """The helper runs as process *pid*: record it, let it read this process and
+        send it what its start check needs."""
+        try:
+            if sys.platform != "win32":
+                from localm import procs
+                self._proc.wait(5.0)   # the process that started it ends at once
+                self._entry = procs.record(pid, purpose="freeze helper")
+            self.pid = pid
+            _let_read(pid)
+            self._canary = _Canary()
+            canary = self._canary.start()
             self._send({"t": "hello", "pid": os.getpid(), "interp": _interpreter_state(),
                         "interval_us": round(sys.getswitchinterval() * 1e6),
                         "version": list(sys.version_info[:2]), "threshold": self._threshold,
@@ -194,6 +217,12 @@ class HelperLink:
                 pipe.close()
             except OSError:
                 logger.debug("freeze helper: a pipe did not close", exc_info=True)
+        pid, entry = self.pid, self._entry
+        self.pid = self._entry = None
+        if sys.platform != "win32" and pid is not None:
+            if not _gone(pid, 1.0):
+                _end(pid, entry)
+            return
         try:
             proc.wait(1.0)
         except subprocess.TimeoutExpired:
@@ -202,8 +231,6 @@ class HelperLink:
                 proc.wait(1.0)
             except subprocess.TimeoutExpired:
                 logger.debug("freeze helper: pid %s has not ended yet", proc.pid)
-        if sys.platform != "win32":
-            os.environ.pop(_PID_ENV, None)
 
     def close(self) -> None:
         """Tell the helper that the server stops as intended, and end it."""
@@ -282,7 +309,9 @@ class HelperLink:
     def _take(self, message: dict, out: list) -> None:
         self._silent = 0
         kind = message.get("t")
-        if kind == "ready":
+        if kind == "pid":
+            self._greet(message["pid"])
+        elif kind == "ready":
             self.ready, self.reason = True, ""
             if self._canary is not None:
                 self._canary.stop()
