@@ -1,0 +1,315 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The server's side of the freeze helper (``_stall_helper.py``): starts it,
+gives it the server's sign of life and takes what it read.
+
+Every method is called by the stall watch's keeper thread and none of them
+waits for the helper longer than its own *timeout*. When there is no working
+helper ``ready`` is False and ``reason`` says why.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from typing import Callable, Optional
+
+from localm.debuglog import logger
+from localm.inference._stall_helper import ALIVE_EVERY
+
+#: Beats sent without any answer after which the helper counts as not responding.
+_SILENT_BEATS = 4 * ALIVE_EVERY
+
+#: Seconds before a helper that ended or did not answer is started again.
+_RESTART_AFTER_S = 600.0
+
+#: Seconds the helper gets for its start check.
+_START_S = 20.0
+
+#: Holds the pid of the running helper across an in-place restart (POSIX), so
+#: the new process can take the exit status of the helper the old one started.
+_PID_ENV = "LOCALM_FREEZE_HELPER_PID"
+
+_PR_SET_PTRACER = 0x59616D61
+
+
+def _interpreter() -> str:
+    """The plain Python the helper runs on: the base interpreter on Windows."""
+    if sys.platform == "win32":
+        from localm._mp_spawn import real_base_python
+        base = real_base_python()
+        if base is not None:
+            return str(base)
+        other = getattr(sys, "_base_executable", None)
+        if other and os.path.isfile(other):
+            return other
+    return sys.executable
+
+
+def _interpreter_state() -> int:
+    """The address of this process's main ``PyInterpreterState``."""
+    api = ctypes.PyDLL("python", handle=ctypes.pythonapi._handle)
+    api.PyInterpreterState_Main.restype = ctypes.c_void_p
+    return api.PyInterpreterState_Main() or 0
+
+
+def _let_read(pid: int) -> None:
+    """Allow process *pid* to read this one where Linux asks for it (Yama)."""
+    if sys.platform.startswith("linux"):
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(_PR_SET_PTRACER, ctypes.c_ulong(pid), 0, 0, 0) != 0:
+            logger.debug("freeze helper: PR_SET_PTRACER is not available here (errno %s)",
+                         ctypes.get_errno())
+
+
+def _reap_previous() -> None:
+    """Take the exit status of a helper this process started before it restarted
+    in place."""
+    pid = os.environ.pop(_PID_ENV, "")
+    if sys.platform == "win32" or not pid.isdecimal():
+        return
+    try:
+        os.waitpid(int(pid), os.WNOHANG)
+    except OSError:
+        return  # not a child of this process: nothing to take
+
+
+class _Canary:
+    """A thread parked in a known place while the helper checks that it reads
+    this Python correctly."""
+
+    def __init__(self) -> None:
+        self._release = threading.Event()
+        self._thread = threading.Thread(target=self._outer, daemon=True,
+                                        name="localm-freeze-check")
+
+    def _outer(self) -> None:
+        self._inner()
+
+    def _inner(self) -> None:
+        self._release.wait(_START_S * 2)
+
+    def start(self) -> dict:
+        """Start and return ``{"ident", "frames"}`` once the thread stands still."""
+        from localm.inference._stall_watch import live_frames
+        self._thread.start()
+        before: list = []
+        for _ in range(200):
+            now = [list(f) for f in live_frames().get(self._thread.ident, [])]
+            if now and now == before and now[0][2] == "wait":
+                break
+            before = now
+            time.sleep(0.01)
+        return {"ident": self._thread.ident, "frames": before}
+
+    def stop(self) -> None:
+        self._release.set()
+
+
+class HelperLink:
+    """One freeze helper at a time. *threshold* and *poll* are the stall watch's
+    seconds, *loop_thread* the event loop thread's ident, *file* returns the path
+    the helper writes its snapshots to and is None when nothing may be written."""
+
+    def __init__(self, *, threshold: float, poll: float, loop_thread: Optional[int],
+                 file: Optional[Callable[[], object]] = None) -> None:
+        self.ready = False
+        self.reason = "the freeze helper has not started yet"
+        self._threshold, self._poll = threshold, poll
+        self._loop, self._file_of = loop_thread, file
+        self._file: Optional[str] = None
+        self._proc: Optional[subprocess.Popen] = None
+        self._canary: Optional[_Canary] = None
+        self._out = b""
+        self._in = b""
+        self._silent = 0
+        self._started = 0.0
+        self._names: Optional[list] = None
+
+    @property
+    def pid(self) -> Optional[int]:
+        """The helper's process id, None when none runs."""
+        return self._proc.pid if self._proc is not None else None
+
+    # -- lifetime ------------------------------------------------------------ #
+
+    def start(self, names: dict) -> None:
+        """Start a helper and send it what it needs for its start check, *names*
+        being ``{native id: (name, daemon)}`` of the running threads. Its answer comes
+        through ``receive``. Never raises."""
+        self._started = time.monotonic()
+        self._out, self._in, self._silent, self.ready = b"", b"", 0, False
+        if sys.platform != "win32" and not sys.platform.startswith("linux"):
+            self.reason = "the server's threads cannot be read from outside on this system"
+            return
+        try:
+            _reap_previous()
+            if self._file_of is not None and self._file is None:
+                self._file = str(self._file_of())
+            from localm import procs
+            python = _interpreter()
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  "_stall_helper.py")
+            self._proc = procs.start(
+                [python, "-I", "-S", script], purpose="freeze helper",
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                bufsize=0, cwd=os.path.dirname(os.path.abspath(python)),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            os.set_blocking(self._proc.stdin.fileno(), False)
+            os.set_blocking(self._proc.stdout.fileno(), False)
+            if sys.platform != "win32":
+                os.environ[_PID_ENV] = str(self._proc.pid)
+            _let_read(self._proc.pid)
+            self._canary = _Canary()
+            canary = self._canary.start()
+            self._names = _name_rows(names)
+            self.reason = "the freeze helper is still starting"
+            self._send({"t": "hello", "pid": os.getpid(), "interp": _interpreter_state(),
+                        "interval_us": round(sys.getswitchinterval() * 1e6),
+                        "version": list(sys.version_info[:2]), "threshold": self._threshold,
+                        "poll": self._poll, "file": self._file, "loop": self._loop,
+                        "names": self._names, "canary": canary})
+        except Exception as e:
+            logger.debug("freeze helper: start failed", exc_info=True)
+            self._drop(f"the freeze helper could not be started ({type(e).__name__}: {e})")
+
+    def _drop(self, reason: str) -> None:
+        """End the helper and keep *reason*; logged at WARNING once per cause."""
+        if self.reason != reason:
+            logger.warning("stall watch: a server freeze is recorded only after it ends: %s",
+                           reason)
+        self.ready, self.reason = False, reason
+        if self._canary is not None:
+            self._canary.stop()
+            self._canary = None
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        for pipe in (proc.stdin, proc.stdout):
+            try:
+                pipe.close()
+            except OSError:
+                logger.debug("freeze helper: a pipe did not close", exc_info=True)
+        try:
+            proc.wait(1.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(1.0)
+            except subprocess.TimeoutExpired:
+                logger.debug("freeze helper: pid %s has not ended yet", proc.pid)
+        if sys.platform != "win32":
+            os.environ.pop(_PID_ENV, None)
+
+    def close(self) -> None:
+        """Tell the helper that the server stops as intended, and end it."""
+        self._send({"t": "stop"})
+        self.reason = "the stall watch was stopped"
+        self._drop(self.reason)
+
+    # -- messages ------------------------------------------------------------ #
+
+    def _send(self, message: dict) -> None:
+        """Queue *message* and write what the pipe takes; the rest follows with
+        the next message."""
+        if self._proc is None:
+            return
+        self._out += json.dumps(message).encode("ascii") + b"\n"
+        fd = self._proc.stdin.fileno()
+        try:
+            while self._out:
+                n = os.write(fd, self._out[:2048])
+                self._out = self._out[n:]
+        except BlockingIOError:
+            if len(self._out) > 1 << 20:
+                self._drop("the freeze helper does not respond")
+        except OSError:
+            self._drop("the freeze helper ended unexpectedly")
+
+    def beat(self, names: dict) -> None:
+        """Give the sign of life, starting the helper again when it is due and
+        noticing one that does not answer."""
+        if self._proc is None:
+            if time.monotonic() - self._started >= _RESTART_AFTER_S:
+                self.start(names)
+            return
+        if not self.ready:
+            if time.monotonic() - self._started > _START_S:
+                self._drop("the freeze helper did not finish its start check")
+            return
+        rows = _name_rows(names)
+        if rows != self._names:
+            self._names = rows
+            self._send({"t": "names", "names": rows})
+        self._silent += 1
+        if self._silent > _SILENT_BEATS:
+            self._drop("the freeze helper does not respond")
+            return
+        self._send({"t": "beat"})
+
+    def busy(self) -> None:
+        """No sign of life is due until the next ``beat``."""
+        self._send({"t": "busy"})
+
+    def resumed(self) -> None:
+        """Ask for the ``end`` message of the freeze that is over; like ``busy``
+        otherwise."""
+        self._send({"t": "resumed"})
+
+    def receive(self) -> list:
+        """The ``snapshot`` and ``end`` messages that have arrived."""
+        out: list = []
+        while self._proc is not None:
+            try:
+                data = os.read(self._proc.stdout.fileno(), 1 << 16)
+            except BlockingIOError:
+                break
+            except OSError:
+                data = b""
+            if not data:
+                self._drop("the freeze helper ended unexpectedly")
+                break
+            self._in += data
+            *lines, self._in = self._in.split(b"\n")
+            for line in lines:
+                self._take(json.loads(line), out)
+        return out
+
+    def _take(self, message: dict, out: list) -> None:
+        self._silent = 0
+        kind = message.get("t")
+        if kind == "ready":
+            self.ready, self.reason = True, ""
+            if self._canary is not None:
+                self._canary.stop()
+                self._canary = None
+            logger.debug("freeze helper: ready (pid %s)", self.pid)
+        elif kind == "unavailable":
+            self._drop(message["reason"])
+        elif kind == "note":
+            logger.warning("freeze helper: %s", message["text"])
+        elif kind in ("snapshot", "end"):
+            out.append(message)
+
+    def wait_end(self, timeout: float) -> tuple:
+        """(snapshot message or None, ``end`` message or None) after ``resumed``,
+        waiting at most *timeout* seconds for the ``end``."""
+        deadline = time.monotonic() + timeout
+        shot = None
+        while True:
+            for message in self.receive():
+                if message["t"] == "snapshot":
+                    shot = message
+                else:
+                    return shot, message
+            if self._proc is None or time.monotonic() >= deadline:
+                return shot, None
+            time.sleep(0.01)
+
+
+def _name_rows(names: dict) -> list:
+    return [[native, name, daemon] for native, (name, daemon) in names.items()]
