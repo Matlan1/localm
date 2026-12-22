@@ -107,7 +107,7 @@ def _reader(monkeypatch, result):
 
 
 def _rm(model, yes=True):
-    args = ["rm", model] + (["--yes"] if yes else [])
+    args = ["rm", model, "--delete-files"] + (["--yes"] if yes else [])
     res = CliRunner().invoke(main, args)
     # rich console word-wraps long lines, so a substring split across the
     # wrap point would never match - collapse whitespace before returning.
@@ -151,7 +151,7 @@ def test_refuses_when_a_running_server_reports_a_hold(home, monkeypatch):
         "file was deleted anyway")
     assert calls == [("http", 8123, "victim")], calls
     assert code != 0
-    assert "Refusing to remove" in output
+    assert "Refusing to delete the files of" in output
     assert "served" in output
 
 
@@ -290,7 +290,7 @@ def test_check_runs_even_without_yes_and_precedes_confirmation(home, monkeypatch
     assert path.exists()
     assert calls == [("http", 8123, "victim")], calls
     assert code != 0
-    assert "Refusing to remove" in output
+    assert "Refusing to delete the files of" in output
     # The confirmation prompt never rendered - the refusal preempted it.
     assert "Continue?" not in output
 
@@ -395,7 +395,7 @@ class TestRmRealHttp:
             "a REAL running server had this model's file loaded over a "
             "REAL socket, and the file was deleted anyway")
         assert code != 0
-        assert "Refusing to remove" in output
+        assert "Refusing to delete the files of" in output
         assert "victim" in output
 
     def test_removes_when_a_real_running_server_positively_rules_itself_out(
@@ -494,7 +494,7 @@ class TestRmIsolatedServer:
             "an --isolated server had this file loaded and `localm rm` "
             "deleted it")
         assert code != 0
-        assert "Refusing to remove" in output
+        assert "Refusing to delete the files of" in output
 
     def test_removes_when_the_isolated_server_rules_itself_out(
             self, home, monkeypatch):

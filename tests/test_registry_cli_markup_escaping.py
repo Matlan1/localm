@@ -310,14 +310,14 @@ class TestRenameModelMarkupEscaping:
 
 class TestRemoveModelMarkupEscaping:
     def test_unknown_name_shows_bracketed_name_verbatim(self, fake_registry, capsys):
-        mm.remove_model(BRACKET_STYLE)
+        mm.remove_model(BRACKET_STYLE, delete_files=True)
         out = capsys.readouterr().out
         assert BRACKET_STYLE in out, f"the unknown name must survive verbatim: {out!r}"
 
     def test_corrupt_entry_shows_bracketed_name_verbatim(self, fake_registry, capsys):
         store, _ = fake_registry
         store[f"corrupt-{BRACKET_DROP}"] = "not-a-dict"
-        mm.remove_model(f"corrupt-{BRACKET_DROP}")
+        mm.remove_model(f"corrupt-{BRACKET_DROP}", delete_files=True)
         out = capsys.readouterr().out
         assert f"corrupt-{BRACKET_DROP}" in out, f"the name must survive verbatim: {out!r}"
 
@@ -326,7 +326,7 @@ class TestRemoveModelMarkupEscaping:
         gguf = _mkfile(models_dir, "shared.gguf")
         store[f"a-{BRACKET_DROP}"] = {"path": str(gguf)}
         store[f"b-{BRACKET_STYLE}"] = {"path": str(gguf)}
-        mm.remove_model(f"a-{BRACKET_DROP}")
+        mm.remove_model(f"a-{BRACKET_DROP}", delete_files=True)
         out = capsys.readouterr().out
         assert f"a-{BRACKET_DROP}" in out, f"the removed name must survive verbatim: {out!r}"
         assert f"b-{BRACKET_STYLE}" in out, (
@@ -336,7 +336,7 @@ class TestRemoveModelMarkupEscaping:
         store, models_dir = fake_registry
         gguf = _mkfile(models_dir, f"del-{BRACKET_DROP}.gguf")
         store["m"] = {"path": str(gguf)}
-        mm.remove_model("m")
+        mm.remove_model("m", delete_files=True)
         out = capsys.readouterr().out
         assert f"del-{BRACKET_DROP}.gguf" in out, (
             f"the deleted file's path must survive verbatim: {out!r}")
@@ -344,7 +344,7 @@ class TestRemoveModelMarkupEscaping:
     def test_final_removed_message_shows_bracketed_name_verbatim(self, fake_registry, capsys):
         store, models_dir = fake_registry
         store[f"m-{BRACKET_STYLE}"] = {"path": str(_mkfile(models_dir, "m.gguf"))}
-        mm.remove_model(f"m-{BRACKET_STYLE}")
+        mm.remove_model(f"m-{BRACKET_STYLE}", delete_files=True)
         out = capsys.readouterr().out
         assert f"m-{BRACKET_STYLE}" in out, f"the name must survive verbatim: {out!r}"
 

@@ -542,7 +542,7 @@ class TestIsOwnedModelPathIsTheSingleDefinition:
         owned.write_bytes(b"GGUF")
         _mm.save_registry({"mine": {"path": str(owned), "source": "local",
                                     "model_type": "llm"}})
-        reg.remove_model("mine")
+        reg.remove_model("mine", delete_files=True)
         assert owned in seen, "remove_model must decide ownership via the shared helper"
 
 
@@ -565,7 +565,7 @@ class TestRemoveModelDeleteGate:
 
         _mm.save_registry({"evil": {"path": poisoned, "source": "local",
                                     "model_type": "llm"}})
-        reg.remove_model("evil")
+        reg.remove_model("evil", delete_files=True)
 
         assert victim.exists(), "remove_model deleted outside <data dir>/models"
         assert (victim / "keepme.txt").read_text() == "do not delete"
@@ -592,7 +592,7 @@ class TestRemoveModelDeleteGate:
 
         _mm.save_registry({"old": {"path": str(target), "source": "local",
                                    "model_type": "llm"}})
-        reg.remove_model("old")
+        reg.remove_model("old", delete_files=True)
 
         assert target.exists(), "deleted a file in a sibling prefix directory"
         assert "old" not in _mm.load_registry()
@@ -606,7 +606,7 @@ class TestRemoveModelDeleteGate:
 
         _mm.save_registry({"root": {"path": str(home / "models"), "source": "local",
                                     "model_type": "llm"}})
-        reg.remove_model("root")
+        reg.remove_model("root", delete_files=True)
 
         assert (home / "models" / "sentinel").exists()
 
@@ -621,7 +621,7 @@ class TestRemoveModelDeleteGate:
         owned.write_bytes(b"GGUF")
         _mm.save_registry({"mine": {"path": str(owned), "source": "local",
                                     "model_type": "llm"}})
-        reg.remove_model("mine")
+        reg.remove_model("mine", delete_files=True)
 
         assert not owned.exists(), "an owned model under <data dir>/models must be deleted"
         assert "mine" not in _mm.load_registry()
@@ -814,6 +814,6 @@ def test_rm_deletes_a_model_folder_holding_read_only_files(home, monkeypatch):
     locked.write_bytes(b"x")
     os.chmod(locked, stat.S_IREAD)
     _mm.save_registry({"cloned": {"path": str(folder), "source": "local", "model_type": "llm"}})
-    reg.remove_model("cloned")
+    reg.remove_model("cloned", delete_files=True)
     assert not folder.exists()
     assert "cloned" not in _mm.load_registry()

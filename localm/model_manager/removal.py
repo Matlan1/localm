@@ -275,7 +275,7 @@ def plan(names: Iterable[str], reg: Optional[dict] = None,
     selected = {n for n, _e, _p in rows} | set(also)
     others = _Others(reg, selected)
     out = RemovalPlan([])
-    seen: set = set()
+    seen: set = set()          # files an earlier model of the selection has
     wants: dict = {}           # projector -> the plans of its models
     for name, entry, kept_at in rows:
         m = ModelPlan(name, CORRUPT, listed=name in reg,
@@ -307,9 +307,9 @@ def plan(names: Iterable[str], reg: Optional[dict] = None,
             MISSING if not real.exists() else deletable(real))
         if m.entry.get("model_type") == "mmproj":
             m.projector_of = others.using_projector(real)
-        if m.outcome == DELETE and _norm(real) not in seen:
-            m.files = _items(paths)
-        seen.add(_norm(real))
+        if m.outcome == DELETE:
+            m.files = _items(f for f in paths if _norm(f) not in seen)
+            seen.update(map(_norm, paths))
         proj = _projector(m.entry, real)
         if proj is not None and _norm(proj) != _norm(real) and proj.is_file():
             m.projector = proj
@@ -442,28 +442,34 @@ def remove(names: Iterable[str], *, delete_files: bool = False,
         raise PlanChanged("The model files or names changed since this was shown. Nothing was "
                           "removed; look at it again.")
     done = Removed()
+    going = [proj for proj in p.projectors if _projector_goes(p, proj, delete_files)]
     units: dict = {}
     for m in p.models:
+        if m.path is not None and any(_norm(m.path.resolve()) == _norm(proj) for proj in going):
+            continue
         k = _norm(m.path) if m.path is not None else f"\\0{m.name}"
         units.setdefault(k, []).append(m)
     for models in units.values():
         try:
             if delete_files and models[0].outcome == DELETE:
-                _delete_unit(models, done, names)
+                _delete_unit(models, done, p)
             else:
                 _unlist_unit(models, done)
         except (RemovalError, OSError, TimeoutError) as e:
             done.failed.extend((m.name, str(e)) for m in models)
-    _delete_projectors(p, done, delete_files)
+    for proj in going:
+        _delete_projector(proj, p, done)
     return done
 
 
-def _delete_unit(models: list, done: Removed, selected: list) -> None:
+def _delete_unit(models: list, done: Removed, whole: RemovalPlan) -> None:
     from .registry import _removal_refused
     real = models[0].path.resolve()
     was_folder = real.is_dir()
     names = {m.name for m in models}
     items = [f for m in models for f in m.files]
+    elsewhere = {_norm(f.path) for m in whole.models if m.name not in names for f in m.files}
+    selected = [m.name for m in whole.models]
 
     with ExitStack() as locks:
         _locks([real, *(i.path for i in items if not was_folder)], locks)
@@ -474,9 +480,11 @@ def _delete_unit(models: list, done: Removed, selected: list) -> None:
 
         def _check(reg: dict) -> None:
             now = plan([m.name for m in models], reg, selected)
-            if any(m.outcome != DELETE for m in now.models) or (
-                    {(_norm(f.path), f.size, f.mtime_ns) for m in now.models for f in m.files}
-                    != {(_norm(f.path), f.size, f.mtime_ns) for f in items}):
+            there = {(_norm(f.path), f.size, f.mtime_ns) for m in now.models for f in m.files
+                     if _norm(f.path) not in elsewhere}
+            if (there != {(_norm(f.path), f.size, f.mtime_ns) for f in items}
+                    or any(m.outcome not in ((DELETE,) if items else (DELETE, MISSING))
+                           for m in now.models)):
                 raise PlanChanged("The model files or names changed meanwhile. Nothing was deleted.")
 
         def _commit(reg: dict) -> None:
@@ -514,28 +522,31 @@ def _unlist_unit(models: list, done: Removed) -> None:
         _drop_copies(first.path)
 
 
-def _delete_projectors(p: RemovalPlan, done: Removed, delete_files: bool) -> None:
-    """Delete each projector of *p* whose models are all gone: with their files, or, for
-    models outside localm's folder, off the list."""
-    failed = {n for n, _why in done.failed}
-    for proj, items in p.projectors.items():
-        models = [m for m in p.models if m.projector is not None and _norm(m.projector) == _norm(proj)]
-        if any(m.name in failed for m in models) or not all(
-                delete_files if m.outcome in (DELETE, MISSING) else m.outcome == OUTSIDE
-                for m in models):
-            continue
-        items = [i for i in items if os.path.lexists(i.path)]
-        if not items:
-            continue
-        _delete_projector(proj, items, models, done)
+def _users_in(p: RemovalPlan, proj: Path) -> list:
+    return [m for m in p.models if m.projector is not None and _norm(m.projector) == _norm(proj)]
 
 
-def _delete_projector(proj: Path, items: list, models: list, done: Removed) -> None:
-    names = {n for m in models for n in m.projector_names}
-    gone = {m.name for m in models} | names
+def _projector_goes(p: RemovalPlan, proj: Path, delete_files: bool) -> bool:
+    """Whether the projector *proj* of *p* is deleted: with the files of its models, or,
+    for models outside localm's folder, when they leave the list."""
+    return all(delete_files if m.outcome in (DELETE, MISSING) else m.outcome == OUTSIDE
+               for m in _users_in(p, proj))
+
+
+def _delete_projector(proj: Path, p: RemovalPlan, done: Removed) -> None:
+    """Delete the projector *proj* once every model of *p* that uses it is off the list,
+    and take its own names off."""
+    users = {m.name for m in _users_in(p, proj)}
+    names = {n for m in _users_in(p, proj) for n in m.projector_names} | {
+        m.name for m in p.models if m.path is not None and _norm(m.path.resolve()) == _norm(proj)}
+    failed = {n for n, _why in done.failed} & users
+    if failed:
+        done.failed.append((proj.name, "it stays with " + ", ".join(sorted(failed))))
+        return
+    items = [i for i in p.projectors[proj] if os.path.lexists(i.path)]
 
     def _check(reg: dict) -> None:
-        if _Others(reg, gone).using_projector(proj):
+        if _Others(reg, users | names).using_projector(proj):
             raise PlanChanged("another model uses it now")
 
     def _commit(reg: dict) -> None:
@@ -547,7 +558,7 @@ def _delete_projector(proj: Path, items: list, models: list, done: Removed) -> N
             _locks([proj], locks)
             done.freed += _delete(items, _check, _commit)
         done.deleted.extend(i.path for i in items)
-        done.names.extend(n for n in sorted(names) if n not in done.names)
+        done.names.extend(sorted(names))
         _clean_folder(proj, False)
     except (RemovalError, OSError, TimeoutError) as e:
         done.failed.append((proj.name, str(e)))

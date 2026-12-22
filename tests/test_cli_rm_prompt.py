@@ -25,8 +25,8 @@ import localm.model_manager as model_manager
 from localm.cli.models import rm
 from localm.model_manager import is_owned_model_path
 
-_DELETE_TEXT = "PERMANENTLY deletes"
-_KEEP_TEXT = "unregisters the name only"
+_DELETE_TEXT = "its files are deleted"
+_KEEP_TEXT = "leaves the list;"
 
 
 @pytest.fixture
@@ -59,9 +59,9 @@ def _register(home, name: str, path) -> None:
 
 def _run_rm(name: str):
     """Run the real `localm rm <name>`, confirming the prompt. Returns its output."""
-    result = CliRunner().invoke(rm, [name], input="y\n")
+    result = CliRunner().invoke(rm, [name, "--delete-files"], input="y\n")
     assert result.exit_code == 0, result.output
-    return result.output
+    return " ".join(result.output.split())
 
 
 # --------------------------- the shared predicate -------------------------- #
@@ -130,7 +130,7 @@ def test_owned_file_is_announced_as_a_deletion_and_is_deleted(home):
     out = _run_rm("real")
 
     assert _DELETE_TEXT in out, out
-    assert str(target) in out, out
+    assert str(target).replace(" ", "") in out.replace(" ", ""), out
     assert not target.exists()
 
 
@@ -145,7 +145,7 @@ def test_owned_but_already_missing_file_is_not_called_outside_models(home):
 
     assert _DELETE_TEXT not in out, out
     assert _KEEP_TEXT in out, out
-    assert "outside <data dir>/models" not in out, out
+    assert "outside localm's folder" not in out, out
     assert "already missing" in out, out
 
 
@@ -162,5 +162,5 @@ def test_alias_still_wins_over_the_owned_branch(home):
     out = _run_rm("one")
 
     assert _DELETE_TEXT not in out, out
-    assert "still registered as" in out, out
+    assert "still used by two" in out, out
     assert target.exists()

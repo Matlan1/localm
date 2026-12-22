@@ -150,7 +150,7 @@ class TestRemoveModelSplitParts:
         saved = {}
         monkeypatch.setattr(model_manager, "save_registry", saved.update)
 
-        model_manager.remove_model("bigmodel")
+        model_manager.remove_model("bigmodel", delete_files=True)
 
         assert not any(models_dir.glob("*.gguf"))
         assert "bigmodel" not in saved

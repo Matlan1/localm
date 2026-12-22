@@ -88,8 +88,8 @@ CONTRACTS = {
         {"model": _STR},
         None, None),
     "remove_model": (
-        {"model": _STR},
-        ("model",), _DESTRUCTIVE),
+        {"model": _STR, "models": _STR_ARRAY, "delete_files": _BOOL, "preview": _BOOL},
+        None, _DESTRUCTIVE),
     "generate_image": (
         {"prompt": _STR, "output_path": _STR, "negative_prompt": _STR, "seed": _INT,
          "guidance": _NUM, "input_image": _STR, "denoise": _NUM},
@@ -137,7 +137,7 @@ DESCRIPTION_PROMISES = {
     "memory_recall": ("Read-only",),
     "memory_append": ("UNVERIFIED", "never overwrites"),
     "server_activity": ("no server is running", "could not reach it"),
-    "remove_model": ("delete the file",),
+    "remove_model": ("their files stay", "delete_files", "localm's own folder"),
     "uninstall_plugin": ("Uninstall",),
     "setup_embeddings": ("embedding model",),
     "list_model_files": ("fits", "tight", "too-big"),

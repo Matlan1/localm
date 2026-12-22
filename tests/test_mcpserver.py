@@ -2065,13 +2065,17 @@ class TestNewToolCalls:
 
     def test_remove_model(self):
         server, _ = _server()
-        with patch("localm.config.load_registry", return_value={"to-remove": {"path": "x"}}), \
-             patch("localm.model_manager.remove_model") as mock_remove:
+        from localm.model_manager import removal
+        done = removal.Removed(names=["to-remove"], kept=[("to-remove", "x")])
+        with patch("localm.model_manager.removal.plan") as plan, \
+             patch("localm.model_manager.removal.prune_music_conversions"), \
+             patch("localm.model_manager.removal.remove", return_value=done) as mock_remove:
             resp = _req(server, "tools/call",
                         {"name": "remove_model", "arguments": {"model": "to-remove"}})
         assert resp["result"]["isError"] is False
-        assert "removed" in resp["result"]["content"][0]["text"]
-        mock_remove.assert_called_once_with("to-remove")
+        assert "Its files stay: x" in resp["result"]["content"][0]["text"]
+        mock_remove.assert_called_once_with(["to-remove"], delete_files=False,
+                                            expect=plan.return_value.id)
 
     def test_run_doctor(self):
         server, _ = _server()

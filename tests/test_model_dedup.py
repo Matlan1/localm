@@ -406,7 +406,7 @@ class TestRemoveAliasAware:
         f.write_bytes(b"x")
         store["a"] = {"path": str(f.resolve()), "source": "local"}
         store["b"] = {"path": str(f.resolve()), "source": "local"}
-        mm.remove_model("a")
+        mm.remove_model("a", delete_files=True)
         assert f.exists()
         assert "a" not in store
         assert "b" in store
@@ -416,7 +416,7 @@ class TestRemoveAliasAware:
         f = models_dir / "m.gguf"
         f.write_bytes(b"x")
         store["only"] = {"path": str(f.resolve()), "source": "local"}
-        mm.remove_model("only")
+        mm.remove_model("only", delete_files=True)
         assert not f.exists()
         assert store == {}
 
@@ -563,7 +563,7 @@ class TestRegistryRmwAtomicity:
         self._racy_load(mm, store, monkeypatch,
                         {"concurrent": {"path": "x", "source": "local"}})
 
-        mm.remove_model("m")
+        mm.remove_model("m", delete_files=True)
         assert "m" not in store
         assert "concurrent" in store, "lost update: remove clobbered a concurrent write"
 
@@ -608,7 +608,7 @@ class TestMalformedRegistryResilience:
         self._seed(store, tmp_path, bad_key, bad_val)
         # Removing the malformed entry is the CLI recovery path: it just drops
         # the name, no crash, and leaves the good model intact.
-        mm.remove_model(bad_key)
+        mm.remove_model(bad_key, delete_files=True)
         assert bad_key not in store
         assert "good" in store
 
@@ -619,7 +619,7 @@ class TestMalformedRegistryResilience:
         self._seed(store, tmp_path, bad_key, bad_val)
         # A bad SIBLING entry must not block removing a healthy model (the dedup
         # helper find_aliases_by_path iterates every entry).
-        mm.remove_model("good")
+        mm.remove_model("good", delete_files=True)
         assert "good" not in store
 
     @pytest.mark.parametrize("bad_key,bad_val", list(BAD_ENTRIES.items()))

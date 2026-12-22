@@ -5981,18 +5981,19 @@ class _FakeLoadedEngine:
 
 
 def test_remove_route_refuses_a_background_loaded_non_active_model(gui_app, alias_env):
-    """model-b is loaded (resident in VRAM) but model-a is active - the old
-    guard only checked against active_model(), so this DELETE sailed through
-    and remove_model() would unlink the file while _hs._engines still held it
-    open. Drives the REAL _hs._engines module state, the same dict gui_models's
+    """model-b is loaded (resident in VRAM) but model-a is active: deleting its files is
+    refused. Drives the REAL _hs._engines module state, the same dict gui_models's
     per-row "loaded" flag and the production guard both read."""
     from localm import model_manager as mm
     from localm.inference import http_server as hs
 
     app, switched = gui_app
+    mm.MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    owned = mm.MODELS_DIR / "loaded-b.gguf"
+    owned.write_bytes(b"GGUF")
     _seed_registry(mm, {
         "model-a": {"path": "x/a.gguf", "source": "local"},
-        "model-b": {"path": "x/b.gguf", "source": "local"},
+        "model-b": {"path": str(owned), "source": "local"},
     })
     # gui_app's active_model() reads `switched` (defaults to "model-a" when
     # empty) - independent of _hs._engines, exactly like production where
@@ -6005,13 +6006,15 @@ def test_remove_route_refuses_a_background_loaded_non_active_model(gui_app, alia
     hs._engines_lru.append("model-b")
     try:
         with TestClient(app) as client:
-            r = client.post("/api/models/remove", json={"model": "model-b"})
+            r = client.post("/api/models/remove", json={"model": "model-b", "delete_files": True})
+        assert owned.exists()
         assert r.status_code == 409, (
             f"a background-loaded model must be refused, not removed: {r.text}")
         assert "loaded" in r.json()["detail"].lower()
         # untouched: still in the registry
         assert "model-b" in mm.load_registry()
     finally:
+        owned.unlink(missing_ok=True)
         hs._engines.clear()
         hs._engines_lru.clear()
 
@@ -6049,7 +6052,9 @@ def test_remove_route_still_allows_an_unloaded_non_active_model(gui_app, alias_e
             r = client.post("/api/models/remove", json={"model": "model-b"})
         assert r.status_code == 200, r.text
         assert r.json()["job_id"] == "job-test"
-        assert captured["args"] == ["rm", "model-b", "--yes"]
+        assert captured["args"][:2] == ["rm", "--yes"]
+        assert captured["args"][-2:] == ["--", "model-b"]
+        assert "--delete-files" not in captured["args"]
     finally:
         hs._engines.clear()
         hs._engines_lru.clear()

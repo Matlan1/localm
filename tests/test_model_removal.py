@@ -380,6 +380,26 @@ def test_two_models_removed_together_take_their_projector(home):
     assert not proj.exists() and names() == set()
 
 
+def test_a_selection_with_the_projector_itself_takes_everything(home):
+    proj = _vision(home, "q4", "q8")
+    result = rm("proj", "q4", "q8", "--delete-files")
+    assert result.exit_code == 0, result.output
+    assert not proj.exists() and names() == set() and not (home / "models" / "v").exists()
+
+
+def test_a_folder_and_a_file_in_it_are_deleted_together(home):
+    repo = home / "models" / "Repo-GGUF"
+    gguf(repo / "a.gguf")
+    mm._register("Repo", repo)
+    mm._register("a", repo / "a.gguf")
+    for order in (("Repo", "a"), ("a", "Repo")):
+        plan = removal.plan(order)
+        assert sum(len(m.files) for m in plan.models) == 1
+    result = rm("Repo", "a", "--delete-files")
+    assert result.exit_code == 0, result.output
+    assert not repo.exists() and names() == set()
+
+
 def test_a_kept_model_still_needs_its_projector(home):
     proj = _vision(home, "q4", "q8")
     rm("q8")

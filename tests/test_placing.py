@@ -699,7 +699,7 @@ class TestRemovingAModelThatWasBeingReplaced:
     def test_the_replacement_is_settled_first_and_nothing_comes_back(
             self, split, printed, monkeypatch):
         self._killed(split, monkeypatch)
-        assert mm.remove_model("m") is True
+        assert mm.remove_model("m", delete_files=True) is True
         assert placing.unfinished(split.records) == []
         mm.sync_models_dir(backfill_mmproj=False)
         assert split.versions() == [None, None] and mm.load_registry() == {}
@@ -707,24 +707,24 @@ class TestRemovingAModelThatWasBeingReplaced:
     def test_a_folder_too(self, lib, printed):
         _really_killed(lib, _FIRST_IS_ASIDE)
         mm._register("snap", lib.base)
-        assert mm.remove_model("snap") is True
+        assert mm.remove_model("snap", delete_files=True) is True
         assert not lib.base.exists() and placing.unfinished(lib.records) == []
 
     def test_it_is_refused_when_that_fails_or_a_pull_runs(self, split, printed, monkeypatch):
         self._killed(split, monkeypatch)
         before = split.versions()
         with pull_mod._part_lock(split.NAMES[1]):
-            assert mm.remove_model("m") is False
+            assert mm.remove_model("m", delete_files=True) is False
         with monkeypatch.context() as m:
             m.setattr(placing, "_undo_one", _raise_in_use)
-            assert mm.remove_model("m") is False
+            assert mm.remove_model("m", delete_files=True) is False
         assert split.versions() == before and "m" in mm.load_registry()
         assert any("could not be put back" in line for line in printed)
 
     def test_another_model_is_removed_as_ever(self, split, printed, monkeypatch):
         self._killed(split, monkeypatch)
         mm._register("other", _gguf(split.models / "other.gguf"))
-        assert mm.remove_model("other") is True
+        assert mm.remove_model("other", delete_files=True) is True
         assert len(placing.unfinished(split.records)) == 1
 
 

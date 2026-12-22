@@ -467,7 +467,7 @@ class TestAssociation:
 
     def test_removing_the_base_detaches_its_adapters(self, pair):
         mm.attach_adapter("adp", "base", 0.5)
-        mm.remove_model("base")
+        mm.remove_model("base", delete_files=True)
         entry = mm.load_registry()["adp"]
         assert "base" not in entry and "scale" not in entry
         assert entry["model_type"] == "lora"

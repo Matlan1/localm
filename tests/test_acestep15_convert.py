@@ -424,7 +424,7 @@ def test_localm_rm_removes_the_conversion_of_the_model(tmp_path, out_dir, cli_ru
     from localm.cli import main
     monkeypatch.setattr(cfgmod, "load_registry", mm.load_registry)
     mm._register("dit15", folder, "local", model_type="diffusion-unet")
-    result = cli_runner.invoke(main, ["rm", "dit15", "--yes"])
+    result = cli_runner.invoke(main, ["rm", "dit15", "--delete-files", "--yes"])
     assert result.exit_code == 0, result.output
     assert not out.exists() and "converted copy" in result.output
 

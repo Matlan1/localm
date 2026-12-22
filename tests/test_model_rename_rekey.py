@@ -204,9 +204,8 @@ def _register(models_home, entries):
 def gui_client(monkeypatch):
     """The REAL GUI router, and a start_cli that runs the REAL removal.
 
-    Substituting an in-process ``remove_model(name)`` for the spawned
-    ``localm rm <name> --yes`` is faithful: that subprocess does exactly this
-    and nothing else (``--yes`` skips the only other step, the prompt). It is
+    Runs the removal the spawned ``localm rm`` runs, with the names, the
+    ``--delete-files`` flag and the preview id it was given. It is
     also the point of the harness - the property under test is whether the
     user's FILE survives, and a start_cli that merely records its arguments
     could never observe a deletion, so it could never fail on the bug either.
@@ -223,7 +222,10 @@ def gui_client(monkeypatch):
         started.append(list(cli_args))
         args = list(cli_args)
         if args and args[0] == "rm":
-            model_manager.remove_model(args[1])
+            from localm.model_manager import removal
+            split = args.index("--")
+            removal.remove(args[split + 1:], delete_files="--delete-files" in args,
+                           expect=args[args.index("--expect") + 1])
         return _FakeJob()
 
     monkeypatch.setattr("localm.jobmanager.JobManager.start_cli", fake_start_cli)
@@ -259,7 +261,7 @@ def test_remove_refuses_a_model_whose_file_a_live_engine_still_holds(
     hs._engines["old-name"] = _FileEngine("old-name", gguf)
     try:
         with TestClient(app) as client:
-            r = client.post("/api/models/remove", json={"model": "new-name"})
+            r = client.post("/api/models/remove", json={"model": "new-name", "delete_files": True})
         # The FILE is asserted first: the property defended is that the GGUF is
         # still there.
         assert gguf.exists(), (
@@ -291,9 +293,9 @@ def test_remove_still_deletes_an_unloaded_model_for_real(models_home, gui_client
     hs._engines.clear()
     hs._engine = None
     with TestClient(app) as client:
-        r = client.post("/api/models/remove", json={"model": "spare"})
+        r = client.post("/api/models/remove", json={"model": "spare", "delete_files": True})
     assert r.status_code == 200, r.text
-    assert started == [["rm", "spare", "--yes"]]
+    assert [a[:3] + a[-1:] for a in started] == [["rm", "--yes", "--delete-files", "spare"]]
     assert not gguf.exists(), (
         "the harness cannot observe a deletion, so the sibling test's "
         "'file survives' assertion would be vacuous")
@@ -318,9 +320,9 @@ def test_remove_still_allows_an_alias_of_a_loaded_file(models_home, gui_client):
     hs._engines["keeper"] = _FileEngine("keeper", gguf)
     try:
         with TestClient(app) as client:
-            r = client.post("/api/models/remove", json={"model": "spare-name"})
+            r = client.post("/api/models/remove", json={"model": "spare-name", "delete_files": True})
         assert r.status_code == 200, r.text
-        assert started == [["rm", "spare-name", "--yes"]]
+        assert [a[:3] + a[-1:] for a in started] == [["rm", "--yes", "--delete-files", "spare-name"]]
         assert gguf.exists(), "an alias removal must never delete the file"
         reg = config.load_registry()
         assert "keeper" in reg and "spare-name" not in reg
@@ -427,7 +429,7 @@ def test_remove_refuses_when_a_loaded_engines_path_will_not_resolve(
     hs._engines["serving"] = _UnresolvableEngine("serving")
     try:
         with TestClient(app) as client:
-            r = client.post("/api/models/remove", json={"model": "victim"})
+            r = client.post("/api/models/remove", json={"model": "victim", "delete_files": True})
         assert gguf.exists(), (
             "a file was deleted while an engine that could not be ruled out "
             "was loaded")
@@ -459,7 +461,7 @@ def test_remove_refuses_when_a_loaded_engine_has_no_recorded_path(
     hs._engines["pathless"] = pathless
     try:
         with TestClient(app) as client:
-            r = client.post("/api/models/remove", json={"model": "victim"})
+            r = client.post("/api/models/remove", json={"model": "victim", "delete_files": True})
         assert gguf.exists(), (
             "a file was deleted while a loaded engine with no recorded path "
             "was resident - it was never shown to be free of this file")
@@ -498,7 +500,7 @@ def test_remove_refuses_when_the_models_own_path_will_not_resolve(
     hs._engines["serving"] = _FileEngine("serving", models_home / "models" / "other.gguf")
     try:
         with TestClient(app) as client:
-            r = client.post("/api/models/remove", json={"model": "victim"})
+            r = client.post("/api/models/remove", json={"model": "victim", "delete_files": True})
         assert gguf.exists()
         assert started == []
         assert r.status_code == 409, r.text
@@ -608,7 +610,7 @@ def test_loaded_engine_holding_model_file_delegates_to_registry_policy(
         "a marker no inline computation over real paths could produce")
     captured = {}
 
-    def fake_engine_holding_model_file(model, reg, candidates):
+    def fake_engine_holding_model_file(model, reg, candidates, ignore_other_names=False):
         captured["model"] = model
         captured["candidates"] = list(candidates)
         return sentinel

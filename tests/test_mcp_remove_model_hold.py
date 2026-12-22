@@ -102,7 +102,7 @@ def _tools(engines=None):
 
 
 def _remove(tools, model):
-    out = tools["remove_model"]["handler"]({"model": model})
+    out = tools["remove_model"]["handler"]({"model": model, "delete_files": True})
     return out["content"][0]["text"], bool(out.get("isError"))
 
 
@@ -132,7 +132,7 @@ def test_refuses_when_this_process_holds_the_file(home, monkeypatch):
         "the model file was DELETED while an engine in this very process had "
         "it loaded - the download is gone")
     assert is_error
-    assert "Refusing to remove" in text
+    assert "Refusing to delete the files of" in text
     assert "victim" in text
 
 

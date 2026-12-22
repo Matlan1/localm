@@ -249,15 +249,9 @@ def test_removing_a_model_removes_its_repaired_copy(tmp_path, home, monkeypatch)
     src = tmp_path / "m.gguf"
     _build(src, _TENSORS)
     copy = repair.ensure_repaired_copy(src)
-    monkeypatch.setattr(registry._mm, "load_registry", lambda: {"m": {"path": str(src)}})
-    monkeypatch.setattr(registry._mm, "update_registry", lambda fn: None)
-    monkeypatch.setattr(registry, "_entry_path", lambda e: e["path"])
-    monkeypatch.setattr(registry, "find_aliases_by_path", lambda p, r: [])
-    monkeypatch.setattr(registry, "_removal_refused", lambda p: None)
-    monkeypatch.setattr(registry, "is_owned_model_path", lambda p: True)
-    monkeypatch.setattr(registry, "resolve_deletion_target", lambda p: p)
-    assert registry.remove_model("m") is True
-    assert not src.exists() and not copy.path.exists()
+    registry, _reg = _registry_with(monkeypatch, {"m": {"path": str(src)}})
+    assert registry.remove_model("m", delete_files=True) is True
+    assert src.exists() and not copy.path.exists()
 
 
 _MISSING = ("Failed to load model: m.gguf\nllama_model_load: error loading model: tensor "
@@ -647,7 +641,7 @@ def test_removing_a_model_added_in_place_removes_its_cache_copy(store, tmp_path,
     _build(src, _TENSORS)
     copy = repair.ensure_repaired_copy(src)
     registry, reg = _registry_with(monkeypatch, {"m": {"path": str(src)}})
-    assert registry.remove_model("m") is True
+    assert registry.remove_model("m", delete_files=True) is True
     assert src.exists() and not copy.path.exists()
     assert not list(copy.path.parent.glob("*.json")) and "m" not in reg
 
@@ -657,9 +651,9 @@ def test_a_cache_copy_stays_while_another_name_uses_the_file(store, tmp_path, mo
     _build(src, _TENSORS)
     copy = repair.ensure_repaired_copy(src)
     registry, reg = _registry_with(monkeypatch, {"a": {"path": str(src)}, "b": {"path": str(src)}})
-    assert registry.remove_model("a") is True
+    assert registry.remove_model("a", delete_files=True) is True
     assert copy.path.exists()
-    assert registry.remove_model("b") is True
+    assert registry.remove_model("b", delete_files=True) is True
     assert not copy.path.exists()
 
 

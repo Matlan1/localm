@@ -90,9 +90,10 @@ def test_remove_route_accepts_every_non_chat_type(app, home, monkeypatch, model_
 
     monkeypatch.setattr("localm.jobmanager.JobManager.start_cli", fake_start_cli)
     with TestClient(app) as client:
-        r = client.post("/api/models/remove", json={"model": "the-part"})
+        r = client.post("/api/models/remove", json={"model": "the-part", "delete_files": True})
     assert r.status_code == 200, r.text
-    assert captured["args"] == ["rm", "the-part", "--yes"]
+    assert captured["args"][:3] == ["rm", "--yes", "--delete-files"]
+    assert captured["args"][-2:] == ["--", "the-part"]
 
 
 def test_remove_deletes_an_owned_non_chat_file_and_keeps_one_registered_in_place(home, tmp_path):
@@ -107,8 +108,8 @@ def test_remove_deletes_an_owned_non_chat_file_and_keeps_one_registered_in_place
         "owned-vae": {"path": str(owned), "source": "local", "model_type": "vae"},
         "central-clip": {"path": str(external), "source": "local", "model_type": "text-encoder"},
     })
-    remove_model("owned-vae")
-    remove_model("central-clip")
+    remove_model("owned-vae", delete_files=True)
+    remove_model("central-clip", delete_files=True)
     reg = mm.load_registry()
     assert "owned-vae" not in reg and "central-clip" not in reg
     assert not owned.exists(), "a file in the data folder is deleted, as for a chat model"

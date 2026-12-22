@@ -922,22 +922,39 @@ class TestRemove:
         with TestClient(harness.app) as c:
             assert c.post("/api/models/remove", json={"model": "nope"}).status_code == 404
 
-    def test_active_model_is_409(self, harness):
+    def test_deleting_the_files_of_a_loaded_model_is_409(self, harness, monkeypatch):
+        monkeypatch.setattr(_hs, "loaded_engine_holding_model_file",
+                            lambda *a: SimpleNamespace(key="m-b", reason=None))
         with TestClient(harness.app) as c:
-            assert c.post("/api/models/remove", json={"model": "m-a"}).status_code == 409
+            r = c.post("/api/models/remove", json={"model": "m-b", "delete_files": True})
+        assert r.status_code == 409
         assert harness.jobs.cli_calls == []
 
-    def test_loaded_model_is_409(self, harness, engines):
+    def test_a_loaded_or_active_model_leaves_the_list_with_its_files_kept(self, harness, engines):
         engines["m-b"] = FakeEngine(loaded=True)
         with TestClient(harness.app) as c:
-            assert c.post("/api/models/remove", json={"model": "m-b"}).status_code == 409
-        assert harness.jobs.cli_calls == []
+            assert c.post("/api/models/remove", json={"models": ["m-a", "m-b"]}).status_code == 200
+        args = harness.jobs.cli_calls[0][1]
+        assert args[-3:] == ["--", "m-a", "m-b"] and "--delete-files" not in args
+
+    def test_a_preview_that_is_out_of_date_is_409(self, harness):
+        with TestClient(harness.app) as c:
+            r = c.post("/api/models/remove", json={"model": "m-b", "preview_id": "other"})
+            assert r.status_code == 409 and harness.jobs.cli_calls == []
+            shown = c.post("/api/models/remove/preview", json={"models": ["m-b"]}).json()
+            r = c.post("/api/models/remove", json={"model": "m-b", "preview_id": shown["id"]})
+        assert r.status_code == 200
+
+    def test_delete_files_must_be_a_real_boolean(self, harness):
+        with TestClient(harness.app) as c:
+            r = c.post("/api/models/remove", json={"model": "m-b", "delete_files": "no"})
+        assert r.status_code == 422 and harness.jobs.cli_calls == []
 
     def test_a_live_engine_holding_the_file_under_another_name_is_409(self, harness, monkeypatch):
         monkeypatch.setattr(_hs, "loaded_engine_holding_model_file",
-                            lambda model, registry=None: SimpleNamespace(key="alias-of-b", reason=None))
+                            lambda *a: SimpleNamespace(key="alias-of-b", reason=None))
         with TestClient(harness.app) as c:
-            r = c.post("/api/models/remove", json={"model": "m-b"})
+            r = c.post("/api/models/remove", json={"model": "m-b", "delete_files": True})
         assert r.status_code == 409
         assert "alias-of-b" in r.json()["detail"]
 
@@ -945,7 +962,8 @@ class TestRemove:
         with TestClient(harness.app) as c:
             r = c.post("/api/models/remove", json={"model": "m-b"})
         assert r.status_code == 200 and set(r.json()) == {"job_id"}
-        assert harness.jobs.cli_calls[0][:2] == ("remove", ["rm", "m-b", "--yes"])
+        kind, args = harness.jobs.cli_calls[0][:2]
+        assert kind == "remove" and args[:3] == ["rm", "--yes", "--expect"] and args[-2:] == ["--", "m-b"]
 
 
 class TestAlias:

@@ -199,7 +199,7 @@ class TestStoredReferences:
         from localm.config import load_config, update_config
         _add(tmp_path, "orig")
         update_config(lambda c: c.__setitem__("spec_draft_model", "orig"))
-        mm.remove_model("orig")
+        mm.remove_model("orig", delete_files=True)
         assert load_config()["spec_draft_model"] == "orig"
 
     def test_jobs(self, home, tmp_path):
