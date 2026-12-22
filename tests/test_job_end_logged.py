@@ -93,7 +93,9 @@ def test_a_failed_job_logs_a_warning_with_its_outcome_line(caplog, content_on):
 def test_a_job_that_raises_logs_the_exception_as_its_cause(caplog, content_on):
     job, rec = _run(caplog, "music", _raises)
     assert rec.levelno == logging.WARNING
-    assert rec.getMessage() == f"job {job.id} (music) failed: RuntimeError"
+    assert rec.getMessage().startswith(
+        f"job {job.id} (music) failed: RuntimeError at localm/jobmanager.py:")
+    assert SECRET not in rec.getMessage()
     assert _cause_line(caplog, job).getMessage() == (
         f"job {job.id} (music) failure cause: RuntimeError: boom on {SECRET}")
 
@@ -136,16 +138,18 @@ def test_privacy_withholds_the_outcome_line(caplog, content_off):
 def test_privacy_logs_the_exception_type_without_its_message(caplog, content_off):
     job, rec = _run(caplog, "music", _raises)
     assert rec.levelno == logging.WARNING
-    assert rec.getMessage() == (
-        f"job {job.id} (music) failed: RuntimeError (cause withheld in privacy mode)")
+    assert rec.getMessage().startswith(
+        f"job {job.id} (music) failed: RuntimeError at localm/jobmanager.py:")
+    assert rec.getMessage().endswith(" (cause withheld in privacy mode)")
     _no_secret(caplog)
 
 
 def test_without_a_debug_log_the_cause_is_withheld_too(caplog, monkeypatch):
     monkeypatch.setattr(debuglog, "debug_enabled", lambda: False)
     job, rec = _run(caplog, "music", _raises)
-    assert rec.getMessage() == (
-        f"job {job.id} (music) failed: RuntimeError (cause withheld without a debug log)")
+    assert rec.getMessage().startswith(
+        f"job {job.id} (music) failed: RuntimeError at localm/jobmanager.py:")
+    assert rec.getMessage().endswith(" (cause withheld without a debug log)")
     _no_secret(caplog)
 
 

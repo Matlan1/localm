@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import uuid
 import weakref
 from dataclasses import dataclass, field
@@ -467,6 +468,39 @@ def _job_failure_cause(job: Job, err: Optional[BaseException]) -> str:
     return cause
 
 
+# The folder of the localm package.
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _localm_frame(err: BaseException) -> str:
+    """``localm/<file>:<line> in <function>`` of the innermost frame of *err*'s
+    traceback that is localm's own code, or ""."""
+    place = ""
+    inside = os.path.normcase(_PACKAGE_DIR) + os.sep
+    for frame, line in traceback.walk_tb(err.__traceback__):
+        path = os.path.abspath(frame.f_code.co_filename)
+        if os.path.normcase(path).startswith(inside):
+            name = os.path.relpath(path, os.path.dirname(_PACKAGE_DIR)).replace(os.sep, "/")
+            place = f"{name}:{line} in {frame.f_code.co_qualname}"
+    return place
+
+
+def _failure_place(err: BaseException) -> str:
+    """Where *err* was raised, with no message text: "at <frame>" for *err*, and
+    ", caused by <type> at <frame>" for each exception of its cause chain. A
+    part with no localm frame has no "at"."""
+    place = _localm_frame(err)
+    parts = [f"at {place}"] if place else []
+    seen = {id(err)}
+    while True:
+        err = err.__cause__ or (None if err.__suppress_context__ else err.__context__)
+        if err is None or id(err) in seen:
+            return ", ".join(parts)
+        seen.add(id(err))
+        place = _localm_frame(err)
+        parts.append(f"caused by {type(err).__name__}" + (f" at {place}" if place else ""))
+
+
 def log_job_end(job: Job, err: Optional[BaseException] = None) -> None:
     """Log the end of an in-thread (``start_fn``) job to the ``localm`` logger.
     *err* is the exception the job's callback raised, or None.
@@ -477,8 +511,9 @@ def log_job_end(job: Job, err: Optional[BaseException] = None) -> None:
     (``_job_failure_cause``) is the exception message or a line the job
     pushed, and can hold content: a prompt or reply echoed in a line, a file,
     folder, model or collection name, a URL or page title, a server's error
-    text. So the WARNING carries only the exception's type name, when the job
-    raised, and the cause is a second WARNING written as debug-log content
+    text. So the WARNING carries only what holds none: when the job raised, the
+    exception's type name and where it was raised (``_failure_place``), else the
+    phase the job last reported, if any. The cause is a second WARNING written as debug-log content
     (``debuglog.log_content``). When content may not be written there is no
     second line and the WARNING says the cause was withheld: "in privacy mode"
     with the debug log on, "without a debug log" with it off."""
@@ -491,6 +526,16 @@ def log_job_end(job: Job, err: Optional[BaseException] = None) -> None:
     if err is not None and job._outcome != "done":
         line += ": %s"
         args.append(type(err).__name__)
+        place = _failure_place(err)
+        if place:
+            line += " %s"
+            args.append(place)
+    else:
+        with job._sub_lock:
+            phase = (job._last_progress or {}).get("phase")
+        if phase:
+            line += " in phase %s"
+            args.append(phase)
     if not debuglog.log_content("job %s (%s) failure cause: %s", job.id, job.kind,
                                 _job_failure_cause(job, err), level=logging.WARNING):
         line += " (%s)"

@@ -118,6 +118,44 @@ def test_a_failed_jobs_cause(capture):
         assert f"job {job.id} (music) failed: RuntimeError" in seen
 
 
+def test_a_failed_jobs_place_is_reported_and_its_prompt_is_not(capture):
+    from localm import jobmanager
+
+    def fails(job):
+        try:
+            ld.parse_records(None)
+        except AttributeError as cause:
+            raise RuntimeError(f"no answer to {SECRET}") from cause
+
+    jobmanager.JobManager().start_fn("music", fails)
+    deadline = time.monotonic() + 5
+    while SECRET not in capture.log() and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    capture.assert_withheld()
+    for seen in (capture.digest(), capture.activity()):
+        assert "failed: RuntimeError at localm/jobmanager.py:" in seen, seen
+        assert "caused by AttributeError at localm/_log_digest.py:" in seen, seen
+        assert " in parse_records" in seen, seen
+
+
+def test_a_job_that_failed_without_an_exception_names_its_phase(capture):
+    from localm import jobmanager
+
+    def fails(job):
+        job.progress(phase="verify")
+        job.push({"type": "line", "outcome": True, "text": f"no model for {SECRET}"})
+        return False
+
+    job = jobmanager.JobManager().start_fn("pull", fails)
+    deadline = time.monotonic() + 5
+    while SECRET not in capture.log() and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    capture.assert_withheld()
+    assert f"job {job.id} (pull) failed in phase verify" in capture.digest()
+
+
 def _browser_session():
     from localm.browser.session import BrowserSession
     session = BrowserSession.__new__(BrowserSession)
