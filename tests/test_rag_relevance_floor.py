@@ -620,6 +620,18 @@ class TestWordsNoFileHolds:
     def test_a_question_no_file_answers_returns_nothing(self, tmp_path, which, question):
         assert self._bakery(tmp_path, which).query(question, k=4, relevant_only=True) == []
 
+    @pytest.mark.parametrize("question", [
+        "How much money is the almond kringle?",
+        "How many dollars is the almond kringle?",
+    ])
+    def test_much_and_many_are_not_what_a_question_is_about(self, tmp_path, question):
+        coll = self._coll(tmp_path, {
+            "bakery.md": self.BAKERIES["pelican"],
+            "bank.md": "The bank on Elm Street lends money in euro and dollars.",
+            **self.OTHERS})
+        hits = coll.query(question, k=4, relevant_only=True)
+        assert self.BAKERIES["pelican"] in [h["text"] for h in hits]
+
     def test_it_works_in_a_language_the_code_has_no_words_for(self, tmp_path):
         coll = self._coll(tmp_path, {
             "backstube.md": "Die Backstube am Markt verkauft Mandel Kringel und Brot.",
