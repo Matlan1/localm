@@ -879,7 +879,8 @@ class Agent(
         printed as warnings and sent to the event sink as ``info`` events."""
         from ..mcp import register_mcp_tools
         mcp_names, mcp_warnings = register_mcp_tools(
-            hooks.project_dir, servers=hooks.mcp_servers)
+            hooks.project_dir, servers=hooks.mcp_servers,
+            on_exit=self._mcp_server_exited)
         for w in mcp_warnings:
             _agent.print_warning(w, to_stderr=True)
             self._emit("info", text=w)
@@ -888,6 +889,11 @@ class Agent(
                 "EXTERNAL MCP TOOLS (call exactly like built-in tools)\n",
                 mcp_names, _agent.TOOL_REGISTRY)
         return mcp_names
+
+    def _mcp_server_exited(self, message: str) -> None:
+        """Say that one of the session's MCP servers exited on its own."""
+        _agent.print_warning(message, to_stderr=True)
+        self._emit("info", text=message)
 
     def start_deferred_mcp(self) -> list:
         """Start the MCP servers held back because they were not trusted, if

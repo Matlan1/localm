@@ -17,7 +17,12 @@ class StderrTail:
     def __init__(self, proc: subprocess.Popen, maxlines: int = 20) -> None:
         self._lines: collections.deque[str] = collections.deque(maxlen=maxlines)
         self._lock = threading.Lock()
-        threading.Thread(target=self._drain, args=(proc,), daemon=True).start()
+        self._thread = threading.Thread(target=self._drain, args=(proc,), daemon=True)
+        self._thread.start()
+
+    def join(self, timeout: float) -> None:
+        """Wait at most *timeout* seconds for the stream to be read to its end."""
+        self._thread.join(timeout)
 
     def _drain(self, proc: subprocess.Popen) -> None:
         if proc.stderr is None:

@@ -1724,14 +1724,15 @@ def stop_all_live_sessions() -> int:
 
 
 def exit_extra_wait_s() -> float:
-    """The seconds a stop needs beyond ``instances.STOP_TIMEOUT_S`` while coder
-    sessions are live: their lessons are distilled before the model unloads.
-    0.0 with no live session."""
+    """The seconds a stop needs beyond ``instances.STOP_TIMEOUT_S``: the lessons
+    of live coder sessions are distilled before the model unloads, and pooled
+    MCP servers are stopped. 0.0 with neither."""
     with _live_managers_lock:
         managers = list(_live_managers)
+    from .mcp import stop_budget_s
     if not any(m.snapshot() for m in managers):
-        return 0.0
-    return _EXIT_LESSON_BUDGET_S
+        return stop_budget_s()
+    return _EXIT_LESSON_BUDGET_S + stop_budget_s()
 
 
 from localm import instances as _instances  # noqa: E402
@@ -1798,6 +1799,12 @@ def close_all_for_exit(timeout_s: Optional[float] = None,
     except Exception:
         from localm.debuglog import logger
         logger.warning("coder: closing sessions at exit failed", exc_info=True)
+    try:
+        from .mcp import stop_pooled_servers
+        stop_pooled_servers()
+    except Exception:
+        from localm.debuglog import logger
+        logger.warning("coder: stopping MCP servers at exit failed", exc_info=True)
     return closed[0]
 
 

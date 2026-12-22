@@ -429,7 +429,7 @@ def test_mcp_server_that_never_answers_fails_within_the_init_timeout(
         tmp_path, monkeypatch):
     import time
     from localm.plugins.coder import mcp
-    monkeypatch.setattr(mcp, "_INIT_TIMEOUT", 1)
+    monkeypatch.setattr(mcp, "_START_TIMEOUT", 1)
     script = tmp_path / "hung.py"
     script.write_text(_HUNG_MCP_SERVER, encoding="utf-8")
     _write_mcp_config(tmp_path, {

@@ -41,6 +41,7 @@ LOCALM = frozenset({
     "localm/media/acestep_v1/runner.py:V1Runner._spawn:Process",
     "localm/media/sdcpp/runner.py:SdRunner._spawn:Process",
     "localm/plugins/coder/cli/_main.py:_build_backend_gated:Popen",
+    "localm/plugins/coder/mcp_watch.py:Watcher._ensure:Popen",
     "localm/plugins/coder/server.py:ManagedServer.start:Popen",
     "localm/update_mechanism/steps_probe.py:probe:Popen",
     "localm/voice.py:_spawn_worker:Process",
