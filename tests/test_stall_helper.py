@@ -657,6 +657,22 @@ def test_an_answer_is_told_from_an_older_one(monkeypatch):
     assert sent == [{"t": "resumed", "n": 1}] and not batches
 
 
+@pytest.mark.parametrize("line", [b"no json", b"[" * 100_000], ids=["no-json", "deep"])
+def test_a_line_that_cannot_be_read_ends_the_helper_and_not_the_watching(link, line):
+    one = link()
+    assert _ready(one), one.reason
+    one._in = line + b"\n"
+    assert one.ask(5.0) == []
+    assert not one.running and not one.ready
+    assert one.reason == "the freeze helper sent something that cannot be read"
+
+
+def test_the_helper_leaves_out_a_line_it_cannot_read():
+    w = sh.Watcher(lambda message: None)
+    w.feed(["no json", "[" * 100_000, '{"t": "beat"}'])
+    assert [w._inbox.get_nowait() for _ in range(w._inbox.qsize())] == [{"t": "beat"}, None]
+
+
 def test_the_helper_answers_a_question_with_its_number(link):
     one = link()
     assert _ready(one), one.reason

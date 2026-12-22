@@ -516,7 +516,7 @@ class Watcher:
         for line in stream:
             try:
                 message = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(message, dict):
                 self._inbox.put(message)

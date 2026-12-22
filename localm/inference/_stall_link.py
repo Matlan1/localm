@@ -317,7 +317,12 @@ class HelperLink:
             self._in += data
             *lines, self._in = self._in.split(b"\n")
             for line in lines:
-                self._take(json.loads(line), out)
+                try:
+                    message = json.loads(line)
+                except (ValueError, RecursionError):
+                    self._drop("the freeze helper sent something that cannot be read")
+                    return out
+                self._take(message, out)
         return out
 
     def _take(self, message: dict, out: list) -> None:
