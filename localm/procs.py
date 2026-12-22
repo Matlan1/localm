@@ -1478,7 +1478,7 @@ class Descendants:
                 if pid in table and above in table and _proven(above, pid, table):
                     add(pid)
 
-    def doomed(self) -> list:
+    def doomed(self) -> "builtins.list[tuple]":
         """The running members to end: all but a program that was opened for the
         user and what that started. Such a program is, on Windows, one that shows a
         window, and elsewhere one in a session of its own. The root is never spared.
@@ -1523,13 +1523,13 @@ class Descendants:
         processes of this system cannot be listed."""
         import time
         doomed = self.doomed()
-        for key in doomed:
-            _end(Entry(*key, "tool"), False)
+        for pid, start in doomed:
+            _end(Entry(pid, start, "tool"), False)
         if sys.platform == "win32":
             return
         deadline = time.monotonic() + grace
         while time.monotonic() < deadline and any(_state(*k) is True for k in doomed):
             time.sleep(0.02)
-        for key in doomed:
-            if _state(*key) is True:
-                _end(Entry(*key, "tool"), True)
+        for pid, start in doomed:
+            if _state(pid, start) is True:
+                _end(Entry(pid, start, "tool"), True)
