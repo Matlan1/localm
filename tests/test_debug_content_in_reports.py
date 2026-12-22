@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import io
 import logging
 import os
 import time
@@ -257,6 +258,41 @@ def test_indexed_document_names(capture):
     capture.assert_withheld()
 
 
+def test_an_address_inside_a_browser_drivers_error_is_cut_to_its_host(capture):
+    referer = f"https://other.example.net/results?q={SECRET}"
+    _browser_session()._note(f"page failed: referer: {referer}")
+    capture.assert_withheld()
+    assert "referer: other.example.net" in capture.digest()
+
+
+def test_a_grammar_parse_without_content_permission_writes_nothing(capture, monkeypatch):
+    from localm.inference.backends.llamacpp import llama
+
+    monkeypatch.setattr(debuglog, "debug_content_enabled", lambda: False)
+    with llama._grammar_parse_stderr(f"root ::= {SECRET}"):
+        os.write(2, f"parse: error parsing grammar: Undefined rule identifier "
+                    f"'{SECRET}'\n\nroot ::= {SECRET}\n".encode())
+
+    assert SECRET not in capture.log()
+
+
+def test_the_native_grammar_record_is_not_printed_on_the_console(capture, monkeypatch):
+    stream = io.StringIO()
+    monkeypatch.setattr(debuglog.logger, "handlers",
+                        [h for h in debuglog.logger.handlers
+                         if type(h) is not debuglog._OffThreadStreamHandler])
+    monkeypatch.setattr(debuglog, "_stable_console_stream", lambda: stream)
+    debuglog._add_console_handler(logging.DEBUG)
+
+    debuglog.log_native_content(f"Grammar still awaiting trigger after token 7 (`{SECRET}`)")
+    debuglog.logger.debug("an ordinary line")
+    debuglog.drain_debug_log()
+
+    assert SECRET in capture.log()
+    assert "an ordinary line" in stream.getvalue()
+    assert SECRET not in stream.getvalue()
+
+
 # --------------------------------------------------------- the shared filter
 
 def test_only_the_content_is_gone(capture):
@@ -317,15 +353,19 @@ def test_the_grammar_trace_is_not_kept_while_a_privacy_reply_is_queued(
     assert "Grammar still awaiting trigger after token 7" in capture.log()
 
 
-def test_a_grammar_parse_error_keeps_its_reason(capture):
+def test_a_grammar_parse_error_keeps_its_reason_and_the_other_lines(capture):
     from localm.inference.backends.llamacpp import llama
+    grammar = f'root ::= {SECRET}\nrest ::= "x"'
 
-    with llama._grammar_parse_stderr():
+    with llama._grammar_parse_stderr(grammar):
         os.write(2, ("parse: error parsing grammar: expecting name at "
-                     f"{SECRET}\n\n{SECRET}\n").encode())
+                     f"{SECRET}\nrest\n\n{grammar}\n"
+                     "llama_grammar_init_impl: failed to parse grammar\n").encode())
 
     capture.assert_withheld()
-    assert "parse: error parsing grammar: expecting name" in capture.digest()
+    for technical in ("parse: error parsing grammar: expecting name",
+                      "llama_grammar_init_impl: failed to parse grammar"):
+        assert technical in capture.digest(), capture.digest()
 
 
 @pytest.mark.parametrize("line", [
@@ -426,5 +466,9 @@ def test_a_grammar_trace_an_older_version_wrote_is_withheld():
     header = "2026-07-13 15:24:50,000 DEBUG   localm: "
     for trace in ("Grammar still awaiting trigger after token 7 (`%s`)",
                   "Grammar triggered on regex: '%s<tool_call>'"):
-        digest = ld.build_digest(header + SENTINEL + "\n" + trace % SECRET)
-        assert SENTINEL in digest and SECRET not in digest, digest
+        digest = ld.build_digest(
+            header + SENTINEL + "\n" + trace % f"\n{SECRET}\n" + "\n"
+            "CUDA error: out of memory\n" + header + "a later line")
+        assert SECRET not in digest, digest
+        for technical in (SENTINEL, "CUDA error: out of memory", "a later line"):
+            assert technical in digest, digest

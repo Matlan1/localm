@@ -112,26 +112,51 @@ def _quiet_stderr(to_log: bool = True):
             os.close(saved_fd)
 
 
+def _without_grammar(output: str, grammar: str) -> str:
+    """The grammar parser's *output* without the grammar source and without the
+    piece of it an error message quotes: the message keeps its own words, and
+    every other line stays."""
+    source = grammar.replace("\r\n", "\n")
+    start = output.find("error parsing grammar: ")
+    if start >= 0:
+        start += len("error parsing grammar: ")
+        echoed = output.find("\n\n" + source, start)
+        end = len(output) if echoed < 0 else echoed + 2 + len(source)
+        what = re.split(r" at |['\"\n]", output[start:end], maxsplit=1)[0]
+        output = output[:start] + what + output[end:]
+    return output.replace(source, "<grammar>") if source else output
+
+
 @contextlib.contextmanager
-def _grammar_parse_stderr():
-    """Context manager around a native grammar parse: the parser's stderr (its
-    error and the whole grammar source) is kept off the terminal. In the debug
-    log the reason of an error is an ordinary line, and the whole output is
-    chat content (``debuglog.log_content``). Takes ``_stderr_lock`` for the
-    block."""
-    from localm.debuglog import log_content, logger
-    text = ""
+def _grammar_parse_stderr(grammar: str):
+    """Context manager around a native parse of *grammar*: the parser's stderr
+    (its error and the whole grammar source) is kept off the terminal. It is
+    discarded unless ``debug_content_enabled()``; then the whole output is
+    written as chat content (``debuglog.log_content``) and everything in it but
+    the grammar text also reaches the debug log as it came. Takes
+    ``_stderr_lock`` for the block."""
+    from localm.debuglog import (debug_content_enabled, log_content,
+                                 native_stderr_target)
+    if not debug_content_enabled():
+        with _quiet_stderr(to_log=False):
+            yield
+        return
+    output = ""
     with _stderr_lock:
         with _capture_stderr(to_log=False) as captured:
             try:
                 yield
             finally:
-                text = captured._read().strip()
-    for line in text.splitlines():
-        if "error parsing grammar" in line:
-            logger.debug("%s", line.partition(" at ")[0])
-    if text:
-        log_content("native grammar parser output:\n%s", text)
+                output = captured._read()
+    if not output.strip():
+        return
+    log_content("native grammar parser output:\n%s", output.strip())
+    target = native_stderr_target()
+    if target is not None:
+        try:
+            os.write(target, _without_grammar(output, grammar).encode("utf-8", "replace"))
+        finally:
+            os.close(target)
 
 
 def _stderr_ctx_for_generate(verbose: bool):
@@ -1191,7 +1216,7 @@ def _build_sampler(
     # letting a malformed grammar reach the crash-and-latch path.
     if grammar and grammar_lazy:
         if grammar_triggers and api.has_lazy_grammar():
-            with _grammar_parse_stderr():
+            with _grammar_parse_stderr(grammar):
                 gsampler = api.llama_sampler_init_grammar_lazy_patterns(
                     vocab, grammar.encode(), b"root",
                     [t.encode() for t in grammar_triggers],
@@ -1230,7 +1255,7 @@ def _build_sampler(
                 GRAMMAR_LAZY_NO_TRIGGERS_MESSAGE if not grammar_triggers
                 else GRAMMAR_LAZY_RUNTIME_OLD_MESSAGE)
     elif grammar:
-        with _grammar_parse_stderr():
+        with _grammar_parse_stderr(grammar):
             gsampler = api.llama_sampler_init_grammar(vocab, grammar.encode(), b"root")
         if gsampler is None:
             api.llama_sampler_free(chain)
@@ -2654,7 +2679,7 @@ class LlamaCpp:
         # The native parser prints its error and the whole grammar source to
         # stderr on rejection. It is kept off the terminal, and reaches the debug
         # log only when debug_content_enabled() allows chat content there.
-        with _grammar_parse_stderr():
+        with _grammar_parse_stderr(grammar):
             sampler = api.llama_sampler_init_grammar(
                 self._tokenizer._vocab, grammar.encode(), b"root")
         if sampler is None:

@@ -656,10 +656,10 @@ recalled unless you opted into read-only recall in privacy mode).
 Bug reports leave that content out even when the debug log holds it. localm
 writes it to the log under its own name, `localm.content`, which the report's log
 digest, its recent-activity list and the server stall section drop; the
-PowerShell reporter attaches no log tail when the log holds such a record, and
-removes the single lines that carry a failed job's cause or a full web address.
-The one exception is the native llama.cpp tool-call grammar trace (below), which
-a report's log digest can still include.
+PowerShell reporter cuts the same lines from the log tail it attaches. Every
+other line stays, so errors and tracebacks still reach the report. In a log an
+older version wrote, content has no such label: it is recognised by its wording,
+and the PowerShell reporter then attaches no log tail at all.
 
 While such a request is being answered, the debug log holds back the content
 of every other chat on that server as well. That includes the native llama.cpp

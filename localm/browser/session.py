@@ -28,6 +28,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import shutil
 import tempfile
 import threading
@@ -104,9 +105,14 @@ def _host_only(url: str) -> str:
         return "(no host)"
 
 
+# A web address quoted inside a message: a redirect target or a referer in a
+# browser driver's error text.
+_ADDRESS_RE = re.compile(r"(?:https?|wss?)://[^\s'\"<>`]+", re.IGNORECASE)
+
+
 def _log(level: int, msg: str, *args, urls: tuple) -> None:
-    """Log ``msg % args`` at *level* with every occurrence of each of *urls* cut
-    to its host (:func:`_host_only`). When the debug log may hold chat content
+    """Log ``msg % args`` at *level* with every occurrence of each of *urls*, and
+    every other web address in it, cut to its host (:func:`_host_only`). When the debug log may hold chat content
     and that cut something, the whole line is also written there as content
     (``debuglog.log_content``)."""
     from localm.debuglog import log_content
@@ -114,6 +120,7 @@ def _log(level: int, msg: str, *args, urls: tuple) -> None:
     safe = text
     for url in sorted({u for u in urls if u}, key=len, reverse=True):
         safe = safe.replace(url, _host_only(url))
+    safe = _ADDRESS_RE.sub(lambda m: _host_only(m[0]), safe)
     logger.log(level, "%s", safe)
     if safe != text:
         log_content("%s", text, level=level)

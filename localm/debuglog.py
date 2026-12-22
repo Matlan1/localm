@@ -119,11 +119,16 @@ def log_content(msg: str, *args, level: int = logging.DEBUG) -> bool:
     return True
 
 
-def _write_content(level: int, msg: str, args: tuple) -> None:
+# Record attribute that keeps a record off the console mirror.
+_FILE_ONLY = "localm_file_only"
+
+
+def _write_content(level: int, msg: str, args: tuple, *, file_only: bool = False) -> None:
     from localm._log_digest import CONTENT_LINE_PREFIX, CONTENT_LOGGER
     text = msg % args if args else msg
     logging.getLogger(CONTENT_LOGGER).log(
-        level, "%s", ("\n" + CONTENT_LINE_PREFIX).join(text.splitlines()))
+        level, "%s", ("\n" + CONTENT_LINE_PREFIX).join(text.splitlines()),
+        extra={_FILE_ONLY: file_only})
 
 
 def log_native_content(text: str) -> None:
@@ -138,7 +143,7 @@ def log_native_content(text: str) -> None:
     allowed = (not any(scope.redact for scope in scopes) if scopes
                else debug_content_enabled())
     if allowed:
-        _write_content(logging.DEBUG, "llama.cpp: %s", (text,))
+        _write_content(logging.DEBUG, "llama.cpp: %s", (text,), file_only=True)
 
 
 def honor_env_debug() -> None:
@@ -677,6 +682,7 @@ def _add_console_handler(level: int = logging.NOTSET) -> None:
         # every record - this fallback never silences anything.
         stream = sys.stderr
     handler = _OffThreadStreamHandler(stream)
+    handler.addFilter(lambda record: not getattr(record, _FILE_ONLY, False))
     handler.setLevel(level)
     handler.setFormatter(logging.Formatter("%(levelname)-7s %(name)s: %(message)s"))
     logger.addHandler(handler)

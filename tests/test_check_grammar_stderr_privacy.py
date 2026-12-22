@@ -6,6 +6,7 @@ fd 2 the way llama.cpp's parser does."""
 
 from __future__ import annotations
 
+import logging
 import os
 from types import SimpleNamespace
 
@@ -31,7 +32,14 @@ def debug_log(tmp_path, monkeypatch):
                         lambda: os.open(str(log), os.O_WRONLY | os.O_APPEND | os.O_CREAT))
     monkeypatch.setattr(llama_mod.api, "llama_sampler_init_grammar", _native_rejects,
                         raising=False)
-    return log
+    content = logging.FileHandler(log, encoding="utf-8", delay=True)
+    level = debuglog.logger.level
+    debuglog.logger.setLevel(logging.DEBUG)
+    debuglog.logger.addHandler(content)
+    yield log
+    debuglog.logger.removeHandler(content)
+    debuglog.logger.setLevel(level)
+    content.close()
 
 
 def _backend():

@@ -83,11 +83,13 @@ CONTENT_LOGGER = "localm.content"
 CONTENT_LINE_PREFIX = "  |> "
 
 # llama.cpp's lazy-grammar trace with its generated text, as older versions
-# wrote it: a line with no header of its own.
+# wrote it (a line with no header of its own), and what each record ends with.
 _GRAMMAR_TRACE_RES = (
-    re.compile(r"^Grammar (?:still awaiting trigger after|triggered on) token -?\d+ \(`"),
-    re.compile(r"^Grammar triggered on regex: \x27"),
+    (re.compile(r"^Grammar (?:still awaiting trigger after|triggered on) token -?\d+ \(`"), "`)"),
+    (re.compile(r"^Grammar triggered on regex: \x27"), "\x27"),
 )
+# Most further lines one such record is taken to have.
+_GRAMMAR_TRACE_MAX_LINES = 64
 
 # The wording of the content lines in a log written without CONTENT_LOGGER. A
 # record matching any of these is dropped whole in build_digest, before
@@ -129,7 +131,34 @@ _CONTENT_MARKER_RES = (
     # logs "rag extract identity: <document or archive member detail>"; the
     # WARNING sibling for the same event never uses this prefix.
     re.compile(r"\brag extract identity: "),
-) + _GRAMMAR_TRACE_RES
+)
+
+
+def _without_grammar_trace(lines: list[str]) -> tuple[list[str], int]:
+    """*lines* without the lazy-grammar trace records that carry generated text,
+    and how many records went. A record runs to the line that ends it; a log
+    header or a traceback ends it too, and is kept."""
+    kept: list[str] = []
+    records, closer, further = 0, None, 0
+    for line in lines:
+        if closer is not None:
+            further += 1
+            if (further <= _GRAMMAR_TRACE_MAX_LINES and not _LOG_LINE_RE.match(line)
+                    and _TRACEBACK_MARKER not in line):
+                if line.endswith(closer):
+                    closer = None
+                continue
+            closer = None
+        for start, end in _GRAMMAR_TRACE_RES:
+            m = start.match(line)
+            if m:
+                records += 1
+                closer = None if line[m.end():].endswith(end) else end
+                further = 0
+                break
+        else:
+            kept.append(line)
+    return kept, records
 
 
 def _content_line(line: str) -> bool:
@@ -171,7 +200,7 @@ def parse_records(text: str) -> list[LogRecord]:
         if m:
             records.append({"level": m.group(1).upper(), "logger": m.group(2),
                             "lines": [line]})
-        elif records and not any(p.match(line) for p in _GRAMMAR_TRACE_RES):
+        elif records:
             records[-1]["lines"].append(line)
         else:
             # The file (or a truncated tail) starts mid-record - keep the raw
@@ -441,6 +470,8 @@ def build_digest(text: str, *, max_chars: int = 6000, start_tainted: bool = Fals
         unlabelled = withhold_content(lines)
         labelled = sum(1 for ln in lines
                        if _content_line(ln) and not ln.startswith(CONTENT_LINE_PREFIX))
+        unlabelled, traced = _without_grammar_trace(unlabelled)
+        labelled += traced
         records = parse_records("\n".join(unlabelled))
         if not records:
             return _content_withheld_notice(labelled) if labelled else ""
