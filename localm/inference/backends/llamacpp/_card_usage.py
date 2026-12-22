@@ -8,18 +8,34 @@ reading to what Windows' adapter memory counters leave of the card."""
 
 from __future__ import annotations
 
+import ctypes
+import os
 import re
 import sys
-from typing import Optional
+from typing import NamedTuple, Optional
 
 # A device whose runtime total is more than this many times its adapter's
 # dedicated memory computes in memory it shares with the system.
 SHARED_MEMORY_RATIO = 2
 
-# ``{adapter LUID: (bus, device, function)}`` as last listed, and the LUIDs the
-# counters named at that listing.
-_addresses: dict = {}
-_listed: frozenset = frozenset()
+# The machine's Vulkan devices as last listed.
+_devices: list = []
+
+_VK_DEVICE_INTEGRATED = 1
+_VK_DEVICE_DISCRETE = 2
+_VK_STRUCT_INSTANCE_CREATE_INFO = 1
+_VK_STRUCT_APPLICATION_INFO = 0
+_VK_STRUCT_PROPERTIES_2 = 1000059001
+_VK_STRUCT_ID_PROPERTIES = 1000071004
+
+
+class VulkanDevice(NamedTuple):
+    """One ``VkPhysicalDevice``: its name, its ``VkPhysicalDeviceType`` and the
+    Windows adapter LUID as ``gpu_usage._luid_key`` writes it, None when the
+    driver reports none."""
+    name: str
+    kind: int
+    luid: Optional[str]
 
 
 def pci_address(device_id: str) -> Optional[tuple[int, int, int]]:
@@ -58,35 +74,141 @@ def _dedicated_by_adapter() -> dict:
     return {r[4]: int(r[2]) for r in rows}
 
 
-def used_by_every_process(devices: dict) -> dict:
+def _vulkan_physical_devices() -> list:
+    """The :class:`VulkanDevice` entries of the Vulkan loader, in its own
+    enumeration order; [] off Windows, without ``vulkan-1.dll`` or when a call
+    fails."""
+    if sys.platform != "win32":
+        return []
+
+    class _App(ctypes.Structure):
+        _fields_ = [("sType", ctypes.c_int), ("pNext", ctypes.c_void_p),
+                    ("name", ctypes.c_char_p), ("version", ctypes.c_uint32),
+                    ("engine", ctypes.c_char_p), ("engine_version", ctypes.c_uint32),
+                    ("api", ctypes.c_uint32)]
+
+    class _Create(ctypes.Structure):
+        _fields_ = [("sType", ctypes.c_int), ("pNext", ctypes.c_void_p),
+                    ("flags", ctypes.c_uint32), ("app", ctypes.POINTER(_App)),
+                    ("layer_count", ctypes.c_uint32), ("layers", ctypes.c_void_p),
+                    ("extension_count", ctypes.c_uint32), ("extensions", ctypes.c_void_p)]
+
+    class _Id(ctypes.Structure):
+        _fields_ = [("sType", ctypes.c_int), ("pNext", ctypes.c_void_p),
+                    ("device_uuid", ctypes.c_ubyte * 16), ("driver_uuid", ctypes.c_ubyte * 16),
+                    ("luid", ctypes.c_ubyte * 8), ("node_mask", ctypes.c_uint32),
+                    ("luid_valid", ctypes.c_uint32)]
+
+    class _Properties(ctypes.Structure):
+        _fields_ = [("sType", ctypes.c_int), ("pNext", ctypes.c_void_p),
+                    ("api", ctypes.c_uint32), ("driver", ctypes.c_uint32),
+                    ("vendor", ctypes.c_uint32), ("device", ctypes.c_uint32),
+                    ("kind", ctypes.c_int), ("name", ctypes.c_char * 256),
+                    ("_rest", ctypes.c_ubyte * 2048)]
+
+    try:
+        vk = ctypes.WinDLL("vulkan-1")
+        create = vk.vkCreateInstance
+        create.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+        destroy = vk.vkDestroyInstance
+        destroy.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        destroy.restype = None
+        enumerate_devices = vk.vkEnumeratePhysicalDevices
+        enumerate_devices.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+        properties = vk.vkGetPhysicalDeviceProperties2
+        properties.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        properties.restype = None
+        app = _App(_VK_STRUCT_APPLICATION_INFO, None, b"localm", 1, b"localm", 1,
+                   (1 << 22) | (1 << 12))
+        info = _Create(_VK_STRUCT_INSTANCE_CREATE_INFO, None, 0, ctypes.pointer(app),
+                       0, None, 0, None)
+        instance = ctypes.c_void_p()
+        if create(ctypes.byref(info), None, ctypes.byref(instance)) != 0:
+            return []
+        try:
+            count = ctypes.c_uint32(0)
+            enumerate_devices(instance, ctypes.byref(count), None)
+            handles = (ctypes.c_void_p * count.value)()
+            if enumerate_devices(instance, ctypes.byref(count), handles) != 0:
+                return []
+            out = []
+            for handle in handles[:count.value]:
+                ident = _Id(_VK_STRUCT_ID_PROPERTIES)
+                props = _Properties(_VK_STRUCT_PROPERTIES_2,
+                                    ctypes.cast(ctypes.pointer(ident), ctypes.c_void_p))
+                properties(handle, ctypes.byref(props))
+                luid = None
+                if ident.luid_valid:
+                    low = int.from_bytes(bytes(ident.luid[:4]), "little")
+                    high = int.from_bytes(bytes(ident.luid[4:]), "little")
+                    luid = f"0x{high:08x}_0x{low:08x}"
+                out.append(VulkanDevice(props.name.decode("utf-8", "replace"),
+                                        props.kind, luid))
+            return out
+        finally:
+            destroy(instance, None)
+    except (OSError, AttributeError):
+        return []
+
+
+def adapter_of(devices: list, index: int, description: str) -> Optional[str]:
+    """The adapter LUID of ggml device ``Vulkan<index>`` named *description*
+    among *devices* (:func:`_vulkan_physical_devices`): the one adapter of that
+    name, or, with several, the device ggml numbers *index* (the
+    ``GGML_VK_VISIBLE_DEVICES`` list when set, else the GPUs in enumeration
+    order, one per adapter). None when neither names one."""
+    named = {d.luid for d in devices if d.name == description}
+    if len(named) == 1:
+        return next(iter(named))
+    listed = os.environ.get("GGML_VK_VISIBLE_DEVICES")
+    if listed is not None:
+        picks = [int(p) for p in listed.replace(",", " ").split() if p.isdigit()]
+        order = [devices[p] for p in picks if p < len(devices)]
+    else:
+        order, seen = [], set()
+        for d in devices:
+            if d.kind in (_VK_DEVICE_DISCRETE, _VK_DEVICE_INTEGRATED) and d.luid not in seen:
+                seen.add(d.luid)
+                order.append(d)
+    if index < len(order) and order[index].name == description:
+        return order[index].luid
+    return None
+
+
+def used_by_every_process(cards: dict) -> dict:
     """``{key: bytes}`` of the memory every process holds on each card of
-    *devices* (``{key: (PCI id, runtime total)}``), from Windows' adapter memory
-    counters of the adapter at that PCI address: its dedicated usage, plus its
-    shared usage for a card that computes in shared memory
-    (:data:`SHARED_MEMORY_RATIO`). A card with no such adapter or counter, or
-    whose adapter's dedicated memory cannot be read, is left out. {} off Windows
-    or when the counters cannot be read."""
-    global _addresses, _listed
+    *cards* (``{key: (ggml Vulkan index, description, runtime total)}``), from
+    Windows' adapter memory counters of the card's adapter (:func:`adapter_of`):
+    its dedicated usage, plus its shared usage for a card that computes in
+    shared memory (:data:`SHARED_MEMORY_RATIO`). A card with no such adapter or
+    counter, or whose adapter's dedicated memory cannot be read, is left out.
+    {} off Windows or when the counters cannot be read."""
+    global _devices
     from localm import gpu_usage
     rows = gpu_usage.adapter_memory_usage()
     if not rows:
         return {}
-    if any(r.get("luid") not in _listed for r in rows):
-        _addresses = adapter_pci_addresses()
-        _listed = frozenset(r.get("luid") for r in rows) if _addresses else frozenset()
+    counted = {r.get("luid") for r in rows}
+
+    def adapters() -> dict:
+        return {key: adapter_of(_devices, index, description)
+                for key, (index, description, _total) in cards.items()}
+
+    found = adapters()
+    if not _devices or any(luid not in counted for luid in found.values()):
+        _devices = _vulkan_physical_devices()
+        found = adapters()
     dedicated = None
     used: dict = {}
-    for key, (device_id, total) in devices.items():
-        address = pci_address(device_id)
-        mine = [r for r in rows
-                if address is not None and _addresses.get(r.get("luid")) == address]
+    for key, (_index, _description, total) in cards.items():
+        mine = [r for r in rows if found[key] is not None and r.get("luid") == found[key]]
         if not mine:
             continue
         if dedicated is None:
             dedicated = _dedicated_by_adapter()
-        if any(r.get("luid") not in dedicated for r in mine):
+        if found[key] not in dedicated:
             continue
-        shared = total > SHARED_MEMORY_RATIO * sum(dedicated[r.get("luid")] for r in mine)
+        shared = total > SHARED_MEMORY_RATIO * dedicated[found[key]]
         used[key] = sum(int(r.get("dedicated", 0))
                         + (int(r.get("shared", 0)) if shared else 0) for r in mine)
     return used
@@ -101,14 +223,18 @@ def count_every_process(devices: list) -> list:
     """*devices* (``_loader.native_device_inventory`` entries) with, on Windows,
     each Vulkan device's ``free`` no more than its ``total`` less what every
     process holds on it (at least 1 byte, so a full card stays a measured one),
-    and ``counted`` True; ``counted`` is False, and
-    ``free`` the runtime's own figure, when that usage cannot be read. Every
-    other entry, and every platform but Windows, is returned unchanged. Never
-    raises."""
+    and ``counted`` True; ``counted`` is False, and ``free`` the runtime's own
+    figure, when that usage cannot be read. Every other entry, and every
+    platform but Windows, is returned unchanged. Never raises."""
     if sys.platform != "win32":
         return devices
-    wanted = {i: (str(d.get("device_id") or ""), int(d.get("total") or 0))
-              for i, d in enumerate(devices) if is_vulkan(d) and d.get("total")}
+    wanted = {}
+    for i, d in enumerate(devices):
+        if not is_vulkan(d) or not d.get("total"):
+            continue
+        number = str(d.get("name"))[len("Vulkan"):]
+        wanted[i] = (int(number) if number.isdigit() else 0,
+                     str(d.get("description") or ""), int(d["total"]))
     if not wanted:
         return devices
     try:
@@ -116,7 +242,7 @@ def count_every_process(devices: list) -> list:
     except Exception:
         used = {}
     out = [dict(d) for d in devices]
-    for i, (_device_id, total) in wanted.items():
+    for i, (_index, _description, total) in wanted.items():
         out[i]["counted"] = i in used
         if i in used:
             out[i]["free"] = max(1, min(int(out[i].get("free") or 0), total - used[i]))

@@ -1333,7 +1333,7 @@ def gpu_memory() -> Optional[tuple]:
 
 
 def single_gpu_identity() -> Optional[tuple[str, str]]:
-    """``(ggml device name, lower-case PCI bus id or "")`` of the device
+    """``(ggml device name, device description or "")`` of the device
     gpu_memory() reads, after a gpu_memory() that answered; None before one or
     when the name cannot be read. Queries no memory. Never raises."""
     cache = _gpu_mem_cache
@@ -1350,7 +1350,13 @@ def single_gpu_identity() -> Optional[tuple[str, str]]:
         raw = name_fn(dev)
         if not raw:
             return None
-        return raw.decode("utf-8", "replace"), _device_pci_id(handles, dev) or ""
+        desc_fn = _ggml_sym(handles, "ggml_backend_dev_description")
+        described = b""
+        if desc_fn is not None:
+            desc_fn.restype = ctypes.c_char_p
+            desc_fn.argtypes = [ctypes.c_void_p]
+            described = desc_fn(dev) or b""
+        return raw.decode("utf-8", "replace"), described.decode("utf-8", "replace")
     except Exception as e:
         logger.debug("ggml device identity could not be read (%s)", type(e).__name__)
         return None

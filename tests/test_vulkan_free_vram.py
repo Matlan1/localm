@@ -11,30 +11,35 @@ import pytest
 
 from localm import gpu_usage
 from localm.inference.backends.llamacpp import _card_usage, _loader, _sizing, _vram_probe
+from localm.inference.backends.llamacpp._card_usage import VulkanDevice
 from localm.inference.backends.llamacpp._worker import GgufWorker
 
 MIB = 1024 ** 2
 GIB = 1024 ** 3
 CARD = 16304 * MIB
 RAW = 15422 * MIB          # the driver's figure, the same whoever else holds memory
+INTEGRATED, DISCRETE = 1, 2
 
 
-def _device(i=0, name="Vulkan0", free=RAW, total=CARD, bus=0x2d, kind=1):
-    return {"index": i, "name": name, "description": "Card", "type": kind,
-            "free": free, "total": total, "device_id": f"0000:{bus:02x}:00.0"}
+def _device(i=0, name="Vulkan0", free=RAW, total=CARD, description="Card", kind=1):
+    return {"index": i, "name": name, "description": description, "type": kind,
+            "free": free, "total": total}
 
 
 @pytest.fixture
 def card(monkeypatch):
-    """Windows with one adapter at bus 0x2d: ``state`` holds its counters."""
+    """Windows with one Vulkan card on adapter ``a``: ``state`` holds its
+    counters and the loader's devices."""
     state = {"rows": [{"luid": "a", "dedicated": 2 * GIB, "shared": GIB}],
-             "dedicated": {"a": CARD}, "addresses": {"a": (0x2d, 0, 0)}}
+             "dedicated": {"a": CARD},
+             "devices": [VulkanDevice("Card", DISCRETE, "a")]}
     monkeypatch.setattr(_card_usage.sys, "platform", "win32")
     monkeypatch.setattr(gpu_usage, "adapter_memory_usage", lambda *a: state["rows"])
-    monkeypatch.setattr(_card_usage, "adapter_pci_addresses", lambda: state["addresses"])
+    monkeypatch.setattr(_card_usage, "_vulkan_physical_devices",
+                        lambda: state["devices"])
     monkeypatch.setattr(_card_usage, "_dedicated_by_adapter", lambda: state["dedicated"])
-    monkeypatch.setattr(_card_usage, "_addresses", {})
-    monkeypatch.setattr(_card_usage, "_listed", frozenset())
+    monkeypatch.setattr(_card_usage, "_devices", [])
+    monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising=False)
     return state
 
 
@@ -51,10 +56,39 @@ def test_a_figure_already_below_what_is_left_of_the_card_is_kept(card):
 
 def test_each_card_is_lowered_by_its_own_adapters_usage(card):
     card["rows"].append({"luid": "b", "dedicated": 12 * GIB, "shared": 0})
-    card["addresses"]["b"] = (0x2e, 0, 0)
+    card["devices"].append(VulkanDevice("Other", DISCRETE, "b"))
     card["dedicated"]["b"] = CARD
-    got = _card_usage.count_every_process([_device(), _device(1, "Vulkan1", bus=0x2e)])
+    got = _card_usage.count_every_process(
+        [_device(), _device(1, "Vulkan1", description="Other")])
     assert [d["free"] for d in got] == [CARD - 2 * GIB, CARD - 12 * GIB]
+
+
+def _two_alike(card):
+    card["rows"].append({"luid": "b", "dedicated": 12 * GIB, "shared": 0})
+    card["devices"] = [VulkanDevice("Card", DISCRETE, "a"),
+                       VulkanDevice("Card", DISCRETE, "a"),
+                       VulkanDevice("Card", DISCRETE, "b")]
+    card["dedicated"]["b"] = CARD
+    return [_device(), _device(1, "Vulkan1")]
+
+
+def test_two_cards_of_one_name_are_told_apart_by_their_number(card):
+    got = _card_usage.count_every_process(_two_alike(card))
+    assert [d["free"] for d in got] == [CARD - 2 * GIB, CARD - 12 * GIB]
+
+
+def test_the_visible_devices_list_renumbers_cards_of_one_name(card, monkeypatch):
+    devices = _two_alike(card)
+    monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "2,0")
+    got = _card_usage.count_every_process(devices)
+    assert [d["free"] for d in got] == [CARD - 12 * GIB, CARD - 2 * GIB]
+
+
+def test_a_card_of_one_name_is_found_whatever_its_number(card):
+    card["devices"] = [VulkanDevice("Built-in", INTEGRATED, "i"),
+                       VulkanDevice("Card", DISCRETE, "a")]
+    [got] = _card_usage.count_every_process([_device()])
+    assert got["free"] == CARD - 2 * GIB
 
 
 def test_a_card_in_shared_memory_counts_the_shared_usage_too(card):
@@ -72,8 +106,10 @@ def test_a_card_with_its_own_memory_does_not_count_the_shared_usage(card):
 
 @pytest.mark.parametrize("break_it", [
     lambda s: s.update(rows=None),
-    lambda s: s.update(addresses={"a": (0x10, 0, 0)}),
-], ids=["no-counters", "no-adapter-at-the-cards-address"])
+    lambda s: s.update(devices=[]),
+    lambda s: s.update(devices=[VulkanDevice("Card", DISCRETE, None)]),
+    lambda s: s.update(devices=[VulkanDevice("Card", DISCRETE, "elsewhere")]),
+], ids=["no-counters", "no-vulkan-devices", "no-luid", "no-counter-for-the-adapter"])
 def test_a_card_that_cannot_be_counted_keeps_the_drivers_figure_and_says_so(card, break_it):
     break_it(card)
     [got] = _card_usage.count_every_process([_device()])
@@ -96,10 +132,19 @@ def test_off_windows_nothing_changes(card, monkeypatch):
 def test_an_adapter_seen_for_the_first_time_is_listed_again(card):
     _card_usage.count_every_process([_device()])
     card["rows"] = [{"luid": "after-a-driver-reset", "dedicated": 4 * GIB, "shared": 0}]
-    card["addresses"] = {"after-a-driver-reset": (0x2d, 0, 0)}
+    card["devices"] = [VulkanDevice("Card", DISCRETE, "after-a-driver-reset")]
     card["dedicated"] = {"after-a-driver-reset": CARD}
     [got] = _card_usage.count_every_process([_device()])
     assert got["free"] == CARD - 4 * GIB
+
+
+def test_the_vulkan_devices_are_listed_once(card, monkeypatch):
+    listings = []
+    monkeypatch.setattr(_card_usage, "_vulkan_physical_devices",
+                        lambda: listings.append(1) or card["devices"])
+    for _ in range(3):
+        _card_usage.count_every_process([_device()])
+    assert len(listings) == 1
 
 
 def test_a_full_card_still_reads_as_measured(card):
@@ -120,17 +165,7 @@ def test_an_adapter_with_no_dedicated_memory_counts_its_shared_usage(card):
     assert got["free"] == CARD - 3 * GIB
 
 
-def test_an_adapter_without_a_pci_address_is_not_listed_again(card, monkeypatch):
-    card["rows"].append({"luid": "software", "dedicated": 0, "shared": 0})
-    listings = []
-    monkeypatch.setattr(_card_usage, "adapter_pci_addresses",
-                        lambda: listings.append(1) or card["addresses"])
-    for _ in range(3):
-        _card_usage.count_every_process([_device()])
-    assert len(listings) == 1
-
-
-def _loader_stub(devices, mem=(RAW, CARD), who=("Vulkan0", "0000:2d:00.0")):
+def _loader_stub(devices, mem=(RAW, CARD), who=("Vulkan0", "Card")):
     return SimpleNamespace(native_device_inventory=lambda: devices,
                            gpu_memory=lambda: mem, single_gpu_identity=lambda: who)
 
@@ -149,7 +184,7 @@ def test_a_memory_request_takes_no_second_memory_query(card, monkeypatch):
 def test_a_memory_request_of_another_runtime_reads_no_counter(card, monkeypatch, name):
     monkeypatch.setattr(_vram_probe.sys, "platform", "win32")
     card["rows"][0]["dedicated"] = 15 * GIB
-    stub = _loader_stub([], who=(name, "0000:2d:00.0"))
+    stub = _loader_stub([], who=(name, "Card"))
     assert _vram_probe._memory_reply(stub) == f"{RAW} {CARD}"
 
 
@@ -198,3 +233,14 @@ def test_only_a_release_that_matters_is_warned_about(caplog, released, warns):
     with caplog.at_level(logging.WARNING, logger="localm"):
         assert w._check_compute_held() == released
     assert ("less than llama.cpp" in caplog.text) is warns
+
+
+@pytest.mark.skipif(_card_usage.sys.platform != "win32", reason="Windows Vulkan loader")
+def test_the_real_vulkan_loader_names_each_device_and_its_adapter():
+    devices = _card_usage._vulkan_physical_devices()
+    if not devices:
+        pytest.skip("no Vulkan loader or device on this machine")
+    for d in devices:
+        assert d.name and d.kind in range(5)
+        assert d.luid is None or (d.luid.startswith("0x") and len(d.luid) == 21)
+

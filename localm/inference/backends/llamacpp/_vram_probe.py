@@ -150,7 +150,7 @@ def _memory_reply(loader) -> Optional[str]:
     who = loader.single_gpu_identity() if sys.platform == "win32" else None
     if who:
         from localm.inference.backends.llamacpp._card_usage import count_every_process
-        one = count_every_process([{"name": who[0], "device_id": who[1],
+        one = count_every_process([{"name": who[0], "description": who[1],
                                     "free": free, "total": total}])[0]
         free = int(one["free"])
         if one.get("counted") is False:
