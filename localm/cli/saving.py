@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional
 import click
 from rich.markup import escape
 
+from ..appface import saving_sentence
 from ..debuglog import logger
 from ..loopback_http import local_request
 
@@ -55,12 +56,7 @@ def _cancel(url: str, headers: dict, verify: Any) -> None:
 
 
 def _sentence(state: dict) -> str:
-    names = state.get("files") or []
-    if state["count"] == 1:
-        return f"{names[0] if names else 'A file'} is still being saved."
-    if names:
-        return f"{', '.join(names)} are still being saved."
-    return f"{state['count']} files are still being saved."
+    return saving_sentence(state.get("files") or [], state["count"])
 
 
 def may_stop(url: str, headers: dict, verify: Any, timeout: Optional[float],

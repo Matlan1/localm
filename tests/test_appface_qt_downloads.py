@@ -612,6 +612,15 @@ def test_a_file_saved_before_the_question_is_shown_goes_on_at_once(backend):
     assert went == [True] and backend.boxes == []
 
 
+@pytest.mark.parametrize("state, ran", [("DownloadCompleted", [True]), ("DownloadInterrupted", [])])
+def test_a_quit_asked_as_the_last_save_ends_is_not_lost(backend, tmp_path, state, ran):
+    [download] = _saving(backend, tmp_path, "a.png")
+    went = []
+    assert appface.quit_when_saved(lambda: went.append(True)) is True
+    download.finish(state, "FileFailed" if state == "DownloadInterrupted" else "NoReason")
+    assert went == ran and appface._question_wanted == []
+
+
 def test_an_interrupted_download_qt_does_not_finish_counts_as_failed(backend, tmp_path):
     [download] = _saving(backend, tmp_path, "a.png")
     download.isFinished = lambda: False

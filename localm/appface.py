@@ -14,6 +14,7 @@ server from running.
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
 import mimetypes
 import ntpath
@@ -322,6 +323,43 @@ def _fix_qt_edit_menu() -> str:
     return ""
 
 
+#: Per platform: pywebview's backend module, and the line of its source that
+#: takes Ctrl+C.
+_WINDOW_INTERRUPT = {
+    "win32": ("webview.platforms.winforms", "signal.signal(signal.SIGINT, _sigint_handler)"),
+    "darwin": ("webview.platforms.cocoa", "AppHelper.installMachInterrupt()"),
+    "linux": ("webview.platforms.qt", "signal.signal(signal.SIGINT, _sigint_handler)"),
+}
+
+
+def route_window_interrupt(handler: Callable) -> str:
+    """Keep the app window's library from turning Ctrl+C into a request to close
+    the window.
+
+    pywebview takes SIGINT when it creates the window. After this, the Windows
+    and Linux backends install *handler* instead, and the macOS backend installs
+    nothing, leaving SIGINT as it was. Returns "" when that is in place, and a
+    short reason, with nothing changed, when the library is missing or its
+    Ctrl+C code is not the expected one. Never raises. Call before
+    webview.start(), on the thread that imports the backend."""
+    try:
+        name, line = _WINDOW_INTERRUPT.get(sys.platform, _WINDOW_INTERRUPT["linux"])
+        backend: Any = importlib.import_module(name)
+        if line not in inspect.getsource(backend):
+            return "its Ctrl+C code has changed"
+        if sys.platform == "darwin":
+            if not callable(backend.AppHelper.installMachInterrupt):
+                return "its Ctrl+C code has changed"
+            backend.AppHelper.installMachInterrupt = lambda: None
+        else:
+            if not callable(backend._sigint_handler):
+                return "its Ctrl+C code has changed"
+            backend._sigint_handler = handler
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+    return ""
+
+
 _QT_DOWNLOAD_MARK = "_localm_downloads"
 #: What Chromium appends to a file's name while it is writing it.
 _QT_PARTIAL_SUFFIX = ".download"
@@ -357,6 +395,17 @@ def saving_files() -> tuple[list[str], int]:
     without an app window."""
     with _saving_lock:
         return list(_saving.values()), _save_failures
+
+
+def saving_sentence(names: list, count: Optional[int] = None) -> str:
+    """"... is still being saved." for the files *names*; *count* is how many
+    there are when the names are not given (default: one per name)."""
+    count = len(names) if count is None else count
+    if count == 1:
+        return f"{names[0] if names else 'A file'} is still being saved."
+    if names:
+        return f"{', '.join(names[:-1])} and {names[-1]} are still being saved."
+    return f"{count} files are still being saved."
 
 
 def cancel_saving(timeout: float = 5.0) -> int:
@@ -426,6 +475,18 @@ def _remove_temp_files(download: Any) -> None:
     """Remove the files noted as *download*'s and forget them."""
     for path in _temp_files.pop(download, ((), ()))[1]:
         _remove_partial(path)
+
+
+def _settle_wanted_question(window: Any, failed: bool) -> None:
+    """Once nothing is being saved, run what a quit control left waiting; drop
+    it instead when the last save *failed*. Qt thread only."""
+    with _saving_lock:
+        if _saving or not _question_wanted:
+            return
+        proceed = _question_wanted.pop()
+        _question_wanted.clear()
+    if not failed:
+        _ask_before_closing(window.uid, proceed)
 
 
 def _qt_cancel(download: Any) -> None:
@@ -564,6 +625,7 @@ def _qt_save_download(qt: Any, window: Any, download: Any) -> None:
         if state == "DownloadInterrupted":
             _remove_temp_files(download)
         _saving_done(download, state == "DownloadInterrupted")
+        _settle_wanted_question(window, state == "DownloadInterrupted")
         if not download.isFinished():
             _qt_cancel(download)
         if state == "DownloadInterrupted":
@@ -581,6 +643,7 @@ def _qt_save_download(qt: Any, window: Any, download: Any) -> None:
             logger.warning("appface: a download was destroyed while it was being saved")
             _remove_temp_files(download)
             _saving_done(download, not cancelled.is_set())
+            _settle_wanted_question(window, not cancelled.is_set())
             return
         finished()
         with _saving_lock:
@@ -658,13 +721,6 @@ def _fix_qt_downloads() -> str:
     return ""
 
 
-def _still_saving_text(names: list[str]) -> str:
-    """The question's sentence for the files *names* still being written."""
-    if len(names) == 1:
-        return f"{names[0]} is still being saved."
-    return f"{', '.join(names[:-1])} and {names[-1]} are still being saved."
-
-
 # The open "still being saved" question of the app window: [box, timer, proceed],
 # or None.
 _close_question: Optional[list] = None
@@ -692,7 +748,7 @@ def _ask_before_closing(window_uid: str, proceed: Callable[[], None]) -> None:
     qt: Any = importlib.import_module("webview.platforms.qt")
     window = qt.BrowserView.instances[window_uid]
     box = qt.QMessageBox(qt.QMessageBox.Icon.Question, window.windowTitle(),
-                         _still_saving_text(names), parent=window)
+                         saving_sentence(names), parent=window)
     box.setTextFormat(qt.QtCore.Qt.TextFormat.PlainText)
     wait = box.addButton("Wait", qt.QMessageBox.ButtonRole.AcceptRole)
     quit_anyway = box.addButton("Quit anyway", qt.QMessageBox.ButtonRole.DestructiveRole)

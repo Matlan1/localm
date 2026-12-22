@@ -6473,10 +6473,18 @@ def _announce_isolated(instance_id: Optional[str]) -> None:
         pass
 
 
+# Set once the running server has printed that it is stopping.
+_stopping_announced = threading.Event()
+
+
 def _announce_stopping() -> None:
-    """Print the line that tells a console user the stop has begun.
+    """Print the line that tells a console user the stop has begun, once per
+    server run.
 
     Best-effort: a console that cannot be written to never blocks the stop."""
+    if _stopping_announced.is_set():
+        return
+    _stopping_announced.set()
     try:
         from localm.console import console
         console.print("[dim]Stopping localm...[/dim]")
@@ -10752,6 +10760,7 @@ def run_advertised(app, host: str, port: int, *, mode: str,
             # with an https redirect; a plain bind closes a TLS connection opened
             # on its port. In debug mode uvicorn logs at "info" so the console
             # shows requests.
+            _stopping_announced.clear()
             portmux.run_server(app, host=host, port=port, log_level=log_level,
                                ssl_certfile=ssl_certfile, ssl_keyfile=ssl_keyfile)
         finally:

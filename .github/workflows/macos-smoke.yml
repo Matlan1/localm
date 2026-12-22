@@ -17,6 +17,9 @@ on:
       - "localm/instances.py"
       - "localm/procs.py"
       - "localm/selfcmd.py"
+      - "localm/appface.py"
+      - "localm/portmux.py"
+      - "localm/plugins/gui/cli.py"
       - "localm/sysprog.py"
       - "localm/updater.py"
       - "localm/uv_tool.py"
@@ -94,7 +97,7 @@ jobs:
           diff "$RUNNER_TEMP/home-before.txt" "$RUNNER_TEMP/home-after.txt"
 
       - name: Dev tools for the test selection
-        run: ./.uv/uv pip install -p .venv -e ".[dev,rag]"
+        run: ./.uv/uv pip install -p .venv -e ".[dev,rag,desktop]"
 
       - name: The venv's own uv runs with no uv on PATH
         run: |
@@ -218,6 +221,11 @@ jobs:
           if [ -f serve.pid ]; then
             kill "$(cat serve.pid)" 2>/dev/null || true
           fi
+
+      - name: Ctrl+C stops localm with the app window open
+        env:
+          LOCALM_REQUIRE_OPTIONAL: "webview"
+        run: .venv/bin/python -m pytest tests/test_gui_ctrl_c_window.py -q -rs
 
       - name: Platform-neutral tests
         run: >-

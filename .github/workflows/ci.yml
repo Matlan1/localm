@@ -508,11 +508,11 @@ jobs:
             exit 1
           }
 
-      # The Linux app window's downloads, in a real QtWebEngine window on Qt's
+      # The Linux app window's downloads and Ctrl+C, in a real QtWebEngine window on Qt's
       # offscreen platform. The desktop extra installed above carries Qt; these
       # are system libraries it loads. LOCALM_REQUIRE_OPTIONAL turns a skip for
       # a missing package into a failure.
-      - name: Linux app window downloads (real Qt window)
+      - name: Linux app window downloads and Ctrl+C (real Qt window)
         env:
           LOCALM_REQUIRE_OPTIONAL: "*"
           QTWEBENGINE_DISABLE_SANDBOX: "1"
@@ -521,7 +521,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libegl1 libgl1 libfontconfig1 \
             libxkbcommon0 libxkbfile1 libdbus-1-3 libnss3 libasound2t64 libxcomposite1 \
             libxdamage1 libxrandr2 libxtst6 libxi6
-          python -m pytest tests/test_appface_qt_downloads_window.py -q -rs -m "not integration"
+          python -m pytest tests/test_appface_qt_downloads_window.py tests/test_gui_ctrl_c_window.py -q -rs -m "not integration"
 
       # Static analysis of the workflow files themselves. --offline keeps it
       # free of network and of any token. It exits non-zero rather than
