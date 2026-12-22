@@ -727,16 +727,14 @@ class MemoryStore:
         except EmbedderUnavailable:
             return None
         except Exception as e:
-            from localm.debuglog import debug_content_enabled, logger as _dbg
+            from localm.debuglog import log_content, logger as _dbg
             # The FAILURE is always reported. *text* is a memory RECORD, i.e.
-            # chat-derived CONTENT, so the snippet is gated on
-            # debug_content_enabled(); that returns False in privacy mode even
+            # chat-derived CONTENT, so the snippet goes through log_content();
+            # that writes nothing in privacy mode even
             # when the debug log is ON, so privacy mode never persists memory
             # content to the log file. Only the length is kept when the gate is
             # closed, so an over-long record is still diagnosable.
-            if debug_content_enabled():
-                _dbg.debug("memory embed_one failed for %r: %s", text[:80], e)
-            else:
+            if not log_content("memory embed_one failed for %r: %s", text[:80], e):
                 _dbg.debug("memory embed_one failed (content withheld: privacy "
                            "mode, %d chars): %s", len(text), e)
             return None

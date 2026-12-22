@@ -3,6 +3,10 @@ stderr, as llama.cpp's own default callback does, and records the
 ``<device> compute buffer size = N MiB`` lines a context creation logs.
 
 Callers bracket a context creation with :func:`mark` and :func:`compute_since`.
+A lazy-grammar trace message, which carries generated text, reaches stderr as
+the same line without it. When the debug log may keep that text, the whole
+message follows in the same write, every line marked as chat content.
+
 The line wording is a contract with the pinned runtime: see
 :func:`parse_compute_line` and ``scripts/check_llama_log_contract.py``.
 """
@@ -19,6 +23,12 @@ from typing import Optional
 # text. The destructor's "compute buffer size is N MiB, matches expectation"
 # has no "=" and does not match.
 _COMPUTE_RE = re.compile(r"([A-Za-z0-9_]+) compute buffer size\s*=\s*([\d.]+)\s*MiB")
+
+# A lazy-grammar trace message that carries generated text; group 1 is the part
+# that holds none.
+_TRACE_RE = re.compile(
+    rb"Grammar (still awaiting trigger after token -?\d+|triggered on token \d+"
+    rb"|triggered on regex)(?: \(`|: ')")
 
 _LOG_CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p)
 
@@ -65,6 +75,22 @@ def is_host_device(name: str) -> bool:
     return name == "CPU" or name.startswith("CPU_") or name.endswith("_Host")
 
 
+def _without_generated_text(text: bytes) -> bytes:
+    """What reaches stderr for the message *text*: itself, or for a trace
+    message the line without the generated text, followed by the message's
+    lines marked as chat content when the debug log may keep them."""
+    trace = _TRACE_RE.match(text)
+    if trace is None:
+        return text
+    out = b"Grammar " + trace[1] + b"\n"
+    from localm._log_digest import CONTENT_LINE_PREFIX
+    from localm.debuglog import native_content_allowed
+    if native_content_allowed():
+        out += "".join(f"{CONTENT_LINE_PREFIX}{line}\n"
+                       for line in text.decode("utf-8", "replace").splitlines()).encode()
+    return out
+
+
 def record(text: bytes) -> None:
     """Record the compute-buffer lines of *text* (what the callback does
     after it writes the text to stderr)."""
@@ -81,7 +107,7 @@ def _on_log(level: int, text: Optional[bytes], user_data) -> None:
         if not text:
             return
         try:
-            os.write(2, text)
+            os.write(2, _without_generated_text(text))
         except OSError:
             pass
         record(text)

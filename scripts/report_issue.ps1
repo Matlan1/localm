@@ -243,7 +243,10 @@ $body = "# localm bug report: $summary`n`n" +
 # Headers of the debug-log records that carry chat content: the same markers as
 # _CONTENT_MARKER_RES in localm/_log_digest.py. See
 # test_powershell_content_marker_matches_every_log_digest_content_sample.
-$contentMarker = '(?m)(?:raw model output:\s*$|\bmemory embed_one failed for |\bjobs web tool: \S+ \{|assembled chat prompt \(\d+ message\(s\)\):\s*$|raw completion prompt \(\d+ character\(s\), no chat template\):\s*$|chat completion reply \(finish_reason=\S+\):\s*$|\bmemory (?:auto-)?consolidate (?:prompt|response):\s*$|\bmemory consolidation: (?:evaluating candidate \[\d+/\d+\]: |decision for )|\brag index: |\brag extract identity: )'
+$contentMarker = '(?m)(?:raw model output:\s*$|\bmemory embed_one failed for |\bjobs web tool: \S+ \{|assembled chat prompt \(\d+ message\(s\)\):\s*$|raw completion prompt \(\d+ character\(s\), no chat template\):\s*$|chat completion reply \(finish_reason=\S+\):\s*$|\bmemory (?:auto-)?consolidate (?:prompt|response):\s*$|\bmemory consolidation: (?:evaluating candidate \[\d+/\d+\]: |decision for )|\brag index: |\brag extract identity: |\bjobs web tools: \[\(|^Grammar (?:still awaiting trigger after|triggered on) token -?\d+ \(`|^Grammar triggered on regex: \x27)'
+# The lines of a record written as content (localm.content, every further line
+# prefixed), which are cut from the log before it is checked and attached.
+$contentRecords = '(?m)^(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} \w+ +localm\.content: |  \|> ).*(?:\n|$)'
 
 # The last $maxBytes of a file as text.
 function Read-LogEnd([string]$path, [int]$maxBytes) {
@@ -258,6 +261,7 @@ function Read-LogEnd([string]$path, [int]$maxBytes) {
 if ($logPath -and (Test-Path -LiteralPath $logPath)) {
   try {
     $logEnd = Read-LogEnd (Resolve-Path -LiteralPath $logPath).ProviderPath 2000000
+    $logEnd = $logEnd -replace $contentRecords, ''
     if ($logEnd -match $contentMarker) {
       $body += "`n`n## Log`nNo log was attached: it holds chat content, which a bug report never includes."
     } else {
