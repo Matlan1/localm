@@ -167,6 +167,7 @@ def world(monkeypatch, tmp_path):
     from localm import audit, config, debuglog, discover, hwdetect, http_ssl
     from localm import _version as version_mod
     from localm import instances
+    from localm.bugreport import winevent
     from localm import setup_llama
     from localm.inference import http_server
     from localm.inference.backends.llamacpp import _loader
@@ -185,6 +186,7 @@ def world(monkeypatch, tmp_path):
             f"12:00:03 ERROR localm: header X-Api-Key: {HV} key {OPENAI_KEY}",
         ])
 
+    monkeypatch.setattr(winevent, "faulting_module", lambda *a, **k: (None, ""))
     monkeypatch.setattr(platform, "platform", lambda *a, **k: "TestOS-1.0-contract")
     monkeypatch.setattr(platform, "machine", lambda: "testarch")
     monkeypatch.setitem(bugreport._diagnostic_sources, "files_differing", lambda: {
@@ -526,7 +528,7 @@ def test_report_title_and_mailto(world, tmp_path):
     assert bugreport.report_title("", "first\nsecond", "desc") == "first"
     assert bugreport.report_title("", "", "desc line\nmore") == "desc line"
     assert bugreport.report_title("  given  ", "x", "y") == "given"
-    assert bugreport.report_title("", "z" * 300, "") == "z" * 120
+    assert bugreport.report_title("", "z" * 300, "") == "z" * 117 + "..."
     body = "\n".join(f"line {i} {OTHER_EMAIL}" for i in range(200))
     _assert_golden("mailto.txt", bugreport.mailto_url("crash on startup", body) + "\n",
                    tmp_path)

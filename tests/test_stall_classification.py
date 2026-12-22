@@ -193,7 +193,8 @@ def test_localms_own_source_line_is_the_short_cause(monkeypatch):
     source = open(comgr_temp.__file__, encoding="utf-8").read().splitlines()
     number = next(i for i, row in enumerate(source, 1) if "def sweep(" in row)
     text = sw.brief_place([(comgr_temp.__file__, number, "sweep")])
-    assert text == f"{source[number - 1].strip()} in localm/comgr_temp.py:{number}"
+    code = source[number - 1].strip()
+    assert text == f"{code[:80]}{'...' if len(code) > 80 else ''} in localm/comgr_temp.py:{number}"
 
 
 @pytest.mark.parametrize("fired, age, stopped", [

@@ -253,15 +253,19 @@ def describe(frames: list) -> str:
     return text
 
 
+def _own_line(frames: list) -> str:
+    """The source line the innermost of *frames* stands on when it is localm's own
+    code, cut to ``_SOURCE_CHARS``; else ""."""
+    code = source_line(frames[0]) if frames and _own_code(frames[0]) else ""
+    return code[:_SOURCE_CHARS] + "..." if len(code) > _SOURCE_CHARS else code
+
+
 def brief_place(frames: list) -> str:
     """Where *frames* stand in few words: localm's own source line with its file
     and line when the innermost frame is localm's, else ``describe``."""
-    if frames and _own_code(frames[0]):
-        code = source_line(frames[0])
-        if code:
-            if len(code) > _SOURCE_CHARS:
-                code = code[:_SOURCE_CHARS] + "..."
-            return f"{code} in {short_path(frames[0][0])}:{frames[0][1]}"
+    code = _own_line(frames)
+    if code:
+        return f"{code} in {short_path(frames[0][0])}:{frames[0][1]}"
     return describe(frames)
 
 
@@ -637,8 +641,8 @@ class StallWatch:
             return out("system", "not-scheduled", loop_frames,
                        f"{schedule['text']}{loop_text}", "the whole process did not run")
         if basis in ("read", "cpu"):
-            place = brief_place(held)
-            brief = f"{place} ({who})"
+            code = _own_line(held)
+            brief = f"{brief_place(held)} ({who})"
             if facts["busy"]:
                 used = facts["used"]
                 how = f"used {used:.1f} s of CPU" if used else "was running Python code"
@@ -647,9 +651,7 @@ class StallWatch:
             else:
                 how = (f"held Python{'' if facts['used'] is None else ' without using the CPU'}"
                        f"{facts['held']}")
-            where = f"{place}: {who} {how}"
-            if describe(held) != place:
-                where += f", in {describe(held)}"
+            where = f"{describe(held)}{f' ({code})' if code else ''}: {who} {how}"
             if holder != self._loop_thread:
                 where += loop_text
             return out("gil", "thread-cpu" if facts["busy"] else "blocked-native", held,
@@ -660,7 +662,7 @@ class StallWatch:
                        "no thread was running Python")
         if holder is not None and facts["ended"] and (facts["proc_cpu"] or 0) >= 0.5 * seconds:
             return out("gil", "thread-cpu", held,
-                       f"{brief_place(held)}: {who} ended after running in {describe(held)}; "
+                       f"{who} ended after running in {describe(held)}; "
                        f"the process used {facts['proc_cpu']:.1f} s of CPU{loop_text}{others}",
                        f"{brief_place(held)} ({who})")
         if loop_frames is not None and not loop_idle:

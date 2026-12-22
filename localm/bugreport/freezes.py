@@ -120,8 +120,14 @@ class Freeze:
             return block.id in self.ids
         if block.body.startswith(_OLD_EVIDENCE):
             return True
-        return (block.began <= self.seen + _SLACK_S
-                and block.seen >= self.began - _SLACK_S)
+        return self._near(block.began, block.seen)
+
+    def _near(self, began: float, seen: float) -> bool:
+        return began <= self.seen + _SLACK_S and seen >= self.began - _SLACK_S
+
+    def joins(self, other: Freeze) -> bool:
+        """Whether *other* is this freeze too, now that both have all their blocks."""
+        return not (self.ids and other.ids) and self._near(other.began, other.seen)
 
     def headline(self) -> str:
         ordered = sorted(self.blocks, key=lambda b: _ORDER.index(b.kind))
@@ -137,8 +143,8 @@ def parse_freezes(texts: list) -> list:
         lead = text[:marks[0].start()] if marks else text
         if lead.strip():
             blocks.append(_Block("", "", lead))
-        for mark, following in zip(marks, [*marks[1:], None], strict=True):
-            end = following.start() if following else len(text)
+        ends = [m.start() for m in marks[1:]] + [len(text)]
+        for mark, end in zip(marks, ends, strict=False):
             blocks.append(_Block(mark.group(1), mark.group(0).strip(), text[mark.end():end]))
     freezes: list = []
     for block in blocks:
@@ -151,7 +157,13 @@ def parse_freezes(texts: list) -> list:
                 break
         else:
             freezes.append(Freeze(block))
-    return sorted(freezes, key=lambda f: f.seen)
+    merged: list = []
+    for freeze in sorted(freezes, key=lambda f: f.began):
+        if merged and merged[-1].joins(freeze):
+            merged[-1].blocks += freeze.blocks
+        else:
+            merged.append(freeze)
+    return sorted(merged, key=lambda f: f.seen)
 
 
 def _idle_place(frame_line: str) -> str:
