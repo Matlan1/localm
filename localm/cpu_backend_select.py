@@ -56,7 +56,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from localm import runtime_files
+from localm import runtime_files, selfcmd
 from localm.debuglog import logger
 
 # Marker recording a completed selection: a small JSON file, never loaded as
@@ -256,7 +256,7 @@ def _probe_score(candidate: Path, lib_dir: Path) -> Optional[int]:
     # resolves, exactly as it would inside the real process.
     env["LD_LIBRARY_PATH"] = str(lib_dir) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
     try:
-        r = subprocess.run([sys.executable, "-c", _SCORE_PROBE], env=env,
+        r = subprocess.run(selfcmd.code_argv(_SCORE_PROBE), env=env,
                            capture_output=True, text=True, timeout=30)
     except Exception as e:
         logger.debug("CPU-tier probe of %s could not run: %s", candidate, e)

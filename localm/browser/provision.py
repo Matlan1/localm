@@ -16,12 +16,13 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
-import sys
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
+
+from localm import selfcmd
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +127,7 @@ def launch_build_locations() -> Optional[dict]:
     lists none of them."""
     try:
         run = subprocess.run(
-            [sys.executable, "-m", "playwright", "install", "--dry-run", "chromium"],
+            selfcmd.module_argv("playwright", "install", "--dry-run", "chromium"),
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -289,7 +290,7 @@ def install_chromium(*, force: bool = False,
             ok=False,
             message=net_off_download_refusal("the browser was not downloaded"))
 
-    cmd = [sys.executable, "-m", "playwright", "install", "chromium"]
+    cmd = selfcmd.module_argv("playwright", "install", "chromium")
     if force:
         cmd.append("--force")
     try:

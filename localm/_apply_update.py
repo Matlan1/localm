@@ -406,8 +406,9 @@ def post_swap_command(klass: str, backend: Optional[str] = None,
         # --force reaches a click.confirm() that would otherwise hang.
         # --keep-choice: a user's recorded choice of a backend that could not
         # be used here survives the re-provision of the installed one.
-        return [sys.executable, "-m", "localm", "setup-llama",
-                "--backend", backend or "vulkan", "--force", "--yes", "--keep-choice"]
+        from localm import selfcmd
+        return selfcmd.argv("setup-llama", "--backend", backend or "vulkan",
+                            "--force", "--yes", "--keep-choice")
     return None
 
 

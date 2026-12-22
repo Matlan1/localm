@@ -97,7 +97,7 @@ localm make-launcher --force    # rebuild (use after a Python upgrade)
 
 - **Windows** creates `<venv>\localm-app\LocaLM.exe` (`<venv>` is wherever
   localm is installed - `.venv` for a source checkout, your own environment
-  for `pip install localm`) and launches it as `LocaLM.exe -m localm gui`.
+  for `pip install localm`) and launches it as `LocaLM.exe -P -m localm gui`.
   Task Manager then shows `LocaLM.exe` as a single process (no `python.exe`).
   `setup.bat` points the desktop shortcut at it.
 - **Linux** creates `<venv>/bin/LocaLM` and writes a `LocaLM.desktop` you can
@@ -112,7 +112,7 @@ spawns modes through `LocaLM.exe` when it is built, so the Web GUI's console-les
 background-app path shows LocaLM, not python. When the Web GUI is launched as
 `LocaLM.exe` in its own console (a double-click or the launcher's own console), it
 hides that console once the server is up - the tray and status window are the
-surface - so it runs like a real background app. Running `LocaLM.exe -m localm gui`
+surface - so it runs like a real background app. Running `LocaLM.exe -P -m localm gui`
 inside an existing terminal leaves that terminal visible.
 
 ## What it actually is

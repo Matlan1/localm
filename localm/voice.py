@@ -642,10 +642,11 @@ def decode_self_test(timeout: float = 60.0) -> tuple[str, str]:
     if (importlib.util.find_spec("av") is None
             or importlib.util.find_spec("faster_whisper") is None):
         return "absent", "the voice extra (faster-whisper, PyAV) is not installed"
+    from localm import selfcmd
     from localm._mp_spawn import describe_exit_code, interpreter_for_localm_children
     code = "import sys; from localm.voice import _self_test_child; sys.exit(_self_test_child())"
     try:
-        proc = subprocess.run([interpreter_for_localm_children(), "-c", code],
+        proc = subprocess.run(selfcmd.code_argv(code, python=interpreter_for_localm_children()),
                               capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return "timeout", f"decoding a short recording did not finish within {timeout:g}s"

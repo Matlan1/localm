@@ -12,7 +12,7 @@ if [ ! -x "$HERE/.venv/bin/python" ]; then
   echo "No .venv found in $HERE. Run:  bash \"$HERE/setup.sh\"" >&2
   exit 1
 fi
-if ! "$HERE/.venv/bin/python" -c "import tkinter" >/dev/null 2>&1; then
+if ! "$HERE/.venv/bin/python" -P -c "import tkinter" >/dev/null 2>&1; then
   echo "The graphical launcher needs Tk, which this Python does not have." >&2
   echo "Install it (Debian/Ubuntu: sudo apt install python3-tk; Fedora:" >&2
   echo "sudo dnf install python3-tkinter; macOS: brew install python-tk), or" >&2

@@ -9,7 +9,7 @@ per-hardware at runtime (`localm setup-llama`) and resolved by importing
 
   * Windows: copy the REAL interpreter (``sys._base_executable``) and its loader
     DLLs into ``<venv>/localm-app/LocaLM.exe``, then launch
-    ``LocaLM.exe -m localm gui``. The long-running server is then a single genuine
+    ``LocaLM.exe -P -m localm gui``. The long-running server is then a single genuine
     process named LocaLM.exe. We copy the BASE interpreter, not ``<venv>/Scripts/
     python.exe`` - under a uv-managed Python the venv python.exe is a TRAMPOLINE
     that spawns the base interpreter as a child, so copying it would leave the real
@@ -166,9 +166,11 @@ def _self_check(exe: Path) -> bool:
     """Run the just-built launcher and confirm it starts venv-aware. This is the
     verify-before-done gate: a copied interpreter that cannot find its DLLs or its
     venv must NOT be reported as a working launcher. Returns False on any failure."""
+    from localm import selfcmd
     try:
         r = subprocess.run(
-            [str(exe), "-c", "import sys; sys.exit(0 if sys.prefix != sys.base_prefix else 3)"],
+            selfcmd.code_argv("import sys; sys.exit(0 if sys.prefix != sys.base_prefix else 3)",
+                              python=str(exe)),
             capture_output=True, timeout=60)
         return r.returncode == 0
     except Exception:
@@ -393,7 +395,7 @@ def _ensure_bare_start(notes: list, problems: list) -> None:
 
 def bare_start_command() -> tuple:
     """``(argv, env)`` that a LocaLM.exe started with no arguments runs: this
-    interpreter with ``-m localm gui``, owning the console it was given (so the
+    interpreter with ``-P -m localm gui``, owning the console it was given (so the
     GUI can hide it) only when this process alone holds that console and
     LOCALM_DEBUG is not set; a terminal the person also uses is never hidden."""
     env = dict(os.environ)
@@ -612,13 +614,13 @@ def _desktop_entry_text(*, exec_path: Path, workdir: Path,
     """The freedesktop .desktop launcher text for LocaLM, every value escaped
     per the Desktop Entry Specification (setup_spec.desktop_exec). Pure (no
     I/O) so it is unit-testable on any platform."""
-    from localm import setup_spec
+    from localm import selfcmd, setup_spec
     lines = [
         "[Desktop Entry]",
         "Type=Application",
         f"Name={APP_NAME}",
         f"Comment={setup_spec.MENU_ENTRY_COMMENT}",
-        f"Exec={setup_spec.desktop_exec([str(exec_path), '-m', 'localm', 'gui'])}",
+        f"Exec={setup_spec.desktop_exec(selfcmd.argv('gui', python=str(exec_path)))}",
         f"Path={setup_spec.desktop_string(str(workdir))}",
         # Terminal=false matches setup.sh's menu entry: the GUI opens in the
         # browser, so no terminal window is needed.

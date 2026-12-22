@@ -57,6 +57,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from localm import selfcmd
+
 # Status vocabulary, shared by findings, checks and the aggregate verdict.
 OK = "ok"
 WARN = "warn"
@@ -257,7 +259,7 @@ def run_probe_subprocess(code: str, prefix: str, *,
     and saying it could not check. See ``check_native_abi``.
     """
     try:
-        r = subprocess.run([sys.executable, "-c", code],
+        r = subprocess.run(selfcmd.code_argv(code),
                            capture_output=True, text=True, timeout=timeout)
         line = next((ln for ln in (r.stdout or "").splitlines()
                      if ln.startswith(prefix)), "")
@@ -657,7 +659,7 @@ def check_venv_creation() -> CheckResult:
         with tempfile.TemporaryDirectory(prefix="localm-doctor-venv-") as tmp:
             dest = Path(tmp) / "probe-venv"
             r = subprocess.run(
-                [str(venv_python), "-m", "venv", str(dest)],
+                selfcmd.module_argv("venv", str(dest), python=str(venv_python)),
                 capture_output=True, text=True, timeout=VENV_TIMEOUT_S)
             expected = dest / ("Scripts/python.exe" if sys.platform == "win32"
                                else "bin/python3")
@@ -667,7 +669,7 @@ def check_venv_creation() -> CheckResult:
                 detail = tail[-1] if tail else ""
             else:
                 pr = subprocess.run(
-                    [str(expected), "-m", "pip", "--version"],
+                    selfcmd.module_argv("pip", "--version", python=str(expected)),
                     capture_output=True, text=True, timeout=VENV_PIP_TIMEOUT_S)
                 pip_ok = pr.returncode == 0
                 if not pip_ok:
@@ -1247,7 +1249,7 @@ def run_report_isolated(*, timeout: Optional[float] = None,
         # pipe to EOF while the other fills its buffer deadlocks. The result is
         # picked out by prefix, and non-prefixed lines are kept as the tail.
         proc = subprocess.Popen(
-            [sys.executable, "-c", _CHILD_CODE]
+            selfcmd.code_argv(_CHILD_CODE)
             + ([] if self_checks else ["--no-self-checks"])
             + (["--scan-models"] if scan_models else []),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

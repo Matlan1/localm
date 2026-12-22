@@ -933,8 +933,9 @@ def last_status() -> Optional[dict]:
 # ------------------------------ the re-provision -----------------------------
 
 def _command(root: Path, backend: str) -> list:
-    cmd = [sys.executable, "-m", "localm", "setup-llama", "--backend", backend,
-           "--force", "--yes", "--keep-choice", "--only"]
+    from localm import selfcmd
+    cmd = selfcmd.argv("setup-llama", "--backend", backend,
+                       "--force", "--yes", "--keep-choice", "--only")
     text = ""
     for rel in ("localm/setup_llama/cli.py", "localm/setup_llama.py"):
         try:

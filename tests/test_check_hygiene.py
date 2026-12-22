@@ -1644,7 +1644,7 @@ def test_problems_print_in_the_sequential_order(monkeypatch, capsys):
         "_sw_cache_derivation_violations", "_import_cycle_violations",
         "_import_direction_violations", "_import_baseline_violations",
         "_child_process_console_print_violations", "_response_key_violations",
-        "_codeql_barrier_import_violations"]
+        "_codeql_barrier_import_violations", "_child_python_start_violations"]
 
 
 def test_a_pool_that_cannot_start_runs_the_checks_here(monkeypatch, capsys):

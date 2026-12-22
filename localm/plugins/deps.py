@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
-from localm import config, pyinstall, uv_tool
+from localm import config, pyinstall, selfcmd, uv_tool
 from localm.debuglog import logger
 
 #: Progress sink: called with one human-readable line at a time (a pip output
@@ -261,7 +261,7 @@ def _run_pip(reqs: list, *, on_progress: ProgressCb = None,
             hashed = ["--require-hashes", "--no-deps", "-r", str(req_file)]
             ok, out = _run_attempts(
                 [[uv, "pip", "install", "--python", sys.executable, *hashed],
-                 [sys.executable, "-m", "pip", "install", *hashed]], env, on_progress)
+                 selfcmd.module_argv("pip", "install", *hashed)], env, on_progress)
         if ok:
             unmet = _unmet_dependencies(e.name for e in chosen)
             if unmet:
@@ -271,7 +271,7 @@ def _run_pip(reqs: list, *, on_progress: ProgressCb = None,
         return ok, out
     _emit(on_progress, f"No {pyinstall.LOCK_NAME} covers this install, so the package "
                        "files are not checked against known hashes.")
-    attempts = [[sys.executable, "-m", "pip", "install", *reqs]]
+    attempts = [selfcmd.module_argv("pip", "install", *reqs)]
     if uv:
         attempts.insert(0, [uv, "pip", "install", "--python", sys.executable, *reqs])
     else:

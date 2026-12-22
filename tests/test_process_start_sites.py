@@ -275,7 +275,8 @@ def test_a_localm_child_is_started_as_localm():
             continue
         text = ast.unparse(fn if what != "Popen" or "." not in where
                            else _function(path, where.rsplit(".", 1)[0]))
-        assert "'-m', 'localm" in text or "selfcmd.argv(" in text, key
+        assert any(mark in text for mark in ("'-m', 'localm", "selfcmd.argv(",
+                                             "selfcmd.module_argv('localm.")), key
 
 
 def test_a_program_of_the_user_is_opened_as_one():

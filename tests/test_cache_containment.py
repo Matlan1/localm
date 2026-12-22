@@ -264,4 +264,4 @@ def test_runtime_wheel_install_runs_the_found_uv_by_path_and_never_a_bare_one(mo
     seen.clear()
     monkeypatch.setattr(setup_llama.runtime_dir.uv_tool, "find_uv", lambda root: None)
     assert setup_llama._install_runtime_wheel(Path("some/pkg/dir")) is True
-    assert seen[0][:3] == [sys.executable, "-m", "pip"] and len(seen) == 1
+    assert seen[0][:4] == [sys.executable, "-P", "-m", "pip"] and len(seen) == 1

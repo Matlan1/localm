@@ -8,7 +8,6 @@ the runtime, and the runtime is compared with its new list in full.
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -30,8 +29,9 @@ def command(backend: str) -> list:
     """The setup-llama argv of an update's re-provision of *backend* in this release
     (``updater_runtime._command`` of this tree): every build fetched again, no prompt,
     the recorded backend choice kept, no other build or backend tried."""
-    return [sys.executable, "-m", "localm", "setup-llama", "--backend", backend, "--force",
-            "--yes", "--keep-choice", "--only"]
+    from localm import selfcmd
+    return selfcmd.argv("setup-llama", "--backend", backend, "--force",
+                        "--yes", "--keep-choice", "--only")
 
 
 def _run(cmd: list, root: Path, say: Callable) -> tuple:

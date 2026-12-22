@@ -143,8 +143,8 @@ def _posix_clone(tmp_path: Path, *, entry: bool = True, tk: bool = True) -> Path
         (clone / name).chmod(0o755)
     py = clone / ".venv" / "bin" / "python"
     py.write_text("#!/bin/sh\n"
-                  + ('if [ "$1" = "-c" ]; then exit 1; fi\n' if not tk else
-                     'if [ "$1" = "-c" ]; then exit 0; fi\n')
+                  + ('if [ "$1 $2" = "-P -c" ]; then exit 1; fi\n' if not tk else
+                     'if [ "$1 $2" = "-P -c" ]; then exit 0; fi\n')
                   + 'echo "PY $(pwd) $*"\n', encoding="utf-8")
     py.chmod(0o755)
     if entry:

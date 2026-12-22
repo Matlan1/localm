@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from localm import pyinstall
+from localm import pyinstall, selfcmd
 from localm.config import update_config
 
 PYPI_ALLOW = ["pypi.org", "files.pythonhosted.org"]
@@ -163,3 +163,9 @@ def test_the_command_line_urls_are_still_checked(tmp_path):
     _allow_only_pypi()
     with pytest.raises(pyinstall.InstallRefused, match="elsewhere.example"):
         pyinstall.check_command(_cmd("-i", "https://elsewhere.example/simple"))
+
+
+def test_the_switches_of_the_program_that_runs_pip_are_not_requirement_files():
+    cmd = selfcmd.foreign_argv("py", "pip", "install", "-r", "wanted.txt", "-c", "pins.txt")
+    assert pyinstall.requirement_files(cmd) == ["wanted.txt", "pins.txt"]
+    assert pyinstall.requirement_files(["uv", "pip", "install", "-rwanted.txt"]) == ["wanted.txt"]

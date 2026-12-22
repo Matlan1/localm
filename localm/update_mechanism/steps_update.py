@@ -178,8 +178,8 @@ def prepare(update: steps.Place, *, uv, home, env: Mapping, say: Say,
         return spec
     tree, python = str(future.tree), future.python
     code, last = run_child(
-        [python, "-m", "localm", "_update-prepare", "--root", disk.short_path(Path(root)),
-         "--id", update_id, "--uv", uv], cwd=tree, say=say,
+        steps.shared.selfcmd.argv("_update-prepare", "--root", disk.short_path(Path(root)),
+                            "--id", update_id, "--uv", uv, python=python), cwd=tree, say=say,
         env=child_env(env, tree, home, update_id))
     try:
         prepared = disk.read_json(work / PREPARED, job.MAX_RECORD_BYTES * 64)
@@ -253,7 +253,7 @@ class Run:
 
     def _localm(self, *args: str) -> tuple:
         python = steps_packages.python_in(self.root / ".venv")
-        return run_child([python, "-m", "localm", *args], cwd=self.root, say=self.say,
+        return run_child(steps.shared.selfcmd.argv(*args, python=python), cwd=self.root, say=self.say,
                          env=child_env(self.env, self.root, self.home, self.id))
 
     def packages(self, sync: Optional[Mapping], torch: list) -> None:
@@ -404,6 +404,6 @@ def record(root, *, old: str, new: str, kept: list, home, env: Mapping, say: Say
     python = steps_packages.python_in(Path(root) / ".venv")
     told = {**child_env(env, root, home, ""), RECORD_FROM: str(old), RECORD_TO: str(new),
             RECORD_KEPT: json.dumps(kept)}
-    code, last = run_child([python, "-m", "localm", "_update-record"], cwd=root, say=say,
+    code, last = run_child(steps.shared.selfcmd.argv("_update-record", python=python), cwd=root, say=say,
                            env=told)
     return None if code == 0 else f"the update could not be recorded everywhere: {last}"

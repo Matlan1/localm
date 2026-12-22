@@ -921,7 +921,7 @@ if "%SCPICK%"=="2" (
         "$ErrorActionPreference = 'Stop';" ^
         "$p = [Environment]::GetFolderPath('Desktop') + '\LocaLM.lnk';" ^
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($p);" ^
-        "$exe = $env:LOCALM_SETUP_ROOT + '\.venv\localm-app\LocaLM.exe'; if (Test-Path -LiteralPath $exe) { $s.TargetPath = $exe; $s.Arguments = '-m localm gui' } else { $s.TargetPath = $env:LOCALM_SETUP_ROOT + '\.venv\Scripts\localm.exe'; $s.Arguments = 'gui' };" ^
+        "$exe = $env:LOCALM_SETUP_ROOT + '\.venv\localm-app\LocaLM.exe'; if (Test-Path -LiteralPath $exe) { $s.TargetPath = $exe; $s.Arguments = '-P -m localm gui' } else { $s.TargetPath = $env:LOCALM_SETUP_ROOT + '\.venv\Scripts\localm.exe'; $s.Arguments = 'gui' };" ^
         "$s.WorkingDirectory = $env:LOCALM_SETUP_ROOT;" ^
         "$s.IconLocation = $env:LOCALM_SETUP_ROOT + '\assets\localm.ico';" ^
         "$s.Description = 'LocaLM - open the web GUI';" ^

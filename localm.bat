@@ -61,7 +61,7 @@ goto :held
 set "HOLD="
 if "%~1"=="" goto :chat
 echo %* | findstr /I /C:"--debug" >nul && set "HOLD=1"
-"%PY%" -m localm %* && (
+"%PY%" -P -m localm %* && (
     if defined HOLD pause
     exit /b 0
 ) || (
@@ -93,7 +93,7 @@ if "%MODEL%"=="" (
 
 :run
 echo Starting LocaLM with model: %MODEL%
-"%PY%" -m localm run "%MODEL%" && exit /b 0 || (
+"%PY%" -P -m localm run "%MODEL%" && exit /b 0 || (
     call set "RC=%%errorlevel%%"
     pause
     call exit /b %%RC%%

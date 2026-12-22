@@ -238,8 +238,8 @@ def test_post_swap_command_runtime_uses_absolute_interpreter_not_bare_localm():
     (setup_llama/, applaunch.py, http_server.py, ...)."""
     cmd = au.post_swap_command("runtime", backend="cuda")
     assert cmd[0] == sys.executable
-    assert cmd[1:3] == ["-m", "localm"]
-    assert cmd[3:] == ["setup-llama", "--backend", "cuda", "--force", "--yes",
+    assert cmd[1:4] == ["-P", "-m", "localm"]
+    assert cmd[4:] == ["setup-llama", "--backend", "cuda", "--force", "--yes",
                        "--keep-choice"]
 
 
@@ -280,7 +280,7 @@ def test_bare_localm_argv_on_the_launcher_exe_fails_with_exit_2(tmp_path):
     if sys.platform != "win32":
         launcher.chmod(0o755)
 
-    old_style_cmd = [str(launcher)] + au.post_swap_command("runtime", backend="vulkan")[3:]
+    old_style_cmd = [str(launcher)] + au.post_swap_command("runtime", backend="vulkan")[4:]
     result = subprocess.run(old_style_cmd, capture_output=True, text=True)
 
     assert result.returncode != 0, result.stdout

@@ -39,7 +39,7 @@ done
 
 if [ "$insecure" = 0 ]; then
   errfile="$(mktemp)"
-  state="$(python -c 'from localm.cli import _exposed_bind_warning as w; print("open" if w("0.0.0.0") else "ok")' 2>"$errfile" | tail -n 1)"
+  state="$(python -P -c 'from localm.cli import _exposed_bind_warning as w; print("open" if w("0.0.0.0") else "ok")' 2>"$errfile" | tail -n 1)"
   case "$state" in
     ok) ;;
     open)
@@ -73,7 +73,7 @@ fi
 case "${LOCALM_IMAGE_BACKEND:-}" in
   cuda|cuda13)
     cuda_rc=0
-    python -c 'import sys; from localm.setup_llama import cuda_container_check; sys.exit(cuda_container_check())' || cuda_rc=$?
+    python -P -c 'import sys; from localm.setup_llama import cuda_container_check; sys.exit(cuda_container_check())' || cuda_rc=$?
     if [ "$cuda_rc" -eq 3 ]; then
       exit 3
     elif [ "$cuda_rc" -ne 0 ]; then

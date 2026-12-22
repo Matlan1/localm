@@ -276,7 +276,7 @@ def test_kobold_installs_each_installed_build_with_its_setup_backend(tmp_path, i
     staged = _write_tree(tmp_path / "s", _files("0.3.2", kobold="v1.123.1"))
     p = _plans(staged, install)["koboldcpp"]
     assert p["update"] and p["items"] == ["nocuda"]
-    assert list(uc._commands(p, staged)) == [[sys.executable, "-m", "localm", "setup-music",
+    assert list(uc._commands(p, staged)) == [[sys.executable, "-P", "-m", "localm", "setup-music",
                                         "--backend", "cpu", "--no-models", "--no-test"]]
 
 
@@ -336,7 +336,7 @@ def test_first_start_catches_up_a_component_an_old_updater_left_behind(tmp_path,
     _core._finish_pending_component_update("ps")
     assert calls == [] and uc.read_pending() is None, "only commands that use components"
     _core._finish_pending_component_update("gui")
-    assert [c[3] for c in calls] == ["setup-sdcpp"]
+    assert [c[4] for c in calls] == ["setup-sdcpp"]
     calls.clear()
     _core._finish_pending_component_update("gui")
     assert calls == [], "a current component is left alone"
@@ -639,7 +639,7 @@ def test_managed_comfy_is_updated_and_rolled_back_with_its_edits_and_venv(
     calls = []
     child = _comfy_update_child(root, new, site)
     res = old_client_update(inst, data, runner=lambda c: calls.append(c) or child(c))
-    assert [sys.executable, "-m", "localm", "comfy", "update",
+    assert [sys.executable, "-P", "-m", "localm", "comfy", "update",
             "--reinstall-requirements"] in calls
     assert stopped, "the managed ComfyUI is stopped before it is replaced"
     assert res["components"]["state"] == "updated", res["components"]
@@ -959,7 +959,7 @@ def test_a_pending_update_of_another_install_is_dropped_and_this_one_checked(
                      version="0.3.2")
     calls = []
     _start_components(inst, home, monkeypatch, calls=calls)
-    assert [c[3] for c in calls] == ["setup-sdcpp"]
+    assert [c[4] for c in calls] == ["setup-sdcpp"]
     assert uc.read_pending() is None
 
 

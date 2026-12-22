@@ -1119,9 +1119,10 @@ class Launcher(tk.Tk):
         def work():
             ok, msg = False, ""
             try:
+                from localm import selfcmd
                 proc = subprocess.run(
-                    [python_exe(), "-m", "localm", "add", path,
-                     "--on-duplicate", "alias", "--fast"],
+                    selfcmd.argv("add", path, "--on-duplicate", "alias", "--fast",
+                                 python=python_exe()),
                     cwd=str(REPO_DIR), capture_output=True, text=True,
                     timeout=900,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -1159,7 +1160,8 @@ class Launcher(tk.Tk):
         if not spec or not spec.strip():
             return
         spec = spec.strip()
-        cmd = [launch_exe(), "-m", "localm", "gui", "--pull", spec]
+        from localm import selfcmd
+        cmd = selfcmd.argv("gui", "--pull", spec, python=launch_exe())
         port = self.port.get().strip()
         if port:
             cmd += ["-p", port]
@@ -1274,7 +1276,8 @@ class Launcher(tk.Tk):
             self.status_msg("Pick or import a model first", error=True)
             return None
 
-        cmd = [launch_exe(), "-m", "localm"]
+        from localm import selfcmd
+        cmd = selfcmd.argv(python=launch_exe())
         ctx = self.ctx.get().strip()
         gpu = self.gpu_layers.get().strip()
         port = self.port.get().strip()
