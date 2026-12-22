@@ -74,8 +74,8 @@ def make_inputs_router(media: str, prefix: str, backend, host):
         def _do():
             _s, workflow, info, name = _load()
             if info is None:
-                raise _Unreachable("ComfyUI's node list could not be read, so the fields "
-                                   "cannot be checked; start ComfyUI and try again.")
+                raise _Unreachable("ComfyUI is not running or does not answer, so the "
+                                   "fields cannot be checked; try again once it does.")
             view = describe_inputs(workflow, info, [], owner=owner, media=media)
             valid = {f["key"] for f in view["fields"]}
             unknown = [k for k in body.keys if k not in valid]

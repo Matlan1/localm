@@ -4,7 +4,7 @@
 
 // --- ES module imports ---
 import { $, authHeaders, confirmDanger, el, readSSE, toast, whileBusy } from "../app/helpers.js";
-import { onLanguageReload, t, tn, tOr } from "../app/i18n.js";
+import { onLanguageReload, pluginLabel, t, tn, tOr } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
 import { refreshPluginCommands } from "../app/settings-perf.js";
@@ -27,7 +27,7 @@ export let _autoInstallDeps = true;
 /** The name a plugin is shown by: its label, followed by its plugin name
  *  (the one the CLI and the docs use) when the two differ, e.g. "Knowledge (rag)". */
 export function pluginTitle(p) {
-  const label = (p && p.label) || "";
+  const label = (p && pluginLabel(p)) || "";
   const name = (p && p.name) || "";
   if (!label) return name;
   return label.toLowerCase() === name.toLowerCase() ? label : `${label} (${name})`;

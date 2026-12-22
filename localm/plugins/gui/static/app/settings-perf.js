@@ -10,7 +10,7 @@ import { iconEl } from "./icons.js";
 import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, localizeServerNotes, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
-import { onLanguageReload, t, tn } from "./i18n.js";
+import { hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
 import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, toastLoadResult, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
 import { pickPath, saveTextFs } from "./picker.js";
 import { execChatCommand, handleSlashSubmit } from "./slash.js";
@@ -2397,13 +2397,23 @@ export const NAV_GROUPS = {
 };
 export const NAV_TAB_ORDER = ["coder", "studio", "knowledge"];
 
-export function _navButton(id, iconName, label, onClick, cls) {
+export function _navButton(id, iconName, label, onClick, cls, labelKey) {
   const b = el("button", cls || "");
   b.id = id;
+  if (labelKey) b.dataset.i18n = labelKey;
   b.appendChild(iconEl(iconName || "plugins", "nav-ic"));
   b.appendChild(document.createTextNode(label));
   b.onclick = onClick;
   return b;
+}
+
+/** The sidebar button of a plugin's tab. A translated first-party name carries
+ *  its key, so a language change repaints it. */
+function _pluginNavButton(p, cls) {
+  const key = `plugins.label.${p.name}`;
+  return _navButton("nav-" + p.tab, NAV_ICON[p.icon] || "plugins",
+    pluginLabel(p) || p.name, () => showView(p.tab), cls,
+    p.builtin && hasKey(key) ? key : "");
 }
 
 /** Rebuild the plugin portion of the nav rail from the active-with-a-tab
@@ -2443,8 +2453,7 @@ export function renderNav() {
   const byTab = {};
   for (const p of flat) byTab[p.tab] = p;
 
-  const renderFlat = (p) => slot.appendChild(_navButton(
-    "nav-" + p.tab, NAV_ICON[p.icon] || "plugins", p.label || p.name, () => showView(p.tab)));
+  const renderFlat = (p) => slot.appendChild(_pluginNavButton(p));
 
   const done = new Set();
   for (const key of NAV_TAB_ORDER) {
@@ -2470,9 +2479,7 @@ export function renderNavGroup(slot, groupKey, members) {
   const group = NAV_GROUPS[groupKey];
   if (!group || members.length === 0) return;
   if (members.length === 1) {
-    const p = members[0];
-    slot.appendChild(_navButton(
-      "nav-" + p.tab, NAV_ICON[p.icon] || "plugins", p.label || p.name, () => showView(p.tab)));
+    slot.appendChild(_pluginNavButton(members[0]));
     return;
   }
   const order = group.order;
@@ -2499,11 +2506,7 @@ export function renderNavGroup(slot, groupKey, members) {
     parent.classList.toggle("open", nowOpen);
     lsSetScoped(group.key, nowOpen ? "1" : "0");
   };
-  for (const p of kids) {
-    children.appendChild(_navButton(
-      "nav-" + p.tab, NAV_ICON[p.icon] || "plugins", p.label || p.name,
-      () => showView(p.tab), "nav-child"));
-  }
+  for (const p of kids) children.appendChild(_pluginNavButton(p, "nav-child"));
   wrap.appendChild(parent);
   wrap.appendChild(children);
   slot.appendChild(wrap);
