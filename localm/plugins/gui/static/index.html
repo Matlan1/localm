@@ -888,18 +888,31 @@
     <section id="view-settings" class="view">
       <div class="page settings-page">
         <h2 data-i18n="settings.title">Settings</h2>
-        <div class="sub" data-i18n-rich="settings.intro">Stored in <code>config.json</code> in your data directory. Pick a section on the left;
-        each one saves on its own. Engine values apply on the next model load.</div>
+        <div class="sub" data-i18n-rich="settings.intro">Stored in <code>config.json</code> in your data directory. Pick a section below;
+        each card saves on its own. Engine values apply on the next model load.</div>
         <!-- Searches every group at once, so a setting can be found without
              knowing which of the seven sections it lives in. -->
-        <input type="search" id="settings-filter" class="settings-filter"
-               placeholder="Search all settings" aria-label="Search all settings"
-               data-i18n-placeholder="settings.search" data-i18n-aria-label="settings.search"
-               spellcheck="false" autocomplete="off">
-        <div class="settings-layout">
+        <div class="settings-head">
+          <div class="settings-bar">
+            <input type="search" id="settings-filter" class="settings-filter"
+                   placeholder="Search all settings" aria-label="Search all settings"
+                   data-i18n-placeholder="settings.search" data-i18n-aria-label="settings.search"
+                   spellcheck="false" autocomplete="off">
+            <!-- Which settings the page shows (app/settings-views.js). data-view-item names
+                 a setting or card, data-view-with follows items, data-view-box holds them. -->
+            <div id="settings-views" class="settings-views" role="group" aria-label="Settings view"
+                 data-i18n-aria-label="settings.view.label">
+              <button type="button" data-view="basic" aria-pressed="false" data-i18n="settings.view.basic">Basic</button>
+              <button type="button" data-view="advanced" aria-pressed="false" data-i18n="settings.view.advanced">Advanced</button>
+              <button type="button" data-view="custom" aria-pressed="false" data-i18n="settings.view.custom">Custom</button>
+            </div>
+            <button type="button" id="settings-view-edit" class="btn-secondary" hidden></button>
+          </div>
           <nav id="settings-nav" class="settings-nav" aria-label="Settings sections"
                data-i18n-aria-label="settings.sections"></nav>
-          <div id="settings-content" class="settings-content">
+        </div>
+        <div id="settings-content" class="settings-content">
+            <div id="settings-view-note" class="settings-view-note" aria-live="polite" hidden></div>
             <!-- Shown only when a search matches nothing (filled by applySettingsFilter). -->
             <div id="settings-filter-empty" class="sub settings-filter-empty" hidden></div>
             <!-- Schema-driven per-plugin config sections are injected here, each
@@ -932,6 +945,7 @@
                    read as a different app from the panels directly above them in
                    the same nav group. The "(running model)" qualifiers distinguish
                    them from Runtime & GPU's persisted "GPU layers (next load)". -->
+              <div data-view-item="r:perf-load">
               <label for="perf-gpu-layers" data-i18n="settings.perf.gpuLayersLabel">GPU layers (running model)</label>
               <input type="number" id="perf-gpu-layers" min="0" max="999" step="1" value="999">
               <div class="sub" data-i18n="settings.perf.gpuLayersHelp">Model layers to run on the GPU (0-999). 99 lets Auto-size GPU layers from VRAM fit them to free VRAM; 999 puts every layer on the GPU.</div>
@@ -944,7 +958,8 @@
               <div id="perf-ctx-help" class="sub">Tokens of history the model starts with
                 (<span id="perf-ctx-val">4096</span>); the window grows on demand.</div>
               <div id="perf-estimate" class="sub perf-estimate">estimate unavailable</div>
-              <div id="perf-gpu-select-row" hidden>
+              </div>
+              <div id="perf-gpu-select-row" data-view-item="r:perf-main-gpu" hidden>
                 <label for="perf-main-gpu" data-i18n="settings.perf.mainGpuLabel">Main GPU</label>
                 <select id="perf-main-gpu"></select>
                 <div class="sub" data-i18n="settings.perf.mainGpuHelp">GPU for HuggingFace models, the embedder, the
@@ -952,7 +967,7 @@
                 unless Split across GPUs names some. With none chosen each of these picks its own.
                 Saves immediately; applies on the next model load.</div>
               </div>
-              <div id="perf-gpu-split-row" hidden>
+              <div id="perf-gpu-split-row" data-view-item="r:perf-gpu-split" hidden>
                 <label data-i18n="settings.perf.splitLabel">Split across GPUs</label>
                 <div id="perf-gpu-split-list"></div>
                 <div id="perf-gpu-single-hint" class="sub" hidden></div>
@@ -977,29 +992,34 @@
               <!-- ONE note for BOTH rows: setIndexSpaceHint used to append it per
                    row, so a multi-GPU native-backend box read the same sentence twice
                    about 130px apart. settings-perf.js syncIndexSpaceHint owns it now. -->
-              <div id="perf-gpu-index-space-hint" class="sub perf-index-space-hint" hidden></div>
+              <div id="perf-gpu-index-space-hint" data-view-with="r:perf-main-gpu r:perf-gpu-split" class="sub perf-index-space-hint" hidden></div>
+              <div data-view-item="r:perf-max-resident">
               <label for="perf-max-resident" data-i18n="settings.perf.maxResidentLabel">Max resident models</label>
               <input type="number" id="perf-max-resident" min="1" step="1" placeholder="no cap"
                      data-i18n-placeholder="settings.perf.maxResidentPlaceholder">
               <div class="sub" data-i18n="settings.perf.maxResidentHelp">Most models kept loaded at once. Blank lets free VRAM decide
               (a model loads alongside the others only when it provably fits). 1 keeps one
               model only when Unload other models to make room is always. Saves immediately.</div>
+              </div>
+              <div data-view-item="r:perf-pinned-models">
               <label for="perf-pinned-models" data-i18n="settings.perf.pinnedLabel">Pinned models</label>
               <input type="text" id="perf-pinned-models" spellcheck="false" autocomplete="off"
                      placeholder="comma-separated model names (blank pins nothing)"
                      data-i18n-placeholder="settings.perf.pinnedPlaceholder">
               <div class="sub" data-i18n="settings.perf.pinnedHelp">Names that are never evicted to make room for another model.
               Protects an already-loaded model; it never loads one. Saves immediately.</div>
-              <div class="actions">
-                <button class="btn-primary" id="perf-apply" data-i18n="settings.perf.applyButton">Apply</button>
-                <button class="btn-secondary" id="perf-reload" data-i18n="settings.perf.reloadButton" hidden>Reload model</button>
               </div>
-              <div class="sub" id="perf-reload-help" data-i18n="settings.perf.reloadHelp">Reload model loads the running model again with the saved values, for the settings above that apply on the next model load.</div>
+              <div class="actions">
+                <button class="btn-primary" id="perf-apply" data-view-with="r:perf-load" data-i18n="settings.perf.applyButton">Apply</button>
+                <button class="btn-secondary" id="perf-reload" data-view-with="r:perf-load r:perf-main-gpu r:perf-gpu-split" data-i18n="settings.perf.reloadButton" hidden>Reload model</button>
+              </div>
+              <div class="sub" id="perf-reload-help" data-view-with="r:perf-load r:perf-main-gpu r:perf-gpu-split" data-i18n="settings.perf.reloadHelp">Reload model loads the running model again with the saved values, for the settings above that apply on the next model load.</div>
             </section>
 
             <section class="card settings-section" id="sec-appearance" data-group="system" data-sec-label="Appearance">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="theme"></span>
                 <div class="card-head-text"><h3 data-i18n="appearance.title">Appearance</h3></div></div>
+              <div data-view-item="r:language">
               <label for="lang-select" data-i18n="appearance.language">Interface language</label>
               <!-- Options are the LANGUAGES registry (app/i18n.js), each named in its
                    own language, and are filled in by renderLanguagePicker(). -->
@@ -1008,10 +1028,22 @@
               follows this instance to every browser that connects to it. Parts of the app that are
               not translated yet stay in English.</div>
 
+              </div>
+              <div data-view-item="r:theme">
+              <label for="theme-select" data-i18n="appearance.theme">Theme</label>
+              <select id="theme-select">
+                <option value="dark" data-i18n="appearance.theme.dark">Dark</option>
+                <option value="light" data-i18n="appearance.theme.light">Light</option>
+              </select>
+              <div class="sub" data-i18n="appearance.theme.help">Dark or light colours, for this browser only. The theme button in the sidebar changes the same thing.</div>
+              </div>
+              <div data-view-item="r:logo-style">
               <label data-i18n="appearance.logoStyle">Logo style</label>
               <div class="sub" data-i18n="appearance.logoStyle.help">How the wordmark is drawn in the sidebar. Saved on the server, so every browser and the desktop launcher use it.</div>
               <div id="logo-style-picker" class="logo-style-picker"></div>
 
+              </div>
+              <div data-view-item="r:chat-background">
               <label data-i18n="settings.chatBg.label">Chat background</label>
               <div class="sub" data-i18n="settings.chatBg.help">A background image behind your chat messages. Local file only - never a URL.</div>
               <div class="chat-bg-picker">
@@ -1023,16 +1055,19 @@
                 </div>
               </div>
 
+              </div>
+              <div data-view-item="r:show-mmproj">
               <label class="check" data-i18n="appearance.showMmproj">
                 <input type="checkbox" id="show-mmproj-files">
                 Show vision projector (.mmproj) files in repository search results (this browser only)
               </label>
+              </div>
             </section>
 
             <div class="settings-section key-warn" id="owner-key-downgrade-warning"
                  data-group="security" hidden></div>
 
-            <section class="card settings-section" id="owner-key-card" data-group="security" data-sec-label="Owner key">
+            <section class="card settings-section" id="owner-key-card" data-view-item="c:owner-key-card" data-group="security" data-sec-label="Owner key">
               <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="key"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.ownerKey.title">Owner key</h3></div></div>
               <div class="sub" data-i18n="settings.ownerKey.intro">The one key that grants full access to this server - the
@@ -1056,7 +1091,7 @@
               <div class="sub" data-i18n="settings.ownerKey.removeHelp">Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected) or Require an API key is on (everyone is refused until a key is set).</div>
             </section>
 
-            <section class="card settings-section" id="keys-card" data-group="security" data-sec-label="Keys &amp; devices">
+            <section class="card settings-section" id="keys-card" data-view-item="c:keys-card" data-group="security" data-sec-label="Keys &amp; devices">
               <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="key"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.keys.title">Keys &amp; devices</h3></div></div>
               <div class="sub" data-i18n-rich="settings.keys.intro">Mint a named, scope-limited key to pair another device
@@ -1084,7 +1119,7 @@
               <div id="keys-list" class="keys-list"></div>
             </section>
 
-            <section class="card settings-section" id="sec-signin" data-group="security" data-sec-label="Sign in on this device">
+            <section class="card settings-section" id="sec-signin" data-view-item="c:sec-signin" data-group="security" data-sec-label="Sign in on this device">
               <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="key"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.signIn.title">Sign in on this device</h3></div></div>
               <div class="sub" data-i18n="settings.signIn.intro">Save an API key on this device (a secure cookie) so you stay signed in.
@@ -1096,7 +1131,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-companion" data-group="server" data-sec-label="Companion app">
+            <section class="card settings-section" id="sec-companion" data-view-item="c:sec-companion" data-group="server" data-sec-label="Companion app">
               <div class="card-head"><span class="ic cat-ic cat-cyan" data-icon="web"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.companion.title">Companion app</h3></div></div>
               <div class="sub" data-i18n="settings.companion.help">This app talks only to the server that served it. To use LocaLM on your
@@ -1126,7 +1161,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-server" data-group="server" data-sec-label="Server controls">
+            <section class="card settings-section" id="sec-server" data-view-item="c:sec-server" data-group="server" data-sec-label="Server controls">
               <div class="card-head"><span class="ic cat-ic cat-cyan" data-icon="refresh"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.server.title">Server controls</h3></div></div>
               <div class="sub" data-i18n="settings.server.help">Control this LocaLM server from here instead of force-closing
@@ -1143,7 +1178,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-instances" data-group="server" data-sec-label="Other running instances">
+            <section class="card settings-section" id="sec-instances" data-view-item="c:sec-instances" data-group="server" data-sec-label="Other running instances">
               <div class="card-head"><span class="ic cat-ic cat-cyan" data-icon="folder"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.instances.title">Other running instances</h3></div></div>
               <div class="sub" data-i18n-rich="settings.instances.help">Each <code>localm gui</code>/<code>localm serve</code> you start
@@ -1156,7 +1191,7 @@
               <div id="instances-list"></div>
             </section>
 
-            <section class="card settings-section" id="sec-privacy-data" data-group="privacy" data-sec-label="Your data">
+            <section class="card settings-section" id="sec-privacy-data" data-view-item="c:sec-privacy-data" data-group="privacy" data-sec-label="Your data">
               <div class="card-head"><span class="ic cat-ic cat-green" data-icon="memory"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.privacyData.title">Your data</h3></div></div>
               <div class="sub" data-i18n="settings.privacyData.help">Erase every saved conversation: in this browser, and on the server too when the server keeps them. This cannot be undone. Memory facts, generated images, music and video, coder sessions and logs are not touched. In privacy mode the server's conversation store is closed, so conversations it kept earlier stay until you delete them with chat persistence on.</div>
@@ -1169,7 +1204,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-recent-errors" data-group="system" data-sec-label="Recent errors">
+            <section class="card settings-section" id="sec-recent-errors" data-view-item="c:sec-recent-errors" data-group="system" data-sec-label="Recent errors">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="warning"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.recentErrors.title">Recent errors</h3></div></div>
               <div class="sub" data-i18n="settings.recentErrors.help">The last five error messages this page showed, newest first. In privacy mode the list is kept only until the page is reloaded.</div>
@@ -1180,7 +1215,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-bugreport" data-group="system" data-sec-label="Report a bug">
+            <section class="card settings-section" id="sec-bugreport" data-view-item="c:sec-bugreport" data-group="system" data-sec-label="Report a bug">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="send"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.bug.title">Report a bug</h3></div></div>
               <div class="sub" data-i18n="settings.bug.help">Describe what went wrong. We save an editable report to your
@@ -1245,7 +1280,7 @@
                  RELEASED version history is fetched from /api/changelog (which
                  strips the in-progress section) and rendered in the shared modal
                  via the same DOMPurify markdown path as chat. -->
-            <section class="card settings-section" id="sec-feedback" data-group="system" data-sec-label="Feedback">
+            <section class="card settings-section" id="sec-feedback" data-view-item="c:sec-feedback" data-group="system" data-sec-label="Feedback">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="chat"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.feedback.title">Feedback</h3></div></div>
               <div class="sub" data-i18n="settings.feedback.help">Tell us what you think, or ask a question. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
@@ -1286,7 +1321,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-suggestion" data-group="system" data-sec-label="Suggestion">
+            <section class="card settings-section" id="sec-suggestion" data-view-item="c:sec-suggestion" data-group="system" data-sec-label="Suggestion">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="send"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.suggestion.title">Suggestion</h3></div></div>
               <div class="sub" data-i18n="settings.suggestion.help">Suggest an improvement or a new feature. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
@@ -1327,7 +1362,7 @@
               </div>
             </section>
 
-            <section class="card settings-section" id="sec-changelog" data-group="system" data-sec-label="Changelog">
+            <section class="card settings-section" id="sec-changelog" data-view-item="c:sec-changelog" data-group="system" data-sec-label="Changelog">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="clock"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.changelog.title">Changelog</h3></div></div>
               <div class="sub" data-i18n="settings.changelog.help">See what changed in each localm release - the full version
@@ -1356,7 +1391,8 @@
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="download"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.update.title">Updates</h3></div></div>
 
-              <div class="update-subsection" id="app-update-block" hidden>
+              <div class="update-subsection" id="app-update-block" data-view-box hidden>
+                <div data-view-item="c:app-update">
                 <h4 class="update-sub-head" data-i18n="settings.update.appSubHead">App update</h4>
                 <div class="sub" data-i18n="settings.update.appHelp">Check for a newer localm build. You always start it - localm
                 never updates itself. Most updates apply with just a restart.</div>
@@ -1382,6 +1418,7 @@
                 <div class="actions" id="update-notes-actions" hidden>
                   <button class="btn-secondary" id="update-notes-more" data-i18n="settings.update.notesShowAll">Show all</button>
                 </div>
+                </div>
                 <!-- update_allow_prerelease / update_ignore_net_policy: schema-driven
                      admin-only toggles, rendered into #settings-sec-core-Updates by
                      refreshSettingsPage's "core-Updates" case in settings.js. Stays
@@ -1392,7 +1429,7 @@
                      saveActiveSettingsSection() (Ctrl+S) picks a section's save
                      button via `.settings-section-save || .actions .btn-primary`,
                      and #update-apply is an earlier .btn-primary in this card. -->
-                <div id="update-toggles-block" hidden>
+                <div id="update-toggles-block" data-view-box hidden>
                   <div id="settings-sec-core-Updates" class="settings-fields"></div>
                   <div class="actions">
                     <button class="btn-primary settings-section-save" id="update-toggles-save" data-i18n="settings.update.saveButton">Save update settings</button>
@@ -1406,7 +1443,7 @@
                    absent, which would take the rollback with it. Revealed only when
                    a backup actually exists (GET /api/update/rollback), so on an
                    install that has never updated it is simply not there. -->
-              <div class="update-subsection" id="app-rollback-block" hidden>
+              <div class="update-subsection" id="app-rollback-block" data-view-with="c:app-update" hidden>
                 <h4 class="update-sub-head" data-i18n="settings.rollback.subHead">Roll back</h4>
                 <div class="sub" data-i18n="settings.rollback.help">Go back to the version the last update replaced, then restart.
                 This is for an update that applied cleanly but turned out worse.
@@ -1421,7 +1458,7 @@
               <!-- The GUI form of `localm update --remove-old-backup`: the backup an older
                    localm's update left that is kept because it cannot be proven to be
                    this install's. Revealed only when there is one (GET /api/update/old-backup). -->
-              <div class="update-subsection" id="app-old-backup-block" hidden>
+              <div class="update-subsection" id="app-old-backup-block" data-view-with="c:app-update" hidden>
                 <h4 class="update-sub-head" data-i18n="settings.oldBackup.subHead">Backup of an earlier update</h4>
                 <div class="sub" id="update-old-backup-text"></div>
                 <div class="actions">
@@ -1434,7 +1471,7 @@
                    runtime and component updates of the last day. Revealed only
                    when a part of the install differs from the installed version
                    or such a result exists (GET /api/update/parts). -->
-              <div class="update-subsection" id="app-parts-block" hidden>
+              <div class="update-subsection" id="app-parts-block" data-view-with="c:app-update" hidden>
                 <h4 class="update-sub-head" data-i18n="settings.parts.subHead">Installed parts</h4>
                 <div class="sub" id="update-parts-help" data-i18n="settings.parts.help">Some parts of this install are not at the installed localm version. Repair brings each one to it, then restarts.</div>
                 <ul id="update-parts-list" class="sub"></ul>
@@ -1448,7 +1485,8 @@
 
               <!-- The GUI form of `localm integrity`: localm's files against the list of
                    the installed release, with Repair and Keep my changes. -->
-              <div class="update-subsection" id="app-integrity-block">
+              <div class="update-subsection" id="app-integrity-block" data-view-box>
+                <div data-view-item="c:app-integrity">
                 <h4 class="update-sub-head" data-i18n="settings.integrity.subHead">Integrity</h4>
                 <div class="sub" data-i18n="settings.integrity.help">Compares localm's files with the list of the installed release. Repair writes the differing files again from the signed release; Keep my changes stops reporting them.</div>
                 <div class="sub" id="integrity-status" role="status" aria-live="polite" data-i18n="settings.integrity.notChecked">Not checked yet.</div>
@@ -1460,9 +1498,10 @@
                   <button class="btn-secondary" id="integrity-keep" data-i18n="settings.integrity.keepButton" hidden>Keep my changes</button>
                 </div>
                 <div id="integrity-action-status" class="sub" role="status" aria-live="polite" hidden></div>
+                </div>
                 <!-- integrity_check_at_start / integrity_notice: schema-driven, rendered
                      here by refreshSettingsPage's "core-Updates" case in settings.js. -->
-                <div id="integrity-settings-block" hidden>
+                <div id="integrity-settings-block" data-view-box hidden>
                   <div id="integrity-settings" class="settings-fields"></div>
                   <div class="actions">
                     <button class="btn-secondary" id="integrity-settings-save" data-i18n="settings.integrity.saveButton">Save integrity settings</button>
@@ -1477,7 +1516,7 @@
                    capability. Its one real use is refreshing the copied interpreter
                    after a Python upgrade, which is precisely when only the GUI (not
                    a fresh terminal) is available to ask for it. -->
-              <div class="update-subsection" id="app-launcher-block">
+              <div class="update-subsection" id="app-launcher-block" data-view-item="c:app-launcher">
                 <h4 class="update-sub-head" data-i18n="settings.launcher.subHead">App launcher</h4>
                 <div class="sub" data-i18n="settings.launcher.help">Rebuild the native launcher (LocaLM.exe on Windows, the
                 LocaLM menu entry on Linux) so Task Manager and the taskbar show LocaLM
@@ -1499,7 +1538,7 @@
                    #runtime-backend's option VALUES are setup_llama.BACKENDS and are
                    bound to it by tests/test_gui_runtime_backend_options.py, which
                    reads THIS file. Do not add, rename or drop one here alone. -->
-              <div class="update-subsection">
+              <div class="update-subsection" data-view-item="c:runtime">
                 <h4 class="update-sub-head" data-i18n="settings.runtime.subHead">Inference runtime</h4>
                 <div class="sub" data-i18n="settings.runtime.help">Check for a newer llama.cpp runtime build for your installed backend, or install one on a machine that has none yet. When localm starts with a runtime that is not the build this release uses and no build is pinned, it updates the runtime first. A build that fails to load on this machine is not kept.</div>
                 <div id="runtime-choice" class="key-warn" hidden>
@@ -1561,7 +1600,7 @@
                  a claim nothing here measured. The rows are rendered from the
                  endpoint's own `covers` list rather than typed here, so the UI can
                  never fall out of step with what the server actually ran. -->
-            <section class="card settings-section" id="sec-diagnostics" data-group="system" data-sec-label="Diagnostics">
+            <section class="card settings-section" id="sec-diagnostics" data-view-item="c:sec-diagnostics" data-group="system" data-sec-label="Diagnostics">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="check"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.diagnostics.title">Diagnostics</h3></div></div>
               <div class="sub" data-i18n-rich="settings.diagnostics.help">Run localm's active self-checks - the same ones
@@ -1584,7 +1623,7 @@
               <div id="model-scan-checks" class="doctor-checks"></div>
             </section>
 
-            <section class="card settings-section" id="sec-issues" data-group="system" data-sec-label="Issues" hidden>
+            <section class="card settings-section" id="sec-issues" data-view-item="c:sec-issues" data-group="system" data-sec-label="Issues" hidden>
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="book"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.issues.title">Issues</h3></div></div>
               <div class="sub" data-i18n="settings.issues.help">The reports you sent from this install (read-only) - see
@@ -1595,7 +1634,7 @@
               <div id="issues-list" class="sub"></div>
             </section>
 
-            <section class="card settings-section" id="sec-logs" data-group="system" data-sec-label="Logs">
+            <section class="card settings-section" id="sec-logs" data-view-item="c:sec-logs" data-group="system" data-sec-label="Logs">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="file"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.logs.title">Logs</h3></div></div>
               <div class="sub" data-i18n="settings.logs.help">Copy every log file of this running instance into a folder you
@@ -1607,7 +1646,7 @@
               <div id="logs-result" class="sub" role="status" aria-live="polite" hidden></div>
             </section>
 
-            <section class="card settings-section" id="sec-uploads" data-group="system" data-sec-label="Upload files">
+            <section class="card settings-section" id="sec-uploads" data-view-item="c:sec-uploads" data-group="system" data-sec-label="Upload files">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="attach"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.uploads.title">Upload files</h3></div></div>
               <div class="sub" data-i18n-rich="settings.uploads.help">Send files from this device or your phone into localm's
@@ -1623,7 +1662,7 @@
               <div id="upload-result" class="sub" role="status" aria-live="polite" hidden></div>
               <ul id="upload-list" class="upload-list"></ul>
             </section>
-          </div>
+            <div id="settings-view-foot" class="settings-view-foot" hidden></div>
         </div>
       </div>
     </section>

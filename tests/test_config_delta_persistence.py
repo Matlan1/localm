@@ -308,6 +308,7 @@ def test_migrations_map_a_stored_boolean_remote_image_value():
     stored = {"gui_proxy_remote_images": True}
     cfg._apply_config_migrations(stored)
     assert stored == {"gui_proxy_remote_images": cfg.REMOTE_IMAGE_ON,
+                      "settings_view": "advanced",
                       cfg.CONFIG_VERSION_KEY: cfg.CURRENT_CONFIG_VERSION}
 
 
@@ -356,6 +357,7 @@ def test_load_rewrites_a_file_whose_settings_were_migrated(home):
     assert cfg.load_config()["gui_proxy_remote_images"] == cfg.REMOTE_IMAGE_ON
     assert _stored(cfg.CONFIG_FILE) == {
         "gui_proxy_remote_images": cfg.REMOTE_IMAGE_ON,
+        "settings_view": "advanced",
         cfg.CONFIG_VERSION_KEY: cfg.CURRENT_CONFIG_VERSION}
 
 
@@ -408,4 +410,5 @@ def test_update_config_follows_a_stored_model_reference_to_the_current_name(home
     assert "model_refs" not in seen
     assert _stored(cfg.CONFIG_FILE) == {
         "default_model": "new-name", "model_refs": {"new-name": "id-abc"},
+        "settings_view": "advanced",
         cfg.CONFIG_VERSION_KEY: cfg.CURRENT_CONFIG_VERSION}

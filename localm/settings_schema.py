@@ -79,6 +79,13 @@ LOGO_STYLE_IDS = ["local-m", "loca-lm", "localm"]
 # other id must have a static/i18n/<id>.json catalog. Pinned to the GUI's own
 # LANGUAGES registry by test_language_ids_match_the_gui_registry.
 LANGUAGE_IDS = ["en", "de", "es", "fr"]
+# The views of the Settings page (see config.py settings_view).
+SETTINGS_VIEW_IDS = ["basic", "advanced", "custom"]
+# One name in settings_custom: a letter for the kind (f field, m media field,
+# t speech field, p field of an added plugin, r hand-built setting, c card), ":" and
+# its name. An added plugin names its settings freely.
+_SETTINGS_ITEM_RE = re.compile(r"[a-z]:[^\x00-\x1f\x7f]{1,200}")
+_SETTINGS_CUSTOM_MAX = 1000
 # Chat avatars (user_avatar / model_avatar_default / model_avatar_overrides, see
 # config.py). A value is "", a short emoji/text glyph, or a raster data URI -
 # never a URL or path. See test_avatar_value_rejects_url_or_path.
@@ -692,6 +699,16 @@ CORE_FIELDS: list = [
                  "Language the web GUI is shown in. Anything not translated "
                  "yet stays in English.",
                  group="General", tier=Tier.CONFIG_WRITE),
+    # HIDDEN: chosen with the Basic | Advanced | Custom control above the settings,
+    # not a form control.
+    SettingField("settings_view", Widget.HIDDEN, "Settings view",
+                 "Which settings the Settings page shows: basic, advanced (all of them) "
+                 "or custom (the ones you ticked).",
+                 group="General", tier=Tier.OWNER),
+    # HIDDEN: ticked on the Settings page itself while Custom is being edited.
+    SettingField("settings_custom", Widget.HIDDEN, "Settings in the Custom view",
+                 "The settings and cards the Custom view shows, by their name on the page.",
+                 group="General", tier=Tier.OWNER),
     # HIDDEN: rendered by the Settings -> System -> Appearance card's own
     # upload/preview/clear controls, not a generic form control - same reasoning
     # as logo_style right above.
@@ -1642,6 +1659,19 @@ def _validate_user_name(key: str, val) -> str:
     return s
 
 
+def _validate_settings_custom(key: str, val) -> list:
+    """Validate settings_custom: the names of settings and cards, without
+    duplicates and in the given order. A name no setting carries any more is kept, so
+    a tick survives while its plugin is off. An empty list clears it."""
+    names = list(dict.fromkeys(_to_str_list(key, val)))
+    for name in names:
+        if not _SETTINGS_ITEM_RE.fullmatch(name):
+            raise ValueError(f"{key}: {name[:80]!r} is not the name of a setting")
+    if len(names) > _SETTINGS_CUSTOM_MAX:
+        raise ValueError(f"{key}: {len(names)} names, max {_SETTINGS_CUSTOM_MAX}")
+    return names
+
+
 # NUMBER fields whose default is None (unset) and whose value is an integer;
 # a blank value clears them.
 _NULLABLE_INT_NUMBERS = frozenset({"spec_draft_tokens", "diffusion_steps", "embedding_gpu_layers"})
@@ -1727,6 +1757,13 @@ def _validate_one(key: str, val, field: SettingField, default):
             if s in LANGUAGE_IDS:
                 return s
             raise ValueError(f"{key}: {val!r} is not one of {LANGUAGE_IDS}")
+        if key == "settings_view":
+            s = str(val)
+            if s in SETTINGS_VIEW_IDS:
+                return s
+            raise ValueError(f"{key}: {val!r} is not one of {SETTINGS_VIEW_IDS}")
+        if key == "settings_custom":
+            return _validate_settings_custom(key, val)
         if key == "key_presets":
             return _validate_key_presets(val)
         if key == "main_gpu_index":

@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* localm GUI - the Basic | Advanced | Custom views of the Settings page. */
+"use strict";
+
+// --- ES module imports ---
+import { $, authHeaders, el, safeStorageGet, safeStorageSet, toast } from "./helpers.js";
+import { t, tn } from "./i18n.js";
+import { emptyState } from "./icons.js";
+
+/* ================================================================ */
+/*  Settings views                                                   */
+/* ================================================================ */
+
+// Everything a view can show or hide carries a name in data-view-item:
+//   f:<key>           a setting of the config schema
+//   m:<plugin>:<key>  a setting of the image, music or video box
+//   t:<key>           a text-to-speech setting
+//   p:<plugin>:<key>  a setting an added plugin contributes
+//   r:<name>          a setting with its own markup (Appearance, Live tuning)
+//   c:<name>          a card, or a part of one, that is shown as a whole
+// data-view-with="<name> <name>" follows those items: it shows while one of them does.
+// data-view-box holds items and hides once none of them shows.
+// A section without any item, such as a warning or a card that failed to load,
+// belongs to every view.
+
+/** The settings and cards of the Basic view. */
+export const SETTINGS_BASIC = [
+  // Model
+  "f:unload_for_room", "f:idle_unload_seconds", "f:model_autoswitch",
+  "f:chat_system_prompt", "f:temperature", "f:max_tokens",
+  "f:models_show_scan_marks", "f:hf_token", "c:avatars",
+  // Server & network
+  "f:bind_host", "c:sec-companion", "c:sec-server", "f:net_mode",
+  // Security
+  "c:keys-card",
+  // Plugins
+  "t:voice", "f:voice_stt_language",
+  // Privacy & data
+  "f:mode", "f:privacy_keep", "f:memory_enabled", "f:memory_auto_consolidate",
+  "f:keep_diagnostics", "c:sec-privacy-data",
+  // System
+  "f:desktop_window_mode", "f:desktop_window_quit_on_close",
+  "r:language", "r:theme", "r:chat-background", "c:app-update", "c:sec-bugreport",
+];
+
+/** Items of the Basic view that show there only while their plugin is active. */
+export const SETTINGS_BASIC_PLUGIN = { "f:voice_stt_language": "voice" };
+
+export const SETTINGS_VIEWS = ["basic", "advanced", "custom"];
+
+// Where a caller who may not store the view on the server keeps it.
+const SETTINGS_VIEW_KEY = "localm.settingsView";
+
+// The view in force. "advanced" until the first schema answer names one, so a
+// page whose schema could not be read hides nothing.
+export let _settingsView = "advanced";
+// The names ticked for the Custom view.
+export let _settingsTicks = new Set();
+// Whether the Custom view shows every setting with a tick box.
+export let _settingsViewEditing = false;
+// Names shown on top of the view because a link led to them.
+export let _settingsRevealed = new Set();
+
+let _settingsViewOnServer = false;
+let _settingsViewSaves = 0;
+let _settingsViewSaved = Promise.resolve();
+let _settingsTickTimer = null;
+
+/** The view name of a schema field. Media, speech and added-plugin fields are told
+ *  apart by the first of their `catalog_scopes`. */
+export function settingItemName(field) {
+  const scope = (field.catalog_scopes || [])[0];
+  if (!scope) return "f:" + field.key;
+  if (scope === "tts") return "t:" + field.key;
+  if (scope.startsWith("plugin-")) return `p:${scope.slice("plugin-".length)}:${field.key}`;
+  return `m:${scope}:${field.key}`;
+}
+
+/** Take the stored view from the schema answer *fields*. An answer without it
+ *  means this caller may not store it on the server: the choice is then read
+ *  from this browser. Skipped while a change of this page is being saved. */
+export function adoptSettingsView(fields) {
+  if (_settingsViewSaves || _settingsTickTimer) return;
+  const view = fields.find((f) => f.key === "settings_view");
+  const custom = fields.find((f) => f.key === "settings_custom");
+  _settingsViewOnServer = !!(view && custom);
+  let stored = _settingsViewOnServer ? { view: view.default, custom: custom.default } : null;
+  if (!stored) {
+    try { stored = JSON.parse(safeStorageGet(SETTINGS_VIEW_KEY) || "null"); }
+    catch { stored = null; }
+  }
+  _settingsView = stored && SETTINGS_VIEWS.includes(stored.view) ? stored.view : "advanced";
+  _settingsTicks = new Set(stored && Array.isArray(stored.custom) ? stored.custom : []);
+}
+
+/** Store the view and the ticks: on the server for the owner, else in this
+ *  browser. Saves run one after the other, each with the state of its moment. A
+ *  failed save says so and leaves the page as it is. */
+export function storeSettingsView() {
+  clearTimeout(_settingsTickTimer);
+  _settingsTickTimer = null;
+  if (!_settingsViewOnServer) {
+    safeStorageSet(SETTINGS_VIEW_KEY,
+      JSON.stringify({ view: _settingsView, custom: [..._settingsTicks] }));
+    return Promise.resolve();
+  }
+  _settingsViewSaves += 1;
+  _settingsViewSaved = _settingsViewSaved.then(async () => {
+    try {
+      const r = await fetch("/v1/config", {
+        method: "PATCH", headers: authHeaders(),
+        body: JSON.stringify({ settings_view: _settingsView, settings_custom: [..._settingsTicks] }),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    } catch (e) {
+      console.warn("localm: the settings view could not be saved:", e);
+      toast(t("settings.view.saveFailed"), true);
+    } finally {
+      _settingsViewSaves -= 1;
+    }
+  });
+  return _settingsViewSaved;
+}
+
+/** Switch to *view* and store it. Leaves Edit and drops what a link revealed. */
+export function setSettingsView(view) {
+  if (!SETTINGS_VIEWS.includes(view)) return;
+  _settingsView = view;
+  _settingsViewEditing = false;
+  _settingsRevealed = new Set();
+  storeSettingsView();
+}
+
+/** Turn the tick boxes of the Custom view on or off. Turning them off stores the ticks. */
+export function setSettingsViewEditing(on) {
+  _settingsViewEditing = !!on && _settingsView === "custom";
+  _settingsRevealed = new Set();
+  if (!_settingsViewEditing) storeSettingsView();
+}
+
+/** Tick or untick *name* for the Custom view; stored shortly after the last change. */
+export function setSettingsTick(name, on) {
+  if (on) _settingsTicks.add(name); else _settingsTicks.delete(name);
+  clearTimeout(_settingsTickTimer);
+  _settingsTickTimer = setTimeout(storeSettingsView, 600);
+}
+
+/** Fill the Custom view with the settings of the Basic view. */
+export function startCustomFromBasic() {
+  for (const name of SETTINGS_BASIC) _settingsTicks.add(name);
+  storeSettingsView();
+}
+
+/** Show the items *names* on top of the view until the view, the section or the
+ *  search changes. */
+export function revealSettings(names) {
+  _settingsRevealed = new Set(names);
+}
+
+/** True while the Custom view shows all its settings on one page. */
+export function settingsViewStacked() {
+  return _settingsView === "custom" && !_settingsViewEditing;
+}
+
+/** Whether the view in force contains the item *name*. *pluginOn(plugin)* tells
+ *  whether a plugin is active. */
+export function settingsViewHas(name, pluginOn = () => true) {
+  if (_settingsView === "advanced" || _settingsViewEditing) return true;
+  if (_settingsView === "custom") return _settingsTicks.has(name);
+  const plugin = SETTINGS_BASIC_PLUGIN[name];
+  return SETTINGS_BASIC.includes(name) && (!plugin || pluginOn(plugin));
+}
+
+/** The name a person reads on item *node*: the text of its heading or label
+ *  without the elements inside it. */
+function settingItemTitle(node) {
+  const head = node.querySelector("h3, h4, label, .avatar-field-label");
+  if (!head) return node.dataset.viewItem;
+  const own = [...head.childNodes].filter((n) => n.nodeType === 3)
+    .map((n) => n.nodeValue.trim()).filter(Boolean).join(" ");
+  return own || head.textContent.trim();
+}
+
+/** Give item *node* its tick box while editing, and take it away afterwards. The
+ *  setting itself is inert meanwhile, and a click anywhere on it ticks it. */
+function syncSettingTick(node) {
+  let tick = node.querySelector(":scope > .view-tick");
+  if (!_settingsViewEditing) {
+    if (tick) tick.remove();
+    for (const child of node.querySelectorAll(":scope > [data-view-inert]")) {
+      child.inert = false;
+      child.removeAttribute("inert");
+      delete child.dataset.viewInert;
+    }
+    return;
+  }
+  const name = node.dataset.viewItem;
+  if (!tick) {
+    tick = document.createElement("input");
+    tick.type = "checkbox";
+    tick.className = "view-tick";
+    tick.addEventListener("change", () => {
+      setSettingsTick(name, tick.checked);
+      paintSettingsViewNote();
+    });
+    node.prepend(tick);
+  }
+  tick.checked = _settingsTicks.has(name);
+  tick.setAttribute("aria-label", t("settings.view.tick", { name: settingItemTitle(node) }));
+  for (const child of node.children) {
+    if (child === tick || child.inert || child.hasAttribute("inert")) continue;
+    child.inert = true;
+    child.setAttribute("inert", "");
+    child.dataset.viewInert = "1";
+  }
+  if (!node.dataset.viewTickable) {
+    node.dataset.viewTickable = "1";
+    node.addEventListener("click", (e) => {
+      const box = node.querySelector(":scope > .view-tick");
+      if (box && e.target !== box) box.click();
+    });
+  }
+}
+
+/** Whether *node* or an element around it, up to the page content, is not offered
+ *  to this user. *gated(element)* decides for one element. */
+function settingNotOffered(node, content, gated) {
+  for (let n = node; n && n !== content; n = n.parentElement) if (gated(n)) return true;
+  return false;
+}
+
+/**
+ * Show and hide the items of *content* for the view in force.
+ *
+ * searching: every item shows, the ones outside the view carry a mark.
+ * gated(el): whether an element is not offered to this user.
+ * unsaved(el): whether an item holds an unsaved edit; such an item always shows.
+ * pluginOn(name): whether a plugin is active.
+ *
+ * A section with items of which nothing offered shows gets the class `view-empty`.
+ * Returns `{groupId: n}`, the number of offered items each group keeps back.
+ */
+export function applySettingsView(content, { searching, gated, unsaved, pluginOn }) {
+  const shown = new Set();
+  const kept = {};
+  const sections = new Map();
+  for (const node of content.querySelectorAll("[data-view-item]")) {
+    const name = node.dataset.viewItem;
+    const inside = settingsViewHas(name, pluginOn);
+    const show = searching || inside || _settingsRevealed.has(name) || unsaved(node);
+    const offered = !settingNotOffered(node, content, gated);
+    node.classList.toggle("view-hidden", !show);
+    node.classList.toggle("view-outside", show && !inside);
+    if (show && !inside) node.dataset.viewTag = t("settings.view.outside");
+    else delete node.dataset.viewTag;
+    syncSettingTick(node);
+    if (show) shown.add(name);
+    const sec = node.closest(".settings-section");
+    if (!sec) continue;
+    sections.set(sec, !!sections.get(sec) || (show && offered));
+    if (!show && offered) {
+      const group = sec.dataset.group || "system";
+      kept[group] = (kept[group] || 0) + 1;
+    }
+  }
+  for (const node of content.querySelectorAll("[data-view-with]")) {
+    const show = searching || node.dataset.viewWith.split(/\s+/).some((n) => shown.has(n));
+    node.classList.toggle("view-hidden", !show);
+    const sec = node.closest(".settings-section");
+    if (sec && show && !settingNotOffered(node, content, gated)) sections.set(sec, true);
+  }
+  for (const box of content.querySelectorAll("[data-view-box]")) {
+    const items = [...box.querySelectorAll("[data-view-item]")];
+    box.classList.toggle("view-hidden",
+      items.length > 0 && items.every((n) => n.classList.contains("view-hidden")));
+  }
+  for (const [sec, any] of sections) sec.classList.toggle("view-empty", !any);
+  content.classList.toggle("view-editing", _settingsViewEditing);
+  paintSettingsViewControl();
+  return kept;
+}
+
+/* ---------------- One page for the Custom view ---------------- */
+
+// The cards index.html places after the schema form, in their own order.
+let _settingsFixedCards = null;
+
+/** Put the cards of index.html back behind the form and drop the group headings.
+ *  Call before the form is emptied: a card inside it would be lost. */
+export function unstackSettings(content) {
+  if (!content || !_settingsFixedCards) return;
+  for (const h of content.querySelectorAll(".settings-view-group")) h.remove();
+  const end = $("settings-view-foot");
+  for (const card of _settingsFixedCards) {
+    if (card.parentElement !== content) content.insertBefore(card, end);
+  }
+}
+
+/** Put every section of *content* into the form in the order of *groups*
+ *  (`[{id, label}]`), with a heading before the first visible one of each group. */
+export function stackSettings(content, groups) {
+  const form = $("config-form");
+  if (!content || !form) return;
+  if (!_settingsFixedCards) {
+    _settingsFixedCards = [...content.querySelectorAll(":scope > .settings-section")];
+  }
+  for (const h of content.querySelectorAll(".settings-view-group")) h.remove();
+  const rank = (sec) => {
+    const at = groups.findIndex((g) => g.id === (sec.dataset.group || "system"));
+    return (at < 0 ? groups.length : at) * 2 + (_settingsFixedCards.includes(sec) ? 1 : 0);
+  };
+  const now = [...content.querySelectorAll(".settings-section")];
+  const want = now.map((sec, i) => [rank(sec), i, sec])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((row) => row[2]);
+  if (want.some((sec, i) => sec !== now[i] || sec.parentElement !== form)) {
+    for (const sec of want) form.appendChild(sec);
+  }
+  for (const g of groups) {
+    const first = want.find((sec) => (sec.dataset.group || "system") === g.id
+      && sec.classList.contains("active") && !sec.hidden && !sec.classList.contains("sec-hidden"));
+    if (!first) continue;
+    const head = el("h3", "settings-view-group", g.label);
+    head.dataset.group = g.id;
+    form.insertBefore(head, first);
+  }
+}
+
+/* ---------------- The control, the notes ---------------- */
+
+// Redraws the page after a change made here. Set by setupSettingsViews.
+let _settingsViewRedraw = () => {};
+
+/** Mark the pressed view button and label the Edit button. */
+export function paintSettingsViewControl() {
+  for (const b of document.querySelectorAll("#settings-views [data-view]")) {
+    b.setAttribute("aria-pressed", String(b.dataset.view === _settingsView));
+  }
+  const edit = $("settings-view-edit");
+  if (!edit) return;
+  edit.hidden = _settingsView !== "custom";
+  edit.textContent = t(_settingsViewEditing ? "settings.view.done" : "settings.view.edit");
+  edit.classList.toggle("btn-primary", _settingsViewEditing);
+  edit.classList.toggle("btn-secondary", !_settingsViewEditing);
+}
+
+/** The line above the settings: how many are ticked while editing, or what to do
+ *  in a Custom view without a tick. Empty while *searching*. */
+export function paintSettingsViewNote(searching = false) {
+  const note = $("settings-view-note");
+  if (!note) return;
+  if (_settingsViewEditing) {
+    note.replaceChildren(el("div", "sub", tn("settings.view.editHint", _settingsTicks.size)));
+  } else if (_settingsView === "custom" && !_settingsTicks.size && !searching) {
+    const box = emptyState("settings", t("settings.view.empty"), t("settings.view.emptyHint"));
+    const start = el("button", "btn-secondary", t("settings.view.startBasic"));
+    start.type = "button";
+    start.onclick = () => { startCustomFromBasic(); _settingsViewRedraw(); };
+    box.appendChild(start);
+    note.replaceChildren(box);
+  } else {
+    note.replaceChildren();
+  }
+  note.hidden = !note.firstChild;
+}
+
+/** The line below the settings of a Basic section: how many more it has. *count* 0
+ *  removes it. */
+export function paintSettingsViewFoot(count) {
+  const foot = $("settings-view-foot");
+  if (!foot) return;
+  foot.hidden = !(_settingsView === "basic" && count > 0);
+  if (foot.hidden) { foot.replaceChildren(); return; }
+  const show = el("button", "btn-secondary", t("settings.view.showMore"));
+  show.type = "button";
+  show.onclick = () => {
+    setSettingsView("advanced");
+    _settingsViewRedraw();
+    const pressed = document.querySelector('#settings-views [aria-pressed="true"]');
+    if (pressed) pressed.focus();
+  };
+  foot.replaceChildren(el("span", "", tn("settings.view.more", count)), show);
+}
+
+/** Wire the view control. *redraw()* applies the view to the page. */
+export function setupSettingsViews(redraw) {
+  _settingsViewRedraw = redraw;
+  for (const b of document.querySelectorAll("#settings-views [data-view]")) {
+    b.onclick = () => { setSettingsView(b.dataset.view); redraw(); };
+  }
+  const edit = $("settings-view-edit");
+  if (edit) edit.onclick = () => { setSettingsViewEditing(!_settingsViewEditing); redraw(); };
+  paintSettingsViewControl();
+}

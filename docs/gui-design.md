@@ -58,13 +58,14 @@ accent-soft fill and inset bar with `color: var(--accent)` and
 .thing.active { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); color: var(--accent); font-weight: 600; }
 ```
 
-Settings-nav links use the same shape (fill + inset bar + bold) but swap the
-accent for a per-section category hue instead: `--nav-cat`, set via
-`.settings-nav-link.cat-*`, drives both the background
-(`color-mix(in srgb, var(--nav-cat) 16%, transparent)`) and the inset bar
-(`box-shadow: inset 2px 0 0 var(--nav-cat)`), with `color: var(--text)` rather
-than the hue itself - so each settings section stays scannable by its own
-color instead of all reading as the generic accent.
+The Settings sections are a row on top of the page, so their links carry the bar
+below instead of beside: `box-shadow: inset 0 -2px 0 var(--nav-cat)` plus bold and
+`color: var(--text)`, without a fill. `--nav-cat`, set via
+`.settings-nav-link.cat-*`, is a per-section category hue, so each settings section
+stays scannable by its own color instead of all reading as the generic accent. A
+choice between views of one page (Basic | Advanced | Custom, `.settings-views`) is a
+group of joined buttons with the accent-soft fill on the pressed one, so it never
+reads as a second row of sections.
 
 ## 3. Two button tiers plus danger, one vocabulary
 

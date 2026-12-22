@@ -1655,32 +1655,53 @@ pre:hover .canvas-btn { opacity: 1; }
 }
 .btn-secondary:disabled { opacity: 0.5; cursor: default; color: var(--text-dim); border-color: var(--border); }
 
-/* Settings: a left section nav + a content area that shows one section (tab) at
-   a time. Each core group and each plugin is its own section with its own Save. */
+/* Settings: a head with the search box, the view control and a row of sections, and
+   below it a content area that shows one section at a time (the Custom view shows all
+   its sections on one page). Each card has its own Save. */
 /* The search box above the layout: filters every group at once. A matched field
    stays in its section (so its context is visible) and its non-matching siblings
    are dropped via .filter-hidden, which must beat the .settings-fields grid. */
 .settings-filter {
-  width: 100%; max-width: 420px; margin: 0 0 16px;
+  flex: 1 1 220px; min-width: 0; max-width: 420px; margin: 0;
   background: var(--bg-input); border: 1px solid var(--border);
   border-radius: 8px; color: var(--text); font-size: 13.5px; padding: 8px 10px;
 }
 .settings-filter-empty { margin: 4px 0 0; }
 #settings-content .filter-hidden { display: none !important; }
-.settings-layout { display: flex; gap: 20px; align-items: flex-start; }
+/* Stays in view while the page scrolls; the negative offset is the page's own top
+   padding. scroll-padding keeps what is scrolled to or focused clear of it. */
+.settings-page { scroll-padding-top: 150px; }
+.settings-head {
+  position: sticky; top: -28px; z-index: 5; background: var(--bg);
+  padding-top: 8px; margin-bottom: 12px;
+}
+.settings-bar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-bottom: 10px; }
+.settings-views {
+  display: inline-flex; padding: 2px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--bg-input);
+}
+.settings-views button {
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-dim);
+  padding: 6px 13px; font: inherit; font-size: 13px; cursor: pointer;
+}
+.settings-views button:hover { color: var(--text); }
+.settings-views button[aria-pressed="true"] {
+  background: var(--accent-soft); color: var(--accent); font-weight: 600;
+}
+.settings-views button:focus-visible, .settings-nav-link:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
 .settings-nav {
-  position: sticky; top: 12px; flex: 0 0 192px;
-  display: flex; flex-direction: column; gap: 2px;
+  display: flex; flex-wrap: wrap; gap: 0 2px; border-bottom: 1px solid var(--border);
 }
 .settings-nav-link {
   display: flex; align-items: center; gap: 10px;
   text-align: left; background: transparent; border: 0; color: var(--text-dim);
-  padding: 8px 11px; border-radius: 8px; cursor: pointer;
-  font: inherit; font-size: 13.5px; width: 100%;
+  padding: 9px 12px; border-radius: 8px 8px 0 0; cursor: pointer;
+  font: inherit; font-size: 13.5px; width: auto;
   --nav-cat: var(--text-dim);
 }
-/* Each section owns a hue; the icon carries it, and the active row tints its bg +
-   accent bar to match, so the six areas are scannable by color (as in the mockup).*/
+/* Each section owns a hue; its icon and the bar under the selected one carry it. */
 .settings-nav-link.cat-blue   { --nav-cat: var(--cat-blue); }
 .settings-nav-link.cat-cyan   { --nav-cat: var(--cat-cyan); }
 .settings-nav-link.cat-green  { --nav-cat: var(--cat-green); }
@@ -1692,12 +1713,38 @@ pre:hover .canvas-btn { opacity: 1; }
 .settings-nav-link:hover { background: var(--bg-input); color: var(--text); }
 .settings-nav-link:hover .nav-ic { opacity: 1; }
 .settings-nav-link.active {
-  background: color-mix(in srgb, var(--nav-cat) 16%, transparent);
   color: var(--text); font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--nav-cat);
+  box-shadow: inset 0 -2px 0 var(--nav-cat);
 }
 .settings-nav-link.active .nav-ic { opacity: 1; }
-.settings-content { flex: 1 1 auto; min-width: 0; }
+.settings-content { min-width: 0; }
+/* The views: what the view in force does not contain is hidden, and what shows although
+   it does not (a search hit, the target of a link, an unsaved edit) carries a mark. */
+#settings-content .view-hidden { display: none !important; }
+.view-outside, .view-editing [data-view-item] { position: relative; }
+.view-outside::after {
+  content: attr(data-view-tag); position: absolute; top: 0; right: 0;
+  padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--bg-raised); color: var(--text-dim); font-size: 11px;
+}
+.card.view-outside::after { top: 14px; right: 16px; }
+/* Editing the Custom view: a tick box beside each item, the settings themselves locked. */
+.view-editing [data-view-item] { padding-left: 28px; cursor: pointer; }
+.view-editing .card[data-view-item] { padding-left: 44px; }
+.view-editing .view-tick { position: absolute; left: 2px; top: 2px; width: auto; margin: 0; }
+.view-editing .card[data-view-item] > .view-tick { left: 18px; top: 20px; }
+.view-editing [data-view-inert] { opacity: 0.6; }
+.view-editing .settings-section .actions { display: none; }
+.settings-view-note .sub { margin: 0 0 12px; }
+.settings-view-group {
+  margin: 18px 0 10px; font-size: 13px; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--text-dim);
+}
+.settings-view-foot {
+  display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center;
+  margin: 4px 2px 18px; color: var(--text-dim); font-size: 13px;
+}
+.settings-view-foot[hidden] { display: none; }
 #config-form { display: block; }
 .settings-section { display: none; }
 /* A group shows all its sections stacked; each .card already carries its own
@@ -3223,12 +3270,9 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   .settings-fields,
   .media-subsection .settings-fields { grid-template-columns: 1fr; }
 
-  /* Settings nav stacks above the content and wraps as a row of chips. */
-  .settings-layout { flex-direction: column; align-items: stretch; }
-  .settings-nav {
-    position: static; flex-basis: auto; flex-direction: row; flex-wrap: wrap;
-  }
-  .settings-nav-link { width: auto; }
+  /* The settings head scrolls away with the page: wrapped, it fills half a phone. */
+  .settings-head { position: static; }
+  .settings-page { scroll-padding-top: 0; }
 
   /* R17: no room for the open-sessions rail on a phone - fall back to the
      #session-select dropdown in the coder bar, and stack the coder column. */
@@ -3244,7 +3288,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   .conv-item { min-height: 44px; padding: 10px 12px; font-size: 14px; }
   #conv-search { padding: 9px 11px; font-size: 16px; }  /* 16px: no iOS zoom-on-focus */
   /* Same 16px rule for the settings search box, and full width on a phone. */
-  .settings-filter { max-width: none; padding: 9px 11px; font-size: 16px; }
+  .settings-filter { flex-basis: 100%; max-width: none; padding: 9px 11px; font-size: 16px; }
 
   /* Touch-sized table rows and buttons. */
   .data-table .name { font-size: 15px; }
