@@ -87,16 +87,10 @@ class TestRecentLogTail:
         assert "RuntimeError: Native llama runtime failed to load" in tail
         assert "debug record(s) withheld" in tail
 
-    def test_truncated_tail_starting_mid_content_never_leaks(self, tmp_path, monkeypatch):
-        # Shrink _recent_log_tail's own 2MB tail-truncation cap so a small test
-        # file triggers it for real, with the content engineered so the
-        # truncation point lands INSIDE a content record and no header survives
-        # into the slice.
-        monkeypatch.setattr(br, "_LOG_TAIL_READ_BYTES", 200)
+    def test_a_long_content_record_never_leaks(self, tmp_path):
         header = "2026-07-13 15:24:50,000 DEBUG   localm: raw model output:\n"
         secret = "the secret chat reply keeps going and going with password=hunter2\n" * 5
         body = header + secret
-        assert len(body) > 200   # confirm this really does trigger truncation
         _make_log(tmp_path, 555, body)
         tail = br._recent_log_tail(home=tmp_path, pid=555)
         assert "hunter2" not in tail

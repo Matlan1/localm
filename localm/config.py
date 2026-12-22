@@ -2505,6 +2505,8 @@ def _load_registry_now() -> dict:
             print(f"[localm] could not give models their IDs yet ({e}); "
                   "retrying on the next read.", file=sys.stderr)
     model_ids.follow_bases(reg, model_ids.build_index(reg))
+    from localm import typedtext
+    typedtext.keep_models(reg)
     return reg
 
 

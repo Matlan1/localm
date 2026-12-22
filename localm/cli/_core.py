@@ -2,6 +2,7 @@
 import sys
 from typing import Any, Optional
 
+from localm import typedtext
 from localm.stdio import force_utf8_stdio
 
 # Force UTF-8 output on Windows so Rich's Unicode markup doesn't crash
@@ -336,6 +337,29 @@ def _own_help_names(cmd: click.Command) -> None:
         _own_help_names(sub)
 
 
+def _hand_typed_arguments(group, ctx, args, chain=()) -> None:
+    """Register the typed arguments of the command *args* names under *group*
+    (``typedtext.HANDED_FIELDS``, and a job's name) before it runs, and keep
+    the arguments that name a model or a file, a model search's words included."""
+    if not args:
+        return
+    command = group.get_command(ctx, args[0])
+    if command is None:
+        return
+    sub = command.make_context(args[0], list(args[1:]), parent=ctx, resilient_parsing=True)
+    chain = (*chain, args[0])
+    if isinstance(command, click.Group):
+        rest = [*(getattr(sub, "_protected_args", None) or ()), *sub.args]
+        _hand_typed_arguments(command, sub, rest, chain)
+        return
+    fields = typedtext.HANDED_FIELDS | ({"name"} if "job" in chain else set())
+    for key, value in sub.params.items():
+        if key in fields and chain[0] != "search":
+            typedtext.hand_fields(value, handed=True)
+        elif chain[0] == "search" or key in typedtext.TECHNICAL_FIELDS or key == "name":
+            typedtext.keep_all(value)
+
+
 class _GracefulGroup(click.Group):
     """Single, cross-cutting failure handler for the whole CLI.
 
@@ -390,6 +414,12 @@ class _GracefulGroup(click.Group):
 
     def invoke(self, ctx):
         try:
+            _hand_typed_arguments(self, ctx, ctx.meta.get(SUBCOMMAND_ARGS, []))
+        except Exception:
+            # The command itself parses the same arguments next and reports a bad one.
+            from localm.debuglog import logger as _log
+            _log.debug("the command's typed arguments were not registered", exc_info=True)
+        try:
             return super().invoke(ctx)
         except (SystemExit, KeyboardInterrupt, click.exceptions.Abort,
                 click.exceptions.Exit, click.ClickException):
@@ -436,6 +466,8 @@ class _GracefulGroup(click.Group):
             from localm.audit import automatic_write_allowed, request_privacy
             interactive = bugreport.stdin_is_interactive()
             command = getattr(ctx, "invoked_subcommand", None)
+            from localm.debuglog import logger as _log
+            _log.debug("command %s failed", command, exc_info=(type(e), e, e.__traceback__))
             # A failed chat command reports under the chat surface's mode.
             with request_privacy(command == "run"
                                  and not automatic_write_allowed("chat")):

@@ -484,7 +484,23 @@ localm will not start at all on a pip install, file an
 `localm bug-report` itself needs a working localm to run. The Python standalone reporter attaches the same
 log digest as the in-app reporter, with the records that carry chat content
 left out (no log at all when it cannot load that filter), and the
-PowerShell one attaches no log tail when the log holds such a record.
+PowerShell and `curl` ones attach no log when the log holds such a record.
+
+**Typed and model text in errors and logs.** An error message can repeat what
+you typed or what a model wrote. localm replaces such text with `<typed text>`
+in its debug log, its recent-activity list, and the error and reason lines of a
+report; the rest of the message, its type and its trace stay. Removed are a
+typed word of 3 characters or more that is not one of localm's own words, a
+phrase of two to five words that localm's own messages do not hold, and any six
+words in a row (in text without spaces, 20 characters in a row). Words that were
+already in the log before you typed them stay, so an error you paste into a
+chat is still whole when it happens again. From a line that is itself a log or
+error line, only its quoted strings and paths are taken. What names a model,
+repository, file, LoRA or voice stays, also when you typed it, and so do the
+type of an error and the lines of its trace. A typed name that is also a word
+localm uses stays. The console shows messages as they are. The fields you write
+into a bug report yourself are sent as you wrote them. The report tools used
+when localm cannot start do not do this.
 
 **In the GUI and the standalone reporter you see the full report before
 anything is sent, and sending needs your explicit OK.** `localm bug-report`

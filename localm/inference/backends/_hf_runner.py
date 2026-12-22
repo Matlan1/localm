@@ -131,6 +131,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from localm import typedtext
 from localm.inference.compact import COUNT_WAIT_S
 
 
@@ -384,6 +385,7 @@ def _runner_main(req_q, resp_q, ctrl_q, worker_target=None) -> None:
             return
         name = cmd[0]
         payload = cmd[1] if len(cmd) > 1 else None
+        typedtext.hand_command(cmd)
 
         fault = os.environ.get(_FAULT_ENV)
         if fault:

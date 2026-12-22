@@ -12,9 +12,18 @@ from localm.bugreport._common import MAINTAINER_EMAIL
 from localm.bugreport.attachments import report_section
 from localm.bugreport.diagnostics import _localm_version, _ring_activity, collect_diagnostics
 import localm.bugreport as _br
+from localm import typedtext
 
 #: Longest stall section kept in a report, in characters.
 _HANG_SECTION_CHARS = 20000
+
+# The most of a report the traceback takes, and the least the log section gets.
+_ERROR_DETAIL_CHARS = 30_000
+_LOG_MIN_CHARS = 4_000
+# Room left under the server's limit, which it counts in UTF-16 units.
+_REPORT_MARGIN_CHARS = 500
+# Stands in the report's parts where the log tail goes until its room is known.
+_LOG_SLOT = "\x00log\x00"
 
 
 def short_title(text: str, limit: int = 120) -> str:
@@ -43,12 +52,13 @@ def _format_error(error: Optional[BaseException]) -> str:
     # remote server base with user:pass@) or a pasted token, and this traceback
     # ships in the uploaded "Error detail" body. _scrub_secrets adds the
     # url-creds and bearer/apikey strips the sibling log-tail already applies.
-    tb = _br._scrub_secrets(tb)
-    # Keep the tail: the last frames are the useful ones.
-    lines = tb.strip().splitlines()
-    if len(lines) > 25:
-        lines = ["... (earlier frames trimmed) ..."] + lines[-24:]
-    return "\n".join(lines)
+    tb = typedtext.clean_trace(_br._scrub_secrets(tb))
+    tb = tb.strip()
+    if len(tb) > _ERROR_DETAIL_CHARS:
+        half = _ERROR_DETAIL_CHARS // 2
+        tb = (tb[:half] + "\n... (middle of the traceback left out for space) ...\n"
+              + tb[-half:])
+    return tb
 
 
 def _kv_lines(d: dict) -> list:
@@ -171,8 +181,7 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
             parts.append(f"- Watched for: {prior_exit['watched_for_s']}s")
     tail = ctx.get("recent_log_tail")
     if tail:
-        parts += ["", "## Recent log (tail)", "```",
-                  _br._scrub_secrets(str(tail))[:4000], "```"]
+        parts += ["", "## Recent log (tail)", "```", _LOG_SLOT, "```"]
     elif ctx.get("log_unavailable"):
         # Say the log could not be COLLECTED rather than rendering nothing: an
         # omitted section is indistinguishable from a clean run. The reason is
@@ -232,7 +241,7 @@ def build_report(summary: str, reason: str = "",
     # save_user_report) is covered. _scrub_secrets is idempotent and no-ops on
     # empty text.
     summary = _br._scrub_secrets(summary)
-    reason = _br._scrub_secrets(reason)
+    reason = typedtext.clean(_br._scrub_secrets(reason))
     ctx = context or {}
     # A user-composed report (save_user_report/the GUI form) can supply these
     # three DISTINCT fields via context, the same threading pattern used for
@@ -337,7 +346,15 @@ def build_report(summary: str, reason: str = "",
         _report_footer(),
         "",
     ]
-    return "\n".join(parts)
+    text = "\n".join(parts)
+    tail = ctx.get("recent_log_tail")
+    if not tail:
+        return text
+    from localm._log_digest import fit_digest
+    from localm.bugreport.attachments import REPORT_MAX_CHARS
+    room = REPORT_MAX_CHARS - _REPORT_MARGIN_CHARS - (len(text) - len(_LOG_SLOT))
+    return text.replace(_LOG_SLOT,
+                        fit_digest(_br._scrub_secrets(str(tail)), max(room, _LOG_MIN_CHARS)))
 
 
 #: What a person can send besides a bug report. Each is the word in the saved

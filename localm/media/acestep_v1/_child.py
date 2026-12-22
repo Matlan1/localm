@@ -11,6 +11,8 @@ per command. ``cancel_event`` set by the parent cancels the job in flight.
 import os
 import queue as _queue
 
+from localm import typedtext
+
 from . import V1BudgetRefused, V1Cancelled, V1Error
 from .constants import MIOPEN_FIND_MODE
 
@@ -64,6 +66,7 @@ def worker_main(req_q, resp_q, cancel_event, crash_trace_path=None, job=None) ->
         if cmd is None or cmd[0] == "shutdown":
             return
         name, payload = cmd[0], (cmd[1] if len(cmd) > 1 else {})
+        typedtext.hand_command(cmd)
         if name == "probe":
             try:
                 resp_q.put(("ok", {"cpu_reason": _probe()}))

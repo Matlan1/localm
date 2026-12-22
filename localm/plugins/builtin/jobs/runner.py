@@ -1063,10 +1063,10 @@ def _run_coder(job: Job, *, engine=None) -> str:
         # Never a silent degrade: the job asked to run somewhere it is not allowed to,
         # so the substitution is logged and carried in the job's own output.
         logger.warning(
-            "job %r (%s) requested a working directory its creating key is not "
+            "job %s requested a working directory its creating key is not "
             "allowed to choose; running in the project root instead. Re-create "
             "the job with the owner key or a coder:full key to choose a "
-            "directory.", job.name, job.id)
+            "directory.", job.id)
 
     backend = _coder_backend(job)
     # Resolved with the job's project dir, where a .localcoder/config.toml mode can
@@ -1091,10 +1091,10 @@ def _run_coder(job: Job, *, engine=None) -> str:
         # run's own output. The run still proceeds restricted; a downgrade does not
         # fail the whole job.
         logger.warning(
-            "job %r (%s) opted into shell, but %s; running RESTRICTED (no "
+            "job %s opted into shell, but %s; running RESTRICTED (no "
             "run_shell). Trigger a manual run or any edit as the owner to "
             "repair it automatically, or re-create it with a live key.",
-            job.name, job.id, _SHELL_DOWNGRADE_REASON)
+            job.id, _SHELL_DOWNGRADE_REASON)
 
     from localm.plugins.coder.agent import Agent
     agent = Agent(

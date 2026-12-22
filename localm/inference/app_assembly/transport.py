@@ -1,18 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The pure-ASGI transport middleware. Three are added after every
 BaseHTTPMiddleware handler so they wrap them all: the request-body cap, the
-disconnect signal and, outermost, the hang alarm's in-flight bookkeeping. Three
-are added before every other middleware, so they are the innermost: the request
-privacy scope, the client-left answer around it, and the credential recheck of
-streaming responses around both."""
+disconnect signal and, outermost, the hang alarm's in-flight bookkeeping. Four
+are added before every other middleware, so they are the innermost: the
+registration of typed text, the request privacy scope, the client-left answer
+around it, and the credential recheck of streaming responses around them."""
 
 from __future__ import annotations
 
 import asyncio
+import json
+from urllib.parse import parse_qsl
 
 from fastapi import FastAPI
 
 import localm.inference.http_server as _hs
+from localm import typedtext
 
 
 class ClientLeftMiddleware:
@@ -250,6 +253,70 @@ class CoderRequestMiddleware:
             return
         with no_stall_limits():
             await self.app(scope, receive, send)
+
+
+# Path parts of the routes whose fields name a model or a file of one.
+_NAMING_ROUTES = ("/discover", "/models", "/lora")
+# A body this large is read for typed text off the event loop.
+_OFF_LOOP_BODY_BYTES = 64_000
+
+
+class TypedTextMiddleware:
+    """Register the typed text of a request (``typedtext.HANDED_FIELDS`` of a
+    JSON body and of the query, and a job's name) before its route handler
+    reads it, and keep what names a model or a file. On a route that finds or
+    manages models every value is such a name. A bug report's and feedback's
+    own text is not registered."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "") if scope["type"] == "http" else ""
+        if not path or "bug-report" in path or "feedback" in path:
+            await self.app(scope, receive, send)
+            return
+        naming = any(part in path for part in _NAMING_ROUTES)
+        fields = typedtext.HANDED_FIELDS | ({"name"} if "/jobs" in path else set())
+
+        def register(value) -> None:
+            if naming:
+                typedtext.keep_all(value)
+            else:
+                typedtext.hand_fields(value, fields)
+
+        for key, value in parse_qsl(scope.get("query_string", b"").decode("latin-1")):
+            register({key: value})
+        headers = dict(scope.get("headers") or ())
+        kind = headers.get(b"content-type", b"")
+        # A JSON body may also arrive unlabelled, or as curl labels its -d data.
+        if not kind.startswith((b"application/json", b"application/x-www-form-urlencoded")) and kind:
+            await self.app(scope, receive, send)
+            return
+        body = bytearray()
+
+        async def _receive():
+            message = await receive()
+            if message["type"] == "http.request":
+                body.extend(message.get("body", b""))
+                if not message.get("more_body"):
+                    try:
+                        if len(body) > _OFF_LOOP_BODY_BYTES:
+                            from fastapi.concurrency import run_in_threadpool
+                            await run_in_threadpool(register, json.loads(body))
+                        else:
+                            register(json.loads(body))
+                    except ValueError:
+                        pass   # not JSON, so it names no field
+                    body.clear()
+            return message
+
+        await self.app(scope, _receive, send)
+
+
+def add_typed_text(app: FastAPI) -> None:
+    """Add :class:`TypedTextMiddleware`."""
+    app.add_middleware(TypedTextMiddleware)
 
 
 def add_coder_requests(app: FastAPI) -> None:

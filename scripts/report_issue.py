@@ -259,6 +259,23 @@ def read_proxy(config_path: Path | None = None) -> tuple:
 _BEARER_RE = re.compile(r"(?i)(bearer\s+)(?![A-Za-z0-9_-]+(?:\s*:|[ \t]*=[ \t]*[^=\s]))[A-Za-z0-9._~+/=\-]{8,}")
 _APIKEY_RE = re.compile(r"(?i)\b(?:sk|localm[_-]sk)-[A-Za-z0-9._\-]{12,}")
 
+# llama.cpp's line naming a model's special token: its number follows a name
+# ending in "token" and is followed by the token's text in quotes.
+_MODEL_TOKEN_HEAD_RE = re.compile(r"print_info: [A-Z]+(?: [A-Z]+)* token[ \t]*= \Z")
+_MODEL_TOKEN_VALUE_RE = re.compile(r"\d+ '")
+
+
+def _query_secret_replacement(m):
+    """The replacement for a ``_QUERY_SECRET_RE`` match: the name with
+    ``<redacted>`` for the value, or the match as it is when it is a model's
+    special token number on a ``print_info:`` line."""
+    line_start = m.string.rfind("\n", 0, m.start()) + 1
+    if (_MODEL_TOKEN_VALUE_RE.match(m.string, m.end(1))
+            and _MODEL_TOKEN_HEAD_RE.search(m.string[line_start:m.end(1)])):
+        return m.group(0)
+    return m.group(1) + "<redacted>"
+
+
 # Credential-named URL query parameters and pasted header lines. Kept
 # byte-identical to the counterparts in localm/bugreport/scrub.py.
 _QUERY_SECRET_RE = re.compile(
@@ -550,7 +567,7 @@ def scrub(text: str) -> str:
     # Bearer tokens anywhere in the text.
     text = _BEARER_RE.sub(r"\1<redacted>", text)
     # Credential-named query params, header lines and JSON keys.
-    text = _QUERY_SECRET_RE.sub(r"\1<redacted>", text)
+    text = _QUERY_SECRET_RE.sub(_query_secret_replacement, text)
     text = _AUTH_HEADER_RE.sub(r"\1<redacted>", text)
     text = _HEADER_SECRET_RE.sub(r"\1<redacted>", text)
     text = _JSON_SECRET_RE.sub(r"\1<redacted>", text)
@@ -581,10 +598,9 @@ def _venv_python() -> Path | None:
     return None
 
 
-#: Bytes read from the end of a log for the digest, as localm/bugreport/logs.py reads.
-_LOG_TAIL_READ_BYTES = 2_000_000
-#: Character budget of the attached log digest.
-_LOG_DIGEST_MAX_CHARS = 4000
+#: Characters of report text the bug-report server keeps, and the room left under it.
+_REPORT_MAX_CHARS = 60_000
+_REPORT_MARGIN_CHARS = 500
 
 _LOG_NOTE_NO_DIGEST = ("No log was attached: localm/_log_digest.py could not be loaded, "
                        "so chat content could not be filtered out of it.")
@@ -613,22 +629,17 @@ def _load_log_digest():
         return None
 
 
-def _digest_log(path: Path, digest_mod) -> str:
-    """Scrubbed digest of *path* built by ``digest_mod.build_digest`` (chat-content
-    records dropped), from its last _LOG_TAIL_READ_BYTES. Raises OSError when
-    the file cannot be read."""
+def _digest_log(path: Path, digest_mod, max_chars: int) -> str:
+    """Scrubbed digest of the whole of *path* in at most *max_chars* characters,
+    built by ``digest_mod.build_digest`` (chat-content records dropped, errors
+    kept first). Raises OSError when the file cannot be read."""
     raw = path.read_text(encoding="utf-8", errors="replace")
-    truncated = len(raw) > _LOG_TAIL_READ_BYTES
-    floor = None
-    if truncated:
-        floor = digest_mod.latest_header_epoch(raw[:-_LOG_TAIL_READ_BYTES])
-        raw = raw[-_LOG_TAIL_READ_BYTES:]
-    digest = digest_mod.build_digest(raw, max_chars=_LOG_DIGEST_MAX_CHARS,
-                                     start_tainted=truncated, start_floor=floor)
-    return scrub(digest.strip())[-_LOG_DIGEST_MAX_CHARS:] if digest else ""
+    digest = digest_mod.build_digest(raw, max_chars=max_chars)
+    return scrub(digest.strip())[-max_chars:] if digest else ""
 
 
-def _newest_log(explicit: str | None = None) -> tuple:
+def _newest_log(explicit: str | None = None,
+                max_chars: int = _REPORT_MAX_CHARS) -> tuple:
     """``(path, scrubbed digest, note)`` for a relevant log.
 
     Looks at an explicit path first, else the newest *.log under the clone's
@@ -660,7 +671,7 @@ def _newest_log(explicit: str | None = None) -> tuple:
     unreadable = False
     for p in candidates:
         try:
-            digest = _digest_log(p, digest_mod)
+            digest = _digest_log(p, digest_mod, max_chars)
         except OSError:
             unreadable = True
             continue
@@ -901,7 +912,10 @@ def main(argv=None) -> int:
     summary = summary or "localm would not start"
 
     diag = collect_diagnostics()
-    log_path, log_tail, log_note = _newest_log(args.log or None)
+    # The log gets the room the rest of the report leaves.
+    room = _REPORT_MAX_CHARS - _REPORT_MARGIN_CHARS - len(
+        build_body(scrub(summary), scrub(description), diag, None, "", ""))
+    log_path, log_tail, log_note = _newest_log(args.log or None, max(room, 4000))
     body = build_body(scrub(summary), scrub(description), diag, log_path, log_tail,
                       log_note)
 

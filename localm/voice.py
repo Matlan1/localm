@@ -59,6 +59,8 @@ if TYPE_CHECKING:
 
 import multiprocessing as mp
 
+from localm import typedtext
+
 # A transcription exceeding this many seconds is treated as a hung native call:
 # the worker is killed and a VoiceError returned. Overridable per install via the
 # ``voice_stt_timeout_s`` config key.
@@ -969,6 +971,7 @@ def _run_in_worker_detailed(data: bytes, name: str, language, timeout: float, *,
 
     kind = result[0]
     if kind == "ok":
+        typedtext.hand_fields(result[1], handed=True)
         return result[1], (result[2] if len(result) > 2 else None)
 
     tag = result[1]

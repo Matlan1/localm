@@ -192,7 +192,7 @@ function Scrub([string]$t) {
   # and pasted HTTP header lines. .NET ports of _QUERY_SECRET_RE / _AUTH_HEADER_RE /
   # _HEADER_SECRET_RE in localm/bugreport/scrub.py; the reasoning is documented there. Applied
   # in the same order as scripts/report_issue.py, so all three reporters agree.
-  $t = [regex]::Replace($t, '(?i)((?:(?<=[?&])(?:api[_-]?key|key|token|secret|password|passwd|pwd|auth|access[_-]?token|sig|signature)|(?<![A-Za-z0-9])(?:api[_-]?key|token|secret|password|passwd|pwd|access[_-]?token|signature)|(?<=[A-Za-z0-9])[_-](?:api[_-]?key|token|secret|password|passwd|pwd|access[_-]?token|signature|key|auth|sig))[ \t]*=[ \t]*(?![ \t]))(?![\"'']?(?:true|false|none|null|nil|yes|no|on|off|enabled|disabled|[01])[`\"''\)\]\}]{0,4}(?:[\s&#]|$))(?:\"[^\"\r\n]*\"?|''[^''\r\n]*''?|[^&\s#\"''\)\]\}]*)', '${1}<redacted>')
+  $t = [regex]::Replace($t, '(?i)((?:(?<=[?&])(?:api[_-]?key|key|token|secret|password|passwd|pwd|auth|access[_-]?token|sig|signature)|(?<![A-Za-z0-9])(?:api[_-]?key|token|secret|password|passwd|pwd|access[_-]?token|signature)|(?<=[A-Za-z0-9])[_-](?:api[_-]?key|token|secret|password|passwd|pwd|access[_-]?token|signature|key|auth|sig))[ \t]*=[ \t]*(?![ \t]))(?!(?<=(?-i:print_info: [A-Z]+(?: [A-Z]+)* token)[ \t]*=[ \t]*)\d+ '')(?![\"'']?(?:true|false|none|null|nil|yes|no|on|off|enabled|disabled|[01])[`\"''\)\]\}]{0,4}(?:[\s&#]|$))(?:\"[^\"\r\n]*\"?|''[^''\r\n]*''?|[^&\s#\"''\)\]\}]*)', '${1}<redacted>')
   $t = [regex]::Replace($t, '(?i)(authorization[\"'']?\s*:\s*)(?=\S)(?!<redacted>)(?![\"'']?(?:true|false|none|null|nil|yes|no|on|off|enabled|disabled|[01])[\"'']?\s*(?:[,}\]]|$))(?:[A-Za-z]?\"(?:[^\"\\\r\n]|\\.)*\"?|[A-Za-z]?''(?:[^''\\\r\n]|\\.)*''?|\[[^\]\r\n]*\]?|(?:(?:bearer|basic|digest|negotiate|ntlm|token|apikey)\s+|[A-Za-z][A-Za-z0-9_-]*[ \t]+(?=[^\s,]))?(?![A-Za-z0-9_-]+[\"'']?:(?:\s|$))(?:[A-Za-z][A-Za-z0-9_-]*[ \t]*=[ \t]*(?:\"(?:[^\"\\\r\n]|\\.)*\"?|\\\"(?:[^\"\\\r\n]|\\[^\"\r\n])*(?:\\\")?|[^\s,]*)|[^\s,]+)(?:,[ \t]*[A-Za-z][A-Za-z0-9_-]*[ \t]*=[ \t]*(?:\"(?:[^\"\\\r\n]|\\.)*\"?|\\\"(?:[^\"\\\r\n]|\\[^\"\r\n])*(?:\\\")?|[^\s,]*))*)', '${1}<redacted>')
   $t = [regex]::Replace($t, '(?i)((?:x-)?(?:api[_-]key|api[_-]token|auth[_-]token)\s*:\s*)(?:(?:bearer|basic|digest|negotiate|ntlm)\s+)?\S+', '${1}<redacted>')
   # Credential-named JSON object keys ("api_key": "..."), .NET port of _JSON_SECRET_RE.
@@ -269,11 +269,34 @@ $contentMarker = '(?m)(?:raw model output:\s*$|\bmemory embed_one failed for |\b
 # prefixed), which are cut from the log before it is checked and attached.
 $contentRecords = '(?m)^(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} \w+ +localm\.content: |  \|> ).*(?:\n|$)'
 
-# The last $maxBytes of a file as text.
-function Read-LogEnd([string]$path, [int]$maxBytes) {
+# The lines of $lines that fit in $room characters, in their order: errors and the
+# lines under them first, newest first, then the rest, newest first.
+function Select-LogLines([string[]]$lines, [int]$room) {
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    if ($lines[$i].Length -ge $room) { $lines[$i] = $lines[$i].Substring($lines[$i].Length - [int]($room / 2)) }
+  }
+  $isError = New-Object bool[] $lines.Count
+  $inError = $false
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    if ($lines[$i] -match '^\d{4}-\d\d-\d\d [\d:,]+ ') { $inError = $lines[$i] -match '^\S+ \S+ +(ERROR|CRITICAL) ' }
+    elseif ($lines[$i] -match '^Traceback |Error:|Exception:') { $inError = $true }
+    $isError[$i] = $inError
+  }
+  $take = New-Object bool[] $lines.Count
+  foreach ($errorsPass in $true, $false) {
+    for ($i = $lines.Count - 1; $i -ge 0 -and $room -ge 0; $i--) {
+      if ($isError[$i] -ne $errorsPass) { continue }
+      $room -= $lines[$i].Length + 1
+      if ($room -ge 0) { $take[$i] = $true }
+    }
+  }
+  return ($(for ($i = 0; $i -lt $lines.Count; $i++) { if ($take[$i]) { $lines[$i] } }) -join "`n")
+}
+
+# A file as text, also while another program writes to it.
+function Read-Log([string]$path) {
   $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
   try {
-    if ($fs.Length -gt $maxBytes) { [void]$fs.Seek(-$maxBytes, 'End') }
     $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
     try { return $sr.ReadToEnd() } finally { $sr.Dispose() }
   } finally { $fs.Dispose() }
@@ -281,13 +304,19 @@ function Read-LogEnd([string]$path, [int]$maxBytes) {
 
 if ($logPath -and (Test-Path -LiteralPath $logPath)) {
   try {
-    $logEnd = Read-LogEnd (Resolve-Path -LiteralPath $logPath).ProviderPath 2000000
-    $logEnd = $logEnd -replace $contentRecords, ''
-    if ($logEnd -match $contentMarker) {
+    $log = Read-Log (Resolve-Path -LiteralPath $logPath).ProviderPath
+    $log = $log -replace $contentRecords, ''
+    if ($log -match $contentMarker) {
       $body += "`n`n## Log`nNo log was attached: it holds chat content, which a bug report never includes."
     } else {
-      $tail = (($logEnd -split "\r?\n") | Select-Object -Last 120) -join "`n"
-      if ($tail.Trim()) { $body += "`n`n## Recent log tail`n$fence`n" + (Scrub $tail) + "`n$fence" }
+      # The log gets the room the rest of the report leaves under the server's 60,000.
+      $room = [Math]::Max(4000, 59500 - $body.Length)
+      $tail = Select-LogLines ($log.TrimEnd() -split "\r?\n") $room
+      if ($tail.Trim()) {
+        $tail = Scrub $tail
+        if ($tail.Length -gt $room) { $tail = $tail.Substring($tail.Length - $room) }
+        $body += "`n`n## Recent log tail`n$fence`n" + $tail + "`n$fence"
+      }
     }
   } catch {
     $body += "`n`n## Log`nNo log was attached: the log file could not be read."

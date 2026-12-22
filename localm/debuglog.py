@@ -228,6 +228,27 @@ _RING_MAX_RECORD_CHARS = 2000
 _RING_MAX_TAIL_CHARS = 500
 
 
+class _CleanFormatter(logging.Formatter):
+    """A formatter whose message and traceback hold no text a person typed or a
+    model produced (``typedtext.clean``). Records of the content logger, which
+    are that text, are formatted as they are."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        if record.name == _content_names()[0]:
+            return super().format(record)
+        from localm import typedtext
+        cleaned = logging.makeLogRecord(record.__dict__)
+        message = record.getMessage()
+        cleaned.msg, cleaned.args = typedtext.clean(message), None
+        trace = record.exc_text or (
+            self.formatException(record.exc_info) if record.exc_info else "")
+        cleaned.exc_info, cleaned.exc_text = None, typedtext.clean_trace(trace) or None
+        typedtext.note_written(cleaned.msg)
+        if trace:
+            typedtext.note_written(cleaned.exc_text)
+        return super().format(cleaned)
+
+
 def _clip_record(text: str, exc_text: Optional[str] = None) -> str:
     """Return text cut to _RING_MAX_RECORD_CHARS with a visible truncation suffix.
     A clipped record that carries a traceback (*exc_text*) keeps the traceback's
@@ -248,13 +269,18 @@ class _RingBufferHandler(logging.Handler):
     def __init__(self, capacity: int = _RING_CAPACITY) -> None:
         super().__init__(level=logging.INFO)
         self._buf: collections.deque[str] = collections.deque(maxlen=capacity)
-        self.setFormatter(logging.Formatter(
+        self.setFormatter(_CleanFormatter(
             "%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
+            from localm import typedtext
             render = self.format          # bound logging.Handler renderer
-            self._buf.append(_clip_record(render(record), record.exc_text))
+            exc_text = typedtext.clean_trace(record.exc_text) if record.exc_text else None
+            if record.exc_info:
+                exc_text = typedtext.clean_trace(
+                    self.formatter.formatException(record.exc_info))
+            self._buf.append(_clip_record(render(record), exc_text))
         except Exception:
             # A logging handler must never raise into the code that logged.
             self.handleError(record)
@@ -860,8 +886,7 @@ def enable_debug() -> Optional[Path]:
         logs_dir().mkdir(parents=True, exist_ok=True)
         # buffering=1 = line-buffered: each log record is flushed to disk
         # immediately so no lines are lost if the process is killed or os.execv'd.
-        stream = open(path, "a", buffering=1, encoding="utf-8",
-                      errors="backslashreplace")
+        stream = open_log_stream(path)
     except OSError as exc:
         _debug_console_only = True
         os.environ[_ENV_VAR] = "1"
@@ -881,7 +906,7 @@ def enable_debug() -> Optional[Path]:
     # opened exactly once with the correct buffer mode.
     handler = _OffThreadFileHandler(path, mode="a", encoding="utf-8", delay=True)
     handler.stream = stream
-    handler.setFormatter(logging.Formatter(
+    handler.setFormatter(_CleanFormatter(
         "%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
     logger.addHandler(handler)
     logger.setLevel(logging.DEBUG)
@@ -951,8 +976,7 @@ def attach_child_logging(*, off_thread: bool = False) -> None:
     open_error = None
     try:
         # buffering=1 = line-buffered: same guarantee as enable_debug() above.
-        stream = open(path, "a", buffering=1, encoding="utf-8",
-                      errors="backslashreplace")
+        stream = open_log_stream(path)
     except OSError as exc:
         stream, open_error = None, exc
     if stream is not None:
@@ -960,7 +984,7 @@ def attach_child_logging(*, off_thread: bool = False) -> None:
         handler_cls = _OffThreadFileHandler if off_thread else logging.FileHandler
         handler = handler_cls(path, mode="a", encoding="utf-8", delay=True)
         handler.stream = stream
-        handler.setFormatter(logging.Formatter(
+        handler.setFormatter(_CleanFormatter(
             "%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
         logger.addHandler(handler)
     logger.setLevel(logging.DEBUG)
@@ -971,6 +995,34 @@ def attach_child_logging(*, off_thread: bool = False) -> None:
         _unopenable_child_logs.add(str(path))
         logger.warning("debug log %s could not be opened in this process (%s); "
                        "logging to the console only", path, open_error)
+
+
+def open_log_append(path) -> int:
+    """A file descriptor on *path*, created when absent, whose every write lands
+    at the file's end, whatever other writers of the file do. The caller closes
+    it. Raises OSError when the file cannot be opened."""
+    if sys.platform != "win32":
+        return os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    # FILE_APPEND_DATA | SYNCHRONIZE, shared for read and write, OPEN_ALWAYS.
+    handle = create(str(path), 0x0004 | 0x00100000, 0x1 | 0x2, None, 4, 0x80, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return msvcrt.open_osfhandle(handle, os.O_APPEND)
+
+
+def open_log_stream(path):
+    """A line-buffered UTF-8 text stream appending to *path* through
+    ``open_log_append``. Raises OSError when the file cannot be opened."""
+    return open(open_log_append(path), "a", buffering=1, encoding="utf-8",
+                errors="backslashreplace")
 
 
 def native_stderr_target() -> Optional[int]:
@@ -987,7 +1039,7 @@ def native_stderr_target() -> Optional[int]:
         return None
     drain_debug_log()
     try:
-        return os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+        return open_log_append(path)
     except OSError:
         return None
 
@@ -1030,15 +1082,16 @@ def record_native_line(text: str) -> None:
     sink = _native_fault_sink
     if sink is not None and GPU_FAULT_RE.search(text):
         try:
-            with open(sink, "a", encoding="utf-8") as fh:
+            with open_log_stream(sink) as fh:
                 fh.write(text[:400].rstrip("\n") + "\n")
         except OSError as exc:
             logger.debug("native fault sink %s not written (%s)", sink, exc)
     if _ring_handler is None:
         return
+    from localm import typedtext
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     _ring_handler._buf.append(
-        _clip_record(f"{stamp} INFO    localm.native: {text}"))
+        _clip_record(f"{stamp} INFO    localm.native: {typedtext.clean(text)}"))
 
 
 class _LineGrouper:
