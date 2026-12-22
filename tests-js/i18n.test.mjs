@@ -980,3 +980,14 @@ test("a first-party plugin's tab name follows the language, another plugin keeps
   ];`);
   assert.deepEqual([...window.__titles], [`${DE["plugins.label.rag"]} (rag)`, "My Tool (mine)"]);
 });
+
+test("the Settings media headings keep their English wording and follow the other languages", () => {
+  const en = read("app", "i18n-en.js");
+  for (const [name, heading] of [["image", "Image"], ["music", "Music"], ["video", "Video"]]) {
+    assert.ok(en.includes(`"settings.media.name.${name}": "${heading}",`), name);
+    for (const [lang, catalog] of Object.entries(CATALOGS)) {
+      assert.ok(catalog[`settings.media.name.${name}`], `${lang} ${name}`);
+    }
+  }
+  assert.ok(DE["images.intro"].includes(`> ${DE["settings.media.name.image"]})`));
+});
