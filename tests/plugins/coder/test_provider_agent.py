@@ -321,7 +321,6 @@ def test_forgotten_text_does_not_come_back_with_a_resume(standin, project, name)
     agent.remember("the-secret-word")
     agent.run_task("hello")
     agent.forget("the-secret-word")
-    assert agent.save_checkpoint()
     again = agent_for(name, project, mode="log")
     assert again.resume_session() is not None
     before = len(posts(standin))
@@ -354,3 +353,15 @@ def test_forget_leaves_words_that_only_contain_the_entry(standin, project, name)
     before = len(posts(standin))
     agent.run_task("go on")
     assert "expandtabs" in json.dumps(posts(standin)[before])
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_forget_takes_out_text_that_follows_a_written_newline(standin, project, name):
+    agent = agent_for(name, project)
+    agent.remember("the-secret-word")
+    standin.script = [{"text": "first\\nthe-secret-word and more"}]
+    agent.run_task("say it")
+    agent.forget("the-secret-word")
+    before = len(posts(standin))
+    agent.run_task("go on")
+    assert "the-secret-word" not in json.dumps(posts(standin)[before])

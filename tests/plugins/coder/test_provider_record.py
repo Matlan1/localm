@@ -386,3 +386,27 @@ def test_a_new_record_with_several_user_messages_is_not_a_restart():
     assert not record.restarted
     assert record.items == [{"role": "user", "content": "note"},
                             {"role": "user", "content": "task"}]
+
+
+def test_results_that_finished_out_of_order_are_not_swapped():
+    record = ProviderRecord(anthropic_api.API)
+    history = [user("one")]
+    sync(record, history)
+    claude_reply(record, ("t1", "read_file", {"file_path": "a"}),
+                 ("t2", "read_file", {"file_path": "b"}))
+    record.begin()
+    record.finished("read_file", {"path": "b"}, "block b")
+    record.finished("read_file", {"path": "a"}, "block a")
+    sync(record, history + [assistant("x"), user("next")])
+    assert _answers(record)["t1"] != "block b" and _answers(record)["t2"] != "block a"
+
+
+def test_the_one_renamed_call_that_finished_keeps_its_result():
+    record = ProviderRecord(anthropic_api.API)
+    history = [user("one")]
+    sync(record, history)
+    claude_reply(record, ("t1", "read_file", {"file_path": "a"}))
+    record.begin()
+    record.finished("read_file", {"path": "a"}, "block a")
+    sync(record, history + [assistant("x"), user("next")])
+    assert _answers(record) == {"t1": "block a"}
