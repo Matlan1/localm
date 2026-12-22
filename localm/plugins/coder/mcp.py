@@ -673,14 +673,14 @@ def _named(programs: list) -> str:
     return shown + (f" and {len(programs) - 10} more" if len(programs) > 10 else "")
 
 
-def _say(text: str, programs: list) -> None:
-    """Print *text* and the *programs* to the console. Their names are printed only
-    to a terminal, and never logged."""
+def _say(line: str, programs: list) -> None:
+    """Print *line* to the console, ``{}`` standing for the *programs*: their names
+    to a terminal, else their number. Names are never logged."""
     if sys.stderr is None:
         return
-    names = f": {_named(programs)}" if sys.stderr.isatty() else "."
     try:
-        print(f"{text}{names}", file=sys.stderr, flush=True)
+        who = _named(programs) if sys.stderr.isatty() else f"{len(programs)} program(s)"
+        print(line.format(who), file=sys.stderr, flush=True)
     except (OSError, ValueError):
         logger.debug("coder: the console is gone", exc_info=True)
 
@@ -696,12 +696,10 @@ def _end_leftovers(servers: list) -> None:
         logger.warning("coder: cannot look for what MCP servers left behind: %s", e)
         return
     if unread:
-        _say(f"LocaLM could not check {len(unread)} program(s) within "
-             f"{procs.SCAN_LIMIT_S:g} s, so something an MCP server left behind may "
-             "still be running", unread)
+        _say(f"Not checked within {procs.SCAN_LIMIT_S:g} s: {{}}. Something an MCP server "
+             "started may still be running.", unread)
     if running:
-        _say(f"LocaLM could not end {len(running)} program(s) an MCP server started; "
-             "still running", running)
+        _say("Still running, could not be ended: {}", running)
     for label in roots:
         WATCHER.done(label)
 

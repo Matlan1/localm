@@ -457,7 +457,7 @@ def test_stop_names_what_it_could_not_read_and_the_log_does_not(tmp_path, monkey
         with caplog.at_level("DEBUG", logger="localm"):
             server.stop()
         said = capsys.readouterr().err
-        assert "could not check" in said and f"(pid {left[0]})" in said
+        assert "Not checked within 0 s: " in said and f"(pid {left[0]})" in said
         assert str(left[0]) not in caplog.text
     finally:
         _kill(left)
@@ -465,9 +465,11 @@ def test_stop_names_what_it_could_not_read_and_the_log_does_not(tmp_path, monkey
 
 def test_names_are_printed_only_to_a_terminal(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys.stderr, "isatty", lambda: False, raising=False)
-    mcp_mod._say("something stayed", [(4321, "program.exe")])
-    said = capsys.readouterr().err
-    assert "something stayed" in said and "program.exe" not in said and "4321" not in said
+    mcp_mod._say("Still running: {}", [(4321, "program.exe")])
+    assert capsys.readouterr().err == "Still running: 1 program(s)\n"
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
+    mcp_mod._say("Still running: {}", [(4321, "program.exe")])
+    assert capsys.readouterr().err == "Still running: program.exe (pid 4321)\n"
 
 
 CODER = textwrap.dedent("""\
