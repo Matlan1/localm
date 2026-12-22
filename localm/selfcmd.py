@@ -7,11 +7,12 @@ starts in a folder that holds a package of the same name (a checkout of localm, 
 folder). Imports only the standard library, so the update programs that run without
 ``localm`` on their path load this file from beside themselves."""
 
-import subprocess
 import sys
 
-#: Seconds another interpreter has to say which version it is.
-_PROBE_S = 60
+#: ``-c`` code that runs the module named by its first argument. ``sys`` is built in, so no
+#: file of the working folder is imported before that folder leaves the path.
+_RUN_MODULE = ("import sys; sys.path[:1] == [''] and sys.path.pop(0); import runpy; "
+               "runpy.run_module(sys.argv.pop(1), run_name='__main__', alter_sys=True)")
 
 
 def argv(*args: str, python: str = "", flags: tuple = ()) -> list:
@@ -31,20 +32,8 @@ def code_argv(code: str, *args: str, python: str = "", flags: tuple = ()) -> lis
 
 
 def foreign_argv(python: str, module: str, *args: str) -> list:
-    """:func:`module_argv` for an interpreter that may be older than Python 3.11, such as
-    the one of a ComfyUI the user installed. Asks *python* for its version; one older than
-    3.11, or one that does not answer, gets ``-I``, which also leaves the working folder off
-    the import path and additionally ignores the ``PYTHON*`` variables and the user's
-    site-packages."""
-    return [str(python), _path_flag(str(python)), "-m", module, *args]
-
-
-def _path_flag(python: str) -> str:
-    try:
-        done = subprocess.run(
-            [python, "-I", "-c", "import sys; print(sys.version_info >= (3, 11))"],
-            capture_output=True, text=True, timeout=_PROBE_S, stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
-        return "-I"
-    return "-P" if done.returncode == 0 and done.stdout.strip() == "True" else "-I"
+    """The command line that runs *module* as ``-m`` would, for an interpreter that may be older
+    than Python 3.11 (no ``-P``), such as the one of a ComfyUI the user installed. Its code
+    takes the working folder off the import path before it imports anything; the
+    ``PYTHON*`` variables and the user's site-packages apply as they do for ``-m``."""
+    return [str(python), "-c", _RUN_MODULE, module, *args]

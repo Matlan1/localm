@@ -20,6 +20,7 @@ BY_HAND = {
     "localm/plugins/coder/predone_checks.py": (2, "runs the user's tool on the user's project"),
     "localm/plugins/coder/pycheck.py": (1, "its flags variable holds -I"),
     "localm/plugins/coder/tools/shell.py": (2, "runs the user's tests, which import from their folder"),
+    "localm/selfcmd.py": (1, "its -c code takes the working folder off the path itself"),
 }
 #: Modules that localm runs with ``-m`` for itself.
 OWN_MODULES = {"localm", "pip", "venv", "playwright"}
@@ -69,35 +70,29 @@ def test_a_pip_child_does_not_run_a_pip_lying_in_its_folder(tmp_path):
     assert "PLANTED" not in done.stdout, done.stdout
 
 
-@pytest.mark.parametrize("answer,flag", [("True\n", "-P"), ("False\n", "-I"), ("", "-I")])
-def test_an_interpreter_older_than_3_11_is_isolated_instead(monkeypatch, answer, flag):
-    asked = []
-
-    def probe(argv, **kwargs):
-        asked.append(argv)
-        return subprocess.CompletedProcess(argv, 0 if answer else 1, stdout=answer, stderr="")
-
-    monkeypatch.setattr(selfcmd.subprocess, "run", probe)
-    assert selfcmd.foreign_argv("theirs", "pip", "--version") == ["theirs", flag, "-m", "pip", "--version"]
-    assert asked[0][:3] == ["theirs", "-I", "-c"]
-
-
-def test_an_interpreter_that_cannot_be_asked_is_isolated(monkeypatch):
-    def gone(argv, **kwargs):
-        raise FileNotFoundError(argv[0])
-
-    monkeypatch.setattr(selfcmd.subprocess, "run", gone)
-    assert selfcmd.foreign_argv("theirs", "venv", "d") == ["theirs", "-I", "-m", "venv", "d"]
-
-
-def test_the_interpreter_running_the_tests_gets_safe_path():
-    assert selfcmd.foreign_argv(sys.executable, "pip")[1] == "-P"
-
-
 def test_a_foreign_module_run_does_not_take_a_module_from_its_folder(tmp_path):
     _plant(tmp_path, "pip")
+    (tmp_path / "runpy.py").write_text("print('PLANTED runpy')\n", encoding="utf-8")
     done = _run(selfcmd.foreign_argv(sys.executable, "pip", "--version"), tmp_path)
     assert "PLANTED" not in done.stdout, done.stdout
+    assert done.returncode == 0 and done.stdout.startswith("pip "), (done.stdout, done.stderr[-2000:])
+
+
+@pytest.mark.parametrize("safe_path", ["", "1"], ids=["plain", "PYTHONSAFEPATH"])
+def test_a_foreign_module_run_keeps_arguments_variables_and_user_site(tmp_path, monkeypatch, safe_path):
+    if safe_path:
+        monkeypatch.setenv("PYTHONSAFEPATH", safe_path)
+    package = tmp_path / "path" / "shown"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "__main__.py").write_text(
+        "import json, sys\nprint(json.dumps([sys.argv[1:], __name__, sys.flags.no_user_site,"
+        " sys.flags.ignore_environment]))\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "path"))
+    plain = _run([sys.executable, "-P", "-m", "shown", "a b", "-m"], tmp_path)
+    done = _run(selfcmd.foreign_argv(sys.executable, "shown", "a b", "-m"), tmp_path)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout == plain.stdout and '["a b", "-m"]' in done.stdout
 
 
 def _unsafe(tree) -> list:
