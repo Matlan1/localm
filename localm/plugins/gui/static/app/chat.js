@@ -6,7 +6,7 @@
 "use strict";
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
-import { $, applyChatBackground, authHeaders, autoGrow, CHAT_SURFACE_HEADERS, confirmDanger, copyImageBlob, copyTextWithFeedback, el, fetchImageURL, fileNameFromURL, INSTANCE_ID_KEY, INSTANCE_SCOPED_KEYS, promptText, readStoredJSON, reconcileInstanceId, renderMarkdown, revealFilledAdvanced, safeAvatarImageSrc, scrubMarkers, stripAsrPrefix, stripThink, toast, updateAdvancedCount } from "./helpers.js";
+import { $, applyChatBackground, authHeaders, autoGrow, CHAT_SURFACE_HEADERS, confirmDanger, copyImageBlob, copyTextWithFeedback, el, fetchImageURL, fileNameFromURL, INSTANCE_ID_KEY, INSTANCE_SCOPED_KEYS, promptText, readStoredJSON, reconcileInstanceId, renderMarkdown, revealFilledAdvanced, safeAvatarImageSrc, scrubMarkers, splitThink, stripAsrPrefix, stripThink, toast, updateAdvancedCount } from "./helpers.js";
 import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js";
 import { t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
@@ -3997,8 +3997,11 @@ export function addMessageRow(container, role, text, opts = {}) {
   const meta = el("div", "msg-meta");
   const copy = el("button", "copy-btn", t("chat.copy"));
   copy.onclick = async () => {
-    // Reasoning blocks are stripped from a reply only; a user message is copied as typed.
-    const plain = role === "user" ? text : stripAsrPrefix(stripThink(text) || text);
+    // A user message is copied as typed. A reply is copied as renderMarkdown
+    // last painted it: the answer, or the reasoning while there is no answer.
+    const source = body._mdSource ?? text;
+    const plain = role === "user" ? text
+      : stripAsrPrefix(stripThink(source) || splitThink(source).think || "");
     const firstImg = body.querySelector(".msg-img");
     // Image-only message (e.g. a bare attachment): copy the IMAGE, not empty
     // text - the "copy copied the prompt, not the image" report (VIS-2). For a
@@ -4010,6 +4013,7 @@ export function addMessageRow(container, role, text, opts = {}) {
       else setTimeout(() => (copy.textContent = t("chat.copy")), 1200);
       return;
     }
+    if (!plain) return;
     await copyTextWithFeedback(copy, plain, t("chat.copy"), t("chat.copied"));
   };
   meta.appendChild(copy);
