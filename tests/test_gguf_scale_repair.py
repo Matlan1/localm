@@ -245,7 +245,6 @@ def test_removing_a_copy_and_pruning_orphans(tmp_path, home):
 
 
 def test_removing_a_model_removes_its_repaired_copy(tmp_path, home, monkeypatch):
-    from localm.model_manager import registry
     src = tmp_path / "m.gguf"
     _build(src, _TENSORS)
     copy = repair.ensure_repaired_copy(src)
