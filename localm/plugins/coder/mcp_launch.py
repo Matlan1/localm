@@ -25,8 +25,10 @@ _SCRIPTS = (".js", ".mjs", ".cjs", ".ts", ".py", ".pyw", ".ps1", ".vbs", ".vbe",
 # A batch line that starts a script file itself, as npm's cmd-shim writes it for
 # a script with no "#!" line: "%dp0%\server.js"   %*
 _SHIM_RUNS_SCRIPT = re.compile(
-    r'^[ \t]*@?"%(?:~dp0|dp0%)\\?[^"\r\n]*\.(?:js|mjs|cjs|ts|py|pyw|ps1|vbs|jse|wsf)"'
+    r'^[ \t]*@?"%(?:~dp0|dp0%)\\?[^"\r\n]*\.(?:' + "|".join(s[1:] for s in _SCRIPTS) + r')"'
     r'(?:[ \t]+%\*)?[ \t]*\r?$', re.IGNORECASE | re.MULTILINE)
+# A line cmd.exe joins to the next one.
+_CONTINUED = re.compile(r"\^\r?\n")
 _SHIM_READ_BYTES = 64 * 1024
 # Characters an argument may hold and still be passed to cmd.exe unquoted.
 _PLAIN = frozenset("#$*+-./:?@\\_")
@@ -110,13 +112,16 @@ def _batch_file(command: str, env: Mapping[str, str], cwd: Optional[Path]) -> Op
     if os.path.splitext(command)[1].lower() in (".exe", ".com"):
         return None
     if has_folder:
-        if (base / command).is_file() or (base / (command + ".exe")).is_file():
+        # npm puts a shell script without an extension beside its .cmd.
+        if (base / (command + ".exe")).is_file():
             return None
         for suffix in (".bat", ".cmd"):
             if (base / (command + suffix)).is_file():
                 return os.path.abspath(base / (command + suffix))
         return None
-    if shutil.which(command + ".exe"):
+    # CreateProcess also looks in the folder of the running program.
+    if shutil.which(command + ".exe") or os.path.isfile(
+            os.path.join(os.path.dirname(sys.executable), command + ".exe")):
         return None
     return _batch_on_path(command, env)
 
@@ -148,7 +153,7 @@ def launch(command: str, args: Sequence[str], env: Mapping[str, str],
             text = fh.read(_SHIM_READ_BYTES).decode("utf-8", errors="replace")
     except OSError as e:
         raise LaunchError(f"'{script}' cannot be read: {e}") from e
-    if _SHIM_RUNS_SCRIPT.search(text):
+    if _SHIM_RUNS_SCRIPT.search(_CONTINUED.sub("", text)):
         raise _refuse_script(script, "starts a script file through its file association")
     warning = None
     if cwd is not None and str(cwd).startswith("\\\\"):

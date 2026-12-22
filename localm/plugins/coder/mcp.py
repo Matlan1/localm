@@ -71,12 +71,16 @@ _TOOL_TIMEOUT = 120     # default seconds for a tool call
 _STOP_GRACE = 2.0       # seconds a server has to exit once its input is closed
 _POLL = 0.2             # seconds between looks at whether a waited-on server exited
 _EXIT_DRAIN = 0.5       # seconds an exited server's last lines are still read
+_RECORD_EVERY = 1.0     # seconds between records of a waited-on server's processes
 _STOP_BUDGET = _STOP_GRACE + 3.0    # seconds stopping the pooled servers is given
 
 # Servers by spec key, shared by every registration in this process. The pool
 # lock guards the map alone and is never held while a server starts or stops.
 _POOL: dict[tuple, MCPServer] = {}
 _POOL_LOCK = threading.Lock()
+# How often the pool has been stopped. A registration under way when it is
+# stopped starts nothing more.
+_POOL_STOPS = 0
 
 
 class MCPError(Exception):
@@ -117,6 +121,8 @@ class MCPServer:
         self._proc_lock = threading.Lock()
         self._stops = 0
         self._stopped = False
+        self._ready = False
+        self._atexit = False
         self._ending: Optional[subprocess.Popen] = None
         self._listeners: list[weakref.WeakMethod] = []
 
@@ -152,23 +158,31 @@ class MCPServer:
                 f"not {value!r}. Set it under {self._config_table()}.")
         return float(value)
 
-    def ensure_started(self) -> None:
-        """Start the server unless it is running. Raises MCPError."""
+    def ensure_started(self, revive: bool = True) -> None:
+        """Start the server unless it has started and runs. With *revive*
+        False, a server ``stop()`` was called on stays stopped. Raises
+        MCPError."""
         with self._life:
-            if not self.alive:
-                self._end_process()
-                self.start()
+            if self.alive and self._ready:
+                return
+            stops = self._stops
+            if self._stopped and not revive:
+                raise MCPError(f"MCP server '{self.name}' was stopped")
+            self._end_process()
+            self.start(stops)
 
-    def start(self) -> None:
+    def start(self, stops: Optional[int] = None) -> None:
         """Spawn the server in ``cwd`` (the project folder, so a relative script
         path in its args resolves there; None = this process's working folder),
         run the MCP handshake, and fetch its tool list, all within the start
-        limit. Raises MCPError; no process is left behind then."""
+        limit. Raises MCPError; no process is left behind then. A ``stop()``
+        since *stops* (the stop count, default now) starts nothing."""
         import os
         from localm.config import user_command_env
         startup = self._limit("startup_timeout", _START_TIMEOUT)
         self._limit("tool_timeout", _TOOL_TIMEOUT)
-        stops = self._stops
+        if stops is None:
+            stops = self._stops
         full_env = user_command_env({**os.environ, **self.env} if self.env else None,
                                     keep_localm=True)
         try:
@@ -188,8 +202,8 @@ class MCPServer:
                 errors="replace",
                 env=full_env,
                 cwd=str(self.cwd) if self.cwd is not None else None,
-                creationflags=(subprocess.CREATE_NO_WINDOW
-                               if sys.platform == "win32" else 0),
+                **({"creationflags": subprocess.CREATE_NO_WINDOW}
+                   if sys.platform == "win32" else {"process_group": 0}),
             )
         except FileNotFoundError as e:
             raise MCPError(f"MCP server '{self.name}': command not found: {self.command}") from e
@@ -201,6 +215,7 @@ class MCPServer:
             stopped_meanwhile = stops != self._stops
             if not stopped_meanwhile:
                 self._proc, self._responses, self._stopped = proc, responses, False
+                self._ready = False
                 self._stderr = StderrTail(proc)
                 self._tree = None
         if stopped_meanwhile:
@@ -210,11 +225,13 @@ class MCPServer:
         threading.Thread(target=self._read_loop, args=(proc, responses), daemon=True).start()
         try:
             self._tree = self._tree_of(proc)
+            self._record_descendants()   # the watcher knows it before it is waited on
             self._handshake(startup)
         except BaseException:
             self._end_process()
             raise
         self._record_descendants()
+        self._ready = True
         threading.Thread(target=self._watch_exit, args=(proc, self._stderr),
                          daemon=True).start()
 
@@ -278,6 +295,7 @@ class MCPServer:
         code = proc.wait()
         if proc is self._ending or proc is not self._proc:
             return
+        self._record_descendants()   # what it leaves behind
         stderr.join(1.0)
         message = (f"MCP server '{self.name}' exited on its own (exit code {code}). The "
                    "next call to one of its tools starts it again.")
@@ -314,6 +332,7 @@ class MCPServer:
         with self._proc_lock:
             proc, tree = self._proc, self._tree
             self._proc = self._tree = None
+            self._ready = False
             self._ending = proc
         if proc is None:
             return
@@ -326,12 +345,9 @@ class MCPServer:
             logger.warning("coder: cannot list the processes of MCP server %s: %s",
                            self.name, e)
         if proc.poll() is None:
-            try:
-                if proc.stdin is not None:
-                    proc.stdin.close()
-            except (OSError, ValueError):
-                logger.debug("coder: closing the input of MCP server %s failed", self.name,
-                             exc_info=True)
+            # On its own thread: closing waits for a write the server is not
+            # reading, which ends only once the server has.
+            threading.Thread(target=self._close_input, args=(proc,), daemon=True).start()
             try:
                 proc.wait(timeout=_STOP_GRACE)
             except subprocess.TimeoutExpired:
@@ -345,6 +361,7 @@ class MCPServer:
             except OSError as e:
                 logger.warning("coder: processes of MCP server %s may still run: %s",
                                self.name, e)
+            tree.close()
         if proc.poll() is None:
             # A killed child stays in the process table until it is waited on,
             # and a zombie answers os.kill(pid, 0), so it is waited on here.
@@ -355,9 +372,18 @@ class MCPServer:
                 logger.warning("coder: MCP server %s (pid %s) did not end: %s",
                                self.name, proc.pid, e)
 
+    def _close_input(self, proc: subprocess.Popen) -> None:
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except (OSError, ValueError):
+            logger.debug("coder: closing the input of MCP server %s failed", self.name,
+                         exc_info=True)
+
     @property
     def alive(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
+        proc = self._proc
+        return proc is not None and proc.poll() is None
 
     # ------------------------------------------------------------------ #
     #  JSON-RPC plumbing (newline-delimited JSON over stdio)              #
@@ -395,8 +421,13 @@ class MCPServer:
         if self._stderr:
             self._stderr.join(1.0)
         what = ("closed its output" if code is None else f"exited with code {code}")
-        return MCPError(self._with_tail(
+        error = MCPError(self._with_tail(
             f"MCP server '{self.name}' {what} before answering {method}"))
+        if code is None:
+            self._end_process()   # nothing more can be read from it
+        else:
+            self._record_descendants()
+        return error
 
     def _request(self, method: str, params: dict, timeout: float, limit: str) -> dict:
         """The response to *method*, waited for at most *timeout* seconds.
@@ -412,7 +443,11 @@ class MCPServer:
             # One request in flight at a time - wait for OUR id
             deadline = time.monotonic() + timeout
             exited_at = None
+            record_at = time.monotonic() + _RECORD_EVERY
             while True:
+                if time.monotonic() >= record_at:
+                    self._record_descendants()
+                    record_at = time.monotonic() + _RECORD_EVERY
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise MCPError(self._with_tail(f"MCP server '{self.name}' {limit}"))
@@ -423,7 +458,7 @@ class MCPServer:
                     if proc.poll() is not None:
                         exited_at = exited_at or time.monotonic()
                         if time.monotonic() - exited_at >= _EXIT_DRAIN:
-                            raise self._exited(method, proc)
+                            raise self._exited(method, proc) from None
                     continue
                 if msg is None:
                     raise self._exited(method, proc)
@@ -456,12 +491,12 @@ class MCPServer:
     def call_tool(self, tool_name: str, arguments: dict) -> ToolResult:
         """Invoke one of this server's tools and convert the reply. A server
         that exited on its own is started again first."""
-        if not self.alive:
-            if self._stopped or self._ending is None and self._proc is None:
+        if not (self.alive and self._ready):
+            if self._stopped or (self._ending is None and self._proc is None):
                 return ToolResult.error(
                     f"MCP server '{self.name}' has exited - tool unavailable")
             try:
-                self.ensure_started()
+                self.ensure_started(revive=False)
             except MCPError as e:
                 return ToolResult.error(
                     f"MCP server '{self.name}' had exited and could not be started "
@@ -544,13 +579,20 @@ def _spec_key(name: str, spec: dict, cwd: Optional[Path] = None) -> tuple:
             repr(spec.get("startup_timeout")), repr(spec.get("tool_timeout")))
 
 
-def pooled_server(name: str, spec: dict, cwd: Optional[Path] = None) -> MCPServer:
+def pooled_server(name: str, spec: dict, cwd: Optional[Path] = None,
+                  stops: Optional[int] = None) -> MCPServer:
     """The server for *spec* started in *cwd*: started on first use, reused
     while it runs, and started again on the same object when it has exited.
-    Raises MCPError when a start fails; a server that never started is not
-    pooled. The pool is process-wide and its entries stop at exit."""
+    Raises MCPError when a start fails, or when the pool has been stopped since
+    *stops* (its stop count, default now). The pool is process-wide and its
+    entries stop at exit."""
     key = _spec_key(name, spec, cwd)
+    stopped = f"MCP server '{name}' was not started: the MCP servers are being stopped"
     with _POOL_LOCK:
+        if stops is None:
+            stops = _POOL_STOPS
+        elif stops != _POOL_STOPS:
+            raise MCPError(stopped)
         server = _POOL.get(key)
         new = server is None
         if server is None:
@@ -558,13 +600,21 @@ def pooled_server(name: str, spec: dict, cwd: Optional[Path] = None) -> MCPServe
     try:
         server.ensure_started()
     except BaseException:
-        if new:
-            server.stop()
-            with _POOL_LOCK:
-                if _POOL.get(key) is server:
-                    del _POOL[key]
+        with _POOL_LOCK:
+            if new and _POOL.get(key) is server and not server.alive:
+                del _POOL[key]
         raise
-    if new:
+    with _POOL_LOCK:
+        pooled = _POOL.setdefault(key, server) if stops == _POOL_STOPS else None
+    if pooled is None:
+        server.stop()
+        raise MCPError(stopped)
+    if pooled is not server:
+        server.stop()
+        pooled.ensure_started()
+        server = pooled
+    if not server._atexit:
+        server._atexit = True
         atexit.register(server.stop)
     return server
 
@@ -577,7 +627,9 @@ def stop_budget_s() -> float:
 
 def stop_pooled_servers() -> None:
     """Stop and forget every pooled server, all at once, and end the watcher."""
+    global _POOL_STOPS
     with _POOL_LOCK:
+        _POOL_STOPS += 1
         servers = list(_POOL.values())
         _POOL.clear()
 
@@ -687,9 +739,10 @@ def register_mcp_tools(cwd: Path, servers: Optional[dict[str, dict]] = None,
         except ProjectConfigUnreadable as e:
             return registered, [f"MCP servers not loaded: project config unreadable ({e})"]
 
+    stops = _POOL_STOPS
     for name, spec in configured.items():
         try:
-            server = pooled_server(name, spec, cwd)
+            server = pooled_server(name, spec, cwd, stops)
         except MCPError as e:
             warnings.append(str(e))
             continue

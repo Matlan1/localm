@@ -16,7 +16,6 @@ Lines on standard input, ``start`` as :func:`localm.procs.key_of` gives it:
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import threading
@@ -45,50 +44,85 @@ class Watcher:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._tail: StderrTail | None = None
+        # The trees to watch over, by root pid, and what the running watcher
+        # has been told of each.
+        self._trees: dict[int, procs.Descendants] = {}
         self._told: dict[int, set] = {}
 
-    def _write(self, line: str) -> None:
-        """Send *line*. Caller must hold ``_lock``."""
+    def _write(self, line: str) -> bool:
+        """Send *line* to the running watcher. Caller must hold ``_lock``."""
+        proc = self._proc
         try:
-            if self._proc is None or self._proc.poll() is not None:
-                self._proc = subprocess.Popen(
-                    [sys.executable, "-P", "-m", "localm.plugins.coder.mcp_watch"],
-                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                    **_new_group_kwargs())
-                self._tail = StderrTail(self._proc)
-                self._told = {}
-            assert self._proc.stdin is not None
-            self._proc.stdin.write(line + "\n")
-            self._proc.stdin.flush()
+            assert proc is not None and proc.stdin is not None
+            proc.stdin.write(line + "\n")
+            proc.stdin.flush()
+            return True
         except (OSError, ValueError) as e:
-            tail = self._tail.tail() if self._tail else ""
-            logger.warning("coder: the MCP process watcher is not running (%s), so what a "
-                           "server started may outlive a killed coder. %s", e, tail)
+            self._failed(e)
+            self._proc = None
+            return False
+
+    def _failed(self, error: Exception) -> None:
+        logger.warning("coder: the MCP process watcher is not running (%s), so what a "
+                       "server started may outlive a killed coder. %s", error,
+                       self._tail.tail() if self._tail else "")
+
+    def _tell(self, tree: procs.Descendants) -> bool:
+        """Send what the watcher has not been told of *tree*. Caller must hold
+        ``_lock``."""
+        pid, start = tree.root
+        if pid not in self._told:
+            if not self._write(f"root {pid} {start} {tree.session}"):
+                return False
+            self._told[pid] = set()
+        for key in tree.members - self._told[pid] - {tree.root}:
+            if not self._write(f"member {pid} {key[0]} {key[1]}"):
+                return False
+            self._told[pid].add(key)
+        return True
+
+    def _ensure(self) -> bool:
+        """Start a watcher unless one runs, and tell a new one every tree.
+        Caller must hold ``_lock``."""
+        if self._proc is not None and self._proc.poll() is None:
+            return True
+        try:
+            self._proc = subprocess.Popen(
+                [sys.executable, "-P", "-m", "localm.plugins.coder.mcp_watch"],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", **_new_group_kwargs())
+        except OSError as e:
+            self._proc = None
+            self._failed(e)
+            return False
+        self._tail = StderrTail(self._proc)
+        self._told = {}
+        return all(self._tell(tree) for tree in list(self._trees.values()))
 
     def report(self, tree: procs.Descendants) -> None:
         """Tell the watcher the server of *tree* and every member not told yet."""
-        pid, start = tree.root
         with self._lock:
-            if self._proc is None or pid not in self._told:
-                self._write(f"root {pid} {start} {tree.session}")
-                self._told.setdefault(pid, set())
-            told = self._told.setdefault(pid, set())
-            for key in tree.members - told - {tree.root}:
-                self._write(f"member {pid} {key[0]} {key[1]}")
-                told.add(key)
+            self._trees[tree.root[0]] = tree
+            if self._ensure():
+                self._tell(tree)
 
     def forget(self, root_pid: int) -> None:
         """Tell the watcher that the server *root_pid* and its processes are dealt with."""
         with self._lock:
-            if self._told.pop(root_pid, None) is not None:
-                self._write(f"gone {root_pid}")
+            if self._trees.pop(root_pid, None) is None:
+                return
+            told = self._told.pop(root_pid, None) is not None
+            if self._proc is not None and self._proc.poll() is None:
+                if told:
+                    self._write(f"gone {root_pid}")
+            elif self._trees:
+                self._ensure()
 
     def close(self) -> None:
         """Close the watcher's input, which ends what it was not told to forget,
         and wait for it."""
         with self._lock:
-            proc, self._proc, self._told = self._proc, None, {}
+            proc, self._proc, self._told, self._trees = self._proc, None, {}, {}
         if proc is None:
             return
         try:
@@ -114,9 +148,11 @@ def read_trees(lines) -> dict[int, procs.Descendants]:
             elif words[0] == "member":
                 tree = trees.get(int(words[1]))
                 if tree is not None:
-                    tree.members.add((int(words[2]), words[3]))
+                    tree.add((int(words[2]), words[3]))
             elif words[0] == "gone":
-                trees.pop(int(words[1]), None)
+                gone = trees.pop(int(words[1]), None)
+                if gone is not None:
+                    gone.close()
         except (IndexError, ValueError):
             print(f"mcp watcher: line not understood: {line!r}", file=sys.stderr)
     return trees

@@ -1398,11 +1398,23 @@ class Descendants:
     *root* is its :func:`key_of`. *session* is its session off Windows (read from
     the system when not given). Members are remembered, so one whose parent has
     ended since is still ended. Each process is named by pid and start time, so a
-    reused pid is never reached. Threads may share one object."""
+    reused pid is never reached.
+
+    What a member left behind when it ended is found too: on Windows because a
+    handle to each member is held until :meth:`close`, so no other process gets
+    its pid; off Windows when the root leads a process group, by that group.
+    Threads may share one object."""
 
     def __init__(self, root: tuple, session=None) -> None:
         self.root = root
-        self.members = {root}
+        self.members: set = set()
+        self._handles: dict = {}
+        self.group = False
+        if sys.platform != "win32":
+            try:
+                self.group = os.getpgid(root[0]) == root[0]
+            except OSError:
+                pass
         if session is None:
             session = 0
             if sys.platform != "win32":
@@ -1411,23 +1423,59 @@ class Descendants:
                 except OSError:
                     pass
         self.session = session
+        self.add(root)
+
+    def add(self, key: tuple) -> bool:
+        """Remember the process *key*; False when it already is a member."""
+        if key in self.members:
+            return False
+        self.members.add(key)
+        if sys.platform == "win32":
+            handle = _win_open(key[0], 0x1000)      # QUERY_LIMITED_INFORMATION
+            if handle:
+                row = _win_row(handle)
+                if row != _UNKNOWN and _text(row[1]) == key[1]:
+                    self._handles[key] = handle
+                else:
+                    _win_close(handle)
+        return True
+
+    def close(self) -> None:
+        """Release what the object holds of the system."""
+        while self._handles:
+            _win_close(self._handles.popitem()[1])
 
     def refresh(self) -> None:
         """Add every process that now runs below a member. Raises OSError when the
         processes of this system cannot be listed."""
         table = _table()
         children = _children(table)
+        root, since = self.root[0], _number(self.root[1])
         todo = [pid for pid, start in tuple(self.members)
                 if _state(pid, start, table) is True]
+
+        def add(pid: int) -> None:
+            if pid != os.getpid() and self.add((pid, _text(table[pid][1]))):
+                todo.append(pid)
+
+        for pid, start in tuple(self._handles):
+            began = _number(start)
+            if began is not None and pid not in table:
+                for child in children.get(pid, ()):
+                    if child in table and table[child][1] >= began:
+                        add(child)
+        if self.group and since is not None:
+            for pid, row in table.items():
+                try:
+                    if pid != root and row[1] >= since and os.getpgid(pid) == root:
+                        add(pid)
+                except OSError:
+                    continue
         while todo:
             above = todo.pop()
             for pid in children.get(above, ()):
-                if pid == os.getpid() or pid not in table or not _proven(above, pid, table):
-                    continue
-                key = (pid, _text(table[pid][1]))
-                if key not in self.members:
-                    self.members.add(key)
-                    todo.append(pid)
+                if pid in table and above in table and _proven(above, pid, table):
+                    add(pid)
 
     def doomed(self) -> list:
         """The running members to end: all but a program that was opened for the
@@ -1438,12 +1486,18 @@ class Descendants:
         alive_ = {pid: start for pid, start in tuple(self.members)
                   if _state(pid, start, table) is True}
         windows = _win_windows() if sys.platform == "win32" else None
+        session = self.session
+        if sys.platform != "win32" and self.root[0] in alive_:
+            try:
+                session = os.getsid(self.root[0])
+            except OSError:
+                pass
 
         def for_user(pid: int) -> bool:
             if sys.platform == "win32":
                 return windows is not None and pid in windows
             try:
-                return bool(self.session) and os.getsid(pid) != self.session
+                return bool(session) and os.getsid(pid) != session
             except OSError:
                 return False
 

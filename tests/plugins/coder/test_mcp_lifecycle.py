@@ -5,7 +5,6 @@ with real stand-in servers as child processes. No child opens a window.
 """
 
 import json
-import os
 import subprocess
 import sys
 import textwrap
@@ -51,6 +50,16 @@ SERVER = textwrap.dedent("""\
                                  **kwargs)
         (state / "child").write_text(str(child.pid), encoding="utf-8")
 
+    (state / "server").write_text(str(os.getpid()), encoding="utf-8")
+    second_delay = 1.0 if mode == "crash_once_slow" and not first else 0
+
+    def seen(method):
+        with open(state / "methods", "a", encoding="utf-8") as f:
+            f.write(f"{os.getpid()} {method}\\n")
+
+    if mode == "hang_start:stays":
+        start_child(False)
+
     if mode == "exit_at_start":
         sys.stderr.write("no licence\\n")
         sys.exit(4)
@@ -58,9 +67,11 @@ SERVER = textwrap.dedent("""\
     for line in sys.stdin:
         msg = json.loads(line)
         method, mid = msg.get("method"), msg.get("id")
-        if mode == "silent_start":
+        seen(method)
+        if mode in ("silent_start", "hang_start:stays"):
             continue
         if method == "initialize":
+            time.sleep(second_delay)
             if mode.startswith("child"):
                 start_child({"child": False, "child_detached": True,
                              "child_session": "session"}[mode.split(":")[0]])
@@ -68,17 +79,30 @@ SERVER = textwrap.dedent("""\
         elif method == "tools/list":
             send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [
                 {"name": "go", "description": "go", "inputSchema": {}}]}})
+            if mode == "stops_reading":
+                start_child(False)
+                time.sleep(120)
             if mode == "exit_idle" and first:
                 time.sleep(0.5)
                 os._exit(5)
         elif method == "tools/call":
+            if mode == "crash_with_child" and first:
+                start_child(False)
+                os._exit(3)
+            if mode == "crash_once_slow" and first:
+                os._exit(3)
+            if mode == "close_output" and first:
+                os.close(1)
+                time.sleep(120)
             if mode == "crash_once" and first:
                 sys.stderr.write("segfault in plugin\\n")
                 sys.stderr.flush()
                 os._exit(3)
             if mode == "crash_output_held" and first:
-                subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"],
-                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                held = subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(15)"],
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                (state / "child").write_text(str(held.pid), encoding="utf-8")
                 os._exit(3)
             if mode == "slow_call":
                 time.sleep(30)
@@ -366,3 +390,205 @@ def test_the_server_exit_path_stops_the_pooled_servers(monkeypatch):
     monkeypatch.setattr(mcp_mod, "stop_pooled_servers", lambda: calls.append(1))
     sessions.close_all_for_exit(timeout_s=1, lesson_timeout_s=0)
     assert calls == [1]
+
+
+# ------------------------------------------------------------------ #
+#  Starts, stops and calls that overlap                               #
+# ------------------------------------------------------------------ #
+
+CODER_STARTING = textwrap.dedent("""\
+    import json, pathlib, sys
+    from localm.plugins.coder.mcp import pooled_server
+
+    spec = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+    pooled_server("s", spec, pathlib.Path(sys.argv[2]))
+""")
+
+
+def _wait_for(path, seconds=60):
+    deadline = time.monotonic() + seconds
+    while not (path.exists() and path.read_text(encoding="utf-8")):
+        assert time.monotonic() < deadline, f"{path.name} never appeared"
+        time.sleep(0.05)
+    return path.read_text(encoding="utf-8")
+
+
+def test_a_coder_killed_while_a_server_is_starting_leaves_nothing_behind(tmp_path):
+    spec_file = tmp_path / "spec.json"
+    spec_file.write_text(json.dumps(_spec(tmp_path, "hang_start:stays")), encoding="utf-8")
+    with open(tmp_path / "coder.log", "wb") as log:
+        coder = subprocess.Popen(
+            [sys.executable, "-P", "-c", CODER_STARTING, str(spec_file), str(tmp_path)],
+            stdout=log, stderr=log, creationflags=_NO_WINDOW)
+    keys = []
+    try:
+        _wait_for(tmp_path / "child")
+        keys = [procs.key_of(int(_wait_for(tmp_path / "server"))), _child_key(tmp_path)]
+        assert all(keys)
+        coder.kill()
+        coder.wait(timeout=10)
+        assert all(_gone(k, seconds=40) for k in keys), "a process outlived the killed coder"
+    finally:
+        coder.kill()
+        coder.wait(timeout=10)
+        for key in keys:
+            if key:
+                _end(key)
+
+
+def test_stop_ends_a_server_that_no_longer_reads_a_large_call(tmp_path):
+    import threading
+    server = MCPServer.from_spec("s", _spec(tmp_path, "stops_reading"), tmp_path)
+    server.start()
+    child = _child_key(tmp_path)
+    results = []
+    caller = threading.Thread(
+        target=lambda: results.append(server.call_tool("go", {"text": "x" * 4_000_000})),
+        daemon=True)
+    try:
+        caller.start()
+        time.sleep(1)
+        began = time.monotonic()
+        server.stop()
+        assert time.monotonic() - began < 10, "stop() waited on the blocked write"
+        assert _gone(child)
+        caller.join(20)
+        assert results and not results[0].ok
+    finally:
+        _end(child)
+
+
+def test_a_call_made_while_the_server_is_restarting_waits_for_it(tmp_path):
+    import threading
+    tool = _register(tmp_path, "crash_once_slow")
+    assert not tool.fn(tmp_path).ok
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(tool.fn(tmp_path)), daemon=True)
+               for _ in range(2)]
+    threads[0].start()
+    time.sleep(0.3)
+    threads[1].start()
+    for thread in threads:
+        thread.join(30)
+    assert [r.output for r in results] == ["went", "went"], [r.output for r in results]
+    lines = (tmp_path / "methods").read_text(encoding="utf-8").split("\n")
+    second = [line.split()[1] for line in lines
+              if line and line.split()[0] != lines[0].split()[0]]
+    assert second[:3] == ["initialize", "notifications/initialized", "tools/list"], second
+    assert _starts(tmp_path) == 2
+
+
+def test_a_stopped_server_is_not_started_again_by_a_waiting_call(tmp_path):
+    server = MCPServer.from_spec("s", _spec(tmp_path, "ok"), tmp_path)
+    server.start()
+    server.stop()
+    with pytest.raises(MCPError, match="was stopped"):
+        server.ensure_started(revive=False)
+    assert _starts(tmp_path) == 1
+
+
+def test_a_registration_under_way_starts_nothing_after_the_pool_is_stopped(tmp_path):
+    import threading
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    servers = {"a": _spec(first, "silent_start"), "b": _spec(second, "ok")}
+    done = []
+    thread = threading.Thread(
+        target=lambda: done.append(register_mcp_tools(tmp_path, servers=servers)), daemon=True)
+    thread.start()
+    _wait_for(first / "methods")
+    mcp_mod.stop_pooled_servers()
+    thread.join(30)
+    assert done and done[0][0] == []
+    assert not (second / "starts").exists() and mcp_mod._POOL == {}
+
+
+@pytest.mark.parametrize("mode", ["crash_with_child", "crash_output_held"])
+def test_what_a_crashed_server_left_behind_is_ended(tmp_path, mode):
+    server = MCPServer.from_spec("s", _spec(tmp_path, mode), tmp_path)
+    server.start()
+    child = None
+    try:
+        assert not server.call_tool("go", {}).ok
+        _wait_for(tmp_path / "child")
+        child = procs.key_of(int((tmp_path / "child").read_text(encoding="utf-8")))
+        assert child is not None, "the child did not outlive the crash"
+        server.stop()
+        assert _gone(child), "what the crashed server started outlived stop()"
+    finally:
+        server.stop()
+        if child:
+            _end(child)
+
+
+def test_a_server_that_closes_its_output_is_started_again(tmp_path):
+    server = MCPServer.from_spec("s", _spec(tmp_path, "close_output"), tmp_path)
+    server.start()
+    try:
+        began = time.monotonic()
+        assert not server.call_tool("go", {}).ok
+        assert server.call_tool("go", {}).ok
+        assert time.monotonic() - began < 30
+    finally:
+        server.stop()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files are Windows only")
+def test_a_batch_file_server_answers_a_call(tmp_path):
+    script = tmp_path / "server.py"
+    script.write_text(SERVER, encoding="utf-8")
+    batch = tmp_path / "q dir (x86)" / "srv.cmd"
+    batch.parent.mkdir()
+    batch.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n',
+                     encoding="utf-8", newline="")
+    server = MCPServer("s", str(batch), ["ok", str(tmp_path)], cwd=tmp_path)
+    server.start()
+    try:
+        assert server.call_tool("go", {}).output == "went"
+    finally:
+        server.stop()
+
+
+class _Pipe:
+    def __init__(self):
+        self.lines = []
+
+    def write(self, text):
+        self.lines.append(text.strip())
+
+    def flush(self):
+        pass
+
+
+class _FakeWatcher:
+    def __init__(self, *args, **kwargs):
+        self.stdin, self.stderr, self.dead = _Pipe(), None, False
+        made.append(self)
+
+    def poll(self):
+        return 1 if self.dead else None
+
+
+made: list = []
+
+
+def test_a_watcher_that_died_is_replaced_and_told_everything_again(monkeypatch):
+    from localm.plugins.coder import mcp_watch
+    made.clear()
+    monkeypatch.setattr(mcp_watch.subprocess, "Popen", _FakeWatcher)
+    watcher = mcp_watch.Watcher()
+    one = procs.Descendants((1111, "10"), session=0)
+    two = procs.Descendants((2222, "20"), session=0)
+    one.members.add((1112, "11"))
+    watcher.report(one)
+    watcher.report(two)
+    made[0].dead = True
+    watcher.report(two)
+    assert len(made) == 2
+    assert made[1].stdin.lines == [
+        "root 1111 10 0", "member 1111 1112 11", "root 2222 20 0"]
+    made[1].dead = True
+    watcher.forget(2222)
+    assert len(made) == 3
+    assert made[2].stdin.lines == ["root 1111 10 0", "member 1111 1112 11"]

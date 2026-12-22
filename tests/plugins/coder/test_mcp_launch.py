@@ -139,3 +139,31 @@ def test_a_batch_server_in_a_network_folder_says_where_it_starts(tmp_path, monke
 def test_off_windows_the_command_is_not_touched(monkeypatch):
     monkeypatch.setattr(mcp_launch.sys, "platform", "linux")
     assert launch("./server.py", ["a"], {}) == (["./server.py", "a"], None)
+
+
+@windows_only
+def test_a_path_without_an_extension_takes_the_batch_file_beside_the_script(tmp_path):
+    batch = _echo_batch(tmp_path / "node_modules" / ".bin", "tool.cmd")
+    (batch.parent / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
+    command, _ = launch("node_modules\\.bin\\tool", ["1"], dict(os.environ), cwd=tmp_path)
+    assert _run(command) == ["1"]
+
+
+@windows_only
+def test_an_exe_beside_the_running_program_wins_over_a_batch_file(tmp_path, monkeypatch):
+    _echo_batch(tmp_path / "bin", "helper.cmd")
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "helper.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(mcp_launch.sys, "executable", str(app / "python.exe"))
+    env = {**os.environ, "PATH": str(tmp_path / "bin")}
+    assert launch("helper", [], env, cwd=tmp_path) == (["helper"], None)
+
+
+@windows_only
+def test_a_shim_that_continues_its_line_is_not_mistaken(tmp_path):
+    batch = tmp_path / "cont.cmd"
+    batch.write_text('@ECHO off\r\nnode ^\r\n"%~dp0\\server.js" %*\r\n',
+                     encoding="utf-8", newline="")
+    command, _ = launch(str(batch), [], dict(os.environ), cwd=tmp_path)
+    assert isinstance(command, str)
