@@ -147,7 +147,7 @@ def restored(monkeypatch):
 
 
 @windows
-def test_copies_and_touch_use_it_once_installed(restored, file, tmp_path, monkeypatch):
+def test_the_standard_library_uses_it_once_installed(restored, file, tmp_path, monkeypatch):
     assert filetimes.install() and filetimes.install()
     assert os.utime is filetimes.utime
     calls = []
@@ -164,11 +164,17 @@ def test_copies_and_touch_use_it_once_installed(restored, file, tmp_path, monkey
 
     monkeypatch.setattr(filetimes, "_kernel32", Counting)
     os.utime(file, (100, 200))
-    copy = tmp_path / "copy"
-    shutil.copy2(file, copy)
-    assert copy.stat().st_mtime == 200
-    copy.touch()
+    assert len(calls) == 1
+    other = tmp_path / "other"
+    other.write_text("y")
+    shutil.copystat(file, other)
+    assert other.stat().st_mtime == 200 and len(calls) == 2
+    other.touch()
     assert len(calls) == 3
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    shutil.copytree(folder, tmp_path / "tree")
+    assert len(calls) == 4
 
 
 def test_off_windows_nothing_is_installed(restored, monkeypatch):

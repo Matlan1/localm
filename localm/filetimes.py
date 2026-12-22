@@ -5,8 +5,8 @@ CPython's ``os.utime`` holds the interpreter lock on Windows while it calls
 ``SetFileTime`` and ``CloseHandle``, and ``SetFileTime`` waits while the disk is
 busy. :func:`utime` makes the same calls through ctypes, which releases the lock
 for each of them. :func:`install` puts it in the place of ``os.utime`` in this
-process, so ``shutil.copy2``, ``shutil.copystat``, ``pathlib.Path.touch`` and
-``tarfile`` use it too. Off Windows ``os.utime`` releases the lock itself and
+process, so ``shutil.copystat``, ``shutil.copytree`` (for the folders),
+``pathlib.Path.touch`` and ``tarfile`` use it too. Off Windows ``os.utime`` releases the lock itself and
 :func:`install` changes nothing.
 
 Imports only the standard library: the update program loads this file by its path.
