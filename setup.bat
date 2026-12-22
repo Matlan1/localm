@@ -188,7 +188,7 @@ call :jr begin portable-choice
 echo.
 :ask_store
 echo  Keep localm's Python tooling ^(uv itself, its runtime, and downloads^) inside this folder?
-echo    [1] Portable - the tooling stays in this folder (self-contained; re-downloads per clone)
+echo    [1] Portable: the Python tools LocaLM needs are kept inside the LocaLM folder. If you delete the LocaLM folder, they are deleted too, and another LocaLM folder downloads them again.
 echo    [2] Shared   - reuse/install uv at its normal per-user location (faster; lives in your user profile; a new install adds it to your user PATH)
 set "STOREPICK="
 rem SETUP-Q: tooling-store
@@ -559,7 +559,6 @@ rem  who wants a shared / other location picks Custom, and it is recorded
 rem  explicitly in localm-home.cfg (asked + recorded, never guessed).
 rem  A repair offers the data folder this install already uses first.
 call :jr begin data-folder
-.venv\Scripts\python -m localm.install_manifest data-note
 .venv\Scripts\python -m localm.install_manifest current-data --root . >nul 2>nul
 set "CURDATA_RC=%errorlevel%"
 if "%CURDATA_RC%"=="3" goto data_folder_unavailable
@@ -567,6 +566,7 @@ if not "%CURDATA_RC%"=="0" goto choose_data_folder
 echo.
 echo  The data folder set up for this install is:
 .venv\Scripts\python -m localm.install_manifest current-data --root .
+.venv\Scripts\python -m localm.install_manifest data-note
 set "KEEPDATA="
 rem SETUP-Q: keep-data
 set "ASKQ=  Keep using it? [Y/n]: " & call :ask KEEPDATA
@@ -581,6 +581,7 @@ echo  [^^!] The data folder set up for this install is:
 .venv\Scripts\python -m localm.install_manifest current-data --root .
 echo      but that folder is not available right now (a drive that is not
 echo      connected, or a network folder that is offline).
+.venv\Scripts\python -m localm.install_manifest data-note
 echo    [1] Stop setup - connect it, then run setup again
 echo    [2] Choose a different data folder now
 set "MISSPICK="
@@ -594,10 +595,14 @@ echo  Setup stopped. Connect the data folder, then run setup again.
 pause
 exit /b 1
 :choose_data_folder
+.venv\Scripts\python -m localm.install_manifest data-note
 echo.
 echo  Where should localm keep its data (models, config, logs, images)?
-echo    [1] Portable (.\home) - inside this folder; deleting this folder deletes .\home too
-echo    [2] Custom path       - a folder you choose (e.g. a shared models drive)
+echo    [1] Portable: your models, chats and settings are kept inside the LocaLM folder
+echo        (in home). If you delete the LocaLM folder, they are deleted too.
+echo    [2] Your own folder: your models, chats and settings are kept in a folder you
+echo        choose, for example on a shared models drive. If it is outside the LocaLM
+echo        folder, they stay when you delete the LocaLM folder.
 rem  set /p (type a number, then Enter), NOT `choice`: `choice` returns on a single
 rem  keypress, so the user's habitual confirming Enter used to leak into the custom
 rem  path's set /p below and be read as an empty path (SETUP-2). With set /p the

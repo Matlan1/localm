@@ -32,5 +32,5 @@ def test_installers_offer_portable_default_and_custom_only():
     assert "Shared (%USERPROFILE%\\.localm)" not in bat
     assert "Shared per-user (~/.localm)" not in sh
     # Portable ./home is the offered default in both.
-    assert "Portable (.\\home)" in bat
-    assert "Portable (./home)" in sh
+    assert "[1] Portable: your models, chats and settings are kept inside" in bat
+    assert "[1] Portable: your models, chats and settings are kept inside" in sh
