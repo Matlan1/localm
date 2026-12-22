@@ -36,6 +36,7 @@
 | `_measured.py` | The video memory a load needs, read from the runtime by the probe daemon and kept per model file, runtime and settings |
 | `_breakdown.py` | Reads `llama_get_memory_breakdown` (per buffer type: weights, KV cache and recurrent state, compute buffers) and refuses a read that fails its checks |
 | `_alloc_guard.py` | Lets a context be created only while its device allocations fit the video memory left under the budget Windows offers the card |
+| `_card_usage.py` | On Windows, lowers a Vulkan card's free-memory reading to what Windows' adapter counters leave of the card, since the driver counts only the asking process |
 | `_mapped_pages.py` | Releases the pages a memory-mapped load read from the process's working set on Windows |
 | `__init__.py` | Exports `LlamaCpp` |
 
