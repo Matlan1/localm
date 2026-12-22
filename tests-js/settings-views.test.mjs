@@ -449,12 +449,13 @@ test("explanations show in full, as one line, or not at all", async () => {
 
 test("the search finds a setting by its full text at every length", async () => {
   for (const help of ["off", "short", "full"]) {
-    const { shown, search } = await setup({ view: "basic", help });
+    const { shown, search, item } = await setup({ view: "basic", help });
     search("randomness of replies");
     assert.ok(shown("f:temperature"), help);
     search("more creative");
     assert.ok(shown("f:temperature"), `${help}: the short text counts too`);
-    search("detailed more less");
+    item("f:temperature").querySelector(".setting-help-more").click();
+    search("less");
     assert.equal(shown("f:temperature"), false, "the button is not part of the text");
   }
 });
@@ -479,4 +480,12 @@ test("More opens a text while editing without ticking the setting", async () => 
   more.click();
   assert.equal(item("f:temperature").querySelector(":scope > .view-tick").checked, false);
   assert.equal(more.getAttribute("aria-expanded"), "true");
+  const nested = item("c:sec-server").appendChild(document_(item).createElement("div"));
+  nested.innerHTML = '<button id="inner">x</button><div class="sub setting-short"><button class="setting-help-more">More</button></div>';
+  $("settings-view-edit").click();
+  $("settings-view-edit").click();
+  assert.ok(nested.querySelector("#inner").hasAttribute("inert"), "a control beside a nested text is locked");
+  assert.equal(nested.querySelector(".setting-help-more").closest("[inert]"), null);
 });
+
+const document_ = (item) => item("f:mode").ownerDocument;

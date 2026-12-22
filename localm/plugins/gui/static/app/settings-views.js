@@ -66,6 +66,8 @@ export const SETTINGS_HELP_LENGTHS = ["off", "short", "full"];
 // How much explanation shows. "full" until the first schema answer names one.
 export let _settingsHelp = "full";
 
+let _settingHelpSeq = 0;
+
 let _settingsViewOnServer = false;
 let _settingsViewSaves = 0;
 let _settingsViewSaved = Promise.resolve();
@@ -199,13 +201,26 @@ function settingItemTitle(node) {
   return own || head.textContent.trim();
 }
 
+/** Make everything inside *node* inert except *tick* and the explanations, which can
+ *  still be opened. */
+function lockSetting(node, tick) {
+  for (const child of node.children) {
+    if (child === tick || child.inert || child.hasAttribute("inert")) continue;
+    if (child.classList.contains("setting-help") || child.classList.contains("setting-short")) continue;
+    if (child.querySelector(".setting-short")) { lockSetting(child, tick); continue; }
+    child.inert = true;
+    child.setAttribute("inert", "");
+    child.dataset.viewInert = "1";
+  }
+}
+
 /** Give item *node* its tick box while editing, and take it away afterwards. The
  *  setting itself is inert meanwhile, and a click anywhere on it ticks it. */
 function syncSettingTick(node) {
   let tick = node.querySelector(":scope > .view-tick");
   if (!_settingsViewEditing) {
     if (tick) tick.remove();
-    for (const child of node.querySelectorAll(":scope > [data-view-inert]")) {
+    for (const child of node.querySelectorAll("[data-view-inert]")) {
       child.inert = false;
       child.removeAttribute("inert");
       delete child.dataset.viewInert;
@@ -225,13 +240,7 @@ function syncSettingTick(node) {
   }
   tick.checked = _settingsTicks.has(name);
   tick.setAttribute("aria-label", t("settings.view.tick", { name: settingItemTitle(node) }));
-  for (const child of node.children) {
-    if (child === tick || child.inert || child.hasAttribute("inert")) continue;
-    if (child.classList.contains("setting-help") || child.classList.contains("setting-short")) continue;
-    child.inert = true;
-    child.setAttribute("inert", "");
-    child.dataset.viewInert = "1";
-  }
+  lockSetting(node, tick);
   if (!node.dataset.viewTickable) {
     node.dataset.viewTickable = "1";
     node.addEventListener("click", (e) => {
@@ -286,7 +295,8 @@ export function applySettingsView(content, { searching, gated, unsaved, pluginOn
     const show = searching || node.dataset.viewWith.split(/\s+/).some((n) => shown.has(n));
     node.classList.toggle("view-hidden", !show);
     const sec = node.closest(".settings-section");
-    if (sec && show && !settingNotOffered(node, content, gated)) sections.set(sec, true);
+    const full = node.classList.contains("setting-short") ? node.previousElementSibling : node;
+    if (sec && show && !settingNotOffered(full, content, gated)) sections.set(sec, true);
   }
   for (const box of content.querySelectorAll("[data-view-box]")) {
     const items = [...box.querySelectorAll("[data-view-item]")];
@@ -342,16 +352,21 @@ export function shortHelpFor(full, short) {
   if (!short) return null;
   full.classList.add("has-short");
   const row = el("div", "sub setting-short");
+  const line = el("span", "setting-short-text", short);
+  line.id = `setting-short-${++_settingHelpSeq}`;
+  if (!full.id) full.id = `setting-help-${_settingHelpSeq}`;
   const more = el("button", "setting-help-more", t("settings.help.more"));
   more.type = "button";
   more.setAttribute("aria-expanded", "false");
+  more.setAttribute("aria-controls", full.id);
+  more.setAttribute("aria-describedby", line.id);
   more.onclick = () => {
     if (full.classList.contains("open")) { closeSettingHelp(full); return; }
     full.classList.add("open");
     more.textContent = t("settings.help.less");
     more.setAttribute("aria-expanded", "true");
   };
-  row.append(el("span", "setting-short-text", short), more);
+  row.append(line, more);
   return row;
 }
 
