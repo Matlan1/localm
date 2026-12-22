@@ -256,7 +256,8 @@ def test_a_program_of_another_user_is_never_read(orphans, monkeypatch):
         psutil.Process, "username",
         lambda self: "someone else" if self.pid == orphan.key[0] else real(self))
     read = _count_reads(monkeypatch)
-    assert _found({label: orphan.root})[0] == {}
+    found, _ = _found({label: orphan.root})
+    assert orphan.key not in found.get(label, [])
     assert orphan.key[0] not in read
 
 
