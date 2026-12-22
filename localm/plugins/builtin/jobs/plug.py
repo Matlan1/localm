@@ -54,8 +54,7 @@ def _list_as_operation(job, stop):
     manager = getattr(state, "jobs", None)
     if not isinstance(manager, JobManager):
         return None
-    # A job with no owner is listed for the owner key only once a key exists,
-    # as its routes need the jobs scope.
+    # A job with no owner is listed for the owner key only once a key exists.
     from localm import auth
     from localm.media import held
     owner = job.owner or (held.OWNER_ONLY if auth.any_key_configured() else None)

@@ -1205,8 +1205,8 @@ def _run_coder(job: Job, *, engine=None) -> str:
         live.agent = agent
         if live.revoked is not None:
             agent.cancel(live.revoked)
-    # The reply is streamed although nothing shows it, so that a stop ends it
-    # between two tokens.
+    # The reply is streamed although nothing shows it; a stop ends it between two
+    # tokens.
     agent.stream_unseen = True
     import requests
     try:

@@ -265,8 +265,7 @@ export function register(ctx) {
           toast(tr("jobs.stoppedToast", { name: job.name }));
         }
       }
-      // An unchanged list is left in place, so its buttons are not replaced
-      // under the pointer.
+      // An unchanged list is not rebuilt.
       const list = JSON.stringify(lastJobs);
       if (list !== shownList) {
         shownList = list;
@@ -323,7 +322,7 @@ export function register(ctx) {
   }
 
   function renderJob(job) {
-    const tr = el("tr");
+    const row = el("tr");
 
     // Name cell: content-type icon then the name (gui-design.md rule 1). `clock`
     // is the jobs surface's own icon (plugin.toml), so a row leads with the same
@@ -336,7 +335,7 @@ export function register(ctx) {
     nameTd.appendChild(nameLine);
     nameLine.appendChild(iconElFor("clock", "ic ic-job"));
     nameLine.appendChild(el("span", "name", job.name));
-    tr.appendChild(nameTd);
+    row.appendChild(nameTd);
 
     // Whether the schedule is armed, then the last run's outcome as a colored
     // pill (green ok / red error / amber skipped) - two independent facts, so
@@ -350,9 +349,9 @@ export function register(ctx) {
     } else if (job.last_status) {
       stateTd.appendChild(statusPill(job.last_status));
     }
-    tr.appendChild(stateTd);
+    row.appendChild(stateTd);
 
-    tr.appendChild(el("td", "mono shrink-cell", fmtSchedule(job)));
+    row.appendChild(el("td", "mono shrink-cell", fmtSchedule(job)));
 
     // Which collection a rag job re-syncs is the one thing that distinguishes
     // two otherwise identical rows, so show it rather than making the user open
@@ -361,9 +360,9 @@ export function register(ctx) {
     if (job.task_kind === "rag" && job.collection) {
       taskTd.appendChild(el("div", "sub", "collection: " + job.collection));
     }
-    tr.appendChild(taskTd);
+    row.appendChild(taskTd);
 
-    tr.appendChild(el("td", "mono shrink-cell", fmtTime(job.last_run)));
+    row.appendChild(el("td", "mono shrink-cell", fmtTime(job.last_run)));
 
     const actionsTd = el("td", "actions-cell");
     let run;
@@ -384,9 +383,9 @@ export function register(ctx) {
     const del = rowBtn("delete", job, "danger", "Delete");
     del.onclick = () => remove(job);
     for (const b of [run, toggle, results, del]) actionsTd.appendChild(b);
-    tr.appendChild(actionsTd);
+    row.appendChild(actionsTd);
 
-    return tr;
+    return row;
   }
 
   async function runNow(job, btn) {
