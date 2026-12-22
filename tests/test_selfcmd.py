@@ -3,6 +3,9 @@
 launch in a shipped file is built without that."""
 
 import ast
+import importlib.util
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -160,3 +163,23 @@ def test_the_update_preparation_runs_this_localm_from_a_folder_holding_another(t
     code, _last = update_prepare._run_localm(["--version"], lines.append)
     assert not any("PLANTED" in line for line in lines), lines
     assert code == 0 and any("version" in line for line in lines), lines
+
+
+def test_the_old_clients_start_still_works_once_an_older_version_is_back(tmp_path):
+    """updater_old_clients builds its command line after the files of an older version,
+    which has no selfcmd.py, were put back."""
+    for name in ("selfcmd.py", "updater_old_clients.py"):
+        shutil.copyfile(ROOT / "localm" / name, tmp_path / name)
+    spec = importlib.util.spec_from_file_location("_old_clients_copy", tmp_path / "updater_old_clients.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+        (tmp_path / "selfcmd.py").unlink()
+        lines = []
+        (tmp_path / "VERSION").write_text("9.9.9\n", encoding="utf-8")
+        why = module._says_version(sys.executable, tmp_path, "9.9.9", dict(os.environ))
+        lines.append(why)
+    finally:
+        del sys.modules[spec.name]
+    assert why is None or "does not start as localm 9.9.9" in why, lines

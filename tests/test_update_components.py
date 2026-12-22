@@ -336,7 +336,7 @@ def test_first_start_catches_up_a_component_an_old_updater_left_behind(tmp_path,
     _core._finish_pending_component_update("ps")
     assert calls == [] and uc.read_pending() is None, "only commands that use components"
     _core._finish_pending_component_update("gui")
-    assert [c[3] for c in calls] == ["setup-sdcpp"]
+    assert [c[4] for c in calls] == ["setup-sdcpp"]
     calls.clear()
     _core._finish_pending_component_update("gui")
     assert calls == [], "a current component is left alone"
@@ -959,7 +959,7 @@ def test_a_pending_update_of_another_install_is_dropped_and_this_one_checked(
                      version="0.3.2")
     calls = []
     _start_components(inst, home, monkeypatch, calls=calls)
-    assert [c[3] for c in calls] == ["setup-sdcpp"]
+    assert [c[4] for c in calls] == ["setup-sdcpp"]
     assert uc.read_pending() is None
 
 

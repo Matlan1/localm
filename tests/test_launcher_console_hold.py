@@ -226,9 +226,9 @@ def _run_bat(tmp_path, exit_code, args):
     from tests._fake_clone import CREATE_NO_WINDOW, make_windows_clone
     src = (ROOT / "localm.bat").read_text(encoding="utf-8")
     stub = f"cmd /c exit /b {exit_code}"
-    patched = (src.replace('"%PY%" -m localm %*', stub)
-                  .replace('"%PY%" -m localm run "%MODEL%"', stub))
-    invocations = [ln for ln in patched.splitlines() if ln.startswith('"%PY%" -m localm')]
+    patched = (src.replace('"%PY%" -P -m localm %*', stub)
+                  .replace('"%PY%" -P -m localm run "%MODEL%"', stub))
+    invocations = [ln for ln in patched.splitlines() if ln.startswith('"%PY%" -P -m localm')]
     assert stub in patched and not invocations, "the localm invocation moved; this test is blind"
     clone = make_windows_clone(tmp_path, text=patched)
     out = subprocess.run(["cmd", "/c", str(clone / "localm.bat"), *args], capture_output=True,

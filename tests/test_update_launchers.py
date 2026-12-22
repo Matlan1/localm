@@ -74,7 +74,7 @@ def test_each_command_that_starts_localm_ends_in_exit():
     that starts it is one block whose every branch ends in exit."""
     text = _crlf((ROOT / "localm.bat").read_bytes()).decode()
     lines = text.split("\r\n")
-    starts = [i for i, ln in enumerate(lines) if ln.startswith('"%PY%" -m localm')]
+    starts = [i for i, ln in enumerate(lines) if ln.startswith('"%PY%" -P -m localm')]
     assert len(starts) == 2
     for i in starts:
         block, depth = [], 0

@@ -886,7 +886,8 @@ def test_the_applier_runs_from_a_copy_with_nothing_else_of_the_build(tmp_path):
     run_dir = um.applier(tmp_path / "x" / "applier")
     also = [f"{m}.py" for m in um.shared.ALSO if (um.REPO / "localm" / f"{m}.py").exists()]
     assert sorted(p.name for p in run_dir.parent.iterdir()) == sorted(
-        ["update_mechanism", "_apply_update.py", "update_package.py", "updater_components.py", *also])
+        ["update_mechanism", "_apply_update.py", "selfcmd.py", "update_package.py", "updater_components.py",
+         *also])
     root = um.install(tmp_path / "root")
     plan = planned(root)
     mover.forward(root, ID, plan)
