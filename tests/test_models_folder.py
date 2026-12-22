@@ -5,6 +5,7 @@ each surface."""
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import struct
@@ -98,6 +99,8 @@ def test_what_a_first_start_makes_of_a_data_folder(tmp_path, use, names, shared)
     home = _files(tmp_path / "home", *names)
     own = use(home)
     assert own == (home / "models" / "localm" if shared else home / "models")
+    kept = json.loads((home / mf.FILE).read_text(encoding="utf-8"))
+    assert kept == {"shared": shared, "link": False}
     # The answer stays when the signs it was read from are gone, or others appear.
     _files(home, "registry.json", ".localm-data", "of-somebody-else.txt")
     assert mf.own_folder(home) == own
@@ -111,11 +114,75 @@ def test_an_empty_models_folder_is_localms_and_a_link_to_an_empty_one_is_not(tmp
     assert (tmp_path / "drive" / "localm").is_dir()
 
 
-def test_an_answer_that_cannot_be_read_means_shared(tmp_path, use):
-    home = _files(tmp_path / "home", "registry.json")
-    use(home)
+def _refuse(monkeypatch, times: float) -> list:
+    """Make the next *times* reads of the kept answer fail as they do while another
+    process is replacing the file. Returns the refused reads."""
+    import builtins
+
+    import localm.storekit as storekit
+    real, refused = builtins.open, []
+
+    def _open(path, *a, **kw):
+        if str(path).endswith(mf.FILE) and len(refused) < times:
+            refused.append(path)
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        return real(path, *a, **kw)
+    monkeypatch.setattr(storekit, "open", _open, raising=False)
+    monkeypatch.setattr(storekit, "_is_transient_permission_error", lambda e: True)
+    monkeypatch.setattr(storekit, "_transient_backoff", lambda attempt: None)
+    return refused
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_a_read_refused_for_a_moment_changes_nothing(tmp_path, use, monkeypatch, shared):
+    home = _files(tmp_path / "home", *(["models/T.gguf"] if shared else []))
+    own = use(home)
+    mf.set_always(home, True)
+    kept = (home / mf.FILE).read_bytes()
+    for ask in (lambda: mf.own_folder(home) == own, lambda: mf.always(home),
+                lambda: mf.remember(home, own) is None):
+        with monkeypatch.context() as m:
+            refused = _refuse(m, 3)
+            assert ask()
+            assert len(refused) == 3
+    assert (home / mf.FILE).read_bytes() == kept
+    with monkeypatch.context() as m:
+        _refuse(m, 3)
+        mf.set_always(home, False)
+    after = json.loads((home / mf.FILE).read_text(encoding="utf-8"))
+    assert after == {**json.loads(kept), "always": None}
+
+
+def test_what_cannot_be_read_is_never_written_over(tmp_path, use):
+    home = tmp_path / "home"
+    own = use(home)
+    gguf(own / "A-Q4.gguf")
+    scan()
     (home / mf.FILE).write_text("{broken", encoding="utf-8")
-    assert mf.is_shared(mf.own_folder(home))
+    for change in (lambda: mf.set_always(home, True),
+                   lambda: mf.take_off(home, own / "A-Q4.gguf", "A-Q4", {})):
+        with pytest.raises(OSError, match="cannot be read"):
+            change()
+    mf.remember(home, own)
+    mf.note(home, [own / "A-Q4.gguf"])
+    config._dirs_made.clear()
+    config.ensure_dirs()
+    assert (home / mf.FILE).read_text(encoding="utf-8") == "{broken"
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_while_unreadable_localm_keeps_its_folder_and_deletes_nothing_unasked(
+        tmp_path, use, shared):
+    home = tmp_path / "home"
+    gguf(home / "models" / "Theirs-Q4.gguf") if shared else None
+    own = use(home)
+    gguf(own / "Mine-Q4.gguf")
+    listed = set(scan())
+    (home / mf.FILE).write_text("{broken", encoding="utf-8")
+    assert use(home) == own and set(scan()) == listed
+    before = files(home)
+    mm.remove_models(["Theirs-Q4"] if shared else ["Mine-Q4"])
+    assert files(home) == before
 
 
 def test_a_copied_data_folder_keeps_the_answer(tmp_path, use):

@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 
-from localm.storekit import atomic_write, store_lock
+from localm.storekit import READ_UNREADABLE, atomic_write, read_json_state, store_lock
 
 FILE = "models-folder.json"
 logger = logging.getLogger("localm")
@@ -128,10 +128,13 @@ def data_folder(own: Path) -> Path:
 
 def own_folder(home: Path) -> Path:
     """localm's own folder in the data folder *home*: the kept answer, else what the
-    folder shows now. A folder that cannot be looked into counts as shared."""
+    folder shows now. A folder that cannot be looked into counts as shared. While the kept
+    answer cannot be read, ``models/localm`` when it is there, else ``models``."""
     kept = _read(home)
     models = home / MODELS
-    if "shared" in kept:
+    if kept is None:
+        shared = (models / OWN).is_dir()
+    elif "shared" in kept:
         shared = bool(kept["shared"])
     elif any((home / n).exists() for n in _USED):
         shared = False
@@ -147,27 +150,28 @@ def own_folder(home: Path) -> Path:
 def remember(home: Path, own: Path) -> None:
     """Keep the answer that *own* is localm's folder, and whether ``models`` is a link
     now, unless an answer is kept already."""
-    if "shared" not in _read(home):
+    kept = _read(home)
+    if kept is not None and "shared" not in kept:
         answer = {"shared": is_shared(own), "link": is_link(home / MODELS)}
         _change(home, lambda d: d.update({**answer, **d}))
 
 
 # ---------------------------------------------------------------- the file
 
-def _read(home: Path) -> dict:
-    """What is kept for *home*; ``{"shared": True}`` when it cannot be read."""
-    try:
-        data = json.loads((home / FILE).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError, RecursionError):
-        return {"shared": True}
-    return data if isinstance(data, dict) else {"shared": True}
+def _read(home: Path) -> Optional[dict]:
+    """What is kept for *home*, empty when nothing is; None when the file is there and
+    cannot be read, also after waiting for another process that is replacing it."""
+    data, state = read_json_state(home / FILE, dict)
+    return data if state != READ_UNREADABLE and isinstance(data, dict) else None
 
 
 def _change(home: Path, change: Callable[[dict], object]) -> None:
+    """Read, *change* and write what is kept for *home*. Raises OSError, and leaves the
+    file as it is, when it cannot be read."""
     with store_lock(home / FILE):
         data = _read(home)
+        if data is None:
+            raise OSError(f"{home / FILE} cannot be read, so it was not changed")
         change(data)
         atomic_write(home / FILE, json.dumps(data, indent=2) + "\n")
 
@@ -190,8 +194,10 @@ def through(own: Path) -> Optional[Callable[[str], str]]:
 # ---------------------------------------------------------------- notes of localm's files
 
 def became_link(home: Path) -> bool:
-    """Whether ``models`` was localm's own folder and is a link now."""
-    return _read(home).get("link") is False and is_link(home / MODELS)
+    """Whether ``models`` was localm's own folder and is a link now, so that only the notes
+    tell localm's files. True as well while what is kept cannot be read."""
+    kept = _read(home)
+    return kept is None or kept.get("link") is False and is_link(home / MODELS)
 
 
 def _marks(home: Path, paths: Iterable[Path]) -> Iterator[tuple[str, list]]:
@@ -213,7 +219,7 @@ def note(home: Path, paths: Iterable[Path], *, own: bool = False) -> None:
     """Note the files *paths*, and those in the folders among them, as localm's. After
     ``models`` became a link only with *own*: localm put them there itself. What cannot be
     noted is logged; it counts as another program's then."""
-    kept = _read(home)
+    kept = _read(home) or {}
     if kept.get("shared") or kept.get("link") is not False or not own and became_link(home):
         return
     old = kept.get("notes") or {}
@@ -228,7 +234,7 @@ def note(home: Path, paths: Iterable[Path], *, own: bool = False) -> None:
 def noted(home: Path, paths: Iterable[Path]) -> bool:
     """Whether every file of the model *paths* is as noted: its size, its time (within two
     seconds), and not made earlier. False when one was never noted or cannot be read."""
-    notes = _read(home).get("notes") or {}
+    notes = (_read(home) or {}).get("notes") or {}
     try:
         now = list(_marks(home, paths))
     except OSError:
@@ -267,7 +273,7 @@ def _stamp(path: Path) -> Optional[list]:
 
 def off_list(home: Path) -> dict:
     """``{key: {"name", "entry", "stamp"}}`` of the models taken off the list."""
-    rows = _read(home).get("off_list")
+    rows = (_read(home) or {}).get("off_list")
     return {k: r for k, r in rows.items() if isinstance(r, dict)
             and isinstance(r.get("entry"), dict)} if isinstance(rows, dict) else {}
 
@@ -299,7 +305,7 @@ def forget(home: Path, path) -> None:
 def always(home: Path) -> bool:
     """Whether files in the shared models folder are to be deleted as a rule, chosen for
     the folder ``models`` leads to now."""
-    return _read(home).get("always") == os.path.realpath(home / MODELS)
+    return (_read(home) or {}).get("always") == os.path.realpath(home / MODELS)
 
 
 def set_always(home: Path, on: bool) -> None:

@@ -5168,7 +5168,10 @@ def remove_models(names: Sequence[str], delete_file: Optional[bool] = None) -> l
         if real is not None and not find_aliases_by_path(real):
             remove_repaired_copy(real)
             if not item.deletes and item.exists and _scanned(real):
-                models_folder.take_off(_data_folder(), real, item.name, entry)
+                try:
+                    models_folder.take_off(_data_folder(), real, item.name, entry)
+                except OSError as e:
+                    logger.warning("%s will be listed again: %s", item.name, e)
         done.append(item)
     return done
 
