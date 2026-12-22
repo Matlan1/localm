@@ -488,7 +488,8 @@ test("More opens a text while editing without ticking the setting", async () => 
   assert.equal(nested.querySelector(".setting-help-more").closest("[inert]"), null);
 });
 
-<<<<<<< HEAD
+const document_ = (item) => item("f:mode").ownerDocument;
+
 test("the texts on cards follow the length too, and what is about to be sent always shows", async () => {
   const { doc, item, $, win } = await setup({ view: "advanced", help: "off" });
   const visible = withStyles(doc);
@@ -517,6 +518,3 @@ test("the short form of a text that is not offered is hidden and not found", asy
   search("loads the running model again with the saved values");
   assert.equal($("sec-performance").classList.contains("active"), false);
 });
-=======
-const document_ = (item) => item("f:mode").ownerDocument;
->>>>>>> claude/settings-help-lengths
