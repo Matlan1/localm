@@ -97,19 +97,33 @@ class _Servers:
         pytest.fail(f"no running server is recorded for port {port}")
 
     def stop(self) -> None:
+        """End every server of the home, one a pending relaunch would start included, and
+        fail when a port still answers."""
+        pids = []
+        for marker in (self.home / "run").glob("server-crash.*.marker"):
+            pids.append(self.wd.read_marker_pid(marker))
+            # Without its marker the watchdog starts nothing.
+            marker.unlink(missing_ok=True)
         for port in self.ports:
             if self.who(port):
                 try:
                     self.post(port, "/v1/server/shutdown")
-                except OSError:
-                    pass
-        for port, proc in zip(self.ports, self.started, strict=False):
-            end = time.monotonic() + 30
-            while self.who(port) and time.monotonic() < end:
-                time.sleep(0.2)
+                except OSError as e:
+                    print(f"shutdown of port {port} failed: {e}")
+        end = time.monotonic() + 30
+        while any(self.who(p) for p in self.ports) and time.monotonic() < end:
+            time.sleep(0.2)
+        for pid in pids:
+            if pid and self.wd.pid_alive(pid):
+                os.kill(pid, signal.SIGTERM)
+        for proc in self.started:
             if proc.poll() is None:
                 proc.terminate()
             proc.wait(timeout=60)
+        end = time.monotonic() + 30
+        while any(self.who(p) for p in self.ports) and time.monotonic() < end:
+            time.sleep(0.2)
+        assert [p for p in self.ports if self.who(p)] == [], "a test server is still running"
 
 
 @pytest.fixture
