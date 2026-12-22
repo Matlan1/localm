@@ -587,8 +587,8 @@ def test_a_late_snapshot_that_comes_as_an_answer_is_dropped_with_its_end(monkeyp
             {"t": "snapshot", "id": "1-1", "at": time.time() - 2, "mono": now - 2, "after_s": 0.5,
              "took_ms": 1.0, "late_s": 0.0, "stopped": False, "consistent": True,
              "locked": False, "holder": None, "moving": False, "threads": []},
-            {"t": "end", "id": "1-1", "gap_s": 2.0, "late_s": 0.0, "held_from": None,
-             "held_to": None, "held_by": None, "held_cpu": None}))
+            {"t": "end", "id": "1-1", "gap_s": 2.0, "late_s": 0.0, "held_from": 0.0,
+             "held_to": 2.0, "held_by": 7, "held_cpu": 0.0}))
         time.sleep(0.6)
         later = time.monotonic()
         w._ticker._gaps.append((later - 0.55, later))
@@ -600,27 +600,75 @@ def test_a_late_snapshot_that_comes_as_an_answer_is_dropped_with_its_end(monkeyp
         w.stop()
 
 
-def test_a_freeze_with_one_short_moment_in_it_is_one_freeze():
-    split = [(10.0, 17.0), (17.0, 24.0)]
-    assert sw._joined(split, 10.0) == [(10.0, 24.0)]
-    apart = [(10.0, 17.0), (17.25, 24.0)]
-    assert sw._joined(apart, 10.0) == apart
-
-
-def test_a_slow_pc_with_many_short_gaps_is_no_freeze():
-    slow = [(n * 0.75, n * 0.75 + 0.75) for n in range(40)]
-    assert sw._joined(slow, 10.0) == slow
-
-
-def test_without_a_helper_a_freeze_with_one_short_moment_in_it_is_recorded(monkeypatch):
+def test_the_right_answer_after_a_late_one_is_used(monkeypatch):
     w = _watch_without_helper(monkeypatch)
+    w._link.ready = True
+    answers: list = []
+    monkeypatch.setattr(w._link, "wait_end",
+                        lambda timeout: answers.pop(0) if answers else (None, None))
+
+    def answer(began, seconds, func):
+        return ({"t": "snapshot", "id": f"1-{func}", "at": time.time(), "mono": began,
+                 "after_s": seconds - 0.05, "took_ms": 1.0, "late_s": 0.0, "stopped": False,
+                 "consistent": True, "locked": True, "holder": 1, "moving": False, "threads": [
+                     {"ident": 1, "native": 7, "error": None, "frames": [["a.py", 3, func]]}]},
+                {"t": "end", "id": f"1-{func}", "gap_s": seconds, "late_s": 0.0,
+                 "held_from": 0.0, "held_to": seconds, "held_by": 7, "held_cpu": 0.0})
+
     w.start()
     try:
         time.sleep(0.5)
         now = time.monotonic()
-        w._ticker._gaps.extend([(now - 0.8, now - 0.4), (now - 0.4, now)])
-        assert _wait_for(lambda: w.records(), 3)
-        assert [r["seconds"] for r in w.records()] == [0.8]
+        w._ticker._gaps.append((now - 2, now))
+        assert _wait_for(lambda: len(w.records()) == 1, 3)
+        time.sleep(0.6)
+        later = time.monotonic()
+        answers += [answer(now - 2, 1.0, "old"), answer(later - 0.55, 0.55, "new")]
+        w._ticker._gaps.append((later - 0.55, later))
+        assert _wait_for(lambda: len(w.records()) == 2, 3)
+        assert w.records()[1]["source"] == "helper" and "in new" in w.records()[1]["where"]
+    finally:
+        w.stop()
+
+
+def test_a_snapshot_is_matched_with_the_gap_it_lies_in():
+    """Two freezes with one wake-up between them, the second one longer."""
+    gaps = [(10.0, 22.0), (22.0, 36.0)]
+    first, second = {"mono": 9.6}, {"mono": 22.1}
+    assert sw._exact_span(12.5, gaps, first) == (12.0, 10.0)
+    assert sw._exact_span(13.9, gaps, second) == (14.0, 22.0)
+    assert sw._exact_span(14.0, [(0.0, 14.0), (14.0, 22.0)], None) == (14.0, 0.0)
+    assert len(gaps) == 2
+
+
+@pytest.mark.parametrize("gaps, recorded", [
+    # the keeper gave no sign of life for the whole time
+    ([(0.9, 0.5), (0.5, 0.0)], [0.5]),
+    # late wake-ups one after the other: slow, not frozen
+    ([(1.0 - n * 0.1, 0.9 - n * 0.1) for n in range(10)], []),
+])
+def test_a_silent_keeper_without_a_helper(monkeypatch, gaps, recorded):
+    w = _watch_without_helper(monkeypatch)
+    real, calls = w._stop, []
+
+    class _LateStop:
+        def wait(self, timeout=None):
+            calls.append(1)
+            if len(calls) == 3:
+                time.sleep(1.0)
+                now = time.monotonic()
+                w._ticker._gaps.extend((now - a, now - b) for a, b in gaps)
+            return real.wait(timeout)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    w._stop = _LateStop()
+    w.start()
+    try:
+        time.sleep(2.0)
+        assert len(calls) > 5
+        assert [r["seconds"] for r in w.records()] == recorded
     finally:
         w.stop()
 

@@ -398,34 +398,21 @@ class _Ticker:
         return out
 
 
-def _joined(gaps: list, threshold: float) -> list:
-    """*gaps* (see ``_Ticker.take``) with those that follow each other after a single
-    wake-up made one, when the longest of them is at least half of *threshold*."""
-    runs: list = []
-    for gap in gaps:
-        if runs and gap[0] <= runs[-1][-1][1]:
-            runs[-1].append(gap)
-        else:
-            runs.append([gap])
-    out: list = []
-    for run in runs:
-        if max(b - a for a, b in run) >= 0.5 * threshold:
-            out.append((run[0][0], run[-1][1]))
-        else:
-            out += run
-    return out
-
-
 def _exact_span(away: float, gaps: list, shot: Optional[dict]) -> tuple:
     """(seconds, monotonic start) of a stall during which no sign of life came for
-    *away* seconds: those of the longest gap in *gaps* (see ``_Ticker.take``) that
-    lies in it, when it covers at least half of it, else *away* itself. *shot* is the
-    helper's snapshot of the stall, or None."""
+    *away* seconds: those of one gap in *gaps* (see ``_Ticker.take``) that lasted at
+    least half of it, else *away* itself. The gap is the one that covers most of the
+    helper's snapshot *shot*, or the longest one when that is None."""
     start = shot["mono"] if shot is not None else time.monotonic() - away
-    inside = [g for g in gaps if shot is None or (g[1] > start and g[0] < start + away)]
-    longest = max(inside, key=lambda g: g[1] - g[0], default=(0.0, 0.0))
-    if longest[1] - longest[0] >= 0.5 * away:
-        return longest[1] - longest[0], longest[0]
+
+    def covered(gap: tuple) -> float:
+        if shot is None:
+            return gap[1] - gap[0]
+        return min(gap[1], start + away) - max(gap[0], start)
+
+    best = max(gaps, key=covered, default=(0.0, 0.0))
+    if covered(best) > 0 and best[1] - best[0] >= 0.5 * away:
+        return best[1] - best[0], best[0]
     return away, start
 
 
@@ -569,7 +556,9 @@ class StallWatch:
         begins in between is found by the helper from the GIL's own record. A gap of
         the ticker of *threshold* seconds that no snapshot covers (no helper, or one that
         did not read the stall) records a stall from the stacks of this moment; without
-        a snapshot this thread waking up late while the ticker runs is none. A snapshot that
+        a snapshot this thread waking up late while the ticker runs is none. When no sign
+        of life came for *threshold* seconds and Python stood still for half of them at a
+        stretch, that stretch is recorded. A snapshot that
         arrives after its stall was recorded is dropped. Every stall since the last
         poll gets a record."""
         try:
@@ -581,6 +570,7 @@ class StallWatch:
             while not self._stop.wait(self.poll):
                 away = time.monotonic() - cur[0]
                 shots: list = []
+                silent = False
                 for message in self._link.receive():
                     if message["t"] == "snapshot":
                         if self._is_new(message):
@@ -592,18 +582,22 @@ class StallWatch:
                     if away >= self.threshold:
                         self._ticker.settle()
                         gaps += self._ticker.take(self._recorded)
-                    away = max((b - a for a, b in _joined(gaps, self.threshold)), default=0.0)
-                if shots or away >= self.threshold:
+                    stood = max((b - a for a, b in gaps), default=0.0)
+                    silent = away >= self.threshold and stood >= 0.5 * self.threshold
+                    away = stood
+                if shots or away >= self.threshold or silent:
                     if self._link.ready and not (shots and shots[-1][1]):
                         self._link.resumed()
                         later, end = self._link.wait_end(_END_WAIT_S)
                         if later is not None and not self._is_new(later):
-                            later = end = None
+                            later, end = self._link.wait_end(_END_WAIT_S)
+                            if later is not None and not self._is_new(later):
+                                later = end = None
                         if later is not None or not shots:
                             shots.append([later, None])
                         shots[-1][1] = end
                     self._ticker.settle()
-                    gaps = _joined(gaps + self._ticker.take(self._recorded), self.threshold)
+                    gaps += self._ticker.take(self._recorded)
                     self._recorded = time.monotonic()
                     stalls: list = []
                     for shot, end in shots or [[None, None]]:
