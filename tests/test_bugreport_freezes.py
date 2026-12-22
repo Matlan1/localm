@@ -348,12 +348,17 @@ def test_the_windows_log_can_be_queried_here():
 
 # -- titles -------------------------------------------------------------------- #
 
-def test_a_title_is_cut_between_two_words():
+@pytest.mark.parametrize("shift", range(8))
+def test_a_title_is_cut_between_two_words(shift):
+    """The limit falls on every place of a word, one after the other."""
     text = ("Server blocked 12 s: os.utime(path) in localm/comgr_temp.py:318 (thread "
-            "localm-comgr-temp) waited in native code and held Python for a while")
+            + "x" * shift + " localm-comgr-temp) waited in native code and held Python for a while")
     title = assembly.report_title("", text, "")
-    assert len(title) <= 120 and title.endswith("...")
+    assert 100 < len(title) <= 120 and title.endswith("...")
     assert text.startswith(title[:-3]) and text[len(title) - 3] == " "
     assert assembly.report_title_from_markdown(f"# localm bug report: {text}") == title
+
+
+def test_a_short_title_stays_and_one_long_word_is_cut():
     assert assembly.short_title("short one") == "short one"
     assert len(assembly.short_title("x" * 300)) == 120

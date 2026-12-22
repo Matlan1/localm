@@ -188,6 +188,10 @@ def test_a_loop_running_python_is_the_cause_when_nothing_names_a_holder():
     assert (rec["kind"], rec["cause"]) == ("gil", "unproven-thread")
     assert rec["where"].startswith("most likely ") and "_slow_handler" in rec["where"]
     assert rec["frames"] == BUSY_LOOP
+    rec = _classify({LOOP: BUSY_LOOP, WORKER: NATIVE_CALL}, holder=WORKER, basis="guess",
+                    schedule=RAN)
+    assert "_slow_handler" in rec["where"].split(";")[0]
+    assert "also not idle: t31bc" in rec["where"] and rec["frames"] == BUSY_LOOP
 
 
 def test_a_likely_holder_that_ended_is_named_when_the_process_used_cpu():
