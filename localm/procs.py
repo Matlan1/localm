@@ -713,6 +713,22 @@ def start(args, *, purpose: str, **kwargs):
     return proc
 
 
+def record(pid: int, *, purpose: str):
+    """Record the running process *pid*, a program of localm that this process started
+    through another one and that does not import localm, as *purpose* (see
+    :func:`start`). Returns its :class:`Entry`, or None when this process keeps no
+    records or *pid* does not run."""
+    me = current()
+    if me is None:
+        return None
+    row = _process(pid)
+    if not row or row == _UNKNOWN:
+        return None
+    entry = Entry(pid, _text(row[1]), purpose, me.key)
+    _write(_PLACE, entry, replace=False)
+    return entry
+
+
 def _own_children() -> set:
     table = _table()
     return {(pid, _text(row[1])) for pid, row in table.items() if row[0] == os.getpid()}

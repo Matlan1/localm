@@ -83,7 +83,7 @@ llama_context: constructing llama_co
 ```
 
 ## Server stall (the server stopped answering)
-The stall watch recorded this when the server froze: what it was doing, whether the process itself kept running, the memory, paging and GPU state of the PC, the log lines around it, and every thread's stack (the event loop thread first; threads with the same stack are grouped):
+The stall watch recorded this when the server froze: what it was doing, whether the process itself kept running, the memory, paging and GPU state of the PC, the log lines around it, and every thread's stack (the event loop thread first; idle threads in one line each):
 ```
 Thread 0x0002 (most recent call first):
   localm/notes.txt:40 in _run_once

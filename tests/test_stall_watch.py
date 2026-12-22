@@ -44,6 +44,7 @@ def watch_factory():
         kw.setdefault("loop_thread", None)
         w = sw.StallWatch(threshold=_THRESHOLD, poll=_POLL, **kw).start()
         started.append(w)
+        assert _wait_for(lambda: w.helper_ready, 20), w.helper_note
         time.sleep(3 * _POLL)
         return w
     yield make
@@ -88,6 +89,7 @@ def test_a_gil_held_in_a_c_call_is_recorded_with_its_frame(watch_factory):
     assert _wait_for(lambda: w.records())
     rec = w.records()[0]
     assert rec["kind"] == "gil" and not rec["ongoing"]
+    assert (rec["source"], rec["cause"]) == ("helper", "thread-cpu"), rec["source_note"]
     assert _THRESHOLD <= rec["seconds"] <= took[0] + 2.5
     assert rec["where"].startswith("json/encoder.py:")
     assert any("in _hold_gil_in_json_dumps" in f for f in rec["frames"])
@@ -101,7 +103,8 @@ def test_a_native_call_holding_the_gil_without_cpu_is_recorded(watch_factory):
     t.join()
     assert _wait_for(lambda: w.records())
     rec = w.records()[0]
-    assert rec["kind"] == "gil"
+    assert (rec["kind"], rec["cause"]) == ("gil", "blocked-native")
+    assert rec["source"] == "helper", rec["source_note"]
     assert "in _native_sleep_holding_the_gil" in rec["frames"][0]
 
 
@@ -157,25 +160,40 @@ def test_a_single_stale_heartbeat_sample_records_nothing(watch_factory):
     assert w.records() == []
 
 
-def test_stop_cancels_the_armed_dump(watch_factory, tmp_path):
+def test_a_stopped_watch_records_nothing_and_leaves_no_helper(watch_factory):
+    from localm.instances import pid_alive
     w = watch_factory()
+    pid = w._link.pid
     w.stop()
-    out = tmp_path / "late.txt"
-    with open(out, "w") as fh:
-        _native_sleep_holding_the_gil(int(_THRESHOLD * 1000) + 700)
-        fh.flush()
-    assert out.read_text() == ""
+    _native_sleep_holding_the_gil(int(_THRESHOLD * 1000) + 700)
     assert w.records() == []
+    assert not pid_alive(pid)
 
 
-def test_the_trace_sink_receives_the_raw_dump(watch_factory):
+def test_the_trace_sink_receives_the_record_without_the_stacks_the_helper_wrote(
+        watch_factory, tmp_path):
     got = []
-    w = watch_factory(trace_sink=got.append)
+    file = tmp_path / "snap.log"
+    w = watch_factory(trace_sink=got.append, snapshot_file=lambda: file)
     t = threading.Thread(target=_hold_gil_in_json_dumps, args=(_json_rows(),))
     t.start()
     t.join()
     assert _wait_for(lambda: w.records())
-    assert got and "Timeout" in got[0] and "_hold_gil_in_json_dumps" in got[0]
+    rec = w.records()[0]
+    assert len(got) == 1 and f"freeze {rec['id']}) =====" in got[0].splitlines()[0]
+    assert "LOCALM STALL WATCH: gil stall of" in got[0] and rec["where"] in got[0]
+    assert "read from outside while the server was frozen" in got[0]
+    assert "-- Thread stacks --" not in got[0]
+    assert "_hold_gil_in_json_dumps" in file.read_text(encoding="utf-8")
+
+
+def test_without_a_file_the_helper_writes_nothing(watch_factory, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    w = watch_factory()
+    _native_sleep_holding_the_gil(1200)
+    assert _wait_for(lambda: w.records())
+    assert w.records()[0]["source"] == "helper"
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_recent_stalls_reads_the_active_watch(watch_factory):
@@ -239,17 +257,16 @@ def _loop_stand_in(stop: threading.Event) -> None:
         time.sleep(0.01)
 
 
-def test_a_gil_stall_names_the_loop_thread_first_not_the_busiest_guess(watch_factory):
-    """The loop thread is known: ``where`` and ``frames`` are the loop thread's,
-    the CPU-proven holder is added after it, and the record and the trace sink
-    carry every thread's stack, the loop thread first."""
+def test_a_gil_stall_names_the_holder_first_then_what_the_loop_was_in(watch_factory):
+    """``where`` and ``frames`` are those of the thread that held the GIL, the
+    loop thread's place is added after it, and the record carries every thread's
+    stack, the loop thread first."""
     stop = threading.Event()
     loop = threading.Thread(target=_loop_stand_in, args=(stop,), name="loop-stand-in",
                             daemon=True)
     loop.start()
-    got = []
     try:
-        w = watch_factory(loop_thread=loop.ident, trace_sink=got.append)
+        w = watch_factory(loop_thread=loop.ident)
         t = threading.Thread(target=_hold_gil_in_json_dumps, args=(_json_rows(),),
                              name="gil-holder")
         t.start()
@@ -259,11 +276,11 @@ def test_a_gil_stall_names_the_loop_thread_first_not_the_busiest_guess(watch_fac
         stop.set()
         loop.join(5)
     rec = w.records(with_threads=True)[0]
-    assert rec["kind"] == "gil"
-    assert "in _loop_stand_in on the event loop thread" in rec["where"], rec["where"]
-    assert "in _loop_stand_in" in rec["frames"][0], rec["frames"]
-    holder = rec["where"].split("; ", 1)[1]
-    assert "json/encoder.py" in holder and "_hold_gil_in_json_dumps" in holder, holder
+    assert rec["kind"] == "gil" and rec["source"] == "helper"
+    assert rec["where"].startswith("json/encoder.py"), rec["where"]
+    assert "the event loop thread was" in rec["where"]
+    assert "_loop_stand_in" in rec["where"].split("the event loop thread was", 1)[1]
+    assert any("_hold_gil_in_json_dumps" in f for f in rec["frames"]), rec["frames"]
     assert rec["threads"][0]["loop"] and rec["threads"][0]["ident"] == loop.ident
     assert rec["threads"][0]["name"] == "loop-stand-in"
     assert any(e["ident"] == t.ident and any("_hold_gil_in_json_dumps" in f for f in e["frames"])
@@ -271,13 +288,6 @@ def test_a_gil_stall_names_the_loop_thread_first_not_the_busiest_guess(watch_fac
     assert all(":\\" not in f and not f.startswith("/")
                for e in rec["threads"] for f in e["frames"])
     assert "threads" not in w.records()[0]
-    first = next(ln for ln in got[0].splitlines() if ln.startswith("Thread 0x"))
-    assert first.startswith(f"Thread 0x{loop.ident:08x} "), first
-    assert "[event loop thread]" in first, first
-    lines = got[0].splitlines()
-    assert lines[0].startswith("Timeout"), lines[:2]
-    assert lines[1].startswith("the event loop thread was in "), lines[:2]
-    assert "in _loop_stand_in" in lines[1], lines[:2]
 
 
 def test_a_blocked_loop_record_carries_every_thread_loop_first(watch_factory):
@@ -343,24 +353,28 @@ _RUNNER_WAITING_DUMP = (
     '  File "D:\\x\\Lib\\asyncio\\events.py", line 88 in _run\n')
 
 
-def test_a_gil_stall_with_a_runner_waiting_names_the_loop_thread_not_the_runner():
-    """The issue-2840 shape: a runner thread waiting on its worker
-    (``_exhaustive_wait`` under ``_poll``) is listed before the loop thread.
-    The record names the loop thread's frame, never the waiting runner."""
+def test_a_gil_stall_with_a_runner_waiting_names_the_loop_thread_not_the_runner(monkeypatch):
+    """The issue-2840 shape without a helper: a runner thread waiting on its
+    worker (``_exhaustive_wait`` under ``_poll``) is listed before the loop
+    thread. The record names the loop thread's frame, never the waiting runner."""
     w = sw.StallWatch(threshold=10.0, heartbeat_gap=lambda: None, loop_thread=0x1111)
     got = []
     w._trace_sink = got.append
-    w._gil_stall(_RUNNER_WAITING_DUMP, 12.5, {})
+    monkeypatch.setattr(sw, "live_frames", lambda: sw.parse_dump(_RUNNER_WAITING_DUMP))
+    w._gil_stall(12.5, time.monotonic() - 12.5, {})
     rec = w.records(with_threads=True)[0]
+    assert rec["source"] == "after" and rec["source_note"]
     assert rec["where"].startswith(
-        "localm/inference/routes/models.py:72 in _blocking_route on the event loop thread"), \
+        "most likely localm/inference/routes/models.py:72 in _blocking_route on the event "
+        "loop thread"), \
         rec["where"]
-    assert "_poll" not in rec["where"] and "other running" not in rec["where"], rec["where"]
+    assert "_poll" not in rec["where"] and "also not idle" not in rec["where"], rec["where"]
     assert [e["ident"] for e in rec["threads"]] == [0x1111, 0x202c]
     assert rec["threads"][1]["frames"][3] == \
         "localm/inference/backends/llamacpp/_runner.py:1030 in _poll"
     headers = [ln for ln in got[0].splitlines() if ln.startswith("Thread 0x")]
     assert headers[0].startswith("Thread 0x00001111 ") and "[event loop thread]" in headers[0]
+    assert "read after the stall had ended" in got[0]
 
 
 def test_compact_stack_text_shortens_frame_lines_linearly():

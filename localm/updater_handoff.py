@@ -40,12 +40,12 @@ APPLIER = Path("localm") / "update_mechanism" / "applier.py"
 #: an MCP server is started again by its client (``localm mcp``, and one the coder runs).
 COMES_BACK = frozenset({"mcp", "mcp server"})
 #: The purposes of the helpers a server starts and starts again when it needs them: its
-#: crash watchdog (at every server start), the coder's syntax checker, and the media
+#: crash watchdog and its freeze helper (at every server start), the coder's syntax checker, and the media
 #: runtimes it launches for a generation (a KoboldCpp with its exit watcher, a ComfyUI).
 #: One whose parent is a server that restarts into the update ends with that server; the
 #: restarted server starts it again, a generation running in it excepted.
 SERVER_OWNED = frozenset({"crash watchdog", "python syntax checker", "koboldcpp",
-                          "koboldcpp watcher", "comfyui"})
+                          "koboldcpp watcher", "comfyui", "freeze helper"})
 
 
 @dataclass

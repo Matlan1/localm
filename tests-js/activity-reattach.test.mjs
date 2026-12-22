@@ -548,7 +548,7 @@ test("stalls: a new stall is toasted once, shows the pill, and is listed in the 
 
   state.body = { operations: [], now: 1080, stalls: [STALL] };
   await win.pollActivity();
-  assert.match(toastEl.textContent, /The server was blocked for 74 s: Python was busy in json\/encoder\.py:258/);
+  assert.match(toastEl.textContent, /^Server blocked 74 s: json\/encoder\.py:258 .* kept Python busy$/);
   assert.notEqual(pill.style.display, "none");
   assert.match(pill.textContent, /Server was blocked/);
 
@@ -573,7 +573,7 @@ test("stalls: a stall from a restarted server with a different id is toasted aga
   state.body = { operations: [], now: 5000,
     stalls: [{ ...STALL, id: "9-9-7", at: 4900, seconds: 12 }] };
   await win.pollActivity();
-  assert.match(toastEl.textContent, /blocked for 12 s/);
+  assert.match(toastEl.textContent, /Server blocked 12 s:/);
 });
 
 test("stalls: a stall that ended long before the first read is listed but not toasted", async () => {
@@ -584,8 +584,28 @@ test("stalls: a stall that ended long before the first read is listed but not to
   assert.doesNotMatch(win.document.getElementById("toast").textContent, /blocked/);
   assert.equal(win.document.getElementById("activity-pill").style.display, "none");
   win.showActivityDetails();
-  assert.match(win.document.getElementById("modal-body").textContent, /blocked for 74 s/);
+  assert.match(win.document.getElementById("modal-body").textContent, /Server blocked 74 s:/);
 });
+
+for (const [kind, cause, text] of [
+  ["gil", "thread-cpu", "Server blocked 12 s: BRIEF kept Python busy"],
+  ["gil", "blocked-native", "Server blocked 12 s: BRIEF held Python in native code"],
+  ["gil", "unproven-thread", "Server blocked 12 s: most likely BRIEF held Python"],
+  ["gil", "unseen", "Server blocked 12 s: what held it up could not be seen"],
+  ["system", "not-scheduled", "Server stood still 12 s: its whole process did not run (WHERE)"],
+  ["system", "python-idle", "Server stood still 12 s: no thread was running Python (WHERE)"],
+]) {
+  test(`stalls: the notice of a ${cause} stall says what was read and no more`, async () => {
+    const { fetchImpl, state } = makeStallFetch({ operations: [], now: 1000, stalls: [] });
+    const { window: win } = loadApp({ fetchImpl });
+    await tick(); await tick(); await tick();
+    await win.pollActivity();
+    state.body = { operations: [], now: 1030, stalls: [
+      { ...STALL, seconds: 12, kind, cause, where: "WHERE", brief: "BRIEF" }] };
+    await win.pollActivity();
+    assert.equal(win.document.getElementById("toast").textContent, text);
+  });
+}
 
 test("stalls: an ongoing stall is not toasted until it has ended", async () => {
   const { fetchImpl, state } = makeStallFetch({ operations: [], now: 1000, stalls: [] });
@@ -598,7 +618,7 @@ test("stalls: an ongoing stall is not toasted until it has ended", async () => {
   assert.doesNotMatch(toastEl.textContent, /blocked/);
   state.body = { operations: [], now: 1090, stalls: [{ ...STALL, kind: "loop", ongoing: false }] };
   await win.pollActivity();
-  assert.match(toastEl.textContent, /its event loop was busy in json\/encoder\.py:258/);
+  assert.match(toastEl.textContent, /json\/encoder\.py:258 .* kept its event loop busy/);
 });
 
 test("notes: a row that is a note to its reader is toasted once, said to be shown, and listed", async () => {
