@@ -136,17 +136,16 @@ def _recent_log_tail(home=None, pid=None, max_chars: int = REPORT_MAX_CHARS) -> 
     return _recent_log_tail_result(home, pid, max_chars)[0]
 
 
-#: Seconds a hang file may have been written before the start of its run: the two times
-#: come from different clocks of the system.
+#: Seconds a hang file may have been written before the start of its run.
 _HANG_START_SLACK_S = 2.0
 
 
 def _hang_files(home, pid, since) -> tuple:
-    """``(files, left_out)``: the hang files of process *pid* under *home* (None: this
-    install's logs folder) written since its run started, oldest first, and how many
-    others carry the same pid. *since* is the start of the run in epoch seconds; None
-    reads it from the running process *pid*, and when that cannot be read every file
-    counts as left out."""
+    """``(files, left_out, since)``: the hang files of process *pid* under *home* (None:
+    this install's logs folder) written since its run started, oldest first, how many
+    others carry the same pid, and the start of the run in epoch seconds. *since* None
+    reads it from the running process *pid*; when that cannot be read it stays None and
+    every file counts as left out."""
     from pathlib import Path as _P
 
     from localm.procs import started_at
@@ -156,13 +155,13 @@ def _hang_files(home, pid, since) -> tuple:
     else:
         d = _P(home) / "logs"
     if not d.is_dir() or pid is None:
-        return [], 0
+        return [], 0, since
     if since is None:
         since = started_at(pid)
     found = sorted((p.stat().st_mtime, p) for p in d.glob(f"hang_*_{pid}.log"))
     files = [] if since is None else [
         p for at, p in found if at >= since - _HANG_START_SLACK_S]
-    return files, len(found) - len(files)
+    return files, len(found) - len(files), since
 
 
 def _hang_file_texts(home, pid, since) -> list:
@@ -172,15 +171,21 @@ def _hang_file_texts(home, pid, since) -> list:
     return [t for t in texts if t.strip()]
 
 
-def hang_files_left_out(home=None, *, pid=None, since=None) -> int:
-    """How many hang files carry *pid* and are not from the run that started at *since*
-    (see ``_hang_files``). 0 when they cannot be listed. Never raises."""
+def hang_files_left_out(home=None, *, pid=None, since=None) -> str:
+    """One sentence on the hang files that carry *pid* and are not shown for the run that
+    started at *since* (see ``_hang_files``): how many, and why. "" when there are none
+    or they cannot be listed. Never raises."""
     try:
-        return _hang_files(home, pid, since)[1]
+        _files, count, since = _hang_files(home, pid, since)
+        if not count:
+            return ""
+        return (f"{count} freeze record{'' if count == 1 else 's'} with the same process id "
+                "left out: " + ("written before this run started" if since is not None
+                                else "the start of this run could not be read"))
     except Exception:
         from localm.debuglog import logger
         logger.debug("bugreport: the hang files could not be listed", exc_info=True)
-        return 0
+        return ""
 
 
 def run_freezes(home=None, *, pid=None, since=None) -> list:

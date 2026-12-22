@@ -238,8 +238,8 @@ _FREEZE_TO_END_S = 120.0
 
 def _add_hang_traces(ctx: dict, home, *, pid, since: float) -> str:
     """Put the freezes of the crashed run of process *pid* that started at *since* into
-    *ctx*: ``hang_traces`` or ``hang_unavailable``, and ``hang_left_out``, the number of
-    hang files with that pid from another run. Returns the freezes' text. Never raises."""
+    *ctx*: ``hang_traces`` or ``hang_unavailable``, and ``hang_left_out``, the
+    sentence on files left out (``hang_files_left_out``). Returns the freezes' text. Never raises."""
     hang, unavailable = _recent_hang_traces_result(home, pid=pid, since=since)
     if hang:
         ctx["hang_traces"] = hang

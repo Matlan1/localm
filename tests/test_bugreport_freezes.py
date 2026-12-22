@@ -325,8 +325,11 @@ def test_a_long_newest_freeze_is_cut_and_the_earlier_ones_stay_listed(home):
 
 def _crash(home, *, trace="Windows fatal exception: access violation\n", crashed_at=None):
     run = crash_guard._crash_dir(home)
-    crash_guard._crash_marker_path(run, "abc").write_text(
+    marker = crash_guard._crash_marker_path(run, "abc")
+    marker.write_text(
         json.dumps({"pid": PID, "context": {}, "diagnostics": True}), encoding="utf-8")
+    began = time.time() - 7200
+    os.utime(marker, (began, began))
     if trace:
         tp = crash_guard._crash_trace_path(run, "abc")
         tp.write_text(trace, encoding="utf-8")
@@ -550,19 +553,20 @@ def test_a_freeze_is_in_the_report_however_late_it_is_made(home, monkeypatch, su
     assert len(told) == 1
     assert "THIS-RUN" in told[0].get("hang_traces", "")
     assert "EARLIER-PROCESS" not in told[0]["hang_traces"]
-    assert told[0]["hang_left_out"] == 1
+    assert told[0]["hang_left_out"] == (
+        "1 freeze record with the same process id left out: written before this run started")
 
 
 def test_a_freeze_before_a_restart_in_place_stays_in_the_server_s_report(home, monkeypatch):
     """The process goes on, only its instance entry starts anew."""
     now = time.time()
-    monkeypatch.setattr("localm.procs.started_at", lambda pid: now - 600)
+    monkeypatch.setattr("localm.procs.started_at", lambda pid: now - 3 * DAY)
     run = home / "run"
     run.mkdir()
     (run / "a.json").write_text(json.dumps({
         "instance_id": "a", "pid": os.getpid(), "port": 1, "host": "127.0.0.1",
         "started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now))}), encoding="utf-8")
-    _write(home, f"hang_1_{os.getpid()}.log", _freeze_text("BEFORE-RESTART"), now - 300)
+    _write(home, f"hang_1_{os.getpid()}.log", _freeze_text("BEFORE-RESTART"), now - 2 * DAY)
     assert "BEFORE-RESTART" in bugreport.live_server_hang_trace()
     text = bugreport.save_user_report("it froze", include_log=False).read_text(encoding="utf-8")
     assert "BEFORE-RESTART" in text and "left out" not in text
@@ -571,20 +575,26 @@ def test_a_freeze_before_a_restart_in_place_stays_in_the_server_s_report(home, m
 def test_a_report_names_the_freezes_it_leaves_out(home, monkeypatch):
     now = time.time()
     monkeypatch.setattr("localm.procs.started_at", lambda pid: now - 600)
+    monkeypatch.setattr(bugreport, "_armed_instance_id", "inst-a")
     for n in (1, 2):
         _write(home, f"hang_{n}_{os.getpid()}.log", _freeze_text("OTHER-RUN"), now - n * DAY)
     text = bugreport.save_user_report("a wrong answer", include_log=False).read_text(
         encoding="utf-8")
     assert "OTHER-RUN" not in text
-    assert "(no freeze recorded in this run)" in text
-    assert "(2 older freeze records with the same process id left out: not from this run)" in text
+    assert ("## Server stall (the server stopped answering)\n(2 freeze records with the same "
+            "process id left out: written before this run started)") in text
+    monkeypatch.setattr(bugreport, "_armed_instance_id", None)      # the command line
+    assert "Server stall" not in bugreport.save_user_report(
+        "a wrong answer", include_log=False).read_text(encoding="utf-8")
 
 
 def test_a_run_whose_start_is_not_known_shows_no_freeze(home, monkeypatch):
     monkeypatch.setattr("localm.procs.started_at", lambda pid: None)
     _write(home, f"hang_1_{PID}.log", _freeze_text("UNKNOWN-RUN"))
     assert bugreport._recent_hang_traces(pid=PID) == ""
-    assert bugreport.hang_files_left_out(pid=PID) == 1
+    assert bugreport.hang_files_left_out(pid=PID) == (
+        "1 freeze record with the same process id left out: the start of this run could "
+        "not be read")
 
 
 def test_the_start_of_a_running_process_is_read():
@@ -599,3 +609,9 @@ def test_the_start_of_a_running_process_is_read():
     finally:
         child.communicate(b"\n", timeout=30)
     assert started_at(child.pid) is None
+
+
+def test_a_process_the_system_says_nothing_about_has_no_start(monkeypatch):
+    from localm import procs
+    monkeypatch.setattr(procs, "_process", lambda pid: procs._UNKNOWN)
+    assert procs.started_at(PID) is None

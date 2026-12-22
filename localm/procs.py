@@ -393,19 +393,18 @@ def _process(pid: int, table=None):
 
 
 def started_at(pid: int) -> float | None:
-    """When process *pid* started, epoch seconds on the system clock as it is now,
-    or None when no such process runs or the system does not say. Never raises."""
+    """When process *pid* started, epoch seconds, or None when no such process runs or the
+    system does not say. Never raises."""
     try:
         row = _process(pid)
-        if not row or not row[1]:
+        if not row or row[1] <= 0:
             return None
         if sys.platform == "win32":
             return row[1] / 10_000_000 - 11644473600
         if sys.platform == "darwin":
             return row[1] / 1_000_000
-        with open("/proc/uptime", encoding="ascii") as fh:
-            up = float(fh.read().split()[0])
-        return time.time() - up + row[1] / os.sysconf("SC_CLK_TCK")
+        return (time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+                + row[1] / os.sysconf("SC_CLK_TCK"))
     except Exception:
         return None
 

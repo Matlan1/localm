@@ -272,7 +272,8 @@ def save_user_report(description: str = "", *, summary: str = "",
             context["hang_traces"] = hang
         elif hang_unavailable:
             context["hang_unavailable"] = hang_unavailable
-        left_out = hang_files_left_out(pid=_os.getpid())
+        # Only a server process writes hang files.
+        left_out = hang_files_left_out(pid=_os.getpid()) if _br.armed_instance_id() else ""
         if left_out:
             context["hang_left_out"] = left_out
         if isinstance(client, dict) and client:
