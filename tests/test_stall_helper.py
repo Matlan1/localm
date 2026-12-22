@@ -10,6 +10,7 @@ import ast
 import ctypes
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -191,6 +192,17 @@ def test_a_reason_is_logged_once_however_often_the_helper_is_tried(
     assert not _ready(one)
     said = [r for r in caplog.records if "recorded only after it ends" in r.getMessage()]
     assert len(said) == 1, [r.getMessage() for r in said]
+
+
+def test_every_loss_of_a_working_helper_is_logged(link, caplog):
+    one = link()
+    for _ in range(2):
+        assert _ready(one)
+        os.kill(one.pid, signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
+        assert _wait_for(lambda: one.receive() == [] and not one.running, 10)
+        one.start(sw.native_names())
+    said = [r for r in caplog.records if "ended unexpectedly" in r.getMessage()]
+    assert len(said) == 2
 
 
 def test_a_start_that_fails_names_no_path(link):
@@ -426,6 +438,63 @@ def test_without_a_helper_no_freeze_is_missed_or_recorded_twice(monkeypatch):
         w.stop()
 
 
+def _watch_without_helper(monkeypatch):
+    def no_helper(self, names):
+        self.reason = "refused here"
+
+    monkeypatch.setattr(sl.HelperLink, "start", no_helper)
+    return sw.StallWatch(threshold=_THRESHOLD, poll=_POLL, heartbeat_gap=lambda: None,
+                         loop_thread=None)
+
+
+def _hold_in_a_thread(ms: int) -> None:
+    t = threading.Thread(target=_hold_gil, args=(ms,))
+    t.start()
+    t.join()
+
+
+def test_without_a_helper_a_freeze_during_the_recording_of_another_is_kept(monkeypatch):
+    w = _watch_without_helper(monkeypatch)
+    real, collecting = sw._ev.collect, threading.Event()
+
+    def collect(*args, **kwargs):
+        if not collecting.is_set():
+            collecting.set()
+            time.sleep(0.3)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sw._ev, "collect", collect)
+    w.start()
+    try:
+        time.sleep(0.5)
+        _hold_in_a_thread(900)
+        assert collecting.wait(5)
+        _hold_in_a_thread(900)
+        assert _wait_for(lambda: len(w.records()) == 2, 5), w.records()
+        time.sleep(1)
+        assert len(w.records()) == 2
+    finally:
+        w.stop()
+
+
+def test_a_gap_from_the_time_of_a_working_helper_is_not_recorded_later(monkeypatch):
+    """The helper judged it no freeze; it must not turn up when the helper ends."""
+    w = _watch_without_helper(monkeypatch)
+    w._link.ready = True
+    monkeypatch.setattr(w._link, "wait_end", lambda timeout: (None, None))
+    w.start()
+    try:
+        assert _wait_for(lambda: w._thread.is_alive(), 3)
+        time.sleep(0.5)
+        w._ticker._gaps.append((time.monotonic() - 2, time.monotonic()))
+        time.sleep(0.5)
+        w._link.ready = False
+        time.sleep(1)
+        assert w.records() == []
+    finally:
+        w.stop()
+
+
 def test_slow_work_of_the_keeper_is_no_freeze(watch, monkeypatch, tmp_path, caplog):
     """The keeper needs longer than the threshold for its own readings, as while
     the PC loads a large file: no freeze, no snapshot, and the slow reading is
@@ -628,7 +697,10 @@ def test_the_end_of_the_server_is_noted_only_after_a_freeze_that_stayed_open(wat
     w, server, _sent, file = watcher
     assert _wait_for(lambda: server.reads == 1 and file.exists(), 3)
     w._inbox.put(None)
-    assert _wait_for(lambda: "the server process ended" in file.read_text("utf-8"), 5)
+    assert _wait_for(lambda: re.search(
+        r"the server process ended \d+ s after this snapshot "
+        r"\(pid \d+, \d{4}-\d\d-\d\d \d\d:\d\d:\d\d, freeze [\d-]+\) =====",
+        file.read_text("utf-8")), 5)
 
 
 @pytest.mark.parametrize("last", ["beat", "stop"])

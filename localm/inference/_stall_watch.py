@@ -347,34 +347,34 @@ class _ThreadCpu:
 
 
 class _Ticker:
-    """A thread that does nothing but wake up every *poll* seconds. Used while no
-    helper works: a gap between two wake-ups is time in which Python did not run,
-    also when it began during the keeper's own readings."""
+    """A thread that does nothing but wake up every *poll* seconds and keeps each
+    gap of *threshold* seconds or more between two wake-ups: time in which Python did
+    not run, also when it began during the keeper's own readings."""
 
-    def __init__(self, poll: float, stop: threading.Event) -> None:
-        self._poll, self._stop = poll, stop
-        self._gap = (0.0, 0.0)
-        self._thread: Optional[threading.Thread] = None
+    def __init__(self, poll: float, threshold: float, stop: threading.Event) -> None:
+        self._poll, self._threshold, self._stop = poll, threshold, stop
+        self._gaps: collections.deque = collections.deque(maxlen=_KEEP)
 
     def start(self) -> None:
-        """Start the thread unless it runs."""
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._run, daemon=True,
-                                            name="localm-stall-ticker")
-            self._thread.start()
+        """Start the thread, which ends when *stop* is set."""
+        threading.Thread(target=self._run, daemon=True, name="localm-stall-ticker").start()
 
     def _run(self) -> None:
         last = time.monotonic()
         while not self._stop.wait(self._poll):
             now = time.monotonic()
-            if now - last > self._gap[0]:
-                self._gap = (now - last, last)
+            if now - last >= self._threshold:
+                self._gaps.append((last, now))
             last = now
 
-    def take(self) -> tuple:
-        """(seconds, monotonic start) of the longest gap since the last call."""
-        gap, self._gap = self._gap, (0.0, 0.0)
-        return gap
+    def take(self, since: float) -> float:
+        """The seconds of the longest gap since the last call, counted from *since*
+        (monotonic) on; 0 when there was none."""
+        longest = 0.0
+        while self._gaps:
+            began, ended = self._gaps.popleft()
+            longest = max(longest, ended - max(began, since))
+        return longest
 
 
 def _held_text(end: Optional[dict]) -> str:
@@ -424,7 +424,7 @@ class StallWatch:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._cpu = _ThreadCpu()
-        self._ticker = _Ticker(poll, self._stop)
+        self._ticker = _Ticker(poll, threshold, self._stop)
         self._recorded = 0.0
         self._open_loop: Optional[dict] = None
         self._names: dict = {}
@@ -516,11 +516,14 @@ class StallWatch:
         begins in between is found by the helper from the GIL's own record. A poll that comes
         *threshold* seconds after the last sign of life without a snapshot (no
         helper, or the helper did not run either) records a stall from the stacks
-        of this moment."""
+        of this moment, and so does a gap of the ticker while no helper watched for the
+        whole of the last round."""
         try:
             self._gpu.request()
             self._names = native_names()
+            self._ticker.start()
             self._link.start(self._names)
+            watched = False
             cur = self._arm()
             while not self._stop.wait(self.poll):
                 away = time.monotonic() - cur[0]
@@ -530,8 +533,10 @@ class StallWatch:
                         shot, end = message, None
                     elif shot is not None:
                         end = message
-                if shot is None and not self._link.ready:
-                    away = max(away, self._gap_without_helper())
+                gap = self._ticker.take(self._recorded)
+                if shot is None and not (watched and self._link.ready):
+                    away = max(away, gap)
+                watched = self._link.ready
                 if shot is not None or away >= self.threshold:
                     if self._link.ready and end is None:
                         self._link.resumed()
@@ -549,13 +554,6 @@ class StallWatch:
             logger.warning("stall watch stopped after an error", exc_info=True)
         finally:
             self._link.close()
-
-    def _gap_without_helper(self) -> float:
-        """Seconds the ticker could not run since the last poll; 0 for a gap that
-        began before the last recorded stall was over."""
-        self._ticker.start()
-        seconds, began = self._ticker.take()
-        return seconds if began > self._recorded else 0.0
 
     def _stacks_of(self, shot: Optional[dict]) -> tuple:
         """(threads, their names by ident, source, source note) of a stall: from the

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -268,6 +269,20 @@ def test_an_earlier_freeze_without_an_id_stays_its_own(home, crash):
     assert "frozen for 21 s, then ended" in report.splitlines()[0]
     stall = report.split("## Server stall")[1]
     assert "OLD-STALL" in stall.split("Earlier freezes of this run (1):")[1]
+
+
+def test_an_end_without_a_time_takes_no_earlier_freeze_in(home):
+    """The line that says the process ended, without a time stamp."""
+    now = time.time()
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 7200))
+    old = (f"\n===== LOCALM HANG WATCHDOG: event loop stalled 300.0s (pid {PID}, {stamp}) =====\n"
+           + _LOOP)
+    text, cut = re.subn(r"(after this snapshot \(pid \d+), [^,]+,", r"\1,",
+                        _snapshot(now - 25, ended=True))
+    assert cut == 1
+    found = freezes.parse_freezes([old + text])
+    assert [round(f.seconds) for f in found] == [300, 21]
+    assert found[-1].began == pytest.approx(now - 25, abs=1.5)
 
 
 def test_a_fault_while_stopping_names_the_module_too(home, crash):

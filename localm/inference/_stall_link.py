@@ -324,7 +324,7 @@ class HelperLink:
         if kind == "pid":
             self._greet(message["pid"])
         elif kind == "ready":
-            self.ready, self.reason = True, ""
+            self.ready, self.reason, self._warned = True, "", ""
             if self._canary is not None:
                 self._canary.stop()
                 self._canary = None
