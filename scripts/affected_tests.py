@@ -77,7 +77,11 @@ base, and selects what each added, changed or removed definition can reach:
     assigns their attributes: the same as a change to those modules, with the
     same --depth and --max-share as any changed module;
   - comments, docstrings and blank lines only: the test files that spell
-    conftest.py in a string literal other than a docstring (they read it), which every one of the outcomes above also selects.
+    conftest.py in a string literal other than a docstring (they read it), which every one of the outcomes above also selects;
+  - a definition listed in _REFUSING_GUARDS (what a guard that only refuses a
+    command reads it with): the test files that prove the guard and the ones
+    whose text spells what the guard refuses. A change to the function that arms
+    the guard, or to module-level code, is read by the rules above.
 It stays every test file, the reason naming the definition, for a pytest hook
 or plugin setting, a name pytest itself provides, a decorator, option or scope
 other than a function-scoped `@pytest.fixture` with `autouse`, an automatic
@@ -146,12 +150,31 @@ import tomllib
 import traceback
 from importlib import metadata
 from pathlib import Path
+from typing import NamedTuple
 
 REPO = Path(__file__).resolve().parent.parent
 _ROUTE_METHODS = {"get", "post", "put", "delete", "patch", "websocket", "api_route"}
 _CONFTEST = "tests/conftest.py"
 # The file name a test spells in a string when it reads a conftest.py itself.
 _CONFTEST_READER = re.compile(r"conftest\.py")
+class _RefusingGuard(NamedTuple):
+    """A guard of tests/conftest.py, armed at import by *armed_by*, that does nothing but
+    refuse a command. A change inside *definitions* reaches the test files of *proved_by*
+    and the ones whose text matches *spelled*, the programs whose start it judges."""
+    definitions: frozenset
+    armed_by: str
+    proved_by: tuple
+    spelled: re.Pattern
+
+
+_REFUSING_GUARDS = {
+    "installer": _RefusingGuard(
+        definitions=frozenset({"_installs_into_this_interpreter", "_installer_argv"}),
+        armed_by="_arm_installer_guard",
+        proved_by=("tests/test_conftest_installer_guard.py",),
+        spelled=re.compile(r"(?<![A-Za-z0-9])(?:pip[0-9.]*|uv|venv|deps|model_packages"
+                           r"|managed_comfy_provision)(?![A-Za-z0-9])")),
+}
 # Fixtures pytest and its plugins provide; a conftest definition under one of
 # these names replaces it for every test and every fixture that asks for it.
 _PYTEST_OWN_FIXTURES = frozenset({
@@ -1723,6 +1746,8 @@ def _read_conftest(old_source: str, new_source: str, graph: Graph, test_text
                for name in sorted(old_units.keys() | new_units.keys())
                if shape(old_units.get(name)) != shape(new_units.get(name))}
     users = {name: f"{name}, which {_CONFTEST} {how}" for name, how in changed.items()}
+    guards = {name: guard for guard in _REFUSING_GUARDS.values() for name in guard.definitions
+              if changed.get(name) == "changed"}
     mutable = {n for units in (old_units, new_units) for n, u in units.items()
                if isinstance(u, (ast.Assign, ast.AnnAssign)) and _mutable(u.value)}
     modules: set[str] = set()
@@ -1751,7 +1776,8 @@ def _read_conftest(old_source: str, new_source: str, graph: Graph, test_text
     while grown:
         grown = False
         for name in sorted(every - users.keys()):
-            used = sorted(named[name] & users.keys())
+            used = sorted(n for n in named[name] & users.keys()
+                          if not (n in guards and guards[n].armed_by == name))
             if not used:
                 continue
             try:
@@ -1775,6 +1801,11 @@ def _read_conftest(old_source: str, new_source: str, graph: Graph, test_text
         text = test_text(t)
         why = [f"names {label}" for n, label in users.items() if spelled[n].search(text)]
         seen.update(n for n in users if spelled[n].search(text))
+        for name, guard in guards.items():
+            if t in guard.proved_by:
+                why.append(f"proves the guard {name} belongs to")
+            elif guard.spelled.search(text):
+                why.append(f"spells a program whose start {name} judges")
         if _reads_conftest(text):
             why.append("names conftest.py, which changed")
         if why:

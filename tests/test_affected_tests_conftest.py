@@ -402,3 +402,82 @@ def test_the_command_line_names_the_definition_that_forces_every_test_file(repo)
     assert out.returncode == 3
     assert ("every test file: tests/conftest.py changed: pytest_configure: it is a pytest hook"
             in out.stderr), out.stderr
+
+
+# ------------------------------------------------- a guard that only refuses
+
+_GUARD = '''
+
+def _installs_into_this_interpreter(cmd):
+    return "pip" in cmd
+
+
+def _arm_installer_guard():
+    return _installs_into_this_interpreter
+
+
+_arm_installer_guard()
+'''
+
+_GUARD_FILES = {
+    "tests/test_conftest_installer_guard.py": "def test_guard():\n    assert True\n",
+    "tests/test_runs_pip.py": "def test_runs_pip():\n    assert ['-m', 'pip', 'install']\n",
+    "tests/test_makes_venv.py": "def test_makes_venv():\n    assert 'venv'\n",
+}
+
+
+@pytest.fixture
+def guarded(repo):
+    mod, root = repo
+    for rel, src in {**_GUARD_FILES, "tests/conftest.py": _BASE + _GUARD}.items():
+        (root / rel).write_text(src, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "a guard")
+    return repo
+
+
+def _selected(guarded, old: str, new: str):
+    mod, root = guarded
+    source = _BASE + _GUARD
+    assert source.count(old) == 1
+    (root / "tests" / "conftest.py").write_text(source.replace(old, new), encoding="utf-8")
+    return mod.affected_tests(["tests/conftest.py"], base_ref="HEAD", depth=0)
+
+
+def test_a_change_inside_a_refusing_guard_selects_its_proof_and_the_tests_that_spell_it(guarded):
+    selected, _every = _selected(guarded, 'return "pip" in cmd', 'return "uv" in cmd')
+    assert set(selected) == {"tests/test_conftest_installer_guard.py", "tests/test_runs_pip.py",
+                             "tests/test_makes_venv.py", "tests/test_reads.py"}
+
+
+@pytest.mark.parametrize("old,new", [
+    ("return _installs_into_this_interpreter\n", "return None\n"),
+    ("\n_arm_installer_guard()\n", "\n_arm_installer_guard()\n_arm_installer_guard()\n"),
+])
+def test_a_change_to_the_arming_still_selects_every_test(guarded, old, new):
+    selected, every = _selected(guarded, old, new)
+    assert every and "tests/test_none.py" in selected
+
+
+def test_another_user_of_a_guard_definition_is_still_followed(guarded):
+    mod, root = guarded
+    source = _BASE + _GUARD + (
+        "\n\n@pytest.fixture\ndef judged():\n    return _installs_into_this_interpreter\n")
+    (root / "tests" / "conftest.py").write_text(source, encoding="utf-8")
+    (root / "tests" / "test_judged.py").write_text(
+        "def test_judged(judged):\n    assert judged\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "a second user")
+    (root / "tests" / "conftest.py").write_text(
+        source.replace('return "pip" in cmd', 'return "uv" in cmd'), encoding="utf-8")
+    selected, _every = mod.affected_tests(["tests/conftest.py"], base_ref="HEAD", depth=0)
+    assert "tests/test_judged.py" in selected and "tests/test_none.py" not in selected
+
+
+def test_every_listed_guard_is_in_the_shipped_conftest():
+    mod = _load()
+    source = (REPO_ROOT / "tests" / "conftest.py").read_text(encoding="utf-8")
+    units, _code = mod._conftest_parts(source)
+    for guard in mod._REFUSING_GUARDS.values():
+        assert guard.definitions | {guard.armed_by} <= units.keys()
+        assert all((REPO_ROOT / rel).is_file() for rel in guard.proved_by)
