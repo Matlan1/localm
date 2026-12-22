@@ -112,13 +112,51 @@ def _quiet_stderr(to_log: bool = True):
             os.close(saved_fd)
 
 
-def _grammar_parse_stderr():
-    """Context manager around a native grammar parse: the parser's stderr (its
-    error and the whole grammar source) goes to /dev/null, and to the debug
-    log only when ``debug_content_enabled()`` allows chat content there. Takes
+def _without_grammar(output: str, grammar: str) -> str:
+    """The grammar parser's *output* without the grammar source and without the
+    piece of it an error message quotes: the message keeps its own words, and
+    every other line stays."""
+    source = grammar.replace("\r\n", "\n")
+    start = output.find("error parsing grammar: ")
+    if start >= 0:
+        start += len("error parsing grammar: ")
+        echoed = output.find("\n\n" + source, start)
+        end = len(output) if echoed < 0 else echoed + 2 + len(source)
+        what = re.split(r" at |['\"\n]", output[start:end], maxsplit=1)[0]
+        output = output[:start] + what + output[end:]
+    return output.replace(source, "<grammar>") if source else output
+
+
+@contextlib.contextmanager
+def _grammar_parse_stderr(grammar: str):
+    """Context manager around a native parse of *grammar*: the parser's stderr
+    (its error and the whole grammar source) is kept off the terminal. It is
+    discarded unless ``debug_content_enabled()``; then the whole output is
+    written as chat content (``debuglog.log_content``) and everything in it but
+    the grammar text also reaches the debug log as it came. Takes
     ``_stderr_lock`` for the block."""
-    from localm.debuglog import debug_content_enabled
-    return _quiet_stderr(to_log=debug_content_enabled())
+    from localm.debuglog import (debug_content_enabled, log_content,
+                                 native_stderr_target)
+    if not debug_content_enabled():
+        with _quiet_stderr(to_log=False):
+            yield
+        return
+    output = ""
+    with _stderr_lock:
+        with _capture_stderr(to_log=False) as captured:
+            try:
+                yield
+            finally:
+                output = captured._read()
+    if not output.strip():
+        return
+    log_content("native grammar parser output:\n%s", output.strip())
+    target = native_stderr_target()
+    if target is not None:
+        try:
+            os.write(target, _without_grammar(output, grammar).encode("utf-8", "replace"))
+        finally:
+            os.close(target)
 
 
 def _stderr_ctx_for_generate(verbose: bool):
@@ -312,7 +350,7 @@ def _adapter_failure_detail(log: str) -> str:
 
 
 @contextlib.contextmanager
-def _capture_stderr():
+def _capture_stderr(to_log: bool = True):
     """
     Redirect fd 2 (native stderr) into a temp file for the duration of the block
     so the load report is retainable even when chat output must stay clean:
@@ -323,8 +361,8 @@ def _capture_stderr():
     .tail()/.model_buffers() MUST read them from inside the ``with`` block, not
     after it - reading after exit silently returns "" / [].
 
-    When debug mode is on, the full captured text is ALSO appended to the debug
-    log before removal, matching _quiet_stderr's "debug mode sees the native
+    When debug mode is on and *to_log* is True, the full captured text is ALSO
+    appended to the debug log before removal, matching _quiet_stderr's "debug mode sees the native
     stream" contract at its other call sites - this capture is the one span
     _quiet_stderr does not cover (see its docstring), so without this the load's
     own native report would be invisible even under LOCALM_DEBUG=1.
@@ -339,7 +377,7 @@ def _capture_stderr():
         os.dup2(saved_fd, 2)
         os.close(saved_fd)
         from localm.debuglog import native_stderr_target
-        target_fd = native_stderr_target()
+        target_fd = native_stderr_target() if to_log else None
         if target_fd is not None:
             try:
                 with open(path, "rb") as src:
@@ -1178,7 +1216,7 @@ def _build_sampler(
     # letting a malformed grammar reach the crash-and-latch path.
     if grammar and grammar_lazy:
         if grammar_triggers and api.has_lazy_grammar():
-            with _grammar_parse_stderr():
+            with _grammar_parse_stderr(grammar):
                 gsampler = api.llama_sampler_init_grammar_lazy_patterns(
                     vocab, grammar.encode(), b"root",
                     [t.encode() for t in grammar_triggers],
@@ -1217,7 +1255,7 @@ def _build_sampler(
                 GRAMMAR_LAZY_NO_TRIGGERS_MESSAGE if not grammar_triggers
                 else GRAMMAR_LAZY_RUNTIME_OLD_MESSAGE)
     elif grammar:
-        with _grammar_parse_stderr():
+        with _grammar_parse_stderr(grammar):
             gsampler = api.llama_sampler_init_grammar(vocab, grammar.encode(), b"root")
         if gsampler is None:
             api.llama_sampler_free(chain)
@@ -2641,7 +2679,7 @@ class LlamaCpp:
         # The native parser prints its error and the whole grammar source to
         # stderr on rejection. It is kept off the terminal, and reaches the debug
         # log only when debug_content_enabled() allows chat content there.
-        with _grammar_parse_stderr():
+        with _grammar_parse_stderr(grammar):
             sampler = api.llama_sampler_init_grammar(
                 self._tokenizer._vocab, grammar.encode(), b"root")
         if sampler is None:
@@ -6854,7 +6892,7 @@ class LlamaCpp:
         *reply_opener* (the open ``<think>`` a prompt ended with) is the first
         text, ahead of the generated text and not in the logged raw output;
         with *logprob_sink* it gets a record of its own there (``_after``)."""
-        from localm.debuglog import debug_content_enabled, logger
+        from localm.debuglog import debug_content_enabled, log_content
         # Decode token BYTES through one UTF-8-safe stream so a character split
         # across a token boundary is reassembled, not turned into U+FFFD.
         stop_ids = getattr(self, "_stop_token_ids", frozenset())
@@ -6875,7 +6913,7 @@ class LlamaCpp:
                     _after(reply_opener, _tee(raw), logprob_sink), stops))
             finally:
                 if captured:
-                    logger.debug("raw model output:\n%s", "".join(captured))
+                    log_content("raw model output:\n%s", "".join(captured))
         else:
             yield from _scrub_stream(_filtered_stream(
                 _after(reply_opener, raw, logprob_sink), stops))
