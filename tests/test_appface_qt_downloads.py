@@ -121,6 +121,7 @@ class _Download:
 
 
 class _Window:
+    uid = "master"
     localization = {"global.saveFile": "Save file"}
 
     def windowTitle(self):
@@ -567,7 +568,7 @@ def test_after_wait_the_next_close_shows_the_question_again(backend, tmp_path):
     went, box = _ask(backend)
     box.buttons[0].click()
     box.hide()  # a QMessageBox closes itself on any of its buttons
-    appface._ask_before_closing("master", lambda: None)
+    appface._ask_before_closing("master", lambda: went.append(True))
     assert box.shown and len(backend.boxes) == 1
     box.buttons[1].click()
     assert download.calls[-1] == "cancel"
