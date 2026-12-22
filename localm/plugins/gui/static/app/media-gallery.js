@@ -468,6 +468,7 @@ export function musicPreview(item, ctx) {
       player.controls = true;
       player.autoplay = true;
       player.dataset.url = url;
+      player.dataset.downloadName = item.name;
       _cardURLs.add(url);
       player.className = "audio-inline";
       player.onclick = (ev) => ev.stopPropagation();
@@ -520,6 +521,7 @@ export function playerDetail(tag, whatKey) {
     const player = document.createElement(tag);
     player.controls = true;
     player.style.width = "100%";
+    player.dataset.downloadName = item.name;
     ctx.reportMediaLoadFailure(player, what);
     fetchImageURL(`/api/${ctx.slug}/file/${encodeURIComponent(item.name)}`)
       .then((url) => {

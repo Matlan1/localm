@@ -196,6 +196,8 @@ _KERNEL_ROUTES = {
     # routes/admin.py
     ("api", "POST", "/v1/server/shutdown"): ("scope:config:write",),
     ("api", "POST", "/v1/server/restart"): ("scope:config:write",),
+    ("api", "GET", "/v1/server/saving"): ("auth",),
+    ("api", "POST", "/v1/server/saving/cancel"): ("scope:config:write",),
     ("api", "GET", "/v1/server/stall-stacks"): ("scope:admin",),
     ("api", "POST", "/api/bug-report"): ("scope:config:write",),
     ("api", "POST", "/api/feedback"): ("scope:config:write",),

@@ -1016,6 +1016,14 @@ from instead.
 
 Scope: `config:write`.
 
+`GET /v1/server/saving` (any valid key) answers `{"count": n, "failed": k}`:
+the files localm's app window is writing right now and how many writes have failed
+since the server started. A caller with `config:write` also gets `files`, their
+names. `POST /v1/server/saving/cancel` cancels those writes, removes the partial
+files and answers `{"count": n}`, the ones still being written. Without an app
+window both counts are 0. The GUI and `localm stop` look here before they stop,
+restart or update; the restart and shutdown routes do not wait by themselves.
+
 `POST /v1/server/restart` unloads every resident model, waits for the freed
 VRAM to actually be reclaimed, then restarts the process in place on the
 same port (a fresh model load right after re-exec would otherwise race the
