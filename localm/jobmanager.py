@@ -1026,8 +1026,8 @@ def _terminate_process_tree(proc, *, grace: float = _CHILD_GRACE_S) -> None:
     The tree half is BEST-EFFORT:
 
     * Windows uses ``taskkill /F /T``, which walks the child tree.
-    * POSIX walks the tree with psutil, which is an OPTIONAL dependency. Without
-      it only the direct child is reached, and that limit is LOGGED.
+    * POSIX walks the tree with psutil. Without it (a broken install) only the
+      direct child is reached, and that limit is LOGGED.
 
     Sets no start_new_session/creationflags on the Popen itself, so signal
     delivery for existing jobs is unchanged."""

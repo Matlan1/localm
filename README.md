@@ -209,7 +209,7 @@ A pip extra and a plugin install are two separate steps. The extra installs a pl
 | `audio` | Audio multimodal input (`soundfile`) |
 | `rag` | Kept for existing installs (`pypdf` is part of the core install) |
 | `voice` | Whisper speech-to-text for the GUI mic (`faster-whisper` and `av`, CPU, no torch) |
-| `monitor` | Live hardware monitor in the GUI status bar (`psutil`) |
+| `monitor` | Live hardware monitor in the GUI status bar (`psutil`, which every install has) |
 | `grammar` | Grammar-constrained decoding for HuggingFace models (`xgrammar`, layers on `[gpu]`) |
 | `exllama` | ExLlama runtimes for EXL2 / EXL3 models (`exllamav3`, `exllamav2`; Linux with an NVIDIA GPU and the CUDA toolkit); used with `hf` |
 | `cpu` | Explicit CPU-only marker (empty; core already runs GGUF on CPU) |

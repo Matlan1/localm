@@ -47,6 +47,10 @@ dependencies = [
     # The updater's dependency step runs the uv this package installs into the
     # venv (localm.uv_tool.bundled_uv), found without PATH.
     "uv>=0.13.6",
+    # Reads another process's environment on Windows, Linux and macOS: the coder
+    # finds what an MCP server left behind by the label it set there
+    # (localm.procs.find_labelled).
+    "psutil>=7.2.2",
     # The coder's `grep` and `search_replace` tools compile a regex the MODEL
     # supplies, so the pattern is attacker-influenced and a nested quantifier
     # costs time that doubles per input character. stdlib `re` cannot be

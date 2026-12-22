@@ -630,8 +630,8 @@ def kill_pid(pid: int, *, timeout: float = STOP_TIMEOUT_S,
     otherwise nothing is signalled and the result is whether the pid is gone."""
     if not isinstance(pid, int) or pid <= 0 or not pid_alive(pid):
         return True
-    # Imported before the try below, not inside it: psutil is an optional extra,
-    # and an ImportError inside that block leaves the name unbound while the
+    # Imported before the try below, not inside it: psutil may be missing from a
+    # broken install, and an ImportError inside that block leaves the name unbound while the
     # `except psutil.NoSuchProcess` clause still has to evaluate it, raising
     # UnboundLocalError out of a function documented to never raise. See
     # test_kill_pid_without_psutil_does_not_raise.
