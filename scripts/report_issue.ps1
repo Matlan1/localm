@@ -148,8 +148,26 @@ function Get-NetMode {
   return @($m, '')
 }
 
+# The Anthropic and OpenAI keys in the environment and in the data dir's
+# model_source_credentials.json, longest first, those of 8 characters or more.
+function Get-SavedKeys {
+  $found = @($env:ANTHROPIC_API_KEY, $env:OPENAI_API_KEY)
+  try {
+    $path = Join-Path (Get-LocalmHome) 'model_source_credentials.json'
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+      $data = Get-Content -LiteralPath $path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+      $found += @($data.anthropic_api_key, $data.openai_api_key)
+    }
+  } catch {
+    Write-Warning 'The saved API keys could not be read, so they are not removed from this report.'
+  }
+  return @($found | Where-Object { $_ -is [string] } | ForEach-Object { $_.Trim() } |
+    Where-Object { $_.Length -ge 8 } | Sort-Object -Property Length -Descending)
+}
+
 function Scrub([string]$t) {
   if (-not $t) { return $t }
+  foreach ($k in $savedKeys) { $t = $t.Replace($k, '<redacted>') }
   # Mirror scripts/report_issue.py scrub() / localm/bugreport/scrub.py _scrub_secrets: strip
   # the account name from any home path AND obvious credentials, so nothing this
   # reporter files carries a username or a pasted secret. Every strip the Python
@@ -214,6 +232,9 @@ function Scrub([string]$t) {
   }
   return $t
 }
+
+# What Scrub removes before every other rule.
+$savedKeys = Get-SavedKeys
 
 Write-Host ''
 Write-Host '  LocaLM - report a problem (PowerShell fallback; no Python found)'

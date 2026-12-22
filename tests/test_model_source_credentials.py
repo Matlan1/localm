@@ -40,6 +40,8 @@ def app_env(tmp_path, monkeypatch):
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.delenv("CIVITAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("LOCALM_HOME", str(home))
     monkeypatch.setattr(cfg, "HOME_DIR", home)
     monkeypatch.setattr(cfg, "MODELS_DIR", home / "models")
@@ -74,6 +76,8 @@ def isolated_home(tmp_path, monkeypatch):
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.delenv("CIVITAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("LOCALM_HOME", str(home))
     monkeypatch.setattr(cfg, "HOME_DIR", home)
     monkeypatch.setattr(cfg, "MODELS_DIR", home / "models")
@@ -526,6 +530,8 @@ def open_client(monkeypatch):
     PATCH /v1/config requires when no key is configured."""
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.delenv("CIVITAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("LOCALM_REQUIRE_AUTH", raising=False)
     app = create_app(None)
     with TestClient(app, headers={
@@ -933,3 +939,63 @@ def test_set_credentials_still_updates_a_valid_object_store(isolated_home):
     assert get_hf_token() == "hf_new"
     assert json.loads(credentials_path().read_text(encoding="utf-8")) == {
         "civitai_api_key": "civ_1", "hf_token": "hf_new"}
+
+# --------------------------------------------------------------------------- #
+#  Anthropic and OpenAI keys                                                  #
+# --------------------------------------------------------------------------- #
+
+PROVIDER_KEYS = [("anthropic_api_key", "ANTHROPIC_API_KEY"),
+                 ("openai_api_key", "OPENAI_API_KEY")]
+
+
+@pytest.mark.parametrize("key,env_name", PROVIDER_KEYS)
+def test_provider_keys_stored_then_env(isolated_home, monkeypatch, key, env_name):
+    from localm.model_source_credentials import get_credential, set_credentials
+    monkeypatch.setenv(env_name, "sk-test-from-env")
+    assert get_credential(key) == "sk-test-from-env"
+    set_credentials({key: "sk-test-stored"})
+    assert get_credential(key) == "sk-test-stored"
+    set_credentials({key: ""})
+    assert get_credential(key) == "sk-test-from-env"
+
+
+@pytest.mark.parametrize("key,env_name", PROVIDER_KEYS)
+@pytest.mark.parametrize("bad", ["sk-test-CANARY with space", "sk-test-CANARY\nsecond",
+                                 "sk-test-CANARY\u2013dash", "sk-test-CANARY\x00"])
+def test_provider_key_with_space_newline_or_non_ascii_refused(isolated_home, key, env_name, bad):
+    from localm.model_source_credentials import get_credential, set_credentials
+    with pytest.raises(ValueError) as caught:
+        set_credentials({key: bad})
+    assert "without spaces" in str(caught.value)
+    assert "CANARY" not in str(caught.value)
+    assert get_credential(key) is None
+
+
+def test_the_shape_check_applies_to_the_provider_keys_only(isolated_home):
+    from localm.model_source_credentials import get_credential, set_credentials
+    set_credentials({"hf_token": "hf with space"})
+    assert get_credential("hf_token") == "hf with space"
+
+
+def test_unreadable_store_behaves_as_for_hf_token_for_a_provider_key(isolated_home, monkeypatch):
+    from localm.model_source_credentials import (credentials_path, get_credential,
+                                                 set_credentials)
+    from localm.storekit import ConfigUnreadable
+    credentials_path().parent.mkdir(parents=True, exist_ok=True)
+    credentials_path().write_text("[]", encoding="utf-8")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-from-env")
+    assert get_credential("openai_api_key") == "sk-test-from-env"
+    with pytest.raises(ConfigUnreadable):
+        set_credentials({"openai_api_key": "sk-test-new"})
+    assert credentials_path().read_text(encoding="utf-8") == "[]"
+
+
+def test_set_credentials_warns_when_the_file_is_not_owner_only(isolated_home, monkeypatch):
+    from localm import storekit
+    from localm.model_source_credentials import set_credentials
+    assert set_credentials({"openai_api_key": "sk-test-one"}) == []
+    monkeypatch.setattr(storekit, "is_owner_only", lambda path: False)
+    warnings = set_credentials({"openai_api_key": "sk-test-two"})
+    assert len(warnings) == 1
+    assert "model_source_credentials.json" in warnings[0]
+    assert "sk-test-two" not in warnings[0]

@@ -1072,7 +1072,8 @@ the calls of a message in a tool-call section (Kimi K2, Kimi-Linear), `gemma4` f
 that template has a reasoning block; `null` when it cannot tell).
 PATCH ignores those twelve (and `warnings`), so a client can send back what it read, and returns
 the full merged config; a non-owner caller gets neither the owner-only keys nor
-their values. `hf_token` and `civitai_api_key` are kept in a separate owner-only
+their values. `hf_token`, `civitai_api_key`, `anthropic_api_key` and
+`openai_api_key` are kept in a separate owner-only
 file, not in `config.json`, and are written last, so an error leaves them
 unchanged. A new `embedding_model` that names a registered model of another type
 (a chat model, for example), a GGUF file whose header marks it as another type,

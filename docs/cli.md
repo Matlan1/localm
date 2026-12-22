@@ -978,12 +978,22 @@ localm coder "make the suite pass" --until "pytest -x"       # one-shot, verifie
 localm coder --model mymodel --verify "pytest -x"            # interactive, same check per turn
 localm coder --model mymodel --seed 1234                     # reproducible sampling
 localm coder "add type hints" --cwd D:\path\to\repo --scope "src/**/*.py"   # other directory, confined file access
-localm coder "review this" --online --model gpt-4o           # OpenAI (--anthropic for Anthropic, via ANTHROPIC_API_KEY)
+localm coder "review this" --online --model gpt-4o           # OpenAI (--anthropic for Anthropic); key: see below
 localm coder --url http://localhost:11434/v1 --model llama3.2 --no-server   # any OpenAI-compatible server
 localm coder "fix the bug" --ci --output-format json         # CI: auto-approve, no colors; exit 0 done, 1 incomplete (max turns), 2 startup error
 localm coder "fix the bug" --yes --output-format jsonl     # unattended: the agent's events on stdout, one JSON object per line
 localm coder doctor --model mymodel                       # check the model server, context window, tool calls, git, verify command and MCP servers
 ```
+
+`--anthropic` and `--online` need that company's API key. Save it once, or set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` (without either, the coder asks for a key for that run when started at a terminal, and otherwise ends):
+
+```bash
+localm config anthropic_api_key              # asks for the key without showing it
+localm config openai_api_key                 # the same for OpenAI
+localm config openai_api_key ""              # removes the saved key
+```
+
+The key is kept in the data folder's `model_source_credentials.json`, limited to your account (localm warns when the folder cannot do that), and also set or removed in Settings > Plugins > Coder. A saved key is used instead of the environment variable. `localm coder doctor` says which of the two is in use. The key is never shown again, and it is sent only to that company's own address.
 
 `localm coder` and `localcoder` refuse to run (exit 1) until the coder plugin is installed and enabled: `localm plugin install coder`. The rest of the options:
 

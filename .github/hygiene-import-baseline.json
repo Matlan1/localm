@@ -66,7 +66,6 @@
     "settings_schema -> image_gen": 1,
     "settings_schema -> media": 1,
     "settings_schema -> media_workflows": 2,
-    "settings_schema -> model_source_credentials": 1,
     "settings_schema -> netname": 1,
     "settings_schema -> plugins": 2,
     "settings_schema -> rag": 1,

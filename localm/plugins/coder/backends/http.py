@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
 import requests
 
+from .. import providers
 from .base import BaseLLMBackend
 
 # Retry policy for rate limits and transient server errors (mainly relevant
@@ -85,13 +86,14 @@ class CoderServerLostError(CoderServerError, requests.exceptions.ConnectionError
     run) still recognises it."""
 
 
-def _response_detail(resp) -> str:
+def _response_detail(resp, hide_key: str = "") -> str:
     """Best-effort server-provided detail text from *resp*, or "" if none is
     extractable. Tries the FastAPI error shape (``{"detail": "..."}``) first,
     then falls back to the raw body text. Never raises: this runs on an
     already-failing response, and a parsing hiccup here must not replace a
-    real error with a confusing one. Bounded to 500 chars so a large or
-    unexpected body cannot dominate the raised message."""
+    real error with a confusing one. Every copy of *hide_key* is replaced, then
+    the text is bounded to 500 chars so a large or unexpected body cannot
+    dominate the raised message."""
     try:
         data = resp.json()
     except Exception:
@@ -99,13 +101,13 @@ def _response_detail(resp) -> str:
     if isinstance(data, dict):
         detail = data.get("detail")
         if isinstance(detail, str) and detail.strip():
-            return detail.strip()[:500]
+            return _without_key(detail.strip(), hide_key)[:500]
     try:
         text = resp.text
     except Exception:
         return ""
     if isinstance(text, str) and text.strip():
-        return text.strip()[:500]
+        return _without_key(text.strip(), hide_key)[:500]
     return ""
 
 
@@ -122,7 +124,16 @@ _LOCALM_KEY_ADVICE = (
     "variable.")
 
 
-def _raise_for_status(resp, auth_advice: str = _LOCALM_KEY_ADVICE) -> None:
+def _without_key(text: str, key: str) -> str:
+    """*text* with every copy of *key* replaced; *text* itself for a blank or
+    placeholder key."""
+    if not key or key == "localm":
+        return text
+    return text.replace(key, "<redacted>")
+
+
+def _raise_for_status(resp, auth_advice: str = _LOCALM_KEY_ADVICE,
+                      hide_key: str = "") -> None:
     """Turn a 401/403 into a CoderAuthError whose message ends with
     *auth_advice* (how to supply the key this server wants; localm's own key
     advice by default). Any other non-2xx response with server-provided detail
@@ -135,7 +146,7 @@ def _raise_for_status(resp, auth_advice: str = _LOCALM_KEY_ADVICE) -> None:
             f"{auth_advice}")
     if resp.status_code < 400:
         return
-    detail = _response_detail(resp)
+    detail = _response_detail(resp, hide_key)
     if detail:
         raise CoderServerError(
             f"HTTP {resp.status_code} error from {resp.url}: {detail}",
@@ -562,7 +573,8 @@ class HTTPBackend(BaseLLMBackend):
     model:
         Model identifier to pass in the request body.
     api_key:
-        Bearer token (use ``"localm"`` or any placeholder for local servers).
+        Bearer token (use ``"localm"`` or any placeholder for local servers), or
+        a function returning it, called for every request.
     timeout:
         Per-request timeout in seconds.
     extra_params:
@@ -733,7 +745,7 @@ class HTTPBackend(BaseLLMBackend):
         self,
         base_url: str,
         model: str,
-        api_key: str = "localm",
+        api_key: str | Callable[[], str] = "localm",
         timeout: int = 300,
         native_tools: bool = False,
         anthropic: bool = False,
@@ -754,6 +766,8 @@ class HTTPBackend(BaseLLMBackend):
         self._base_url     = base_url.rstrip("/")
         self._model        = model
         self._api_key      = api_key
+        # The key of the latest request, removed from text the server sends back.
+        self._sent_key     = ""
         self._timeout      = timeout
         self._extra        = extra_params
         # Routes every request through netpolicy's IP-pinned transport instead
@@ -1266,7 +1280,7 @@ class HTTPBackend(BaseLLMBackend):
                 "but may not load models: switching models needs the models:write "
                 "scope. Use the owner key (`localm key show --reveal`) or a key "
                 "minted with models:write.")
-        _raise_for_status(resp, self._auth_advice())
+        _raise_for_status(resp, self._auth_advice(), self._sent_key)
         from localm.jsonreply import response_json
         body = response_json(resp)
         return body if isinstance(body, dict) else {}
@@ -1277,12 +1291,24 @@ class HTTPBackend(BaseLLMBackend):
 
     def _auth_advice(self) -> str:
         """How to supply the key this backend's server wants, for an auth error."""
-        if self.anthropic:
-            return ("Set the ANTHROPIC_API_KEY environment variable to a valid "
-                    "Anthropic API key.")
-        if self._base_url == OPENAI_BASE_URL:
-            return ("Set the OPENAI_API_KEY environment variable to a valid "
-                    "OpenAI API key.")
+        provider = providers.by_base_url(self._base_url)
+        if provider is None and self.anthropic:
+            provider = providers.PROVIDERS["anthropic"]
+        if provider is not None:
+            from localm.model_source_credentials import env_name
+            variable = env_name(provider.credential_key)
+            if callable(self._api_key):
+                from localm.model_source_credentials import (credentials_path,
+                                                             get_credential_source)
+                if get_credential_source(provider.credential_key) == "unreadable":
+                    return (f"The saved keys cannot be used: {credentials_path().name} "
+                            "cannot be read. Repair or remove that file, or set the "
+                            f"{variable} environment variable.")
+                return (f"Save a valid key with `localm config "
+                        f"{provider.credential_key}`, or set the {variable} "
+                        "environment variable.")
+            return (f"Set the {variable} environment variable to a valid "
+                    f"{provider.label} API key.")
         if self._is_local_server:
             return _LOCALM_KEY_ADVICE
         return ("Pass the key this server expects with `--api-key <key>` or set "
@@ -1445,17 +1471,59 @@ class HTTPBackend(BaseLLMBackend):
 
     # ------------------------------------------------------------------ #
 
+    def _current_key(self) -> str:
+        """The key to send now. For a provider's base URL it is stripped, and
+        raises CoderAuthError when there is none or it is not one printable
+        ASCII word; the message never contains it."""
+        key = self._api_key() if callable(self._api_key) else self._api_key
+        provider = providers.by_base_url(self._base_url)
+        if provider is None:
+            return key
+        from localm.model_source_credentials import provider_key_problem
+        key = (key or "").strip()
+        if not key:
+            raise CoderAuthError(f"No {provider.label} API key. {self._auth_advice()}")
+        problem = provider_key_problem(key)
+        if problem:
+            raise CoderAuthError(
+                f"The {provider.label} API key cannot be used: {problem}. "
+                f"{self._auth_advice()}")
+        return key
+
+    def require_key(self) -> None:
+        """Raise CoderAuthError when this backend is on a provider's base URL
+        and has no usable key; otherwise do nothing."""
+        self._current_key()
+
+    def provider_key_source(self) -> Optional[tuple]:
+        """``(provider, source)`` for a backend on a provider's base URL, else
+        None. *source* is "saved", "env", "session" (a key given to this
+        backend), "unreadable" (the store file cannot be read) or None."""
+        provider = providers.by_base_url(self._base_url)
+        if provider is None:
+            return None
+        if callable(self._api_key):
+            from localm.model_source_credentials import get_credential_source
+            source = get_credential_source(provider.credential_key)
+            return provider, "saved" if source == "stored" else source
+        return provider, "session" if str(self._api_key or "").strip() else None
+
     def _headers(self) -> dict:
+        key = self._current_key()
+        self._sent_key = key
+        if key != "localm":
+            from localm.model_source_credentials import remember_secret
+            remember_secret(key)
         if self.anthropic:
             # Anthropic Messages API auth: x-api-key + anthropic-version,
             # never a Bearer Authorization header.
             return {
-                "x-api-key": self._api_key,
+                "x-api-key": key,
                 "anthropic-version": self._ANTHROPIC_VERSION,
                 "Content-Type": "application/json",
             }
         headers = {
-            "Authorization": f"Bearer {self._api_key}",
+            "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
             "X-Client-Id": "coder",
         }
@@ -1628,7 +1696,7 @@ class HTTPBackend(BaseLLMBackend):
             retry_503=not self._is_local_server,
             pinned=self._pinned,
         )
-        _raise_for_status(resp, self._auth_advice())
+        _raise_for_status(resp, self._auth_advice(), self._sent_key)
         self._note_routing(getattr(resp, "headers", None))
         self.last_reply_compacted = (
             _header(getattr(resp, "headers", None), "X-Localm-Context-Compacted") == "1")
@@ -1697,7 +1765,7 @@ class HTTPBackend(BaseLLMBackend):
             retry_503=not self._is_local_server,
             pinned=self._pinned,
         ) as resp:
-            _raise_for_status(resp, self._auth_advice())
+            _raise_for_status(resp, self._auth_advice(), self._sent_key)
             headers = getattr(resp, "headers", None)
             if _header(headers, "X-Localm-Context-Compacted") == "1":
                 self.last_reply_compacted = True
@@ -1736,6 +1804,7 @@ class HTTPBackend(BaseLLMBackend):
                 failure = chunk.get("error")
                 if failure:
                     detail = failure.get("message") if isinstance(failure, dict) else failure
+                    detail = _without_key(str(detail), self._sent_key)
                     raise CoderServerError(
                         f"The server at {self._chat_url()} reported an error in the reply, "
                         f"so it was not finished: {detail or 'no reason given'}")
@@ -1828,7 +1897,7 @@ class HTTPBackend(BaseLLMBackend):
             retry_503=not self._is_local_server,
             pinned=self._pinned,
         ) as resp:
-            _raise_for_status(resp, self._auth_advice())
+            _raise_for_status(resp, self._auth_advice(), self._sent_key)
             done = False
             for line in _guarded_lines(resp, self._chat_url()):
                 if not line:
@@ -1910,31 +1979,53 @@ def make_localm_backend(model: str, port: int = 8642, *, host: str = "",
                        localm_server=True, **kw)
 
 
-OPENAI_BASE_URL = "https://api.openai.com/v1"
-ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1"
+OPENAI_BASE_URL = providers.PROVIDERS["openai"].base_url
+ANTHROPIC_BASE_URL = providers.PROVIDERS["anthropic"].base_url
 
 
-def make_openai_backend(model: str = "gpt-4o", **kw) -> HTTPBackend:
-    """OpenAI backend. Subject to the off-machine gate (see HTTPBackend)."""
-    key = os.environ.get("OPENAI_API_KEY", "")
-    return HTTPBackend(OPENAI_BASE_URL, model, api_key=key, native_tools=True, **kw)
+def _provider_key(name: str, api_key) -> str | Callable[[], str]:
+    """*api_key*, or with None the provider's environment variable as it is."""
+    if api_key is not None:
+        return api_key
+    from localm.model_source_credentials import env_name
+    return os.environ.get(env_name(providers.PROVIDERS[name].credential_key), "")
 
 
-def make_anthropic_backend(model: str = "claude-opus-4-5", **kw) -> HTTPBackend:
+def make_openai_backend(model: Optional[str] = None, *,
+                        api_key: str | Callable[[], str] | None = None,
+                        native_tools: bool = True, **kw) -> HTTPBackend:
+    """OpenAI backend. Subject to the off-machine gate (see HTTPBackend).
+
+    *model* None is the provider's default model. *api_key* is the key or a
+    function returning it (``providers.saved_key``); None reads
+    ``OPENAI_API_KEY``."""
+    provider = providers.PROVIDERS["openai"]
+    return HTTPBackend(provider.base_url, model or provider.default_model,
+                       api_key=_provider_key("openai", api_key),
+                       native_tools=native_tools, **kw)
+
+
+def make_anthropic_backend(model: Optional[str] = None, *,
+                           api_key: str | Callable[[], str] | None = None,
+                           native_tools: bool = True, **kw) -> HTTPBackend:
     """
     Anthropic Messages API backend.
 
-    Posts to ``https://api.anthropic.com/v1/messages`` with an ``x-api-key``
-    header and an ``anthropic-version`` header (NOT a Bearer ``Authorization``
-    header against ``/chat/completions``). The OpenAI-style message list is
-    translated to the Messages request/response shape in HTTPBackend.
+    Posts to the provider's ``/messages`` with an ``x-api-key`` header and an
+    ``anthropic-version`` header (NOT a Bearer ``Authorization`` header against
+    ``/chat/completions``). The OpenAI-style message list is translated to the
+    Messages request/response shape in HTTPBackend.
+
+    *model* None is the provider's default model. *api_key* is the key or a
+    function returning it (``providers.saved_key``); None reads
+    ``ANTHROPIC_API_KEY``.
     """
-    key = os.environ.get("ANTHROPIC_API_KEY", "")
+    provider = providers.PROVIDERS["anthropic"]
     return HTTPBackend(
-        ANTHROPIC_BASE_URL,
-        model,
-        api_key=key,
+        provider.base_url,
+        model or provider.default_model,
+        api_key=_provider_key("anthropic", api_key),
         anthropic=True,
-        native_tools=True,
+        native_tools=native_tools,
         **kw,
     )

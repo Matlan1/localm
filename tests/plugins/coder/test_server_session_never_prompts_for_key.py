@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import getpass
 import json
+import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -73,9 +74,26 @@ def console(monkeypatch):
         return GOOD_KEY
 
     monkeypatch.setattr(getpass, "getpass", fake_getpass)
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("localm.bugreport.stdin_is_interactive", lambda: True)
     monkeypatch.delenv("CI", raising=False)
     return prompts
+
+
+def test_input_from_the_null_device_is_not_asked_for_a_key(tmp_path, stub, monkeypatch):
+    url, hits = stub
+    prompts: list[str] = []
+    monkeypatch.setattr(getpass, "getpass",
+                        lambda prompt="": prompts.append(prompt) or GOOD_KEY)
+    monkeypatch.delenv("CI", raising=False)
+    agent = _agent(tmp_path, url)
+
+    with open(os.devnull) as null:
+        monkeypatch.setattr(sys, "stdin", null)
+        with pytest.raises(CoderAuthError):
+            agent._call_llm([{"role": "user", "content": "hi"}], interactive=False)
+
+    assert prompts == []
+    assert len(hits) == 1
 
 
 def test_a_server_session_fails_the_turn_without_prompting(tmp_path, stub, console):

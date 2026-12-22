@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Owner-only credential store for optional third-party model-source tokens
-(Hugging Face, CivitAI).
+"""Owner-only credential store for optional third-party tokens and API keys
+(Hugging Face, CivitAI, Anthropic, OpenAI).
 
 Values never live in config.json: PATCH /v1/config and `localm config` both
 intercept these keys before they reach validate_update/update_config and route
@@ -22,14 +22,20 @@ from typing import Optional
 # auth.py's _KEYSTORE_LOCK does for the keystore.
 _CRED_LOCK = threading.Lock()
 
-# key -> the env var huggingface_hub / CivitAI tooling already recognizes, so a
-# value a user has set for other tools is picked up here for free.
+# key -> the env var the service's own tooling already recognizes, so a value a
+# user has set for other tools is picked up here for free.
 _ENV_FALLBACK = {
     "hf_token": "HF_TOKEN",
     "civitai_api_key": "CIVITAI_API_KEY",
+    "anthropic_api_key": "ANTHROPIC_API_KEY",
+    "openai_api_key": "OPENAI_API_KEY",
 }
 
 CREDENTIAL_KEYS = frozenset(_ENV_FALLBACK)
+
+# The API keys of online model providers. Each is printable ASCII without
+# spaces (see provider_key_problem).
+PROVIDER_CREDENTIAL_KEYS = frozenset({"anthropic_api_key", "openai_api_key"})
 
 _MAX_CREDENTIAL_LEN = 4096
 
@@ -126,21 +132,80 @@ def get_civitai_api_key() -> Optional[str]:
     return get_credential("civitai_api_key")
 
 
+# Shortest value removed from text: a shorter one would mangle ordinary words.
+_MIN_SECRET_LEN = 8
+_held_secrets: set = set()
+_held_secrets_lock = threading.Lock()
+# Set once the warning about an unreadable store file has been logged.
+_unreadable_warned = False
+
+
+def remember_secret(value) -> None:
+    """Have ``known_secrets`` return *value* for as long as this process runs.
+    Ignores None and a value under 8 characters. Thread-safe."""
+    text = str(value or "").strip()
+    if len(text) >= _MIN_SECRET_LEN:
+        with _held_secrets_lock:
+            _held_secrets.add(text)
+
+
+def known_secrets() -> list:
+    """Every provider API key this process can name, to remove from text that
+    leaves it: the remembered ones, and the saved and environment Anthropic and
+    OpenAI keys. Longest first. A saved key in an unreadable store file is not
+    included."""
+    global _unreadable_warned
+    with _held_secrets_lock:
+        found = set(_held_secrets)
+    if (not _unreadable_warned
+            and get_credential_source("openai_api_key") == "unreadable"):
+        _unreadable_warned = True
+        from localm.debuglog import logger
+        logger.warning("%s cannot be read, so the keys saved in it are not removed "
+                       "from reports", credentials_path().name)
+    for key in PROVIDER_CREDENTIAL_KEYS:
+        for value in (get_credential(key), os.environ.get(_ENV_FALLBACK[key])):
+            text = str(value or "").strip()
+            if len(text) >= _MIN_SECRET_LEN:
+                found.add(text)
+    return sorted(found, key=len, reverse=True)
+
+
+def env_name(key: str) -> Optional[str]:
+    """The environment variable read for credential *key* when none is saved."""
+    return _ENV_FALLBACK.get(key)
+
+
+def provider_key_problem(value: str) -> Optional[str]:
+    """Why *value* cannot be a provider API key, or None when it can: it must be
+    printable ASCII (0x21 to 0x7E), so no space, line break or other character.
+    The text never contains *value*. See
+    test_an_environment_key_with_a_newline_is_refused_without_being_printed."""
+    if all("!" <= c <= "~" for c in value):
+        return None
+    return "an API key holds printable ASCII characters only, without spaces"
+
+
 def validate_credential_updates(updates: dict) -> dict:
     """Check *updates* (a subset of CREDENTIAL_KEYS -> str | None) without
     writing anything. Returns ``{key: value}`` with each value stripped, where
     ``""`` means clear that key. Raises ValueError on an unknown key, a
-    non-string value, or a value longer than the length cap."""
+    non-string value, a value longer than the length cap, or a provider API key
+    ``provider_key_problem`` refuses. No message contains a value."""
     checked: dict = {}
     for key, value in updates.items():
         if key not in CREDENTIAL_KEYS:
             raise ValueError(f"unknown credential key: {key!r}")
         if value is not None and not isinstance(value, str):
-            raise ValueError(f"{key}: expected a string, got {value!r}")
+            raise ValueError(f"{key}: expected a string, got {type(value).__name__}")
         s = (value or "").strip()
         if len(s) > _MAX_CREDENTIAL_LEN:
             raise ValueError(
                 f"{key}: too long ({len(s)} characters, max {_MAX_CREDENTIAL_LEN})")
+        if key in PROVIDER_CREDENTIAL_KEYS:
+            problem = provider_key_problem(s)
+            if problem:
+                raise ValueError(f"{key}: {problem}")
         checked[key] = s
     return checked
 
@@ -163,15 +228,18 @@ def check_credentials_readable() -> None:
         raise _unreadable_store_error(credentials_path())
 
 
-def set_credentials(updates: dict) -> None:
+def set_credentials(updates: dict) -> list[str]:
     """Apply *updates* (a subset of CREDENTIAL_KEYS -> str | None) as one
     read-modify-write. A blank or None value clears that key. Raises
     ValueError (see validate_credential_updates) before anything is written,
     and ``storekit.ConfigUnreadable``, writing nothing, if the store file exists
-    but could not be read or does not hold a JSON object."""
+    but could not be read or does not hold a JSON object.
+
+    Returns warnings for the caller to show: one when the file written could
+    not be limited to the current user, else an empty list."""
     checked = validate_credential_updates(updates)
     from localm.config import ensure_dirs
-    from localm.storekit import store_lock
+    from localm.storekit import is_owner_only, store_lock
     ensure_dirs()
     path = credentials_path()
     with _CRED_LOCK, store_lock(path):
@@ -184,3 +252,7 @@ def set_credentials(updates: dict) -> None:
             else:
                 records.pop(key, None)
         _write_all(records)
+        if is_owner_only(path) is False:
+            return [f"{path.name} could not be limited to your account, so other "
+                    "users of this computer may be able to read it."]
+    return []

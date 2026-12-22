@@ -176,9 +176,11 @@ def bash_reads(corpus, tmp_path_factory):
     if not bash or not bash_has("perl"):
         pytest.skip("needs bash with perl (on Windows, Git for Windows' bash)")
     text = (_REPO / "report-issue.sh").read_text(encoding="utf-8")
-    start = text.index("ri_home_cfg() {")
+    home_start = text.index("ri_home_cfg() {")
+    home_cfg = text[home_start:text.index("\n}\n", home_start) + 3]
+    start = text.index("ri_cfg_string() {")
     mode_start = text.index("ri_net_mode() {")
-    func = text[start:text.index("\n}\n", mode_start) + 3]
+    func = home_cfg + text[start:text.index("\n}\n", mode_start) + 3]
     work = tmp_path_factory.mktemp("sh-netmode")
     lines = ["unset LOCALM_NET_MODE", func]
     for name, d in corpus.items():

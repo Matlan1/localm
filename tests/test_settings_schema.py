@@ -15,7 +15,8 @@ from localm.config import DEFAULT_CONFIG
 # the safety backstop - a caller that ever reaches validate_update with one of
 # these keys (the intended interception skipped) gets a loud "unknown config
 # key" error instead of a silent write into config.json.
-SCHEMA_ONLY_CREDENTIAL_KEYS = {"hf_token", "civitai_api_key"}
+SCHEMA_ONLY_CREDENTIAL_KEYS = {"hf_token", "civitai_api_key",
+                               "anthropic_api_key", "openai_api_key"}
 
 
 def test_schema_matches_config_keys_exactly():
@@ -294,7 +295,8 @@ NETWORK_BIND_OWNER_KEYS = {"bind_host", "tls_enabled", "tls_cert", "tls_key"}
 # names where an outbound Bearer credential goes, the same "where does data
 # go" boundary as OUTBOUND_OWNER_KEYS above. Schema-only - see
 # SCHEMA_ONLY_CREDENTIAL_KEYS.
-MODEL_SOURCE_CREDENTIAL_KEYS = {"hf_token", "civitai_api_key"}
+MODEL_SOURCE_CREDENTIAL_KEYS = {"hf_token", "civitai_api_key",
+                                "anthropic_api_key", "openai_api_key"}
 
 # Whether the Prometheus /metrics endpoint is served: it exposes operational
 # figures, so only the owner may switch it on.

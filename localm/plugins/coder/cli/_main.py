@@ -46,6 +46,7 @@ from ..backends.http import (
     CoderAuthError,
     CoderServerError,
 )
+from ..providers import PROVIDERS, saved_key
 from ..agent.checkpoint import STATE_FINISHED, describe_saved_session
 from ..audit import SessionMode
 from ..privacy import (
@@ -233,9 +234,11 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
                   "use this flag with --url for servers that support it, e.g. Ollama)."
               ))
 @click.option("--online", "provider", flag_value="openai",  default=None,
-              help="Use OpenAI API instead of local model.")
+              help=("Use OpenAI's API instead of a local model, with the key saved "
+                    "by `localm config openai_api_key` or in OPENAI_API_KEY."))
 @click.option("--anthropic",        "provider", flag_value="anthropic",
-              help="Use Anthropic API (via ANTHROPIC_API_KEY).")
+              help=("Use Anthropic's API, with the key saved by `localm config "
+                    "anthropic_api_key` or in ANTHROPIC_API_KEY."))
 @click.option("--ci",               is_flag=True,
               help=(
                   "CI mode: auto-approve all, no colors, structured exit codes. "
@@ -750,7 +753,8 @@ def _run_doctor(work_dir: Path, model, url, api_key, native_tools, port,
     session_mode = session_mode or SessionMode.PRIVACY
     _warn_if_url_leaves_machine(session_mode, provider, url)
     backend = _build_backend(
-        provider, url, model or "localm", api_key, native_tools, port, False,
+        provider, url, model or (None if provider else "localm"), api_key,
+        native_tools, port, False,
         False, work_dir, False, probe_only=True,
         machine_output=(output_format or "text").lower() in ("json", "jsonl"),
         session_mode=session_mode, check_registered=bool(model))
@@ -1366,20 +1370,24 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
         click.get_current_context().get_parameter_source("api_key")
         != ParameterSource.DEFAULT)
 
-    if provider == "openai":
-        if not model:
-            model = "gpt-4o"
-        backend = make_openai_backend(
-            model=model, gate_mode=_gate_mode(session_mode),
-            user_typed_remote=True)
-
-    elif provider == "anthropic":
-        if not model:
-            model = "claude-opus-4-5"
-        # Anthropic Messages API (x-api-key + anthropic-version + /v1/messages).
-        backend = make_anthropic_backend(
-            model=model, gate_mode=_gate_mode(session_mode),
-            user_typed_remote=True)
+    if provider in PROVIDERS:
+        # The provider's own API, with the saved key (else its env variable).
+        factory = (make_openai_backend if provider == "openai"
+                   else make_anthropic_backend)
+        model = model or PROVIDERS[provider].default_model
+        backend = factory(
+            model=model, api_key=saved_key(provider),
+            gate_mode=_gate_mode(session_mode), user_typed_remote=True)
+        if not probe_only:
+            try:
+                backend.require_key()
+            except CoderAuthError as e:
+                # At a terminal the first request asks for a key instead.
+                import os
+                from localm.bugreport import stdin_is_interactive
+                if ci or os.environ.get("CI") or not stdin_is_interactive():
+                    print_error(str(e))
+                    sys.exit(2 if ci else 1)
 
     elif url:
         # Explicit URL - no server management
