@@ -553,7 +553,9 @@ def _start_coder(tmp_path):
 def test_a_coder_that_exits_ends_what_was_left(tmp_path):
     spec_file = tmp_path / "spec.json"
     spec_file.write_text(json.dumps(_spec(tmp_path)), encoding="utf-8")
-    code = CODER.split("while not any")[0]      # calls the tool, then ends
+    # Calls the tool, waits until what was left behind has said who it is, then ends.
+    code = CODER.split("while not any")[0] + (
+        'while not (state / "left").exists():\n    time.sleep(0.05)\n')
     left = None
     try:
         with open(tmp_path / "coder.log", "wb") as log:
