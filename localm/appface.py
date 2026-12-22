@@ -333,15 +333,9 @@ _WINDOW_INTERRUPT = {
 
 
 def route_window_interrupt(handler: Callable) -> str:
-    """Keep the app window's library from turning Ctrl+C into a request to close
-    the window.
-
-    pywebview takes SIGINT when it creates the window. After this, the Windows
-    and Linux backends install *handler* instead, and the macOS backend installs
-    nothing, leaving SIGINT as it was. Returns "" when that is in place, and a
-    short reason, with nothing changed, when the library is missing or its
-    Ctrl+C code is not the expected one. Never raises. Call before
-    webview.start(), on the thread that imports the backend."""
+    """Make pywebview's backend install *handler* for Ctrl+C (macOS: nothing)
+    instead of closing the window. Returns "", or why nothing was changed; never
+    raises. Call before webview.start(), on the thread that imports it."""
     try:
         name, line = _WINDOW_INTERRUPT.get(sys.platform, _WINDOW_INTERRUPT["linux"])
         backend: Any = importlib.import_module(name)

@@ -1359,45 +1359,57 @@ def ctrl_c_saving_message(names: list) -> str:
 
 #: A press this soon after the one that was acted on counts as that press.
 _SAME_PRESS_S = 1.0
-#: Seconds between two looks of the thread that stops the server or waits for a
-#: save.
+#: Seconds between two looks while stopping or waiting for a save.
 _CTRL_C_POLL_S = 0.2
+#: Seconds for a forced exit's whole cleanup, and per step before the next.
+_END_NOW_S, _END_NOW_STEP_S = 3.0, 0.6
 
 
 def _end_now() -> None:
-    """End this process without the rest of the stop: clear the crash marker,
-    end the child processes, the ComfyUI localm started and private media runs,
-    remove the held media, then exit."""
+    """Exit at once: clear the crash marker, end child processes, private media
+    runs and ComfyUI, remove held media, all within _END_NOW_S seconds."""
     import os
 
-    _console_close_cleanup()
     from localm.debuglog import flush_log_handlers, logger
-    try:
-        from localm.inference import http_server as hs
-        from localm.jobmanager import terminate_children_for_exit
-        from localm.media import held
-        from localm.media.comfy_client import stop_all_spawned_comfy
 
+    def media():
+        from localm.inference import http_server as hs
         hs._end_private_media_runs()
+
+    def jobs():
+        from localm.jobmanager import terminate_children_for_exit
         terminate_children_for_exit()
+
+    def comfy():
+        from localm.media.comfy_client import stop_all_spawned_comfy
         stop_all_spawned_comfy()
+
+    def held_media():
+        from localm.media import held
         held.discard_all()
-    except Exception:
-        logger.warning("gui: ending child processes at a forced stop failed",
-                       exc_info=True)
+
+    def run(step):
+        try:
+            step()
+        except Exception:
+            logger.warning("gui: a step of a forced stop failed", exc_info=True)
+
+    deadline, started = time.monotonic() + _END_NOW_S, []
+    for step in (_console_close_cleanup, media, jobs, comfy, held_media):
+        started.append(threading.Thread(target=run, args=(step,), daemon=True,
+                                        name="localm-forced-stop"))
+        started[-1].start()
+        started[-1].join(max(0.0, min(_END_NOW_STEP_S, deadline - time.monotonic())))
+    for thread in started:
+        thread.join(max(0.0, deadline - time.monotonic()))
     flush_log_handlers()
     os._exit(130)
 
 
 class _CtrlC:
-    """What each press of Ctrl+C does while the app window is up beside the
-    server running on *server_thread*.
-
-    Nothing being saved: the server stops as on SIGTERM. A file being saved: the
-    message of ctrl_c_saving_message is printed, the server stops once the save
-    is done, and stays running when it fails; a further press cancels the save
-    and stops. A press while stopping ends the process. A press within a second
-    of the one acted on does nothing."""
+    """Ctrl+C beside the app window. No save: stop as on SIGTERM. Saving: say
+    so, stop once saved, stay on failure; a later press quits anyway. While
+    stopping, a later press ends the process."""
 
     def __init__(self, server_thread: threading.Thread, *, end_now=_end_now,
                  clock=time.monotonic):
@@ -1444,8 +1456,7 @@ class _CtrlC:
         console.print(f"[dim]{escape(text)}[/dim]", soft_wrap=True)
 
     def _stop(self) -> None:
-        """Announce, then ask the server to stop until its thread has ended; a
-        server that has not begun serving yet is asked again once it has."""
+        """Announce, then ask until the server thread has ended."""
         from localm import portmux
         from localm.inference import http_server as hs
 

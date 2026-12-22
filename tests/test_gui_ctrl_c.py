@@ -169,18 +169,47 @@ def test_stopping_is_announced_once(said):
     assert said.getvalue().count("Stopping localm") == 1
 
 
-def test_a_forced_end_clears_the_marker_before_anything_else(monkeypatch):
-    done = []
-    monkeypatch.setattr(cli, "_console_close_cleanup", lambda: done.append("marker"))
-    monkeypatch.setattr(hs, "_end_private_media_runs", lambda: done.append("media"))
-    monkeypatch.setattr("localm.jobmanager.terminate_children_for_exit",
-                        lambda: done.append("jobs"))
-    monkeypatch.setattr("localm.media.comfy_client.stop_all_spawned_comfy",
-                        lambda: done.append("comfy"))
-    monkeypatch.setattr("localm.media.held.discard_all", lambda: done.append("held"))
+_STEPS = (("marker", "localm.plugins.gui.cli._console_close_cleanup"),
+          ("media", "localm.inference.http_server._end_private_media_runs"),
+          ("jobs", "localm.jobmanager.terminate_children_for_exit"),
+          ("comfy", "localm.media.comfy_client.stop_all_spawned_comfy"),
+          ("held", "localm.media.held.discard_all"))
+
+
+def _forced_end(monkeypatch, done, **instead):
+    for name, target in _STEPS:
+        monkeypatch.setattr(target, instead.get(name, lambda name=name: done.append(name)))
     monkeypatch.setattr("os._exit", lambda code: done.append(code))
     cli._end_now()
+
+
+def test_a_forced_end_runs_every_step_in_order_and_exits(monkeypatch):
+    done: list = []
+    _forced_end(monkeypatch, done)
     assert done == ["marker", "media", "jobs", "comfy", "held", 130]
+
+
+def test_a_failing_step_leaves_the_others(monkeypatch):
+    done: list = []
+
+    def broken():
+        raise ImportError("no such part")
+
+    _forced_end(monkeypatch, done, marker=broken, jobs=broken)
+    assert done == ["media", "comfy", "held", 130]
+
+
+def test_a_hanging_step_does_not_hold_up_the_exit(monkeypatch):
+    monkeypatch.setattr(cli, "_END_NOW_S", 1.5)
+    monkeypatch.setattr(cli, "_END_NOW_STEP_S", 0.1)
+    done, release = [], threading.Event()
+    started = time.monotonic()
+    try:
+        _forced_end(monkeypatch, done, media=release.wait)
+        assert time.monotonic() - started < 4.0
+        assert done == ["marker", "jobs", "comfy", "held", 130]
+    finally:
+        release.set()
 
 
 # ------------------------------------------------- taking Ctrl+C from the library
