@@ -48,6 +48,8 @@ class Watcher:
         # has been told of each.
         self._trees: dict[int, procs.Descendants] = {}
         self._told: dict[int, set] = {}
+        # The labels not yet dealt with, each with the first process that got it.
+        self._labels: dict[str, tuple] = {}
 
     def _write(self, line: str) -> bool:
         """Send *line* to the running watcher. Caller must hold ``_lock``."""
@@ -100,7 +102,28 @@ class Watcher:
             return False
         self._tail = StderrTail(self._proc)
         self._told = {}
-        return all(self._tell(tree) for tree in list(self._trees.values()))
+        return (all(self._write(f"label {label} {pid} {start}")
+                    for label, (pid, start) in self._labels.items())
+                and all(self._tell(tree) for tree in list(self._trees.values())))
+
+    def label(self, label: str, root: tuple) -> None:
+        """Tell the watcher that programs carrying *label* are to be ended too,
+        *root* being the first that got it."""
+        with self._lock:
+            if label in self._labels:
+                return
+            self._labels[label] = root
+            running = self._proc is not None and self._proc.poll() is None
+            if self._ensure() and running:
+                self._write(f"label {label} {root[0]} {root[1]}")
+
+    def done(self, label: str) -> None:
+        """Tell the watcher that the programs carrying *label* are dealt with."""
+        with self._lock:
+            if self._labels.pop(label, None) is None:
+                return
+            if self._proc is not None and self._proc.poll() is None:
+                self._write(f"done {label}")
 
     def report(self, tree: procs.Descendants) -> None:
         """Tell the watcher the server of *tree* and every member not told yet. A
@@ -128,7 +151,7 @@ class Watcher:
         """Close the watcher's input, which ends what it was not told to forget,
         and wait for it."""
         with self._lock:
-            proc, self._proc, self._told, self._trees = self._proc, None, {}, {}
+            proc, self._proc, self._told, self._trees, self._labels = self._proc, None, {}, {}, {}
         if proc is None:
             return
         try:
@@ -142,9 +165,11 @@ class Watcher:
 WATCHER = Watcher()
 
 
-def read_trees(lines) -> dict[int, procs.Descendants]:
-    """The servers and members *lines* name and do not say are gone, by root pid."""
+def read_trees(lines) -> tuple:
+    """``(trees, labels)`` that *lines* name and do not say are dealt with: the
+    servers and their members by root pid, and each label's first process."""
     trees: dict[int, procs.Descendants] = {}
+    labels: dict[str, tuple] = {}
     for line in lines:
         words = line.split()
         try:
@@ -159,9 +184,13 @@ def read_trees(lines) -> dict[int, procs.Descendants]:
                 gone = trees.pop(int(words[1]), None)
                 if gone is not None:
                     gone.close()
+            elif words[0] == "label":
+                labels[words[1]] = (int(words[2]), words[3])
+            elif words[0] == "done":
+                labels.pop(words[1], None)
         except (IndexError, ValueError):
             print(f"mcp watcher: line not understood: {line!r}", file=sys.stderr)
-    return trees
+    return trees, labels
 
 
 def main() -> int:
@@ -171,13 +200,20 @@ def main() -> int:
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
     sys.stdin.reconfigure(encoding="utf-8")   # type: ignore[union-attr]
     failed = 0
-    for tree in read_trees(iter(sys.stdin.readline, "")).values():
+    trees, labels = read_trees(iter(sys.stdin.readline, ""))
+    for tree in trees.values():
         try:
             tree.refresh()
             tree.end()
         except OSError as e:
             print(f"mcp watcher: server {tree.root[0]}: {e}", file=sys.stderr)
             failed = 1
+    if labels:
+        try:
+            procs.end_labelled(labels)
+        except OSError as e:
+            print(f"mcp watcher: {e}", file=sys.stderr)
+            failed += 1
     return failed
 
 

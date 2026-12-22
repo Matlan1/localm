@@ -72,7 +72,9 @@ _STOP_GRACE = 2.0       # seconds a server has to exit once its input is closed
 _POLL = 0.2             # seconds between looks at whether a waited-on server exited
 _EXIT_DRAIN = 0.5       # seconds an exited server's last lines are still read
 _RECORD_EVERY = 1.0     # seconds between records of a waited-on server's processes
-_STOP_BUDGET = _STOP_GRACE + 3.0    # seconds stopping the pooled servers is given
+# Seconds stopping the pooled servers is given: ending them, and what they left behind.
+_ENDING = _STOP_GRACE + 3.0
+_STOP_BUDGET = _ENDING + procs.SCAN_LIMIT_S
 
 # Servers by spec key, shared by every registration in this process. The pool
 # lock guards the map alone and is never held while a server starts or stops.
@@ -122,7 +124,9 @@ class MCPServer:
         self._stops = 0
         self._stopped = False
         self._ready = False
-        self._atexit = False
+        # What every process of this server carries, and the first one of them.
+        self._label = procs.new_label()
+        self._root: Optional[tuple] = None
         self._ending: Optional[subprocess.Popen] = None
         self._listeners: list[weakref.WeakMethod] = []
 
@@ -190,6 +194,7 @@ class MCPServer:
             stops = self._stops
         full_env = user_command_env({**os.environ, **self.env} if self.env else None,
                                     keep_localm=True)
+        procs.add_label(full_env, self._label)
         try:
             command, warning = mcp_launch.launch(self.command, self.args, full_env, self.cwd)
         except mcp_launch.LaunchError as e:
@@ -272,7 +277,12 @@ class MCPServer:
     def _tree_of(self, proc: subprocess.Popen) -> Optional[procs.Descendants]:
         try:
             key = procs.key_of(proc.pid)
-            return procs.Descendants(key) if key else None
+            if key is None:
+                return None
+            self._root = self._root or key
+            tree = procs.Descendants(key, label=self._label)
+            WATCHER.label(self._label, self._root)
+            return tree
         except (OSError, TypeError) as e:
             logger.warning("coder: the processes of MCP server %s cannot be followed, so "
                            "only the server itself is ended: %s", self.name, e)
@@ -325,13 +335,17 @@ class MCPServer:
         tail = self._stderr.tail() if self._stderr else ""
         return f"{msg}:\n{tail}" if tail else msg
 
-    def stop(self) -> None:
+    def stop(self, leftovers: bool = True) -> None:
         """End the server and what it started, except a program it opened for
-        the user. A stopped server is not started again by a tool call."""
+        the user. A stopped server is not started again by a tool call. With
+        *leftovers* False, programs whose starter is gone are not looked for:
+        the caller does that with :func:`_end_leftovers`."""
         with self._proc_lock:
             self._stops += 1
             self._stopped = True
         self._end_process()
+        if leftovers:
+            _end_leftovers([self])
 
     def _end_process(self) -> None:
         """Close the process's input, give it ``_STOP_GRACE`` seconds, then end
@@ -650,10 +664,46 @@ def pooled_server(name: str, spec: dict, cwd: Optional[Path] = None,
         server.stop()
         pooled.ensure_started()
         server = pooled
-    if not server._atexit:
-        server._atexit = True
-        atexit.register(server.stop)
     return server
+
+
+def _named(programs: list) -> str:
+    """Up to 10 of *programs* ``(pid, name)``, for the console."""
+    shown = ", ".join(f"{name} (pid {pid})" for pid, name in programs[:10])
+    return shown + (f" and {len(programs) - 10} more" if len(programs) > 10 else "")
+
+
+def _say(text: str, programs: list) -> None:
+    """Print *text* and the *programs* to the console. Their names are printed only
+    to a terminal, and never logged."""
+    if sys.stderr is None:
+        return
+    names = f": {_named(programs)}" if sys.stderr.isatty() else "."
+    try:
+        print(f"{text}{names}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        logger.debug("coder: the console is gone", exc_info=True)
+
+
+def _end_leftovers(servers: list) -> None:
+    """End what the *servers*, ended by now, left behind, and say what may still run."""
+    roots = {s._label: s._root for s in servers if s._root is not None}
+    if not roots:
+        return
+    try:
+        unread, running = procs.end_labelled(roots)
+    except OSError as e:
+        logger.warning("coder: cannot look for what MCP servers left behind: %s", e)
+        return
+    if unread:
+        _say(f"LocaLM could not check {len(unread)} program(s) within "
+             f"{procs.SCAN_LIMIT_S:g} s, so something an MCP server left behind may "
+             "still be running", unread)
+    if running:
+        _say(f"LocaLM could not end {len(running)} program(s) an MCP server started; "
+             "still running", running)
+    for label in roots:
+        WATCHER.done(label)
 
 
 def stop_budget_s() -> float:
@@ -663,7 +713,8 @@ def stop_budget_s() -> float:
 
 
 def stop_pooled_servers() -> None:
-    """Stop and forget every pooled server, all at once, and end the watcher."""
+    """Stop and forget every pooled server, all at once, end what they left
+    behind, and end the watcher."""
     global _POOL_STOPS
     with _POOL_LOCK:
         _POOL_STOPS += 1
@@ -672,7 +723,7 @@ def stop_pooled_servers() -> None:
 
     def _stop(server: MCPServer) -> None:
         try:
-            server.stop()
+            server.stop(leftovers=False)
         except Exception:
             logger.warning("coder: stopping MCP server %s failed", server.name,
                            exc_info=True)
@@ -680,9 +731,14 @@ def stop_pooled_servers() -> None:
     threads = [threading.Thread(target=_stop, args=(s,), daemon=True) for s in servers]
     for thread in threads:
         thread.start()
+    deadline = time.monotonic() + _ENDING + 5.0
     for thread in threads:
-        thread.join(15)
+        thread.join(max(deadline - time.monotonic(), 0))
+    _end_leftovers(servers)
     WATCHER.close()
+
+
+atexit.register(stop_pooled_servers)
 
 
 def mcp_servers_from(raw: dict) -> dict[str, dict]:
