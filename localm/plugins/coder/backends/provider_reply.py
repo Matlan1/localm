@@ -32,3 +32,5 @@ class ProviderReply:
     refusal: str = ""
     raw_arguments: dict = field(default_factory=dict)
     removed_reasoning: list = field(default_factory=list)
+    #: Ids of the calls whose arguments could not be read.
+    cut: set = field(default_factory=set)

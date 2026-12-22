@@ -309,3 +309,59 @@ def test_an_error_names_no_key(standin, name):
 def test_another_server_in_anthropic_shape_is_sent_as_before(standin):
     one = HTTPBackend(f"{standin.url}/other", "m", api_key="k", anthropic=True)
     assert one.record_api is None
+
+
+def test_a_second_record_learns_that_tool_changes_are_refused(monkeypatch):
+    with serving(refuse=("inline-tools",)) as server:
+        server.model_entry = CLAUDE_ENTRY
+        point_at(server, monkeypatch)
+        first = Session("anthropic")
+        first.tools = [READ, GREP]
+        assert first.say("go") == "ok"
+        second = Session("anthropic")
+        second.backend, second.tools = first.backend, [READ, GREP]
+        assert second.say("go") == "ok"
+        assert "defer_loading" not in str(posts(server)[-1]["body"]["tools"])
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_a_good_call_beside_a_broken_one_is_kept_and_answered(standin, name):
+    session = Session(name)
+    standin.script = [{"calls": [("read_file", {"path": "a"}),
+                                 ("read_file", '{"path": "b')]}, {"text": "done"}]
+    reply = session.say("go")
+    assert reply.count("<tool_call>") == 2
+    assert session.results(("read_file", {"path": "a"}, "block a")) == "done"
+    assert standin.violations == [] and standin.dropped_reasoning == 0
+    body = str(posts(standin)[-1]["body"])
+    assert "block a" in body and "cut off" in body
+    assert ("signature" if name == "anthropic" else "encrypted_content") in body
+
+
+def test_the_calls_of_a_refused_reply_do_not_run(standin):
+    session = Session("anthropic")
+    standin.script = [{"calls": [("read_file", {})], "stop": "refusal"}]
+    reply = session.say("go")
+    assert "refused" in reply and "<tool_call>" not in reply
+
+
+def test_a_model_entry_that_could_not_be_read_is_asked_for_again(standin):
+    standin.model_status = 529
+    session = Session("anthropic")
+    session.say("go")
+    assert "thinking" not in posts(standin)[-1]["body"]
+    standin.model_status = None
+    session.say("on")
+    assert posts(standin)[-1]["body"]["thinking"]["type"] == "adaptive"
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_a_side_question_from_the_record_gets_room_for_reasoning(standin, name):
+    session = Session(name)
+    session.say("go")
+    session.backend.chat(
+        [*session.messages(), {"role": "user", "content": "meant it?"}],
+        record=session.record.copy(), tool_sets=(session.tools, session.offered),
+        max_tokens=512)
+    body = posts(standin)[-1]["body"]
+    assert body.get("max_tokens" if name == "anthropic" else "max_output_tokens") == 25512

@@ -5,6 +5,7 @@ the Markdown transcript). Mixed into Agent."""
 
 from __future__ import annotations
 
+import re
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -239,6 +240,7 @@ class _SessionMixin:
         self._durable_notes = []
         self._pinned_requests = []
         self._pinned_requests_dropped = 0
+        self.__dict__.pop("_provider_rec", None)
         self._usage_base = None
         self._compact_futile = False
         self._server_compacted = False
@@ -501,7 +503,8 @@ class _SessionMixin:
             if isinstance(content, str):
                 for entry in gone:
                     if entry:
-                        content = content.replace(entry, "[forgotten]")
+                        content = re.sub(rf"(?<!\w){re.escape(entry)}(?!\w)",
+                                         "[forgotten]", content)
                 message["content"] = content
         self._restart_record()
 

@@ -90,29 +90,29 @@ def _usage(usage: dict, output: int = 0) -> dict:
 
 
 def _reply(blocks: list, stop: object, usage: dict, details: object,
-           broken: bool) -> ProviderReply:
+           broken: set) -> ProviderReply:
     text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
     reasoning = "".join(b.get("thinking", "") for b in blocks if b.get("type") == "thinking")
-    calls = [(b.get("id", ""), b.get("name", ""), b.get("input"))
+    calls = [(b.get("id", ""), b.get("name", ""),
+              None if b.get("id", "") in broken else b.get("input"))
              for b in blocks if b.get("type") == "tool_use"]
     finish = stop if isinstance(stop, str) else ""
     refusal = ""
     if finish == "refusal":
         category = details.get("category") if isinstance(details, dict) else None
         refusal = str(category or "no category given")
-    keep = not refusal and not broken and any(
-        b.get("type") in ("text", "tool_use") for b in blocks)
+    keep = not refusal and (bool(text) or any(i not in broken for i, _n, _a in calls))
     return ProviderReply(
         raw=blocks, text=text, reasoning=reasoning, calls=calls,
         finish="length" if finish == "max_tokens" else finish,
-        usage=usage, keep=keep, refusal=refusal)
+        usage=usage, keep=keep, refusal=refusal, cut=broken)
 
 
 def read_reply(data: dict) -> ProviderReply:
     """A whole (not streamed) reply."""
     blocks = [b for b in data.get("content") or [] if isinstance(b, dict)]
     return _reply(blocks, data.get("stop_reason"), _usage(data.get("usage") or {}),
-                  data.get("stop_details"), False)
+                  data.get("stop_details"), set())
 
 
 class StreamReader:
@@ -177,7 +177,7 @@ class StreamReader:
         return "", ""
 
     def reply(self) -> ProviderReply:
-        broken = False
+        broken: set[str] = set()
         blocks = []
         raw_arguments: dict[str, str] = {}
         for index in sorted(self._blocks):
@@ -187,9 +187,9 @@ class StreamReader:
                 try:
                     block["input"] = json.loads(written) if written else block.get("input") or {}
                 except (ValueError, RecursionError):
-                    broken = True
+                    broken.add(block.get("id", ""))
                     raw_arguments[block.get("id", "")] = written
-                    block["input"] = None
+                    block["input"] = {}
             blocks.append(block)
         usage = _usage(self._usage, self._output)
         usage["completion_tokens"] = self._output or usage["completion_tokens"]

@@ -303,3 +303,54 @@ def test_the_notes_of_a_project_with_nothing_to_trust_stay_in_the_system_text(
     body = posts(standin)[0]
     assert "prefer-the-blue-way" in body.get("system", body.get("instructions", ""))
     assert _notes_results(body) == []
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_a_call_with_alias_argument_names_sends_its_result(standin, project, name):
+    agent = agent_for(name, project)
+    standin.script = [{"calls": [("read_file", {"file_path": "a.txt"})]}, {"text": "ok"}]
+    agent.run_task("read a.txt")
+    clean(standin)
+    body = posts(standin)[1]
+    assert FILE_TEXT in json.dumps(sent(body)) and "[not run]" not in json.dumps(body)
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_forgotten_text_does_not_come_back_with_a_resume(standin, project, name):
+    agent = agent_for(name, project, mode="log")
+    agent.remember("the-secret-word")
+    agent.run_task("hello")
+    agent.forget("the-secret-word")
+    assert agent.save_checkpoint()
+    again = agent_for(name, project, mode="log")
+    assert again.resume_session() is not None
+    before = len(posts(standin))
+    again.run_task("go on")
+    clean(standin)
+    assert "the-secret-word" not in json.dumps(posts(standin)[before])
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_clear_starts_a_new_record_without_a_notice(standin, project, name):
+    said = []
+    agent = agent_for(name, project,
+                      on_event=lambda kind, data: said.append((kind, str(data))))
+    agent.run_task("hello")
+    agent.reset()
+    before = len(posts(standin))
+    agent.run_task("hello")
+    assert len(sent(posts(standin)[before])) == 1
+    assert not [t for k, t in said if k == "info" and "sent again" in t]
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_forget_leaves_words_that_only_contain_the_entry(standin, project, name):
+    (project / "a.txt").write_text("call expandtabs() here", encoding="utf-8")
+    agent = agent_for(name, project)
+    agent.remember("tabs")
+    standin.script = [read_call(), {"text": "one"}]
+    agent.run_task("read a.txt")
+    agent.forget("tabs")
+    before = len(posts(standin))
+    agent.run_task("go on")
+    assert "expandtabs" in json.dumps(posts(standin)[before])

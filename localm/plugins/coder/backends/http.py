@@ -1449,14 +1449,18 @@ class HTTPBackend(BaseLLMBackend):
         cache = self.__dict__.setdefault("_facts", {})
         if self._model not in cache:
             facts: dict = {}
+            answered = False
             try:
                 resp = self._get(f"{self._base_url}/models/{self._model}")
                 if resp.ok:
                     facts = anthropic_api.model_facts(resp.json())
+                answered = resp.ok or resp.status_code == 404
             except (requests.RequestException, ValueError, RecursionError) as e:
                 from localm.debuglog import logger
                 logger.debug("coder: model entry of %s not read: %s",
                              self._model, type(e).__name__)
+            if not answered:
+                return facts
             cache[self._model] = facts
         return cache[self._model]
 
@@ -1515,7 +1519,7 @@ class HTTPBackend(BaseLLMBackend):
         history = messages
         if history and history[0].get("role") == "system":
             system, history = str(history[0].get("content", "")), history[1:]
-        side_call = record is None
+        side_call = record is None or record.side
         if record is None:
             record = ProviderRecord(self.record_api)
         tools, offered = tool_sets if tool_sets is not None else ([], set())
@@ -1523,6 +1527,8 @@ class HTTPBackend(BaseLLMBackend):
                else f"{self._base_url}/responses")
         rebound = False
         while True:
+            if record.inline and self._refuses("inline"):
+                record.set_in_place()
             record.sync(system, history, tools, offered)
             record.request_started()
             body, extra_headers = self._provider_body(
@@ -1550,9 +1556,7 @@ class HTTPBackend(BaseLLMBackend):
             if not setting or self._refuses(setting):
                 break
             self.__dict__.setdefault("_refused", set()).add((self._model, setting))
-            if setting == "inline":
-                record.set_in_place()
-            else:
+            if setting != "inline":
                 self._say_once(f"refused:{setting}", f"{self._model} does not accept "
                                f"{setting}; it was left out.")
             resp.close()
@@ -1567,15 +1571,16 @@ class HTTPBackend(BaseLLMBackend):
         self._last_reasoning = reply.reasoning
         self.last_finish_reason = reply.finish
         if reply.keep:
-            record.add_reply(reply.raw, text=reply.text,
-                             calls=[(i, n, a) for i, n, a in reply.calls])
+            record.add_reply(reply.raw, text=reply.text, cut=reply.cut,
+                             calls=[(i, n, {} if a is None else a)
+                                    for i, n, a in reply.calls])
         else:
             record.discard_reply()
         if reply.removed_reasoning:
             from localm.debuglog import logger
             logger.warning("coder: the provider left out earlier reasoning: %s",
                            sorted({str(r.get("reason")) for r in reply.removed_reasoning}))
-        if not reply.calls:
+        if not reply.calls or reply.refusal:
             return ""
         return self._tool_calls_to_xml(
             [{"function": {"name": name, "arguments":

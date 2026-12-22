@@ -54,7 +54,7 @@ def _usage(usage: dict) -> dict:
 def _reply(response: dict, output: list) -> ProviderReply:
     text, reasoning, calls, refusal = [], [], [], ""
     raw_arguments: dict[str, str] = {}
-    broken = False
+    broken: set[str] = set()
     for item in output:
         kind = item.get("type")
         if kind == "message":
@@ -70,7 +70,8 @@ def _reply(response: dict, output: list) -> ProviderReply:
             try:
                 arguments = json.loads(written or "{}")
             except (ValueError, RecursionError):
-                arguments, broken = None, True
+                arguments = None
+                broken.add(str(item.get("call_id")))
                 raw_arguments[str(item.get("call_id"))] = written
             calls.append((str(item.get("call_id")), str(item.get("name")), arguments))
     details = response.get("incomplete_details") or {}
@@ -79,13 +80,13 @@ def _reply(response: dict, output: list) -> ProviderReply:
                   else str(details.get("reason") or "incomplete"))
     else:
         finish = "tool_calls" if calls else "stop"
-    keep = not refusal and not broken and any(
-        item.get("type") in ("message", "function_call") for item in output)
+    keep = not refusal and (bool("".join(text)) or any(i not in broken for i, _n, _a in calls))
     removed = [t for t in response.get("input_transformations") or [] if isinstance(t, dict)]
     return ProviderReply(
         raw=output, text="".join(text), reasoning="".join(reasoning), calls=calls,
         finish=finish, usage=_usage(response.get("usage") or {}), keep=keep,
-        refusal=refusal, raw_arguments=raw_arguments, removed_reasoning=removed)
+        refusal=refusal, raw_arguments=raw_arguments, removed_reasoning=removed,
+        cut=broken)
 
 
 def read_reply(data: dict) -> ProviderReply:

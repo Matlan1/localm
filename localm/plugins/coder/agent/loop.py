@@ -4,6 +4,7 @@ parallel tool dispatch. Mixed into Agent (see core.py)."""
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 import time
@@ -1505,6 +1506,10 @@ class _LoopMixin:
 
                 # Execute tools - run non-destructive batches in parallel
                 writes_before = self._write_total()
+                record = self._provider_record()
+                if record is not None:
+                    record.begin()
+                asked = [(c.name, copy.deepcopy(c.args)) for c in calls]
                 try:
                     result_blocks = self._execute_tools(calls, interactive=interactive)
                 finally:
@@ -1674,11 +1679,10 @@ class _LoopMixin:
                 # outputs when the context is filling up
                 result_blocks = self._compress_results(result_blocks)
                 combined = compose_join("\n\n", result_blocks)
-                record = self._provider_record()
                 if record is not None:
                     record.answer(
                         str(combined),
-                        [(c.name, c.args, b) for c, b in zip(calls, result_blocks)],
+                        [(name, args, b) for (name, args), b in zip(asked, result_blocks)],
                         str(compose_join("\n\n", result_blocks[len(calls):])))
                 self._add_user(combined)
 

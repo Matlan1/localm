@@ -23,6 +23,7 @@ _STOPPED_NOTE = "[Your previous reply was stopped before it was finished. It beg
 _TRANSCRIPT_HEADER = "The session so far, as text:"
 _NOT_RUN = "[not run]"
 _INTERRUPTED = "[interrupted: the outcome is unknown]"
+_CUT = "[not run: its arguments were cut off or not valid]"
 #: The declared tool whose result carries the notes of an untrusted project.
 NOTES_TOOL = "project_notes"
 
@@ -48,22 +49,54 @@ def _transcript(history: list[tuple[str, str]]) -> str:
     return "\n\n".join(parts)
 
 
-def _pair_results(calls: list, executed: list, unrun: str) -> list[tuple[str, str]]:
+def _matched(calls: list, executed: list, cut: set) -> dict[str, str]:
+    """``{call_id: result text}`` for the calls that have their own result: the
+    ones run with the same arguments, then, per tool, the rest in order when
+    as many results are left as calls (a tool may run under other argument
+    names than were asked for)."""
+    found: dict[str, str] = {}
+    used: set[int] = set()
+    open_calls: dict[str, list] = {}
+    seen: set[str] = set()
+    for call_id, name, args in calls:
+        key = _same_call(name, args)
+        if call_id in cut or key in seen:
+            continue
+        seen.add(key)
+        for i, (ran_name, ran_args, block) in enumerate(executed):
+            if i not in used and _same_call(ran_name, ran_args) == key:
+                found[call_id] = block
+                used.add(i)
+                break
+        else:
+            open_calls.setdefault(name, []).append(call_id)
+    for name, ids in open_calls.items():
+        left = [block for i, (ran_name, _a, block) in enumerate(executed)
+                if i not in used and ran_name == name]
+        if len(left) == len(ids):
+            found.update(zip(ids, left))
+    return found
+
+
+def _pair_results(calls: list, executed: list, unrun: str,
+                  cut: set) -> list[tuple[str, str]]:
     """``(call_id, result text)`` for every call of a reply. *executed* holds
-    ``(name, args, result text)`` of the calls that ran."""
-    ran: dict[str, str] = {}
-    for name, args, block in executed:
-        ran.setdefault(_same_call(name, args), block)
+    ``(name, args, result text)`` of the calls that ran, *cut* the ids of the
+    calls whose arguments could not be read."""
+    found = _matched(calls, executed, cut)
     merged = [block for name, _args, block in executed if name == "edit_files"]
     first: dict[str, str] = {}
     merged_into = ""
     out = []
     for call_id, name, args in calls:
         key = _same_call(name, args)
-        if key in first:
+        if call_id in cut:
+            out.append((call_id, _CUT))
+            continue
+        if call_id in found:
+            text = found[call_id]
+        elif key in first:
             text = f"[the same call as {first[key]}: see its result]"
-        elif key in ran:
-            text = ran[key]
         elif name == "edit_file" and merged:
             if merged_into:
                 text = f"[part of the change reported in the result of {merged_into}]"
@@ -105,6 +138,10 @@ class ProviderRecord:
         #: user message; "" for none.
         self.project_notes = ""
         self._notes_at: Optional[int] = None
+        #: True for a copy, which a question beside the conversation is sent from.
+        self.side = False
+        self._cut_ids: list[str] = []
+        self._begun = False
 
     # ------------------------------------------------------------ the writers
 
@@ -112,9 +149,12 @@ class ProviderRecord:
         """A request is going out; no reply to it has arrived."""
         self._open = True
 
-    def add_reply(self, raw: list, *, text: str, calls: list) -> None:
+    def add_reply(self, raw: list, *, text: str, calls: list, cut=()) -> None:
         """A completed reply: *raw* as received, *text* its visible text,
-        *calls* its tool calls as ``(id, name, args)``."""
+        *calls* its tool calls as ``(id, name, args)`` and *cut* the ids of
+        those whose arguments could not be read."""
+        self._cut_ids = sorted(cut)
+        self._begun = False
         self.items.extend(self.api.reply(raw))
         self._reply_text = text
         self._calls = [[i, n, a] for i, n, a in calls]
@@ -132,6 +172,10 @@ class ProviderRecord:
         record again."""
         self.inline = False
         self._stale = True
+
+    def begin(self) -> None:
+        """The calls of the last reply are about to run."""
+        self._begun = True
 
     def finished(self, name: str, args: Any, block: str) -> None:
         """One call of the last reply finished with *block*."""
@@ -158,6 +202,7 @@ class ProviderRecord:
         for name, value in self.__dict__.items():
             if name != "api":
                 setattr(other, name, copy.deepcopy(value))
+        other.side = True
         return other
 
     # ------------------------------------------------------------ bringing up to date
@@ -183,7 +228,7 @@ class ProviderRecord:
                 return
             self._cut(common)
         if not self.items and not self._mirror:
-            if len(messages) > 1:
+            if any(role != "user" for role, _content in messages):
                 self._start(system, messages, tools, offered)
                 return
             self._declare(system, tools, offered)
@@ -210,6 +255,7 @@ class ProviderRecord:
         self._reply_text = self._answer = None
         self._open = self._stale = self._skip = False
         self._notes_at = None
+        self._cut_ids, self._begun = [], False
         self._declare(system, tools, offered)
         if messages:
             alone = len(messages) == 1 and messages[0][0] == "user"
@@ -236,6 +282,7 @@ class ProviderRecord:
         del self._mirror[keep:]
         self._calls, self._finished, self._notes = [], [], []
         self._reply_text = self._answer = None
+        self._cut_ids, self._begun = [], False
         self._open = False
 
     def _consume(self, role: str, content: str) -> None:
@@ -267,10 +314,11 @@ class ProviderRecord:
         if self._calls:
             if self._answer is not None and self._answer[0] == digest:
                 _d, executed, extra = self._answer
-                pairs = _pair_results(self._calls, executed, _NOT_RUN)
+                unrun, ran = _NOT_RUN, executed
             else:
-                pairs = _pair_results(self._calls, self._finished, _INTERRUPTED)
-                extra = content
+                unrun = _INTERRUPTED if self._begun else _NOT_RUN
+                ran, extra = self._finished, content
+            pairs = _pair_results(self._calls, ran, unrun, set(self._cut_ids))
             after = "\n\n".join(p for p in (*notes, extra) if p)
             self.items.extend(self.api.results(pairs, after))
             self._calls = []
@@ -324,7 +372,10 @@ class ProviderRecord:
             "items": self.items, "mirror": self._mirror, "calls": self._calls,
             "reply_text": self._reply_text, "finished": self._finished,
             "notes": self._notes, "instructions": self._instructions,
-            "inline": self.inline, "notes_at": self._notes_at})
+            "inline": self.inline, "notes_at": self._notes_at,
+            "cut": self._cut_ids, "begun": self._begun, "stale": self._stale,
+            "skip": self._skip, "open": self._open,
+            "answer": None if self._answer is None else list(self._answer)})
 
     @classmethod
     def from_dict(cls, data: Any, api) -> Optional[ProviderRecord]:
@@ -353,6 +404,14 @@ class ProviderRecord:
         record.inline = data.get("inline") is not False
         at = data.get("notes_at")
         record._notes_at = at if isinstance(at, int) else None
+        cut = data.get("cut")
+        record._cut_ids = [str(i) for i in cut] if isinstance(cut, list) else []
+        record._begun, record._stale = data.get("begun") is True, data.get("stale") is True
+        record._skip, record._open = data.get("skip") is True, data.get("open") is True
+        answer = data.get("answer")
+        if (isinstance(answer, list) and len(answer) == 3 and isinstance(answer[1], list)
+                and all(isinstance(r, list) and len(r) == 3 for r in answer[1])):
+            record._answer = (answer[0], answer[1], str(answer[2]))
         text = data.get("reply_text")
         record._reply_text = text if isinstance(text, str) else None
         return record

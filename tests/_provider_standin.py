@@ -51,6 +51,8 @@ class Standin:
         self.dropped_reasoning = 0
         #: What ``GET /models/{id}`` answers, None for 404.
         self.model_entry = None
+        #: A status ``GET /models/{id}`` answers with instead, None for none.
+        self.model_status = None
 
     @property
     def keys_seen(self) -> list:
@@ -282,8 +284,9 @@ def serving(refuse: tuple = ()):
                 return
             if (self.command == "GET" and "/models/" in self.path
                     and standin.status == 200 and standin.reply is None):
-                entry = standin.model_entry
-                self._json(200 if entry else 404, entry or {"error": {"message": "no"}})
+                entry = None if standin.model_status else standin.model_entry
+                self._json(standin.model_status or (200 if entry else 404),
+                           entry or {"error": {"message": "no"}})
                 return
             if standin.reply is None and standin.status == 200 and (body or {}).get("stream"):
                 self._stream()

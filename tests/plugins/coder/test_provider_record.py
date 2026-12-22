@@ -93,6 +93,7 @@ def test_an_interrupted_tool_batch_keeps_what_finished():
     sync(record, history)
     claude_reply(record, ("t1", "read_file", {"path": "a"}),
                  ("t2", "read_file", {"path": "b"}))
+    record.begin()
     record.finished("read_file", {"path": "a"}, "block a")
     history += [assistant("x"), user("next task")]
     sync(record, history)
@@ -311,3 +312,77 @@ def test_the_saved_record_holds_no_copy_of_the_history_texts():
     sync(record, [user("one"), assistant("the-assistant-words")])
     mirrored = json.dumps(record.to_dict()["mirror"])
     assert "the-assistant-words" not in mirrored and "one" not in mirrored
+
+
+def _answers(record) -> dict:
+    return {b["tool_use_id"]: b["content"] for i in record.items
+            if isinstance(i["content"], list) for b in i["content"]
+            if b.get("type") == "tool_result"}
+
+
+def test_calls_that_never_started_are_not_called_interrupted():
+    record = ProviderRecord(anthropic_api.API)
+    history = [user("one")]
+    sync(record, history)
+    claude_reply(record, ("t1", "read_file", {"path": "a"}))
+    sync(record, history + [assistant("x"), user("next")])
+    assert _answers(record)["t1"] == "[not run]"
+
+
+def test_a_call_run_under_other_argument_names_keeps_its_result():
+    record = ProviderRecord(anthropic_api.API)
+    history = [user("one")]
+    sync(record, history)
+    claude_reply(record, ("t1", "read_file", {"file_path": "a"}))
+    history += [assistant("x"), user("R")]
+    record.answer("R", [("read_file", {"path": "a"}, "block a")])
+    sync(record, history)
+    assert _answers(record) == {"t1": "block a"}
+
+
+def test_a_call_whose_arguments_were_cut_is_answered_so():
+    record = ProviderRecord(anthropic_api.API)
+    history = [user("one")]
+    sync(record, history)
+    record.add_reply([THINKING, {"type": "tool_use", "id": "t1", "name": "read_file",
+                                 "input": {}}], text="", calls=[("t1", "read_file", {})],
+                     cut={"t1"})
+    sync(record, history + [assistant("x"), user("next")])
+    assert "cut off" in _answers(record)["t1"]
+
+
+def test_what_is_not_sent_yet_survives_a_save():
+    record = ProviderRecord(anthropic_api.API)
+    history = [user("one")]
+    sync(record, history)
+    claude_reply(record, ("t1", "read_file", {"path": "a"}))
+    history += [assistant("x"), user("R")]
+    record.answer("R", [("read_file", {"path": "a"}, "block a")], extra="a note")
+    loaded = ProviderRecord.from_dict(json.loads(json.dumps(record.to_dict())),
+                                      anthropic_api.API)
+    sync(loaded, history)
+    assert loaded.items[-1]["content"][1] == {"type": "text", "text": "a note"}
+    loaded.invalidate()
+    again = ProviderRecord.from_dict(json.loads(json.dumps(loaded.to_dict())),
+                                     anthropic_api.API)
+    sync(again, history, system="NEW")
+    assert again.system == "NEW" and again.restarted
+
+
+def test_a_discarded_reply_stays_out_after_a_save():
+    record = ProviderRecord(anthropic_api.API)
+    history = [user("one")]
+    sync(record, history)
+    record.discard_reply()
+    loaded = ProviderRecord.from_dict(json.loads(json.dumps(record.to_dict())),
+                                      anthropic_api.API)
+    sync(loaded, history + [assistant("refused text"), user("two")])
+    assert "refused text" not in json.dumps(loaded.items)
+
+
+def test_a_new_record_with_several_user_messages_is_not_a_restart():
+    record = ProviderRecord(anthropic_api.API)
+    sync(record, [user("note"), user("task")])
+    assert not record.restarted
+    assert record.items == [{"role": "user", "content": "note"},
+                            {"role": "user", "content": "task"}]
