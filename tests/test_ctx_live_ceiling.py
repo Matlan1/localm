@@ -683,3 +683,16 @@ class TestReleasedComputeBuffer:
             released["bytes"] = 1176 * MIB
             assert w._check_context_fit(target, 8192, hint=False) is True
         assert "compute buffer holds 1176 MiB less than llama.cpp reserved" in caplog.text
+
+    @pytest.mark.parametrize("released, warns", [
+        (4096, False), (_sizing.COMPUTE_RELEASED_WARN_BYTES - 1, False),
+        (_sizing.COMPUTE_RELEASED_WARN_BYTES, True),
+    ])
+    def test_only_a_release_that_matters_is_warned_about(
+            self, tmp_path, ram, caplog, released, warns):
+        import logging
+        w = _worker(tmp_path, n_ctx=8192, window=65536,
+                    compute_buffer_released=lambda: released)
+        with caplog.at_level(logging.WARNING, logger="localm"):
+            assert w._check_compute_held() == released
+        assert ("less than llama.cpp" in caplog.text) is warns
