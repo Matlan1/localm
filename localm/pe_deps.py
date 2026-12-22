@@ -30,7 +30,8 @@ class _FileBytes:
     ``find``. Every read is an ordinary file read, which releases the interpreter
     lock while the disk works."""
 
-    BLOCK = 1 << 20
+    #: Bytes ``find`` reads at first, and at most, at once.
+    FIRST, BLOCK = 256, 1 << 20
 
     def __init__(self, f) -> None:
         self._f = f
@@ -46,10 +47,11 @@ class _FileBytes:
 
     def find(self, what: bytes, start: int = 0) -> int:
         """The offset of the first *what* at or after *start*, -1 when there is none."""
-        kept = b""
+        kept, size = b"", min(self.FIRST, self.BLOCK)
         self._f.seek(start)
         while True:
-            block = self._f.read(self.BLOCK)
+            block = self._f.read(size)
+            size = min(size * 4, self.BLOCK)
             at = (kept + block).find(what)
             if at >= 0:
                 return start - len(kept) + at

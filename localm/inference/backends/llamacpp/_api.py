@@ -184,21 +184,22 @@ def llama_model_load_from_file(
     )
     result = None
     from ._prefetch_pieces import prefetch_in_pieces
-    with prefetch_in_pieces(load_lib()._handle,
-                            lambda: bool(result) and _file_was_mapped(path, params)):
+    handle = load_lib()._handle if sys.platform == "win32" else 0
+    with prefetch_in_pieces(handle, lambda: bool(result) and _file_was_mapped(path, params)):
         result = fn(path.encode(), params)
     return result if result else None
 
 
 def _file_was_mapped(path: str, params) -> bool:
     """Whether the load of *path* with *params* that just ended mapped the file:
-    True for a load told to, else whether this process maps it now. False for a load
-    that reads no weights (``vocab_only``, ``no_alloc``)."""
-    from ._structs import get_use_mmap
+    the mode *params* asks for, and for the build's own choice whether this process
+    maps it now. False for a load that reads no weights (``vocab_only``,
+    ``no_alloc``)."""
+    from ._structs import LLAMA_LOAD_MODE_AUTO, get_use_mmap
     if params.vocab_only or params.no_alloc:
         return False
-    if get_use_mmap(params):
-        return True
+    if getattr(params, "load_mode", None) != LLAMA_LOAD_MODE_AUTO:
+        return get_use_mmap(params)
     from ._mapped_pages import _mapped_views, model_file_names
     try:
         return bool(_mapped_views(model_file_names(path)))

@@ -79,6 +79,33 @@ def test_a_file_whose_read_fails_counts_as_not_readable(tmp_path, monkeypatch):
     assert pe_deps.machine(tmp_path / "empty") is None
 
 
+def test_both_searches_read_the_file_that_way(tmp_path, monkeypatch):
+    path = tmp_path / "ggml-hip.dll"
+    path.write_bytes(b"MZ gfx1201 ")
+    with pe_deps._opened(path) as data:
+        assert isinstance(data, pe_deps._FileBytes)
+    seen = []
+    monkeypatch.setattr(card_family, "_targets_in", lambda fh: seen.append(fh.read()) or {"gfx1"})
+    assert card_family.runtime_kernel_targets(tmp_path) == {"gfx1"}
+    assert seen == [b"MZ gfx1201 "]
+
+
+def test_a_near_match_is_found_without_a_large_read(opened, monkeypatch):
+    view = opened(bytes(100) + b"x" + bytes(3 << 20), 1 << 20)
+    sizes, read = [], view._f.read
+
+    class File:
+        seek = view._f.seek
+
+        @staticmethod
+        def read(n):
+            sizes.append(n)
+            return read(n)
+    view._f = File
+    assert view.find(b"x", 0) == 100 and sum(sizes) <= 256
+    assert view.find(b"y", 0) == -1 and max(sizes) == 1 << 20
+
+
 @pytest.mark.parametrize("block", [1, 2, 3, 5, 7, 8, 1000])
 def test_gpu_names_are_found_whole_across_blocks(block, monkeypatch):
     raw = b"..gfx1030\0gfx90a gfx103\0xgfxgfx1201zzgfx10 gfx906gfx1100"

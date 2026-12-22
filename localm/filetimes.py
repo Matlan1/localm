@@ -25,7 +25,7 @@ _original = os.utime
 _UNSET = object()
 #: Seconds between 1601-01-01 and 1970-01-01, and the 100 ns steps of a second.
 _EPOCH_S, _STEPS = 11644473600, 10_000_000
-_FILE_WRITE_ATTRIBUTES, _SHARE_ALL, _OPEN_EXISTING = 0x100, 7, 3
+_FILE_WRITE_ATTRIBUTES, _OPEN_EXISTING = 0x100, 3
 _FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 
 _kernel32 = None
@@ -81,8 +81,7 @@ def _text(path) -> str | None:
 def utime(path, times=None, *, ns=_UNSET, dir_fd=None, follow_symlinks=True):
     """``os.utime(path, times, *, ns, dir_fd, follow_symlinks)`` without the
     interpreter lock held while the disk works. Same times, same exceptions, same
-    audit event. The file is opened with full sharing, where ``os.utime`` fails while
-    another program has it open. Arguments ``os.utime`` refuses go to it unchanged."""
+    audit event. Arguments ``os.utime`` refuses go to it unchanged."""
     rest: dict[str, Any] = {} if ns is _UNSET else {"ns": ns}
     steps: list | None = None
     given = times if times is not None else None if ns is _UNSET else ns
@@ -99,7 +98,7 @@ def utime(path, times=None, *, ns=_UNSET, dir_fd=None, follow_symlinks=True):
     sys.audit("os.utime", path, times, None if ns is _UNSET else ns, -1)
     from ctypes import wintypes
     k = _load_kernel32()
-    handle = k.CreateFileW(text, _FILE_WRITE_ATTRIBUTES, _SHARE_ALL, None, _OPEN_EXISTING,
+    handle = k.CreateFileW(text, _FILE_WRITE_ATTRIBUTES, 0, None, _OPEN_EXISTING,
                            _FILE_FLAG_BACKUP_SEMANTICS, None)
     if handle is None or handle == ctypes.c_void_p(-1).value:
         raise _error(path)

@@ -4,6 +4,7 @@ buffer type turns the CPU extra buffer types off, so no weight lands in a buffer
 whose free corrupts the heap (llama.cpp issue 33655); every other load keeps
 the runtime's default."""
 
+import contextlib
 import ctypes
 import logging
 import sys
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from localm.inference.backends.llamacpp import _api, _loader
+from localm.inference.backends.llamacpp import _api, _loader, _prefetch_pieces
 
 
 @pytest.fixture
@@ -61,6 +62,8 @@ def test_every_native_model_load_passes_through_the_check(offered, monkeypatch):
     monkeypatch.setattr(_api, "_model_params_class", lambda: _Params)
     monkeypatch.setattr(_api, "_bind", lambda *a, **k: (
         lambda path, params: seen.append(bool(params.use_extra_bufts)) or None))
+    monkeypatch.setattr(_api, "load_lib", lambda: SimpleNamespace(_handle=0))
+    monkeypatch.setattr(_prefetch_pieces, "prefetch_in_pieces", lambda *a: contextlib.nullcontext())
     _api.llama_model_load_from_file("m.gguf", _Params(use_extra_bufts=True))
     assert seen == [False]
 

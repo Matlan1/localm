@@ -79,10 +79,9 @@ def test_without_times_it_is_now(file):
     assert before - 1 <= file.stat().st_mtime <= time.time() + 1
 
 
-@windows
-def test_a_file_another_program_has_open_gets_its_time(file):
+def test_an_open_file_gets_its_time(file):
     with open(file, "rb"):
-        filetimes.utime(file, (10, 20))
+        _same(file, (10, 20))
     assert file.stat().st_mtime == 20
 
 

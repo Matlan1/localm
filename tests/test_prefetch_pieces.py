@@ -7,6 +7,7 @@ gets what llama.dll would get."""
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import logging
 import mmap
@@ -242,6 +243,51 @@ def test_off_windows_nothing_is_touched(monkeypatch, caplog):
             pp.prefetch_in_pieces(1, lambda: True) as record:
         pass
     assert not record.hooked and not caplog.records
+
+
+def _params(**fields):
+    from localm.inference.backends.llamacpp import _structs
+    params = _structs.LlamaModelParamsV3()
+    for name, value in fields.items():
+        setattr(params, name, value)
+    return params
+
+
+@pytest.mark.parametrize("fields, viewed, expected", [
+    ({"load_mode": 1}, False, True),          # told to map: a full GPU load unmaps the file again
+    ({"load_mode": 0}, True, False),          # told not to: a table read on demand is mapped anyway
+    ({"load_mode": -1}, True, True),
+    ({"load_mode": -1}, False, False),
+    ({"load_mode": 1, "vocab_only": True}, True, False),
+    ({"load_mode": 1, "no_alloc": True}, True, False),
+])
+def test_whether_a_load_mapped_the_file(monkeypatch, fields, viewed, expected):
+    from localm.inference.backends.llamacpp import _api, _mapped_pages
+    monkeypatch.setattr(_mapped_pages, "_mapped_views",
+                        lambda names: [(1, 2)] if viewed and names == {"m.gguf"} else [])
+    assert _api._file_was_mapped("D:/x/M.gguf", _params(**fields)) is expected
+
+
+@pytest.mark.parametrize("model", [5, None])
+def test_the_native_load_runs_inside_the_block(monkeypatch, model):
+    from localm.inference.backends.llamacpp import _api
+    order, asked = [], []
+
+    @contextlib.contextmanager
+    def block(handle, was_mapped):
+        order.append(("open", handle))
+        yield
+        order.append("close")
+        asked.append(was_mapped())
+
+    monkeypatch.setattr(pp, "prefetch_in_pieces", block)
+    monkeypatch.setattr(_api, "load_lib", lambda: SimpleNamespace(_handle=7))
+    monkeypatch.setattr(_api, "_model_params_class", lambda: type(_params()))
+    monkeypatch.setattr(_api, "keep_weights_out_of_amx", lambda params: False)
+    monkeypatch.setattr(_api, "_bind", lambda *a, **k: lambda path, params: order.append("load") or model)
+    assert _api.llama_model_load_from_file("m.gguf", _params(load_mode=1)) == model
+    assert order == [("open", 7 if sys.platform == "win32" else 0), "load", "close"]
+    assert asked == [model is not None]
 
 
 _REAL_LOAD = """
