@@ -16,6 +16,7 @@ def tool_fetch_url(
     url: str,
     max_chars: int = 8000,
     _privacy: bool = False,
+    _cancelled=None,
 ) -> ToolResult:
     """
     Fetch a URL and return its plain-text content (HTML tags stripped).
@@ -36,7 +37,7 @@ def tool_fetch_url(
     """
     import sys as _sys
 
-    from localm.netpolicy import NetworkPolicyError, fetch_text
+    from localm.netpolicy import NetworkPolicyError, RequestCancelled, fetch_text
 
     if _privacy:
         print(_strip(f"[localm privacy] fetch_url: {url}"), file=_sys.stderr, flush=True)
@@ -48,7 +49,11 @@ def tool_fetch_url(
                   file=_sys.stderr, flush=True)
 
     try:
-        final_url, text = fetch_text(url, on_endpoint=on_endpoint)
+        final_url, text = fetch_text(
+            url, on_endpoint=on_endpoint,
+            **({} if _cancelled is None else {"cancelled": _cancelled}))
+    except RequestCancelled:
+        return ToolResult.error("Stopped: the run was cancelled before the page was read.")
     except NetworkPolicyError as e:
         return ToolResult.error(str(e))
     except Exception as e:
@@ -74,6 +79,7 @@ def tool_web_search(
     query: str,
     max_results: int = 5,
     _privacy: bool = False,
+    _cancelled=None,
 ) -> ToolResult:
     """
     Search the web, read the top result pages and return an evidence bundle:
@@ -94,7 +100,7 @@ def tool_web_search(
     ``untrusted_span``, which neutralises it and records it as an untrusted
     range; the grounding label stays trusted.
     """
-    from localm.netpolicy import NetworkPolicyError
+    from localm.netpolicy import NetworkPolicyError, RequestCancelled
     from localm.textguard import compose, neutralise, untrusted_span
     from localm.web_retrieval import retrieve
     import sys as _sys
@@ -110,7 +116,10 @@ def tool_web_search(
 
     try:
         bundle = retrieve(query, search_candidates=max_results,
-                          on_endpoint=on_endpoint)
+                          on_endpoint=on_endpoint,
+                          **({} if _cancelled is None else {"cancelled": _cancelled}))
+    except RequestCancelled:
+        return ToolResult.error("Stopped: the run was cancelled before the search finished.")
     except NetworkPolicyError as e:
         return ToolResult.error(str(e))
     except Exception as e:

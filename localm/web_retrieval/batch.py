@@ -27,10 +27,12 @@ in the same order.
   result has been read. It runs when it is asked again;
 - does not run a repeat of an earlier lookup of the same batch, or one whose
   key is in *seen* (``duplicate``), and runs at most *limit* lookups
-  (``skipped`` for the rest, when *limit* is given);
+  (``skipped`` for the rest, when *limit* is given) and never one after the
+  first ``MAX_LOOKUPS``;
 - stops when *cancel* is set or *check* raises: lookups that have not started
   never start (``cancelled``), and the call returns without waiting for the
-  ones still running, whose results are dropped.
+  ones still running: they send nothing more (``netpolicy.RequestCancelled``)
+  and their results are dropped.
 
 Every request goes through ``localm.netpolicy`` (``retrieve`` and
 ``netpolicy.fetch_text``); requests to one search service share that
@@ -60,7 +62,7 @@ from .providers import is_policy_refusal
 MAX_PARALLEL = 4
 #: Lookups all batches of the process run at the same time.
 LOOKUP_WORKERS = 16
-#: Lookups one request to run several may ask for.
+#: Lookups of one reply that run; the ones after them are named as not run.
 MAX_LOOKUPS = 100
 #: Characters the question or URL of one lookup may have.
 MAX_TARGET_CHARS = 4000
@@ -274,18 +276,22 @@ def _run_one(lookup: Lookup, retrieve_fn, fetch_fn,
     """Run *lookup*, and once more on its own when the first run failed for
     any reason but a policy refusal and *cancel* is not set."""
     started = time.time()
-    out = _attempt(lookup, retrieve_fn, fetch_fn)
-    out.attempts = 1
-    if out.status == FAILED and not out.refused and not cancel.is_set():
-        logger.debug("web lookup: %s failed once, running it again",
-                     lookup.name)
-        first_error = out.error
+    try:
         out = _attempt(lookup, retrieve_fn, fetch_fn)
-        out.attempts = 2
-        out.first_error = first_error
-        if out.status == FAILED and not out.refused:
-            out.error = (f"failed twice; first attempt: {first_error}; "
-                         f"second attempt: {out.error}")
+        out.attempts = 1
+        if out.status == FAILED and not out.refused and not cancel.is_set():
+            logger.debug("web lookup: %s failed once, running it again",
+                         lookup.name)
+            first_error = out.error
+            out = _attempt(lookup, retrieve_fn, fetch_fn)
+            out.attempts = 2
+            out.first_error = first_error
+            if out.status == FAILED and not out.refused:
+                out.error = (f"failed twice; first attempt: {first_error}; "
+                             f"second attempt: {out.error}")
+    except netpolicy.RequestCancelled:
+        out = LookupOutcome(lookup, status=CANCELLED, attempts=1,
+                            error="stopped before it finished")
     out.started_at = started
     out.finished_at = time.time()
     return out
@@ -317,13 +323,13 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_forget_pool_in_child)
 
 
-def _default_retrieve(query: str) -> EvidenceBundle:
+def _default_retrieve(query: str, cancelled) -> EvidenceBundle:
     from localm import web_retrieval
-    return web_retrieval.retrieve(query)
+    return web_retrieval.retrieve(query, cancelled=cancelled)
 
 
-def _default_fetch(url: str) -> tuple[str, str]:
-    return netpolicy.fetch_text(url)
+def _default_fetch(url: str, cancelled) -> tuple[str, str]:
+    return netpolicy.fetch_text(url, cancelled=cancelled)
 
 
 def run_lookups(
@@ -355,11 +361,12 @@ def run_lookups(
     from the calling thread. *retrieve_fn* defaults to ``retrieve``,
     *fetch_fn* to ``netpolicy.fetch_text``. *check* is called while lookups
     run; an exception from it cancels the batch and is raised."""
-    retrieve_fn = retrieve_fn or _default_retrieve
-    fetch_fn = fetch_fn or _default_fetch
     seen = seen if seen is not None else set()
     put_off = put_off if put_off is not None else set()
     cancel = cancel or threading.Event()
+    stopped = cancel.is_set
+    retrieve_fn = retrieve_fn or (lambda q: _default_retrieve(q, stopped))
+    fetch_fn = fetch_fn or (lambda u: _default_fetch(u, stopped))
     next_id = max(1, int(first_source))
     outcomes: list[Optional[LookupOutcome]] = [None] * len(lookups)
 
@@ -386,6 +393,12 @@ def run_lookups(
 
     held: list = []
     for i, lookup in enumerate(lookups):
+        if i >= MAX_LOOKUPS:
+            finish(i, LookupOutcome(
+                lookup, status=SKIPPED, extra={"reply_cap": True},
+                error=(f"only the first {MAX_LOOKUPS} lookups of one reply "
+                       "run")))
+            continue
         if len(lookup.target) > MAX_TARGET_CHARS:
             finish(i, LookupOutcome(
                 lookup, status=FAILED,
@@ -458,6 +471,8 @@ def run_lookups(
                               key=pending.__getitem__):
                 announce(fut)
     finally:
+        if pending:
+            cancel.set()
         for fut in pending:
             fut.cancel()
         for i, out in enumerate(outcomes):

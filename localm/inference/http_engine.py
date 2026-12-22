@@ -23,7 +23,8 @@ from __future__ import annotations
 import json
 from typing import Callable, Iterator, Optional
 
-from localm.inference.backends.base import UnsupportedInputError, stall_limits_apply
+from localm.inference.backends.base import (ContextCapacityExceededError,
+                                            UnsupportedInputError, stall_limits_apply)
 
 _CHAT_TIMEOUT_S = 300
 
@@ -52,6 +53,11 @@ def _routing_object(raw) -> Optional[dict]:
     except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
+
+
+class PeerContextCapacityError(ContextCapacityExceededError, RuntimeError):
+    """The other server answered that the conversation does not fit its
+    model's context (HTTP 413)."""
 
 
 class HttpEngine:
@@ -243,6 +249,8 @@ class HttpEngine:
             # the REPL catches to print vision guidance.
             if resp.status_code == 400 and "image" in detail.lower():
                 raise UnsupportedInputError(detail)
+            if resp.status_code == 413:
+                raise PeerContextCapacityError(f"server error (HTTP 413): {detail}")
             raise RuntimeError(f"server error (HTTP {resp.status_code}): {detail}")
 
         last_piece = ""
@@ -272,6 +280,8 @@ class HttpEngine:
                 self.refusal_routing = routing if isinstance(routing, dict) else None
                 if code == 400 and "image" in detail.lower():
                     raise UnsupportedInputError(detail)
+                if code == 413:
+                    raise PeerContextCapacityError(f"server error (HTTP 413): {detail}")
                 raise RuntimeError(f"server error (HTTP {code}): {detail}")
             if (choices[0] or {}).get("finish_reason") == "error":
                 raise RuntimeError(

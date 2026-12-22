@@ -11,7 +11,8 @@
 A job runs a chat prompt, a coder task, a memory-synthesis pass, or a knowledge
 collection re-sync on a
 repeating schedule: a fixed interval or a 5-field cron expression. A chat job can
-search the web and fetch pages (up to 4 search or fetch rounds per run) unless
+search the web and fetch pages (up to the Web lookups per message setting, 100
+rounds when that is 0) unless
 `net_mode` is `off`; there is no per-run approval prompt. An in-app
 scheduler wakes periodically while a `localm gui` or `localm serve` process
 is up, runs every enabled job that is due, and records each run's result so

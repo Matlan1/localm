@@ -53,6 +53,7 @@ def no_sleep(monkeypatch) -> list[float]:
     monkeypatch.setattr(
         "localm.web_retrieval.providers._MIN_INTERVAL", 0.0)
     monkeypatch.setattr("localm.web_retrieval.providers._last_request", {})
+    monkeypatch.setattr("localm.web_retrieval.providers._hold_until", {})
     monkeypatch.setattr("localm.web_retrieval.providers._sleep", slept.append)
     return slept
 

@@ -484,7 +484,7 @@ class TestSharedRateLimit:
         lock = threading.Lock()
 
         def go():
-            providers._pace("svc")
+            providers._pace("svc", "svc.example")
             with lock:
                 times.append(time.monotonic())
 
@@ -497,12 +497,13 @@ class TestSharedRateLimit:
         gaps = [b - a for a, b in zip(times[:-1], times[1:], strict=True)]
         assert all(g >= 0.13 for g in gaps), gaps
 
-    def test_a_bot_check_holds_back_every_next_request_to_that_service(self, monkeypatch):
+    def test_a_bot_check_holds_back_every_next_request_to_that_address(self, monkeypatch):
         clock = [100.0]
         slept = []
         monkeypatch.setattr(providers, "_clock", lambda: clock[0])
         monkeypatch.setattr(providers, "_sleep", slept.append)
         monkeypatch.setattr(providers, "_last_request", {})
+        monkeypatch.setattr(providers, "_hold_until", {})
 
         class Resp:
             status_code = 429
@@ -516,14 +517,16 @@ class TestSharedRateLimit:
             providers._request("GET", "https://svc.example/", service="svc", label="Svc",
                                timeout=5, headers={}, bot_statuses=frozenset({429}))
         slept.clear()
-        providers._pace("svc")          # another caller, right after
+        providers._pace("svc", "svc.example")          # another caller, right after
         assert slept and slept[0] == pytest.approx(providers._BOT_CHECK_WAIT, abs=0.01)
-        providers._pace("other")
-        assert len(slept) == 1, "another service is not held up"
+        slept.clear()
+        clock[0] += providers._MIN_INTERVAL
+        providers._pace("svc", "lite.svc.example")
+        assert slept == [], "another address of the service is not held up"
 
     def test_searxng_requests_share_the_instance_spacing(self, monkeypatch):
         paced = []
-        monkeypatch.setattr(providers, "_pace", paced.append)
+        monkeypatch.setattr(providers, "_pace", lambda service, *a: paced.append(service))
         monkeypatch.setattr("localm.netpolicy.check_url", lambda *a, **k: None)
 
         class Resp:

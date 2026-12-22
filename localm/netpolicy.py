@@ -82,6 +82,38 @@ class NetworkPolicyError(Exception):
         self.off = off
 
 
+class RequestCancelled(BaseException):
+    """The caller's ``cancelled`` check said to stop: nothing more is sent
+    and nothing of the request is used. A ``BaseException``, so a handler of
+    failed requests does not catch it."""
+
+
+#: Longest single sleep of a wait that can be cancelled.
+_CANCEL_SLICE = 0.1
+
+
+def check_cancelled(cancelled) -> None:
+    """Raise ``RequestCancelled`` when *cancelled* (None or a function
+    returning a bool) returns True."""
+    if cancelled is not None and cancelled():
+        raise RequestCancelled()
+
+
+def sleep_unless_cancelled(seconds: float, cancelled, sleep) -> None:
+    """Wait *seconds* through *sleep*. With *cancelled*, wait in slices of
+    ``_CANCEL_SLICE`` and raise ``RequestCancelled`` when it returns True."""
+    if cancelled is None:
+        sleep(seconds)
+        return
+    left = seconds
+    while left > 0:
+        check_cancelled(cancelled)
+        step = min(_CANCEL_SLICE, left)
+        sleep(step)
+        left -= step
+    check_cancelled(cancelled)
+
+
 # ---------------------------------------------------------------------------
 #  Policy resolution
 # ---------------------------------------------------------------------------
@@ -808,7 +840,7 @@ class ResponseTooLarge(Exception):
 
 def pinned_request(method: str, url: str, *, max_bytes: Optional[int] = None,
                    search_backend: bool = False, allow_redirects: bool = False,
-                   allow_when_off: bool = False, **kwargs):
+                   allow_when_off: bool = False, cancelled=None, **kwargs):
     """A single policy-pinned HTTP request for callers that manage their own
     response (streamed downloads, HEAD probes) instead of going through
     safe_fetch_bytes. Runs :func:`check_url` on *url* first (with
@@ -833,7 +865,12 @@ def pinned_request(method: str, url: str, *, max_bytes: Optional[int] = None,
     advertises only ``PER_READ_ACCEPT_ENCODING``. Raises ``ResponseTooLarge``
     when the decoded body is longer than *max_bytes*.
 
-    *search_backend* is passed to :func:`_session_for` (see :func:`check_url`)."""
+    *search_backend* is passed to :func:`_session_for` (see :func:`check_url`).
+
+    With *cancelled* (see ``check_cancelled``), ``RequestCancelled`` is raised
+    before the request is sent and, with *max_bytes*, between the reads of the
+    body; the connection is closed on the way out."""
+    check_cancelled(cancelled)
     check_url(url, allow_when_off=allow_when_off, search_backend=search_backend)
     session = (_session_for(url, search_backend=True) if search_backend
                else _session_for(url))
@@ -841,14 +878,15 @@ def pinned_request(method: str, url: str, *, max_bytes: Optional[int] = None,
                "Host": _host_header(urllib.parse.urlparse(url))}
     kwargs["allow_redirects"] = allow_redirects
     if max_bytes is not None:
-        return _capped_request(session, method, url, headers, max_bytes, kwargs)
+        return _capped_request(session, method, url, headers, max_bytes, kwargs,
+                               cancelled)
     resp = session.request(method, url, headers=headers, **kwargs)
     resp._localm_pin_session = session   # tie the session lifetime to the response
     return resp
 
 
 def _capped_request(session, method: str, url: str, headers: dict,
-                    max_bytes: int, kwargs: dict):
+                    max_bytes: int, kwargs: dict, cancelled=None):
     """``pinned_request``'s *max_bytes* path: send on *session*, read and
     decode the body one network read at a time, store it as the response's
     content, close the response and *session*. Raises ``ResponseTooLarge``
@@ -860,6 +898,7 @@ def _capped_request(session, method: str, url: str, headers: dict,
         try:
             chunks, size = [], 0
             for chunk in _body_chunks(resp, True, max_bytes + 1):
+                check_cancelled(cancelled)
                 size += len(chunk)
                 if size > max_bytes:
                     raise ResponseTooLarge(
@@ -992,6 +1031,7 @@ def safe_fetch_bytes(
     allow_when_off: bool = False,
     extra_headers: Optional[dict] = None,
     total_timeout: Optional[float] = None,
+    cancelled=None,
 ) -> tuple[str, str, bytes]:
     """
     Policy-checked GET returning RAW bytes. Returns (final_url, content_type,
@@ -1026,6 +1066,10 @@ def safe_fetch_bytes(
     a request advertises only gzip and deflate and raises
     ``ContentDecodingError`` for any other Content-Encoding.
 
+    With *cancelled* (see ``check_cancelled``), ``RequestCancelled`` is raised
+    before each hop and between the reads of the body, which is then read and
+    decoded as with *total_timeout*.
+
     Raises NetworkPolicyError (policy refusal) or requests exceptions.
     """
     import time
@@ -1036,7 +1080,9 @@ def safe_fetch_bytes(
                 if total_timeout is not None else None)
     current = url
     original_origin = _origin(url)
+    per_read = deadline is not None or cancelled is not None
     for _ in range(_MAX_REDIRECTS + 1):
+        check_cancelled(cancelled)
         check_url(current, allow_when_off=allow_when_off)
         parsed = urllib.parse.urlparse(current)
         hop_headers = (extra_headers if original_origin is not None
@@ -1049,6 +1095,7 @@ def safe_fetch_bytes(
                 raise ReadBudgetExceeded(total_timeout, url)
             hop_timeout = (min(timeout, left / _CONNECT_BUDGET_FACTOR),
                            min(timeout, left))
+        if per_read:
             fixed_headers["Accept-Encoding"] = PER_READ_ACCEPT_ENCODING
         # Pin the socket to the just-validated IP for this hop; each redirect
         # target is independently re-checked and re-pinned.
@@ -1071,8 +1118,8 @@ def safe_fetch_bytes(
                 resp.raise_for_status()
                 content_type = resp.headers.get("Content-Type", "")
                 chunks, size = [], 0
-                for chunk in _body_chunks(resp, deadline is not None,
-                                          max_bytes):
+                for chunk in _body_chunks(resp, per_read, max_bytes):
+                    check_cancelled(cancelled)
                     chunks.append(chunk)
                     size += len(chunk)
                     if size >= max_bytes:
@@ -1118,6 +1165,7 @@ def safe_fetch(
     max_bytes: int = _DEFAULT_MAX_BYTES,
     timeout: int = _DEFAULT_TIMEOUT,
     total_timeout: Optional[float] = None,
+    cancelled=None,
 ) -> tuple[str, str, str]:
     """
     Policy-checked GET. Returns (final_url, content_type, body_text).
@@ -1132,7 +1180,8 @@ def safe_fetch(
     Raises NetworkPolicyError (policy refusal) or requests exceptions.
     """
     final_url, content_type, body = safe_fetch_bytes(
-        url, max_bytes=max_bytes, timeout=timeout, total_timeout=total_timeout)
+        url, max_bytes=max_bytes, timeout=timeout, total_timeout=total_timeout,
+        **({} if cancelled is None else {"cancelled": cancelled}))
     charset = _declared_charset(content_type, body)
     if charset:
         try:
@@ -1206,6 +1255,7 @@ def fetch_text(
     timeout: int = _DEFAULT_TIMEOUT,
     total_timeout: Optional[float] = _DEFAULT_TOTAL_TIMEOUT,
     on_endpoint=None,
+    cancelled=None,
 ) -> tuple[str, str]:
     """safe_fetch + HTML stripping. Returns (final_url, plain_text).
 
@@ -1214,12 +1264,14 @@ def fetch_text(
     page itself as the fallback (``localm.web_retrieval.sites.read_url``).
     *total_timeout* bounds each underlying fetch (see safe_fetch_bytes).
     *on_endpoint* is called with each content-endpoint URL before it is
-    requested (see ``read_url``)."""
+    requested (see ``read_url``). *cancelled* is passed to every fetch (see
+    safe_fetch_bytes)."""
     from localm.web_retrieval.sites import read_url
 
     def _fetch(target: str, *, timeout: float) -> tuple[str, str, str]:
         return safe_fetch(target, max_bytes=max_bytes, timeout=timeout,
-                          total_timeout=total_timeout)
+                          total_timeout=total_timeout,
+                          **({} if cancelled is None else {"cancelled": cancelled}))
 
     final_url, content_type, body = read_url(url, _fetch, timeout=timeout,
                                              on_endpoint=on_endpoint)

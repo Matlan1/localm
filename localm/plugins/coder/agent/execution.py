@@ -1675,6 +1675,9 @@ class _ExecutionMixin:
         # process rather than waiting out its timeout.
         if call.name in _CANCELLABLE_SUBPROCESS_TOOLS:
             args["_cancel"] = self._cancel_check
+        # The web tools send nothing more once the run is cancelled.
+        if call.name in ("fetch_url", "web_search"):
+            args["_cancelled"] = lambda: self.cancelled
         # run_tests gets the files this run wrote, whose language picks the runner.
         if call.name == "run_tests":
             args["_changed"] = [f["path"] for f in self._written_files()]

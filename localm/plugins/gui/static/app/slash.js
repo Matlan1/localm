@@ -7,7 +7,7 @@ import { addMessageRow, chat, chatBusy, chatSurfaceHeaders, currentConv, newConv
 import { activeSession, exportCoderSession, openFilesModal, switchActiveSessionModel } from "./coder.js";
 import { $, authHeaders, autoGrow, checkModelsBeforeGenerate, createMissingModelOffer, el, jobStatusWord, nearBottom, openModal, streamJob, toast } from "./helpers.js";
 import { t } from "./i18n.js";
-import { GROUNDING_PAGE_BACKED, applyPersona, exportConversation, nextSourceId, openMemoryModal, personaCache, pluginSuggestion, refuseWithoutModel, rememberFact, requestWebTool, runCompletion } from "./settings-perf.js";
+import { GROUNDING_PAGE_BACKED, applyPersona, exportConversation, lookupOutcomeNote, nextSourceId, openMemoryModal, personaCache, pluginSuggestion, refuseWithoutModel, rememberFact, requestWebTool, runChatTurn, runCompletion } from "./settings-perf.js";
 
 /* ================================================================ */
 /*  Slash commands                                                   */
@@ -182,34 +182,43 @@ export async function runWebInChat(query) {
   }
   saveConversations(conv);
   renderChat();
-  const firstSource = nextSourceId(conv);
-  const ev = newToolEvent({ tool: "search", status: "running", query,
-                            started_at: Date.now() });
-  conv.messages.push(ev);
-  chat.webCall = ev;
-  renderChat();
-  try {
-    Object.assign(ev, await requestWebTool({ name: "web_search", args: { query } }, firstSource));
-    // Model-directed text, appended to the result the model reads next; left untranslated.
-    ev.note = `Using this evidence, answer: ${query}\n` +
-              "Cite the source IDs (S1, S2, ...) you relied on; never cite a URL " +
-              "whose page was not read.";
-    if (ev.grounding !== GROUNDING_PAGE_BACKED) {
-      ev.note += "\nNo page could be read: the evidence above is search snippets " +
-                 "only, or empty. Say so plainly instead of implying you read the pages.";
-      toast(t("slash.webNoPageRead"), true);
+  await runChatTurn(async (signal) => {
+    const firstSource = nextSourceId(conv);
+    const ev = newToolEvent({ tool: "search", status: "running", query,
+                              started_at: Date.now() });
+    conv.messages.push(ev);
+    chat.webCall = ev;
+    renderChat();
+    try {
+      Object.assign(ev, await requestWebTool({ name: "web_search", args: { query } }, firstSource, signal));
+      // Model-directed text, appended to the result the model reads next; left untranslated.
+      ev.note = `Using this evidence, answer: ${query}\n` +
+                "Cite the source IDs (S1, S2, ...) you relied on; never cite a URL " +
+                "whose page was not read.";
+      if (ev.grounding !== GROUNDING_PAGE_BACKED) {
+        ev.note += "\nNo page could be read: the evidence above is search snippets " +
+                   "only, or empty. Say so plainly instead of implying you read the pages.";
+        toast(t("slash.webNoPageRead"), true);
+      }
+    } catch (e) {
+      if (signal.aborted) {
+        ev.status = "cancelled";
+        ev.error = "stopped";
+        ev.note = lookupOutcomeNote(ev);
+      } else {
+        toast(t("slash.webSearchFailed", { message: e.message }), true);
+        ev.status = "failed";
+        ev.error = e.message;
+      }
+    } finally {
+      chat.webCall = null;
     }
-  } catch (e) {
-    toast(t("slash.webSearchFailed", { message: e.message }), true);
-    ev.status = "failed";
-    ev.error = e.message;
-  } finally {
-    chat.webCall = null;
-  }
-  ev.finished_at = Date.now();
-  saveConversations(conv);
-  renderChat();
-  await runCompletion(conv);
+    ev.finished_at = Date.now();
+    saveConversations(conv);
+    renderChat();
+    if (signal.aborted) return { stopped: true, liveRow: null };
+    return runCompletion(conv);
+  });
 }
 
 /** Other names a chat command answers to, mapped to its CHAT_COMMANDS name. */

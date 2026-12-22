@@ -1560,11 +1560,11 @@ export function toolEventPrompt(ev) {
  *  and prompt text; fetch_url reads one page and returns page {url, text,
  *  truncated}. Throws on a refused request, a transport failure or a
  *  provider failure reported inside the bundle. */
-export async function requestWebTool(call, firstSource = 1) {
+export async function requestWebTool(call, firstSource = 1, signal = undefined) {
   const a = call.args || call.arguments || {};
   if (call.name === "web_search") {
     const r = await fetch("/api/web/retrieve", {
-      method: "POST", headers: authHeaders(),
+      method: "POST", headers: authHeaders(), signal,
       body: JSON.stringify({ query: a.query || "", first_source: firstSource }),
     });
     const data = await r.json();
@@ -1639,6 +1639,10 @@ export function lookupOutcomeNote(ev, limit) {
   if (ev.status === "deferred") {
     return `[web request not run] ${subject} was not run: ${ev.error || ""}. ` +
       "Ask for it in a later reply, after you have read the result it needs.";
+  }
+  if (ev.status === "skipped" && ev.reply_cap) {
+    return `[web request not run] ${subject} was not run: only the first ` +
+      `${ev.reply_cap} lookups of one reply run.`;
   }
   if (ev.status === "skipped") {
     return `[web request not run] This message already ran ${limit} web ` +
