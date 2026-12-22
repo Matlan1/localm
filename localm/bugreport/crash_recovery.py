@@ -9,7 +9,8 @@ import re
 from typing import Any, Optional
 
 from localm.bugreport.logs import (
-    _find_run_log, _recent_hang_traces_result, _recent_log_tail_result, run_freezes,
+    _find_run_log, _recent_hang_traces_result, _recent_log_tail_result, hang_files_left_out,
+    run_freezes,
 )
 from localm.bugreport.assembly import trim_trace_for_report
 from localm.bugreport.crash_guard import _all_crash_markers, _all_crash_stopping_records, _read_exit_record, _trace_path_for_marker, _trace_path_for_stopping_record
@@ -235,14 +236,31 @@ _CRASH_SLACK_S = 2.0
 _FREEZE_TO_END_S = 120.0
 
 
-def _last_freeze(home, pid, ended_at: Optional[float]) -> tuple[float, bool, str]:
-    """``(frozen_s, near, frozen_in)`` of the newest freeze of process *pid*'s run: how long the
-    server had been frozen when the process ended (0 when it ran again before that,
+def _add_hang_traces(ctx: dict, home, *, pid, since: float) -> str:
+    """Put the freezes of the crashed run of process *pid* that started at *since* into
+    *ctx*: ``hang_traces`` or ``hang_unavailable``, and ``hang_left_out``, the number of
+    hang files with that pid from another run. Returns the freezes' text. Never raises."""
+    hang, unavailable = _recent_hang_traces_result(home, pid=pid, since=since)
+    if hang:
+        ctx["hang_traces"] = hang
+    elif unavailable:
+        ctx["hang_unavailable"] = unavailable
+    left_out = hang_files_left_out(home, pid=pid, since=since)
+    if left_out:
+        ctx["hang_left_out"] = left_out
+    return hang
+
+
+def _last_freeze(home, pid, ended_at: Optional[float],
+                 since: float) -> tuple[float, bool, str]:
+    """``(frozen_s, near, frozen_in)`` of the newest freeze of process *pid*'s run that
+    started at *since*, epoch seconds: how long the server had been frozen when the
+    process ended (0 when it ran again before that,
     or when *ended_at*, epoch seconds, is not known and the freeze did not stay
     open), whether the freeze was near the run's end, and what the server was frozen
     in. ``(0, True, "")`` when nothing tells. Never raises."""
     try:
-        freezes = run_freezes(home, pid=pid)
+        freezes = run_freezes(home, pid=pid, since=since)
         if not freezes:
             return 0.0, True, ""
         last = freezes[-1]
@@ -382,11 +400,7 @@ def _report_one_crash_marker(d, marker, home, interactive: bool):
         # its stacks too: a hang the user force-quit is exactly this recovery path.
         # The CRASHED run's freeze, matched by its pid like the log tail above -
         # not this recovering process's, and not some unrelated older one.
-        hang, hang_unavailable = _recent_hang_traces_result(home, pid=info.get("pid"))
-        if hang:
-            ctx["hang_traces"] = hang
-        elif hang_unavailable:
-            ctx["hang_unavailable"] = hang_unavailable
+        hang = _add_hang_traces(ctx, home, pid=info.get("pid"), since=started)
         # Classify the death from the evidence actually collected, rather than
         # a blind 3-way guess ("a native crash, an OS kill, or a force-closed
         # window") that names neither which one nor what was in flight.
@@ -397,7 +411,7 @@ def _report_one_crash_marker(d, marker, home, interactive: bool):
         if module:
             faulted_at = module["at"]
         frozen_s, near, frozen_in = _last_freeze(
-            home, pid, faulted_at if _fatal_fault_line(trace) or module else None)
+            home, pid, faulted_at if _fatal_fault_line(trace) or module else None, started)
         summary, reason = _classify_prior_death(
             native_trace=trace, hang_trace=hang if near else "",
             raw_tail_truncated=raw_truncated, raw_tail_last_line=raw_last_line,
@@ -460,6 +474,7 @@ def _report_one_stopping_record(d, record, home, interactive: bool):
             ctx["recent_log_tail"] = tail
         elif log_unavailable:
             ctx["log_unavailable"] = log_unavailable
+        _add_hang_traces(ctx, home, pid=info.get("pid"), since=stopping_since)
         module = _native_fault_facts(ctx, pid=info.get("pid"), started=stopping_since,
                                      trace=text, exit_code=None)
         where = f" in {module['module']}+{module['offset']}" if module else ""

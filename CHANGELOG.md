@@ -50,6 +50,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Bug reports and the debug log leave out text you typed and text a model wrote, also where an error message repeats it; the rest of the message stays. An image prompt no longer appears split into words in the debug log, and a coder job's name is no longer logged.
 - A bug report keeps the whole error trace, and as much of the log as the bug-report server takes, with errors first, also for a log of many megabytes and also from the report tools used when LocaLM cannot start.
 - On Windows the debug log no longer loses lines when several LocaLM processes write it at once, and model token numbers in it are no longer shown as removed secrets.
+- A crash report includes the freeze before the crash also when LocaLM is started again more than a day later, and when the server crashed while it was stopping. It shows only freezes of the run that crashed and says how many older ones it left out.
 
 ## [0.3.6] - 2026-12-16
 

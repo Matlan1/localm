@@ -44,6 +44,7 @@ module before anything else of localm, and it can be loaded by file path.
 import os
 import stat
 import sys
+import time
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -389,6 +390,24 @@ def _process(pid: int, table=None):
     if sys.platform == "darwin":
         return _mac_process(pid)
     raise OSError("process start times cannot be read on this system")
+
+
+def started_at(pid: int) -> float | None:
+    """When process *pid* started, epoch seconds on the system clock as it is now,
+    or None when no such process runs or the system does not say. Never raises."""
+    try:
+        row = _process(pid)
+        if not row or not row[1]:
+            return None
+        if sys.platform == "win32":
+            return row[1] / 10_000_000 - 11644473600
+        if sys.platform == "darwin":
+            return row[1] / 1_000_000
+        with open("/proc/uptime", encoding="ascii") as fh:
+            up = float(fh.read().split()[0])
+        return time.time() - up + row[1] / os.sysconf("SC_CLK_TCK")
+    except Exception:
+        return None
 
 
 def _own_row():

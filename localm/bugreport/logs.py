@@ -136,66 +136,83 @@ def _recent_log_tail(home=None, pid=None, max_chars: int = REPORT_MAX_CHARS) -> 
     return _recent_log_tail_result(home, pid, max_chars)[0]
 
 
-# A hang trace older than this cannot belong to the run being reported, whatever
-# pid it carries (pids are reused). The pid match below is the precise filter;
-# this bound only backstops a pid collision.
-_HANG_TRACE_MAX_AGE_S = 24 * 3600
+#: Seconds a hang file may have been written before the start of its run: the two times
+#: come from different clocks of the system.
+_HANG_START_SLACK_S = 2.0
 
 
-def _hang_file_texts(home, pid) -> list:
-    """The texts of the hang files of process *pid* under *home* (None: this
-    install's logs folder) no older than ``_HANG_TRACE_MAX_AGE_S``, oldest first."""
-    import time as _time
+def _hang_files(home, pid, since) -> tuple:
+    """``(files, left_out)``: the hang files of process *pid* under *home* (None: this
+    install's logs folder) written since its run started, oldest first, and how many
+    others carry the same pid. *since* is the start of the run in epoch seconds; None
+    reads it from the running process *pid*, and when that cannot be read every file
+    counts as left out."""
     from pathlib import Path as _P
+
+    from localm.procs import started_at
     if home is None:
         from localm.debuglog import logs_dir
         d = logs_dir()
     else:
         d = _P(home) / "logs"
     if not d.is_dir() or pid is None:
-        return []
-    cutoff = _time.time() - _HANG_TRACE_MAX_AGE_S
+        return [], 0
+    if since is None:
+        since = started_at(pid)
     found = sorted((p.stat().st_mtime, p) for p in d.glob(f"hang_*_{pid}.log"))
-    texts = [p.read_text(encoding="utf-8", errors="replace") for at, p in found if at >= cutoff]
+    files = [] if since is None else [
+        p for at, p in found if at >= since - _HANG_START_SLACK_S]
+    return files, len(found) - len(files)
+
+
+def _hang_file_texts(home, pid, since) -> list:
+    """The texts of the run's hang files (see ``_hang_files``), without empty ones."""
+    texts = [p.read_text(encoding="utf-8", errors="replace")
+             for p in _hang_files(home, pid, since)[0]]
     return [t for t in texts if t.strip()]
 
 
-def run_freezes(home=None, *, pid=None) -> list:
-    """The freezes of process *pid*'s run (``freezes.Freeze``), oldest first; []
-    when none was recorded or its files cannot be read. Never raises."""
+def hang_files_left_out(home=None, *, pid=None, since=None) -> int:
+    """How many hang files carry *pid* and are not from the run that started at *since*
+    (see ``_hang_files``). 0 when they cannot be listed. Never raises."""
+    try:
+        return _hang_files(home, pid, since)[1]
+    except Exception:
+        from localm.debuglog import logger
+        logger.debug("bugreport: the hang files could not be listed", exc_info=True)
+        return 0
+
+
+def run_freezes(home=None, *, pid=None, since=None) -> list:
+    """The freezes of the run of process *pid* that started at *since* (``freezes.Freeze``;
+    see ``_hang_files``), oldest first; [] when none was recorded or its files cannot be
+    read. Never raises."""
     from localm.bugreport.freezes import parse_freezes
     try:
-        return parse_freezes(_hang_file_texts(home, pid))
+        return parse_freezes(_hang_file_texts(home, pid, since))
     except Exception:
         from localm.debuglog import logger
         logger.debug("bugreport: the hang files could not be read", exc_info=True)
         return []
 
 
-def _recent_hang_traces_result(home=None, max_chars: int = 20_000, *, pid=None) -> tuple:
+def _recent_hang_traces_result(home=None, max_chars: int = 20_000, *, pid=None,
+                               since=None) -> tuple:
     """The freezes captured by the run being reported, from all of its hang files
     (``<logs>/hang_<date>_<pid>.log``): the newest one with its stacks, cut to
     about *max_chars*, then one line per earlier freeze
     (``freezes.render_freezes``). Home paths are scrubbed. Empty when that run
     captured no freeze. Never raises.
 
-    Matched to *pid* - the run this report is about - the same way
-    _recent_log_tail already matches its log, and additionally bounded by
-    _HANG_TRACE_MAX_AGE_S. Both filters are needed and neither is enough alone:
+    Matched to the run this report is about by *pid*, the same way _recent_log_tail
+    matches its log, and by *since*, the start of that run (epoch seconds; None: the
+    start of the running process *pid*). A file written before it belongs to an earlier
+    process with the same pid. Hang files are never pruned, so without both filters an
+    ordinary report would attach whatever freeze happened to be newest, rendered under
+    "## Server stall" asserting "the server froze".
 
-      * The watchdog is ON by default, so any transient >10s stall (a big index
-        build, VRAM pressure) writes a trace, and nothing ever prunes them. With
-        no filter, an ordinary report about something else entirely ("the model
-        gave a wrong answer") would attach whatever freeze happened to be
-        newest, rendered under "## Server stall" asserting "the server
-        froze".
-      * A pid alone is not an identity (pids get reused), so an ancient trace
-        carrying this run's pid would still slip through; the age bound stops it.
-      * Age alone is not enough either: a recent freeze in a DIFFERENT localm
-        instance is not this report's problem; the pid match stops that.
-
-    A caller that cannot name the run (no pid) gets nothing rather than a
-    guess.
+    A caller that cannot name the run (no pid, or a pid that no longer runs and no
+    *since*) gets nothing rather than a guess.
 
     Returns ``(trace, unavailable)``: *unavailable* is "" unless the trace
     could not be read or scrubbed, then a reason naming the error type only,
@@ -203,7 +220,7 @@ def _recent_hang_traces_result(home=None, max_chars: int = 20_000, *, pid=None) 
     ``_recent_hang_traces`` returns the trace alone."""
     try:
         from localm.bugreport.freezes import parse_freezes, render_freezes
-        freezes = parse_freezes(_hang_file_texts(home, pid))
+        freezes = parse_freezes(_hang_file_texts(home, pid, since))
         return _br._scrub_secrets(render_freezes(freezes, max_chars, _br._scrub_secrets)), ""
     except Exception as e:
         from localm.debuglog import logger
@@ -211,9 +228,9 @@ def _recent_hang_traces_result(home=None, max_chars: int = 20_000, *, pid=None) 
         return "", f"the hang trace could not be read or scrubbed ({type(e).__name__})"
 
 
-def _recent_hang_traces(home=None, max_chars: int = 20_000, *, pid=None) -> str:
+def _recent_hang_traces(home=None, max_chars: int = 20_000, *, pid=None, since=None) -> str:
     """The trace of ``_recent_hang_traces_result`` alone."""
-    return _recent_hang_traces_result(home, max_chars, pid=pid)[0]
+    return _recent_hang_traces_result(home, max_chars, pid=pid, since=since)[0]
 
 
 def live_server_hang_trace(home=None) -> str:

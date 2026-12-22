@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -96,7 +97,7 @@ def test_blocks_of_one_freeze_are_put_together():
 
 def test_the_newest_freeze_comes_first_and_whole(home):
     _write(home, f"hang_2026-12-17_070524_{PID}.log", OLD_RUN)
-    text = bugreport._recent_hang_traces(pid=PID)
+    text = bugreport._recent_hang_traces(pid=PID, since=0)
     assert text.splitlines()[0].startswith(
         "===== LOCALM HANG WATCHDOG: event loop stalled 21.1s")
     body, earlier = text.split("Earlier freezes of this run (2):")
@@ -118,7 +119,7 @@ def test_every_hang_file_of_the_run_is_read_and_the_snapshot_wins(home):
            "the event loop thread was in ALARM-PLACE\n" + _LOOP + _IDLE +
            f"\n===== LOCALM HANG WATCHDOG: event loop stalled 14.0s (pid {PID}, {stamp}) =====\n"
            "the event loop thread was in WATCHDOG-PLACE\n" + _LOOP)
-    text = bugreport._recent_hang_traces(pid=PID)
+    text = bugreport._recent_hang_traces(pid=PID, since=0)
     assert text.splitlines()[0].startswith("===== LOCALM FREEZE SNAPSHOT")
     assert "comgr_temp.py:318 in sweep" in text and "Earlier freezes" not in text
     assert text.count("[event loop thread]") == 1
@@ -293,7 +294,7 @@ def test_long_log_lines_never_push_out_the_thread_that_held_the_gil(home):
     _write(home, f"hang_1_{PID}.log", _long_record(began))
     _write(home, f"hang_1-snapshot_{PID}.log", _snapshot(began, ended=False)
            + "".join(_stack(f"w{i}", 100 + i, 'File "/x/localm/a.py", line 3 in f') for i in range(60)))
-    text = bugreport._recent_hang_traces(pid=PID)
+    text = bugreport._recent_hang_traces(pid=PID, since=0)
     assert text.index("WHERE-LINE") < text.index("held the GIL, in sweep")
     assert "comgr_temp.py:318 in sweep" in text and "SERVER-LINE" in text
     assert text.index("in sweep") < text.index("SERVER-LINE")
@@ -309,13 +310,13 @@ def test_what_is_cut_was_redacted_before(home, monkeypatch):
     body = _long_record(began).replace("x" * 250, f"reading {account}{os.sep}models{os.sep}m.gguf")
     _write(home, f"hang_1_{PID}.log", body)
     for limit in range(1500, 1700):
-        assert "SOMEACCOUNT" not in bugreport._recent_hang_traces(pid=PID, max_chars=limit), limit
+        assert "SOMEACCOUNT" not in bugreport._recent_hang_traces(pid=PID, since=0, max_chars=limit), limit
 
 
 def test_a_long_newest_freeze_is_cut_and_the_earlier_ones_stay_listed(home):
     long = OLD_RUN + _stack("x", 9, 'File "/x/localm/a.py", line 3 in f') * 400
     _write(home, f"hang_1_{PID}.log", long)
-    text = bugreport._recent_hang_traces(pid=PID, max_chars=3000)
+    text = bugreport._recent_hang_traces(pid=PID, since=0, max_chars=3000)
     assert "THIRD-FREEZE" in text and "trace truncated" in text
     assert text.rstrip().endswith("FIRST-FREEZE") and len(text) < 3700
 
@@ -502,3 +503,99 @@ def test_a_title_is_cut_between_two_words(shift):
 def test_a_short_title_stays_and_one_long_word_is_cut():
     assert assembly.short_title("short one") == "short one"
     assert len(assembly.short_title("x" * 300)) == 120
+
+
+# --------------------------------------------------------------------------- #
+#  Which freezes belong to the run                                            #
+# --------------------------------------------------------------------------- #
+
+DAY = 24 * 3600
+_FAULT = ("Windows fatal exception: access violation\n\n"
+          "Thread 0x00001234 (most recent call first):\n"
+          '  File "engine.py", line 10 in unload\n')
+
+
+def _freeze_text(place: str) -> str:
+    return (f"\n===== LOCALM HANG WATCHDOG: event loop stalled 21.0s (pid {PID}, "
+            f"2026-12-17 08:04:05) =====\nthe event loop thread was in {place}\n" + _LOOP)
+
+
+def _crashed_run(home, monkeypatch, began: float, suffix: str) -> list:
+    """A run of PID that started at *began* and left a fault trace; returns the list
+    that receives the context of the report about it."""
+    run = home / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    record = run / f"server-crash.inst-a.{suffix}"
+    record.write_text(json.dumps({"pid": PID, "context": {}, "diagnostics": True}),
+                      encoding="utf-8")
+    os.utime(record, (began, began))
+    (run / "server-crash-trace.inst-a.txt").write_text(_FAULT, encoding="utf-8")
+    told: list = []
+    monkeypatch.setattr(bugreport, "_diagnostics_allowed", lambda: True)
+    monkeypatch.setattr("localm.instances.pid_alive", lambda pid: False)
+    monkeypatch.setattr(bugreport, "report_failure",
+                        lambda **k: told.append(k["context"]) or home / "r.md")
+    return told
+
+
+@pytest.mark.parametrize("suffix", ["marker", "stopping"])
+def test_a_freeze_is_in_the_report_however_late_it_is_made(home, monkeypatch, suffix):
+    """Also of a run that crashed while it stopped; the freeze of an earlier process
+    with the same pid is counted and not shown."""
+    now = time.time()
+    told = _crashed_run(home, monkeypatch, now - 4 * DAY, suffix)
+    _write(home, f"hang_1_{PID}.log", _freeze_text("EARLIER-PROCESS"), now - 5 * DAY)
+    _write(home, f"hang_2_{PID}.log", _freeze_text("THIS-RUN"), now - 3 * DAY)
+    bugreport.check_and_report_prior_crash(home=home)
+    assert len(told) == 1
+    assert "THIS-RUN" in told[0].get("hang_traces", "")
+    assert "EARLIER-PROCESS" not in told[0]["hang_traces"]
+    assert told[0]["hang_left_out"] == 1
+
+
+def test_a_freeze_before_a_restart_in_place_stays_in_the_server_s_report(home, monkeypatch):
+    """The process goes on, only its instance entry starts anew."""
+    now = time.time()
+    monkeypatch.setattr("localm.procs.started_at", lambda pid: now - 600)
+    run = home / "run"
+    run.mkdir()
+    (run / "a.json").write_text(json.dumps({
+        "instance_id": "a", "pid": os.getpid(), "port": 1, "host": "127.0.0.1",
+        "started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now))}), encoding="utf-8")
+    _write(home, f"hang_1_{os.getpid()}.log", _freeze_text("BEFORE-RESTART"), now - 300)
+    assert "BEFORE-RESTART" in bugreport.live_server_hang_trace()
+    text = bugreport.save_user_report("it froze", include_log=False).read_text(encoding="utf-8")
+    assert "BEFORE-RESTART" in text and "left out" not in text
+
+
+def test_a_report_names_the_freezes_it_leaves_out(home, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr("localm.procs.started_at", lambda pid: now - 600)
+    for n in (1, 2):
+        _write(home, f"hang_{n}_{os.getpid()}.log", _freeze_text("OTHER-RUN"), now - n * DAY)
+    text = bugreport.save_user_report("a wrong answer", include_log=False).read_text(
+        encoding="utf-8")
+    assert "OTHER-RUN" not in text
+    assert "(no freeze recorded in this run)" in text
+    assert "(2 older freeze records with the same process id left out: not from this run)" in text
+
+
+def test_a_run_whose_start_is_not_known_shows_no_freeze(home, monkeypatch):
+    monkeypatch.setattr("localm.procs.started_at", lambda pid: None)
+    _write(home, f"hang_1_{PID}.log", _freeze_text("UNKNOWN-RUN"))
+    assert bugreport._recent_hang_traces(pid=PID) == ""
+    assert bugreport.hang_files_left_out(pid=PID) == 1
+
+
+def test_the_start_of_a_running_process_is_read():
+    from localm.procs import started_at
+    before = time.time()
+    child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        assert before - 1.5 <= started_at(child.pid) <= time.time() + 1.5
+        own = started_at(os.getpid())
+        assert own is not None and own <= before + 1.5
+    finally:
+        child.communicate(b"\n", timeout=30)
+    assert started_at(child.pid) is None
