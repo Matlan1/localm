@@ -27,7 +27,10 @@ async function setup(state) {
   const fetchImpl = async (url, opts = {}) => {
     const u = String(url);
     server.calls.push(`${opts.method || "GET"} ${u}`);
-    if (u.endsWith("/saving")) return ok(server.state);
+    if (u.endsWith("/saving")) {
+      if (server.lost > 0) { server.lost -= 1; throw new TypeError("connection dropped"); }
+      return ok(server.state);
+    }
     if (u.endsWith("/saving/cancel")) return ok(server.cancel);
     return ok({});
   };
@@ -101,6 +104,37 @@ test("a save that fails while waiting keeps localm running", async () => {
   await until(() => app.shown());
   app.server.state = { count: 0, failed: 1 };
   await until(() => app.window.__answer === false);
+  assert.equal(app.shown(), false);
+});
+
+test("a look that fails during the wait is repeated, not taken for saved", async () => {
+  const app = await setup(ONE);
+  ask(app);
+  await until(() => app.shown());
+  app.buttons()[0].click();
+  app.server.lost = 3;
+  await until(() => app.server.lost === 0);
+  await sleep(700);
+  assert.equal(app.window.__answer, undefined);
+  app.server.state = NONE;
+  await until(() => app.window.__answer === true);
+});
+
+test("a server that stops answering ends the wait without quitting", async () => {
+  const app = await setup(ONE);
+  app.window.setTimeout = ((real) => (fn, ms) => real(fn, ms === 500 ? 1 : ms))(app.window.setTimeout.bind(app.window));
+  ask(app);
+  await until(() => app.shown());
+  app.server.lost = 1000;
+  await until(() => app.window.__answer === false);
+  assert.deepEqual(app.acted(), []);
+});
+
+test("a server that cannot be asked at the first look is not asked further", async () => {
+  const app = await setup(ONE);
+  app.server.lost = 1;
+  ask(app);
+  await until(() => app.window.__answer === true);
   assert.equal(app.shown(), false);
 });
 

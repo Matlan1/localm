@@ -487,6 +487,14 @@ def _qt_save_download(qt: Any, window: Any, download: Any) -> None:
                                  f"{download.interruptReasonString()}")
 
     def watch():
+        try:
+            download.state()
+        except RuntimeError:
+            # Destroyed before it finished: it counts as a save that failed.
+            timer.stop()
+            logger.warning("appface: a download was destroyed while it was being saved")
+            _saving_done(download, True)
+            return
         with _saving_lock:
             wanted = download in _cancel_requested
         if wanted:
@@ -573,10 +581,12 @@ def _ask_before_closing(window_uid: str, proceed: Callable[[], None]) -> None:
     written or to quit anyway, without blocking the window. *proceed* runs once
     nothing is being written any more: after the saves completed (Wait, or no
     answer) or after they were cancelled (Quit anyway). A save that fails closes
-    the question and *proceed* does not run. One question at a time. Call on the
-    Qt thread."""
+    the question and *proceed* does not run. One question at a time: another
+    close while it is open, or after Wait, shows the same question again. Call on
+    the Qt thread."""
     global _close_question
     if _close_question is not None:
+        _close_question[0].show()
         _close_question[0].raise_()
         return
     qt: Any = importlib.import_module("webview.platforms.qt")

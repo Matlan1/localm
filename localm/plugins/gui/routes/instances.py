@@ -97,9 +97,9 @@ def register(app: FastAPI, ctx) -> None:
 
     def ask_instance(instance_id: str, method: str, path: str) -> dict:
         """The answer of the instance *instance_id* to ``/v1/server/saving``
-        *path*; ``{"count": 0, "failed": 0}`` when it cannot be asked (no single
-        live instance of this install, or one that does not answer), which
-        leaves its stop as it would be without the question."""
+        *path*; ``{"count": 0, "failed": 0}`` when there is no single live
+        instance of this install by that id. 502 for a live one that cannot be
+        asked, so a caller that is waiting does not take it for saved."""
         import requests
 
         from localm import instances
@@ -110,7 +110,7 @@ def register(app: FastAPI, ctx) -> None:
 
         matches = [e for e in instances.list_entries(home_dir())
                    if str(e.get("instance_id", "")).startswith(instance_id)]
-        if len(matches) == 1:
+        if len(matches) == 1 and instances.pid_alive(int(matches[0].get("pid") or -1)):
             entry = matches[0]
             dial = self_connect_host(entry.get("host"))
             base_url = (f"{entry.get('scheme', 'http')}://{url_host(dial)}:"
@@ -126,6 +126,7 @@ def register(app: FastAPI, ctx) -> None:
                 except (requests.RequestException, ValueError):
                     logger.debug("instance stop: %s could not be asked about files "
                                  "being saved", base_url, exc_info=True)
+            raise HTTPException(502, "That instance did not answer about files being saved.")
         return {"count": 0, "failed": 0}
 
     @app.get("/api/instances/{instance_id}/saving",

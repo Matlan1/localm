@@ -112,6 +112,7 @@ export const I18N_EN = {
   "common.saving.waiting": "LocaLM goes on as soon as the file is saved.",
   "common.saving.failed": "A file could not be saved, so LocaLM keeps running.",
   "common.saving.cancelFailed": "The file could not be cancelled, so LocaLM keeps running.",
+  "common.saving.unreachable": "LocaLM stopped answering while the file was being saved.",
   "common.modelDownload.bodyNoSize":
     "This workflow needs '{filename}', which isn't installed.",
   "common.modelDownload.foundOnHf":

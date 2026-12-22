@@ -3036,7 +3036,8 @@ def stop_cmd(instance_id, stop_all, timeout):
             logger.debug("stop: %s does not answer /whoami as instance %s; not "
                          "sending a shutdown request", url, entry.get("instance_id"))
         if verified and not may_stop(url, headers, tls.requests_verify(url), timeout,
-                                     instances.STOP_TIMEOUT_S, console):
+                                     instances.STOP_TIMEOUT_S, console,
+                                     lambda pid=pid: not instances.pid_alive(int(pid or -1))):
             any_failed = True
             continue
         if verified:

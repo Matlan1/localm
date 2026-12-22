@@ -810,6 +810,7 @@
   "common.saving.waiting": "LocaLM macht weiter, sobald die Datei gespeichert ist.",
   "common.saving.failed": "Eine Datei konnte nicht gespeichert werden, daher läuft LocaLM weiter.",
   "common.saving.cancelFailed": "Die Datei konnte nicht abgebrochen werden, daher läuft LocaLM weiter.",
+  "common.saving.unreachable": "LocaLM hat nicht mehr geantwortet, während die Datei gespeichert wurde.",
   "common.modelDownload.bodyNoSize": "Dieser Workflow benötigt '{filename}', das nicht installiert ist.",
   "common.modelDownload.foundOnHf": "Auf Hugging Face anhand des Dateinamens gefunden. Die Datei stammt nicht aus dem Katalog von localm; prüfen Sie das Repository vor dem Herunterladen.",
   "common.modelDownload.genericName": "'{filename}' fehlt (benötigt von {class_type}.{input_name}). Der Name ist zu allgemein, um das richtige Modell automatisch zu finden. Fügen Sie die Datei dem passenden Modellordner Ihrer ComfyUI-Installation hinzu und versuchen Sie es erneut.",

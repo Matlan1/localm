@@ -539,6 +539,33 @@ def test_a_second_close_raises_the_open_question(backend, tmp_path):
     assert len(backend.boxes) == 1 and box.raised == 1
 
 
+def test_after_wait_the_next_close_shows_the_question_again(backend, tmp_path):
+    [download] = _saving(backend, tmp_path, "a.png")
+    went, box = _ask(backend)
+    box.buttons[0].click()
+    box.hide()  # a QMessageBox closes itself on any of its buttons
+    appface._ask_before_closing("master", lambda: None)
+    assert box.shown and len(backend.boxes) == 1
+    box.buttons[1].click()
+    assert download.calls[-1] == "cancel"
+    download.finish("DownloadCancelled")
+    backend.tick()
+    assert went == [True]
+
+
+def test_a_download_destroyed_while_being_saved_is_forgotten(backend, tmp_path):
+    [download] = _saving(backend, tmp_path, "a.png")
+
+    def deleted():
+        raise RuntimeError("wrapped C/C++ object has been deleted")
+
+    download.state = deleted
+    backend.tick()
+    assert appface.saving_files() == ([], 1)
+    backend.tick()
+    assert appface.saving_files() == ([], 1)
+
+
 # ----------------------------------------------------------- the close itself
 
 def _closing_handler(monkeypatch, config, **kwargs):

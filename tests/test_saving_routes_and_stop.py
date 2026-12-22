@@ -106,9 +106,9 @@ class _Server:
                             lambda text, **kw: self.prompts.append(text) or answer)
         self.console = _Console()
 
-    def may_stop(self, timeout=None, default_timeout=10.0):
+    def may_stop(self, timeout=None, default_timeout=10.0, gone=lambda: False):
         return saving.may_stop("http://127.0.0.1:8642", {}, True, timeout,
-                               default_timeout, self.console)
+                               default_timeout, self.console, gone)
 
 
 ONE = {"count": 1, "failed": 0, "files": ["a.png"]}
@@ -164,4 +164,54 @@ def test_a_server_that_cannot_be_asked_is_stopped(monkeypatch):
         raise requests.ConnectionError("down")
 
     monkeypatch.setattr(requests, "get", refuse)
-    assert saving.may_stop("http://127.0.0.1:1", {}, True, None, 10.0, _Console()) is True
+    assert saving.may_stop("http://127.0.0.1:1", {}, True, None, 10.0, _Console(),
+                           lambda: False) is True
+
+
+def _lost(monkeypatch, server, times):
+    """Make the looks after the first fail *times* times, then answer again."""
+    import requests
+    answered, count = requests.get, [0]
+
+    def get(url, **kwargs):
+        count[0] += 1
+        if 1 < count[0] <= 1 + times:
+            raise requests.ConnectionError("dropped")
+        return answered(url, **kwargs)
+
+    monkeypatch.setattr(requests, "get", get)
+    return count
+
+
+@pytest.mark.parametrize("tty", [True, False])
+def test_a_look_that_fails_during_the_wait_is_repeated(monkeypatch, tty):
+    server = _Server(monkeypatch, ONE, ONE, NONE, tty=tty)
+    looks = _lost(monkeypatch, server, 5)
+    assert server.may_stop() is True
+    assert looks[0] == 8 and server.states == [NONE] and server.cancelled == 0
+
+
+def test_a_server_whose_process_has_ended_ends_the_wait(monkeypatch):
+    server = _Server(monkeypatch, ONE, tty=True)
+    looks = _lost(monkeypatch, server, 1000)
+    assert server.may_stop(gone=lambda: looks[0] >= 4) is True
+    assert looks[0] == 4 and server.cancelled == 0
+
+
+def test_a_live_instance_that_does_not_answer_is_not_taken_for_saved(monkeypatch):
+    from localm import instances
+    from localm.plugins.engine import attach_engine
+    from localm.plugins.gui.web import attach_gui
+    app = FastAPI()
+    attach_engine(app)
+    attach_gui(app, self_url="http://127.0.0.1:9/v1",
+               switch_model=lambda name: None, active_model=lambda: "")
+    entry = {"instance_id": "abc123", "pid": 4242, "host": "127.0.0.1", "port": 1}
+    monkeypatch.setattr(instances, "list_entries", lambda home: [entry])
+    monkeypatch.setattr(instances, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(instances, "default_probe", lambda e, timeout=None: False)
+    client = TestClient(app)
+    assert client.get("/api/instances/abc123/saving").status_code == 502
+    assert client.post("/api/instances/abc123/saving/cancel").status_code == 502
+    monkeypatch.setattr(instances, "pid_alive", lambda pid: False)
+    assert client.get("/api/instances/abc123/saving").json() == {"count": 0, "failed": 0}

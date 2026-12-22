@@ -2412,15 +2412,18 @@ export function confirmDangerAsync(title, message, confirmLabel) {
 /** How often a page waiting for a file to be saved looks again, in ms. */
 const SAVING_POLL_MS = 500;
 
+/** How many looks in a row may go unanswered before a wait gives up. */
+const SAVING_LOOKS_LOST = 60;
+
 /** What localm's app window is writing: ``{count, failed, files?}``, read with
- *  *look*. A server that cannot be asked counts as writing nothing. */
+ *  *look*; null when the server cannot be asked. */
 async function savingState(look) {
   try {
     const r = await look();
-    if (!r.ok) return { count: 0, failed: 0 };
+    if (!r.ok) return null;
     const d = await r.json();
     return { count: d.count || 0, failed: d.failed || 0, files: d.files };
-  } catch { return { count: 0, failed: 0 }; }
+  } catch { return null; }
 }
 
 /** The question's sentence for the files of the saving *state*. */
@@ -2437,15 +2440,17 @@ function stillSavingText(state) {
 /** Before stopping, restarting or updating localm: when its app window is
  *  writing files, ask whether to wait for them or to quit anyway, and resolve
  *  once nothing is being written any more. Resolves true to go on, false when
- *  a save failed (nothing quits then) or the files could not be cancelled.
- *  Nothing being written: true at once, without a question. Closing the
- *  question counts as waiting. *base* is where this server, or another
+ *  a save failed (nothing quits then), the files could not be cancelled, or
+ *  the server stops answering during the wait. Nothing being written, or a
+ *  server that cannot be asked at the first look: true at once, without a
+ *  question. Closing the question counts as waiting. *base* is where this server, or another
  *  instance through it, answers what it is writing. */
 export async function okToQuit(base = "/v1/server/saving") {
   const look = () => fetch(base, { headers: authHeaders() });
   let state = await savingState(look);
-  if (!state.count) return true;
+  if (!state || !state.count) return true;
   const failedBefore = state.failed;
+  let lost = 0;
   let choice;
   let asking = true;
   chooseAsync(t("common.saving.title"), stillSavingText(state),
@@ -2467,6 +2472,14 @@ export async function okToQuit(base = "/v1/server/saving") {
       toast(t("common.saving.waiting"));
     }
     state = await savingState(look);
+    if (!state) {
+      lost += 1;
+      if (lost < SAVING_LOOKS_LOST) continue;
+      if (choice === undefined) closeModal();
+      toast(t("common.saving.unreachable"), true);
+      return false;
+    }
+    lost = 0;
     const failed = state.failed > failedBefore;
     if (failed || !state.count) {
       if (choice === undefined) closeModal();

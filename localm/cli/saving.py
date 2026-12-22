@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sys
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import click
 from rich.markup import escape
@@ -20,9 +20,9 @@ from ..debuglog import logger
 _POLL_S = 0.5
 
 
-def _state(url: str, headers: dict, verify: Any) -> dict:
-    """The server's answer about files being saved; ``{"count": 0, "failed": 0}``
-    for a server that cannot be asked."""
+def _state(url: str, headers: dict, verify: Any) -> Optional[dict]:
+    """The server's answer about files being saved; None when it cannot be
+    asked."""
     import requests
 
     try:
@@ -37,7 +37,7 @@ def _state(url: str, headers: dict, verify: Any) -> dict:
     except (requests.RequestException, ValueError, TypeError, AttributeError):
         logger.debug("stop: %s could not be asked about files being saved", url,
                      exc_info=True)
-    return {"count": 0, "failed": 0}
+    return None
 
 
 def _cancel(url: str, headers: dict, verify: Any) -> None:
@@ -62,16 +62,20 @@ def _sentence(state: dict) -> str:
 
 
 def may_stop(url: str, headers: dict, verify: Any, timeout: Optional[float],
-             default_timeout: float, console: Any) -> bool:
+             default_timeout: float, console: Any,
+             gone: Callable[[], bool]) -> bool:
     """Whether `localm stop` may go on to stop the server at *url*.
 
-    Nothing being saved: True at once. At a terminal the user chooses to wait,
+    Nothing being saved, or a server that cannot be asked at the first look:
+    True at once. A look that fails during the wait is repeated; the wait ends
+    for it only when *gone* says the server's process has ended. At a terminal
+    the user chooses to wait,
     for as long as the save takes, or to quit anyway, which cancels the files.
     Without a terminal the save is waited for up to *timeout* seconds
     (*default_timeout* when None), then the files are cancelled. False, with the
     reason printed, when a save fails while waiting."""
     state = _state(url, headers, verify)
-    if not state["count"]:
+    if state is None or not state["count"]:
         return True
     failed_before = state["failed"]
     deadline = None
@@ -86,12 +90,17 @@ def may_stop(url: str, headers: dict, verify: Any, timeout: Optional[float],
         deadline = time.monotonic() + (default_timeout if timeout is None else timeout)
     while True:
         time.sleep(_POLL_S)
-        state = _state(url, headers, verify)
-        if state["failed"] > failed_before:
-            console.print("[red]A file could not be saved, so localm keeps running.[/red]")
-            return False
-        if not state["count"]:
-            return True
+        look = _state(url, headers, verify)
+        if look is None:
+            if gone():
+                return True
+        else:
+            state = look
+            if state["failed"] > failed_before:
+                console.print("[red]A file could not be saved, so localm keeps running.[/red]")
+                return False
+            if not state["count"]:
+                return True
         if deadline is not None and time.monotonic() >= deadline:
             console.print(f"[yellow]{escape(_sentence(state))} Stopping anyway.[/yellow]")
             _cancel(url, headers, verify)
