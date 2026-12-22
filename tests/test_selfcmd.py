@@ -4,8 +4,10 @@ launch in a shipped file is built without that."""
 
 import ast
 import importlib.util
+import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -17,19 +19,14 @@ from localm import selfcmd
 ROOT = Path(__file__).resolve().parent.parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-#: Files whose launches without -P or -I are meant: ``{path: (count, why)}``.
-BY_HAND = {
-    "installer/gui.py": (9, "setup runs these in the install folder, some before localm is installed"),
-    "localm/plugins/coder/predone_checks.py": (2, "runs the user's tool on the user's project"),
-    "localm/plugins/coder/pycheck.py": (1, "its flags variable holds -I"),
-    "localm/plugins/coder/tools/shell.py": (2, "runs the user's tests, which import from their folder"),
-    "localm/selfcmd.py": (1, "its -c code takes the working folder off the path itself"),
-    "localm/updater_runtime.py": (1, "the tail of a probe's command line that is matched, not run"),
-}
-#: Modules that localm runs with ``-m`` for itself.
-OWN_MODULES = {"localm", "pip", "venv", "playwright"}
-#: Names that mark the first element of a list as a Python interpreter.
-PYTHON_MARKS = ("python", "exe", "interpreter", "program", "branded")
+
+
+def _hygiene():
+    spec = importlib.util.spec_from_file_location("check_hygiene_launches",
+                                                  ROOT / "scripts" / "check_hygiene.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _plant(folder: Path, *names: str) -> None:
@@ -99,50 +96,73 @@ def test_a_foreign_module_run_keeps_arguments_variables_and_user_site(tmp_path, 
     assert done.stdout == plain.stdout and '["a b", "-m"]' in done.stdout
 
 
-def _unsafe(tree) -> list:
-    """Line numbers of the list displays that start a Python on ``-m <module>`` or
-    ``-c <code>`` without ``-P`` or ``-I``: a module of :data:`OWN_MODULES` after any first
-    element, another module or code right after an interpreter, or a list that begins
-    with the switch and is handed to an interpreter elsewhere."""
-    found = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.List) or len(node.elts) < 2:
-            continue
-        words = [e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else None
-                 for e in node.elts]
-        if "-P" in words or "-I" in words:
-            continue
-        python = any(mark in ast.unparse(node.elts[0]).lower() for mark in PYTHON_MARKS)
-        for i, word in enumerate(words[:-1]):
-            own = word == "-m" and (words[i + 1] or "").split(".")[0] in OWN_MODULES
-            other = word == "-m" and python and i == 1
-            code = word == "-c" and python and words[i - 1] != "sh"
-            handed = (i == 0 and word == "-c" and isinstance(node.elts[1], ast.Name)
-                      and node.elts[1].id.isupper())
-            if own or other or code or handed:
-                found.append(node.lineno)
-                break
-    return found
-
-
-def test_no_shipped_python_file_starts_a_python_that_reads_its_folder():
-    files = [ROOT / "launcher.pyw", *(ROOT / "localm").rglob("*.py"), *(ROOT / "installer").rglob("*.py")]
-    found = {}
-    for path in files:
-        lines = _unsafe(ast.parse(path.read_text(encoding="utf-8")))
-        if lines:
-            found[path.relative_to(ROOT).as_posix()] = lines
-    allowed = {name: count for name, (count, _why) in BY_HAND.items()}
-    assert {name: len(lines) for name, lines in found.items()} == allowed, found
+def test_no_shipped_file_starts_a_python_that_reads_its_folder():
+    gate = _hygiene()
+    assert gate._child_python_start_violations(gate._tracked_files()) == []
 
 
 @pytest.mark.parametrize("source", [
     "[sys.executable, '-m', 'localm', 'gui']", "[python, '-m', 'pip', 'list']",
     "[str(venv_python), '-m', 'venv', d]", "['-m', 'localm.hwdetect']", "['-c', CODE]",
     "[interpreter_for_localm_children(), '-u', '-m', 'localm.x']", "[program, '-m', 'localm', *argv]",
+    "(sys.executable, '-m', 'localm')", "[sys.executable, '-c', code]",
 ])
-def test_the_scan_sees_each_shape_of_a_hand_built_launch(source):
-    assert _unsafe(ast.parse(source)) == [1]
+def test_the_gate_sees_each_shape_of_a_hand_built_launch(source):
+    assert _hygiene().unsafe_python_launches(ast.parse(source)) == [1]
+
+
+@pytest.mark.parametrize("line", [
+    ".venv\\Scripts\\python -m localm gui", '"%PY%" -m localm %*', '"$HERE/.venv/bin/python" -c "import x"',
+    "exec python3 -m localm serve", ".venv/bin/python -u -m pip list", 'start "" pythonw.exe -m localm gui',
+])
+def test_the_gate_sees_each_shape_of_a_script_launch(line):
+    assert _hygiene().unsafe_shell_launches(line) == [1]
+
+
+@pytest.mark.parametrize("line", [
+    '"%PY%" -P -m localm %*', "python -I -S -c \"pass\"", "exec localm serve",
+    "echo  run python -m localm gui", "# python -m localm gui", "python -m http.server",
+])
+def test_the_gate_leaves_safe_and_printed_lines(line):
+    assert _hygiene().unsafe_shell_launches(line) == []
+
+
+@pytest.mark.parametrize("rel,text", [
+    ("localm/new.py", "import sys\nA = [sys.executable, '-m', 'localm']\n"),
+    ("new.sh", "python3 -c 'import localm'\n"),
+    ("docker/new.sh", "python -m localm serve\n"),
+], ids=["python", "root script", "docker script"])
+def test_the_hygiene_gate_refuses_a_new_start(tmp_path, monkeypatch, rel, text):
+    gate = _hygiene()
+    (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / rel).write_text(text, encoding="utf-8")
+    monkeypatch.setattr(gate, "REPO", tmp_path)
+    problems = gate._child_python_start_violations([tmp_path / rel])
+    assert len(problems) == 1 and rel in problems[0], problems
+    assert "_child_python_start_violations" in gate._CHECK_ORDER
+
+
+def test_real_commands_run_from_a_folder_holding_another_localm_do_not_run_it(tmp_path):
+    """Each command starts helper processes of its own."""
+    folder, home, mark = tmp_path / "folder", tmp_path / "home", tmp_path / "ran.txt"
+    (folder / "localm").mkdir(parents=True)
+    body = ("import os, pathlib\n"
+            "pathlib.Path(os.environ['LOCALM_PLANTED_MARK']).write_text(__name__)\n")
+    for name in ("__init__.py", "__main__.py"):
+        (folder / "localm" / name).write_text(body, encoding="utf-8")
+    (folder / "tiny.gguf").write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 0))
+    home.mkdir()
+    (home / "config.json").write_text(json.dumps(
+        {"mode": "full", "update_url": "", "bugreport_upload_url": ""}), encoding="utf-8")
+    env = dict(os.environ, LOCALM_HOME=str(home), LOCALM_PLANTED_MARK=str(mark))
+    env.pop("PYTHONPATH", None)
+    for command in (["gpus"], ["doctor"], ["scan", "."], ["add", "tiny.gguf"]):
+        done = subprocess.run(
+            [sys.executable, "-P", "-m", "localm", *command], cwd=str(folder), env=env,
+            capture_output=True, text=True, errors="replace", timeout=600,
+            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        assert not mark.exists(), (command, mark.read_text())
+        assert "Traceback" not in done.stderr, (command, done.stderr[-3000:])
 
 
 def test_the_batch_launchers_start_localm_with_safe_path():

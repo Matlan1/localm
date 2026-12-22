@@ -2493,6 +2493,119 @@ def _scan_all(files: list[Path]) -> list[str]:
     return [p for f in files for p in _scan(f)]
 
 
+# ---- check 13: a child Python takes no module from the folder it starts in ----
+#
+# Python puts the working folder first on sys.path for -m and -c, so a package
+# lying there runs instead of the installed one. A launch in a shipped file is
+# built by localm/selfcmd.py, or carries -P or -I itself. The files below start a
+# Python without either; the count is pinned, so a new launch in one is refused.
+_CHILD_START_BY_HAND = {
+    "hatch_build.py": (1, "its child runs in the install folder"),
+    "installer/gui.py": (9, "setup runs these in the install folder, some before localm is installed"),
+    "localm.bat": (1, "runs after pushd into the install folder"),
+    "localm/plugins/coder/predone_checks.py": (2, "runs the user's tool on the user's project"),
+    "localm/plugins/coder/pycheck.py": (1, "its flags variable holds -I"),
+    "localm/plugins/coder/tools/shell.py": (2, "runs the user's tests, which import from their folder"),
+    "localm/selfcmd.py": (1, "its -c code takes the working folder off the path itself"),
+    "localm/updater_runtime.py": (1, "the tail of a probe's command line that is matched, not run"),
+    "setup.bat": (28, "setup changes into the install folder first"),
+    "setup.sh": (28, "setup changes into the install folder first"),
+}
+# Modules that localm runs with -m for itself.
+_OWN_CHILD_MODULES = frozenset({"localm", "pip", "venv", "playwright"})
+# Names that mark the first element of a sequence as a Python interpreter.
+_PYTHON_MARKS = ("python", "exe", "interpreter", "program", "branded")
+_SHIPPED_PY_SCRIPTS = frozenset({
+    "launcher.pyw", "hatch_build.py", "localm.py", "scripts/crash_recovery_watchdog.py",
+    "scripts/report_issue.py", "scripts/rollback_update.py", "scripts/update_gate.pyw",
+    "scripts/update_watchdog.py", "scripts/verify_release.py"})
+_SHELL_SUFFIXES = (".bat", ".cmd", ".sh", ".ps1")
+# An interpreter word, its options, then -c or a -m run of a module of localm's own.
+_SHELL_PY_START = re.compile(
+    r"""(?:python[0-9.]*w?(?:\.exe)?|%(?:PY|PYBIN|CAND)%|\$\{?(?:PYBIN|PY|py|c)\}?|%~1)["']?"""
+    r"""(?P<options>(?:[ \t]+(?!-c\b|-m\b)[-%][^ \t"']*(?:[ \t]+[0-9.]+)?)*)"""
+    r"""[ \t]+(?:-c\b|-m[ \t]+(?:localm|pip|venv|playwright)\b)""")
+_SAFE_PATH_OPTION = re.compile(r"(?<![\w-])-[PI]\b")
+
+
+def unsafe_python_launches(tree) -> list[int]:
+    """Line numbers of the list and tuple displays in *tree* that start a Python on
+    ``-m <module>`` or ``-c <code>`` without ``-P`` or ``-I``: a module of localm's own after
+    any first element, another module or code right after an interpreter, or a sequence
+    that begins with the switch and is handed to an interpreter elsewhere."""
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.List, ast.Tuple)) or len(node.elts) < 2:
+            continue
+        words = [e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else None
+                 for e in node.elts]
+        if "-P" in words or "-I" in words:
+            continue
+        python = any(mark in ast.unparse(node.elts[0]).lower() for mark in _PYTHON_MARKS)
+        for i, word in enumerate(words[:-1]):
+            own = word == "-m" and (words[i + 1] or "").split(".")[0] in _OWN_CHILD_MODULES
+            other = word == "-m" and python and i == 1
+            code = word == "-c" and python and words[i - 1] != "sh"
+            handed = (i == 0 and word == "-c" and isinstance(node.elts[1], ast.Name)
+                      and node.elts[1].id.isupper())
+            if own or other or code or handed:
+                found.append(node.lineno)
+                break
+    return found
+
+
+def unsafe_shell_launches(text: str) -> list[int]:
+    """Line numbers of the lines of a shell or batch script that start a Python on ``-c`` or
+    on a module of localm's own without ``-P`` or ``-I``. Comments and echoed text are
+    left out."""
+    found = []
+    for number, line in enumerate(text.splitlines(), 1):
+        words = line.strip().lower()
+        if words.startswith(("#", "rem ", "rem\t", "::", "echo", "say ", "info ",
+                             "call :offer_report", "offer_report ")):
+            continue
+        hit = _SHELL_PY_START.search(line)
+        if hit and not _SAFE_PATH_OPTION.search(hit.group("options")):
+            found.append(number)
+    return found
+
+
+def _child_python_start_violations(tracked: list[Path]) -> list[str]:
+    """Launches of a Python without -P or -I in shipped files, beyond the pinned ones."""
+    found: dict[str, list[int]] = {}
+    for path in tracked:
+        rel = path.relative_to(REPO).as_posix() if path.is_absolute() else path.as_posix()
+        python = rel in _SHIPPED_PY_SCRIPTS or (
+            rel.startswith(("localm/", "installer/")) and rel.endswith(".py"))
+        shell = rel.endswith(_SHELL_SUFFIXES) and (
+            "/" not in rel or rel.startswith(("docker/", "scripts/")))
+        if not (python or shell) or not (REPO / rel).is_file():
+            continue
+        text = (REPO / rel).read_text(encoding="utf-8", errors="replace")
+        if shell:
+            lines = unsafe_shell_launches(text)
+        else:
+            try:
+                lines = unsafe_python_launches(ast.parse(text))
+            except SyntaxError as e:
+                found[rel] = [e.lineno or 0]
+                continue
+        if lines:
+            found[rel] = lines
+    problems = []
+    for rel, (count, _why) in sorted(_CHILD_START_BY_HAND.items()):
+        if (REPO / rel).is_file() and len(found.get(rel, ())) < count:
+            problems.append(f"{rel}: _CHILD_START_BY_HAND allows {count} launches without -P "
+                            f"or -I and {len(found.get(rel, ()))} are there; lower the count")
+    for rel, lines in sorted(found.items()):
+        if len(lines) > _CHILD_START_BY_HAND.get(rel, (0, ""))[0]:
+            problems.append(
+                f"{rel}: line(s) {', '.join(map(str, lines))} start a Python on -m or -c "
+                "without -P or -I, so a module lying in the working folder runs instead of "
+                "the installed one. Build the command with localm.selfcmd, or add -P")
+    return problems
+
+
 # Every check main() runs, in the order it has always run them and prints their
 # problems. The last one returns (failures, warnings); the others a problem list.
 _CHECK_ORDER = (
@@ -2501,7 +2614,8 @@ _CHECK_ORDER = (
     "_sw_cache_derivation_violations", "_import_cycle_violations",
     "_import_direction_violations", "_import_baseline_violations",
     "_child_process_console_print_violations", "_response_key_violations",
-    "_codeql_barrier_import_violations", "_release_manifest_gate",
+    "_codeql_barrier_import_violations", "_child_python_start_violations",
+    "_release_manifest_gate",
 )
 
 # The checks that each walk the whole tree, longest first so a worker pool starts
@@ -2510,6 +2624,7 @@ _TREE_CHECKS = (
     ("_big_test_write_violations", True),
     ("_response_key_violations", True),
     ("_scan_all", True),
+    ("_child_python_start_violations", True),
     ("_raw_accessor_violations", True),
     ("_codeql_barrier_import_violations", True),
     ("_import_baseline_violations", False),

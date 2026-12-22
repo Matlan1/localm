@@ -280,7 +280,7 @@ def test_bare_localm_argv_on_the_launcher_exe_fails_with_exit_2(tmp_path):
     if sys.platform != "win32":
         launcher.chmod(0o755)
 
-    old_style_cmd = [str(launcher)] + au.post_swap_command("runtime", backend="vulkan")[3:]
+    old_style_cmd = [str(launcher)] + au.post_swap_command("runtime", backend="vulkan")[4:]
     result = subprocess.run(old_style_cmd, capture_output=True, text=True)
 
     assert result.returncode != 0, result.stdout

@@ -441,11 +441,15 @@ def _selected(guarded, old: str, new: str):
     source = _BASE + _GUARD
     assert source.count(old) == 1
     (root / "tests" / "conftest.py").write_text(source.replace(old, new), encoding="utf-8")
-    return mod.affected_tests(["tests/conftest.py"], base_ref="HEAD", depth=0)
+    forced: list[str] = []
+    selected = mod.select(["tests/conftest.py"], mod.Graph(), depth=0, base_ref="HEAD",
+                          forced=forced)
+    return selected, forced
 
 
 def test_a_change_inside_a_refusing_guard_selects_its_proof_and_the_tests_that_spell_it(guarded):
-    selected, _every = _selected(guarded, 'return "pip" in cmd', 'return "uv" in cmd')
+    selected, forced = _selected(guarded, 'return "pip" in cmd', 'return "uv" in cmd')
+    assert forced == []
     assert set(selected) == {"tests/test_conftest_installer_guard.py", "tests/test_runs_pip.py",
                              "tests/test_makes_venv.py", "tests/test_reads.py"}
 
@@ -455,8 +459,8 @@ def test_a_change_inside_a_refusing_guard_selects_its_proof_and_the_tests_that_s
     ("\n_arm_installer_guard()\n", "\n_arm_installer_guard()\n_arm_installer_guard()\n"),
 ])
 def test_a_change_to_the_arming_still_selects_every_test(guarded, old, new):
-    selected, every = _selected(guarded, old, new)
-    assert every and "tests/test_none.py" in selected
+    selected, forced = _selected(guarded, old, new)
+    assert forced and "tests/test_none.py" in selected
 
 
 def test_another_user_of_a_guard_definition_is_still_followed(guarded):
@@ -470,7 +474,7 @@ def test_another_user_of_a_guard_definition_is_still_followed(guarded):
     _git(root, "commit", "-qm", "a second user")
     (root / "tests" / "conftest.py").write_text(
         source.replace('return "pip" in cmd', 'return "uv" in cmd'), encoding="utf-8")
-    selected, _every = mod.affected_tests(["tests/conftest.py"], base_ref="HEAD", depth=0)
+    selected = mod.select(["tests/conftest.py"], mod.Graph(), depth=0, base_ref="HEAD", forced=[])
     assert "tests/test_judged.py" in selected and "tests/test_none.py" not in selected
 
 
