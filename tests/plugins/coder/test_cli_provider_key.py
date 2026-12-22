@@ -51,7 +51,8 @@ def test_the_provider_flag_uses_the_saved_key_and_the_default_model(standin, tmp
     backend = _build(name, tmp_path)
     assert backend.chat(ASK) == "ok"
     assert standin.keys_seen == ["sk-test-saved"]
-    assert standin.requests[0]["body"]["model"] == providers.PROVIDERS[name].default_model
+    sent = next(r for r in standin.requests if r["method"] == "POST")
+    assert sent["body"]["model"] == providers.PROVIDERS[name].default_model
 
 
 @pytest.mark.parametrize("name", NAMES)

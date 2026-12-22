@@ -19,6 +19,7 @@ from localm.debuglog import logger
 from localm.storekit import atomic_write, replace_file
 from ..indexer import ProjectMap
 from ..audit import SessionMode
+from ..backends.record import ProviderRecord
 from ..diffutil import unified_diff_lines
 from .checkpoint import (
     _checkpoint_path_for, _derive_title, _index_deadline,
@@ -647,6 +648,10 @@ class _PersistenceMixin:
             "pinned_requests": list(getattr(self, "_pinned_requests", [])),
             "pinned_requests_dropped": int(getattr(self, "_pinned_requests_dropped", 0) or 0),
         }
+        record = self.__dict__.get("_provider_rec")
+        if record is not None and record.items:
+            data["provider_record"] = {"inputs": self._instruction_inputs(),
+                                       "record": record.to_dict()}
         p = self._checkpoint_path
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -795,6 +800,7 @@ class _PersistenceMixin:
         if data.get("plan_mode") is True and "exit_plan_mode" not in self.disabled_tools:
             self._plan_mode = True
         self._restore_activated_tools(data.get("activated_tools"))
+        self._restore_record(data.get("provider_record"))
         self._restore_delegated(data.get("delegated"))
         self._restore_changed_files(data.get("changed_files"))
         raw_notes = data.get("pending_undo_notes")
@@ -811,6 +817,21 @@ class _PersistenceMixin:
         self._compact_futile = False
         self._server_compacted = False
         self._usage_base = None
+
+    def _restore_record(self, raw) -> None:
+        """Restore the provider's record from a checkpoint. A record of another
+        provider, or none, leaves a new one to start from the restored history; a
+        change of the instructions since the save starts it again."""
+        self.__dict__.pop("_provider_rec", None)
+        new = self._provider_record()
+        if new is None or not isinstance(raw, dict):
+            return
+        record = ProviderRecord.from_dict(raw.get("record"), new.api)
+        if record is None:
+            return
+        if raw.get("inputs") != self._instruction_inputs():
+            record.invalidate()
+        self.__dict__["_provider_rec"] = record
 
     def _restore_activated_tools(self, raw) -> None:
         """Restore the search_tools activations from a checkpoint: only string

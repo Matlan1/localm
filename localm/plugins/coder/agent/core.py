@@ -946,6 +946,9 @@ class Agent(
         if self._inherited_skill_tools is not None:
             self._apply_inherited_skill_toolset()
         self._rebuild_system_prompt()
+        record = self.__dict__.get("_provider_rec")
+        if record is not None:
+            record.invalidate()
         backend: Any = self.backend
         if getattr(backend, "native_tools", False):
             backend.set_tools(self._native_tool_defs())
