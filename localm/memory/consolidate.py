@@ -644,16 +644,15 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
     supersession proposals. The caller MERGES these deltas onto a fresh reload under
     the lock (see _merge_changeset), so a concurrent write during the lock-free
     decide window is not lost."""
-    from localm.debuglog import logger, debug_content_enabled
+    from localm.debuglog import log_content, logger
     working = list(snapshot)
     processed: set = set()
     updated_ids: set = set()
     proposals: list[PendingCorrection] = []
     for i, cand in enumerate(candidates):
         text, conf = cand["text"], cand["confidence"]
-        if debug_content_enabled():
-            logger.debug("memory consolidation: evaluating candidate [%d/%d]: %r", i + 1, len(candidates), text)
-        else:
+        if not log_content("memory consolidation: evaluating candidate [%d/%d]: %r",
+                           i + 1, len(candidates), text):
             logger.debug("memory consolidation: evaluating candidate [%d/%d]", i + 1, len(candidates))
         key = text.lower()
         if key in processed:
@@ -700,9 +699,7 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
             elif decision == "DELETE" and conf2 < UPDATE_MIN_CONF:
                 decision = "NO_OP"
 
-        if debug_content_enabled():
-            logger.debug("memory consolidation: decision for %r -> %s", text, decision)
-        else:
+        if not log_content("memory consolidation: decision for %r -> %s", text, decision):
             logger.debug("memory consolidation: candidate [%d/%d] -> %s", i + 1, len(candidates), decision)
         if decision == "ADD":
             working.append(MemoryRecord(
