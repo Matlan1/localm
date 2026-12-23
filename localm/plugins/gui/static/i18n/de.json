@@ -3154,7 +3154,7 @@
   "settings.perf.splitPartialWarningToast": "Gespeichert, aber für eine GPU fehlt eine Gewichtung - geben Sie für jedes angekreuzte Gerät eine ein, oder leeren Sie alle für automatische Bemessung",
   "settings.perf.title": "Live-Anpassung (sofort wirksam)",
   "settings.privacyData.help": "Alle gespeicherten Gespräche löschen: in diesem Browser und auch auf dem Server, wenn der Server sie speichert. Das lässt sich nicht rückgängig machen. Gedächtnis-Fakten, erzeugte Bilder, Musik und Videos, Coder-Sitzungen und Protokolle bleiben unberührt. Im Privatsphäre-Modus ist der Gesprächsspeicher des Servers geschlossen, früher gespeicherte Gespräche bleiben also, bis Sie sie mit eingeschalteter Chat-Persistenz löschen.",
-  "settings.privacyData.help.short": "Löscht Chats endgültig; im Privatmodus nicht die auf dem Server.",
+  "settings.privacyData.help.short": "Löscht Ihre gespeicherten Chats endgültig.",
   "settings.privacyData.title": "Ihre Daten",
   "settings.rollback.availableBase": "Dies stellt {version} wieder her",
   "settings.parts.failed": "Reparatur fehlgeschlagen: {message}",

@@ -3381,7 +3381,7 @@
   "settings.perf.splitPartialWarningToast": "Guardado, pero falta un peso para una GPU - introduce uno para cada dispositivo marcado, o bórralos todos para un reparto automático",
   "settings.perf.title": "Ajuste en vivo (aplicar ya)",
   "settings.privacyData.help": "Borra todas las conversaciones guardadas: en este navegador y también en el servidor si este las conserva. No se puede deshacer. No toca los datos de la memoria, las imágenes, la música y los vídeos generados, las sesiones de Coder ni los registros. En modo privacidad el almacén de conversaciones del servidor está cerrado, así que las conversaciones que guardó antes se quedan hasta que las borres con la persistencia del chat activada.",
-  "settings.privacyData.help.short": "Borra los chats para siempre; en modo privado, no los del servidor.",
+  "settings.privacyData.help.short": "Borra para siempre tus chats guardados.",
   "settings.privacyData.title": "Tus datos",
   "settings.rag.inUse": " · en uso",
   "settings.recentErrors.clear": "Borrar",

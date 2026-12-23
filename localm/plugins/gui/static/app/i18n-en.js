@@ -3294,7 +3294,7 @@ export const I18N_EN = {
   // ---- Settings > Your data ----
   "settings.privacyData.title": "Your data",
   "settings.privacyData.help": "Erase every saved conversation: in this browser, and on the server too when the server keeps them. This cannot be undone. Memory facts, generated images, music and video, coder sessions and logs are not touched. In privacy mode the server's conversation store is closed, so conversations it kept earlier stay until you delete them with chat persistence on.",
-  "settings.privacyData.help.short": "Deletes chats for good; privacy mode keeps server copies.",
+  "settings.privacyData.help.short": "Deletes your saved chats for good.",
 
   // ---- Settings > Diagnostics ----
   "settings.diagnostics.title": "Diagnostics",
