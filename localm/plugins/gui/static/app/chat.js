@@ -4141,7 +4141,7 @@ export function toolEventNotice(ev) {
 }
 
 // Reasons of a search service (web_retrieval.services) that pass by themselves.
-const WEB_PASSING = ["busy", "silent", "refused", "unreadable"];
+const WEB_PASSING = ["busy", "silent", "refused"];
 // The line for a reason that the person can act on, by reason.
 const WEB_REASON_KEYS = {
   bad_key: "chat.web.badKey", used_up: "chat.web.usedUp",
@@ -4225,7 +4225,7 @@ function appendSearchOffer(row, ev) {
   };
   const notice = ev.notice;
   const passing = (notice.asked || []).some(
-    (a) => a.service !== "wikipedia" && WEB_PASSING.includes(a.reason));
+    (a) => a.service !== "wikipedia" && [...WEB_PASSING, "unreadable"].includes(a.reason));
   const busy = passing && (notice.only_wikipedia ? notice.chosen : !notice.answered);
   if (busy) {
     button("chat.web.retry");

@@ -452,6 +452,13 @@ _NOTICES = [
     (_notice(("brave", _S.NO_PAGE, True), answered="wikipedia"),
      "The results come from Wikipedia only. LocaLM could not read the pages "
      "Brave found. Brave got your search words."),
+    (_notice(("keenable", _S.UNREADABLE, True), answered="wikipedia"),
+     "The results come from Wikipedia only. Keenable got your search words."),
+    (_notice(("keenable", _S.UNREADABLE, True)),
+     "No search service gave a result. Keenable got your search words."),
+    (_notice(("parallel", _S.BUSY, True), ("keenable", _S.UNREADABLE, True)),
+     "The search services are busy right now. Try again in a few minutes. "
+     "Parallel and Keenable got your search words."),
     (_notice(("wikipedia", _S.REFUSED, True)),
      "Wikipedia is busy right now. Try again in a moment."),
     (_notice(("wikipedia", _S.BUSY, False)),

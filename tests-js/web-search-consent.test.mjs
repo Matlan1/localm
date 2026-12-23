@@ -349,6 +349,18 @@ test("only Wikipedia: its own badge, the source count, who got the words and Try
   assert.deepEqual(buttons(box), ["Try again"]);
 });
 
+test("an answer that could not be read is not called busy, and can be tried again", async () => {
+  const a = await app({ services: info({ chosen: true }) });
+  const asked = [entry("keenable", "Keenable", "unreadable")];
+  const failed = card(a, event({ status: "failed", notice: notice({ asked }) }));
+  assert.equal(offer(failed), "No search service gave a result. Keenable got your search words.");
+  assert.deepEqual(buttons(failed), ["Try again"]);
+  const wiki = card(a, event({ notice: notice({
+    asked, answered: "wikipedia", answered_label: "Wikipedia", only_wikipedia: true }) }));
+  assert.equal(offer(wiki), "The results come from Wikipedia only. Keenable got your search words.");
+  assert.deepEqual(buttons(wiki), ["Try again"]);
+});
+
 test("Wikipedia by choice: Search the web opens the first-time window for the owner and then searches", async () => {
   const a = await app({ services: info({ chosen: true, services: [] }) });
   const box = card(a, event({ notice: notice({

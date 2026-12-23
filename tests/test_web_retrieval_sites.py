@@ -255,9 +255,9 @@ class TestStackExchange:
         assert b.sources[0].error == (
             "stackoverflow.com refused access, HTTP 403; the site may block "
             "automated readers")
-        assert b.sources[0].grounding == "failed"
-        assert any(c.kind == "snippet" and "so snippet" in c.text
-                   for c in b.chunks)
+        assert b.sources[0].retrieval_status == "failed"
+        assert b.sources[0].grounding == "snippet-only"
+        assert [(c.kind, c.text) for c in b.chunks] == [("snippet", "so snippet")]
 
     def test_empty_question_list_falls_back(self, monkeypatch):
         allow_public(monkeypatch)

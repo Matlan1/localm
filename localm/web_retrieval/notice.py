@@ -15,14 +15,13 @@ from .services import (
     REFUSED,
     SILENT,
     UNREACHABLE,
-    UNREADABLE,
     USED_UP,
     WIKIPEDIA,
     label,
 )
 
 #: Reasons that pass by themselves.
-_PASSING = frozenset({BUSY, SILENT, REFUSED, UNREADABLE})
+_PASSING = frozenset({BUSY, SILENT, REFUSED})
 
 NO_CHOICE_TEXT = (
     "Only Wikipedia was searched, because no search service is switched on. "
