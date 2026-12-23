@@ -26,6 +26,31 @@ function makeFetch(log, { mode = "privacy", guiError } = {}) {
 const flush = async (n = 4) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 };
+// Holds the page's clock: Date.now() stands still and a timeout set from now on runs only
+// when the returned function lets that many milliseconds pass.
+function holdClock(window) {
+  const realClear = window.clearTimeout;
+  const waiting = new Map();
+  let now = window.Date.now();
+  let lastId = 1e9;
+  window.Date.now = () => now;
+  window.setTimeout = (fn, ms = 0, ...args) => {
+    waiting.set(++lastId, { at: now + Math.max(0, ms), run: () => fn(...args) });
+    return lastId;
+  };
+  window.clearTimeout = (id) => { if (!waiting.delete(id)) realClear.call(window, id); };
+  return (ms) => {
+    const end = now + ms;
+    for (;;) {
+      const [next] = [...waiting].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at);
+      if (!next) break;
+      waiting.delete(next[0]);
+      now = next[1].at;
+      next[1].run();
+    }
+    now = end;
+  };
+}
 const guiPosts = (log) => log.filter((c) => c.url === "/api/gui-error")
   .map((c) => JSON.parse(c.opts.body));
 const stackTexts = (doc) => [...doc.querySelectorAll("#toast-errors .toast-error-text")]
@@ -250,13 +275,6 @@ test("a failing report POST does not toast, record or report again", async () =>
   }
 });
 
-test("the same error is sent at most once per five seconds", async () => {
-  const { window, log } = await boot();
-  for (let i = 0; i < 4; i++) window.toast("storm", true);
-  await flush();
-  assert.equal(guiPosts(log).length, 1);
-});
-
 test("a status-pill error is recorded when it appears, not on every repeat", async () => {
   const { window, log } = await boot();
   runScript(window, `setStatus("err", "Server unreachable"); setStatus("err", "Server unreachable");`);
@@ -268,26 +286,31 @@ test("a status-pill error is recorded when it appears, not on every repeat", asy
     "a repeat of the shown status error is not counted again");
 });
 
-test("repeats held back by the resend interval are sent as one line with their count", async () => {
+test("the same error is sent at most once per five seconds, its repeats then as one line with their count", async () => {
   const { window, log } = await boot();
-  runScript(window, "GUI_ERROR_RESEND_MS = 120;");
+  const pass = holdClock(window);
   for (let i = 0; i < 4; i++) window.toast("storm", true);
+  pass(4999);
   await flush();
   assert.deepEqual(guiPosts(log).map((p) => p.message), ["storm"]);
-  await new Promise((r) => setTimeout(r, 250));
+  pass(1);
+  await flush();
   assert.deepEqual(guiPosts(log).map((p) => p.message), ["storm", "storm (repeated 3 more time(s))"]);
 });
 
-test("reports over the per-window budget are counted in one line, not lost", async () => {
+test("reports over the budget of 30 a minute are counted in one line, not lost", async () => {
   const { window, log } = await boot();
-  runScript(window, "GUI_ERROR_SEND_PER_MIN = 2; GUI_ERROR_SEND_WINDOW_MS = 150;");
-  for (const m of ["a", "b", "c", "d", "e"]) window.toast(m, true);
+  const pass = holdClock(window);
+  const sent = Array.from({ length: 30 }, (_, i) => `error ${i + 1}`);
+  for (const m of [...sent, "c", "d", "e"]) window.toast(m, true);
+  pass(59999);
   await flush();
-  assert.deepEqual(guiPosts(log).map((p) => p.message), ["a", "b"]);
-  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(guiPosts(log).map((p) => p.message), sent);
+  pass(1);
+  await flush();
   const msgs = guiPosts(log).map((p) => p.message);
-  assert.equal(msgs.length, 3);
-  assert.match(msgs[2], /^3 more GUI error report/);
+  assert.equal(msgs.length, 31);
+  assert.match(msgs[30], /^3 more GUI error report/);
 });
 
 test("an inline error (a failed update check) reaches the log and the Recent errors list once", async () => {
