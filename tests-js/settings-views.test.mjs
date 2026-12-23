@@ -520,7 +520,7 @@ test("More opens a text while editing without ticking the setting", async () => 
 const document_ = (item) => item("f:mode").ownerDocument;
 
 test("the texts on cards follow the length too, and what is about to be sent always shows", async () => {
-  const { doc, item, $, explain } = await setup({ view: "advanced", help: "off" });
+  const { doc, $, explain } = await setup({ view: "advanced", help: "off" });
   const visible = withStyles(doc);
   const text = (key) => doc.querySelector(`#view-settings .sub[data-i18n="${key}"]`);
   assert.equal(visible(text("settings.changelog.help")), false);
@@ -528,7 +528,8 @@ test("the texts on cards follow the length too, and what is about to be sent alw
     assert.ok(text(key), key);
     assert.equal(text(key).classList.contains("setting-help"), false, `${key} is never shortened or hidden`);
   }
-  assert.equal(visible(item("c:avatars").querySelector(".setting-help")), false);
+  const built = $("settings-sec-media").querySelector(":scope > .setting-help");
+  assert.equal(visible(built), false);
 
   explain("short");
   const short = text("settings.changelog.help").nextElementSibling;
@@ -536,7 +537,7 @@ test("the texts on cards follow the length too, and what is about to be sent alw
   assert.equal(short.querySelector(".setting-short-text").textContent, "What changed in each version.");
   assert.equal(short.querySelector("[data-i18n]").dataset.i18n, "settings.changelog.help.short",
     "a language change repaints it");
-  assert.ok(visible(item("c:avatars").querySelector(".setting-short")));
+  assert.ok(visible(built.nextElementSibling));
 });
 
 test("the text about the rights of a key opens beside the note for the owner", async () => {
