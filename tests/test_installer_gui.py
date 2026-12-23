@@ -2360,8 +2360,49 @@ def test_cpu_only_selects_the_cpu_runtime_and_gpu_brings_the_recommendation_back
         wizard.gpu_var.set(True)
         wizard._on_gpu_toggled()
         assert wizard.current_plan().backend == "cuda"
+        for backend, ticked in (("cpu", False), ("vulkan", True), ("cpu", False), ("own", True)):
+            wizard.backend_var.set(backend)
+            assert wizard.gpu_var.get() is ticked, backend
     finally:
         root.destroy()
+
+
+@pytest.mark.parametrize("installed, backend, keep_choice", [
+    (("cpu", "", ""), "cuda", False), (("vulkan", "", "cuda"), "cuda", False),
+    (("vulkan", "", ""), "vulkan", False), (("vulkan", "", "sycl"), "cuda", True),
+    (("custom", "", ""), "own-build", False)])
+def test_the_window_preselects_what_enter_takes_and_ticks_the_gpu_box(
+        gui, monkeypatch, installed, backend, keep_choice):
+    tk = pytest.importorskip("tkinter")
+    from tkinter import filedialog, ttk
+
+    from localm import hwdetect, runtime_location
+    monkeypatch.setattr(hwdetect.sys, "platform", "win32")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+    monkeypatch.setattr(gui, "detect_machine", lambda: hwdetect.Detection(vendors=["nvidia"]))
+    monkeypatch.setattr(runtime_location, "installed_record", lambda: installed)
+    root = build_tk_root(tk.Tk)
+    root.withdraw()
+    try:
+        wizard = gui.Wizard(root, tk, ttk, filedialog)
+        plan = wizard.current_plan()
+        assert (plan.backend, plan.keep_choice) == (backend, keep_choice)
+        assert wizard.gpu_var.get() is True
+    finally:
+        root.destroy()
+
+
+@pytest.mark.parametrize("plan, args", [
+    (dict(backend="vulkan"), ["--backend", "vulkan"]),
+    (dict(backend="vulkan", keep_choice=True), ["--backend", "vulkan", "--keep-choice"]),
+    (dict(backend="own-build"), ["--yes"])])
+def test_the_window_hands_setup_llama_the_entrys_options(gui, monkeypatch, plan, args):
+    calls = []
+    monkeypatch.setattr(gui, "_run", lambda cmd, *a, **k: calls.append(cmd) or 0)
+    monkeypatch.setattr(gui, "installed_backend", lambda root: "custom"
+                        if plan["backend"] == "own-build" else plan["backend"])
+    _step(gui, gui.Plan(**plan), f"Provisioning the {plan['backend']}").run(lambda s: None)
+    assert calls[0][1:] == ["setup-llama", *args]
 
 
 class TestReportProblem:

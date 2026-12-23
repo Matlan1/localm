@@ -163,6 +163,25 @@ def test_the_gpu_question_is_asked_only_for_a_card_that_was_read(tmp_path, vendo
     assert result in out
 
 
+PROVISION_START = 'echo.\nif /i "%BACKEND%"=="own" ('
+PROVISION_END = "call :step_done native-runtime"
+
+
+@pytest.mark.parametrize("row, args", [
+    (("1", "vulkan", "x"), "--backend vulkan"),
+    (("1", "vulkan --keep-choice", "x"), "--backend vulkan --keep-choice"),
+    (("1", "own-build", "x"), "--yes"),
+])
+def test_the_picked_entry_decides_the_setup_llama_options(tmp_path, row, args):
+    _stub_python(tmp_path, menu=[row, ("2", "own", "y")])
+    call = ".venv\\Scripts\\localm setup-llama"
+    block = _between(PROVISION_START, PROVISION_END).replace(call, "echo CALLED")
+    out = _run(tmp_path, 'set "REC=cpu"\nset "SLFORCE="\n' + _between(MENU_START, MENU_END) + block,
+               env=_env(tmp_path))
+    called = [" ".join(ln.split()) for ln in out.splitlines() if ln.startswith("CALLED")]
+    assert called == [f"CALLED {args}"]
+
+
 def test_a_key_file_of_an_earlier_run_is_not_read(tmp_path):
     (tmp_path / "stmp").mkdir()
     (tmp_path / "stmp" / "localm_menu.txt").write_text("1 cuda\n", encoding="utf-8")

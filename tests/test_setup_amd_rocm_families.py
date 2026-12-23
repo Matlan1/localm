@@ -74,7 +74,7 @@ def test_the_setup_list_offers_amd_rocm_first_to_every_pinned_family(monkeypatch
     det = _detection(family)
     det.gpu_labels = ["AMD Radeon Test 1"]
     first = next(r for r in setup_spec.backend_rows(det) if r.key)
-    assert (first.key, first.mark) == ("amd-rocm", setup_spec.RECOMMENDED)
+    assert (first.key, first.mark) == ("amd-rocm", "(recommended)")
     assert first.text == "the build for your Radeon Test 1, everything included"
 
 
