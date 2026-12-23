@@ -325,7 +325,7 @@ def _linux_probe_error() -> str:
     return "lspci did not list the display adapters (it failed or timed out)"
 
 
-def detect() -> Detection:
+def detect(venv: Optional[Path] = None) -> Detection:
     """Detect GPU vendors present and recommend a default llama.cpp backend.
 
     Never raises. Vendor order in the result is priority order (nvidia, amd,
@@ -337,7 +337,10 @@ def detect() -> Detection:
 
     An NVIDIA GPU counts as present when an adapter name says so, or when
     ``nvidia-smi`` lists one or gives no usable answer; an ``nvidia-smi`` that says
-    there is no card does not count."""
+    there is no card does not count.
+
+    *venv* is the venv whose ROCm wheels count for ``Detection.rocm`` (default: this
+    interpreter's)."""
     found: list = []
     probe_error = "the display-adapter enumeration did not run"
 
@@ -389,7 +392,7 @@ def detect() -> Detection:
     ordered = [v for v in VENDORS if v in found]
     recommended = "vulkan" if ordered else "cpu"
     labels = [_adapter_label(line) for line in listed.splitlines()] + list(smi_cards or [])
-    rocm, rocm_version = (linux_rocm_state() if "amd" in ordered and sys.platform != "win32"
+    rocm, rocm_version = (linux_rocm_state(venv) if "amd" in ordered and sys.platform != "win32"
                           else ("", ""))
     # probe_ok/probe_error describe the enumeration, not the conclusion, and are
     # recorded even when shutil.which identified a vendor anyway. gpu_state
@@ -402,13 +405,13 @@ def detect() -> Detection:
                      rocm=rocm, rocm_version=rocm_version)
 
 
-def linux_rocm_state() -> tuple:
+def linux_rocm_state(venv: Optional[Path] = None) -> tuple:
     """``(state, version)`` of the system ROCm for the Linux hip build: "ready",
     "old" or "absent" (see ``Detection.rocm``), and the installed version ("6.4"),
-    "" when it is not known."""
+    "" when it is not known. *venv* as in :func:`detect`."""
     if not _rocm_toolkit_present():
         return "absent", ""
-    state = "ready" if rocm_paths.hip_libraries_load() else "old"
+    state = "ready" if rocm_paths.hip_libraries_load(venv) else "old"
     return state, rocm_paths.installed_rocm_version()
 
 
@@ -704,7 +707,7 @@ def amd_card_is_discrete(det: Detection) -> bool:
 
 
 # Intel graphics older than the 11th processor generation, by adapter name.
-_INTEL_OLDER = re.compile(r"\bhd graphics\b|\buhd graphics 6\d\d\b|\biris (?:pro|plus)\b")
+_INTEL_OLDER = re.compile(r"\bhd graphics\b|\buhd graphics 6\d\d\b|\biris (?:pro|plus|graphics)\b")
 
 
 def intel_sycl_covers(det: Detection) -> bool:

@@ -289,11 +289,11 @@ class MenuRow:
 
 
 def _keeps_first(build, family: str, det) -> bool:
-    """Whether the installed *build* stays the first entry: not when no card of its
-    maker is here, nor when it was made for another AMD family (*family*, from the
-    marker) than the chip read now."""
+    """Whether the installed *build* stays the first entry: not when it cannot use a
+    card of this machine (``runtime_choice.CANNOT_RUN``), nor when it was made for
+    another AMD family (*family*, from the marker) than the chip read now."""
     from localm import runtime_choice
-    if build.verdict == runtime_choice.OTHER and build.reason in runtime_choice.OTHER_MAKER:
+    if build.reason in runtime_choice.CANNOT_RUN:
         return False
     if build.key in ("amd-rocm", "hip") and family and det.gpu_archs:
         return any(_hw().family_of_arch(a) == family for a in det.gpu_archs)
@@ -312,9 +312,9 @@ def backend_rows(det, cpu_only: bool = False, installed: tuple = ("", ""),
     from localm import runtime_choice as rc
     builds = rc.judge_builds(det)
     unread = det.gpu_state == "unknown"
-    have = next((b for b in builds if b.key == installed[0] and _keeps_first(b, installed[1], det)),
-                None)
-    lead = next((b for b in builds if cpu_only and b.key == "cpu"), have)
+    have = next((b for b in builds if b.key == installed[0]), None)
+    keeps = have if have is not None and _keeps_first(have, installed[1], det) else None
+    lead = next((b for b in builds if cpu_only and b.key == "cpu"), keeps)
     if lead is not None:
         builds = [lead] + [b for b in builds if b is not lead]
     runs = [b for b in builds if b is lead or b.verdict != rc.OTHER]

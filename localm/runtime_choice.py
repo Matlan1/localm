@@ -23,8 +23,10 @@ UNKNOWN = "unknown"  # the machine's card could not be judged for it
 #: The order builds are listed in within one verdict.
 ORDER = ("amd-rocm", "hip", "cuda", "sycl", "metal", "vulkan", "cpu")
 
-#: Reasons that name another maker's hardware: no card of that maker is here.
-OTHER_MAKER = frozenset({"needs-amd-rx6000", "needs-amd", "needs-nvidia", "needs-intel"})
+#: Reasons for which a build cannot use a card of this machine: no card of its maker
+#: is here, it has no code for the card, or the libraries it links do not load.
+CANNOT_RUN = frozenset({"needs-amd-rx6000", "needs-amd", "needs-nvidia", "needs-intel",
+                        "amd-no-build", "hip-no-support", "hip-needs-rocm", "nvidia-arm"})
 
 
 class Build(NamedTuple):
@@ -50,6 +52,22 @@ def _amd_label(labels: list) -> str:
     """The AMD adapter to speak about: the first with a model number, else the first."""
     return next((n for n in labels if re.search(r"\b(?:RX|PRO|VII|Vega|R[579]|HD)\b", n, re.I)),
                 labels[0] if labels else "")
+
+
+def _amd_card(det: hwdetect.Detection, covers) -> str:
+    """The display name of the AMD card a build is judged for: with several AMD
+    adapters, one whose own name *covers* (``hwdetect.amd_rocm_covers`` or
+    ``hip_covers``) accepts, else one it cannot tell, else "" when every name is of a
+    card the build has no code for."""
+    labels = [n for n in det.gpu_labels if hwdetect.label_vendor(n) == "amd"]
+    if len(labels) < 2 or not covers(det):
+        return _amd_label(labels)
+    told = {n: covers(hwdetect.Detection(vendors=["amd"], gpu_names=n.lower())) for n in labels}
+    for answer in (True, None):
+        fitting = [n for n in labels if told[n] is answer]
+        if fitting:
+            return _amd_label(fitting)
+    return ""
 
 
 def main_vendor(det: hwdetect.Detection) -> str:
@@ -125,6 +143,8 @@ _JUDGES = {
     "vulkan": (_vulkan, ""), "cpu": (_cpu, ""),
 }
 
+_AMD_COVERS = {"amd-rocm": hwdetect.amd_rocm_covers, "hip": hwdetect.hip_covers}
+
 _UNREAD = {"amd-rocm": "for-amd-rx6000", "hip": "for-amd", "cuda": "for-nvidia",
            "sycl": "for-intel", "metal": "apple", "vulkan": "any-card", "cpu": "processor"}
 
@@ -148,7 +168,9 @@ def judge_builds(det: hwdetect.Detection) -> list:
         else:
             verdict, reason, *rest = judge(det, best)
             extra = rest[0] if rest else {}
-        card = short_card(card_label(det, vendor or main_vendor(det)))
+        covers = _AMD_COVERS.get(key)
+        card = short_card(_amd_card(det, covers) if covers
+                          else card_label(det, vendor or main_vendor(det)))
         rows.append(Build(key, BEST if key == best else verdict, reason, card, extra))
     rank = {BEST: 0, RUNS: 1, UNKNOWN: 2 if not unread else 1, NEEDS: 3, OTHER: 4}
     return sorted(rows, key=lambda b: rank[b.verdict])

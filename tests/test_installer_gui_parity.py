@@ -572,11 +572,17 @@ def test_the_window_lists_the_recommendation_first(gui, monkeypatch):
 def test_a_detection_that_fails_counts_as_a_card_that_was_not_read(gui, monkeypatch):
     from localm import hwdetect
 
-    def broken():
+    def broken(venv=None):
         raise OSError("no answer")
     monkeypatch.setattr(hwdetect, "detect", broken)
     det = gui.detect_machine()
     assert det.gpu_state == "unknown" and det.probe_error == "no answer"
+
+
+def test_the_window_looks_for_rocm_in_the_venv_it_installs_into(gui, monkeypatch):
+    from localm import hwdetect
+    monkeypatch.setattr(hwdetect, "detect", lambda venv=None: venv)
+    assert gui.detect_machine() == gui.ROOT / ".venv"
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="macOS builds no launcher")

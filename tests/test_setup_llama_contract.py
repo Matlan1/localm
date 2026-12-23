@@ -437,10 +437,10 @@ Options:
                                   on both Windows and Linux (self-contained, falls back to vulkan if
                                   the driver is too old); the self-contained ROCm build for AMD on
                                   Windows (RX 6000, 7000, 9000 and the other families it is built
-                                  for); hip for AMD elsewhere when a system ROCm/HIP toolkit is
-                                  detected; sycl for Intel on Windows (self-contained); vulkan for
-                                  Intel on Linux and for AMD with no toolkit detected; cpu if no
-                                  GPU.
+                                  for); hip for AMD elsewhere when a system ROCm 7 or newer is
+                                  installed; sycl for Intel on Windows (self-contained); vulkan for
+                                  Intel on Linux and for AMD without it, and when the GPU cannot be
+                                  read; cpu if no GPU.
   --url TEXT                      Override with an explicit prebuilt archive URL.
   --sha256 TEXT                   Expected sha256 of the downloaded archive. When given, the
                                   download is refused unless its digest matches (opt-in integrity

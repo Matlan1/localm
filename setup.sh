@@ -1002,7 +1002,7 @@ uv pip install -p .venv -e ./runtime >/dev/null 2>&1 || true
 # The RECOMMENDED backend comes from the SAME tested policy the Windows installer
 # uses (`python -m localm.hwdetect` -> "<vendor> <backend>"), so the two installers
 # can never drift: NVIDIA -> cuda (self-contained on both OSes), AMD -> hip when a
-# system ROCm/HIP toolkit is detected present, else vulkan (on Windows the pick
+# system ROCm 7 or newer is installed, else vulkan (on Windows the pick
 # follows the card's chip and needs no toolkit), Intel -> sycl on
 # Windows (self-contained) or vulkan on Linux (sycl there needs a separate
 # oneAPI install), Apple Silicon -> metal, no GPU -> cpu.

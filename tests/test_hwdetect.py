@@ -444,7 +444,7 @@ def test_install_backend_linux_amd_with_rocm_is_hip(monkeypatch):
     # detected.
     monkeypatch.setattr(hwdetect.sys, "platform", "linux")
     monkeypatch.setattr(hwdetect, "_rocm_toolkit_present", lambda: True)
-    monkeypatch.setattr(hwdetect.rocm_paths, "hip_libraries_load", lambda: True)
+    monkeypatch.setattr(hwdetect.rocm_paths, "hip_libraries_load", lambda venv: True)
     d = Detection(vendors=["amd"], gpu_names="amd radeon rx 6800")
     assert hwdetect.recommended_install_backend(d) == "hip"
 
