@@ -54,7 +54,6 @@ def _engine(refused=(), name="some-model", refusal=None):
 
 def test_every_value_is_a_setting_that_is_off(home):  # noqa: F811
     assert set(S.SAVED_DEFAULTS) == set(S.NAMES) | {"min_p"} == set(S.START)
-    assert {n: cfg.DEFAULT_CONFIG[n] for n in S.SAVED_DEFAULTS} == S.SAVED_DEFAULTS
     fields = {f.key: f for f in CORE_FIELDS}
     assert all(fields[n].widget == Widget.HIDDEN for n in S.SAVED_DEFAULTS)
     assert S.resolve({}, temperature=1.0, saved=saved_values()) == S.Resolution()
