@@ -8,6 +8,7 @@ Routes (mounted by the engine, auto-scoped to the ``jobs`` capability):
   PUT    /api/jobs/{id}            - update a job
   DELETE /api/jobs/{id}            - delete a job (and its results)
   POST   /api/jobs/{id}/run        - run the job now
+  POST   /api/jobs/{id}/stop       - stop the running run
   GET    /api/jobs/{id}/results    - past run results (newest first)
 
 A job runs a chat or coder prompt, a memory-synthesis pass, or a RAG collection
@@ -25,6 +26,7 @@ no loop, so ``start`` is a safe no-op and the routes still work for run-now.
 from __future__ import annotations
 
 import asyncio
+import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -33,7 +35,7 @@ from pydantic import BaseModel
 from localm.plugins.builtin.jobs import runner as _runner
 from localm.plugins.builtin.jobs.scheduler import JobScheduler
 from localm.plugins.builtin.jobs.store import (TASK_KIND_SCOPES, Job, JobStore,
-                                              cwd_unc_error)
+                                              claim_is_mine, cwd_unc_error)
 
 
 def _run_job(job, *, engine=None):
@@ -41,6 +43,30 @@ def _run_job(job, *, engine=None):
     and scheduler always call the live ``runner.run_job`` - and a test can patch
     it via the canonical ``localm.plugins.builtin.jobs.runner`` path."""
     return _runner.run_job(job, engine=engine)
+
+
+def _list_as_operation(job, stop):
+    """``runner.set_run_tracker``'s hook: list *job*'s run in the server's
+    operations list, where cancelling it calls *stop*. Returns what ends the
+    entry with the run's status, or None when this server keeps no list."""
+    from localm.jobmanager import JobManager
+    state = getattr(getattr(_host, "_app", None), "state", None)
+    manager = getattr(state, "jobs", None)
+    if not isinstance(manager, JobManager):
+        return None
+    # A job with no owner is listed for the owner key only once a key exists.
+    from localm import auth
+    from localm.media import held
+    owner = job.owner or (held.OWNER_ONLY if auth.any_key_configured() else None)
+    entry = manager.track("scheduled-job", owner=owner, label=job.name,
+                          on_cancel=stop)
+
+    def finished(status: str) -> None:
+        manager.end_tracked(entry, {"error": "failed", "stopped": "cancelled"}
+                            .get(status, "done"))
+
+    return finished
+
 
 _router = APIRouter()
 
@@ -337,7 +363,20 @@ def _job_dict(job: Job) -> dict:
     d.pop("owner", None)        # internal principal binding; never sent to the client
     d.pop("owner_is_owner_key", None)     # ditto: how that binding is re-validated
     d.pop("claim", None)                  # ditto: the run claim
+    d["running"] = _running_state(job)
     return d
+
+
+def _running_state(job: Job):
+    """None, or ``{"seconds", "stopping"}`` while this process runs *job* or
+    is still recording the result of its run."""
+    live = _runner.running_runs().get(job.id)
+    claim = job.claim if claim_is_mine(job.claim) else None
+    if live is None and claim is None:
+        return None
+    since = (claim or {}).get("at") or (live or {}).get("started")
+    return {"seconds": max(0, int(time.time() - since)) if since else 0,
+            "stopping": bool(live and live["stopping"])}
 
 
 # ------------------------------------------------------------------ #
@@ -550,6 +589,18 @@ async def run_now(job_id: str, request: Request, job: Job = Depends(owned_job)):
     return {"result_id": result_id, **result}
 
 
+@_router.post("/api/jobs/{job_id}/stop")
+async def stop_job(job_id: str, request: Request, job: Job = Depends(owned_job)):
+    """Ask the running run of a job to stop. 409 when this server is not
+    running it. The job and its schedule are not changed."""
+    if getattr(job, "allow_shell", False) and not _caller_can_allow_shell(request):
+        raise HTTPException(
+            403, "stopping a shell-enabled job needs the owner key or a coder:full key.")
+    if not await run_in_threadpool(_runner.stop_run, job_id):
+        raise HTTPException(409, "This job is not running in this server.")
+    return {"status": "stopping", "id": job_id}
+
+
 @_router.get("/api/jobs/{job_id}/results")
 async def job_results(job_id: str, limit: int = 100, offset: int = 0,
                       job: Job = Depends(owned_job)):
@@ -573,6 +624,7 @@ def register(host) -> None:
     from localm.model_manager import register_rename_hook
     _host = host
     register_rename_hook("scheduled jobs", rename_notes)
+    _runner.set_run_tracker(_list_as_operation)
     host.mount_router(_router)
     # Serve the client_entry (static/jobs.js) at /plugins/jobs/ so the GUI's
     # loadClientPlugins() can import() it; without this the Jobs view 404s and
@@ -639,6 +691,7 @@ def unregister() -> None:
     global _scheduler, _host
     from localm.model_manager import unregister_rename_hook
     unregister_rename_hook("scheduled jobs")
+    _runner.set_run_tracker(None)
     if _scheduler is not None:
         try:
             _scheduler.stop()

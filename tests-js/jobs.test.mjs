@@ -640,3 +640,113 @@ test("a result without a routing note shows no routing line", async () => {
   assert.match(win.document.getElementById("view-jobs").textContent, /the result text/);
   assert.equal(win.document.querySelector(".job-routing"), null);
 });
+
+const RUNNING = { ...JOB, running: { seconds: 125, stopping: false } };
+
+async function openJobs(env) {
+  const toasts = [];
+  const mod = await importJobs();
+  await mod.register({ toast: (m, e) => toasts.push([m, !!e]), authHeaders: () => ({}) });
+  env.win.onViewShown("jobs");
+  await settle();
+  const button = (action) => env.win.document.querySelector(`button[data-action="${action}"]`);
+  return { toasts, button, view: env.win.document.getElementById("view-jobs") };
+}
+
+test("a running job shows how long it runs and offers Stop instead of Run now", async () => {
+  const env = makeEnv({ jobs: [{ ...RUNNING }] });
+  const { button, view } = await openJobs(env);
+  assert.match(view.textContent, /running, 2 min/);
+  assert.equal(button("run"), null);
+  assert.equal(button("stop").textContent, "Stop");
+  assert.equal(button("stop").title, "Ends this run. The job and its schedule stay.");
+});
+
+test("Stop says stopping until the run is gone, then stopped, once", async () => {
+  const jobs = [{ ...RUNNING }];
+  const env = makeEnv({ jobs });
+  const { toasts, button } = await openJobs(env);
+  button("stop").click();
+  await settle();
+  await settle();
+  assert.ok(env.calls.some((c) => c.method === "POST" && c.url === "/api/jobs/abc123/stop"));
+  assert.equal(button("stop").textContent, "Stopping...");
+  assert.equal(button("stop").disabled, true);
+  assert.deepEqual(toasts, [], "nothing is called stopped while the run is still there");
+
+  jobs[0] = { ...JOB, last_status: "stopped" };
+  env.win.onViewShown("jobs");
+  await settle();
+  env.win.onViewShown("jobs");
+  await settle();
+  assert.deepEqual(toasts, [['Job "Nightly digest" stopped', false]]);
+  assert.equal(button("stop"), null);
+  assert.equal(button("run").textContent, "Run now");
+});
+
+test("a stopped run in the history says so and keeps its text", async () => {
+  const env = makeEnv({ results: [{ result_id: "r2", status: "stopped", output: "so far",
+                                    error: null, started: 1700000000, finished: 1700000180 }] });
+  const { button, view } = await openJobs(env);
+  button("results").click();
+  await settle();
+  await settle();
+  assert.match(view.textContent, /Stopped by hand after 3 min\. Anything it had already saved stays\./);
+  assert.match(view.textContent, /so far/);
+  assert.ok(view.querySelector(".job-state.st-stopped"));
+});
+
+test("Run now while another run is shown names the running job", async () => {
+  const other = { ...RUNNING, id: "other", name: "Weekly report" };
+  const env = makeEnv({ jobs: [{ ...JOB }, other] });
+  const plain = env.win.fetch;
+  global.fetch = env.win.fetch = async (url, opts = {}) =>
+    /\/abc123\/run$/.test(url)
+      ? { ok: false, status: 409, json: async () => ({ detail: "A job run is already in progress." }) }
+      : plain(url, opts);
+  const { toasts, button } = await openJobs(env);
+  button("run").click();
+  await settle();
+  await settle();
+  assert.deepEqual(toasts, [['"Weekly report" is running. Stop it or wait.', true]]);
+});
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+test("an open page shows a run that starts, and a hidden tab is read again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const jobs = [{ ...JOB }];
+  const env = makeEnv({ jobs });
+  let hidden = false;
+  Object.defineProperty(env.win.document, "hidden", { get: () => hidden, configurable: true });
+  const mod = await importJobs();
+  await mod.register({ toast: () => {}, authHeaders: () => ({}) });
+  env.win.document.getElementById("view-jobs").classList.add("active");
+  env.win.onViewShown("jobs");
+  await tick();
+  const stop = () => env.win.document.querySelector('button[data-action="stop"]');
+  const reads = () => env.calls.filter((c) => c.url === "/api/jobs").length;
+  assert.equal(stop(), null);
+
+  jobs[0] = { ...RUNNING };
+  t.mock.timers.tick(10000);
+  await tick();
+  assert.ok(stop(), "a run that started is shown without any click");
+
+  hidden = true;
+  const before = reads();
+  t.mock.timers.tick(3000);
+  await tick();
+  assert.equal(reads(), before, "a hidden tab is not read");
+  hidden = false;
+  jobs[0] = { ...JOB, last_status: "ok" };
+  t.mock.timers.tick(3000);
+  await tick();
+  assert.equal(stop(), null);
+
+  env.win.document.getElementById("view-jobs").classList.remove("active");
+  const left = reads();
+  t.mock.timers.tick(60000);
+  await tick();
+  assert.equal(reads(), left, "a page that is not shown is not read");
+});

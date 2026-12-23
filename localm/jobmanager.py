@@ -140,6 +140,9 @@ class Job:
     # What to call once the app has shown a row that only tells its reader something
     # (JobManager.add_note), until then.
     note: Optional[Callable[[], None]] = None
+    # What cancel() calls for a run this manager lists but did not start
+    # (JobManager.track).
+    on_cancel: Optional[Callable[[], None]] = None
     # The sha256 of the key that created this job, or None for a job the owner key
     # or open mode started and for a restored record. Set when the job is
     # registered.
@@ -368,6 +371,8 @@ class Job:
         proc = self._proc
         if proc is not None and proc.poll() is None:
             proc.terminate()
+        if self.on_cancel is not None:
+            self.on_cancel()
         self._fire_notify()
 
     def mark_finished(self) -> None:
@@ -1174,14 +1179,14 @@ class JobManager:
             self._reconcile_from_disk()
 
     # ---- durability ------------------------------------------------------- #
-    def _register(self, job: Job) -> None:
+    def _register(self, job: Job, *, revocable: bool = True) -> None:
         """Track *job*, sweep expired records, and persist - the shared tail of
         start_cli and start_fn. A job registered inside an
         ``audit.request_privacy`` block is marked private. A job created by a
         keystore key is cancelled when that key is revoked or expires."""
         job._notify = self._persist
         job.private = _in_private_request()
-        job.key_hash = self._revocable_key(job.owner)
+        job.key_hash = self._revocable_key(job.owner) if revocable else None
         with self._lock:
             # _gc() runs here and nowhere else, so this one write also carries any
             # eviction it just made.
@@ -1657,6 +1662,26 @@ class JobManager:
         threading.Thread(target=home_bound(_run, name=f"job {kind}"),
                          daemon=True).start()
         return job
+
+    def track(self, kind: str, *, owner: str | None, label: str | None,
+              on_cancel: Callable[[], None]) -> Job:
+        """List a run that somebody else executes as a running operation.
+        ``Job.cancel`` on it calls *on_cancel*. *owner* and *label* are as for
+        ``start_fn``. The caller ends it with :meth:`end_tracked`."""
+        job = Job(id=uuid.uuid4().hex[:12], kind=kind, argv=[], owner=owner,
+                  label=label)
+        job.on_cancel = on_cancel
+        # A revoked key is handled by whoever executes the run.
+        self._register(job, revocable=False)
+        return job
+
+    def end_tracked(self, job: Job, status: str) -> None:
+        """End an operation from :meth:`track` with *status* (``done``,
+        ``failed`` or ``cancelled``)."""
+        job.status = status
+        job.mark_finished()
+        job.push({"type": "end", "status": job.status, "returncode": None,
+                  "result": None})
 
     def add_note(self, kind: str, text: str, owner: str | None,
                  shown: Callable[[], None]) -> None:

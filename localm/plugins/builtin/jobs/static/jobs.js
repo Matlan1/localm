@@ -17,6 +17,29 @@
 // textContent (or value), never innerHTML. Mirrors app.js's XSS rule.
 
 const API = "/api/jobs";
+// Milliseconds between two reads of the list while the page is in view: while a
+// run is shown, and otherwise (a scheduled run may start at any time).
+const RUNNING_POLL_MS = 3000;
+const IDLE_POLL_MS = 10000;
+
+// The page's texts that come from the app's catalogues (app/i18n-en.js). The
+// English here is used where the GUI shell, and with it window.t, is absent.
+const EN = {
+  "jobs.running": "running, {time}",
+  "jobs.stop": "Stop",
+  "jobs.stopping": "Stopping...",
+  "jobs.stopTitle": "Ends this run. The job and its schedule stay.",
+  "jobs.stoppedToast": 'Job "{name}" stopped',
+  "jobs.stoppedStatus": "stopped",
+  "jobs.stoppedResult": "Stopped by hand after {time}. Anything it had already saved stays.",
+  "jobs.busy": '"{name}" is running. Stop it or wait.',
+};
+function tr(key, params) {
+  if (typeof window !== "undefined" && typeof window.t === "function") {
+    return window.t(key, params);
+  }
+  return EN[key].replace(/\{(\w+)\}/g, (_, name) => (params || {})[name]);
+}
 
 // --- tiny DOM helpers (self-contained; app.js's `el` is not in this module's
 //     scope, and we want this testable in a bare jsdom document) ---
@@ -31,16 +54,18 @@ function clear(node) {
 }
 
 // A colored run-status pill (.job-state st-<status>). Unknown statuses fall back to
-// the neutral base pill. Real backend statuses are ok / error / skipped; running is
-// a transient UI state, pending / paused round out the vocabulary.
+// the neutral base pill. Real backend statuses are ok / error / skipped / stopped;
+// running is a transient UI state, pending / paused round out the vocabulary.
 const JOB_STATUS_CLASS = {
   ok: "st-ok", done: "st-done", error: "st-error", failed: "st-failed",
-  skipped: "st-skipped", running: "st-running", pending: "st-pending", paused: "st-paused",
+  skipped: "st-skipped", stopped: "st-stopped", running: "st-running", pending: "st-pending",
+  paused: "st-paused",
 };
 function statusPill(status) {
   const key = String(status || "").toLowerCase();
   const cls = JOB_STATUS_CLASS[key];
-  return el("span", "job-state" + (cls ? " " + cls : ""), status);
+  return el("span", "job-state" + (cls ? " " + cls : ""),
+    key === "stopped" ? tr("jobs.stoppedStatus") : status);
 }
 
 // A designed empty state, reusing the GUI's shared window.emptyState (icon + text +
@@ -121,6 +146,12 @@ function fmtSchedule(job) {
   if (s % 60 === 0 && s >= 60) return `every ${s / 60}m`;
   return `every ${s}s`;
 }
+function fmtDuration(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+}
 function fmtTime(epoch) {
   if (!epoch) return "never";
   try {
@@ -186,6 +217,7 @@ export function register(ctx) {
       data = null;
     }
     if (!r.ok) {
+      const failed = (message) => Object.assign(new Error(message), { status: r.status });
       let msg = (data && (data.detail || data.error)) || `HTTP ${r.status}`;
       // FastAPI validation errors give detail as a list of {loc,msg,...}; join
       // them into something readable instead of falling back to "HTTP 422".
@@ -193,25 +225,64 @@ export function register(ctx) {
         msg = msg.map((d) => d && d.msg ? d.msg : "").filter(Boolean).join("; ")
               || `HTTP ${r.status}`;
       }
-      throw new Error(typeof msg === "string" ? msg : `HTTP ${r.status}`);
+      throw failed(typeof msg === "string" ? msg : `HTTP ${r.status}`);
     }
     return data;
+  }
+
+  // The last list read; the ids whose stop was asked here and not yet seen to
+  // end; the ids this page started with Run now and still waits for.
+  let lastJobs = [];
+  const stopAsked = new Set();
+  const ownRuns = new Set();
+  let pollTimer = null;
+  let shownList = "";
+
+  // Read the list again after a while, as long as the page is in view. A hidden
+  // browser tab is not read; the timer keeps waiting for it to come back.
+  function schedulePoll() {
+    clearTimeout(pollTimer);
+    if (!view.classList.contains("active")) return;
+    const running = ownRuns.size > 0 || lastJobs.some((j) => j.running);
+    pollTimer = setTimeout(() => {
+      if (!view.classList.contains("active")) return;
+      if (document.hidden) schedulePoll();
+      else refresh();
+    }, running ? RUNNING_POLL_MS : IDLE_POLL_MS);
   }
 
   async function refresh() {
     try {
       const data = await api("");
-      renderList((data && data.jobs) || []);
+      lastJobs = (data && data.jobs) || [];
+      for (const id of [...stopAsked]) {
+        const job = lastJobs.find((j) => j.id === id);
+        if (job && job.running) continue;
+        // A run started here says it itself when its request returns.
+        if (ownRuns.has(id)) continue;
+        stopAsked.delete(id);
+        if (job && job.last_status === "stopped") {
+          toast(tr("jobs.stoppedToast", { name: job.name }));
+        }
+      }
+      // An unchanged list is not rebuilt.
+      const list = JSON.stringify(lastJobs);
+      if (list !== shownList) {
+        shownList = list;
+        renderList(lastJobs);
+      }
       const warning = data && data.scheduler_warning;
       schedWarnEl.hidden = !warning;
       schedWarnEl.textContent = warning
         ? `Scheduled jobs are not running: ${warning}` : "";
     } catch (e) {
+      shownList = "";
       clear(listEl);
       listEl.appendChild(emptyStateEl("warning", "Could not load jobs", e.message));
       schedWarnEl.hidden = true;
       schedWarnEl.textContent = "";
     }
+    schedulePoll();
   }
 
   // The jobs list is a <table class="data-table">, the same primitive Models,
@@ -251,7 +322,7 @@ export function register(ctx) {
   }
 
   function renderJob(job) {
-    const tr = el("tr");
+    const row = el("tr");
 
     // Name cell: content-type icon then the name (gui-design.md rule 1). `clock`
     // is the jobs surface's own icon (plugin.toml), so a row leads with the same
@@ -264,7 +335,7 @@ export function register(ctx) {
     nameTd.appendChild(nameLine);
     nameLine.appendChild(iconElFor("clock", "ic ic-job"));
     nameLine.appendChild(el("span", "name", job.name));
-    tr.appendChild(nameTd);
+    row.appendChild(nameTd);
 
     // Whether the schedule is armed, then the last run's outcome as a colored
     // pill (green ok / red error / amber skipped) - two independent facts, so
@@ -272,10 +343,15 @@ export function register(ctx) {
     const stateTd = el("td");
     stateTd.appendChild(el("span", "job-state " + (job.enabled ? "on" : "off"),
       job.enabled ? "enabled" : "disabled"));
-    if (job.last_status) stateTd.appendChild(statusPill(job.last_status));
-    tr.appendChild(stateTd);
+    if (job.running) {
+      stateTd.appendChild(el("span", "job-state st-running",
+        tr("jobs.running", { time: fmtDuration(job.running.seconds) })));
+    } else if (job.last_status) {
+      stateTd.appendChild(statusPill(job.last_status));
+    }
+    row.appendChild(stateTd);
 
-    tr.appendChild(el("td", "mono shrink-cell", fmtSchedule(job)));
+    row.appendChild(el("td", "mono shrink-cell", fmtSchedule(job)));
 
     // Which collection a rag job re-syncs is the one thing that distinguishes
     // two otherwise identical rows, so show it rather than making the user open
@@ -284,13 +360,22 @@ export function register(ctx) {
     if (job.task_kind === "rag" && job.collection) {
       taskTd.appendChild(el("div", "sub", "collection: " + job.collection));
     }
-    tr.appendChild(taskTd);
+    row.appendChild(taskTd);
 
-    tr.appendChild(el("td", "mono shrink-cell", fmtTime(job.last_run)));
+    row.appendChild(el("td", "mono shrink-cell", fmtTime(job.last_run)));
 
     const actionsTd = el("td", "actions-cell");
-    const run = rowBtn("run", job, "primary", "Run now");
-    run.onclick = (e) => runNow(job, e.currentTarget);
+    let run;
+    if (job.running) {
+      const stopping = job.running.stopping || stopAsked.has(job.id);
+      run = rowBtn("stop", job, "danger", tr(stopping ? "jobs.stopping" : "jobs.stop"));
+      run.title = tr("jobs.stopTitle");
+      run.disabled = stopping;
+      run.onclick = (e) => stopRun(job, e.currentTarget);
+    } else {
+      run = rowBtn("run", job, "primary", "Run now");
+      run.onclick = (e) => runNow(job, e.currentTarget);
+    }
     const toggle = rowBtn("toggle", job, "secondary", job.enabled ? "Disable" : "Enable");
     toggle.onclick = () => setEnabled(job, !job.enabled);
     const results = rowBtn("results", job, "secondary", "Results");
@@ -298,9 +383,9 @@ export function register(ctx) {
     const del = rowBtn("delete", job, "danger", "Delete");
     del.onclick = () => remove(job);
     for (const b of [run, toggle, results, del]) actionsTd.appendChild(b);
-    tr.appendChild(actionsTd);
+    row.appendChild(actionsTd);
 
-    return tr;
+    return row;
   }
 
   async function runNow(job, btn) {
@@ -309,19 +394,43 @@ export function register(ctx) {
     // second click -> a 409 "already in progress" that reads as a failure).
     const prev = btn ? btn.textContent : "";
     if (btn) { btn.disabled = true; btn.textContent = "Running..."; }
+    ownRuns.add(job.id);
+    // Shortly after, the list shows the run with its Stop button.
+    const shown = setTimeout(refresh, 500);
     try {
       const res = await api(`/${encodeURIComponent(job.id)}/run`, { method: "POST" });
-      if (res && res.status === "error") {
+      if (res && res.status === "stopped") {
+        stopAsked.delete(job.id);
+        toast(tr("jobs.stoppedToast", { name: job.name }));
+      } else if (res && res.status === "error") {
         toast(`Job "${job.name}" failed: ${res.error || "error"}`, true);
       } else {
         toast(`Job "${job.name}" ran (${(res && res.status) || "ok"})`);
       }
     } catch (e) {
-      toast(`Run failed: ${e.message}`, true);
+      const busy = e.status === 409 && lastJobs.find((j) => j.running);
+      toast(busy ? tr("jobs.busy", { name: busy.name }) : `Run failed: ${e.message}`, true);
     } finally {
+      clearTimeout(shown);
+      ownRuns.delete(job.id);
       if (btn) { btn.disabled = false; btn.textContent = prev; }
       refresh();
     }
+  }
+
+  // Ask the server to end the run. It says "stopped" only once the list no
+  // longer shows the run.
+  async function stopRun(job, btn) {
+    if (btn) { btn.disabled = true; btn.textContent = tr("jobs.stopping"); }
+    stopAsked.add(job.id);
+    shownList = "";
+    try {
+      await api(`/${encodeURIComponent(job.id)}/stop`, { method: "POST" });
+    } catch (e) {
+      stopAsked.delete(job.id);
+      toast(e.message, true);
+    }
+    refresh();
   }
 
   async function setEnabled(job, enabled) {
@@ -381,6 +490,10 @@ export function register(ctx) {
         line.appendChild(el("span", null, fmtTime(r.finished || r.started)));
         line.appendChild(statusPill(r.status || "?"));
         item.appendChild(line);
+        if (r.status === "stopped") {
+          item.appendChild(el("div", "job-meta sub",
+            tr("jobs.stoppedResult", { time: fmtDuration(r.finished - r.started) })));
+        }
         const pre = el("pre", "job-log");
         pre.textContent = r.status === "error"
           ? (r.error || "(error, no detail)")

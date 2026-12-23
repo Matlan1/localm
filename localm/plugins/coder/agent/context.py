@@ -640,6 +640,11 @@ class _RunawayGuard:
             return False
 
 
+class _StopWhileThinking(BaseException):
+    """Raised from the reasoning sink once a stop was asked. A backend's
+    ``except Exception`` around the sink does not catch it."""
+
+
 class _CallProgress:
     """Reports a tool call that is still being generated through *say*, at most
     once per ``_CALL_PROGRESS_INTERVAL_S``.
@@ -949,6 +954,8 @@ class _ContextMixin:
         # Set by Agent (core.py), which this class is mixed into.
         cwd: Path
         backend: Any
+        @property
+        def stream_unseen(self) -> bool: ...
         @property
         def stop_pending(self) -> bool: ...
         confirm_handler: Any
@@ -3250,6 +3257,8 @@ ws     ::= [ \t\n\r]*
         def _capture_reasoning(piece: str) -> None:
             reasoning_parts.append(piece)
             on_reasoning(piece)
+            if self.stop_pending:
+                raise _StopWhileThinking
 
         # The same name-gate parse_tool_calls uses, so the fenced calls the live
         # hider hides are exactly the set parse_tool_calls will later execute.
@@ -3344,6 +3353,8 @@ ws     ::= [ \t\n\r]*
             _visible(shown.finish())
             if closes is not None:
                 _show(closes.flush())
+        except _StopWhileThinking:
+            stopped_early = True
         except KeyboardInterrupt:
             if on_interrupt is None:
                 raise
@@ -3429,6 +3440,14 @@ ws     ::= [ \t\n\r]*
                     print_streaming_done()
                     self._record_prompt_usage(messages)
                     return full
+                elif self.stream_unseen:
+                    reply = self._stream_and_record(
+                        messages,
+                        on_token=lambda piece: None,
+                        on_reasoning=lambda piece: None,
+                    )
+                    self._record_prompt_usage(messages)
+                    return reply
                 elif self.report_progress:
                     # Non-interactive run that reports progress: the reply is
                     # not shown, each new model status is.
