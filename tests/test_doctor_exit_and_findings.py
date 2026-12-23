@@ -109,6 +109,9 @@ def test_an_adapter_probe_that_did_not_run_is_reported(monkeypatch, capsys):
     out = " ".join(capsys.readouterr().out.split())
     assert "graphics adapters could not be listed" in out
     assert "the display-adapter enumeration did not run" in out
+    recommended = hwdetect.recommended_install_backend()
+    assert recommended == ("cpu" if hwdetect.platform_key() == "darwin" else "vulkan")
+    assert "recommends the vulkan backend" in out
 
 
 def test_doctor_on_linux_without_lspci_says_what_to_install(monkeypatch, capsys):
