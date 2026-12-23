@@ -637,6 +637,12 @@ class _RunawayGuard:
             return False
 
 
+class _StopWhileThinking(BaseException):
+    """Raised from the reasoning sink once a stop was asked, to leave a reply
+    that is still sending reasoning. A backend's ``except Exception`` around
+    the sink does not catch it."""
+
+
 class _CallProgress:
     """Reports a tool call that is still being generated through *say*, at most
     once per ``_CALL_PROGRESS_INTERVAL_S``.
@@ -3224,6 +3230,8 @@ ws     ::= [ \t\n\r]*
         def _capture_reasoning(piece: str) -> None:
             reasoning_parts.append(piece)
             on_reasoning(piece)
+            if self.stop_pending:
+                raise _StopWhileThinking
 
         # The same name-gate parse_tool_calls uses, so the fenced calls the live
         # hider hides are exactly the set parse_tool_calls will later execute.
@@ -3318,6 +3326,8 @@ ws     ::= [ \t\n\r]*
             _visible(shown.finish())
             if closes is not None:
                 _show(closes.flush())
+        except _StopWhileThinking:
+            stopped_early = True
         except KeyboardInterrupt:
             if on_interrupt is None:
                 raise

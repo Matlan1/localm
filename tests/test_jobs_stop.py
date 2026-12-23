@@ -253,6 +253,39 @@ def test_a_reply_nobody_sees_is_streamed_when_asked(tmp_path):
     assert child.stream_unseen is True
 
 
+def test_a_stop_ends_a_reply_that_is_still_only_reasoning(tmp_path):
+    from localm.plugins.coder.agent import Agent
+    from localm.plugins.coder.backends.base import BaseLLMBackend
+
+    sent = []
+
+    class Thinking(BaseLLMBackend):
+        native_tools = False
+
+        @property
+        def model_id(self):
+            return "stub"
+
+        def chat(self, messages, **kw):
+            raise AssertionError("not streamed")
+
+        def chat_stream(self, messages, on_reasoning=None, **kw):
+            for number in range(50):
+                sent.append(number)
+                if number == 3:
+                    agent.request_stop()
+                try:
+                    on_reasoning("hm ")
+                except Exception:  # as the HTTP backend does around its sink
+                    pass
+            yield "answer"
+
+    agent = Agent(Thinking(), cwd=tmp_path)
+    agent.stream_unseen = True
+    assert agent._call_llm([{"role": "user", "content": "x"}], interactive=False) == ""
+    assert sent == [0, 1, 2, 3]
+
+
 def test_the_operations_list_entry_cancels_the_run_and_ends_with_it(home):
     manager = JobManager()
     stops = []
@@ -432,6 +465,47 @@ def test_ctrl_c_on_a_run_in_a_server_stops_it_there(home, monkeypatch):
     done = CliRunner().invoke(cli.main, ["run", job.id])
     assert done.exit_code == 130, done.output
     assert stopped == ["http://one"]
+
+
+def test_ctrl_c_is_seen_while_the_server_has_not_answered(home):
+    """The real request to a server that holds its reply: an interrupt raised
+    during the wait arrives at once, not when the reply does."""
+    import _thread
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    release = threading.Event()
+
+    class Held(BaseHTTPRequestHandler):
+        def do_POST(self):
+            release.wait(8)
+            body = json.dumps({"status": "ok"}).encode()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Held)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    assert threading.current_thread() is threading.main_thread()
+    interrupt = threading.Timer(0.5, _thread.interrupt_main)
+    started = time.monotonic()
+    try:
+        interrupt.start()
+        with pytest.raises(KeyboardInterrupt):
+            cli._run_on_server("j1", f"http://127.0.0.1:{server.server_port}", {"token": "t"})
+        assert time.monotonic() - started < 4
+    finally:
+        interrupt.cancel()
+        release.set()
+        server.shutdown()
+        server.server_close()
 
 
 def test_the_list_shows_a_running_job(home):

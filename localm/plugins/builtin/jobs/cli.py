@@ -23,6 +23,7 @@ picks changes up on its next scheduler tick.
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from datetime import datetime
 from typing import NoReturn, Optional
@@ -235,12 +236,37 @@ def _running_server():
     return f"{scheme}://{host}:{entry.get('port')}", entry
 
 
+def _call_interruptibly(fn):
+    """``fn()`` on a worker thread while the calling thread waits in short
+    slices: Ctrl+C then raises KeyboardInterrupt during the wait, on Windows
+    too, where it is not delivered inside a blocking socket read. Returns what
+    *fn* returns, or raises what it raises."""
+    box: dict = {}
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised by the caller
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=run, name="job-run-request", daemon=True).start()
+    while not done.wait(0.2):
+        pass
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
 def _run_on_server(job_id: str, url: str, entry: dict):
     """Run *job_id* through ``POST /api/jobs/{id}/run`` on the server at *url*.
 
     Returns the run result dict (already recorded by the server), or None when
     the server has no jobs route (the caller then runs the job in this process).
     Exits 1 with a message on a refusal or an unreachable server.
+    Ctrl+C raises KeyboardInterrupt while the reply is still awaited.
     """
     from urllib.parse import quote
 
@@ -252,9 +278,10 @@ def _run_on_server(job_id: str, url: str, entry: dict):
 
     headers = resolve_bearer_headers(entry.get("token"))
     try:
-        resp = local_request("POST", f"{url}/api/jobs/{quote(job_id, safe='')}/run",
-                             headers=headers, timeout=(10, None),
-                             verify=tls.requests_verify(url))
+        resp = _call_interruptibly(lambda: local_request(
+            "POST", f"{url}/api/jobs/{quote(job_id, safe='')}/run",
+            headers=headers, timeout=(10, None),
+            verify=tls.requests_verify(url)))
     except requests.ConnectionError as e:
         _safe_echo(f"Could not reach the running localm server at {url}: {e}", err=True)
         sys.exit(1)
