@@ -1570,7 +1570,7 @@ ws     ::= [ \t\n\r]*
             stats = []
         verify_line = ""
         verify_cmd = getattr(self, "verify_cmd", None)
-        if verify_cmd is not None and not project_checks.model_may_not_run(self):
+        if verify_cmd is not None and not project_checks.verify_declined(self):
             from .. import verify as _verify
             state = (getattr(self, "_last_verify_state", None)
                      or "not run yet for the current request")

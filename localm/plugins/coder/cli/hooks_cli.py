@@ -9,6 +9,7 @@ from typing import Optional, Sequence
 
 from localm.console import markup_safe
 
+from .. import project_checks
 from ..display import console, print_info, print_success, print_warning
 
 
@@ -83,14 +84,20 @@ def _start_mcp(agent, *, remembered: bool) -> None:
 
 
 def _checks_to_list(hooks, work_dir, typed_verify) -> list[str]:
-    """The project's own checks the answer to the trust question covers too
-    (project_checks.unanswered_checks); none when they cannot be worked out."""
-    from .. import project_checks
-    from ..hook_trust import TrustStoreUnreadable
+    """The project's own checks without an answer yet, which the answer to the
+    trust question covers too: only the linters when the person typed a test
+    command or the project's config names one. Empty when they cannot be worked
+    out."""
+    from ..hook_trust import TrustStoreUnreadable, checks_answer
     from ..project_config import ProjectConfigUnreadable
-    configured = any(line.startswith("verify = ") for line in hooks.describe_project())
+    from ..verify import detect_verify_command
+    named = bool(typed_verify) or any(
+        line.startswith("verify = ") for line in hooks.describe_project())
     try:
-        return project_checks.unanswered_checks(work_dir, bool(typed_verify), configured)
+        if checks_answer(work_dir) is not None:
+            return []
+        command = None if named else detect_verify_command(work_dir)
+        return project_checks.folder_checks(work_dir, command, linters_only=named)
     except (OSError, TrustStoreUnreadable, ProjectConfigUnreadable) as e:
         print_warning(f"The project's own checks could not be listed: {e}")
         return []
@@ -225,7 +232,12 @@ def resolve_hook_trust(agent, *, trust_flag: bool, can_prompt: bool) -> None:
         if hooks.claim_untrusted_report():
             print_warning(hooks.untrusted_message(), to_stderr=True)
         return
-    choice = ask_trust(hooks)
+    checks = []
+    if agent.checks_asker is not None and project_checks.stand(agent, "tests")[0] == "open":
+        checks = _checks_to_list(hooks, agent.cwd, agent.typed_verify)
+    choice = ask_trust(hooks, checks)
+    if checks:
+        project_checks.settle(agent, choice != "no", choice == "always")
     if choice == "always":
         remembered = _remember(hooks)
         if remembered:

@@ -398,8 +398,10 @@ class _SessionMixin:
         self._session_allowed = set()
         load_memory = _agent.load_memory  # live: honour a patched agent.load_memory
         load_custom_instructions = _agent.load_custom_instructions
+        moved = Path(cwd).resolve() != Path(self.cwd).resolve()
         self.cwd = cwd
-        project_checks.follow_folder(self)
+        if moved:
+            project_checks.follow_folder(self)
         self._project_map = self._build_project_map(cwd)
         self._memory = load_memory(cwd)
         # An explicit --system override persists across a cwd change; otherwise

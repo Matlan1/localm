@@ -2696,7 +2696,7 @@ class _LoopMixin:
             self._add_assistant(response)
             # Name the project's real check when one is known, so the nudge asks
             # for a command run rather than a re-read.
-            if project_checks.model_may_not_run(self):
+            if project_checks.verify_declined(self):
                 how = "re-read the changed files to check for mistakes"
             elif self.verify_cmd is not None:
                 from ..verify import command_text
@@ -3897,7 +3897,8 @@ class _LoopMixin:
         if self.parent is not None or self.checks_asker is None:
             self._closing_notice(st, "\n\n" + refusal)
         else:
-            self._emit("info", text=str(refusal), code=refusal.code)
+            self._emit("info", text=str(refusal), code=(
+                "checks_declined" if refusal == project_checks.DECLINED else ""))
         _agent.print_warning(str(refusal))
 
     def _closing_notice(self, st, text: str) -> None:
@@ -3979,12 +3980,14 @@ class _LoopMixin:
                 f"controls and {refusal}"))
             return None
         self._emit("info", text=f"running the project's linters over: {', '.join(written)}")
-        if interactive:
-            print_info(f"(running the project's linter: {', '.join(configured_linters(self.cwd))}"
-                       f" over {', '.join(written)})")
-        run = run_lint(self.cwd, written, cancel=self._cancel_check)
+        run = run_lint(self.cwd, written, cancel=self._cancel_check, started=(
+            lambda name, files: print_info(
+                f"(running the project's linter: {name} over {', '.join(files)})"))
+            if interactive else None)
         for note in run.notes:
             self._emit("info", text=f"lint: {note}")
+            if interactive:
+                print_info(f"(lint: {note})")
         if run.state != "failed":
             if run.state in ("unavailable", "unfinished"):
                 st.lint_settled = True

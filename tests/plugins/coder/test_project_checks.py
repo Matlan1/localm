@@ -20,7 +20,8 @@ from localm.plugins.coder import display, hook_trust, predone_checks, project_ch
 from localm.plugins.coder.agent.constants import EXECUTES_PROJECT_CODE
 from localm.plugins.coder.cli import hooks_cli, repl
 from localm.plugins.coder.hook_trust import checks_answer, remember_checks
-from localm.plugins.coder.project_checks import AGAIN, DECLINED, MODEL_NOTE, NOT_ASKED
+from localm.plugins.coder.project_checks import (
+    AGAIN, DECLINED, MODEL_NOTE, NOBODY, NOT_ASKED)
 from localm.plugins.coder.session_tests import SessionRun
 from localm.plugins.coder.sessions import CoderSession, SessionUnavailable
 from tests.plugins.coder.test_session_test_gate import _call, _make_agent, _run
@@ -193,6 +194,34 @@ def test_a_no_stops_the_sessions_own_tests_too(project):
     ran.assert_not_called()
 
 
+def test_an_unwatched_session_does_not_blame_the_typed_command(project, monkeypatch):
+    _linter(project, monkeypatch)
+    agent = _agent(project)
+    agent.typed_verify = agent.verify_cmd
+    answer, _ = _run(agent, "add x", [_WRITE])
+    assert _runs(project) == 1 and NOBODY in answer and "Check found" not in answer
+
+
+def test_a_providers_model_is_told_the_no_and_starts_again_after_it_is_taken_back(project):
+    agent = _agent(project, _Person(NEVER))
+    record = agent.__dict__["_provider_rec"] = SimpleNamespace(
+        told=[], instruct=lambda text: record.told.append(text),
+        invalidate=lambda: record.told.append("again"))
+    agent._verify_refusal("check", False)
+    project_checks.ask_again(agent)
+    assert record.told == [MODEL_NOTE, "again"]
+
+
+def test_the_linter_line_names_only_what_starts(project, monkeypatch, capsys):
+    (project / "util.py").write_text("x = 1\n", encoding="utf-8")
+    _linter(project, monkeypatch)
+    (project / "eslint.config.js").write_text("", encoding="utf-8")
+    started = []
+    predone_checks.run_lint(project, ["util.py", "README.md"],
+                            started=lambda *what: started.append(what))
+    assert started == [("flake8", ["util.py"])]
+
+
 def test_a_typed_command_runs_and_the_linter_still_meets_the_no(project, monkeypatch):
     remember_checks(project, False)
     _linter(project, monkeypatch)
@@ -335,6 +364,34 @@ def test_moving_drops_a_typed_command_and_goal_mode_and_detects_again(project, t
     assert agent.verify_cmd is None and agent.checks_folder == project
 
 
+def test_the_same_folder_again_drops_nothing(project):
+    agent = _agent(project, _Person())
+    agent.typed_verify = agent.goal_cmd = "typed"
+    agent.set_cwd(project / ".")
+    assert (agent.typed_verify, agent.goal_cmd) == ("typed", "typed")
+
+
+def test_moving_survives_a_folder_whose_check_cannot_be_detected(project, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    agent = _agent(project, _Person())
+    with patch("localm.plugins.coder.verify.detect_verify_command", side_effect=AttributeError("x")):
+        agent.set_cwd(other)
+    assert agent.verify_cmd is None and agent.checks_folder == other
+
+
+def test_moving_takes_the_verify_key_just_trusted_and_asks_once(project, tmp_path):
+    other = tmp_path / "other"
+    (other / ".localcoder").mkdir(parents=True)
+    (other / ".localcoder" / "config.toml").write_text('verify = "exit 0"\n', encoding="utf-8")
+    (other / ".flake8").write_text("", encoding="utf-8")
+    agent = _agent(project, _Person())
+    with patch.object(hooks_cli.console, "input", return_value="a") as asked:
+        repl._handle_command(f"/cd {other.as_posix()}", agent)
+    assert agent.verify_cmd == "exit 0" and asked.call_count == 1
+    assert checks_answer(other) is True
+
+
 def test_an_approved_plan_that_runs_by_itself_still_asks(project):
     person = _Person(NOT_NOW)
     agent = _agent(project, person)
@@ -382,7 +439,7 @@ def test_a_linter_from_the_pc_runs_unasked_but_not_after_a_no(project, monkeypat
 
 @pytest.mark.parametrize("typed, said", [
     (["a"], ALWAYS), (["Y"], SESSION), (["n"], NEVER), ([""], NOT_NOW),
-    (["what?", "/verify", "y"], SESSION), (["/exit"], None), ([EOFError], None),
+    (["what?", "/verify", "yes"], SESSION), (["no"], NEVER), (["always"], ALWAYS), (["/exit"], None), ([EOFError], None),
     ([KeyboardInterrupt], None)])
 def test_the_terminal_question(typed, said):
     with patch.object(display.console, "input", side_effect=typed), \
@@ -397,6 +454,7 @@ def test_the_terminal_question(typed, said):
     (dict(person=True, kept=True), "must exit 0"),
     (dict(person=True, kept=False), "you said no"),
     (dict(auto_approve=True), "must exit 0"),
+    (dict(auto_approve=True, disabled_tools=frozenset({"run_shell"})), "run_shell is disabled"),
     (dict(), "Use --verify"),
 ])
 def test_the_start_line_says_what_will_happen(project, setup, words):
@@ -420,12 +478,62 @@ def test_verify_ask_forgets_and_says_when_it_could_not(project, capsys):
     assert AGAIN in capsys.readouterr().out.replace("\n", " ") and checks_answer(project) is None
 
 
+def test_verify_ask_never_turns_a_no_into_an_unasked_run(project):
+    remember_checks(project, False)
+    agent = _agent(project, _Person(), auto_approve=True)
+    assert "Your answer stays" in project_checks.ask_again(agent)
+    assert checks_answer(project) is False
+
+
+_NPM = patch("localm.plugins.coder.verify.detect_verify_command", return_value=["npm", "test"])
+
+
+@pytest.mark.parametrize("kwargs", [
+    {}, {"auto_approve": True, "always_confirm": {EXECUTES_PROJECT_CODE}}])
 @pytest.mark.parametrize("said, on", [(SESSION, True), (NEVER, False), (None, False)])
-def test_goal_auto_asks_and_a_no_keeps_goal_mode_off(project, said, on):
-    agent = _agent(project, _Person(said))
-    with patch("localm.plugins.coder.verify.detect_verify_command", return_value=["npm", "test"]):
+def test_goal_auto_asks_and_a_no_keeps_goal_mode_off(project, said, on, kwargs):
+    person = _Person(said)
+    agent = _agent(project, person, **kwargs)
+    with _NPM:
         repl._handle_command("/goal auto", agent)
-    assert (agent.goal_cmd is not None) is on
+    assert (agent.goal_cmd is not None) is on and person.asked == [["npm test"]]
+
+
+@pytest.mark.parametrize("kwargs, words", [
+    ({"auto_approve": True, "disabled_tools": frozenset({"run_shell"})}, "run_shell is disabled"),
+    ({}, NOBODY)])
+def test_goal_auto_says_why_it_stays_off(project, kwargs, words):
+    assert words in project_checks.goal_refusal(_agent(project, **kwargs), ["npm", "test"])
+
+
+def test_goal_auto_names_its_command_and_asks_again_after_an_ended_prompt(project):
+    (project / ".flake8").write_text("", encoding="utf-8")
+    asked = []
+
+    def person(names):
+        asked.append(names)
+        display._prompt_ended.set(display.PROMPT_NO_ANSWER)
+
+    agent = _agent(project, person)
+    agent.verify_cmd = agent.typed_verify = "typed"
+    with _NPM:
+        repl._handle_command("/goal auto", agent)
+        repl._handle_command("/goal auto", agent)
+    assert asked == [["npm test", "flake8"]] * 2 and not agent.stop_pending
+
+
+@pytest.mark.parametrize("typed, sent", [("y", 1), (KeyboardInterrupt, 0), ("/exit", 0)])
+def test_a_goal_question_ended_before_a_task_starts_no_task(project, monkeypatch, typed, sent):
+    agent = _agent(project, display.ask_project_checks)
+    agent.goal_cmd, agent.goal_detected = ["npm", "test"], True
+    lines = iter([("do it", []), ("exit", [])])
+    monkeypatch.setattr(repl, "_read_input", lambda *a, **k: next(lines))
+    monkeypatch.setattr(repl, "_setup_readline", lambda agent: None)
+    with patch.object(display.console, "input", side_effect=[typed]), \
+         patch.object(repl, "_run_goal_loop", return_value=(True, "")) as goal, \
+         patch.object(agent, "chat") as chat:
+        repl._repl(agent)
+    assert goal.call_count == sent and not chat.called
 
 
 def test_a_typed_goal_is_not_asked_about(project):
@@ -507,8 +615,11 @@ def test_setting_the_shown_command_again_does_not_make_it_typed(project):
     session.verify_cmd = session.agent.verify_cmd = ["npm", "test"]
     session.set_verify("npm test")
     assert session.agent.verify_cmd == ["npm", "test"] and session.agent.typed_verify is None
+    remember_checks(project, False)
+    assert session.info()["verify_declined"] is True
     session.set_verify("npm run other")
     assert session.agent.typed_verify == "npm run other"
+    assert session.info()["verify_declined"] is False and session.info()["checks_declined"] is True
 
 
 def test_a_web_session_follows_the_folder_and_reports_the_no(project, tmp_path):

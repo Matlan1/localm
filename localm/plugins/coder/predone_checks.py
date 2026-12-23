@@ -226,11 +226,13 @@ def _tool_command(cwd: Path, name: str, files: list[str]) -> Optional[list[str]]
 
 
 def run_lint(cwd: Path, files: list[str],
-             cancel: Optional[Callable[[], bool]] = None) -> LintRun:
+             cancel: Optional[Callable[[], bool]] = None,
+             started: Optional[Callable[[str, list[str]], None]] = None) -> LintRun:
     """Run each linter *cwd* configures over the files in *files* it reads
     (relative to *cwd*, existing files only). A linter that is not installed
     or that stops without naming a problem is left out with a note in *notes*,
-    and never counts as a failure of the change."""
+    and never counts as a failure of the change. *started* gets each linter's
+    name and files right before it runs."""
     from .tools.base import run_subprocess
     cwd = Path(cwd)
     present = sorted({Path(f).as_posix() for f in files if (cwd / f).is_file()})
@@ -252,6 +254,8 @@ def run_lint(cwd: Path, files: list[str],
         if argv is None:
             run.notes.append(f"{name} is configured but not installed for this project")
             continue
+        if started is not None:
+            started(name, mine)
         result = run_subprocess(argv, cwd, timeout=None, cancel=cancel,
                                 idle_timeout=LINT_IDLE_TIMEOUT_S)
         text = f"{result.stdout or ''}{result.stderr or ''}".strip()

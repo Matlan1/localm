@@ -433,7 +433,7 @@
   "coder.plan.revised": "Plan zur Überarbeitung zurückgeschickt",
   "coder.plan.timedOut": "Zeitüberschreitung bei der Plan-Freigabe; der Planmodus bleibt an",
   "coder.checks.title": "Die eigenen Prüfungen dieses Projekts ausführen?",
-  "coder.checks.body": "LocaLM kann sie und später hinzugekommene Prüfungen nach jeder Aufgabe ausführen, die Dateien ändert. Es sind Programme aus diesem Projekt: Sie können alles tun, was Sie auf diesem PC tun können.",
+  "coder.checks.body": "LocaLM kann sie und später hinzugekommene Prüfungen nach jeder Aufgabe ausführen, die Dateien ändert. Es sind Programme aus diesem Projekt: Diese Programme können alles tun, was Sie auf diesem PC tun können.",
   "coder.checks.trust": "Sagen Sie Ja, wenn es Ihr Projekt ist oder Sie den Leuten vertrauen, die es gemacht haben.",
   "coder.checks.run": "Ausführen",
   "coder.checks.dontRun": "Nicht ausführen",

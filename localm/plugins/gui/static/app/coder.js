@@ -877,10 +877,6 @@ export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict, ex
     return;
   }
   if (entry.checks) {
-    if (!timedOut) {
-      s.info.checks_declined = !approved;
-      s.info.checks_ask_again = entry.canRemember;
-    }
     entry.title.appendChild(document.createTextNode(t(timedOut ? "coder.checks.noAnswer"
       : approved ? "coder.checks.willRun" : "coder.checks.willNotRun")));
     return;
@@ -1051,8 +1047,7 @@ export function buildChecksCard(s, ev) {
   }
   inner.appendChild(buttons);
   card.appendChild(inner);
-  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, checks: true,
-    canRemember: !!args.can_remember, at: Date.now() });
+  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, checks: true, at: Date.now() });
   return card;
 }
 
@@ -3156,6 +3151,10 @@ export function openSessionControls() {
       vAgain.hidden = !d.checks_ask_again;
     };
     showChecksAnswer(info);
+    // The answer may have come from a card or another session since.
+    fetch("/api/coder/sessions", { headers: authHeaders() }).then((r) => r.json())
+      .then((d) => (d.sessions || []).filter((x) => x.id === info.id).forEach(showChecksAnswer))
+      .catch((e) => console.warn("coder: the checks answer was not refreshed", e));
     vAgain.onclick = async () => {
       vAgain.disabled = true;
       try {
@@ -3172,7 +3171,8 @@ export function openSessionControls() {
         const d = await postSessionSettings({ verify: v || null }, s);
         vIn.value = d.verify || "";
         showVerifyReason(d);
-        toast(d.verify ? t("coder.controls.verificationIs", { verify: d.verify }) : t("coder.controls.verificationOff"));
+        toast(d.verify_declined && d.verify ? t("coder.checks.declined")
+          : d.verify ? t("coder.controls.verificationIs", { verify: d.verify }) : t("coder.controls.verificationOff"));
       } catch (e) { toast(t("coder.controls.verifySetFailed") + e.message, true); }
       finally { vSet.disabled = false; }
     };
@@ -3185,9 +3185,9 @@ export function openSessionControls() {
         vIn.value = d.verify || "";
         showVerifyReason(d);
         // A re-detect that found nothing is SAID, not left looking like a set.
-        toast(d.verify ? (d.checks_declined ? t("coder.checks.declined")
-          : t("coder.controls.verificationIs", { verify: d.verify }))
-          : t("coder.controls.noCheckFound"), !d.verify);
+        toast(d.verify_declined && d.verify ? t("coder.checks.declined")
+          : d.verify ? t("coder.controls.verificationIs", { verify: d.verify })
+            : t("coder.controls.noCheckFound"), !d.verify);
       } catch (e) { toast(t("coder.controls.redetectFailed") + e.message, true); }
       finally { vAuto.disabled = false; }
     };

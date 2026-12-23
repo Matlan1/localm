@@ -696,6 +696,7 @@ def ask_project_checks(names: list[str]) -> tuple[bool, bool] | None:
     ``(run, keep)``, or None when the prompt ended without an answer (/exit,
     Ctrl+C, end of input)."""
     answers = {"a": (True, True), "y": (True, False), "n": (False, True), "": (False, False)}
+    answers |= {"always": answers["a"], "yes": answers["y"], "no": answers["n"]}
     for text in (
             f"This project has its own checks: {', '.join(names)}",
             "LocaLM can run them, and checks added later, after each task that changes "
@@ -711,7 +712,9 @@ def ask_project_checks(names: list[str]) -> tuple[bool, bool] | None:
             typed = console.input(prompt).strip()
             if typed.lower() in answers:
                 return answers[typed.lower()]
-            if typed.startswith("/") and _command_at_prompt(typed, "a, y or n"):
+            if not typed.startswith("/"):
+                print_info("  Answer a, y or n, or press Enter for not now.")
+            elif _command_at_prompt(typed, "a, y or n"):
                 return None
     except (KeyboardInterrupt, EOFError):
         _prompt_ended.set(PROMPT_NO_ANSWER)

@@ -284,8 +284,7 @@ class ConfirmRequest(BaseModel):
     # The first-time web search question only: what the approval switches on.
     # Without it the approval keeps no choice.
     search_choice: Literal["all", "wikipedia"] | None = None
-    # The question about the project's own checks only: keep the answer for this
-    # folder. Counts from the owner only.
+    # The project-checks question only, from the owner: keep the answer.
     remember: bool = False
     feedback: str = Field("", max_length=4000)
     # A turn-limit question only: the turns to give the task, 0 for no limit.

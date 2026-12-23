@@ -155,8 +155,7 @@ class _PendingConfirm:
     # answer names (display.SEARCH_ALL or SEARCH_WIKIPEDIA; "" for none).
     search_offer: bool = False
     search_choice: str = ""
-    # The project-checks question only: the person's answer, None until they
-    # gave one, and whether it is kept.
+    # The project-checks question only: the answer (None: none yet), and whether to keep it.
     run_checks: Optional[bool] = None
     remember: bool = False
 
@@ -687,8 +686,7 @@ class CoderSession:
             args={"checks": names, "can_remember": self.principal is None}, diff=None)
         self._register_pending(pending)
         self._push({"type": "confirm_request", "confirm_id": pending.id, "tool": pending.tool,
-                    "args": pending.args, "diff": None, "agent": None, "exact": True,
-                    "exact_reason": None})
+                    "args": pending.args, "diff": None, "agent": None, "exact": True})
         self._await_answer(pending, own=True)
         self._push({"type": "confirm_resolved", "confirm_id": pending.id, "tool": pending.tool,
                     "approved": bool(pending.run_checks),
@@ -978,19 +976,14 @@ class CoderSession:
         return True
 
     def ask_checks_again(self) -> None:
-        """Forget the answer about the checks of this session's project (the
-        REPL's /verify ask). Raises SessionUnavailable for a restricted session
-        and for one the owner did not start, and when the kept answer could not
-        be removed."""
+        """Forget the answer about this project's checks (the REPL's /verify ask).
+        Raises SessionUnavailable, saying why, when the answer stays."""
         if self.restricted or self.principal is not None:
             raise SessionUnavailable("Only the owner's own sessions can be asked again.")
-        from .hook_trust import TrustStoreUnreadable
-        from .project_checks import ask_again
-        try:
-            ask_again(self.agent)
-        except (OSError, TrustStoreUnreadable) as e:
-            raise SessionUnavailable(
-                f"Your saved answer could not be removed ({e}): it still applies.") from e
+        from .project_checks import AGAIN, ask_again
+        line = ask_again(self.agent)
+        if line != AGAIN:
+            raise SessionUnavailable(line.replace(" (/approve)", ""))
 
     # ------------------------------------------------------------------ #
     #  Project memory (the REPL's /memory, /remember, /forget)             #
@@ -1238,7 +1231,7 @@ class CoderSession:
         when it was never called: always the name this session's NEXT request
         uses."""
         from .hook_trust import TrustStoreUnreadable
-        from .project_checks import answer as checks_answer
+        from .project_checks import answer as checks_answer, verify_declined
         try:
             checks_said = checks_answer(self.agent)
         except TrustStoreUnreadable:
@@ -1303,9 +1296,10 @@ class CoderSession:
             # project simply has none), and whether it was turned off.
             "verify_reason": self.verify_reason,
             "verify_off": self.verify_off,
-            # Whether the person said no to the project's own checks, and whether
-            # this session can take an answer back (checks_ask_again).
+            # Whether the person said no to the project's checks, whether that covers
+            # "verify" (not one they typed), and whether checks_ask_again works here.
             "checks_declined": checks_said is False,
+            "verify_declined": checks_said is False and verify_declined(self.agent),
             "checks_ask_again": (checks_said is not None and not self.restricted
                                  and self.principal is None),
             # How many fix attempts the exit-code oracle gets before it reports

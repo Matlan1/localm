@@ -44,7 +44,7 @@ test("a session that cannot keep the answer offers no box and posts none", async
   assert.deepEqual(posts, [{ confirm_id: "c1", approved: true, remember: false }]);
 });
 
-test("the answer posts the box, titles the card and updates the session", async () => {
+test("the answer posts the box and titles the card", async () => {
   const { window, posts } = app();
   const s = session();
   const card = window.buildConfirmCard(s, request());
@@ -53,7 +53,6 @@ test("the answer posts the box, titles the card and updates the session", async 
   await tick(); await tick();
   assert.deepEqual(posts, [{ confirm_id: "c1", approved: false, remember: true }]);
   assert.match(card.querySelector(".title").textContent, /checks will not run/);
-  assert.deepEqual([s.info.checks_declined, s.info.checks_ask_again], [true, true]);
   assert.ok(run.disabled);
 });
 
@@ -63,7 +62,6 @@ test("a question that ended without an answer says so", () => {
   const card = window.buildConfirmCard(s, request());
   window.resolveConfirmCard(s, "c1", false, true);
   assert.match(card.querySelector(".title").textContent, /No answer: the checks did not run/);
-  assert.equal(s.info.checks_declined, undefined);
 });
 
 test("no button of the card takes the focus by itself", () => {

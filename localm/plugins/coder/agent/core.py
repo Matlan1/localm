@@ -286,10 +286,8 @@ class Agent(
         # True once the user turned verification off (--no-verify, /verify off),
         # as opposed to it having no command because none was detected.
         self.verify_off     = getattr(parent, "verify_off", False) is True
-        # The folder the person's answer about the project's checks is kept for
-        # (a sub-agent keeps the one its session was in), the verify command they
-        # typed for it, and on the top agent this session's answers, by folder,
-        # and who to ask (project_checks.py).
+        # State of project_checks.py. A sub-agent keeps its session's folder and
+        # typed command; the answers and who to ask are on the top agent.
         self.checks_folder: Path = cwd if parent is None else parent.checks_folder
         self.typed_verify = getattr(parent, "typed_verify", None)
         self.checks_session: dict[str, bool] = {}

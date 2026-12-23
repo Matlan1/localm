@@ -32,7 +32,6 @@ from ..display import (
     safe_markup,
 )
 from .. import project_checks
-from ..hook_trust import TrustStoreUnreadable
 from ..review_guard import classify_sensitive_changes, render_warning
 from ..tools.git import ensure_private_state_ignored
 from .goal import _run_goal_loop
@@ -321,6 +320,17 @@ def _repl(agent: Agent) -> None:
                 break
             continue
 
+        if agent.goal_cmd is not None and agent.goal_detected and not agent.plan_mode:
+            refused = project_checks.goal_refusal(agent, agent.goal_cmd)
+            if refused:
+                print_warning(refused)
+                if agent.quit_requested:
+                    console.print("[dim]Bye.[/dim]")
+                    break
+                if agent.checks_unanswered:
+                    continue
+                agent.goal_cmd = None
+
         attachments = _at_attachments(
             user_input, agent.cwd,
             scope_allows=agent._scope_allows if agent.scope else None)
@@ -330,11 +340,6 @@ def _repl(agent: Agent) -> None:
             # The saved checkpoint is not cleared before the turn; the turn
             # itself clears or rewrites it. See
             # test_a_failed_turn_after_an_interrupted_one_keeps_the_saved_progress.
-            if agent.goal_cmd is not None and agent.goal_detected and not agent.plan_mode:
-                refused = project_checks.goal_refusal(agent, agent.goal_cmd)
-                if refused:
-                    agent.goal_cmd = None
-                    print_warning(refused)
             if agent.goal_cmd is not None and not agent.plan_mode:
                 before = {f["path"]: f["writes"] for f in agent.changed_files()}
                 try:
@@ -565,15 +570,19 @@ def _handle_command(raw: str, agent: Agent) -> bool:
                 if refusal:
                     print_warning(refusal)
                 else:
-                    had_goal = agent.goal_cmd is not None
+                    had_goal, had_typed = agent.goal_cmd, agent.typed_verify
                     agent.set_cwd(new_dir)
                     print_info(f"Working directory: {new_dir}")
-                    if had_goal:
+                    if had_goal is not None and agent.goal_cmd is None:
                         print_info("Goal mode off: the folder changed. Set it again with /goal.")
                     from .hooks_cli import resolve_hook_trust
                     resolve_hook_trust(agent, trust_flag=False, can_prompt=True)
+                    if agent.typed_verify is None:
+                        project_checks.follow_folder(agent)
                     if agent.verify_cmd is not None:
                         print_info(project_checks.status_line(agent))
+                    elif had_typed is not None:
+                        print_info("No check in this folder. Set one with /verify <command>.")
 
     elif cmd == "verbose":
         agent.verbose = not agent.verbose
@@ -926,7 +935,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
         if not arg:
             current = (command_text(agent.verify_cmd)
                        if agent.verify_cmd is not None else "(off)")
-            if agent.verify_cmd is not None and project_checks.model_may_not_run(agent):
+            if agent.verify_cmd is not None and project_checks.verify_declined(agent):
                 current = f"{project_checks.check_name(agent.verify_cmd)} (not run: you said no)"
             print_info(
                 f"Verification: {current}\n"
@@ -937,11 +946,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
         elif agent.restricted:
             print_warning("A restricted session runs no checks.")
         elif arg == "ask":
-            try:
-                project_checks.ask_again(agent)
-                print_info(project_checks.AGAIN)
-            except (OSError, TrustStoreUnreadable) as e:
-                print_warning(f"Your saved answer could not be removed ({e}): it still applies.")
+            print_info(project_checks.ask_again(agent))
         elif arg == "off":
             agent.typed_verify = None
             agent.verify_cmd = None
