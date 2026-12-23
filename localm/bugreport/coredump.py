@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -19,6 +20,12 @@ _LEVELS = 40
 
 #: Levels in one log record.
 _LEVELS_PER_RECORD = 15
+
+#: The signals that end a process with a crash record.
+_CRASH_SIGNALS = frozenset(
+    int(getattr(signal, name)) for name in
+    ("SIGSEGV", "SIGABRT", "SIGBUS", "SIGFPE", "SIGILL", "SIGTRAP", "SIGSYS")
+    if hasattr(signal, name))
 
 #: Seconds after which the system is asked again for a worker that died.
 _ASK_AGAIN_S = (0.0, 5.0, 25.0)
@@ -100,15 +107,15 @@ def worker_crash_trace_path(tag: str):
 
 
 def log_worker_crash(name: str, proc) -> None:
-    """When the worker process *proc* (``multiprocessing.Process``) died from a signal on
-    Linux and diagnostics are allowed, write what the system recorded about it, or why
+    """When the worker process *proc* (``multiprocessing.Process``) died from a crash on
+    Linux (``_CRASH_SIGNALS``) and diagnostics are allowed, write what the system recorded about it, or why
     nothing, into the log as *name*. Asks in a thread of its own, up to three times
     while there is no record yet, and returns at once. Never raises."""
     from localm import bugreport
     try:
         pid, code = proc.pid, proc.exitcode
-        if (not sys.platform.startswith("linux") or pid is None or code is None or code >= 0
-                or not bugreport._diagnostics_allowed()):
+        if (not sys.platform.startswith("linux") or pid is None or code is None
+                or -code not in _CRASH_SIGNALS or not bugreport._diagnostics_allowed()):
             return
         threading.Thread(target=_ask_and_log, args=(name, pid), daemon=True,
                          name="localm-crash-record").start()

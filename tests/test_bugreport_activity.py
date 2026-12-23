@@ -140,6 +140,73 @@ def test_a_warning_of_the_settings_does_not_lock_the_log(tmp_path, settings):
     assert done.stdout.strip().endswith("logging goes on"), done.stdout + done.stderr[-1500:]
 
 
+_NESTED = '''
+import json, os, sys, threading
+from localm import debuglog
+case, log, seen = sys.argv[1], debuglog.logger, []
+debuglog.install_ring_buffer()
+log.info("before")
+
+class Handler(debuglog._OffThreadStreamHandler):
+    def _write(self, text, record):
+        seen.append(text)
+
+handler = Handler(sys.stdout)
+
+def nested():
+    """As a __del__ that logs, run by the garbage collector inside a log call."""
+    global nested
+    nested = lambda: None
+    log.info("from inside")
+
+def run():
+    if case == "the activity":
+        debuglog.set_activity_sink(lambda entry: (seen.append(entry), nested()))
+        log.info("after")
+    elif case == "the count":
+        with handler.writer()._count_lock:
+            handler.writer().queue("inside", None)
+    elif case == "the start of the thread":
+        start = threading.Thread.start
+        writer = handler.writer()
+        threading.Thread.start = lambda self: (
+            setattr(threading.Thread, "start", start), writer.queue("inside", None), start(self))
+        writer.queue("after", None)
+        writer.drain(5)
+    elif case == "the making of the writer":
+        make = debuglog._LogWriter.__init__
+        def init(self, of):
+            debuglog._LogWriter.__init__ = make
+            handler.writer().queue("inside", None)
+            make(self, of)
+        debuglog._LogWriter.__init__ = init
+        handler.writer().queue("after", None)
+        handler.writer().drain(5)
+        assert debuglog._log_writer.all().count(handler.writer()) == 1
+
+worker = threading.Thread(target=run, daemon=True)
+worker.start()
+worker.join(10)
+print(json.dumps("locked" if worker.is_alive() else [line.rsplit(" ", 1)[-1] for line in seen]),
+      flush=True)
+os._exit(0)
+'''
+
+
+@pytest.mark.parametrize("case, seen", [
+    ("the activity", ["before", "inside", "after"]), ("the count", None),
+    ("the start of the thread", ["after", "inside"]),
+    ("the making of the writer", ["inside", "after"])])
+def test_a_log_call_inside_a_log_call_does_not_lock(tmp_path, case, seen):
+    """In a process of its own: one whose log is locked does not end by itself."""
+    done = subprocess.run([sys.executable, "-c", _NESTED, case], cwd=ROOT,
+                          env=dict(os.environ, LOCALM_HOME=str(tmp_path)),
+                          capture_output=True, text=True, timeout=60)
+    out = done.stdout.strip().splitlines()[-1:]
+    assert out and out != ['"locked"'], done.stdout + done.stderr[-1500:]
+    assert seen is None or sorted(json.loads(out[0])) == sorted(seen), out
+
+
 def test_the_file_stays_while_stopping_and_goes_at_the_end(tmp_path, run_dir):
     bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
     bugreport.clear_crash_marker(home=tmp_path, instance_id="i1")

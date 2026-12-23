@@ -320,21 +320,29 @@ class _LogWriter:
         import queue
         self.handler = handler
         self._queue: queue.SimpleQueue = queue.SimpleQueue()
-        self._count_lock = threading.Lock()
+        # Reentrant, like every lock a log call takes: the garbage collector can run a
+        # ``__del__`` that logs on the thread that holds it.
+        # See test_a_log_call_inside_a_log_call_does_not_lock.
+        self._count_lock = threading.RLock()
         self._queued = 0
         self._dropped = 0
         self._thread: Optional[threading.Thread] = None
-        self._start_lock = threading.Lock()
+        self._start_lock = threading.RLock()
+        self._starting = False
 
     def _ensure_thread(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
         with self._start_lock:
-            if self._thread is not None and self._thread.is_alive():
+            if self._starting or (self._thread is not None and self._thread.is_alive()):
                 return
-            self._thread = threading.Thread(target=self._run, name="localm-log-writer",
-                                            daemon=True)
-            self._thread.start()
+            self._starting = True
+            try:
+                self._thread = threading.Thread(target=self._run, name="localm-log-writer",
+                                                daemon=True)
+                self._thread.start()
+            finally:
+                self._starting = False
 
     def on_writer_thread(self) -> bool:
         return threading.current_thread() is self._thread
@@ -423,7 +431,7 @@ class _Writers:
     """Every ``_LogWriter`` in this process."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._all: list[_LogWriter] = []
 
     def add(self, writer: _LogWriter) -> None:
@@ -452,7 +460,7 @@ class _Writers:
 
 
 _log_writer = _Writers()
-_writer_create_lock = threading.Lock()
+_writer_create_lock = threading.RLock()
 
 
 class _OffThreadEmit(logging.StreamHandler):
@@ -470,9 +478,10 @@ class _OffThreadEmit(logging.StreamHandler):
         writer = self._writer
         if writer is None:
             with _writer_create_lock:
+                new = _LogWriter(self)
                 writer = self._writer
                 if writer is None:
-                    writer = self._writer = _LogWriter(self)
+                    writer = self._writer = new
                     _log_writer.add(writer)
         return writer
 
@@ -647,7 +656,7 @@ def install_ring_buffer(capacity: int = _RING_CAPACITY) -> bool:
     return True
 
 
-_activity_lock = threading.Lock()
+_activity_lock = threading.RLock()
 _activity_sink: Optional[Callable[[str], None]] = None
 
 
@@ -657,9 +666,10 @@ def set_activity_sink(sink: Optional[Callable[[str], None]]) -> None:
     thread."""
     global _activity_sink
     with _activity_lock:
+        entries = recent_activity()
         _activity_sink = sink
         if sink is not None:
-            for entry in recent_activity():
+            for entry in entries:
                 sink(entry)
 
 

@@ -180,7 +180,8 @@ def test_a_worker_s_missing_record_is_named_once(linux, monkeypatch, caplog):
     assert len(linux.asked) == 3 and text.count("gguf worker:") == 1
 
 
-@pytest.mark.parametrize("code, allowed", [(None, True), (0, True), (1, True), (-6, False)])
+@pytest.mark.parametrize("code, allowed", [
+    (None, True), (0, True), (1, True), (-9, True), (-15, True), (-6, False)])
 def test_no_question_without_a_crash_or_in_privacy_mode(linux, monkeypatch, code, allowed):
     monkeypatch.setattr(bugreport, "_diagnostics_allowed", lambda: allowed)
     monkeypatch.setattr(coredump.threading, "Thread", lambda **k: pytest.fail("asked"))
