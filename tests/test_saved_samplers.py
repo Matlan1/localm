@@ -202,6 +202,14 @@ def test_only_a_chat_request_that_asks_gets_them(home):  # noqa: F811
         assert "X-Localm-Samplers" not in r.headers
 
 
+def test_a_request_with_a_sampler_of_its_own_gets_only_that_one(home):  # noqa: F811
+    _save(**DRY, min_p=0.1)
+    served = _served()
+    for call in (served.chat, served.complete):
+        assert call(temperature=1.0, typical_p=0.9).status_code == 200
+        assert _sent(served) == {"typical_p": 0.9} and "min_p" not in served.kwargs
+
+
 TOOL = [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}]
 
 
