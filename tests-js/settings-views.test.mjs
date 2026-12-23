@@ -466,6 +466,7 @@ test("explanations show in full, as one line, or not at all", async () => {
 
   explain("off");
   assert.deepEqual(look(), [false, false]);
+  await drain();
   explain("full");
   assert.deepEqual(look(), [true, false]);
   await drain();
