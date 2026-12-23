@@ -516,7 +516,8 @@ async def music_comfy_models(request: Request):
         raise HTTPException(504, f"Reading ComfyUI's model list timed out: {e}") from e
     out = {"api_url": s["api_url"], **resolved}
     if not resolved["reachable"]:
-        out["message"] = "ComfyUI is not running - launch it to see available models."
+        out["message"] = ("ComfyUI is not running or does not answer - "
+                          "launch it to see available models.")
     return out
 
 
