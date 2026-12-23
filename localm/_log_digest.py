@@ -511,13 +511,13 @@ def _left_out_notice(n: int, every_error: bool) -> str:
     return f"... ({n} older log lines are not shown and are not sent.{kept}) ..."
 
 
-def _newest_lines(lines: list, room: int) -> list:
-    """The last of *lines* that fit *room* characters with their line ends; the
-    end of the last line when not even that line fits."""
+def _newest_lines(lines: list, room: int, *, cut: bool) -> list:
+    """The last of *lines* that fit *room* characters with their line ends; with
+    *cut*, the end of the last line when not even that line fits."""
     kept: list = []
     for line in reversed(lines):
         if len(line) + 1 > room:
-            if not kept and room > 1:
+            if cut and not kept and room > 1:
                 kept.append(line[1 - room:])
             break
         kept.append(line)
@@ -546,7 +546,7 @@ def _without_oldest(records: list[LogRecord], max_chars: int, *,
         if i in errors:
             continue
         if sizes[i] > room:
-            newest = _newest_lines(records[i]["lines"], room)
+            newest = _newest_lines(records[i]["lines"], room, cut=len(keep) == len(errors))
             if newest:
                 keep[i] = newest
             break
