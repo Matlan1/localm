@@ -584,7 +584,8 @@ class TestCallerArgsReachTheRunner:
         cmd = self._cmd_for(tmp_path, runner=runner, path="tests",
                             extra_args="--watch")
         assert "--" not in cmd
-        assert cmd[-2:] == ["tests", "--watch"]
+        # go reads a bare folder name as a package of its standard library.
+        assert cmd[-2:] == ["./tests/..." if runner == "go" else "tests", "--watch"]
 
     def test_the_args_really_arrive_when_run_tests_launches_npm(self, tmp_path):
         """The end-to-end the argv assertions above cannot make: launch the REAL
