@@ -13,6 +13,7 @@ import re
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple, Optional, Sequence
 
@@ -27,6 +28,8 @@ HF_DRY_LOAD_TIMEOUT = 300
 DRY_LOAD_MAX_BYTES = 6 << 30
 # Largest working set, in bytes, a no-weights model build may grow to.
 HF_DRY_LOAD_MAX_BYTES = 8 << 30
+# Seconds a stopped child and everything it started may take, together, to end.
+STOP_WAIT = 10.0
 # Most tensor names a finding lists.
 MAX_LISTED = 20
 # Hides every GPU from the child: it reads metadata and needs none.
@@ -54,14 +57,24 @@ class Ran(NamedTuple):
     peak: int = 0
 
 
+@contextmanager
+def _scratch_folder():
+    """A temporary folder, deleted afterwards. One that cannot be deleted stays and is named in
+    the debug log."""
+    folder = tempfile.TemporaryDirectory(prefix="localm-dry-load-", ignore_cleanup_errors=True)
+    with folder:
+        yield folder.name
+    if os.path.exists(folder.name):
+        logger.debug("model check: %s could not be deleted", folder.name)
+
+
 def run_bounded(cmd: list, timeout: float, max_bytes: int, env: Optional[dict] = None) -> Ran:
     """Run *cmd* hidden, stopping it and its children when it runs longer than *timeout*
     seconds or its working set (with its children's) passes *max_bytes*. Never raises for the
     child: a command that cannot start gives ``stopped`` naming why."""
     import psutil
-    scratch = tempfile.TemporaryDirectory(prefix="localm-dry-load-")
-    with scratch:
-        out_path, err_path = Path(scratch.name, "out"), Path(scratch.name, "err")
+    with _scratch_folder() as scratch:
+        out_path, err_path = Path(scratch, "out"), Path(scratch, "err")
         try:
             with open(out_path, "wb") as out, open(err_path, "wb") as err:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
@@ -101,6 +114,8 @@ def _watch(psutil, proc, timeout: float, max_bytes: int) -> tuple:
 
 
 def _stop_tree(psutil, ps) -> None:
+    """Kill *ps* and everything it started, and wait until all of them have ended, at most
+    ``STOP_WAIT`` seconds for all together. What still runs then is named in the debug log."""
     try:
         victims = [*ps.children(recursive=True), ps]
     except psutil.Error:
@@ -111,9 +126,13 @@ def _stop_tree(psutil, ps) -> None:
         except psutil.Error:
             pass
     try:
-        ps.wait(10)
-    except psutil.Error:
-        pass
+        left = psutil.wait_procs(victims, timeout=STOP_WAIT)[1]
+    except psutil.Error as exc:
+        logger.debug("model check: could not wait for its stopped processes: %s", exc)
+        return
+    if left:
+        logger.debug("model check: still running %g s after it was stopped: pid %s", STOP_WAIT,
+                     ", ".join(str(p.pid) for p in left))
 
 
 class LoaderAnswer(NamedTuple):

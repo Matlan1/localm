@@ -226,6 +226,83 @@ def test_a_stopped_child_takes_its_own_children_with_it(tmp_path):
     assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
 
 
+def _stop_with_two_programs_below(tmp_path, monkeypatch, kill_below):
+    """Run a child that starts two programs writing to its own output and then grows past the
+    memory limit. *kill_below(process, kill)* takes the place of killing one of the two. Returns
+    what run_bounded gave, the two processes and the debug lines."""
+    import tempfile
+    psutil = pytest.importorskip("psutil")
+    pids = tmp_path / "pids"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    code = ("import subprocess, sys, time\n"
+            "ps = [subprocess.Popen([sys._base_executable, '-c', 'import time; time.sleep(120)'],"
+            " stdout=sys.stdout, stderr=sys.stderr) for _ in range(2)]\n"
+            f"open({str(pids)!r}, 'w').write(' '.join(str(p.pid) for p in ps))\n"
+            "b = bytearray(300 << 20)\n"
+            "time.sleep(120)")
+    below, lines = {}, []
+    real_kill = psutil.Process.kill
+
+    def kill(self):
+        if str(self.pid) in pids.read_text().split():
+            below[self.pid] = self
+            kill_below(self, lambda: real_kill(self))
+        else:
+            real_kill(self)
+
+    monkeypatch.setattr(psutil.Process, "kill", kill)
+    monkeypatch.setattr(unread_tensors.logger, "debug", lambda msg, *args: lines.append(msg % args))
+    ran = unread_tensors.run_bounded([sys.executable, "-c", code], 100, 200 << 20)
+    assert len(below) == 2, "both programs were in the tree that was stopped"
+    return ran, list(below.values()), lines
+
+
+def _runs(process) -> bool:
+    import psutil
+    try:
+        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
+def test_a_stopped_child_is_over_once_all_it_started_has_ended(tmp_path, monkeypatch):
+    import threading
+    timers = []
+
+    def slow_to_end(process, kill):
+        timers.append(threading.Timer(1.0, kill))
+        timers[-1].start()
+
+    try:
+        ran, below, lines = _stop_with_two_programs_below(tmp_path, monkeypatch, slow_to_end)
+        still = [p.pid for p in below if _runs(p)]
+    finally:
+        for timer in timers:
+            timer.join()
+    assert still == []
+    assert "more than 200 MiB" in ran.stopped
+    assert lines == [] and list((tmp_path / "scratch").iterdir()) == []
+
+
+def test_a_program_that_does_not_end_is_named_in_the_log_and_the_answer_still_comes(tmp_path, monkeypatch):
+    import psutil
+    monkeypatch.setattr(unread_tensors, "STOP_WAIT", 0.5)
+    waits, wait_procs, kills = [], psutil.wait_procs, []
+    monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout=None: waits.append((len(procs), timeout))
+                        or wait_procs(procs, timeout=timeout))
+    try:
+        ran, below, lines = _stop_with_two_programs_below(tmp_path, monkeypatch, lambda p, kill: kills.append(kill))
+        assert all(_runs(p) for p in below)
+    finally:
+        for kill in kills:
+            kill()
+    assert "more than 200 MiB" in ran.stopped and ran.code is None
+    assert len(waits) == 1 and waits[0][0] >= 3 and waits[0][1] == 0.5
+    assert "still running 0.5 s" in lines[0] and all(str(p.pid) in lines[0] for p in below)
+
+
 def test_a_stopped_or_crashed_runtime_is_unreadable_not_clean(monkeypatch, tmp_path):
     for ran in (unread_tensors.Ran(None, "it took longer than 120 seconds", "", ""),
                 unread_tensors.Ran(-1073741819, "", "", "")):
