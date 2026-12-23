@@ -233,13 +233,16 @@ def test_the_file_keeps_the_newest_lines_within_its_limit(tmp_path, run_dir, mon
 def test_a_slow_disk_does_not_hold_up_a_log_call(tmp_path, run_dir, monkeypatch):
     release = threading.Event()
     monkeypatch.setattr(activity, "_append_bounded", lambda fh, data: release.wait(20))
-    bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
+    late = threading.Timer(8.0, release.set)
+    late.start()
     try:
         began = time.monotonic()
+        bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
         for _ in range(50):
             debuglog.logger.info("a line")
         assert time.monotonic() - began < 5
     finally:
+        late.cancel()
         release.set()
 
 
