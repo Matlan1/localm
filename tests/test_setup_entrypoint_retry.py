@@ -260,7 +260,8 @@ def _make_localm_setup_llama_stub(bin_dir: Path, *, rc: int) -> None:
 
 
 def _run_provision_block(tmp_path: Path, *, localm_bin_ok: bool, backend: str,
-                          stub_rc: int = 0, ask_answer: str | None = None
+                          stub_rc: int = 0, ask_answer: str | None = None,
+                          option: str = ""
                           ) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -281,8 +282,10 @@ def _run_provision_block(tmp_path: Path, *, localm_bin_ok: bool, backend: str,
         'offer_report() { printf "OFFERED_REPORT detail=%s\\n" "$2"; }\n'
         'RUNTIME_OK=1\n'
         'SL_FORCE=""\n'
+        f'SL_OPT="{option}"\n'
         'YES=0\n'
         'SL_BACKENDS="<vulkan|cuda|hip|sycl|cpu>"\n'
+        'REC=cuda\n'
         f'LOCALM_BIN_OK={1 if localm_bin_ok else 0}\n'
         f'BACKEND="{backend}"\n'
         + _handle_failure_function()
@@ -338,6 +341,25 @@ def test_provision_failure_defaults_to_continuing_the_rest_of_setup(tmp_path):
     assert "No model can load until this is fixed" in result.stdout
     assert "OFFERED_REPORT" in result.stdout
     assert "continuing setup without a runtime" in result.stdout
+    assert "COMPLETED RUNTIME_OK=0" in result.stdout
+
+
+@pytest.mark.parametrize("option", ["", "--keep-choice"])
+def test_the_retry_after_a_failure_keeps_the_option_of_the_picked_entry(tmp_path, option):
+    result = _run_provision_block(tmp_path, localm_bin_ok=True, backend="vulkan", stub_rc=1,
+                                  option=option)
+    assert result.returncode == 0, result.stderr
+    retry = " ".join([".venv/bin/localm setup-llama --backend vulkan --force", option]).strip()
+    assert retry in [ln.strip() for ln in result.stdout.splitlines()], result.stdout
+
+
+def test_an_own_build_that_does_not_load_ends_with_the_recommended_one(tmp_path):
+    result = _run_provision_block(tmp_path, localm_bin_ok=True, backend="own-build", stub_rc=1)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / ".stub-localm-calls").read_text().split() == ["setup-llama", "--yes"]
+    assert "Your own llama.cpp build did not pass the load test. It stays installed." in result.stdout
+    assert ".venv/bin/localm setup-llama --backend cuda" in [
+        ln.strip() for ln in result.stdout.splitlines()]
     assert "COMPLETED RUNTIME_OK=0" in result.stdout
 
 

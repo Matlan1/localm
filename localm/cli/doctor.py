@@ -669,8 +669,8 @@ def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: boo
 
 def _check_adapter_probe() -> None:
     """Say so when the install-time graphics-adapter detection
-    (``hwdetect.detect``) could not run, which leaves the backend choice of
-    setup at ``cpu`` for lack of an answer. Silent when it ran."""
+    (``hwdetect.detect``) could not run, so setup recommends ``vulkan`` without
+    knowing the card. Silent when it ran."""
     from rich.markup import escape
     try:
         from localm import hwdetect
@@ -681,11 +681,14 @@ def _check_adapter_probe() -> None:
         return
     if det.gpu_state != "unknown":
         return
+    by_hand = [b for b in hwdetect.prebuilt_backends() if b not in ("vulkan", "cpu")]
+    choose = (f"; 'localm setup-llama --backend {by_hand[0]}'"
+              + (f" (or {', '.join(by_hand[1:])})" if by_hand[1:] else "")
+              + " chooses one by hand") if by_hand else ""
     console.print(f"  {_WARN_SYM}  graphics adapters could not be listed: "
                   f"{escape(det.probe_error or 'the probe did not run')}")
-    console.print("       [dim]setup cannot tell which GPU this machine has and picks the "
-                  "cpu backend; 'localm setup-llama --backend vulkan' (or cuda, hip, "
-                  "metal) chooses one by hand[/dim]")
+    console.print("       [dim]setup cannot tell which GPU this machine has and recommends the "
+                  f"vulkan backend, which runs on the CPU without a usable card{choose}[/dim]")
 
 
 def _loader_gpu_type() -> int:

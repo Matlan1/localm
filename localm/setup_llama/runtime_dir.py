@@ -50,13 +50,13 @@ def _lib_name() -> str:
 # `setup-llama --backend cuda` on a box that already has a vulkan/cpu build must
 # still fetch CUDA, instead of short-circuiting on the mere presence of a
 # library. A dotfile, like the venv's .localm-venv marker; never loaded as code.
-_BACKEND_MARKER = ".localm-backend"
+_BACKEND_MARKER = runtime_location.BACKEND_MARKER
 
 # The backend the user explicitly chose, written only while a DIFFERENT backend
 # is installed (the chosen one could not be used here), with the reason. JSON:
 # {"requested": "<backend>", "reason": "<text>"}. Kept across _clear_target, so a
 # re-provision of the installed fallback does not erase the user's choice.
-_CHOICE_MARKER = ".localm-backend-choice"
+_CHOICE_MARKER = runtime_location.CHOICE_MARKER
 
 # Prefix of the marker token that records the card family a build was chosen for.
 _FAMILY_KEY = "for="

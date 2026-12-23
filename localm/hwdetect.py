@@ -19,21 +19,24 @@ binary this machine can run), before falling back to vulkan:
   * AMD, any OS -> ``hip`` when a working system ROCm/HIP toolkit is DETECTED
     present (``_rocm_toolkit_present`` - the same ``rocminfo``/``rocm-smi``/
     ``/opt/rocm`` signal ``detect()`` probes for vendor identification), else
-    ``vulkan``. ``hip`` is a real downloadable prebuilt binary on both platforms
+    ``vulkan``. On Linux the toolkit has to be ROCm 7 or newer and the build has
+    to carry code for the chip. ``hip`` is a real downloadable prebuilt binary on both platforms
     (``setup_llama._BACKEND_ASSETS``). On Windows a card of a family in
     ``AMD_ROCM_FAMILIES`` (read from the chip, ``amd_rocm_family``) takes the self-contained
     ``amd-rocm`` bundle regardless, since it needs no system toolkit at all and
     so beats ``hip`` even when both are viable.
   * Intel, Windows -> ``sycl``: the Windows SYCL build is self-contained
     (bundles the whole oneAPI/Level-Zero runtime, only the GPU driver is
-    needed). Intel, Linux -> ``vulkan``: the Linux SYCL build needs a separate
+    needed), for the generations llama.cpp's SYCL build lists. Intel, Linux ->
+    ``vulkan``: the Linux SYCL build needs a separate
     system oneAPI install.
     "Intel" here includes integrated graphics (Iris Xe, UHD, built-in Arc), not
     only discrete Arc/Battlemage cards - see ``detect()``'s vendor matching.
   * ``vulkan`` is the ONE catch-all for a GPU with no better path detected as
-    actually runnable here (AMD with no ROCm/HIP toolkit found; any
-    mixed/unrecognised box).
-  * ``cpu`` when no GPU is detected.
+    actually runnable here (AMD with no ROCm/HIP toolkit found; an AMD
+    integrated GPU beside Intel graphics; any unrecognised box), and for a
+    machine whose graphics card could not be read.
+  * ``cpu`` when no GPU is present.
 
 Detection is conservative: a missing tool or an unparseable name means
 "unknown", never a crash and never a wrong-vendor claim.
@@ -43,6 +46,7 @@ from __future__ import annotations
 
 import logging
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -51,7 +55,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from localm import sysprog
+from localm import rocm_paths, sysprog
 
 _log = logging.getLogger(__name__)
 
@@ -149,6 +153,16 @@ class Detection:
     probe_ok: bool = True
     probe_error: str = ""                          # short reason when probe_ok is False
 
+    # Display names of the adapters of the vendors above ("AMD Radeon RX 9070 XT").
+    gpu_labels: list = field(default_factory=list)
+    # Display names of graphics chips no build but vulkan and cpu could serve
+    # (Qualcomm Adreno), whose maker is not in ``vendors``.
+    other_gpus: list = field(default_factory=list)
+    # Linux with an AMD GPU: "ready" when the hip build's ROCm libraries load, "old"
+    # when a ROCm is installed and they do not, "absent" without one. "" elsewhere.
+    rocm: str = ""
+    rocm_version: str = ""                         # the installed ROCm, "6.4", or ""
+
     @property
     def has_gpu(self) -> bool:
         return bool(self.vendors)
@@ -207,7 +221,7 @@ def _run(cmd: list) -> str:
 
 
 def _win_gpu_names() -> tuple[str, bool]:
-    """Names of the Windows display adapters (lowercased), best-effort, plus
+    """Names of the Windows display adapters, one per line, best-effort, plus
     whether either enumeration tool actually answered.
 
     ``ok`` is True when EITHER tool ran to completion: powershell exiting 0 with
@@ -221,19 +235,120 @@ def _win_gpu_names() -> tuple[str, bool]:
     if not out.strip():
         out, wmic_ok = _run_ok([sysprog.find("wmic"), "path", "win32_VideoController", "get", "name"])
         ok = ok or wmic_ok
-    return out.lower(), ok
+    return out, ok
 
 
 def _linux_gpu_names() -> tuple[str, bool]:
-    """Names of Linux PCI display controllers (lowercased), best-effort, plus
+    """The ``lspci`` lines of the PCI display controllers, best-effort, plus
     whether ``lspci`` actually answered (it is absent on plenty of minimal
     installs and containers, where "no display controllers" would be a fabricated
     answer rather than a measured one)."""
     out, ok = _run_ok([sysprog.find("lspci")])
     return "\n".join(
-        ln for ln in out.lower().splitlines()
-        if "vga" in ln or "3d controller" in ln or "display" in ln
+        ln for ln in out.splitlines()
+        if any(kind in ln.lower() for kind in ("vga", "3d controller", "display"))
     ), ok
+
+
+# What nvidia-smi prints when it ran and there is no NVIDIA GPU to report.
+_NVIDIA_SMI_NO_CARD = ("no devices were found", "couldn't communicate with the nvidia driver")
+_NVIDIA_SMI_LIMIT_S = 5
+_NVIDIA_SMI_DRAIN_S = 2
+
+
+def _nvidia_smi_cards() -> Optional[list]:
+    """The GPU names ``nvidia-smi -L`` lists. [] when it says that there is none
+    or the program is not installed; None when it gave no usable answer (it did
+    not start, ran into its time limit, or printed something else)."""
+    exe = sysprog.find("nvidia-smi")
+    if not exe:
+        return []
+    try:
+        proc = subprocess.Popen([exe, "-L"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace",
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError:
+        return None
+    try:
+        out, _ = proc.communicate(timeout=_NVIDIA_SMI_LIMIT_S)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.communicate(timeout=_NVIDIA_SMI_DRAIN_S)
+        except subprocess.TimeoutExpired:
+            _log.info("nvidia-smi did not end after it was stopped")
+        return None
+    names = re.findall(r"^GPU \d+: (.+?)(?: \(UUID:.*)?$", out or "", re.M)
+    if names:
+        return [n.strip() for n in names]
+    return [] if any(t in (out or "").lower() for t in _NVIDIA_SMI_NO_CARD) else None
+
+
+_VENDOR_MARKS = {"nvidia": ("nvidia", "geforce", "quadro"), "amd": ("amd", "radeon"),
+                 "intel": ("intel",)}
+_VENDOR_LABELS = {"nvidia": "NVIDIA", "amd": "AMD", "intel": "Intel", "apple": "Apple"}
+
+
+def vendor_label(vendor: str) -> str:
+    """The way *vendor* ("amd") writes its name ("AMD")."""
+    return _VENDOR_LABELS.get(vendor, vendor)
+
+
+def _adapter_label(line: str) -> str:
+    """The display name in one adapter line, or "" when it carries none: the line
+    itself on Windows, the last square brackets of an ``lspci`` line that are not
+    the vendor's own ("[AMD/ATI]"), with the vendor in front. Only letters, digits,
+    spaces and ``.+/()-`` are kept."""
+    text = line.strip()
+    if re.match(r"[0-9a-f:.]+ .*?: ", text, re.I):
+        names = [n for n in re.findall(r"\[([^\]]+)\]", text) if n.upper() != "AMD/ATI"]
+        low = text.lower()
+        vendor = next((v for v in VENDORS if _VENDOR_MARKS[v][0] in low), "")
+        if not names or not vendor:
+            return ""
+        text = names[-1]
+        if vendor not in text.lower():
+            text = f"{_VENDOR_LABELS[vendor]} {text}"
+    text = re.sub(r"\((?:tm|r|c)\)", " ", text, flags=re.I)
+    return " ".join(re.sub(r"[^A-Za-z0-9 .+/()-]", " ", text).split())
+
+
+# Adapter names of graphics chips by makers outside VENDORS.
+_OTHER_GPU = re.compile(r"\badreno\b", re.I)
+
+
+def label_vendor(label: str) -> str:
+    """The vendor (one of VENDORS) an adapter's display name belongs to, or ""."""
+    low = label.lower()
+    return next((v for v in VENDORS if any(m in low for m in _VENDOR_MARKS[v])), "")
+
+
+def _rocm_left_over(names: str, probe_ok: bool) -> bool:
+    """Whether an installed ROCm says nothing about an AMD card on this Linux machine:
+    the adapters were listed (*names*, lowercased, and *probe_ok*), another maker's is
+    among them, the kernel driver knows no AMD chip, and it is not WSL, which lists no
+    adapter of the PC."""
+    return (probe_ok and any(m in names for m in ("nvidia", "intel")) and not amd_gpu_archs()
+            and not Path("/dev/dxg").exists())    # hygiene-ok: WSL's GPU device
+
+
+# Intel cards by adapter name ("Arc A770", "Arc Pro B60", "Iris Xe MAX"), and AMD
+# graphics inside a processor whose name carries no marker of AMD_ROCM_FAMILIES.
+_INTEL_CARD = re.compile(r"\barc\b.*\b[ab]\d{2,3}m?\b|\bxe max\b")
+_AMD_IN_PROCESSOR = re.compile(r"\bvega (?:\d|1[01])\b|\bvega (?:mobile )?series\b"
+                               r"|\bradeon(?: r[2-7])? graphics\b")
+
+
+def in_processor(label: str) -> bool:
+    """Whether an adapter's display name is one of graphics inside a processor and not
+    of a card: Intel graphics other than an Arc or Iris Xe MAX card, and AMD names such
+    as "Radeon 780M", "Radeon Vega 8" or "Radeon Graphics"."""
+    low = label.lower()
+    vendor = label_vendor(label)
+    if vendor == "intel":
+        return _INTEL_CARD.search(low) is None
+    return vendor == "amd" and (_AMD_IN_PROCESSOR.search(low) is not None or any(
+        _marked(m, low) for fam in AMD_ROCM_FAMILIES.values() for m in fam.igpu_markers))
 
 
 def _linux_probe_error() -> str:
@@ -245,24 +360,31 @@ def _linux_probe_error() -> str:
     return "lspci did not list the display adapters (it failed or timed out)"
 
 
-def detect() -> Detection:
+def detect(venv: Optional[Path] = None) -> Detection:
     """Detect GPU vendors present and recommend a default llama.cpp backend.
 
     Never raises. Vendor order in the result is priority order (nvidia, amd,
     intel) for picking a vendor-optimized backend if the user opts in.
 
     An enumeration that could not RUN is reported as such (``probe_ok`` False,
-    ``gpu_state`` "unknown") instead of being rendered as "no GPU found". The
-    recommendation is unchanged in that case - ``cpu`` remains the only safe
-    default when nothing is known - but the caller can now tell a measured
-    absence from an unanswered question, which is the difference between "this
-    box has no GPU" and "we never got to look"."""
+    ``gpu_state`` "unknown") instead of being rendered as "no GPU found", so the
+    caller can tell a measured absence from an unanswered question.
+
+    An NVIDIA GPU counts as present when an adapter name says so, or when
+    ``nvidia-smi`` lists one or gives no usable answer; an ``nvidia-smi`` that says
+    there is no card does not count. On Linux an installed ROCm counts as an AMD GPU
+    unless ``_rocm_left_over``.
+
+    *venv* is the venv whose ROCm wheels count for ``Detection.rocm`` (default: this
+    interpreter's)."""
     found: list = []
     probe_error = "the display-adapter enumeration did not run"
 
     if sys.platform == "win32":
-        names, probe_ok = _win_gpu_names()
-        if "nvidia" in names or shutil.which("nvidia-smi"):
+        listed, probe_ok = _win_gpu_names()
+        names = listed.lower()
+        smi_cards = [] if "nvidia" in names else _nvidia_smi_cards()
+        if "nvidia" in names or smi_cards != []:
             found.append("nvidia")
         if "radeon" in names or "amd " in names or " amd" in names or shutil.which("rocm-smi"):
             found.append("amd")
@@ -287,12 +409,15 @@ def detect() -> Detection:
                              probe_ok=False, probe_error="uname did not run")
         return Detection(vendors=[], recommended="cpu", source="macos intel")
     else:
-        names, probe_ok = _linux_gpu_names()
-        if shutil.which("nvidia-smi") or "nvidia" in names:
+        listed, probe_ok = _linux_gpu_names()
+        names = listed.lower()
+        smi_cards = [] if "nvidia" in names else _nvidia_smi_cards()
+        if "nvidia" in names or smi_cards != []:
             found.append("nvidia")
         rocm_dir = Path("/opt/rocm").is_dir()    # hygiene-ok: generic ROCm system path
-        if (shutil.which("rocminfo") or shutil.which("rocm-smi")
-                or rocm_dir or "amd/ati" in names or "radeon" in names):
+        rocm = shutil.which("rocminfo") or shutil.which("rocm-smi") or rocm_dir
+        if ("amd/ati" in names or "radeon" in names
+                or (rocm and not _rocm_left_over(names, probe_ok))):
             found.append("amd")
         if "intel" in names:
             found.append("intel")
@@ -303,13 +428,31 @@ def detect() -> Detection:
     # Priority order, de-duplicated.
     ordered = [v for v in VENDORS if v in found]
     recommended = "vulkan" if ordered else "cpu"
+    labels = [_adapter_label(line) for line in listed.splitlines()]
+    labels += [n if "nvidia" in n.lower() else f"NVIDIA {n}"
+               for n in map(_adapter_label, smi_cards or []) if n]
+    rocm, rocm_version = (linux_rocm_state(venv) if "amd" in ordered and sys.platform != "win32"
+                          else ("", ""))
     # probe_ok/probe_error describe the enumeration, not the conclusion, and are
     # recorded even when shutil.which identified a vendor anyway. gpu_state
     # resolves the two into an answer.
     return Detection(vendors=ordered, recommended=recommended, source=src,
                      gpu_names=names, probe_ok=probe_ok,
                      gpu_archs=amd_gpu_archs() if "amd" in ordered else [],
-                     probe_error=("" if probe_ok else probe_error))
+                     probe_error=("" if probe_ok else probe_error),
+                     gpu_labels=[n for n in labels if label_vendor(n) in ordered],
+                     other_gpus=[n for n in labels if _OTHER_GPU.search(n) and not label_vendor(n)],
+                     rocm=rocm, rocm_version=rocm_version)
+
+
+def linux_rocm_state(venv: Optional[Path] = None) -> tuple:
+    """``(state, version)`` of the system ROCm for the Linux hip build: "ready",
+    "old" or "absent" (see ``Detection.rocm``), and the installed version ("6.4"),
+    "" when it is not known. *venv* as in :func:`detect`."""
+    if not _rocm_toolkit_present():
+        return "absent", ""
+    state = "ready" if rocm_paths.hip_libraries_load(venv) else "old"
+    return state, rocm_paths.installed_rocm_version()
 
 
 def _rocm_toolkit_present() -> bool:
@@ -334,7 +477,7 @@ def _rocm_toolkit_present() -> bool:
 class AmdFamily(NamedTuple):
     """One AMD GPU family localm provisions per family: lowercased adapter-name
     markers of its discrete cards that identify it when no chip name can be
-    read, the product line shown in menus, the lemonade-sdk ``amd-rocm`` asset
+    read ("rx 9" stands for a four-digit model number, see ``_marked``), the product line shown in menus, the lemonade-sdk ``amd-rocm`` asset
     tag, the chip names it covers (as the HIP runtime and the Linux kernel
     report them), the folder of AMD's PyTorch wheel index for it on Windows and
     on Linux (None where AMD publishes no PyTorch for it), the adapter-name
@@ -379,8 +522,8 @@ AMD_ROCM_FAMILIES: dict[str, AmdFamily] = {
 }
 
 #: The AMD chips that are integrated GPUs: a discrete GPU beside one is preferred.
-AMD_INTEGRATED_ARCHS = ("gfx1035", "gfx1036", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153",
-                        "gfx1170", "gfx1171")
+AMD_INTEGRATED_ARCHS = ("gfx902", "gfx909", "gfx90c", "gfx1033", "gfx1035", "gfx1036", "gfx1103",
+                        "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1170", "gfx1171")
 
 _KFD_NODES = "/sys/class/kfd/kfd/topology/nodes"  # hygiene-ok: the Linux kernel's GPU topology
 _HIP_PROBE = Path(__file__).resolve().parent / "setup_llama" / "_hip_probe.py"
@@ -470,16 +613,42 @@ def family_of_arch(arch: str) -> str:
     return ""
 
 
+def _marked(marker: str, names: str) -> bool:
+    """Whether the lowercased adapter *names* carry *marker*; one that ends in a
+    digit after "rx " stands for a four-digit model number ("rx 6" fits
+    "rx 6800", not "rx 640"), and one that starts with a digit is a whole word
+    ("610m" does not fit "7610m")."""
+    if re.fullmatch(r"rx \d", marker):
+        return re.search(re.escape(marker) + r"\d{3}", names) is not None
+    if marker[0].isdigit():
+        return re.search(rf"\b{re.escape(marker)}\b", names) is not None
+    return marker in names
+
+
+def _amd_names(names: str) -> str:
+    """The adapter *names* lowercased, without the lines that name another maker only."""
+    return "\n".join(ln for ln in (names or "").lower().splitlines()
+                     if label_vendor(ln) == "" or any(m in ln for m in _VENDOR_MARKS["amd"]))
+
+
+# Adapter names of AMD cards older than AMD_ROCM_FAMILIES: the RX 5000 series,
+# whose chips the hip build has, and the ones no ROCm build here has (RX 400 to
+# RX 600, Radeon 520 to 630, Vega, Radeon Pro WX, R5 to R9, HD).
+_AMD_RX5000 = re.compile(r"\brx 5\d{3}")
+_AMD_OLDER = re.compile(r"\brx [456]\d{2}(?!\d)|\bradeon(?:\(tm\))?(?: pro)? [56]\d{2}x?\b"
+                        r"|\bvega\b|\bradeon vii\b|\bpro wx\b|\br[579] |\bhd [5-8]\d{3}")
+
+
 def amd_gfx_family(names: str) -> str:
     """The AMD GPU family adapter name(s) *names* show: the first
     ``AMD_ROCM_FAMILIES`` entry (most recent first) one of whose discrete-card
     markers occurs in them, else the first one of whose integrated-GPU markers
     does, or "" when none does (RX 5000 and older, a name without a model, a
     family recognised only by its chip name)."""
-    n = (names or "").lower()
+    n = _amd_names(names)
     for kind in ("markers", "igpu_markers"):
         for family, fam in AMD_ROCM_FAMILIES.items():
-            if any(marker in n for marker in getattr(fam, kind)):
+            if any(_marked(marker, n) for marker in getattr(fam, kind)):
                 return family
     return ""
 
@@ -523,10 +692,10 @@ def amd_rocm_family(det: Detection | None = None) -> str:
     for arch in _discrete_first(d.gpu_archs):
         if family_of_arch(arch) == family:
             return "" if arch in fam.rocm_gaps else family
-    names = (d.gpu_names or "").lower()
-    if any(marker in names for marker in fam.markers):
+    names = _amd_names(d.gpu_names)
+    if any(_marked(marker, names) for marker in fam.markers):
         return family
-    return "" if any(marker in names for marker in fam.igpu_markers) else family
+    return "" if any(_marked(marker, names) for marker in fam.igpu_markers) else family
 
 
 def amd_torch_family(det: Detection | None = None) -> str:
@@ -545,6 +714,60 @@ def hip_kernel_chips() -> frozenset:
     from localm.hip_sdk import _HIP_SDK_WHEELS
     release = max(_HIP_SDK_WHEELS, key=lambda r: tuple(int(p) for p in r.split(".")))
     return frozenset(_HIP_SDK_WHEELS[release]["devices"])
+
+
+def hip_linux_chips() -> frozenset:
+    """The chips the pinned Linux ``hip`` build carries code for."""
+    from localm.hip_sdk import HIP_LINUX_CHIPS
+    (chips,) = HIP_LINUX_CHIPS.values()
+    return chips
+
+
+def hip_covers(det: Detection) -> Optional[bool]:
+    """Whether this platform's ``hip`` build has code for an AMD GPU of *det*: read
+    from the chips, else from the adapter names; None when neither says."""
+    chips = hip_kernel_chips() if sys.platform == "win32" else hip_linux_chips()
+    if det.gpu_archs:
+        return any(a in chips for a in det.gpu_archs)
+    names = _amd_names(det.gpu_names)
+    if amd_gfx_family(names) or _AMD_RX5000.search(names):
+        return True
+    return False if _AMD_OLDER.search(names) else None
+
+
+def amd_rocm_covers(det: Detection) -> Optional[bool]:
+    """Whether an ``amd-rocm`` build has code for an AMD GPU of *det*: read from
+    the chips, else from the adapter names; None when neither says."""
+    if det.gpu_archs:
+        return any(amd_backend_for_chips([a]) == "amd-rocm" for a in det.gpu_archs)
+    if amd_rocm_family(det):
+        return True
+    names = _amd_names(det.gpu_names)
+    known = amd_gfx_family(names) or _AMD_RX5000.search(names) or _AMD_OLDER.search(names)
+    return False if known else None
+
+
+def amd_card_is_discrete(det: Detection) -> bool:
+    """Whether *det* has an AMD graphics card of its own, not only one inside the
+    processor: by the chips, else by the adapter names."""
+    if det.gpu_archs:
+        return any(a not in AMD_INTEGRATED_ARCHS for a in det.gpu_archs)
+    names = _amd_names(det.gpu_names)
+    return (any(_marked(m, names) for fam in AMD_ROCM_FAMILIES.values() for m in fam.markers)
+            or _AMD_RX5000.search(names) is not None)
+
+
+# Intel graphics older than the 11th processor generation, by adapter name.
+_INTEL_OLDER = re.compile(r"\bhd graphics\b|\buhd graphics p?6\d\d\b|\biris (?:pro|plus|graphics)\b")
+
+
+def intel_sycl_covers(det: Detection) -> bool:
+    """Whether an Intel GPU of *det* can be one llama.cpp's SYCL build supports
+    (Arc, and the graphics of the 11th processor generation and newer). True when
+    the adapter names do not tell the generation."""
+    lines = [re.sub(r"\((?:r|tm)\)", "", ln) for ln in (det.gpu_names or "").lower().splitlines()]
+    intel = [" ".join(ln.split()) for ln in lines if "intel" in ln]
+    return not intel or any(not _INTEL_OLDER.search(ln) for ln in intel)
 
 
 def amd_backend_for_chips(archs) -> str:
@@ -572,21 +795,13 @@ def amd_windows_backend(det: Detection | None = None) -> str:
     return "amd-rocm" if amd_rocm_family(d) in AMD_ROCM_FAMILIES else "vulkan"
 
 
-def amd_rocm_label(family: str = "") -> str:
-    """The menu label of the ``amd-rocm`` backend for *family*, or for every
-    family in ``AMD_ROCM_FAMILIES`` when *family* is not one of them."""
-    fam = AMD_ROCM_FAMILIES.get(family)
-    if fam is not None:
-        return f"AMD {fam.series} ({fam.tag}), self-contained"
-    tags = "/".join(f.tag for f in AMD_ROCM_FAMILIES.values())
-    return f"AMD Radeon ({tags}), self-contained"
-
-
 def recommended_install_backend(det: Detection | None = None) -> str:
     """The backend the INSTALLER should provision by default - the ONE policy both
     setup.bat and setup.sh call:
       * Apple Silicon                         -> metal
       * no GPU                                -> cpu
+      * the graphics card could not be read (``gpu_state`` "unknown") -> vulkan,
+        which uses a card when there is one and the processor otherwise
       * NVIDIA, any OS                        -> cuda      (llama.cpp ships a
         self-contained cudart bundle on both Windows and Linux, so it is
         out-of-the-box with no CUDA Toolkit on either, and setup-llama's driver
@@ -596,14 +811,18 @@ def recommended_install_backend(det: Detection | None = None) -> str:
         own self-contained build; hip for a chip no amd-rocm build contains and
         the hip build's kernels cover (setup fetches the ROCm libraries, no
         toolkit); vulkan for a chip in neither. When no chip name can be read
-        and no amd-rocm build is named -> hip with a toolkit, else vulkan
-      * AMD, Linux, WITH a working system ROCm/HIP toolkit detected
-        (see ``_rocm_toolkit_present``)       -> hip       (the upstream build
-        needs this toolkit to load on Linux)
-      * AMD, Linux, WITHOUT a detected toolkit -> vulkan
+        and no amd-rocm build is named -> hip with a toolkit, unless the name is
+        one of a card the hip build does not have; else vulkan
+      * AMD, Linux, with a system ROCm whose libraries the hip build can load
+        (``Detection.rocm`` "ready": ROCm 7 or newer) and a first chip (discrete
+        before integrated) that build has, or none that could be read -> hip
+      * AMD, Linux, otherwise                 -> vulkan
+      * an AMD card of its own beside Intel graphics -> as for AMD alone; an AMD
+        integrated GPU beside Intel graphics  -> vulkan
       * Intel, Windows                        -> sycl      (self-contained -
         bundles the whole oneAPI/Level-Zero runtime, only the GPU driver is
-        needed. Works on integrated GPUs as well as discrete Arc/Battlemage)
+        needed. Works on integrated GPUs as well as discrete Arc/Battlemage);
+        vulkan for graphics older than the 11th generation (``intel_sycl_covers``)
       * Intel, Linux                          -> vulkan    (the Linux sycl
         build needs a separate system oneAPI install, so it stays an explicit
         opt-in menu pick)
@@ -629,18 +848,26 @@ def _hardware_install_backend(d: Detection) -> str:
     check."""
     if "apple" in d.vendors:
         return "metal"
+    if d.gpu_state == "unknown":
+        return "vulkan"
     if not d.has_gpu:
         return "cpu"
     if "nvidia" in d.vendors:
         return "cuda"
-    if d.vendors == ["amd"]:
+    if d.vendors == ["amd"] or ("amd" in d.vendors and amd_card_is_discrete(d)):
         if sys.platform == "win32":
             pick = amd_windows_backend(d)
             if pick != "vulkan" or d.gpu_archs:
                 return pick
-        if _rocm_toolkit_present():
-            return "hip"
-    if d.vendors == ["intel"] and sys.platform == "win32":
+            if _rocm_toolkit_present() and hip_covers(d) is not False:
+                return "hip"
+        else:
+            chips = _discrete_first(d.gpu_archs)[:1]
+            fits = chips[0] in hip_linux_chips() if chips else hip_covers(d) is not False
+            if fits and (d.rocm or linux_rocm_state()[0]) == "ready":
+                return "hip"
+        return "vulkan"
+    if d.vendors == ["intel"] and sys.platform == "win32" and intel_sycl_covers(d):
         return "sycl"
     return "vulkan"
 
@@ -939,8 +1166,9 @@ def torch_pins(installed: dict | None = None) -> list:
 
 
 def main(argv=None) -> int:
-    """``python -m localm.hwdetect`` -> prints '<primary-vendor-or-none> <install-backend>'
-    on one line, for the shell installers (setup.bat / setup.sh).
+    """``python -m localm.hwdetect`` -> prints '<primary-vendor> <install-backend>'
+    on one line, for the shell installers (setup.bat / setup.sh). The vendor is
+    "none" without a graphics card and "unknown" when it could not be read.
 
     ``python -m localm.hwdetect torch <backend>`` -> prints the HF torch variant
     ("cuda" | "rocm" | "xpu" | "mps" | "none") for that backend on this machine.
@@ -1004,7 +1232,7 @@ def main(argv=None) -> int:
         print(recommended_torch_variant(backend))
         return 0
     d = detect()
-    vendor = d.vendors[0] if d.vendors else "none"
+    vendor = d.vendors[0] if d.vendors else d.gpu_state
     print(f"{vendor} {recommended_install_backend(d)}")
     return 0
 

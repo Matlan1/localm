@@ -71,7 +71,6 @@
     "settings_schema -> rag": 1,
     "setup_llama -> inference": 2,
     "setup_llama -> updater_runtime": 1,
-    "setup_spec -> hwdetect": 1,
     "setup_spec -> plugins": 1,
     "textnorm -> debuglog": 2,
     "tls -> netpolicy": 1,
