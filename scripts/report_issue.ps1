@@ -377,7 +377,7 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
     # is a server only with a port, or right before or after words that come
     # with a server's name.
     $whole = $t
-    $t = [regex]::Replace($t, '(?<![\w.-])(\w(?:[\w.-]*\w)?)(:\d+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+    $t = [regex]::Replace($t, '(?<![\w.-])(\w(?:[\w.-]*\w)?)(:\d+(?![\w-]|\.\w))?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
         $name = $m.Groups[1].Value
         if (-not $servers.ContainsKey($name)) { return $m.Value }
         if ($name.Contains('.') -or $m.Groups[2].Success) { return $other }
@@ -391,9 +391,28 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
         return $m.Value })
   }
   $t = [regex]::Replace($t, '(?<![\w.=<>~!+-])(?!127\.|0\.0\.0\.0)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d+)?(?![\w-]|\.\d)|\[(?!::1\])(?=[0-9A-Fa-f.%]*:[0-9A-Fa-f.%]*:)[0-9A-Fa-f:.%]+\](?::\d+)?', $other)
-  # An IPv6 address written without brackets; only a known server is replaced.
-  $t = [regex]::Replace($t, '(?<![\w:.])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]{2,39}(?![\w:])', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
-      if ($servers.ContainsKey($m.Value)) { $other } else { $m.Value } })
+  # A name the word pattern cannot hold whole (combining marks) is replaced by itself.
+  foreach ($h in @($servers.Keys)) {
+    if (-not $h.Contains(':') -and $h -notmatch '^\w(?:[\w.-]*\w)?\z') {
+      $t = [regex]::Replace($t, '(?<![\w.-])' + [regex]::Escape($h) + '(?![\w-]|\.\w)', $other, $ic)
+    }
+  }
+  # An IPv6 address written without brackets, with whatever colon or port is
+  # stuck to it; only a known server inside the run is replaced.
+  $t = [regex]::Replace($t, '(?<![0-9A-Fa-f:])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]+(?:%\w+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      $token = $m.Value
+      $lead = if ($token.StartsWith(':') -and -not $token.StartsWith('::')) { 1 } else { 0 }
+      $body = $token.Substring($lead)
+      $forms = New-Object System.Collections.Generic.List[string]
+      $forms.Add($body)
+      if ($body.EndsWith(':')) { $forms.Add($body.Substring(0, $body.Length - 1)) }
+      $last = $forms[$forms.Count - 1]
+      $at = $last.LastIndexOf(':')
+      if ($at -gt 0 -and $last.Substring($at + 1) -match '^\d+\z') { $forms.Add($last.Substring(0, $at)) }
+      foreach ($form in $forms) {
+        if ($servers.ContainsKey($form)) { return $token.Substring(0, $lead) + $other + $body.Substring($form.Length) }
+      }
+      return $token })
   $leaf = [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       $path = $m.Value
       if ($path -match '^(?i)[`"'']?(?:[A-Z]:[\\/]+(?:Windows|Program Files)|/(?:usr|s?bin|lib(?:64)?|etc|opt)/)') { return $path }

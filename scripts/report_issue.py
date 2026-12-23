@@ -615,10 +615,11 @@ _NAMED_SERVER_RE = re.compile(
 _LONE_SERVER_RE = re.compile(
     r"(?im)((?:lookup address information|tcp connect error):[ \t]*)([A-Za-z0-9_-]+)(?::\d+)?(?=[ \t]*$)")
 #: A word that can be a server's name, with its port when it has one.
-_WORD_RE = re.compile(r"(?<![\w.-])(\w(?:[\w.-]*\w)?)(:\d+)?")
-#: An IPv6 address written without brackets; only a known server is replaced.
-_BARE_IPV6_RE = re.compile(
-    r"(?<![\w:.])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]{2,39}(?![\w:])")
+_WORD_RE = re.compile(r"(?<![\w.-])(\w(?:[\w.-]*\w)?)(:\d+(?![\w-]|\.\w))?")
+#: A run that can hold an IPv6 address written without brackets, with whatever
+#: colon or port is stuck to it; only a known server inside it is replaced.
+_IPV6_RUN_RE = re.compile(
+    r"(?<![0-9A-Fa-f:])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]+(?:%\w+)?")
 #: Words that come right before or after a server's name; a one-word name is one
 #: only there, or with a port.
 _BEFORE_SERVER = ("cannot find ", "cannot reach ", "address information: ", 'for name "', 'DnsName("')
@@ -739,11 +740,31 @@ def _hide_servers(text: str, servers: list) -> str:
                                        for words in _AFTER_SERVER)
         return _OTHER_SERVER if named_here else match.group(0)
 
+    def bare_ipv6(match) -> str:
+        token = match.group(0)
+        lead = 1 if token.startswith(":") and not token.startswith("::") else 0
+        body = token[lead:]
+        forms = [body]
+        if body.endswith(":"):
+            forms.append(body[:-1])
+        head, _colon, tail = forms[-1].rpartition(":")
+        if tail.isdigit():
+            forms.append(head)
+        for form in forms:
+            if form.lower() in known:
+                return token[:lead] + _OTHER_SERVER + body[len(form):]
+        return token
+
     if known:
         # One pass over the words, however many servers there are.
         text = _WORD_RE.sub(word, text)
+    # A name the word pattern cannot hold whole (combining marks) is replaced by itself.
+    for server in known:
+        if ":" not in server and not _WORD_RE.fullmatch(server):
+            text = re.sub(r"(?<![\w.-])" + re.escape(server) + r"(?![\w-]|\.\w)", _OTHER_SERVER, text,
+                          flags=re.IGNORECASE)
     text = _ADDRESS_RE.sub(_OTHER_SERVER, text)
-    return _BARE_IPV6_RE.sub(lambda m: _OTHER_SERVER if m.group(0).lower() in known else m.group(0), text)
+    return _IPV6_RUN_RE.sub(bare_ipv6, text)
 
 
 def _short_path(path: str) -> str:
