@@ -872,9 +872,6 @@ DEFAULT_CONFIG: dict = {
     "top_k": 40,
     "repeat_penalty": 1.1,
     "coding_repeat_penalty": 1.0,
-    # The optional samplers of localm's own chat (the page, `localm run`, chat jobs),
-    # all off.
-    **SAVED_DEFAULTS,
     # Generation budget per reply. Thinking models (qwen3, deepseek-r1) spend
     # most of it reasoning, so 1024 cut answers mid-thought; this is a runaway
     # guard, not a cost control.
@@ -1371,6 +1368,8 @@ DEFAULT_CONFIG: dict = {
     # per-plugin media-containment knob survives a full-config round-trip.
     "plugins": {},
 }
+# The optional samplers of localm's own chat (the page, `localm run`, chat jobs), all off.
+DEFAULT_CONFIG.update(SAVED_DEFAULTS)
 
 # localm claims 8642-8741, clear of ComfyUI (8188), A1111 (7860),
 # Ollama (11434), and the 8000/8080/8888 dev-server crowd.
