@@ -351,7 +351,7 @@ def test_admin_only_keys_lists_the_owner_only_settings():
         | {"allow_network_drives"}
         # How the Settings page looks to the owner; any other key keeps its own
         # choice in the browser.
-        | {"settings_view", "settings_custom"}
+        | {"settings_view", "settings_custom", "settings_help"}
         # Optional HF/CivitAI credentials (ADR-0015).
         | MODEL_SOURCE_CREDENTIAL_KEYS
         # The GUI-settable server bind + TLS trio.

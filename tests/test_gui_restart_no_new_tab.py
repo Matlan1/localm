@@ -27,6 +27,8 @@ from localm.plugins.gui.cli import (
     _restart_port_grace_window, _should_auto_open_browser,
 )
 
+pytestmark = pytest.mark.usefixtures("ctrl_c_handler_restored")
+
 
 def test_fresh_launch_opens_the_browser():
     os.environ.pop("LOCALM_RESTART_IN_PROGRESS", None)

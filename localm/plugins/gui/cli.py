@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import atexit
 import functools
 import sys
 import threading
@@ -1351,18 +1352,166 @@ def _serve_then_release(app, plan: _BindPlan, *, api_mode: bool, project,
         release()
 
 
+def ctrl_c_saving_message(names: list) -> str:
+    """What Ctrl+C prints while the app window is saving the files *names*."""
+    from localm.appface import saving_sentence
+
+    saved = "it is" if len(names) == 1 else "they are"
+    return (f"{saving_sentence(names)} localm stops when {saved} saved. "
+            "Press Ctrl+C again to quit anyway.")
+
+
+#: A press this soon after the one that was acted on counts as that press.
+_SAME_PRESS_S = 1.0
+#: Seconds between two looks while stopping or waiting for a save.
+_CTRL_C_POLL_S = 0.2
+#: Seconds for a forced exit's whole cleanup, and per step before the next.
+_END_NOW_S, _END_NOW_STEP_S = 3.0, 0.6
+
+
+def _end_now() -> None:
+    """Exit at once: clear the crash marker, end child processes, private media
+    runs and ComfyUI, remove held media, all within _END_NOW_S seconds."""
+    import os
+
+    from localm.debuglog import flush_log_handlers, logger
+
+    def media():
+        from localm.inference import http_server as hs
+        hs._end_private_media_runs()
+
+    def jobs():
+        from localm.jobmanager import terminate_children_for_exit
+        terminate_children_for_exit()
+
+    def comfy():
+        from localm.media.comfy_client import stop_all_spawned_comfy
+        stop_all_spawned_comfy()
+
+    def held_media():
+        from localm.media import held
+        held.discard_all()
+
+    def run(step):
+        try:
+            step()
+        except Exception:
+            logger.warning("gui: a step of a forced stop failed", exc_info=True)
+
+    deadline, started = time.monotonic() + _END_NOW_S, []
+    for step in (_console_close_cleanup, media, jobs, comfy, held_media):
+        started.append(threading.Thread(target=run, args=(step,), daemon=True,
+                                        name="localm-forced-stop"))
+        started[-1].start()
+        started[-1].join(max(0.0, min(_END_NOW_STEP_S, deadline - time.monotonic())))
+    for thread in started:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    flush_log_handlers()
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.ExitProcess(130)  # ends without the .NET runtime's 2 s exit step
+    os._exit(130)
+
+
+class _CtrlC:
+    """Ctrl+C beside the app window. No save: stop as on SIGTERM. Saving: say
+    so, stop once saved, stay on failure; a later press quits anyway. While
+    stopping, a later press ends the process."""
+
+    def __init__(self, server_thread: threading.Thread, *, end_now=_end_now,
+                 clock=time.monotonic):
+        self._server = server_thread
+        self._end_now = end_now
+        self._clock = clock
+        self._lock = threading.RLock()
+        self._state = "idle"   # "idle", "waiting" for a save, "stopping"
+        self._told_at = 0.0
+
+    def press(self) -> None:
+        """One Ctrl+C. Returns at once."""
+        from localm import appface
+
+        with self._lock:
+            if self._state != "idle" and self._clock() - self._told_at < _SAME_PRESS_S:
+                return
+            self._told_at = self._clock()
+            if self._state == "waiting":
+                self._state = "stopping"
+                self._start(self._cancel_and_stop)
+                return
+            if self._state == "idle":
+                names, failed_before = appface.saving_files()
+                if names:
+                    self._state = "waiting"
+                    self._say(ctrl_c_saving_message(names))
+                    self._start(self._wait_for_save, failed_before)
+                else:
+                    self._state = "stopping"
+                    self._start(self._stop)
+                return
+        self._end_now()
+
+    def _start(self, work, *args) -> None:
+        threading.Thread(target=work, args=args, daemon=True,
+                         name="localm-ctrl-c").start()
+
+    def _say(self, text: str) -> None:
+        from rich.markup import escape
+
+        from localm.console import console
+
+        console.print(f"[dim]{escape(text)}[/dim]", soft_wrap=True)
+
+    def _stop(self) -> None:
+        """Announce, then ask until the server thread has ended."""
+        from localm import portmux
+        from localm.inference import http_server as hs
+
+        hs._announce_stopping()
+        while self._server.ident is None or self._server.is_alive():
+            portmux.request_stop()
+            time.sleep(_CTRL_C_POLL_S)
+
+    def _cancel_and_stop(self) -> None:
+        from localm import appface
+
+        appface.cancel_saving()
+        self._stop()
+
+    def _wait_for_save(self, failed_before: int) -> None:
+        from localm import appface
+
+        while True:
+            time.sleep(_CTRL_C_POLL_S)
+            names, failed = appface.saving_files()
+            with self._lock:
+                if self._state != "waiting":
+                    return
+                if failed > failed_before:
+                    self._state = "idle"
+                    self._say("A file could not be saved, so localm keeps running.")
+                    return
+                if not names:
+                    self._state = "stopping"
+                    break
+        self._stop()
+
+
 def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_quit,
                                 server_stopped: threading.Event) -> None:
     """Run serve() on a non-daemon "localm-server" thread and give this thread,
     which must be the process's main thread, to the native app window.
 
     Stop signals are routed to the server thread while the window holds this
-    thread (portmux.route_stop_signals). The window opens once the port accepts
+    thread (portmux.route_stop_signals), and Ctrl+C is handled by _CtrlC unless
+    the window library's own handling cannot be replaced
+    (appface.route_window_interrupt). The window opens once the port accepts
     a connection, after 20 s, or once *server_stopped* is set; its quit action
     sets *server_stopped* and then calls *on_quit*. When the window cannot open
     while the server is still running, a browser tab opens instead and "browser"
     is recorded for a restart; once the server has stopped, no tab opens.
     Returns once the server thread has ended."""
+    import signal
     import socket
     from localm import appface, portmux
     from localm.inference import http_server as hs
@@ -1371,9 +1520,17 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
         server_stopped.set()
         on_quit()
 
-    with portmux.route_stop_signals(serving_elsewhere=True):
-        server_thread = threading.Thread(target=serve, name="localm-server",
-                                         daemon=False)
+    server_thread = threading.Thread(target=serve, name="localm-server",
+                                     daemon=False)
+    ctrl_c = _CtrlC(server_thread)
+    unrouted = appface.route_window_interrupt(portmux.ignore_interrupt)
+    if unrouted:
+        from localm.debuglog import logger
+        logger.warning("gui: Ctrl+C here only hides the app window with this "
+                       "pywebview (%s)", unrouted)
+    with portmux.route_stop_signals(
+            serving_elsewhere=True,
+            on_interrupt=None if unrouted else ctrl_c.press):
         server_thread.start()
         deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline and not server_stopped.is_set():
@@ -1390,6 +1547,8 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
         # Returns only once the server thread has ended.
         # See test_native_window_close_waits_for_the_server_to_stop.
         server_thread.join()
+    # A press while the process is still exiting.
+    signal.signal(signal.SIGINT, lambda *_: ctrl_c.press())
 
 
 @click.command("gui")
@@ -1480,7 +1639,12 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
       localm gui --no-model
       localm gui --pull bartowski/Qwen2.5-7B-Instruct-GGUF:Qwen2.5-7B-Instruct-Q4_K_M.gguf
     """
+    from localm import appface
     from localm.console import console, show_url
+
+    # Registered as the command ends, when a window has loaded pythonnet.
+    click.get_current_context().call_on_close(
+        functools.partial(atexit.register, appface.freeze_heap_for_exit))
 
     # Argument and config resolution.
     _prepare_console(console)
