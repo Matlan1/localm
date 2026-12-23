@@ -36,6 +36,8 @@ def gui(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "ROOT", tmp_path)
     for name in (mod.STORE_ENV, mod.UV_ENV, mod.UV_INSTALLED_ENV):
         monkeypatch.delenv(name, raising=False)
+    from localm import runtime_location
+    monkeypatch.setattr(runtime_location, "installed_record", runtime_location.Installed)
     return mod
 
 

@@ -293,7 +293,7 @@ def _setup_llama_call_block() -> str:
 ])
 def test_yes_is_passed_on_to_setup_llama(tmp_path, yes, expected):
     calls = _recording_localm(tmp_path)
-    _run(f'handle_provision_failure() {{ :; }}\nYES={yes}\nBACKEND=vulkan\nSL_FORCE=""\n'
+    _run(f'handle_provision_failure() {{ :; }}\nYES={yes}\nBACKEND=vulkan\nSL_FORCE=""\nSL_OPT=""\n'
          + _setup_llama_call_block(), tmp_path)
     assert calls.read_text(encoding="utf-8").strip() == expected
 

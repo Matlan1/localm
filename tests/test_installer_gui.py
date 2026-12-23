@@ -45,6 +45,8 @@ def gui(tmp_path, monkeypatch):
     no test can write into the real clone."""
     mod = _load()
     monkeypatch.setattr(mod, "ROOT", tmp_path)
+    from localm import runtime_location
+    monkeypatch.setattr(runtime_location, "installed_record", runtime_location.Installed)
     return mod
 
 
@@ -2403,6 +2405,18 @@ def test_the_window_hands_setup_llama_the_entrys_options(gui, monkeypatch, plan,
                         if plan["backend"] == "own-build" else plan["backend"])
     _step(gui, gui.Plan(**plan), f"Provisioning the {plan['backend']}").run(lambda s: None)
     assert calls[0][1:] == ["setup-llama", *args]
+
+
+def test_the_retry_after_a_failure_keeps_the_recorded_choice(gui, monkeypatch):
+    hints = []
+    monkeypatch.setattr(gui, "_run", lambda cmd, *a, **k: 1)
+    monkeypatch.setattr(gui, "runtime_failed", lambda emit, retry, detail: hints.append(retry))
+    monkeypatch.setattr(gui, "installed_backend", lambda root: "vulkan")
+    for keep in (False, True):
+        _step(gui, gui.Plan(backend="vulkan", keep_choice=keep), "Provisioning the vulkan").run(
+            lambda s: None)
+    assert [h.split("setup-llama ")[1] for h in hints] == [
+        "--backend vulkan --force", "--backend vulkan --force --keep-choice"]
 
 
 class TestReportProblem:

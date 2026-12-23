@@ -44,8 +44,11 @@ class Build(NamedTuple):
 
 def short_card(label: str) -> str:
     """An adapter's display name without its maker and product line: "RX 9070 XT"
-    for "AMD Radeon RX 9070 XT", "Radeon 780M" for "AMD Radeon 780M Graphics"."""
+    for "AMD Radeon RX 9070 XT", "Radeon 780M" for "AMD Radeon 780M Graphics". A name
+    that would leave only "Graphics" is kept whole ("Intel Graphics")."""
     text = re.sub(r"^(?:AMD|NVIDIA|Intel)\s+", "", label.strip(), flags=re.I)
+    if text.lower() == "graphics":
+        return label.strip()
     text = re.sub(r"^Radeon\s+(?=RX\s)|^GeForce\s+(?=[RG]TX?\s)", "", text, flags=re.I)
     return re.sub(r"\s+Graphics$", "", text) if re.search(r"\d", text) else text
 
@@ -58,11 +61,11 @@ def _amd_label(labels: list) -> str:
 
 def _amd_card(det: hwdetect.Detection, covers) -> str:
     """The display name of the AMD card a build is judged for: with several AMD
-    adapters, one whose own name *covers* (``hwdetect.amd_rocm_covers`` or
+    adapters or chips, one whose own name *covers* (``hwdetect.amd_rocm_covers`` or
     ``hip_covers``) accepts, else one it cannot tell, else "" when every name is of a
     card the build has no code for."""
     labels = [n for n in det.gpu_labels if hwdetect.label_vendor(n) == "amd"]
-    if len(labels) < 2 or not covers(det):
+    if max(len(labels), len(det.gpu_archs)) < 2 or not covers(det):
         return _amd_label(labels)
     told = {n: covers(hwdetect.Detection(vendors=["amd"], gpu_names=n.lower())) for n in labels}
     for answer in (True, None):

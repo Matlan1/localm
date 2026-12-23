@@ -123,7 +123,9 @@ system ROCm 7 or newer) instead.
 
 Setup lists the builds for the card it finds: first the ones that run on this PC, with the
 recommended one marked, then the ones for other hardware and what they need. Every entry can be
-picked. When setup runs again, the installed build comes first and is marked "(installed)".
+picked. When setup runs again, the installed build comes first as long as it can use your card. A
+backend you chose earlier that could not be used then is offered first instead. The entries are
+marked "installed", "your earlier choice" and "recommended".
 
 On Windows, a card whose chip no `amd-rocm` build contains, but whose kernels AMD
 publishes for the upstream `hip` build, gets `hip`: the RX 5000 series (gfx1010,

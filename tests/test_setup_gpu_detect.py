@@ -147,8 +147,7 @@ def test_authoritative_recommendation_still_sourced_from_hwdetect():
     """Static lock-in: the one line users should trust as a verdict must stay
     driven by python -m localm.hwdetect, not by detect_gpu()."""
     src = SETUP_SH.read_text(encoding="utf-8")
-    assert 'Recommended for your hardware: $REC' in src
-    assert "localm.hwdetect" in src
+    assert "-m localm.hwdetect" in src and "-m localm.setup_spec backend-menu" in src
 
 
 def test_detect_gpu_guess_not_printed_as_its_own_verdict_line_in_source():
@@ -441,7 +440,12 @@ def test_the_real_list_is_shown_and_its_numbers_give_the_backends(tmp_path):
     stub.write_text(f'#!/bin/sh\nexec "{exe}" "$@"\n', encoding="utf-8")
     _mark_executable(stub)
     last = len(setup_spec.offered_backends()) + 1
-    env = dict(os.environ, PYTHONPATH=str(ROOT))
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(
+        "from localm import runtime_location\n"
+        "runtime_location.installed_record = runtime_location.Installed\n", encoding="utf-8")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(site), str(ROOT)]))
     r = _run_menu(tmp_path, rec="cpu", bpick=str(last), rows=None, env=env)
     for key in setup_spec.offered_backends():
         assert re.search(rf"^    \[\d\] {re.escape(key)} +- ", r.stdout, re.M), r.stdout

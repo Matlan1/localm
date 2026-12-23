@@ -1116,7 +1116,7 @@ else
   if [ "$YES" = 1 ]; then SL_YES="--yes"; fi
   # shellcheck disable=SC2086
   .venv/bin/localm setup-llama --backend "$BACKEND" $SL_FORCE $SL_OPT $SL_YES || handle_provision_failure \
-    ".venv/bin/localm setup-llama --backend $BACKEND --force" \
+    ".venv/bin/localm setup-llama --backend $BACKEND --force${SL_OPT:+ $SL_OPT}" \
     "Provisioning the native llama.cpp runtime (--backend $BACKEND) failed during setup."
 fi
 
@@ -1322,7 +1322,8 @@ if [ "$LOCALM_BIN_OK" = 1 ]; then
   # The backend setup-llama recorded as installed, when it differs from the pick.
   INSTALLED_BACKEND="$(cut -d' ' -f1 runtime/localm_llama_runtime/lib/.localm-backend 2>/dev/null || true)"
   INSTALLED_BACKEND="${INSTALLED_BACKEND%$'\r'}"
-  if [ "$RUNTIME_OK" = 1 ] && [ "$BACKEND" != own ] && [ -n "$INSTALLED_BACKEND" ] \
+  if [ "$RUNTIME_OK" = 1 ] && [ "$BACKEND" != own ] && [ "$BACKEND" != own-build ] \
+      && [ -n "$INSTALLED_BACKEND" ] \
       && [ "$INSTALLED_BACKEND" != "$BACKEND" ]; then
     say ""
     say "  [!] The $BACKEND runtime did not load here; $INSTALLED_BACKEND is installed and in use."

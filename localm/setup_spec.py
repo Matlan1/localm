@@ -325,15 +325,18 @@ def _uses_a_card(build, family: str, det) -> bool:
 
 
 def _lead(builds: list, det, cpu_only: bool, installed):
-    """The build of *builds* that comes first: cpu when *cpu_only*; else the backend the
-    user chose while a different one is installed; else the installed one; each only
-    when it can use a card of this machine. None for the recommended one."""
+    """The build of *builds* that comes first: cpu when *cpu_only*; the backend the user
+    chose while a different one is installed, when it runs here as it is; without such a
+    choice the installed one, when it can use a card of this machine. None for the
+    recommended one."""
+    from localm import runtime_choice as rc
     by_key = {b.key: b for b in builds}
     if cpu_only:
         return by_key.get("cpu")
     if installed.choice:
         chosen = by_key.get(installed.choice)
-        return chosen if chosen is not None and _uses_a_card(chosen, "", det) else None
+        runs = chosen is not None and chosen.verdict not in (rc.OTHER, rc.NEEDS)
+        return chosen if runs and _uses_a_card(chosen, "", det) else None
     have = by_key.get(installed.backend)
     return have if have is not None and _uses_a_card(have, installed.family, det) else None
 
@@ -346,8 +349,8 @@ def backend_rows(det, cpu_only: bool = False, installed: tuple = (),
 
     The first entry is what Enter takes. *installed* (``runtime_location.Installed``)
     decides it: a build of the user's own stays; a recorded choice that is not in use
-    is offered again; the installed build stays when it can use a card of this
-    machine; otherwise it is the recommended one. With *cpu_only* (the user wants no
+    is offered again when it runs here; without a recorded choice the installed build
+    stays when it can use a card of this machine; otherwise it is the recommended one. With *cpu_only* (the user wants no
     graphics card) it is cpu. An entry is marked as earlier choice, installed and
     recommended. A sentence names the recommended entry by its number, or by its
     backend without *numbered*. Never detects hardware."""

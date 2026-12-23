@@ -260,7 +260,7 @@ def _nvidia_smi_cards() -> Optional[list]:
     """The GPU names ``nvidia-smi -L`` lists. [] when it says that there is none
     or the program is not installed; None when it gave no usable answer (it did
     not start, ran into its time limit, or printed something else)."""
-    exe = shutil.which("nvidia-smi")
+    exe = sysprog.find("nvidia-smi")
     if not exe:
         return []
     try:
@@ -323,6 +323,15 @@ def label_vendor(label: str) -> str:
     return next((v for v in VENDORS if any(m in low for m in _VENDOR_MARKS[v])), "")
 
 
+def _rocm_left_over(names: str, probe_ok: bool) -> bool:
+    """Whether an installed ROCm says nothing about an AMD card on this Linux machine:
+    the adapters were listed (*names*, lowercased, and *probe_ok*), another maker's is
+    among them, the kernel driver knows no AMD chip, and it is not WSL, which lists no
+    adapter of the PC."""
+    return (probe_ok and any(m in names for m in ("nvidia", "intel")) and not amd_gpu_archs()
+            and not Path("/dev/dxg").exists())    # hygiene-ok: WSL's GPU device
+
+
 def _linux_probe_error() -> str:
     """Why the Linux display-adapter enumeration did not answer: ``lspci``
     is not installed, or it ran and failed."""
@@ -344,7 +353,8 @@ def detect(venv: Optional[Path] = None) -> Detection:
 
     An NVIDIA GPU counts as present when an adapter name says so, or when
     ``nvidia-smi`` lists one or gives no usable answer; an ``nvidia-smi`` that says
-    there is no card does not count.
+    there is no card does not count. On Linux an installed ROCm counts as an AMD GPU
+    unless ``_rocm_left_over``.
 
     *venv* is the venv whose ROCm wheels count for ``Detection.rocm`` (default: this
     interpreter's)."""
@@ -386,8 +396,9 @@ def detect(venv: Optional[Path] = None) -> Detection:
         if "nvidia" in names or smi_cards != []:
             found.append("nvidia")
         rocm_dir = Path("/opt/rocm").is_dir()    # hygiene-ok: generic ROCm system path
-        if (shutil.which("rocminfo") or shutil.which("rocm-smi")
-                or rocm_dir or "amd/ati" in names or "radeon" in names):
+        rocm = shutil.which("rocminfo") or shutil.which("rocm-smi") or rocm_dir
+        if ("amd/ati" in names or "radeon" in names
+                or (rocm and not _rocm_left_over(names, probe_ok))):
             found.append("amd")
         if "intel" in names:
             found.append("intel")
@@ -492,8 +503,8 @@ AMD_ROCM_FAMILIES: dict[str, AmdFamily] = {
 }
 
 #: The AMD chips that are integrated GPUs: a discrete GPU beside one is preferred.
-AMD_INTEGRATED_ARCHS = ("gfx1035", "gfx1036", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153",
-                        "gfx1170", "gfx1171")
+AMD_INTEGRATED_ARCHS = ("gfx902", "gfx909", "gfx90c", "gfx1033", "gfx1035", "gfx1036", "gfx1103",
+                        "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1170", "gfx1171")
 
 _KFD_NODES = "/sys/class/kfd/kfd/topology/nodes"  # hygiene-ok: the Linux kernel's GPU topology
 _HIP_PROBE = Path(__file__).resolve().parent / "setup_llama" / "_hip_probe.py"
@@ -586,10 +597,19 @@ def family_of_arch(arch: str) -> str:
 def _marked(marker: str, names: str) -> bool:
     """Whether the lowercased adapter *names* carry *marker*; one that ends in a
     digit after "rx " stands for a four-digit model number ("rx 6" fits
-    "rx 6800", not "rx 640")."""
+    "rx 6800", not "rx 640"), and one that starts with a digit is a whole word
+    ("610m" does not fit "7610m")."""
     if re.fullmatch(r"rx \d", marker):
         return re.search(re.escape(marker) + r"\d{3}", names) is not None
+    if marker[0].isdigit():
+        return re.search(rf"\b{re.escape(marker)}\b", names) is not None
     return marker in names
+
+
+def _amd_names(names: str) -> str:
+    """The adapter *names* lowercased, without the lines that name another maker only."""
+    return "\n".join(ln for ln in (names or "").lower().splitlines()
+                     if label_vendor(ln) == "" or any(m in ln for m in _VENDOR_MARKS["amd"]))
 
 
 # Adapter names of AMD cards older than AMD_ROCM_FAMILIES: the RX 5000 series,
@@ -604,7 +624,7 @@ def amd_gfx_family(names: str) -> str:
     markers occurs in them, else the first one of whose integrated-GPU markers
     does, or "" when none does (RX 5000 and older, a name without a model, a
     family recognised only by its chip name)."""
-    n = (names or "").lower()
+    n = _amd_names(names)
     for kind in ("markers", "igpu_markers"):
         for family, fam in AMD_ROCM_FAMILIES.items():
             if any(_marked(marker, n) for marker in getattr(fam, kind)):
@@ -651,10 +671,10 @@ def amd_rocm_family(det: Detection | None = None) -> str:
     for arch in _discrete_first(d.gpu_archs):
         if family_of_arch(arch) == family:
             return "" if arch in fam.rocm_gaps else family
-    names = (d.gpu_names or "").lower()
+    names = _amd_names(d.gpu_names)
     if any(_marked(marker, names) for marker in fam.markers):
         return family
-    return "" if any(marker in names for marker in fam.igpu_markers) else family
+    return "" if any(_marked(marker, names) for marker in fam.igpu_markers) else family
 
 
 def amd_torch_family(det: Detection | None = None) -> str:
@@ -688,7 +708,7 @@ def hip_covers(det: Detection) -> Optional[bool]:
     chips = hip_kernel_chips() if sys.platform == "win32" else hip_linux_chips()
     if det.gpu_archs:
         return any(a in chips for a in det.gpu_archs)
-    names = (det.gpu_names or "").lower()
+    names = _amd_names(det.gpu_names)
     if amd_gfx_family(names) or _AMD_RX5000.search(names):
         return True
     return False if _AMD_OLDER.search(names) else None
@@ -701,7 +721,7 @@ def amd_rocm_covers(det: Detection) -> Optional[bool]:
         return any(amd_backend_for_chips([a]) == "amd-rocm" for a in det.gpu_archs)
     if amd_rocm_family(det):
         return True
-    names = (det.gpu_names or "").lower()
+    names = _amd_names(det.gpu_names)
     known = amd_gfx_family(names) or _AMD_RX5000.search(names) or _AMD_OLDER.search(names)
     return False if known else None
 
@@ -711,7 +731,7 @@ def amd_card_is_discrete(det: Detection) -> bool:
     processor: by the chips, else by the adapter names."""
     if det.gpu_archs:
         return any(a not in AMD_INTEGRATED_ARCHS for a in det.gpu_archs)
-    names = (det.gpu_names or "").lower()
+    names = _amd_names(det.gpu_names)
     return (any(_marked(m, names) for fam in AMD_ROCM_FAMILIES.values() for m in fam.markers)
             or _AMD_RX5000.search(names) is not None)
 
@@ -773,8 +793,8 @@ def recommended_install_backend(det: Detection | None = None) -> str:
         and no amd-rocm build is named -> hip with a toolkit, unless the name is
         one of a card the hip build does not have; else vulkan
       * AMD, Linux, with a system ROCm whose libraries the hip build can load
-        (``Detection.rocm`` "ready": ROCm 7 or newer) and a chip that build has,
-        or that could not be read             -> hip
+        (``Detection.rocm`` "ready": ROCm 7 or newer) and a first chip (discrete
+        before integrated) that build has, or none that could be read -> hip
       * AMD, Linux, otherwise                 -> vulkan
       * an AMD card of its own beside Intel graphics -> as for AMD alone; an AMD
         integrated GPU beside Intel graphics  -> vulkan
@@ -820,8 +840,11 @@ def _hardware_install_backend(d: Detection) -> str:
                 return pick
             if _rocm_toolkit_present() and hip_covers(d) is not False:
                 return "hip"
-        elif hip_covers(d) is not False and (d.rocm or linux_rocm_state()[0]) == "ready":
-            return "hip"
+        else:
+            chips = _discrete_first(d.gpu_archs)[:1]
+            fits = chips[0] in hip_linux_chips() if chips else hip_covers(d) is not False
+            if fits and (d.rocm or linux_rocm_state()[0]) == "ready":
+                return "hip"
         return "vulkan"
     if d.vendors == ["intel"] and sys.platform == "win32" and intel_sycl_covers(d):
         return "sycl"
