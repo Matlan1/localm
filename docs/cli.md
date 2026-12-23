@@ -999,7 +999,9 @@ The key is kept in the data folder's `model_source_credentials.json`, limited to
 
 With these two providers the coder speaks their own tool format (Anthropic's Messages API, OpenAI's Responses API) and sends the model's reasoning back to it between steps.
 
-- The defaults are `claude-opus-5-6` and `gpt-6.3-astra`; `--model` takes any other.
+- Which model: `--model`, else `LOCALCODER_MODEL` or the project's `model` when your key has it, else the remembered one, else `claude-opus-5-6` or `gpt-6.3-astra` (the first model your key lists when it lacks that one). `--model` applies to that run only.
+- `/model` in an interactive session lists the models your key offers; `/model 2` or `/model <name>` switches and remembers the pick (in privacy mode the pick lasts for that session). The remembered models are the settings `coder_anthropic_model` and `coder_openai_model`, also in Settings > Plugins > Coder.
+- A model name is checked with the provider before the first task, on `/model` and when saved in Settings. One your key does not have stops there with the closest names; when the provider cannot be asked, a line says so and the name is used.
 - Only the settings you set are sent. A setting the model refuses is left out, and the coder says so.
 - When earlier messages change (compaction, `/forget`, `/cd`, `/reindex`, a trust change), the conversation is sent again as text and the model's earlier reasoning is not carried over.
 - In a project that is not trusted, `LOCALCODER.md` reaches the model as a tool result, not as part of its instructions.
