@@ -41,7 +41,7 @@ def _listed(cwd: Path, *args: str) -> Optional[list[str]]:
     done = run_git(("ls-files", "-z", *args), cwd, timeout=30)
     if done.error is not None or done.returncode != 0:
         return None
-    return [p for p in done.stdout.split("\0") if p]
+    return [p for p in str(done.stdout).split("\0") if p]
 
 
 def _read(path: Path) -> str:
