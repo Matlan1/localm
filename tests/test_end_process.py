@@ -47,7 +47,12 @@ def test_with_dotnet_loaded_the_process_ends_through_exitprocess(monkeypatch):
         raise _Left
 
     monkeypatch.setattr(debuglog, "_exit_past_dotnet", _EXIT_PAST_DOTNET)
+    def fell_through(code):
+        done.append("os._exit")
+        raise _Left
+
     monkeypatch.setattr("_winapi.ExitProcess", leave)
+    monkeypatch.setattr("os._exit", fell_through)
     monkeypatch.setitem(sys.modules, "clr", ModuleType("clr"))
 
     with pytest.raises(_Left):
