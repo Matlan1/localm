@@ -268,8 +268,10 @@ test("/web with network access off: no window, nothing saved, the server's refus
   for (const [services, offer] of [[info({ net_off: true }), false],
     [info({ net_off: true, chosen: true, services: [] }), true]]) {
     const a = await app({ services });
-    await a.window.runWebInChat("linz museum", { offer });
-    assert.ok(!a.open());
+    const done = a.window.runWebInChat("linz museum", { offer });
+    await until(() => a.open() || a.searched().length, "the search");
+    assert.ok(!a.open(), "a window opened");
+    await done;
     assert.deepEqual([a.saved(), a.searched()], [[], ["linz museum"]]);
   }
 });
