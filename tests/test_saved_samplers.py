@@ -159,8 +159,9 @@ def test_a_text_diffusion_model_never_gets_a_saved_min_p(home, saved, temperatur
     from localm.inference.backends.gguf import GgufBackend
     _save(min_p=0.05, **saved)
     engine = GgufBackend.__new__(GgufBackend)
-    engine.is_diffusion, engine.display_name = True, "d"
-    found = own_chat(engine, temperature=temperature)
+    engine.display_name = "d"
+    with patch.object(GgufBackend, "is_diffusion", property(lambda self: True)):
+        found = own_chat(engine, temperature=temperature)
     assert found.options() == {} and found.skipped["min_p"] == "model"
 
 
