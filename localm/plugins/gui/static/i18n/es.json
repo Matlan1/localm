@@ -71,7 +71,7 @@
   "chat.conv.deleteConfirm.body": "Esto elimina la conversación y todos sus mensajes. No se puede deshacer.",
   "chat.conv.deleteConfirm.confirm": "Eliminar",
   "chat.conv.deleteConfirm.title": "¿Eliminar '{name}'?",
-  "chat.conv.deleteFailed": "No se pudo eliminar la conversación en el servidor - puede volver a aparecer",
+  "chat.conv.deleteFailed": "No se ha eliminado, este chat sigue guardado.",
   "chat.conv.empty": "Aún no hay conversaciones",
   "chat.conv.empty.hint": "Empieza una con el + de arriba.",
   "chat.conv.browserOnly": "no guardado en el servidor: solo en este navegador",
