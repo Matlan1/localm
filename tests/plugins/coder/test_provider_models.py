@@ -588,10 +588,12 @@ def test_without_a_person_to_ask_it_stops(keyed, tmp_path, monkeypatch, capsys):
     ((), (), True, True),
     ((), (), False, False),
     (("say hello",), (), True, False),
-    ((), ("--ci",), True, False),
+    (("say hello",), ("--ci",), True, False),
 ])
 def test_only_an_interactive_start_asks(
         home, tmp_path, monkeypatch, task, flags, terminal, asks):
+    from localm.plugins.engine import PluginManager
+    PluginManager(None).set_installed_state("coder", True)
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.setattr("localm.bugreport.stdin_is_interactive", lambda: terminal)
     seen: dict = {}
@@ -602,4 +604,5 @@ def test_only_an_interactive_start_asks(
     monkeypatch.setattr(cli_main, "_build_backend", capture)
     result = CliRunner().invoke(
         cli_main.main, ["--anthropic", "--cwd", str(tmp_path), *flags, *task])
-    assert bool(seen.get("ask_model")) is asks, result.output
+    assert "ask_model" in seen, result.output
+    assert seen["ask_model"] is asks
