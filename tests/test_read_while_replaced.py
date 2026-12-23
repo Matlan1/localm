@@ -208,6 +208,72 @@ def test_a_job_is_read_and_saved_while_the_jobs_file_is_replaced(tmp_path, monke
     assert tries and store.get(job.id).name == "renamed"
 
 
+def test_the_kept_files_list_is_read_while_it_is_replaced(monkeypatch, transient):
+    from localm import integrity
+    path = integrity._updates(True) / integrity.KEPT
+    path.write_text(json.dumps({"a.py": "0" * 64}), encoding="utf-8")
+    _refuse(monkeypatch, path, 3)
+    assert integrity.kept() == {"a.py": "0" * 64}
+
+
+def test_the_install_manifest_is_read_while_it_is_replaced(tmp_path, monkeypatch, transient):
+    from localm import install_manifest
+    path = install_manifest.manifest_path(tmp_path)
+    path.write_text(json.dumps({"venv": "x"}), encoding="utf-8")
+    _refuse(monkeypatch, path, 3)
+    assert install_manifest.load(tmp_path) == {"venv": "x"}
+
+
+def test_archiving_episodes_keeps_earlier_ones_while_the_archive_is_replaced(
+        tmp_path, monkeypatch, transient):
+    from localm.plugins.coder.episodes import Episode, EpisodeStore
+    store = EpisodeStore(tmp_path)
+    store.archive_path.parent.mkdir(parents=True, exist_ok=True)
+    store.archive_path.write_text('{"id": "earlier"}\n', encoding="utf-8")
+    _refuse(monkeypatch, store.archive_path, 3)
+    assert store._archive([Episode(task="later")], "test") is True
+    text = _REAL_READ_TEXT(store.archive_path, encoding="utf-8")
+    assert "earlier" in text and "later" in text
+
+
+def test_the_archive_listing_is_read_while_it_is_replaced(tmp_path, monkeypatch, transient):
+    from localm.plugins.coder.episodes import EpisodeStore
+    store = EpisodeStore(tmp_path)
+    store.archive_path.parent.mkdir(parents=True, exist_ok=True)
+    store.archive_path.write_text("", encoding="utf-8")
+    refused = _refuse(monkeypatch, store.archive_path, 3)
+    assert store.forgotten() == [] and store.last_forgotten_ok is True
+    assert len(refused) == 3
+
+
+def test_the_temp_location_is_read_while_the_config_is_replaced(monkeypatch, transient):
+    path = config.HOME_DIR / "config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({config.TEMP_LOCATION_KEY: "data"}), encoding="utf-8")
+    _refuse(monkeypatch, path, 3)
+    assert config._stored_temp_location(config.HOME_DIR) == "data"
+
+
+def test_a_comfyui_launch_record_is_read_while_it_is_replaced(monkeypatch, transient):
+    from localm.media import comfy_launch_record as records
+    path = records.record_path("http://127.0.0.1:8188")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}", encoding="utf-8")
+    refused = _refuse(monkeypatch, path, 3)
+    records.read_record("http://127.0.0.1:8188")
+    assert len(refused) == 3
+
+
+def test_a_workflows_model_ids_are_read_while_they_are_replaced(tmp_path, monkeypatch, transient):
+    from localm.media import native_workflows
+    workflow = tmp_path / "w.json"
+    path = native_workflows._refs_path(workflow)
+    path.write_text("{}", encoding="utf-8")
+    refused = _refuse(monkeypatch, path, 3)
+    native_workflows._names_to_current({"models": {}, "loras": []}, workflow)
+    assert len(refused) == 3
+
+
 @pytest.mark.skipif(os.name != "nt", reason="only Windows refuses a read during a replace")
 def test_a_real_replace_loop_never_refuses_a_key_or_drops_its_limit():
     key = _limited_key()

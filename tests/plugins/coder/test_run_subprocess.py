@@ -344,3 +344,76 @@ class TestEscapedPipeHolder:
             assert result.ok is True and result.returncode == 0
             assert result.stdout.strip() == "started"
             assert elapsed < self._BOUND, f"exit held by the escapee ({elapsed:.1f}s)"
+
+
+# argv: pid file, count file. Writes 64 KB pieces to stdout for up to 30 s and
+# records how many it has written.
+_WRITER = (
+    "import os, pathlib, sys, time\n"
+    "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+    "piece, count, end = b'x' * 65536, 0, time.time() + 30\n"
+    "while time.time() < end:\n"
+    "    os.write(1, piece)\n"
+    "    count += 1\n"
+    "    if count % 16 == 0:\n"
+    "        pathlib.Path(sys.argv[2]).write_text(str(count))\n"
+    "    time.sleep(0.005)\n"
+)
+
+
+class TestOutputIsBounded:
+    """What run_subprocess holds of a command's output, measured with tracemalloc."""
+
+    def test_a_program_left_running_is_read_on_and_nothing_is_kept(self, tmp_path):
+        import time
+        import tracemalloc
+        writer, pid_file, count = (tmp_path / n for n in ("writer.py", "writer.pid", "count"))
+        writer.write_text(_WRITER, encoding="utf-8")
+        outer = tmp_path / "outer.py"
+        outer.write_text(
+            "import os, subprocess, sys, time\n"
+            "flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)\n"
+            "python = getattr(sys, '_base_executable', sys.executable)\n"
+            f"subprocess.Popen([python, r'{writer}', r'{pid_file}', r'{count}'],\n"
+            "                 stdout=sys.stdout, stderr=sys.stderr, creationflags=flags)\n"
+            f"while not os.path.exists(r'{count}'):\n"
+            "    time.sleep(0.02)\n", encoding="utf-8")
+        tracemalloc.start()
+        try:
+            result = run_subprocess([sys.executable, str(outer)], tmp_path, timeout=60)
+            held, wrote = tracemalloc.get_traced_memory()[0], int(count.read_text() or 0)
+            deadline = time.monotonic() + 20
+            while int(count.read_text() or 0) < wrote + 160 and time.monotonic() < deadline:
+                time.sleep(0.1)
+            grown = tracemalloc.get_traced_memory()[0] - held
+            more = int(count.read_text() or 0) - wrote
+        finally:
+            tracemalloc.stop()
+            _reap(pid_file)
+        assert result.ok is True and result.stdout.startswith("x")
+        assert more >= 160, "the program stopped writing"           # 10 MB more
+        assert grown < 4_000_000, f"{grown} bytes more are held"
+
+    def test_a_flooding_command_is_held_to_its_first_and_last_part(self, tmp_path):
+        import tracemalloc
+
+        from localm.plugins.coder import spill
+        flood = tmp_path / "flood.py"
+        flood.write_text(
+            "import sys\n"
+            "out = sys.stdout.buffer\n"
+            "out.write(b'FIRST\\n')\n"
+            "for _ in range(200):\n"
+            "    out.write(b'x' * 1000000)\n"
+            "out.write(b'\\nLAST\\n')\n", encoding="utf-8")
+        tracemalloc.start()
+        try:
+            result = run_subprocess([sys.executable, str(flood)], tmp_path, timeout=120)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 100_000_000, f"{peak} bytes were held for 200 MB of output"
+        assert result.ok is True
+        assert result.stdout.startswith("FIRST\n") and result.stdout.endswith("\nLAST\n")
+        assert "bytes not kept" in result.stdout
+        assert len(result.stdout) < spill.MAX_TOTAL_CHARS + 200

@@ -117,4 +117,5 @@ class TestLazyBuildsArePinned:
     def test_the_checked_builds_are_exactly_the_ones_whose_source_was_read(self):
         assert gguf_mod.LAZY_CHECKED_BUILDS == {
             "b13361", "b13170", "b1404", "b1404-cpu-b13170",
-            "b13029", "b1400", "b1400-cpu-b13029"}
+            "b13029", "b1400", "b1400-cpu-b13029",
+            "b1415", "b1415-cpu-b13614"}

@@ -501,8 +501,10 @@ def _names_to_current(wf: dict, path: Path) -> None:
     """Set every model name in *wf*, read from *path*, to its current name."""
     from localm.config import model_index
     from localm.model_ids import stored_to_current
+    from localm.storekit import retry_refused
+    refs_path = _refs_path(path)
     try:
-        refs = json.loads(_refs_path(path).read_text(encoding="utf-8"))
+        refs = json.loads(retry_refused(lambda: refs_path.read_text(encoding="utf-8"), path=refs_path))
     except (OSError, ValueError, RecursionError):
         refs = None
     index = model_index()

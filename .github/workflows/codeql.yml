@@ -1,4 +1,8 @@
 name: CodeQL
+run-name: >-
+  ${{ (inputs.nightly == 'weekly' || github.event.schedule == '13 0 * * 0') && 'nightly weekly' ||
+  (inputs.nightly || github.event_name == 'schedule') && 'nightly daily' ||
+  '' }}
 
 # ADVANCED setup, replacing the repo's previous DEFAULT setup. The reason is that
 # default setup has no config file, and both knobs we need live there:
@@ -17,9 +21,14 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    inputs:
+      nightly:
+        description: "daily or weekly: run as that night's scheduled run does"
+        type: string
+        default: ""
   schedule:
-    - cron: "0 2 * * 1-6"
-    - cron: "0 2 * * 0"
+    - cron: "13 0 * * 1-6"
+    - cron: "13 0 * * 0"
 
 # A newer push to the same pull request cancels its running analysis; master
 # pushes, the schedule and manual runs always finish.
@@ -40,7 +49,7 @@ jobs:
     name: anything new to test?
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event_name == 'schedule' && github.event.schedule == '0 2 * * 1-6'
+    if: github.event_name == 'schedule' || inputs.nightly
     permissions:
       actions: read
       contents: read
@@ -54,7 +63,9 @@ jobs:
       - id: gate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/schedule_gate.py --workflow codeql.yml --ignore '*.md'
+          NIGHTLY: ${{ inputs.nightly }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: python3 scripts/schedule_gate.py --workflow codeql.yml --ignore '*.md' --weekly '13 0 * * 0'
 
   analyze:
     needs: changes

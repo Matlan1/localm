@@ -2069,6 +2069,10 @@ async def coder_episodes_clear(request: Request, req: EpisodeTargetRequest):
         # as success.
         after = EpisodeStore(root)
         remaining = len(after.all()) + len(after.forgotten())
+        if not after.last_forgotten_ok:
+            raise HTTPException(
+                500, "Erase could not be confirmed: the episode archive could not "
+                     "be read, so this is NOT reported as cleared.")
         if remaining:
             raise HTTPException(
                 500, f"Erase did not fully complete: {remaining} record(s) "
