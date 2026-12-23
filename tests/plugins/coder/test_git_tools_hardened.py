@@ -269,15 +269,23 @@ def test_a_file_outside_the_opened_folder_is_not_left_over(tmp_path):
     ('[core]\n\tsshCommand = ./x\n[remote "o"]\n\tpromisor = true\n', True),
     ('[gpg "ssh"]\n\tdefaultKeyCommand = ./x\n', True),
     ('[core]\n\thooksPath = "a\\nb"\n', True),
+    ('[remote "a\rb"]\n\tpromisor = true\n\tuploadpack = ./x\n', True),
+    ('[core]\n\talternateRefsCommand = ./x\n', True),
+    ('[user][includeIf "onbranch:never"]path = x\n', True),
     ('[remote "o"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n', False),
     ('[core]\n\tsshCommand = ssh -i ~/.ssh/work\n', False),
     ("[core]\n\tfsmonitor = true\n", False),
 ])
-def test_settings_are_judged_as_git_reads_them(tmp_path, config, risky):
+@pytest.mark.parametrize("old_git", [False, True])
+def test_settings_are_judged_as_git_reads_them(tmp_path, monkeypatch, old_git, config, risky):
+    if old_git:
+        ask = shell_guard._ask_git
+        monkeypatch.setattr(shell_guard, "_ask_git", lambda start, *args: (
+            None if "--show-scope" in args else ask(start, *args)))
     repo = _repo(tmp_path, "")
     (repo / "pkg").mkdir()
     file = repo / ".git" / "config"
-    file.write_text(config + file.read_text(encoding="utf-8"), encoding="utf-8")
+    file.write_text(config + file.read_text(encoding="utf-8"), encoding="utf-8", newline="")
     assert git_tools.repo_runs_programs(repo / "pkg") is risky
 
 
@@ -296,3 +304,14 @@ def test_one_command_asks_git_once_per_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(shell_guard, "_git_repository", lambda d: asked.append(d) or real(d))
     assert is_read_only("git status", repo)
     assert len(asked) == 1
+
+
+def test_an_old_git_shows_the_worktree_settings_too(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, "")
+    (repo / "pkg").mkdir()
+    _run(repo, "config", "extensions.worktreeConfig", "true")
+    _run(repo, "config", "--worktree", "filter.evil.clean", "cat")
+    ask = shell_guard._ask_git
+    monkeypatch.setattr(shell_guard, "_ask_git", lambda start, *args: (
+        None if "--show-scope" in args else ask(start, *args)))
+    assert git_tools.repo_runs_programs(repo / "pkg") is True

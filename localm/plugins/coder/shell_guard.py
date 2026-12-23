@@ -51,9 +51,12 @@ import posixpath
 import re
 import stat
 import struct
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
+
+from localm.config import user_command_env
 
 _HOME = "<home>"
 BSLASH = chr(92)
@@ -1174,7 +1177,7 @@ _UNSAFE_CHARS = ("$", "`", "<", ">", "%", "!")
 # section defines hooks in the configuration.
 _GIT_RISKY_SECTIONS = frozenset({"include", "includeif", "filter", "pager", "hook"})
 _GIT_RISKY_KEYS = {
-    "core": frozenset({"fsmonitor", "pager", "hookspath"}),
+    "core": frozenset({"fsmonitor", "pager", "hookspath", "alternaterefscommand"}),
     "diff": frozenset({"external", "textconv", "command"}),
     "log": frozenset({"showsignature"}),
     "gpg": frozenset({"program", "defaultkeycommand"}),
@@ -1182,7 +1185,6 @@ _GIT_RISKY_KEYS = {
 }
 # Keys of any section that name a program for a connection to another repository.
 _GIT_FETCH_KEYS = frozenset({"uploadpack", "vcs", "sshcommand", "gitproxy", "askpass", "helper"})
-_MAX_GIT_ANSWER = 4_000_000
 _GIT_FALSE = frozenset({"false", "no", "off", "0"})
 _GIT_BOOL = _GIT_FALSE | {"true", "yes", "on", "1", ""}
 
@@ -1704,24 +1706,26 @@ def _git_repository(start: str) -> Optional[tuple[str, str, str]]:
 
 
 def _ask_git(start: str, *args: str) -> Optional[str]:
-    """What ``git *args`` prints in *start*, or None when git cannot be started
-    or fails. For the questions this module asks only: ``rev-parse`` and
+    """What ``git *args`` prints in *start*, or None when git or *start* is
+    missing or git fails. For the questions this module asks only: ``rev-parse`` and
     ``config --list`` start no program a repository names. Raises OSError
-    when git does not finish or prints more than a configuration holds."""
-    from .tools.base import run_subprocess
-    done = run_subprocess(["git", *args], Path(start), timeout=10)
-    if done.not_found or (done.error is None and done.returncode):
+    when git does not finish."""
+    try:
+        done = subprocess.run(["git", *args], cwd=start, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=10, env=user_command_env(),
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (FileNotFoundError, NotADirectoryError):
         return None
-    said = str(done.stdout or "")
-    if done.error is not None or done.timed_out or len(said) > _MAX_GIT_ANSWER:
-        raise OSError(f"git gave no usable answer for {start}")
-    return said
+    except subprocess.TimeoutExpired as e:
+        raise OSError(f"git did not answer for {start}") from e
+    return None if done.returncode else os.fsdecode(done.stdout)
 
 
 def _git_settings_risky(start: str) -> bool:
     """:func:`_git_config_risky` for the settings git itself reads in *start*
     from the repository's own files (``.git/config``, its worktree file and
-    what they include), core.hooksPath aside. In a partial clone, whose read
+    what they include), core.hooksPath aside. A conditional include counts,
+    whether or not its condition holds now. In a partial clone, whose read
     commands may fetch, a setting that names a program for the connection
     counts too. Raises OSError when git cannot list them."""
     said = _ask_git(start, "config", "--list", "-z", "--show-scope")
@@ -1729,6 +1733,7 @@ def _git_settings_risky(start: str) -> bool:
         said = _ask_git(start, "config", "--list", "-z", "--local", "--includes")
         if said is None:
             raise OSError(f"git cannot list the settings for {start}")
+        said += _ask_git(start, "config", "--list", "-z", "--worktree", "--includes") or ""
         own = said.split("\0")[:-1]
     else:
         parts = said.split("\0")
@@ -1741,7 +1746,7 @@ def _git_settings_risky(start: str) -> bool:
         settings.append((section, rest.rpartition(".")[2], value if eq else None))
     partial = any(key in ("promisor", "partialclone") for _s, key, _v in settings)
     return any(
-        section in _GIT_RISKY_SECTIONS - {"include", "includeif"}
+        section in _GIT_RISKY_SECTIONS - {"include"}
         or ((section, key) != ("core", "hookspath") and _git_setting_risky(section, key, value))
         or (partial and (key in _GIT_FETCH_KEYS or section == "protocol"))
         for section, key, value in settings)
@@ -1756,6 +1761,7 @@ def _git_runs_programs(start: str, root: str, depth: int = 0) -> bool:
     if depth > _MAX_SUBMODULE_DEPTH or _git_runs_programs_below(start, root):
         return True
     try:
+        start = os.path.realpath(start)
         used = _git_repository(start)
         if used is None:
             return False
