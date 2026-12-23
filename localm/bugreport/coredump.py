@@ -48,8 +48,9 @@ def parse_info(text: str) -> tuple[list, str]:
             break
     if levels:
         return levels[:_LEVELS], ""
-    if "Resource limits disable core dumping" in text:
-        return [], "the limit on the size of crash files keeps the system from recording the stack"
+    if "without generating a coredump" in text:
+        return [], ("the system kept no crash file, most often because of a size limit, so its "
+                    "record holds no stack")
     if re.search(r"^\s*Signal:", text, re.M):
         return [], "the system's crash record holds no stack"
     if os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv"):

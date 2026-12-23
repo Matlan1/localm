@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The last activity of a server, kept in a file for the report after a crash."""
+
+import json
+import logging
+import os
+import re
+import threading
+import time
+
+import pytest
+
+from localm import bugreport, debuglog, instances
+from localm.bugreport import activity, assembly, crash_recovery
+
+_FATAL = "Windows fatal exception: access violation\n\nThread 0x1 (most recent call first):\n"
+
+
+@pytest.fixture
+def run_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALM_MODE", "log")
+    debuglog.install_ring_buffer()
+    yield tmp_path / "run"
+    for path in (tmp_path / "run").glob("server-crash-activity.*"):
+        activity.stop(path)
+
+
+def _file(run_dir, instance_id="i1"):
+    return run_dir / f"server-crash-activity.{instance_id}.log"
+
+
+def _written(path, text, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if path.exists() and text in path.read_text(encoding="utf-8", errors="replace"):
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def _gone(path, timeout=5.0):
+    end = time.monotonic() + timeout
+    while path.exists() and time.monotonic() < end:
+        time.sleep(0.01)
+    return not path.exists()
+
+
+def test_the_file_holds_what_was_logged_before_and_since_without_content(tmp_path, run_dir):
+    from localm._log_digest import CONTENT_LOGGER
+    debuglog.logger.info("before the start")
+    bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
+    logging.getLogger(CONTENT_LOGGER).warning("a chat text")
+    debuglog.record_native_line("a line of llama.cpp")
+    debuglog.logger.info("the last line")
+    path = _file(run_dir)
+    assert _written(path, "the last line")
+    text = path.read_text(encoding="utf-8")
+    assert text.index("before the start") < text.index("a line of llama.cpp")
+    assert "a chat text" not in text
+
+
+def test_a_private_request_is_kept_only_with_keep_diagnostics(tmp_path, run_dir, monkeypatch):
+    from localm.audit import request_privacy
+    bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
+    for keep in ("0", "1"):
+        monkeypatch.setenv("LOCALM_KEEP_DIAGNOSTICS", keep)
+        with request_privacy():
+            debuglog.logger.info("private request, keep=%s", keep)
+        debuglog.logger.info("after keep=%s", keep)
+        assert _written(_file(run_dir), f"after keep={keep}")
+    text = _file(run_dir).read_text(encoding="utf-8")
+    assert "private request, keep=0" not in text and "private request, keep=1" in text
+
+
+def test_privacy_mode_writes_no_file(tmp_path, run_dir, monkeypatch):
+    monkeypatch.setenv("LOCALM_MODE", "privacy")
+    bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
+    debuglog.logger.info("a line")
+    assert (run_dir / "server-crash.i1.marker").exists()
+    assert not _file(run_dir).exists()
+
+
+def test_the_file_goes_when_privacy_mode_is_switched_on(tmp_path, run_dir, monkeypatch):
+    bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
+    debuglog.logger.info("a line")
+    assert _written(_file(run_dir), "a line")
+    monkeypatch.setenv("LOCALM_MODE", "privacy")
+    activity.recheck()
+    assert _gone(_file(run_dir))
+    debuglog.logger.info("a later line")
+    time.sleep(0.2)
+    assert not _file(run_dir).exists()
+
+
+def test_the_config_route_asks_at_once():
+    import inspect
+
+    from localm.inference.routes import config
+    source = inspect.getsource(config)
+    assert source.index("update_config, lambda cfg") < source.index("activity.recheck()")
+
+
+def test_the_file_stays_while_stopping_and_goes_at_the_end(tmp_path, run_dir):
+    bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
+    bugreport.clear_crash_marker(home=tmp_path, instance_id="i1")
+    debuglog.logger.info("while stopping")
+    assert _written(_file(run_dir), "while stopping")
+    bugreport.release_crash_trace(home=tmp_path, instance_id="i1")
+    debuglog.logger.info("after the stop")
+    assert list(run_dir.iterdir()) == []
+
+
+def test_the_file_keeps_the_newest_lines_within_its_limit(tmp_path, run_dir, monkeypatch):
+    monkeypatch.setattr(activity, "_MAX_BYTES", 4000)
+    bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
+    for n in range(300):
+        debuglog.logger.info("line %04d", n)
+    assert _written(_file(run_dir), "line 0299")
+    data = _file(run_dir).read_bytes()
+    lines = data.decode("utf-8").splitlines()
+    assert 1500 < len(data) <= 4000
+    assert all(re.match(r"\d{4}-\d\d-\d\d .* line \d{4}$", line) for line in lines)
+    assert [line[-4:] for line in lines] == [f"{n:04d}" for n in range(300 - len(lines), 300)]
+
+
+def test_a_slow_disk_does_not_hold_up_a_log_call(tmp_path, run_dir, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(activity, "_append_bounded", lambda fh, data: release.wait(20))
+    bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
+    try:
+        began = time.monotonic()
+        for _ in range(50):
+            debuglog.logger.info("a line")
+        assert time.monotonic() - began < 5
+    finally:
+        release.set()
+
+
+def test_a_disk_error_ends_the_file_with_one_warning(tmp_path, run_dir, monkeypatch, caplog):
+    def full(fh, data):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(activity, "_append_bounded", full)
+    with caplog.at_level("WARNING", logger="localm"):
+        bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
+        debuglog.logger.info("a line")
+        assert _gone(_file(run_dir))
+        time.sleep(0.2)
+    said = [r.getMessage() for r in caplog.records if "last activity" in r.getMessage()]
+    assert len(said) == 1 and "No space left on device" in said[0]
+
+
+# -- the report ------------------------------------------------------------- #
+
+def _crashed(tmp_path, monkeypatch, *, lines="the last thing it did\n", trace="",
+             active_after=0.0, suffix="marker", diagnostics=True):
+    """A run that ended without a clean stop; returns the contexts of the reports."""
+    run = tmp_path / "run"
+    run.mkdir(exist_ok=True)
+    now = time.time()
+    record = run / f"server-crash.i1.{suffix}"
+    record.write_text(json.dumps({"pid": 4242, "context": {}, "diagnostics": diagnostics}),
+                      encoding="utf-8")
+    os.utime(record, (now - 100, now - 100))
+    if trace:
+        path = run / "server-crash-trace.i1.txt"
+        path.write_text(trace, encoding="utf-8")
+        os.utime(path, (now - 60, now - 60))
+    if lines is not None:
+        _file(run).write_text(lines, encoding="utf-8")
+        os.utime(_file(run), (now - 60 + active_after, now - 60 + active_after))
+    told: list = []
+    monkeypatch.setattr(instances, "pid_alive", lambda pid: False)
+    monkeypatch.setattr(crash_recovery, "_native_fault_facts", lambda ctx, **k: None)
+    monkeypatch.setattr(bugreport, "report_failure",
+                        lambda **k: told.append(k) or tmp_path / "r.md")
+    bugreport.check_and_report_prior_crash(home=tmp_path)
+    assert not _file(run).exists()
+    return told
+
+
+@pytest.mark.parametrize("suffix", ["marker", "stopping"])
+def test_the_report_shows_the_crashed_run_and_not_the_new_one(
+        tmp_path, monkeypatch, run_dir, suffix):
+    debuglog.logger.info("a line of the new server")
+    told = _crashed(tmp_path, monkeypatch, trace=_FATAL, suffix=suffix)
+    text = bugreport.build_report(summary="s", reason="r", context=told[0]["context"])
+    assert "## Last activity of the run that crashed\n```\nthe last thing it did\n```" in text
+    assert "a line of the new server" not in text and "## Recent activity" not in text
+
+
+def test_a_report_without_kept_activity_says_so(tmp_path, monkeypatch, run_dir):
+    told = _crashed(tmp_path, monkeypatch, lines=None)
+    text = bugreport.build_report(summary="s", reason="r", context=told[0]["context"])
+    assert "## Last activity of the run that crashed\n(none was kept)" in text
+
+
+def test_the_section_is_cleaned_and_keeps_the_end():
+    text = "\n".join(["Authorization: Bearer abcdef0123456789"] * 3
+                     + ["x" * 99] * 200 + ["the end"])
+    section = assembly._last_activity_section(text)
+    assert section[3].endswith("the end") and len(section[3]) == 8000
+    assert "abcdef0123456789" not in "\n".join(assembly._last_activity_section(text[:200]))
+
+
+def test_a_run_that_may_not_be_reported_loses_its_activity_unread(tmp_path, monkeypatch, run_dir):
+    assert _crashed(tmp_path, monkeypatch, diagnostics=False) == []
+
+
+@pytest.mark.parametrize("platform, after, survived", [
+    ("win32", 30.0, True), ("win32", 2.0, False), ("linux", 30.0, False)])
+def test_a_fault_the_run_went_on_after_is_not_its_end(
+        tmp_path, monkeypatch, run_dir, platform, after, survived):
+    monkeypatch.setattr(crash_recovery.sys, "platform", platform)
+    told = _crashed(tmp_path, monkeypatch, trace=_FATAL, active_after=after)
+    assert ("access violation" in told[0]["summary"]) is not survived
+    text = bugreport.build_report(summary="s", reason="r", context=told[0]["context"])
+    assert ("the run went on after this fault" in text) is survived
+    assert "Windows fatal exception: access violation" in text
+
+
+def test_a_fault_a_stopping_run_went_on_after_is_not_reported(tmp_path, monkeypatch, run_dir):
+    monkeypatch.setattr(crash_recovery.sys, "platform", "win32")
+    assert _crashed(tmp_path, monkeypatch, trace=_FATAL, active_after=30.0,
+                    suffix="stopping") == []
+
+
+def test_a_trace_without_kept_activity_counts_as_before(tmp_path, monkeypatch, run_dir):
+    monkeypatch.setattr(crash_recovery.sys, "platform", "win32")
+    told = _crashed(tmp_path, monkeypatch, trace=_FATAL, lines=None)
+    assert "access violation" in told[0]["summary"]
