@@ -223,6 +223,26 @@ def test_a_stop_is_not_taken_for_a_failed_memory_call(call):
             consolidate.judge_episode(complete, "an episode")
 
 
+@pytest.mark.parametrize("part", ["prune", "store"])
+def test_a_stop_leaves_the_episode_steps_of_a_memory_pass(part, monkeypatch):
+    from types import SimpleNamespace
+
+    from localm.plugins.builtin.memory import plug as memory_plug
+
+    def stopped(*args):
+        raise RunStopped()
+
+    episode = SimpleNamespace(id="1", kind="episodic", source="synth", meta={},
+                              text="an episode")
+    with pytest.raises(RunStopped):
+        if part == "prune":
+            memory_plug._prune_trivial_episodes(
+                SimpleNamespace(all=lambda: [episode]), stopped)
+        else:
+            monkeypatch.setattr(memory_plug, "_home", stopped)
+            memory_plug._store_episodes(None, None, embed_fn=None)
+
+
 def test_a_reply_nobody_sees_is_streamed_when_asked(tmp_path):
     from localm.plugins.coder.agent import Agent
     from localm.plugins.coder.backends.base import BaseLLMBackend
