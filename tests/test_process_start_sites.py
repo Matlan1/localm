@@ -14,6 +14,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from tests._one_scan import run_checks
+
 REPO = Path(__file__).resolve().parent.parent
 PY = [REPO / "launcher.pyw", REPO / "hatch_build.py", REPO / "localm.py",
       *sorted((REPO / "localm").rglob("*.py")), *sorted((REPO / "installer").rglob("*.py")),
@@ -259,15 +261,26 @@ def found() -> dict:
     return out
 
 
-def test_every_start_site_is_recorded_or_named():
+def test_every_start_site_is_recorded_or_named_and_starts_one_program():
     known = {RECORDED, *LOCALM, *LOCALM_ELSEWHERE, *TOOLS, *USERS, *USERS_DEFAULT, *NO_LOCALM,
              *TERMINAL, *RECORDED_AFTER}
     now = found()
-    assert set(now) - known == set(), (
-        "These places start a program that localm would not know of. Start a long-lived or "
-        "detached one with localm.procs.start; name one that imports localm, a tool that is "
-        "waited for or a program of the user in this file.")
-    assert known - set(now) == set(), "These places start nothing any more: remove them here."
+
+    def every_start_site_is_recorded_or_named():
+        assert set(now) - known == set(), (
+            "These places start a program that localm would not know of. Start a long-lived or "
+            "detached one with localm.procs.start; name one that imports localm, a tool that is "
+            "waited for or a program of the user in this file.")
+
+    def every_named_place_still_starts_something():
+        assert known - set(now) == set(), "These places start nothing any more: remove them here."
+
+    def one_function_starts_one_program():
+        assert {k: n for k, n in now.items() if n > 1} == {
+            "localm/cli/media.py:_open_file:Popen": 2}
+
+    run_checks(every_start_site_is_recorded_or_named, every_named_place_still_starts_something,
+               one_function_starts_one_program)
 
 
 def test_a_helper_that_detaches_is_recorded_when_it_reports_itself():
@@ -277,11 +290,6 @@ def test_a_helper_that_detaches_is_recorded_when_it_reports_itself():
         calls = [_dotted(c.func) for c in ast.walk(_function(_split(key)[0], where))
                  if isinstance(c, ast.Call)]
         assert "procs.record" in calls and "self._proc.wait" in calls, key
-
-
-def test_one_function_starts_one_program():
-    assert {k: n for k, n in found().items() if n > 1} == {
-        "localm/cli/media.py:_open_file:Popen": 2}
 
 
 def test_a_localm_child_is_started_as_localm():

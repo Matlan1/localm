@@ -19,7 +19,8 @@ A test file is selected when any of these holds:
     route);
   - it names a changed module by its dotted name (a monkeypatch target, an
     import written as a string), a changed script by file name, or a changed
-    non-Python file by file name;
+    non-Python file by file name (the whole name: `es.json` is not named by
+    `modules.json`);
   - a change to a module inside a package listed in _REEXPORT_FACADES also
     counts as a change to that package, and a change to a module inside a
     package mapped in _REEXPORT_MODULE_FACADES also counts as a change to the
@@ -257,7 +258,7 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         ("localm/update_mechanism/*.py", "localm/_apply_update.py", "localm/update_package.py",
          "localm/updater_components.py", "localm/procs.py", "localm/_home_cfg.py", "localm/filetimes.py"),
         "copies the update program with the modules it takes along and starts the copy"),
-    "tests/plugins/coder/test_every_write_path_and_format.py": (
+    "tests/plugins/coder/test_write_tool_callers.py": (
         _LOCALM_PY, "reads every localm/*.py for callers of the coder's write tools"),
     "tests/test_check_pins.py": (_LOCALM_PY, "greps every tracked localm/*.py for pin-shaped constants"),
     "tests/test_selfcmd.py": (_LOCALM_PY, "runs the hygiene gate's launch check over every shipped file"),
@@ -605,6 +606,13 @@ def route_prefixes(source: str) -> set[str]:
                 if len(prefix) > 1:
                     out.add(prefix)
     return out
+
+
+def _whole_file_name(name: str) -> re.Pattern[str]:
+    """*name* where it is not part of a longer name: `es.json` in `docs/es.json`
+    and after a written escape (`\\nes.json`), not in `modules.json`, and `app.js`
+    not in `app.json`."""
+    return re.compile(r"(?:(?<![\w-])|(?<=\\[abfnrtv]))" + re.escape(name) + r"(?!\w)")
 
 
 class Graph:
@@ -1970,11 +1978,11 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
             if rel.startswith("localm/"):
                 needles.append((f"names {mod}", re.compile(re.escape(mod) + r"\b")))
             else:
-                needles.append((f"names {Path(rel).name}", re.compile(re.escape(Path(rel).name))))
+                needles.append((f"names {Path(rel).name}", _whole_file_name(Path(rel).name)))
         else:
             name = Path(rel).name
             if name:
-                needles.append((f"names {name}", re.compile(re.escape(name))))
+                needles.append((f"names {name}", _whole_file_name(name)))
     for facade in sorted(facades - changed_modules):
         changed_modules.add(facade)
         needles.append((f"names {facade}", re.compile(re.escape(facade) + r"\b")))

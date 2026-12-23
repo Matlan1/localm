@@ -6,7 +6,6 @@ exactly as written or no call."""
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -155,18 +154,6 @@ def test_the_undo_of_a_write_puts_the_earlier_bytes_back_or_reports_it_could_not
     message, ok = mixin._undo_one(None, entry)
     assert ok and target.read_bytes() == b"old\r\ncontent\n"
     assert _tmp_names(tmp_path) == []
-
-
-def test_the_only_callers_of_the_write_tools_are_the_registry_and_the_search_replace_paths():
-    root = Path(files_module.__file__).parents[3]
-    names = re.compile(r"\btool_(write_file|edit_file|edit_files|patch_file|search_replace"
-                       r"|edit_notebook_cell)\b")
-    allowed = {"plugins/coder/tools/files.py", "plugins/coder/tools/registry.py",
-               "plugins/coder/tools/__init__.py", "plugins/coder/agent/execution.py",
-               "plugins/coder/diffutil.py"}
-    found = {p.relative_to(root).as_posix() for p in root.rglob("*.py")
-             if names.search(p.read_text(encoding="utf-8"))}
-    assert found == allowed
 
 
 #  Every tool-call format: the call as written, or no call
