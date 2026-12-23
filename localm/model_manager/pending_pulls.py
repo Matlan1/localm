@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Iterator, NamedTuple, Optional
 
 import localm.model_manager as _mm
-from localm import instances
+from localm import instances, models_folder
 
 from ..debuglog import logger
 
@@ -100,8 +100,8 @@ def _same_pull(old: dict, request: dict, target: Optional[tuple]) -> bool:
 
 
 def records_dir() -> Path:
-    """The folder holding the records: beside the models folder."""
-    return _mm.MODELS_DIR.parent / RECORDS_DIR_NAME
+    """The folder holding the records, in the data folder."""
+    return models_folder.data_folder(_mm.MODELS_DIR) / RECORDS_DIR_NAME
 
 
 def _record_path(pull_id: str) -> Path:
@@ -837,6 +837,9 @@ def _delete_partials(rec: dict) -> tuple[int, list[Path]]:
                     or current.name.lower() != name.lower()):
                 logger.warning("not deleting %s: it is no longer a folder in the "
                                "models folder", folder)
+            elif (models_folder.became_link(models_folder.data_folder(_mm.MODELS_DIR))
+                  and not (folder / _mm.registry.SNAPSHOT_CLAIM).is_file()):
+                logger.warning("not deleting %s: localm's marker is not in it", folder)
             elif created and folder.is_dir() and not _snapshot_is_registered(folder):
                 if _snapshot_looks_complete(folder, (rec.get("snapshot") or {}).get("size")):
                     raise DownloadComplete(

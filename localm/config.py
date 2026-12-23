@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional, TypeVar, cast
 
-from localm import _home_cfg, comgr_temp, hiprtc_std, mgmt_events
+from localm import _home_cfg, comgr_temp, hiprtc_std, mgmt_events, models_folder
 from localm.storekit import (  # noqa: F401  (re-exported: callers use config.<name>)
     READ_ABSENT,
     READ_CURRENT,
@@ -654,7 +654,8 @@ def temp_dir_in_use(home: Optional[Path] = None) -> Optional[Path]:
 
 
 HOME_DIR = _detect_home()
-MODELS_DIR = HOME_DIR / "models"
+# localm's own folder: <data>/models, or <data>/models/localm in a shared one.
+MODELS_DIR = models_folder.own_folder(HOME_DIR)
 REGISTRY_FILE = HOME_DIR / "registry.json"
 CONFIG_FILE = HOME_DIR / "config.json"
 contain_hf_cache()
@@ -1181,6 +1182,10 @@ DEFAULT_CONFIG: dict = {
     # Model name (or path) for a heterogeneous reviewer ("local"/cloud/URL); blank
     # uses a sensible provider default or the agent's own model name.
     "coder_reviewer_model": "",
+    # The model picked for coder sessions on Anthropic / OpenAI; blank picks the
+    # first one the key lists.
+    "coder_anthropic_model": "",
+    "coder_openai_model": "",
     # Constrain coder tool calls with a LAZY GBNF grammar: thinking/prose flow
     # free, but a started <tool_call> is forced to valid JSON (no malformed calls
     # to repair). ON by default for grammar-capable local backends. External API
@@ -1489,7 +1494,17 @@ def _mkdir_or_explain(path: Path, *, is_home: bool) -> None:
 
 
 def ensure_dirs() -> None:
+    """Make the data folder and localm's models folder, and keep whose models folder it
+    is before anything is written there. A models folder that is a link leading nowhere
+    is left as it is (:func:`models_folder.not_connected`)."""
     _mkdir_or_explain(HOME_DIR, is_home=True)
+    if (HOME_DIR, MODELS_DIR) not in _dirs_made:
+        try:
+            models_folder.remember(HOME_DIR, MODELS_DIR)
+        except OSError as e:
+            _logger().warning("could not write %s: %s", HOME_DIR / models_folder.FILE, e)
+    if models_folder.not_connected(HOME_DIR):
+        return
     _mkdir_or_explain(MODELS_DIR, is_home=False)
     _dirs_made.add((HOME_DIR, MODELS_DIR))
 
@@ -2601,6 +2616,7 @@ def update_registry(mutator: Callable[[dict], None]) -> dict:
     beyond the atomic write it already has.)"""
     from localm import model_ids
     ensure_dirs()
+    written = models_folder.through(MODELS_DIR)
     # LOCK ORDER: _rmw_lock -> registry.json.lock -> _write_lock -> _io_lock. See
     # test_reader_is_not_blocked_by_a_writer_waiting_on_the_cross_process_lock.
     with _rmw_lock, _cross_process_lock(REGISTRY_FILE) as lock, _write_lock, _io_lock:
@@ -2622,6 +2638,11 @@ def update_registry(mutator: Callable[[dict], None]) -> dict:
         previous = {name: {k: entry.get(k) for k in ("id", model_ids.FORMER_KEY)}
                     for name, entry in reg.items() if isinstance(entry, dict)}
         mutator(reg)
+        if written:
+            for entry in reg.values():
+                for field in ("path", "mmproj"):
+                    if isinstance(entry, dict) and isinstance(entry.get(field), str):
+                        entry[field] = written(entry[field])
         model_ids.ensure_ids(reg, previous)
         model_ids.follow_bases(reg, model_ids.build_index(reg))
         lock.assert_held()

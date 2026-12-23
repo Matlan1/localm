@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any, Optional, cast
 
 import click
@@ -38,6 +39,7 @@ from localm.netpolicy import NetworkPolicyError
 from localm.remotegate import OffMachineModelRefused
 from localm.stdio import force_utf8_stdio
 import requests
+from urllib3.exceptions import NameResolutionError
 
 from ..backends.http import (
     HTTPBackend,
@@ -47,6 +49,8 @@ from ..backends.http import (
     CoderServerError,
 )
 from ..providers import PROVIDERS, saved_key
+from .. import providers
+from .. import model_catalog
 from ..agent.checkpoint import STATE_FINISHED, describe_saved_session
 from ..audit import SessionMode
 from ..privacy import (
@@ -67,6 +71,7 @@ from ..runner import (
     describe_denied,
     finish_agent,
     resolve_task_config,
+    _project_model,
     run_single_task,
     warn_sensitive_changes as _warn_sensitive_changes,  # noqa: F401  (re-exported by the cli package)
     warn_unfinished_background as _warn_unfinished_background,
@@ -82,7 +87,7 @@ from ..display import (
 from . import job_prompt
 from .goal import _run_goal_loop
 from .estimate import _run_estimate
-from .repl import _repl
+from .repl import _repl, ask_for_model
 
 force_utf8_stdio()
 
@@ -451,11 +456,13 @@ def main(
             f"verified with --until. Re-run with: --until '{verify_cmd}'")
 
     # Build the LLM backend.
+    from localm.bugreport import stdin_is_interactive
     backend = _build_backend(
         provider, url, model, api_key, native_tools, port, no_server,
         force_new, work_dir, ci,
         machine_output=bool(task) and output_format in ("json", "jsonl"),
-        session_mode=session_mode)
+        session_mode=session_mode,
+        ask_model=not task and not ci and stdin_is_interactive())
     # Every coder request needs structured tool calls. A localm server answers
     # one --model cannot serve with an installed model that can, unless pinned;
     # any other server ignores both.
@@ -661,9 +668,7 @@ def main(
         print_error(str(e))
         sys.exit(2 if ci else 1)
     except requests.ConnectionError as e:
-        print_error(f"No model server answers at {_backend_url(backend)} ({e}). "
-                    "Check that it is running and the address and port are right, "
-                    "or run without --no-server so the coder starts one.")
+        print_error(_unreachable_line(backend, e))
         sys.exit(2 if ci else 1)
     finally:
         # Flush patch output before closing
@@ -1106,6 +1111,56 @@ def _keep_autostart_log_on_timeout(session_mode) -> bool:
     return keep_diagnostics_enabled()
 
 
+def _provider_model(provider, factory, model, work_dir, gate_mode, ci,
+                    probe_only, machine_output, ask) -> str:
+    """The model a session on *provider* starts on
+    (``model_catalog.resolve_model``), its notes printed. *model* is the merge
+    of ``--model``, ``LOCALCODER_MODEL`` and the project's ``model``. Without a
+    key nothing is asked: *model*, else the remembered one, else the default. A
+    chosen model the key does not have exits (2 under --ci, else 1); with
+    *probe_only* it is said and kept. With *ask*, a person at the terminal is
+    asked for another when the remembered one is gone. With *machine_output* the
+    lines go to stderr."""
+    from click.core import ParameterSource
+    ctx = click.get_current_context(silent=True)
+    source = ctx.get_parameter_source("model") if ctx is not None else None
+    try:
+        project = str(_project_model(load_project_config(Path(work_dir))) or "")
+    except ProjectConfigUnreadable:
+        project = ""
+    env = (model or "") if source == ParameterSource.ENVIRONMENT else ""
+    typed = bool(model) and not env and (source == ParameterSource.COMMANDLINE
+                                         or model != project)
+    from localm.config import load_config
+    remembered = str(load_config().get(f"coder_{provider}_model") or "")
+    probe = factory(api_key=saved_key(provider), gate_mode=gate_mode,
+                    user_typed_remote=True)
+    key = probe.provider_key_source()
+    if key is None or key[1] is None:
+        return model or remembered or PROVIDERS[provider].default_model
+    try:
+        chosen, notes = model_catalog.resolve_model(
+            provider, check=probe.provider_model_check,
+            listing=probe.provider_models, explicit=model if typed else "",
+            env=env, project=project, remembered=remembered)
+    except model_catalog.ModelUnknown as e:
+        if probe_only:
+            print_warning(str(e), to_stderr=machine_output)
+            return e.model
+        if ask and e.remembered:
+            for note in (*e.notes, e.line):
+                print_warning(note)
+            picked = ask_for_model(PROVIDERS[provider], probe,
+                                   gate_mode == SessionMode.PRIVACY.value)
+            if picked:
+                return picked
+        print_error(str(e))
+        sys.exit(2 if ci else 1)
+    for note in notes:
+        print_warning(note, to_stderr=machine_output)
+    return chosen
+
+
 def _gate_mode(session_mode):
     """The off-machine gate's mode string for a resolved SessionMode, or None."""
     return getattr(session_mode, "value", session_mode)
@@ -1328,7 +1383,7 @@ def _stop_started_server(launch_tag: str, machine_output: bool) -> None:
 
 def _build_backend(provider, url, model, api_key, native_tools, port, no_server,
                    force_new, work_dir, ci, probe_only=False, machine_output=False,
-                   session_mode=None, check_registered=True):
+                   session_mode=None, check_registered=True, ask_model=False):
     """Build the LLM backend for the chosen provider / explicit URL / offline path.
     Returns backend. Split out of main; exits
     (2 under --ci, else 1) on a missing required option or a failed server start.
@@ -1343,12 +1398,13 @@ def _build_backend(provider, url, model, api_key, native_tools, port, no_server,
     A provider flag or a ``--url`` typed on the command line passes the
     off-machine gate's "user typed it" override; ``LOCALCODER_URL`` does not,
     so privacy mode refuses it. *session_mode* is the session's resolved mode
-    (None resolves the ambient coder mode)."""
+    (None resolves the ambient coder mode). *ask_model* is True when a person at
+    the terminal can be asked for a model."""
     try:
         return _build_backend_gated(
             provider, url, model, api_key, native_tools, port, no_server,
             force_new, work_dir, ci, probe_only, machine_output, session_mode,
-            check_registered)
+            check_registered, ask_model)
     except (OffMachineModelRefused, NetworkPolicyError) as e:
         print_error(str(e))
         sys.exit(2 if ci else 1)
@@ -1356,7 +1412,8 @@ def _build_backend(provider, url, model, api_key, native_tools, port, no_server,
 
 def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                          no_server, force_new, work_dir, ci, probe_only,
-                         machine_output, session_mode, check_registered=True):
+                         machine_output, session_mode, check_registered=True,
+                         ask_model=False):
     # Live-attribute access so a test patching cli.make_localm_backend is honoured.
     make_localm_backend = _cli.make_localm_backend
 
@@ -1374,7 +1431,9 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
         # The provider's own API, with the saved key (else its env variable).
         factory = (make_openai_backend if provider == "openai"
                    else make_anthropic_backend)
-        model = model or PROVIDERS[provider].default_model
+        model = _provider_model(provider, factory, model, work_dir,
+                                _gate_mode(session_mode), ci, probe_only,
+                                machine_output, ask_model)
         backend = factory(
             model=model, api_key=saved_key(provider),
             gate_mode=_gate_mode(session_mode), user_typed_remote=True)
@@ -1683,6 +1742,27 @@ def _backend_url(backend) -> str:
     """The address *backend* sends its requests to, for an error message."""
     from localm.console import show_url
     return show_url(str(getattr(backend, "_base_url", "") or "the configured address"))
+
+
+def _unreachable_line(backend, error: requests.ConnectionError) -> str:
+    """What to say when *backend*'s address did not answer: for a provider, its
+    name, what failed and to check the internet connection; for any other
+    server, its address and how to reach or start one."""
+    base_url = str(getattr(backend, "_base_url", "") or "")
+    provider = providers.by_base_url(base_url)
+    if provider is None:
+        return (f"No model server answers at {_backend_url(backend)} ({error}). "
+                "Check that it is running and the address and port are right, "
+                "or run without --no-server so the coder starts one.")
+    host = urlsplit(base_url).hostname
+    cause = error.args[0] if error.args else None
+    why = (f"the name {host} was not found"
+           if isinstance(getattr(cause, "reason", None), NameResolutionError)
+           else f"no connection to {host}")
+    from localm.debuglog import logger
+    logger.debug("coder: %s not reached: %s", provider.label, type(cause).__name__)
+    return (f"Could not reach {provider.label}: {why}. "
+            "Check the internet connection.")
 
 
 def console_main() -> None:
