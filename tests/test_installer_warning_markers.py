@@ -56,18 +56,18 @@ def test_every_known_site_uses_the_double_caret_escape(bat):
         'echo  [^^!] Could not create the environment.',
         'echo  [^^!] Install failed - see the error above.',
         'if not defined INSARGS echo  [^^!] Installing the newest versions the project allows instead of the locked set.',
-        'uv pip install -p .venv -e ".[gpu,audio]" || echo  [^^!] ROCm torch install failed.',
-        'uv pip install -p .venv %TORCHSPEC% || echo  [^^!] torch install failed.',
-        'uv pip install -p .venv -e ".[hf,audio]" -c ".venv\\localm-torch-pins.txt" || echo  [^^!] transformers install failed.',
-        'uv pip install -p .venv -r ".venv\\localm-torch-coupled.txt" -c ".venv\\localm-torch-pins.txt" || echo  [^^!] timm / open_clip install failed.',
+        'if not "!errorlevel!"=="0" echo  [^^!] ROCm torch install failed.',
+        'if not "!errorlevel!"=="0" echo  [^^!] torch install failed.',
+        'if not "!errorlevel!"=="0" echo  [^^!] transformers install failed.',
+        'if not "!errorlevel!"=="0" echo  [^^!] timm / open_clip install failed.',
         'echo  [^^!] !PFDETAIL!',
         'if "%RUNTIME_OK%"=="0" if not defined VCMISSING echo  [^^!] No model can load yet - the native llama.cpp runtime did not finish',
         'if "%RUNTIME_OK%"=="0" if defined VCMISSING echo  [^^!] No model can load yet - Windows lacks the Microsoft Visual C++ Redistributable.',
         'if "%BKSWAP%"=="1" echo  [^^!] The %BACKEND% runtime did not load here;',
         'echo  [^^!] Could not list the llama.cpp backends for this machine; using !REC!.',
         'echo  [^^!] Could not read the list of features to install ^(python -m localm.setup_spec extras^).',
-        "if errorlevel 1 echo  [^^!] Could not build LocaLM.exe",
-        "if errorlevel 1 echo  [^^!] Could not record the install manifest",
+        'if not "!errorlevel!"=="0" echo  [^^!] Could not build LocaLM.exe',
+        'if not "!errorlevel!"=="0" echo  [^^!] Could not record the install manifest',
         'echo  [^^!] Uninstall stopped - see the messages above. Close any LocaLM window',
         "echo  [^^!] No Python was found to run the uninstaller, so only LocaLM's own",
         'echo  [^^!] Could not remove .\\%DNAME% - close any LocaLM window and delete it by hand.',
@@ -95,7 +95,7 @@ def test_every_known_site_uses_the_double_caret_escape(bat):
 
 def test_setup_sh_warns_when_the_transformers_install_fails():
     text = (ROOT / "setup.sh").read_text(encoding="utf-8", errors="replace")
-    _, sep, tail = text.partition('uv pip install -p .venv -e ".[hf,audio]"')
+    _, sep, tail = text.partition('pip install -p .venv -e ".[hf,audio]"')
     assert sep, "setup.sh no longer installs the transformers stack"
     handler = "\n".join(tail.splitlines()[:2])
     assert "|| say" in handler and "transformers install failed" in handler
@@ -214,12 +214,8 @@ class TestBangSurvivesEveryStructuralShape:
         assert "[!] LocaLM's data for this folder is set to:" in out.stdout, (
             out.stdout, out.stderr)
 
-    def test_double_or_fallback_after_a_failed_pip_install(self, bat, tmp_path):
-        """The `cmd || echo [^^!] ...` shape - distinct from `if errorlevel 1`,
-        since the marker fires from a short-circuited command, not a separate
-        conditional line."""
+    def test_the_line_after_a_failed_torch_step(self, bat, tmp_path):
+        """The line that follows `call :uv_step`, reached with its exit code."""
         line = _line_containing(bat, "ROCm torch install failed")
-        stubbed = line.replace(
-            'uv pip install -p .venv -e ".[gpu,audio]"', "cmd /c exit /b 1", 1)
-        out = self._run(tmp_path, "", stubbed)
+        out = self._run(tmp_path, "cmd /c exit /b 1\r\n", line)
         assert "[!] ROCm torch install failed." in out.stdout, (out.stdout, out.stderr)

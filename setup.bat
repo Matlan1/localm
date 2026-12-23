@@ -83,6 +83,11 @@ rem ---- LocaLM is already set up here: install again, uninstall, or cancel ----
 set "HAVEINSTALL=0"
 if exist ".localm-install.json" set "HAVEINSTALL=1"
 if exist ".venv\.localm-venv" set "HAVEINSTALL=1"
+rem  LOCALM_SETUP_REPAIR makes the uv steps look for half-installed packages: set
+rem  for an install again / repair and for a resumed setup.
+set "LOCALM_SETUP_REPAIR="
+if "%HAVEINSTALL%"=="1" set "LOCALM_SETUP_REPAIR=1"
+if exist ".venv\Scripts\localm.exe" set "LOCALM_SETUP_REPAIR=1"
 if "%HAVEINSTALL%"=="0" goto fresh_install
 :ask_existing
 echo  LocaLM is already set up in this folder. What would you like to do?
@@ -144,6 +149,10 @@ rem  cut short. LOCALM_SETUP_ABORT_AFTER=<step> stops a run right after a step
 rem  ^(a testing aid^).
 set "STMP=.localm-setup-tmp"
 if not exist ".localm-setup-tmp" mkdir ".localm-setup-tmp" >nul 2>nul
+rem  The output of a failed step, kept for report-issue.bat; setup-llama adds to it.
+set "FAILLOG=.localm-setup-failure.log"
+set "LOCALM_SETUP_FAILURE_LOG=!CD!\.localm-setup-failure.log"
+set "STEPFAILED="
 set "TAB="
 for /f "delims=" %%T in ('powershell -NoProfile -Command "[char]9"') do set "TAB=%%T"
 set "JRON=1"
@@ -158,6 +167,7 @@ set "JSEEN=0"
 if "%JRON%"=="1" if exist ".localm-setup-journal" call :journal_read
 if "%JSEEN%"=="1" if "%JCOMP%"=="1" del ".localm-setup-journal" >nul 2>nul
 if "%JSEEN%"=="1" if "%JCOMP%"=="0" set "RESUMING=1"
+if "%RESUMING%"=="1" set "LOCALM_SETUP_REPAIR=1"
 if "%RESUMING%"=="1" call :resume_notice
 
 rem ---- point at the graphical installer -------------------------------------
@@ -272,7 +282,7 @@ if "%CONTAINED%"=="1" (
 )
 set "UV_INSTALLER_VERSION=0.13.17"
 set "UV_INSTALLER_SHA256=41a22c3abfb499b2b8ab2949343e2cf06e8f6788f304490a7268909be5b51642"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; $f=$null; $t=$null; $w=$null; try { $d=$env:STMP; if ($d) { $d=[IO.Path]::GetFullPath($d); if (-not [IO.Directory]::Exists($d)) { exit 63 }; if ($d.IndexOfAny([char[]]'[]') -ge 0) { $w=Join-Path ([IO.Path]::GetTempPath()) ('localm-uv-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($w) } catch { $w=$null; exit 63 }; $d=$w } } else { $d=[IO.Path]::GetTempPath() }; $f=Join-Path $d ('uv-installer-'+[guid]::NewGuid()+'.ps1'); try { Invoke-WebRequest -UseBasicParsing -Uri ('https://github.com/astral-sh/uv/releases/download/'+$env:UV_INSTALLER_VERSION+'/uv-installer.ps1') -OutFile $f -ErrorAction Stop } catch { exit 61 }; $h=$null; $fs=$null; try { $fs=[IO.File]::Open($f,'Open','Read','Read'); $h=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($fs)).Replace('-','') } catch { }; if ($h -ne $env:UV_INSTALLER_SHA256) { exit 62 }; $t=Join-Path $d ('uv-tmp-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($t) } catch { $t=$null; exit 63 }; $env:TEMP=$t; $env:TMP=$t; $env:PSModulePath=$null; & powershell -NoProfile -ExecutionPolicy Bypass -File $f; exit $LASTEXITCODE } finally { if ($fs) { $fs.Dispose() }; if ($f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }; if ($t) { Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue }; if ($w) { Remove-Item -LiteralPath $w -Recurse -Force -ErrorAction SilentlyContinue } }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; $f=$null; $t=$null; $w=$null; try { $d=$env:STMP; if ($d) { $d=[IO.Path]::GetFullPath($d); if (-not [IO.Directory]::Exists($d)) { exit 63 }; if ($d.IndexOfAny([char[]]'[]') -ge 0) { $w=Join-Path ([IO.Path]::GetTempPath()) ('localm-uv-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($w) } catch { $w=$null; exit 63 }; $d=$w } } else { $d=[IO.Path]::GetTempPath() }; $f=Join-Path $d ('uv-installer-'+[guid]::NewGuid()+'.ps1'); try { Invoke-WebRequest -UseBasicParsing -Uri ('https://github.com/astral-sh/uv/releases/download/'+$env:UV_INSTALLER_VERSION+'/uv-installer.ps1') -OutFile $f -ErrorAction Stop } catch { try { [IO.File]::WriteAllText('.localm-setup-tmp\uv-download-error.txt', $_.Exception.Message) } catch { }; exit 61 }; $h=$null; $fs=$null; try { $fs=[IO.File]::Open($f,'Open','Read','Read'); $h=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($fs)).Replace('-','') } catch { }; if ($h -ne $env:UV_INSTALLER_SHA256) { exit 62 }; $t=Join-Path $d ('uv-tmp-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($t) } catch { $t=$null; exit 63 }; $env:TEMP=$t; $env:TMP=$t; $env:PSModulePath=$null; & powershell -NoProfile -ExecutionPolicy Bypass -File $f; exit $LASTEXITCODE } finally { if ($fs) { $fs.Dispose() }; if ($f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }; if ($t) { Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue }; if ($w) { Remove-Item -LiteralPath $w -Recurse -Force -ErrorAction SilentlyContinue } }"
 set "UVRC=%errorlevel%"
 if "%UVRC%"=="61" echo  [^^!] Could not download the uv %UV_INSTALLER_VERSION% installer.
 if "%UVRC%"=="62" echo  [^^!] The downloaded uv installer did not match its expected checksum, or could not be read to check it, and was not run.
@@ -341,6 +351,9 @@ call :jr abandon %UVSTEP%
 echo.
 echo  uv was not installed. Install it yourself, then re-run setup.bat:
 call :uv_manual_hint
+if not exist "%STMP%\uv-download-error.txt" >"%STMP%\uv-download-error.txt" echo The uv installer could not be downloaded or verified.
+call :record_file "Installing uv" "%STMP%\uv-download-error.txt"
+del "%STMP%\uv-download-error.txt" >nul 2>nul
 call :offer_report "localm setup could not install uv" "setup.bat refused the uv installer: it could not be downloaded or did not match its pinned checksum."
 echo.
 pause
@@ -435,7 +448,7 @@ rem  like a hang.
 if exist "%STMP%\localm_uv_err.txt" del "%STMP%\localm_uv_err.txt"
 call :heartbeat_start 15 "  ... still creating the environment (this can take a few minutes on a slow connection)"
 uv venv --python %PYVER% %PYPREF% --clear .venv >"%STMP%\localm_uv_err.txt" 2>&1
-if not errorlevel 1 (
+if "!errorlevel!"=="0" (
     call :heartbeat_stop
     goto venv_create_ok
 )
@@ -460,6 +473,7 @@ type "%STMP%\localm_uv_err.txt" 2>nul
 findstr /c:"os error 5" /c:"os error 32" "%STMP%\localm_uv_err.txt" >nul 2>nul
 set "VENVLOCKISH=0"
 if not errorlevel 1 set "VENVLOCKISH=1"
+call :record_file "Creating .venv" "%STMP%\localm_uv_err.txt"
 del "%STMP%\localm_uv_err.txt" 2>nul
 echo.
 
@@ -542,7 +556,7 @@ set "ASKQ=  Try again? [Y/n]: " & call :ask RETRYPICK
 if not defined RETRYPICK set "RETRYPICK=Y"
 if /i "!RETRYPICK:~0,1!"=="N" (
     echo  Setup aborted. Install Python %PYVER% if it is missing, or close processes and try again.
-    echo      ^(Double-click report-issue.bat to send a report about this.^)
+    call :offer_report "localm setup could not create the environment" "uv venv failed during setup."
     pause
     exit /b 1
 )
@@ -581,7 +595,7 @@ set "ASKQ=  Keep using it? [Y/n]: " & call :ask KEEPDATA
 if not defined KEEPDATA set "KEEPDATA=Y"
 if /i "!KEEPDATA:~0,1!"=="N" goto choose_data_folder
 .venv\Scripts\python -m localm.install_manifest prepare-data --root . --keep-current
-if not errorlevel 1 goto data_folder_chosen
+if "!errorlevel!"=="0" goto data_folder_chosen
 goto choose_data_folder
 :data_folder_unavailable
 echo.
@@ -683,18 +697,21 @@ rem  The packages come from the uv.lock in this folder (exact versions, each fil
 rem  checked against its sha256); localm.setup_spec install-args says how.
 set "INSARGS="
 .venv\Scripts\python -m localm.setup_spec install-args %EXTRAS% > "%STMP%\localm_install.txt"
-if not errorlevel 1 if exist "%STMP%\localm_install.txt" for /f "usebackq delims=" %%a in ("%STMP%\localm_install.txt") do set "INSARGS=%%a"
+if "!errorlevel!"=="0" if exist "%STMP%\localm_install.txt" for /f "usebackq delims=" %%a in ("%STMP%\localm_install.txt") do set "INSARGS=%%a"
 del "%STMP%\localm_install.txt" 2>nul
 if not defined INSARGS echo  [^^!] Installing the newest versions the project allows instead of the locked set.
-if defined INSARGS uv %INSARGS%
-if not defined INSARGS uv pip install -p .venv -e ".[%EXTRAS%]"
-if not errorlevel 1 goto install_ok
+set "UVNAME=Installing localm"
+set "UVHOW=offer"
+if defined INSARGS set "UVARGS=%INSARGS%"
+if not defined INSARGS set "UVARGS=pip install -p .venv -e ".[%EXTRAS%]""
+call :uv_step
+if "!errorlevel!"=="0" goto install_ok
 echo  [^^!] Install failed - see the error above.
 echo      If it says a file is in use or access is denied, a LocaLM program is still
 echo      running from this folder. Close it, run setup.bat again and pick [1] Install
 echo      again / repair. Until then this folder is partly updated. Your chats,
 echo      settings and models are untouched.
-call :offer_report "localm install failed during setup" "installing localm and its packages failed - see the error output above."
+call :offer_report "localm install failed during setup" "installing localm and its packages failed."
 pause
 exit /b 1
 :extras_failed
@@ -710,7 +727,11 @@ rem ---- install the native-runtime wheel (self-contained inference) ----------
 rem  localm-llama-runtime carries llama.dll + ggml inside this venv so the
 rem  project never depends on a folder elsewhere on disk. Installed empty here;
 rem  `localm setup-llama` downloads/copies the actual binaries into it below.
-uv pip install -p .venv -e ".\runtime"
+call :jr begin native-runtime
+set "UVNAME=Installing the runtime package"
+set "UVHOW=no-offer"
+set "UVARGS=pip install -p .venv -e ".\runtime""
+call :uv_step
 
 rem ---- detect the GPU + recommended backend (the ONE tested policy) ----------
 rem  `python -m localm.hwdetect` prints "<vendor> <install-backend>" - the same
@@ -808,18 +829,37 @@ rem  above for the mechanism. uv's output goes straight to the console here, so 
 rem  already shows live per-package byte progress (which is exactly what a
 rem  gigabyte-plus torch download needs), and a second writer would corrupt that
 rem  in-place redraw rather than reassure anyone.
+set "UVHOW=no-offer"
 if not defined TORCHSPEC (
     echo  Skipping the PyTorch/transformers stack ^(not needed for GGUF chat^).
 ) else if "%TORCHSPEC%"=="-e .[gpu]" (
     rem  gfx103X (RX 6000): the bundled self-contained build carries torch + the HF
     rem  stack + the ROCm runtime; add audio (soundfile) for unified-audio models.
     echo  Installing PyTorch ^(AMD ROCm, gfx103X^) + transformers ...
-    uv pip install -p .venv -e ".[gpu,audio]" || echo  [^^!] ROCm torch install failed. GGUF chat still works. ^(see docs/gpu-setup.md^)
+    set "UVNAME=Installing PyTorch"
+    set "UVARGS=pip install -p .venv -e ".[gpu,audio]""
+    call :uv_step
+    if not "!errorlevel!"=="0" echo  [^^!] ROCm torch install failed. GGUF chat still works. ^(see docs/gpu-setup.md^)
 ) else (
     echo  Installing PyTorch + transformers ...
-    uv pip install -p .venv %TORCHSPEC% || echo  [^^!] torch install failed. GGUF chat still works. ^(see docs/gpu-setup.md^)
-    .venv\Scripts\python -m localm.hwdetect torch-pins --out ".venv\localm-torch-pins.txt" && uv pip install -p .venv -e ".[hf,audio]" -c ".venv\localm-torch-pins.txt" || echo  [^^!] transformers install failed. GGUF chat still works. ^(see docs/gpu-setup.md^)
-    .venv\Scripts\python -m localm.hwdetect torch-coupled --out ".venv\localm-torch-coupled.txt" && uv pip install -p .venv -r ".venv\localm-torch-coupled.txt" -c ".venv\localm-torch-pins.txt" || echo  [^^!] timm / open_clip install failed. Image and CLIP models need them. ^(see docs/gpu-setup.md^)
+    set "UVNAME=Installing PyTorch"
+    set "UVARGS=pip install -p .venv %TORCHSPEC%"
+    call :uv_step
+    if not "!errorlevel!"=="0" echo  [^^!] torch install failed. GGUF chat still works. ^(see docs/gpu-setup.md^)
+    .venv\Scripts\python -m localm.hwdetect torch-pins --out ".venv\localm-torch-pins.txt"
+    if "!errorlevel!"=="0" (
+        set "UVNAME=Installing transformers"
+        set "UVARGS=pip install -p .venv -e ".[hf,audio]" -c ".venv\localm-torch-pins.txt""
+        call :uv_step
+    )
+    if not "!errorlevel!"=="0" echo  [^^!] transformers install failed. GGUF chat still works. ^(see docs/gpu-setup.md^)
+    .venv\Scripts\python -m localm.hwdetect torch-coupled --out ".venv\localm-torch-coupled.txt"
+    if "!errorlevel!"=="0" (
+        set "UVNAME=Installing timm and open_clip"
+        set "UVARGS=pip install -p .venv -r ".venv\localm-torch-coupled.txt" -c ".venv\localm-torch-pins.txt""
+        call :uv_step
+    )
+    if not "!errorlevel!"=="0" echo  [^^!] timm / open_clip install failed. Image and CLIP models need them. ^(see docs/gpu-setup.md^)
 )
 call :step_done torch || exit /b 99
 
@@ -828,7 +868,6 @@ rem  The binaries are large and license/provenance-sensitive, so they are never
 rem  committed to git. setup-llama fetches the prebuilt matching the chosen
 rem  backend from upstream llama.cpp releases (AMD uses a self-contained ROCm
 rem  build), and places them in this venv so the install is runnable.
-call :jr begin native-runtime
 set "SLFORCE="
 if "%RESUMING%"=="1" if not "!OPENSET:;native-runtime;=!"=="!OPENSET!" set "SLFORCE=--force"
 rem  SLB: the backends setup-llama has a build of, as "a|b|c", for the
@@ -853,7 +892,7 @@ if /i "%BACKEND%"=="own" (
             set "RUNTIME_OK=0"
             set "VCMISSING=1"
             set "PFHINT=.venv\Scripts\localm setup-llama"
-        ) else if errorlevel 1 (
+        ) else if not "!errorlevel!"=="0" (
             set "PFHINT=.venv\Scripts\localm setup-llama --from "!LLAMABUILD!" --force"
             set "PFDETAIL=Provisioning the native llama.cpp runtime with --from failed during setup."
             call :provision_failed || exit /b 1
@@ -869,7 +908,7 @@ if /i "%BACKEND%"=="own" (
         set "RUNTIME_OK=0"
         set "VCMISSING=1"
         set "PFHINT=.venv\Scripts\localm setup-llama"
-    ) else if errorlevel 1 (
+    ) else if not "!errorlevel!"=="0" (
         set "PFHINT=.venv\Scripts\localm setup-llama --backend %REC%"
         set "PFDETAIL=Your own llama.cpp build did not pass the load test. It stays installed."
         call :provision_failed || exit /b 1
@@ -880,7 +919,7 @@ if /i "%BACKEND%"=="own" (
         set "RUNTIME_OK=0"
         set "VCMISSING=1"
         set "PFHINT=.venv\Scripts\localm setup-llama"
-    ) else if errorlevel 1 (
+    ) else if not "!errorlevel!"=="0" (
         set "PFHINT=.venv\Scripts\localm setup-llama --backend %BACKEND% --force"
         if defined SLOPT set "PFHINT=!PFHINT! !SLOPT!"
         set "PFDETAIL=Provisioning the native llama.cpp runtime (--backend %BACKEND%) failed during setup."
@@ -899,7 +938,7 @@ rem  works if this step fails; it never blocks the install.
 echo.
 echo  Branding the app executable ^(so it shows as LocaLM, not python^) ...
 .venv\Scripts\python -m localm make-launcher --force --quiet
-if errorlevel 1 echo  [^^!] Could not build LocaLM.exe - `localm gui` still works ^(shows python.exe^).
+if not "!errorlevel!"=="0" echo  [^^!] Could not build LocaLM.exe - `localm gui` still works ^(shows python.exe^).
 call :step_done launcher || exit /b 99
 
 rem ---- optional desktop shortcut ----------------------------------------------
@@ -1011,7 +1050,7 @@ rem SETUP-Q: plugins
 rem SETUP-Q: plugin-deps
 set "PLUGINS_OK=1"
 .venv\Scripts\localm plugin setup
-if errorlevel 1 set "PLUGINS_OK=0"
+if not "!errorlevel!"=="0" set "PLUGINS_OK=0"
 if "%PLUGINS_OK%"=="0" echo  [^^!] The optional features did not finish installing. Finish them later with:  .venv\Scripts\localm plugin setup
 
 rem ---- record what we installed (uninstall removes ONLY what we created) -----
@@ -1020,10 +1059,11 @@ call :jr begin record
 setlocal DisableDelayedExpansion
 .venv\Scripts\python -m localm.install_manifest record --root . --venv "%CD%\.venv" --lib-dir "%CD%\runtime\localm_llama_runtime\lib" --shortcut "%SCPATH%" %RCFLAG% --python-dir "%PYDIR%" --cache-dir "%CACHEDIR%" --uv-dir "%UVDIR%" %UVSHARED% --path-dir "%PATHDIR%" --command-shim "%CMDSHIM%" %PATHMOD% --note-uv-cache >nul
 endlocal
-if errorlevel 1 echo  [^^!] Could not record the install manifest (uninstall will be conservative).
+if not "!errorlevel!"=="0" echo  [^^!] Could not record the install manifest (uninstall will be conservative).
 call :record_shared_uv
 call :step_done record || exit /b 99
 call :jr complete
+if not defined STEPFAILED if "%RUNTIME_OK%"=="1" del "%FAILLOG%" >nul 2>nul
 if exist ".localm-setup-tmp" rmdir /s /q ".localm-setup-tmp" >nul 2>nul
 
 rem ---- done ------------------------------------------------------------------
@@ -1174,7 +1214,7 @@ goto :eof
 
 :try_python
 "%~1" %2 -c "import sys" >nul 2>nul
-if errorlevel 1 goto :eof
+if not "%errorlevel%"=="0" goto :eof
 set "PYBIN=%~1"
 set "PYARGS=%~2"
 goto :eof
@@ -1480,6 +1520,65 @@ call :ask_halt 2>nul
 ()
 
 rem ===========================================================================
+rem  :uv_step - runs `uv %UVARGS%`; exit 0 when it worked, 1 when not.
+rem  UVNAME names the step. UVHOW is "offer" when setup offers the report next,
+rem  else "no-offer". After a failure scripts\setup_failure.py names the cause; the
+rem  step is tried again when it says so or when the person answers yes.
+rem ===========================================================================
+:uv_step
+set "UVFLAGS="
+if "%UVHOW%"=="no-offer" set "UVFLAGS=--no-offer"
+set "UVAGAIN="
+set "UVASKED=0"
+:uv_step_try
+.venv\Scripts\python -I -S scripts\setup_failure.py probe >nul 2>nul
+if not "!errorlevel!"=="0" goto uv_step_plain
+.venv\Scripts\python -I -S scripts\setup_failure.py run --log "%FAILLOG%" --step "%UVNAME%" %UVAGAIN% %UVFLAGS% -- uv %UVARGS%
+set "UVRC=!errorlevel!"
+goto uv_step_after
+:uv_step_plain
+uv %UVARGS%
+set "UVRC=!errorlevel!"
+if "!UVRC!"=="0" exit /b 0
+>"%STMP%\uv-step-note.txt" echo This step's output could not be recorded.
+call :record_file "%UVNAME%" "%STMP%\uv-step-note.txt"
+del "%STMP%\uv-step-note.txt" >nul 2>nul
+echo   This step's output could not be recorded.
+set "UVRC=12"
+:uv_step_after
+if "!UVRC!"=="0" exit /b 0
+set "STEPFAILED=1"
+if "!UVRC!"=="13" exit /b 1
+if "!UVRC!"=="10" set "UVAGAIN=--again" & goto uv_step_try
+if "!UVRC!"=="14" set "UV_SYSTEM_CERTS=" & set "UVAGAIN=--again" & goto uv_step_try
+rem  Input that has ended reads as Enter: stop asking after 10 answers.
+set /a UVASKED+=1
+if !UVASKED! GTR 10 exit /b 1
+set "RETRYPICK="
+if "!UVRC!"=="11" goto uv_step_ask_yes
+rem SETUP-Q: step-retry-unsure
+set "ASKQ=  Try again? [y/N]: " & call :ask RETRYPICK
+if not defined RETRYPICK set "RETRYPICK=N"
+goto uv_step_answer
+:uv_step_ask_yes
+rem SETUP-Q: step-retry
+set "ASKQ=  Try again? [Y/n]: " & call :ask RETRYPICK
+if not defined RETRYPICK set "RETRYPICK=Y"
+:uv_step_answer
+if /i "!RETRYPICK:~0,1!"=="Y" goto uv_step_try
+exit /b 1
+
+rem  :record_file "step" "file" - keeps text this script captured, for the report.
+:record_file
+rem  One line at a time: a date format with parentheses would end a ( ) block.
+2>nul >>"%FAILLOG%" echo === setup step: %~1
+2>nul >>"%FAILLOG%" echo when: %DATE% %TIME%
+2>nul >>"%FAILLOG%" echo.
+2>nul >>"%FAILLOG%" type "%~2"
+2>nul >>"%FAILLOG%" echo.
+goto :eof
+
+rem ===========================================================================
 rem  :offer_report "summary" "detail" - offer to file a bug report for a setup
 rem  failure via the standalone reporter (report-issue.bat), which works even
 rem  though setup did not finish (it needs no working install). Returns so the
@@ -1518,7 +1617,7 @@ set "ASKQ=  Use '!CUSTOMHOME!'? [Y/n]: " & call :ask OKHOME
 if not defined OKHOME set "OKHOME=Y"
 if /i "!OKHOME:~0,1!"=="N" goto do_custom_home
 .venv\Scripts\python -m localm.install_manifest prepare-data --root . --data-dir "!CUSTOMHOME!"
-if errorlevel 1 goto do_custom_home
+if not "!errorlevel!"=="0" goto do_custom_home
 echo  ^(recorded in localm-home.cfg^)
 exit /b 0
 :custom_home_blank
@@ -1533,7 +1632,7 @@ rem  .\home by its fixed name.
 rem ===========================================================================
 :portable_home
 .venv\Scripts\python -m localm.install_manifest prepare-data --root . --portable
-if not errorlevel 1 exit /b 0
+if "!errorlevel!"=="0" exit /b 0
 if exist "localm-home.cfg" del "localm-home.cfg"
 if not exist "home" mkdir "home"
 echo  [^^!] Could not record the data folder; created .\home anyway.

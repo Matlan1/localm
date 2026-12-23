@@ -34,7 +34,9 @@ file_sha256() {  # file_sha256 FILE  ->  prints the hex sha256, or nothing when 
 }
 fetch_uv_installer() {  # fetch_uv_installer DEST  ->  0 only when DEST holds the checksum-verified installer
     local dest="$1" got
-    if ! curl -fsSL -o "$dest" "https://github.com/astral-sh/uv/releases/download/${UV_INSTALLER_VERSION}/uv-installer.sh"; then
+    if ! curl -fsSL -o "$dest" "https://github.com/astral-sh/uv/releases/download/${UV_INSTALLER_VERSION}/uv-installer.sh" 2>"$dest.err"; then
+        UV_FETCH_ERROR="$(cat "$dest.err" 2>/dev/null || true)"
+        printf '%s\n' "$UV_FETCH_ERROR" >&2
         echo "  [!] Could not download the uv ${UV_INSTALLER_VERSION} installer."
         return 1
     fi
@@ -88,6 +90,10 @@ run_uv_installer() {  # the pinned, checksum-verified Astral installer; exits on
         echo
         echo "  [!] Could not download or run Astral's uv installer."
         echo "      Use the console installer instead:  ./setup.sh"
+        # Kept for a problem report (report-issue.sh attaches it).
+        { printf '=== setup step: Installing uv\nwhen: %s\n\n%s\n\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" \
+              "${UV_FETCH_ERROR:-The uv installer could not be downloaded, verified or run.}" \
+              >> .localm-setup-failure.log; } 2>/dev/null || echo "  This step's output could not be recorded."
         exit 1
     fi
     rm -rf "$UVTMP"

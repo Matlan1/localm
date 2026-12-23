@@ -304,6 +304,153 @@ function Read-Log([string]$path) {
   } finally { $fs.Dispose() }
 }
 
+# The text a setup step printed, made safe to publish: the localm folder becomes
+# <localm>, other paths outside Windows keep only their last name, and every
+# server outside the public list becomes <other server>. $context is more output
+# of the same run; a server it names in an address is hidden in $t too.
+function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
+  $ic = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+  # Lines uv broke are joined again, so a path split at a space is whole.
+  $t = $t -replace "`r`n", "`n"
+  $joined = New-Object System.Text.StringBuilder
+  $open = $false; $first = $true
+  foreach ($line in ($t -split "`n")) {
+    if ($open -and $line -match '^ {3}' -and $line.Trim()) { [void]$joined.Append(' ').Append($line.Trim()); continue }
+    $open = $line -cmatch '^(?:error: |  cause: |hint: )'
+    if (-not $first) { [void]$joined.Append("`n") }
+    [void]$joined.Append($line); $first = $false
+  }
+  $t = $joined.ToString()
+  $t = [regex]::Replace($t, '(?<![\\/])[\\/]{2,}\?[\\/]+(UNC[\\/]+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      if ($m.Groups[1].Success) { '\\' } else { '' } }, $ic)
+  $t = [regex]::Replace($t, 'file:/{2,}[^\s"''`<>)]+', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      $p = $m.Value.Substring(5) -replace '^/+(?=[A-Za-z]:)', '' -replace '^////+', '//' -replace '^///(?!/)', '/'
+      $p = [uri]::UnescapeDataString($p)
+      # Backticks keep a path with spaces in one piece for the quoted-path rule.
+      if ($p.Contains(' ')) { '`' + $p + '`' } else { $p } })
+  $labels = @(@($root, '<localm>'), @($env:TEMP, '<temp>'), @($env:USERPROFILE, '~'))
+  foreach ($pair in $labels) {
+    $folder = $pair[0]
+    if (-not $folder -or $folder.Length -le 3) { continue }
+    foreach ($v in @($folder, $folder.Replace('\', '/'), $folder.Replace('\', '\\'))) {
+      $t = [regex]::Replace($t, [regex]::Escape($v), $pair[1], $ic)
+    }
+  }
+  # Every server outside the public list becomes <other server>.
+  $public = 'pypi.org', 'files.pythonhosted.org', 'download.pytorch.org', 'download-r2.pytorch.org', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'huggingface.co', 'api.github.com', 'repo.amd.com', 'snapshot.debian.org'
+  $loopback = 'localhost', '127.0.0.1', '::1'
+  $other = '<other server>'
+  $urlRe = '(?i)\b(?:git\+)?(?:https?|ssh|git|ftp|socks5h?)://[^\s"''`<>)]+'
+  $addresses = New-Object System.Collections.Generic.List[string]
+  # [uri] refuses a host that ends in the punctuation of its sentence.
+  foreach ($m in [regex]::Matches($t + "`n" + $context, $urlRe)) { $addresses.Add($m.Value.TrimEnd('.', ',', ';', '}')) }
+  foreach ($e in (Get-ChildItem env:)) {
+    if ($e.Name -notmatch '(?i)^(?:(?:UV|PIP)_\w*(?:INDEX|LINKS)\w*|(?:https?|all)_proxy)$') { continue }
+    foreach ($a in ($e.Value -split '\s+')) {
+      $a = $a.Trim('"', "'", '<', '>')
+      if ($a) { if ($a -notmatch '://') { $a = 'http://' + $a }; $addresses.Add($a) }
+    }
+  }
+  $servers = @{}
+  foreach ($a in $addresses) {
+    # An IPv6 host is taken as written: [uri] spells it out in full.
+    try { $h = if ($a -match '//(?:[^/\s]*@)?\[([^\]\s]+)\]') { $Matches[1] } else { ([uri]$a).Host } } catch { continue }
+    # An address can end in the punctuation of its sentence, and a relative
+    # folder setting parses as the server "." or "..".
+    $h = ([string]$h).ToLower().TrimEnd('.', ',', ';', '}')
+    if ($h -and $public -notcontains $h -and $loopback -notcontains $h) { $servers[$h] = $true }
+  }
+  $t = [regex]::Replace($t, $urlRe, [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      try { $u = [uri]$m.Value; $h = $u.Host.Trim('[', ']').ToLower() } catch { return $other }
+      $scheme = $m.Value.Substring(0, $m.Value.IndexOf('://'))
+      if ($public -contains $h) { $scheme + '://' + $h + $u.AbsolutePath }
+      elseif ($loopback -contains $h) { $scheme + '://' + $h }
+      else { $scheme + '://' + $other } })
+  $t = [regex]::Replace($t, '(?<![\w.+-])[\w.+-]{1,64}@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):(?!\d)[\w./~-]+', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      if ($public -contains $m.Groups[1].Value.ToLower()) { $m.Value } else { $other } })
+  $t = [regex]::Replace($t, '(?i)(lookup address information:\s*|tcp connect error:\s*|not valid for name [\\"'']*|DnsName\([\\"'']*)((?:\*\.)?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)(?::\d+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      if ($public -contains $m.Groups[2].Value.ToLower()) { $m.Value } else { $m.Groups[1].Value + $other } })
+  # A one-word name that ends the line of a lookup or connect error.
+  $t = [regex]::Replace($t, '(?im)((?:lookup address information|tcp connect error):[ \t]*)([A-Za-z0-9_-]+)(?::\d+)?(?=[ \t]*$)', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      if ($loopback -contains $m.Groups[2].Value.ToLower()) { $m.Value } else { $m.Groups[1].Value + $other } })
+  if ($servers.Count) {
+    # One pass over the words, however many servers there are. A one-word name
+    # is a server only with a port, or right before or after words that come
+    # with a server's name.
+    $whole = $t
+    $t = [regex]::Replace($t, '(?<![\w.-])(\w(?:[\w.-]*\w)?)(:\d+(?![\w-]|\.\w))?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+        $name = $m.Groups[1].Value
+        if (-not $servers.ContainsKey($name)) { return $m.Value }
+        if ($name.Contains('.') -or $m.Groups[2].Success) { return $other }
+        foreach ($words in 'cannot find ', 'cannot reach ', 'address information: ', 'for name "', 'DnsName("') {
+          if ($m.Index -ge $words.Length -and [string]::Compare($whole, $m.Index - $words.Length, $words, 0, $words.Length, [StringComparison]::OrdinalIgnoreCase) -eq 0) { return $other }
+        }
+        $end = $m.Index + $m.Length
+        foreach ($words in ' did not answer', ' has a problem', ' refused access', ' does not have', ' has no version') {
+          if ($whole.Length - $end -ge $words.Length -and [string]::Compare($whole, $end, $words, 0, $words.Length, [StringComparison]::OrdinalIgnoreCase) -eq 0) { return $other }
+        }
+        return $m.Value })
+  }
+  $t = [regex]::Replace($t, '(?<![\w.=<>~!+-])(?!127\.|0\.0\.0\.0)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d+)?(?![\w-]|\.\d)|\[(?!::1\])(?=[0-9A-Fa-f.%]*:[0-9A-Fa-f.%]*:)[0-9A-Fa-f:.%]+\](?::\d+)?', $other)
+  # A name the word pattern cannot hold whole (combining marks) is replaced by itself.
+  foreach ($h in @($servers.Keys)) {
+    if (-not $h.Contains(':') -and $h -notmatch '^\w(?:[\w.-]*\w)?\z') {
+      $t = [regex]::Replace($t, '(?<![\w.-])' + [regex]::Escape($h) + '(?![\w-]|\.\w)', $other, $ic)
+    }
+  }
+  # An IPv6 address written without brackets, with whatever colon or port is
+  # stuck to it; only a known server inside the run is replaced.
+  if (@($servers.Keys) -match ':') { $t = [regex]::Replace($t, '(?<![0-9A-Fa-f:])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]+(?:%\w+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      $token = $m.Value
+      $lead = if ($token.StartsWith(':') -and -not $token.StartsWith('::')) { 1 } else { 0 }
+      $body = $token.Substring($lead)
+      $forms = New-Object System.Collections.Generic.List[string]
+      $forms.Add($body)
+      if ($body.EndsWith(':')) { $forms.Add($body.Substring(0, $body.Length - 1)) }
+      $last = $forms[$forms.Count - 1]
+      $at = $last.LastIndexOf(':')
+      if ($at -gt 0 -and $last.Substring($at + 1) -match '^\d+\z') { $forms.Add($last.Substring(0, $at)) }
+      foreach ($form in $forms) {
+        if ($servers.ContainsKey($form)) { return $token.Substring(0, $lead) + $other + $body.Substring($form.Length) }
+      }
+      return $token }) }
+  $leaf = [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      $path = $m.Value
+      if ($path -match '^(?i)[`"'']?(?:[A-Z]:[\\/]+(?:Windows|Program Files)|/(?:usr|s?bin|lib(?:64)?|etc|opt)/)') { return $path }
+      $quote = ''
+      if ($path[0] -eq '"' -or $path[0] -eq '`' -or $path[0] -eq [char]39) { $quote = [string]$path[0]; $path = $path.Trim($path[0]) }
+      $names = @($path.TrimEnd('\', '/', ':', ',', '.', ';', ')', ']', [char]39) -split '[\\/]+' | Where-Object { $_ })
+      if ($names.Count -eq 1 -and ($path.StartsWith('\\') -or $path.StartsWith('//'))) { return $quote + '<host>' + $quote }
+      $quote + '<folder>\' + $names[-1] + $quote }
+  # Quoted paths first: a quote mark followed by a letter does not close one.
+  $t = [regex]::Replace($t, '([`"''])(?:[A-Za-z]:[\\/]|\\\\|//|/|~[\\/])(?:(?!\1(?![A-Za-z]))[^\r\n]){0,1024}\1', $leaf)
+  # A folder name may hold spaces when a separator follows it.
+  return [regex]::Replace($t, '(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]+|(?<![A-Za-z0-9:/\\.>_-])(?:(?:\\\\+|//)(?=[^\\/\s"''`<>|])|/(?=[^\s/\"''`<>|:]+/)|~[\\/]))(?:[^\\/\r\n"`<>|:]*[^\\/\r\n"`<>|:\s][\\/]+)*[^\s"`<>|]*', $leaf)
+}
+
+$repo = Split-Path -Parent $PSScriptRoot
+$failLog = Join-Path $repo '.localm-setup-failure.log'
+if (Test-Path -LiteralPath $failLog) {
+  try {
+    $failed = (Scrub (Shorten-SetupOutput (Read-Log $failLog) $repo)).Trim()
+    $room = [Math]::Max(1000, 59300 - $body.Length)
+    if ($failed.Length -gt $room) { $failed = "(The beginning was cut to fit.)`n" + $failed.Substring($failed.Length - $room) }
+  } catch {
+    $failed = 'The output of the failed step was left out because it could not be read or cleaned.'
+  }
+  # The title and the detail can name the same servers and folders.
+  try {
+    $clean = Shorten-SetupOutput $summary $repo (Read-Log $failLog)
+  } catch { $clean = 'localm would not start' }
+  $body = $body.Replace("# localm bug report: $summary`n", "# localm bug report: $clean`n")
+  $summary = $clean
+  if ($detail) {
+    try { $body = $body.Replace("## What happened`n$detail`n", "## What happened`n" + (Shorten-SetupOutput $detail $repo (Read-Log $failLog)) + "`n") }
+    catch { $body = $body.Replace("## What happened`n$detail`n", "## What happened`nThe description was left out because it could not be cleaned.`n") }
+  }
+  $body = $body.Replace("## How it was filed", "## What the failed step printed`n$fence`n" + $failed + "`n$fence`n`n## How it was filed")
+}
+
 if ($logPath -and (Test-Path -LiteralPath $logPath)) {
   try {
     $log = Read-Log (Resolve-Path -LiteralPath $logPath).ProviderPath

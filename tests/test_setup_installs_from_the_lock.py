@@ -88,13 +88,13 @@ def test_the_unlocked_install_is_only_the_loud_fallback():
     message that says it is not the locked set; in the window it follows the
     emit of the same message."""
     for text, fallback in (
-        (SETUP_BAT, 'uv pip install -p .venv -e ".[%EXTRAS%]"'),
-        (SETUP_SH, 'uv pip install -p .venv -e ".[${EXTRAS}]"'),
+        (SETUP_BAT, 'set "UVARGS=pip install -p .venv -e ".[%EXTRAS%]""'),
+        (SETUP_SH, '"$@" pip install -p .venv -e ".[${EXTRAS}]"'),
     ):
         first = text.index(fallback)
         head = text[max(0, first - 400):first]
         assert "instead of the locked set" in head, head
-    window = GUI_SRC.index('_run(uv_argv("pip", "install", "-p", ".venv", "-e", f".[{plan.extras}]")')
+    window = GUI_SRC.index('run_uv(["pip", "install", "-p", ".venv", "-e", f".[{plan.extras}]"]')
     assert "instead of the locked set" in GUI_SRC[window - 400:window]
 
 

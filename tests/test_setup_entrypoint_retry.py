@@ -112,6 +112,9 @@ def _run_install_block(tmp_path: Path, *, call_specs: dict[int, tuple[int, bool]
         # extracted block calls the journal helpers, which this synthetic script
         # does not need to exercise.
         'step_begin() { :; }\nstep_done() { :; }\n'
+        # The install runs uv through setup.sh's uv_step; here it is uv alone
+        # (test_setup_step_retry.py drives the real one).
+        'resume_reinstall() { :; }\nuv_step() { shift 2; uv "$@"; }\n'
         + _heartbeat_functions()
         + _install_block()
         # LOCALM_BIN_OK is set at the tail of the extracted block (right before
@@ -210,7 +213,7 @@ def test_retry_install_is_guarded_in_source():
     reads `-e ".[${EXTRAS}]"` at both call sites, never the resolved value.
     """
     block = _install_block()
-    needle = "  install_localm_packages || true"
+    needle = "  install_localm_packages uv || true"
     retry_line = block[block.index(needle):].split("\n", 1)[0]
     assert "||" in retry_line, "the retry install must be guarded (e.g. `|| true`)"
 

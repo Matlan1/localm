@@ -1037,7 +1037,8 @@ def test_the_new_environment_ends_it_in_every_setup(inst, monkeypatch):
     done = 'localm\\update_mechanism setup-done . || echo  [^^!] Setup goes on.'
     assert bat.index(":install_ok") < bat.index(
         'if defined LEFTUPDATE ".venv\\Scripts\\python.exe" -I -S ' + done) < bat.index("call :step_done install-localm")
-    assert sh.index('elif [ "$LEFTUPDATE" = 1 ]') < sh.index("install_localm_packages || {") < sh.index(
+    assert sh.index('elif [ "$LEFTUPDATE" = 1 ]') < sh.index(
+        'install_localm_packages uv_step "Installing localm" offer || {') < sh.index(
         'if [ "${LEFTUPDATE:-0}" = 1 ]; then\n  .venv/bin/python -I -S localm/update_mechanism setup-done . \\\n'
         '    || say "  [!] Setup goes on.') < sh.index("step_done install-localm")
     gui = runpy.run_path(str(REPO / "installer" / "gui.py"), run_name="gui")
