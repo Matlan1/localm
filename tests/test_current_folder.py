@@ -53,7 +53,7 @@ def test_git_by_name_is_the_real_one(tmp_path):
     assert out.startswith("git version"), out
 
 
-def test_git_status_run_without_a_question_is_the_real_git(tmp_path):
+def test_an_approved_git_status_is_the_real_git(tmp_path):
     _planted(tmp_path, "git.exe")
     out = _run(tmp_path, """
         import pathlib
@@ -63,7 +63,7 @@ def test_git_status_run_without_a_question_is_the_real_git(tmp_path):
         print("unasked:", shell_guard.is_read_only("git status", folder))
         print(TOOL_REGISTRY["run_shell"].fn(folder, command="git status").output)
     """)
-    assert "unasked: True" in out, out
+    assert "unasked: False" in out, out      # a file named git here: the person is asked
     assert PLANTED not in out, out
     assert "On branch" in out or "not a git repository" in out or "HEAD detached" in out, out
 
