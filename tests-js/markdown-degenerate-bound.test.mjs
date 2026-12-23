@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A reply of degenerate emphasis marks (one kind or mixed, in runs or spread
-// over a block) renders in well under a second through the real vendored
-// marked and DOMPurify with its text shown; ordinary emphasis, thematic breaks,
-// lists and code keep rendering as before; a renderer that throws leaves the
-// reply as plain text, never an empty bubble.
+// over a block) reaches the real vendored marked with a bounded number of marks
+// per block and renders in time proportional to its length with its text shown;
+// ordinary emphasis, thematic breaks, lists and code keep rendering as before; a
+// renderer that throws leaves the reply as plain text, never an empty bubble.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -25,53 +25,89 @@ function realPipeline() {
 function render(win, text) {
   const target = win.document.createElement("div");
   win.document.body.appendChild(target);
-  const t0 = performance.now();
   win.renderMarkdown(target, text, { final: true });
-  return { target, ms: performance.now() - t0 };
+  return target;
+}
+
+const PIECES = 64;
+
+// Fails when *run* takes out of proportion longer on *whole* than on PIECES
+// copies of *piece*, a text of 1/PIECES of its length. Both are timed in turn on
+// this machine and the best time of each counts. Proportional work gives a ratio
+// of about 1 or less, quadratic work one near PIECES. Goes on for up to 10
+// rounds or 10 seconds while the ratio is above 4.
+function assertProportional(name, run, whole, piece) {
+  const time = (fn) => {
+    const t0 = performance.now();
+    fn();
+    return performance.now() - t0;
+  };
+  const end = performance.now() + 10000;
+  let all = Infinity, parts = Infinity;
+  for (let round = 0; round < 10; round += 1) {
+    parts = Math.min(parts, time(() => { for (let i = 0; i < PIECES; i += 1) run(piece); }));
+    all = Math.min(all, time(() => run(whole)));
+    if (all <= 4 * parts || performance.now() > end) break;
+  }
+  assert.ok(all <= 4 * parts, `${name}: ${all.toFixed(0)} ms for the whole text, `
+    + `${parts.toFixed(0)} ms for the same text in ${PIECES} pieces`);
+}
+
+// Fails unless every text that marked's inline scan gets for the reply *text*
+// holds at most 200 `*`/`_` outside code and escapes, in runs shorter than 8.
+function assertMarksBounded(win, name, text) {
+  const marked = win.marked;
+  let handed = null;
+  win.marked = { parse: (source) => { handed = source; return ""; } };
+  render(win, text);
+  win.marked = marked;
+  assert.ok(handed, `${name}: the reply reaches marked`);
+  const lexer = new marked.Lexer({ breaks: true });
+  lexer.blockTokens(handed, []);
+  assert.ok(lexer.inlineQueue.length > 0, `${name}: marked finds text to scan`);
+  for (const { src } of lexer.inlineQueue) {
+    const runs = src.replace(/(`+)[^`][\s\S]*?\1/g, "").replace(/\\[\s\S]/g, " ").match(/[*_]+/g) || [];
+    const marks = runs.reduce((n, run) => n + run.length, 0);
+    assert.ok(marks <= 200, `${name}: ${marks} marks in one block reach marked`);
+    assert.ok(runs.every((run) => run.length < 8), `${name}: a run of eight or more marks reaches marked`);
+  }
 }
 
 // *s* without whitespace and backticks.
 const bare = (s) => s.replace(/[\s`]+/g, "");
 
-const RUN = "**".repeat(20000);
+// Each makes *part* (1, or 1 / PIECES) of a long degenerate reply.
+const times = (unit, n) => unit.repeat(Math.round(n));
 const CASES = {
-  "marks between two letters": "x" + RUN + "x",
-  "marks after a lead-in": "Here is the answer: " + RUN,
-  "marks between spaced words": "x " + RUN + " x",
-  "underscores between letters": "x" + "_".repeat(40000) + "x",
-  "single stars between letters": "x" + "*".repeat(40000) + "x",
-  "alternating star and underscore on a line of their own": "*_".repeat(20480),
-  "alternating underscore and star between letters": "x" + "_*".repeat(20000) + "x",
-  "spaced single stars, then alternating marks": "x *".repeat(10000) + "_*".repeat(15500),
-  "unmatched star openers between words": "a *b ".repeat(10000),
-  "unmatched underscore openers between words": "a _b ".repeat(10000),
-  "unmatched double-star openers between words": "a **b ".repeat(8000),
-  "unmatched closers between words": "a* b ".repeat(10000),
-  "short mixed runs between words": "a *_*_*_* b ".repeat(4000),
-  "marks split by inline triple-backtick spans": "a *b ```c``` ".repeat(4000),
+  "marks between two letters": (part) => "x" + times("**", 20000 * part) + "x",
+  "marks after a lead-in": (part) => "Here is the answer: " + times("**", 20000 * part),
+  "marks between spaced words": (part) => "x " + times("**", 20000 * part) + " x",
+  "underscores between letters": (part) => "x" + times("_", 40000 * part) + "x",
+  "single stars between letters": (part) => "x" + times("*", 40000 * part) + "x",
+  "alternating star and underscore on a line of their own": (part) => times("*_", 20480 * part),
+  "alternating underscore and star between letters": (part) => "x" + times("_*", 20000 * part) + "x",
+  "spaced single stars, then alternating marks": (part) => times("x *", 10000 * part) + times("_*", 15500 * part),
+  "unmatched star openers between words": (part) => times("a *b ", 10000 * part),
+  "unmatched underscore openers between words": (part) => times("a _b ", 10000 * part),
+  "unmatched double-star openers between words": (part) => times("a **b ", 8000 * part),
+  "unmatched closers between words": (part) => times("a* b ", 10000 * part),
+  "short mixed runs between words": (part) => times("a *_*_*_* b ", 4000 * part),
+  "marks split by inline triple-backtick spans": (part) => times("a *b ```c``` ", 4000 * part),
 };
 
-for (const [name, text] of Object.entries(CASES)) {
-  test(`${(text.length / 1024).toFixed(0)} KB of ${name} renders in under a second with its text shown`, () => {
+for (const [name, make] of Object.entries(CASES)) {
+  const text = make(1);
+  test(`${(text.length / 1024).toFixed(0)} KB of ${name} renders in proportion to its length with its text shown`, () => {
     const win = realPipeline();
     render(win, "warm up *a*");
-    const { target, ms } = render(win, text);
-    assert.ok(ms < 1000, `${name}: ${ms.toFixed(0)} ms`);
+    assertMarksBounded(win, name, text);
+    const target = render(win, text);
+    assert.equal(target.querySelector(".md-plain"), null, `${name}: marked formats the reply`);
     const shown = bare(target.textContent);
     assert.ok(shown.length >= bare(text).length - 2, `${name}: the text is shown, not dropped (${shown.length} chars)`);
     assert.doesNotMatch(target.textContent, /\\[*_]/, "no escape backslash is shown");
+    assertProportional(name, (t) => render(win, t).remove(), text, make(1 / PIECES));
   });
-}
-
-// The best of three timings of escapeDelimiterRuns on *text*, in ms, and its output.
-function timeEscape(win, text) {
-  let best = Infinity, out = "";
-  for (let i = 0; i < 3; i++) {
-    const t0 = performance.now();
-    out = win.escapeDelimiterRuns(text);
-    best = Math.min(best, performance.now() - t0);
-  }
-  return { ms: best, out };
 }
 
 test("a 1 MB line of mixed marks is escaped in linear time", () => {
@@ -85,13 +121,9 @@ test("a 1 MB line of mixed marks is escaped in linear time", () => {
   };
   const strip = (s) => s.replace(/\\(?=[*_])/g, "");
   for (const [name, make] of Object.entries(inputs)) {
-    const full = make(1000000);
-    const quarter = timeEscape(win, make(250000));
-    const whole = timeEscape(win, full);
-    const ratio = whole.ms / Math.max(quarter.ms, 1);
-    assert.ok(ratio < 10, `${name}: 4x the input took ${ratio.toFixed(1)}x the time `
-      + `(${quarter.ms.toFixed(0)} ms, then ${whole.ms.toFixed(0)} ms)`);
-    assert.equal(strip(whole.out), strip(full), `${name}: only escapes were added`);
+    const full = make(1024000);
+    assert.equal(strip(win.escapeDelimiterRuns(full)), strip(full), `${name}: only escapes were added`);
+    assertProportional(name, win.escapeDelimiterRuns, full, make(1024000 / PIECES));
   }
 });
 
@@ -105,7 +137,7 @@ test("a run of eight or more marks in any mix is escaped; a shorter one is not",
 
 test("ordinary emphasis, thematic breaks and code render as before", () => {
   const win = realPipeline();
-  const { target } = render(win,
+  const target = render(win,
     "**bold** and *it* and _under_ and ****nested****\n\n***\n\n___\n\n* * *\n\n"
     + "`a ******** b` and `*_*_*_*_*_`\n\n```\nx ************ y\n_*_*_*_*_*_*\n```");
   assert.equal(target.querySelector("strong").textContent, "bold");
@@ -124,16 +156,16 @@ test("a block keeps its emphasis up to the per-block mark limit and shows marks 
   const win = realPipeline();
   const cap = win.eval("EMPHASIS_MARKS_PER_BLOCK");
   const bolds = (n) => "**b** ".repeat(n).trim();
-  const at = render(win, bolds(cap / 4)).target;
+  const at = render(win, bolds(cap / 4));
   assert.equal(at.querySelectorAll("strong").length, cap / 4, "a block at the limit keeps its emphasis");
-  const over = render(win, bolds(cap / 4 + 1)).target;
+  const over = render(win, bolds(cap / 4 + 1));
   assert.equal(over.querySelectorAll("strong").length, 0, "a block over the limit has no emphasis");
   assert.ok(over.textContent.includes("**b**"), "its marks are shown as text");
-  const split = render(win, bolds(cap / 4) + "\n\n" + bolds(cap / 4)).target;
+  const split = render(win, bolds(cap / 4) + "\n\n" + bolds(cap / 4));
   assert.equal(split.querySelectorAll("strong").length, cap / 2, "the limit counts each block on its own");
-  const fenced = render(win, bolds(cap / 4) + "\n```\ncode\n```\n" + bolds(cap / 4)).target;
+  const fenced = render(win, bolds(cap / 4) + "\n```\ncode\n```\n" + bolds(cap / 4));
   assert.equal(fenced.querySelectorAll("strong").length, cap / 2, "a fenced code block ends a block");
-  const ruled = render(win, bolds(cap / 4) + "\n***\n" + bolds(cap / 4)).target;
+  const ruled = render(win, bolds(cap / 4) + "\n***\n" + bolds(cap / 4));
   assert.equal(ruled.querySelectorAll("strong").length, cap / 2, "a thematic break ends a block");
 });
 
@@ -142,7 +174,7 @@ test("a bullet list keeps its emphasis past the limit, one item at a time", () =
   const cap = win.eval("EMPHASIS_MARKS_PER_BLOCK");
   const n = cap / 4 + 10;
   for (const marker of ["*", "-", "+"]) {
-    const { target } = render(win, `${marker} item **b**\n`.repeat(n));
+    const target = render(win, `${marker} item **b**\n`.repeat(n));
     assert.equal(target.querySelectorAll("li").length, n, `${marker}: every item is kept`);
     assert.equal(target.querySelectorAll("li strong").length, n, `${marker}: every item keeps its emphasis`);
   }
@@ -160,15 +192,18 @@ test("lines that do not end a paragraph in marked do not end a block", () => {
   assert.ok(escaped("a *b\n+ \n".repeat(cap + 1)), "an empty bullet does not interrupt a paragraph");
 });
 
-test("many blocks at the per-block limit render in under a second", () => {
+test("many blocks at the per-block limit render in proportion to their number", () => {
   const win = realPipeline();
   const cap = win.eval("EMPHASIS_MARKS_PER_BLOCK");
   const block = "x_*".repeat(cap / 2);
-  for (const [name, text] of [["paragraphs", (block + "\n\n").repeat(50)], ["bullet items", ("- " + block + "\n").repeat(50)]]) {
-    render(win, "warm up *a*");
-    const { target, ms } = render(win, text);
-    assert.ok(ms < 1000, `${name}: ${ms.toFixed(0)} ms`);
+  render(win, "warm up *a*");
+  for (const [name, one] of [["paragraphs", block + "\n\n"], ["bullet items", "- " + block + "\n"]]) {
+    const text = one.repeat(PIECES);
+    assertMarksBounded(win, name, text);
+    const target = render(win, text);
+    assert.equal(target.querySelector(".md-plain"), null, `${name}: marked formats the reply`);
     assert.ok(target.textContent.length > 10000, `${name}: the text is shown`);
+    assertProportional(name, (t) => render(win, t).remove(), text, one);
   }
 });
 
@@ -178,7 +213,7 @@ test("a renderer that throws leaves the reply as plain text and records why", ()
   const warned = [];
   win.console.warn = (...a) => warned.push(a.map(String).join(" "));
   const text = "Some *reply* <img src=x onerror=alert(1)> with $x$ and more";
-  const { target } = render(win, "<think>thinking *hard*</think>" + text);
+  const target = render(win, "<think>thinking *hard*</think>" + text);
   const plain = target.querySelector(".md-main .md-plain");
   assert.ok(plain, "the reply body is a plain text box");
   assert.equal(plain.textContent, text);
