@@ -1123,7 +1123,8 @@ Six things the table cannot express, and each of them matters:
 - **`fetch_url`, `web_search`, and `browser_navigate`/`browser_click`/`browser_fill`
   follow the network policy, not this column.** They confirm when `net_mode` is
   `ask` (the default), auto-approve included, and run without asking when it is
-  `allow`. An unattended run, which cannot confirm, denies them under `ask` unless
+  `allow`; the first `web_search` asks in both while no search services are chosen
+  ([network.md](network.md#choosing-the-services)). An unattended run, which cannot confirm, denies them under `ask` unless
   `--allow-network` or the `coder_unattended_network` setting allows them (`git_push`
   too). `git_push` is refused when `net_mode` is `off`, and it refuses a remote or branch that begins
   with `-`. See [network.md](network.md).

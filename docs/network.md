@@ -213,7 +213,7 @@ search services of other companies. They need no account:
 |---|---|---|---|
 | `parallel` | Parallel | 1st | no |
 | `keenable` | Keenable (personal use only) | 2nd | `keenable_api_key` |
-| `exa` | Exa | 3rd | `exa_api_key` |
+| `exa` | Exa, page addresses only | 3rd | `exa_api_key` |
 | `you` | You.com | 4th | no |
 | `tavily` | Tavily | only with a key | `tavily_api_key`, needed |
 | `brave` | Brave, page addresses only | only with a key | `brave_search_api_key`, needed |
@@ -242,8 +242,11 @@ localm config web_search_services ""                # no choice made
 ```
 
 Until a choice is made, scheduled jobs and the HTTP API search only Wikipedia,
-and say so. The chat window asks before the first search instead; "Allow"
-there saves all services that need no account, "Only Wikipedia" saves that.
+and say so. The chat window and an attended coder ask before the first search
+instead, also when `net_mode` is `allow` or the coder approves calls by itself;
+"Allow" there saves all services that need no account, "Only Wikipedia" saves
+that, and "Deny" saves nothing. The same list has ticks under Settings > Server
+& network > Search services.
 
 A key is saved in an owner-only file, not in `config.json`, and is sent only to
 its own service. Give the command without a value to type the key unseen:
@@ -276,10 +279,11 @@ localm process. A search that no service answered is not run a second time.
 Wikipedia is searched in the interface language, then in English, German,
 Spanish and French until one has results, one request at a time.
 
-Brave is used to find pages only. localm drops the titles and descriptions it
-sends, reads up to five of the pages itself and leaves out every page it did
+Exa and Brave are used to find pages only. localm drops the titles and texts
+they send, reads up to five of the pages itself and leaves out every page it did
 not read, address included. When none can be read, the next service is asked.
-`POST /api/web/search` reads no pages and therefore skips Brave.
+`POST /api/web/search` reads no pages: it skips Brave, and results from Exa have
+an address but no title or text.
 
 Where localm cannot read a page, text that the search service sent for it
 stands in, unless the domain lists refuse that page's address. The
@@ -325,7 +329,8 @@ itself).
    result pages, shows the evidence as a dimmed "Web" message in the
    conversation (with its grounding label), and the model answers from it,
    citing the source IDs. The command itself is the consent for that search
-   and its page reads, so it works with the toggle off; `net_mode=off`, the
+   and its page reads, so it works with the toggle off (while no search services
+   are chosen, it asks which ones may get the words); `net_mode=off`, the
    domain lists and the private-address guard still apply. When no page could
    be read, the message is labelled snippet-only and a notice says so.
 2. **The "Web access" toggle** (parameters drawer) - lets the *model* decide.
@@ -344,7 +349,10 @@ itself).
 
 `web_search` and `fetch_url` appear in the coder's toolset automatically.
 In `ask` mode each request shows an approval (the GUI approval card displays
-the exact URL or query). In privacy mode, every requested URL/query, every
+the exact URL or query). While no search services are chosen, the first
+`web_search` asks who may get the search words, in every mode except `off`; at
+the terminal the answers are `y` (search the web), `w` (only Wikipedia) and `n`
+(answer without searching). In privacy mode, every requested URL/query, every
 GitHub or Stack Exchange content endpoint contacted for it, and the address
 a page was actually read from when it differs, are also echoed to
 stderr (`[localm privacy] fetch_url: …`) so the session leaves a
