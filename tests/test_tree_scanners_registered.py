@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._one_scan import run_checks
 from tests._tree_walks import script_names, tree_walks
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -38,11 +39,8 @@ def selector():
     return _selector()
 
 
-@pytest.fixture(scope="module")
-def found(selector) -> dict[str, str]:
+def _scan(graph) -> dict[str, str]:
     """{test file: how it walks the checkout} over the real tree."""
-    graph = selector.Graph()
-
     def text(rel: str) -> str:
         return (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace")
 
@@ -68,35 +66,41 @@ def found(selector) -> dict[str, str]:
     return out
 
 
-def test_every_test_file_that_walks_the_checkout_is_known_to_the_selector(selector, found):
-    unknown = {t: why for t, why in found.items()
-               if t not in selector._TREE_SCANNERS and t not in selector._NOT_TREE_SCANNERS}
-    assert unknown == {}, (
-        "these test files walk a folder of the checkout but are in neither "
-        "_TREE_SCANNERS (with the patterns of what they read) nor _NOT_TREE_SCANNERS "
-        f"(with how their result does not depend on it) in scripts/affected_tests.py: {unknown}")
+def test_the_registry_matches_the_walks_of_the_checkout(selector):
+    """Every check that needs the scan of all test files, on one scan."""
+    graph = selector.Graph()
+    found = _scan(graph)
 
+    def every_test_file_that_walks_the_checkout_is_known_to_the_selector():
+        unknown = {t: why for t, why in found.items()
+                   if t not in selector._TREE_SCANNERS and t not in selector._NOT_TREE_SCANNERS}
+        assert unknown == {}, (
+            "these test files walk a folder of the checkout but are in neither "
+            "_TREE_SCANNERS (with the patterns of what they read) nor _NOT_TREE_SCANNERS "
+            f"(with how their result does not depend on it) in scripts/affected_tests.py: {unknown}")
 
-def test_every_exempt_file_still_walks_the_checkout(selector, found):
-    assert sorted(set(selector._NOT_TREE_SCANNERS) - set(found)) == []
+    def every_exempt_file_still_walks_the_checkout():
+        assert sorted(set(selector._NOT_TREE_SCANNERS) - set(found)) == []
 
+    def every_registered_scanner_is_found_by_the_detector():
+        assert sorted(set(selector._TREE_SCANNERS) - set(found)) == []
 
-def test_every_registered_scanner_is_found_by_the_detector(selector, found):
-    assert sorted(set(selector._TREE_SCANNERS) - set(found)) == []
+    def every_exempt_file_is_a_test_file():
+        assert sorted(set(selector._NOT_TREE_SCANNERS) - set(graph.test_files)) == []
+
+    def the_scans_that_went_unselected_are_found():
+        for rel in ("tests/test_outbound_call_sites_contract.py", "tests/test_one_server_switch_path.py"):
+            assert found[rel].endswith(": rglob"), found.get(rel)
+
+    run_checks(every_test_file_that_walks_the_checkout_is_known_to_the_selector,
+               every_exempt_file_still_walks_the_checkout,
+               every_registered_scanner_is_found_by_the_detector,
+               every_exempt_file_is_a_test_file,
+               the_scans_that_went_unselected_are_found)
 
 
 def test_no_test_file_is_both_a_scanner_and_exempt(selector):
     assert sorted(set(selector._TREE_SCANNERS) & set(selector._NOT_TREE_SCANNERS)) == []
-
-
-def test_every_exempt_file_is_a_test_file(selector):
-    graph = selector.Graph()
-    assert sorted(set(selector._NOT_TREE_SCANNERS) - set(graph.test_files)) == []
-
-
-def test_the_scans_that_went_unselected_are_found(found):
-    for rel in ("tests/test_outbound_call_sites_contract.py", "tests/test_one_server_switch_path.py"):
-        assert found[rel].endswith(": rglob"), found.get(rel)
 
 
 def _walks(source: str) -> list[str]:

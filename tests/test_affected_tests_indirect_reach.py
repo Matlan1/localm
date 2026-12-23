@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._one_scan import run_checks
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = REPO_ROOT / "scripts" / "affected_tests.py"
 _GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -174,30 +176,33 @@ def test_a_changed_module_is_never_left_out(repo):
 #  The real tree                                                              #
 # --------------------------------------------------------------------------- #
 
-@pytest.fixture(scope="module")
-def real():
+def test_the_real_tree_keeps_its_narrow_paths():
+    """One graph of the real tree for every check below."""
     mod = _load()
-    return mod, mod.Graph()
+    graph = mod.Graph()
 
+    def a_protocol_change_selects_the_test_posting_to_its_route():
+        selected = mod.select(["localm/inference/protocol.py"], graph)
+        assert ("names route /v1/chat/completions of localm.inference.routes.chat, which imports "
+                "localm.inference.protocol") in selected["tests/test_rag_reembed.py"]
 
-def test_real_tree_a_protocol_change_selects_the_test_posting_to_its_route(real):
-    mod, graph = real
-    selected = mod.select(["localm/inference/protocol.py"], graph)
-    assert ("names route /v1/chat/completions of localm.inference.routes.chat, which imports "
-            "localm.inference.protocol") in selected["tests/test_rag_reembed.py"]
+    def _leaves_config_out(changed: list[str], test: str, *via: str):
+        held: dict[str, float] = {}
+        selected = mod.select(changed, graph, depth=1, max_share=0.25, held=held)
+        assert "localm.config" in held
+        assert any(reason in selected[test] for reason in via), selected[test]
+        assert len(selected) / len(graph.test_files) <= 0.25
 
+    def a_memory_store_and_storekit_change_leaves_config_out_and_keeps_the_narrow_paths():
+        _leaves_config_out(["localm/memory/store.py", "localm/storekit.py"],
+                           "tests/test_cli_setup_embeddings_msg.py",
+                           "imports localm.cli.maintenance (1 hop(s) from a change)")
 
-@pytest.mark.parametrize(("changed", "test", "via"), [
-    (["localm/memory/store.py", "localm/storekit.py"], "tests/test_cli_setup_embeddings_msg.py",
-     ("imports localm.cli.maintenance (1 hop(s) from a change)",)),
-    (["localm/storekit.py"], "tests/test_auth_keystore_cross_process.py",
-     ("imports localm.auth (1 hop(s) from a change)",
-      "imports localm.model_source_credentials (1 hop(s) from a change)")),
-])
-def test_real_tree_a_storekit_change_leaves_config_out_and_keeps_the_narrow_paths(real, changed, test, via):
-    mod, graph = real
-    held: dict[str, float] = {}
-    selected = mod.select(changed, graph, depth=1, max_share=0.25, held=held)
-    assert "localm.config" in held
-    assert any(reason in selected[test] for reason in via), selected[test]
-    assert len(selected) / len(graph.test_files) <= 0.25
+    def a_storekit_change_leaves_config_out_and_keeps_the_narrow_paths():
+        _leaves_config_out(["localm/storekit.py"], "tests/test_auth_keystore_cross_process.py",
+                           "imports localm.auth (1 hop(s) from a change)",
+                           "imports localm.model_source_credentials (1 hop(s) from a change)")
+
+    run_checks(a_protocol_change_selects_the_test_posting_to_its_route,
+               a_memory_store_and_storekit_change_leaves_config_out_and_keeps_the_narrow_paths,
+               a_storekit_change_leaves_config_out_and_keeps_the_narrow_paths)

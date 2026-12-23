@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import socket
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -36,7 +37,8 @@ BODY = b"G" * 4000
 
 @pytest.fixture()
 def home(tmp_path, monkeypatch):
-    """A data folder whose models folder the pull code uses."""
+    """A data folder whose models folder the pull code uses. A connection to
+    another machine is refused and fails the test."""
     models = tmp_path / "home" / "models"
     models.mkdir(parents=True)
     monkeypatch.setattr(mm, "MODELS_DIR", models)
@@ -49,7 +51,17 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0))])
     monkeypatch.setenv("LOCALM_NET_MODE", "allow")
-    return models
+    tried = []
+    connect = socket.socket.connect
+
+    def local_only(self, address):
+        if isinstance(address, tuple) and not str(address[0]).startswith(("127.", "::1")):
+            tried.append(address)
+            raise ConnectionRefusedError(f"this test connects to {address}")
+        return connect(self, address)
+    monkeypatch.setattr(socket.socket, "connect", local_only)
+    yield models
+    assert tried == [], "these tests reach no other machine"
 
 
 def _resp(status, body: bytes, total=None):
@@ -237,6 +249,7 @@ def _fake_hf_head(monkeypatch, size: int, etag: str):
     head = MagicMock(status_code=200, headers={"content-length": str(size)})
     head.history = [first]
     monkeypatch.setattr("localm.model_manager.pull._policy_head", lambda *a, **kw: head)
+    monkeypatch.setattr("localm.model_manager.pull._hf_repo_files", lambda repo_id: None)
 
 
 def _hf_temp(base: Path, rel: str, etag: str, data: bytes, owner_pid: int, start) -> Path:

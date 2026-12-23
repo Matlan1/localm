@@ -30,6 +30,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._one_scan import run_checks
+
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -485,22 +487,58 @@ def register(app):
 #  4. THE REAL TREE - the recurrence guard                                     #
 # --------------------------------------------------------------------------- #
 
-def test_the_real_tree_has_no_unoffloaded_blocking_route():
+def test_the_real_tree_passes_the_gate():
     """The gate. A new `async def` handler that reaches a network call or a
-    lock held across a model load fails HERE.
+    lock held across a model load fails HERE, in
+    no_unoffloaded_blocking_route; the other checks say that the sweep still
+    sees what it must. All of them read one sweep of the tree.
 
     An exception is landed by adding an entry to ALLOWED in the script."""
     mod = _load()
-    rows = mod._shortest(mod.Analyzer(REPO).findings())
-    gating = [f for f in rows if f.gating]
-    # Built eagerly, not as a lazy expression after the comma, so the message
-    # names the call chain rather than only the route.
-    report = []
-    for f in gating:
-        report.append("%s blocks the event loop via %s (%s)"
-                      % (f.route, f.sink, f.sink_at))
-        report.extend("      " + step for step in f.chain)
-    assert not gating, "\n".join(report)
+    analyzer = mod.Analyzer(REPO)
+    findings = analyzer.findings()
+
+    def no_unoffloaded_blocking_route():
+        gating = [f for f in mod._shortest(findings) if f.gating]
+        # Built eagerly, not as a lazy expression after the comma, so the message
+        # names the call chain rather than only the route.
+        report = []
+        for f in gating:
+            report.append("%s blocks the event loop via %s (%s)"
+                          % (f.route, f.sink, f.sink_at))
+            report.extend("      " + step for step in f.chain)
+        assert not gating, "\n".join(report)
+
+    def every_file_parses():
+        """The gate above is only meaningful if every file was actually read."""
+        assert analyzer.unparseable == []
+
+    def the_worked_examples_are_still_recognised_shapes():
+        """A guard against the gate passing for the WRONG reason - an analyzer that
+        stopped seeing these routes at all would also report zero findings. Both
+        are now offloaded, so they must be KNOWN as routes and CLEAN as findings."""
+        routes = {m + " " + p
+                  for mod_ in analyzer.mods.values() for _q, m, p in mod_.routes}
+        assert "POST /api/embedding/warmup" in routes
+        assert "GET /api/image-proxy" in routes
+        assert "GET /api/rag/embedding" in routes
+        blocked = {f.route for f in findings if f.gating}
+        assert blocked.isdisjoint(
+            {"POST /api/embedding/warmup", "GET /api/image-proxy",
+             "GET /api/rag/embedding"})
+
+    def the_embedder_load_lock_is_classified_unbounded():
+        """The classification the whole report rests on. embedder._LOCK is held
+        across an IsolatedEmbedder construction - a process spawn plus a native
+        load, ceiling 300s - and if that stopped being computed as UNBOUNDED the
+        gate would silently stop covering the defect it was built for."""
+        kind = analyzer.lock_kind.get("localm.inference.embedder._LOCK")
+        assert kind is not None, "embedder._LOCK was not classified at all"
+        assert kind[0] == "unbounded", kind
+
+    run_checks(no_unoffloaded_blocking_route, every_file_parses,
+               the_worked_examples_are_still_recognised_shapes,
+               the_embedder_load_lock_is_classified_unbounded)
 
 
 def test_an_unparseable_file_is_surfaced_and_fails_the_gate(tmp_path):
@@ -525,37 +563,3 @@ def register(app):
     assert mod.main(["--gate", "--root", str(root)]) == 1
 
 
-def test_the_real_tree_parses_completely():
-    """The gate above is only meaningful if every file was actually read."""
-    mod = _load()
-    analyzer = mod.Analyzer(REPO)
-    assert analyzer.unparseable == []
-
-
-def test_the_two_worked_examples_are_still_recognised_shapes():
-    """A guard against the gate passing for the WRONG reason - an analyzer that
-    stopped seeing these routes at all would also report zero findings. Both
-    are now offloaded, so they must be KNOWN as routes and CLEAN as findings."""
-    mod = _load()
-    analyzer = mod.Analyzer(REPO)
-    routes = {m + " " + p
-              for mod_ in analyzer.mods.values() for _q, m, p in mod_.routes}
-    assert "POST /api/embedding/warmup" in routes
-    assert "GET /api/image-proxy" in routes
-    assert "GET /api/rag/embedding" in routes
-    blocked = {f.route for f in analyzer.findings() if f.gating}
-    assert blocked.isdisjoint(
-        {"POST /api/embedding/warmup", "GET /api/image-proxy",
-         "GET /api/rag/embedding"})
-
-
-def test_the_embedder_load_lock_is_classified_unbounded():
-    """The classification the whole report rests on. embedder._LOCK is held
-    across an IsolatedEmbedder construction - a process spawn plus a native
-    load, ceiling 300s - and if that stopped being computed as UNBOUNDED the
-    gate would silently stop covering the defect it was built for."""
-    mod = _load()
-    analyzer = mod.Analyzer(REPO)
-    kind = analyzer.lock_kind.get("localm.inference.embedder._LOCK")
-    assert kind is not None, "embedder._LOCK was not classified at all"
-    assert kind[0] == "unbounded", kind
