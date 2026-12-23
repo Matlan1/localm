@@ -2497,7 +2497,9 @@ export function renderNavGroup(slot, groupKey, members) {
   const wrap = el("div", "nav-group");
   const parent = el("button", "nav-group-parent" + (open ? " open" : ""));
   parent.appendChild(iconEl(group.icon, "nav-ic"));
-  parent.appendChild(document.createTextNode(t(group.label)));
+  const name = el("span", "", t(group.label));
+  name.dataset.i18n = group.label;
+  parent.appendChild(name);
   const children = el("div", "nav-children");
   children.style.display = open ? "block" : "none";
   parent.onclick = () => {

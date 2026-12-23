@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
+import { giveCatalog } from "./catalog.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BROWSER_JS = join(HERE, "..", "localm", "plugins", "builtin", "browser",
@@ -20,6 +21,7 @@ function makeEnv(route) {
     `<!DOCTYPE html><html><body><main id="main"></main></body></html>`,
     { url: "http://localhost:8642/" });
   const win = dom.window;
+  giveCatalog(win);
   const calls = [];
   win.fetch = async (url, opts = {}) => {
     const u = String(url);

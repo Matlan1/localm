@@ -22,23 +22,29 @@ const API = "/api/jobs";
 const RUNNING_POLL_MS = 3000;
 const IDLE_POLL_MS = 10000;
 
-// The page's texts that come from the app's catalogues (app/i18n-en.js). The
-// English here is used where the GUI shell, and with it window.t, is absent.
-const EN = {
-  "jobs.running": "running, {time}",
-  "jobs.stop": "Stop",
-  "jobs.stopping": "Stopping...",
-  "jobs.stopTitle": "Ends this run. The job and its schedule stay.",
-  "jobs.stoppedToast": 'Job "{name}" stopped',
-  "jobs.stoppedStatus": "stopped",
-  "jobs.stoppedResult": "Stopped by hand after {time}. Anything it had already saved stays.",
-  "jobs.busy": '"{name}" is running. Stop it or wait.',
-};
+// --- texts -------------------------------------------------------------------
+// The GUI's translation of key (app/i18n.js, on window through app/main.js).
 function tr(key, params) {
-  if (typeof window !== "undefined" && typeof window.t === "function") {
-    return window.t(key, params);
-  }
-  return EN[key].replace(/\{(\w+)\}/g, (_, name) => (params || {})[name]);
+  return window.t(key, params);
+}
+// The interface language.
+function language() {
+  return typeof window.currentLanguage === "function" ? window.currentLanguage() : "en";
+}
+// Writes key's translation into node and marks it, so a language switch repaints it.
+function i18n(node, key) {
+  node.dataset.i18n = key;
+  node.textContent = tr(key);
+  return node;
+}
+function i18nPlaceholder(node, key) {
+  node.dataset.i18nPlaceholder = key;
+  node.placeholder = tr(key);
+}
+// The three-letter or short name of a weekday, 0 = Sunday.
+function weekdayName(day) {
+  return new Intl.DateTimeFormat(language(), { weekday: "short", timeZone: "UTC" })
+    .format(new Date(Date.UTC(2023, 0, 1 + day)));
 }
 
 // --- tiny DOM helpers (self-contained; app.js's `el` is not in this module's
@@ -61,11 +67,18 @@ const JOB_STATUS_CLASS = {
   skipped: "st-skipped", stopped: "st-stopped", running: "st-running", pending: "st-pending",
   paused: "st-paused",
 };
-function statusPill(status) {
+// The statuses the server reports, by the key that names each.
+const JOB_STATUS_TEXT = {
+  ok: "jobs.statusOk", error: "jobs.statusError", skipped: "jobs.statusSkipped",
+  stopped: "jobs.stoppedStatus",
+};
+function statusText(status) {
   const key = String(status || "").toLowerCase();
-  const cls = JOB_STATUS_CLASS[key];
-  return el("span", "job-state" + (cls ? " " + cls : ""),
-    key === "stopped" ? tr("jobs.stoppedStatus") : status);
+  return JOB_STATUS_TEXT[key] ? tr(JOB_STATUS_TEXT[key]) : status;
+}
+function statusPill(status) {
+  const cls = JOB_STATUS_CLASS[String(status || "").toLowerCase()];
+  return el("span", "job-state" + (cls ? " " + cls : ""), statusText(status));
 }
 
 // A designed empty state, reusing the GUI's shared window.emptyState (icon + text +
@@ -87,13 +100,13 @@ function emptyStateEl(iconName, text, hint) {
 // isolated jsdom unit test loads this module without the GUI shell (no
 // window.iconEl), same blind spot as emptyStateEl above, so the heading still
 // renders on its own without an icon there.
-function cardHead(iconName, cat, tag, text) {
+function cardHead(iconName, cat, tag, key) {
   const head = el("div", "card-head");
   if (typeof window !== "undefined" && typeof window.iconEl === "function") {
     head.appendChild(window.iconEl(iconName, "ic cat-ic " + cat));
   }
   const txt = el("div", "card-head-text");
-  txt.appendChild(el(tag, null, text));
+  txt.appendChild(i18n(el(tag), key));
   head.appendChild(txt);
   return head;
 }
@@ -127,7 +140,7 @@ function confirmDangerous(title, message, confirmLabel, onConfirm) {
   const box = el("div", "jobs-confirm");
   box.setAttribute("role", "dialog");
   box.appendChild(el("p", null, `${title} ${message}`));
-  const cancel = el("button", "secondary", "Cancel");
+  const cancel = el("button", "secondary", tr("common.modal.cancel"));
   cancel.type = "button";
   cancel.onclick = () => box.remove();
   const ok = el("button", "danger", confirmLabel);
@@ -139,12 +152,12 @@ function confirmDangerous(title, message, confirmLabel, onConfirm) {
 
 // --- schedule / time formatting -------------------------------------------
 function fmtSchedule(job) {
-  if (job.schedule_kind === "cron") return `cron: ${job.schedule}`;
+  if (job.schedule_kind === "cron") return tr("jobs.cron", { expression: job.schedule });
   const s = Number(job.schedule) || 0;
-  if (s % 86400 === 0 && s >= 86400) return `every ${s / 86400}d`;
-  if (s % 3600 === 0 && s >= 3600) return `every ${s / 3600}h`;
-  if (s % 60 === 0 && s >= 60) return `every ${s / 60}m`;
-  return `every ${s}s`;
+  if (s % 86400 === 0 && s >= 86400) return tr("jobs.everyDays", { n: s / 86400 });
+  if (s % 3600 === 0 && s >= 3600) return tr("jobs.everyHours", { n: s / 3600 });
+  if (s % 60 === 0 && s >= 60) return tr("jobs.everyMinutes", { n: s / 60 });
+  return tr("jobs.everySeconds", { n: s });
 }
 function fmtDuration(seconds) {
   const s = Math.max(0, Math.round(Number(seconds) || 0));
@@ -153,9 +166,10 @@ function fmtDuration(seconds) {
   return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
 }
 function fmtTime(epoch) {
-  if (!epoch) return "never";
+  if (!epoch) return tr("jobs.never");
   try {
-    return new Date(epoch * 1000).toLocaleString();
+    // English keeps the browser's own date format.
+    return new Date(epoch * 1000).toLocaleString(language() === "en" ? undefined : language());
   } catch {
     return String(epoch);
   }
@@ -183,12 +197,8 @@ export function register(ctx) {
 
   const page = el("div", "page");
   view.replaceChildren(page);
-  page.appendChild(el("h2", null, "Jobs"));
-  page.appendChild(el("div", "sub",
-    "Scheduled recurring tasks. Each job runs a chat or coder prompt, or " +
-    "re-syncs a knowledge collection, on an interval or cron schedule. Runs " +
-    "happen in the background while the server is up; use Run now to trigger " +
-    "one immediately."));
+  page.appendChild(i18n(el("h2"), "plugins.label.jobs"));
+  page.appendChild(i18n(el("div", "sub"), "jobs.intro"));
   const schedWarnEl = el("div", "key-warn");
   schedWarnEl.hidden = true;
   page.appendChild(schedWarnEl);
@@ -197,7 +207,7 @@ export function register(ctx) {
   page.appendChild(buildForm());
   // Jobs list card.
   const listCard = el("div", "card");
-  listCard.appendChild(cardHead("clock", "cat-teal", "h3", "Scheduled jobs"));
+  listCard.appendChild(cardHead("clock", "cat-teal", "h3", "jobs.listTitle"));
   const listEl = el("div", "jobs-list");
   listCard.appendChild(listEl);
   page.appendChild(listCard);
@@ -237,6 +247,17 @@ export function register(ctx) {
   const ownRuns = new Set();
   let pollTimer = null;
   let shownList = "";
+  // Draws the list, or why it could not be read, again.
+  let paintList = null;
+  let schedulerWarning = "";
+  // The job whose results the panel shows: {job, results (null while loading), error}.
+  let shownResults = null;
+
+  function paintWarning() {
+    schedWarnEl.hidden = !schedulerWarning;
+    schedWarnEl.textContent = schedulerWarning
+      ? tr("jobs.schedulerStopped", { warning: schedulerWarning }) : "";
+  }
 
   // Read the list again after a while, as long as the page is in view. A hidden
   // browser tab is not read; the timer keeps waiting for it to come back.
@@ -267,20 +288,22 @@ export function register(ctx) {
       }
       // An unchanged list is not rebuilt.
       const list = JSON.stringify(lastJobs);
+      paintList = () => renderList(lastJobs);
       if (list !== shownList) {
         shownList = list;
-        renderList(lastJobs);
+        paintList();
       }
-      const warning = data && data.scheduler_warning;
-      schedWarnEl.hidden = !warning;
-      schedWarnEl.textContent = warning
-        ? `Scheduled jobs are not running: ${warning}` : "";
+      schedulerWarning = (data && data.scheduler_warning) || "";
+      paintWarning();
     } catch (e) {
       shownList = "";
-      clear(listEl);
-      listEl.appendChild(emptyStateEl("warning", "Could not load jobs", e.message));
-      schedWarnEl.hidden = true;
-      schedWarnEl.textContent = "";
+      paintList = () => {
+        clear(listEl);
+        listEl.appendChild(emptyStateEl("warning", tr("jobs.loadFailed"), e.message));
+      };
+      paintList();
+      schedulerWarning = "";
+      paintWarning();
     }
     schedulePoll();
   }
@@ -288,19 +311,19 @@ export function register(ctx) {
   // The jobs list is a <table class="data-table">, the same primitive Models,
   // Knowledge and Plugins use, so it inherits that pattern's row hover, name-cell
   // icon layout and mobile card stacking instead of restating them (JOBS-DATA-TABLE).
-  const JOB_COLUMNS = ["Name", "State", "Schedule", "Task", "Last run", ""];
+  const JOB_COLUMNS = ["jobs.colName", "jobs.colState", "jobs.colSchedule", "jobs.colTask",
+    "jobs.colLastRun", ""];
 
   function renderList(jobs) {
     clear(listEl);
     if (!jobs.length) {
-      listEl.appendChild(emptyStateEl("clock", "No jobs yet",
-        "Add one above to schedule a recurring task."));
+      listEl.appendChild(emptyStateEl("clock", tr("jobs.emptyTitle"), tr("jobs.emptyHint")));
       return;
     }
     const table = el("table", "data-table");
     const thead = el("thead");
     const hr = el("tr");
-    for (const h of JOB_COLUMNS) hr.appendChild(el("th", "", h));
+    for (const key of JOB_COLUMNS) hr.appendChild(el("th", "", key ? tr(key) : ""));
     thead.appendChild(hr);
     table.appendChild(thead);
     const tbody = el("tbody");
@@ -342,7 +365,7 @@ export function register(ctx) {
     // two pills rather than one merged word.
     const stateTd = el("td");
     stateTd.appendChild(el("span", "job-state " + (job.enabled ? "on" : "off"),
-      job.enabled ? "enabled" : "disabled"));
+      tr(job.enabled ? "jobs.enabled" : "jobs.disabled")));
     if (job.running) {
       stateTd.appendChild(el("span", "job-state st-running",
         tr("jobs.running", { time: fmtDuration(job.running.seconds) })));
@@ -358,7 +381,7 @@ export function register(ctx) {
     // the job to find out.
     const taskTd = el("td", "grow-cell", job.task_kind);
     if (job.task_kind === "rag" && job.collection) {
-      taskTd.appendChild(el("div", "sub", "collection: " + job.collection));
+      taskTd.appendChild(el("div", "sub", tr("jobs.collectionLine", { name: job.collection })));
     }
     row.appendChild(taskTd);
 
@@ -373,14 +396,14 @@ export function register(ctx) {
       run.disabled = stopping;
       run.onclick = (e) => stopRun(job, e.currentTarget);
     } else {
-      run = rowBtn("run", job, "primary", "Run now");
+      run = rowBtn("run", job, "primary", tr("jobs.runNow"));
       run.onclick = (e) => runNow(job, e.currentTarget);
     }
-    const toggle = rowBtn("toggle", job, "secondary", job.enabled ? "Disable" : "Enable");
+    const toggle = rowBtn("toggle", job, "secondary", tr(job.enabled ? "jobs.disable" : "jobs.enable"));
     toggle.onclick = () => setEnabled(job, !job.enabled);
-    const results = rowBtn("results", job, "secondary", "Results");
+    const results = rowBtn("results", job, "secondary", tr("jobs.results"));
     results.onclick = () => showResults(job);
-    const del = rowBtn("delete", job, "danger", "Delete");
+    const del = rowBtn("delete", job, "danger", tr("jobs.delete"));
     del.onclick = () => remove(job);
     for (const b of [run, toggle, results, del]) actionsTd.appendChild(b);
     row.appendChild(actionsTd);
@@ -393,7 +416,7 @@ export function register(ctx) {
     // the button and show progress so it never looks hung (which invites a
     // second click -> a 409 "already in progress" that reads as a failure).
     const prev = btn ? btn.textContent : "";
-    if (btn) { btn.disabled = true; btn.textContent = "Running..."; }
+    if (btn) { btn.disabled = true; btn.textContent = tr("jobs.runningButton"); }
     ownRuns.add(job.id);
     // Shortly after, the list shows the run with its Stop button.
     const shown = setTimeout(refresh, 500);
@@ -403,13 +426,14 @@ export function register(ctx) {
         stopAsked.delete(job.id);
         toast(tr("jobs.stoppedToast", { name: job.name }));
       } else if (res && res.status === "error") {
-        toast(`Job "${job.name}" failed: ${res.error || "error"}`, true);
+        toast(tr("jobs.jobFailed", { name: job.name, error: res.error || tr("jobs.statusError") }), true);
       } else {
-        toast(`Job "${job.name}" ran (${(res && res.status) || "ok"})`);
+        toast(tr("jobs.ran", { name: job.name, status: statusText((res && res.status) || "ok") }));
       }
     } catch (e) {
       const busy = e.status === 409 && lastJobs.find((j) => j.running);
-      toast(busy ? tr("jobs.busy", { name: busy.name }) : `Run failed: ${e.message}`, true);
+      toast(busy ? tr("jobs.busy", { name: busy.name })
+        : tr("jobs.runFailed", { error: e.message }), true);
     } finally {
       clearTimeout(shown);
       ownRuns.delete(job.id);
@@ -439,9 +463,9 @@ export function register(ctx) {
         method: "PUT",
         body: JSON.stringify({ enabled }),
       });
-      toast(`Job "${job.name}" ${enabled ? "enabled" : "disabled"}`);
+      toast(tr(enabled ? "jobs.enabledToast" : "jobs.disabledToast", { name: job.name }));
     } catch (e) {
-      toast(`Update failed: ${e.message}`, true);
+      toast(tr("jobs.updateFailed", { error: e.message }), true);
     }
     refresh();
   }
@@ -449,95 +473,107 @@ export function register(ctx) {
   // Deleting is confirmed in the in-page dialog, like every other destructive
   // action in the GUI.
   function remove(job) {
-    confirmDangerous(`Delete job "${job.name}"?`, "This also removes its results.",
-      "Delete", async () => {
+    confirmDangerous(tr("jobs.deleteTitle", { name: job.name }), tr("jobs.deleteBody"),
+      tr("jobs.delete"), async () => {
         try {
           await api(`/${encodeURIComponent(job.id)}`, { method: "DELETE" });
-          toast(`Job "${job.name}" deleted`);
+          toast(tr("jobs.deleted", { name: job.name }));
         } catch (e) {
-          toast(`Delete failed: ${e.message}`, true);
+          toast(tr("jobs.deleteFailed", { error: e.message }), true);
         }
         refresh();
       });
   }
 
   async function showResults(job) {
+    const state = { job, results: null, error: null };
+    shownResults = state;
     panel.style.display = "block";
+    paintResults();
+    try {
+      const data = await api(`/${encodeURIComponent(job.id)}/results`);
+      state.results = (data && data.results) || [];
+    } catch (e) {
+      state.error = e.message;
+    }
+    if (shownResults === state) paintResults();
+  }
+
+  function paintResults() {
+    const { job, results, error } = shownResults;
     clear(panel);
     const header = el("div", "row");
-    header.appendChild(el("h3", null, `Results - ${job.name}`));
-    const close = el("button", "btn-secondary", "close");
+    header.appendChild(el("h3", null, tr("jobs.resultsTitle", { name: job.name })));
+    const close = el("button", "btn-secondary", tr("jobs.close"));
     close.onclick = () => { panel.style.display = "none"; };
     header.appendChild(close);
     panel.appendChild(header);
 
     const body = el("div", "jobs-results-body");
-    body.appendChild(el("div", "sub", "loading..."));
     panel.appendChild(body);
-
-    try {
-      const data = await api(`/${encodeURIComponent(job.id)}/results`);
-      const results = (data && data.results) || [];
-      clear(body);
-      if (!results.length) {
-        body.appendChild(emptyStateEl("clock", "No runs yet",
-          "This job has not run yet - use Run now to trigger it."));
-        return;
+    if (error !== null) {
+      body.appendChild(emptyStateEl("warning", tr("jobs.resultsFailed"), error));
+      return;
+    }
+    if (results === null) {
+      body.appendChild(el("div", "sub", tr("jobs.loading")));
+      return;
+    }
+    if (!results.length) {
+      body.appendChild(emptyStateEl("clock", tr("jobs.noRunsTitle"), tr("jobs.noRunsHint")));
+      return;
+    }
+    for (const r of results) {
+      const item = el("div", "job-result");
+      const line = el("div", "job-meta sub");
+      line.appendChild(el("span", null, fmtTime(r.finished || r.started)));
+      line.appendChild(statusPill(r.status || "?"));
+      item.appendChild(line);
+      if (r.status === "stopped") {
+        item.appendChild(el("div", "job-meta sub",
+          tr("jobs.stoppedResult", { time: fmtDuration(r.finished - r.started) })));
       }
-      for (const r of results) {
-        const item = el("div", "job-result");
-        const line = el("div", "job-meta sub");
-        line.appendChild(el("span", null, fmtTime(r.finished || r.started)));
-        line.appendChild(statusPill(r.status || "?"));
-        item.appendChild(line);
-        if (r.status === "stopped") {
-          item.appendChild(el("div", "job-meta sub",
-            tr("jobs.stoppedResult", { time: fmtDuration(r.finished - r.started) })));
-        }
-        const pre = el("pre", "job-log");
-        pre.textContent = r.status === "error"
-          ? (r.error || "(error, no detail)")
-          : (r.output || "(no output)");
-        item.appendChild(pre);
-        if (r.answered_by) {
-          item.appendChild(el("div", "job-meta sub", `Answered by ${r.answered_by}`));
-        }
-        if (r.routing) item.appendChild(el("div", "job-meta sub job-routing", r.routing));
-        body.appendChild(item);
+      const pre = el("pre", "job-log");
+      pre.textContent = r.status === "error"
+        ? (r.error || tr("jobs.noDetail"))
+        : (r.output || tr("jobs.noOutput"));
+      item.appendChild(pre);
+      if (r.answered_by) {
+        item.appendChild(el("div", "job-meta sub", tr("jobs.answeredBy", { model: r.answered_by })));
       }
-    } catch (e) {
-      clear(body);
-      body.appendChild(emptyStateEl("warning", "Could not load results", e.message));
+      if (r.routing) item.appendChild(el("div", "job-meta sub job-routing", r.routing));
+      body.appendChild(item);
     }
   }
 
   // --- add-job form ------------------------------------------------------
   function buildForm() {
     const card = el("div", "card");
-    card.appendChild(cardHead("plus", "cat-teal", "h3", "Add job"));
+    card.appendChild(cardHead("plus", "cat-teal", "h3", "jobs.addTitle"));
 
-    const name = inputRow("Name", "text", "jobs-name", "Nightly digest");
-    const taskKind = selectRow("Task", "jobs-task", [
-      ["chat", "chat - run a prompt through the model"],
-      ["coder", "coder - run a coder agent in a directory"],
-      ["rag", "rag - re-sync a knowledge collection with its folders"],
+    const name = inputRow("jobs.colName", "text", "jobs-name");
+    i18nPlaceholder(name.querySelector("input"), "jobs.namePlaceholder");
+    const taskKind = selectRow("jobs.colTask", "jobs-task", [
+      ["chat", "jobs.taskChat"],
+      ["coder", "jobs.taskCoder"],
+      ["rag", "jobs.taskRag"],
     ]);
     const prompt = el("div", "");
-    prompt.appendChild(el("label", null, "Prompt"));
+    prompt.appendChild(i18n(el("label"), "jobs.promptLabel"));
     const promptTa = el("textarea");
     promptTa.id = "jobs-prompt";
     promptTa.rows = 3;
-    promptTa.placeholder = "what the job should do";
+    i18nPlaceholder(promptTa, "jobs.promptPlaceholder");
     prompt.appendChild(promptTa);
 
     // Human-friendly schedule picker
     const schedContainer = el("div", "jobs-sched-container");
-    const schedKind = selectRow("Schedule", "jobs-sched-preset", [
-      ["hours", "Every N hours"],
-      ["day", "Every day"],
-      ["week", "Every week"],
-      ["interval", "Custom interval (seconds)"],
-      ["cron", "Custom cron (5-field)"],
+    const schedKind = selectRow("jobs.colSchedule", "jobs-sched-preset", [
+      ["hours", "jobs.presetHours"],
+      ["day", "jobs.presetDay"],
+      ["week", "jobs.presetWeek"],
+      ["interval", "jobs.presetInterval"],
+      ["cron", "jobs.presetCron"],
     ]);
     const schedDetails = el("div", "jobs-sched-details");
     const schedHint = el("div", "sub");
@@ -545,47 +581,52 @@ export function register(ctx) {
     function updateSchedDetails() {
       clear(schedDetails);
       const val = schedKind.querySelector("select").value;
-      schedHint.textContent = (val === "hours" || val === "interval")
-        ? "A new job first runs at the scheduler's next check (within a minute), then on its schedule."
-        : "A new job first runs at its next matching time. Times of day use the clock of the " +
-          "computer the server runs on.";
+      i18n(schedHint, val === "hours" || val === "interval" ? "jobs.hintSoon" : "jobs.hintClock");
+      // A label beside an input, with the spaces that separate the two.
+      const word = (key, before, after) => {
+        const span = i18n(el("span"), key);
+        span.textContent = before + span.textContent + after;
+        return span;
+      };
       if (val === "hours") {
         const wrap = el("div", "");
-        wrap.appendChild(el("span", null, "Every "));
+        wrap.appendChild(word("jobs.every", "", " "));
         const inp = document.createElement("input");
         inp.type = "number"; inp.min = "1"; inp.value = "6"; inp.id = "jobs-sched-hours";
         inp.style.width = "4em";
         wrap.appendChild(inp);
-        wrap.appendChild(el("span", null, " hours"));
+        wrap.appendChild(word("jobs.hours", " ", ""));
         schedDetails.appendChild(wrap);
       } else if (val === "day") {
         const wrap = el("div", "");
-        wrap.appendChild(el("span", null, "At time: "));
+        wrap.appendChild(word("jobs.atTime", "", " "));
         const inp = document.createElement("input");
         inp.type = "time"; inp.value = "08:00"; inp.id = "jobs-sched-time";
         wrap.appendChild(inp);
         schedDetails.appendChild(wrap);
       } else if (val === "week") {
         const wrap = el("div", "");
-        wrap.appendChild(el("span", null, "On "));
+        wrap.appendChild(word("jobs.on", "", " "));
         const daySel = document.createElement("select");
         daySel.id = "jobs-sched-day";
-        ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].forEach((d, i) => {
-          const opt = document.createElement("option"); opt.value = i; opt.textContent = d;
-          if(i===1) opt.selected = true;
+        for (let i = 0; i < 7; i++) {
+          const opt = document.createElement("option");
+          opt.value = i;
+          opt.textContent = weekdayName(i);
+          if (i === 1) opt.selected = true;
           daySel.appendChild(opt);
-        });
+        }
         wrap.appendChild(daySel);
-        wrap.appendChild(el("span", null, " at time: "));
+        wrap.appendChild(word("jobs.atTimeInline", " ", " "));
         const inp = document.createElement("input");
         inp.type = "time"; inp.value = "08:00"; inp.id = "jobs-sched-time";
         wrap.appendChild(inp);
         schedDetails.appendChild(wrap);
       } else if (val === "interval") {
-        schedDetails.appendChild(inputRow("Seconds between runs", "text", "jobs-sched-interval", "3600"));
+        schedDetails.appendChild(inputRow("jobs.secondsLabel", "text", "jobs-sched-interval", "3600"));
       } else if (val === "cron") {
-        schedDetails.appendChild(inputRow("Cron expression", "text", "jobs-sched-cron", "0 8 * * *"));
-        schedDetails.appendChild(el("div", "sub", "minute hour dom month dow."));
+        schedDetails.appendChild(inputRow("jobs.cronLabel", "text", "jobs-sched-cron", "0 8 * * *"));
+        schedDetails.appendChild(i18n(el("div", "sub"), "jobs.cronHint"));
       }
     }
     schedKind.querySelector("select").onchange = updateSchedDetails;
@@ -596,19 +637,19 @@ export function register(ctx) {
 
     // Model is a dropdown of installed models (blank = active/default). It is
     // populated asynchronously from /api/models so the form renders immediately.
-    const model = selectRow("Model (optional)", "jobs-model", [
-      ["", "active / default model"],
+    const model = selectRow("jobs.modelLabel", "jobs-model", [
+      ["", "jobs.modelDefault"],
     ]);
     populateModels(model.querySelector("select"));
-    const cwd = inputRow("Working dir (coder jobs)", "text", "jobs-cwd",
-      "required for coder jobs");
-    const scope = inputRow("Scope glob (optional, coder)", "text", "jobs-scope",
-      "file-access glob for coder");
-    const collection = inputRow("Collection (rag jobs)", "text", "jobs-collection",
-      "required for rag jobs");
+    const cwd = inputRow("jobs.cwdLabel", "text", "jobs-cwd");
+    i18nPlaceholder(cwd.querySelector("input"), "jobs.cwdPlaceholder");
+    const scope = inputRow("jobs.scopeLabel", "text", "jobs-scope");
+    i18nPlaceholder(scope.querySelector("input"), "jobs.scopePlaceholder");
+    const collection = inputRow("jobs.collectionLabel", "text", "jobs-collection");
+    i18nPlaceholder(collection.querySelector("input"), "jobs.collectionPlaceholder");
 
     const actions = el("div", "actions");
-    const add = el("button", "btn-primary", "Add job");
+    const add = i18n(el("button", "btn-primary"), "jobs.addTitle");
     add.id = "jobs-add";
     actions.appendChild(add);
 
@@ -621,7 +662,7 @@ export function register(ctx) {
       let schedule = "";
       if (preset === "hours") {
         const h = parseInt(document.getElementById("jobs-sched-hours").value, 10);
-        if (Number.isNaN(h) || h < 1) { toast("Hours must be a positive number.", true); return; }
+        if (Number.isNaN(h) || h < 1) { toast(tr("jobs.hoursInvalid"), true); return; }
         schedule = h * 3600;
       } else if (preset === "day") {
         kind = "cron";
@@ -640,14 +681,14 @@ export function register(ctx) {
         if (!/^\d+$/.test(raw)) raw = "";
         schedule = parseInt(raw, 10);
         if (Number.isNaN(schedule) || schedule < 1) {
-          toast("Interval must be a whole number of seconds (e.g. 3600).", true);
+          toast(tr("jobs.intervalInvalid"), true);
           return;
         }
       } else if (preset === "cron") {
         kind = "cron";
         schedule = document.getElementById("jobs-sched-cron").value.trim();
         if (!schedule) {
-          toast("Enter a 5-field cron expression (e.g. 0 8 * * *).", true);
+          toast(tr("jobs.cronMissing"), true);
           return;
         }
       }
@@ -662,28 +703,28 @@ export function register(ctx) {
         scope: scope.querySelector("input").value.trim() || null,
         collection: collection.querySelector("input").value.trim() || null,
       };
-      if (!payload.name) { toast("A job name is required", true); return; }
+      if (!payload.name) { toast(tr("jobs.nameRequired"), true); return; }
       // A rag job re-syncs a named collection against the folders it was indexed
       // from, so it is fully specified without a prompt (same as the backend's
       // memory kind). Every other kind still needs one.
       if (payload.task_kind === "rag") {
         if (!payload.collection) {
-          toast("A rag job needs a collection to re-sync", true);
+          toast(tr("jobs.ragNeedsCollection"), true);
           return;
         }
       } else if (!String(payload.prompt).trim()) {
-        toast("A prompt is required", true); return;
+        toast(tr("jobs.promptRequired"), true); return;
       }
       try {
         await api("", { method: "POST", body: JSON.stringify(payload) });
-        toast(`Job "${payload.name}" added`);
+        toast(tr("jobs.added", { name: payload.name }));
         // Reset the text fields so the form is ready for the next job.
         name.querySelector("input").value = "";
         promptTa.value = "";
         collection.querySelector("input").value = "";
         refresh();
       } catch (e) {
-        toast(`Could not add job: ${e.message}`, true);
+        toast(tr("jobs.addFailed", { error: e.message }), true);
       }
     };
 
@@ -703,7 +744,8 @@ export function register(ctx) {
         if (!name) continue;
         const opt = document.createElement("option");
         opt.value = name;
-        opt.textContent = modelOptionText(m, m.active ? " (active)" : "");
+        opt.model = m;
+        opt.textContent = modelText(m);
         sel.appendChild(opt);
       }
       sel.onchange = () => warnOnModelPick(sel.value, (data.models || []).find((m) => m.name === sel.value) || null, sel);
@@ -712,9 +754,13 @@ export function register(ctx) {
     }
   }
 
-  function inputRow(label, type, id, placeholder) {
+  function modelText(m) {
+    return modelOptionText(m, m.active ? " " + tr("jobs.modelActive") : "");
+  }
+
+  function inputRow(labelKey, type, id, placeholder) {
     const wrap = el("div", "");
-    wrap.appendChild(el("label", null, label));
+    wrap.appendChild(i18n(el("label"), labelKey));
     const inp = document.createElement("input");
     inp.type = type;
     inp.id = id;
@@ -722,20 +768,37 @@ export function register(ctx) {
     wrap.appendChild(inp);
     return wrap;
   }
-  function selectRow(label, id, options) {
+  function selectRow(labelKey, id, options) {
     const wrap = el("div", "");
-    wrap.appendChild(el("label", null, label));
+    wrap.appendChild(i18n(el("label"), labelKey));
     const sel = document.createElement("select");
     sel.id = id;
-    for (const [value, text] of options) {
-      const opt = document.createElement("option");
+    for (const [value, key] of options) {
+      const opt = i18n(document.createElement("option"), key);
       opt.value = value;
-      opt.textContent = text;
       sel.appendChild(opt);
     }
     wrap.appendChild(sel);
     return wrap;
   }
+
+  // A language switch: the texts marked data-i18n repaint themselves; the rest is
+  // written again here. The form keeps what was typed into it.
+  function repaint() {
+    shownList = "";
+    if (paintList) paintList();
+    paintWarning();
+    if (shownResults) paintResults();
+    for (const opt of view.querySelectorAll("#jobs-sched-day option")) {
+      opt.textContent = weekdayName(Number(opt.value));
+    }
+    for (const opt of view.querySelectorAll("#jobs-model option")) {
+      if (opt.model) opt.textContent = modelText(opt.model);
+    }
+  }
+  if (view.jobsRepaint) document.removeEventListener("localm:language", view.jobsRepaint);
+  view.jobsRepaint = repaint;
+  document.addEventListener("localm:language", repaint);
 
   // Refresh whenever the Jobs tab is shown. Chain, do not clobber, the existing
   // window.onViewShown (pages.js installs its own; other plugins may too).

@@ -128,6 +128,7 @@ const I18N_ATTRS = [
   ["data-i18n-title", "i18nTitle", "title"],
   ["data-i18n-placeholder", "i18nPlaceholder", "placeholder"],
   ["data-i18n-aria-label", "i18nAriaLabel", "aria-label"],
+  ["data-i18n-alt", "i18nAlt", "alt"],
 ];
 
 /** Replace an element's own text while leaving its element children in place:
