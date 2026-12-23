@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from tests._one_scan import run_checks
-from tests._tree_walks import reading_tests, script_names, system_signs, tree_walks
+from tests._tree_walks import reading_fixtures, reading_tests, script_names, system_signs, tree_walks
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _SELECTOR = REPO_ROOT / "scripts" / "affected_tests.py"
@@ -100,6 +100,13 @@ def test_the_registry_matches_the_walks_of_the_checkout(selector):
         assert [t for t in selector._TREE_SCANNERS
                 if not reading_tests((REPO_ROOT / t).read_text(encoding="utf-8"))[0]] == []
 
+    def no_conftest_fixture_reads_the_checkout():
+        reads = {p.relative_to(REPO_ROOT).as_posix(): sorted(reading_fixtures(p.read_text(encoding="utf-8")))
+                 for p in (REPO_ROOT / "tests").rglob("conftest.py")}
+        assert {p: names for p, names in reads.items() if names} == {}, (
+            "reading_tests() looks at the test file alone: a test that reads the checkout through "
+            f"one of these fixtures would be left out when only the scan selects its file: {reads}")
+
     def every_text_scan_is_a_scanner_with_a_reason():
         assert sorted(set(selector._TEXT_SCANS) - set(selector._TREE_SCANNERS)) == []
         assert [t for t, reason in selector._TEXT_SCANS.items() if len(reason) < 20] == []
@@ -120,6 +127,7 @@ def test_the_registry_matches_the_walks_of_the_checkout(selector):
                every_exempt_file_is_a_test_file,
                the_scans_that_went_unselected_are_found,
                every_scanner_has_a_test_that_reads_the_checkout,
+               no_conftest_fixture_reads_the_checkout,
                every_text_scan_is_a_scanner_with_a_reason,
                no_text_scan_depends_on_the_system)
 
@@ -259,6 +267,10 @@ def test_the_tests_that_can_read_the_checkout_are_found():
                        "test_through_a_tests_helper", "TestGroup::test_in_a_class"}
     assert every - reading == {"TestGroup::test_beside_it", "test_of_something_else"}
     assert system_signs(_READER, reading) == set(), "what only the other tests use does not count"
+
+
+def test_a_fixture_that_reads_the_checkout_is_found():
+    assert reading_fixtures(_READER) == {"tree"}
 
 
 def test_an_automatic_fixture_that_reads_makes_it_every_test():

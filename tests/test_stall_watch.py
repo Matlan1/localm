@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import gc
 import json
 import sys
 import threading
@@ -37,7 +38,10 @@ def _wait_for(pred, timeout=10.0):
 
 @pytest.fixture
 def watch_factory():
+    """Starts watches, with Python's garbage collection off until the test ends."""
     started = []
+    collecting = gc.isenabled()
+    gc.disable()
 
     def make(**kw):
         kw.setdefault("heartbeat_gap", lambda: None)
@@ -47,15 +51,27 @@ def watch_factory():
         assert _wait_for(lambda: w.helper_ready, 20), w.helper_note
         time.sleep(3 * _POLL)
         return w
-    yield make
-    for w in started:
-        w.stop()
+    try:
+        yield make
+        for w in started:
+            w.stop()
+    finally:
+        if collecting:
+            gc.enable()
 
 
 def _json_rows():
-    """The input :func:`_hold_gil_in_json_dumps` encodes, built before its thread starts
-    so that the thread holds the GIL only inside ``json.dumps``."""
+    """The input :func:`_hold_gil_in_json_dumps` encodes. Call it before the watch starts."""
     return [[0.123456789] * 384 for _ in range(12000)]
+
+
+def _json_record(w, **kw):
+    """The record of the ``json.dumps`` call, waited for."""
+    def found():
+        return [r for r in w.records(**kw)
+                if any("_hold_gil_in_json_dumps" in f for f in r["frames"])]
+    assert _wait_for(found), w.records()
+    return found()[0]
 
 
 def _hold_gil_in_json_dumps(rows):
@@ -79,15 +95,14 @@ class _timespec(ctypes.Structure):
 
 
 def test_a_gil_held_in_a_c_call_is_recorded_with_its_frame(watch_factory):
+    rows = _json_rows()
     w = watch_factory()
     took = []
-    rows = _json_rows()
     t = threading.Thread(target=lambda: took.append(_hold_gil_in_json_dumps(rows)))
     t.start()
     t.join()
     assert took[0] > 1.5 * _THRESHOLD, f"json.dumps took only {took[0]:.2f} s"
-    assert _wait_for(lambda: w.records())
-    rec = w.records()[0]
+    rec = _json_record(w)
     assert rec["kind"] == "gil" and not rec["ongoing"]
     assert (rec["source"], rec["cause"]) == ("helper", "thread-cpu"), rec["source_note"]
     assert _THRESHOLD <= rec["seconds"] <= took[0] + 2.5
@@ -174,12 +189,14 @@ def test_the_trace_sink_receives_the_record_without_the_stacks_the_helper_wrote(
         watch_factory, tmp_path):
     got = []
     file = tmp_path / "snap.log"
+    rows = _json_rows()
     w = watch_factory(trace_sink=got.append, snapshot_file=lambda: file)
-    t = threading.Thread(target=_hold_gil_in_json_dumps, args=(_json_rows(),))
+    t = threading.Thread(target=_hold_gil_in_json_dumps, args=(rows,))
     t.start()
     t.join()
-    assert _wait_for(lambda: w.records())
-    rec = w.records()[0]
+    rec = _json_record(w)
+    assert _wait_for(lambda: any("_hold_gil_in_json_dumps" in trace for trace in got)), got
+    got = [trace for trace in got if "_hold_gil_in_json_dumps" in trace]
     assert len(got) == 1 and f"freeze {rec['id']}) =====" in got[0].splitlines()[0]
     assert "LOCALM STALL WATCH: gil stall of" in got[0] and rec["where"] in got[0]
     assert "read from outside while the server was frozen" in got[0]
@@ -265,17 +282,17 @@ def test_a_gil_stall_names_the_holder_first_then_what_the_loop_was_in(watch_fact
     loop = threading.Thread(target=_loop_stand_in, args=(stop,), name="loop-stand-in",
                             daemon=True)
     loop.start()
+    rows = _json_rows()
     try:
         w = watch_factory(loop_thread=loop.ident)
-        t = threading.Thread(target=_hold_gil_in_json_dumps, args=(_json_rows(),),
+        t = threading.Thread(target=_hold_gil_in_json_dumps, args=(rows,),
                              name="gil-holder")
         t.start()
         t.join()
-        assert _wait_for(lambda: w.records())
+        rec = _json_record(w, with_threads=True)
     finally:
         stop.set()
         loop.join(5)
-    rec = w.records(with_threads=True)[0]
     assert rec["kind"] == "gil" and rec["source"] == "helper"
     assert rec["where"].startswith("json/encoder.py"), rec["where"]
     assert "the event loop thread was" in rec["where"]

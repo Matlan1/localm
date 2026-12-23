@@ -276,17 +276,22 @@ def select(depth: int, base: str, files: list[str] | None,
     return selection
 
 
-def with_also(selection: Selection, also: list[str]) -> Selection:
+def with_also(selection: Selection, also: list[str],
+              scans: dict[str, dict] | None = None) -> Selection:
     """*selection* with the test files *also* added to it; a selection that is
     neither selected nor nothing, or a path that is no test file, is returned
-    as failed or unchanged and runs nothing."""
+    as failed or unchanged and runs nothing. A file of *also* runs whole, unless
+    *scans* has it: then it runs what *scans* says, and what *selection* says
+    when that already holds it."""
     if not also or selection.mode not in ("selected", "nothing"):
         return selection
     bad = [p for p in also if not _TEST_PATH.match(p) or not (REPO / p).is_file()]
     if bad:
         return Selection("failed", detail=f"not an existing tests/**/test_*.py file: {bad}", exit_status=1)
     selection.mode = "selected"
-    selection.scans = {p: scan for p, scan in selection.scans.items() if p not in also}
+    scans = scans or {}
+    selection.scans = {p: scan for p, scan in selection.scans.items() if p not in also or p in scans}
+    selection.scans |= {p: scans[p] for p in also if p in scans and p not in selection.paths}
     for path in also:
         if path not in selection.paths:
             selection.paths.append(path)
@@ -683,7 +688,9 @@ def main(argv: list[str]) -> int:
         also = [p for p in also if p in normal.paths or p in failed]
         selection.mode = "selected" if selection.paths else "nothing"
     changed, told = set(selection.paths), selection.mode in ("selected", "nothing")
-    selection = with_also(selection, also)
+    # A file only carried over still runs just what the scan needs; one that failed runs whole.
+    carried = {p: scan for p, scan in (normal.scans if normal else {}).items() if p not in failed}
+    selection = with_also(selection, also, carried)
     if args.plan_out is not None:
         # A file the change since selects runs whole.
         done = {n: [i for i in v if i.split("::")[0] in set(selection.paths) - changed] for n, v in done.items()}
