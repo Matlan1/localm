@@ -1134,13 +1134,13 @@ CORE_FIELDS: list = [
                  suggest="/api/coder/model-suggestions/coder_reviewer_model"),
     SettingField("coder_anthropic_model", Widget.TEXT,
                  "Claude model",
-                 "The model coder sessions on Anthropic start on. Blank: the "
+                 "The model `localm coder --anthropic` starts on. Blank: the "
                  "built-in default. --model overrides it for one run.",
                  group="Coder", owner="coder", tier=Tier.OWNER,
                  suggest="/api/coder/model-suggestions/coder_anthropic_model"),
     SettingField("coder_openai_model", Widget.TEXT,
                  "OpenAI model",
-                 "The model coder sessions on OpenAI start on. Blank: the "
+                 "The model `localm coder --online` starts on. Blank: the "
                  "built-in default. --model overrides it for one run.",
                  group="Coder", owner="coder", tier=Tier.OWNER,
                  suggest="/api/coder/model-suggestions/coder_openai_model"),
@@ -1968,9 +1968,10 @@ _save_checks: list = []
 
 
 def add_save_check(check) -> None:
-    """Have *check(changed)* asked before a settings save over the API. It
-    returns ``(refusal, warnings)``; a non-empty refusal stops the save. Adding
-    the same function again has no effect."""
+    """Have *check(changed)* asked before a settings save over the API.
+    *changed* holds the changed settings and the tokens and keys being saved;
+    the check returns ``(refusal, warnings)``, and a non-empty refusal stops the
+    save. Adding the same function again has no effect."""
     if check not in _save_checks:
         _save_checks.append(check)
 

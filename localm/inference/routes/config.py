@@ -329,7 +329,8 @@ def register(app: FastAPI, ctx) -> None:
         stored_now = await run_in_threadpool(_stored_cfg)
         refused, unchecked = await run_in_threadpool(
             run_save_checks,
-            {k: v for k, v in validated.items() if v != stored_now.get(k)})
+            {**{k: v for k, v in validated.items() if v != stored_now.get(k)},
+             **cred_updates})
         if refused:
             raise HTTPException(400, refused)
         save_warnings.extend(unchecked)

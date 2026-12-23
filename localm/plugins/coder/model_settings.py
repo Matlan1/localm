@@ -14,14 +14,18 @@ KEYS = {"coder_anthropic_model": "anthropic", "coder_openai_model": "openai"}
 REVIEWER_KEY = "coder_reviewer_model"
 
 
-def _provider_backend(name: str) -> Optional[object]:
-    """A backend for provider *name* on its saved or environment key, or None
-    without a key. Raises as the off-machine gate does."""
+def _provider_backend(name: str, updates: Optional[dict] = None) -> Optional[object]:
+    """A backend for provider *name*, or None without a key. The key is the one
+    *updates* is about to save, else the saved or environment one; a key
+    *updates* removes leaves the environment one. Raises as the off-machine gate
+    does."""
     from .backends.http import make_anthropic_backend, make_openai_backend
-    from .providers import saved_key
+    from .providers import PROVIDERS, saved_key
     factory = (make_openai_backend if name == "openai"
                else make_anthropic_backend)
-    backend = factory(api_key=saved_key(name))
+    new = (updates or {}).get(PROVIDERS[name].credential_key)
+    backend = factory(api_key=saved_key(name) if new is None
+                      else str(new).strip() or None)
     key = backend.provider_key_source()
     if key is None or key[1] is None:
         return None
@@ -38,7 +42,7 @@ def check_saved(updates: dict) -> tuple:
         if not model:
             continue
         try:
-            backend = _provider_backend(name)
+            backend = _provider_backend(name, updates)
         except (OffMachineModelRefused, NetworkPolicyError) as e:
             warnings.append(f"{model} was not checked: {e}")
             continue

@@ -1109,12 +1109,14 @@ def _keep_autostart_log_on_timeout(session_mode) -> bool:
 
 
 def _provider_model(provider, factory, model, work_dir, gate_mode, ci,
-                    probe_only) -> str:
+                    probe_only, machine_output) -> str:
     """The model a session on *provider* starts on
     (``model_catalog.resolve_model``), its notes printed. *model* is the merge
     of ``--model``, ``LOCALCODER_MODEL`` and the project's ``model``. Without a
-    key nothing is asked. A chosen model the key does not have exits (2 under
-    --ci, else 1); with *probe_only* it is said and kept."""
+    key nothing is asked: *model*, else the remembered one, else the default. A
+    chosen model the key does not have exits (2 under --ci, else 1); with
+    *probe_only* it is said and kept. With *machine_output* the lines go to
+    stderr."""
     from click.core import ParameterSource
     ctx = click.get_current_context(silent=True)
     source = ctx.get_parameter_source("model") if ctx is not None else None
@@ -1131,7 +1133,7 @@ def _provider_model(provider, factory, model, work_dir, gate_mode, ci,
                     user_typed_remote=True)
     key = probe.provider_key_source()
     if key is None or key[1] is None:
-        return (model if typed else remembered) or PROVIDERS[provider].default_model
+        return model or remembered or PROVIDERS[provider].default_model
     try:
         chosen, notes = model_catalog.resolve_model(
             provider, check=probe.provider_model_check,
@@ -1141,10 +1143,10 @@ def _provider_model(provider, factory, model, work_dir, gate_mode, ci,
         if not probe_only:
             print_error(str(e))
             sys.exit(2 if ci else 1)
-        print_warning(str(e))
+        print_warning(str(e), to_stderr=machine_output)
         return e.model
     for note in notes:
-        print_warning(note)
+        print_warning(note, to_stderr=machine_output)
     return chosen
 
 
@@ -1417,7 +1419,8 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
         factory = (make_openai_backend if provider == "openai"
                    else make_anthropic_backend)
         model = _provider_model(provider, factory, model, work_dir,
-                                _gate_mode(session_mode), ci, probe_only)
+                                _gate_mode(session_mode), ci, probe_only,
+                                machine_output)
         backend = factory(
             model=model, api_key=saved_key(provider),
             gate_mode=_gate_mode(session_mode), user_typed_remote=True)
