@@ -307,6 +307,38 @@ function appendCardHelp(box, key) {
  *  null for HIDDEN fields (never rendered). */
 let _settingControlSeq = 0;
 
+/** Offer the ids field.suggest answers in the text box, which still takes any
+ *  typed value. They are asked for when the box is first focused; a list that
+ *  cannot be read is said under the box. */
+function offerModelIds(field, input, wrap) {
+  const list = document.createElement("datalist");
+  list.id = `suggest-${field.key}-${++_settingControlSeq}`;
+  input.setAttribute("list", list.id);
+  wrap.appendChild(list);
+  let asked = false;
+  input.addEventListener("focus", async () => {
+    if (asked) return;
+    asked = true;
+    let data = null;
+    try {
+      const r = await fetch(field.suggest, { headers: authHeaders() });
+      if (r.ok) data = await r.json();
+    } catch (e) {
+      console.warn("model ids not read", e);
+    }
+    if (!data) {
+      asked = false;
+      return;
+    }
+    for (const id of data.models || []) {
+      const option = document.createElement("option");
+      option.value = id;
+      list.appendChild(option);
+    }
+    if (data.problem) wrap.appendChild(el("div", "sub", data.problem));
+  });
+}
+
 export function buildSettingControl(field) {
   if (field.widget === "hidden") return null;
   const value = field.default;     // current value (omitted for secrets)
@@ -767,6 +799,7 @@ export function buildSettingControl(field) {
   } else {
     wrap.appendChild(input);
   }
+  if (field.suggest && input.type === "text") offerModelIds(field, input, wrap);
   appendFieldHelp(wrap, field);
   // The server port: show the LIVE bound port when it is known and differs
   // from the persisted default above (an explicit -p override, or an

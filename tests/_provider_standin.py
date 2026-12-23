@@ -9,11 +9,15 @@ reasoning whose conversation changed) is answered 400 and listed in
 per request; when it is empty the reply is the text "ok"."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote
+
+from localm.plugins.coder import providers
 
 CHAT_REPLY = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
 MESSAGES_REPLY = {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}
@@ -49,17 +53,31 @@ class Standin:
         self.violations: list[str] = []
         #: OpenAI reasoning items dropped because what preceded them changed.
         self.dropped_reasoning = 0
-        #: What ``GET /models/{id}`` answers, None for 404.
+        #: What ``GET /models/{id}`` answers, None for the ``model_rows`` row
+        #: of that id, else 404.
         self.model_entry = None
         #: A status ``GET /models/{id}`` answers with instead, None for none.
         self.model_status = None
+        #: What ``GET /models`` lists, ``page_size`` rows to a page.
+        self.model_rows: list = []
+        self.page_size = 1000
+
+    def page(self, query: dict) -> dict:
+        """One page of ``model_rows``, starting after ``after_id``."""
+        ids = [r.get("id") if isinstance(r, dict) else None for r in self.model_rows]
+        after = (query.get("after_id") or query.get("after") or [None])[0]
+        start = ids.index(after) + 1 if after and after in ids else 0
+        rows = self.model_rows[start:start + self.page_size]
+        more = start + self.page_size < len(self.model_rows)
+        return {"data": rows, "has_more": more,
+                "last_id": ids[start + len(rows) - 1] if rows else None}
 
     @property
     def keys_seen(self) -> list:
-        """The credential of each request, the lookups of one model's entry
-        aside: the bearer token or the x-api-key."""
+        """The credential of each request, the lookups of models aside: the
+        bearer token or the x-api-key."""
         out = []
-        for request in (r for r in self.requests if "/models/" not in r["path"]):
+        for request in (r for r in self.requests if "/models" not in r["path"]):
             headers = request["headers"]
             bearer = headers.get("authorization", "")
             out.append(headers.get("x-api-key") or bearer.removeprefix("Bearer "))
@@ -258,6 +276,13 @@ def _openai_events(reply: dict) -> list:
     return events
 
 
+def point_at(server, monkeypatch):
+    """Make both providers' base URLs *server*'s."""
+    for name, provider in list(providers.PROVIDERS.items()):
+        monkeypatch.setitem(providers.PROVIDERS, name,
+                            dataclasses.replace(provider, base_url=f"{server.url}/{name}"))
+
+
 @contextmanager
 def serving(refuse: tuple = ()):
     """Yields a :class:`Standin` listening on 127.0.0.1; ``url`` ends in ``/v1``."""
@@ -284,18 +309,24 @@ def serving(refuse: tuple = ()):
                 return
             if (self.command == "GET" and "/models/" in self.path
                     and standin.status == 200 and standin.reply is None):
-                entry = None if standin.model_status else standin.model_entry
+                wanted = unquote(self.path.split("?")[0].rsplit("/models/", 1)[1])
+                entry = None if standin.model_status else standin.model_entry or next(
+                    (r for r in standin.model_rows
+                     if isinstance(r, dict) and r.get("id") == wanted), None)
                 self._json(standin.model_status or (200 if entry else 404),
                            entry or {"error": {"message": "no"}})
+                return
+            path, _, query = self.path.partition("?")
+            if (self.command == "GET" and path.endswith("/models")
+                    and standin.status == 200 and standin.reply is None):
+                self._json(200, standin.page(parse_qs(query)))
                 return
             if standin.reply is None and standin.status == 200 and (body or {}).get("stream"):
                 self._stream()
                 return
             reply = standin.reply
             if reply is None:
-                if self.path.endswith("/models"):
-                    reply = {"data": []}
-                elif self.path.endswith("/messages"):
+                if self.path.endswith("/messages"):
                     reply = MESSAGES_REPLY
                 else:
                     reply = CHAT_REPLY

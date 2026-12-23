@@ -2540,6 +2540,12 @@ export const I18N_EN = {
   "settings.field.coderReviewerModel.label": "Reviewer model name",
   "settings.field.coderReviewerModel.help": "The reviewer's model. Required for local (an installed model name or a GGUF path). For openai, anthropic or a URL, blank uses the provider's default or the agent's own model name.",
   "settings.field.coderReviewerModel.short": "Which model the reviewer uses.",
+  "settings.field.coderAnthropicModel.help": "The model `localm coder --anthropic` starts on. Blank: the built-in default. --model overrides it for one run.",
+  "settings.field.coderAnthropicModel.label": "Claude model",
+  "settings.field.coderAnthropicModel.short": "Which Claude model the terminal coder starts on.",
+  "settings.field.coderOpenaiModel.help": "The model `localm coder --online` starts on. Blank: the built-in default. --model overrides it for one run.",
+  "settings.field.coderOpenaiModel.label": "OpenAI model",
+  "settings.field.coderOpenaiModel.short": "Which OpenAI model the terminal coder starts on.",
 
   // Settings > schema fields: Desktop
   "settings.field.desktopWindowMode.label": "Default window mode",
