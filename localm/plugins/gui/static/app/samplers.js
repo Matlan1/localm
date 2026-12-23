@@ -298,7 +298,7 @@ export function samplerPanel(box, { settings = false, onChange = () => {}, penal
     if (row.kind !== "chat") {
       row.kind = "chat";
       paintHead(s, row);
-      shape = shapeNow();
+      shape = SAMPLERS.map((x) => `${x.id}:${rows.has(x.id) ? rows.get(x.id).kind : ""}`).join();
     }
     paintNotes();
     onChange();
