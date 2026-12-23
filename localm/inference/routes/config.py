@@ -17,6 +17,7 @@ from fastapi.concurrency import run_in_threadpool
 
 import localm.inference.http_server as _hs
 from localm import scopes
+from localm.sampler_values import START
 from localm.storekit import _CROSS_LOCK_TIMEOUT, REPLACE_WAIT_S
 from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
 
@@ -172,6 +173,8 @@ def register(app: FastAPI, ctx) -> None:
         cfg["effective_ctx_model"] = ctx_model if isinstance(ctx_model, str) else None
         ctx_key = _hs._active_model_name if _hs._engine else None
         cfg["effective_ctx_model_key"] = ctx_key if isinstance(ctx_key, str) else None
+        # What each value of an optional sampler starts with when a person adds it.
+        cfg["sampler_start"] = START
         # The tool-call format that model's chat template teaches, and whether
         # the template has a reasoning block.
         cfg["tool_format"], cfg["chat_template_reasoning"] = await run_in_threadpool(
@@ -226,7 +229,7 @@ def register(app: FastAPI, ctx) -> None:
                     "effective_ctx_max", "effective_ctx_model",
                     "effective_ctx_model_key", "instance_id",
                     "instance_port", "tool_format", "chat_template_reasoning",
-                    "tool_call_markers"}
+                    "tool_call_markers", "sampler_start"}
         # `confirm` is this route's own protocol flag, not a config key: stripped
         # here alongside the read-only extras so validate_update never sees it.
         confirm = bool(body.get("confirm"))

@@ -10,6 +10,7 @@ import { chat, refreshCtxLimit } from "../app/chat.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
 import { emptyState } from "../app/icons.js";
 import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-sidebar.js";
+import { samplerPanel, samplerSearchText } from "../app/samplers.js";
 import { showView } from "../app/tabs.js";
 import { nativeModelSelect } from "../app/native-models.js";
 import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
@@ -2562,6 +2563,9 @@ export async function refreshSettingsPage() {
     await buildAvatarsSection(form, fields);
     if (myToken !== _settingsRenderToken) return;  // a newer refresh superseded us
 
+    await buildSamplersSection(form, fields);
+    if (myToken !== _settingsRenderToken) return;  // a newer refresh superseded us
+
     // The tts plugin's own settings block (its own section in the Plugins group).
     // Not part of the core schema: those keys live under config["plugins"]["tts"]
     // and are edited through /v1/tts/config, like the media blocks above.
@@ -3025,6 +3029,53 @@ export async function buildAvatarsSection(form, fields) {
   actions.appendChild(save);
   panel.appendChild(actions);
 
+  form.appendChild(panel);
+}
+
+/** The "Repetition and style" section: the saved values of the optional samplers,
+ *  HIDDEN schema fields shown together by samplerPanel. One control per field, all
+ *  anchored on the panel's box, saved with the section's own Save button. */
+async function buildSamplersSection(form, fields) {
+  let cfg;
+  try {
+    const r = await fetch("/v1/config", { headers: authHeaders() });
+    if (!r.ok) throw new Error(r.statusText);
+    cfg = await r.json();
+  } catch (e) {
+    console.warn("localm: the sampler settings could not be read:", e);
+    return;
+  }
+  const box = el("div");
+  const samplers = samplerPanel(box, { settings: true, onChange: () => markSettingDirty(box) });
+  samplers.config(cfg);
+  const saved = samplers.values();
+  const own = (fields || []).filter((f) => f.key in saved);
+  if (!cfg.sampler_start || !own.length) return;
+
+  const heading = t("settings.sectionHeading.samplers");
+  const panel = el("section", "card settings-section");
+  panel.id = "settings-sec-samplers";
+  panel.dataset.sec = "samplers";
+  panel.dataset.viewItem = "c:samplers";
+  panel.dataset.group = "model";
+  panel.dataset.secLabel = `${heading} ${samplerSearchText()}`;
+  panel.appendChild(settingsSectionHead(heading, "model"));
+  appendCardHelp(panel, "settings.samplers.intro");
+  panel.appendChild(box);
+  _settingsControls = _settingsControls.filter((c) => !(c.field.key in saved));
+  for (const field of own) {
+    _settingsControls.push({
+      field, node: box, shown: saved[field.key], read: () => samplers.values()[field.key],
+      write: (v) => { samplers.write(field.key, v); markSettingDirty(box); },
+    });
+  }
+  _controlByNode.set(box, { read: samplers.values, shown: saved });
+  const actions = el("div", "actions");
+  const save = el("button", "btn-primary settings-save", t("settings.save.section", { name: heading }));
+  save.type = "button";
+  save.onclick = () => savingState(save, () => saveSettingsSection("samplers"));
+  actions.appendChild(save);
+  panel.appendChild(actions);
   form.appendChild(panel);
 }
 
