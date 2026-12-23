@@ -14,12 +14,13 @@ const THEIRS = { path: "/m/theirs.gguf", size_bytes: 20, exists: true, deletes: 
 function setup({ plans = {}, always = false, off = {}, end = { status: "done" }, lines = [] } = {}) {
   const sent = [];
   const names = Object.keys(plans);
-  const now = { active: "busy", hold: null };
+  const now = { active: "busy", hold: null, asked: 0 };
   const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const u = String(url);
     const body = opts.body ? JSON.parse(opts.body) : null;
     if (u === "/api/models") {
       const { active, hold } = now;
+      now.asked += 1;
       await hold;
       return ok({ active, models: [...names, "busy"].map((name) => (
         { name, model_type: "llm", size_bytes: 1, active: name === active })) });
@@ -132,8 +133,11 @@ test("a late answer of an older refresh does not untick a model", async () => {
   const s = setup({ plans: { a: OWN, b: OWN } });
   let release;
   s.now.active = "a";
+  s.now.asked = 0;
   s.now.hold = new Promise((r) => { release = r; });
   const late = s.win.refreshModelsPage();
+  await wait();
+  assert.equal(s.now.asked, 1);    // the page's request is under way, held back
   Object.assign(s.now, { active: "busy", hold: null });
   await s.win.refreshModelsPage();
   for (const name of ["a", "b"]) s.tick(s.row(name).querySelector(".model-tick"), true);
