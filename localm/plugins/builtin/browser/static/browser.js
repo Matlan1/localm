@@ -130,16 +130,18 @@ function el(tag, cls, text) {
   return n;
 }
 
-/** The GUI's translation of key through window.tOr (app/i18n.js, bridged onto
- *  window by app/main.js), or the English fallback with its {name} params
- *  filled in when this module runs without the GUI shell. */
-function tr(key, fallback, params) {
-  if (typeof window !== "undefined" && typeof window.tOr === "function") {
-    return window.tOr(key, fallback, params);
-  }
-  return fallback.replace(/\{(\w+)\}/g, (whole, name) =>
-    (params && Object.prototype.hasOwnProperty.call(params, name)
-      ? String(params[name]) : whole));
+/** The GUI's translation of key (app/i18n.js, on window through app/main.js)
+ *  with its {name} params filled in. */
+function tr(key, params) {
+  return window.t(key, params);
+}
+
+/** Writes key's translation into node and marks it, so a language switch
+ *  repaints it. */
+function i18n(node, key) {
+  node.dataset.i18n = key;
+  node.textContent = tr(key);
+  return node;
 }
 
 /** Load this plugin's own stylesheet, once.
@@ -168,7 +170,7 @@ export function register(ctx) {
   const main = document.getElementById("main") || document.body;
   let view = document.getElementById("view-browser");
   if (view) return;                       // already built by an earlier register
-  view = el("section", "view");
+  view = el("section", "view page");
   view.id = "view-browser";
   main.appendChild(view);
 
@@ -176,16 +178,18 @@ export function register(ctx) {
   const url = el("input", "browser-url");
   url.type = "text";
   url.placeholder = "https://example.com";
-  const go = el("button", "btn-primary", "Open");
-  const stop = el("button", "btn-secondary", "Stop");
+  const go = el("button", "btn-primary");
+  const stop = i18n(el("button", "btn-secondary"), "browser.stop");
   stop.disabled = true;
-  const watch = el("button", "btn-secondary", "Watch the agent");
+  const watch = i18n(el("button", "btn-secondary"), "browser.watch");
   watch.hidden = true;
-  watch.title = "Show the browser the coding agent is driving";
+  watch.dataset.i18nTitle = "browser.watchTitle";
+  watch.title = tr("browser.watchTitle");
   bar.append(url, go, stop, watch);
 
   const shot = el("img", "browser-frame");
-  shot.alt = "Live view of the automated browser";
+  shot.dataset.i18nAlt = "browser.frameAlt";
+  shot.alt = tr("browser.frameAlt");
   shot.hidden = true;
   shot.tabIndex = 0;
   // Names the keys that leave the frame. Shown while the frame holds focus
@@ -195,21 +199,31 @@ export function register(ctx) {
   keysHint.hidden = true;
   shot.setAttribute("aria-describedby", keysHint.id);
   function paintKeysHint() {
-    keysHint.textContent = tr("browser.liveView.keysHint",
-      "Keys go to the page · Esc releases the keyboard · Shift+Tab moves back");
+    keysHint.textContent = tr("browser.liveView.keysHint");
   }
   paintKeysHint();
   document.addEventListener("localm:language", paintKeysHint);
-  const status = el("div", "browser-status", "No browser open.");
+  const status = el("div", "browser-status");
   status.setAttribute("role", "status");
   let problemText = null;
+  // How to write the status line's own text again, and what it last wrote.
+  let statusPaint = null;
+  let statusPainted = "";
+  /** Show the text paint() returns on the status line; a language switch calls
+   *  paint again while the line still shows it. */
+  function say(paint) {
+    statusPaint = paint;
+    statusPainted = paint();
+    status.textContent = statusPainted;
+  }
   /** Show a refusal of the person's own click on the status line, in the error
    *  colour, until the line says something else. */
-  function problem(text) {
-    status.textContent = text;
-    problemText = text;
+  function problem(paint) {
+    say(paint);
+    problemText = statusPainted;
     status.classList.add("browser-status-error");
   }
+  say(() => tr("browser.none"));
   new window.MutationObserver(() => {
     if (problemText !== null && status.textContent !== problemText) {
       problemText = null;
@@ -223,7 +237,7 @@ export function register(ctx) {
   const setup = el("div", "browser-setup");
   setup.hidden = true;
 
-  view.append(el("h2", "", "Browser"), bar, setup, status, shot, keysHint, refused);
+  view.append(i18n(el("h2"), "plugins.label.browser"), bar, setup, status, shot, keysHint, refused);
 
   let jobId = null;
   let abort = null;
@@ -261,12 +275,10 @@ export function register(ctx) {
   function applyControls() {
     const idle = mode === "idle";
     const agent = mode === "agent";
-    go.textContent = idle ? "Open" : "Go";
+    go.textContent = tr(idle ? "browser.open" : "browser.go");
     go.disabled = agent || busy;
-    go.title = agent
-      ? "The coding agent drives this browser. The tab is watching it."
-      : (idle ? "Open a browser at this address"
-              : "Send this browser to another address");
+    go.title = tr(agent ? "browser.goTitleAgent"
+      : (idle ? "browser.goTitleIdle" : "browser.goTitleOwn"));
     stop.disabled = idle;
     url.disabled = agent;
   }
@@ -298,13 +310,18 @@ export function register(ctx) {
   // setup area alone meanwhile.
   let downloadingHere = false;
   let engineTimer = null;
+  // The last engine state the setup area showed.
+  let setupState = null;
 
-  function setupText(text) {
-    setup.appendChild(el("p", "browser-setup-text", text));
+  function setupText(key, params) {
+    const p = el("p", "browser-setup-text");
+    if (params) p.textContent = tr(key, params);
+    else i18n(p, key);
+    setup.appendChild(p);
   }
 
-  function setupButton(text, onClick) {
-    const btn = el("button", "btn-primary", text);
+  function setupButton(key, onClick) {
+    const btn = i18n(el("button", "btn-primary"), key);
     btn.type = "button";
     btn.onclick = () => onClick(btn);
     setup.appendChild(btn);
@@ -315,40 +332,29 @@ export function register(ctx) {
    *  (null hides the area: the route is absent or the browser can start). */
   function paintSetup(st) {
     if (downloadingHere) return;
+    setupState = st;
     if (engineTimer) { clearTimeout(engineTimer); engineTimer = null; }
     setup.replaceChildren();
     setup.hidden = true;
     if (!st || st.ready) return;
     if (st.problem === "bundled_missing") {
-      setupText(tr("browser.setup.bundledMissing",
-        "The bundled browser has not been downloaded yet. It is a one-time " +
-        "download, separate from the localm install."));
+      setupText("browser.setup.bundledMissing");
       if (st.downloading) {
-        setupText(tr("browser.setup.alreadyDownloading",
-          "A download is already running."));
+        setupText("browser.setup.alreadyDownloading");
         engineTimer = setTimeout(refreshEngine, 3000);
       } else if (st.can_download) {
-        setupButton(tr("browser.setup.download", "Download browser"),
-                    downloadBrowser);
+        setupButton("browser.setup.download", downloadBrowser);
       } else if (st.download_blocked === "network") {
-        setupText(tr("browser.setup.downloadBlockedNetwork",
-          "Network access is off, which blocks the download. Turn network " +
-          "access on, or allow model downloads while it is off, in Settings > " +
-          "Server & network."));
+        setupText("browser.setup.downloadBlockedNetwork");
       } else {
-        setupText(tr("browser.setup.downloadBlockedPermission",
-          "Downloading the browser needs permission to change settings."));
+        setupText("browser.setup.downloadBlockedPermission");
       }
     } else if (st.problem === "system_missing") {
-      setupText(tr("browser.setup.systemMissing",
-        "No supported browser was found on this computer. localm looked for " +
-        "{names}.", { names: (st.looked_for || []).join(", ") }));
-      setupButton(tr("browser.setup.useBundled",
-                     "Use the bundled browser instead"), useBundled);
+      setupText("browser.setup.systemMissing",
+        { names: (st.looked_for || []).join(", ") });
+      setupButton("browser.setup.useBundled", useBundled);
     } else if (st.problem === "playwright_missing") {
-      setupText(tr("browser.setup.playwrightMissing",
-        "The browser automation extra is not installed. Install it with:  " +
-        "pip install \"localm[browser]\""));
+      setupText("browser.setup.playwrightMissing");
     }
     setup.hidden = setup.childElementCount === 0;
   }
@@ -367,8 +373,7 @@ export function register(ctx) {
   async function downloadBrowser(button) {
     downloadingHere = true;
     button.disabled = true;
-    button.textContent = tr("browser.setup.downloading",
-                            "Downloading the browser...");
+    i18n(button, "browser.setup.downloading");
     const log = el("div", "browser-setup-log");
     setup.appendChild(log);
     let lastLine = "";
@@ -394,13 +399,11 @@ export function register(ctx) {
     const st = await refreshEngine();
     ok = ok || !!(st && st.ready);
     if (ok) {
-      status.textContent = tr("browser.setup.downloadDone",
-        "The browser is downloaded and ready.");
+      say(() => tr("browser.setup.downloadDone"));
       toast(status.textContent, false);
     } else {
-      status.textContent = tr("browser.setup.downloadFailed",
-        "The download did not finish: {detail}",
-        { detail: lastLine.replace(/^error:\s*/i, "") });
+      say(() => tr("browser.setup.downloadFailed",
+        { detail: lastLine.replace(/^error:\s*/i, "") }));
       toast(status.textContent, true);
     }
   }
@@ -418,8 +421,7 @@ export function register(ctx) {
         throw new Error(typeof data.detail === "string" ? data.detail
                                                         : "HTTP " + r.status);
       }
-      status.textContent = tr("browser.setup.switchedToBundled",
-                              "Switched to the bundled browser.");
+      say(() => tr("browser.setup.switchedToBundled"));
     } catch (e) {
       status.textContent = (e && e.message) || String(e);
       toast(status.textContent, true);
@@ -453,17 +455,17 @@ export function register(ctx) {
         setMode("idle");
         const failed = ev.status && ev.status !== "done" && ev.status !== "cancelled";
         if (failed) {
-          status.textContent = lastLine.replace(/^job error:\s*/i, "")
-            || ("Browser stopped: " + ev.status);
+          say(() => lastLine.replace(/^job error:\s*/i, "")
+            || tr("browser.stoppedStatus", { status: ev.status }));
           toast(status.textContent, true);
           refreshEngine();
         } else {
-          status.textContent = "Browser closed.";
+          say(() => tr("browser.closed"));
         }
       },
-      onFetchFailed: () => { status.textContent = "Live view disconnected."; },
+      onFetchFailed: () => { say(() => tr("browser.disconnected")); },
       onUnavailable: (code) => {
-        status.textContent = "Live view unavailable (" + code + ").";
+        say(() => tr("browser.unavailable", { code }));
       },
     });
   }
@@ -471,7 +473,7 @@ export function register(ctx) {
   async function open() {
     setMode("own");
     setBusy(true);
-    status.textContent = "Starting the browser...";
+    say(() => tr("browser.starting"));
     try {
       const r = await fetch(API + "/session", {
         method: "POST", headers: authHeaders(),
@@ -480,7 +482,7 @@ export function register(ctx) {
       const data = await r.json().catch(() => ({}));
       if (!r.ok) {
         setMode("idle");
-        problem(data.detail || "Could not open a browser.");
+        problem(() => data.detail || tr("browser.openFailed"));
         return;
       }
       jobId = data.job_id;
@@ -488,7 +490,7 @@ export function register(ctx) {
       poll();
     } catch (e) {
       setMode("idle");
-      status.textContent = "Could not open a browser.";
+      say(() => tr("browser.openFailed"));
     } finally {
       setBusy(false);
     }
@@ -515,8 +517,7 @@ export function register(ctx) {
         await fetch(API + "/stop", { method: "POST", headers: authHeaders() });
       } catch (e) { /* the server may already have closed it */ }
     }
-    status.textContent = own ? "Browser closed."
-                             : "Stopped watching the agent browser.";
+    say(() => tr(own ? "browser.closed" : "browser.watchStopped"));
   }
 
   /** Drive the already-open browser to another address.
@@ -528,7 +529,7 @@ export function register(ctx) {
     const target = url.value.trim();
     if (!target) return;
     setBusy(true);
-    status.textContent = "Loading " + target + "...";
+    say(() => tr("browser.loading", { url: target }));
     try {
       const r = await fetch(API + "/navigate", {
         method: "POST", headers: authHeaders(),
@@ -536,18 +537,19 @@ export function register(ctx) {
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) {
-        problem(data.detail || "Could not go there.");
+        problem(() => data.detail || tr("browser.goFailed"));
         return;
       }
       if (data.ok) {
-        status.textContent = "Opened " + (data.url || target);
+        say(() => tr("browser.opened", { url: data.url || target }));
       } else {
-        problem(data.refused
-          ? "Refused: " + data.refused
-          : "Could not load " + (data.url || target) + ": " + (data.error || "unknown error"));
+        problem(() => data.refused
+          ? tr("browser.refusedReason", { reason: data.refused })
+          : tr("browser.loadFailed",
+               { url: data.url || target, error: data.error || tr("browser.unknownError") }));
       }
     } catch (e) {
-      status.textContent = "Could not go there.";
+      say(() => tr("browser.goFailed"));
     } finally {
       setBusy(false);
     }
@@ -590,7 +592,7 @@ export function register(ctx) {
 
   async function watchAgent() {
     setMode("agent");
-    status.textContent = "Attaching to the agent browser...";
+    say(() => tr("browser.attaching"));
     try {
       const r = await fetch(API + "/agent", {
         method: "POST", headers: authHeaders(),
@@ -598,7 +600,7 @@ export function register(ctx) {
       const data = await r.json().catch(() => ({}));
       if (!r.ok) {
         setMode("idle");
-        problem(data.detail || "No agent browser to watch.");
+        problem(() => data.detail || tr("browser.noAgent"));
         return;
       }
       jobId = data.job_id;
@@ -606,7 +608,7 @@ export function register(ctx) {
       poll();
     } catch (e) {
       setMode("idle");
-      status.textContent = "Could not attach to the agent browser.";
+      say(() => tr("browser.attachFailed"));
     }
   }
 
@@ -666,14 +668,13 @@ export function register(ctx) {
     }
     if (epoch !== inputEpoch) return;
     if (problem) {
-      status.textContent = tr("browser.liveView.inputFailed",
-        "Input did not reach the browser: {detail}", { detail: problem });
+      const detail = problem;
+      say(() => tr("browser.liveView.inputFailed", { detail }));
       if (!inputFailing) toast(status.textContent, true);
       inputFailing = true;
     } else if (inputFailing) {
       inputFailing = false;
-      status.textContent = tr("browser.liveView.inputRestored",
-        "Input is reaching the browser again.");
+      say(() => tr("browser.liveView.inputRestored"));
     }
   }
 
@@ -737,6 +738,18 @@ export function register(ctx) {
     }
   };
 
+  // A language switch: the texts marked data-i18n repaint themselves; the rest
+  // is written again here.
+  document.addEventListener("localm:language", () => {
+    applyControls();
+    paintSetup(setupState);
+    if (statusPaint && status.textContent === statusPainted) {
+      const wasProblem = problemText === statusPainted;
+      say(statusPaint);
+      if (wasProblem) problemText = statusPainted;
+    }
+  });
+
   go.onclick = submit;
   stop.onclick = close;
   watch.onclick = watchAgent;
@@ -754,8 +767,7 @@ export function register(ctx) {
       const st = await r.json();
       if (st.open && mode === "idle") {
         setMode("own");
-        status.textContent = "A browser is already open for this key. "
-          + "Go sends it to another address; Stop closes it.";
+        say(() => tr("browser.alreadyOpen"));
         const v = await fetch(API + "/view", {
           method: "POST", headers: authHeaders(),
         });

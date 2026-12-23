@@ -230,6 +230,7 @@ _JOBS_PLUGIN_ROUTES = {
     ('api', 'PUT', '/api/jobs/{job_id}'): ('scope:jobs', 'owned_job'),
     ('api', 'GET', '/api/jobs/{job_id}/results'): ('scope:jobs', 'owned_job'),
     ('api', 'POST', '/api/jobs/{job_id}/run'): ('scope:jobs', 'owned_job'),
+    ('api', 'POST', '/api/jobs/{job_id}/stop'): ('scope:jobs', 'owned_job'),
     ('mount', '*', '/plugins/jobs'): (),
 }
 

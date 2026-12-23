@@ -3,7 +3,8 @@
 gives it the server's sign of life and takes what it read.
 
 Every method is called by the stall watch's keeper thread and none of them
-waits for the helper longer than its own *timeout*. When there is no working
+waits for the helper longer than its own *timeout*, or ``_ANSWER_S`` when it
+starts one. When there is no working
 helper ``ready`` is False and ``reason`` says why.
 """
 
@@ -28,8 +29,11 @@ _SILENT_BEATS = 2 * ALIVE_EVERY
 #: Seconds before a helper that ended or did not answer is started again.
 _RESTART_AFTER_S = 600.0
 
-#: Seconds the helper gets for its start check.
+#: Seconds of the server's own rounds the helper gets for its start check.
 _START_S = 20.0
+
+#: Seconds the keeper waits for a new helper to say its process id and to take its answer.
+_ANSWER_S = 1.0
 
 _PR_SET_PTRACER = 0x59616D61
 
@@ -93,7 +97,8 @@ class _Canary:
     this Python correctly."""
 
     def __init__(self) -> None:
-        self._release = threading.Event()
+        self._gate = threading.Lock()
+        self._gate.acquire()
         self._thread = threading.Thread(target=self._outer, daemon=True,
                                         name="localm-freeze-check")
 
@@ -101,23 +106,24 @@ class _Canary:
         self._inner()
 
     def _inner(self) -> None:
-        self._release.wait(_START_S * 2)
+        self._gate.acquire()
 
     def start(self) -> dict:
-        """Start and return ``{"ident", "frames"}`` once the thread stands still."""
+        """Start and return ``{"ident", "frames"}`` once the thread is on the line it
+        waits on."""
         from localm.inference._stall_watch import live_frames
         self._thread.start()
-        before: list = []
+        first = self._inner.__code__.co_firstlineno
+        frames: list = []
         for _ in range(200):
-            now = [list(f) for f in live_frames().get(self._thread.ident, [])]
-            if now and now == before and now[0][2] == "wait":
+            frames = [list(f) for f in live_frames().get(self._thread.ident, [])]
+            if frames and frames[0][2] == "_inner" and frames[0][1] > first:
                 break
-            before = now
             time.sleep(0.01)
-        return {"ident": self._thread.ident, "frames": before}
+        return {"ident": self._thread.ident, "frames": frames}
 
     def stop(self) -> None:
-        self._release.set()
+        self._gate.release()
 
 
 class HelperLink:
@@ -143,7 +149,7 @@ class HelperLink:
         self._warned = ""
         self._asked = 0
         self._entry = None
-        #: The helper's process id, None when none runs or it has not said it yet.
+        #: The helper's process id, None when none runs or, on Linux, it has not said it yet.
         self.pid: Optional[int] = None
 
     @property
@@ -155,8 +161,8 @@ class HelperLink:
 
     def start(self, names: dict) -> None:
         """Start a helper, *names* being ``{native id: (name, daemon)}`` of the running
-        threads. ``receive`` takes its first message, sends it what its start check
-        needs and takes the result. Never raises."""
+        threads, and send it what its start check needs (``_answer``). ``receive``
+        takes the result. Never raises."""
         self._started = time.monotonic()
         self._out, self._in, self._silent, self.ready = b"", b"", 0, False
         if sys.platform != "win32" and not sys.platform.startswith("linux"):
@@ -190,9 +196,24 @@ class HelperLink:
             os.set_blocking(self._from, False)
             self._names = _name_rows(names)
             self.reason = "the freeze helper is still starting"
+            if sys.platform == "win32":
+                self._greet(self._proc.pid)
+            self._answer()
         except Exception as e:
             logger.debug("freeze helper: start failed", exc_info=True)
             self._drop(f"the freeze helper could not be started ({type(e).__name__})")
+
+    def _answer(self) -> None:
+        """Wait, at most ``_ANSWER_S``, until the helper has said its process id and the
+        pipe has taken what ``_greet`` sent. ``receive`` and ``beat`` go on with a rest."""
+        end = time.monotonic() + _ANSWER_S
+        while (self._proc is not None and (self.pid is None or self._out)
+               and time.monotonic() < end):
+            if self.pid is None:
+                self.receive()
+            else:
+                self._flush()
+            time.sleep(0.01)
 
     def _greet(self, pid: int) -> None:
         """The helper runs as process *pid*: record it, let it read this process and
@@ -266,6 +287,10 @@ class HelperLink:
         if self._proc is None:
             return
         self._out += json.dumps(message).encode("ascii") + b"\n"
+        self._flush()
+
+    def _flush(self) -> None:
+        """Write what the pipe takes of the queued messages."""
         try:
             while self._out:
                 n = os.write(self._to, self._out[:2048])
@@ -284,7 +309,9 @@ class HelperLink:
                 self.start(names)
             return
         if not self.ready:
-            if time.monotonic() - self._started > _START_S:
+            self._flush()
+            self._silent += 1
+            if self._silent > max(_SILENT_BEATS, _START_S / self._poll):
                 self._drop("the freeze helper did not finish its start check")
             return
         rows = _name_rows(names)
@@ -328,8 +355,10 @@ class HelperLink:
     def _take(self, message: dict, out: list) -> None:
         self._silent = 0
         kind = message.get("t")
-        if kind == "pid":
+        if kind == "pid" and self.pid is None:
             self._greet(message["pid"])
+        elif kind == "pid":
+            self.pid = message["pid"]
         elif kind == "ready":
             self.ready, self.reason, self._warned = True, "", ""
             if self._canary is not None:

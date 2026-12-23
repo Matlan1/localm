@@ -44,6 +44,7 @@ module before anything else of localm, and it can be loaded by file path.
 import os
 import stat
 import sys
+import time
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -75,8 +76,13 @@ _POSIX_GRACE_S = 5.0
 #: The module of the process that ends what the coder's MCP servers started once the
 #: coder has ended.
 WATCHER_MODULE = "localm.plugins.coder.mcp_watch"
+#: The variable a program started by one of the coder's MCP servers carries: ";" separated
+#: labels, one for each coder above it.
+LABEL_ENV = "STARTED_BY_LOCALM"
+#: How long :func:`find_labelled` reads other programs' labels, for all servers together.
+SCAN_LIMIT_S = 3.0
 #: How long :func:`end_others` leaves that process to do so once nothing else is left.
-_WATCHER_GRACE_S = 5.0
+_WATCHER_GRACE_S = 7.0
 #: How long a file that cannot be read is tried again.
 _PATIENCE_S = 2.0
 
@@ -389,6 +395,23 @@ def _process(pid: int, table=None):
     if sys.platform == "darwin":
         return _mac_process(pid)
     raise OSError("process start times cannot be read on this system")
+
+
+def started_at(pid: int) -> float | None:
+    """When process *pid* started, epoch seconds, or None when no such process runs or the
+    system does not say. Never raises."""
+    try:
+        row = _process(pid)
+        if not row or row[1] <= 0:
+            return None
+        if sys.platform == "win32":
+            return row[1] / 10_000_000 - 11644473600
+        if sys.platform == "darwin":
+            return row[1] / 1_000_000
+        return (time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+                + row[1] / os.sysconf("SC_CLK_TCK"))
+    except Exception:
+        return None
 
 
 def _own_row():
@@ -1436,11 +1459,15 @@ class Descendants:
     handle to each member is held until its children are members, so no other
     process gets its pid; off Windows when the root leads a process group, by
     that group. A member that has ended and been looked at is dropped. After
-    :meth:`close` nothing is added. Threads may share one object."""
+    :meth:`close` nothing is added. Threads may share one object.
 
-    def __init__(self, root: tuple, session=None) -> None:
+    *label* is what the root was given in :data:`LABEL_ENV`; a program carrying it
+    whose chain of starters is gone is added with :meth:`adopt`."""
+
+    def __init__(self, root: tuple, session=None, label: str = "") -> None:
         import threading
         self.root = root
+        self.label = label
         self.members: set = set()
         self.closed = False
         self._lock = threading.Lock()
@@ -1539,11 +1566,19 @@ class Descendants:
             if handle:
                 _win_close(handle)
 
+    def adopt(self, keys) -> None:
+        """Add the processes *keys* and what runs below them."""
+        for key in keys:
+            self.add(key)
+        self.refresh()
+
     def doomed(self) -> "builtins.list[tuple]":
         """The running members to end: all but a program that was opened for the
         user and what that started. Such a program is, on Windows, one that shows a
-        window, and elsewhere one in a session of its own. The root is never spared.
-        Raises OSError when the processes of this system cannot be listed."""
+        window; on Linux one connected to the display (:func:`_displayed`), or, when
+        that cannot be asked, one in a session of its own; on macOS one in a session
+        of its own. The root is never spared. Raises OSError when the processes of
+        this system cannot be listed."""
         table = _table()
         alive_ = {pid: start for pid, start in tuple(self.members)
                   if _state(pid, start, table) is True}
@@ -1555,9 +1590,13 @@ class Descendants:
             except OSError:
                 pass
 
+        displayed = _displayed(alive_) if sys.platform.startswith("linux") else None
+
         def for_user(pid: int) -> bool:
             if sys.platform == "win32":
                 return windows is not None and pid in windows
+            if displayed is not None:
+                return pid in displayed
             try:
                 return bool(session) and os.getsid(pid) != session
             except OSError:
@@ -1594,3 +1633,216 @@ class Descendants:
         for pid, start in doomed:
             if _state(pid, start) is True:
                 _end(Entry(pid, start, "tool"), True)
+
+
+# --------------------------------------------------------------------------- #
+#  Programs that carry a label                                                 #
+# --------------------------------------------------------------------------- #
+
+def new_label() -> str:
+    """A label no other process carries."""
+    import secrets
+    return secrets.token_hex(16)
+
+
+def add_label(env: dict, label: str) -> None:
+    """Add *label* to :data:`LABEL_ENV` in *env*, keeping the labels already there."""
+    before = env.get(LABEL_ENV, "")
+    env[LABEL_ENV] = f"{before};{label}" if before else label
+
+
+def _older_starter(pid: int, since: int, table: dict) -> bool:
+    """Whether the chain of starters of *pid* reaches a running process that started
+    before *since*."""
+    seen = {pid}
+    while True:
+        above = table[pid][0]
+        if above in seen or above not in table or not _proven(above, pid, table):
+            return False
+        if table[above][1] < since:
+            return True
+        seen.add(above)
+        pid = above
+
+
+def _watchers(table: dict) -> set:
+    """The pids of the recorded MCP process watchers of this install."""
+    try:
+        install = root()
+        if not _folder(install)[0]:
+            return set()
+        recorded = _recorded(install, table)
+    except OSError as e:
+        _note(f"cannot read the process records: {e}")
+        return set()
+    return {pid for pid, entry in recorded.items() if entry.purpose == WATCHER_MODULE}
+
+
+_SAID_NO_PSUTIL = False
+
+
+def _warn_no_psutil(error: Exception) -> None:
+    """Say once that psutil cannot be used."""
+    global _SAID_NO_PSUTIL
+    if _SAID_NO_PSUTIL:
+        return
+    _SAID_NO_PSUTIL = True
+    import logging
+    logging.getLogger("localm").warning(
+        "procs: psutil cannot be used (%s: %s), so programs an MCP server left behind "
+        "are not looked for", type(error).__name__, error)
+
+
+def _program_name(pid: int, row) -> str:
+    """The name of the program of *pid*, whose row is *row*; "" when the system does
+    not say."""
+    return os.path.basename(_program(pid)) or row[2]
+
+
+def find_labelled(labels: dict, known, limit: float = SCAN_LIMIT_S) -> tuple:
+    """``({label: [(pid, start)]}, [(pid, name)])``: the running processes that carry
+    one of *labels*, and those that were not read within *limit* seconds.
+
+    *labels* maps a label to the start of the program that was given it, as in
+    :func:`key_of`. Only :data:`LABEL_ENV` of a process is looked at, and only of one
+    that started since the oldest of these programs, belongs to the user of this
+    process, is not this one, not in *known* and not an MCP process watcher, and, on
+    Windows, whose chain of starters does not reach an older running program. A
+    process the system does not let this one read is passed over. Without psutil
+    nothing is found. Raises OSError when the processes cannot be listed."""
+    import time
+    starts = {label: _number(start) for label, start in labels.items()}
+    starts = {label: start for label, start in starts.items() if start is not None}
+    if not starts:
+        return {}, []
+    try:
+        import psutil
+        user = psutil.Process().username()
+    except Exception as e:
+        _warn_no_psutil(e)
+        return {}, []
+    deadline = time.monotonic() + limit
+    table = _table()
+    since = min(starts.values())
+    skip = {os.getpid(), *known} | _watchers(table)
+    found: dict = {}
+    unread = []
+    for pid, row in table.items():
+        if pid in skip or row[1] < since:
+            continue
+        if sys.platform == "win32" and _older_starter(pid, since, table):
+            continue
+        try:
+            process = psutil.Process(pid)
+            if process.username() != user:
+                continue
+            if time.monotonic() >= deadline:
+                unread.append((pid, _program_name(pid, row)))
+                continue
+            carried = process.environ().get(LABEL_ENV, "").split(";")
+        except (psutil.Error, OSError, ValueError):
+            continue
+        key = (pid, _text(row[1]))
+        mine = [label for label in carried if label in starts and row[1] >= starts[label]]
+        if mine and key_of(pid) == key:     # still the process that was read
+            for label in mine:
+                found.setdefault(label, []).append(key)
+    return found, unread
+
+
+def end_labelled(roots: dict, limit: float = SCAN_LIMIT_S) -> tuple:
+    """End what carries one of the labels in *roots* (label to ``(pid, start,
+    session)`` of the program that was given it, ended by now: its :func:`key_of` and
+    its session, 0 on Windows), with what runs below it, sparing
+    what :meth:`Descendants.doomed` spares. Looks again until nothing new carries a
+    label or *limit* seconds have passed. ``(unread, running)``, each
+    ``[(pid, name)]``: what was not read in time, and what was to be ended and still
+    runs. Raises OSError when the processes cannot be listed."""
+    import time
+    trees = {label: Descendants((pid, start), session=session)
+             for label, (pid, start, session) in roots.items()}
+    starts = {label: start for label, (_, start, _) in roots.items()}
+    deadline = time.monotonic() + limit
+    handled: set = set()
+    unread, running = [], {}
+    try:
+        while True:
+            found, unread = find_labelled(starts, handled, max(deadline - time.monotonic(), 0))
+            if not found:
+                break
+            for label, keys in found.items():
+                handled.update(pid for pid, _ in keys)
+                tree = trees[label]
+                tree.adopt(keys)
+                tree.end()
+                for pid, start in tree.doomed():
+                    running[pid] = start
+            if time.monotonic() >= deadline:
+                break
+        table = _table() if running else {}
+        return unread, [(pid, _program_name(pid, table[pid])) for pid, start in running.items()
+                        if pid in table and _text(table[pid][1]) == start]
+    finally:
+        for tree in trees.values():
+            tree.close()
+
+
+def _displayed(pids) -> "set | None":
+    """Linux: those of *pids* with a connection to an X11 or Wayland display. None when
+    the kernel cannot be asked, or ``DISPLAY`` names another machine, which a program
+    reaches over the network."""
+    host = os.environ.get("DISPLAY", "").rsplit(":", 1)[0]
+    if host not in ("", "unix"):
+        return None
+    wayland = os.environ.get("WAYLAND_DISPLAY", "")
+    if wayland and not os.path.isabs(wayland):
+        wayland = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), wayland)
+    import socket
+    import struct
+    names, peers = {}, {}
+    try:
+        with socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 4) as netlink:   # SOCK_DIAG
+            netlink.settimeout(2.0)
+            # Every unix socket, with its name and the inode of its peer.
+            netlink.send(struct.pack("=IHHII", 40, 20, 0x301, 1, 0)
+                         + struct.pack("=BBHIIIII", 1, 0, 0, 0xffffffff, 0, 1 | 4,
+                                       0xffffffff, 0xffffffff))
+            done = False
+            while not done:
+                data = netlink.recv(1 << 18)
+                at = 0
+                while at + 16 <= len(data):
+                    length, kind = struct.unpack_from("=IH", data, at)
+                    if kind == 2 or length < 16:        # NLMSG_ERROR
+                        return None
+                    if kind == 3:                       # NLMSG_DONE
+                        done = True
+                        break
+                    inode, = struct.unpack_from("=I", data, at + 20)
+                    attr = at + 32
+                    while attr + 4 <= at + length:
+                        size, what = struct.unpack_from("=HH", data, attr)
+                        if size < 4:
+                            break
+                        if what == 0:                   # UNIX_DIAG_NAME
+                            names[inode] = data[attr + 4:attr + size].strip(b"\0")
+                        elif what == 2:                 # UNIX_DIAG_PEER
+                            peers[inode], = struct.unpack_from("=I", data, attr + 4)
+                        attr += (size + 3) & ~3
+                    at += (length + 3) & ~3
+    except (OSError, AttributeError, struct.error):
+        return None
+    out = set()
+    for pid in pids:
+        try:
+            links = [os.readlink(f"/proc/{pid}/fd/{fd}") for fd in os.listdir(f"/proc/{pid}/fd")]
+        except OSError:
+            continue
+        for link in links:
+            if not link.startswith("socket:["):
+                continue
+            name = names.get(peers.get(int(link[8:-1])), b"")
+            if (b".X11-unix/X" in name or os.path.basename(name).startswith(b"wayland-")
+                    or (wayland and name == os.fsencode(wayland))):
+                out.add(pid)
+    return out

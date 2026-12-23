@@ -142,6 +142,9 @@ The coder's syntax-check parsers, `tree-sitter` and its grammar packages
 `-php`, `-python`, `-ruby`, `-rust`, `-scala`, `-swift`, `-typescript`), are MIT
 licensed.
 
+`psutil`, which every install has and the coder uses to find what an MCP server
+left behind, is BSD-3-Clause.
+
 MPL-2.0 and the LGPL are both weak copyleft: each library above is
 imported unmodified as a separate package installed from PyPI, at arm's length,
 and imposes no obligation on localm beyond preserving the upstream license

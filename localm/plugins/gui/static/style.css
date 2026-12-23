@@ -730,6 +730,8 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .msg-row.tool-event .msg-meta { margin-top: 4px; }
 /* A conversation held in this tab only */
 .conv-item.conv-tab-only .title { font-style: italic; opacity: 0.8; }
+.conv-item.conv-deleting { opacity: 0.45; }
+.conv-item.conv-deleting .del { cursor: default; }
 /* NEW-1: inline marker where the active model changed between turns */
 .model-switch {
   text-align: center;
@@ -2048,7 +2050,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
    Rendering "not installed, and that is fine" in yellow would put a warning on
    every ordinary box, which is how a warning stops meaning anything. */
 .job-state.st-warn,
-.job-state.st-skipped {
+.job-state.st-skipped, .job-state.st-stopped {
   color: var(--yellow); border-color: var(--yellow);
   background: color-mix(in srgb, var(--yellow) 15%, transparent);
 }
@@ -2125,7 +2127,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 /* The popup list is drawn by the OS, not by the pill: without this it inherits the
    pill's type colour on its own text and is unreadable on several platforms. */
 .data-table select.model-type-select option { color: var(--text); background: var(--bg-input); }
-.job-state.st-running { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.job-state.st-running { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); white-space: nowrap; }
 #coder-state.st-running { animation: mic-pulse 1.2s infinite; }
 #coder-state.st-running.st-warn {
   color: var(--yellow); border-color: var(--yellow);
