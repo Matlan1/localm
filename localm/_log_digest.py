@@ -493,16 +493,45 @@ def build_digest(text: str, *, max_chars: int = 6000, collapse: bool = True) -> 
         full = "\n".join(p for p in (notice, digest) if p).strip()
         if len(full) <= max_chars:
             return full
-        fitted = _fit_budget(records, max_chars, content_notice=notice)
         if collapse:
-            return fitted
-        dropped = full.count("\n") - fitted.count("\n")
-        lost = "omitted for space" in fitted or _TRUNCATED_MARK in fitted
-        kept = "" if lost else " Every error is kept."
-        return (f"... ({dropped} older log lines are not shown and are not sent.{kept}) "
-                f"...\n{fitted}")
+            return _fit_budget(records, max_chars, content_notice=notice)
+        return _without_oldest(records, max_chars, content_notice=notice)
     except Exception:
         return ""
+
+
+def _left_out_notice(n: int, every_error: bool) -> str:
+    kept = " Every error is kept." if every_error else ""
+    return f"... ({n} older log lines are not shown and are not sent.{kept}) ..."
+
+
+def _without_oldest(records: list[LogRecord], max_chars: int, *,
+                    content_notice: str = "") -> str:
+    """*records* uncollapsed and in order without the oldest routine lines, so
+    that the text fits *max_chars*; a first line says how many were left out.
+    When the errors alone do not fit, only the most recent errors stay."""
+    total = sum(len(r["lines"]) for r in records)
+    room = max_chars - len(_left_out_notice(total, True)) - len(content_notice) - 2
+    errors = {i for i, r in enumerate(records) if is_error_record(r)}
+    sizes = [sum(len(line) + 1 for line in r["lines"]) for r in records]
+    room -= sum(sizes[i] for i in errors)
+    if room < 0:
+        fitted = _fit_budget(records, max_chars - len(_left_out_notice(total, True)) - 1,
+                             content_notice=content_notice)
+        lost = "omitted for space" in fitted or _TRUNCATED_MARK in fitted
+        return f"{_left_out_notice(total - fitted.count(chr(10)) - 1, not lost)}\n{fitted}"
+    keep = set(errors)
+    for i in range(len(records) - 1, -1, -1):
+        if i in errors:
+            continue
+        if sizes[i] > room:
+            break
+        room -= sizes[i]
+        keep.add(i)
+    lines = [line for i in sorted(keep) for line in records[i]["lines"]]
+    dropped = total - len(lines)
+    head = [content_notice] if content_notice else []
+    return "\n".join([*head, _left_out_notice(dropped, True), *lines]).strip()
 
 
 # Marker for an error kept only in part (see _fit_budget).

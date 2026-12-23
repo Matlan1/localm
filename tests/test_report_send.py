@@ -228,3 +228,15 @@ def test_the_log_notice_claims_every_error_only_when_every_error_is_there():
     cut = build_digest(info + "\n" + errors, max_chars=600, collapse=False)
     assert "not sent." in cut and "omitted for space" in cut
     assert "Every error is kept." not in cut
+
+
+def test_a_log_over_the_limit_keeps_its_newest_lines_whole_and_in_order():
+    from localm._log_digest import build_digest
+    lines = [f"2026-12-23 10:00:00,000 DEBUG localm: routine step {i:05d} done" for i in range(400)]
+    lines[300] = "2026-12-23 10:00:00,000 ERROR localm: quorvat stopped at step 00300"
+    kept = build_digest("\n".join(lines), max_chars=10_000, collapse=False).split("\n")
+    assert 9_000 < len("\n".join(kept)) <= 10_000
+    left_out = 400 - len(kept[1:])
+    assert kept[0] == (f"... ({left_out} older log lines are not shown and are not sent. "
+                       "Every error is kept.) ...")
+    assert kept[1:] == lines[left_out:]
