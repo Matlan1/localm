@@ -241,7 +241,7 @@ def test_a_remembered_model_the_key_lacks_stops_and_says_how_to_change_it():
     assert str(refused.value) == (
         "Anthropic has no model old for this key. It is the remembered model: "
         "name another with --model, or change it with "
-        "localm config coder_anthropic_model.")
+        "localm config coder_anthropic_model <name>.")
 
 
 def test_with_nothing_chosen_the_default_is_checked_and_no_list_is_read():
