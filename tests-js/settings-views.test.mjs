@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { loadAppWithPages, runScript } from "./harness.mjs";
+
+const HELP_NOT_SAVED = /The explanations changed on this page, but the choice could not be saved\./;
+const CSS = readFileSync(new URL("../localm/plugins/gui/static/style.css", import.meta.url), "utf-8");
 
 // The Basic | Advanced | Custom views of the Settings page, driven through the real
 // buttons of index.html.
@@ -11,7 +15,7 @@ const F = (key, group, extra = {}) => ({
   group, owner: "core", default: "", ...extra,
 });
 
-function fields(view, custom) {
+function fields(view, custom, help = "full") {
   const list = [
     F("binary_dir", "Engine"),
     F("n_ctx", "Engine", { widget: "number", default: 4096 }),
@@ -28,6 +32,7 @@ function fields(view, custom) {
   if (view !== undefined) {
     list.push(F("settings_view", "General", { widget: "hidden", default: view }));
     list.push(F("settings_custom", "General", { widget: "hidden", default: custom || [] }));
+    list.push(F("settings_help", "General", { widget: "hidden", default: help }));
   }
   return list;
 }
@@ -48,7 +53,7 @@ function makeFetch(page) {
   return async (url, opts = {}) => {
     const method = opts.method || "GET";
     if (url === "/v1/config/schema") {
-      const answer = json({ fields: fields(page.view, page.custom) });
+      const answer = json({ fields: fields(page.view, page.custom, page.help) });
       if (schemaGate) await schemaGate.wait;
       return answer;
     }
@@ -59,11 +64,12 @@ function makeFetch(page) {
         page.view = sent.settings_view;
         page.custom = sent.settings_custom;
       }
+      if (patchStatus < 400 && "settings_help" in sent) page.help = sent.settings_help;
       return json({}, patchStatus);
     }
     if (url === "/v1/media/config") return json(MEDIA);
     if (url.startsWith("/v1/media/config/")) return json({ fields: MEDIA.plugins[0].fields });
-    if (url === "/v1/keys") return json({ keys: [], is_owner: true, presets: [] });
+    if (url === "/v1/keys") return json({ keys: [], is_owner: page.isOwner !== false, presets: [] });
     if (url === "/api/comfy/managed-status") return json({ installed: false, state: "absent" });
     if (url === "/api/capabilities") {
       return json({ plugins: plugins || [], core: null, fs_access: "host", update_available: true });
@@ -117,7 +123,11 @@ async function setup(opts = {}) {
     input.dispatchEvent(new win.Event("input", { bubbles: true }));
     return input;
   };
-  return { win, doc, $, item, shown, press, group, groups, search, edit };
+  const explain = (length) => {
+    $("settings-help").value = length;
+    $("settings-help").dispatchEvent(new win.Event("change", { bubbles: true }));
+  };
+  return { win, doc, $, item, shown, press, group, groups, search, edit, explain };
 }
 
 test("every setting of the page has a name of its own", async () => {
@@ -202,17 +212,22 @@ test("switching the view stores it on the server and changes no setting", async 
 });
 
 test("a view that could not be saved is said, and stays on the page", async () => {
-  const { press, shown, $ } = await setup({ view: "basic", patchStatus: 500 });
+  const { press, shown, $, explain } = await setup({ view: "basic", patchStatus: 500 });
 
   press("advanced");
   await drain();
   assert.ok(shown("f:n_ctx"));
   assert.match($("toast").textContent, /The view changed on this page, but it could not be saved/);
+  explain("off");
+  await drain();
+  assert.match($("toast").textContent, HELP_NOT_SAVED);
+  assert.equal($("settings-help").value, "off");
 });
 
 test("a caller who may not store it keeps the view in this browser", async () => {
   const first = await setup({});
   first.press("basic");
+  first.explain("short");
   await drain();
   assert.deepEqual(PATCHES, []);
   const kept = first.win.localStorage.getItem("localm.settingsView");
@@ -220,6 +235,7 @@ test("a caller who may not store it keeps the view in this browser", async () =>
   const again = await setup({ seedLocalStorage: { "localm.settingsView": kept } });
   assert.equal(again.shown("f:n_ctx"), false);
   assert.ok(again.shown("f:temperature"));
+  assert.equal(again.$("settings-help").value, "short");
 });
 
 test("a search finds every setting in every view and marks what is outside it", async () => {
@@ -419,6 +435,144 @@ test("a part offered after the page was drawn shows in the view it belongs to", 
   assert.ok(shown("c:app-update"));
 });
 
+// jsdom applies the display rules of a style sheet that is in the document.
+function withStyles(doc) {
+  const style = doc.createElement("style");
+  style.textContent = CSS.split("}").map((r) => r + "}")
+    .filter((r) => r.includes("setting-") && !r.includes("@media")).join("\n");
+  doc.head.appendChild(style);
+  return (node) => doc.defaultView.getComputedStyle(node).display !== "none";
+}
+
+test("explanations show in full, as one line, or not at all", async () => {
+  const { doc, item, $, explain } = await setup({ view: "advanced", help: "short" });
+  const visible = withStyles(doc);
+  const full = item("f:temperature").querySelector(".setting-help");
+  const short = item("f:temperature").querySelector(".setting-short");
+  const look = () => [visible(full), visible(short)];
+  assert.equal(full.textContent, "Randomness of replies. Lower is more focused; higher is more varied and creative.");
+  assert.equal(short.querySelector(".setting-short-text").textContent, "Lower is more focused, higher is more creative.");
+  assert.equal($("settings-help").value, "short");
+  assert.deepEqual(look(), [false, true]);
+
+  const more = short.querySelector("button");
+  more.click();
+  assert.deepEqual(look(), [true, true]);
+  assert.equal(visible(short.querySelector(".setting-short-text")), false, "the full text replaces the short one");
+  assert.equal(more.textContent, "Less");
+  assert.equal(more.getAttribute("aria-expanded"), "true");
+  more.click();
+  assert.deepEqual(look(), [false, true]);
+
+  explain("off");
+  assert.deepEqual(look(), [false, false]);
+  await drain();
+  explain("full");
+  assert.deepEqual(look(), [true, false]);
+  await drain();
+  assert.deepEqual(PATCHES, [{ settings_help: "off" }, { settings_help: "full" }]);
+});
+
+test("the search finds a setting by its full text at every length", async () => {
+  for (const help of ["off", "short", "full"]) {
+    const { shown, search, item } = await setup({ view: "basic", help });
+    search("randomness of replies");
+    assert.ok(shown("f:temperature"), help);
+    search("remembers at first");
+    assert.ok(shown("f:n_ctx"), `${help}: the short text counts too`);
+    item("f:temperature").querySelector(".setting-help-more").click();
+    search("less");
+    assert.equal(shown("f:temperature"), false, "the button is not part of the text");
+    item("f:n_ctx").querySelector(".setting-help").hidden = true;
+    search("remembers at first");
+    assert.equal(shown("f:n_ctx"), false, "nor is the short form of a withdrawn text");
+  }
+});
+
+test("a text without a short form shows in full at Short", async () => {
+  const { doc, item } = await setup({ view: "advanced", help: "short" });
+  const visible = withStyles(doc);
+  const node = item("m:image:native_steps");
+  const row = node.ownerDocument.createElement("div");
+  doc.defaultView.__row = row;
+  runScript(doc.defaultView, "{ const f = el('div', 'sub', 'From a plugin.'); window.__none = shortHelpFor(f, ''); window.__row.append(f); }");
+  node.append(row);
+  assert.equal(doc.defaultView.__none, null);
+  assert.ok(visible(row.firstChild));
+});
+
+test("More opens a text while editing without ticking the setting", async () => {
+  const { item, $ } = await setup({ view: "custom", custom: ["f:mode"], help: "short" });
+  $("settings-view-edit").click();
+  const more = item("f:temperature").querySelector(".setting-help-more");
+  assert.equal(more.closest("[inert]"), null);
+  more.click();
+  assert.equal(item("f:temperature").querySelector(":scope > .view-tick").checked, false);
+  assert.equal(more.getAttribute("aria-expanded"), "true");
+  const nested = item("c:sec-server").appendChild(document_(item).createElement("div"));
+  nested.innerHTML = '<button id="inner">x</button><div class="sub setting-short"><button class="setting-help-more">More</button></div>';
+  $("settings-view-edit").click();
+  $("settings-view-edit").click();
+  assert.ok(nested.querySelector("#inner").hasAttribute("inert"), "a control beside a nested text is locked");
+  assert.equal(nested.querySelector(".setting-help-more").closest("[inert]"), null);
+});
+
+const document_ = (item) => item("f:mode").ownerDocument;
+
+test("the texts on cards follow the length too, and what is about to be sent always shows", async () => {
+  const { doc, $, explain } = await setup({ view: "advanced", help: "off" });
+  const visible = withStyles(doc);
+  const text = (key) => doc.querySelector(`#view-settings .sub[data-i18n="${key}"]`);
+  assert.equal(visible(text("settings.changelog.help")), false);
+  for (const key of ["settings.bug.attach.warning", "settings.bug.reviewHelp", "settings.bug.sendAnywayHelp"]) {
+    assert.ok(text(key), key);
+    assert.equal(text(key).classList.contains("setting-help"), false, `${key} is never shortened or hidden`);
+  }
+  const built = $("settings-sec-media").querySelector(":scope > .setting-help");
+  assert.equal(visible(built), false);
+
+  explain("short");
+  const short = text("settings.changelog.help").nextElementSibling;
+  assert.ok(visible(short));
+  assert.equal(short.querySelector(".setting-short-text").textContent, "What changed in each version.");
+  assert.equal(short.querySelector("[data-i18n]").dataset.i18n, "settings.changelog.help.short",
+    "a language change repaints it");
+  assert.ok(visible(built.nextElementSibling));
+});
+
+test("the text about the rights of a key opens beside the note for the owner", async () => {
+  const { doc, $ } = await setup({ view: "advanced", help: "short", isOwner: false });
+  const visible = withStyles(doc);
+  assert.ok($("key-owner-note"), "the note shows for a caller who is not the owner");
+  assert.equal(visible($("key-scope-note")), false);
+  $("key-scope-note-short").querySelector("button").click();
+  assert.ok(visible($("key-scope-note")));
+  assert.equal(visible($("key-scope-note-short").querySelector(".setting-short-text")), false);
+});
+
+test("the short form of a text beside a setting follows that setting", async () => {
+  const other = await setup({ view: "custom", custom: ["f:n_ctx", "c:sec-server"], help: "short" });
+  const short = other.$("perf-reload-help").nextElementSibling;
+  assert.ok(short.classList.contains("setting-short"));
+  assert.ok(short.classList.contains("view-hidden"));
+
+  const { win, item, $ } = await setup({ view: "custom", custom: ["r:perf-main-gpu"], help: "short" });
+  assert.ok(item("r:perf-main-gpu").hidden, "not offered with one graphics card");
+  $("perf-reload-help").hidden = true;
+  runScript(win, "buildSettingsNav();");
+  assert.equal($("sec-performance").classList.contains("active"), false, "no card with nothing but a short text");
+});
+
+test("the short form of a text that is not offered is hidden and not found", async () => {
+  const { doc, $, search } = await setup({ view: "advanced", help: "short" });
+  const visible = withStyles(doc);
+  const full = $("perf-reload-help");
+  full.hidden = true;
+  assert.equal(visible(full.nextElementSibling), false);
+  search("loads the running model again with the saved values");
+  assert.equal($("sec-performance").classList.contains("active"), false);
+});
+
 test("an answer asked for before a choice does not undo it", async () => {
   const schemaGate = {};
   const { win, press, $, doc } = await setup({ view: "basic", schemaGate });
@@ -441,10 +595,12 @@ test("the view can be chosen only once the stored one is known", async () => {
   let open;
   schemaGate.wait = new Promise((r) => { open = r; });
   const { press, shown, $ } = await setup({ view: "custom", custom: ["f:mode"], schemaGate });
+  assert.ok($("settings-help").disabled, "nor can the length of the explanations");
   press("basic");
   await drain();
   open();
   await drain(30);
+  assert.equal($("settings-help").disabled, false);
   assert.deepEqual(PATCHES, [], "the stored ticks were not overwritten");
   assert.equal($("settings-views").querySelector('[data-view="custom"]').getAttribute("aria-pressed"), "true",
     "the stored view is in force");
