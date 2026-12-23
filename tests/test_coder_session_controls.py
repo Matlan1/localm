@@ -1013,6 +1013,8 @@ def test_the_repl_cd_refuses_the_same_move(tmp_path, monkeypatch):
             self.cwd = proj
             self.mode = SessionMode.FULL
             self.moved_to = None
+            self.verify_cmd = self.typed_verify = self.goal_cmd = None
+            self.verify_off = True
 
         def set_cwd(self, d):
             self.moved_to = d
