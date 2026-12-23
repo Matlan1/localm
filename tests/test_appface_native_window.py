@@ -21,6 +21,7 @@ exactly one call. Nothing in run_native_window itself imports pytest, and every
 faked "webview" module below is a plain MagicMock, never a real window.
 """
 
+import subprocess
 import sys
 import threading
 import time
@@ -931,3 +932,60 @@ def test_the_installed_pywebview_accepts_the_download_setting_we_set():
     pywebview's settings or setting it would be refused."""
     webview = pytest.importorskip("webview")
     assert "ALLOW_DOWNLOADS" in webview.settings
+
+
+def test_a_window_run_registers_the_heap_freeze_for_the_exit(monkeypatch):
+    monkeypatch.delitem(sys.modules, "pytest", raising=False)
+    fake, window = _fake_webview(loaded=True)
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    monkeypatch.setattr("localm.config.load_config",
+                        lambda: {"desktop_window_mode": "auto"})
+    registered: list = []
+    monkeypatch.setattr(appface.atexit, "register", registered.append)
+
+    assert appface.run_native_window("http://127.0.0.1:8642/") is True
+    assert registered == [appface._freeze_heap_for_exit]
+
+
+@pytest.mark.parametrize("loaded, expected", [(True, ["collect", "freeze"]), (False, [])])
+def test_the_heap_is_frozen_only_with_pythonnet_loaded(monkeypatch, loaded, expected):
+    done: list = []
+    if loaded:
+        monkeypatch.setitem(sys.modules, "pythonnet", SimpleNamespace())
+    else:
+        monkeypatch.delitem(sys.modules, "pythonnet", raising=False)
+    monkeypatch.setattr(appface, "gc", SimpleNamespace(
+        collect=lambda: done.append("collect"), freeze=lambda: done.append("freeze")))
+
+    appface._freeze_heap_for_exit()
+
+    assert done == expected
+
+
+_PYTHONNET_EXIT = """
+import atexit, gc, sys
+sys.path.insert(0, sys.argv[1])
+seen, at_start = [], gc.get_freeze_count()
+atexit.register(lambda: print("full %d unfrozen %d" % (
+    len(seen), sum(1 for frozen in seen if frozen <= at_start)), flush=True))
+import clr
+from localm import appface
+gc.callbacks.append(lambda phase, info: phase == "start" and info["generation"] == 2
+                    and seen.append(gc.get_freeze_count()))
+atexit.register(appface._freeze_heap_for_exit)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="pythonnet is the Windows window's")
+def test_pythonnets_exit_collections_leave_the_frozen_heap_alone():
+    pytest.importorskip("pythonnet")
+    root = str(Path(__file__).resolve().parents[1])
+
+    done = subprocess.run([sys.executable, "-c", _PYTHONNET_EXIT, root], capture_output=True,
+                          text=True, timeout=120, creationflags=0x08000000)
+
+    assert done.returncode == 0, done.stderr[-2000:]
+    full, unfrozen = (int(part) for part in done.stdout.split()[1::2])
+    assert full > 10, done.stdout
+    # The one collection before the freeze.
+    assert unfrozen == 1, done.stdout
