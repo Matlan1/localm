@@ -6,6 +6,7 @@ confirm prompt, scope resolution, and the per-write project map update. Mixed in
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import os
@@ -2312,17 +2313,23 @@ class _ExecutionMixin:
         with self._asks_lock:
             return self._asks_open > 0
 
-    def _invoke_confirm_counted(self, call) -> bool:
-        """``invoke_confirm`` on this agent's confirm handler, with the
-        question counted as open (``asking_user``) while it waits."""
+    @contextlib.contextmanager
+    def counted_question(self):
+        """Within the block, a question is counted as open (``asking_user``)."""
         with self._asks_lock:
             self._asks_open += 1
         try:
-            return invoke_confirm(self.confirm_handler, call,
-                                  agent=self._confirm_agent_label(), asker=self)
+            yield
         finally:
             with self._asks_lock:
                 self._asks_open -= 1
+
+    def _invoke_confirm_counted(self, call) -> bool:
+        """``invoke_confirm`` on this agent's confirm handler, with the
+        question counted as open while it waits."""
+        with self.counted_question():
+            return invoke_confirm(self.confirm_handler, call,
+                                  agent=self._confirm_agent_label(), asker=self)
 
     def _network_call_may_ask(self, call, tool_def) -> bool:
         """Whether network tool *call* may be asked about: net_mode is "ask",
@@ -2385,10 +2392,16 @@ class _ExecutionMixin:
             return "the user declined to run it"
         return _permit
 
-    def _verify_refusal(self, label: str, interactive: bool) -> Optional[str]:
-        """Whether the verify command *label* may run, decided by the hook-run
-        gate exactly as for one hook run: None to run it, else the reason it
-        does not."""
+    def _verify_refusal(self, label: str, interactive: bool,
+                        check: str = "verify") -> Optional[str]:
+        """None when the project's own *check* (``verify``, ``tests`` or
+        ``lint``) may run, else the reason it does not (project_checks)."""
+        from ..project_checks import refusal
+        return refusal(self, check, label, interactive)
+
+    def _run_refusal(self, label: str, interactive: bool) -> Optional[str]:
+        """Whether *label* may run, decided by the hook-run gate exactly as for
+        one hook run: None to run it, else the reason it does not."""
         permit = self._hook_permit(interactive)
         if permit is None:
             return None

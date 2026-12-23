@@ -255,6 +255,8 @@ class SessionSettingsRequest(BaseModel):
     auto_verify: bool | None = None
     # False leaves plan mode (the REPL's `/plan off`); True enters it.
     plan_mode: bool | None = None
+    # True forgets the answer about the project's own checks (`/verify ask`).
+    checks_ask_again: bool | None = None
 
 
 class SessionCwdRequest(BaseModel):
@@ -282,6 +284,8 @@ class ConfirmRequest(BaseModel):
     # The first-time web search question only: what the approval switches on.
     # Without it the approval keeps no choice.
     search_choice: Literal["all", "wikipedia"] | None = None
+    # The project-checks question only, from the owner: keep the answer.
+    remember: bool = False
     feedback: str = Field("", max_length=4000)
     # A turn-limit question only: the turns to give the task, 0 for no limit.
     extend_by: int | None = Field(None, ge=0, le=MAX_EXTEND)
@@ -1218,7 +1222,8 @@ async def session_confirm(session_id: str, req: ConfirmRequest, request: Request
                                   always_allow=req.always_allow,
                                   verdict=req.verdict, feedback=req.feedback,
                                   extend_by=req.extend_by,
-                                  search_choice=req.search_choice):
+                                  search_choice=req.search_choice,
+                                  remember=req.remember and _is_owner(request)):
         raise HTTPException(409, "No matching pending confirmation")
     return {"status": "answered", "approved": req.approved,
             "always_allow": req.approved and req.always_allow}
@@ -1372,6 +1377,12 @@ async def session_settings(session_id: str, req: SessionSettingsRequest,
         except SessionUnavailable as e:
             raise HTTPException(409, str(e)) from e
         changed.append("verify")
+    if req.checks_ask_again:
+        try:
+            session.ask_checks_again()
+        except SessionUnavailable as e:
+            raise HTTPException(409, str(e)) from e
+        changed.append("checks_ask_again")
     if "plan_mode" in sent and req.plan_mode is not None:
         session.agent.set_plan_mode(req.plan_mode)
         changed.append("plan_mode")

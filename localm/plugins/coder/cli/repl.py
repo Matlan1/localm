@@ -31,6 +31,7 @@ from ..display import (
     print_warning,
     safe_markup,
 )
+from .. import project_checks
 from ..review_guard import classify_sensitive_changes, render_warning
 from ..tools.git import ensure_private_state_ignored
 from .goal import _run_goal_loop
@@ -319,6 +320,17 @@ def _repl(agent: Agent) -> None:
                 break
             continue
 
+        if agent.goal_cmd is not None and agent.goal_detected and not agent.plan_mode:
+            refused = project_checks.goal_refusal(agent, agent.goal_cmd)
+            if refused:
+                print_warning(refused)
+                if agent.quit_requested:
+                    console.print("[dim]Bye.[/dim]")
+                    break
+                if agent.checks_unanswered:
+                    continue
+                agent.goal_cmd = None
+
         attachments = _at_attachments(
             user_input, agent.cwd,
             scope_allows=agent._scope_allows if agent.scope else None)
@@ -558,10 +570,19 @@ def _handle_command(raw: str, agent: Agent) -> bool:
                 if refusal:
                     print_warning(refusal)
                 else:
+                    had_goal, had_typed = agent.goal_cmd, agent.typed_verify
                     agent.set_cwd(new_dir)
                     print_info(f"Working directory: {new_dir}")
+                    if had_goal is not None and agent.goal_cmd is None:
+                        print_info("Goal mode off: the folder changed. Set it again with /goal.")
                     from .hooks_cli import resolve_hook_trust
                     resolve_hook_trust(agent, trust_flag=False, can_prompt=True)
+                    if agent.typed_verify is None:
+                        project_checks.follow_folder(agent)
+                    if agent.verify_cmd is not None:
+                        print_info(project_checks.status_line(agent))
+                    elif had_typed is not None:
+                        print_info("No check in this folder. Set one with /verify <command>.")
 
     elif cmd == "verbose":
         agent.verbose = not agent.verbose
@@ -914,12 +935,20 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
         if not arg:
             current = (command_text(agent.verify_cmd)
                        if agent.verify_cmd is not None else "(off)")
+            if agent.verify_cmd is not None and project_checks.verify_declined(agent):
+                current = f"{project_checks.check_name(agent.verify_cmd)} (not run: you said no)"
             print_info(
                 f"Verification: {current}\n"
                 "  /verify <command>  check this instead\n"
                 "  /verify auto       re-detect the project's check\n"
+                "  /verify ask        be asked about this project's checks again\n"
                 "  /verify off        no exit-code check")
+        elif agent.restricted:
+            print_warning("A restricted session runs no checks.")
+        elif arg == "ask":
+            print_info(project_checks.ask_again(agent))
         elif arg == "off":
+            agent.typed_verify = None
             agent.verify_cmd = None
             agent.verify_off = True
             print_info("Verification off - turns finish without an exit-code "
@@ -928,6 +957,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
             detected = detect_verify_command(agent.cwd, agent.language_context)
             agent.verify_cmd = detected
             agent.verify_off = False
+            agent.typed_verify = None
             reason = None if detected else no_check_reason(agent.cwd, agent.language_context)
             if reason:
                 print_warning("This project has a pytest setup but no check "
@@ -939,9 +969,9 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                     "a package.json test script, and a pytest setup). "
                     "Set one with /verify <command>.")
             else:
-                print_success(f"Verification: `{command_text(detected)}`")
+                print_info(project_checks.status_line(agent))
         else:
-            agent.verify_cmd = arg
+            agent.verify_cmd = agent.typed_verify = arg
             agent.verify_off = False
             print_success(f"Verification: `{arg}` must exit 0 before a turn "
                           "that changed files finishes.")
@@ -965,7 +995,9 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                        "chat turn again.")
         elif arg == "auto":
             detected = detect_verify_command(agent.cwd, agent.language_context)
-            agent.goal_cmd = detected
+            refused = project_checks.goal_refusal(agent, detected) if detected else ""
+            agent.goal_cmd = None if refused else detected
+            agent.goal_detected = True
             reason = None if detected else no_check_reason(agent.cwd, agent.language_context)
             if reason:
                 print_warning("This project has a pytest setup but no check "
@@ -976,12 +1008,16 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                     "verify key in .localcoder/config.toml, Cargo.toml, go.mod, "
                     "a package.json test script, and a pytest setup). "
                     "Set one with /goal <command>.")
+            elif refused:
+                print_warning(refused)
+                return agent.quit_requested
             else:
                 print_success(
                     f"Goal mode: `{command_text(detected)}` must exit 0, up "
                     f"to {agent.goal_max_iters} iteration(s) per task.")
         else:
             agent.goal_cmd = arg
+            agent.goal_detected = False
             print_success(
                 f"Goal mode: `{arg}` must exit 0, up to "
                 f"{agent.goal_max_iters} iteration(s) per task, with each "

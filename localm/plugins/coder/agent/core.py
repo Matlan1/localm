@@ -285,12 +285,20 @@ class Agent(
         self.verify_cmd     = None if restricted else verify_cmd
         # True once the user turned verification off (--no-verify, /verify off),
         # as opposed to it having no command because none was detected.
-        self.verify_off     = False
+        self.verify_off     = getattr(parent, "verify_off", False) is True
+        # State of project_checks.py. A sub-agent keeps its session's folder and
+        # typed command; the answers and who to ask are on the top agent.
+        self.checks_folder: Path = cwd if parent is None else parent.checks_folder
+        self.typed_verify = getattr(parent, "typed_verify", None)
+        self.checks_session: dict[str, bool] = {}
+        self.checks_asker: Any = None
+        self.checks_unanswered = False
         self.verify_max_retries = verify_max_retries
         # /goal in cli/repl.py routes each plain-text message through
         # cli/goal.py's _run_goal_loop instead of a single chat() turn, using
         # this command and iteration cap.
-        self.goal_cmd: Optional[str] = None
+        self.goal_cmd: Any = None
+        self.goal_detected = False      # goal_cmd is the project's own check (/goal auto)
         self.goal_max_iters: int = 5
         # Per-task turn budget for uncertainty escalation. None -> 2/3 of
         # max_turns, and no budget when there is no turn limit.

@@ -5,8 +5,11 @@ command."""
 
 from __future__ import annotations
 
+from typing import Optional, Sequence
+
 from localm.console import markup_safe
 
+from .. import project_checks
 from ..display import console, print_info, print_success, print_warning
 
 
@@ -80,10 +83,34 @@ def _start_mcp(agent, *, remembered: bool) -> None:
         print_info(f"MCP servers started: {len(names)} tool(s) registered.")
 
 
-def ask_trust(hooks) -> str:
-    """Ask whether to run *hooks* and start its MCP servers. Returns "session",
-    "always" or "no"; an interrupted prompt counts as "no"."""
+def _checks_to_list(hooks, work_dir, typed_verify) -> list[str]:
+    """The project's own checks without an answer yet, which the answer to the
+    trust question covers too: only the linters when the person typed a test
+    command or the project's config names one. Empty when they cannot be worked
+    out."""
+    from ..hook_trust import TrustStoreUnreadable, checks_answer
+    from ..project_config import ProjectConfigUnreadable
+    from ..verify import detect_verify_command
+    named = bool(typed_verify) or any(
+        line.startswith("verify = ") for line in hooks.describe_project())
+    try:
+        if checks_answer(work_dir) is not None:
+            return []
+        command = None if named else detect_verify_command(work_dir)
+        return project_checks.folder_checks(work_dir, command, linters_only=named)
+    except (OSError, TrustStoreUnreadable, ProjectConfigUnreadable) as e:
+        print_warning(f"The project's own checks could not be listed: {e}")
+        return []
+
+
+def ask_trust(hooks, checks: Sequence[str] = ()) -> str:
+    """Ask whether to run *hooks* and start its MCP servers, and with them the
+    project's own *checks*. Returns "session", "always" or "no"; an interrupted
+    prompt counts as "no"."""
     _show_hooks(hooks)
+    if checks:
+        console.print("This project's own checks, run after tasks that change files: "
+                      + markup_safe(", ".join(checks)))
     if not hooks.has_commands():
         console.print("These settings and files come from the project folder and "
                       "change what the agent does and what it may do without asking. "
@@ -134,7 +161,9 @@ def _declined_message(hooks) -> str:
             "refused (/hooks trust to change that).")
 
 
-def settle_project_trust(work_dir, *, trust_flag: bool, can_prompt: bool) -> None:
+def settle_project_trust(work_dir, *, trust_flag: bool, can_prompt: bool,
+                         list_checks: bool = False, typed_verify: Optional[str] = None,
+                         ) -> Optional[tuple[bool, bool]]:
     """Settle the project's trust before the session's settings are resolved,
     so the answer covers its ``auto_approve``, ``verify``, ``model`` and
     ``mode`` and the files the agent reads at startup.
@@ -143,22 +172,28 @@ def settle_project_trust(work_dir, *, trust_flag: bool, can_prompt: bool) -> Non
     project config cannot be read (resolving the settings reports that).
     ``trust_flag`` trusts and records it; otherwise an interactive terminal is
     asked. A refusal is kept for this process, and resolve_hook_trust reports
-    it once the session is built."""
+    it once the session is built.
+
+    With *list_checks* the question also lists the project's own checks that
+    have no answer yet, and the answer covers them: returned as
+    ``(run, keep)`` for project_checks.settle, else None. *typed_verify* is the
+    check command the person gave."""
     from ..hooks import ToolHooks
     from ..project_config import ProjectConfigUnreadable
     try:
         hooks = ToolHooks.load(work_dir)
     except ProjectConfigUnreadable:
-        return
+        return None
     if hooks is None or not hooks.needs_trust() or hooks.trusted:
-        return
+        return None
     if trust_flag:
         if _remember(hooks):
             print_success(f"{_noun(hooks)} in {hooks.trust_path.parent} trusted.")
-        return
+        return None
     if not can_prompt:
-        return
-    choice = ask_trust(hooks)
+        return None
+    checks = _checks_to_list(hooks, work_dir, typed_verify) if list_checks else []
+    choice = ask_trust(hooks, checks)
     if choice == "always":
         if _remember(hooks):
             print_success(f"{_noun(hooks)} trusted and remembered until they change.")
@@ -169,6 +204,7 @@ def settle_project_trust(work_dir, *, trust_flag: bool, can_prompt: bool) -> Non
         from ..hook_trust import set_session_decision
         hooks.revoke()
         set_session_decision(hooks.trust_path, hooks.digest, False)
+    return (choice != "no", choice == "always") if checks else None
 
 
 def resolve_hook_trust(agent, *, trust_flag: bool, can_prompt: bool) -> None:
@@ -196,7 +232,12 @@ def resolve_hook_trust(agent, *, trust_flag: bool, can_prompt: bool) -> None:
         if hooks.claim_untrusted_report():
             print_warning(hooks.untrusted_message(), to_stderr=True)
         return
-    choice = ask_trust(hooks)
+    checks = []
+    if agent.checks_asker is not None and project_checks.stand(agent, "tests")[0] == "open":
+        checks = _checks_to_list(hooks, agent.cwd, agent.typed_verify)
+    choice = ask_trust(hooks, checks)
+    if checks:
+        project_checks.settle(agent, choice != "no", choice == "always")
     if choice == "always":
         remembered = _remember(hooks)
         if remembered:

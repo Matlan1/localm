@@ -29,6 +29,7 @@ from localm.inference.backends.base import ContextCapacityExceededError
 from ..audit import SessionMode
 from .persistence import drop_created_and_deleted
 from . import cut_writes
+from .. import project_checks
 from .. import run_baseline as _run_baseline
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
@@ -45,6 +46,9 @@ def _str_attr(obj, name: str) -> str:
     value = getattr(obj, name, "")
     return value if isinstance(value, str) else ""
 
+
+# The tools that send off a sub-agent.
+_SPAWN_TOOLS = frozenset({"spawn_agent", "spawn_agent_background", "dispatch_parallel"})
 
 # How to write a long file in parts, in the notes to the model.
 _SPLIT_ADVICE = ("To change an existing file, use edit_file on the parts that change. "
@@ -1018,7 +1022,10 @@ class _LoopMixin:
 
         def asking_user(self) -> bool: ...
 
-        def _verify_refusal(self, label: str, interactive: bool) -> str | None: ...
+        def _verify_refusal(self, label: str, interactive: bool,
+                            check: str = "verify") -> str | None: ...
+
+        checks_asker: Any
 
         # Set by Agent (core.py) through _ContextMixin.
         def _note_typed_request(self, text) -> None: ...
@@ -1270,6 +1277,7 @@ class _LoopMixin:
         self._task_turn_cap = self.max_turns or None
         self._turn_limit_answer = None
         asker = self._turn_limit_asker_for(interactive)
+        self.checks_unanswered = False
         budget_escalated = False           # uncertainty escalation fires at most once per task
         # Per-task one-shot flags for the no-tool-calls handler: self-verification
         # and pre-done review fire once each, repair re-prompts are capped. Held on
@@ -1516,7 +1524,7 @@ class _LoopMixin:
                 writes_before = self._write_total()
                 asked = self._begin_provider_batch(calls)
                 try:
-                    result_blocks = self._execute_tools(calls, interactive=interactive)
+                    result_blocks = self._run_calls(calls, interactive)
                 finally:
                     self._loose_answers = {}
                 result_blocks.extend(native_notes)
@@ -2688,7 +2696,9 @@ class _LoopMixin:
             self._add_assistant(response)
             # Name the project's real check when one is known, so the nudge asks
             # for a command run rather than a re-read.
-            if self.verify_cmd is not None:
+            if project_checks.verify_declined(self):
+                how = "re-read the changed files to check for mistakes"
+            elif self.verify_cmd is not None:
                 from ..verify import command_text
                 how = (f"run `{command_text(self.verify_cmd)}` (via run_shell, "
                        "or run_tests if it is the project's test command)")
@@ -3649,10 +3659,9 @@ class _LoopMixin:
         if refusal is not None:
             st.verify_settled = True
             self._last_verify_state = "inconclusive"
-            msg = (f"verification not run: `{label}` runs code the project "
-                   f"controls and {refusal} - nothing was actually verified")
-            self._emit("info", text=msg)
-            _agent.print_warning(msg)
+            self._report_not_checked(st, refusal, (
+                f"verification not run: `{label}` runs code the project "
+                f"controls and {refusal} - nothing was actually verified"))
             return None
         self._emit("info", text=f"verification: running `{label}`")
         if interactive:
@@ -3790,14 +3799,13 @@ class _LoopMixin:
         from ..session_tests import (SessionRun, run_session_tests, tests_feedback,
                                      unfinished_feedback)
         label = "tests: " + ", ".join(files)
-        refusal = self._verify_refusal(label, interactive)
+        refusal = self._verify_refusal(label, interactive, "tests")
         if refusal is not None:
             st.session_tests_settled = True
             tests.settle(SessionRun("inconclusive", files, unrun=list(files)))
-            msg = (f"the tests of this run were not run: they run code the project "
-                   f"controls and {refusal} - nothing was actually verified")
-            self._emit("info", text=msg)
-            _agent.print_warning(msg)
+            self._report_not_checked(st, refusal, (
+                f"the tests of this run were not run: they run code the project "
+                f"controls and {refusal} - nothing was actually verified"))
             return None
         self._emit("info", text=f"running the tests of this run: {', '.join(files)}")
         if interactive:
@@ -3865,6 +3873,33 @@ class _LoopMixin:
         not with verification off."""
         return not (self.verify_off or self.plan_mode or self.restricted
                     or self.dry_run or self.patch_mode)
+
+    def _run_calls(self, calls, interactive) -> list:
+        """``_execute_tools``, with the question about the project's checks asked
+        before a sub-agent is sent off and after files were written."""
+        before = self._write_total()
+        project_checks.ask_early(self, any(c.name in _SPAWN_TOOLS for c in calls))
+        blocks = self._execute_tools(calls, interactive=interactive)
+        project_checks.ask_early(self, self._write_total() > before)
+        return blocks
+
+    def _report_not_checked(self, st, refusal: str, message: str) -> None:
+        """Say that a project check did not run: a project_checks.Refusal says
+        its own line, once per task, which also ends the answer where nobody
+        watches; any other says *message*."""
+        if not isinstance(refusal, project_checks.Refusal):
+            self._emit("info", text=message)
+            _agent.print_warning(message)
+            return
+        if getattr(st, "checks_reported", False):
+            return
+        st.checks_reported = True
+        if self.parent is not None or self.checks_asker is None:
+            self._closing_notice(st, "\n\n" + refusal)
+        else:
+            self._emit("info", text=str(refusal), code=(
+                "checks_declined" if refusal == project_checks.DECLINED else ""))
+        _agent.print_warning(str(refusal))
 
     def _closing_notice(self, st, text: str) -> None:
         """Add *text* to the notes the final answer of this task ends with."""
@@ -3937,18 +3972,22 @@ class _LoopMixin:
         if not written or not configured_linters(self.cwd):
             return None
         label = "lint: " + ", ".join(sorted(written))
-        refusal = self._verify_refusal(label, interactive)
+        refusal = self._verify_refusal(label, interactive, "lint")
         if refusal is not None:
             st.lint_settled = True
-            msg = (f"the linter of this project was not run: it runs code the project "
-                   f"controls and {refusal}")
-            self._emit("info", text=msg)
-            _agent.print_warning(msg)
+            self._report_not_checked(st, refusal, (
+                f"the linter of this project was not run: it runs code the project "
+                f"controls and {refusal}"))
             return None
         self._emit("info", text=f"running the project's linters over: {', '.join(written)}")
-        run = run_lint(self.cwd, written, cancel=self._cancel_check)
+        run = run_lint(self.cwd, written, cancel=self._cancel_check, started=(
+            lambda name, files: print_info(
+                f"(running the project's linter: {name} over {', '.join(files)})"))
+            if interactive else None)
         for note in run.notes:
             self._emit("info", text=f"lint: {note}")
+            if interactive:
+                print_info(f"(lint: {note})")
         if run.state != "failed":
             if run.state in ("unavailable", "unfinished"):
                 st.lint_settled = True

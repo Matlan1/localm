@@ -1238,6 +1238,20 @@ opened with a shared, scoped key never run a verify command - those sessions hav
 process execution at all. In the GUI the same three controls sit in the coder setup
 form: a verification command, a fix-attempt cap, and a skip-verification toggle.
 
+A detected check, the project's own tests and its linters are programs from the
+project, so an interactive session asks once per folder before it runs them, right
+after the first approved change. `a` and `n` are kept for this folder, `y` counts for
+the session, and Enter means not now. The answer covers checks that are added later. A
+no holds with `--yes` too, and the agent is then not asked to run the tests itself;
+`/verify ask` takes an answer back. There is no question for a command you typed
+(`--verify`, `/verify <command>`, `/goal <command>`), for a `verify` key in the
+folder's own trusted `.localcoder/config.toml`, with `--yes`, or for a ruff that is
+installed on the PC and not in the project. When the session asks about the project's
+`.localcoder` files anyway, that question lists the checks too and its answer covers
+both. A session fed from a pipe has nobody to ask, so it runs no detected check: name
+it with `--verify`, or pass `--yes`. `/cd` counts as another folder: the check is
+detected again, and a typed check and goal mode end.
+
 **Plan mode and questions.** `/plan` in the REPL switches plan mode on, or off when it is
 already on (`/plan on` and `/plan off` set it outright); the agent can enter it itself
 through its `enter_plan_mode` tool. In plan mode only read-only tools run - reading,
@@ -1524,8 +1538,10 @@ scripts. So when file writes run without confirmation but `run_shell` does not (
 `localm coder "TASK"` without `--yes`, `run_shell` in `always_confirm`, or a file write
 allowed for the session with `a` at a prompt or "always allow" in the GUI), every hook run
 needs the same confirmation `run_shell` would, and a run that cannot ask refuses it; if
-`run_shell` is disabled in such a session, its hooks do not run at all. `run_tests` and
-the verification command follow the same rule. When several read-only calls
+`run_shell` is disabled in such a session, its hooks do not run at all. `run_tests`
+follows the same rule. The project's own checks (the verification command, its tests and
+linters) do so where `run_shell` is asked about every time or disabled; otherwise you
+answer once per folder (see "Verification by exit code" above). When several read-only calls
 run at once, their hooks count toward that batch's two-minute limit. Sub-agents run under
 the same hooks, in their own working tree; a restricted session (a shared `coder` key, a
 scheduled job without `--allow-shell`) never runs hooks.

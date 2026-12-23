@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 import localm.plugins.coder.agent as _agent
+from .. import project_checks
 from ..backends.record import NOTES_TOOL, ProviderRecord
 from ..display import (
     ActivitySpinner, console, print_assistant_label, print_info,
@@ -1569,7 +1570,7 @@ ws     ::= [ \t\n\r]*
             stats = []
         verify_line = ""
         verify_cmd = getattr(self, "verify_cmd", None)
-        if verify_cmd is not None:
+        if verify_cmd is not None and not project_checks.verify_declined(self):
             from .. import verify as _verify
             state = (getattr(self, "_last_verify_state", None)
                      or "not run yet for the current request")

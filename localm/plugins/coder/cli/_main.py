@@ -49,6 +49,7 @@ from ..backends.http import (
     CoderServerError,
 )
 from ..providers import PROVIDERS, saved_key
+from .. import project_checks
 from .. import providers
 from .. import model_catalog
 from ..agent.checkpoint import STATE_FINISHED, describe_saved_session
@@ -426,10 +427,11 @@ def main(
     # The project's trust decides which of its settings and files apply, so it
     # is settled before they are read.
     from .hooks_cli import settle_project_trust
-    settle_project_trust(
+    checks_said = settle_project_trust(
         work_dir, trust_flag=trust_hooks,
         can_prompt=(not ci and output_format != "json"
-                    and sys.stdin.isatty() and sys.stdout.isatty()))
+                    and sys.stdin.isatty() and sys.stdout.isatty()),
+        list_checks=not (task or yes or no_verify), typed_verify=verify_cmd)
 
     # Resolve CI defaults, project config (.localcoder/config.toml), the session
     # mode plus privacy setup, and the LLM gen kwargs.
@@ -548,6 +550,12 @@ def main(
         agent.turn_limit_asker = ask_on_terminal
 
     agent.verify_off = bool(no_verify)
+    agent.typed_verify = verify_cmd if session_verify else None
+    if asks_about_jobs and not task:
+        from ..display import ask_project_checks
+        agent.checks_asker = ask_project_checks
+        if checks_said is not None:
+            project_checks.settle(agent, *checks_said)
 
     if patch_mode:
         agent.patch_mode = True
@@ -557,6 +565,8 @@ def main(
         agent, trust_flag=trust_hooks,
         can_prompt=(not ci and output_format != "json"
                     and sys.stdin.isatty() and sys.stdout.isatty()))
+    if not task and agent.verify_cmd is not None:
+        print_info(project_checks.status_line(agent))
 
     try:
         if estimate:
@@ -897,7 +907,7 @@ def _detect_verify(work_dir: Path, language_context=None):
     quietly did not is exactly the kind of hidden problem that wastes their
     time."""
     try:
-        from ..verify import command_text, detect_verify_command, no_check_reason
+        from ..verify import detect_verify_command, no_check_reason
         cmd = detect_verify_command(work_dir, language_context)
         reason = None if cmd else no_check_reason(work_dir, language_context)
     except Exception as exc:                                   # noqa: BLE001
@@ -907,9 +917,6 @@ def _detect_verify(work_dir: Path, language_context=None):
     if reason:
         print_warning("This project has a pytest setup but no check can run. "
                       + reason)
-    if cmd is not None:
-        print_info(f"Verification: `{command_text(cmd)}` must exit 0 before a "
-                   "turn that changed files finishes (/verify off to disable).")
     return cmd
 
 

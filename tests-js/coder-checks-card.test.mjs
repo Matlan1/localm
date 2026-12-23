@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The card that asks whether a project's own checks may run, what its answer
+// posts, and the line and button in the session controls after a no.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { loadApp } from "./harness.mjs";
+
+const session = () => ({ info: { id: "sid1" }, confirmCards: new Map() });
+
+const request = (args = {}) => ({
+  type: "confirm_request", confirm_id: "c1", tool: "project_checks",
+  args: { checks: ["npm test", "eslint"], can_remember: true, ...args }, diff: null, exact: true,
+});
+
+function app() {
+  const posts = [];
+  const { window } = loadApp({
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith("/confirm")) posts.push(JSON.parse(init.body));
+      return { ok: true, status: 200, json: async () => ({}), text: async () => "" };
+    },
+  });
+  return { window, posts };
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+test("the card names the checks and offers to keep the answer, box ticked", () => {
+  const { window } = app();
+  const card = window.buildConfirmCard(session(), request());
+  assert.ok(card.classList.contains("checks-card"));
+  assert.match(card.textContent, /npm test, eslint/);
+  assert.match(card.textContent, /checks added later/);
+  assert.equal(card.querySelector("input[type=checkbox]").checked, true);
+});
+
+test("a session that cannot keep the answer offers no box and posts none", async () => {
+  const { window, posts } = app();
+  const card = window.buildConfirmCard(session(), request({ can_remember: false }));
+  assert.equal(card.querySelector("input[type=checkbox]"), null);
+  card.querySelector(".buttons button").click();
+  await tick(); await tick();
+  assert.deepEqual(posts, [{ confirm_id: "c1", approved: true, remember: false }]);
+});
+
+test("the answer posts the box and titles the card", async () => {
+  const { window, posts } = app();
+  const s = session();
+  const card = window.buildConfirmCard(s, request());
+  const [run, skip] = card.querySelectorAll(".buttons button");
+  skip.click();
+  await tick(); await tick();
+  assert.deepEqual(posts, [{ confirm_id: "c1", approved: false, remember: true }]);
+  assert.match(card.querySelector(".title").textContent, /checks will not run/);
+  assert.ok(run.disabled);
+});
+
+test("a question that ended without an answer says so", () => {
+  const { window } = app();
+  const s = session();
+  const card = window.buildConfirmCard(s, request());
+  window.resolveConfirmCard(s, "c1", false, true);
+  assert.match(card.querySelector(".title").textContent, /No answer: the checks did not run/);
+});
+
+test("no button of the card takes the focus by itself", () => {
+  const { window } = app();
+  const s = { ...session(), feedEl: window.document.body };
+  const card = window.buildConfirmCard(s, request());
+  window.document.body.appendChild(card);
+  window.revealConfirmCard(s, card, true);
+  assert.equal(card.contains(window.document.activeElement), false);
+});
