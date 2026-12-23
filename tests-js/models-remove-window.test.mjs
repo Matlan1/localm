@@ -123,14 +123,16 @@ test("Cancel and a closed window send nothing", async () => {
   assert.deepEqual(s.sent, []);
 });
 
-test("a file in use is named", async () => {
-  const s = setup({ plans: { a: OWN }, end: { status: "failed" },
-    lines: ["Nothing deleted, the file is in use: /m/localm/own.gguf"] });
-  await s.win.refreshModelsPage();
-  await s.open("a");
-  await s.answer(".btn-danger");
-  assert.equal(s.toast(), "Nothing deleted, the file is in use: /m/localm/own.gguf");
-});
+for (const said of ["Nothing deleted, the file is in use: /m/localm/own.gguf",
+  "Not all files could be deleted: /m/localm/.1a2b3c4d.rm", "'a' is still on the list: busy"]) {
+  test(`what went wrong is named: ${said}`, async () => {
+    const s = setup({ plans: { a: OWN }, end: { status: "failed" }, lines: ["Removed 'b'.", said] });
+    await s.win.refreshModelsPage();
+    await s.open("a");
+    await s.answer(".btn-danger");
+    assert.equal(s.toast(), said);
+  });
+}
 
 test("models off the list are counted and can be put back; a folder that is away is named", async () => {
   const s = setup({ off: { models: [{ key: "models/t.gguf", name: "t" }], not_connected: "E:\\LLMs" } });
