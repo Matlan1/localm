@@ -474,7 +474,7 @@ def register(app: FastAPI, ctx) -> None:
         draft changed after it was shown."""
         from localm import bugreport
         filename, digest, texts = body.get("filename"), body.get("sha256"), body.get("texts")
-        if not (isinstance(digest, str) and isinstance(texts, list)
+        if not (isinstance(filename, str) and isinstance(digest, str) and isinstance(texts, list)
                 and all(isinstance(t, str) for t in texts)):
             raise HTTPException(400, "Expected filename, sha256 and texts.")
         try:

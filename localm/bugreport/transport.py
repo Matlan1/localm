@@ -565,6 +565,7 @@ def attachments_supported(url: Optional[str] = None, token: Optional[str] = None
             return (False, "The bug-report server could not be asked whether it stores files: "
                            + (e.hint or e.summary))
     types: list = []
+    reply: object = None
     if int(status) == 200:
         try:
             reply = _json.loads(raw) if raw is not None else None
@@ -598,7 +599,7 @@ def attachments_supported(url: Optional[str] = None, token: Optional[str] = None
         result = (False, "The bug-report server cannot store files yet.")
     else:
         return (False, f"The bug-report server answered HTTP {int(status)} when asked about files.")
-    most = reply.get("max_files") if int(status) == 200 else None
+    most = reply.get("max_files") if isinstance(reply, dict) else None
     _CAPABILITY[url] = (time.monotonic(), result, types,
                         most if isinstance(most, int) else None)
     return _for_kind(result, types, kind)
