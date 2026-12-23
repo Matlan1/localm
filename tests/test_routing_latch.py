@@ -1014,6 +1014,6 @@ class TestScheduledJobsFollowTheSameRules:
         from localm.plugins.builtin.jobs import runner
         _ask(crashing)
         assert _attempts(crashing, "big") == 1
-        with pytest.raises(RuntimeError, match="could not load big"):
+        with pytest.raises(RuntimeError, match="Could not load big"):
             runner._served_engine(self._job(model="big"), crashing.engines["plain"])
         assert _attempts(crashing, "big") == 2

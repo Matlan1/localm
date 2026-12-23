@@ -370,14 +370,16 @@ def run_job(job: Job, *, engine=None) -> dict:
     except _Skipped as e:
         return _record("skipped", str(e), None)
     except (Exception, KeyboardInterrupt) as e:
-        raised = e
         if live is not None and live.revoked is not None:
             if not isinstance(e, PermissionError):
+                # The type only: the text can hold the run's discarded output.
+                logger.warning("jobs: job %s ended on %s after its key was revoked",
+                               job.id, type(e).__name__)
                 e = JobRefused(f"{live.revoked}, so it was stopped")
         elif (isinstance(e, (RunStopped, KeyboardInterrupt))
                 or (live is not None and live.stopped)):
             return _record("stopped", getattr(e, "text", ""), None)
-        _log_failure(job, raised)
+        _log_failure(job, e)
         if isinstance(e, _Explained):
             return _record("error", "", str(e))
         return _record("error", "", f"{type(e).__name__}: {e}")

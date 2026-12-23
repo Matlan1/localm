@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +22,17 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.fixture
+def no_model(monkeypatch):
+    """A run that resolves no engine, with a memory plugin that has work."""
+    from localm.plugins import lookup
+    from localm.plugins.builtin.jobs import runner
+    monkeypatch.setattr(runner, "_served_engine", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "_load_engine", lambda model: (None, False))
+    memory = SimpleNamespace(synthesis_skip_reason=lambda: None, synthesize_memory=None)
+    monkeypatch.setattr(lookup, "plugin_api", lambda *a: memory)
+
+
 def _job(**kw):
     from localm.plugins.builtin.jobs.store import Job
     fields = dict(id="abc123", name="Digest", task_kind="chat", prompt="hi",
@@ -36,7 +48,7 @@ class _Boom:
 
 
 @pytest.mark.parametrize("kind", ["chat", "memory"])
-def test_a_job_with_no_model_says_what_to_do(home, kind):
+def test_a_job_with_no_model_says_what_to_do(home, no_model, kind):
     from localm.plugins.builtin.jobs.runner import run_job
     result = run_job(_job(task_kind=kind), engine=None)
     assert result["status"] == "error", result
@@ -73,7 +85,7 @@ def test_the_log_holds_the_class_and_text(home, monkeypatch, caplog):
     assert "failure cause: KeyError: 'secret-word'" in text
 
 
-def test_a_failure_localm_explains_logs_no_warning(home, monkeypatch, caplog):
+def test_a_failure_localm_explains_logs_no_warning(home, no_model, monkeypatch, caplog):
     from localm.plugins.builtin.jobs.runner import run_job
     monkeypatch.setattr(debuglog, "debug_content_enabled", lambda: True)
     with caplog.at_level(logging.INFO):
