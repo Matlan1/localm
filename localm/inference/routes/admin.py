@@ -573,6 +573,8 @@ def register(app: FastAPI, ctx) -> None:
             result["uploaded"] = True
             if isinstance(up, dict) and up.get("url"):
                 result["issue_url"] = up["url"]
+            if isinstance(up, dict) and up.get("inline"):
+                result["inline"] = True
         except bugreport.RateLimitedError as e:
             # Rate limited: hand the GUI a structured signal so it can count down
             # and auto-retry. The file is still saved.

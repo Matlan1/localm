@@ -495,6 +495,12 @@ def build_digest(text: str, *, max_chars: int = 6000, collapse: bool = True) -> 
             return full
         if collapse:
             return _fit_budget(records, max_chars, content_notice=notice)
+        errors = sum(len(line) + 1 for r in records if is_error_record(r) for line in r["lines"])
+        if errors > max_chars:
+            # Repeated lines are shown once, so that no different error is left out.
+            folded = "\n".join(p for p in (notice, "\n".join(collapse_records(records))) if p)
+            if len(folded) <= max_chars:
+                return folded
         return _without_oldest(records, max_chars, content_notice=notice)
     except Exception:
         return ""
@@ -503,6 +509,20 @@ def build_digest(text: str, *, max_chars: int = 6000, collapse: bool = True) -> 
 def _left_out_notice(n: int, every_error: bool) -> str:
     kept = " Every error is kept." if every_error else ""
     return f"... ({n} older log lines are not shown and are not sent.{kept}) ..."
+
+
+def _newest_lines(lines: list, room: int) -> list:
+    """The last of *lines* that fit *room* characters with their line ends; the
+    end of the last line when not even that line fits."""
+    kept: list = []
+    for line in reversed(lines):
+        if len(line) + 1 > room:
+            if not kept and room > 1:
+                kept.append(line[1 - room:])
+            break
+        kept.append(line)
+        room -= len(line) + 1
+    return kept[::-1]
 
 
 def _without_oldest(records: list[LogRecord], max_chars: int, *,
@@ -519,16 +539,20 @@ def _without_oldest(records: list[LogRecord], max_chars: int, *,
         fitted = _fit_budget(records, max_chars - len(_left_out_notice(total, True)) - 1,
                              content_notice=content_notice)
         lost = "omitted for space" in fitted or _TRUNCATED_MARK in fitted
-        return f"{_left_out_notice(total - fitted.count(chr(10)) - 1, not lost)}\n{fitted}"
-    keep = set(errors)
+        shown = sum(1 for line in fitted.split("\n") if line and not line.startswith("... ("))
+        return f"{_left_out_notice(total - shown, not lost)}\n{fitted}"
+    keep = {i: records[i]["lines"] for i in errors}
     for i in range(len(records) - 1, -1, -1):
         if i in errors:
             continue
         if sizes[i] > room:
+            newest = _newest_lines(records[i]["lines"], room)
+            if newest:
+                keep[i] = newest
             break
         room -= sizes[i]
-        keep.add(i)
-    lines = [line for i in sorted(keep) for line in records[i]["lines"]]
+        keep[i] = records[i]["lines"]
+    lines = [line for i in sorted(keep) for line in keep[i]]
     dropped = total - len(lines)
     head = [content_notice] if content_notice else []
     return "\n".join([*head, _left_out_notice(dropped, True), *lines]).strip()

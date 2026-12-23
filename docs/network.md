@@ -344,7 +344,7 @@ coding agent's shell access, so you can grant one without the other.
   network access is off" instead). Where a report send is refused, you can send
   that one report anyway: the GUI's "Send anyway" button (owner only), the
   "Send this one report anyway?" question at a terminal prompt, or
-  `--send-anyway`. That makes one connection to the bug-report server for that
+  `--send-anyway`. That connects to the bug-report server only for that
   report and leaves `net_mode` off. The standalone `report-issue` reporter (for when
   localm cannot start) reads `LOCALM_NET_MODE` or `net_mode` from the data
   directory's `config.json`: `off` sends nothing unless you send that report

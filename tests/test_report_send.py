@@ -240,3 +240,50 @@ def test_a_log_over_the_limit_keeps_its_newest_lines_whole_and_in_order():
     assert kept[0] == (f"... ({left_out} older log lines are not shown and are not sent. "
                        "Every error is kept.) ...")
     assert kept[1:] == lines[left_out:]
+
+
+_AT = "2026-12-23 10:00:00,000"
+
+
+def test_a_last_record_too_long_for_the_log_keeps_its_end():
+    from localm._log_digest import build_digest
+    text = "\n".join([f"{_AT} INFO localm: startup"] + ["decode: no memory slot"] * 100
+                     + ["decode: the very last line"])
+    kept = build_digest(text, max_chars=600, collapse=False)
+    assert kept.endswith("decode: the very last line")
+    assert 400 < len(kept) <= 600
+
+
+def test_repeated_errors_do_not_push_a_different_error_out_of_the_log():
+    from localm._log_digest import build_digest
+    text = "\n".join([f"{_AT} ERROR localm: device lost", f"{_AT} DEBUG localm: poll"]
+                     + [f"ggml: error: queue submit failed {i}" for i in range(300)])
+    kept = build_digest(text, max_chars=2000, collapse=False)
+    assert "device lost" in kept and "(repeated 300x)" in kept
+    assert len(kept) <= 2000
+
+
+def test_the_count_of_left_out_lines_matches_when_the_errors_do_not_fit():
+    import re
+    from localm._log_digest import build_digest
+    words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet"]
+    lines = [f"{_AT} ERROR localm: {a} {b} broke" for a in words for b in words]
+    kept = build_digest("\n".join(lines), max_chars=2000, collapse=False).split("\n")
+    shown = sum(1 for line in kept if " ERROR " in line)
+    said = int(re.search(r"\((\d+) older log lines", kept[0]).group(1))
+    assert said == len(lines) - shown
+
+
+def test_a_report_that_went_whole_into_the_issue_says_so(server, capsys):
+    server(caps=404)
+    path, text = _saved()
+    assert _send(path, text)["inline"] is True
+    consent.offer_to_send("decoder stopped", path, text, auto_send=True)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "the whole report is in the issue's text" in out
+
+
+def test_a_report_sent_with_its_files_does_not_say_it_went_into_the_issue(server):
+    server()
+    path, text = _saved()
+    assert "inline" not in _send(path, text)

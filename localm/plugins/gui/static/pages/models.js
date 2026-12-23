@@ -2407,7 +2407,8 @@ export async function sendReviewedBugReport(isRetry = false, rep = _reviewedBugR
       out.hidden = false;
       if (sent) {
         out.textContent = t("settings.bug.sent") +
-          (data.issue_url ? t("settings.bug.trackingIssue", { url: data.issue_url }) : "");
+          (data.issue_url ? t("settings.bug.trackingIssue", { url: data.issue_url }) : "") +
+          (data.inline ? " " + t("settings.bug.sentInline") : "");
       } else if (data.rate_limited) {
         out.textContent = t("settings.bug.savedRateLimited", { where: rep.where });
       } else {
@@ -2455,6 +2456,8 @@ async function _saveBugEdits(rep, out) {
   Object.assign(rep, { filename: data.filename, sha256: data.report_sha256,
     where: data.path || data.filename, sections: data.sections });
   _lastBugReport = { markdown: data.report_markdown, filename: data.filename };
+  // A closed review has no boxes to show the saved text in.
+  if ($("bug-review") && $("bug-review").hidden) return false;
   // The boxes show the saved text, which is what gets sent.
   _renderBugSections(rep.sections);
   if (!data.text_changed) return true;
@@ -2468,6 +2471,12 @@ async function _saveBugEdits(rep, out) {
 // Close the review panel without sending. The saved report stays on disk.
 function cancelBugReview() {
   const rep = _reviewedBugReport;
+  if (rep && _lastBugReport) {
+    // What the boxes hold is what Download gives and what stays saved.
+    _lastBugReport = { markdown: _bugReviewText(rep), filename: _lastBugReport.filename };
+    _saveBugEdits(rep, null).catch((e) =>
+      toast(t("settings.bug.fileFailed", { message: e.message }), true));
+  }
   _reviewedBugReport = null;
   _showBugReview(null);
   _showBugActions({ retry: false, download: !!_lastBugReport });

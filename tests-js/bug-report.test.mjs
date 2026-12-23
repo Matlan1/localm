@@ -240,6 +240,36 @@ test("a server without files offers to leave the log out, and the button sends",
   assert.equal(doc.getElementById("bug-review").hidden, true, "sent and closed");
 });
 
+test("Don't send keeps what the boxes hold, for Download and in the saved file", async () => {
+  const calls = [];
+  const edited = { ...SAVED, filename: "bug-z.md", report_sha256: "b".repeat(64), text_changed: false,
+    report_markdown: "# localm bug report: studio froze\n\n## What happened\nshorter\n",
+    sections: [SAVED.sections[0], { ...SAVED.sections[1], text: "shorter" }] };
+  const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    const u = String(url);
+    if (u.startsWith("/api/bug-report")) calls.push({ url: u, body: JSON.parse(opts.body || "{}") });
+    const data = u === "/api/bug-report" ? SAVED : u === "/api/bug-report/edit" ? edited
+      : { models: [], active: "", conversations: [], plugins: [] };
+    return { ok: true, status: 200, text: async () => "", json: async () => data };
+  } });
+  const doc = window.document;
+  const downloads = [];
+  window.URL.createObjectURL = (blob) => { downloads.push(blob); return "blob:x"; };
+  window.URL.revokeObjectURL = () => {};
+  doc.getElementById("bug-desc").value = "studio froze";
+  doc.getElementById("bug-upload").click();
+  await flush();
+  doc.querySelector("#bug-preview textarea").value = "shorter";
+  doc.getElementById("bug-cancel-send").click();
+  await flush();
+  assert.deepEqual(calls.map((c) => c.url), ["/api/bug-report", "/api/bug-report/edit"]);
+  assert.equal(doc.getElementById("bug-review").hidden, true);
+  doc.getElementById("bug-download").click();
+  const text = await downloads[0].text();
+  assert.match(text, /shorter/);
+  assert.doesNotMatch(text, /the whole text/);
+});
+
 test("Don't send closes the review without sending", async () => {
   const calls = [];
   const { window } = loadAppWithPages({ fetchImpl: makeSendFetch(calls, []) });
@@ -360,7 +390,7 @@ test("Send anyway is offered in place for a network-off refusal and sends that o
   await flush();
   const box = doc.getElementById("bug-anyway");
   assert.equal(box.hidden, false, "Send anyway is shown next to the refusal");
-  assert.match(box.textContent, /one connection to the bug-report server/);
+  assert.match(box.textContent, /connects to the bug-report server only to send this report/);
   assert.match(box.textContent, /Network access stays off/);
   assert.deepEqual(calls[1].body, { filename: "bug-y.md", sha256: SAVED.report_sha256 },
     "the first send carries no send_anyway");

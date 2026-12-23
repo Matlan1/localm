@@ -246,7 +246,7 @@ def upload_parts(sections: Sequence[Section]) -> tuple:
     if utf16_len(body) > ISSUE_CHARS:
         # Every heading and lead line stays in the issue; only section texts move on.
         spare = ISSUE_CHARS - utf16_len("\n".join(
-            _render(s, (_LEADS.get(s.heading, "") + CONTINUED_NOTE)) for s in issue))
+            _render(s, (_LEADS.get(s.heading, "") + CONTINUED_NOTE + _FENCE + "\n")) for s in issue))
         # The shortest texts take what they need first; the long ones share the rest.
         share = {}
         for done, i in enumerate(sorted(range(len(bodies)), key=lambda i: utf16_len(bodies[i]))):
@@ -260,6 +260,8 @@ def upload_parts(sections: Sequence[Section]) -> tuple:
                 tail = text[len(head):]
                 if not head.startswith(_LEADS.get(section.heading, "")):
                     head, tail = _LEADS.get(section.heading, ""), text
+            if tail and not section.fenced and head.split("\n").count(_FENCE) % 2:
+                head, tail = f"{head.rstrip(chr(10))}\n{_FENCE}", f"{_FENCE}\n{tail}"
             if tail:
                 rest.append(_render(section, tail))
                 head += CONTINUED_NOTE

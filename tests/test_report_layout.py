@@ -174,3 +174,14 @@ def test_an_edited_or_deleted_title_never_comes_back(typed, title):
 def test_a_note_that_nothing_could_be_collected_is_not_called_removed():
     text = layout.compose([Section("## Environment", "(could not collect environment)")])
     assert text == "## Environment\n- localm: (could not collect environment)\n"
+
+
+def test_a_cut_through_a_code_block_leaves_no_fence_open_in_the_issue():
+    trace = "\n".join(f"  File \"a.py\", line {i} in load" for i in range(3000))
+    sections = [Section("# localm bug report: it broke", ""),
+                Section("## Native fault trace", f"```\n{trace}\n```\n(the run went on after this fault)"),
+                Section("## Process exit", "- Exit code: 1")]
+    body, files = layout.upload_parts(sections)
+    assert body.split("\n").count("```") % 2 == 0
+    assert dict(files)["report-continued.txt"].decode("utf-8").split("\n").count("```") % 2 == 0
+    assert layout.utf16_len(body) <= layout.ISSUE_CHARS

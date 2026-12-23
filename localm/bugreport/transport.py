@@ -270,8 +270,8 @@ def _storage_full_error(status) -> LocalmError:
 
 
 #: What a "Send anyway" choice does, said wherever it is offered.
-SEND_ANYWAY_EFFECT = ("Send anyway makes one connection to the bug-report server to "
-                      "send this report only. Network access stays off.")
+SEND_ANYWAY_EFFECT = ("Send anyway connects to the bug-report server only to send "
+                      "this report. Network access stays off.")
 
 #: The ``localm bug-report`` flag that sends one report while Network access is off.
 SEND_ANYWAY_FLAG = "--send-anyway"

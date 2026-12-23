@@ -3466,9 +3466,10 @@ export const I18N_EN = {
   "settings.bug.confirmSendButton": "Send this report",
   "settings.bug.cancelSendButton": "Don't send",
   "settings.bug.dropFilesButton": "Remove log and freeze lists, then send",
+  "settings.bug.sentInline": "The server could not take files, so the whole report is in the issue's text.",
   "settings.bug.sendAnywayButton": "Send anyway",
   "settings.bug.sendAnywayHelp":
-    "Network access is off. Send anyway makes one connection to the bug-report server to send this report only. Network access stays off.",
+    "Network access is off. Send anyway connects to the bug-report server only to send this report. Network access stays off.",
   "settings.bug.reviewPrompt": "Saved: {where}  -  review it below, then press Send this report.",
   "settings.bug.reviewUnavailable": "Saved: {where}  -  it could not be loaded for review, so it was not sent.",
   "settings.bug.notSent": "Not sent. The report is saved: {where}",

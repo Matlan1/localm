@@ -76,8 +76,9 @@ def upload_saved_report(title: str, path: Optional[Path], text: str, files: Sequ
                         **send) -> dict:
     """Send the report *text* saved at *path* with the user's *files*; the parts
     ``split_for_upload`` cuts off go as further files. To a server that cannot
-    take them the whole text goes in the issue when it fits. *send* is passed to
-    ``upload_report``, whose result is returned. Raises LocalmError (stage
+    take them the whole text goes in the issue when it fits, and the result then
+    carries ``inline`` True. *send* is passed to ``upload_report``, whose result is
+    returned. Raises LocalmError (stage
     ``parts_unsupported``) when it does not fit, stage ``too_long`` for a longer
     text with no parts to cut off, and whatever ``upload_report`` raises."""
     issue_text, parts = split_for_upload(path, text)
@@ -99,7 +100,8 @@ def upload_saved_report(title: str, path: Optional[Path], text: str, files: Sequ
             if e.stage != "attachments_unsupported":
                 raise
     if layout.utf16_len(_strip_report_footer(text)) <= layout.ISSUE_CHARS:
-        return _send(text, files)
+        sent = _send(text, files)
+        return {**sent, "inline": True} if isinstance(sent, dict) else sent
     raise LocalmError("the bug-report server cannot take files",
                       reason="the report does not fit the issue without them",
                       stage="parts_unsupported", hint=PARTS_UNSUPPORTED_HINT)

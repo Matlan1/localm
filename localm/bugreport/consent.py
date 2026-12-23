@@ -362,6 +362,9 @@ def _print_sent(res) -> None:
     link = res.get("url") if isinstance(res, dict) else None
     console.print("[green]Sent to the maintainer.[/green]"
                   + (f" Tracking issue: {markup_safe(link)}" if link else ""))
+    if isinstance(res, dict) and res.get("inline"):
+        console.print("[yellow]The server could not take files, so the whole report is in the "
+                      "issue's text.[/yellow]", soft_wrap=True)
 
 
 def _read_report(summary: str, path: Optional[Path], text: str, where: str):
