@@ -629,6 +629,9 @@ for (const [wanted, sentence] of [["cuda", /cuda: needs an NVIDIA card\./],
 for (const [name, payload, wanted] of [["a build that runs here", RX580, "vulkan"],
   ["a card that was not read", { ...RX580, gpu_state: "unknown", cards: [], builds: [
     { key: "cuda", verdict: "unknown", reason: "for-nvidia", card: "", found: "" }] }, "cuda"],
+  ["the installed sycl on older Intel graphics", { installed: "sycl", gpu_state: "found",
+    cards: ["Intel UHD Graphics 620"], builds: [{ key: "sycl", verdict: "other",
+      reason: "intel-older", card: "UHD Graphics 620", found: "" }] }, "sycl"],
   ["a server that says nothing about builds", { installed: null }, "cuda"]]) {
   test(`Runtime: ${name} is installed without a warning`, async () => {
     const bodies = [];

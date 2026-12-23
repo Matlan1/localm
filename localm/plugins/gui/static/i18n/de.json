@@ -3258,7 +3258,7 @@
   "settings.runtime.markChosen": "Ihre frühere Wahl",
   "settings.runtime.foundSuffix": "; gefunden: {found}",
   "settings.runtime.noCardName": "Grafikkarte",
-  "settings.runtime.unnamedCard": "{maker}-Grafikchip",
+  "settings.runtime.unnamedCard": "{maker}-Grafikeinheit",
   "settings.runtime.reason.amd-build": "die Version für Ihre {card}, alles dabei",
   "settings.runtime.reason.amd-no-build": "hat keine Version für Ihre {card}",
   "settings.runtime.reason.needs-amd-rx6000": "braucht eine AMD-Karte ab RX 6000",

@@ -3275,14 +3275,19 @@ export function runtimeBuild(data, key) {
   return ((data && data.builds) || []).find((b) => b.key === key) || null;
 }
 
+/** Whether *build* is the sycl build installed on Intel graphics older than the
+ *  ones it is made for: it counts as one that runs here. */
+function keepsOlderSycl(data, build) {
+  return build.reason === "intel-older" && build.key === data.installed;
+}
+
 /** The sentence saying what *build* (a `builds` row of *data*) is for on this
  *  machine, in the page's language. */
 export function runtimeBuildText(data, build) {
   const best = data.builds.find((b) => b.verdict === "best");
   const card = build.card || (build.maker
     ? t("settings.runtime.unnamedCard", { maker: build.maker }) : t("settings.runtime.noCardName"));
-  const reason = build.reason === "intel-older" && build.key === data.installed
-    ? "intel-older-installed" : build.reason;
+  const reason = keepsOlderSycl(data, build) ? "intel-older-installed" : build.reason;
   const text = t(`settings.runtime.reason.${reason}`, { card, first: best ? best.key : "" });
   return build.found ? text + t("settings.runtime.foundSuffix", { found: build.found }) : text;
 }
@@ -3317,10 +3322,10 @@ export function syncRuntimeBuilds(data) {
     if (build.verdict === "best" && !unread) marks.push(t("settings.runtime.markRecommended"));
     opt.textContent = `${build.key} - ${runtimeBuildText(data, build)}`
       + (marks.length ? ` (${marks.join(", ")})` : "");
-    const keeps = installed && build.reason === "intel-older";
-    (build.verdict === "other" && !keeps ? groups.other : groups.runs).append(opt);
+    const other = build.verdict === "other" && !keepsOlderSycl(data, build);
+    (other ? groups.other : groups.runs).append(opt);
   }
-  sel.querySelectorAll("optgroup").forEach((g) => g.remove());
+  sel.querySelectorAll("optgroup").forEach((g) => g.replaceWith(...g.children));
   for (const g of [groups.runs, groups.other]) if (g.children.length) sel.append(g);
   sel.value = chosen;
 }
@@ -3340,7 +3345,7 @@ async function confirmBackendHardware(wanted, proceed) {
     if (r.ok) data = await r.json();
   } catch { /* unreadable: treated as unknown hardware */ }
   const build = runtimeBuild(data, wanted);
-  if (!build || build.verdict !== "other") { proceed(); return; }
+  if (!build || build.verdict !== "other" || keepsOlderSycl(data, build)) { proceed(); return; }
   confirmDanger(
     t("settings.runtime.mismatchTitle", { wanted }),
     t("settings.runtime.mismatchBody", { wanted, why: runtimeBuildText(data, build) }),
