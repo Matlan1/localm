@@ -1272,12 +1272,19 @@ def test_a_watcher_finishes_its_work_wherever_its_python_lies(make, tmp_path, wh
         "time.sleep(0.5)\npathlib.Path('finished').touch()\n", encoding="utf-8")
     own = where.startswith("own")
     python = _venv_python(inst.root / ".venv" if own else tmp_path / "elsewhere")
-    _, _, watcher = _started_through(inst, python, "-m", procs.WATCHER_MODULE)
+    parent, _, watcher = _started_through(inst, python, "-m", procs.WATCHER_MODULE)
     if own:
         import _winapi
         (name,) = [f for f in inst.files() if f"-{watcher}-" in f]
         handle = _winapi.CreateFile(str(inst.folder / name), 0x80000000, 0, 0, 3, 0, 0)
-        closing = threading.Timer(3, _winapi.CloseHandle, [handle])
+
+        def let_go():
+            """Close the file once end_others has looked and ended the parent."""
+            try:
+                _until(lambda: procs._process(parent) is None, 60)
+            finally:
+                _winapi.CloseHandle(handle)
+        closing = threading.Thread(target=let_go)
         closing.start()
     assert inst.run(END.format(timeout=20)).first == "[]"
     assert (inst.root / "finished").exists()
@@ -1294,6 +1301,12 @@ def test_a_spared_process_lives_wherever_its_python_lies(make, tmp_path):
                     f"print(procs.end_others(timeout=20, spare=[{kept}]), flush=True)").first == "[]"
     assert procs._process(parent) is None
     assert procs._process(starter) is not None and procs._process(kept) is not None
+
+
+def test_a_spared_number_no_listed_process_has_changes_nothing(make):
+    inst = make()
+    inst.importer()
+    assert procs.end_others(inst.root, timeout=0, spare=[999_999_999]) == []
 
 
 @windows_venv

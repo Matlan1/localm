@@ -1270,10 +1270,10 @@ def _starters(pid: int, install: str, table: dict) -> dict:
 def _unrecorded_above(pid: int, recorded: dict, table: dict) -> set:
     """Windows: the pids above *pid* up to the next process of *recorded*, that one left
     out. The program in a venv, wherever that lies, that started *pid* and takes it along
-    when it is ended is among them. Empty elsewhere."""
+    when it is ended is among them. Empty elsewhere, and for a *pid* not in *table*."""
     found: set = set()
-    while sys.platform == "win32":
-        above = table[pid][0] if pid in table else 0
+    while sys.platform == "win32" and pid in table:
+        above = table[pid][0]
         if (above not in table or above in found or above in recorded
                 or not _proven(above, pid, table)):
             break
