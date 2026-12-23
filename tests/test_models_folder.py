@@ -379,6 +379,7 @@ def test_a_split_model_goes_whole_or_not_at_all(tmp_path, use, monkeypatch):
         m.setattr(placing, "move_new", _second_is_open)
         done = mm.remove_models([name])
     assert done[0].error.startswith("Nothing deleted, the file is in use: ")
+    assert done[0].error.endswith("Big-Q4-00002-of-00002.gguf")
     assert files(own) == parts and name in config.load_registry()
     mm.remove_models([name])
     assert files(own) == set()
@@ -475,7 +476,7 @@ def test_a_part_another_program_holds_open_stops_everything(tmp_path, use):
     parts = [gguf(own / f"Big-Q4-0000{i}-of-00002.gguf") for i in (1, 2)]
     name = next(iter(scan()))
     with open(parts[1], "rb"):
-        assert mm.remove_models([name])[0].error
+        assert mm.remove_models([name])[0].error.endswith(parts[1].name)
     assert files(own) == {p.name for p in parts}
 
 

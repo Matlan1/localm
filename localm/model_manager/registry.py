@@ -5174,7 +5174,7 @@ def remove_models(names: Sequence[str], delete_file: Optional[bool] = None) -> l
                         item = item._replace(error=f"Not all files could be deleted: {left}")
                 except OSError as e:
                     logger.warning("could not delete %s: %s", real, e)
-                    refused = (f"Nothing deleted, the file is in use: {real}"
+                    refused = (f"Nothing deleted, the file is in use: {e.filename or real}"
                                + ("" if e.errno else f". {e}"))
             if refused is not None:
                 done.append(item._replace(deletes=False, error=refused))
