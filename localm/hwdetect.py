@@ -332,6 +332,25 @@ def _rocm_left_over(names: str, probe_ok: bool) -> bool:
             and not Path("/dev/dxg").exists())    # hygiene-ok: WSL's GPU device
 
 
+# Intel cards by adapter name ("Arc A770", "Arc Pro B60", "Iris Xe MAX"), and AMD
+# graphics inside a processor whose name carries no marker of AMD_ROCM_FAMILIES.
+_INTEL_CARD = re.compile(r"\barc\b.*\b[ab]\d{2,3}m?\b|\bxe max\b")
+_AMD_IN_PROCESSOR = re.compile(r"\bvega (?:\d|1[01])\b|\bvega (?:mobile )?series\b"
+                               r"|\bradeon(?: r[2-7])? graphics\b")
+
+
+def in_processor(label: str) -> bool:
+    """Whether an adapter's display name is one of graphics inside a processor and not
+    of a card: Intel graphics other than an Arc or Iris Xe MAX card, and AMD names such
+    as "Radeon 780M", "Radeon Vega 8" or "Radeon Graphics"."""
+    low = label.lower()
+    vendor = label_vendor(label)
+    if vendor == "intel":
+        return _INTEL_CARD.search(low) is None
+    return vendor == "amd" and (_AMD_IN_PROCESSOR.search(low) is not None or any(
+        _marked(m, low) for fam in AMD_ROCM_FAMILIES.values() for m in fam.igpu_markers))
+
+
 def _linux_probe_error() -> str:
     """Why the Linux display-adapter enumeration did not answer: ``lspci``
     is not installed, or it ran and failed."""
@@ -613,9 +632,11 @@ def _amd_names(names: str) -> str:
 
 
 # Adapter names of AMD cards older than AMD_ROCM_FAMILIES: the RX 5000 series,
-# whose chips the hip build has, and the ones no ROCm build here has.
+# whose chips the hip build has, and the ones no ROCm build here has (RX 400 to
+# RX 600, Radeon 520 to 630, Vega, Radeon Pro WX, R5 to R9, HD).
 _AMD_RX5000 = re.compile(r"\brx 5\d{3}")
-_AMD_OLDER = re.compile(r"\brx [456]\d{2}(?!\d)|\bvega\b|\bradeon vii\b|\br[579] |\bhd [5-8]\d{3}")
+_AMD_OLDER = re.compile(r"\brx [456]\d{2}(?!\d)|\bradeon(?:\(tm\))?(?: pro)? [56]\d{2}x?\b"
+                        r"|\bvega\b|\bradeon vii\b|\bpro wx\b|\br[579] |\bhd [5-8]\d{3}")
 
 
 def amd_gfx_family(names: str) -> str:

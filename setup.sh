@@ -1109,8 +1109,8 @@ elif [ "$BACKEND" = own ]; then
   fi
 elif [ "$BACKEND" = own-build ]; then
   .venv/bin/localm setup-llama --yes || handle_provision_failure \
-    ".venv/bin/localm setup-llama --yes" \
-    "Checking the installed llama.cpp runtime failed during setup."
+    ".venv/bin/localm setup-llama --backend $REC" \
+    "Your own llama.cpp build did not pass the load test. It stays installed."
 else
   SL_YES=""
   if [ "$YES" = 1 ]; then SL_YES="--yes"; fi

@@ -861,8 +861,8 @@ if /i "%BACKEND%"=="own" (
         set "VCMISSING=1"
         set "PFHINT=.venv\Scripts\localm setup-llama"
     ) else if errorlevel 1 (
-        set "PFHINT=.venv\Scripts\localm setup-llama --yes"
-        set "PFDETAIL=Checking the installed llama.cpp runtime failed during setup."
+        set "PFHINT=.venv\Scripts\localm setup-llama --backend %REC%"
+        set "PFDETAIL=Your own llama.cpp build did not pass the load test. It stays installed."
         call :provision_failed || exit /b 1
     )
 ) else (

@@ -194,6 +194,17 @@ def test_the_retry_after_a_failure_keeps_the_option_of_the_picked_entry(tmp_path
     assert [ln.strip() for ln in out.splitlines() if "RETRY" in ln] == [f"RETRY {retry}"], out
 
 
+def test_an_own_build_that_does_not_load_ends_with_the_recommended_one(tmp_path):
+    block = _between(PROVISION_START, PROVISION_END).replace(
+        ".venv\\Scripts\\localm setup-llama --yes\n", "cmd /d /c exit 1\n")
+    block = block.replace("call :provision_failed", "echo RETRY !PFHINT!& echo SAID !PFDETAIL!")
+    assert "exit 1\n" in block and "echo RETRY" in block
+    out = _run(tmp_path, 'set "BACKEND=own-build"\nset "REC=cuda"\n' + block, env=None)
+    lines = [ln.strip() for ln in out.splitlines()]
+    assert "RETRY .venv\\Scripts\\localm setup-llama --backend cuda" in lines, out
+    assert "SAID Your own llama.cpp build did not pass the load test. It stays installed." in lines, out
+
+
 def test_a_key_file_of_an_earlier_run_is_not_read(tmp_path):
     (tmp_path / "stmp").mkdir()
     (tmp_path / "stmp" / "localm_menu.txt").write_text("1 cuda\n", encoding="utf-8")

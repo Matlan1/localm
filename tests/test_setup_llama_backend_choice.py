@@ -129,6 +129,33 @@ def test_keep_choice_leaves_the_record_when_the_installed_backend_is_named(box):
     assert sl.backend_choice() is None
 
 
+def _own_build(box) -> None:
+    (box.target / sl._lib_name()).write_bytes(b"mine")
+    sl._record_provisioned_backend(box.target, "custom")
+    box.current[0] = "custom"
+
+
+def test_a_kept_own_build_that_loads_ends_well(box):
+    _own_build(box)
+    result = _run(["--yes"])
+    assert result.exit_code == 0, result.output
+    assert "your own build loads on this machine" in _flat(result.output)
+
+
+def test_a_kept_own_build_that_does_not_load_is_said_and_stays(box, monkeypatch):
+    from localm import hwdetect
+    monkeypatch.setattr(hwdetect, "recommended_install_backend", lambda det=None: "vulkan")
+    _own_build(box)
+    box.loads["custom"] = (False, "OSError: could not load llama.dll")
+    result = _run(["--yes"])
+    assert result.exit_code == 1, result.output
+    out = _flat(result.output)
+    assert "Your own build does not load here: OSError: could not load llama.dll" in out
+    assert "It stays installed" in out and "localm setup-llama --backend vulkan" in out
+    assert box.provisioned == [] and sl._provisioned_backend(box.target) == "custom"
+    assert (box.target / sl._lib_name()).read_bytes() == b"mine"
+
+
 def test_choice_that_loads_clears_an_earlier_record(box):
     box.gpu["cuda"] = _NO_GPU
     assert _run(["--backend", "cuda", "--force", "--yes"]).exit_code == 0
