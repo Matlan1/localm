@@ -120,26 +120,51 @@ def join_uv_lines(text: str) -> str:
     return "\n".join(lines)
 
 
+def _extended(path: Path) -> str:
+    """*path* in the form Windows accepts past 260 characters."""
+    text = os.path.abspath(path)
+    if sys.platform != "win32" or text.startswith("\\\\?\\"):
+        return text
+    if text.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + text[2:]
+    return "\\\\?\\" + text
+
+
 def _state(info: Path) -> str:
     """The state of the installed package described by *info* (a .dist-info
-    folder): "unusable" when it has no METADATA or no RECORD to uninstall it by,
-    "partial" when a file its RECORD lists is missing or emptied, else "whole"."""
+    folder): "no-metadata"; "no-record" when RECORD is absent, empty or zero
+    bytes, so uv cannot uninstall by it; "partial" when a file RECORD lists is
+    missing or emptied; else "whole", also when RECORD cannot be read now."""
+    if not os.path.isfile(_extended(info / "METADATA")):
+        return "no-metadata"
     try:
-        rows = list(csv.reader((info / "RECORD").read_text(encoding="utf-8").splitlines()))
+        with open(_extended(info / "RECORD"), encoding="utf-8") as record:
+            text = record.read()
+        if not text.strip() or "\0" in text:
+            return "no-record"
+        rows = list(csv.reader(text.splitlines()))
+    except FileNotFoundError:
+        return "no-record"
     except (OSError, UnicodeError, csv.Error):
-        return "unusable"
-    if not rows or not (info / "METADATA").is_file():
-        return "unusable"
+        return "whole"
     for row in rows:
         if not row or not row[0]:
             continue
         try:
-            size = (info.parent / row[0]).stat().st_size
-        except OSError:
+            size = os.stat(_extended(info.parent / row[0])).st_size
+        except FileNotFoundError:
             return "partial"
+        except (OSError, ValueError):
+            continue
         if size == 0 and len(row) > 2 and row[2] not in ("", "0"):
             return "partial"
     return "whole"
+
+
+def _package_name(info: Path) -> tuple:
+    """``(name, version)`` from a .dist-info folder's name, the name as uv takes it."""
+    name, _dash, version = info.name[:-len(".dist-info")].rpartition("-")
+    return name.lower().replace("_", "-"), version
 
 
 def _constraint_names(command: list) -> set:
@@ -160,9 +185,9 @@ def _constraint_names(command: list) -> set:
 def repair_args(command: list, root: Path) -> list:
     """``--reinstall-package=NAME`` for each package in *root*/.venv that is only
     partly there, when *command* is ``uv pip install`` or ``uv sync``; else [].
-    uv counts such a package as installed and would leave it so. A .dist-info
-    folder uv cannot read or uninstall by is removed first, so uv installs that
-    package anew. In an install constrained with ``-c``, the pinned packages,
+    uv counts such a package as installed and would leave it so. A leftover
+    .dist-info folder (no METADATA, or no RECORD beside a whole copy of the same
+    package) is removed first. In an install constrained with ``-c``, the pinned packages,
     rocm packages and local builds (``+`` versions) are left out: their index is
     not named by that command."""
     if command[1:2] != ["sync"] and command[1:3] != ["pip", "install"]:
@@ -171,17 +196,20 @@ def repair_args(command: list, root: Path) -> list:
     args = []
     for site in [root / ".venv" / "Lib" / "site-packages",
                  *sorted(root.glob(".venv/lib/python3*/site-packages"))]:
-        for info in sorted(site.glob("*.dist-info")):
-            name, _dash, version = info.name[:-len(".dist-info")].rpartition("-")
-            name = name.lower().replace("_", "-")
+        found = [(info, *_package_name(info), _state(info))
+                 for info in sorted(site.glob("*.dist-info"))]
+        whole = {name for _info, name, _version, state in found if state == "whole"}
+        for info, name, version, state in found:
+            if not name or state == "whole":
+                continue
             if pinned and (name in pinned or name.startswith("rocm") or "+" in version):
                 continue
-            state = _state(info) if name else "whole"
-            if state == "unusable":
+            if state == "no-metadata" or (state == "no-record" and name in whole):
                 # What cannot be removed is named for reinstalling instead.
-                shutil.rmtree(info, ignore_errors=True)
-            if state == "partial" or (state == "unusable" and info.exists()):
-                args.append(f"--reinstall-package={name}")
+                shutil.rmtree(_extended(info), ignore_errors=True)
+                if not os.path.exists(_extended(info)):
+                    continue
+            args.append(f"--reinstall-package={name}")
     return args
 
 

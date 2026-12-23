@@ -85,6 +85,7 @@ def test_the_no_python_reporter_cleans_the_same_paths(tmp_path):
     function = source[start:source.index("\n}\n", start) + 3]
     planted = tmp_path / "planted.txt"
     planted.write_text("error: remove `C:\\Users\\Wrapped\n         Surname\\x.pyd`\n"
+                       "  cause: failed `D:\\Clients\\Second\n      Third Part\n      Builds\\x\\y.txt`\n"
                        "  'D:\\\\Repr Client\\\\repr folder\\\\x.txt'\n"
                        "  D:\\Anna's Files\\apostrophe folder\\y.txt\n"
                        "  file://fileserver1/share/unc-folder/wheels\n"
@@ -98,7 +99,8 @@ def test_the_no_python_reporter_cleans_the_same_paths(tmp_path):
                           creationflags=subprocess.CREATE_NO_WINDOW)
     assert "x.pyd" in done.stdout and "cache" in done.stdout, done.stderr
     for private in ("Wrapped", "Surname", "Repr Client", "repr folder", "Anna", "apostrophe folder",
-                    "fileserver1", "unc-folder", "verbatim folder", "fileserver2", "jsmith"):
+                    "fileserver1", "unc-folder", "verbatim folder", "fileserver2", "jsmith", "Second",
+                    "Third", "Builds"):
         assert private not in done.stdout, (private, done.stdout)
 
 

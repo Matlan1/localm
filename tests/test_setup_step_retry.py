@@ -468,6 +468,15 @@ def test_setup_llama_record_keeps_long_paths_whole_and_hides_the_own_build(tmp_p
     assert "print" not in cli.console.__dict__
 
 
+def test_setup_llama_record_keeps_its_words_for_a_build_folder_named_like_one(tmp_path, monkeypatch):
+    from localm.setup_llama import cli
+
+    (tmp_path / "llama").mkdir()
+    monkeypatch.chdir(tmp_path)
+    written = cli._without_folder(f"llama.dll of setup-llama in {tmp_path / 'llama'} failed", "llama")
+    assert written == "llama.dll of setup-llama in <own-build> failed"
+
+
 def test_setup_llama_adds_what_it_printed_when_it_fails(tmp_path, monkeypatch):
     from localm.setup_llama import cli, load_probe
 

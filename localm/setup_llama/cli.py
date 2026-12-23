@@ -69,7 +69,9 @@ def _describe_build(folder: Path) -> list:
 def _without_folder(text: str, folder: str) -> str:
     """*text* with every spelling of *folder* replaced by ``<own-build>``."""
     spellings = set()
-    for form in (folder, str(Path(folder).absolute()), str(Path(folder).resolve())):
+    given = [folder] if os.path.isabs(folder) or "/" in folder or "\\" in folder else []
+    # A bare relative name ("build") is an ordinary word in the text around it.
+    for form in (*given, str(Path(folder).absolute()), str(Path(folder).resolve())):
         spellings.update((form, form.replace("\\", "/"), form.replace("\\", "\\\\")))
     flags = re.IGNORECASE if sys.platform == "win32" else 0
     for form in sorted(spellings, key=len, reverse=True):

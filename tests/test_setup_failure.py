@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._max_path import max_path  # noqa: F401  (a fixture)
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "setup_failure.py"
 CASES = json.loads((ROOT / "tests" / "fixtures" / "setup_failures.json").read_text(encoding="utf-8"))
@@ -190,17 +192,46 @@ def test_only_partly_installed_packages_are_reinstalled(tmp_path):
     _package(tmp_path, "rocm_sdk", files={"rocm.py": (None, 3)})
     found = sorted(sf.repair_args(["uv", "pip", "install", "-p", ".venv", "x"], tmp_path))
     assert found == [f"--reinstall-package={n}"
-                     for n in ("emptied", "gone", "rocm-sdk", "torch")]
-    # no RECORD: uv could not uninstall it, so its metadata folder is removed
-    site = tmp_path / ".venv" / "Lib" / "site-packages"
-    assert not (site / "no_record-1.0.dist-info").exists()
-    assert (site / "whole-1.0.dist-info").exists()
+                     for n in ("emptied", "gone", "no-record", "rocm-sdk", "torch")]
     assert sorted(sf.repair_args(["uv", "sync", "--frozen"], tmp_path)) == found
     assert sf.repair_args(["uv", "venv", ".venv"], tmp_path) == []
     pins = tmp_path / "pins.txt"
     pins.write_text("gone==1.0\n", encoding="utf-8")
     constrained = sf.repair_args(["uv", "pip", "install", "x", "-c", str(pins)], tmp_path)
-    assert sorted(constrained) == ["--reinstall-package=emptied"]
+    assert sorted(constrained) == ["--reinstall-package=emptied", "--reinstall-package=no-record"]
+
+
+def test_a_package_without_record_is_reinstalled_and_removed_only_beside_a_whole_copy(tmp_path):
+    _package(tmp_path, "alone", record=False)
+    _package(tmp_path, "twice", "1.0", record=False)
+    _package(tmp_path, "twice", "2.0", files={"twice.py": (b"abc", 3)})
+    _package(tmp_path, "zeroed", record=False)
+    site = tmp_path / ".venv" / "Lib" / "site-packages"
+    (site / "zeroed-1.0.dist-info" / "RECORD").write_bytes(b"\0" * 64)
+    assert sorted(sf.repair_args(["uv", "sync"], tmp_path)) == [
+        "--reinstall-package=alone", "--reinstall-package=zeroed"]
+    assert (site / "alone-1.0.dist-info").exists()
+    assert not (site / "twice-1.0.dist-info").exists() and (site / "twice-2.0.dist-info").exists()
+
+
+def test_a_record_that_cannot_be_read_now_changes_nothing(tmp_path):
+    _package(tmp_path, "locked", record=False)
+    site = tmp_path / ".venv" / "Lib" / "site-packages"
+    (site / "locked-1.0.dist-info" / "RECORD").mkdir()     # opening it fails, not as "absent"
+    assert sf.repair_args(["uv", "sync"], tmp_path) == []
+    assert (site / "locked-1.0.dist-info" / "METADATA").exists()
+
+
+def test_a_healthy_package_with_very_long_paths_is_left_alone(tmp_path, max_path):
+    deep = "/".join(["d" * 40] * 6)
+    site = tmp_path / ".venv" / "Lib" / "site-packages"
+    _package(tmp_path, "deep", record=False)
+    os.makedirs(sf._extended(site / deep))
+    with open(sf._extended(site / deep / "file.h"), "w", encoding="utf-8") as out:
+        out.write("abc")
+    (site / "deep-1.0.dist-info" / "RECORD").write_text(f"{deep}/file.h,,3", encoding="utf-8")
+    assert len(str(site / deep / "file.h")) >= 260
+    assert sf.repair_args(["uv", "sync"], tmp_path) == []
 
 
 def test_a_leftover_metadata_folder_is_removed_and_a_pinned_one_kept(tmp_path):

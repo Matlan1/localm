@@ -311,7 +311,10 @@ function Shorten-SetupOutput([string]$t, [string]$root) {
   $ic = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
   # Lines uv broke are joined again, so a path split at a space is whole.
   $t = $t -replace "`r`n", "`n"
-  $t = [regex]::Replace($t, '(?m)(?<=^(?:error: |  cause: |hint: )[^\n]*)(?:\n {3,}(?=\S))', ' ')
+  # One wrapped line per pass, until a pass changes nothing.
+  do { $before = $t
+       $t = [regex]::Replace($t, '(?m)^((?:error: |  cause: |hint: )[^\n]*)\n {3,}(?=\S)', '$1 ')
+  } while ($t -cne $before)
   $t = [regex]::Replace($t, '[\\/]{2,}\?[\\/]+(UNC[\\/]+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       if ($m.Groups[1].Success) { '\\' } else { '' } }, $ic)
   $t = [regex]::Replace($t, 'file:/{2,}[^\s"''`<>)]+', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
