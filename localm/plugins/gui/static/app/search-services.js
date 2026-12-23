@@ -253,7 +253,7 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
 
   // A small button of the row of *s*; *label* names it when *text* is a sign.
   const small = (s, part, text, label, onClick) => {
-    const b = el("button", "svc-small", text);
+    const b = el("button", "btn-secondary svc-small", text);
     b.type = "button";
     b.dataset.part = part;
     if (label) b.title = label;
@@ -456,7 +456,7 @@ export async function openFreeKeySteps(again = null) {
     };
     panel.appendChild(el("p", "sub", t("web.freeKey.uses")));
     const actions = el("div", "actions web-ask-actions");
-    const other = el("button", "svc-text", t("web.freeKey.other"));
+    const other = el("button", "btn-secondary svc-text", t("web.freeKey.other"));
     other.type = "button";
     other.onclick = () => openServicesWindow({ back: () => openFreeKeySteps(again) });
     const save = el("button", "btn-primary", t("web.freeKey.save"));

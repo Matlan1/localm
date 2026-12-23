@@ -1084,7 +1084,7 @@ export function buildConfirmCard(s, ev) {
     yes.appendChild(el("span", "bsub", t("web.services.allowSub")));
     buttons.insertBefore(wiki, yes);
     buttons.insertBefore(no, wiki);
-    const choose = el("button", "svc-text", t("web.services.choose"));
+    const choose = el("button", "btn-secondary svc-text", t("web.services.choose"));
     choose.type = "button";
     // Saves the list, then approves; the server keeps a choice that is saved.
     choose.onclick = () => openServicesWindow({

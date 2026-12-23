@@ -22,8 +22,9 @@ const BOTH = SEARCH + "\n" + call("fetch_url", { url: "https://c.example/" });
 const ROWS = [{ title: "T", url: "https://one.example/", snippet: "s", page: "page one" }];
 const ALL = ["parallel", "keenable", "exa", "you", "wikipedia"];
 const OFFERED = [
-  { id: "parallel", label: "Parallel" }, { id: "keenable", label: "Keenable" },
-  { id: "exa", label: "Exa" }, { id: "you", label: "You.com" },
+  { id: "parallel", label: "Parallel", words: "train" },
+  { id: "keenable", label: "Keenable", words: "train" },
+  { id: "exa", label: "Exa", words: "train" }, { id: "you", label: "You.com", words: "train" },
 ];
 const info = (extra = {}) => ({
   own_server: false, chosen: false, services: OFFERED, wikipedia: true, can_change: true,

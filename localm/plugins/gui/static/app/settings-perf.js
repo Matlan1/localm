@@ -991,7 +991,7 @@ function appendWebAskRemember(body, ticked) {
  *  from the question whose buttons are in *row*. They are locked until the list
  *  is there; a question closed meanwhile opens none. */
 function chooseServicesButton(row, opts) {
-  const b = el("button", "svc-text", t("web.services.choose"));
+  const b = el("button", "btn-secondary svc-text", t("web.services.choose"));
   b.type = "button";
   b.onclick = async () => {
     const buttons = [...row.querySelectorAll("button")];
