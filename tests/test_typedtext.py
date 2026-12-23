@@ -1,6 +1,8 @@
 """Text a person typed or a model produced leaves technical lines; the rest stays."""
 
+import json
 import logging
+from unittest.mock import MagicMock
 
 import pytest
 from starlette.requests import Request
@@ -318,3 +320,75 @@ def test_a_body_nested_too_deeply_reaches_its_route(fresh):
     response = TestClient(app).post("/v1/anything", content=body,
                                     headers={"content-type": "application/json"})
     assert response.json() == {"bytes": 200_000}
+
+
+SERVER_ERROR = "quorvat tensor slurry overflowed"
+
+
+def _attached_lines(*contents, error=False):
+    lines = ["data: " + json.dumps({"choices": [{"delta": {"content": text}}]})
+             for text in contents]
+    if error:
+        lines.append("data: " + json.dumps(
+            {"choices": [{"delta": {}, "finish_reason": "error"}]}))
+    return lines + ["data: [DONE]"]
+
+
+def _attached_http_engine(monkeypatch, lines):
+    from localm.inference.http_engine import HttpEngine
+
+    resp = MagicMock(status_code=200, headers={})
+    resp.iter_lines = lambda decode_unicode=False: iter(lines)
+    monkeypatch.setattr("requests.post", lambda *a, **k: resp)
+    return HttpEngine("http://127.0.0.1:9/v1", model="m")
+
+
+def _attached_coder(monkeypatch, lines):
+    from localm.plugins.coder.backends.http import HTTPBackend
+
+    resp = MagicMock(status_code=200, ok=True, headers={})
+    resp.iter_lines.return_value = [line.encode() for line in lines]
+    resp.__enter__.return_value = resp
+    resp.__exit__.return_value = False
+    monkeypatch.setattr("localm.plugins.coder.backends.http._post_with_retry",
+                        lambda *a, **k: resp)
+    return HTTPBackend("http://127.0.0.1:9/v1", "m")
+
+
+@pytest.mark.parametrize("attached", [_attached_http_engine, _attached_coder])
+def test_a_chat_with_a_running_server_registers_its_text(fresh, monkeypatch, attached):
+    client = attached(monkeypatch, _attached_lines("Harves", "tine"))
+    assert "".join(client.chat_stream(
+        [{"role": "user", "content": "Passportine"}])) == "Harvestine"
+    assert fresh.clean("KeyError: Passportine Harvestine") == (
+        f"KeyError: {REMOVED} {REMOVED}")
+
+
+@pytest.mark.parametrize("attached", [_attached_http_engine, _attached_coder])
+def test_the_servers_error_in_a_reply_is_not_taken_for_model_text(
+        fresh, monkeypatch, attached):
+    client = attached(monkeypatch,
+                      _attached_lines("Harvestine", SERVER_ERROR, error=True))
+    with pytest.raises(RuntimeError) as failure:
+        list(client.chat_stream([{"role": "user", "content": "Passportine"}]))
+    assert fresh.clean(str(failure.value)) == f"server error: {SERVER_ERROR}"
+    assert fresh.clean("Passportine Harvestine") == f"{REMOVED} {REMOVED}"
+
+
+@pytest.mark.parametrize("finish, content, kept", [
+    ("stop", "Harvestine", False), ("error", SERVER_ERROR, True)])
+def test_a_coder_call_without_a_stream_registers_its_text(
+        fresh, monkeypatch, finish, content, kept):
+    from localm.plugins.coder.backends.http import HTTPBackend
+
+    resp = MagicMock(status_code=200, ok=True, headers={})
+    resp.json.return_value = {"choices": [
+        {"message": {"content": content}, "finish_reason": finish}]}
+    resp.content = json.dumps(resp.json.return_value).encode()
+    resp.text = resp.content.decode()
+    monkeypatch.setattr("localm.plugins.coder.backends.http._post_with_retry",
+                        lambda *a, **k: resp)
+    backend = HTTPBackend("http://127.0.0.1:9/v1", "m")
+    assert backend.chat([{"role": "user", "content": "Passportine"}]) == content
+    assert fresh.clean("Passportine") == REMOVED
+    assert (fresh.clean(content) == content) is kept

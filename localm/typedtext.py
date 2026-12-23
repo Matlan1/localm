@@ -25,6 +25,7 @@ The registry is per process and holds nothing on disk. Stdlib only.
 
 from __future__ import annotations
 
+import functools
 import re
 import threading
 from pathlib import Path
@@ -373,17 +374,34 @@ clean_trace = registry.clean_trace
 note_written = registry.note_written
 
 
-def remembering_reply(stream):
+def remembering_reply(stream, *, last_is_error_on_failure: bool = False):
     """*stream*'s text chunks as they are; the whole reply is registered when the
-    stream ends, fails or is closed."""
+    stream ends, fails or is closed. With *last_is_error_on_failure*, the last
+    chunk of a stream that fails is not registered."""
     parts: list = []
     try:
         for chunk in stream:
             if isinstance(chunk, str):
                 parts.append(chunk)
             yield chunk
+    except Exception:
+        if last_is_error_on_failure:
+            del parts[-1:]
+        raise
     finally:
         close = getattr(stream, "close", None)
         if close is not None:
             close()
         hand("".join(parts))
+
+
+def remembering_chat(chat_stream):
+    """Decorate a method that sends chat messages to a server and yields the reply:
+    both are registered. A server sends a failed reply's error text as its last
+    piece, which is not registered."""
+    @functools.wraps(chat_stream)
+    def registered(self, messages, *args, **kwargs):
+        hand_fields(messages)
+        return remembering_reply(chat_stream(self, messages, *args, **kwargs),
+                                 last_is_error_on_failure=True)
+    return registered
