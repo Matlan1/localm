@@ -28,6 +28,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Iterator, Optional
 
+from localm.config import user_command_env
+
 from .langdetect import (DISPLAY_NAMES, PROJECT_VENV_NAMES, ProjectLanguage,
                          canonical_name, detect_languages, parse_language_spec)
 
@@ -86,7 +88,7 @@ def _run(argv: list[str], timeout: float = PROBE_TIMEOUT_S) -> tuple[int, str]:
     cwd = os.path.dirname(argv[0]) or None
     done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
                           timeout=timeout, creationflags=_NO_WINDOW, cwd=cwd,
-                          check=False)
+                          check=False, env=user_command_env())
     out = (done.stdout or b"") + b"\n" + (done.stderr or b"")
     return done.returncode, out.decode("utf-8", "replace")
 
@@ -1176,7 +1178,7 @@ def install_python(version: str) -> Toolchain:
         raise ToolchainError("Python was not installed: localm's home folder is unknown")
     target = base / "python"
     target.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)
+    env = user_command_env()
     env["UV_PYTHON_INSTALL_DIR"] = str(target)
     env.pop("UV_PYTHON_DOWNLOADS", None)
     from localm.debuglog import logger

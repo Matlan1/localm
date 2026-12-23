@@ -453,7 +453,7 @@ def test_the_list_route_answers_with_an_unreadable_record(app, tmp_path, monkeyp
 
 def test_a_gui_confirm_for_a_kept_job_carries_its_reason(monkeypatch):
     """The session's approval event names what the exact call does, for the
-    card's banner; an ordinary approval carries none."""
+    card's banner; an ordinary approval carries it as a note."""
     from localm.plugins.coder import sessions
     from localm.plugins.coder.display import requiring_exact_approval
     pushed: list = []
@@ -466,9 +466,11 @@ def test_a_gui_confirm_for_a_kept_job_carries_its_reason(monkeypatch):
     monkeypatch.setattr(sessions, "_confirm_timeout", lambda: 0.01)
     with requiring_exact_approval(True, reason="This stops the kept job job_x."):
         sessions.CoderSession._confirm(fake, call)
-    with requiring_exact_approval(False, reason="ignored"):
+    with requiring_exact_approval(False, reason="what it does"):
         sessions.CoderSession._confirm(fake, call)
     requests_ = [e for e in pushed if e.get("type") == "confirm_request"]
     assert requests_[0]["exact"] is True
     assert requests_[0]["exact_reason"] == "This stops the kept job job_x."
+    assert requests_[0]["note"] is None
     assert requests_[1]["exact"] is False and requests_[1]["exact_reason"] is None
+    assert requests_[1]["note"] == "what it does"

@@ -713,10 +713,10 @@ def requiring_exact_approval(required: bool, reason: str | None = None):
     """Within the block, an approval with *required* true covers only the call
     being asked about: a confirm handler must not answer it from, or add it
     to, an allow-list kept by tool name. See exact_approval_required. *reason*
-    says what this exact call does, for a handler to show the person
+    says what this call does, for a handler to show the person
     (exact_approval_reason)."""
     token = _exact_approval.set(bool(required))
-    reason_token = _exact_reason.set(reason if required else None)
+    reason_token = _exact_reason.set(reason)
     try:
         yield
     finally:
@@ -730,8 +730,8 @@ def exact_approval_required() -> bool:
 
 
 def exact_approval_reason() -> str | None:
-    """The *reason* of the ``requiring_exact_approval(True, reason)`` block
-    this runs in, or None."""
+    """The *reason* of the ``requiring_exact_approval`` block this runs in, or
+    None."""
     return _exact_reason.get()
 
 

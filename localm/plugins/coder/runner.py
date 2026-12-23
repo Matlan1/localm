@@ -57,6 +57,7 @@ class TaskResult:
     those calls as ``(tool name, reason)``, reason ``"lenient"`` (the call was
     not in the <tool_call> format), ``"unconfirmable"`` (the tool always
     needs a confirmation this run could not give), ``"kept-job"``,
+    ``"repository-programs"`` (git would start programs the repository names),
     ``"localm-data"`` (it reaches localm's own data, which needs an approval)
     or ``"localm-restricted"`` (a restricted session, refused that data);
     ``"untrusted-content"`` too. A denied call that later
@@ -85,6 +86,9 @@ _DENIED_REASONS = {
                 "run cannot give"),
     "unconfirmable": ("the tool needs a confirmation an unattended run cannot "
                       "give"),
+    "repository-programs": ("this repository's git settings start programs on it, "
+                            "which needs your yes (--yes, or yes with --coder-shell "
+                            "in an MCP task)"),
     "kept-job": ("stopping a background job the user kept running needs the "
                  "user's approval, which an unattended run cannot give"),
     "localm-data": ("the call reaches LocaLM's own data and needs an approval "

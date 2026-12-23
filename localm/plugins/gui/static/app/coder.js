@@ -1044,6 +1044,8 @@ export function buildConfirmCard(s, ev) {
     const banner = el("div", "modal-warn exact-banner", ev.exact_reason);
     banner.appendChild(el("div", "sub", t("coder.confirm.exactBanner")));
     inner.appendChild(banner);
+  } else if (ev.note) {
+    inner.appendChild(el("div", "modal-warn exact-banner", ev.note));
   }
   if (ev.diff) {
     inner.appendChild(renderDiff(ev.diff));
