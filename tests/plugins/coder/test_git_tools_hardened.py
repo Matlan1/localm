@@ -11,9 +11,13 @@ from pathlib import Path
 import pytest
 
 from localm.plugins.coder import doctor, shell_guard
+from localm.plugins.coder.agent.constants import EXECUTES_PROJECT_CODE
+from localm.plugins.coder.display import exact_approval_reason
 from localm.plugins.coder.predone_checks import scratch_candidates
+from localm.plugins.coder.runner import describe_denied
 from localm.plugins.coder.shell_guard import is_read_only
 from localm.plugins.coder.tools import git as git_tools
+from tests.plugins.coder.test_session_test_gate import _call, _make_agent, _run as _run_task
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 
@@ -211,8 +215,8 @@ def test_no_entry_point_runs_a_program_the_repository_names(tmp_path, layout, pr
     opened, mark = _foreign(tmp_path, layout, program)
     for tool in (git_tools.tool_git_status, git_tools.tool_git_diff, git_tools.tool_git_log):
         assert "refused" in tool(opened).output
-    assert "refused" in git_tools.tool_git_commit(opened, "m").output
-    assert git_tools.git_worktree_add(opened, tmp_path / "child", "child")[1] is False
+    named = git_tools.git_start_note(opened)
+    assert ("touch" in named) is (program == "filter")
     assert not is_read_only("git status", opened)
     assert "changes not counted" in doctor.check_git(opened).detail
     (opened / "new \u00fc.py").write_text("y = 1\n", encoding="utf-8")
@@ -298,6 +302,19 @@ def test_a_users_own_hooks_path_that_is_no_folder_refuses_nothing(tmp_path, monk
     assert git_tools.repo_runs_programs(repo) is False
 
 
+@pytest.mark.parametrize("config, named", [
+    ('[filter "nbstripout"]\n\tclean = nbstripout\n\tsmudge = cat\n\trequired = true\n',
+     "nbstripout, cat"),
+    ('[hook "x"]\n\tevent = pre-commit\n\tcommand = ./x\n', "./x"),
+    ('[gpg]\n\tprogram = ./sign\n', "./sign"),
+    ("[core]\n\tfsmonitor = ./x\n\thooksPath = /h\n\tpager = less\n[diff]\n\texternal = ./x\n", ""),
+    ("", ""),
+])
+def test_the_question_names_what_a_commit_starts(tmp_path, config, named):
+    note = git_tools.git_start_note(_repo(tmp_path, config))
+    assert note == (f"This repository's git settings start programs here: {named}." if named else "")
+
+
 def test_one_command_asks_git_once_per_folder(tmp_path, monkeypatch):
     repo = _repo(tmp_path, "")
     asked = []
@@ -316,3 +333,42 @@ def test_an_old_git_shows_the_worktree_settings_too(tmp_path, monkeypatch):
     monkeypatch.setattr(shell_guard, "_ask_git", lambda start, *args: (
         None if "--show-scope" in args else ask(start, *args)))
     assert git_tools.repo_runs_programs(repo / "pkg") is True
+
+
+def _commit_run(tmp_path, *, config='[filter "own"]\n\tclean = cat\n', **kwargs):
+    """A task that commits in a repository with *config*: the agent, and
+    whether the commit was made."""
+    repo = _repo(tmp_path, config)
+    _run(repo, "config", "user.name", "t")
+    _run(repo, "config", "user.email", "t@example.invalid")
+    agent = _make_agent(repo, **kwargs)
+    _run_task(agent, "commit", [_call("git_commit", message="second")])
+    log = subprocess.run(["git", "log", "-1", "--format=%s"], cwd=repo, capture_output=True, text=True)
+    return agent, log.stdout.strip() == "second"
+
+
+def test_a_commit_that_starts_programs_needs_somebodys_yes(tmp_path):
+    unasked = {EXECUTES_PROJECT_CODE}
+    for name in ("one-shot", "one-shot ordinary", "yes"):
+        (tmp_path / name).mkdir()
+    agent, made = _commit_run(tmp_path / "one-shot", always_confirm=unasked)
+    assert not made
+    assert agent.denied_unconfirmed == [("git_commit", "repository-programs")]
+    assert "--yes" in describe_denied(agent.denied_unconfirmed)
+    assert _commit_run(tmp_path / "one-shot ordinary", config="", always_confirm=unasked)[1]
+    assert _commit_run(tmp_path / "yes")[1]
+
+
+@pytest.mark.parametrize("auto_approve, always_confirm", [
+    (False, set()), (True, {EXECUTES_PROJECT_CODE})])
+def test_the_person_is_told_and_their_yes_commits(tmp_path, auto_approve, always_confirm):
+    told = []
+
+    def handler(call):
+        told.append((call.name, exact_approval_reason()))
+        return True
+
+    _, made = _commit_run(tmp_path, auto_approve=auto_approve, always_confirm=always_confirm,
+                          confirm_handler=handler)
+    assert made
+    assert told == [("git_commit", "This repository's git settings start programs here: cat.")]

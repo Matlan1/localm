@@ -55,7 +55,8 @@ class TaskResult:
     ``success`` is True only when the run completed normally AND no tool call
     was denied for want of a confirmation (see ``denied``). ``denied`` lists
     those calls as ``(tool name, reason)``, reason ``"lenient"`` (the call was
-    not in the <tool_call> format) or ``"unconfirmable"`` (the tool always
+    not in the <tool_call> format), ``"repository-programs"`` (git would start
+    programs the repository names) or ``"unconfirmable"`` (the tool always
     needs a confirmation this run could not give); a denied call that later
     ran with identical arguments is not listed. A sub-agent's denied calls
     are listed with their tool name prefixed ``sub-agent:``."""
@@ -82,6 +83,8 @@ _DENIED_REASONS = {
                 "run cannot give"),
     "unconfirmable": ("the tool needs a confirmation an unattended run cannot "
                       "give"),
+    "repository-programs": ("this repository's git settings start programs on it, "
+                            "which needs your yes (--yes, or yes in an MCP task)"),
     "kept-job": ("stopping a background job the user kept running needs the "
                  "user's approval, which an unattended run cannot give"),
 }

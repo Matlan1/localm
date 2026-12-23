@@ -68,6 +68,22 @@ def repo_runs_programs(cwd: Path) -> bool:
         return True
 
 
+def git_start_note(cwd: Path) -> str:
+    """One line naming the programs git may start when files of the repository
+    at *cwd* are committed or checked out, "" when there are none."""
+    from .. import shell_guard
+    from ..hooks import display_safe
+    try:
+        named = shell_guard.commit_programs(str(cwd))
+    except (OSError, ValueError):
+        return "This repository's git settings could not be checked: they may start programs."
+    if not named:
+        return ""
+    shown = ", ".join(display_safe(n)[:80] for n in named[:3])
+    more = f" and {len(named) - 3} more" if len(named) > 3 else ""
+    return f"This repository's git settings start programs here: {shown}{more}."
+
+
 def run_git(argv_args: tuple, cwd: Path, *, timeout: float,
             env: Optional[dict] = None):
     """Run a hardened git and return the raw SubprocessResult."""
@@ -224,12 +240,9 @@ def tool_git_commit(
 
     localm's own session state in the project (``PRIVATE_PROJECT_PATHS``:
     transcripts, input history, a legacy checkpoint) is never committed, whether
-    or not it is named in *files*. Refused in a repository that names programs
-    for git to run (:func:`repo_runs_programs`): staging a file starts a filter.
+    or not it is named in *files*. Staging a file starts the filters the
+    repository names; the caller asks first (:func:`git_start_note`).
     """
-    refused = _refuse_risky(cwd, "git commit")
-    if refused is not None:
-        return refused
     # Stage
     if files:
         for f in files:
@@ -462,9 +475,6 @@ def git_worktree_add(repo: Path, path: Path, branch: str,
     _, exists = _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
     if exists:
         return f"branch '{branch}' already exists; refusing to reuse it", False
-
-    if repo_runs_programs(repo):
-        return f"git worktree add {_RISKY_REFUSAL}", False
 
     path.parent.mkdir(parents=True, exist_ok=True)
     # Ignore the worktrees DIRECTORY once, not each child path: a per-child entry

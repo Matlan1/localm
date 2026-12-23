@@ -1721,13 +1721,14 @@ def _ask_git(start: str, *args: str) -> Optional[str]:
     return None if done.returncode else os.fsdecode(done.stdout)
 
 
-def _git_settings_risky(start: str) -> bool:
-    """:func:`_git_config_risky` for the settings git itself reads in *start*
-    from the repository's own files (``.git/config``, its worktree file and
-    what they include), core.hooksPath aside. A conditional include counts,
-    whether or not its condition holds now. In a partial clone, whose read
-    commands may fetch, a setting that names a program for the connection
-    counts too. Raises OSError when git cannot list them."""
+def _risky_git_settings(start: str) -> list[tuple[str, str, str]]:
+    """The settings that make git run a program (:func:`_git_config_risky`)
+    among those git itself reads in *start* from the repository's own files
+    (``.git/config``, its worktree file and what they include), as ``(section,
+    key, value)``, core.hooksPath aside. A conditional include counts, whether
+    or not its condition holds now. In a partial clone, whose read commands may
+    fetch, a setting that names a program for the connection counts too. Raises
+    OSError when git cannot list them."""
     said = _ask_git(start, "config", "--list", "-z", "--show-scope")
     if said is None:
         said = _ask_git(start, "config", "--list", "-z", "--local", "--includes")
@@ -1745,11 +1746,35 @@ def _git_settings_risky(start: str) -> bool:
         section, _, rest = key.lower().partition(".")
         settings.append((section, rest.rpartition(".")[2], value if eq else None))
     partial = any(key in ("promisor", "partialclone") for _s, key, _v in settings)
-    return any(
-        section in _GIT_RISKY_SECTIONS - {"include"}
+    return [
+        (section, key, value or "") for section, key, value in settings
+        if section in _GIT_RISKY_SECTIONS - {"include"}
         or ((section, key) != ("core", "hookspath") and _git_setting_risky(section, key, value))
-        or (partial and (key in _GIT_FETCH_KEYS or section == "protocol"))
-        for section, key, value in settings)
+        or (partial and (key in _GIT_FETCH_KEYS or section == "protocol"))]
+
+
+def commit_programs(start: str, depth: int = 0) -> list[str]:
+    """The programs the repository of folder *start* and its submodules name
+    that git may start while it stages, commits or checks out files, as written
+    in their settings, each once. Settings the coder's own git switches off
+    (tools/git.py: fsmonitor, the hooks folder, pagers, external diffs) are left out.
+    Raises OSError or ValueError when that cannot be told."""
+    start = os.path.realpath(start)
+    used = _git_repository(start)
+    if used is None:
+        return []
+    found = [value for section, key, value in _risky_git_settings(start)
+             if section not in ("diff", "pager", "log")
+             and (section, key) not in (("core", "fsmonitor"), ("core", "pager"))
+             and (section != "filter" or key in ("clean", "smudge", "process"))
+             and (section != "hook" or key == "command")]
+    for rel in _index_gitlinks(used[0]):
+        sub = os.path.join(used[1], *rel.split("/"))
+        if not _plain_gitlink(rel) or depth >= _MAX_SUBMODULE_DEPTH:
+            raise ValueError(f"submodule {rel!r} cannot be judged")
+        if os.path.lexists(os.path.join(sub, ".git")):
+            found += commit_programs(sub, depth + 1)
+    return list(dict.fromkeys(found))
 
 
 def _git_runs_programs(start: str, root: str, depth: int = 0) -> bool:
@@ -1766,7 +1791,7 @@ def _git_runs_programs(start: str, root: str, depth: int = 0) -> bool:
         if used is None:
             return False
         gitdir, top, hooks = used
-        if (os.path.isdir(hooks) and _has_hook(hooks)) or _git_settings_risky(start):
+        if (os.path.isdir(hooks) and _has_hook(hooks)) or _risky_git_settings(start):
             return True
         for rel in _index_gitlinks(gitdir):
             if not _plain_gitlink(rel):

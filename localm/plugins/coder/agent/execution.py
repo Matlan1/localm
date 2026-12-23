@@ -132,6 +132,9 @@ def current_call_id() -> Optional[str]:
 
 
 # Shown with each hook-run approval.
+# Tools whose git call checks files in or out, which starts the filters the
+# repository names.
+_GIT_START_TOOLS = frozenset({"git_commit", "spawn_agent_background", "dispatch_parallel"})
 _HOOK_RUN_NOTE = ("file writes run without confirmation in this session, so each "
                   "hook run is asked about and an approval covers that run only")
 
@@ -1344,10 +1347,17 @@ class _ExecutionMixin:
         # Confirmation always_confirm requires, which a session allow never waives.
         configured = confirm_forced(self.always_confirm, call.name, tool_def)
         forced = configured or getattr(tool_def, "confirm_always", False) is True
+        # Programs of the repository that this git call may start. Under
+        # auto_approve they face the same gate as project code.
+        git_note = ""
+        if call.name in _GIT_START_TOOLS:
+            from ..tools.git import git_start_note
+            git_note = git_start_note(self.cwd)
         # A tool that runs project code beside the shell pair faces the hook-run
         # gate: refused when run_shell is disabled while writes run unconfirmed,
         # asked about when run_shell itself would ask.
-        if executes_code and call.name not in _SHELL_EXEC_TOOLS:
+        if (executes_code and call.name not in _SHELL_EXEC_TOOLS) or (
+                git_note and self.auto_approve):
             code_gate = self._hook_run_gate()
             if code_gate == "refuse":
                 result = ToolResult.error(
@@ -1458,6 +1468,8 @@ class _ExecutionMixin:
                 print_info(f"  ({note})")
             self._emit("info", text=note)
             self._audit.notice("kept_job_confirm", note)
+        if needs_confirm and git_note and interactive:
+            print_info(f"  ({git_note})")
         if needs_confirm and lenient_call and gated and can_ask:
             note = (f"{call.name} was not written in the <tool_call> format"
                     + unasked + ", so "
@@ -1481,7 +1493,7 @@ class _ExecutionMixin:
                         requiring_exact_approval(
                             not session_allowable,
                             reason=(f"This stops the {kept_hit}." if kept_hit
-                                    else None)):
+                                    else git_note or None)):
                     if self.confirm_handler is not None:
                         approved = self._invoke_confirm_counted(call)
                     else:
@@ -1542,12 +1554,13 @@ class _ExecutionMixin:
                     result = ToolResult.error(
                         f"{call.name} requires confirmation, but this run is "
                         "non-interactive with no approval handler - denied. "
+                        + (f"{git_note} " if git_note else "") +
                         f"{call.name} is denied every time in this run, so do not "
                         "call it again: continue without it, and say in your "
                         "final answer what could not be done. (The user can run "
                         "interactively, or use the restricted coder for "
                         "unattended runs.)")
-                    reason = "unconfirmable"
+                    reason = "repository-programs" if git_note else "unconfirmable"
                 return self._deny_unconfirmed(call, result, reason)
             if not approved:
                 reject_reason = consume_reject_reason()

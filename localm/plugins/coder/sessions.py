@@ -580,6 +580,8 @@ class CoderSession:
             "exact": exact,
             # What this exact call does, for the card's banner; None for most.
             "exact_reason": exact_approval_reason() if exact else None,
+            # The same for a call that "always allow" may cover.
+            "note": None if exact else exact_approval_reason(),
         })
         answered = self._await_answer(pending, own=agent is None)
         # Always record the outcome in the event stream, so a reloaded page

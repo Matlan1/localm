@@ -48,6 +48,18 @@ test("FIRES-CONTROL: an ordinary approval has no banner and keeps always-allow",
   assert.ok(card.querySelector(".always-allow input[type=checkbox]"));
 });
 
+test("a note stands on an ordinary approval, which keeps always-allow", () => {
+  const { window } = loadApp();
+  const card = window.buildConfirmCard(session(), {
+    type: "confirm_request", confirm_id: "c3", tool: "git_commit",
+    args: { message: "m" }, diff: null, exact: false,
+    note: "This repository's git settings start programs here: nbstripout.",
+  });
+  const banner = card.querySelector(".exact-banner");
+  assert.equal(banner.textContent, "This repository's git settings start programs here: nbstripout.");
+  assert.ok(card.querySelector(".always-allow input[type=checkbox]"));
+});
+
 test("a running job row shows its state and address, and its buttons reach the routes", async () => {
   const { calls, fetchImpl } = recorder({
     "/stop": { body: { id: "job_k", outcome: "killed" } },
