@@ -182,6 +182,18 @@ def test_the_picked_entry_decides_the_setup_llama_options(tmp_path, row, args):
     assert called == [f"CALLED {args}"]
 
 
+@pytest.mark.parametrize("option", ["", "--keep-choice"])
+def test_the_retry_after_a_failure_keeps_the_option_of_the_picked_entry(tmp_path, option):
+    block = _between(PROVISION_START, PROVISION_END).replace(
+        ".venv\\Scripts\\localm setup-llama --backend %BACKEND% %SLFORCE%", "cmd /d /c exit 1 & rem")
+    block = block.replace("call :provision_failed", "echo RETRY !PFHINT!")
+    assert "exit 1 & rem" in block and "echo RETRY" in block
+    out = _run(tmp_path, f'set "BACKEND=vulkan"\nset "SLFORCE="\nset "SLOPT={option}"\n' + block,
+               env=None)
+    retry = " ".join([".venv\\Scripts\\localm setup-llama --backend vulkan --force", option]).strip()
+    assert [ln.strip() for ln in out.splitlines() if "RETRY" in ln] == [f"RETRY {retry}"], out
+
+
 def test_a_key_file_of_an_earlier_run_is_not_read(tmp_path):
     (tmp_path / "stmp").mkdir()
     (tmp_path / "stmp" / "localm_menu.txt").write_text("1 cuda\n", encoding="utf-8")
