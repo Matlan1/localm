@@ -1125,6 +1125,10 @@ Six things the table cannot express, and each of them matters:
 - **Restricted sessions are allowlisted, not denylisted.** A newly added tool is
   unavailable to a shared session until it is explicitly added, so this column
   fails closed rather than open.
+- **LocaLM's own data.** A tool call that reaches LocaLM's keys, settings or
+  scheduled jobs needs your approval of that exact call, even with writes
+  auto-approved, and is denied when nobody can be asked. A restricted session is
+  refused it and not asked.
 - **A restricted session leaves the project's coder configuration alone.** It
   starts no MCP server, loads no plugin tools or skills, and its write tools refuse
   any path inside a `.localcoder` directory, at any depth. A `search_replace`
