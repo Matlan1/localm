@@ -1070,7 +1070,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
     elif cmd == "hooks":
         from .hooks_cli import handle_hooks_command
         handle_hooks_command(arg, agent)
-        if arg.strip() and (notes := agent.project_notes()):
+        if arg.strip().lower() in ("trust", "forget") and (notes := agent.project_notes()):
             print_info(notes[2])
 
     elif cmd == "scope":

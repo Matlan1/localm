@@ -31,6 +31,7 @@ def proj(tmp_path, monkeypatch):
     backend.model_id = "stub-model"
     agent = MagicMock()
     agent._patch_chunks = []
+    agent.project_notes.return_value = None
     monkeypatch.setattr(_main, "_build_backend", lambda *a, **k: backend)
     monkeypatch.setattr(_main, "build_agent", lambda *a, **k: agent)
     monkeypatch.setattr(_main, "run_single_task", MagicMock())

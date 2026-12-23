@@ -60,6 +60,7 @@ def session(monkeypatch):
     backend.model_id = "stub-model"
     agent = MagicMock()
     agent._patch_chunks = []
+    agent.project_notes.return_value = None
     agent._project_map.file_count.return_value = 0
     seen = []
 

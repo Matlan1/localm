@@ -10,11 +10,11 @@ from types import SimpleNamespace
 import pytest
 
 from localm.plugins.coder import display, hook_trust
+from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.cli import goal, repl
 from localm.plugins.coder.hooks import ToolHooks
 from localm.plugins.coder.memory import UNTRUSTED_NOTES
 from localm.plugins.coder.sessions import CoderSession
-from tests.plugins.coder.test_session_test_gate import _make_agent
 
 GIVEN = "Project notes: LOCALCODER.md is given to the model."
 INFO = "Project notes: LOCALCODER.md is given to the model, as information only."
@@ -40,7 +40,8 @@ def _folder(root, kind=None, notes="use tabs\n"):
 
 
 def _agent(folder, **kwargs):
-    return _make_agent(["done"], folder, **kwargs)
+    backend = SimpleNamespace(model_id="stub", native_tools=False)
+    return Agent(backend=backend, cwd=folder, self_verify=False, **kwargs)
 
 
 def _marked(agent) -> bool:
