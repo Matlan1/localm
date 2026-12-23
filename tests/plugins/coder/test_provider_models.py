@@ -112,27 +112,114 @@ def test_a_server_that_does_not_answer_is_said(monkeypatch):
     assert "could not be read (no answer)" in result.problem
 
 
+def check(name, model, **kw):
+    make = make_anthropic_backend if name == "anthropic" else make_openai_backend
+    return make(api_key=KEY, **kw).provider_model_check(model)
+
+
+@pytest.mark.parametrize("row, found", [
+    (claude("claude-x"), True),
+    (claude("claude-x", lifecycle="deprecated"), True),
+    (claude("claude-x", lifecycle="retired"), False),
+    (claude("claude-y"), False),
+])
+def test_a_name_is_checked_with_the_provider(standin, row, found):
+    standin.model_rows = [row]
+    result = check("anthropic", "claude-x")
+    assert (result.found, result.problem) == (found, "")
+
+
+def test_an_openai_model_past_its_shutdown_date_is_not_found(standin):
+    standin.model_rows = [gpt("gpt-4", shutdown="2001-01-01")]
+    assert check("openai", "gpt-4").found is False
+
+
+def test_a_name_cannot_change_what_is_asked_for(standin):
+    check("openai", "a/../b?x=1")
+    assert standin.requests[-1]["path"] == "/openai/models/a%2F..%2Fb%3Fx%3D1"
+
+
+@pytest.mark.parametrize("status, words", [
+    (401, "refused the key (HTTP 401)"),
+    (403, "refused the key (HTTP 403)"),
+    (500, "HTTP 500"),
+])
+def test_a_name_that_cannot_be_checked_says_why(standin, status, words):
+    standin.model_status = status
+    result = check("openai", "gpt-x")
+    assert result.found is None
+    assert words in result.problem
+    assert KEY not in result.problem
+
+
+def test_a_check_with_no_answer_is_not_a_missing_model(monkeypatch):
+    with serving() as server:
+        point_at(server, monkeypatch)
+        backend = make_openai_backend(api_key=KEY)
+    result = backend.provider_model_check("gpt-x")
+    assert result.found is None
+    assert "no answer" in result.problem
+
+
 def entries(*ids, other=()):
     return model_catalog.ModelList(tuple(
         model_catalog.ModelEntry(i, i, other=i in other) for i in ids))
 
 
-def resolve(listed, **kw):
-    return model_catalog.resolve_model("anthropic", listing=listed, **kw)
+class Provider:
+    """Answers checks and the list from *ids*, and records what was asked."""
+
+    def __init__(self, *ids, other=(), problem=""):
+        self.listed = entries(*ids, other=other)
+        self.problem = problem
+        self.asked: list = []
+
+    def check(self, model):
+        self.asked.append(model)
+        if self.problem:
+            return model_catalog.ModelCheck(None, self.problem)
+        return model_catalog.ModelCheck(self.listed.has(model))
+
+    def listing(self):
+        self.asked.append("LIST")
+        if self.problem:
+            return model_catalog.ModelList(problem=self.problem)
+        return self.listed
 
 
-def test_a_typed_model_is_used_as_typed():
-    assert resolve(entries("a"), explicit="b", env="a", remembered="a") == ("b", [])
+def resolve(provider, **kw):
+    return model_catalog.resolve_model(
+        "anthropic", check=provider.check, listing=provider.listing, **kw)
 
 
-def test_the_environment_then_the_project_model_apply_when_the_key_offers_them():
-    listed = entries("a", "b", "c")
-    assert resolve(listed, env="b", project="c", remembered="a") == ("b", [])
-    assert resolve(listed, project="c", remembered="a") == ("c", [])
+def test_a_typed_model_the_key_has_is_used():
+    provider = Provider("a", "b")
+    assert resolve(provider, explicit="b", env="a", remembered="a") == ("b", [])
+    assert provider.asked == ["b"]
 
 
-def test_a_model_the_key_does_not_offer_is_ignored_with_a_line():
-    model, notes = resolve(entries("a", "b"), env="local-model", project="gemma",
+def test_a_typed_model_the_key_lacks_stops_with_close_names():
+    with pytest.raises(model_catalog.ModelUnknown) as refused:
+        resolve(Provider("claude-sonnet-5-6", "claude-haiku-5-5"),
+                explicit="claude-sonet-5-6")
+    assert str(refused.value).startswith(
+        "Anthropic has no model claude-sonet-5-6 for this key. "
+        "Close names: claude-sonnet-5-6")
+
+
+def test_a_typed_model_that_cannot_be_checked_is_used_and_said():
+    assert resolve(Provider(problem="No answer."), explicit="b") == (
+        "b", ["b was not checked: No answer."])
+
+
+def test_the_environment_then_the_project_model_apply_when_the_key_has_them():
+    provider = Provider("a", "b", "c")
+    assert resolve(provider, env="b", project="c", remembered="a") == ("b", [])
+    assert resolve(provider, project="c", remembered="a") == ("c", [])
+
+
+def test_a_model_the_key_lacks_from_the_environment_or_project_is_ignored():
+    model, notes = resolve(Provider("a", "b"), env="local-model", project="gemma",
                            remembered="b")
     assert model == "b"
     assert notes == [
@@ -143,27 +230,31 @@ def test_a_model_the_key_does_not_offer_is_ignored_with_a_line():
     ]
 
 
-def test_a_remembered_model_the_list_lacks_is_still_used_and_said():
-    model, notes = resolve(entries("a"), remembered="old")
-    assert model == "old"
-    assert notes == ["old is not in Anthropic's list for this key."]
+def test_a_remembered_model_the_key_lacks_stops_and_says_how_to_change_it():
+    with pytest.raises(model_catalog.ModelUnknown) as refused:
+        resolve(Provider("a"), remembered="old")
+    assert str(refused.value) == (
+        "Anthropic has no model old for this key. It is the remembered model: "
+        "name another with --model, or change it with "
+        "localm config coder_anthropic_model.")
 
 
-def test_with_nothing_chosen_the_first_listed_chat_model_is_used():
-    assert resolve(entries("x-audio", "b", other=("x-audio",))) == ("b", [])
+def test_with_nothing_chosen_the_default_is_checked_and_no_list_is_read():
+    provider = Provider("claude-opus-5-6", "b")
+    assert resolve(provider) == ("claude-opus-5-6", [])
+    assert provider.asked == ["claude-opus-5-6"]
 
 
-def test_without_a_list_the_built_in_default_is_used():
-    assert resolve(model_catalog.ModelList(problem="no answer")) == (
-        "claude-opus-5-6", [])
+def test_a_default_the_key_lacks_gives_way_to_the_first_listed_chat_model():
+    provider = Provider("x-audio", "b", other=("x-audio",))
+    assert resolve(provider) == (
+        "b", ["claude-opus-5-6 is not offered to this key; using b."])
+    assert provider.asked == ["claude-opus-5-6", "LIST"]
 
 
-def test_without_a_list_a_chosen_model_is_used_and_said_to_be_unchecked():
-    model, notes = resolve(model_catalog.ModelList(problem="no answer"),
-                           project="gemma")
-    assert model == "gemma"
-    assert notes == ["The project's model (gemma) could not be checked against "
-                     "Anthropic's list."]
+def test_a_default_that_cannot_be_checked_stands_and_is_said():
+    assert resolve(Provider(problem="No answer.")) == (
+        "claude-opus-5-6", ["claude-opus-5-6 was not checked: No answer."])
 
 
 # ---- which model `localm coder --anthropic` / `--online` starts on ----------
@@ -202,8 +293,15 @@ def keyed(standin, home, monkeypatch):
     return standin
 
 
-def test_the_first_listed_model_is_used_when_nothing_is_chosen(keyed, tmp_path):
+def test_the_default_is_used_without_reading_the_list(keyed, tmp_path):
+    keyed.model_rows = [claude("claude-fable-9"), claude("claude-opus-5-6")]
+    assert started(tmp_path).model_id == "claude-opus-5-6"
+    assert asked_for_the_list(keyed) == []
+
+
+def test_a_key_without_the_default_starts_on_a_model_it_has(keyed, tmp_path):
     assert started(tmp_path).model_id == "claude-sonnet-5-6"
+    assert len(asked_for_the_list(keyed)) == 1
 
 
 def test_a_remembered_model_is_used(keyed, tmp_path):
@@ -211,10 +309,26 @@ def test_a_remembered_model_is_used(keyed, tmp_path):
     assert started(tmp_path).model_id == "claude-fable-9"
 
 
-def test_a_typed_model_needs_no_list(keyed, tmp_path):
-    remember("claude-fable-9")
-    backend = started(tmp_path, "claude-next", ParameterSource.COMMANDLINE)
-    assert backend.model_id == "claude-next"
+@pytest.mark.parametrize("typed", [True, False])
+def test_a_wrong_name_stops_the_run_before_the_first_task(
+        keyed, tmp_path, capsys, typed):
+    if not typed:
+        remember("claude-fable-8")
+    with pytest.raises(SystemExit) as stopped:
+        if typed:
+            started(tmp_path, "claude-fable-8", ParameterSource.COMMANDLINE)
+        else:
+            started(tmp_path)
+    assert stopped.value.code == 1
+    said = " ".join(capsys.readouterr().out.split())
+    assert "Anthropic has no model claude-fable-8 for this key." in said
+    assert not [r for r in keyed.requests if r["method"] == "POST"]
+
+
+def test_a_typed_model_is_checked_and_used(keyed, tmp_path):
+    remember("claude-sonnet-5-6")
+    backend = started(tmp_path, "claude-fable-9", ParameterSource.COMMANDLINE)
+    assert backend.model_id == "claude-fable-9"
     assert asked_for_the_list(keyed) == []
 
 

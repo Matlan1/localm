@@ -15,7 +15,7 @@ import json
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 from localm.plugins.coder import providers
 
@@ -53,7 +53,8 @@ class Standin:
         self.violations: list[str] = []
         #: OpenAI reasoning items dropped because what preceded them changed.
         self.dropped_reasoning = 0
-        #: What ``GET /models/{id}`` answers, None for 404.
+        #: What ``GET /models/{id}`` answers, None for the ``model_rows`` row
+        #: of that id, else 404.
         self.model_entry = None
         #: A status ``GET /models/{id}`` answers with instead, None for none.
         self.model_status = None
@@ -308,7 +309,10 @@ def serving(refuse: tuple = ()):
                 return
             if (self.command == "GET" and "/models/" in self.path
                     and standin.status == 200 and standin.reply is None):
-                entry = None if standin.model_status else standin.model_entry
+                wanted = unquote(self.path.split("?")[0].rsplit("/models/", 1)[1])
+                entry = None if standin.model_status else standin.model_entry or next(
+                    (r for r in standin.model_rows
+                     if isinstance(r, dict) and r.get("id") == wanted), None)
                 self._json(standin.model_status or (200 if entry else 404),
                            entry or {"error": {"message": "no"}})
                 return
