@@ -599,7 +599,21 @@ _PUBLIC_HOSTS = ("pypi.org", "files.pythonhosted.org", "download.pytorch.org",
 #: Standard system folders: a path under one of these is kept whole.
 _SYSTEM_ROOTS = ("c:/windows", "c:/program files", "/usr/", "/bin/", "/sbin/", "/lib/",  # hygiene-ok
                  "/lib64/", "/etc/", "/opt/")
-_URL_RE = re.compile(r"(?i)\b(?:https?|socks5h?)://[^\s\"'`<>)]+")
+_URL_RE = re.compile(r"(?i)\b(?:git\+)?(?:https?|ssh|git|ftp|socks5h?)://[^\s\"'`<>)]+")
+#: What every server outside the public list is called in a report.
+_OTHER_SERVER = "<other server>"
+_LOOPBACK = ("localhost", "127.0.0.1", "::1")
+#: ``user@server:path``, the short form of a git or ssh address.
+_SCP_RE = re.compile(r"(?<![\w.+-])[\w.+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):(?!\d)[\w./~-]+")
+#: A server named alone by the words before it.
+_NAMED_SERVER_RE = re.compile(
+    r"(?i)(lookup address information:\s*|tcp connect error:\s*|not valid for name [\\\"']*|DnsName\([\\\"']*)"
+    r"([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)(?::\d+)?")
+#: An IPv4 or bracketed IPv6 address. A version number after =, - or a letter is not one.
+_ADDRESS_RE = re.compile(
+    r"(?<![\w.=<>~!+-])(?!127\.|0\.0\.0\.0)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+    r"(?::\d+)?(?![\w-]|\.\d)"
+    r"|\[(?!::1\])(?=[0-9A-Fa-f.%]*:[0-9A-Fa-f.%]*:)[0-9A-Fa-f:.%]+\](?::\d+)?")
 _INDEX_OR_PROXY_RE = re.compile(r"(?i)^(?:(?:UV|PIP)_\w*(?:INDEX|LINKS)\w*|(?:https?|all)_proxy)$")
 #: The ``\\?\`` and ``\\?\UNC\`` prefixes of a Windows path.
 _VERBATIM_RE = re.compile(r"[\\/]{2,}\?[\\/]+(UNC[\\/]+)?", re.IGNORECASE)
@@ -645,12 +659,54 @@ def _join_wrapped(text: str) -> str:
 
 
 def _short_url(url: str) -> str:
-    """A public host's URL without its query; any other URL as scheme and host."""
-    parts = urllib.parse.urlsplit(url)
-    host = parts.hostname or ""
+    """A public server's URL without its query or account; a loopback URL as
+    scheme and host; any other URL as ``scheme://<other server>``."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return _OTHER_SERVER
     if host in _PUBLIC_HOSTS:
         return f"{parts.scheme}://{host}{parts.path}"
-    return f"{parts.scheme}://{host}"
+    return f"{parts.scheme}://{host if host in _LOOPBACK else _OTHER_SERVER}"
+
+
+def _private_servers(text: str) -> list:
+    """Every server *text*, or a package-index or proxy setting of this process,
+    names in an address and that is neither public nor this machine itself."""
+    addresses = [m.group(0) for m in _URL_RE.finditer(text)]
+    for key, value in os.environ.items():
+        if _INDEX_OR_PROXY_RE.match(key):
+            addresses += [a if "://" in a else "//" + a for a in value.split()]
+    found = set()
+    for address in addresses:
+        try:
+            host = (urllib.parse.urlsplit(address).hostname or "").lower()
+        except ValueError:
+            continue
+        if host and host not in _PUBLIC_HOSTS and host not in _LOOPBACK:
+            found.add(host)
+    return sorted(found, key=len, reverse=True)
+
+
+def _hide_servers(text: str, servers: list) -> str:
+    """*text* with every server outside the public list replaced: in addresses,
+    in ``user@server:path``, after the words that name one, *servers* wherever
+    they stand, and IP addresses other than this machine's."""
+    def named(match) -> str:
+        if match.group(match.lastindex).lower() in _PUBLIC_HOSTS:
+            return match.group(0)
+        return (match.group(1) if match.re is _NAMED_SERVER_RE else "") + _OTHER_SERVER
+
+    text = _URL_RE.sub(lambda m: _short_url(m.group(0)), text)
+    text = _SCP_RE.sub(named, text)
+    text = _NAMED_SERVER_RE.sub(named, text)
+    for server in servers:
+        # A one-word name is an ordinary word unless a port follows it.
+        port = r"(?::\d+)?" if "." in server or ":" in server else r":\d+"
+        text = re.sub(r"(?<![\w.-])" + re.escape(server) + port + r"(?![\w-]|\.\w)",
+                      _OTHER_SERVER, text, flags=re.IGNORECASE)
+    return _ADDRESS_RE.sub(_OTHER_SERVER, text)
 
 
 def _short_path(path: str) -> str:
@@ -669,19 +725,16 @@ def _short_path(path: str) -> str:
     return f"<folder>/{names[-1]}{tail}"
 
 
-def clean_setup_output(text: str) -> str:
+def clean_setup_output(text: str, context: str = "") -> str:
     """*text* a setup step printed, made safe to publish: the localm folder and
     the temporary folder become labels, other paths outside the system keep only
-    their last name, package-index and proxy addresses are reduced to scheme and
-    host, and :func:`scrub` runs over the rest."""
+    their last name, every server outside the public list becomes
+    ``<other server>``, and :func:`scrub` runs over the rest. *context* is more
+    output of the same run; a server it names in an address is hidden in *text*
+    too."""
     text = _join_wrapped(text)
     text = _VERBATIM_RE.sub(lambda m: "\\\\" if m.group(1) else "", text)
-    for key, value in os.environ.items():
-        if _INDEX_OR_PROXY_RE.match(key):
-            for url in value.split():
-                if "://" in url:
-                    parts = urllib.parse.urlsplit(url)
-                    text = text.replace(url.rstrip("/"), f"{parts.scheme}://{parts.hostname or ''}")
+    servers = _private_servers(text + "\n" + _join_wrapped(context))
     flags = re.IGNORECASE if sys.platform == "win32" else 0
     text = _FILE_URL_RE.sub(_file_url_path, text)
     labels = [(str(REPO_ROOT), "<localm>"), (tempfile.gettempdir(), "<temp>")]
@@ -693,7 +746,7 @@ def clean_setup_output(text: str) -> str:
         for form in (folder, folder.replace("\\", "/"), folder.replace("\\", "\\\\")):
             if len(form) > 3:
                 text = re.sub(re.escape(form), lambda _m, l=label: l, text, flags=flags)
-    text = _URL_RE.sub(lambda m: _short_url(m.group(0)), text)
+    text = _hide_servers(text, servers)
     text = _QUOTED_PATH_RE.sub(lambda m: m.group(1) + _short_path(m.group(2)) + m.group(1), text)
     text = _BARE_PATH_RE.sub(lambda m: _short_path(m.group(0)), text)
     return scrub(text)
@@ -1081,7 +1134,9 @@ def main(argv=None) -> int:
     if failure:
         # What setup passed as the detail can quote the same output.
         try:
-            summary, description = clean_setup_output(summary), clean_setup_output(description)
+            recorded = SETUP_FAILURE_LOG.read_text(encoding="utf-8", errors="replace")
+            summary = clean_setup_output(summary, recorded)
+            description = clean_setup_output(description, recorded)
         except Exception:
             description = "The description was left out because it could not be cleaned."
     log_path, log_tail, log_note = _newest_log(args.log or None,

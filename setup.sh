@@ -404,6 +404,12 @@ if [ "$UNINSTALL" = 1 ]; then
 fi
 
 # ---- LocaLM is already set up here: install again, uninstall, or cancel -------
+# LOCALM_SETUP_REPAIR makes the uv steps look for half-installed packages: set
+# for an install again / repair and for a resumed setup.
+unset LOCALM_SETUP_REPAIR
+if [ -f .localm-install.json ] || [ -f .venv/.localm-venv ]; then
+  export LOCALM_SETUP_REPAIR=1
+fi
 if [ "$YES" != 1 ] && { [ -f .localm-install.json ] || [ -f .venv/.localm-venv ]; }; then
   say "  LocaLM is already set up in this folder. What would you like to do?"
   say "    [1] Install again / repair - your chats, settings and models are kept"
@@ -507,6 +513,7 @@ if [ -f "$JOURNAL" ]; then
     OPEN_STEP="${jopen%%$(printf '\t')*}"
     OPEN_STEPS="${jopen#*$(printf '\t')}"
     RESUMING=1
+    export LOCALM_SETUP_REPAIR=1
     say ""
     if [ -n "$jlast" ]; then
       say "  A previous setup in this folder stopped after '$jlast'${OPEN_STEP:+, while running '$OPEN_STEP'}."

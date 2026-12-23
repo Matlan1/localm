@@ -83,6 +83,10 @@ rem ---- LocaLM is already set up here: install again, uninstall, or cancel ----
 set "HAVEINSTALL=0"
 if exist ".localm-install.json" set "HAVEINSTALL=1"
 if exist ".venv\.localm-venv" set "HAVEINSTALL=1"
+rem  LOCALM_SETUP_REPAIR makes the uv steps look for half-installed packages: set
+rem  for an install again / repair and for a resumed setup.
+set "LOCALM_SETUP_REPAIR="
+if "%HAVEINSTALL%"=="1" set "LOCALM_SETUP_REPAIR=1"
 if "%HAVEINSTALL%"=="0" goto fresh_install
 :ask_existing
 echo  LocaLM is already set up in this folder. What would you like to do?
@@ -162,6 +166,7 @@ set "JSEEN=0"
 if "%JRON%"=="1" if exist ".localm-setup-journal" call :journal_read
 if "%JSEEN%"=="1" if "%JCOMP%"=="1" del ".localm-setup-journal" >nul 2>nul
 if "%JSEEN%"=="1" if "%JCOMP%"=="0" set "RESUMING=1"
+if "%RESUMING%"=="1" set "LOCALM_SETUP_REPAIR=1"
 if "%RESUMING%"=="1" call :resume_notice
 
 rem ---- point at the graphical installer -------------------------------------

@@ -110,6 +110,7 @@ def _run_sh(tmp_path: Path, plan: list, *, answers: str = "", yes: int = 0, help
 
 
 needs_bash = pytest.mark.skipif(find_bash() is None, reason="no bash on PATH")
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe only")
 
 
 @needs_bash
@@ -155,6 +156,68 @@ def test_sh_yes_mode_asks_nothing(tmp_path):
 
 
 @needs_bash
+@pytest.mark.parametrize("repair, extra", [("", []), ("1", ["--reinstall-package=aaa"])])
+def test_sh_half_installed_packages_are_looked_for_only_when_something_can_be_broken(
+        tmp_path, monkeypatch, repair, extra):
+    info = tmp_path / "clone" / ".venv" / "Lib" / "site-packages" / "aaa-1.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Name: aaa", encoding="utf-8")
+    (info / "RECORD").write_text("aaa/__init__.py,,9", encoding="utf-8")
+    if repair:
+        monkeypatch.setenv("LOCALM_SETUP_REPAIR", repair)
+    else:
+        monkeypatch.delenv("LOCALM_SETUP_REPAIR", raising=False)
+    _clone_dir, result = _run_sh(tmp_path, [[0, ""]])
+    assert "WORKED" in result.stdout, result.stderr
+    assert _calls(tmp_path) == [["pip", "install", "-p", ".venv", "thing", *extra]]
+
+
+@needs_bash
+@pytest.mark.parametrize("present, expected", [([], "unset"), ([".localm-install.json"], "1"),
+                                               ([".venv/.localm-venv"], "1")])
+def test_sh_an_install_again_asks_for_the_repair_scan(tmp_path, present, expected):
+    for name in present:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+    source = (ROOT / "setup.sh").read_text(encoding="utf-8")
+    block = _sh_between(source, "unset LOCALM_SETUP_REPAIR", "\nfi\n") + "\nfi\n"
+    script = "set -euo pipefail\n" + block + 'echo "${LOCALM_SETUP_REPAIR:-unset}"\n'
+    result = subprocess.run([find_bash(), "-c", script], cwd=str(tmp_path),
+                            env=bash_env({**os.environ, "LOCALM_SETUP_REPAIR": "inherited"}),
+                            capture_output=True, text=True, timeout=60)
+    assert result.stdout.strip() == expected, result.stderr
+    assert "RESUMING=1\n    export LOCALM_SETUP_REPAIR=1\n" in source
+
+
+@windows_only
+@pytest.mark.parametrize("present, expected", [([], "[]"), ([".localm-install.json"], "[1]")])
+def test_bat_an_install_again_asks_for_the_repair_scan(tmp_path, present, expected):
+    for name in present:
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+    text = (ROOT / "setup.bat").read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    block = _block(text, 'set "HAVEINSTALL=0"', 'if "%HAVEINSTALL%"=="0" goto fresh_install')
+    probe = tmp_path / "probe.bat"
+    probe.write_text(("@echo off\nsetlocal EnableDelayedExpansion\nset \"LOCALM_SETUP_REPAIR=inherited\"\n"
+                      + block + "echo [%LOCALM_SETUP_REPAIR%]\n").replace("\n", "\r\n"), encoding="utf-8")
+    result = subprocess.run(["cmd", "/c", str(probe)], cwd=str(tmp_path), capture_output=True, text=True,
+                            errors="replace", timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+    assert result.stdout.strip() == expected, result.stderr
+    assert 'if "%RESUMING%"=="1" set "LOCALM_SETUP_REPAIR=1"\n' in text
+
+
+@pytest.mark.parametrize("resume, present, expected", [
+    (None, None, False), ({"exists": True, "started": ["torch"]}, None, True),
+    (None, ".localm-install.json", True)])
+def test_window_looks_for_half_installed_packages_only_on_a_resume_or_repair(
+        tmp_path, monkeypatch, resume, present, expected):
+    gui, _calls_, _asked, _shown = _gui(tmp_path, monkeypatch, [], [])
+    if present:
+        (tmp_path / present).write_text("{}", encoding="utf-8")
+    gui.build_steps(gui.Plan(backend="cpu"), resume)
+    assert gui._REPAIR["on"] is expected
+
+
+@needs_bash
 def test_sh_without_the_helper_uv_still_runs_and_it_is_said(tmp_path):
     clone, result = _run_sh(tmp_path, [[2, UNREACHABLE]], helper=False, answers="n\n")
     assert "GAVE-UP" in result.stdout, (result.stdout, result.stderr)
@@ -194,7 +257,6 @@ def _run_bat(tmp_path: Path, plan: list, *, answers: str = ""):
     return clone, result
 
 
-windows_only = pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe only")
 
 
 @windows_only

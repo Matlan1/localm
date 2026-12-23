@@ -10,9 +10,10 @@ only, so it works before localm is installed.
     setup_failure.py run --log FILE --step NAME [--again] [--yes] [--no-offer] [--quiet] -- COMMAND ...
 
 ``run`` shows the command's output as it would appear without this script and
-exits 0 when the command succeeded. A `uv pip install` or `uv sync` also gets
-`--reinstall-package` for every package in ./.venv whose files are not all there
-(see :func:`repair_args`). On a failure it appends the output to the
+exits 0 when the command succeeded. When the log already exists or
+$LOCALM_SETUP_REPAIR is set (setup is resuming or repairing), a `uv pip install`
+or `uv sync` also gets `--reinstall-package` for every package in ./.venv whose
+files are not all there (see :func:`repair_args`). On a failure it appends the output to the
 log, prints what went wrong, and exits with what the caller should do next:
 EXIT_AUTO, EXIT_ASK_YES, EXIT_ASK_NO, EXIT_STOP or EXIT_CERT.
 """
@@ -148,7 +149,7 @@ def _state(info: Path) -> str:
     except (OSError, UnicodeError, csv.Error):
         return "whole"
     for row in rows:
-        if not row or not row[0]:
+        if not row or not row[0] or row[0].endswith(".pyc"):
             continue
         try:
             size = os.stat(_extended(info.parent / row[0])).st_size
@@ -263,7 +264,9 @@ def classify(text: str, code: int, platform: str | None = None) -> str:
         return "read_only"
     if errno("denied") and (system != "win32" or re.search(r"(?i)failed to (create|open)", blob)):
         return "no_permission"
-    if has("No solution found when resolving"):
+    # A damaged file met while resolving is not a missing version.
+    if has("No solution found when resolving") and not has("has an invalid package format",
+                                                          "Failed to read from zip file"):
         return "no_version"
     if has("No interpreter found", "Failed to inspect Python interpreter",
            "No virtual environment or system Python installation found"):
@@ -290,8 +293,9 @@ def _first(pattern: str, text: str) -> str:
 def _package(blob: str) -> str:
     name = (_first(r"Failed to (?:build|download and build|download) `([^`]+)`", blob)
             or _first(r"there is no version of ([A-Za-z0-9._-]+)", blob)
-            or _first(r"Because ([A-Za-z0-9._-]+) was not found", blob))
-    return re.split(r" @ |==", name)[0].strip()
+            or _first(r"Because ([A-Za-z0-9._-]+) was not found", blob)
+            or _first(r"(?:you require|depends on) ([A-Za-z0-9][A-Za-z0-9._-]*)", blob))
+    return re.split(r" @ |==", name)[0].strip().rstrip(".")
 
 
 def _error_path(blob: str) -> str:
@@ -634,7 +638,8 @@ def run_recorded(command: list, quiet: bool = False) -> tuple:
 
 def _run(args: argparse.Namespace, command: list) -> int:
     program = shutil.which(command[0]) or command[0]
-    command = [*command, *repair_args(command, Path.cwd())]
+    if os.environ.get("LOCALM_SETUP_REPAIR") or os.path.isfile(args.log):
+        command = [*command, *repair_args(command, Path.cwd())]
     try:
         code, text, scrolled = run_recorded([program, *command[1:]], args.quiet)
     except OSError as error:

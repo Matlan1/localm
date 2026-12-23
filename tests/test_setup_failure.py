@@ -234,6 +234,34 @@ def test_a_healthy_package_with_very_long_paths_is_left_alone(tmp_path, max_path
     assert sf.repair_args(["uv", "sync"], tmp_path) == []
 
 
+def test_missing_compiled_python_files_are_not_a_broken_package(tmp_path):
+    _package(tmp_path, "cleaned", files={"cleaned.py": (b"abc", 3),
+                                         "__pycache__/cleaned.cpython-312.pyc": (None, 9)})
+    assert sf.repair_args(["uv", "sync"], tmp_path) == []
+
+
+@pytest.mark.parametrize("sentence, package", [
+    ("Because only demo==1.0 is available and you require demo>99, we can conclude that your "
+     "requirements are unsatisfiable.", "demo"),
+    ("Because demo has no wheels with a matching platform tag and you require demo==1.0, we can "
+     "conclude that your requirements are unsatisfiable.", "demo"),
+    ("Because the current Python version does not satisfy Python>=3.99 and your project depends on "
+     "other-demo, we can conclude that your project's requirements are unsatisfiable.", "other-demo"),
+])
+def test_no_version_names_the_package_uv_names(sentence, package):
+    text = f"error: No solution found when resolving dependencies:\n  cause: {sentence}\n"
+    assert sf.classify(text, 1, "linux") == "no_version"
+    assert f"has no version of {package} for this system" in sf.describe("no_version", text)
+
+
+@pytest.mark.parametrize("damage", ["The wheel `demo-1.0-py3-none-any.whl` has an invalid package format",
+                                    "Failed to read from zip file"])
+def test_a_damaged_download_is_not_called_a_missing_version(damage):
+    text = ("error: No solution found when resolving dependencies:\n"
+            f"  cause: {damage}\n")
+    assert sf.classify(text, 1, "linux") == "unknown"
+
+
 def test_a_leftover_metadata_folder_is_removed_and_a_pinned_one_kept(tmp_path):
     site = tmp_path / ".venv" / "Lib" / "site-packages"
     leftover = site / "numpy-2.2.6.dist-info"

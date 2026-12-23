@@ -305,9 +305,10 @@ function Read-Log([string]$path) {
 }
 
 # The text a setup step printed, made safe to publish: the localm folder becomes
-# <localm>, other paths outside Windows keep only their last name, and addresses
-# outside the public package servers keep only scheme and host.
-function Shorten-SetupOutput([string]$t, [string]$root) {
+# <localm>, other paths outside Windows keep only their last name, and every
+# server outside the public list becomes <other server>. $context is more output
+# of the same run; a server it names in an address is hidden in $t too.
+function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
   $ic = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
   # Lines uv broke are joined again, so a path split at a space is whole.
   $t = $t -replace "`r`n", "`n"
@@ -330,10 +331,39 @@ function Shorten-SetupOutput([string]$t, [string]$root) {
       $t = [regex]::Replace($t, [regex]::Escape($v), $pair[1], $ic)
     }
   }
-  $t = [regex]::Replace($t, '(?i)\b(https?://)([^\s/"''`<>)]+)([^\s"''`<>)]*)', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
-      $server = $m.Groups[2].Value -replace '^.*@', ''
-      $public = 'pypi.org', 'files.pythonhosted.org', 'download.pytorch.org', 'download-r2.pytorch.org', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'huggingface.co'
-      if ($public -contains $server) { $m.Groups[1].Value + $server + ($m.Groups[3].Value -replace '[?#].*$', '') } else { $m.Groups[1].Value + $server } })
+  # Every server outside the public list becomes <other server>.
+  $public = 'pypi.org', 'files.pythonhosted.org', 'download.pytorch.org', 'download-r2.pytorch.org', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'huggingface.co'
+  $loopback = 'localhost', '127.0.0.1', '::1'
+  $other = '<other server>'
+  $urlRe = '(?i)\b(?:git\+)?(?:https?|ssh|git|ftp|socks5h?)://[^\s"''`<>)]+'
+  $addresses = @([regex]::Matches($t + "`n" + $context, $urlRe) | ForEach-Object { $_.Value })
+  foreach ($e in (Get-ChildItem env:)) {
+    if ($e.Name -notmatch '(?i)^(?:(?:UV|PIP)_\w*(?:INDEX|LINKS)\w*|(?:https?|all)_proxy)$') { continue }
+    foreach ($a in ($e.Value -split '\s+')) {
+      if ($a) { if ($a -notmatch '://') { $a = 'http://' + $a }; $addresses += $a }
+    }
+  }
+  $servers = @()
+  foreach ($a in $addresses) {
+    try { $h = ([uri]$a).Host.Trim('[', ']').ToLower() } catch { continue }
+    if ($h -and $public -notcontains $h -and $loopback -notcontains $h) { $servers += $h }
+  }
+  $t = [regex]::Replace($t, $urlRe, [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      try { $u = [uri]$m.Value; $h = $u.Host.Trim('[', ']').ToLower() } catch { return $other }
+      $scheme = $m.Value.Substring(0, $m.Value.IndexOf('://'))
+      if ($public -contains $h) { $scheme + '://' + $h + $u.AbsolutePath }
+      elseif ($loopback -contains $h) { $scheme + '://' + $h }
+      else { $scheme + '://' + $other } })
+  $t = [regex]::Replace($t, '(?<![\w.+-])[\w.+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):(?!\d)[\w./~-]+', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      if ($public -contains $m.Groups[1].Value.ToLower()) { $m.Value } else { $other } })
+  $t = [regex]::Replace($t, '(?i)(lookup address information:\s*|tcp connect error:\s*|not valid for name [\\"'']*|DnsName\([\\"'']*)([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)(?::\d+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      if ($public -contains $m.Groups[2].Value.ToLower()) { $m.Value } else { $m.Groups[1].Value + $other } })
+  foreach ($h in ($servers | Select-Object -Unique | Sort-Object -Property Length -Descending)) {
+    # A one-word name is an ordinary word unless a port follows it.
+    $port = if ($h.Contains('.') -or $h.Contains(':')) { '(?::\d+)?' } else { ':\d+' }
+    $t = [regex]::Replace($t, '(?<![\w.-])' + [regex]::Escape($h) + $port + '(?![\w-]|\.\w)', $other, $ic)
+  }
+  $t = [regex]::Replace($t, '(?<![\w.=<>~!+-])(?!127\.|0\.0\.0\.0)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d+)?(?![\w-]|\.\d)|\[(?!::1\])(?=[0-9A-Fa-f.%]*:[0-9A-Fa-f.%]*:)[0-9A-Fa-f:.%]+\](?::\d+)?', $other)
   $leaf = [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       $path = $m.Value
       if ($path -match '^(?i)[`"'']?[A-Z]:[\\/]+(Windows|Program Files)') { return $path }
@@ -360,7 +390,7 @@ if (Test-Path -LiteralPath $failLog) {
   }
   # What setup passed as the detail can quote the same output.
   if ($detail) {
-    try { $body = $body.Replace("## What happened`n$detail`n", "## What happened`n" + (Shorten-SetupOutput $detail $repo) + "`n") }
+    try { $body = $body.Replace("## What happened`n$detail`n", "## What happened`n" + (Shorten-SetupOutput $detail $repo (Read-Log $failLog)) + "`n") }
     catch { $body = $body.Replace("## What happened`n$detail`n", "## What happened`nThe description was left out because it could not be cleaned.`n") }
   }
   $body = $body.Replace("## How it was filed", "## What the failed step printed`n$fence`n" + $failed + "`n$fence`n`n## How it was filed")

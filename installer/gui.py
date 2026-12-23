@@ -871,6 +871,8 @@ def failure_tools():
 
 # Whether a step of this run has written to the record of failed steps.
 _RECORDED: list = []
+# Whether this run resumes an unfinished setup or repairs an install.
+_REPAIR = {"on": False}
 
 
 def failure_log() -> Path:
@@ -890,7 +892,8 @@ def run_uv(args: list[str], emit: Callable[[str], None], plan: Plan, *, step: st
     again = False
     while True:
         lines: list = []
-        extra = tools.repair_args(["uv", *args], ROOT)
+        broken_possible = _REPAIR["on"] or failure_log().is_file()
+        extra = tools.repair_args(["uv", *args], ROOT) if broken_possible else []
         code = _run(uv_argv(*args, *extra), emit, plan, allow_fail=True, collect=lines)
         if code == 0:
             return 0
@@ -1033,6 +1036,9 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
     journal state of an interrupted earlier run (see begin_journal)."""
     steps: list[Step] = []
     cut_short = set((resume or {}).get("started") or [])
+    _REPAIR["on"] = bool((resume or {}).get("exists")
+                         or (ROOT / ".localm-install.json").is_file()
+                         or (ROOT / ".venv" / ".localm-venv").is_file())
     # What earlier steps created, so the manifest records exactly that.
     state: dict = {}
 
