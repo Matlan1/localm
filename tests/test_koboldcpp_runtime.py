@@ -360,7 +360,14 @@ def test_cancel_during_the_download_stops_it_and_installs_nothing(monkeypatch):
     assert not list(runtime.runtimes_root().glob(".koboldcpp-*"))
 
 
-def test_a_cancelled_unpack_is_over_once_all_it_started_has_ended(tmp_path):
+def test_a_cancelled_unpack_is_over_once_all_it_started_has_ended(tmp_path, monkeypatch):
+    stop, waited_for = install_manifest._stop, {}
+
+    def noted(pid, timeout=8.0, *, start=None):
+        waited_for[pid] = stop(pid, timeout, start=start)
+        return waited_for[pid]
+
+    monkeypatch.setattr(install_manifest, "_stop", noted)
     folder = tmp_path / "unpack"
     folder.mkdir()
     pid_file = tmp_path / "pid"
@@ -370,7 +377,6 @@ def test_a_cancelled_unpack_is_over_once_all_it_started_has_ended(tmp_path):
                     "if os.name == 'nt':\n"
                     "    shutil.copy(_ctypes.__file__, 'own.dll')\n"
                     "    own = ctypes.WinDLL(os.path.abspath('own.dll'))\n"
-                    "b = bytearray(300 << 20)\n"
                     f"open({str(pid_file) + '.new'!r}, 'w').write(str(os.getpid()))\n"
                     f"os.replace({str(pid_file) + '.new'!r}, {str(pid_file)!r})\n"
                     "time.sleep(120)\n", encoding="utf-8")
@@ -388,8 +394,9 @@ def test_a_cancelled_unpack_is_over_once_all_it_started_has_ended(tmp_path):
     below = int(pid_file.read_text())
     still = install_manifest._alive(below)
     if still:
-        install_manifest._stop(below)
+        stop(below)
     assert not still
+    assert waited_for.get(below) is True
     shutil.rmtree(folder)
 
 
