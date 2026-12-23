@@ -1588,6 +1588,10 @@ from `GET`, and 404 from the other two.
 | `POST /api/coder/hooks/trust` | Trust and remember them. Body `{"cwd", "digest"}`, where `digest` is the one `GET` returned. 409 when they changed since they were shown, 404 when none are configured. Returns `{"trusted": true, "digest"}`. |
 | `POST /api/coder/hooks/forget` | Withdraw the remembered trust. Body `{"cwd"}`. Returns `{"forgotten": ...}`; 404 when no project config is found. |
 
+### `GET /api/coder/model-suggestions/{setting}` (coder plugin)
+
+Owner only (403 otherwise). The model ids the Settings box of `coder_anthropic_model`, `coder_openai_model` or `coder_reviewer_model` offers: `{"models": [...], "problem": ""}`, with `problem` saying why a list could not be read. Any other setting answers an empty list. `PATCH /v1/config` refuses (400) an Anthropic or OpenAI model name the saved key does not have.
+
 ### `/api/coder/jobs` (coder plugin)
 
 The background shell jobs the coder started in this server. Every route needs
