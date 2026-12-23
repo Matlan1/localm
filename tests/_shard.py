@@ -186,6 +186,12 @@ def pytest_collectreport(report):
         _loaded.add(report.nodeid)
 
 
+def pytest_itemcollected(item):
+    """pytest reports no collected file for one named as ``file.py::test`` on
+    the command line; its tests name it."""
+    _loaded.add(item.nodeid.split("::", 1)[0])
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
     spec = config.getoption("--shard")

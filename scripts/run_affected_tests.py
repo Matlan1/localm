@@ -326,7 +326,7 @@ def render_summary(selection: Selection, args: list[str] | None,
         if selection.scans:
             linux = sum(scan["linux_only"] for scan in selection.scans.values())
             lines.append(f"{len(selection.scans)} of them run only their tests that read the source, "
-                         f"{linux} of these on Linux only: nothing else in them is affected.")
+                         f"{linux} of these on Linux only: nothing else in them imports or names a changed file.")
         if not selection.over_limit and selection.wider is not None:
             lines.append(f"The selection at `--depth {selection.wider.depth}` was wider than the "
                          f"selector's limit (exit 3); the depth-0 selection runs instead.")

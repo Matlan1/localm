@@ -119,6 +119,15 @@ diffs from. A change that fails the gate that way needs the two-platform
 matrix with coverage, which runs on a PR carrying the `full-ci` label in place
 of the gate.
 
+Some test files read the source tree itself, for example to find every place
+that starts a process. When a change selects such a file only for that
+(`_TREE_SCANNERS` in `scripts/affected_tests.py`), just its tests that can read
+the tree run, and a file listed in `_TEXT_SCANS`, whose scans compare nothing
+but text, runs them on Linux only. The other tests of such a file follow the
+same distance rule as any test file: one that reaches the change only through
+more import steps than `--depth` follows does not run on the pull request, only
+in the nightly and full runs.
+
 The plan splits the selection into shards: one per 75 selected test files,
 at most 5. For each platform it deals the test files to the shards, evenly by
 the seconds in `tests/shard_durations_*.json`, and `python-pr-gate-shard` runs

@@ -246,7 +246,7 @@ def tree():
 def test_through_a_helper():
     assert _text()
 def test_through_a_fixture(tree):
-    assert tree
+    pass
 def test_through_a_constant():
     assert FILES
 def test_through_a_tests_helper():
@@ -266,11 +266,27 @@ def test_the_tests_that_can_read_the_checkout_are_found():
     assert reading == {"test_through_a_helper", "test_through_a_fixture", "test_through_a_constant",
                        "test_through_a_tests_helper", "TestGroup::test_in_a_class"}
     assert every - reading == {"TestGroup::test_beside_it", "test_of_something_else"}
-    assert system_signs(_READER, reading) == set(), "what only the other tests use does not count"
+    assert system_signs(_READER, reading) == {"the helper scan"}, "what only the other tests use does not count"
 
 
 def test_a_fixture_that_reads_the_checkout_is_found():
     assert reading_fixtures(_READER) == {"tree"}
+
+
+@pytest.mark.parametrize("source", [
+    "class TestX:\n    def setup_method(self):\n        self.files = _read()\n    def test_x(self):\n        assert self.files\n",
+    "@pytest.mark.usefixtures('_read')\nclass TestX:\n    def test_x(self):\n        pass\n",
+    "@pytest.mark.parametrize('p', FILES)\nclass TestX:\n    def test_x(self, p):\n        pass\n",
+    "pytestmark = pytest.mark.usefixtures('_read')\ndef test_x():\n    pass\n",
+    "def test_x():\n    run([sys.executable, '-m', 'localm', 'gpus'])\n",
+    "def test_x():\n    run(selfcmd.module_argv('localm'))\n",
+    "if True:\n    def test_x():\n        pass\ndef test_y():\n    pass\n",
+    "class Base:\n    def test_x(self):\n        pass\nclass TestX(Base):\n    pass\n",
+])
+def test_a_way_to_the_checkout_that_the_test_itself_does_not_name_counts(source):
+    reading, every = reading_tests("FILES = sorted(Path(__file__).parent.rglob('*'))\ndef _read():\n"
+                                   "    return FILES\n" + source)
+    assert reading == every and every
 
 
 def test_an_automatic_fixture_that_reads_makes_it_every_test():
@@ -289,10 +305,20 @@ def test_an_automatic_fixture_that_reads_makes_it_every_test():
     ("str(ROOT.relative_to(ROOT)) == 'a/b'", "str() of a relative path"),
     ("list(ROOT.rglob('*')) == ['a']", "the order of a folder listing"),
     ("[p for p in ROOT.glob('*')] == ['a']", "the order of a folder listing"),
+    ("platform.system() == 'Windows'", "platform"), ("discover.list_gpus()", "a call of localm's list_gpus"),
+    ("client.get('/v1/models')", "the helper client"),
 ])
 def test_what_depends_on_the_system_is_named(line, sign):
-    source = f"ROOT = Path(__file__)\ndef _read():\n    return {line}\ndef test_x():\n    assert _read()\n"
+    source = ("from localm import discover\nfrom tests.test_app import client\n"
+              f"ROOT = Path(__file__)\ndef _read():\n    return {line}\ndef test_x():\n    assert _read()\n")
     assert system_signs(source, {"test_x"}) == {sign}
+
+
+def test_what_applies_to_a_whole_class_or_module_depends_on_the_system_too():
+    skip = "pytest.mark.skipif(sys.platform != 'win32', reason='x')"
+    for source in (f"pytestmark = {skip}\ndef test_x():\n    pass\n",
+                   f"@{skip}\nclass TestX:\n    def test_x(self):\n        pass\n"):
+        assert system_signs(source, reading_tests(source)[1]) == {"sys.platform"}
 
 
 @pytest.mark.parametrize("line", [
