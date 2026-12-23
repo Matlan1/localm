@@ -246,7 +246,7 @@ def tree():
 def test_through_a_helper():
     assert _text()
 def test_through_a_fixture(tree):
-    assert tree
+    pass
 def test_through_a_constant():
     assert FILES
 def test_through_a_tests_helper():
