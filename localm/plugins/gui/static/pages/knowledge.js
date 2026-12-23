@@ -1099,12 +1099,15 @@ $("gui-clear-convs").onclick = () => {
     t("knowledge.clearConvs.confirm.body"), t("knowledge.deleteConfirm.confirm"), async () => {
       if (!chat.privacy) {
         // Clear the server store as well as this browser's copy. On a failure the
-        // page stays, listing what is still stored, and says so.
+        // page stays, listing what is still stored and the chats started meanwhile,
+        // and says so.
+        const before = new Set(chat.conversations.map((c) => c.id));
         const out = await deleteAllServerConversations();
         if (out.listFailed || out.failed.length) {
           const deleted = new Set(out.deleted);
           const failed = new Set(out.failed);
-          retainConversations((c) => (out.listFailed ? !deleted.has(c.id) : failed.has(c.id)));
+          retainConversations((c) => !deleted.has(c.id) &&
+            (out.listFailed || failed.has(c.id) || !before.has(c.id)));
           toast(out.listFailed ? t("knowledge.clearConvs.listFailed")
                                : tn("knowledge.clearConvs.failed", out.failed.length), true);
           return;

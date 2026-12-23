@@ -2015,15 +2015,15 @@ export async function deleteAllServerConversations() {
           method: "DELETE",
           headers: { ...authHeaders(), ...storeHeader({ inst: data.instance, prin: data.principal }) },
         });
+        // A chat is not saved again once its own delete has succeeded.
+        const gone = r.ok && (onTheirWay.get(id) || chat.conversations.find((c) => c.id === id));
+        if (gone) gone.deleted = true;
         return r.ok;
       } catch {
         return false;
       }
     }));
-    todo.forEach((id, i) => {
-      (outcomes[i] ? deleted : failed).add(id);
-      if (outcomes[i] && onTheirWay.has(id)) onTheirWay.get(id).deleted = true;
-    });
+    todo.forEach((id, i) => (outcomes[i] ? deleted : failed).add(id));
     onTheirWay.clear();
   }
 }
