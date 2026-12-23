@@ -39,13 +39,18 @@ const MEDIA = { plugins: ["image", "music"].map((plugin) => ({
 
 let PATCHES = [];
 
-function makeFetch({ view, custom, plugins, patchStatus = 200 }) {
+function makeFetch(opts) {
+  const { plugins, patchStatus = 200, schemaGate } = opts;
   const json = (data, status = 200) => ({
     ok: status < 400, status, statusText: String(status), json: async () => data, text: async () => "",
   });
   return async (url, opts = {}) => {
     const method = opts.method || "GET";
-    if (url === "/v1/config/schema") return json({ fields: fields(view, custom) });
+    if (url === "/v1/config/schema") {
+      const answer = json({ fields: fields(opts.view, opts.custom) });
+      if (schemaGate) await schemaGate.wait;
+      return answer;
+    }
     if (url === "/v1/config" && method === "PATCH") {
       PATCHES.push(JSON.parse(opts.body));
       return json({}, patchStatus);
@@ -400,4 +405,46 @@ test("a part offered after the page was drawn shows in the view it belongs to", 
   $("app-update-block").hidden = false;
   await drain();
   assert.ok(shown("c:app-update"));
+});
+
+test("an answer asked for before a choice does not undo it", async () => {
+  const schemaGate = {};
+  const { win, press, $, doc } = await setup({ view: "basic", schemaGate });
+  let open;
+  schemaGate.wait = new Promise((r) => { open = r; });
+  runScript(win, "refreshSettingsPage();");
+  await drain();
+  press("custom");
+  $("settings-view-edit").click();
+  await drain(30);
+  open();
+  await drain(30);
+  assert.equal($("settings-views").querySelector('[aria-pressed="true"]').dataset.view, "custom");
+  assert.equal($("settings-view-edit").textContent, "Done");
+  assert.ok(doc.querySelectorAll(".view-tick").length > 0);
+});
+
+test("a view chosen before the first answer is stored on the server once it is known", async () => {
+  const schemaGate = {};
+  let open;
+  schemaGate.wait = new Promise((r) => { open = r; });
+  const { press, $ } = await setup({ view: "basic", schemaGate });
+  press("custom");
+  await drain();
+  assert.deepEqual(PATCHES, []);
+  open();
+  await drain(30);
+  assert.equal($("settings-views").querySelector('[aria-pressed="true"]').dataset.view, "custom");
+  assert.deepEqual(PATCHES.at(-1), { settings_view: "custom", settings_custom: [] });
+});
+
+test("a view changed elsewhere ends the editing on this page", async () => {
+  const opts = { view: "custom", custom: ["f:mode"] };
+  const { win, $, doc } = await setup(opts);
+  $("settings-view-edit").click();
+  assert.ok(doc.querySelectorAll(".view-tick").length > 0);
+  opts.view = "basic";
+  runScript(win, "refreshSettingsPage();");
+  await drain(30);
+  assert.equal(doc.querySelectorAll(".view-tick").length, 0);
 });
