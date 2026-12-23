@@ -1152,6 +1152,7 @@ present on a headless `localm serve` with no plugins installed, not only under
 | `GET /api/update/rollback` | `config:read` | Whether a rollback is possible, and which build it would restore. Read-only; never rolls anything back. Returns `{"available", "backup", "version", "current"}`, with `version` null when the backup does not record one. `backup` is the full path for the owner and open mode, and a scrubbed one for a scoped key. |
 | `POST /api/update/rollback` | `admin` | Restore the previous build from the last update's local backup and restart into it. No signature check and no network request - it restores files, not a download. Requires `admin` specifically (not merely `config:write`). It restores the previous build's files, its dependencies (the venv as it was before the update's dependency step), its native runtime and its components. Returns `{"rolled_back": true, "backup", "version", "restarting": true}`; 403 for a key without `admin`, 409 when there is no backup, the backup is incomplete, or an update or rollback is already running, 500 when the restore failed partway (the backup is kept). Only open mode or an owner key reaches it, so its `backup` path and error texts are never scrubbed. |
 | `POST /api/bug-report` | `config:write` | Generate and save a bug report for review. |
+| `POST /api/bug-report/edit` | `config:write` | Save a bug report again with its section texts edited. |
 | `POST /api/feedback` | `config:write` | Save feedback or a suggestion for review. |
 | `POST /api/bug-report/send` | `config:write` | File a saved, reviewed report. |
 | `POST /api/bug-report/attachments` | `config:write` | Clean one file for a bug report and keep it in memory until the report is saved. Body `{name, data_b64, group, replaces}`: `group` (optional, 0 to 16 lowercase letters, anything else is a `400`) names the card the file is for, and the limits of one report (5 files, one name once) count the files of a group only; `replaces` (optional) is the id of a file staged in the same group that this file takes the place of in one step, so it does not count against the limits, and when this file is refused the old one stays staged (`400`; an id that is not staged is a `400` too). Returns `{id, name, kind, mime, bytes, sha256, redactions, note, sendable, reason, preview}` (`preview` is the cleaned text, or a `data:` URL of the cleaned picture; `sendable` is false, with `reason`, for a picture while the bug-report server cannot store pictures or is full). `400` with the reason for a file that cannot be attached, `504` when cleaning takes too long. Nothing is written to disk. |
@@ -1248,11 +1249,27 @@ On success the response carries `saved` (true), `filename`, `path` (scrubbed of
 machine paths for a caller other than the local operator), `maintainer`, and,
 when the saved file can be read back, `report_markdown` (its full text, for
 review and download) and `report_sha256` (the hex SHA-256 of that text).
+It also carries `sections`, one `{heading, text, place, fenced}` per part of the
+report (`place` is `issue`, `freeze` or `log`: the issue's text or the file it
+goes as), and `can_send_anyway` when Network access is off and the caller is the
+owner.
 
 For a caller other than the local operator the report itself is saved scrubbed:
 every machine path in it, the attached log included, keeps only its file name
 after `<data>`, `<install>`, `<env>`, `~` or `<path>` (any other folder, such as
 that of a model registered in place).
+
+### `POST /api/bug-report/edit`
+
+Scope: `config:write`.
+
+Takes `{"filename": ..., "sha256": ..., "texts": [...]}`: a saved bug report, the
+`report_sha256` it was shown with and one text per entry of its `sections`, in
+order. It saves the report again under the same headings, cleaned as on the first
+save, removes the earlier draft and returns what `POST /api/bug-report` returns,
+and `text_changed`, true when a saved text is not the one sent in (review it
+again before sending). Another shape is a `400`, an unreadable file a `404`, a
+draft that changed after it was shown a `409`.
 
 ### `POST /api/feedback`
 
@@ -1288,7 +1305,10 @@ for it. Feedback and suggestions are filed as that type. The saved
 file is filed as an issue through the configured proxy only when its current
 text still has that digest, so what is filed is the text that was shown,
 apart from its closing note about editing the report, which is left out. The
-issue title is the report's own heading.
+issue title is the report's own heading. A bug report's freeze lists and log go
+as files on the issue. To a server that cannot take them the whole text goes into
+the issue when it fits; otherwise the reply is `uploaded: false` with
+`upload_stage` `parts_unsupported`.
 
 - A missing digest, or a filename that is not a bare saved-report name
   (`bug-<stamp>.md`, `feedback-<stamp>.md` or `suggestion-<stamp>.md`), returns `400`. A file that cannot be read returns `404`.

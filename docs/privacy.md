@@ -504,14 +504,26 @@ localm uses stays. The console shows messages as they are. The fields you write
 into a bug report yourself are sent as you wrote them. The report tools used
 when localm cannot start do not do this.
 
+**What goes where.** A bug report localm builds is one text in sections. Your
+description, what you expected, what happened and the errors become the text of
+the public issue. The freeze lists and the debug log go along as public files on
+it (`freeze-lists.txt`, `log.txt`), the whole log, with the chat content left out
+as above; a part over 4 MB is split into numbered files, and issue text over
+60,000 characters continues in `report-continued.txt`. In the GUI each section is
+a box you can change or empty before you send; what the boxes hold is what is
+sent. Edit the saved file to do the same before `localm bug-report` sends it. To a
+bug-report server that cannot take files the whole report goes into the issue when
+it fits, and otherwise nothing is sent and you are told to remove the log and
+freeze lists.
+
 **In the GUI and the standalone reporter you see the full report before
 anything is sent, and sending needs your explicit OK.** `localm bug-report`
 saves the report and prints its path so you can open or edit it; it is sent
 only when you choose to send it at the prompt, or at once when you pass
 `--send` (no prompt, also without a terminal). In the GUI, "Send to maintainer" saves the report and
 shows its whole text; nothing is uploaded until you press "Send this
-report", and what is uploaded is that saved text, apart from its closing
-note about editing the report, which is left out. The standalone reporter
+report", and what is uploaded is that saved text, with your edits, apart from its
+closing note about editing the report, which is left out. The standalone reporter
 previews the same text at a terminal prompt - and when
 there is no terminal to prompt (piped/redirected stdin, or run
 non-interactively), every standalone reporter (Python, PowerShell, and the
