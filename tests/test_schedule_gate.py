@@ -214,7 +214,7 @@ def test_the_last_nightly_dispatch_is_what_a_run_compares_with():
 
 def test_a_dispatch_that_was_not_a_nightly_one_is_not_compared_with():
     by_hand = _run(sha=_NEW, run_id=850, title="CI")
-    api = _Api([_run()], dispatched=[by_hand], files=_files("localm/x.py"))
+    api = _Api([_run(created="2026-01-08T00:10:00Z")], dispatched=[by_hand], files=_files("localm/x.py"))
     run, reason = _decide(api)
     assert run, reason
 
