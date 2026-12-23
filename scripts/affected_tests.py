@@ -2040,10 +2040,10 @@ def _run(args) -> int:
     graph = Graph()
     if args.files is not None:
         changed, base_ref = sorted(f.replace("\\", "/") for f in args.files), "HEAD"
+    elif args.only is not None:
+        changed, base_ref = sorted(f.replace("\\", "/") for f in args.only), args.base
     else:
         changed, base_ref = changed_files(args.base)
-        if args.only is not None:
-            changed = sorted(f.replace("\\", "/") for f in args.only)
     held: dict[str, float] = {}
     reach: dict[str, int] = {}
     forced: list[str] = []

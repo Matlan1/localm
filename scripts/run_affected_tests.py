@@ -200,12 +200,13 @@ def select(depth: int, base: str, files: list[str] | None,
         return Selection("failed", detail=f"base ref {base!r} does not resolve in this checkout, "
                                           "so the change cannot be computed (a shallow checkout "
                                           "has no origin/master)", exit_status=1, depth=depth)
-    proc = _run_selector(depth, base, files, only=only)
+    narrowed = {} if only is None else {"only": only}
+    proc = _run_selector(depth, base, files, **narrowed)
     selection = parse_selection(proc.returncode, proc.stdout, proc.stderr, depth=depth)
     if selection.mode != "wide":
         return selection
     if depth > 0:
-        proc0 = _run_selector(0, base, files, only=only)
+        proc0 = _run_selector(0, base, files, **narrowed)
         narrower = parse_selection(proc0.returncode, proc0.stdout, proc0.stderr, depth=0)
         if narrower.mode == "selected":
             narrower.wider = selection
@@ -215,7 +216,7 @@ def select(depth: int, base: str, files: list[str] | None,
                             f"{narrower.detail}").strip()
         if narrower.mode != "wide":
             return selection
-    procw = _run_selector(0, base, files, WHOLE_SUITE_SHARE, only)
+    procw = _run_selector(0, base, files, WHOLE_SUITE_SHARE, **narrowed)
     whole = parse_selection(procw.returncode, procw.stdout, procw.stderr, depth=0)
     if whole.mode == "selected":
         whole.wider = selection
@@ -518,7 +519,8 @@ def main(argv: list[str]) -> int:
     if args.since is not None:
         since = json.loads(args.since.read_text(encoding="utf-8"))
         args.base, also, only = since["base"], since["also"], since.get("only")
-    selection = with_also(select(args.depth, args.base, args.files, only), also)
+    narrowed = {} if only is None else {"only": only}
+    selection = with_also(select(args.depth, args.base, args.files, **narrowed), also)
     if args.plan_out is not None:
         return write_plan(selection, args.plan_out, args.pytest_args)
     cmd = pytest_args(selection, args.pytest_args)
