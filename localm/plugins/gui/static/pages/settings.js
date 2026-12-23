@@ -10,7 +10,7 @@ import { chat, refreshCtxLimit } from "../app/chat.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
 import { emptyState } from "../app/icons.js";
 import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-sidebar.js";
-import { samplerPanel } from "../app/samplers.js";
+import { samplerPanel, samplerSearchText } from "../app/samplers.js";
 import { showView } from "../app/tabs.js";
 import { nativeModelSelect } from "../app/native-models.js";
 import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
@@ -3050,7 +3050,7 @@ async function buildSamplersSection(form, fields) {
   panel.dataset.sec = "samplers";
   panel.dataset.viewItem = "c:samplers";
   panel.dataset.group = "model";
-  panel.dataset.secLabel = heading;
+  panel.dataset.secLabel = `${heading} ${samplerSearchText()}`;
   panel.appendChild(settingsSectionHead(heading, "model"));
   appendCardHelp(panel, "settings.samplers.intro");
   panel.appendChild(box);

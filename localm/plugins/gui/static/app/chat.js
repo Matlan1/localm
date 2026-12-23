@@ -3221,6 +3221,7 @@ for (const evt of ["input", "change"]) {
 }
 mountChatSamplers($("p-samplers"), {
   onChange: () => { persistChatParams(); updateAdvancedCount($("p-advanced")); },
+  onConfig: (first) => (first ? revealFilledAdvanced($("params")) : updateAdvancedCount($("p-advanced"))),
   model: () => modelSelect.value || modelCache.active,
 });
 

@@ -154,7 +154,7 @@ test("values stay within their limits and a blank box means the start value", as
 
 test("breakers survive the text form, and unusable ones are left out", () => {
   const { win } = boot();
-  const all = ["\n", "\t", " ", "\\", "\\n", "a b", "ä"];
+  const all = ["\n", "\t", " ", "\\", "\\n", "a b", "ä", "\u3000", "\u00a0x", "\f", "\u2028", "\\u00a0"];
   assert.deepEqual(plain(win.textToBreakers(win.breakersToText(all))), all);
   assert.deepEqual(plain(win.textToBreakers(`x  x ${"y".repeat(41)}`)), ["x"]);
   const many = Array.from({ length: 70 }, (_, i) => `w${i}`);
@@ -289,6 +289,101 @@ test("Mirostat and a sampler it replaces cannot be chosen together", async () =>
   assert.equal(of("DRY").disabled, false);
 });
 
+test("a saved sampler gives way to one of the chat, and the request never carries both", async () => {
+  const a = boot({ xtc_probability: 0.5 });
+  await a.plus();
+  a.pick("Mirostat 2");
+  assert.match(a.row("xtc").textContent, /Not used: not possible together with Mirostat/);
+  assert.equal(a.field("xtc_probability").disabled, true);
+  a.row("mirostat").querySelector(".smp-x").click();
+  assert.equal(a.field("xtc_probability").disabled, false);
+
+  const b = boot({ mirostat: 2 });
+  await b.plus();
+  b.pick("XTC");
+  assert.match(b.row("mirostat").textContent, /Not used: not possible together with Less predictable/);
+  assert.equal(b.field("mirostat").disabled, true);
+
+  const both = boot();
+  await both.plus();
+  both.win.smp().set({ mirostat: "2", xtc_probability: "0.5" });
+  assert.deepEqual(plain(both.win.chatParams().samplers), { mirostat: 2, mirostat_tau: 5, mirostat_eta: 0.1 });
+  assert.match(both.row("xtc").textContent, /Not used: not possible together with Mirostat/);
+});
+
+test("what a row shows is what the request carries, also for values a chat does not hold", async () => {
+  const a = boot({ dry_multiplier: 0.8, dry_penalty_last_n: 99 });
+  await a.plus();
+  a.win.smp().set({ dry_multiplier: "1" });
+  assert.equal(a.field("dry_penalty_last_n").value, "99");
+  assert.deepEqual(plain(a.win.chatParams().samplers), { ...DRY, dry_multiplier: 1, dry_penalty_last_n: 99 });
+});
+
+test("reading the settings again leaves the open list and its focus alone", async () => {
+  const a = boot();
+  await a.plus();
+  a.box.querySelector(".smp-open").click();
+  const third = a.box.querySelectorAll(".smp-pick")[2];
+  third.focus();
+  a.win.smp().config(config());
+  assert.equal(a.doc.activeElement, third);
+  a.win.smp().config(config({ xtc_probability: 0.5 }));
+  assert.equal(a.doc.activeElement, a.box.querySelector(".smp-open"));
+});
+
+test("0 typed as the main value stays a row that says so; over a saved one it is off here", async () => {
+  const a = boot();
+  await a.plus();
+  a.pick("XTC");
+  a.type(a.field("xtc_probability"), "0");
+  a.win.smp().config(config());
+  assert.match(a.row("xtc").textContent, /Not used: Chance switches it off/);
+  const b = boot({ xtc_probability: 0.5 });
+  await b.plus();
+  b.field("xtc_probability").focus();
+  b.type(b.field("xtc_probability"), "0");
+  assert.match(b.row("xtc").textContent, /off in this chat/);
+  await new Promise((r) => setTimeout(r, 1));
+  assert.equal(b.doc.activeElement, b.row("xtc").querySelector("button"));
+});
+
+test("settings that arrive after the chat open the fold for a sampler switched off in it", async () => {
+  const a = boot();
+  await a.plus();
+  a.win.smp().set({ dry_multiplier: "0" });
+  const fold = a.doc.getElementById("p-advanced");
+  fold.open = false;
+  a.box.hidden = true;
+  a.win.smp().config(config({ dry_multiplier: 0.8 }));
+  assert.equal(fold.open, true);
+  assert.match(fold.querySelector(".adv-fold-count").textContent, /1/);
+  fold.open = false;
+  a.win.smp().config(config({ dry_multiplier: 0.8 }));
+  assert.equal(fold.open, false, "a fold the person closed stays closed");
+});
+
+test("every button of a row names its sampler", async () => {
+  const a = boot({ dry_multiplier: 0.8, xtc_probability: 0.5 });
+  await a.plus();
+  const names = () => ["dry", "xtc"].map((id) => a.row(id).querySelector("button").getAttribute("aria-label"));
+  assert.deepEqual(names(), ["Turn off in this chat: Stop repeated phrases (DRY)",
+                             "Turn off in this chat: Less predictable wording (XTC)"]);
+  a.row("dry").querySelector("button").click();
+  a.row("xtc").querySelector("button").click();
+  assert.deepEqual(names(), ["Use again: Stop repeated phrases (DRY)", "Use again: Less predictable wording (XTC)"]);
+});
+
+test("a grammar in the drawer says at once that saved samplers do not count", async () => {
+  const a = boot({ dry_multiplier: 0.8 });
+  await a.plus();
+  a.pick("XTC");
+  a.type(a.doc.getElementById("p-grammar"), 'root ::= "a"');
+  assert.match(a.row("dry").textContent, /bound to a format/);
+  assert.doesNotMatch(a.row("xtc").textContent, /bound to a format/);
+  a.type(a.doc.getElementById("p-grammar"), "");
+  assert.doesNotMatch(a.row("dry").textContent, /bound to a format/);
+});
+
 test("a server without samplers shows no button", () => {
   const a = boot();
   assert.equal(a.box.hidden, false);
@@ -357,6 +452,17 @@ test("an unsaved sampler in Settings survives a redraw and can be discarded", as
   assert.equal(s.panel().querySelector('[data-sampler="dry"]'), null);
   assert.ok(s.panel().querySelector('[data-sampler="xtc"]'));
   assert.equal(s.win.settingsDirty(), false);
+});
+
+test("the search of Settings finds the panel by the name of a sampler", async () => {
+  const s = await settings({});
+  const box = s.win.document.getElementById("settings-filter");
+  for (const [query, shown] of [["DRY", true], ["mirostat", true], ["min-p", true], ["zzz", false]]) {
+    box.value = query;
+    box.dispatchEvent(new s.win.Event("input", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(s.panel().classList.contains("active"), shown, query);
+  }
 });
 
 test("a saved pair that cannot run together is shown with the reason", async () => {

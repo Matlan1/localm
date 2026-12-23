@@ -62,12 +62,13 @@ const SAMPLER_CODE_MODEL = /coder|codestral|devstral|codellama|starcode|code-/i;
 const samplerTitle = (id) => t(`chat.samplers.${id}.title`);
 const samplerFieldLabel = (name) => t(`chat.samplers.field.${name}`);
 
-/** Breakers as one line: separated by spaces, a line break as \n, a tab as \t and a
- *  space as \s. */
+/** Breakers as one line: separated by spaces, a line break as \n, a tab as \t, a space
+ *  as \s and any other blank character by its number, such as \u00a0. */
 export function breakersToText(list) {
   const as = { "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", " ": "\\s" };
   return (Array.isArray(list) ? list : []).map(
-    (item) => String(item).replace(/[\\\n\r\t ]/g, (c) => as[c])).join("  ");
+    (item) => String(item).replace(/[\\\s]/g, (c) => as[c]
+      || "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"))).join("  ");
 }
 
 /** The breakers written in *text*, each once. One of more than 40 bytes is left out,
@@ -75,7 +76,8 @@ export function breakersToText(list) {
 export function textToBreakers(text) {
   const as = { n: "\n", r: "\r", t: "\t", s: " " };
   const items = String(text ?? "").split(/\s+/).filter(Boolean)
-    .map((item) => item.replace(/\\(.)/g, (whole, c) => as[c] ?? (c === "\\" ? "\\" : whole)))
+    .map((item) => item.replace(/\\(?:u([0-9a-f]{4})|(.))/gi, (whole, code, c) => (code
+      ? String.fromCharCode(parseInt(code, 16)) : as[c] ?? (c === "\\" ? "\\" : whole))))
     .filter((item) => new TextEncoder().encode(item).length <= 40);
   return [...new Set(items)].slice(0, 64);
 }
@@ -151,9 +153,11 @@ let _samplerPanelSeq = 0;
 
 /** A panel in *box*. *settings*: the rows are the saved values themselves; otherwise
  *  they are the chat's own values, with the saved ones shown beside them.
- *  *onChange* runs after every change by the person. Returns the panel's functions:
+ *  *onChange* runs after every change by the person; *penalty* returns the repeat
+ *  penalty in force and *format* whether a grammar binds the reply. Returns the panel's functions:
  *  config(cfg), set(values, {keepFocus}), entries(), values(), body(), report(rep). */
-export function samplerPanel(box, { settings = false, onChange = () => {}, penalty = null } = {}) {
+export function samplerPanel(box, { settings = false, onChange = () => {}, penalty = null,
+                                       format = () => false } = {}) {
   const seq = ++_samplerPanelSeq;
   let saved = {};        // values of Settings by name
   let start = {};        // start values by name
@@ -188,9 +192,28 @@ export function samplerPanel(box, { settings = false, onChange = () => {}, penal
       // 0 takes a saved min-p out of this chat.
       const zero = s.id === "min_p" && !settings && Number(value) === 0 && Number(saved[name]) > 0;
       if (samplerOn(s, value) && !zero) return "chat";
-      return !settings && samplerOn(s, saved[name]) ? "off" : null;
+      if (settings) return null;
+      return samplerOn(s, saved[name]) ? "off" : "chat";
     }
     return !settings && samplerOn(s, saved[name]) ? "saved" : null;
+  }
+
+  /** True for a row of the chat whose own value keeps the sampler off. */
+  const isZero = (s) => kind(s) === "chat" && !samplerOn(s, given[main(s)] || start[main(s)]);
+  /** kind(s), or null when the row's own value keeps the sampler off. */
+  const runs = (s) => (isZero(s) ? null : kind(s));
+
+  /** The id of the sampler that keeps *s* from running beside it, or null. */
+  function beatenBy(s) {
+    const mirostat = runs(SAMPLERS.find((x) => x.id === "mirostat"));
+    if (s.id !== "mirostat") {
+      const mine = NOT_WITH_MIROSTAT.includes(s.id) ? runs(s) : null;
+      return ["chat", "saved"].includes(mine) && (mirostat === "chat"
+        || (mirostat === "saved" && mine === "saved")) ? "mirostat" : null;
+    }
+    if (mirostat !== "saved") return null;
+    const own = SAMPLERS.find((x) => NOT_WITH_MIROSTAT.includes(x.id) && runs(x) === "chat");
+    return own ? own.id : null;
   }
 
   function toggleList(show) {
@@ -199,9 +222,16 @@ export function samplerPanel(box, { settings = false, onChange = () => {}, penal
     if (show) paintList();
   }
 
+  let listed = null;     // what the open list was drawn from
+
   function paintList() {
+    const on = SAMPLERS.filter((s) => runs(s) === "chat").map((s) => s.id);
+    const from = shapeNow() + on;
+    if (from === listed) return;
+    listed = from;
+    const focused = list.contains(document.activeElement);
     list.replaceChildren();
-    const on = SAMPLERS.filter((s) => kind(s) === "chat").map((s) => s.id);
+    if (focused) open.focus();
     for (const [heading, entries] of SAMPLER_LIST) {
       const free = entries.filter((e) => !["chat", "saved"].includes(
         kind(SAMPLERS.find((s) => s.id === e.id))));
@@ -290,9 +320,11 @@ export function samplerPanel(box, { settings = false, onChange = () => {}, penal
       act.onclick = () => remove(s);
     } else if (row.kind === "saved") {
       act.textContent = t("chat.samplers.offHere");
+      act.setAttribute("aria-label", `${act.textContent}: ${samplerTitle(s.id)}`);
       act.onclick = () => offHere(s);
     } else {
       act.textContent = t("chat.samplers.useAgain");
+      act.setAttribute("aria-label", `${act.textContent}: ${samplerTitle(s.id)}`);
       act.onclick = () => remove(s);
     }
     row.head.append(act);
@@ -329,6 +361,14 @@ export function samplerPanel(box, { settings = false, onChange = () => {}, penal
         input.value = String(samplerValue(name, input.value, start[name]));
       }
       edited(s);
+      const before = shape;
+      paint();
+      if (shape === before) return;
+      // Redrawn as "off in this chat": a focus lost with the box goes to its button.
+      setTimeout(() => {
+        const row = rows.get(s.id);
+        if (row && document.activeElement === document.body) row.node.querySelector("button").focus();
+      });
     });
     row.inputs[name] = input;
     wrap.append(label, input);
@@ -390,14 +430,17 @@ export function samplerPanel(box, { settings = false, onChange = () => {}, penal
   function paintNotes() {
     for (const [id, row] of rows) {
       const parts = [];
-      if (!settings && report && row.kind !== "off") {
+      const s = SAMPLERS.find((x) => x.id === id);
+      const beaten = beatenBy(s);
+      const now = beaten || (row.kind === "saved" && format() ? "format" : isZero(s) ? main(s) : null);
+      // A saved sampler that gives way to one of this chat is not edited here.
+      for (const input of Object.values(row.inputs)) input.disabled = row.kind === "saved" && !!beaten;
+      if (now) parts.push(t("chat.samplers.notUsedNow", { why: samplerWhy(now) }));
+      else if (!settings && report && row.kind !== "off") {
         if (report.used.includes(id)) parts.push(t("chat.samplers.used"));
         else if (report.skipped[id]) {
           parts.push(t("chat.samplers.notUsed", { why: samplerWhy(report.skipped[id]) }));
         }
-      }
-      if (settings && NOT_WITH_MIROSTAT.includes(id) && rows.has("mirostat")) {
-        parts.push(t("chat.samplers.notUsedNow", { why: samplerWhy("mirostat") }));
       }
       if (id === "min_p") parts.push(t("chat.samplers.min_p.hint"));
       const strength = id === "dry" && penalty ? penalty() : 1;
@@ -448,14 +491,18 @@ export function samplerPanel(box, { settings = false, onChange = () => {}, penal
     /** The settings shown, by name, in the form PATCH /v1/config takes. */
     values: () => Object.fromEntries(SAMPLERS.flatMap((s) => s.fields.map((n) => [n,
       samplerValue(n, given[n], n === main(s) ? s.off : start[n])]))),
-    /** The request fields for the chat's own values: every value of a sampler that is
-     *  on, the off value of one that is switched off. */
+    /** The request fields for the chat's own values: every value of a sampler that has
+     *  a row, the off value of one that is switched off, nothing of one that cannot run
+     *  beside another. */
     body() {
       const out = {};
       for (const s of SAMPLERS) {
         if (!(main(s) in given)) continue;
         if (kind(s) !== "chat") { out[main(s)] = s.off ?? 0; continue; }
-        for (const n of s.fields) out[n] = samplerValue(n, given[n] ?? "", start[n]);
+        if (beatenBy(s)) continue;
+        for (const n of s.fields) {
+          out[n] = samplerValue(n, given[n] ?? samplerText(n, stored(n)), start[n]);
+        }
       }
       return out;
     },
@@ -463,7 +510,7 @@ export function samplerPanel(box, { settings = false, onChange = () => {}, penal
     report(next) { report = next || null; paintNotes(); },
     /** Draw everything again, in the language now in force. */
     repaint() {
-      shape = null;
+      shape = listed = null;
       open.lastChild.textContent = " " + t("chat.samplers.open");
       paint();
     },
@@ -474,19 +521,33 @@ export function samplerPanel(box, { settings = false, onChange = () => {}, penal
 /** The panel of the chat drawer; null until the page has mounted it. */
 export let chatSamplers = null;
 
-/** Mount the drawer's panel in *box*. *onChange* stores the chat's values; *model*
- *  returns the name of the model in use. */
-export function mountChatSamplers(box, { onChange, model }) {
+/** Names and short descriptions of all samplers, for a text search. */
+export function samplerSearchText() {
+  return [...SAMPLERS.map((s) => `${samplerTitle(s.id)} ${t(`chat.samplers.${s.id}.does`)}`),
+          "min-p typical-p dynatemp"].join(" ");
+}
+
+/** Mount the drawer's panel in *box*. *onChange* stores the chat's values, *onConfig*
+ *  runs after settings were read (true the first time) and *model* returns the name of
+ *  the model in use. */
+export function mountChatSamplers(box, { onChange, onConfig, model }) {
   const field = document.getElementById("p-repeat-penalty");
+  const grammar = document.getElementById("p-grammar");
   let general = 1;
   chatSamplers = samplerPanel(box, {
     onChange,
+    format: () => grammar.value.trim() !== "",
     penalty: () => (field.value.trim() === "" && SAMPLER_CODE_MODEL.test(model() || "")
       ? 1 : Number(field.value.trim() || general)),
   });
   const take = chatSamplers.config;
-  chatSamplers.config = (cfg) => { general = Number(cfg.repeat_penalty) || 1; take(cfg); };
-  field.addEventListener("input", chatSamplers.refreshNotes);
+  chatSamplers.config = (cfg) => {
+    const first = box.hidden;
+    general = Number(cfg.repeat_penalty) || 1;
+    take(cfg);
+    onConfig(first);
+  };
+  for (const f of [field, grammar]) f.addEventListener("input", chatSamplers.refreshNotes);
   document.addEventListener("localm:language", chatSamplers.repaint);
   return chatSamplers;
 }
