@@ -138,9 +138,12 @@ def test_a_stop_closes_a_connection_announced_after_it_began(use_tls, tmp_path, 
     asyncio.run(go())
 
 
-def _sends_then_waits(monkeypatch, size):
-    """Every connection gets *size* bytes queued and is then held open."""
+def _sends_then_waits(monkeypatch, size, writers=None):
+    """Every connection gets *size* bytes queued and is then held open; its
+    writer is kept in *writers*."""
     async def handle(reader, writer, internal_port, public_port, state):
+        if writers is not None:
+            writers.append(writer)
         try:
             writer.write(b"x" * size)
             await asyncio.Event().wait()
@@ -194,16 +197,62 @@ def test_a_stop_cuts_off_a_client_that_reads_nothing(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
-def test_a_cancelled_connect_that_was_refused_reports_nothing():
+def test_a_stop_cuts_off_only_the_clients_still_owed_bytes(tmp_path, monkeypatch):
+    listeners = _front_listeners(monkeypatch)
+    writers: list = []
+    _sends_then_waits(monkeypatch, 24 * _MIB, writers)
+    monkeypatch.setattr(portmux, "GRACEFUL_SHUTDOWN_TIMEOUT", 1.5)
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        task, port = await _serve(False, tmp_path, listeners)
+        with socket.create_connection(("127.0.0.1", port)) as late_reader, \
+                socket.create_connection(("127.0.0.1", port)):
+            late_reader.setblocking(False)
+            await asyncio.sleep(0.2)
+
+            async def read_all():
+                while listeners[0].is_serving():
+                    await asyncio.sleep(0.005)
+                while await loop.sock_recv(late_reader, _MIB):
+                    pass
+
+            reading = asyncio.ensure_future(read_all())
+            await _stop(task)
+            reading.cancel()
+        assert len(writers) == 2
+
+    asyncio.run(go())
+
+
+def test_a_stop_ends_when_a_closed_connection_stays_counted(tmp_path, monkeypatch):
+    listeners = _front_listeners(monkeypatch)
+    monkeypatch.setattr(portmux, "GRACEFUL_SHUTDOWN_TIMEOUT", 0.3)
+    warned: list = []
+    monkeypatch.setattr(portmux._log, "warning", lambda msg, *a: warned.append(msg % a))
+
+    async def go():
+        task, _port = await _serve(False, tmp_path, listeners)
+        # What the Windows transport leaves when closing its socket raises.
+        listeners[0]._attach()
+        await _stop(task)
+        assert any("still counted as open" in line for line in warned), warned
+
+    asyncio.run(go())
+
+
+def test_a_cancelled_connect_that_was_refused_reports_nothing(monkeypatch):
+    async def refused(*args, **kwargs):
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(portmux.asyncio, "open_connection", refused)
+
     async def go():
         loop = asyncio.get_running_loop()
         reported: list = []
         loop.set_exception_handler(lambda _loop, context: reported.append(context["message"]))
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            closed_port = s.getsockname()[1]
         for passes in range(12):
-            connecting = asyncio.ensure_future(portmux._connect_within(closed_port, 1.0))
+            connecting = asyncio.ensure_future(portmux._connect_within(9, 1.0))
             for _ in range(passes):
                 await asyncio.sleep(0)
             connecting.cancel()
@@ -218,7 +267,9 @@ def test_a_cancelled_connect_that_was_refused_reports_nothing():
 
 @pytest.mark.skipif(sys.platform != "win32",
                     reason="only the Windows event loop raises for this")
-def test_a_connection_accepted_as_the_listener_closes_reports_nothing(tmp_path, monkeypatch):
+@_BOTH
+def test_a_connection_accepted_as_the_listener_closes_reports_nothing(
+        use_tls, tmp_path, monkeypatch):
     listeners = _front_listeners(monkeypatch)
     logged: list = []
     monkeypatch.setattr(portmux._log, "debug", lambda msg, *a: logged.append(msg % a))
@@ -227,7 +278,7 @@ def test_a_connection_accepted_as_the_listener_closes_reports_nothing(tmp_path, 
         reported: list = []
         asyncio.get_running_loop().set_exception_handler(
             lambda _loop, context: reported.append(context))
-        task, port = await _serve(False, tmp_path, listeners)
+        task, port = await _serve(use_tls, tmp_path, listeners)
         with socket.create_connection(("127.0.0.1", port)):
             await asyncio.sleep(0)
             listeners[0].close()

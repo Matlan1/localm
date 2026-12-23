@@ -61,6 +61,8 @@ _TLS_FIRST_BYTE = 0x16
 # uvicorn as timeout_graceful_shutdown at every bind. Left unset, a stop waits
 # for the longest open response. See test_the_bound_is_short_enough_to_feel_immediate.
 GRACEFUL_SHUTDOWN_TIMEOUT = 3.0
+# Seconds a stop waits for the connections it has cut off to be gone.
+_CUT_OFF_TIMEOUT = 1.0
 
 # Host header shapes accepted before being reflected into a redirect:
 # host[:port] for a DNS name or IPv4, or [v6]:port for IPv6.
@@ -710,7 +712,8 @@ class _Front:
         """Close *listener* and every connection it accepted, and return once
         all are gone. Bytes already queued for a client have
         ``GRACEFUL_SHUTDOWN_TIMEOUT`` seconds to leave; a client that has not
-        taken them by then is cut off."""
+        taken them by then is cut off. Returns with a warning when one is
+        still counted as open ``_CUT_OFF_TIMEOUT`` seconds later."""
         self._closing = True
         listener.close()
         await _cancel_inflight_conns(self._tasks)
@@ -727,7 +730,11 @@ class _Front:
                        len(unread))
             for transport in unread:
                 transport.abort()
-            await listener.wait_closed()
+            try:
+                await asyncio.wait_for(listener.wait_closed(), _CUT_OFF_TIMEOUT)
+            except TimeoutError:
+                _log.warning("portmux: a connection is still counted as open after "
+                             "every one was closed; stopping without waiting for it")
 
 
 def _accepted_after_close(context) -> bool:
