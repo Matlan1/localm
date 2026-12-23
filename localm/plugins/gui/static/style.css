@@ -1670,8 +1670,7 @@ pre:hover .canvas-btn { opacity: 1; }
 #settings-content .filter-hidden { display: none !important; }
 /* Stays in view while the page scrolls; the negative offset is the page's own top
    padding. scroll-padding keeps what is scrolled to or focused clear of it. */
-.settings-page { scroll-padding-top: 120px; }
-@media (max-width: 1180px) { .settings-page { scroll-padding-top: 190px; } }
+.settings-page { scroll-padding-top: calc(var(--settings-head-height, 120px) + 8px); }
 .settings-head {
   position: sticky; top: -28px; z-index: 5; background: var(--bg);
   padding-top: 8px; margin-bottom: 12px;
@@ -1685,7 +1684,8 @@ pre:hover .canvas-btn { opacity: 1; }
   border: 0; border-radius: 6px; background: transparent; color: var(--text-dim);
   padding: 6px 13px; font: inherit; font-size: 13px; cursor: pointer;
 }
-.settings-views button:hover { color: var(--text); }
+.settings-views button:hover:not(:disabled) { color: var(--text); }
+.settings-views button:disabled { opacity: 0.5; cursor: default; }
 .settings-views button[aria-pressed="true"] {
   background: var(--accent-soft); color: var(--accent); font-weight: 600;
 }
@@ -1751,6 +1751,9 @@ pre:hover .canvas-btn { opacity: 1; }
 .view-editing .card[data-view-item] { padding-left: 44px; }
 .view-editing .view-tick { position: absolute; left: 2px; top: 2px; width: auto; margin: 0; }
 .view-editing .card[data-view-item] > .view-tick { left: 18px; top: 20px; }
+.view-editing .settings-fields [data-view-item] > .view-tick,
+.view-editing .update-subsection > .view-tick { top: 11px; }
+.view-editing .media-comfy-box > .view-tick { top: 16px; }
 .view-editing [data-view-inert] { opacity: 0.6; }
 .view-editing .settings-section .actions { display: none; }
 .settings-view-note .sub { margin: 0 0 12px; }

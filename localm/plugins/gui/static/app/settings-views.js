@@ -70,6 +70,9 @@ let _settingHelpSeq = 0;
 
 let _settingsViewOnServer = false;
 let _settingsViewSaves = 0;
+let _settingsViewChanges = 0;
+// Whether the stored view was read. Until then the control is disabled.
+let _settingsViewKnown = false;
 let _settingsViewSaved = Promise.resolve();
 let _settingsTickTimer = null;
 
@@ -85,12 +88,14 @@ export function settingItemName(field) {
 
 /** Take the stored view from the schema answer *fields*. An answer without it
  *  means this caller may not store it on the server: the choice is then read
- *  from this browser. Skipped while a change of this page is being saved. */
-export function adoptSettingsView(fields) {
-  if (_settingsViewSaves || _settingsTickTimer) return;
+ *  from this browser. *changesBefore* is what settingsViewChanges() returned before
+ *  the answer was asked for: a choice made since then, or one being saved, stays. */
+export function adoptSettingsView(fields, changesBefore) {
   const view = fields.find((f) => f.key === "settings_view");
   const custom = fields.find((f) => f.key === "settings_custom");
   const help = fields.find((f) => f.key === "settings_help");
+  if (_settingsViewSaves || _settingsTickTimer || changesBefore !== _settingsViewChanges) return;
+  _settingsViewKnown = true;
   _settingsViewOnServer = !!(view && custom && help);
   let stored = _settingsViewOnServer
     ? { view: view.default, custom: custom.default, help: help.default } : null;
@@ -100,6 +105,7 @@ export function adoptSettingsView(fields) {
   }
   _settingsView = stored && SETTINGS_VIEWS.includes(stored.view) ? stored.view : "advanced";
   _settingsTicks = new Set(stored && Array.isArray(stored.custom) ? stored.custom : []);
+  if (_settingsView !== "custom") _settingsViewEditing = false;
   _settingsHelp = stored && SETTINGS_HELP_LENGTHS.includes(stored.help) ? stored.help : "full";
   paintSettingsHelp();
 }
@@ -130,6 +136,9 @@ function keepSettingsChoiceHere() {
     { view: _settingsView, custom: [..._settingsTicks], help: _settingsHelp }));
 }
 
+/** How many choices were made on this page so far. See adoptSettingsView. */
+export function settingsViewChanges() { return _settingsViewChanges; }
+
 /** Store the view and the ticks: on the server for the owner, else in this
  *  browser. Saves run one after the other, each with the state of its moment. A
  *  failed save says so and leaves the page as it is. */
@@ -145,6 +154,7 @@ export function storeSettingsView() {
 /** Switch to *view* and store it. Leaves Edit and drops what a link revealed. */
 export function setSettingsView(view) {
   if (!SETTINGS_VIEWS.includes(view)) return;
+  _settingsViewChanges += 1;
   _settingsView = view;
   _settingsViewEditing = false;
   _settingsRevealed = new Set();
@@ -153,6 +163,7 @@ export function setSettingsView(view) {
 
 /** Turn the tick boxes of the Custom view on or off. Turning them off stores the ticks. */
 export function setSettingsViewEditing(on) {
+  _settingsViewChanges += 1;
   _settingsViewEditing = !!on && _settingsView === "custom";
   _settingsRevealed = new Set();
   if (!_settingsViewEditing) storeSettingsView();
@@ -160,6 +171,7 @@ export function setSettingsViewEditing(on) {
 
 /** Tick or untick *name* for the Custom view; stored shortly after the last change. */
 export function setSettingsTick(name, on) {
+  _settingsViewChanges += 1;
   if (on) _settingsTicks.add(name); else _settingsTicks.delete(name);
   clearTimeout(_settingsTickTimer);
   _settingsTickTimer = setTimeout(storeSettingsView, 600);
@@ -167,6 +179,7 @@ export function setSettingsTick(name, on) {
 
 /** Fill the Custom view with the settings of the Basic view. */
 export function startCustomFromBasic() {
+  _settingsViewChanges += 1;
   for (const name of SETTINGS_BASIC) _settingsTicks.add(name);
   storeSettingsView();
 }
@@ -320,7 +333,7 @@ export function paintSettingsHelp() {
     page.classList.toggle("settings-help-" + n, n === _settingsHelp);
   }
   const pick = $("settings-help");
-  if (pick) pick.value = _settingsHelp;
+  if (pick) { pick.disabled = !_settingsViewKnown; pick.value = _settingsHelp; }
   for (const more of page.querySelectorAll(".setting-help-more")) {
     more.textContent = t(more.getAttribute("aria-expanded") === "true" ? "settings.help.less" : "settings.help.more");
   }
@@ -329,6 +342,7 @@ export function paintSettingsHelp() {
 /** Choose the length *length* of the explanations and store it. */
 export function setSettingsHelp(length) {
   if (!SETTINGS_HELP_LENGTHS.includes(length)) return;
+  _settingsViewChanges += 1;
   _settingsHelp = length;
   for (const n of document.querySelectorAll("#view-settings .setting-help.open")) closeSettingHelp(n);
   paintSettingsHelp();
@@ -429,7 +443,8 @@ function focusSettingsView() {
 /** Mark the pressed view button and label the Edit button. */
 export function paintSettingsViewControl() {
   for (const b of document.querySelectorAll("#settings-views [data-view]")) {
-    b.setAttribute("aria-pressed", String(b.dataset.view === _settingsView));
+    b.disabled = !_settingsViewKnown;
+    b.setAttribute("aria-pressed", String(_settingsViewKnown && b.dataset.view === _settingsView));
   }
   const edit = $("settings-view-edit");
   if (!edit) return;
@@ -485,6 +500,12 @@ export function setupSettingsViews(redraw) {
   }
   const edit = $("settings-view-edit");
   if (edit) edit.onclick = () => { setSettingsViewEditing(!_settingsViewEditing); redraw(); };
+  const head = document.querySelector(".settings-head");
+  if (head && typeof ResizeObserver === "function") {
+    new ResizeObserver(() => {
+      if (head.offsetHeight) head.parentElement.style.setProperty("--settings-head-height", `${head.offsetHeight}px`);
+    }).observe(head);
+  }
   const content = $("settings-content");
   if (content) {
     const parts = ".settings-section, [data-view-item], [data-view-with], [data-view-box]";
