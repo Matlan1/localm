@@ -312,7 +312,7 @@ test("an unsaved edit stays visible in every view until it is saved", async () =
 });
 
 test("Custom without a tick says what to do and can start from Basic", async () => {
-  const { press, shown, $, doc } = await setup({ view: "basic" });
+  const { win, press, shown, $, doc } = await setup({ view: "basic" });
 
   press("custom");
   assert.match($("settings-view-note").textContent, /Nothing chosen yet/);
@@ -326,7 +326,9 @@ test("Custom without a tick says what to do and can start from Basic", async () 
   assert.ok(shown("f:temperature") && shown("f:net_mode") && shown("r:theme"));
   const last = PATCHES[PATCHES.length - 1];
   assert.equal(last.settings_view, "custom");
-  assert.equal(last.settings_custom.length, 29);
+  runScript(win, "window.__basic = [...SETTINGS_BASIC];");
+  assert.ok(win.__basic.includes("f:temperature"));
+  assert.deepEqual([...last.settings_custom].sort(), [...win.__basic].sort());
 });
 
 test("Edit shows every setting with a tick box, locked, and Done stores the ticks", async () => {
