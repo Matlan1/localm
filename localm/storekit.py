@@ -25,9 +25,11 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Callable, Iterable, Optional, TypeVar
 
 from localm import procid, sysprog
+
+_T = TypeVar("_T")
 
 logger = logging.getLogger("localm")
 
@@ -608,6 +610,40 @@ def _transient_backoff(attempt: int) -> None:
     """Sleep before the next retry, escalating linearly to a cap so a lock that
     lingers on a busy machine is ridden out without a hot spin."""
     time.sleep(min(_REPLACE_BACKOFF * (attempt + 1), _REPLACE_BACKOFF_CAP))
+
+
+# Seconds after a wait for a file ran out during which it is tried only once.
+_GAVE_UP_PAUSE_S = 10.0
+_no_wait_until: dict[str, float] = {}
+
+
+def retry_refused(step: Callable[[], _T], *, path: Optional[Path] = None) -> _T:
+    """``step()``, retried with a bounded backoff (about 1 s in all) while a
+    transient Windows ``PermissionError`` refuses it: another process replacing
+    the file or holding it open. The last refusal, any refusal on POSIX and
+    every other error are raised.
+
+    *path* names the file *step* reads. Once a wait for it has run out, the next
+    10 s try it only once, so a file another program keeps open costs one wait,
+    not one per read; a read that succeeds ends that."""
+    name = None if path is None else str(path)
+    if name is not None and time.monotonic() < _no_wait_until.get(name, 0.0):
+        value = step()
+        _no_wait_until.pop(name, None)
+        return value
+    for attempt in range(_REPLACE_RETRIES - 1):
+        try:
+            return step()
+        except PermissionError as e:
+            if not _is_transient_permission_error(e):
+                raise
+            _transient_backoff(attempt)
+    try:
+        return step()
+    except PermissionError as e:
+        if name is not None and _is_transient_permission_error(e):
+            _no_wait_until[name] = time.monotonic() + _GAVE_UP_PAUSE_S
+        raise
 
 
 def _is_transient_permission_error(e: OSError) -> bool:
