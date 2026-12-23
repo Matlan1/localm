@@ -36,6 +36,8 @@ import queue as _queue
 import time
 from typing import Any, Callable, Optional
 
+from localm import typedtext
+
 _FAULT_ENV = "LOCALM_SPEECH_FAULT_FOR_TEST"
 
 PROGRESS_INTERVAL = 0.25
@@ -100,6 +102,7 @@ def _runner_main(req_q, resp_q, cancel, crash_trace_path=None) -> None:
             return
         name = cmd[0]
         payload: Any = cmd[1] if len(cmd) > 1 else None
+        typedtext.hand_command(cmd)
 
         fault = os.environ.get(_FAULT_ENV)
         if fault and (name != "speak" or fault.startswith("speak-")):

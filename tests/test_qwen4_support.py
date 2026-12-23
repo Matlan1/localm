@@ -468,7 +468,7 @@ def test_mtp_hidden_rows_are_as_wide_as_the_model_output():
         mock_api.llama_set_embeddings_nextn.return_value = True
         mock_api.has_backend_sampling.return_value = False
         mock_api.llama_model_n_embd.return_value = 2048
-        mock_api.llama_model_n_embd_out.return_value = 8192
+        mock_api.llama_model_n_embd_nextn.return_value = 8192
         assert llm._create_mtp_context(4096) == ""
     assert llm._n_embd == 8192
 
@@ -536,3 +536,15 @@ def test_no_mtp_context_without_a_loaded_model():
         assert llm._create_mtp_context(4096) == "no-mtp-graph"
     mock_api.llama_model_mtp_support.assert_not_called()
     mock_api.llama_init_from_model.assert_not_called()
+
+
+@pytest.mark.parametrize("exports,expected", [
+    (["llama_model_n_embd_out", "llama_model_n_embd_nextn"], 8192),
+    (["llama_model_n_embd_out"], 2048)])
+def test_the_next_n_width_comes_from_its_own_accessor_when_exported(exports, expected):
+    from localm.inference.backends.llamacpp import _api
+
+    widths = {"llama_model_n_embd_out": 2048, "llama_model_n_embd_nextn": 8192}
+    with patch.object(_api, "load_lib", return_value=MagicMock(spec=exports)), \
+         patch.object(_api, "_bind", lambda name, *types: lambda model: widths[name]):
+        assert _api.llama_model_n_embd_nextn(object()) == expected

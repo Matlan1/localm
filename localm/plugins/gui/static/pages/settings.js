@@ -2758,7 +2758,7 @@ export async function buildMediaSection(form, fields) {
     const sub = el("div", "media-subsection");
     sub.dataset.plugin = name;
     sub.dataset.viewBox = "";
-    _mediaSubs[name] = { sub, label: p.label, fields: p.fields || [] };
+    _mediaSubs[name] = { sub, label: tOr(`settings.media.name.${name}`, p.label), fields: p.fields || [] };
     grid.appendChild(sub);
   }
   for (const name of MEDIA_PLUGIN_ORDER) {

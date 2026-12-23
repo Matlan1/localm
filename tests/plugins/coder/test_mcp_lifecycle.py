@@ -288,6 +288,8 @@ def test_stop_leaves_a_program_opened_for_the_user(tmp_path, monkeypatch):
     try:
         if sys.platform == "win32":
             monkeypatch.setattr(procs, "_win_windows", lambda: {child[0]})
+        elif sys.platform.startswith("linux"):
+            monkeypatch.setattr(procs, "_displayed", lambda pids: {child[0]} & set(pids))
         server.stop()
         assert not _gone(child, seconds=2), "a program that shows a window was ended"
     finally:

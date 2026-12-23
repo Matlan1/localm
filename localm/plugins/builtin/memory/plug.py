@@ -39,6 +39,8 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from localm.cancellation import Cancelled
+
 _router = APIRouter()
 
 _MEMORY_MAX = 64_000                 # characters - keep injection bounded
@@ -1293,6 +1295,8 @@ def _prune_trivial_episodes(store, complete, allowed=lambda: True) -> int:
         if removed:
             logger.info("memory consolidation: removed %d trivial episodic record(s)", removed)
         return removed
+    except Cancelled:
+        raise
     except Exception as e:
         logger.debug("episodic prune skipped: %s", e)
         return 0
@@ -1492,6 +1496,8 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
         if stored > 0:
             logger.info("memory consolidation: stored %d episodic summary record(s)", stored)
         return stored
+    except Cancelled:
+        raise
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("episodic capture skipped: %s", e)
