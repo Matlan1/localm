@@ -5,13 +5,18 @@ concurrently through ``localm.netpolicy``, extract, select evidence.
 ``retrieve`` returns an ``EvidenceBundle`` for every outcome except a policy
 refusal or an empty query. A failing provider is reported in
 ``bundle.search_status`` / ``bundle.search_error`` and is never replaced by
-another provider. A failing page read is reported on its ``Source`` and never
+another provider. A provider that asks several services and got page addresses
+only (``finder``) is asked to go on when none of those pages could be read, and
+a page it named that was not read is left out of the bundle. A failing page read is reported on its ``Source`` and never
 fails the retrieval. Both error texts are plain-language sentences from
 ``errors.describe_failure``.
 
 A page read goes through ``sites.read_url`` (GitHub and Stack Exchange
 content endpoints first, the page itself last) and is sent once more when it
 fails with a reset, refused or unreachable connection, or an incomplete body.
+A result that brought the whole text of its page is not read again. Excerpts a
+search service sent stand in for a page that was not read, unless the network
+policy refuses that page's address.
 """
 
 from __future__ import annotations
@@ -34,6 +39,8 @@ from .contracts import (
     CHUNK_SNIPPET,
     EVIDENCE_BUDGET_CHARS,
     FETCH_TOP,
+    FINDER_FETCH_TOP,
+    FINDER_READ_DEADLINE,
     GROUNDING_FAILED,
     GROUNDING_PAGE_BACKED,
     GROUNDING_SNIPPET_ONLY,
@@ -51,6 +58,7 @@ from .contracts import (
     EvidenceBundle,
     PageDocument,
     SearchProvider,
+    SearchResult,
     Source,
 )
 from .errors import describe_failure, failure_kind
@@ -209,6 +217,14 @@ def _read_pages(to_fetch: list[Source], fetch: Fetcher, timeout: float,
     return pages
 
 
+def _use_sent_page(source: Source, result: SearchResult,
+                   pages: dict[str, PageDocument]) -> None:
+    """Record the page text *result* brought along as *source*'s page."""
+    _record_page(source, PageDocument(
+        url=source.url, final_url=source.url, title=source.title,
+        text=result.text, content_type="text/plain", region="text"), pages)
+
+
 def _drop_duplicate_pages(fetched: list[Source],
                           pages: dict[str, PageDocument]) -> None:
     """A fetched source whose final URL has the same ``dedup_key`` as a
@@ -259,7 +275,9 @@ def retrieve(
     *fetch_timeout* (each connect attempt and each wait for data) to
     ``PAGE_READ_TIMEOUT``; *deadline_seconds* (the wait for all
     page reads together) to ``PAGE_READ_DEADLINE``, or twice *fetch_timeout*
-    when only *fetch_timeout* is given. *on_endpoint*, when given, is
+    when only *fetch_timeout* is given. When the search gave page addresses only,
+    at least ``FINDER_FETCH_TOP`` pages are read and ``FINDER_READ_DEADLINE`` is
+    the longest wait for them. *on_endpoint*, when given, is
     called with every search request URL (``providers.observe_requests``)
     and every site content-endpoint URL (``sites.read_url``) before it is
     requested, the latter from the page-read worker threads. With *cancelled*
@@ -289,12 +307,67 @@ def retrieve(
         deadline = float(2 * timeout)
     else:
         deadline = float(PAGE_READ_DEADLINE)
-    default_fetch = fetch is None
 
     bundle = EvidenceBundle(query=query, provider=provider.name,
                             budget_chars=budget_chars,
                             per_source_cap_chars=per_source_cap_chars)
+    bundle.notice = getattr(provider, "notice", None)
     requested = min(2 * search_candidates, _MAX_SEARCH_CANDIDATES)
+    while True:
+        found = _search_and_read(
+            bundle, provider, requested, search_candidates, fetch_top, fetch,
+            timeout, deadline, on_endpoint, cancelled)
+        if found is None:
+            return bundle
+        results, pages = found
+        if pages or not getattr(provider, "finder", False):
+            break
+        provider.pages_unread()  # type: ignore[attr-defined]
+
+    by_id = {s.id: r for s, r in zip(bundle.sources, results)}
+    if getattr(provider, "finder", False):
+        bundle.sources = [s for s in bundle.sources if s.id in pages]
+        bundle.renumber(1)
+        by_id, pages = {}, {s.id: page for s, page in
+                            zip(bundle.sources, pages.values())}
+    inputs: list[tuple[str, str, str]] = []
+    for s in bundle.sources:
+        sent = by_id[s.id].text if s.id in by_id else ""
+        if s.id in pages:
+            inputs.append((s.id, CHUNK_PAGE, pages[s.id].text))
+        elif sent.strip() and s.retrieval_status != STATUS_DUPLICATE \
+                and _address_allowed(s.url):
+            if s.grounding == GROUNDING_FAILED:
+                s.grounding = GROUNDING_SNIPPET_ONLY
+            inputs.append((s.id, CHUNK_SNIPPET, sent))
+        elif s.snippet.strip():
+            inputs.append((s.id, CHUNK_SNIPPET, s.snippet))
+    bundle.chunks = select_evidence(inputs, query, budget=budget_chars,
+                                    per_source=per_source_cap_chars)
+    return bundle
+
+
+def _address_allowed(url: str) -> bool:
+    """Whether the network policy's mode and lists allow *url* (no DNS)."""
+    try:
+        netpolicy.check_lists(url)
+    except netpolicy.NetworkPolicyError:
+        return False
+    return True
+
+
+def _search_and_read(
+        bundle: EvidenceBundle, provider: SearchProvider, requested: int,
+        search_candidates: int, fetch_top: int, fetch: Optional[Fetcher],
+        timeout: float, deadline: float,
+        on_endpoint: Optional[Callable[[str], None]], cancelled
+        ) -> Optional[tuple[list[SearchResult], dict[str, PageDocument]]]:
+    """One search by *provider* and the page reads for it. Fills in *bundle*'s
+    search status and sources and returns the results, one per source, and the
+    pages read, by source id in rank order; None when the search gave
+    nothing."""
+    query = bundle.query
+    bundle.sources = []
     try:
         netpolicy.check_cancelled(cancelled)
         with observe_requests(on_endpoint):
@@ -308,18 +381,18 @@ def retrieve(
         logger.debug("web retrieval: search host did not resolve")
         bundle.search_status = SEARCH_FAILED
         bundle.search_error = search_failure_text(exc, provider)
-        return bundle
+        return None
     except Exception as exc:
         logger.debug("web retrieval: search failed (%s)", type(exc).__name__)
         bundle.search_status = SEARCH_FAILED
         bundle.search_error = search_failure_text(exc, provider)
-        return bundle
+        return None
 
     results = dedup_results(results)[:search_candidates]
     if not results:
         bundle.search_status = SEARCH_EMPTY
         bundle.search_error = "the search backend returned no usable results"
-        return bundle
+        return None
     bundle.search_status = SEARCH_OK
     bundle.provider = results[0].provider or bundle.provider
 
@@ -333,24 +406,21 @@ def retrieve(
     ]
     bundle.sources = sources
 
-    to_fetch = sources[:fetch_top]
     pages: dict[str, PageDocument] = {}
+    for source, result in zip(sources, results):
+        if result.whole_page:
+            _use_sent_page(source, result, pages)
+    if getattr(provider, "finder", False):
+        fetch_top = max(fetch_top, min(FINDER_FETCH_TOP, len(sources)))
+        deadline = min(deadline, FINDER_READ_DEADLINE)
+    to_fetch = [s for s in sources[:fetch_top] if s.id not in pages]
     if to_fetch:
-        if default_fetch:
+        if fetch is None:
             fetch = functools.partial(
                 _default_fetch,
                 finish_by=time.monotonic() + deadline + _WORKER_GRACE,
                 cancelled=cancelled)
-        pages = _read_pages(to_fetch, fetch, timeout, deadline, on_endpoint,
-                            cancelled)
+        pages.update(_read_pages(to_fetch, fetch, timeout, deadline,
+                                 on_endpoint, cancelled))
         _drop_duplicate_pages(to_fetch, pages)
-
-    inputs: list[tuple[str, str, str]] = []
-    for s in sources:
-        if s.id in pages:
-            inputs.append((s.id, CHUNK_PAGE, pages[s.id].text))
-        elif s.snippet.strip():
-            inputs.append((s.id, CHUNK_SNIPPET, s.snippet))
-    bundle.chunks = select_evidence(inputs, query, budget=budget_chars,
-                                    per_source=per_source_cap_chars)
-    return bundle
+    return results, {s.id: pages[s.id] for s in sources if s.id in pages}

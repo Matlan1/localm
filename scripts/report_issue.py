@@ -515,16 +515,20 @@ _keys_warning_shown = False
 
 
 def saved_and_env_keys() -> list:
-    """The Anthropic and OpenAI keys in the environment and in the data dir's
-    model_source_credentials.json, longest first, those of 8 characters or more.
-    Warns once on stderr when that file exists and cannot be read."""
+    """The Anthropic, OpenAI and web search keys in the environment and in the data
+    dir's model_source_credentials.json, longest first, those of 8 characters or
+    more. Warns once on stderr when that file exists and cannot be read."""
     global _keys_warning_shown
-    found = [os.environ.get("ANTHROPIC_API_KEY"), os.environ.get("OPENAI_API_KEY")]
+    found = [os.environ.get(name) for name in (
+        "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "TAVILY_API_KEY", "EXA_API_KEY",
+        "KEENABLE_API_KEY", "BRAVE_API_KEY")]
     try:
         path = localm_home() / "model_source_credentials.json"
         if path.exists():
             data = json.loads(path.read_text(encoding="utf-8-sig"))
-            found += [data.get("anthropic_api_key"), data.get("openai_api_key")]
+            found += [data.get(name) for name in (
+                "anthropic_api_key", "openai_api_key", "tavily_api_key",
+                "exa_api_key", "keenable_api_key", "brave_search_api_key")]
     except (OSError, ValueError, AttributeError, RecursionError):
         if not _keys_warning_shown:
             _keys_warning_shown = True
@@ -535,7 +539,7 @@ def saved_and_env_keys() -> list:
 
 
 def scrub(text: str) -> str:
-    """Strip the Anthropic and OpenAI keys, the account name from any path, any
+    """Strip the saved and environment API keys, the account name from any path, any
     obvious credential and every email address other than MAINTAINER_EMAIL from
     free text before it is shown or sent. A privacy scrub must fail safe: if it
     cannot run it must NOT pass the text through as if scrubbed, so the

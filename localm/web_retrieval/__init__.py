@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Shared web retrieval for chat, scheduled jobs and the coder.
 
-Owns provider adaptation (the DuckDuckGo / Brave search chain, SearXNG), normalised search
+Owns provider adaptation (the search services, Wikipedia, SearXNG), normalised search
 results, URL canonicalization and duplicate removal, page acquisition through
 ``localm.netpolicy``, main-content extraction, query-aware chunk selection and
 the evidence bundle those produce. ``localm.netpolicy`` remains the only
@@ -33,13 +33,10 @@ from .contracts import (
     Source,
 )
 from .extract import ExtractedPage, extract_page, html_to_main_text
+from .notice import SearchNotice
 from .providers import (
-    BotCheckError,
-    BraveSearchProvider,
-    DefaultSearchProvider,
-    DuckDuckGoHTMLProvider,
-    DuckDuckGoLiteProvider,
     SearXNGProvider,
+    ServiceSearchProvider,
     UnreadableResultsError,
     provider_from_config,
     search,
@@ -55,19 +52,16 @@ __all__ = [
     "GROUNDING_STATES",
     "PER_SOURCE_CAP_CHARS",
     "SEARCH_CANDIDATES",
-    "BotCheckError",
-    "BraveSearchProvider",
-    "DefaultSearchProvider",
-    "DuckDuckGoHTMLProvider",
-    "DuckDuckGoLiteProvider",
     "EvidenceBundle",
     "EvidenceChunk",
     "ExtractedPage",
     "PageDocument",
     "SearXNGProvider",
+    "SearchNotice",
     "SearchProvider",
     "SearchProviderError",
     "SearchResult",
+    "ServiceSearchProvider",
     "Source",
     "UnreadableResultsError",
     "canonicalize_url",

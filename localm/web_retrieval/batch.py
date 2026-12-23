@@ -17,7 +17,8 @@ in the same order.
 - runs every lookup on its own: one that fails does not stop the others. A
   failed lookup (a search that failed, or a page read that raised) is run
   once more on its own (not after *cancel* is set); when that fails too its outcome names the lookup,
-  both attempts and the reason. A policy refusal is never run again;
+  both attempts and the reason. A policy refusal is never run again, nor is a
+  search that went through the search services (its bundle has a ``notice``);
 - numbers the sources of every search ``S<n>`` from *first_source* on, in
   the order the searches finish, so ids are unique over all results of the
   batch and of earlier batches that passed the next free number on;
@@ -273,13 +274,16 @@ def _attempt(lookup: Lookup, retrieve_fn, fetch_fn) -> LookupOutcome:
 
 def _run_one(lookup: Lookup, retrieve_fn, fetch_fn,
              cancel: threading.Event) -> LookupOutcome:
-    """Run *lookup*, and once more on its own when the first run failed for
-    any reason but a policy refusal and *cancel* is not set."""
+    """Run *lookup*, and once more on its own when the first run failed,
+    *cancel* is not set, and it was neither refused by the policy nor a search
+    that went through the search services."""
     started = time.time()
     try:
         out = _attempt(lookup, retrieve_fn, fetch_fn)
         out.attempts = 1
-        if out.status == FAILED and not out.refused and not cancel.is_set():
+        asked_services = out.bundle is not None and out.bundle.notice is not None
+        if out.status == FAILED and not out.refused and not asked_services \
+                and not cancel.is_set():
             logger.debug("web lookup: %s failed once, running it again",
                          lookup.name)
             first_error = out.error

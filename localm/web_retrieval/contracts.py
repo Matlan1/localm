@@ -11,7 +11,10 @@ applies its own neutralisation.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Optional, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Optional, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from .notice import SearchNotice
 
 #: Search results requested from the provider per retrieval.
 SEARCH_CANDIDATES = 5
@@ -25,6 +28,9 @@ PER_SOURCE_CAP_CHARS = 4_000
 PAGE_READ_TIMEOUT = 8
 #: Seconds a retrieval waits for all of its page reads together.
 PAGE_READ_DEADLINE = 15
+#: Pages read, and seconds waited for them, when the search gave addresses only.
+FINDER_FETCH_TOP = 5
+FINDER_READ_DEADLINE = 8
 
 GROUNDING_PAGE_BACKED = "page-backed"
 GROUNDING_SNIPPET_ONLY = "snippet-only"
@@ -59,13 +65,18 @@ class SearchProviderError(RuntimeError):
 @dataclass(frozen=True)
 class SearchResult:
     """One provider hit. ``rank`` is the 1-based position in the provider's
-    own result order; ``provider`` is the provider's ``name``."""
+    own result order; ``provider`` is the provider's ``name``, or the id of the
+    service that answered. ``text`` is the text of the page as the service sent
+    it (excerpts, or with ``whole_page`` the page's own text, which is then not
+    read again), empty when it sent none."""
 
     title: str
     url: str
     snippet: str
     rank: int
     provider: str
+    text: str = ""
+    whole_page: bool = False
 
     def to_legacy(self) -> dict:
         """The ``{"title", "url", "snippet"}`` dict ``netpolicy.web_search``
@@ -80,8 +91,9 @@ class SearchProvider(Protocol):
     backend answered that it has none. Raises ``NetworkPolicyError`` when the
     policy refuses the request (for a backend that tries several services:
     when it refuses every one) and ``SearchProviderError`` (or a transport
-    exception) when the backend fails. ``DefaultSearchProvider`` tries several
-    services in turn; ``SearXNGProvider`` only its configured instance.
+    exception) when the backend fails. ``ServiceSearchProvider`` tries several
+    services in turn and has a ``notice``; ``SearXNGProvider`` only its
+    configured instance.
 
     A caller that can be stopped also passes *cancelled*, a function returning
     True once no further request may be sent
@@ -173,7 +185,9 @@ class EvidenceBundle:
     result) or ``failed`` (the provider raised; ``search_error`` carries the
     reason and ``provider`` names the backend that failed). ``sources`` are in
     provider rank order after duplicate removal; ``chunks`` are grouped by
-    source in that order and, within a source, by offset.
+    source in that order and, within a source, by offset. ``notice`` says which
+    search service answered and who else got the search words; None for a search
+    at a configured SearXNG instance.
     """
 
     query: str
@@ -184,6 +198,7 @@ class EvidenceBundle:
     search_error: Optional[str] = None
     sources: list[Source] = field(default_factory=list)
     chunks: list[EvidenceChunk] = field(default_factory=list)
+    notice: Optional[SearchNotice] = None
 
     @property
     def grounding(self) -> str:
@@ -279,6 +294,7 @@ class EvidenceBundle:
             "total_chars": self.total_chars,
             "sources": [s.to_dict() for s in self.sources],
             "chunks": [c.to_dict() for c in self.chunks],
+            "notice": self.notice.to_dict() if self.notice else None,
         }
 
     def to_prompt_text(self) -> str:
@@ -286,6 +302,9 @@ class EvidenceBundle:
         id, title, URL and grounding, then every chunk prefixed with its
         source id. Untrusted text is included verbatim."""
         lines: list[str] = [f"Grounding: {self.grounding_summary()}"]
+        if self.notice is not None and self.notice.only_wikipedia:
+            lines.append("Searched: only Wikipedia, an encyclopedia. It has no "
+                         "news, prices or reviews.")
         if self.search_status != SEARCH_OK:
             lines.append(f"Search {self.search_status}"
                          + (f": {self.search_error}" if self.search_error else ""))

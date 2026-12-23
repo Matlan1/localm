@@ -1,47 +1,49 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Search providers: the built-in no-key search chain and a SearXNG instance.
+"""Search providers: the search services a person switched on, and a SearXNG
+instance.
 
-Every request is policy-checked through ``localm.netpolicy``: ``check_url``
-on the request URL, then ``netpolicy.pinned_request`` (the pinned transport)
-with ``allow_redirects=False`` and ``max_bytes=_MAX_RESPONSE_BYTES``; any 3xx
-is refused, and a response body longer than ``_MAX_RESPONSE_BYTES`` raises
-``netpolicy.ResponseTooLarge`` and is not retried. Every ``netpolicy``
-attribute is read from the module at call time. A request that fails with a
-transient transport error (``errors.is_transient``: connection reset, connect
-failure, timeout, incomplete body) is sent again on a fresh pinned
-connection, at most ``_SEARCH_ATTEMPTS`` times in all and at most twice when
-the failure is a timeout, with ``_RETRY_BACKOFF`` seconds between attempts.
-A policy refusal, an HTTP status and a TLS verification failure are never
-retried. Requests to one search service from this process (a SearXNG
-instance included), from every caller and thread, are spaced at least
-``_MIN_INTERVAL`` seconds apart, and a bot-check or rate-limit answer from a
-service holds every next request to it back for ``_BOT_CHECK_WAIT`` seconds;
-requests to other services are not held up by that spacing. A redirect is refused (``RedirectRefusedError``,
-a ``NetworkPolicyError``), never followed.
+``ServiceSearchProvider`` (no ``net_search_url`` configured) asks the services
+named in ``web_search_services``, one at a time and in that order, then
+Wikipedia when it is on the list; without a choice it asks Wikipedia only. How
+one service is asked is ``localm.web_retrieval.services``. The rules:
 
-``DefaultSearchProvider`` (no ``net_search_url`` configured) tries, in order,
-DuckDuckGo's HTML page, DuckDuckGo's lite page and Brave Search, moving on
-when one fails, answers with a bot check (``BotCheckError``) or returns a
-page with no results it can read (``UnreadableResultsError``), and returns
-the first service's answer. A page with no results counts as an answer only
-when it carries the service's own no-results message; that answer (an empty
-list) ends the search. When every service failed, a service that answered
-with a bot check is asked once more after ``_BOT_CHECK_WAIT`` seconds. No
-service, retry or second try starts with less than ``_MIN_TIME_FOR_ROUTE`` of
-the ``_SEARCH_BUDGET`` seconds left, and every request's timeout is capped at
-the time left. Each failed service is logged at INFO with its
-cause (never the query). When every service failed, ``SearchProviderError``
-names each one's cause; when every service was refused by the network
-policy, the first ``NetworkPolicyError`` is raised.
+- Each service is asked at most once per search and gets ``SERVICE_TIMEOUT``
+  seconds for its whole exchange. A failure (``services.REASONS``) goes on to
+  the next one. A service that found nothing is followed by one more service
+  at most.
+- Two searches at one service start at least its ``gap`` apart, from every
+  caller and thread of this process. A service that failed rests ``REST_FIRST``
+  seconds, twice as long after every further failure, up to ``REST_LONGEST``;
+  an answer sets that back. A time named in a Retry-After counts instead. A
+  key that was refused or is used up rests ``REST_LONGEST`` seconds or until
+  the key changes. A site refused by the network policy, a missing key and an
+  address no connection could be opened to cause no rest.
+- A service that rests or was asked too recently is passed over while another
+  one is free. When none is, the search waits for the first one to be free.
+  Asking and waiting end ``_SERVICES_BUDGET`` seconds after the search
+  started; the rest of ``_SEARCH_BUDGET`` is for Wikipedia.
+- ``notice`` says who answered and which services got the search words.
+- When the network policy refused every service and Wikipedia, the first
+  ``NetworkPolicyError`` is raised; with network access off, at once.
 
 ``SearXNGProvider`` (``net_search_url`` configured) queries only that
 instance: the configured URL is normalised (query, fragment and a trailing
 ``/search`` removed) and an instance that refuses the JSON format (HTTP 403)
-is read through its HTML results page instead, with the same no-results
-rule. No results while the instance reports search engines that failed
+is read through its HTML results page instead. A page with no results counts
+as an answer only when it carries the instance's own no-results message. No
+results while the instance reports search engines that failed
 (``unresponsive_engines`` in its JSON, ``response-error`` rows on its HTML
-page) is a failure, not an empty answer. The same ``_SEARCH_BUDGET`` applies.
-It never falls back to another search service.
+page) is a failure, not an empty answer. It never falls back to another search
+service. Every request is policy-checked by ``netpolicy.check_url`` and sent
+through ``netpolicy.pinned_request`` with ``allow_redirects=False`` and
+``max_bytes=_MAX_RESPONSE_BYTES``; any 3xx is refused
+(``RedirectRefusedError``). A request that fails with a transient transport
+error (``errors.is_transient``) is sent again on a fresh pinned connection, at
+most ``_SEARCH_ATTEMPTS`` times in all and at most twice when the failure is a
+timeout, with ``_RETRY_BACKOFF`` seconds between attempts. Requests to it are
+spaced at least ``_MIN_INTERVAL`` seconds apart, and a rate-limit answer holds
+the next one back for ``_RATE_LIMIT_WAIT`` seconds. No retry starts with less
+than ``_MIN_TIME_FOR_ROUTE`` of the ``_SEARCH_BUDGET`` seconds left.
 """
 
 from __future__ import annotations
@@ -54,12 +56,19 @@ import re
 import threading
 import time
 import urllib.parse
+from dataclasses import dataclass
 from typing import Callable, Iterator, Optional
 
 from localm import netpolicy
 
-from .contracts import SearchProvider, SearchProviderError, SearchResult
-from .errors import describe_failure, failure_kind, is_transient
+from . import services
+from .contracts import (
+    SearchProvider,
+    SearchProviderError,
+    SearchResult,
+)
+from .errors import failure_kind, is_transient
+from .notice import SearchNotice
 
 logger = logging.getLogger(__name__)
 
@@ -75,17 +84,9 @@ _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _SEARCH_BUDGET = 30.0
 _MIN_TIME_FOR_ROUTE = 2.0
 _MIN_INTERVAL = 1.0
-_BOT_CHECK_WAIT = 3.0
-_BOT_CHECK_STATUSES = frozenset({202, 403, 418, 429})
-_CHALLENGE_RE = re.compile(r"""id\s*=\s*["']?challenge-form\b""",
-                           re.IGNORECASE)
-_DDG_NO_RESULTS_RE = re.compile(r"""class\s*=\s*["'][^"']*\bno-results\b""",
-                                re.IGNORECASE)
+_RATE_LIMIT_WAIT = 3.0
 _SEARXNG_NO_RESULTS_RE = re.compile(
     r"""class\s*=\s*["'][^"']*\bdialog-error-block\b""", re.IGNORECASE)
-_BRAVE_CAPTCHA_RE = re.compile(
-    r"""\bpage\s*:\s*["']/captcha["']|\bschedule\s+a\s+captcha\b""",
-    re.IGNORECASE)
 _SEARXNG_ENGINE_ERROR_RE = re.compile(
     r"""class\s*=\s*["'][^"']*\bresponse-error\b""", re.IGNORECASE)
 _ENGINES_NAMED = 5
@@ -94,13 +95,18 @@ _BROWSER_ACCEPT = ("text/html,application/xhtml+xml,application/xml;q=0.9,"
 
 NO_RESULTS_MESSAGE = "The search returned no results."
 
-BOT_CHECK_MESSAGE = (
-    "DuckDuckGo answered with a bot check instead of results (it limits "
-    "automated searches from one network).")
+#: Seconds one service gets for its whole exchange.
+SERVICE_TIMEOUT = 6.0
+#: Seconds after the start of a search at which asking services ends.
+_SERVICES_BUDGET = 24.0
+#: The least time left in which a service is still asked.
+_MIN_TIME_FOR_SERVICE = 1.0
+REST_FIRST = 5.0
+REST_LONGEST = 3600.0
 
 _pace_lock = threading.Lock()
 _last_request: dict[str, float] = {}
-# The time before which no request is sent to an address, after a bot check.
+# The time before which no request is sent to an address, after a rate limit.
 _hold_until: dict[str, float] = {}
 _sleep = time.sleep
 _clock = time.monotonic
@@ -126,11 +132,6 @@ def _notify(url: str) -> None:
         callback(url)
 
 
-class BotCheckError(SearchProviderError):
-    """A search service answered with a bot check (a challenge page or a
-    rate-limit status) instead of results."""
-
-
 class RedirectRefusedError(netpolicy.NetworkPolicyError):
     """A search service answered with a redirect, which is refused."""
 
@@ -142,12 +143,11 @@ class UnreadableResultsError(SearchProviderError):
 
 def _checked_results(items: list[dict], text: str, max_results: int,
                      provider: str, label: str,
-                     no_results: Optional[re.Pattern],
-                     own_hosts: tuple = ()) -> list[SearchResult]:
+                     no_results: re.Pattern) -> list[SearchResult]:
     """The results parsed from *text* (see ``_results``); an empty list only
     when *no_results* matches *text*, otherwise ``UnreadableResultsError``."""
-    out = _results(items, max_results, provider, own_hosts)
-    if not out and (no_results is None or not no_results.search(text)):
+    out = _results(items, max_results, provider)
+    if not out and not no_results.search(text):
         raise UnreadableResultsError(
             f"{label} answered with a page localm could not read results "
             "from.")
@@ -235,145 +235,10 @@ def _classes(attrs) -> set:
     return set((dict(attrs).get("class") or "").split())
 
 
-def _real_url(href: str) -> str:
-    """*href* with a DuckDuckGo ``/l/?uddg=<target>`` redirect unwrapped and a
-    protocol-relative URL made https."""
-    if href.startswith("//"):
-        href = "https:" + href
-    parsed = urllib.parse.urlparse(href)
-    if parsed.path.startswith("/l/"):
-        target = urllib.parse.parse_qs(parsed.query).get("uddg", [""])[0]
-        if target:
-            return target
-    return href
-
-
-def _is_result_url(url: str, own_hosts: tuple = ()) -> bool:
-    """True for an http(s) URL whose host is not one of *own_hosts* (the
-    search service's own hosts, where its ads and internal links point) or a
-    subdomain of one."""
+def _is_result_url(url: str) -> bool:
+    """True for an http(s) URL with a host."""
     parsed = urllib.parse.urlparse(url)
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme not in ("http", "https") or not host:
-        return False
-    return not any(host == d or host.endswith("." + d) for d in own_hosts)
-
-
-class _DDGParser(html.parser.HTMLParser):
-    """Parse DuckDuckGo's html.duckduckgo.com result page.
-
-    Result anchors carry class ``result__a``; snippets ``result__snippet``.
-    Anchor hrefs are //duckduckgo.com/l/?uddg=<encoded-target> redirects -
-    the real URL is extracted from the uddg parameter."""
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.results: list[dict] = []
-        self._in_title = False
-        self._in_snippet = False
-        self._current: Optional[dict] = None
-
-    def handle_starttag(self, tag, attrs):
-        classes = _classes(attrs)
-        if tag == "a" and "result__a" in classes:
-            href = dict(attrs).get("href", "")
-            self._current = {"title": "", "url": _real_url(href),
-                             "snippet": ""}
-            self._in_title = True
-        elif "result__snippet" in classes and self.results:
-            self._in_snippet = True
-
-    def handle_endtag(self, tag):
-        if self._in_title and tag == "a":
-            self._in_title = False
-            if self._current and self._current["url"]:
-                self.results.append(self._current)
-            self._current = None
-        elif self._in_snippet and tag in ("a", "div", "td", "span"):
-            self._in_snippet = False
-
-    def handle_data(self, data):
-        if self._in_title and self._current is not None:
-            self._current["title"] += data
-        elif self._in_snippet and self.results:
-            self.results[-1]["snippet"] += data
-
-
-class _DDGLiteParser(html.parser.HTMLParser):
-    """Parse DuckDuckGo's lite.duckduckgo.com result page: anchors with class
-    ``result-link`` and table cells with class ``result-snippet``."""
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.results: list[dict] = []
-        self._in_title = False
-        self._in_snippet = False
-
-    def handle_starttag(self, tag, attrs):
-        classes = _classes(attrs)
-        if tag == "a" and "result-link" in classes:
-            self.results.append({"title": "",
-                                 "url": _real_url(dict(attrs).get("href", "")),
-                                 "snippet": ""})
-            self._in_title = True
-        elif tag == "td" and "result-snippet" in classes and self.results:
-            self._in_snippet = True
-
-    def handle_endtag(self, tag):
-        if self._in_title and tag == "a":
-            self._in_title = False
-        elif self._in_snippet and tag == "td":
-            self._in_snippet = False
-
-    def handle_data(self, data):
-        if self._in_title:
-            self.results[-1]["title"] += data
-        elif self._in_snippet:
-            self.results[-1]["snippet"] += data
-
-
-class _BraveParser(html.parser.HTMLParser):
-    """Parse a Brave Search result page: each ``div[data-type="web"]`` is a
-    result whose first link is its URL, whose ``search-snippet-title``
-    element's ``title`` attribute is its title and whose
-    ``generic-snippet`` element's text is its snippet."""
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.results: list[dict] = []
-        self._depth = 0
-        self._snippet_depth: Optional[int] = None
-
-    def handle_starttag(self, tag, attrs):
-        attr = dict(attrs)
-        if tag == "div":
-            self._depth += 1
-        if tag == "div" and attr.get("data-type") == "web":
-            self.results.append({"title": "", "url": "", "snippet": ""})
-            self._snippet_depth = None
-            return
-        if not self.results:
-            return
-        current = self.results[-1]
-        classes = _classes(attrs)
-        if tag == "a" and not current["url"] and attr.get("href"):
-            current["url"] = attr["href"]
-        if "search-snippet-title" in classes and not current["title"]:
-            current["title"] = attr.get("title") or ""
-        if tag == "div" and "generic-snippet" in classes \
-                and self._snippet_depth is None and not current["snippet"]:
-            self._snippet_depth = self._depth
-
-    def handle_endtag(self, tag):
-        if tag != "div":
-            return
-        if self._snippet_depth is not None and self._depth <= self._snippet_depth:
-            self._snippet_depth = None
-        self._depth -= 1
-
-    def handle_data(self, data):
-        if self._snippet_depth is not None and self.results:
-            self.results[-1]["snippet"] += data
+    return parsed.scheme in ("http", "https") and bool(parsed.hostname)
 
 
 class _SearXNGHTMLParser(html.parser.HTMLParser):
@@ -417,14 +282,14 @@ class _SearXNGHTMLParser(html.parser.HTMLParser):
             self.results[-1]["snippet"] += data
 
 
-def _results(items: list[dict], max_results: int, provider: str,
-             own_hosts: tuple = ()) -> list[SearchResult]:
+def _results(items: list[dict], max_results: int,
+             provider: str) -> list[SearchResult]:
     """At most *max_results* ``SearchResult`` from parsed *items*, skipping
-    URLs that ``_is_result_url`` rejects for *own_hosts*."""
+    URLs that ``_is_result_url`` rejects."""
     out: list[SearchResult] = []
     for item in items:
-        url = _real_url(str(item.get("url") or "").strip())
-        if not _is_result_url(url, own_hosts):
+        url = str(item.get("url") or "").strip()
+        if not _is_result_url(url):
             continue
         out.append(SearchResult(
             title=" ".join(str(item.get("title") or "").split())[:_TITLE_CAP],
@@ -447,139 +312,6 @@ def _parse(parser: html.parser.HTMLParser, text: str) -> list[dict]:
     return parser.results
 
 
-def _request(method: str, url: str, *, service: str, label: str,
-             timeout: float, headers: dict, data: Optional[dict] = None,
-             bot_statuses: frozenset = frozenset(),
-             finish_by: Optional[float] = None, cancelled=None):
-    """One policy-checked, pinned, paced request whose body is read and capped
-    at ``_MAX_RESPONSE_BYTES``; returns the response after the redirect
-    refusal, the bot-check status check (``BotCheckError``) and
-    ``raise_for_status``. With *finish_by*, *timeout* is capped at the time
-    left after pacing (at least one second)."""
-    netpolicy.check_url(url)
-    _pace(service, _address(url), cancelled)
-    if finish_by is not None:
-        timeout = min(timeout, max(finish_by - _clock(), 1.0))
-    _notify(url)
-    kwargs = {"timeout": timeout, "allow_redirects": False,
-              "headers": {**headers, "User-Agent": netpolicy._USER_AGENT}}
-    if data is not None:
-        kwargs["data"] = data
-    if cancelled is not None:
-        kwargs["cancelled"] = cancelled
-    resp = netpolicy.pinned_request(
-        method, url, max_bytes=_MAX_RESPONSE_BYTES, **kwargs)
-    netpolicy.check_cancelled(cancelled)
-    _refuse_redirect(resp, f"The {label} search backend")
-    if getattr(resp, "status_code", None) in bot_statuses:
-        _hold_off(_address(url), _BOT_CHECK_WAIT)
-        raise BotCheckError(
-            f"{label} answered with a bot check instead of results")
-    resp.raise_for_status()
-    return resp
-
-
-class DuckDuckGoHTMLProvider:
-    """DuckDuckGo's html.duckduckgo.com endpoint, queried by POST. A bot
-    check raises ``BotCheckError`` with ``BOT_CHECK_MESSAGE``."""
-
-    name = "duckduckgo-html"
-    label = "DuckDuckGo"
-    service = "duckduckgo"
-    endpoint = "https://html.duckduckgo.com/html/"
-
-    def search(self, query: str, max_results: int,
-               timeout: float = _SEARCH_TIMEOUT,
-               finish_by: Optional[float] = None,
-               cancelled=None) -> list[SearchResult]:
-        def send() -> str:
-            try:
-                resp = _request(
-                    "POST", self.endpoint, service=self.service,
-                    label=self.label, timeout=timeout,
-                    data={"q": query, "b": "", "kl": "wt-wt"},
-                    headers={"Accept": _BROWSER_ACCEPT,
-                             "Accept-Language": "en-US,en;q=0.9",
-                             "Referer": "https://html.duckduckgo.com/"},
-                    bot_statuses=_BOT_CHECK_STATUSES, finish_by=finish_by,
-                    cancelled=cancelled)
-            except BotCheckError as e:
-                raise BotCheckError(BOT_CHECK_MESSAGE) from e
-            text = resp.text
-            if _CHALLENGE_RE.search(text):
-                raise BotCheckError(BOT_CHECK_MESSAGE)
-            return text
-        text = _with_retries(send, finish_by=finish_by, cancelled=cancelled)
-        return _checked_results(_parse(_DDGParser(), text), text, max_results,
-                                self.name, self.label, _DDG_NO_RESULTS_RE,
-                                ("duckduckgo.com",))
-
-
-class DuckDuckGoLiteProvider:
-    """DuckDuckGo's lite.duckduckgo.com endpoint, queried by POST."""
-
-    name = "duckduckgo-lite"
-    label = "DuckDuckGo lite"
-    service = "duckduckgo"
-    endpoint = "https://lite.duckduckgo.com/lite/"
-
-    def search(self, query: str, max_results: int,
-               timeout: float = _SEARCH_TIMEOUT,
-               finish_by: Optional[float] = None,
-               cancelled=None) -> list[SearchResult]:
-        def send() -> str:
-            resp = _request(
-                "POST", self.endpoint, service=self.service, label=self.label,
-                timeout=timeout, data={"q": query, "kl": "wt-wt"},
-                headers={"Accept": _BROWSER_ACCEPT,
-                         "Accept-Language": "en-US,en;q=0.9",
-                         "Referer": "https://lite.duckduckgo.com/"},
-                bot_statuses=_BOT_CHECK_STATUSES, finish_by=finish_by,
-                cancelled=cancelled)
-            text = resp.text
-            if _CHALLENGE_RE.search(text):
-                raise BotCheckError(
-                    f"{self.label} answered with a bot check instead of results")
-            return text
-        text = _with_retries(send, finish_by=finish_by, cancelled=cancelled)
-        return _checked_results(_parse(_DDGLiteParser(), text), text,
-                                max_results, self.name, self.label,
-                                _DDG_NO_RESULTS_RE, ("duckduckgo.com",))
-
-
-class BraveSearchProvider:
-    """Brave Search's HTML result page (``search.brave.com/search``)."""
-
-    name = "brave"
-    label = "Brave Search"
-    service = "brave"
-    endpoint = "https://search.brave.com/search"
-
-    def search(self, query: str, max_results: int,
-               timeout: float = _SEARCH_TIMEOUT,
-               finish_by: Optional[float] = None,
-               cancelled=None) -> list[SearchResult]:
-        url = (f"{self.endpoint}?"
-               f"{urllib.parse.urlencode({'q': query, 'source': 'web'})}")
-
-        def send() -> str:
-            resp = _request(
-                "GET", url, service=self.service, label=self.label,
-                timeout=timeout,
-                headers={"Accept": _BROWSER_ACCEPT,
-                         "Accept-Language": "en-US,en;q=0.9"},
-                bot_statuses=frozenset({403, 429}), finish_by=finish_by,
-                cancelled=cancelled)
-            return resp.text
-        text = _with_retries(send, finish_by=finish_by, cancelled=cancelled)
-        items = _parse(_BraveParser(), text)
-        if not items and _BRAVE_CAPTCHA_RE.search(str(text)):
-            raise BotCheckError(
-                f"{self.label} answered with a bot check instead of results")
-        return _checked_results(items, text, max_results, self.name,
-                                self.label, None, ("search.brave.com",))
-
-
 def is_policy_refusal(exc: BaseException) -> bool:
     """True for a refusal by the network policy; a host name that did not
     resolve (``UnresolvableHost``) is a failure to connect, not a refusal."""
@@ -587,91 +319,283 @@ def is_policy_refusal(exc: BaseException) -> bool:
             and not isinstance(exc, netpolicy.UnresolvableHost))
 
 
-def _cause(exc: BaseException, url: str) -> str:
-    """One service's failure as a plain clause, without the query."""
-    if isinstance(exc, RedirectRefusedError):
-        return "it answered with a redirect, which localm does not follow"
-    if isinstance(exc, netpolicy.UnresolvableHost):
-        return "its name did not resolve (no network, or a DNS failure)"
-    if isinstance(exc, netpolicy.NetworkPolicyError):
-        return "blocked by the network policy"
-    if isinstance(exc, BotCheckError):
-        return "it answered with a bot check instead of results"
-    if isinstance(exc, UnreadableResultsError):
-        return "it answered with a page localm could not read results from"
-    if isinstance(exc, netpolicy.ResponseTooLarge):
-        return "it answered with a page larger than localm reads"
-    return describe_failure(exc, url)
+@dataclass
+class _Turn:
+    """When a service may be asked next: ``free_at`` after the last search at
+    it, ``rests_until`` after its ``failures`` in a row, with the key
+    (fingerprint) in use when it failed."""
+
+    free_at: float = 0.0
+    rests_until: float = 0.0
+    failures: int = 0
+    key: str = ""
 
 
-class DefaultSearchProvider:
-    """The built-in no-key search chain (see the module docstring). ``name``
-    is the first service's; each result names the service that produced
-    it."""
+_turns: dict[str, _Turn] = {}
+_turns_lock = threading.Lock()
+#: Failures after which a service does not rest.
+_NO_REST = frozenset({services.DENIED, services.NO_KEY, services.UNREACHABLE,
+                      services.NO_PAGE})
 
-    name = "duckduckgo-html"
 
-    def __init__(self, routes: Optional[list] = None):
-        self.routes = routes if routes is not None else [
-            DuckDuckGoHTMLProvider(), DuckDuckGoLiteProvider(),
-            BraveSearchProvider()]
+def _next_free(turn: _Turn, key: str) -> float:
+    """The ``_clock()`` value from which the service of *turn* may be asked
+    with *key*. Caller holds ``_turns_lock``."""
+    return max(turn.free_at, turn.rests_until if turn.key == key else 0.0)
+
+
+def _rest(service_id: str, key: str, asked_at: float,
+          failure: services.ServiceFailure) -> None:
+    """Record *failure* of a search that began at *asked_at*. A failure that
+    began before the current rest did adds nothing to it."""
+    with _turns_lock:
+        turn = _turns.setdefault(service_id, _Turn())
+        if turn.key != key:
+            turn.key, turn.failures, turn.rests_until = key, 0, 0.0
+        if turn.rests_until > asked_at:
+            return
+        turn.failures += 1
+        if failure.reason in (services.BAD_KEY, services.USED_UP):
+            seconds = REST_LONGEST
+        elif failure.retry_after is not None:
+            seconds = failure.retry_after
+        else:
+            seconds = min(REST_LONGEST,
+                          REST_FIRST * 2.0 ** min(turn.failures - 1, 20))
+        turn.rests_until = _clock() + seconds
+
+
+def _answered(service_id: str, key: str) -> None:
+    with _turns_lock:
+        turn = _turns.setdefault(service_id, _Turn())
+        turn.key, turn.failures, turn.rests_until = key, 0, 0.0
+
+
+class ServiceSearchProvider:
+    """The switched-on search services in order, then Wikipedia (see the
+    module docstring).
+
+    *order* holds ids of ``services.SERVICE_IDS``; None or an empty list means
+    that no choice was made, and only Wikipedia is asked. *language* is the
+    Wikipedia asked first. With *finders* False a service that gives page
+    addresses only is not asked. *key_of* returns the saved key of a
+    credential, or None.
+
+    One instance is one search. After ``search`` returned, ``notice`` says who
+    answered, and ``finder`` is True when the results are page addresses only.
+    When none of those pages could be read, ``pages_unread`` followed by
+    another ``search`` goes on with the services not asked yet, in the time
+    the first call left."""
+
+    name = "services"
+
+    def __init__(self, order: Optional[list[str]] = None, *,
+                 language: str = "en", finders: bool = True,
+                 key_of: Optional[Callable[[str], Optional[str]]] = None):
+        chosen = [i for i in dict.fromkeys(order or ()) if i in services.SERVICE_IDS]
+        self.notice = SearchNotice(chosen=bool(chosen))
+        self.finder = False
+        self._left = [services.SERVICES[i] for i in chosen
+                      if i != services.WIKIPEDIA]
+        self.notice.services = [s.id for s in self._left]
+        self._wikipedia = not chosen or services.WIKIPEDIA in chosen
+        self.notice.wikipedia = self._wikipedia
+        self._language = language
+        self._key_of = key_of or _stored_key
+        self._empty = 0
+        self._spent = 0.0
+        self._refusal: Optional[netpolicy.NetworkPolicyError] = None
+        self._not_refused = 0
+        if not finders:
+            for service in [s for s in self._left if s.finder]:
+                self._left.remove(service)
+                self.notice.add(service.id, services.NO_PAGE, got_words=False)
+
+    def pages_unread(self) -> None:
+        """Record that no page the finder named could be read."""
+        self.notice.add(self.notice.answered, services.NO_PAGE, got_words=True)
+        self.notice.answered = ""
+        self.finder = False
 
     def search(self, query: str, max_results: int,
                cancelled=None) -> list[SearchResult]:
-        finish_by = _clock() + _SEARCH_BUDGET
-        extra = {} if cancelled is None else {"cancelled": cancelled}
-        outcomes: dict[int, Optional[BaseException]] = {}
-
-        def attempt(index: int) -> Optional[list[SearchResult]]:
-            """The route's answer (an empty list for a no-results answer), or
-            None when it failed or less than ``_MIN_TIME_FOR_ROUTE`` was
-            left to start it."""
-            if finish_by - _clock() < _MIN_TIME_FOR_ROUTE:
-                return None
-            netpolicy.check_cancelled(cancelled)
-            route = self.routes[index]
-            try:
-                found = route.search(query, max_results, finish_by=finish_by,
-                                     **extra)
-            except Exception as exc:
-                outcomes[index] = exc
-                logger.info("web search: %s failed: %s", route.label,
-                            _cause(exc, getattr(route, "endpoint", "")))
-                return None
-            outcomes[index] = None
+        """At most *max_results* results of the first service that has some;
+        an empty list when every service that answered found nothing. Raises
+        ``SearchProviderError`` with ``notice.text()`` when none answered."""
+        started = _clock() - self._spent
+        try:
+            found = self._ask_services(query, max_results, started, cancelled)
+            if not found and self._wikipedia:
+                found = self._ask_wikipedia(query, max_results, started, cancelled)
+        finally:
+            self._spent = _clock() - started
+        if found:
             return found
+        if self._refusal is not None and not self._not_refused:
+            raise self._refusal
+        if self._empty:
+            return []
+        raise SearchProviderError(self.notice.text())
 
-        for i in range(len(self.routes)):
-            found = attempt(i)
-            if found is not None:
+    def _failed(self, service_id: str, exc: BaseException,
+                got_words: bool) -> services.ServiceFailure:
+        """*exc* as a ``ServiceFailure``, recorded in ``notice``. Raises
+        *exc* itself when network access is off."""
+        if isinstance(exc, netpolicy.NetworkPolicyError):
+            if exc.off:
+                raise exc
+            self._refusal = self._refusal or exc
+            failure = services.ServiceFailure(services.DENIED)
+        else:
+            self._not_refused += 1
+            if isinstance(exc, services.ServiceFailure):
+                failure = exc
+            else:
+                logger.warning("web search: the answer of %s could not be "
+                               "handled (%s)", services.label(service_id),
+                               type(exc).__name__)
+                failure = services.ServiceFailure(services.UNREADABLE)
+        if failure.reason == services.NOTHING:
+            self._empty += 1
+        self.notice.add(service_id, failure.reason, got_words=got_words)
+        logger.info("web search: %s gave no result (%s)",
+                    services.label(service_id), failure.reason)
+        return failure
+
+    def _ask_services(self, query: str, max_results: int, started: float,
+                      cancelled) -> list[SearchResult]:
+        finish_by = started + _SERVICES_BUDGET
+        keys: dict[str, Optional[str]] = {}
+        for service in list(self._left):
+            keys[service.id] = self._key_of(service.key) if service.key else None
+            if service.needs_key and not keys[service.id]:
+                self._left.remove(service)
+                self._failed(service.id,
+                             services.ServiceFailure(services.NO_KEY), False)
+        while self._left and self._empty < 2:
+            taken = self._take_turn(keys, finish_by)
+            if taken is None:
+                break
+            service, start, before = taken
+            wait = start - _clock()
+            if wait > 0:
+                try:
+                    netpolicy.sleep_unless_cancelled(wait, cancelled, _sleep)
+                except netpolicy.RequestCancelled:
+                    with _turns_lock:
+                        turn = _turns[service.id]
+                        if turn.free_at == start + service.gap:
+                            turn.free_at = before
+                    raise
+            self._left.remove(service)
+            found = self._ask_one(service, query, max_results, keys[service.id],
+                                  finish_by, cancelled)
+            if found:
                 return found
-        checked = [i for i, exc in outcomes.items()
-                   if isinstance(exc, BotCheckError)]
-        if checked and (finish_by - _clock()
-                        > _BOT_CHECK_WAIT + _MIN_TIME_FOR_ROUTE):
-            netpolicy.sleep_unless_cancelled(_BOT_CHECK_WAIT, cancelled, _sleep)
-            for i in checked:
-                found = attempt(i)
-                if found is not None:
-                    return found
-        failures = [(self.routes[i], outcomes.get(i))
-                    for i in range(len(self.routes))]
-        tried = [(r, e) for r, e in failures if e is not None]
-        if tried and all(is_policy_refusal(e)
-                         for _, e in tried) and len(tried) == len(failures):
-            raise tried[0][1]
-        parts = []
-        for route, exc in failures:
-            cause = (_cause(exc, getattr(route, "endpoint", ""))
-                     if exc is not None else "not tried: out of time")
-            parts.append(f"{route.label}: {cause}")
-        message = ("Web search failed on every search service localm tried ("
-                   + "; ".join(parts) + ").")
-        if any(isinstance(e, BotCheckError) for _, e in failures):
-            message += (" These services limit automated searches from one "
-                        "network; a self-hosted SearXNG search backend can be "
-                        "set under Settings > Server & network.")
-        raise SearchProviderError(message)
+        for service in self._left:
+            if self._empty < 2:
+                self._not_refused += 1
+                self.notice.add(service.id, services.BUSY, got_words=False)
+        self._left = []
+        return []
+
+    def _take_turn(self, keys: dict, finish_by: float):
+        """``(service, start, previous free_at)`` for the first service in
+        order that is free now, else for the one that is free first; its next
+        search is then ``gap`` seconds after *start*. None when no service is
+        free early enough before *finish_by*."""
+        with _turns_lock:
+            now = _clock()
+            free = [(max(now, _next_free(_turns.setdefault(s.id, _Turn()),
+                                         services.key_fingerprint(keys[s.id]))), s)
+                    for s in self._left]
+            start, service = next(((at, s) for at, s in free if at <= now),
+                                  None) or min(free, key=lambda pair: pair[0])
+            if finish_by - start < _MIN_TIME_FOR_SERVICE:
+                return None
+            turn = _turns[service.id]
+            before = turn.free_at
+            turn.free_at = start + service.gap
+            return service, start, before
+
+    def _ask_one(self, service: services.Service, query: str, max_results: int,
+                 key: Optional[str], finish_by: float,
+                 cancelled) -> list[SearchResult]:
+        asked_at = _clock()
+        seconds = min(SERVICE_TIMEOUT, finish_by - asked_at)
+        mark = services.key_fingerprint(key)
+        box: list[services.Exchange] = []
+
+        def run(stopped) -> list[SearchResult]:
+            box.append(services.Exchange(time.monotonic() + seconds, stopped,
+                                         _notify, ipv4_only=service.ipv4_only))
+            return services.ask(service, query, max_results, key, box[0])
+
+        try:
+            found = services.in_time(run, seconds, cancelled)
+            if not found:
+                raise services.ServiceFailure(services.NOTHING)
+        except Exception as exc:
+            failure = self._failed(service.id, exc,
+                                   bool(box) and box[0].words_sent)
+            if failure.reason == services.NOTHING:
+                _answered(service.id, mark)
+            elif failure.reason not in _NO_REST:
+                _rest(service.id, mark, asked_at, failure)
+            return []
+        _answered(service.id, mark)
+        self.notice.answered = service.id
+        self.finder = service.finder
+        return found
+
+    def _ask_wikipedia(self, query: str, max_results: int, started: float,
+                       cancelled) -> list[SearchResult]:
+        seconds = started + _SEARCH_BUDGET - _clock()
+        if not self.notice.services:
+            seconds = min(seconds, _SERVICES_BUDGET)
+        if seconds < _MIN_TIME_FOR_SERVICE:
+            return []
+        box: list[services.Exchange] = []
+
+        def run(stopped) -> list[SearchResult]:
+            box.append(services.Exchange(time.monotonic() + seconds, stopped,
+                                         _notify))
+            return services.ask_wikipedia(query, max_results, self._language,
+                                          box[0])
+
+        try:
+            found = services.in_time(run, seconds, cancelled)
+            if not found:
+                raise services.ServiceFailure(services.NOTHING)
+        except Exception as exc:
+            self._failed(services.WIKIPEDIA, exc,
+                         bool(box) and box[0].words_sent)
+            return []
+        self.notice.answered = services.WIKIPEDIA
+        return found
+
+
+def try_key(service: services.Service, key: str, words: str) -> str:
+    """Search *words* at *service* with *key*, whatever is switched on: "" when
+    the service accepted the key, else the reason (``services.REASONS``). A
+    ``NetworkPolicyError`` counts as ``services.DENIED``."""
+    def run(stopped):
+        return services.ask(service, words, 1, key, services.Exchange(
+            time.monotonic() + SERVICE_TIMEOUT, stopped, _notify,
+            ipv4_only=service.ipv4_only))
+    try:
+        services.in_time(run, SERVICE_TIMEOUT)
+    except services.ServiceFailure as exc:
+        return exc.reason
+    except netpolicy.NetworkPolicyError:
+        return services.DENIED
+    _answered(service.id, services.key_fingerprint(key))
+    return ""
+
+
+def _stored_key(credential: str) -> Optional[str]:
+    from localm.model_source_credentials import stored_credential
+    return stored_credential(credential)
 
 
 def _searxng_base(raw: str) -> str:
@@ -709,7 +633,7 @@ class SearXNGProvider:
         netpolicy.check_cancelled(cancelled)
         _refuse_redirect(resp, "The SearXNG search backend")
         if getattr(resp, "status_code", None) == 429:
-            _hold_off(_address(url), _BOT_CHECK_WAIT)
+            _hold_off(_address(url), _RATE_LIMIT_WAIT)
         resp.raise_for_status()
         return resp
 
@@ -788,14 +712,39 @@ class SearXNGProvider:
                                 self._label(), _SEARXNG_NO_RESULTS_RE)
 
 
-def provider_from_config(config: Optional[dict] = None) -> SearchProvider:
+def chosen_services(config: dict) -> list[str]:
+    """The ids in *config*'s ``web_search_services`` that localm knows, in
+    order and without repeats; empty when no choice was made."""
+    raw = config.get("web_search_services")
+    return [i for i in dict.fromkeys(raw if isinstance(raw, list) else ())
+            if i in services.SERVICE_IDS]
+
+
+def provider_from_config(config: Optional[dict] = None, *,
+                         finders: bool = True) -> SearchProvider:
     """``SearXNGProvider`` when ``net_search_url`` is set in *config* (default:
-    the live config), otherwise ``DefaultSearchProvider``."""
+    the live config), whatever ``web_search_services`` holds; otherwise a
+    ``ServiceSearchProvider`` for the chosen services."""
     cfg = config if config is not None else netpolicy._config()
     base = cfg.get("net_search_url")
     if base:
         return SearXNGProvider(str(base))
-    return DefaultSearchProvider()
+    return ServiceSearchProvider(chosen_services(cfg),
+                                 language=str(cfg.get("language") or "en"),
+                                 finders=finders)
+
+
+def search_addresses(query: str, max_results: int = 5
+                     ) -> tuple[list[SearchResult], Optional[SearchNotice]]:
+    """One search for a caller that reads no pages: ``(results, notice)``. A
+    service that only finds pages is not asked; when nothing else is switched
+    on, the results are empty and the notice says why. The notice is None for
+    a search at a configured SearXNG instance. Raises as ``search`` does."""
+    provider = provider_from_config(finders=False)
+    notice = getattr(provider, "notice", None)
+    if notice is not None and notice.only_finders:
+        return [], notice
+    return search(query, max_results, provider), notice
 
 
 def search(query: str, max_results: int = 5,
