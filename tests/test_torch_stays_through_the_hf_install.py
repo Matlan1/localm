@@ -78,11 +78,22 @@ def test_every_console_setup_holds_the_hf_install_to_the_installed_torch(script,
     text = (ROOT / script).read_text(encoding="utf-8")
     lines = (_logical_lines(text) if script.endswith(".sh")
              else [ln.strip() for ln in text.splitlines()])
-    hits = [ln for ln in lines if 'uv pip install -p .venv -e ".[hf,audio]"' in ln]
+    hits = [i for i, ln in enumerate(lines) if 'pip install -p .venv -e ".[hf,audio]"' in ln]
     assert len(hits) == 1, hits
-    step = (f"{python} -m localm.hwdetect torch-pins --out {pins} && "
-            f'uv pip install -p .venv -e ".[hf,audio]" -c {pins} ||')
-    assert hits[0].startswith(step), hits[0]
+    at = hits[0]
+    if script.endswith(".sh"):
+        step = (f"{python} -m localm.hwdetect torch-pins --out {pins} && "
+                'uv_step "Installing transformers" no-offer '
+                f'pip install -p .venv -e ".[hf,audio]" -c {pins} ||')
+        assert lines[at].startswith(step), lines[at]
+    else:
+        # The install runs only inside the block entered when the pins were written.
+        assert lines[at - 3:at + 2] == [
+            f"{python} -m localm.hwdetect torch-pins --out {pins}",
+            'if "!errorlevel!"=="0" (',
+            'set "UVNAME=Installing transformers"',
+            f'set "UVARGS=pip install -p .venv -e ".[hf,audio]" -c {pins}"',
+            "call :uv_step"], lines[at - 3:at + 2]
 
 
 def test_the_gui_installer_names_the_same_pins_file():
