@@ -1,0 +1,376 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Which PyTorch the managed ComfyUI gets on a PC with several makers' graphics, and
+what happens to an installed one made for Intel graphics beside an AMD card: no update
+replaces it, the user is told, and the user's own command does."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from localm import hwdetect, updater_components as uc
+from localm.media import managed_comfy_fresh as fresh
+from localm.media import managed_comfy_packages as packages
+from localm.media import managed_comfy_update as upd
+
+REPO = Path(__file__).resolve().parents[1]
+XPU = "2.16.0+xpu"
+
+
+def _det(vendors, *labels, archs=(), **kw):
+    return hwdetect.Detection(vendors=list(vendors), gpu_names="\n".join(labels).lower(),
+                              gpu_labels=list(labels), gpu_archs=list(archs), **kw)
+
+
+RX9070 = "AMD Radeon RX 9070 XT"
+UHD = "Intel UHD Graphics 770"
+AMD_BESIDE_INTEL = _det(["amd", "intel"], RX9070, UHD, archs=["gfx1201"])
+AMD_ALONE = _det(["amd"], RX9070, archs=["gfx1201"])
+
+MACHINES = [
+    ("amd card, intel graphics", AMD_BESIDE_INTEL, "rocm", "gfx120X-all/"),
+    ("the same, chip not read", _det(["amd", "intel"], RX9070, UHD), "rocm", "gfx120X-all/"),
+    ("rx 6800, intel graphics", _det(["amd", "intel"], "AMD Radeon RX 6800", UHD,
+                                     archs=["gfx1030"]), "rocm", "gfx103X-all/"),
+    ("amd card, intel card", _det(["amd", "intel"], RX9070, "Intel Arc B580 Graphics",
+                                  archs=["gfx1201"]), "rocm", "gfx120X-all/"),
+    ("ryzen graphics, intel card", _det(["amd", "intel"], "AMD Radeon Graphics",
+                                        "Intel Arc B580 Graphics", archs=["gfx1036"]), "xpu", "xpu"),
+    ("ryzen graphics by name, intel card", _det(["amd", "intel"], "AMD Radeon 780M Graphics",
+                                                "Intel Arc A770 Graphics"), "xpu", "xpu"),
+    ("amd card without a pytorch, intel graphics",
+     _det(["amd", "intel"], "AMD Radeon RX 5700 XT", UHD, archs=["gfx1010"]), "xpu", "xpu"),
+    ("the same beside ryzen graphics",
+     _det(["amd", "intel"], "AMD Radeon RX 5700 XT", "AMD Radeon Graphics", "Intel Arc A380 Graphics",
+          archs=["gfx1010", "gfx1036"]), "xpu", "xpu"),
+    ("amd card alone", AMD_ALONE, "rocm", "gfx120X-all/"),
+    ("intel alone", _det(["intel"], UHD), "xpu", "xpu"),
+    ("detection failed", _det([], probe_ok=False), "cpu", "cpu"),
+]
+
+
+@pytest.mark.parametrize("plat", ["win32", "linux"])
+@pytest.mark.parametrize("name,det,variant,index", MACHINES, ids=[m[0] for m in MACHINES])
+def test_the_pytorch_follows_the_card(monkeypatch, plat, name, det, variant, index):
+    monkeypatch.setattr(sys, "platform", plat)
+    spec = fresh.comfy_torch_spec(det)
+    assert spec.index_url is not None
+    assert (spec.variant, spec.index_url.split("/whl/")[1]) == (variant, index)
+
+
+def test_an_nvidia_card_still_comes_first(monkeypatch):
+    monkeypatch.setattr(hwdetect, "_cuda_is_blackwell", lambda: False)
+    det = _det(["nvidia", "amd", "intel"], "NVIDIA GeForce RTX 4070", RX9070, UHD, archs=["gfx1201"])
+    assert fresh.comfy_torch_spec(det).variant == "cuda"
+
+
+def test_intels_pytorch_beside_an_amd_card_without_one_says_so():
+    notes = {name: fresh.comfy_torch_spec(det).note for name, det, _v, _i in MACHINES}
+    assert notes["amd card without a pytorch, intel graphics"] == fresh.NO_AMD_TORCH_NOTE
+    assert notes["ryzen graphics, intel card"] == notes["intel alone"] == ""
+
+
+# ------------------------------ an installed one ------------------------------
+
+def _install(root: Path, torch: str, **marker) -> Path:
+    """A managed ComfyUI at *root* with the PyTorch *torch*. Returns its site-packages."""
+    from localm.media import source_archive
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "main.py").write_text("v1\n", encoding="utf-8")
+    source_archive.write_record(root, fresh.COMFYUI_REPO, "1" * 40, ["main.py"])
+    (root / fresh.MARKER_FILENAME).write_text(json.dumps(
+        {"source": "fresh", "commit": "1" * 40, "comfyui_version": "v0.42.1"} | marker),
+        encoding="utf-8")
+    from localm.media import managed_comfy as mc
+    py = mc._venv_python_path(root)
+    py.parent.mkdir(parents=True, exist_ok=True)
+    py.write_text("", encoding="utf-8")
+    site = root / "venv" / "Lib" / "site-packages"
+    for name in ("torch", "torchvision"):
+        d = site / f"{name}-{torch}.dist-info"
+        d.mkdir(parents=True)
+        (d / "METADATA").write_text(f"Name: {name}\nVersion: {torch}\n", encoding="utf-8")
+    return site
+
+
+@pytest.fixture
+def machine(monkeypatch):
+    """Sets the hardware this process and the asked localm tree see."""
+    def use(det):
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(hwdetect, "detect", lambda *a, **k: det)
+        monkeypatch.setattr(uc, "comfy_info", lambda tree: {
+            "torch": fresh.comfy_torch_install_args(fresh.comfy_torch_spec(det)), "nodes": [],
+            "vendors": det.vendors, "card": fresh.amd_card(det)})
+    return use
+
+
+def _plan(home: Path, commit="1" * 40):
+    return uc._plan_comfy({"commit": commit, "version": "v0.42.1"}, home, REPO, True)
+
+
+def test_an_update_keeps_intels_pytorch_and_says_how_to_switch(tmp_path, machine):
+    machine(AMD_BESIDE_INTEL)
+    site = _install(uc.comfy_root(tmp_path), XPU)
+    p = _plan(tmp_path)
+    assert (p["update"], p["kept"]) == (False, True)
+    assert p["note"] == (
+        "kept the PyTorch of the managed ComfyUI (2.16.0+xpu, made for Intel graphics); it cannot "
+        "use your RX 9070 XT. To switch: localm comfy update --reinstall-requirements "
+        "(downloads several GB)")
+    assert packages.torch_args(site, keep=True) is None
+
+
+def test_a_new_comfyui_version_keeps_intels_pytorch_too(tmp_path, machine):
+    machine(AMD_BESIDE_INTEL)
+    _install(uc.comfy_root(tmp_path), XPU)
+    p = _plan(tmp_path, commit="2" * 40)
+    assert p["update"] is True and not any("PyTorch" in i for i in p["items"])
+    assert "kept the PyTorch of the managed ComfyUI" in p["note"]
+    said = uc.remarks([p, uc._new("uv") | {"note": "a note"}])
+    assert len(said) == 2 and said[0].startswith("kept the PyTorch of the managed ComfyUI")
+    assert "updates the managed" not in said[0] and said[1] == "a note"
+
+
+def test_the_sentence_reaches_the_update_and_doctor(tmp_path, machine, monkeypatch, capsys):
+    """Both read it from the plan, also when ComfyUI's own version moves."""
+    import importlib
+    from localm import updater
+    from localm.cli import update_prepare
+    from localm import updater_runtime
+    machine(AMD_BESIDE_INTEL)
+    _install(uc.comfy_root(tmp_path), XPU)
+    moves = _plan(tmp_path, commit="2" * 40)
+    plans = [moves if n == "comfyui" else uc._new(n) for n in uc.ORDER]
+    monkeypatch.setattr(uc, "plan", lambda *a, **k: plans)
+    monkeypatch.setattr(updater_runtime, "plan", lambda *a: {"note": None, "reprovision": False})
+    monkeypatch.setattr(updater, "_deps_env", lambda root: {})
+    monkeypatch.setattr(update_prepare, "_prepare_comfyui", lambda *a: {})
+    out = update_prepare._prepare(tmp_path, "u", "uv", lambda m: None)
+    assert [n for n in out["notes"] if "it cannot use your RX 9070 XT" in n]
+    importlib.import_module("localm.cli.doctor")._check_components()
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "it cannot use your RX 9070 XT" in shown
+
+
+@pytest.mark.parametrize("archs,variant", [(["gfx1201", "gfx1010"], "rocm"), ([], "rocm"),
+                                           (["gfx1010", "gfx1201"], "xpu")])
+def test_of_two_amd_cards_the_one_amds_pytorch_is_for_is_named(archs, variant):
+    """AMD's PyTorch is taken only when the first card is one it is for."""
+    det = _det(["amd", "intel"], "AMD Radeon RX 5700 XT", RX9070, UHD, archs=archs)
+    assert fresh.comfy_torch_spec(det).variant == variant
+    assert fresh.amd_card(det) == "RX 9070 XT"
+
+
+def test_the_users_own_command_switches_to_amds_pytorch(tmp_path, machine):
+    machine(AMD_BESIDE_INTEL)
+    site = _install(uc.comfy_root(tmp_path), XPU)
+    args = packages.torch_args(site)
+    assert args is not None
+    assert args[0] == hwdetect.amd_rocm_win_torch_packages()[0]
+    assert args[-1].endswith("/gfx120X-all/")
+
+
+@pytest.mark.parametrize("build", [XPU, "2.9.1+cu126", "2.9.1+cpu", "2.9.1+rocm7.13.0"])
+def test_a_build_no_card_here_needs_is_replaced_by_the_next_update(tmp_path, machine, build):
+    """Intel's build without Intel graphics, NVIDIA's after a change of the card, the
+    processor's, and an older one of AMD's."""
+    machine(AMD_ALONE)
+    site = _install(uc.comfy_root(tmp_path), build)
+    p = _plan(tmp_path)
+    assert (p["update"], p["kept"]) == (True, False)
+    assert p["items"][0].startswith(f"PyTorch: torch {build} (wants ==")
+    assert packages.torch_args(site, keep=True) is not None
+
+
+def test_nvidias_build_is_replaced_beside_intel_graphics_when_its_card_is_gone(tmp_path, machine):
+    machine(AMD_BESIDE_INTEL)
+    site = _install(uc.comfy_root(tmp_path), "2.9.1+cu126")
+    assert _plan(tmp_path)["update"] is True
+    assert packages.torch_args(site, keep=True) is not None
+
+
+def test_intels_pytorch_on_an_intel_card_is_no_topic(tmp_path, machine):
+    machine(_det(["amd", "intel"], "AMD Radeon Graphics", "Intel Arc B580 Graphics",
+                 archs=["gfx1036"]))
+    root = uc.comfy_root(tmp_path)
+    _install(root, XPU)
+    p = _plan(tmp_path)
+    assert (p["update"], p["kept"], p["note"]) == (False, False, None)
+    assert packages.unfit_torch(root) is None
+
+
+def test_the_unfit_pytorch_is_told_with_the_card(tmp_path, machine):
+    machine(AMD_BESIDE_INTEL)
+    root = uc.comfy_root(tmp_path)
+    _install(root, XPU)
+    assert packages.unfit_torch(root) == {"build": XPU, "card": "RX 9070 XT"}
+
+
+@pytest.mark.parametrize("build,marker,record", [
+    ("2.11.0+rocm7.13.0", {}, True), ("2.9.1+cu126", {}, True), ("2.9.1", {}, True),
+    (XPU, {"comfyui_version": None}, True), (XPU, {}, False)])
+def test_nothing_is_detected_or_told_otherwise(tmp_path, monkeypatch, build, marker, record):
+    root = tmp_path / "comfyui"
+    _install(root, build, **marker)
+    if not record:
+        from localm.media import source_archive
+        monkeypatch.setattr(source_archive, "tree_commit", lambda r: None)
+    monkeypatch.setattr(hwdetect, "detect", lambda *a, **k: pytest.fail("detected"))
+    assert packages.unfit_torch(root) is None
+
+
+def test_the_tree_tells_the_makers_and_the_card(monkeypatch):
+    info = uc.comfy_info(REPO)
+    assert info is not None
+    assert isinstance(info["vendors"], list) and info["card"]
+
+
+ROCM = "2.11.0+rocm7.13.0"
+
+
+@pytest.mark.parametrize("installed,coming,gone", [
+    ({"torch": XPU, "triton-xpu": "3.9.1"}, {"torch": ROCM}, ["triton-xpu"]),
+    ({"torch": XPU, "triton-xpu": "3.9.1"}, {"torch": "2.17.0+xpu"}, []),
+    ({"torch": XPU, "triton-xpu": "3.9.1"}, {"torch": ROCM, "triton-xpu": "3.10"}, []),
+    ({"torch": XPU, "triton-xpu": "3.9.1"}, {"aiohttp": "3.0"}, []),
+    ({"torch": "2.9.1+rocm7.13.0", "triton-xpu": "3.9.1"}, {"torch": ROCM}, []),
+    ({"torch": XPU, "triton": "3.5.0", "triton-windows": "3.5.0"}, {"torch": ROCM}, []),
+    ({"triton-xpu": "3.9.1"}, {"torch": ROCM}, [])])
+def test_intels_triton_goes_with_intels_pytorch(installed, coming, gone):
+    """Not with another maker's, and no Triton the user installed under another name."""
+    assert packages.leaving({n: {"version": v} for n, v in installed.items()}, coming) == gone
+
+
+def test_the_switch_takes_intels_triton_out(tmp_path, machine, monkeypatch):
+    """The real preparation of the update, with a stand-in for pip."""
+    import zipfile
+    from localm.update_mechanism import mover, steps
+    from localm.update_mechanism import packages as moved
+    machine(AMD_BESIDE_INTEL)
+    root = uc.comfy_root(tmp_path)
+    site = _install(root, XPU)
+    triton = site / "triton_xpu-3.9.1.dist-info"
+    triton.mkdir()
+    (triton / "METADATA").write_text("Name: triton_xpu\nVersion: 3.9.1\n", encoding="utf-8")
+
+    def pip(cmd, **kw):
+        if "--report" in cmd:
+            Path(cmd[cmd.index("--report") + 1]).write_text(json.dumps({"install": [
+                {"metadata": {"name": "torch", "version": ROCM},
+                 "download_info": {"url": "https://x/torch.whl"}}]}), encoding="utf-8")
+        elif "wheel" in cmd:
+            with zipfile.ZipFile(Path(cmd[cmd.index("--wheel-dir") + 1]) / "torch.whl", "w"):
+                pass
+        return True, ""
+    noted = []
+    monkeypatch.setattr(moved, "note_staged", lambda *a: noted.append(a))
+    with steps.Work(root) as work:
+        assert packages.prepare(work, site.parent.parent / "Scripts" / "python.exe", tmp_path / "none",
+                                on_progress=None, say=lambda m: None, run=pip) is True
+    (_root, _id, step, installed, gone), = noted
+    assert (step, list(installed), gone) == (mover.VENV, ["torch"], ["triton-xpu"])
+
+
+# ------------------------------ who passes what -------------------------------
+
+def test_an_update_of_localm_keeps_and_the_users_command_does_not(tmp_path, monkeypatch):
+    from localm.cli import update_prepare
+    from localm.media import managed_comfy as mc
+    from localm.update_mechanism import job, steps
+    seen = []
+    monkeypatch.setattr(upd, "prepare", lambda *a, **k: seen.append(k.get("keep_torch"))
+                        or upd.Prepared("t", "p"))
+    monkeypatch.setattr(upd, "package_indexes", lambda: [])
+    monkeypatch.setattr(mc, "managed_comfy_paths", lambda: SimpleNamespace(root=tmp_path / "c"))
+    monkeypatch.setattr(mc, "why_managed_comfy_is_unsettled", lambda s: None)
+    monkeypatch.setattr(mc, "_acquire_update_lock", lambda *a: (True, ""))
+    monkeypatch.setattr(mc, "_release_update_lock", lambda: None)
+    monkeypatch.setattr(steps, "sweep", lambda f: None)
+    monkeypatch.setattr(job, "own_part", lambda *a: None)
+    monkeypatch.setattr(update_prepare, "_located", lambda r, f: "c")
+    update_prepare._prepare_comfyui(tmp_path, "u", {"label": "ComfyUI"}, lambda m: None)
+    assert seen == [True]
+
+
+def test_the_first_start_after_an_update_keeps():
+    cmd = next(uc._commands({"name": "comfyui"}, REPO))
+    assert cmd[-2:] == ["--reinstall-requirements", "--keep-torch"]
+
+
+@pytest.mark.parametrize("argv,keep", [(["--reinstall-requirements"], False),
+                                       (["--reinstall-requirements", "--keep-torch"], True)])
+def test_comfy_update_hands_the_choice_on(monkeypatch, argv, keep):
+    from click.testing import CliRunner
+    from localm.cli.comfy import comfy_update
+    from localm.media import managed_comfy as mc
+    from localm.media.managed_comfy_provision import ProvisionResult
+    seen = {}
+    monkeypatch.setattr(mc, "is_managed_comfy_installed", lambda: True)
+    monkeypatch.setattr(upd, "update_managed_comfy", lambda cfg, **k: seen.update(k) or
+                        ProvisionResult(ok=True, status="noop", managed_root=Path("."), message="ok"))
+    r = CliRunner().invoke(comfy_update, argv)
+    assert r.exit_code == 0, r.output
+    assert (seen["reinstall_requirements"], seen["keep_torch"]) == (True, keep)
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_preparing_an_update_hands_the_choice_to_the_packages(tmp_path, monkeypatch, keep):
+    from localm.update_mechanism import steps
+    root = tmp_path / "comfyui"
+    _install(root, XPU)
+    seen = []
+    monkeypatch.setattr(packages, "prepare", lambda *a, **k: seen.append(k["keep_torch"]) or False)
+    monkeypatch.setattr(upd, "_stage_nodes", lambda *a: None)
+    monkeypatch.setattr(upd, "_stage_patches", lambda *a: [])
+    with steps.Work(root) as work:
+        upd.prepare(work, root, repo="r", target="1" * 40, version=None, reinstall=True,
+                    on_progress=None, say=lambda m: None, keep_torch=keep)
+    assert seen == [keep]
+
+
+# --------------------------------- the texts ----------------------------------
+
+def test_comfy_status_names_the_unfit_pytorch(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from localm.cli.comfy import comfy_status
+    from localm.media import managed_comfy as mc
+    monkeypatch.setattr(mc, "is_managed_comfy_installed", lambda: True)
+    found = [{"build": XPU, "card": "RX 9070 XT"}, None]
+    monkeypatch.setattr(packages, "unfit_torch", lambda root: found.pop(0))
+    text = " ".join(CliRunner().invoke(comfy_status, ["--no-ping"]).output.split())
+    assert ("PyTorch : 2.16.0+xpu, made for Intel graphics; it cannot use your RX 9070 XT. "
+            "To switch: localm comfy update --reinstall-requirements") in text
+    assert "PyTorch" not in CliRunner().invoke(comfy_status, ["--no-ping"]).output
+
+
+@pytest.mark.parametrize("answer", [{"build": XPU, "card": "RX 9070 XT"}, None, OSError("x")])
+def test_the_settings_panel_is_told(tmp_path, monkeypatch, answer):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import localm.config as cfg
+    from localm.media import managed_comfy as mc
+    from localm.plugins.gui.web import attach_gui
+    monkeypatch.setenv("LOCALM_HOME", str(tmp_path))
+    monkeypatch.setattr(cfg, "HOME_DIR", tmp_path)
+    monkeypatch.setattr(cfg, "CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(cfg, "REGISTRY_FILE", tmp_path / "registry.json")
+    _install(mc.managed_comfy_paths().root, XPU)
+
+    def look(root):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(packages, "unfit_torch", look)
+    app = FastAPI()
+    attach_gui(app, self_url="http://127.0.0.1:9/v1", switch_model=lambda name: {},
+               active_model=lambda: "")
+    with TestClient(app) as client:
+        r = client.get("/api/comfy/managed-status")
+    assert r.status_code == 200, r.text
+    assert r.json()["torch_unfit"] == (answer if isinstance(answer, dict) else None)

@@ -49,6 +49,9 @@ from localm.inference.http_server import path_formatter, principal_id, require_s
 # refused by the cross-process mkdir lock those share (managed_comfy.py), on
 # top of the in-flight-job checks in the routes below.
 _REMOVE_TIMEOUT_S = 120.0
+# Longer than the graphics card detection behind managed_comfy_packages.unfit_torch
+# takes (hwdetect: its chip probe alone may take 30 s).
+_TORCH_CHECK_TIMEOUT_S = 60.0
 
 
 def register(app: FastAPI, ctx) -> None:
@@ -100,7 +103,19 @@ def register(app: FastAPI, ctx) -> None:
         }
         if installed:
             body.update(_update_status(paths.root))
+            body["torch_unfit"] = await _torch_unfit(paths.root)
         return body
+
+    async def _torch_unfit(root) -> Optional[dict]:
+        """``managed_comfy_packages.unfit_torch`` of *root*, None when it cannot be told."""
+        from localm.debuglog import logger
+        from localm.media.managed_comfy_packages import unfit_torch
+        try:
+            return await run_in_threadpool_bounded(unfit_torch, root,
+                                                   timeout=_TORCH_CHECK_TIMEOUT_S)
+        except (ThreadCallTimeout, OSError, ValueError) as e:
+            logger.warning("could not check the managed ComfyUI's PyTorch: %s", e)
+            return None
 
     def _update_status(root) -> dict:
         """The update-availability half of the status, so the GUI can offer Update

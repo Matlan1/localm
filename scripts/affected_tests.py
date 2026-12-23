@@ -436,6 +436,8 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_config_reading.py": "loads scripts.report_issue, whose log glob reads the data folder, not the checkout",
     "tests/test_confirm_sdcpp_runtime.py": "reads the sd.cpp pin file only",
     "tests/test_confirm_comfyui_runtime.py": "writes a source record into a ComfyUI tree in tmp_path",
+    "tests/test_comfy_torch_choice.py": "writes a source record into a ComfyUI tree in tmp_path; of the "
+                                        "checkout it uses fixed files and the running code",
     "tests/test_bump_gguf_node_pin.py": "runs the pin scan on a copy in tmp_path",
     "tests/test_dependabot_groups.py": "uses the selector's requirement parsing only",
     "tests/test_run_affected_tests.py": "runs the selector with a stand-in or for one named file",

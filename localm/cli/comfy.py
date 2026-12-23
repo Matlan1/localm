@@ -186,6 +186,11 @@ def comfy_status(ping: bool) -> None:
         console.print(f"  Installed         : yes, at {escape(str(paths.root))}")
         console.print(f"  Managed API URL   : {MANAGED_COMFY_API_URL}")
         console.print(f"  Managed models    : {escape(str(paths.models_dir))}")
+        from ..media.managed_comfy_packages import unfit_torch
+        from ..updater_components import INTEL_TORCH_STATUS
+        unfit = unfit_torch(paths.root)
+        if unfit:
+            console.print(f"  PyTorch           : {escape(INTEL_TORCH_STATUS.format(**unfit))}")
     else:
         console.print("  Installed         : no - not set up "
                       "(run 'localm comfy setup' to replicate your ComfyUI)")
@@ -523,7 +528,10 @@ def comfy_setup(copy_custom_nodes) -> None:
 @click.option("--commit", "commit", default=None,
               help="Advanced: update to a specific ComfyUI commit instead of the "
                    "shipped pin (for testing a candidate before it is pinned).")
-def comfy_update(reinstall_requirements: bool, commit) -> None:
+@click.option("--keep-torch", "keep_torch", is_flag=True, default=False, hidden=True,
+              help="With --reinstall-requirements: leave a PyTorch made for Intel "
+                   "graphics in place. localm's own update passes it.")
+def comfy_update(reinstall_requirements: bool, commit, keep_torch: bool) -> None:
     """Advance localm's managed ComfyUI to the shipped pinned ComfyUI version and
     re-apply localm's patch set.
 
@@ -560,6 +568,7 @@ def comfy_update(reinstall_requirements: bool, commit) -> None:
 
     result = upd.update_managed_comfy(
         cfg, target_commit=commit, reinstall_requirements=reinstall_requirements,
+        keep_torch=keep_torch,
         on_progress=lambda line: console.print(line, style="dim", markup=False))
 
     if not result.ok:
