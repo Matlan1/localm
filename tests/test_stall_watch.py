@@ -61,8 +61,7 @@ def watch_factory():
 
 
 def _json_rows():
-    """The input :func:`_hold_gil_in_json_dumps` encodes, to be built before the watch
-    starts: building it can hold Python longer than the threshold."""
+    """The input :func:`_hold_gil_in_json_dumps` encodes. Call it before the watch starts."""
     return [[0.123456789] * 384 for _ in range(12000)]
 
 
@@ -196,8 +195,9 @@ def test_the_trace_sink_receives_the_record_without_the_stacks_the_helper_wrote(
     t.start()
     t.join()
     rec = _json_record(w)
-    got = [trace for trace in got if f"freeze {rec['id']}) =====" in trace.splitlines()[0]]
-    assert len(got) == 1
+    assert _wait_for(lambda: any("_hold_gil_in_json_dumps" in trace for trace in got)), got
+    got = [trace for trace in got if "_hold_gil_in_json_dumps" in trace]
+    assert len(got) == 1 and f"freeze {rec['id']}) =====" in got[0].splitlines()[0]
     assert "LOCALM STALL WATCH: gil stall of" in got[0] and rec["where"] in got[0]
     assert "read from outside while the server was frozen" in got[0]
     assert "-- Thread stacks --" not in got[0]
