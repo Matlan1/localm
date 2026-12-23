@@ -296,3 +296,36 @@ def test_a_taken_back_config_module_still_selects_the_tests_that_import_it():
     selected = at.select(["localm/config.py"], graph, base_ref="HEAD")
     importers = [t for t, names in graph.test_imports.items() if "localm.config" in names]
     assert importers and set(importers) <= set(selected)
+
+
+def _importers(module):
+    graph = at.Graph()
+    return {t for t, names in graph.test_imports.items() if module in names}, set(graph.test_files)
+
+
+@pytest.mark.parametrize("path,expected", [
+    ("localm/config.py", "importers of localm.config"),
+    ("tests/conftest.py", "every test file"),
+    ("uv.lock", "every test file"),
+])
+def test_a_path_equal_to_the_base_still_selects_its_tests(path, expected, capsys):
+    """A change taken back after the named commit leaves the file as the base has it."""
+    importers, every = _importers("localm.config")
+    assert importers
+    assert at.main(["--base", "HEAD", "--list-wide", "--only", path]) in (0, 3)
+    selected = {line for line in capsys.readouterr().out.split() if line.startswith("tests/")}
+    assert selected >= (every if expected == "every test file" else importers), expected
+
+
+@pytest.mark.parametrize("failed", [["tests/test_tests_since.py"], []], ids=["a failed file", "none failed"])
+def test_no_change_of_its_own_runs_only_what_failed_and_ends_green(tmp_path, failed):
+    """A push that only merged master: the list of its own changes is empty."""
+    since, plan = tmp_path / "since.json", tmp_path / "plan.json"
+    since.write_text(json.dumps({"base": "HEAD", "also": failed, "only": []}), encoding="utf-8")
+    assert rat.main(["--depth", "1", "--plan-out", str(plan), "--since", str(since)]) == 0
+    written = json.loads(plan.read_text(encoding="utf-8"))
+    assert (written["mode"], written["paths"]) == (("selected", failed) if failed else ("nothing", []))
+    if not failed:
+        (tmp_path / "shards").mkdir()
+        assert rat.main(["--collect", str(tmp_path / "shards"), "--plan", str(plan),
+                         "--plan-result", "success"]) == 0
