@@ -14,6 +14,11 @@ __version__ = "0.3.6"
 import os
 import sys
 
+if sys.platform == "win32":
+    # A program that this process, or a program it starts, names without a folder is
+    # not looked for in the current folder. A value already set stays.
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
+
 #: The Python versions localm runs on (``requires-python`` in pyproject.toml).
 _PYTHONS = ((3, 12),)
 #: Seconds to wait for a running update when nobody sits at a terminal, and those after

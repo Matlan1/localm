@@ -16,6 +16,7 @@ before the venv holds any of localm's dependencies.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from typing import Optional
 
@@ -118,3 +119,28 @@ def require(name: str) -> str:
     if found is None:
         raise FileNotFoundError(2, "No such file or directory", name)
     return found
+
+
+_STARTABLE = (".exe", ".com", ".cmd", ".bat")
+
+
+def quoted_names(text: str) -> list:
+    """What *text* holds in quotes that names no folder, as a shell quotes the
+    program it could not find."""
+    return re.findall(r"""['"]([^'"\\/\r\n]+)['"]""", text)
+
+
+def folder_hint(names, folder) -> str:
+    """For the first of *names* that is a program name without a folder and has a
+    file of that name in *folder*: how to write it. "" when there is none, and off
+    Windows. localm and what it starts do not look for a program there."""
+    if not IS_WINDOWS:
+        return ""
+    for name in names:
+        if not name or "/" in name or "\\" in name:
+            continue
+        own = os.path.splitext(name)[1].lower() in _STARTABLE
+        for file in [name] if own else [name + ext for ext in _STARTABLE]:
+            if os.path.isfile(os.path.join(folder, file)):
+                return f"{file} lies in the project folder; write .\\{file}"
+    return ""
