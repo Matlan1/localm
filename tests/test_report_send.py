@@ -119,7 +119,7 @@ def test_the_terminal_says_how_long_the_report_is_and_what_goes_as_files(server,
     path, text = _saved()
     consent.offer_to_send("decoder stopped", path, text, auto_send=True)
     out = " ".join(capsys.readouterr().out.split())
-    assert "characters in the public issue" in out
+    assert "in the public issue, " in out
     assert "as files (log.txt)" in out
 
 
@@ -220,8 +220,9 @@ def test_a_long_report_whose_parts_are_not_known_is_not_cut_and_called_sent(serv
 def test_the_log_notice_claims_every_error_only_when_every_error_is_there():
     from localm._log_digest import build_digest
     stamp = "2026-12-23 10:00:0"
-    info = "\n".join(f"{stamp}{i % 10} INFO localm: step {i} done" for i in range(200))
-    errors = "\n".join(f"{stamp}{i % 10} ERROR localm: failure number {i}" for i in range(50))
+    millis = ",000"
+    info = "\n".join(f"{stamp}{i % 10}{millis} INFO localm: step {i} done" for i in range(200))
+    errors = "\n".join(f"{stamp}{i % 10}{millis} ERROR localm: failure number {i}" for i in range(50))
     kept = build_digest(info + "\n" + errors, max_chars=4000, collapse=False)
     assert "Every error is kept." in kept
     cut = build_digest(info + "\n" + errors, max_chars=600, collapse=False)

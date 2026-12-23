@@ -505,7 +505,7 @@ def test_the_send_route_budget_outlasts_the_send_deadline_by_a_margin(client, mo
     monkeypatch.setattr(bugreport, "upload_report", lambda *a, **k: {})
     client.post("/api/bug-report/send", json={"filename": saved["filename"], "sha256": saved["report_sha256"]})
     pic = att.Attachment("shot.png", "image", "image/png", b"x" * len(_png(7)), "0" * 64, 0, "")
-    assert seen["timeout"] == pytest.approx(transport.send_budget_s([pic]) + 5.0)
+    assert seen["timeout"] == pytest.approx(transport.send_budget_s([pic]) + 10.0)
     assert seen["timeout"] > transport.send_budget_s([pic])
 
 

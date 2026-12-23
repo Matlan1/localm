@@ -407,7 +407,7 @@ def _transcript(capsys, path=None) -> str:
     out = capsys.readouterr().out
     if path is not None:
         out = out.replace(str(path), "<REPORT>")
-    return out
+    return re.sub(r"\d+(?= characters| in the public issue)", "<n>", out)
 
 
 # --------------------------------------------------------------------------- #

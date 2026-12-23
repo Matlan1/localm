@@ -16,7 +16,7 @@ requests: 0
 bodies match the saved file: []
 slept: []
 How would you like to send it (edit the file first if you want)?
-  [1] Send to the maintainer now  (uploads the report - no GitHub account needed)
+  [1] Send to the maintainer now  (public: <n> characters in the issue - no GitHub account needed)
   [2] Email the maintainer  (opens your mail app, works anywhere)
   [3] I'll send it myself   (Discord / email to {{MAINTAINER_EMAIL}})
   [Enter] not now
@@ -28,7 +28,7 @@ requests: 0
 bodies match the saved file: []
 slept: []
 How would you like to send it (edit the file first if you want)?
-  [1] Send to the maintainer now  (uploads the report - no GitHub account needed)
+  [1] Send to the maintainer now  (public: <n> characters in the issue - no GitHub account needed)
   [2] Email the maintainer  (opens your mail app, works anywhere)
   [3] I'll send it myself   (Discord / email to {{MAINTAINER_EMAIL}})
   [Enter] not now
@@ -40,11 +40,12 @@ requests: 0
 bodies match the saved file: []
 slept: []
 How would you like to send it (edit the file first if you want)?
-  [1] Send to the maintainer now  (uploads the report - no GitHub account needed)
+  [1] Send to the maintainer now  (public: <n> characters in the issue - no GitHub account needed)
   [2] Email the maintainer  (opens your mail app, works anywhere)
   [3] I'll send it myself   (Discord / email to {{MAINTAINER_EMAIL}})
   [Enter] not now
 Opened your mail app to {{MAINTAINER_EMAIL}}.
+Your mail holds only the start of the report. Attach this file: <REPORT>
 === upload
 asked: ['  Pick a number']
 opened: 0
@@ -52,10 +53,11 @@ requests: 1
 bodies match the saved file: [True]
 slept: []
 How would you like to send it (edit the file first if you want)?
-  [1] Send to the maintainer now  (uploads the report - no GitHub account needed)
+  [1] Send to the maintainer now  (public: <n> characters in the issue - no GitHub account needed)
   [2] Email the maintainer  (opens your mail app, works anywhere)
   [3] I'll send it myself   (Discord / email to {{MAINTAINER_EMAIL}})
   [Enter] not now
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 Sent to the maintainer. Tracking issue: https://example.invalid/issues/42
 === upload after a rejection, retry yes
 asked: ['  Pick a number', '  Retry sending now? [y/N]']
@@ -64,12 +66,14 @@ requests: 2
 bodies match the saved file: [True, True]
 slept: []
 How would you like to send it (edit the file first if you want)?
-  [1] Send to the maintainer now  (uploads the report - no GitHub account needed)
+  [1] Send to the maintainer now  (public: <n> characters in the issue - no GitHub account needed)
   [2] Email the maintainer  (opens your mail app, works anywhere)
   [3] I'll send it myself   (Discord / email to {{MAINTAINER_EMAIL}})
   [Enter] not now
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 Could not send it. The bug-report server received the report but rejected it (HTTP 503). This is likely a temporary server-side issue, not your connection.
 The report is saved at <REPORT>.
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 Sent to the maintainer. Tracking issue: https://example.invalid/issues/42
 === upload rejected, retry no
 asked: ['  Pick a number', '  Retry sending now? [y/N]']
@@ -78,10 +82,11 @@ requests: 1
 bodies match the saved file: [True]
 slept: []
 How would you like to send it (edit the file first if you want)?
-  [1] Send to the maintainer now  (uploads the report - no GitHub account needed)
+  [1] Send to the maintainer now  (public: <n> characters in the issue - no GitHub account needed)
   [2] Email the maintainer  (opens your mail app, works anywhere)
   [3] I'll send it myself   (Discord / email to {{MAINTAINER_EMAIL}})
   [Enter] not now
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 Could not send it. The bug-report server received the report but rejected it (HTTP 503). This is likely a temporary server-side issue, not your connection.
 The report is saved at <REPORT>.
 Not retried - email <REPORT> to {{MAINTAINER_EMAIL}} when you can.
@@ -92,14 +97,17 @@ requests: 3
 bodies match the saved file: [True, True, True]
 slept: []
 How would you like to send it (edit the file first if you want)?
-  [1] Send to the maintainer now  (uploads the report - no GitHub account needed)
+  [1] Send to the maintainer now  (public: <n> characters in the issue - no GitHub account needed)
   [2] Email the maintainer  (opens your mail app, works anywhere)
   [3] I'll send it myself   (Discord / email to {{MAINTAINER_EMAIL}})
   [Enter] not now
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 Could not send it. The bug-report server received the report but rejected it (HTTP 503). This is likely a temporary server-side issue, not your connection.
 The report is saved at <REPORT>.
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 Could not send it. The bug-report server received the report but rejected it (HTTP 503). This is likely a temporary server-side issue, not your connection.
 The report is saved at <REPORT>.
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 Could not send it. The bug-report server received the report but rejected it (HTTP 503). This is likely a temporary server-side issue, not your connection.
 The report is saved at <REPORT>.
 Email it to {{MAINTAINER_EMAIL}} when you can.
@@ -110,11 +118,13 @@ requests: 2
 bodies match the saved file: [True, True]
 slept: [7]
 How would you like to send it (edit the file first if you want)?
-  [1] Send to the maintainer now  (uploads the report - no GitHub account needed)
+  [1] Send to the maintainer now  (public: <n> characters in the issue - no GitHub account needed)
   [2] Email the maintainer  (opens your mail app, works anywhere)
   [3] I'll send it myself   (Discord / email to {{MAINTAINER_EMAIL}})
   [Enter] not now
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 The bug-report server is busy right now and asked to wait about 7s before trying again. Your report is saved either way. Retrying in 7s...
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 Sent to the maintainer. Tracking issue: https://example.invalid/issues/42
 === rate limited twice
 asked: ['  Pick a number']
@@ -123,11 +133,13 @@ requests: 2
 bodies match the saved file: [True, True]
 slept: [7, 8]
 How would you like to send it (edit the file first if you want)?
-  [1] Send to the maintainer now  (uploads the report - no GitHub account needed)
+  [1] Send to the maintainer now  (public: <n> characters in the issue - no GitHub account needed)
   [2] Email the maintainer  (opens your mail app, works anywhere)
   [3] I'll send it myself   (Discord / email to {{MAINTAINER_EMAIL}})
   [Enter] not now
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 The bug-report server is busy right now and asked to wait about 7s before trying again. Your report is saved either way. Retrying in 7s...
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 The bug-report server is busy right now and asked to wait about 8s before trying again. Your report is saved either way. Retrying in 8s...
 Still rate limited. The report is at <REPORT> - email it to {{MAINTAINER_EMAIL}}.
 === non-interactive
@@ -164,6 +176,7 @@ opened: 0
 requests: 1
 bodies match the saved file: [True]
 slept: []
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 Sent to the maintainer. Tracking issue: https://example.invalid/issues/42
 === auto send rate limited then sent
 asked: []
@@ -171,6 +184,7 @@ opened: 0
 requests: 2
 bodies match the saved file: [True, True]
 slept: [5]
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 Rate limited. Retrying in 5s...
 Sent to the maintainer. Tracking issue: https://example.invalid/issues/42
 === auto send rate limited then refused
@@ -179,6 +193,7 @@ opened: 0
 requests: 2
 bodies match the saved file: [True, True]
 slept: [5]
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 Rate limited. Retrying in 5s...
 Still could not send it. The bug-report server received the report but rejected it (HTTP 503). This is likely a temporary server-side issue, not your connection.
 The report is at <REPORT> - email it to {{MAINTAINER_EMAIL}} instead.
@@ -188,6 +203,7 @@ opened: 0
 requests: 1
 bodies match the saved file: [True]
 slept: []
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 Could not send it. The bug-report server received the report but rejected it (HTTP 503). This is likely a temporary server-side issue, not your connection.
 The report is at <REPORT> - email it to {{MAINTAINER_EMAIL}} instead.
 === edited file is what is sent
@@ -197,10 +213,11 @@ requests: 1
 bodies match the saved file: [False]
 slept: []
 How would you like to send it (edit the file first if you want)?
-  [1] Send to the maintainer now  (uploads the report - no GitHub account needed)
+  [1] Send to the maintainer now  (public: <n> characters in the issue - no GitHub account needed)
   [2] Email the maintainer  (opens your mail app, works anywhere)
   [3] I'll send it myself   (Discord / email to {{MAINTAINER_EMAIL}})
   [Enter] not now
+Sending <n> characters: <n> in the public issue. Report: <REPORT>
 Sent to the maintainer. Tracking issue: https://example.invalid/issues/42
 === save failed, upload from memory
 asked: ['  Pick a number']
@@ -209,10 +226,11 @@ requests: 1
 bodies match the saved file: [True]
 slept: []
 How would you like to send it (edit the file first if you want)?
-  [1] Send to the maintainer now  (uploads the report - no GitHub account needed)
+  [1] Send to the maintainer now  (public: <n> characters in the issue - no GitHub account needed)
   [2] Email the maintainer  (opens your mail app, works anywhere)
   [3] I'll send it myself   (Discord / email to {{MAINTAINER_EMAIL}})
   [Enter] not now
+Sending <n> characters: <n> in the public issue
 Sent to the maintainer. Tracking issue: https://example.invalid/issues/42
 === save failed, self
 asked: ['  Pick a number']
@@ -221,7 +239,7 @@ requests: 0
 bodies match the saved file: []
 slept: []
 How would you like to send it (edit the file first if you want)?
-  [1] Send to the maintainer now  (uploads the report - no GitHub account needed)
+  [1] Send to the maintainer now  (public: <n> characters in the issue - no GitHub account needed)
   [2] Email the maintainer  (opens your mail app, works anywhere)
   [3] I'll send it myself   (Discord / email to {{MAINTAINER_EMAIL}})
   [Enter] not now
