@@ -31,11 +31,13 @@ the chat path writes no trace of its own.
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
 
+from localm import debuglog
 from localm.debuglog import logger
 from localm.plugins.builtin.jobs.store import (TASK_KIND_SCOPES, Job, JobStore,
                                               RunStopped)
@@ -56,8 +58,24 @@ _SHELL_DOWNGRADE_REASON = (
     "key - simply rolled since this job was created)")
 
 
+_NO_MODEL = ("No model to run this job. Add one on the Models page, or with "
+             "'localm pull'.")
+
+
 class _Skipped(Exception):
     """A run that deliberately did nothing; its message is the run's output."""
+
+
+class _Explained:
+    """Marks a failure whose message is the whole sentence a person reads."""
+
+
+class JobError(_Explained, RuntimeError):
+    """A run that failed for a reason localm names."""
+
+
+class JobRefused(_Explained, PermissionError):
+    """A run localm refused or ended for lack of rights."""
 
 
 class _LiveRun:
@@ -89,7 +107,7 @@ class _LiveRun:
         """Raise PermissionError when the run was revoked, else RunStopped
         when it was stopped."""
         if self.revoked is not None:
-            raise PermissionError(f"{self.revoked}, so it was stopped")
+            raise JobRefused(f"{self.revoked}, so it was stopped")
         if self.stopped:
             raise RunStopped()
 
@@ -109,7 +127,7 @@ _LIVE_RUNS_LOCK = threading.Lock()
 _KEY_WATCH_INTERVAL_S = 5.0
 _key_watch_running = False
 
-_REVOKED_DURING_RUN = ("the key that created this job was revoked, expired or lost "
+_REVOKED_DURING_RUN = ("The key that created this job was revoked, expired or lost "
                        "the scope for this job while the job ran")
 
 
@@ -258,6 +276,20 @@ def _skip_memory_before_loading() -> None:
         raise _Skipped(f"memory synthesis skipped ({reason})")
 
 
+def _log_failure(job: Job, err: BaseException) -> None:
+    """Log a failed run: a line naming the job and the exception's type, and its
+    text as debug-log content, or a note that the text was withheld. A warning,
+    or for a failure localm explains (its result already says it), info."""
+    level = logging.INFO if isinstance(err, _Explained) else logging.WARNING
+    line, args = "jobs: job %s (%s) failed: %s", [job.id, job.task_kind, type(err).__name__]
+    if not debuglog.log_content("jobs: job %s failure cause: %s: %s", job.id,
+                                type(err).__name__, err, level=level):
+        line += " (%s)"
+        args.append("cause withheld in privacy mode" if debuglog.debug_enabled()
+                    else "cause withheld without a debug log")
+    logger.log(level, line, *args)
+
+
 def run_job(job: Job, *, engine=None) -> dict:
     """Run *job* and return a result record. Dispatches on task_kind and never
     raises.
@@ -293,7 +325,7 @@ def run_job(job: Job, *, engine=None) -> dict:
         refusal = _creator_refusal(job)
         if refusal:
             logger.warning("jobs: job %s was not run: %s", job.id, refusal)
-            raise PermissionError(refusal)
+            raise JobRefused(refusal)
         live = _register_live_run(job)
         if live is not None:
             finished = _track(job, live)
@@ -326,7 +358,7 @@ def run_job(job: Job, *, engine=None) -> dict:
         else:
             raise ValueError(f"unknown task_kind: {job.task_kind!r}")
         if live is not None and live.revoked is not None:
-            raise PermissionError(f"{live.revoked}, so its output was discarded")
+            raise JobRefused(f"{live.revoked}, so its output was discarded")
         if live is not None and live.stopped:
             raise RunStopped(output)
         record = _record("ok", output, None)
@@ -340,10 +372,16 @@ def run_job(job: Job, *, engine=None) -> dict:
     except (Exception, KeyboardInterrupt) as e:
         if live is not None and live.revoked is not None:
             if not isinstance(e, PermissionError):
-                e = PermissionError(f"{live.revoked}, so it was stopped ({type(e).__name__})")
+                # The type only: the text can hold the run's discarded output.
+                logger.warning("jobs: job %s ended on %s after its key was revoked",
+                               job.id, type(e).__name__)
+                e = JobRefused(f"{live.revoked}, so it was stopped")
         elif (isinstance(e, (RunStopped, KeyboardInterrupt))
                 or (live is not None and live.stopped)):
             return _record("stopped", getattr(e, "text", ""), None)
+        _log_failure(job, e)
+        if isinstance(e, _Explained):
+            return _record("error", "", str(e))
         return _record("error", "", f"{type(e).__name__}: {e}")
     finally:
         if live is not None:
@@ -439,8 +477,7 @@ def _run_chat(job: Job, *, engine=None) -> str:
     like any other generated artifact."""
     eng = engine
     if eng is None:
-        raise RuntimeError(
-            "no inference engine available (pass one, or register a model)")
+        raise JobError(_NO_MODEL)
     from localm.plugins.builtin.jobs import webtool
     # Pin for the WHOLE tool-calling loop (run_chat_with_web can drive several
     # rounds), not per-round.
@@ -489,7 +526,7 @@ def _served_engine(job: Job, live, *, notes: Optional[list] = None):
         from localm.model_manager import unregistered_model_error
         bad = unregistered_model_error(job.model)
         if bad:
-            raise RuntimeError(bad)
+            raise JobError(bad)
     required = []
     if job.task_kind == "chat":
         from localm.plugins.builtin.jobs.webtool import web_enabled
@@ -532,17 +569,18 @@ def _served_engine(job: Job, live, *, notes: Optional[list] = None):
             logger.info("jobs: %s", refused)
             if notes is not None:
                 notes.append(refused)
-            last_error = RuntimeError(refused)
+            last_error = JobError(refused)
             continue
         except Exception as e:
             detail = getattr(e, "detail", None) or str(e)
-            last_error = RuntimeError(f"could not load {name}: {detail}")
+            last_error = JobError(f"Could not load {name}: {detail}")
             if job.model:
                 raise last_error from e
             logger.warning("jobs: %s", last_error)
     if live is not None:
         return live
-    raise last_error or RuntimeError("no model could be loaded for this job")
+    raise last_error or JobError(
+        "No model could be loaded for this job. Check the model on the Models page.")
 
 
 def _peer_served_engine(route):
@@ -556,11 +594,11 @@ def _peer_served_engine(route):
     try:
         peer_routing.ensure_peer_keeps_mode(route.safe_dict(), route.api_key, mode)
     except peer_routing.PeerUnreachable as e:
-        raise RuntimeError(
+        raise JobError(
             f"'{route.model}' is routed to the localm instance at {route.host}:"
             f"{route.port}, but {e}. Clear the route to run the job here.") from e
     except peer_routing.PeerWouldRecord as e:
-        raise RuntimeError(
+        raise JobError(
             f"'{route.model}' is routed to another localm instance, but {e}; this "
             f"localm records chat in {mode.value} mode, so the job was not sent "
             "there. Clear the route to run it here.") from e
@@ -645,7 +683,7 @@ def _load_engine(model: Optional[str]) -> tuple[Optional[object], bool]:
     # name is resolved.
     _bad = unregistered_model_error(name)
     if _bad:
-        raise RuntimeError(_bad)
+        raise JobError(_bad)
 
     _live = None
     try:
@@ -669,7 +707,9 @@ def _load_engine(model: Optional[str]) -> tuple[Optional[object], bool]:
         return None, False
     info = get_model_info(name)
     if info is None:
-        raise RuntimeError(f"model not found: {name}")
+        raise JobError(
+            f"The model '{name}' was not found. Add it again on the Models page, or "
+            "remove this job and add it with another model.")
     model_path, display_hint = info
     eng = Engine(str(model_path), display_name=(name if model else display_hint))
     eng.preflight()
@@ -712,8 +752,7 @@ def _run_memory(job: Job, *, engine=None) -> str:
     synthesize_memory = memory.synthesize_memory
     eng = engine
     if eng is None:
-        raise RuntimeError(
-            "no inference engine available (pass one, or register a model)")
+        raise JobError(_NO_MODEL)
 
     from localm.inference.background_generation import (
         BackgroundYield, background_complete)
@@ -743,8 +782,8 @@ def _run_memory(job: Job, *, engine=None) -> str:
     if result.get("status") == "skipped":
         raise _Skipped(f"memory synthesis skipped ({result.get('reason')})")
     if result.get("status") == "error":
-        raise RuntimeError("memory synthesis failed: "
-                           + memory._model_failed_detail(result))
+        raise JobError("Memory synthesis failed: "
+                       + memory._model_failed_detail(result))
     # A contradiction to a saved (user-typed) fact waits as a suggested correction to
     # review in the memory panel, never silently applied or dropped. Reports the TOTAL
     # pending, not just this run's new ones.
@@ -816,20 +855,21 @@ def _run_rag(job: Job) -> str:
 
     name = (job.collection or "").strip()
     if not name:
-        raise RuntimeError("this rag job has no collection configured")
+        raise JobError("This rag job has no collection. Remove it and add it again with one.")
     coll = Collection(name)
     if not coll.exists():
-        raise RuntimeError(f"no such collection: {name}")
+        raise JobError(f"There is no collection '{name}'. Create it on the Knowledge page, "
+                       "or remove this job.")
     key_roots = _creator_rag_roots(job)
     if key_roots is None:
-        raise PermissionError(
-            "the key that created this job could not be re-confirmed at run "
+        raise JobRefused(
+            "The key that created this job could not be re-confirmed at run "
             "time, so the job was not run")
     if key_roots and not Collection.confined_to(name, key_roots):
         logger.warning("jobs: job %s was not run: its key's RAG folders do not "
                        "cover collection %s", job.id, name)
-        raise PermissionError(
-            f"the key that created this job is confined to RAG folders that do "
+        raise JobRefused(
+            f"The key that created this job is confined to RAG folders that do "
             f"not cover every document in '{name}', so the job was not run")
     if not coll.roots() and not coll.documents():
         return (f"'{name}' has nothing to re-sync: no indexed folders and no "
@@ -856,12 +896,12 @@ def _run_rag(job: Job) -> str:
         # collection. The scheduled tick waits a bounded time and then stands down,
         # recorded as an error rather than a quiet success. The next tick re-walks the
         # same folders.
-        raise RuntimeError(f"{e} The next scheduled run will pick this up.") from e
+        raise JobError(f"{e} The next scheduled run will pick this up.") from e
     skipped = result["unavailable_roots"] + result["blocked_roots"]
     if result["roots"] and len(skipped) >= len(result["roots"]):
         why = "; ".join(f"{r['root']}: {r['reason']}" for r in skipped[:5])
-        raise RuntimeError(
-            f"nothing was synced: every indexed folder of '{name}' was "
+        raise JobError(
+            f"Nothing was synced: every indexed folder of '{name}' was "
             f"skipped, so nothing under it was indexed or flagged ({why}).")
     return _format_rag_result(name, result, lines,
                               embedded=embed_fn is not None,
@@ -1019,13 +1059,13 @@ def _creator_refusal(job: Job) -> Optional[str]:
     from localm.auth import scopes_for_key_hash
     held = scopes_for_key_hash(job.owner)
     if held is None:
-        return ("the key that created this job could not be re-confirmed at "
+        return ("The key that created this job could not be re-confirmed at "
                 "run time (it may have been revoked or expired, or - if it was "
                 "the owner key - simply rolled since; run or edit the job as the "
                 "owner to repair it), so the job was not run")
     required = TASK_KIND_SCOPES.get(job.task_kind)
     if required is not None and not S.grants(held, required):
-        return (f"the key that created this job no longer holds the "
+        return (f"The key that created this job no longer holds the "
                 f"{required!r} scope, so the job was not run")
     return None
 
@@ -1106,7 +1146,7 @@ def _project_mode_error(cwd: Path) -> Optional[str]:
         parse_mode(str(pmode))
     except ValueError as e:
         where = find_project_config(cwd) or cwd
-        return (f"the project config {where} sets an invalid mode: {e}. Fix it "
+        return (f"The project config {where} sets an invalid mode: {e}. Fix it "
                 "so the job runs with the mode the project asks for.")
     return None
 
@@ -1129,7 +1169,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
     # .resolve() below dial SMB and auto-authenticate for a UNC target on Windows.
     _bad_cwd = cwd_unc_error(job.cwd)
     if _bad_cwd:
-        raise RuntimeError(_bad_cwd)
+        raise JobError(_bad_cwd)
 
     # WHO chose this cwd, not just what SHAPE it is. cwd_unc_error above rejects
     # UNC/device syntax for everyone and says nothing about authority. As in the coder
@@ -1147,7 +1187,9 @@ def _run_coder(job: Job, *, engine=None) -> str:
 
     cwd = Path(job_cwd or ".").expanduser()
     if not cwd.is_dir():
-        raise RuntimeError(f"coder cwd is not a directory: {job_cwd}")
+        raise JobError(
+            f"The working folder of this job does not exist or is not a folder: {job_cwd}. "
+            "Create it, or remove this job and add it with another one.")
     if cwd_confined and requested and Path(requested).expanduser() != cwd:
         # Never a silent degrade: the job asked to run somewhere it is not allowed to,
         # so the substitution is logged and carried in the job's own output.
@@ -1163,7 +1205,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
     # the one-shot coder runner refuses it.
     _bad_mode = _project_mode_error(cwd)
     if _bad_mode:
-        raise RuntimeError(_bad_mode)
+        raise JobError(_bad_mode)
     mode = effective_unattended_mode("coder", cwd=cwd)
 
     # Safe-by-default: an unattended scheduled run has nobody to approve a destructive
@@ -1215,7 +1257,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
                 raise RunStopped()
             out = (agent.run_task(job.prompt) or "").strip()
         except requests.exceptions.ConnectionError as e:
-            raise RuntimeError(
+            raise JobError(
                 "A coder job runs through a localm server and none answered. "
                 "Start one for this folder ('localm serve' or 'localm gui') "
                 "and run the job again.") from e
@@ -1248,7 +1290,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
         denied = tuple(getattr(agent, "denied_unconfirmed", ()))
         if denied or getattr(agent, "last_run_ok", True) is False:
             from localm.plugins.coder.runner import describe_denied
-            raise RuntimeError("The coder run did not finish its task.\n\n" + "\n\n".join(
+            raise JobError("The coder run did not finish its task.\n\n" + "\n\n".join(
                 part for part in (out, describe_denied(denied)) if part))
         return out
     finally:

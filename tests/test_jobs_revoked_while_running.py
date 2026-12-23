@@ -7,12 +7,13 @@ nothing on purpose is recorded as skipped, not ok."""
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 
 import pytest
 
-from localm import auth
+from localm import auth, debuglog
 from localm.plugins.builtin.jobs import runner
 from localm.plugins.builtin.jobs.store import Job
 
@@ -48,7 +49,7 @@ def test_a_revoke_in_this_process_discards_the_running_jobs_output(revocable, mo
 
 
 def test_a_revoked_run_that_ends_in_an_error_keeps_none_of_its_output(
-        revocable, monkeypatch, tmp_path):
+        revocable, monkeypatch, tmp_path, caplog):
     job = Job(name="j", task_kind="coder", prompt="p", schedule_kind="interval",
               schedule=60, owner="k" * 64, cwd=str(tmp_path))
 
@@ -57,10 +58,15 @@ def test_a_revoked_run_that_ends_in_an_error_keeps_none_of_its_output(
         raise RuntimeError("The coder run did not finish its task.\n\nnotes of the owner")
 
     monkeypatch.setattr(runner, "_run_coder", coder)
-    out = runner.run_job(job)
+    monkeypatch.setattr(debuglog, "debug_content_enabled", lambda: True)
+    with caplog.at_level(logging.DEBUG):
+        out = runner.run_job(job)
     assert out["status"] == "error" and out["output"] == ""
-    assert "revoked" in out["error"] and "RuntimeError" in out["error"]
+    assert "revoked" in out["error"] and "RuntimeError" not in out["error"]
     assert "notes of the owner" not in str(out)
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "ended on RuntimeError after its key was revoked" in logged
+    assert "notes of the owner" not in logged
 
 
 def test_another_keys_revoke_leaves_the_run_alone(revocable, monkeypatch):
