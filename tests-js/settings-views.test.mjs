@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadAppWithPages, runScript } from "./harness.mjs";
 
+const HELP_NOT_SAVED = /The explanations changed on this page, but the choice could not be saved\./;
 const CSS = readFileSync(new URL("../localm/plugins/gui/static/style.css", import.meta.url), "utf-8");
 
 // The Basic | Advanced | Custom views of the Settings page, driven through the real
@@ -38,7 +39,8 @@ function fields(view, custom, help = "full") {
 
 const MEDIA = { plugins: ["image", "music"].map((plugin) => ({
   plugin, label: plugin,
-  fields: [{ key: "native_steps", widget: "text", label: "Steps", help: "", value: "", is_override: false }],
+  fields: ["native_steps", "native_cfg"].map((key) => (
+    { key, widget: "text", label: key, help: "", value: "", is_override: false })),
 })) };
 
 let PATCHES = [];
@@ -56,7 +58,13 @@ function makeFetch(page) {
       return answer;
     }
     if (url === "/v1/config" && method === "PATCH") {
-      PATCHES.push(JSON.parse(opts.body));
+      const sent = JSON.parse(opts.body);
+      PATCHES.push(sent);
+      if (patchStatus < 400 && "settings_view" in sent) {
+        page.view = sent.settings_view;
+        page.custom = sent.settings_custom;
+      }
+      if (patchStatus < 400 && "settings_help" in sent) page.help = sent.settings_help;
       return json({}, patchStatus);
     }
     if (url === "/v1/media/config") return json(MEDIA);
@@ -69,6 +77,10 @@ function makeFetch(page) {
     return json({ models: [], active: "", conversations: [], plugins: [] });
   };
 }
+
+/** The cards of the page a person sees: active ones that are offered to this user. */
+const cards = (doc) => [...doc.querySelectorAll("#settings-content .settings-section.active")]
+  .filter((n) => !n.hidden && !n.classList.contains("sec-hidden"));
 
 async function drain(times = 12) {
   for (let i = 0; i < times; i++) await new Promise((r) => setTimeout(r, 0));
@@ -111,7 +123,11 @@ async function setup(opts = {}) {
     input.dispatchEvent(new win.Event("input", { bubbles: true }));
     return input;
   };
-  return { win, doc, $, item, shown, press, group, groups, search, edit };
+  const explain = (length) => {
+    $("settings-help").value = length;
+    $("settings-help").dispatchEvent(new win.Event("change", { bubbles: true }));
+  };
+  return { win, doc, $, item, shown, press, group, groups, search, edit, explain };
 }
 
 test("every setting of the page has a name of its own", async () => {
@@ -169,7 +185,7 @@ test("the number of further settings is the number that Advanced adds", async ()
 
 test("dictation is in Basic only while its plugin is active", async () => {
   const off = await setup({ view: "basic" });
-  assert.equal(off.shown("f:voice_stt_language"), false);
+  assert.ok(off.item("f:voice_stt_language").classList.contains("view-hidden"));
 
   const on = await setup({ view: "basic",
     plugins: [{ name: "voice", active: true, installed: true, enabled: true }] });
@@ -196,17 +212,22 @@ test("switching the view stores it on the server and changes no setting", async 
 });
 
 test("a view that could not be saved is said, and stays on the page", async () => {
-  const { press, shown, doc } = await setup({ view: "basic", patchStatus: 500 });
+  const { press, shown, $, explain } = await setup({ view: "basic", patchStatus: 500 });
 
   press("advanced");
   await drain();
   assert.ok(shown("f:n_ctx"));
-  assert.match(doc.body.textContent, /could not be saved/);
+  assert.match($("toast").textContent, /The view changed on this page, but it could not be saved/);
+  explain("off");
+  await drain();
+  assert.match($("toast").textContent, HELP_NOT_SAVED);
+  assert.equal($("settings-help").value, "off");
 });
 
 test("a caller who may not store it keeps the view in this browser", async () => {
   const first = await setup({});
   first.press("basic");
+  first.explain("short");
   await drain();
   assert.deepEqual(PATCHES, []);
   const kept = first.win.localStorage.getItem("localm.settingsView");
@@ -214,6 +235,7 @@ test("a caller who may not store it keeps the view in this browser", async () =>
   const again = await setup({ seedLocalStorage: { "localm.settingsView": kept } });
   assert.equal(again.shown("f:n_ctx"), false);
   assert.ok(again.shown("f:temperature"));
+  assert.equal(again.$("settings-help").value, "short");
 });
 
 test("a search finds every setting in every view and marks what is outside it", async () => {
@@ -295,7 +317,7 @@ test("Custom without a tick says what to do and can start from Basic", async () 
   press("custom");
   assert.match($("settings-view-note").textContent, /Nothing chosen yet/);
   assert.equal(shown("f:temperature"), false);
-  assert.equal(doc.querySelectorAll("#settings-content .settings-section.active").length, 0,
+  assert.equal(cards(doc).length, 0,
     "no card is left without its settings");
   assert.equal($("settings-view-foot").hidden, true);
   $("settings-view-note").querySelector("button").click();
@@ -314,7 +336,7 @@ test("Edit shows every setting with a tick box, locked, and Done stores the tick
   assert.ok(shown("f:n_ctx") && shown("f:binary_dir"));
   const tick = item("f:n_ctx").querySelector(":scope > .view-tick");
   assert.equal(tick.checked, false);
-  assert.equal(tick.getAttribute("aria-label"), "Show n ctx in Custom");
+  assert.equal(tick.getAttribute("aria-label"), "Show Context window (initial) in Custom");
   const input = item("f:n_ctx").querySelector("[data-key]");
   assert.ok(input.closest("[inert]"), "the setting is locked");
 
@@ -342,7 +364,9 @@ test("Custom puts its sections on one page in the order of the row", async () =>
   const { doc, groups, $, win } = await setup({ view: "custom",
     custom: ["r:language", "f:n_ctx", "r:perf-pinned-models", "f:net_mode", "m:image:native_steps"] });
 
-  const order = [...doc.querySelectorAll("#settings-content .settings-view-group, #settings-content .settings-section.active")]
+  const seen = cards(doc);
+  const order = [...doc.querySelectorAll("#settings-content .settings-view-group, #settings-content .settings-section")]
+    .filter((n) => n.classList.contains("settings-view-group") || seen.includes(n))
     .map((n) => n.classList.contains("settings-view-group") ? n.dataset.group.toUpperCase() : n.dataset.group);
   assert.deepEqual(order,
     ["MODEL", "model", "model", "SERVER", "server", "MEDIA", "media", "SYSTEM", "system"]);
@@ -354,8 +378,7 @@ test("Custom puts its sections on one page in the order of the row", async () =>
   runScript(win, "refreshSettingsPage();");
   await drain(30);
   assert.ok($("sec-appearance") && $("sec-performance") && $("sec-logs"));
-  const again = [...doc.querySelectorAll("#settings-content .settings-section.active")].map((n) => n.dataset.group);
-  assert.deepEqual(again, ["model", "model", "server", "media", "system"]);
+  assert.deepEqual(cards(doc).map((n) => n.dataset.group), ["model", "model", "server", "media", "system"]);
 });
 
 test("a page that could not be loaded keeps the cards of index.html", async () => {
@@ -374,6 +397,7 @@ test("saving one media box keeps the view", async () => {
   item("m:image:native_steps").closest(".media-subsection").querySelector(".media-save").click();
   await drain(30);
   assert.ok(shown("m:image:native_steps"));
+  assert.equal(shown("m:image:native_cfg"), false, "the box is drawn again in the view");
   assert.equal(shown("m:music:native_steps"), false);
 });
 
@@ -421,7 +445,7 @@ function withStyles(doc) {
 }
 
 test("explanations show in full, as one line, or not at all", async () => {
-  const { doc, item, $, win } = await setup({ view: "advanced", help: "short" });
+  const { doc, item, $, explain } = await setup({ view: "advanced", help: "short" });
   const visible = withStyles(doc);
   const full = item("f:temperature").querySelector(".setting-help");
   const short = item("f:temperature").querySelector(".setting-short");
@@ -440,13 +464,10 @@ test("explanations show in full, as one line, or not at all", async () => {
   more.click();
   assert.deepEqual(look(), [false, true]);
 
-  const choose = (v) => {
-    $("settings-help").value = v;
-    $("settings-help").dispatchEvent(new win.Event("change", { bubbles: true }));
-  };
-  choose("off");
+  explain("off");
   assert.deepEqual(look(), [false, false]);
-  choose("full");
+  await drain();
+  explain("full");
   assert.deepEqual(look(), [true, false]);
   await drain();
   assert.deepEqual(PATCHES, [{ settings_help: "off" }, { settings_help: "full" }]);
@@ -457,11 +478,14 @@ test("the search finds a setting by its full text at every length", async () => 
     const { shown, search, item } = await setup({ view: "basic", help });
     search("randomness of replies");
     assert.ok(shown("f:temperature"), help);
-    search("more creative");
-    assert.ok(shown("f:temperature"), `${help}: the short text counts too`);
+    search("remembers at first");
+    assert.ok(shown("f:n_ctx"), `${help}: the short text counts too`);
     item("f:temperature").querySelector(".setting-help-more").click();
     search("less");
     assert.equal(shown("f:temperature"), false, "the button is not part of the text");
+    item("f:n_ctx").querySelector(".setting-help").hidden = true;
+    search("remembers at first");
+    assert.equal(shown("f:n_ctx"), false, "nor is the short form of a withdrawn text");
   }
 });
 
@@ -546,12 +570,15 @@ test("the view can be chosen only once the stored one is known", async () => {
   let open;
   schemaGate.wait = new Promise((r) => { open = r; });
   const { press, shown, $ } = await setup({ view: "custom", custom: ["f:mode"], schemaGate });
+  assert.ok($("settings-help").disabled, "nor can the length of the explanations");
   press("basic");
   await drain();
   open();
   await drain(30);
+  assert.equal($("settings-help").disabled, false);
   assert.deepEqual(PATCHES, [], "the stored ticks were not overwritten");
-  assert.equal($("settings-views").querySelector('[aria-pressed="true"]').dataset.view, "custom");
+  assert.equal($("settings-views").querySelector('[data-view="custom"]').getAttribute("aria-pressed"), "true",
+    "the stored view is in force");
   assert.ok(shown("f:mode"));
   press("basic");
   await drain();

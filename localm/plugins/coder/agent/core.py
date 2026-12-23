@@ -952,6 +952,9 @@ class Agent(
         if self._inherited_skill_tools is not None:
             self._apply_inherited_skill_toolset()
         self._rebuild_system_prompt()
+        record = self.__dict__.get("_provider_rec")
+        if record is not None:
+            record.invalidate()
         backend: Any = self.backend
         if getattr(backend, "native_tools", False):
             backend.set_tools(self._native_tool_defs())
@@ -1434,6 +1437,24 @@ class Agent(
         self._stop_requested = True
 
     detached = False
+
+    _stream_unseen = False
+
+    @property
+    def stream_unseen(self) -> bool:
+        """True when a reply nobody sees is still streamed, so a stop or a
+        cancel ends it between two tokens. A sub-agent of such an agent answers
+        True too."""
+        agent = self
+        while agent is not None:
+            if agent._stream_unseen:
+                return True
+            agent = getattr(agent, "parent", None)
+        return False
+
+    @stream_unseen.setter
+    def stream_unseen(self, value: bool) -> None:
+        self._stream_unseen = bool(value)
 
     # Class defaults, used by an Agent built without __init__.
     _asks_open = 0

@@ -346,13 +346,13 @@ def _caller_identity(request: Request) -> tuple[bool, str | None, str | None]:
     sha256 of the keystore key the request presented (bearer or session
     cookie), None for the owner key, open mode and no key. The keystore is read
     once for *key_hash*. Fails closed: raises HTTPException 503 when the
-    keystore cannot be read, and 401 when a non-owner caller's key is not a
-    live keystore key, so nothing is started or opened under a key whose revoke
+    keystore cannot be read, and 401 when the presented keystore key is not a
+    live one, so nothing is started or opened under a key whose revoke
     could not reach it."""
     from localm import auth
-    from localm.inference.http_server import principal_id
+    from localm.inference.http_server import principal_id, request_is_open
     is_owner, principal = _principal_from_request(request)
-    if not auth.any_key_configured():
+    if request_is_open(request):
         return is_owner, principal, None
     if is_owner and _presents_owner_key(request):
         return True, None, None
@@ -364,9 +364,9 @@ def _caller_identity(request: Request) -> tuple[bool, str | None, str | None]:
     live = auth.key_hash_live_checked(presented)
     if live is None:
         raise HTTPException(503, "The keystore could not be read; try again.")
-    if not is_owner and not live:
+    if not live:
         raise HTTPException(401, "The key of this request is not live.")
-    return is_owner, principal, (presented if live else None)
+    return is_owner, principal, presented
 
 
 def _get_session(request: Request, session_id: str):

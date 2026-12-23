@@ -13,6 +13,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from rich.markup import escape
 
+from localm import typedtext
 from localm.config import config_key_stored, load_config
 from localm.console import console
 from localm.debuglog import logger
@@ -1416,7 +1417,10 @@ class Engine:
         # tags, and similar) once here, so every backend inherits it. The GGUF
         # backend also scrubs internally and scrub_stream is idempotent; the HF
         # backend relies on this pass alone.
-        return scrub_stream(self._backend.chat_stream(
+        typedtext.hand_fields(messages)
+        if raw_prompt is not None:
+            typedtext.hand(raw_prompt)
+        return typedtext.remembering_reply(scrub_stream(self._backend.chat_stream(
             messages,
             max_tokens=max_tokens if max_tokens is not None else cfg["max_tokens"],
             temperature=temperature,
@@ -1429,7 +1433,7 @@ class Engine:
             seed=seed,
             on_status=on_status,
             **extra,
-        ))
+        )))
 
     def __enter__(self) -> Engine:
         self.load()

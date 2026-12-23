@@ -248,13 +248,18 @@ def test_the_confinement_is_surfaced_not_silent(home, tmp_path, monkeypatch,
     victim.mkdir()
     auth.set_api_key(KEY_ONE)
     _created, job = _scoped_job(auth, victim, [JOBS, S.CODER])
+    job.name, job.allow_shell = "Zqx vandermeulen harvest", True
+    monkeypatch.setattr(runner, "_shell_still_authorized", lambda _job: False)
 
     with caplog.at_level("WARNING"):
         result = runner.run_job(job, engine=None)
 
     assert result["status"] == "ok"          # confined, not failed
     assert "working directory" in result["output"].lower()
-    assert any("working directory" in r.message.lower() for r in caplog.records)
+    logged = [r.getMessage() for r in caplog.records]
+    assert any("working directory" in m.lower() and job.id in m for m in logged)
+    assert any("RESTRICTED" in m and job.id in m for m in logged)
+    assert not any("Zqx" in m for m in logged), logged
 
 
 def test_a_coder_full_keys_job_keeps_its_directory(home, tmp_path, monkeypatch):

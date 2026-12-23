@@ -902,6 +902,11 @@ class _LoopMixin:
         def plan_mode(self) -> bool: ...
 
         def _add_user_with_plan_note(self, content) -> None: ...
+
+        # Set by Agent (core.py) through _ContextMixin.
+        def _begin_provider_batch(self, calls: list) -> list: ...
+        def _answer_provider_batch(self, asked: list, combined: str, blocks: list) -> None: ...
+        def _after_provider_call(self) -> None: ...
         def _end_plan_autorun(self) -> None: ...
 
         # Set by Agent (core.py) through _ExecutionMixin.
@@ -1382,6 +1387,7 @@ class _LoopMixin:
                 self._reply_usage = {}
                 try:
                     response = self._call_llm(messages, interactive=interactive)
+                    self._after_provider_call()
                     self._shown_messages = [*messages,
                                             {"role": "assistant", "content": response}]
                 except (CoderServerError, ContextCapacityExceededError) as e:
@@ -1504,6 +1510,7 @@ class _LoopMixin:
 
                 # Execute tools - run non-destructive batches in parallel
                 writes_before = self._write_total()
+                asked = self._begin_provider_batch(calls)
                 try:
                     result_blocks = self._execute_tools(calls, interactive=interactive)
                 finally:
@@ -1673,6 +1680,7 @@ class _LoopMixin:
                 # outputs when the context is filling up
                 result_blocks = self._compress_results(result_blocks)
                 combined = compose_join("\n\n", result_blocks)
+                self._answer_provider_batch(asked, combined, result_blocks)
                 self._add_user(combined)
 
                 if breaker_msg is not None:
@@ -4269,9 +4277,14 @@ class _LoopMixin:
                 agent._untrusted_in_context = True
                 agent = getattr(agent, "parent", None)
         if not getattr(self, "_untrusted_provenance", True):
-            return result.to_xml(call.name)
-        untrusted = is_untrusted_tool(call.name, TOOL_REGISTRY.get(call.name), result)
-        return build_result_block(call.name, result, untrusted)
+            block = result.to_xml(call.name)
+        else:
+            untrusted = is_untrusted_tool(call.name, TOOL_REGISTRY.get(call.name), result)
+            block = build_result_block(call.name, result, untrusted)
+        record = self.__dict__.get("_provider_rec")
+        if record is not None:
+            record.finished(call.name, call.args, str(block))
+        return block
 
     def _stopped_text(self) -> str:
         """The final response of a run that stopped before finishing."""

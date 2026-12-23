@@ -1111,9 +1111,9 @@ def test_caller_can_allow_shell_owner_or_coder_full(monkeypatch):
     import localm.inference.http_server as hs
     monkeypatch.setattr(auth, "any_key_configured", lambda: True)
     monkeypatch.setattr(hs, "_request_token", lambda request: ("tok", "header"))
-    monkeypatch.setattr(auth, "verify", lambda t: {"admin"})
+    monkeypatch.setattr(auth, "key_grant", lambda t: auth.KeyGrant({"admin"}, "none", []))
     assert plug._caller_can_allow_shell(_req()) is True
-    monkeypatch.setattr(auth, "verify", lambda t: {"coder:full"})
+    monkeypatch.setattr(auth, "key_grant", lambda t: auth.KeyGrant({"coder:full"}, "none", []))
     assert plug._caller_can_allow_shell(_req()) is True
 
 
@@ -1124,7 +1124,8 @@ def test_caller_cannot_allow_shell_when_not_owner(monkeypatch):
     monkeypatch.setattr(auth, "any_key_configured", lambda: True)
     monkeypatch.setattr(hs, "_request_token", lambda request: ("tok", "header"))
     # A plain jobs/coder key (no admin, no coder:full) cannot opt into shell.
-    monkeypatch.setattr(auth, "verify", lambda t: {"jobs", "coder"})
+    monkeypatch.setattr(auth, "key_grant",
+                        lambda t: auth.KeyGrant({"jobs", "coder"}, "none", []))
     assert plug._caller_can_allow_shell(_req()) is False
     # No presented token at all -> denied.
     monkeypatch.setattr(hs, "_request_token", lambda request: (None, None))

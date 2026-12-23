@@ -44,6 +44,7 @@ import queue as _queue
 import time
 from typing import Any, cast
 
+from localm import typedtext
 from localm.inference.backends.base import (
     PretokenizerUnsafeInputError, RerankInputError)
 
@@ -216,6 +217,7 @@ def _runner_main(req_q, resp_q, crash_trace_path=None) -> None:
             return
         name = cmd[0]
         payload = cmd[1] if len(cmd) > 1 else None
+        typedtext.hand_command(cmd)
 
         fault = os.environ.get(_FAULT_ENV)
         if fault:

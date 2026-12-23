@@ -399,11 +399,11 @@ test("video: the workflow file's inputs show while ComfyUI has not answered, the
   const mount = doc.querySelector("#video-workflow-fields");
   assert.deepEqual(loaderIds(doc, "video"), ["30"]);
   assert.equal(doc.querySelector("#video-end-image").disabled, false);
-  assert.doesNotMatch(mount.textContent, /Start ComfyUI/, "ComfyUI has not been found missing yet");
+  assert.doesNotMatch(mount.textContent, /does not answer/, "ComfyUI has not been found missing yet");
   mount.querySelector('[data-wf-loader="30"]').value = "style.png";
   live.release(ok({ ...structuredClone(UPLOADED), fields: null, reachable: false }));
   await drain();
-  assert.match(mount.textContent, /Start ComfyUI/);
+  assert.match(mount.textContent, /not running or does not answer/);
   assert.equal(mount.querySelector('[data-wf-loader="30"]').value, "style.png", "typed text stays");
 });
 
@@ -519,7 +519,7 @@ test("video: a changed workflow takes its own values", async () => {
 const UNKNOWN = { ...FROM_FILE, roles: { start_image: true, end_image: null } };
 
 for (const [name, live, said] of [
-  ["ComfyUI is not there", () => ok(structuredClone(UNKNOWN)), /Start ComfyUI to see whether/],
+  ["ComfyUI is not there", () => ok(structuredClone(UNKNOWN)), /not running or does not answer, so it is unknown whether/],
   ["the ComfyUI read fails", () => failed(504, "timed out"), /Could not check/],
 ]) {
   test(`video: an end image role the file cannot show leaves the field on when ${name}`, async () => {

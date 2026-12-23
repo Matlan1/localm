@@ -77,13 +77,12 @@ def _holds_full_status_credential(request: Request) -> bool:
     granting ``models:read``. Blocking (a key check can take the keystore
     lock)."""
     from localm import scopes
-    from localm.auth import any_key_configured
     if _presents_attach_token(request):
         return True
     presented, source = _hs._request_token(request)
     if source != "header" or not presented:
         return False
-    return any_key_configured() and _hs.caller_grants(request, scopes.MODELS_READ)
+    return not _hs.request_is_open(request) and _hs.caller_grants(request, scopes.MODELS_READ)
 
 
 def _own_port(coord: dict) -> Optional[int]:
