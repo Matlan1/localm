@@ -13,7 +13,7 @@ from typing import Optional
 from localm.bugreport._common import console, MAINTAINER_EMAIL
 from localm.console import markup_safe
 from localm.bugreport.errors import LocalmError, RateLimitedError
-from localm.bugreport.assembly import build_sections, render_report
+from localm.bugreport.assembly import _strip_report_footer, build_sections, render_report
 from localm.bugreport.persistence import split_for_upload, upload_saved_report
 from localm.bugreport.attachments import (
     AttachmentRefused, load_files, file_lines, sidecar_dir, strip_file_lines)
@@ -233,7 +233,7 @@ def _lengths(path: Optional[Path], body: str) -> tuple:
     """``(issue characters, characters that go as files, names of those files)``
     of the report *body* saved at *path*."""
     issue_text, parts = split_for_upload(path, body)
-    issue = len(strip_file_lines(_br._strip_report_footer(issue_text)))
+    issue = len(strip_file_lines(_strip_report_footer(issue_text)))
     return (issue, sum(len(p.data.decode("utf-8", "replace")) for p in parts),
             [p.name for p in parts])
 

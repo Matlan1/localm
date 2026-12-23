@@ -308,10 +308,12 @@ def test_the_whole_send_has_one_deadline_and_nothing_is_filed_after_it(monkeypat
     assert all(c[0] != URL for c in s.calls), "phase 2 was never sent"
 
 
-def test_each_request_gets_the_time_left_and_never_more_than_the_socket_timeout():
+def test_each_request_of_a_send_with_files_gets_the_time_left_of_its_budget():
     s = Server()
-    _send(s, [_pic()])
-    assert all(0 < c[3] <= 15.0 for c in s.calls)
+    pic = _pic()
+    _send(s, [pic])
+    budget = transport.send_budget_s([pic])
+    assert all(15.0 < c[3] <= budget for c in s.posts(""))
 
 
 def test_the_send_budget_arithmetic():
@@ -987,7 +989,7 @@ def test_the_menu_names_the_pictures_the_send_choice_uploads(monkeypatch, capsys
     monkeypatch.setattr(bugreport, "upload_report", lambda *a, **k: sent.append(k["attachments"]) or {"url": None})
     consent.offer_to_send("froze", path, "", prompt=lambda _t: "1")
     shown = " ".join(capsys.readouterr().out.split())
-    assert "uploads the report and its 1 file: shot.png" in shown
+    assert "characters in the issue and your 1 file: shot.png" in shown
     assert "Uploading 1 file with the report" in shown and "shot.png" in shown
     assert len(sent) == 1 and len(sent[0]) == 1
 

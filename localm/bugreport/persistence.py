@@ -454,6 +454,7 @@ def save_user_report(description: str = "", *, summary: str = "",
                 logger.warning("bug report: the files could not be saved: %s", e)
                 try:
                     path.unlink()
+                    _layout_path(path).unlink(missing_ok=True)
                 except OSError as gone:
                     logger.warning("bug report: the report without its files could not be removed: %s", gone)
                 return None
