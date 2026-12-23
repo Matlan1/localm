@@ -942,8 +942,10 @@ class SpeechSynthesizer:
         if n_gpu_layers >= 99:
             from ._structs import set_use_mmap
             set_use_mmap(mp, False)
-        from localm.discover import apply_main_gpu
-        if main_gpu is not None:
+        from localm.discover import apply_main_gpu, apply_no_gpu
+        if n_gpu_layers == 0:
+            _devices_keepalive = apply_no_gpu(mp)
+        elif main_gpu is not None:
             apply_main_gpu(mp, slot=main_gpu)
         else:
             apply_main_gpu(mp)

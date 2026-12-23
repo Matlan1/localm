@@ -168,6 +168,50 @@ def test_a_zero_layer_embedder_hides_the_gpu_from_its_worker(
     assert embedder._runner.loaded_params["cpu_only"] is cpu_only
 
 
+def _refusing_api(seen):
+    """A mocked llama.cpp API that records the model load's device list and then
+    fails the load, so nothing past the model parameters runs."""
+    api = _mock_api(seen)
+    record = api.llama_model_load_from_file.side_effect
+
+    def load(path, mp):
+        record(path, mp)
+        return None
+    api.llama_model_load_from_file.side_effect = load
+    return api
+
+
+@pytest.mark.parametrize("n_gpu_layers,devices", [(0, [None]), (5, None), (99, None)])
+def test_a_zero_layer_embedding_model_gets_no_gpu_device(n_gpu_layers, devices):
+    from localm.inference.backends import llamacpp
+    from localm.inference.embedder import GGUFEmbedder
+    seen = {}
+    api = _refusing_api(seen)
+    with patch.object(llamacpp, "_api", api), \
+            patch("localm.discover.apply_main_gpu") as main, \
+            patch("localm.discover.apply_gpu_split", return_value=None) as split, \
+            pytest.raises(RuntimeError, match="failed to load embedding model"):
+        GGUFEmbedder("e.gguf", n_gpu_layers=n_gpu_layers)
+    assert seen["devices"] == devices
+    assert main.called is split.called is (n_gpu_layers != 0)
+
+
+@pytest.mark.parametrize("n_gpu_layers,devices", [(0, [None]), (5, None), (99, None)])
+def test_a_zero_layer_speech_model_gets_no_gpu_device(n_gpu_layers, devices):
+    from localm.inference.backends.llamacpp import _loader, mtmd_gen
+    seen = {}
+    api = _refusing_api(seen)
+    with patch.object(mtmd_gen, "api", api), \
+            patch.object(mtmd_gen, "bind_generation_api"), \
+            patch.object(mtmd_mod, "_load_lib"), \
+            patch.object(_loader, "runtime_binary_dir", return_value=None), \
+            patch("localm.discover.apply_main_gpu") as main, \
+            pytest.raises(mtmd_gen.SpeechUnavailable, match="could not load"):
+        mtmd_gen.SpeechSynthesizer("s.gguf", "mm.gguf", n_gpu_layers=n_gpu_layers)
+    assert seen["devices"] == devices
+    assert main.called is (n_gpu_layers != 0)
+
+
 _GPU_VARS = ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
 
 

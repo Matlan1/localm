@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 from collections.abc import Sequence
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 from localm.debuglog import logger
 
@@ -4252,6 +4252,19 @@ def _single_mapping_index(mapping: dict) -> Optional[int]:
                        "llama.cpp's default split", mapping)
         return None
     return idx
+
+
+def apply_no_gpu(mp) -> Any:
+    """Give *mp* an empty llama.cpp device list, so neither the model nor its
+    contexts get a GPU backend and llama.cpp's op offload has no GPU to send
+    work to, whatever the runtime (CUDA, HIP, Vulkan, SYCL, Metal).
+
+    Returns the array ``mp.devices`` points to: the caller keeps it referenced
+    until the ``llama_model_load_from_file`` call that reads *mp* has
+    returned."""
+    arr = (ctypes.c_void_p * 1)(None)
+    mp.devices = ctypes.cast(arr, ctypes.c_void_p).value
+    return arr
 
 
 def apply_gpu_devices(mp, devices: list) -> tuple:

@@ -75,7 +75,7 @@ def indexing_policy(cfg: Optional[dict] = None,
     localm data directory is not part of that floor. Returns resolved ``Path``
     lists.
 
-    *key_roots* is an optional PER-KEY folder allowlist (``auth.rag_roots_for`` /
+    *key_roots* is an optional PER-KEY folder allowlist (``auth.key_grant`` /
     ``http_server.effective_rag_roots`` - empty/None for the owner or a key that
     never had one set). When non-empty it OVERRIDES the config-driven policy
     entirely: the returned policy is forced to ``whitelist`` with ``allowed`` set

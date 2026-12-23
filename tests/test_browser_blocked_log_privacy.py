@@ -127,6 +127,7 @@ def test_a_note_logs_the_host_only_and_keeps_the_console_line(
     monkeypatch.setenv("LOCALM_MODE", mode)
     monkeypatch.setenv("LOCALM_DEBUG", "1")
     caplog.set_level(logging.INFO, logger=bs.logger.name)
+    caplog.set_level(logging.INFO, logger="localm")
     s = _session()
     s._note("the page %s closed itself" % URL, URL)
     assert s.state.console == [{"type": "localm",

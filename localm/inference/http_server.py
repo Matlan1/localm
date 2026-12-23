@@ -5647,7 +5647,7 @@ def _principal_from_token(token, source):
     """Resolve a presented credential to ``(scopes, key_hash, fs_access,
     rag_roots)`` or None.
 
-    A ``header`` token is a raw API key -> ``auth.verify()``. A ``cookie`` token is
+    A ``header`` token is a raw API key -> ``auth.key_grant()``. A ``cookie`` token is
     now an OPAQUE SESSION ID -> the server-side session store (``localm.sessions``),
     which returns the scope / owning-key / fs-access / rag-roots SNAPSHOT taken at
     login. So a cookie session stays valid across an owner-key roll (the reported
@@ -5655,7 +5655,7 @@ def _principal_from_token(token, source):
     sha256 of the key that minted the session, so ``principal_id`` over a cookie
     matches the same key presented as a bearer (job ownership parity). ``rag_roots``
     is that credential's per-key RAG-indexing folder allowlist (see
-    ``auth.rag_roots_for`` / ``effective_rag_roots``); empty means no per-key
+    ``auth.key_grant`` / ``effective_rag_roots``); empty means no per-key
     restriction, exactly like ``fs_access``'s "none" is not the ADMIN answer."""
     if not token:
         return None
@@ -5665,13 +5665,11 @@ def _principal_from_token(token, source):
             return None
         return (set(rec.get("scopes", [])), rec.get("key_hash"),
                 rec.get("fs_access", "none"), list(rec.get("rag_roots", []) or []))
-    from localm.auth import _hash_key, fs_access_for, rag_roots_for, verify
-    held = verify(token)
-    if held is None:
+    from localm.auth import _hash_key, key_grant
+    grant = key_grant(token)
+    if grant is None:
         return None
-    fs = "host" if scopes.ADMIN in held else fs_access_for(token, "none")
-    rag_roots = [] if scopes.ADMIN in held else rag_roots_for(token, [])
-    return held, _hash_key(token), fs, rag_roots
+    return grant.scopes, _hash_key(token), grant.fs_access, grant.rag_roots
 
 
 def caller_minted_by_owner_key(request: Request) -> bool:
@@ -7045,8 +7043,9 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
     one writes it into its file at the gate of ``localm/__init__.py``, which removes
     the variable, so that an update matches it to the server it restarted from.
 
-    When os.execv raises, ``os.environ`` is put back as it was, the entry is written
-    back and the error re-raised."""
+    When os.execv raises, ``os.environ`` is put back as it was,
+    ``LOCALM_RESTART_IN_PROGRESS`` is removed, the entry is written back and the error
+    re-raised."""
     import os
     import sys
 
@@ -7077,6 +7076,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
+        os.environ.pop("LOCALM_RESTART_IN_PROGRESS", None)
         try:
             instances.restore_own(removed)
         except Exception:
