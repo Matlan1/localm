@@ -920,7 +920,8 @@ def test_the_preview_of_a_project_file_is_shown(keyed):
 
 
 @pytest.mark.parametrize("where", ["protected", "outside"])
-def test_hints_read_neither_a_protected_file_nor_one_outside(keyed, where):
+def test_hints_read_neither_a_protected_file_nor_one_outside(
+        keyed, monkeypatch, where):
     cwd, path = ((home_dir().parent, home_dir() / "config.json") if where == "protected"
                  else (keyed, keyed.parent / "elsewhere.json"))
     path.write_text('{"note" "%s"}' % _MARKER, encoding="utf-8")
@@ -931,7 +932,7 @@ def test_hints_read_neither_a_protected_file_nor_one_outside(keyed, where):
     _stops, nudge = agent._repeat_breaker("same reply", reads)
     assert _MARKER not in nudge and f"{path}: " not in nudge
     cut = agent.tool_format.placeholder("write_file")
-    agent.tool_format.progress_target = lambda _text: str(path)
+    monkeypatch.setattr(agent.tool_format, "progress_target", lambda _text: str(path))
     assert agent._file_over_limit(cut, 1) == ""
 
 
@@ -973,7 +974,7 @@ def test_hints_and_previews_stay_inside_a_scope(keyed):
     assert agent._unasked_read_target("src/a.py") is not None
 
 
-def test_hints_still_read_a_project_file(keyed):
+def test_hints_still_read_a_project_file(keyed, monkeypatch):
     note = keyed / "note.json"
     note.write_text('{"note" "%s"}' % _MARKER, encoding="utf-8")
     agent = Agent(_StubBackend(), cwd=keyed, auto_approve=True, always_confirm=set())
@@ -982,7 +983,7 @@ def test_hints_still_read_a_project_file(keyed):
     _stops, nudge = agent._repeat_breaker(
         "same reply", [_call("read_file", path="note.json")])
     assert "note.json: " in nudge and _MARKER in nudge
-    agent.tool_format.progress_target = lambda _text: "note.json"
+    monkeypatch.setattr(agent.tool_format, "progress_target", lambda _text: "note.json")
     assert "tokens" in agent._file_over_limit("cut", 1)
 
 
