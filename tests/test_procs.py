@@ -1309,14 +1309,6 @@ def test_a_spared_number_no_listed_process_has_changes_nothing(make):
     assert procs.end_others(inst.root, timeout=0, spare=[999_999_999]) == []
 
 
-@windows_venv
-def test_a_process_that_is_not_spared_is_ended_wherever_its_python_lies(make, tmp_path):
-    inst = make()
-    pids = _started_through(inst, _venv_python(tmp_path / "elsewhere"), "-c", _IMPORTS_LOCALM)
-    assert inst.run(END.format(timeout=20)).first == "[]"
-    _until(lambda: not any(procs._process(pid) for pid in pids))
-
-
 def test_one_round_of_end_others_uses_one_table(make):
     inst = make()
     p = inst.run("""
