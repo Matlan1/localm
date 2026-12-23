@@ -181,10 +181,10 @@ def test_a_picture_id_cannot_be_saved_yet_and_nothing_is_written(client):
 
 
 def test_a_failed_save_leaves_the_files_staged(client, monkeypatch):
-    monkeypatch.setattr("localm.bugreport.persistence.REPORT_MAX_CHARS", 10)
+    monkeypatch.setattr(bugreport, "save_report", lambda *a, **k: None)
     d = _stage(client, "a.txt", b"hello").json()
     r = client.post("/api/bug-report", json={"description": "x", "attachment_ids": [d["id"]]})
-    assert r.status_code == 400
+    assert r.status_code == 500
     assert [k for k, _ in bugreport.STAGED.items()] == [d["id"]]
 
 

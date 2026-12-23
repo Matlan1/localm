@@ -258,7 +258,7 @@ def test_a_disk_error_ends_the_file_with_one_warning(tmp_path, run_dir, monkeypa
     monkeypatch.setattr(activity, "_append_bounded", full)
     with caplog.at_level("WARNING", logger="localm"):
         bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
-        debuglog.logger.info("a line")
+        debuglog.logger.warning("a line")
         assert _gone(_file(run_dir))
         time.sleep(0.2)
     said = [r.getMessage() for r in caplog.records if "last activity" in r.getMessage()]
@@ -314,8 +314,8 @@ def test_the_section_is_cleaned_and_keeps_the_end():
     text = "\n".join(["Authorization: Bearer abcdef0123456789"] * 3
                      + ["x" * 99] * 200 + ["the end"])
     section = assembly._last_activity_section(text)
-    assert section[3].endswith("the end") and len(section[3]) == 8000
-    assert "abcdef0123456789" not in "\n".join(assembly._last_activity_section(text[:200]))
+    assert section.text.endswith("the end") and len(section.text) == 8000
+    assert "abcdef0123456789" not in assembly._last_activity_section(text[:200]).text
 
 
 def test_a_run_that_may_not_be_reported_loses_its_activity_unread(tmp_path, monkeypatch, run_dir):

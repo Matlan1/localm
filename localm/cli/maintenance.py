@@ -441,7 +441,7 @@ def _attachments_from_paths(paths: tuple) -> list:
                    "not (a script, a non-tty launcher, an SSH session).")
 @click.option("--send-anyway", "send_anyway", is_flag=True,
               help="Send it immediately, as --send does, also with Network access "
-                   "off: one connection to the bug-report server for this report "
+                   "off: a connection to the bug-report server for this report "
                    "only. Network access stays off.")
 @click.option("--attach", "attach", multiple=True, type=click.Path(dir_okay=False),
               help="Attach a picture (PNG, JPEG, GIF, WebP) or a text, JSON, YAML, log, "
@@ -558,7 +558,7 @@ def _say_attachments_saved(path, attachments, noun: str) -> None:
                    "no GitHub account needed.")
 @click.option("--send-anyway", "send_anyway", is_flag=True,
               help="Send it immediately, as --send does, also with Network access "
-                   "off: one connection to the bug-report server for this report "
+                   "off: a connection to the bug-report server for this report "
                    "only. Network access stays off.")
 @click.option("--attach", "attach", multiple=True, type=click.Path(dir_okay=False),
               help="Attach a picture (PNG, JPEG, GIF, WebP), or a text, JSON, YAML, log, "

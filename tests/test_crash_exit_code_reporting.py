@@ -69,25 +69,6 @@ class TestClassifyWithExitCode:
         assert "OS kill" in reason
 
 
-class TestTraceTrimming:
-    def test_a_short_trace_is_kept_whole(self):
-        assert bugreport.trim_trace_for_report("short") == "short"
-
-    def test_a_long_trace_keeps_its_first_header_and_its_end(self, monkeypatch):
-        monkeypatch.delenv("LOCALM_DEBUG", raising=False)
-        text = "FIRST-HEADER\n" + ("x" * 9000) + "\nLAST-LINE"
-        out = bugreport.trim_trace_for_report(text)
-        assert out.startswith("FIRST-HEADER")
-        assert out.endswith("LAST-LINE")
-        assert "characters omitted" in out
-        assert len(out) < 4200
-
-    def test_debug_mode_keeps_the_whole_trace(self, monkeypatch):
-        monkeypatch.setenv("LOCALM_DEBUG", "1")
-        text = "FIRST-HEADER\n" + ("x" * 9000) + "\nLAST-LINE"
-        assert bugreport.trim_trace_for_report(text) == text
-
-
 def _write_marker(run_dir, instance_id, pid):
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / f"server-crash.{instance_id}.marker").write_text(

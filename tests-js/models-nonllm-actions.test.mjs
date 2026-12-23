@@ -18,7 +18,7 @@ function makeFetch(models, calls) {
     }
     if (/^\/api\/models\/(alias|rename|remove)$/.test(u)) {
       calls.push({ url: u, body: JSON.parse(opts.body) });
-      const body = u.endsWith("remove") ? { job_id: "j1" }
+      const body = u.endsWith("remove") ? { job_id: "j1", always: false, models: [{ name: "flux-unet" }] }
         : u.endsWith("alias") ? { status: "aliased", alias: "a-1" }
           : { status: "renamed", new_name: "n-1", notes: [] };
       return { ok: true, status: 200, json: async () => body, text: async () => "" };
@@ -72,7 +72,7 @@ test("models actions: alias, rename and remove on a diffusion row post to the ex
   const calls = [];
   const model = { name: "flux-unet", model_type: "diffusion-unet", active: false, loaded: false, size_bytes: 10 };
   const { window } = loadAppWithPages({ fetchImpl: makeFetch([model], calls) });
-  runScript(window, `promptText = async () => "fresh-name"; confirmDanger = (t, m, l, ok) => ok(); streamJob = async () => ({ status: "done" });`);
+  runScript(window, `promptText = async () => "fresh-name"; streamJob = async () => ({ status: "done" });`);
   const buttons = await rowButtons(window, "flux-unet");
   const click = async (label) => {
     await buttons.find((b) => b.textContent === label).onclick();
@@ -80,11 +80,15 @@ test("models actions: alias, rename and remove on a diffusion row post to the ex
   };
   await click("alias");
   await click("rename");
-  await click("remove");
+  buttons.find((b) => b.textContent === "remove").onclick();
+  await tick(3);
+  window.document.querySelector("#modal .btn-danger").onclick();
+  await tick(3);
   assert.deepEqual(calls, [
     { url: "/api/models/alias", body: { model: "flux-unet", alias: "fresh-name" } },
     { url: "/api/models/rename", body: { model: "flux-unet", new_name: "fresh-name" } },
-    { url: "/api/models/remove", body: { model: "flux-unet" } },
+    { url: "/api/models/remove", body: { models: ["flux-unet"], preview: true } },
+    { url: "/api/models/remove", body: { models: ["flux-unet"] } },
   ]);
 });
 

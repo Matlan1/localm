@@ -321,7 +321,7 @@ class TestRemoveModelMarkupEscaping:
         out = capsys.readouterr().out
         assert f"corrupt-{BRACKET_DROP}" in out, f"the name must survive verbatim: {out!r}"
 
-    def test_kept_with_other_aliases_shows_bracketed_names_verbatim(self, fake_registry, capsys):
+    def test_a_file_kept_for_another_name_shows_the_removed_name_verbatim(self, fake_registry, capsys):
         store, models_dir = fake_registry
         gguf = _mkfile(models_dir, "shared.gguf")
         store[f"a-{BRACKET_DROP}"] = {"path": str(gguf)}
@@ -329,8 +329,7 @@ class TestRemoveModelMarkupEscaping:
         mm.remove_model(f"a-{BRACKET_DROP}")
         out = capsys.readouterr().out
         assert f"a-{BRACKET_DROP}" in out, f"the removed name must survive verbatim: {out!r}"
-        assert f"b-{BRACKET_STYLE}" in out, (
-            f"the surviving sibling alias must survive verbatim: {out!r}")
+        assert "The file stays: " in out and gguf.exists()
 
     def test_deleted_file_message_shows_bracketed_path_verbatim(self, fake_registry, capsys):
         store, models_dir = fake_registry

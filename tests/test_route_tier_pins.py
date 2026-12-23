@@ -92,6 +92,8 @@ _GUI_ROUTES = {
     ('api', 'POST', '/api/models/pulls/interrupted/{pull_id}/resume'): ('scope:models:write',),
     ('api', 'POST', '/api/models/pulls/orphans/{orphan_id}/delete'): ('scope:models:write',),
     ('api', 'POST', '/api/models/relocate'): ('scope:models:write',),
+    ('api', 'GET', '/api/models/off-list'): ('scope:models:read',),
+    ('api', 'POST', '/api/models/put-back'): ('scope:models:write',),
     ('api', 'POST', '/api/models/remove'): ('scope:models:write',),
     ('api', 'POST', '/api/models/rename'): ('scope:models:write',),
     ('api', 'GET', '/api/models/roles'): ('scope:models:read',),
@@ -152,6 +154,7 @@ _CODER_PLUGIN_ROUTES = {
     ('api', 'POST', '/api/coder/hooks/trust'): ('scope:coder', '_require_owner'),
     ('api', 'GET', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
     ('api', 'GET', '/api/coder/languages'): ('scope:coder',),
+    ('api', 'GET', '/api/coder/model-suggestions/{setting}'): ('scope:coder', '_require_owner'),
     ('api', 'POST', '/api/coder/languages/install-python'): ('scope:coder', '_require_owner'),
     ('api', 'POST', '/api/coder/languages/probe'): ('scope:coder',),
     ('api', 'POST', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
@@ -460,6 +463,7 @@ _OWNER_REFUSALS = {
     ("POST", "/api/coder/episodes/consolidate"): (403, "Owner only"),
     ("POST", "/api/coder/hooks/trust"): (404, "No tool hooks"),
     ("POST", "/api/coder/hooks/forget"): (404, "No tool hooks"),
+    ("GET", "/api/coder/model-suggestions/coder_anthropic_model"): (403, "Owner only"),
 }
 
 

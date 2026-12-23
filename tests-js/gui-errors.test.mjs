@@ -324,7 +324,7 @@ test("Report this error appends to text already typed and leaves an open review 
   const { window, doc } = await boot();
   window.toast("Model load failed: out of memory", true);
   doc.getElementById("bug-happened").value = "It froze first.";
-  runScript(window, `_showBugReview("saved report text")`);
+  runScript(window, `_showBugReview([{ heading: "## What happened", text: "saved report text", place: "issue" }])`);
   doc.querySelector("#recent-errors-list .recent-error .actions button:nth-child(2)").click();
   await flush();
   assert.equal(doc.getElementById("bug-happened").value, "It froze first.\n\nModel load failed: out of memory");

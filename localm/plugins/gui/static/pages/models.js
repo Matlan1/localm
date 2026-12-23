@@ -6,6 +6,7 @@
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
 import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { initModelRemoval, keepTicks, openRemoveWindow, refreshOffList, removalTick } from "./models-remove.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { bugAttachmentIds, bugAttachmentsBlocked, offerBugLeaveOut, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewFiles, stagedFiles } from "../app/bugreport-attachments.js";
@@ -466,6 +467,7 @@ export async function refreshModelsPage() {
     const data = await r.json();
     models = (data && Array.isArray(data.models)) ? data.models : [];
     _modelsSnapshot = models;
+    refreshOffList();
     setScanMarkSettings(data);
   } catch (e) {
     if (myGen !== _modelsRenderGen) return;
@@ -474,6 +476,7 @@ export async function refreshModelsPage() {
   }
 
   if (myGen !== _modelsRenderGen) return;
+  keepTicks(models.filter((m) => !m.active).map((m) => m.name));
   // Counts come from the WHOLE registry (narrowed by the search text), so a tab
   // keeps showing how many it holds while a different one is active.
   const searching = currentSearchQuery.trim() !== "";
@@ -585,6 +588,7 @@ export async function refreshModelsPage() {
     // its own content rather than at the row's foot.
     const nameLine = el("span", "cell-line");
     nameTd.appendChild(nameLine);
+    if (!m.active) nameLine.appendChild(removalTick(m.name));
     nameLine.appendChild(iconEl("models", "ic ic-model"));
     nameLine.appendChild(el("span", "name", m.name));
     // Architecture/MoE badges from the model's own file header, read at
@@ -2132,12 +2136,86 @@ function _showBugActions({ retry, download }) {
   if (d) d.hidden = !download;
 }
 
-// Show (markdown) or close (null) the review panel. While it is open the
+const _BUG_FILES = { freeze: "freeze-lists.txt", log: "log.txt" };
+// What an emptied section says in the saved report.
+const _BUG_REMOVED = "(removed by the reporter)";
+
+// The report on review as its sections: each heading fixed, the text under it
+// editable; the title's words in a one-line box.
+function _renderBugSections(sections) {
+  const box = $("bug-preview");
+  if (!box) return;
+  box.replaceChildren(...(sections || []).map((s) => {
+    const part = el("div", "bug-section");
+    part.appendChild(el("div", "bug-section-head", s.heading));
+    if (s.heading.startsWith("# ")) {
+      const line = document.createElement("input");
+      line.type = "text";
+      line.value = s.text;
+      line.setAttribute("aria-label", s.heading.replace(/^#+ /, ""));
+      line.addEventListener("input", () => _countBugSections(sections));
+      part.appendChild(line);
+    } else {
+      part.appendChild(el("div", "sub", t("settings.bug.place." + s.place)));
+      const area = document.createElement("textarea");
+      area.value = s.text;
+      area.rows = Math.min(12, s.text.split("\n").length + 1);
+      area.setAttribute("aria-label", s.heading.replace(/^#+ /, ""));
+      area.addEventListener("input", () => _countBugSections(sections));
+      part.appendChild(area);
+    }
+    return part;
+  }));
+  _countBugSections(sections);
+}
+
+// The text of every section as the boxes hold it, in order.
+function _bugSectionTexts(sections) {
+  const parts = $("bug-preview") ? [...$("bug-preview").children] : [];
+  return sections.map((s, i) => {
+    const box = parts[i] && parts[i].querySelector("textarea, input");
+    return box ? box.value : s.text;
+  });
+}
+
+// The lines above the sections: what becomes public, under which names, and
+// how long it is.
+function _countBugSections(sections) {
+  const texts = _bugSectionTexts(sections);
+  let issue = 0, files = 0;
+  const names = new Set();
+  sections.forEach((s, i) => {
+    const length = s.heading.length + 1 + texts[i].length;
+    if (_BUG_FILES[s.place]) {
+      files += length;
+      if (texts[i].trim() && texts[i].trim() !== _BUG_REMOVED) names.add(_BUG_FILES[s.place]);
+    } else issue += length;
+  });
+  const help = $("bug-review-help"), chars = $("bug-review-chars");
+  if (help) {
+    const files = [...names].join(" " + t("settings.bug.and") + " ");
+    const key = names.size > 1 ? "reviewHelpFiles" : names.size ? "reviewHelpFile" : "reviewHelpIssue";
+    help.textContent = t("settings.bug." + key, { files });
+  }
+  if (chars) chars.textContent = t("settings.bug.chars", { chars: issue + files, issue, files });
+}
+
+// The report as the boxes hold it, as one markdown text.
+function _bugReviewText(rep) {
+  const texts = _bugSectionTexts(rep.sections);
+  return rep.sections.map((s, i) => {
+    if (s.heading.startsWith("# ")) return s.heading + " " + texts[i] + "\n";
+    const body = s.fenced ? "```\n" + texts[i] + "\n```" : texts[i];
+    return body ? s.heading + "\n" + body + "\n" : s.heading + "\n";
+  }).join("\n");
+}
+
+// Show (the sections) or close (null) the review panel. While it is open the
 // "Send to maintainer" button is hidden, so the card has one primary button.
-function _showBugReview(markdown) {
-  const panel = $("bug-review"), preview = $("bug-preview"), upBtn = $("bug-upload");
-  if (markdown != null) {
-    if (preview) preview.value = markdown;
+function _showBugReview(sections) {
+  const panel = $("bug-review"), upBtn = $("bug-upload");
+  if (sections != null) {
+    _renderBugSections(sections);
     if (panel) panel.hidden = false;
     if (upBtn && _bugUploadWasHidden === null) {
       _bugUploadWasHidden = upBtn.hidden;
@@ -2145,9 +2223,10 @@ function _showBugReview(markdown) {
     }
   } else {
     _showBugSendAnyway(false);
+    _showBugDropFiles(false);
     if (panel) panel.hidden = true;
     showReviewFiles(null);
-    if (preview) preview.value = "";
+    if ($("bug-preview")) $("bug-preview").replaceChildren();
     if (upBtn && _bugUploadWasHidden !== null) upBtn.hidden = _bugUploadWasHidden;
     _bugUploadWasHidden = null;
   }
@@ -2160,6 +2239,33 @@ function _showBugSendAnyway(show) {
   if (box) box.hidden = !show;
 }
 
+// The offer to send without the log and freeze lists, for a server that cannot
+// take files.
+function _showBugDropFiles(show) {
+  const button = $("bug-drop-files"), confirm = $("bug-confirm-send");
+  if (button) button.hidden = !show;
+  if (confirm) confirm.hidden = show;
+}
+
+// Empty the boxes that go as files, then send.
+function dropBugFilesAndSend() {
+  const rep = _reviewedBugReport;
+  if (!rep) return;
+  const parts = [...$("bug-preview").children];
+  rep.sections.forEach((s, i) => {
+    const area = parts[i] && parts[i].querySelector("textarea");
+    if (area && _BUG_FILES[s.place]) area.value = "";
+  });
+  _countBugSections(rep.sections);
+  sendReviewedBugReport(false, rep);
+}
+
+// Lock or unlock every box of the report on review.
+function _lockBugSections(locked) {
+  for (const box of $("bug-preview") ? $("bug-preview").querySelectorAll("textarea, input") : [])
+    box.readOnly = locked;
+}
+
 function _clearBugFields() {
   clearBugAttachments();
   $("bug-desc").value = "";
@@ -2170,7 +2276,8 @@ function _clearBugFields() {
 // Download the last saved report as a .md.
 function downloadBugReport() {
   if (!_lastBugReport || !_lastBugReport.markdown) return;
-  const blob = new Blob([_lastBugReport.markdown], { type: "text/markdown" });
+  const text = _reviewedBugReport ? _bugReviewText(_reviewedBugReport) : _lastBugReport.markdown;
+  const blob = new Blob([text], { type: "text/markdown" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -2228,10 +2335,12 @@ export async function submitBugReport(review) {
       ? { markdown: data.report_markdown, filename: data.filename || "bug-report.md" }
       : null;
     _showBugActions({ retry: false, download: !!_lastBugReport });
-    if (review && data.report_markdown && data.report_sha256 && data.filename) {
-      _reviewedBugReport = { filename: data.filename, sha256: data.report_sha256, where };
-      _showBugReview(data.report_markdown);
+    if (review && data.sections && data.report_sha256 && data.filename) {
+      _reviewedBugReport = { filename: data.filename, sha256: data.report_sha256, where,
+        sections: data.sections };
+      _showBugReview(data.sections);
       showReviewFiles(sentFiles);
+      _showBugSendAnyway(data.can_send_anyway === true);
       if (out) {
         out.hidden = false;
         out.textContent = t("settings.bug.reviewPrompt", { where }) + filesNote;
@@ -2267,11 +2376,14 @@ export async function sendReviewedBugReport(isRetry = false, rep = _reviewedBugR
   anyway = false) {
   if (!rep || rep !== _reviewedBugReport) return;
   const buttons = ["bug-confirm-send", "bug-cancel-send", "bug-retry", "bug-send", "bug-upload",
-    "bug-send-anyway"].map((id) => $(id)).filter(Boolean);
+    "bug-send-anyway", "bug-drop-files"].map((id) => $(id)).filter(Boolean);
   for (const b of buttons) b.disabled = true;
+  _lockBugSections(true);
   _showBugSendAnyway(false);
+  _showBugDropFiles(false);
   const out = $("bug-result");
   try {
+    if (!await _saveBugEdits(rep, out)) return;
     const payload = { filename: rep.filename, sha256: rep.sha256 };
     if (anyway) payload.send_anyway = true;
     const r = await fetch("/api/bug-report/send", {
@@ -2291,14 +2403,16 @@ export async function sendReviewedBugReport(isRetry = false, rep = _reviewedBugR
     }
     const sent = !!data.uploaded;
     const uploadFailed = !sent && data.upload_error && !data.rate_limited;
-    const refused = data.upload_stage === "not_filed" || data.upload_stage === "network_off";
+    const refused = ["not_filed", "network_off", "parts_unsupported", "too_long"].includes(data.upload_stage);
+    _showBugDropFiles(!sent && data.upload_stage === "parts_unsupported");
     _showBugActions({ retry: !sent && !refused, download: !sent && !!_lastBugReport });
     _showBugSendAnyway(!sent && data.upload_stage === "network_off" && data.can_send_anyway === true);
     if (out) {
       out.hidden = false;
       if (sent) {
         out.textContent = t("settings.bug.sent") +
-          (data.issue_url ? t("settings.bug.trackingIssue", { url: data.issue_url }) : "");
+          (data.issue_url ? t("settings.bug.trackingIssue", { url: data.issue_url }) : "") +
+          (data.inline ? " " + t("settings.bug.sentInline") : "");
       } else if (data.rate_limited) {
         out.textContent = t("settings.bug.savedRateLimited", { where: rep.where });
       } else {
@@ -2327,12 +2441,46 @@ export async function sendReviewedBugReport(isRetry = false, rep = _reviewedBugR
     toast(t("settings.bug.fileFailed", { message: e.message }), true);
   } finally {
     for (const b of buttons) b.disabled = false;
+    _lockBugSections(false);
   }
+}
+
+// Save the boxes' text when it was changed. True when rep now names exactly
+// what the boxes show; false when the text must be read again first.
+async function _saveBugEdits(rep, out) {
+  const texts = _bugSectionTexts(rep.sections);
+  if (texts.every((text, i) => text === rep.sections[i].text)) return true;
+  const r = await fetch("/api/bug-report/edit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders() },
+    body: JSON.stringify({ filename: rep.filename, sha256: rep.sha256, texts }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || r.statusText);
+  Object.assign(rep, { filename: data.filename, sha256: data.report_sha256,
+    where: data.path || data.filename, sections: data.sections });
+  _lastBugReport = { markdown: data.report_markdown, filename: data.filename };
+  // A closed review has no boxes to show the saved text in.
+  if ($("bug-review") && $("bug-review").hidden) return false;
+  // The boxes show the saved text, which is what gets sent.
+  _renderBugSections(rep.sections);
+  if (!data.text_changed) return true;
+  if (out) {
+    out.hidden = false;
+    out.textContent = t("settings.feedback.editChanged", { where: rep.where });
+  }
+  return false;
 }
 
 // Close the review panel without sending. The saved report stays on disk.
 function cancelBugReview() {
   const rep = _reviewedBugReport;
+  if (rep && _lastBugReport) {
+    // What the boxes hold is what Download gives and what stays saved.
+    _lastBugReport = { markdown: _bugReviewText(rep), filename: _lastBugReport.filename };
+    _saveBugEdits(rep, null).catch((e) =>
+      toast(t("settings.bug.fileFailed", { message: e.message }), true));
+  }
   _reviewedBugReport = null;
   _showBugReview(null);
   _showBugActions({ retry: false, download: !!_lastBugReport });
@@ -2460,6 +2608,7 @@ if ($("bug-retry")) $("bug-retry").onclick = () => sendReviewedBugReport();
 if ($("bug-send-anyway")) $("bug-send-anyway").onclick = () =>
   sendReviewedBugReport(false, _reviewedBugReport, true);
 if ($("bug-download")) $("bug-download").onclick = () => downloadBugReport();
+if ($("bug-drop-files")) $("bug-drop-files").onclick = () => dropBugFilesAndSend();
 
 // Release notes longer than this (characters or lines) start collapsed behind
 // "Show all".
@@ -4783,31 +4932,11 @@ onLanguageReload(() => {
 });
 
 
-/** Confirm, then remove the model *name* as the Models page's Remove button does.
- *  *btn* shows the progress. */
+initModelRemoval(() => refreshModelsPage());
+
+/** Show the Remove window for the model *name*. *btn* shows the progress. */
 export function removeModelWithConfirm(name, btn) {
-  confirmDanger(t("models.remove.confirmTitle", { name }),
-    t("models.remove.confirmBody"), t("models.remove.confirmLabel"),
-    () => whileBusy(btn, t("models.remove.working"), async () => {
-      const r = await fetch("/api/models/remove", {
-        method: "POST", headers: authHeaders(),
-        body: JSON.stringify({ model: name }),
-      });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) { toast(data.detail || t("models.remove.failed"), true); return; }
-      const end = await streamJob(data.job_id, null);
-      // "disconnected" (streamJob gave up reconnecting, or the job was already
-      // gone) is not the same outcome as the remove having failed.
-      // refreshModelsPage() below shows the current state either way.
-      if (end.status === "done") {
-        toast(t("models.remove.toast", { name }));
-      } else if (end.status === "disconnected") {
-        toast(t("models.remove.disconnected"), true);
-      } else {
-        toast(t("models.remove.failed"), true);
-      }
-      refreshModelsPage();
-    }));
+  return openRemoveWindow([name], btn);
 }
 window.removeModelWithConfirm = removeModelWithConfirm;
 

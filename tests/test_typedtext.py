@@ -322,7 +322,7 @@ def test_a_body_nested_too_deeply_reaches_its_route(fresh):
     assert response.json() == {"bytes": 200_000}
 
 
-SERVER_ERROR = "quorvat tensor slurry overflowed"
+SERVER_ERROR = "quorvat tensor slurry overflowed while the decoder was warming"
 
 
 def _attached_lines(*contents, error=False):

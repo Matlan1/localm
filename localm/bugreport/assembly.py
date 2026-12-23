@@ -10,23 +10,13 @@ from typing import Optional
 
 from localm.bugreport._common import MAINTAINER_EMAIL
 from localm.bugreport.attachments import report_section
+from localm.bugreport.layout import FREEZE, LOG, Section, compose
 from localm.bugreport.diagnostics import _localm_version, _ring_activity, collect_diagnostics
 import localm.bugreport as _br
 from localm import typedtext
 
-#: Longest stall section kept in a report, in characters.
-_HANG_SECTION_CHARS = 20000
-
-# The most of a report the traceback takes, and the least the log section gets.
-_ERROR_DETAIL_CHARS = 30_000
-_LOG_MIN_CHARS = 4_000
-
 # Characters of the crashed run's last activity a crash report shows.
 _LAST_ACTIVITY_CHARS = 8_000
-# Room left under the server's limit, which it counts in UTF-16 units.
-_REPORT_MARGIN_CHARS = 500
-# Stands in the report's parts where the log tail goes until its room is known.
-_LOG_SLOT = "\x00log\x00"
 
 
 def short_title(text: str, limit: int = 120) -> str:
@@ -41,11 +31,6 @@ def short_title(text: str, limit: int = 120) -> str:
     return head.rstrip(" ,;:(-") + "..."
 
 
-def _clipped(text: str, limit: int) -> str:
-    """*text* cut to *limit* characters, with a line saying so when it was cut."""
-    return text if len(text) <= limit else text[:limit] + "\n... (stall record truncated)"
-
-
 def _format_error(error: Optional[BaseException]) -> str:
     if error is None:
         return ""
@@ -56,12 +41,7 @@ def _format_error(error: Optional[BaseException]) -> str:
     # ships in the uploaded "Error detail" body. _scrub_secrets adds the
     # url-creds and bearer/apikey strips the sibling log-tail already applies.
     tb = typedtext.clean_trace(_br._scrub_secrets(tb))
-    tb = tb.strip()
-    if len(tb) > _ERROR_DETAIL_CHARS:
-        half = _ERROR_DETAIL_CHARS // 2
-        tb = (tb[:half] + "\n... (middle of the traceback left out for space) ...\n"
-              + tb[-half:])
-    return tb
+    return tb.strip()
 
 
 def _kv_lines(d: dict) -> list:
@@ -156,82 +136,90 @@ def _files_differing_text(counts) -> str:
 def _context_diagnostic_sections(context: Optional[dict]) -> list:
     """The report sections built from the crash diagnostics passed in
     *context*: the native fault trace, the process exit code, the run's log
-    tail (or why it was not collected) and the server hang trace, each scrubbed."""
-    parts = []
+    (or why it was not collected) and the server hang trace, each scrubbed."""
+    sections = []
     # Crash diagnostics passed via context (e.g. recovered-crash reports, which
     # have no Python error object): a faulthandler native trace when one was
-    # captured, and the crashed run's own log tail (the actionable bit when a
+    # captured, and the crashed run's own log (the actionable bit when a
     # window-close/OS-kill left no trace).
     ctx = context or {}
     native = ctx.get("native_trace")
     if native:
-        parts += ["", "## Native fault trace", "```",
-                  trim_trace_for_report(_br._scrub_secrets(str(native))), "```"]
+        trace = _br._scrub_secrets(str(native))
         if ctx.get("native_trace_survived"):
-            parts.append("(the run went on after this fault, so it is not what ended it)")
+            sections.append(Section("## Native fault trace", "\n".join((
+                "```", trace, "```",
+                "(the run went on after this fault, so it is not what ended it)"))))
+        else:
+            sections.append(Section("## Native fault trace", trace, fenced=True))
     module = ctx.get("native_module")
     if isinstance(module, dict):
-        parts += ["", "## Faulting module (recorded by Windows)",
-                  _br._scrub_secrets(f"{module.get('module')} {module.get('version')}, offset "
-                                     f"{module.get('offset')}, exception {module.get('code')}")]
+        sections.append(Section("## Faulting module (recorded by Windows)",
+                                _br._scrub_secrets(
+                                    f"{module.get('module')} {module.get('version')}, offset "
+                                    f"{module.get('offset')}, exception {module.get('code')}")))
     elif ctx.get("native_module_missing"):
-        parts += ["", "## Faulting module (recorded by Windows)",
-                  f"(not collected: {_br._scrub_secrets(str(ctx['native_module_missing']))[:200]})"]
+        sections.append(Section(
+            "## Faulting module (recorded by Windows)",
+            f"(not collected: {_br._scrub_secrets(str(ctx['native_module_missing']))[:200]})"))
+    crashed = "## Crashed thread (recorded by the system)"
     if ctx.get("crashed_thread"):
-        parts += ["", "## Crashed thread (recorded by the system)", "```",
-                  _br._scrub_secrets("\n".join(ctx["crashed_thread"])), "```"]
+        sections.append(Section(crashed, _br._scrub_secrets("\n".join(ctx["crashed_thread"])),
+                                fenced=True))
     elif ctx.get("crashed_thread_missing"):
-        parts += ["", "## Crashed thread (recorded by the system)",
-                  f"(not collected: {ctx['crashed_thread_missing']})"]
+        sections.append(Section(crashed, f"(not collected: {ctx['crashed_thread_missing']})"))
     prior_exit = ctx.get("prior_exit")
     if isinstance(prior_exit, dict) and isinstance(prior_exit.get("exit_code"), int):
         from localm._mp_spawn import describe_exit_code
-        parts += ["", "## Process exit",
-                  f"- Exit code: {describe_exit_code(prior_exit['exit_code'], posix=False)}"]
+        lines = [f"- Exit code: {describe_exit_code(prior_exit['exit_code'], posix=False)}"]
         if isinstance(prior_exit.get("watched_for_s"), (int, float)):
-            parts.append(f"- Watched for: {prior_exit['watched_for_s']}s")
+            lines.append(f"- Watched for: {prior_exit['watched_for_s']}s")
+        sections.append(Section("## Process exit", "\n".join(lines)))
     tail = ctx.get("recent_log_tail")
     if tail:
-        parts += ["", "## Recent log (tail)", "```", _LOG_SLOT, "```"]
+        sections.append(Section("## Recent log (tail)", _br._scrub_secrets(str(tail)),
+                                LOG, fenced=True))
     elif ctx.get("log_unavailable"):
         # Say the log could not be COLLECTED rather than rendering nothing: an
         # omitted section is indistinguishable from a clean run. The reason is
         # built path-free at its source - see _log_failure_reason - and scrubbed
         # again here like every other context-supplied string.
-        parts += ["", "## Recent log (tail)",
-                  f"(not collected: {_br._scrub_secrets(str(ctx['log_unavailable']))[:200]})"]
+        sections.append(Section(
+            "## Recent log (tail)",
+            f"(not collected: {_br._scrub_secrets(str(ctx['log_unavailable']))[:200]})"))
+    stall = "## Server stall (the server stopped answering)"
     hang = ctx.get("hang_traces")
     hang_text, hang_failure = _redacted(str(hang), "the stall text") if hang else ("", "")
     if hang_failure:
-        parts += ["", "## Server stall (the server stopped answering)",
-                  f"(not collected: {hang_failure})"]
+        sections.append(Section(stall, f"(not collected: {hang_failure})"))
     elif hang:
-        parts += ["", "## Server stall (the server stopped answering)",
-                  "The stall watch recorded this when the server froze: what it was "
-                  "doing, whether the process itself kept running, the memory, paging "
-                  "and GPU state of the PC, the log lines around it, and every thread's "
-                  "stack (the event loop thread first; idle threads in one line each):",
-                  "```", _clipped(hang_text, _HANG_SECTION_CHARS), "```"]
+        sections.append(Section(stall, "\n".join((
+            "The stall watch recorded this when the server froze: what it was "
+            "doing, whether the process itself kept running, the memory, paging "
+            "and GPU state of the PC, the log lines around it, and every thread's "
+            "stack (the event loop thread first; idle threads in one line each):",
+            "```", hang_text, "```")), FREEZE))
     elif ctx.get("hang_unavailable"):
-        parts += ["", "## Server stall (the server stopped answering)",
-                  f"(not collected: {_br._scrub_secrets(str(ctx['hang_unavailable']))[:200]})"]
+        sections.append(Section(
+            stall, f"(not collected: {_br._scrub_secrets(str(ctx['hang_unavailable']))[:200]})"))
     left_out = ctx.get("hang_left_out")
     if left_out:
         if not hang and not ctx.get("hang_unavailable"):
-            parts += ["", "## Freeze records left out"]
-        parts.append(f"({left_out})")
-    return parts
+            sections.append(Section("## Freeze records left out", f"({left_out})"))
+        else:
+            sections[-1].text += f"\n({left_out})"
+    return sections
 
 
-def _last_activity_section(text: str) -> list:
+def _last_activity_section(text: str) -> Section:
     """The section with the last activity *text* of the run a crash report is about."""
     title = "## Last activity of the run that crashed"
     if not text.strip():
-        return ["", title, "(none was kept)"]
+        return Section(title, "(none was kept)")
     body, failure = _redacted(text, "the last activity")
     if failure:
-        return ["", title, f"(not collected: {failure})"]
-    return ["", title, "```", body[-_LAST_ACTIVITY_CHARS:], "```"]
+        return Section(title, f"(not collected: {failure})")
+    return Section(title, body[-_LAST_ACTIVITY_CHARS:], fenced=True)
 
 
 def _redacted(text: str, what: str) -> tuple:
@@ -257,10 +245,10 @@ def _source_lines(value) -> list:
     return [f"(not collected: unexpected {type(value).__name__} from the source)"]
 
 
-def build_report(summary: str, reason: str = "",
-                 error: Optional[BaseException] = None,
-                 context: Optional[dict] = None) -> str:
-    """Render an editable markdown bug report. The user owns it before sending."""
+def build_sections(summary: str, reason: str = "",
+                   error: Optional[BaseException] = None,
+                   context: Optional[dict] = None) -> list:
+    """The sections (``layout.Section``) of a report, scrubbed."""
     # The user-typed summary/reason are the only report fields not otherwise
     # scrubbed; a home path (username) or pasted credential in them would ship
     # in the uploaded body - and, via the derived title, into a PUBLIC issue.
@@ -285,15 +273,13 @@ def build_report(summary: str, reason: str = "",
 
     env_lines = _environment_lines(diag)
 
-    parts = [
-        f"# localm bug report: {summary}",
-        "",
-        "## What I was doing",
-        what_i_did or "<!-- Please describe what you ran and what you expected. -->",
-        "",
+    sections = [
+        Section(f"# localm bug report: {summary}", ""),
+        Section("## What I was doing",
+                what_i_did or "<!-- Please describe what you ran and what you expected. -->"),
     ]
     if what_i_expected:
-        parts += ["## What I expected", what_i_expected, ""]
+        sections.append(Section("## What I expected", what_i_expected))
     if what_happened:
         happened_body = what_happened
     elif what_i_did:
@@ -309,20 +295,15 @@ def build_report(summary: str, reason: str = "",
         # summary/reason ARE the description of what happened, and this is the
         # report's ONLY account of it.
         happened_body = summary + ((f"\n\nReason: {reason}") if reason else "")
-    parts += [
-        "## What happened",
-        happened_body,
-        "",
-    ]
+    sections.append(Section("## What happened", happened_body))
     attached = ctx.get("attachments")
     if attached:
-        parts += report_section(attached) + [""]
-    parts += [
-        "## App state",
-        "\n".join(_app_state_lines(diag)),
-        "",
-        "## Environment",
-        "\n".join(env_lines) if env_lines else "(could not collect environment)",
+        heading, *lines = report_section(attached)
+        sections.append(Section(heading, "\n".join(lines)))
+    sections += [
+        Section("## App state", "\n".join(_app_state_lines(diag))),
+        Section("## Environment",
+                "\n".join(env_lines) if env_lines else "(could not collect environment)"),
     ]
 
     for field, title in (("system_state", "System state"),
@@ -331,59 +312,56 @@ def build_report(summary: str, reason: str = "",
             body, failure = _redacted("\n".join(_source_lines(diag[field])),
                                       f"the {title.lower()} text")
             lines = [f"(not collected: {failure})"] if failure else body.split("\n")
-            parts += ["", f"## {title} (when this report was made)"] + [
-                f"- {line}" for line in lines]
+            sections.append(Section(f"## {title} (when this report was made)",
+                                    "\n".join(f"- {line}" for line in lines)))
 
     config_subset = diag.get("config_subset") or {}
     if config_subset:
-        section = ["", "## Configuration (safe subset)"]
+        section = []
         if diag.get("config_unreadable"):
             # Say the file could not be READ rather than silently showing
             # defaults: without this line a corrupt config.json renders a
             # section byte-identical to a user with no config at all.
             section.append("(config.json exists but could not be read; the "
-                            "values below are DEFAULTS, not the user's settings)")
+                           "values below are DEFAULTS, not the user's settings)")
         section.append("\n".join(_kv_lines(config_subset)))
-        parts += section
+        sections.append(Section("## Configuration (safe subset)", "\n".join(section)))
     deps = diag.get("dependencies") or {}
     if deps:
-        parts += ["", "## Dependencies", "\n".join(_kv_lines(deps))]
+        sections.append(Section("## Dependencies", "\n".join(_kv_lines(deps))))
 
     if err:
-        parts += ["", "## Error detail", "```", err, "```"]
-    parts += _context_diagnostic_sections(context)
+        sections.append(Section("## Error detail", err, fenced=True))
+    sections += _context_diagnostic_sections(context)
 
     # Always-on in-memory breadcrumbs (INFO+; no chat content) so even a non-debug
     # report shows what the app was doing right before the problem.
     ring = _ring_activity()
     if ctx.get("prior_run"):
-        parts += _last_activity_section(str(ctx.get("last_activity") or ""))
+        sections.append(_last_activity_section(str(ctx.get("last_activity") or "")))
     elif ring:
-        parts += ["", "## Recent activity (in-memory log)", "```",
-                  _br._scrub_secrets("\n".join(ring[-80:]))[-4000:], "```"]
+        sections.append(Section("## Recent activity (in-memory log)",
+                                _br._scrub_secrets("\n".join(ring[-80:]))[-4000:], fenced=True))
 
     # Browser/client context for a GUI-filed report (user agent, page, viewport,
     # and recent JS console errors). Already a plain dict from the GUI; scrubbed
     # for home paths defensively.
     client = ctx.get("client")
     if isinstance(client, dict) and client:
-        parts += ["", "## Browser / client"] + _client_lines(client)
+        sections.append(Section("## Browser / client", "\n".join(_client_lines(client))))
+    return sections
 
-    parts += [
-        "",
-        "---",
-        _report_footer(),
-        "",
-    ]
-    text = "\n".join(parts)
-    tail = ctx.get("recent_log_tail")
-    if not tail:
-        return text
-    from localm._log_digest import fit_digest
-    from localm.bugreport.attachments import REPORT_MAX_CHARS
-    room = REPORT_MAX_CHARS - _REPORT_MARGIN_CHARS - (len(text) - len(_LOG_SLOT))
-    return text.replace(_LOG_SLOT,
-                        fit_digest(_br._scrub_secrets(str(tail)), max(room, _LOG_MIN_CHARS)))
+
+def render_report(sections: list) -> str:
+    """The report file of *sections*, with its closing edit note."""
+    return "\n".join([compose(sections), "---", _report_footer(), ""])
+
+
+def build_report(summary: str, reason: str = "",
+                 error: Optional[BaseException] = None,
+                 context: Optional[dict] = None) -> str:
+    """Render an editable markdown bug report. The user owns it before sending."""
+    return render_report(build_sections(summary, reason, error, context))
 
 
 #: What a person can send besides a bug report. Each is the word in the saved
@@ -538,20 +516,3 @@ def report_title_from_markdown(text: str) -> str:
             continue
         return short_title(title) or "user-reported issue"
     return "user-reported issue"
-
-
-_TRACE_REPORT_LIMIT = 4000
-
-
-def trim_trace_for_report(text: str) -> str:
-    """*text* cut to the report limit by dropping the MIDDLE, so both the first
-    fault header and the end of the file (where the process stopped writing)
-    survive. Debug mode keeps the whole trace."""
-    from localm.debuglog import debug_enabled
-    if debug_enabled() or len(text) <= _TRACE_REPORT_LIMIT:
-        return text
-    head = _TRACE_REPORT_LIMIT // 3
-    tail = _TRACE_REPORT_LIMIT - head
-    dropped = len(text) - head - tail
-    return "\n".join((text[:head], f"... ({dropped} characters omitted) ...",
-                      text[-tail:]))

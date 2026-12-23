@@ -187,7 +187,7 @@ export function runScript(win, code) {
 // lexical environment with the app scripts, so helpers ($, el, authHeaders,
 // toast, ...) resolve by bare name.
 const PAGE_SCRIPTS = [
-  "dispatch", "models", "images", "plugins", "settings",
+  "dispatch", "models-remove", "models", "images", "plugins", "settings",
   "workflow", "music", "video", "knowledge",
 ];
 
