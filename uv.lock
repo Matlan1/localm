@@ -1447,7 +1447,7 @@ wheels = [
 
 [[package]]
 name = "localm"
-version = "0.3.6"
+version = "0.3.7b1"
 source = { editable = "." }
 dependencies = [
     { name = "certifi" },

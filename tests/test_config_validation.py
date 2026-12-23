@@ -775,6 +775,14 @@ class TestConfigInstancePort:
         assert r.status_code == 200
         assert client.get("/v1/config").json()["instance_port"] == 1111
 
+    def test_sampler_start_values_are_told_and_readonly(self, client):
+        got = client.get("/v1/config").json()
+        assert got["sampler_start"]["dry_multiplier"] == 0.8 and got["dry_multiplier"] == 0
+        assert set(got["sampler_start"]) <= set(got)
+        got["sampler_start"] = {"dry_multiplier": 3}
+        assert client.patch("/v1/config", json=got).status_code == 200
+        assert client.get("/v1/config").json()["sampler_start"]["dry_multiplier"] == 0.8
+
 
 class TestInstanceIdUnit:
     """Direct unit coverage of config.instance_id(), independent of the HTTP layer."""

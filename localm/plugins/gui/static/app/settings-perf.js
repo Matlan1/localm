@@ -14,6 +14,7 @@ import { hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
 import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, toastLoadResult, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
 import { pickPath, saveTextFs } from "./picker.js";
 import { openServicesWindow, searchWordsLines } from "./search-services.js";
+import { chatSamplers, parseSamplerHeader, unreportedSamplers } from "./samplers.js";
 import { execChatCommand, handleSlashSubmit } from "./slash.js";
 import { CORE_VIEWS, VIEWS, _applyActiveClasses, closeNav, showView } from "./tabs.js";
 
@@ -3108,6 +3109,7 @@ export function applyPersona(name) {
   for (const [key, id] of Object.entries(PERSONA_PARAM_IDS)) {
     $(id).value = p.params?.[key] ?? "";
   }
+  if (chatSamplers) chatSamplers.set(p.params);
   $("p-persona").value = name;
   // Four of those five ids live behind the drawer's Advanced fold. Without this
   // the toast below claims the persona was applied while its top-k / top-p /
@@ -3132,6 +3134,7 @@ $("persona-save").onclick = async () => {
     const v = $(id).value.trim();
     if (v !== "" && !Number.isNaN(Number(v))) params[key] = Number(v);
   }
+  if (chatSamplers) Object.assign(params, Object.fromEntries(chatSamplers.entries()));
   try {
     const r = await fetch("/api/prompts/" + encodeURIComponent(name.trim()), {
       method: "PUT", headers: authHeaders(),
@@ -3434,11 +3437,15 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   const pinnedModel = pinnedModelName(conv);
   const modelName = pinnedModel || modelSelect.value || modelCache.active || modelCache.resumable || "";
   const body = { model: modelName, messages, stream: true, pin_model: !!pinnedModel };
+  // The samplers saved in Settings count in this chat; one the answering model
+  // cannot run is left out.
+  body.sampler_options = { use_saved: true, skip_unsupported: true };
   if (contextRouting && contextRouting.minContext) body.min_context = contextRouting.minContext;
   for (const k of ["temperature", "top_p", "top_k", "repeat_penalty",
                    "max_tokens", "seed"]) {
     if (params[k] !== null && !Number.isNaN(params[k])) body[k] = params[k];
   }
+  Object.assign(body, params.samplers);
   if (params.grammar) {
     body.grammar = params.grammar;
   } else if (webEnabled && !web.final && chat.toolGrammar && !chat.toolGrammarUnsupported) {
@@ -3484,6 +3491,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   let requestFailed = false;   // a generic (non-vision, non-abort) send failure
   let unreachable = false;   // the request or its stream ended without an answer from the server
   let pinGone = false;   // the chat's pinned model is no longer registered
+  let samplerReport = null;   // what became of the samplers (X-Localm-Samplers)
   let memUsed = null;   // F11: server's "used N memories" summary (X-Localm-Memory)
   let routing = null;   // which model answered, when not the one asked for
   let serverCompacted = false;
@@ -3539,6 +3547,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     const r = await postChatCompletions(reqBody);
     memUsed = parseMemoryHeader(r);   // F11: read before the body stream
     routing = parseRoutingHeader(r);
+    samplerReport = parseSamplerHeader(r);
     serverCompacted = !!(r.headers && typeof r.headers.get === "function"
         && r.headers.get("X-Localm-Context-Compacted"));
     let streamErr = null;
@@ -3568,6 +3577,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
           };
           memUsed = parseMemoryHeader(inStream) || memUsed;
           routing = parseRoutingHeader(inStream) || routing;
+          samplerReport = parseSamplerHeader(inStream) || samplerReport;
           if (inStream.headers.get("X-Localm-Context-Compacted")) serverCompacted = true;
         }
         if (chunk.localm_error) {
@@ -3821,6 +3831,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         stopped: true,
       };
       if (routedNote) reply.routed = routedNote;
+      if (samplerReport) reply.samplers = samplerReport;
       if (memUsed && (memUsed.n > 0 || memUsed.saved)) reply.memory = memUsed;
       conv.messages.push(reply);
       saveConversations(conv);
@@ -3899,6 +3910,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     model: answeredBy || undefined,
   };
   if (routedNote) reply.routed = routedNote;
+  if (!samplerReport && finishReason) samplerReport = unreportedSamplers(params.samplers);
+  if (samplerReport) reply.samplers = samplerReport;
   if (finishReason === "length") {
     // The reply was cut by the max-tokens budget, not finished by the model.
     reply.truncated = true;
