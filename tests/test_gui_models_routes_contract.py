@@ -59,6 +59,8 @@ EXPECTED_ROUTES = {
     ("POST", "/api/media/{kind}/preflight"): S.MODELS_WRITE,
     ("POST", "/api/models/pull-comfy-source"): S.MODELS_WRITE,
     ("POST", "/api/models/comfy-source/lookup"): S.MODELS_WRITE,
+    ("GET", "/api/models/off-list"): S.MODELS_READ,
+    ("POST", "/api/models/put-back"): S.MODELS_WRITE,
     ("POST", "/api/models/remove"): S.MODELS_WRITE,
     ("POST", "/api/models/alias"): S.MODELS_WRITE,
     ("POST", "/api/models/rename"): S.MODELS_WRITE,
@@ -265,6 +267,8 @@ def _requests_for(app):
         ("POST", "/api/models/pull-comfy-source", {"filename": "not-curated.gguf"}),
         ("POST", "/api/models/comfy-source/lookup",
          {"filename": "x.pth", "class_type": "VAELoader", "input_name": "vae_name"}),
+        ("GET", "/api/models/off-list", None),
+        ("POST", "/api/models/put-back", {"key": "nope"}),
         ("POST", "/api/models/remove", {"model": "nope"}),
         ("POST", "/api/models/alias", {"model": "nope", "alias": "x"}),
         ("POST", "/api/models/rename", {"model": "nope", "new_name": "x"}),
@@ -924,18 +928,20 @@ class TestRemove:
 
     def test_active_model_is_409(self, harness):
         with TestClient(harness.app) as c:
-            assert c.post("/api/models/remove", json={"model": "m-a"}).status_code == 409
+            r = c.post("/api/models/remove", json={"model": "m-a"})
+        assert r.status_code == 409 and "'m-a'" in r.json()["detail"]
         assert harness.jobs.cli_calls == []
 
     def test_loaded_model_is_409(self, harness, engines):
         engines["m-b"] = FakeEngine(loaded=True)
         with TestClient(harness.app) as c:
-            assert c.post("/api/models/remove", json={"model": "m-b"}).status_code == 409
+            r = c.post("/api/models/remove", json={"model": "m-b"})
+        assert r.status_code == 409 and "'m-b'" in r.json()["detail"]
         assert harness.jobs.cli_calls == []
 
     def test_a_live_engine_holding_the_file_under_another_name_is_409(self, harness, monkeypatch):
         monkeypatch.setattr(_hs, "loaded_engine_holding_model_file",
-                            lambda model, registry=None: SimpleNamespace(key="alias-of-b", reason=None))
+                            lambda model, *a: SimpleNamespace(key="alias-of-b", reason=None))
         with TestClient(harness.app) as c:
             r = c.post("/api/models/remove", json={"model": "m-b"})
         assert r.status_code == 409

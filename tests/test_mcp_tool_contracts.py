@@ -88,7 +88,7 @@ CONTRACTS = {
         {"model": _STR},
         None, None),
     "remove_model": (
-        {"model": _STR},
+        {"model": _STR, "delete_file": _BOOL},
         ("model",), _DESTRUCTIVE),
     "generate_image": (
         {"prompt": _STR, "output_path": _STR, "negative_prompt": _STR, "seed": _INT,
@@ -470,6 +470,7 @@ _SIDE_EFFECTS = {
     ("install_plugin", "with_deps"): "localm.plugins.engine.PluginManager.set_installed_state",
     ("pull_model", "keep_anyway"): "localm.model_manager.pull.pull_model",
     ("pull_model", "load"): "localm.model_manager.pull.pull_model",
+    ("remove_model", "delete_file"): "localm.model_manager.remove_models",
     ("run_coder_task", "yes"): "localm.plugins.coder.runner.resolve_task_config",
     ("run_doctor", "scan_models"): "subprocess.run",
     ("start_coder_task", "yes"): "localm.plugins.coder.runner.resolve_task_config",
@@ -904,7 +905,7 @@ class TestInventoryAndDiagnosticTools:
 
     def test_remove_model_refuses_an_unregistered_name(self, all_tools):
         with patch("localm.config.load_registry", return_value={}), \
-             patch("localm.model_manager.remove_model") as rm:
+             patch("localm.model_manager.remove_models") as rm:
             reply = _call(all_tools, "remove_model", {"model": "ghost"})
         assert reply["isError"] is True
         assert "Model not found" in _text(reply)

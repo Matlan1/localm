@@ -6,6 +6,7 @@
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
 import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { initModelRemoval, keepTicks, openRemoveWindow, refreshOffList, removalTick } from "./models-remove.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { bugAttachmentIds, bugAttachmentsBlocked, offerBugLeaveOut, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewFiles, stagedFiles } from "../app/bugreport-attachments.js";
@@ -466,6 +467,7 @@ export async function refreshModelsPage() {
     const data = await r.json();
     models = (data && Array.isArray(data.models)) ? data.models : [];
     _modelsSnapshot = models;
+    refreshOffList();
     setScanMarkSettings(data);
   } catch (e) {
     if (myGen !== _modelsRenderGen) return;
@@ -474,6 +476,7 @@ export async function refreshModelsPage() {
   }
 
   if (myGen !== _modelsRenderGen) return;
+  keepTicks(models.filter((m) => !m.active).map((m) => m.name));
   // Counts come from the WHOLE registry (narrowed by the search text), so a tab
   // keeps showing how many it holds while a different one is active.
   const searching = currentSearchQuery.trim() !== "";
@@ -585,6 +588,7 @@ export async function refreshModelsPage() {
     // its own content rather than at the row's foot.
     const nameLine = el("span", "cell-line");
     nameTd.appendChild(nameLine);
+    if (!m.active) nameLine.appendChild(removalTick(m.name));
     nameLine.appendChild(iconEl("models", "ic ic-model"));
     nameLine.appendChild(el("span", "name", m.name));
     // Architecture/MoE badges from the model's own file header, read at
@@ -4731,31 +4735,11 @@ onLanguageReload(() => {
 });
 
 
-/** Confirm, then remove the model *name* as the Models page's Remove button does.
- *  *btn* shows the progress. */
+initModelRemoval(() => refreshModelsPage());
+
+/** Show the Remove window for the model *name*. *btn* shows the progress. */
 export function removeModelWithConfirm(name, btn) {
-  confirmDanger(t("models.remove.confirmTitle", { name }),
-    t("models.remove.confirmBody"), t("models.remove.confirmLabel"),
-    () => whileBusy(btn, t("models.remove.working"), async () => {
-      const r = await fetch("/api/models/remove", {
-        method: "POST", headers: authHeaders(),
-        body: JSON.stringify({ model: name }),
-      });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) { toast(data.detail || t("models.remove.failed"), true); return; }
-      const end = await streamJob(data.job_id, null);
-      // "disconnected" (streamJob gave up reconnecting, or the job was already
-      // gone) is not the same outcome as the remove having failed.
-      // refreshModelsPage() below shows the current state either way.
-      if (end.status === "done") {
-        toast(t("models.remove.toast", { name }));
-      } else if (end.status === "disconnected") {
-        toast(t("models.remove.disconnected"), true);
-      } else {
-        toast(t("models.remove.failed"), true);
-      }
-      refreshModelsPage();
-    }));
+  return openRemoveWindow([name], btn);
 }
 window.removeModelWithConfirm = removeModelWithConfirm;
 

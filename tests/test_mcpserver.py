@@ -2064,14 +2064,18 @@ class TestNewToolCalls:
         mock_probe.assert_called_once_with("fake-path")
 
     def test_remove_model(self):
+        from pathlib import Path
+
+        from localm.model_manager import Removal
         server, _ = _server()
         with patch("localm.config.load_registry", return_value={"to-remove": {"path": "x"}}), \
-             patch("localm.model_manager.remove_model") as mock_remove:
+             patch("localm.model_manager.remove_models",
+                   return_value=[Removal("to-remove", Path("x"))]) as mock_remove:
             resp = _req(server, "tools/call",
                         {"name": "remove_model", "arguments": {"model": "to-remove"}})
         assert resp["result"]["isError"] is False
-        assert "removed" in resp["result"]["content"][0]["text"]
-        mock_remove.assert_called_once_with("to-remove")
+        assert resp["result"]["content"][0]["text"] == "Removed 'to-remove'."
+        mock_remove.assert_called_once_with(["to-remove"], None)
 
     def test_run_doctor(self):
         server, _ = _server()
@@ -3088,6 +3092,7 @@ _PATH_ARG_GUARDS = {
     ("pull_model", "file"): "hf-repo-file",
     ("generate_image", "output_path"): "new-image-in-media-folders",
     ("generate_image", "input_image"): "input-image-allowlist",
+    ("remove_model", "delete_file"): "true-or-false",
     ("run_coder_task", "cwd"): "unc-refused-and-coder-root",
     ("start_coder_task", "cwd"): "unc-refused-and-coder-root",
 }

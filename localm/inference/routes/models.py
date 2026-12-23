@@ -12,8 +12,9 @@ import json
 import os
 import time
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 
 import localm.inference.http_server as _hs
 from localm import scopes
@@ -356,9 +357,11 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.get("/v1/models/{model_id}/hold", include_in_schema=False,
              dependencies=[Depends(require_scope(scopes.MODELS_READ))])
-    async def model_file_hold(model_id: str):
+    async def model_file_hold(model_id: str, going: Annotated[list[str] | None, Query()] = None,
+                              delete_file: bool | None = None):
         """Whether a LOADED engine in THIS server is holding the file that
-        removing *model_id* would delete.
+        removing *model_id* would delete, together with the names *going* and with
+        *delete_file* as the removal has it.
 
         Exists for a caller in ANOTHER PROCESS. ``localm rm`` and the MCP
         ``remove_model`` tool delete registry entries without ever contacting a
@@ -390,7 +393,7 @@ def register(app: FastAPI, ctx) -> None:
         loop = asyncio.get_running_loop()
         hold = await loop.run_in_executor(
             get_plugin_executor(), _hs.loaded_engine_holding_model_file,
-            model_id, registry)
+            model_id, registry, going or (), delete_file)
         if hold is None:
             return {"held": False}
         return {"held": True, "key": hold.key, "reason": hold.reason}
