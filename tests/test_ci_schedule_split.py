@@ -11,11 +11,15 @@ GitHub Actions expression subset the file uses.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests._bash import bash_env, find_bash
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -329,15 +333,71 @@ def test_the_proxy_tests_run_on_a_pull_request_only_for_proxy_changes():
     assert "tools/bugreport-proxy/worker.test.mjs" in run["run"]
     assert "tests-js/bugreport-proxy-worker.test.mjs" in run["run"]
 
-def test_the_gui_tests_run_on_an_unlabelled_pull_request_only_for_gui_changes_on_linux():
+
+def _gui_scope(tmp_path, host, changed, *, event="pull_request", full_ci="false", git_exit=0):
+    """(exit code, `run` output) of the gui-tests scope step, run by bash as the
+    runner does, on *host* with a `git` that prints *changed* and exits *git_exit*."""
+    bash = find_bash()
+    if bash is None:
+        pytest.skip("needs bash (on Windows, Git for Windows' bash)")
+    scope = next(s for s in _load()["jobs"]["gui-tests"]["steps"] if s.get("id") == "scope")
+    shims = tmp_path / "bin"
+    shims.mkdir()
+    (tmp_path / "changed").write_text("".join(f"{p}\n" for p in changed), encoding="utf-8", newline="\n")
+    git = shims / "git"
+    git.write_text("#!/bin/sh\n"
+                   '[ "$*" = "diff --name-only HEAD^1 HEAD" ] || exit 97\n'
+                   f'cat "{(tmp_path / "changed").as_posix()}"\nexit {git_exit}\n', encoding="utf-8", newline="\n")
+    git.chmod(0o755)
+    out = tmp_path / "out"
+    env = bash_env(dict(os.environ, EVENT=event, FULL_CI=full_ci, HOST_OS=host, GITHUB_OUTPUT=out.as_posix(),
+                        PATH=shims.as_posix() + os.pathsep + os.environ["PATH"]))
+    proc = subprocess.run([bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", scope["run"]],
+                          capture_output=True, text=True, env=env, timeout=60)
+    return proc.returncode, out.read_text(encoding="utf-8").strip() if out.exists() else None
+
+
+_GUI_FILE = "localm/plugins/gui/static/app/chat.js"
+_MANY = [_GUI_FILE] + [f"docs/page-{i}.md" for i in range(20000)]
+
+
+@pytest.mark.parametrize("changed,windows,linux", [
+    ([_GUI_FILE], "true", "true"),
+    (["tests-js/chat.test.mjs"], "true", "true"),
+    (["package.json"], "true", "true"),
+    (["CHANGELOG.md", _GUI_FILE], "true", "true"),
+    (["CHANGELOG.md"], "false", "true"),
+    (["CHANGELOG.md", "localm/config.py"], "false", "true"),
+    (["localm/config.py"], "false", "false"),
+    ([], "false", "false"),
+    (_MANY, "true", "true"),
+], ids=["gui", "gui-test", "package", "changelog-and-gui", "changelog", "changelog-and-python", "python", "nothing",
+        "many-files"])
+def test_the_gui_tests_run_on_both_hosts_for_a_gui_change(tmp_path, changed, windows, linux):
+    for host, expected in (("Windows", windows), ("Linux", linux)):
+        folder = tmp_path / host
+        folder.mkdir()
+        assert _gui_scope(folder, host, changed) == (0, f"run={expected}"), host
+
+
+@pytest.mark.parametrize("event,full_ci", [("pull_request", "true"), ("schedule", "false"),
+                                           ("workflow_dispatch", "false")])
+@pytest.mark.parametrize("host", ["Windows", "Linux"])
+def test_the_gui_tests_run_whatever_changed_with_the_label_and_on_every_other_trigger(tmp_path, host, event, full_ci):
+    assert _gui_scope(tmp_path, host, ["localm/config.py"], event=event, full_ci=full_ci) == (0, "run=true")
+
+
+@pytest.mark.parametrize("host", ["Windows", "Linux"])
+def test_a_failed_diff_fails_the_gui_tests_job(tmp_path, host):
+    code, run = _gui_scope(tmp_path, host, [], git_exit=128)
+    assert code != 0
+    assert run is None
+
+
+def test_every_gui_tests_step_after_the_scope_check_is_gated_by_it():
     steps = _load()["jobs"]["gui-tests"]["steps"]
     scope = next(s for s in steps if s.get("id") == "scope")
     assert steps[0]["with"]["fetch-depth"] == 2
-    assert "git diff --name-only HEAD^1 HEAD" in scope["run"]
-    for path in ("localm/plugins/gui/static/", "tests-js/", r"package\.json"):
-        assert path in scope["run"], path
-    assert '"$FULL_CI" = "true"' in scope["run"]
-    assert '"$HOST_OS" != "Linux"' in scope["run"]
     after = steps[steps.index(scope) + 1:]
     assert after and all("steps.scope.outputs.run == 'true'" in s.get("if", "") for s in after)
 
