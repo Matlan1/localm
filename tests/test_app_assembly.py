@@ -50,7 +50,8 @@ _EFFECTIVE_CHAIN = (
     ("CORSMiddleware", None),
 )
 _INNERMOST = (("CredentialRecheckMiddleware", None), ("ClientLeftMiddleware", None),
-              ("RequestPrivacyMiddleware", None), ("CoderRequestMiddleware", None))
+              ("TypedTextMiddleware", None), ("RequestPrivacyMiddleware", None),
+              ("CoderRequestMiddleware", None))
 
 
 def _effective_chain(app) -> tuple:

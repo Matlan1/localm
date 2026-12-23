@@ -980,7 +980,7 @@ localm coder "make the suite pass" --until "pytest -x"       # one-shot, verifie
 localm coder --model mymodel --verify "pytest -x"            # interactive, same check per turn
 localm coder --model mymodel --seed 1234                     # reproducible sampling
 localm coder "add type hints" --cwd D:\path\to\repo --scope "src/**/*.py"   # other directory, confined file access
-localm coder "review this" --online --model gpt-4o           # OpenAI (--anthropic for Anthropic); key: see below
+localm coder "review this" --online --model gpt-6.3-astra    # OpenAI (--anthropic for Anthropic); key: see below
 localm coder --url http://localhost:11434/v1 --model llama3.2 --no-server   # any OpenAI-compatible server
 localm coder "fix the bug" --ci --output-format json         # CI: auto-approve, no colors; exit 0 done, 1 incomplete (max turns), 2 startup error
 localm coder "fix the bug" --yes --output-format jsonl     # unattended: the agent's events on stdout, one JSON object per line
@@ -996,6 +996,14 @@ localm config openai_api_key ""              # removes the saved key
 ```
 
 The key is kept in the data folder's `model_source_credentials.json`, limited to your account (localm warns when the folder cannot do that), and also set or removed in Settings > Plugins > Coder. A saved key is used instead of the environment variable. `localm coder doctor` says which of the two is in use. The key is never shown again, and it is sent only to that company's own address.
+
+With these two providers the coder speaks their own tool format (Anthropic's Messages API, OpenAI's Responses API) and sends the model's reasoning back to it between steps.
+
+- The defaults are `claude-opus-5-6` and `gpt-6.3-astra`; `--model` takes any other.
+- Only the settings you set are sent. A setting the model refuses is left out, and the coder says so.
+- When earlier messages change (compaction, `/forget`, `/cd`, `/reindex`, a trust change), the conversation is sent again as text and the model's earlier reasoning is not carried over.
+- In a project that is not trusted, `LOCALCODER.md` reaches the model as a tool result, not as part of its instructions.
+- Tool results are not shortened after they are sent; Claude clears old ones itself when the window fills, and a compaction summarises the session.
 
 `localm coder` and `localcoder` refuse to run (exit 1) until the coder plugin is installed and enabled: `localm plugin install coder`. The rest of the options:
 

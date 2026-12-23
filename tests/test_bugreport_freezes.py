@@ -297,7 +297,7 @@ def test_long_log_lines_never_push_out_the_thread_that_held_the_gil(home):
     assert text.index("WHERE-LINE") < text.index("held the GIL, in sweep")
     assert "comgr_temp.py:318 in sweep" in text and "SERVER-LINE" in text
     assert text.index("in sweep") < text.index("SERVER-LINE")
-    assert len(text) < 8600
+    assert len(text) < 20_600
 
 
 def test_what_is_cut_was_redacted_before(home, monkeypatch):

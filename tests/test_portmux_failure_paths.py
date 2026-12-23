@@ -272,7 +272,7 @@ def test_a_spawn_failure_whose_warning_also_fails_still_never_raises(spawn, monk
 
 
 def _expected_watchdog_argv(root, *, scheme, history=None):
-    relaunch = [sys.executable, "-P", "-m", "localm", "serve", "--no-browser", "-p", "8443"]
+    relaunch = [sys.executable, "-P", "-m", "localm", "serve", "--no-browser", "--new", "-p", "8443"]
     argv = [sys.executable, str(root / "scripts" / "crash_recovery_watchdog.py"),
             "--pid", "4242",
             "--host", "192.0.2.5",
@@ -369,16 +369,18 @@ def test_the_watchdog_writes_no_log_file_outside_debug_mode(spawn, monkeypatch):
 
 
 @pytest.mark.parametrize("args,port,expected", [
-    (["serve"], 8443, ["serve", "-p", "8443"]),
-    (["serve", "-p", "8443"], 8443, ["serve", "-p", "8443"]),
+    (["serve"], 8443, ["serve", "--new", "-p", "8443"]),
+    (["serve", "-p", "8443"], 8443, ["serve", "--new", "-p", "8443"]),
     (["serve", "-p", "8000", "m", "-p", "8000", "-p", "8000"], 8443,
-     ["serve", "m", "-p", "8443"]),
+     ["serve", "m", "--new", "-p", "8443"]),
     (["serve", "--port", "8000", "--no-browser"], 8443,
-     ["serve", "--no-browser", "-p", "8443"]),
-    (["serve", "--port=8000", "-p8001"], 8443, ["serve", "-p", "8443"]),
-    (["serve", "--port=8000", "--no-browser"], 8443, ["serve", "--no-browser", "-p", "8443"]),
-    (["serve", "-p8001", "--no-browser"], 8443, ["serve", "--no-browser", "-p", "8443"]),
-    (["serve", "-p7", "--no-browser"], 8443, ["serve", "--no-browser", "-p", "8443"]),
+     ["serve", "--no-browser", "--new", "-p", "8443"]),
+    (["serve", "--port=8000", "-p8001"], 8443, ["serve", "--new", "-p", "8443"]),
+    (["serve", "--port=8000", "--no-browser"], 8443,
+     ["serve", "--no-browser", "--new", "-p", "8443"]),
+    (["serve", "-p8001", "--no-browser"], 8443, ["serve", "--no-browser", "--new", "-p", "8443"]),
+    (["serve", "-p7", "--no-browser"], 8443, ["serve", "--no-browser", "--new", "-p", "8443"]),
+    (["gui", "--new", "-p", "8000"], 8443, ["gui", "--new", "-p", "8443"]),
     (["run", "--ctx", "4096", "-pq"], 8443, ["run", "--ctx", "4096", "-pq", "-p", "8443"]),
     (["serve", "-p", "8000"], None, ["serve", "-p", "8000"]),
     (["gui", "--no-model"], 0, ["gui", "--no-model"]),
@@ -393,4 +395,4 @@ def test_the_watchdog_relaunch_of_a_relaunched_process_has_one_port_option(spawn
                         ["localm", "serve", "-p", "8443", "-p", "8443", "-p", "8443"])
     _spawn()
     relaunch = json.loads(_arg(calls[0][0], "--relaunch-argv"))
-    assert relaunch[4:] == ["serve", "-p", "8443"]
+    assert relaunch[4:] == ["serve", "--new", "-p", "8443"]

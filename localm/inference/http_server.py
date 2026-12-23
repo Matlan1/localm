@@ -4812,7 +4812,8 @@ def _stall_trace_writer(path_fn):
         path = state.get("path")
         if path is None:
             path = state["path"] = path_fn()
-        with open(path, "a", encoding="utf-8", errors="backslashreplace") as fh:
+        from localm.debuglog import open_log_stream
+        with open_log_stream(path) as fh:
             fh.write(f"\n{text}\n")
     return _write
 
@@ -4899,8 +4900,8 @@ def _start_hang_watchdog(threshold: float, trace_path, *, poll: float = 1.0,
                 last_dump = now
                 try:
                     if fh is None:   # lazy: create the file only on a real stall
-                        fh = open(trace_path, "a", buffering=1,
-                                  encoding="utf-8", errors="backslashreplace")
+                        from localm.debuglog import open_log_stream
+                        fh = open_log_stream(trace_path)
                     fh.write(
                         f"\n===== LOCALM HANG WATCHDOG: event loop stalled {lag:.1f}s "
                         f"(pid {os.getpid()}, {time.strftime('%Y-%m-%d %H:%M:%S')}) =====\n")
@@ -7042,8 +7043,9 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
     one writes it into its file at the gate of ``localm/__init__.py``, which removes
     the variable, so that an update matches it to the server it restarted from.
 
-    When os.execv raises, ``os.environ`` is put back as it was, the entry is written
-    back and the error re-raised."""
+    When os.execv raises, ``os.environ`` is put back as it was,
+    ``LOCALM_RESTART_IN_PROGRESS`` is removed, the entry is written back and the error
+    re-raised."""
     import os
     import sys
 
@@ -7074,6 +7076,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
+        os.environ.pop("LOCALM_RESTART_IN_PROGRESS", None)
         try:
             instances.restore_own(removed)
         except Exception:
@@ -7563,6 +7566,7 @@ def create_app(engine: Optional[Engine], *, api_landing: bool = False) -> FastAP
         mounting.add_api_landing(app)
     transport.add_coder_requests(app)       # innermost
     transport.add_request_privacy(app)
+    transport.add_typed_text(app)
     transport.add_client_left_answer(app)
     transport.add_credential_recheck(app)
     diagnostics.add_debug_stacks(app)

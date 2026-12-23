@@ -462,7 +462,8 @@ _MIDDLEWARE_STACK = (
     ("CORSMiddleware", None),
 )
 _INNERMOST = (("CredentialRecheckMiddleware", None), ("ClientLeftMiddleware", None),
-              ("RequestPrivacyMiddleware", None), ("CoderRequestMiddleware", None))
+              ("TypedTextMiddleware", None), ("RequestPrivacyMiddleware", None),
+              ("CoderRequestMiddleware", None))
 
 
 def _middleware_stack(app) -> tuple:
