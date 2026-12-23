@@ -3443,8 +3443,8 @@ export function runtimeBuildText(data, build) {
 
 /** Word and group the Backend select for this machine from an /api/backend
  *  payload: the card above it, the builds that run here, then the ones for other
- *  hardware, in the payload's order. The selection stays. A payload without
- *  `builds` changes nothing. */
+ *  hardware, in the payload's order; without headings when the card could not be
+ *  read. The selection stays. A payload without `builds` changes nothing. */
 export function syncRuntimeBuilds(data) {
   const sel = $("runtime-backend"), cardEl = $("runtime-card");
   if (!sel || !data || !(data.builds || []).length) return;
@@ -3460,7 +3460,7 @@ export function syncRuntimeBuilds(data) {
   const chosen = sel.value;
   const options = new Map([...sel.options].map((o) => [o.value, o]));
   const groups = { runs: document.createElement("optgroup"), other: document.createElement("optgroup") };
-  groups.runs.label = unread ? "" : t("settings.runtime.groupRuns");
+  groups.runs.label = t("settings.runtime.groupRuns");
   groups.other.label = t("settings.runtime.groupOther");
   for (const build of data.builds) {
     const opt = options.get(build.key);
@@ -3472,7 +3472,7 @@ export function syncRuntimeBuilds(data) {
     opt.textContent = `${build.key} - ${runtimeBuildText(data, build)}`
       + (marks.length ? ` (${marks.join(", ")})` : "");
     const other = build.verdict === "other" && !keepsOlderSycl(data, build);
-    (other ? groups.other : groups.runs).append(opt);
+    (other ? groups.other : unread ? sel : groups.runs).append(opt);
   }
   sel.querySelectorAll("optgroup").forEach((g) => g.replaceWith(...g.children));
   for (const g of [groups.runs, groups.other]) if (g.children.length) sel.append(g);

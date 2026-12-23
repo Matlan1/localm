@@ -6,6 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { loadAppWithPages, runScript } from "./harness.mjs";
 
 function makeFetch(routes) {
@@ -20,6 +21,14 @@ function makeFetch(routes) {
     return { ok: true, status: 200, text: async () => "",
       json: async () => ({ models: [], active: "", conversations: [], plugins: [] }) };
   };
+}
+
+const DE = JSON.parse(readFileSync(
+  new URL("../localm/plugins/gui/static/i18n/de.json", import.meta.url), "utf8"));
+
+/** Wait until *ready* returns true, at most 10 s; the assertion after it says what is missing. */
+async function until(ready) {
+  for (let i = 0; i < 400 && !ready(); i++) await new Promise((r) => setTimeout(r, 25));
 }
 
 async function flush() {
@@ -701,6 +710,21 @@ test("Runtime: an earlier choice, a card without a name and an installed older s
   assert.ok(listed(doc).includes("Runs on this PC > sycl - the build you have now; officially for Intel graphics from the 11th generation on (installed)"), listed(doc));
 });
 
+test("Runtime: the server's answer words the list, and a new language words it again", async () => {
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([
+    ["/api/backend", RX9070], ["/i18n/de.json", DE]]) });
+  const doc = window.document;
+  const amd = () => listed(doc).find((line) => line.includes("amd-rocm - "));
+  await until(() => amd().endsWith("(recommended)"));
+  assert.equal(amd(), "Runs on this PC > amd-rocm - the build for your RX 9070 XT, everything included (recommended)");
+  pick(doc, window, "hip");
+  runScript(window, 'setLanguageReloadOpen(true); applyLanguage("de");');
+  await until(() => amd().endsWith("(empfohlen)"));
+  assert.equal(amd(), "Läuft auf diesem PC > amd-rocm - die Version für Ihre RX 9070 XT, alles dabei (empfohlen)");
+  assert.equal(doc.getElementById("runtime-card").textContent, "Ihre Grafikkarte: AMD Radeon RX 9070 XT");
+  assert.equal(doc.getElementById("runtime-backend").value, "hip", "the selection stays");
+});
+
 test("Runtime: a second answer rewords the list instead of doubling it", () => {
   const { window } = loadAppWithPages({ fetchImpl: makeFetch([]) });
   const doc = window.document;
@@ -717,9 +741,15 @@ test("Runtime: a second answer rewords the list instead of doubling it", () => {
 test("Runtime: a card that was not read gets no recommendation, an old ROCm is named", () => {
   const { window } = loadAppWithPages({ fetchImpl: makeFetch([]) });
   const doc = window.document;
+  window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail: RX9070 }));
   window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail: {
     installed: null, gpu_state: "unknown", cards: [], builds: [
-      { key: "vulkan", verdict: "best", reason: "any-card", card: "", found: "" }] } }));
+      { key: "vulkan", verdict: "best", reason: "any-card", card: "", found: "" },
+      { key: "cuda", verdict: "unknown", reason: "for-nvidia", card: "", found: "" }] } }));
+  assert.equal(doc.querySelectorAll("#runtime-backend optgroup").length, 0, "no heading, no blank line");
+  assert.deepEqual(listed(doc).slice(-2), [
+    "vulkan - uses your graphics card if its driver supports Vulkan, otherwise the processor",
+    "cuda - for NVIDIA cards"]);
   assert.match(doc.getElementById("runtime-card").textContent, /could not read your graphics card/);
   const text = (key) => [...doc.getElementById("runtime-backend").options]
     .find((o) => o.value === key).textContent;
