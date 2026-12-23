@@ -9,6 +9,10 @@ through scripts/affected_tests.py `_TREE_SCANNERS`. A test file that walks the
 checkout, or loads a script or helper that does, is either listed there or
 listed in `_NOT_TREE_SCANNERS` with how its result does not depend on the
 folder. The walks are found by tests/_tree_walks.py.
+
+A file only the scan selects runs just its tests that can read the checkout
+(`reading_tests`), and on Linux alone when `_TEXT_SCANS` lists it, which it may
+only when nothing those tests reach depends on the system (`system_signs`).
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from tests._one_scan import run_checks
-from tests._tree_walks import script_names, tree_walks
+from tests._tree_walks import reading_tests, script_names, system_signs, tree_walks
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _SELECTOR = REPO_ROOT / "scripts" / "affected_tests.py"
@@ -92,11 +96,32 @@ def test_the_registry_matches_the_walks_of_the_checkout(selector):
         for rel in ("tests/test_outbound_call_sites_contract.py", "tests/test_one_server_switch_path.py"):
             assert found[rel].endswith(": rglob"), found.get(rel)
 
+    def every_scanner_has_a_test_that_reads_the_checkout():
+        assert [t for t in selector._TREE_SCANNERS
+                if not reading_tests((REPO_ROOT / t).read_text(encoding="utf-8"))[0]] == []
+
+    def every_text_scan_is_a_scanner_with_a_reason():
+        assert sorted(set(selector._TEXT_SCANS) - set(selector._TREE_SCANNERS)) == []
+        assert [t for t, reason in selector._TEXT_SCANS.items() if len(reason) < 20] == []
+
+    def no_text_scan_depends_on_the_system():
+        signs = {}
+        for t in selector._TEXT_SCANS:
+            source = (REPO_ROOT / t).read_text(encoding="utf-8")
+            found_signs = system_signs(source, reading_tests(source)[0])
+            if found_signs:
+                signs[t] = sorted(found_signs)
+        assert signs == {}, ("these files must run on both systems: take them out of _TEXT_SCANS in "
+                             f"scripts/affected_tests.py, or take what is named out of the test: {signs}")
+
     run_checks(every_test_file_that_walks_the_checkout_is_known_to_the_selector,
                every_exempt_file_still_walks_the_checkout,
                every_registered_scanner_is_found_by_the_detector,
                every_exempt_file_is_a_test_file,
-               the_scans_that_went_unselected_are_found)
+               the_scans_that_went_unselected_are_found,
+               every_scanner_has_a_test_that_reads_the_checkout,
+               every_text_scan_is_a_scanner_with_a_reason,
+               no_text_scan_depends_on_the_system)
 
 
 def test_no_test_file_is_both_a_scanner_and_exempt(selector):
@@ -196,6 +221,73 @@ def test_a_walk_of_the_checkout_is_found(source):
         "same-name-in-another-scope"])
 def test_a_walk_of_something_else_is_not_reported(source):
     assert _walks(source) == []
+
+
+_READER = """
+import os, subprocess
+from pathlib import Path
+import pytest
+from tests._helper import scan
+ROOT = Path(__file__).resolve().parents[1]
+FILES = sorted((ROOT / "localm").rglob("*.py"))
+def _text():
+    return [p.read_text(encoding="utf-8") for p in FILES]
+@pytest.fixture
+def tree():
+    return _text()
+def test_through_a_helper():
+    assert _text()
+def test_through_a_fixture(tree):
+    assert tree
+def test_through_a_constant():
+    assert FILES
+def test_through_a_tests_helper():
+    assert scan()
+class TestGroup:
+    def test_in_a_class(self):
+        assert _text()
+    def test_beside_it(self, tmp_path):
+        assert not list(tmp_path.iterdir())
+def test_of_something_else(monkeypatch):
+    subprocess.run(["x"]); assert os.name
+"""
+
+
+def test_the_tests_that_can_read_the_checkout_are_found():
+    reading, every = reading_tests(_READER)
+    assert reading == {"test_through_a_helper", "test_through_a_fixture", "test_through_a_constant",
+                       "test_through_a_tests_helper", "TestGroup::test_in_a_class"}
+    assert every - reading == {"TestGroup::test_beside_it", "test_of_something_else"}
+    assert system_signs(_READER, reading) == set(), "what only the other tests use does not count"
+
+
+def test_an_automatic_fixture_that_reads_makes_it_every_test():
+    source = _READER.replace("@pytest.fixture\n", "@pytest.fixture(autouse=True)\n")
+    reading, every = reading_tests(source)
+    assert reading == every and len(every) == 7
+
+
+@pytest.mark.parametrize(("line", "sign"), [
+    ("ROOT.read_bytes()", "ROOT.read_bytes"), ("os.name == 'nt'", "os.name"),
+    ("sys.platform == 'win32'", "sys.platform"), ("subprocess.run(['x'])", "subprocess"),
+    ("ROOT.read_text()", "read_text() without an encoding"), ("open(ROOT)", "open() without an encoding"),
+    ("open(ROOT, encoding='utf-8', newline='')", "newline="), ("os.stat(ROOT)", "os.stat"),
+    ("os.access(ROOT, 4)", "os.access"), ("ROOT.is_symlink()", "ROOT.is_symlink"),
+    ("ROOT.chmod(1)", "ROOT.chmod"), ("'a'.split('\\\\')", "a backslash"), ("os.sep in 'a'", "os.sep"),
+    ("str(ROOT.relative_to(ROOT)) == 'a/b'", "str() of a relative path"),
+    ("list(ROOT.rglob('*')) == ['a']", "the order of a folder listing"),
+    ("[p for p in ROOT.glob('*')] == ['a']", "the order of a folder listing"),
+])
+def test_what_depends_on_the_system_is_named(line, sign):
+    source = f"ROOT = Path(__file__)\ndef _read():\n    return {line}\ndef test_x():\n    assert _read()\n"
+    assert system_signs(source, {"test_x"}) == {sign}
+
+
+@pytest.mark.parametrize("line", [
+    "ROOT.read_text(encoding='utf-8')", "sorted(ROOT.rglob('*.py'))", "{p for p in ROOT.glob('*')}",
+    "ROOT.relative_to(ROOT).as_posix()", "open(ROOT, encoding='utf-8')", "ROOT.name"])
+def test_what_every_system_answers_alike_is_no_sign(line):
+    assert system_signs(f"ROOT = Path(__file__)\ndef test_x():\n    assert {line}\n", {"test_x"}) == set()
 
 
 def test_a_script_named_by_path_is_reported_as_loaded():

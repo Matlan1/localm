@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import argparse
 import heapq
+import importlib.util
 import json
 import math
 import os
@@ -81,6 +82,7 @@ REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
+import affected_tests  # noqa: E402
 import ci_runner_files  # noqa: E402
 
 SELECTOR = REPO / "scripts" / "affected_tests.py"
@@ -117,6 +119,8 @@ class Selection:
     wider: Selection | None = None              # the wide result this one replaced
     over_limit: bool = False                    # selected, though wider than the selector's limit
     retry: str = ""                             # how the narrower runs ended, on a kept wide result
+    #: The paths only a scan of the checkout selects, see scans_of().
+    scans: dict[str, dict] = field(default_factory=dict)
 
 
 def parse_selection(exit_status: int, stdout: str, stderr: str, repo: Path | None = None,
@@ -147,7 +151,43 @@ def parse_selection(exit_status: int, stdout: str, stderr: str, repo: Path | Non
                              exit_status=1, depth=depth)
         paths.append(path)
         reasons[path] = why.strip()
-    return Selection("selected", paths=paths, reasons=reasons, detail=stderr.strip(), depth=depth)
+    return Selection("selected", paths=paths, reasons=reasons, detail=stderr.strip(), depth=depth,
+                     scans=scans_of(reasons, repo))
+
+
+def _reading_tests(source: str) -> tuple[set[str], set[str]]:
+    spec = importlib.util.spec_from_file_location("_tree_walks", REPO / "tests" / "_tree_walks.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.reading_tests(source)
+
+
+def scans_of(reasons: dict[str, str], repo: Path) -> dict[str, dict]:
+    """``{path: {"tests": names, "linux_only": bool}}`` of the test files only a
+    scan of the checkout selects: *tests* are the ones that can read it (empty
+    when every test of the file can, or none is found: the whole file runs), and
+    a file of affected_tests._TEXT_SCANS needs Linux only. A file that would run
+    whole on every platform is left out."""
+    scans = {}
+    for path, why in reasons.items():
+        if not why.startswith(affected_tests.SCAN_ONLY):
+            continue
+        reading, every = _reading_tests((repo / path).read_text(encoding="utf-8", errors="replace"))
+        tests = sorted(reading) if reading != every else []
+        linux_only = path in affected_tests._TEXT_SCANS
+        if tests or linux_only:
+            scans[path] = {"tests": tests, "linux_only": linux_only}
+    return scans
+
+
+def paths_on(platform: str, paths: list[str], scans: dict[str, dict]) -> list[str]:
+    """The *paths* that run on *platform*: all but the scans that need Linux only."""
+    return [p for p in paths if platform != "win32" or not scans.get(p, {}).get("linux_only")]
+
+
+def targets(paths: list[str], scans: dict[str, dict]) -> list[str]:
+    """What pytest is given for *paths*: a file, or its tests that read the checkout."""
+    return [t for p in paths for t in ([f"{p}::{name}" for name in scans.get(p, {}).get("tests", [])] or [p])]
 
 
 def _run_selector(depth: int, base: str, files: list[str] | None,
@@ -245,6 +285,7 @@ def with_also(selection: Selection, also: list[str]) -> Selection:
     if bad:
         return Selection("failed", detail=f"not an existing tests/**/test_*.py file: {bad}", exit_status=1)
     selection.mode = "selected"
+    selection.scans = {p: scan for p, scan in selection.scans.items() if p not in also}
     for path in also:
         if path not in selection.paths:
             selection.paths.append(path)
@@ -255,8 +296,10 @@ def with_also(selection: Selection, also: list[str]) -> Selection:
 def pytest_args(selection: Selection, extra: list[str]) -> list[str] | None:
     """The pytest argument list for *selection*, or None when pytest is not
     run. Never an argument list without test paths: that is a whole-suite run."""
-    if selection.mode == "selected" and selection.paths:
-        return [*selection.paths, *_PYTEST_ARGS, *extra]
+    if selection.mode == "selected":
+        paths = paths_on(sys.platform, selection.paths, selection.scans)
+        if paths:
+            return [*targets(paths, selection.scans), *_PYTEST_ARGS, *extra]
     return None
 
 
@@ -274,7 +317,11 @@ def render_summary(selection: Selection, args: list[str] | None,
                          "touches a module most tests import. pytest runs all of it. Test files "
                          "that reach the change only through other modules are not in it; the "
                          "`full-ci` label adds the whole suite.")
-        elif selection.wider is not None:
+        if selection.scans:
+            linux = sum(scan["linux_only"] for scan in selection.scans.values())
+            lines.append(f"{len(selection.scans)} of them run only their tests that read the source, "
+                         f"{linux} of these on Linux only: nothing else in them is affected.")
+        if not selection.over_limit and selection.wider is not None:
             lines.append(f"The selection at `--depth {selection.wider.depth}` was wider than the "
                          f"selector's limit (exit 3); the depth-0 selection runs instead.")
     elif selection.mode == "nothing":
@@ -325,13 +372,14 @@ def shard_count(selection: Selection) -> int:
     return max(1, min(MAX_SHARDS, math.ceil(len(selection.paths) / FILES_PER_SHARD)))
 
 
-def deal(paths: list[str], count: int, platform: str, done: list[str] | tuple = ()) -> list[list[str]]:
+def deal(paths: list[str], count: int, platform: str, done: list[str] | tuple = (),
+         scans: dict[str, dict] | None = None) -> list[list[str]]:
     """*paths* in *count* parts that take about the same time on *platform*:
     the slowest file first, each to the part with the least time so far. A file
     weighs its seconds in tests/shard_durations_<platform>.json without those
     of the tests in *done*, plus its loading in every worker; a file not listed
-    there weighs the mean. No part is empty while *count* is at most the number
-    of paths."""
+    there weighs the mean, one of *scans* the seconds of its listed tests. No
+    part is empty while *count* is at most the number of paths."""
     listed = REPO / "tests" / f"shard_durations_{platform}.json"
     durations = json.loads(listed.read_text(encoding="utf-8")) if listed.is_file() else {}
     seconds = dict(durations.get("files", {}))
@@ -340,6 +388,10 @@ def deal(paths: list[str], count: int, platform: str, done: list[str] | tuple = 
         path = node_id.split("::", 1)[0]
         if path in seconds:
             seconds[path] = max(0.0, seconds[path] - durations.get("tests", {}).get(node_id, 0.0))
+    for path, scan in (scans or {}).items():
+        if scan["tests"] and path in seconds:
+            seconds[path] = sum(s for node_id, s in durations.get("tests", {}).items()
+                                if node_id.split("[", 1)[0].removeprefix(f"{path}::") in scan["tests"])
     weight = {p: seconds.get(p, mean) + WORKERS * PLATFORMS[platform][1] for p in paths}
     parts: list[tuple[float, int, list[str]]] = [(0.0, i, []) for i in range(count)]
     for path in sorted(paths, key=lambda p: (-weight[p], p)):
@@ -350,15 +402,17 @@ def deal(paths: list[str], count: int, platform: str, done: list[str] | tuple = 
 
 
 def _parts_problem(plan: dict) -> str:
-    """Why the parts of a ``selected`` *plan* do not deal each of its paths to
-    exactly one of its shards on every platform, or ""."""
+    """Why the parts of a ``selected`` *plan* do not deal each of its paths that
+    runs on a platform to exactly one of its shards there, or "". A part may be
+    empty only when a platform has fewer paths than shards."""
     parts = plan.get("parts")
     if not isinstance(parts, dict) or set(parts) != set(PLATFORMS):
         return f"has no parts for {' and '.join(PLATFORMS)}"
     for platform, dealt in parts.items():
-        if len(dealt) != plan["count"] or not all(dealt):
+        paths = paths_on(platform, plan["paths"], plan.get("scans", {}))
+        if len(dealt) != plan["count"] or (len(paths) >= plan["count"] and not all(dealt)):
             return f"has an empty or missing part on {platform}"
-        if sorted(p for part in dealt for p in part) != sorted(plan["paths"]):
+        if sorted(p for part in dealt for p in part) != sorted(paths):
             return f"does not deal each of its paths to exactly one shard on {platform}"
     return ""
 
@@ -386,7 +440,9 @@ def make_plan(selection: Selection, extra: list[str], done: dict | None = None,
     plan = {"mode": selection.mode, "depth": selection.depth, "paths": list(selection.paths),
             "count": count, "summary": summary}
     if selection.mode == "selected":
-        plan["parts"] = {platform: deal(plan["paths"], count, platform, (done or {}).get(runner, ()))
+        plan["scans"] = selection.scans
+        plan["parts"] = {platform: deal(paths_on(platform, plan["paths"], selection.scans), count, platform,
+                                        (done or {}).get(runner, ()), selection.scans)
                          for platform, (runner, _) in PLATFORMS.items()}
     if failed:
         plan["failed"] = failed
@@ -469,7 +525,14 @@ def run_shard(plan_path: Path, index: int, out_dir: Path, extra: list[str]) -> i
         skip.write_text(json.dumps(passed), encoding="utf-8")
     inline = _shard_args(index, count, (out_dir / f"ids-{index}.json").resolve(), skip)
     paths = plan["parts"][platform][index - 1]
-    args = [*paths, *_PYTEST_ARGS, *extra]
+    if not paths:
+        (out_dir / f"ids-{index}.json").write_text(json.dumps(
+            {"index": index, "count": count, "all_total": 0, "selected": [], "passed_before": 0,
+             "platform": platform, "files": []}), encoding="utf-8")
+        _publish(f"### Affected tests, shard {index}/{count}\n\nNo test file of the plan is left for "
+                 "this shard on this platform.\n")
+        return 0
+    args = [*targets(paths, plan.get("scans", {})), *_PYTEST_ARGS, *extra]
     status = _run_pytest(args, inline)
     lines = [f"### Affected tests, shard {index}/{count}", "",
              f"Shard {index} of {count}: {len(paths)} of the {len(plan['paths'])} selected test file(s), "
@@ -604,6 +667,7 @@ def main(argv: list[str]) -> int:
         selection, done = normal, {}
     elif normal and normal.mode in ("selected", "nothing"):
         selection.paths = [p for p in selection.paths if p in normal.paths]
+        selection.scans = {p: scan for p, scan in selection.scans.items() if p in normal.paths}
         # A file that failed runs again, whatever the normal selection says.
         also = [p for p in also if p in normal.paths or p in failed]
         selection.mode = "selected" if selection.paths else "nothing"

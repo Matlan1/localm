@@ -318,3 +318,144 @@ def script_names(source: str) -> set[str]:
                 and node.value.endswith(".py") and " " not in node.value:
             out.add(node.value.rsplit("/", 1)[-1])
     return out
+
+
+_TESTS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_CHECKOUT_PACKAGES = ("tests", "scripts")
+
+
+class _Unit:
+    """A function, or a statement outside of one: the names it binds, the names
+    it mentions, and its node."""
+
+    def __init__(self, node: ast.stmt, scope: str):
+        self.node = node
+        self.qualname = f"{scope}{node.name}" if isinstance(node, _TESTS) else ""
+        if isinstance(node, _TESTS):
+            self.binds = {node.name}
+            self.autouse = any("autouse" in ast.unparse(d) for d in node.decorator_list)
+        else:
+            self.binds = {n.id for n in ast.walk(node)
+                          if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+            self.binds |= {scope.rstrip(":").rsplit("::", 1)[-1]} if scope else set()
+            self.autouse = False
+        self.mentions = set()
+        for n in ast.walk(node):
+            if isinstance(n, ast.Name):
+                self.mentions.add(n.id)
+            elif isinstance(n, ast.Attribute):
+                self.mentions.add(n.attr)
+            elif isinstance(n, ast.arg):
+                self.mentions.add(n.arg)
+            elif isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.isidentifier():
+                self.mentions.add(n.value)
+        self.is_test = bool(self.qualname) and self.qualname.rsplit("::", 1)[-1].startswith("test")
+        self.first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+
+
+def _units(tree: ast.Module) -> list[_Unit]:
+    units: list[_Unit] = []
+
+    def add(body: list[ast.stmt], scope: str) -> None:
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                add(node.body, f"{scope}{node.name}::")
+            elif not isinstance(node, (ast.Import, ast.ImportFrom)):
+                units.append(_Unit(node, scope))
+    add(tree.body, "")
+    return units
+
+
+def _names_a_checkout_path(node: ast.AST) -> bool:
+    return any((isinstance(n, ast.Name) and n.id == "__file__")
+               or (isinstance(n, ast.Attribute) and n.attr in ("__file__", "__path__"))
+               or (isinstance(n, ast.Constant) and n.value == "ls-files") for n in ast.walk(node))
+
+
+def _of_the_checkout(module: str) -> bool:
+    """Whether an imported *module* is one of tests/ or scripts/, by package or
+    as a tests/ helper imported by its bare name."""
+    return (module.split(".")[0] in _CHECKOUT_PACKAGES
+            or (module.startswith("_") and module != "__future__"))
+
+
+def reading_tests(source: str) -> tuple[set[str], set[str]]:
+    """``(tests that can read the checkout, all tests)`` of a test file, each as
+    ``name`` or ``Class::name``. A test can read it when it reaches, through the
+    file's own functions, fixtures and module-level names, a walk `tree_walks`
+    finds, a path taken from `__file__`, or a name imported from tests/ or
+    scripts/. An automatic fixture that does makes it every test. A file that
+    does not parse has none."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set(), set()
+    walks = [line for line, _kind in tree_walks(source)]
+    imported = {(a.asname or a.name).split(".")[0] for n in ast.walk(tree)
+                if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names
+                if _of_the_checkout(getattr(n, "module", None) or a.name)}
+    units = _units(tree)
+    reading = {u for u in units if _names_a_checkout_path(u.node) or u.mentions & imported
+               or any(u.first <= line <= (u.node.end_lineno or 0) for line in walks)}
+    while True:
+        names = {name for u in reading for name in u.binds}
+        more = {u for u in units if u not in reading and u.mentions & names}
+        if not more:
+            break
+        reading |= more
+    every = {u.qualname for u in units if u.is_test}
+    return (every if any(u.autouse for u in reading) else {u.qualname for u in reading if u.is_test}), every
+
+
+_SYSTEM_ATTRIBUTES = {
+    "read_bytes", "symlink_to", "is_symlink", "samefile", "chmod", "getencoding", "getpreferredencoding",
+    "check_output", "Popen", "lstat"}
+_OS_ATTRIBUTES = {"name", "sep", "altsep", "linesep", "environ", "stat", "access", "listdir", "walk", "scandir"}
+_LISTINGS = {"rglob", "glob", "iterdir"}
+
+
+def system_signs(source: str, tests: set[str]) -> set[str]:
+    """What in *tests*, and in the functions and names of the file they reach,
+    can make the result differ from one system to another: the system's name, a
+    started process, bytes and line ends, text without a stated encoding, file
+    rights, links, path separators, and a folder listing kept in its order."""
+    units = _units(ast.parse(source))
+    reached = [u for u in units if u.qualname in tests]
+    while True:
+        names = {name for u in reached for name in u.mentions}
+        more = [u for u in units if u not in reached and not u.is_test and u.binds & names]
+        if not more:
+            break
+        reached += more
+    signs: set[str] = set()
+    for node in (n for u in reached for n in ast.walk(u.node)):
+        if isinstance(node, ast.Name) and node.id == "subprocess":
+            signs.add("subprocess")
+        elif isinstance(node, ast.Constant) and node.value == "\\":
+            signs.add("a backslash")
+        elif isinstance(node, ast.Attribute):
+            owner = node.value.id if isinstance(node.value, ast.Name) else ""
+            if (node.attr in _SYSTEM_ATTRIBUTES or (owner == "os" and node.attr in _OS_ATTRIBUTES)
+                    or (owner == "sys" and node.attr == "platform")):
+                signs.add(f"{owner}.{node.attr}".lstrip("."))
+        if isinstance(node, ast.Call):
+            called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            keywords = {k.arg for k in node.keywords}
+            if "newline" in keywords:
+                signs.add("newline=")
+            if (called in ("read_text", "write_text", "open") and "encoding" not in keywords
+                    and not (called == "read_text" and node.args)):
+                signs.add(f"{called}() without an encoding")
+            if called == "str" and any(isinstance(n, ast.Attribute) and n.attr == "relative_to"
+                                       for a in node.args for n in ast.walk(a)):
+                signs.add("str() of a relative path")
+            if called in ("list", "tuple") and any(_is_listing(a) for a in node.args):
+                signs.add("the order of a folder listing")
+        if isinstance(node, ast.ListComp) and any(_is_listing(g.iter) for g in node.generators):
+            signs.add("the order of a folder listing")
+    return signs
+
+
+def _is_listing(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _LISTINGS)

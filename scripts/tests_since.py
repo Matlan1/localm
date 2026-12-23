@@ -50,6 +50,8 @@ REPO = Path(__file__).resolve().parent.parent
 MASTER = "origin/master"
 WORKFLOW = "ci.yml"
 OSES = ("ubuntu-latest", "windows-latest")
+#: The name of each runner in a plan's `parts`.
+_PLATFORM = {"ubuntu-latest": "linux", "windows-latest": "win32"}
 _LINE = re.compile(r"^\s*Tests already run at:\s*(\S+)\s*$", re.M | re.I)
 _SHA = re.compile(r"[0-9a-f]{40}")
 _SHARD = re.compile(r"(?P<gate>Python PR gate, )?tests \((?P<os>[a-z]+-latest), shard (?P<i>\d+)/(?P<n>\d+)\)")
@@ -249,6 +251,7 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
     """``{"carried": files, "failed": files, "done": {os: node ids}}`` from
     *runs* of *sha*; None without a finished shard."""
     plan_paths: set[str] = set()
+    owed: dict[str, set[str]] = {name: set() for name in OSES}
     done: dict[str, set[str]] = {name: set() for name in OSES}
     seen: dict[str, set[str]] = {name: set() for name in OSES}
     failed: set[str] = set()
@@ -264,8 +267,12 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
         if not plan or plan.get("mode") not in ("selected", "nothing"):
             continue
         plan_paths |= set(plan["paths"])
+        parts = plan.get("parts", {})
+        here = {name: {p for part in parts[_PLATFORM[name]] for p in part} if parts else set(plan["paths"])
+                for name in OSES}
         owed_failures |= set(plan.get("failed", []))
         for name in OSES:
+            owed[name] |= here[name]
             done[name] |= set(plan.get("done", {}).get(name, []))
         finished = finished or plan["mode"] == "nothing"
         listed: dict[str, set[str]] = {name: set() for name in OSES}
@@ -282,7 +289,7 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
             seen[os_name] |= selected
             # A shard of whole files lists its own tests only, one of a split the total of all shards.
             loaded[os_name] |= set((ids or {}).get("files", []))
-            if ids and (loaded[os_name] >= set(plan["paths"]) if "files" in ids
+            if ids and (loaded[os_name] >= here[os_name] if "files" in ids
                         else len(listed[os_name]) == ids.get("all_total")):
                 known.add(os_name)
             conclusion = job.get("conclusion")
@@ -307,9 +314,11 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
     for name in OSES:
         done[name] = {i for i in done[name] if i.split("::")[0] not in failed}
     left = {i.split("::")[0] for name in OSES for i in seen[name] - done[name]}
-    carried = plan_paths & left if known >= set(OSES) else set(plan_paths)
+    carried = plan_paths & left
+    for name in set(OSES) - known:
+        carried |= owed[name]
     for name in unfinished:
-        carried |= plan_paths - {i.split("::")[0] for i in seen[name] | done[name]}
+        carried |= owed[name] - {i.split("::")[0] for i in seen[name] | done[name]}
     # A failure a plan inherited stays one until its file has passed.
     return {"carried": carried, "failed": failed | (owed_failures & carried),
             "done": {name: sorted(i for i in done[name] if i.split("::")[0] in carried) for name in OSES}}
