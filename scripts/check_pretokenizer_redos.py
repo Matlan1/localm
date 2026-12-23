@@ -448,12 +448,41 @@ def name_problems(vocab_src: str, unicode_src: str, guarded, safe=None) -> list:
     return out
 
 
+#: llama.cpp's own pre-tokenizer matcher, which does not backtrack and does not
+#: recurse on the text: its sources, and the namespace llama-vocab.cpp builds its
+#: patterns in.
+_OWN_ENGINE_SOURCES = ("llama-vocab.h", "llama-vocab-regex.cpp")
+_OWN_ENGINE_NAMESPACE = "llama_vocab_regex_dsl"
+_STD_REGEX = re.compile(r"\bstd::w?s?regex\w*|#\s*include\s*<regex>")
+
+
+def uses_own_engine(vocab_src: str) -> bool:
+    """Whether llama-vocab.cpp matches pre-tokenizer patterns with llama.cpp's
+    own engine."""
+    return _OWN_ENGINE_NAMESPACE in vocab_src
+
+
+def reaches_no_std_regex(sources: list) -> bool:
+    """Whether none of the tokenizer *sources* names std::regex."""
+    return not any(_STD_REGEX.search(src) for src in sources)
+
+
+def _source_text(ref: str, name: str) -> str:
+    return _fetch_bytes(ref, name).decode("utf-8").replace("\r\n", "\n")
+
+
 def check_names(ref: str) -> list:
-    """:func:`name_problems` of llama.cpp at *ref* against localm's table. Raises
-    Unreadable when the sources cannot be read, SystemExit or OSError when they
-    cannot be fetched."""
-    vocab_src, unicode_src = (_fetch_bytes(ref, name).decode("utf-8").replace("\r\n", "\n")
-                              for name in ("llama-vocab.cpp", "unicode.cpp"))
+    """:func:`name_problems` of llama.cpp at *ref* against localm's table, or []
+    when the tokenizer at *ref* uses llama.cpp's own engine and no tokenizer
+    source names std::regex, so no pattern can reach it. Raises Unreadable when
+    the sources cannot be read, SystemExit or OSError when they cannot be
+    fetched."""
+    vocab_src = _source_text(ref, "llama-vocab.cpp")
+    unicode_src = _source_text(ref, "unicode.cpp")
+    if uses_own_engine(vocab_src) and reaches_no_std_regex(
+            [vocab_src, unicode_src]
+            + [_source_text(ref, name) for name in _OWN_ENGINE_SOURCES]):
+        return []
     return name_problems(vocab_src, unicode_src, _guarded_lists())
 
 
@@ -640,6 +669,11 @@ def main() -> int:
         problems = check_names(ref)
         _print_names(problems, ref)
         return _exit_code(problems, args.gate)
+
+    if uses_own_engine(_source_text(ref, "llama-vocab.cpp")) and not check_names(ref):
+        print(f"# {ref} matches its pre-tokenizer patterns without std::regex: "
+              "nothing to measure", file=sys.stderr)
+        return 0
 
     with tempfile.TemporaryDirectory(prefix="redos-check-") as tmp:
         workdir = Path(tmp)

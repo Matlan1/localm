@@ -235,3 +235,30 @@ def test_the_shipped_safe_lists_are_digests(redos):
 def test_the_names_are_compared_with_the_guard_table(redos):
     from localm.inference.pretokenizer_guard import UNSAFE_PRE_TYPES
     assert redos._guarded_lists() == {n: redos.GUARDED_LISTS[n] for n in UNSAFE_PRE_TYPES}
+
+
+def _own_engine_sources(vocab_extra="", engine="// no backtracking\n"):
+    return {"llama-vocab.cpp": "using namespace llama_vocab_regex_dsl;\n" + vocab_extra,
+            "llama-vocab.h": '#include "llama-vocab-regex.h"\n',
+            "unicode.cpp": "// unicode tables\n",
+            "llama-vocab-regex.cpp": engine}
+
+
+def test_a_tokenizer_on_its_own_engine_has_nothing_to_guard(redos, monkeypatch):
+    sources = _own_engine_sources()
+    monkeypatch.setattr(redos, "_fetch_bytes",
+                        lambda ref, name: sources[name].encode())
+    assert redos.check_names("b99999") == []
+
+
+@pytest.mark.parametrize("sources", [
+    _own_engine_sources(vocab_extra="std::regex re(pattern);\n"),
+    _own_engine_sources(engine="#include <regex>\n"),
+    _own_engine_sources(engine="std::wsregex_iterator it;\n")])
+def test_an_own_engine_tokenizer_that_still_names_std_regex_is_checked(
+        redos, monkeypatch, sources):
+    monkeypatch.setattr(redos, "_fetch_bytes",
+                        lambda ref, name: sources[name].encode())
+    with pytest.raises(redos.Unreadable):
+        redos.check_names("b99999")
+
