@@ -11,7 +11,6 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 from typing import NamedTuple, Optional, Sequence
@@ -27,6 +26,8 @@ HF_DRY_LOAD_TIMEOUT = 300
 DRY_LOAD_MAX_BYTES = 6 << 30
 # Largest working set, in bytes, a no-weights model build may grow to.
 HF_DRY_LOAD_MAX_BYTES = 8 << 30
+# Seconds a stopped child and everything it started may take, together, to end.
+STOP_WAIT = 10.0
 # Most tensor names a finding lists.
 MAX_LISTED = 20
 # Hides every GPU from the child: it reads metadata and needs none.
@@ -59,9 +60,10 @@ def run_bounded(cmd: list, timeout: float, max_bytes: int, env: Optional[dict] =
     seconds or its working set (with its children's) passes *max_bytes*. Never raises for the
     child: a command that cannot start gives ``stopped`` naming why."""
     import psutil
-    scratch = tempfile.TemporaryDirectory(prefix="localm-dry-load-")
-    with scratch:
-        out_path, err_path = Path(scratch.name, "out"), Path(scratch.name, "err")
+
+    from .. import install_manifest
+    with install_manifest.scratch_folder("localm-dry-load-") as scratch:
+        out_path, err_path = Path(scratch, "out"), Path(scratch, "err")
         try:
             with open(out_path, "wb") as out, open(err_path, "wb") as err:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
@@ -91,29 +93,20 @@ def _watch(psutil, proc, timeout: float, max_bytes: int) -> tuple:
             used = 0
         peak = max(peak, used)
         if used > max_bytes:
-            _stop_tree(psutil, ps)
+            _stop(proc)
             return f"it used more than {max_bytes >> 20} MiB of memory", peak
         if time.monotonic() > deadline:
-            _stop_tree(psutil, ps)
+            _stop(proc)
             return f"it took longer than {int(timeout)} seconds", peak
         time.sleep(0.05)
     return "", peak
 
 
-def _stop_tree(psutil, ps) -> None:
-    try:
-        victims = [*ps.children(recursive=True), ps]
-    except psutil.Error:
-        victims = [ps]
-    for p in victims:
-        try:
-            p.kill()
-        except psutil.Error:
-            pass
-    try:
-        ps.wait(10)
-    except psutil.Error:
-        pass
+def _stop(proc) -> None:
+    """End *proc* and everything it started and wait for all of it, at most ``STOP_WAIT`` seconds."""
+    from .. import install_manifest
+    install_manifest.end_child(proc.pid, STOP_WAIT)
+    proc.poll()
 
 
 class LoaderAnswer(NamedTuple):

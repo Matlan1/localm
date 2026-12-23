@@ -8,6 +8,7 @@ import sys
 
 import pytest
 
+from localm import install_manifest
 from localm.model_manager import model_scan, unread_tensors
 from localm.model_manager.template_lint import Finding, ScanReport
 from localm.model_manager.unread_tensors import LoaderAnswer
@@ -226,6 +227,58 @@ def test_a_stopped_child_takes_its_own_children_with_it(tmp_path):
     assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
 
 
+def _stop_with_a_program_below(tmp_path, monkeypatch):
+    """Run a child whose own child writes to the same output and grows past the memory limit.
+    Returns what run_bounded gave, the pid of that program and the debug lines."""
+    import tempfile
+    pid_file = tmp_path / "pid"
+    (tmp_path / "scratch").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "scratch"))
+    below = f"import os, time\nwhile not os.path.exists({str(pid_file)!r}): time.sleep(0.01)\n" \
+            "b = bytearray(300 << 20)\ntime.sleep(120)"
+    code = ("import os, subprocess, sys, time\n"
+            f"p = subprocess.Popen([sys._base_executable, '-c', {below!r}], stdout=sys.stdout, stderr=sys.stderr)\n"
+            f"open({str(pid_file) + '.new'!r}, 'w').write(str(p.pid))\n"
+            f"os.replace({str(pid_file) + '.new'!r}, {str(pid_file)!r})\n"
+            "time.sleep(120)")
+    lines = []
+    monkeypatch.setattr(unread_tensors.logger, "debug", lambda msg, *args: lines.append(msg % args))
+    ran = unread_tensors.run_bounded([sys.executable, "-c", code], 100, 200 << 20)
+    return ran, int(pid_file.read_text()), lines
+
+
+def test_a_stopped_child_is_over_once_all_it_started_has_ended(tmp_path, monkeypatch):
+    ran, below, lines = _stop_with_a_program_below(tmp_path, monkeypatch)
+    still = install_manifest._alive(below)
+    if still:
+        install_manifest._stop(below)
+    assert not still
+    assert "more than 200 MiB" in ran.stopped and ran.code is None
+    assert lines == [] and list((tmp_path / "scratch").iterdir()) == []
+
+
+def test_a_program_that_does_not_end_is_named_in_the_log_and_the_answer_still_comes(tmp_path, monkeypatch):
+    stop, kept = install_manifest._stop, []
+
+    def refuses(pid, timeout=8.0, *, start=None):
+        if str(pid) == (tmp_path / "pid").read_text():
+            kept.append((pid, start))
+            return False
+        return stop(pid, timeout, start=start)
+
+    monkeypatch.setattr(install_manifest, "_stop", refuses)
+    try:
+        ran, below, lines = _stop_with_a_program_below(tmp_path, monkeypatch)
+        assert install_manifest._alive(below)
+    finally:
+        for pid, start in kept:
+            stop(pid, start=start)
+    assert "more than 200 MiB" in ran.stopped and ran.code is None
+    assert "still running" in lines[0] and lines[0].endswith(f": {below}")
+    if sys.platform == "win32":
+        assert "could not be deleted" in lines[1]
+
+
 def test_a_stopped_or_crashed_runtime_is_unreadable_not_clean(monkeypatch, tmp_path):
     for ran in (unread_tensors.Ran(None, "it took longer than 120 seconds", "", ""),
                 unread_tensors.Ran(-1073741819, "", "", "")):
@@ -412,22 +465,13 @@ def test_the_model_list_summary_carries_the_checks_that_were_not_made(tmp_path, 
 
 def test_stopping_a_child_that_already_exited_does_not_raise():
     import subprocess
-    psutil = pytest.importorskip("psutil")
+    import time
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
-    ps = psutil.Process(proc.pid)
-    proc.wait()
-
-    class Gone:
-        pid = proc.pid
-        def children(self, recursive=False):
-            raise psutil.NoSuchProcess(proc.pid)
-        def kill(self):
-            raise psutil.NoSuchProcess(proc.pid)
-        def wait(self, timeout=None):
-            raise psutil.NoSuchProcess(proc.pid)
-
-    unread_tensors._stop_tree(psutil, Gone())
-    unread_tensors._stop_tree(psutil, ps)
+    until = time.monotonic() + 60
+    while install_manifest._alive(proc.pid) and time.monotonic() < until:
+        time.sleep(0.05)
+    unread_tensors._stop(proc)
+    assert proc.returncode == 0
 
 
 def _runtime_folder(tmp_path, monkeypatch, size=10):
