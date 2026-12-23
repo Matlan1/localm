@@ -80,6 +80,15 @@ def _strip_unreleased(markdown: str) -> str:
     return "".join(ln for ln in kept if not _UNRELEASED_LINKDEF.match(ln))
 
 
+def _section_json(section) -> dict:
+    """*section* for the window: the title's words are its text."""
+    from localm.bugreport import layout
+    heading, text = section.heading, section.text
+    if heading.startswith(layout.TITLE):
+        heading, text = layout.TITLE, layout.title_words(heading)
+    return {"heading": heading, "text": text, "place": section.place, "fenced": section.fenced}
+
+
 async def _saved_report_response(save, show, what: str, *, operator: bool = False) -> dict:
     """Run *save* (blocking; returns the saved path or None) off the event loop and
     return the save routes' response: the file's name, path and text, with the
@@ -106,8 +115,7 @@ async def _saved_report_response(save, show, what: str, *, operator: bool = Fals
     result["report_sha256"] = bugreport.report_digest(text)
     sections = bugreport.report_sections(path, text) if path.name.startswith("bug-") else None
     if sections is not None:
-        result["sections"] = [{"heading": s.heading, "text": s.text, "place": s.place,
-                               "fenced": s.fenced} for s in sections]
+        result["sections"] = [_section_json(s) for s in sections]
         from localm import config
         if operator and config.network_mode() == "off":
             result["can_send_anyway"] = True
@@ -461,8 +469,8 @@ def register(app: FastAPI, ctx) -> None:
         *body* is ``{"filename", "sha256", "texts"}``: the draft, the digest it
         was shown with and one text per section, in order. The headings are the
         ones localm kept for the draft. Returns what ``POST /api/bug-report``
-        returns, and ``text_changed``: True when a saved text is not the one sent
-        in, so it must be reviewed again. 400 for anything else, 409 when the
+        returns, and ``text_changed``: True when cleaning removed something from a
+        text, so it must be reviewed again. 400 for anything else, 409 when the
         draft changed after it was shown."""
         from localm import bugreport
         filename, digest, texts = body.get("filename"), body.get("sha256"), body.get("texts")
@@ -481,17 +489,19 @@ def register(app: FastAPI, ctx) -> None:
                      "before sending.")
         show = _hs.path_formatter(request)
 
+        changed: list = []
+
         def _save():
             return bugreport.save_edited_report(filename, texts,
-                                                scrub=None if show is str else show)
+                                                scrub=None if show is str else show,
+                                                changed=changed)
 
         try:
             result = await _saved_report_response(_save, show, "bug report",
                                                   operator=_hs.caller_is_operator(request))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        result["text_changed"] = [s["text"].rstrip("\n") for s in result.get("sections", [])] != [
-            t.replace("\r\n", "\n").rstrip("\n") for t in texts]
+        result["text_changed"] = bool(changed)
         return result
 
     @app.post("/api/bug-report/send",
@@ -549,7 +559,7 @@ def register(app: FastAPI, ctx) -> None:
         # waits five seconds longer so that deadline, not this clock, ends the send.
         saved = bugreport.saved_report_path(filename)
         _, parts = await asyncio.to_thread(bugreport.split_for_upload, saved, text)
-        upload_budget = (bugreport.send_budget_s(pictures + parts) + 5.0 if pictures or parts
+        upload_budget = (bugreport.send_budget_s(pictures + parts) + 10.0 if pictures or parts
                          else _BUG_REPORT_UPLOAD_TIMEOUT_S)
 
         # Off the event loop: a blocking HTTPS POST to the upload proxy on

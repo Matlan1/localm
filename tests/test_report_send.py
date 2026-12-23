@@ -183,3 +183,46 @@ def test_the_edit_route_refuses_what_is_not_the_shown_draft(change, status):
                 "texts": [s["text"] for s in saved["sections"]], **change}
         assert c.post("/api/bug-report/edit", headers=hdrs, json=body).status_code == status
         assert persistence.read_saved_report(saved["filename"])
+
+
+def test_an_emptied_box_is_not_reported_as_cleaned_and_its_file_is_not_sent(server):
+    fake = server()
+    with _client() as c:
+        hdrs = {"Authorization": f"Bearer {_SHELL}"}
+        saved = c.post("/api/bug-report", headers=hdrs, json={
+            "description": "loading a model", "include_log": True}).json()
+        texts = [s["text"] for s in saved["sections"]]
+        texts[0] = "a new title"
+        texts[1] = ""
+        edited = c.post("/api/bug-report/edit", headers=hdrs, json={
+            "filename": saved["filename"], "sha256": saved["report_sha256"], "texts": texts}).json()
+        assert edited["text_changed"] is False, edited
+        assert edited["sections"][0]["text"] == "a new title"
+        assert "loading a model" not in edited["report_markdown"]
+        sent = c.post("/api/bug-report/send", headers=hdrs, json={
+            "filename": edited["filename"], "sha256": edited["report_sha256"]}).json()
+    assert sent["uploaded"] is True, sent
+    assert fake.reports[0]["title"] == "a new title"
+    assert "loading a model" not in json.dumps(fake.reports[0])
+
+
+def test_a_long_report_whose_parts_are_not_known_is_not_cut_and_called_sent(server):
+    fake = server()
+    path, text = _saved("\n".join([ERROR_LINE] * 3000))
+    path.with_suffix(".layout.json").write_text("not json", encoding="utf-8")
+    with pytest.raises(bugreport.LocalmError) as caught:
+        _send(path, text)
+    assert caught.value.stage == "too_long"
+    assert not fake.reports
+
+
+def test_the_log_notice_claims_every_error_only_when_every_error_is_there():
+    from localm._log_digest import build_digest
+    stamp = "2026-12-23 10:00:0"
+    info = "\n".join(f"{stamp}{i % 10} INFO localm: step {i} done" for i in range(200))
+    errors = "\n".join(f"{stamp}{i % 10} ERROR localm: failure number {i}" for i in range(50))
+    kept = build_digest(info + "\n" + errors, max_chars=4000, collapse=False)
+    assert "Every error is kept." in kept
+    cut = build_digest(info + "\n" + errors, max_chars=600, collapse=False)
+    assert "not sent." in cut and "omitted for space" in cut
+    assert "Every error is kept." not in cut

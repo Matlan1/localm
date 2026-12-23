@@ -2133,16 +2133,25 @@ function _showBugActions({ retry, download }) {
 }
 
 const _BUG_FILES = { freeze: "freeze-lists.txt", log: "log.txt" };
+// What an emptied section says in the saved report.
+const _BUG_REMOVED = "(removed by the reporter)";
 
 // The report on review as its sections: each heading fixed, the text under it
-// editable, the title alone without a box.
+// editable; the title's words in a one-line box.
 function _renderBugSections(sections) {
   const box = $("bug-preview");
   if (!box) return;
   box.replaceChildren(...(sections || []).map((s) => {
     const part = el("div", "bug-section");
     part.appendChild(el("div", "bug-section-head", s.heading));
-    if (!s.heading.startsWith("# ")) {
+    if (s.heading.startsWith("# ")) {
+      const line = document.createElement("input");
+      line.type = "text";
+      line.value = s.text;
+      line.setAttribute("aria-label", s.heading.replace(/^#+ /, ""));
+      line.addEventListener("input", () => _countBugSections(sections));
+      part.appendChild(line);
+    } else {
       part.appendChild(el("div", "sub", t("settings.bug.place." + s.place)));
       const area = document.createElement("textarea");
       area.value = s.text;
@@ -2160,8 +2169,8 @@ function _renderBugSections(sections) {
 function _bugSectionTexts(sections) {
   const parts = $("bug-preview") ? [...$("bug-preview").children] : [];
   return sections.map((s, i) => {
-    const area = parts[i] && parts[i].querySelector("textarea");
-    return area ? area.value : s.text;
+    const box = parts[i] && parts[i].querySelector("textarea, input");
+    return box ? box.value : s.text;
   });
 }
 
@@ -2175,7 +2184,7 @@ function _countBugSections(sections) {
     const length = s.heading.length + 1 + texts[i].length;
     if (_BUG_FILES[s.place]) {
       files += length;
-      if (texts[i].trim()) names.add(_BUG_FILES[s.place]);
+      if (texts[i].trim() && texts[i].trim() !== _BUG_REMOVED) names.add(_BUG_FILES[s.place]);
     } else issue += length;
   });
   const help = $("bug-review-help"), chars = $("bug-review-chars");
@@ -2191,6 +2200,7 @@ function _countBugSections(sections) {
 function _bugReviewText(rep) {
   const texts = _bugSectionTexts(rep.sections);
   return rep.sections.map((s, i) => {
+    if (s.heading.startsWith("# ")) return s.heading + " " + texts[i] + "\n";
     const body = s.fenced ? "```\n" + texts[i] + "\n```" : texts[i];
     return body ? s.heading + "\n" + body + "\n" : s.heading + "\n";
   }).join("\n");
@@ -2248,8 +2258,8 @@ function dropBugFilesAndSend() {
 
 // Lock or unlock every box of the report on review.
 function _lockBugSections(locked) {
-  for (const area of $("bug-preview") ? $("bug-preview").querySelectorAll("textarea") : [])
-    area.readOnly = locked;
+  for (const box of $("bug-preview") ? $("bug-preview").querySelectorAll("textarea, input") : [])
+    box.readOnly = locked;
 }
 
 function _clearBugFields() {
@@ -2389,7 +2399,7 @@ export async function sendReviewedBugReport(isRetry = false, rep = _reviewedBugR
     }
     const sent = !!data.uploaded;
     const uploadFailed = !sent && data.upload_error && !data.rate_limited;
-    const refused = ["not_filed", "network_off", "parts_unsupported"].includes(data.upload_stage);
+    const refused = ["not_filed", "network_off", "parts_unsupported", "too_long"].includes(data.upload_stage);
     _showBugDropFiles(!sent && data.upload_stage === "parts_unsupported");
     _showBugActions({ retry: !sent && !refused, download: !sent && !!_lastBugReport });
     _showBugSendAnyway(!sent && data.upload_stage === "network_off" && data.can_send_anyway === true);
@@ -2445,8 +2455,9 @@ async function _saveBugEdits(rep, out) {
   Object.assign(rep, { filename: data.filename, sha256: data.report_sha256,
     where: data.path || data.filename, sections: data.sections });
   _lastBugReport = { markdown: data.report_markdown, filename: data.filename };
-  if (!data.text_changed) return true;
+  // The boxes show the saved text, which is what gets sent.
   _renderBugSections(rep.sections);
+  if (!data.text_changed) return true;
   if (out) {
     out.hidden = false;
     out.textContent = t("settings.feedback.editChanged", { where: rep.where });

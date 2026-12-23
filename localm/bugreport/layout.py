@@ -19,6 +19,8 @@ ISSUE_CHARS = 60_000
 FILE_BYTES = 4_194_304
 CONTINUED_NOTE = "\n(continued in report-continued.txt)\n"
 
+#: The start of the title line; the words after it are the reporter's.
+TITLE = "# localm bug report:"
 _FENCE = "```"
 # The line the server expects right under a heading.
 _LEADS = {"## App state": "- Model: ", "## Environment": "- localm: "}
@@ -57,6 +59,8 @@ def _body(section: Section, headings: set) -> str:
             return ""
         return (lead or "") + REMOVED_BY_REPORTER
     if lead and not text.startswith(lead):
+        if text.startswith("(could not collect"):
+            return f"{lead}{text}"
         return f"{lead}{REMOVED_BY_REPORTER}\n{text}"
     return text
 
@@ -86,11 +90,20 @@ def record(sections: Sequence[Section], text: str) -> dict:
             "lines": [_digest(ln) for ln in written]}
 
 
+def title_words(line: str) -> str:
+    """The words of a title line, without its fixed start."""
+    mark = line.lower().find("bug report:")
+    return (line[mark + len("bug report:"):] if mark >= 0 else line.lstrip("# ")).strip()
+
+
 def _positions(lines: list, record_: dict) -> list:
-    """The line number of each recorded heading, in order, or None."""
+    """The line number of each recorded heading, in order, or None. The title
+    is found by its fixed start, whatever words follow."""
     found, start = [], 0
     for heading, _place, _fenced in record_["sections"]:
-        at = next((i for i in range(start, len(lines)) if lines[i].rstrip() == heading), None)
+        title = heading.startswith(TITLE)
+        at = next((i for i in range(start, len(lines))
+                   if (lines[i].startswith(TITLE) if title else lines[i].rstrip() == heading)), None)
         found.append(at)
         if at is not None:
             start = at + 1
@@ -107,6 +120,8 @@ def split(text: str, record_: dict) -> list:
     for index, (at, (heading, place, fenced)) in enumerate(found):
         end = found[index + 1][0] if index + 1 < len(found) else len(lines)
         body = (lines[:at] if index == 0 else []) + lines[at + 1:end]
+        if heading.startswith(TITLE):
+            heading = lines[at].rstrip()
         while body and not body[-1].strip():
             body.pop()
         if fenced:
@@ -133,6 +148,15 @@ def repair(text: str, record_: dict) -> str:
     written = set(record_.get("lines", ()))
     if all(at is None for at in found) and not any(_digest(ln) in written for ln in lines):
         return text
+    if rows and rows[0][0].startswith(TITLE) and found[0] is None:
+        high = min((at for at in found[1:] if at is not None), default=len(lines))
+        at = next((i for i in range(high) if lines[i].startswith("# ")
+                   or letters(lines[i]).startswith("localmbugreport")), None)
+        if at is None:
+            lines.insert(0, f"{TITLE} {REMOVED_BY_REPORTER}")
+        else:
+            lines[at] = f"{TITLE} {title_words(lines[at]) or REMOVED_BY_REPORTER}"
+        found = _positions(lines, record_)
     for index, (heading, _place, fenced) in enumerate(rows):
         if found[index] is not None:
             continue
@@ -159,8 +183,6 @@ def repair(text: str, record_: dict) -> str:
                 best, cut = high, 0
                 add = [heading, f"{_FENCE}\n{REMOVED_BY_REPORTER}\n{_FENCE}" if fenced
                        else (lead or "") + REMOVED_BY_REPORTER, ""]
-                if heading.startswith("# "):
-                    best, add = low, [heading]
         lines[best:best + cut] = add
         found = _positions(lines, record_)
     return "\n".join(lines)
@@ -176,17 +198,22 @@ def _pieces(text: str, limit: int, size) -> list:
     fits, joining back to *text*."""
     pieces, current, used = [], [], 0
     for line in text.splitlines(keepends=True):
-        while size(line) > limit:
-            cut = max(1, limit // 4)
-            while cut * 2 <= len(line) and size(line[:cut * 2]) <= limit:
-                cut *= 2
-            while cut < len(line) and size(line[:cut + 1]) <= limit:
-                cut += 1
+        start = 0
+        # A character counts at least one, so a longer slice never fits.
+        while len(line) - start > limit or size(line[start:]) > limit:
+            low, high = 1, min(len(line) - start, limit)
+            while low < high:
+                middle = (low + high + 1) // 2
+                if size(line[start:start + middle]) <= limit:
+                    low = middle
+                else:
+                    high = middle - 1
             if current:
                 pieces.append("".join(current))
                 current, used = [], 0
-            pieces.append(line[:cut])
-            line = line[cut:]
+            pieces.append(line[start:start + low])
+            start += low
+        line = line[start:]
         if current and used + size(line) > limit:
             pieces.append("".join(current))
             current, used = [], 0

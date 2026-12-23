@@ -3438,6 +3438,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 #bug-review-files, #feedback-review-files, #suggestion-review-files { margin-top: 8px; }
 .bug-section { margin-top: 8px; }
 .bug-section-head { font-weight: 600; }
+.bug-section input,
 .bug-section textarea { width: 100%; }
 
 /* Workflow inputs on the media pages (app/workflow-fields.js). */

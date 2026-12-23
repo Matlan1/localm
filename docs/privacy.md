@@ -511,7 +511,7 @@ when localm cannot start do not do this.
 **What goes where.** A bug report localm builds is one text in sections. Your
 description, what you expected, what happened and the errors become the text of
 the public issue. The freeze lists and the debug log go along as public files on
-it (`freeze-lists.txt`, `log.txt`), the whole log, with the chat content left out
+it (`freeze-lists.txt`, `log.txt`), the whole log (up to 4 million characters), with the chat content left out
 as above; a part over 4 MB is split into numbered files, and issue text over
 60,000 characters continues in `report-continued.txt`. In the GUI each section is
 a box you can change or empty before you send; what the boxes hold is what is

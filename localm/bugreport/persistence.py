@@ -64,6 +64,11 @@ PARTS_UNSUPPORTED_HINT = ("This bug-report server cannot take files. Remove the 
                           "lists and send, or download the report and email it.")
 
 
+#: Said when a report without known parts is longer than an issue holds.
+TOO_LONG_HINT = ("The report is too long for one issue, so nothing was sent. Shorten the saved "
+                 "file and send it again, or send it by email.")
+
+
 def upload_saved_report(title: str, path: Optional[Path], text: str, files: Sequence = (), *,
                         url: Optional[str] = None, token: Optional[str] = None,
                         **send) -> dict:
@@ -71,8 +76,8 @@ def upload_saved_report(title: str, path: Optional[Path], text: str, files: Sequ
     ``split_for_upload`` cuts off go as further files. To a server that cannot
     take them the whole text goes in the issue when it fits. *send* is passed to
     ``upload_report``, whose result is returned. Raises LocalmError (stage
-    ``parts_unsupported``) when it does not fit, and whatever ``upload_report``
-    raises."""
+    ``parts_unsupported``) when it does not fit, stage ``too_long`` for a longer
+    text with no parts to cut off, and whatever ``upload_report`` raises."""
     issue_text, parts = split_for_upload(path, text)
     files = list(files)
 
@@ -80,6 +85,10 @@ def upload_saved_report(title: str, path: Optional[Path], text: str, files: Sequ
         return _br.upload_report(title, body, url=url, token=token, attachments=attached, **send)
 
     if not parts:
+        if layout.utf16_len(_strip_report_footer(issue_text)) > layout.ISSUE_CHARS:
+            raise LocalmError("the report is too long for one issue",
+                              reason="its parts could not be told apart",
+                              stage="too_long", hint=TOO_LONG_HINT)
         return _send(issue_text, files)
     if not _br.server_cannot_take(len(files) + len(parts), url, token):
         try:
@@ -110,10 +119,13 @@ def report_sections(path: Path, text: str) -> Optional[list]:
 
 
 def save_edited_report(filename: str, texts: list, *,
-                       scrub: Optional[Callable[[str], str]] = None) -> Optional[Path]:
+                       scrub: Optional[Callable[[str], str]] = None,
+                       changed: Optional[list] = None) -> Optional[Path]:
     """Save the saved report *filename* again with *texts* as its section texts,
     in order, under its own headings; its files move with it and the earlier
-    draft is removed. Returns the new path, or None on a write failure. Raises
+    draft is removed. The title's text is the words after its fixed start. Each
+    index whose text cleaning changed is appended to *changed*. Returns the new
+    path, or None on a write failure. Raises
     ValueError when localm kept no headings for it or the number of texts is not
     that of its sections."""
     with _SAVE_REPORT_LOCK:
@@ -122,9 +134,18 @@ def save_edited_report(filename: str, texts: list, *,
         sections = report_sections(old, before)
         if sections is None or len(sections) != len(texts):
             raise ValueError("the report has no such sections")
-        for section, text in zip(sections, texts, strict=True):
-            text = layout.clean(text)
-            section.text = _br._scrub_secrets(scrub(text) if scrub is not None else text)
+        for index, (section, text) in enumerate(zip(sections, texts, strict=True)):
+            text = layout.clean(text).replace("\r\n", "\n")
+            title = section.heading.startswith(layout.TITLE)
+            if title:
+                text = " ".join(text.split())
+            cleaned = _br._scrub_secrets(scrub(text) if scrub is not None else text)
+            if cleaned != text and changed is not None:
+                changed.append(index)
+            if title:
+                section.heading = f"{layout.TITLE} {cleaned or layout.REMOVED_BY_REPORTER}"
+            else:
+                section.text = cleaned
         files = load_files(old, before)
         path = _br.save_report(render_report(sections), sections=sections)
         if path is None:
@@ -135,6 +156,11 @@ def save_edited_report(filename: str, texts: list, *,
             except OSError as e:
                 from localm.debuglog import logger
                 logger.warning("bug report: the files could not be saved: %s", e)
+                for gone in (path, _layout_path(path)):
+                    try:
+                        gone.unlink(missing_ok=True)
+                    except OSError as left:
+                        logger.warning("bug report: a draft without its files was left: %s", left)
                 return None
         for gone in (old, _layout_path(old)):
             try:
@@ -173,6 +199,7 @@ def save_report(text: str, when: Optional[str] = None, kind: str = "bug",
             try:
                 _layout_path(path).write_text(
                     json.dumps(layout.record(sections, text)), encoding="utf-8")
+                _layout_path(path).chmod(0o600)
             except OSError as e:
                 from localm.debuglog import logger
                 logger.warning("bug report: the headings of %s could not be kept (%s), so it "

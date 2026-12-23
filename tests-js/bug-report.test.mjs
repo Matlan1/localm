@@ -131,7 +131,7 @@ const SAVED = {
   report_markdown: "# localm bug report: studio froze\n\n## What happened\nthe whole text\n",
   report_sha256: "a".repeat(64),
   sections: [
-    { heading: "# localm bug report: studio froze", text: "", place: "issue", fenced: false },
+    { heading: "# localm bug report:", text: "studio froze", place: "issue", fenced: false },
     { heading: "## What happened", text: "the whole text", place: "issue", fenced: false },
   ],
 };
@@ -205,8 +205,39 @@ test("edited boxes are saved under the same headings before the send", async () 
   assert.deepEqual(calls.map((c) => c.url),
     ["/api/bug-report", "/api/bug-report/edit", "/api/bug-report/send"]);
   assert.deepEqual(calls[1].body,
-    { filename: "bug-y.md", sha256: SAVED.report_sha256, texts: ["", "shorter"] });
+    { filename: "bug-y.md", sha256: SAVED.report_sha256, texts: ["studio froze", "shorter"] });
   assert.deepEqual(calls[2].body, { filename: "bug-z.md", sha256: edited.report_sha256 });
+});
+
+test("a server without files offers to leave the log out, and the button sends", async () => {
+  const calls = [];
+  const log = { heading: "## Recent log (tail)", text: "a log line", place: "log", fenced: true };
+  const saved = { ...SAVED, sections: [...SAVED.sections, log] };
+  const edited = { ...saved, filename: "bug-z.md", report_sha256: "b".repeat(64), text_changed: false,
+    sections: [...SAVED.sections, { ...log, text: "(removed by the reporter)" }] };
+  const sends = [{ uploaded: false, upload_stage: "parts_unsupported", upload_message: "no files" },
+    { uploaded: true }];
+  const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    const u = String(url);
+    if (u.startsWith("/api/bug-report")) calls.push({ url: u, body: JSON.parse(opts.body || "{}") });
+    const data = u === "/api/bug-report" ? saved : u === "/api/bug-report/edit" ? edited
+      : u === "/api/bug-report/send" ? sends.shift()
+        : { models: [], active: "", conversations: [], plugins: [] };
+    return { ok: true, status: 200, text: async () => "", json: async () => data };
+  } });
+  const doc = window.document;
+  doc.getElementById("bug-desc").value = "studio froze";
+  doc.getElementById("bug-upload").click();
+  await flush();
+  doc.getElementById("bug-confirm-send").click();
+  await flush();
+  assert.equal(doc.getElementById("bug-drop-files").hidden, false, "the button is offered");
+  doc.getElementById("bug-drop-files").click();
+  await flush();
+  assert.deepEqual(calls.map((c) => c.url),
+    ["/api/bug-report", "/api/bug-report/send", "/api/bug-report/edit", "/api/bug-report/send"]);
+  assert.deepEqual(calls[2].body.texts, ["studio froze", "the whole text", ""]);
+  assert.equal(doc.getElementById("bug-review").hidden, true, "sent and closed");
 });
 
 test("Don't send closes the review without sending", async () => {

@@ -95,7 +95,9 @@ def test_every_heading_deleted_is_added_again_in_order_and_no_line_is_lost():
     record = layout.record(sections, text)
     edited = "\n".join(ln for ln in text.split("\n") if not ln.startswith("#"))
     repaired = layout.repair(edited, record)
-    assert [ln for ln in repaired.split("\n") if ln.startswith("#")] == [s.heading for s in sections]
+    title = "# localm bug report: " + REMOVED_BY_REPORTER
+    assert [ln for ln in repaired.split("\n") if ln.startswith("#")] == [
+        title, *(s.heading for s in sections[1:])]
     for line in ("I loaded a model", "- OS: Windows", "12:01 ERROR boom"):
         assert line in repaired
 
@@ -148,3 +150,27 @@ def test_one_line_over_the_file_limit_is_cut_without_losing_a_character():
     files = layout.upload_parts(_sections(log=log, freeze=""))[1]
     assert all(len(data) <= layout.FILE_BYTES for _, data in files)
     assert b"".join(data for _, data in files).decode("utf-8") == log
+
+
+@pytest.mark.parametrize("typed, title", [
+    ("# localm bug report: something else", "something else"),
+    ("# localm bug report: it", "it"),
+    ("# my own title", "my own title"),
+    ("localm bug report: no hash", "no hash"),
+    ("", REMOVED_BY_REPORTER),
+])
+def test_an_edited_or_deleted_title_never_comes_back(typed, title):
+    sections = _sections()
+    text = layout.compose(sections)
+    record = layout.record(sections, text)
+    edited = text.replace("# localm bug report: it broke\n", typed + "\n" if typed else "")
+    back = layout.split(layout.repair(edited, record), record)
+    assert back[0].heading == "# localm bug report: " + title
+    assert [s.heading for s in back[1:]] == [s.heading for s in sections[1:]]
+    body, _files = layout.upload_parts(back)
+    assert "report: it broke" not in body
+
+
+def test_a_note_that_nothing_could_be_collected_is_not_called_removed():
+    text = layout.compose([Section("## Environment", "(could not collect environment)")])
+    assert text == "## Environment\n- localm: (could not collect environment)\n"

@@ -497,8 +497,10 @@ def build_digest(text: str, *, max_chars: int = 6000, collapse: bool = True) -> 
         if collapse:
             return fitted
         dropped = full.count("\n") - fitted.count("\n")
-        return (f"... ({dropped} older log lines are not shown and are not sent. Every "
-                f"error is kept.) ...\n{fitted}")
+        lost = "omitted for space" in fitted or _TRUNCATED_MARK in fitted
+        kept = "" if lost else " Every error is kept."
+        return (f"... ({dropped} older log lines are not shown and are not sent.{kept}) "
+                f"...\n{fitted}")
     except Exception:
         return ""
 
@@ -535,8 +537,9 @@ def _fit_budget(records: list[LogRecord], max_chars: int, *,
     if len(errors_text) <= budget:
         # Errors fit; add back as much collapsed benign context as the
         # remaining budget allows, most-recent-first (drop the oldest first).
+        errors = set(error_idxs)
         benign_lines = collapse_records(
-            [r for i, r in enumerate(records) if i not in set(error_idxs)])
+            [r for i, r in enumerate(records) if i not in errors])
         budget_left = budget - len(errors_text) - 2
         kept: list[str] = []
         for ln in reversed(benign_lines):
