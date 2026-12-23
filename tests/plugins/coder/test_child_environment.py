@@ -97,3 +97,13 @@ def test_a_started_program_sees_the_users_variables_and_not_localms(tmp_path, mo
     monkeypatch.setattr(pyenv, "find_any_python", lambda cwd: pyenv.PythonLookup(PY))
     start(tmp_path)
     assert started and set(started) == {(False, True)}
+
+
+def test_the_python_install_sees_the_users_variables_and_not_localms(tmp_path, monkeypatch, started):
+    from localm import uv_tool
+    monkeypatch.setattr(toolchains, "python_install_refusal", lambda: None)
+    monkeypatch.setattr(toolchains, "toolchains_home", lambda: tmp_path)
+    monkeypatch.setattr(uv_tool, "find_uv", lambda root: PY)
+    with pytest.raises(toolchains.ToolchainError):
+        toolchains.install_python("3.13")
+    assert started and set(started) == {(False, True)}

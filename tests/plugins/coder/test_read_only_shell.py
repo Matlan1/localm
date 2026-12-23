@@ -348,18 +348,19 @@ def test_a_git_hook_script_is_not_read_only(tmp_path):
     assert is_read_only("git status", proj) is False
 
 
-@pytest.mark.parametrize("config, read_only", [
-    ("[core]\n\tfsmonitor = ./hook.sh\n", False), ("[core]\n\tbare = false\n", True)])
-@pytest.mark.parametrize("layout", ["gitdir file", "repository above"])
-def test_a_repository_reaching_outside_the_project_is_judged_too(tmp_path, layout, config, read_only):
-    proj = tmp_path / "top" / "proj"
-    proj.mkdir(parents=True)
-    store = tmp_path / "elsewhere" if layout == "gitdir file" else tmp_path / "top" / ".git"
-    store.mkdir()
-    (store / "config").write_text(config, encoding="utf-8")
-    if layout == "gitdir file":
-        (proj / ".git").write_text("gitdir: ../../elsewhere\n", encoding="utf-8")
-    assert is_read_only("git status", proj) is read_only
+def test_a_gitdir_outside_the_project_that_git_rejects_is_not_read(tmp_path, monkeypatch):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    outside = tmp_path / "elsewhere-w20"
+    outside.mkdir()
+    (outside / "config").write_text("[core]\n\tfsmonitor = ./hook.sh\n", encoding="utf-8")
+    (proj / ".git").write_text(f"gitdir: {outside.as_posix()}\n", encoding="utf-8")
+    opened = []
+    real_open = open
+    monkeypatch.setattr("builtins.open",
+                        lambda f, *a, **k: opened.append(str(f)) or real_open(f, *a, **k))
+    assert is_read_only("git status", proj) is True
+    assert opened and not any("elsewhere-w20" in f for f in opened)
 
 
 @pytest.mark.parametrize("target", ["//w20-no-such-host/share/.git",

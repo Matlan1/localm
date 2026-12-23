@@ -224,8 +224,12 @@ def tool_git_commit(
 
     localm's own session state in the project (``PRIVATE_PROJECT_PATHS``:
     transcripts, input history, a legacy checkpoint) is never committed, whether
-    or not it is named in *files*.
+    or not it is named in *files*. Refused in a repository that names programs
+    for git to run (:func:`repo_runs_programs`): staging a file starts a filter.
     """
+    refused = _refuse_risky(cwd, "git commit")
+    if refused is not None:
+        return refused
     # Stage
     if files:
         for f in files:
@@ -458,6 +462,9 @@ def git_worktree_add(repo: Path, path: Path, branch: str,
     _, exists = _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
     if exists:
         return f"branch '{branch}' already exists; refusing to reuse it", False
+
+    if repo_runs_programs(repo):
+        return f"git worktree add {_RISKY_REFUSAL}", False
 
     path.parent.mkdir(parents=True, exist_ok=True)
     # Ignore the worktrees DIRECTORY once, not each child path: a per-child entry

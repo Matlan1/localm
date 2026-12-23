@@ -1571,7 +1571,7 @@ def _network_path(path: str) -> bool:
     return path.replace("\\", "/").startswith("//")
 
 
-def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> bool:
+def _repo_config_risky(dotgit: str, base: str, root: Optional[str], depth: int = 0) -> bool:
     """True when the repository whose git directory is *dotgit* (a ``.git``
     entry in work-tree root *base*, or *base* itself for a bare repository)
     can make a read command run a program: a local config file passes
@@ -1586,10 +1586,13 @@ def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> boo
     target makes the answer True without being touched. A gitdir or commondir
     with a ``..`` after a link (see :func:`_dotdot_after_link`), a submodule
     path that is not a plain relative path, and submodules nested deeper than
-    :data:`_MAX_SUBMODULE_DEPTH` also make the answer True. Raises OSError or
-    ValueError when a file cannot be read."""
-    root_real = _real(root)
-    prefix = os.path.realpath(root).rstrip(os.sep) + os.sep
+    :data:`_MAX_SUBMODULE_DEPTH` also make the answer True. With *root* None,
+    *dotgit* and *base* are what git itself named: files are read wherever they
+    lie, git is asked about each submodule too, and the hooks folder is the
+    caller's to judge. Raises OSError or ValueError when a file cannot be
+    read."""
+    root_real = _real(root) if root is not None else ""
+    prefix = os.path.realpath(root).rstrip(os.sep) + os.sep if root is not None else ""
     real = os.path.realpath(dotgit)
     if not real.startswith(prefix):
         return False
@@ -1608,7 +1611,7 @@ def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> boo
     primary: Optional[str] = None
     while gitdirs:
         nxt = gitdirs.pop()
-        if _dotdot_after_link(nxt, root):
+        if _dotdot_after_link(nxt, root or base):
             return True
         real = os.path.realpath(nxt)
         if not real.startswith(prefix) or real in seen:
@@ -1628,13 +1631,13 @@ def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> boo
         common = os.path.join(real, "commondir")
         if os.path.isfile(common):
             with open(common, encoding="utf-8", errors="replace") as fh:
-                target = fh.read().strip()
+                target = fh.read().rstrip("\r\n")
             if _network_path(target):
                 return True
             gitdirs.append(target if os.path.isabs(target) else os.path.join(real, target))
 
     def hooks_path_ok(value: str) -> bool:
-        return _hooks_path_ok(value, base, root, root_real)
+        return root is None or _hooks_path_ok(value, base, root, root_real)
 
     for path, own in configs:
         real = os.path.realpath(path)
@@ -1654,8 +1657,10 @@ def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> boo
         sub_git = os.path.join(sub, ".git")
         if not os.path.lexists(sub_git):
             continue
-        if depth >= _MAX_SUBMODULE_DEPTH or _repo_config_risky(
-                sub_git, sub, _repository_root(sub, root), depth + 1):
+        if root is None:
+            if _git_runs_programs(sub, sub, depth + 1):
+                return True
+        elif depth >= _MAX_SUBMODULE_DEPTH or _repo_config_risky(sub_git, sub, root, depth + 1):
             return True
     return False
 
@@ -1673,42 +1678,38 @@ def _repo_at(d: str) -> Optional[str]:
     return None
 
 
-def _repository_root(start: str, root: str) -> str:
-    """The innermost folder that holds *root* and all of the repository git
-    uses for a command run in *start*: its work tree, the git directory a
-    ``.git`` file names and the shared one a ``commondir`` file names. *root*
-    itself when there is no repository. A part on another drive or on the
-    network is left out. Raises OSError or ValueError."""
-    d = os.path.realpath(start)
-    while (gitdir := _repo_at(d)) is None:
-        if os.path.dirname(d) == d:
-            return root
-        d = os.path.dirname(d)
-    parts = [os.path.realpath(root), d]
-    for pointer, prefix in ((gitdir, "gitdir:"), (None, "")):
-        pointer = pointer or os.path.join(gitdir, "commondir")
-        if os.path.isfile(pointer):
-            with open(pointer, encoding="utf-8", errors="replace") as fh:
-                target = fh.read().strip()[len(prefix):].strip()
-            if _network_path(target):
-                break
-            gitdir = os.path.realpath(os.path.join(os.path.dirname(pointer), target))
-            parts.append(gitdir)
-    drive = os.path.splitdrive(parts[0])[0].lower()
-    return os.path.commonpath([p for p in parts if os.path.splitdrive(p)[0].lower() == drive])
+def _git_repository(start: str) -> Optional[tuple[str, str, str]]:
+    """The git directory, work-tree root and hooks folder git itself uses for a
+    command run in *start*, or None when git finds no repository or cannot be
+    started. Runs no program the repository names. Raises OSError when git
+    gives no usable answer."""
+    from .tools.base import run_subprocess
+    done = run_subprocess(["git", "rev-parse", "--absolute-git-dir", "--git-path", "hooks",
+                           "--show-cdup"], Path(start), timeout=10)
+    if done.not_found or (done.error is None and done.returncode):
+        return None
+    gitdir, hooks, up = ((done.stdout or "").split("\n") + ["", ""])[:3]
+    if done.error is not None or not os.path.isdir(gitdir):
+        raise OSError(f"git named no usable git directory for {start}")
+    return gitdir, os.path.realpath(os.path.join(start, up)), os.path.join(start, hooks)
 
 
-def _git_runs_programs(start: str, root: str) -> bool:
+def _git_runs_programs(start: str, root: str, depth: int = 0) -> bool:
     """True when the local configuration or hook scripts of the repository git
     uses for a command run in *start* can make a read command run a program,
-    or cannot be read, wherever that repository lies: inside the project
-    *root*, above it, or where a ``.git`` file points
-    (:func:`_repository_root`)."""
+    or cannot be read. The repositories found inside the project *root* are
+    judged first, without starting git (:func:`_git_runs_programs_below`), then
+    the one git names, wherever it lies."""
+    if depth > _MAX_SUBMODULE_DEPTH or _git_runs_programs_below(start, root):
+        return True
     try:
-        whole = _repository_root(start, root)
+        used = _git_repository(start)
+        if used is None:
+            return False
+        gitdir, top, hooks = used
+        return _has_hook(hooks) or _repo_config_risky(gitdir, top, None, depth)
     except (OSError, ValueError):
         return True
-    return any(_git_runs_programs_below(start, top) for top in dict.fromkeys((root, whole)))
 
 
 def _git_runs_programs_below(start: str, root: str) -> bool:

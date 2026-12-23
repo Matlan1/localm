@@ -63,7 +63,8 @@ def scratch_candidates(cwd: Path, written: list[str], task: str = "") -> list[st
                        if (cwd / p).is_file() and Path(p).suffix in _SCRATCH_SUFFIXES})
     if not existing:
         return []
-    untracked = _listed(cwd, "--others", "--exclude-standard", "--", *existing)
+    untracked = [p for p in _listed(cwd, "--others", "--exclude-standard", "--", *existing) or []
+                 if not p.startswith("../")]
     if not untracked:
         return []
     tracked_tests_by_dir: set[str] = {

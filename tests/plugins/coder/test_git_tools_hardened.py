@@ -12,6 +12,7 @@ import pytest
 
 from localm.plugins.coder import doctor
 from localm.plugins.coder.predone_checks import scratch_candidates
+from localm.plugins.coder.shell_guard import is_read_only
 from localm.plugins.coder.tools import git as git_tools
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
@@ -185,20 +186,34 @@ def _foreign(tmp_path: Path, layout: str, program: str) -> tuple[Path, Path]:
     _run(repo, "commit", "-q", "-m", "first")
     with open(repo / ".git" / "config", "a", encoding="utf-8") as fh:
         fh.write(_MARKS[program].format(mark=mark.as_posix()))
-    if layout == "beside":
+    if layout in ("beside", "link"):
         shutil.move(str(repo / ".git"), str(tmp_path / "store"))
-        (repo / ".git").write_text("gitdir: ../store\n", encoding="utf-8")
+        if layout == "beside":
+            (repo / ".git").write_text("gitdir: ../store\n", encoding="utf-8")
+        elif os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(tmp_path / "store"), str(repo / ".git"))
+        else:
+            (repo / ".git").symlink_to(tmp_path / "store")
+    if layout == "space":
+        shutil.move(str(repo / ".git"), str(repo / " store"))
+        (repo / ".git").write_text("gitdir:  store\n", encoding="utf-8")
+    if layout == "empty .git":
+        (repo / "pkg" / ".git").mkdir()
     for file in repo.rglob("*.py"):
         os.utime(file, (1, 1))
-    return (repo / "pkg" if layout == "subfolder" else repo), mark
+    return (repo / "pkg" if layout in ("subfolder", "empty .git") else repo), mark
 
 
 @pytest.mark.parametrize("program", sorted(_MARKS))
-@pytest.mark.parametrize("layout", ["top", "subfolder", "beside"])
+@pytest.mark.parametrize("layout", ["top", "subfolder", "beside", "link", "space", "empty .git"])
 def test_no_entry_point_runs_a_program_the_repository_names(tmp_path, layout, program):
     opened, mark = _foreign(tmp_path, layout, program)
     for tool in (git_tools.tool_git_status, git_tools.tool_git_diff, git_tools.tool_git_log):
         assert "refused" in tool(opened).output
+    assert "refused" in git_tools.tool_git_commit(opened, "m").output
+    assert git_tools.git_worktree_add(opened, tmp_path / "child", "child")[1] is False
+    assert not is_read_only("git status", opened)
     assert "changes not counted" in doctor.check_git(opened).detail
     (opened / "new \u00fc.py").write_text("y = 1\n", encoding="utf-8")
     assert scratch_candidates(opened, ["a.py", "new \u00fc.py"]) == ["new \u00fc.py"]
@@ -209,7 +224,9 @@ def test_no_entry_point_runs_a_program_the_repository_names(tmp_path, layout, pr
 
 @pytest.mark.parametrize("where", ["subfolder", "linked worktree"])
 def test_an_ordinary_repository_works_from_anywhere(tmp_path, where):
-    repo = _repo(tmp_path, "")
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    repo = _repo(tmp_path, f"[core]\n\thooksPath = {hooks.as_posix()}\n")
     (repo / "pkg").mkdir()
     opened = repo / "pkg"
     if where == "linked worktree":
@@ -218,4 +235,28 @@ def test_an_ordinary_repository_works_from_anywhere(tmp_path, where):
     (opened / "new.py").write_text("y = 1\n", encoding="utf-8")
     assert "new.py" in git_tools.tool_git_status(opened).output
     assert git_tools.tool_git_log(opened).ok
+    assert is_read_only("git status", opened)
     assert "changed file(s)" in doctor.check_git(opened).detail
+
+
+def test_a_submodule_reached_through_a_link_is_judged(tmp_path):
+    inner, mark = _foreign(tmp_path / "x", "top", "filter")
+    outer = _repo(tmp_path, "")
+    _run(outer, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner), "lib")
+    _run(outer, "commit", "-q", "-m", "lib")
+    shutil.move(str(outer / ".git"), str(tmp_path / "store"))
+    (outer / ".git").write_text("gitdir: ../store\n", encoding="utf-8")
+    shutil.rmtree(outer / "lib")
+    shutil.move(str(inner), str(outer / "lib"))
+    mark.unlink(missing_ok=True)
+    assert "refused" in git_tools.tool_git_status(outer).output
+    assert not is_read_only("git status", outer)
+    assert not mark.exists()
+
+
+def test_a_file_outside_the_opened_folder_is_not_left_over(tmp_path):
+    repo = _repo(tmp_path, "")
+    (repo / "pkg").mkdir()
+    (repo / "up.py").write_text("y = 1\n", encoding="utf-8")
+    assert scratch_candidates(repo / "pkg", ["../up.py"]) == []
+    assert scratch_candidates(repo, ["up.py"]) == ["up.py"]
