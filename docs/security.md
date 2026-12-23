@@ -318,7 +318,8 @@ with its `.git` folder does. The coder's own look at a repository (`git_status`,
 `git_diff`, `git_log`, `localm coder doctor`, the check for left-over files) starts none
 of them: where such a setting exists, it refuses or leaves that part out. Before a commit
 or parallel agents, the question names the programs git will start. A run nobody
-watches commits in such a repository only with `--yes`.
+watches commits in such a repository only with `--yes`, or where it may run shell
+commands anyway.
 
 ## Model trust boundaries
 

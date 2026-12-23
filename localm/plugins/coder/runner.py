@@ -84,7 +84,8 @@ _DENIED_REASONS = {
     "unconfirmable": ("the tool needs a confirmation an unattended run cannot "
                       "give"),
     "repository-programs": ("this repository's git settings start programs on it, "
-                            "which needs your yes (--yes, or yes in an MCP task)"),
+                            "which needs your yes (--yes, or yes with --coder-shell "
+                            "in an MCP task)"),
     "kept-job": ("stopping a background job the user kept running needs the "
                  "user's approval, which an unattended run cannot give"),
 }
